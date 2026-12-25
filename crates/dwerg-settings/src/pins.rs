@@ -153,9 +153,29 @@ mod tests {
     }
 
     #[test]
-    fn what_is_no_list_of_names_is_not_written_over() {
-        for text in ["dock = 3", "[dock", "[dock]\npinned = \"a\"", "[dock]\npinned = [\"a\", 1]"] {
-            with_pin(text, &put("c", None), &[]).unwrap_err();
+    fn a_long_list_changes_and_keeps_its_comments() {
+        let pins: Vec<_> = (0..5000).map(|pin| format!("app{pin}")).collect();
+        let text = format!(
+            "[dock]\npinned = [\n{}]\n",
+            pins.iter().map(|pin| format!("  '{pin}', # {pin}\n")).collect::<String>()
+        );
+        for change in [put("app0", None), put("app4999", Some("app0")), put("n", Some("app2500")), take("app2500")] {
+            let (now, after) = with_pin(&text, &change, &[]).unwrap();
+            assert_eq!(now, change.of(&pins));
+            assert!(after.contains("  'app4999', # app4999\n") && after.contains("  'app0', # app0\n"));
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("settings.toml");
+        fs::write(&file, &text).unwrap();
+        let other = Value::from(pins.iter().rev().cloned().collect::<Vec<_>>());
+        assert_eq!(write(&file, "dock.pinned", |_| Some(other.clone())).unwrap(), Some(other));
+    }
+
+    #[test]
+    fn what_is_no_list_of_names_counts_as_none() {
+        with_pin("[dock", &put("c", None), &[]).unwrap_err();
+        for text in ["dock = 3", "[dock]\npinned = \"a\"", "[dock]\npinned = [\"a\", 1]"] {
+            assert_eq!(with_pin(text, &put("c", None), &strings(&["x"])).unwrap().0, ["x", "c"]);
         }
         let elsewhere = "[dock]\npinned = [\"mine.A\"]\nrunning = 3\n[dock2]\n";
         assert_eq!(with_pin(elsewhere, &put("c", None), &strings(&["x"])).unwrap().0, ["mine.A", "c"]);

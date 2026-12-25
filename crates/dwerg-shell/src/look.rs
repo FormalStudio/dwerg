@@ -28,7 +28,7 @@ impl Look {
         let options = StyleOptions {
             dark: settings.appearance.style == Scheme::Dark,
             reduced_motion: settings.motion.reduced,
-            text_scale: settings.fonts.scale,
+            text_scale: settings.fonts.scale as f32,
             rtl: is_rtl(&clock::locale(|name| std::env::var(name).ok()).to_string()),
             colours,
             ..StyleOptions::default()

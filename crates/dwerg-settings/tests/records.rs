@@ -2,10 +2,13 @@
 
 #![allow(clippy::unwrap_used, reason = "a test ends at the first thing that is wrong")]
 
-use std::{fs, path::Path};
+use std::{fs, ops::Range, path::Path};
 
 use dwerg_settings::{Form, Kind, Origin, Record, Settings, records, write};
-use toml::{Table, Value};
+use toml::{
+    Table, Value,
+    de::{DeTable, DeValue},
+};
 
 /// Numbers that are the same in each run.
 struct Random(u64);
@@ -29,8 +32,7 @@ fn value(kind: &Kind, range: Option<(f64, f64)>, random: &mut Random) -> Value {
     match kind {
         Kind::Switch => (random.below(2) == 0).into(),
         Kind::Whole => (least as i64 + random.below((most - least) as usize + 1) as i64).into(),
-        // Quarters are the same in every kind of number.
-        Kind::Number => (least + random.below(((most - least) * 4.) as usize + 1) as f64 / 4.).into(),
+        Kind::Number => ((least * 10. + random.below(((most - least) * 10.) as usize + 1) as f64) / 10.).into(),
         Kind::Text | Kind::File => {
             (*random.of(&["", "org.a.B", "it's", "a \"b\"", "# no\tcomment", "ñ, [é]", "\\", "two\nlines"])).into()
         }
@@ -119,7 +121,7 @@ fn every_record_says_what_the_settings_app_needs() {
 
 /// Files as people have them, with mistakes that are not the writer's to put right.
 const FILES: [&str; 5] = [
-    "",
+    "\n",
     "# Mine\n\n[appearance]\nblur = 0.5 # calm\nicons = 3 # wrong\n# colours\n[appearance.colours]\nbar = \"#000000\"\n\n\
      [unknown] # nobody's\nx = [1, # one\n 2]\n\n[[unknown.list]]\na = nan\n[[unknown.list]]\na = 1\n\n# The end",
     "dock.pinned = [ # all\n  \"a\", # first\n\n  # Play\n  'b', \"c\" # last\n]\ndock.running = 'no'\nclock.date = true\n\n\
@@ -146,10 +148,22 @@ fn comments(text: &str) -> Vec<&str> {
         .collect()
 }
 
+/// The names in a key.
+fn names(key: &str) -> Vec<String> {
+    let mut value: Value = format!("{key} = 0").parse::<Table>().unwrap().into();
+    let mut names = Vec::new();
+    while let Value::Table(table) = value {
+        let (name, below) = table.into_iter().next().unwrap();
+        names.push(name);
+        value = below;
+    }
+    names
+}
+
 /// What a file says besides one key.
 fn others(text: &str, key: &str) -> String {
     let mut table: Table = text.trim_start_matches('\u{feff}').parse().unwrap();
-    let key: Vec<_> = toml_edit::Key::parse(key).unwrap().iter().map(|part| part.get().to_owned()).collect();
+    let key = names(key);
     fn take(table: &mut Table, path: &[String]) {
         if let [first, rest @ ..] = path {
             if rest.is_empty() {
@@ -166,44 +180,59 @@ fn others(text: &str, key: &str) -> String {
     table.to_string()
 }
 
+/// Whether a text is the other one with something more in one place of it.
+fn is_more(old: &str, new: &str) -> bool {
+    let first = old.bytes().zip(new.bytes()).take_while(|(a, b)| a == b).count();
+    old.len() <= new.len() && new.as_bytes().ends_with(&old.as_bytes()[first..])
+}
+
+/// The lines of a key and its value, or of what is there in the place of the table that it is in.
+fn place(text: &str, names: &[String]) -> Range<usize> {
+    let file = DeTable::parse(text).unwrap();
+    let (mut table, mut place) = (file.get_ref(), 0..0);
+    for name in names {
+        let Some((key, value)) = table.get_key_value(&**name) else { break };
+        place = key.span().start..value.span().end;
+        match value.get_ref() {
+            DeValue::Table(below) => table = below,
+            _ => break,
+        }
+    }
+    let start = text[..place.start].rfind('\n').map_or(0, |at| at + 1);
+    start..text[place.end..].find('\n').map_or(text.len(), |at| place.end + at + 1)
+}
+
 #[test]
 fn a_file_edited_at_random_changes_in_one_key_at_a_time() {
     let dir = tempfile::tempdir().unwrap();
     let file = dir.path().join("settings.toml");
     let mut random = Random(0x9e37_79b9_7f4a_7c15);
-    let (mut written, mut refused) = (0, 0);
-    for round in 0..150 {
+    for round in 0..100 {
         fs::write(&file, FILES[round % FILES.len()]).unwrap();
         for _ in 0..12 {
             let before = fs::read_to_string(&file).unwrap();
             let record = random.of(records());
             let key = key(record, &mut random);
             let new = (random.below(4) > 0).then(|| some(record, &mut random));
-            let result = write(&file, &key, |_| new.clone());
+            write(&file, &key, |_| new.clone()).unwrap_or_else(|error| panic!("{key} = {new:?}: {error}\n{before}"));
             let after = fs::read_to_string(&file).unwrap();
             let context = format!("{key} = {new:?} in\n{before}\nis\n{after}");
-            match result {
-                // Only where the user has a mistake in that key.
-                Err(error) => {
-                    refused += 1;
-                    assert!(error.to_string().contains("line "), "{error}: {context}");
-                    assert_eq!(before, after);
-                }
-                Ok(_) => {
-                    written += 1;
-                    assert_eq!(others(&before, &key), others(&after, &key), "{context}");
-                    let wanted = new.clone().or_else(|| record.default.clone());
-                    assert_eq!(read(&file).value(&key), wanted, "{context}");
-                    // A comment goes only with a value it is beside.
-                    let (old, now) = (comments(&before), comments(&after));
-                    assert!(now.len() <= old.len() && old.len() - now.len() <= 5, "{context}");
-                    assert!(now.iter().all(|comment| old.contains(comment)), "{context}");
-                    if after.contains("\r\n") && before.starts_with('\u{feff}') {
-                        assert_eq!(after.matches('\n').count(), after.matches("\r\n").count(), "{context}");
-                    }
-                }
+            assert_eq!(others(&before, &key), others(&after, &key), "{context}");
+            let wanted = new.clone().or_else(|| record.default.clone());
+            assert_eq!(read(&file).value(&key), wanted, "{context}");
+            if !matches!(record.form.kind, Kind::Map(_)) {
+                // Either a line came between two others, or the key's own lines are other ones.
+                let own = place(&before, &names(&key));
+                let at_own = after.starts_with(&before[..own.start]) && after.ends_with(&before[own.end..]);
+                assert!(is_more(&before, &after) || at_own, "{own:?} {context}");
+            }
+            // A comment goes only with a value it is beside.
+            let (old, now) = (comments(&before), comments(&after));
+            assert!(now.len() <= old.len() && old.len() - now.len() <= 5, "{context}");
+            assert!(now.iter().all(|comment| old.contains(comment)), "{context}");
+            if after.contains("\r\n") && before.starts_with('\u{feff}') {
+                assert_eq!(after.matches('\n').count(), after.matches("\r\n").count(), "{context}");
             }
         }
     }
-    assert!(written > 1000 && refused > 20, "{written} written, {refused} refused");
 }

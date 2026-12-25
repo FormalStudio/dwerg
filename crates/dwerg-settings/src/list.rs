@@ -6,6 +6,10 @@ use toml::Value;
 
 use crate::edit::{line_end, on_one_line};
 
+/// How many values may differ at once for the shortest way from one list to the other to be looked for. That takes
+/// their number squared.
+const FEW: usize = 1000;
+
 /// One value of it.
 struct One {
     /// What is before it on its own line, and the lines of comments over it.
@@ -30,16 +34,10 @@ pub(super) struct List {
 
 impl List {
     /// From the places of a list and its values in a text.
-    pub(super) fn new(
-        text: &str,
-        at: Option<Range<usize>>,
-        values: impl Iterator<Item = Option<Range<usize>>>,
-    ) -> Option<Self> {
-        let at = at?;
+    pub(super) fn new(text: &str, at: Range<usize>, values: impl Iterator<Item = Range<usize>>) -> Option<Self> {
         let (mut from, mut all) = (at.start + 1, Vec::<One>::new());
         let mut head = String::new();
         for value in values {
-            let value = value?;
             let (after, before) = divide(text.get(from..value.start)?, !all.is_empty());
             all.last_mut().map_or(&mut head, |one| &mut one.after).push_str(after);
             all.push(One { before: before.into(), value: text.get(value.clone())?.into(), after: String::new() });
@@ -53,11 +51,14 @@ impl List {
     }
 
     /// The text of the file with another list, where `now` are the values of this one. What is in both keeps its text and
-    /// its comment, and as many as possible their places.
+    /// its comment, and as many as possible their places. Of more than a thousand that differ only the comments over them
+    /// stay.
     pub(super) fn with(mut self, text: &str, mut now: Vec<Value>, wanted: &[Value]) -> String {
         let new_line = line_end(text);
-        let mut more = wanted.to_vec();
-        let out: Vec<_> = (0..now.len()).filter(|at| !take_one(&mut more, &now[*at])).collect();
+        let (first, last) = ends(&now, wanted);
+        let (old, mut more) = (first..now.len() - last, wanted[first..wanted.len() - last].to_vec());
+        let many = old.len().max(more.len()) > FEW && one_move(&now[old.clone()], &more).is_none();
+        let out: Vec<_> = old.filter(|at| many || !take_one(&mut more, &now[*at])).collect();
         for at in out.into_iter().rev() {
             now.remove(at);
             self.take(at);
@@ -141,8 +142,39 @@ fn take_one(from: &mut Vec<Value>, value: &Value) -> bool {
     at.map(|at| from.remove(at)).is_some()
 }
 
+/// How many values two lists have in common at their beginnings, and how many of the others at their ends.
+fn ends(a: &[Value], b: &[Value]) -> (usize, usize) {
+    let first = a.iter().zip(b).take_while(|(a, b)| a == b).count();
+    let last = a[first..].iter().rev().zip(b[first..].iter().rev()).take_while(|(a, b)| a == b).count();
+    (first, last)
+}
+
+/// From where to where one value has to go for a list to be the other one, if that is all.
+fn one_move(now: &[Value], wanted: &[Value]) -> Option<(usize, usize)> {
+    let last = now.len().checked_sub(1).filter(|_| now.len() == wanted.len())?;
+    if now[last] == wanted[0] && now[..last] == wanted[1..] {
+        return Some((last, 0));
+    }
+    (now[0] == wanted[last] && now[1..] == wanted[..last]).then_some((0, last + 1))
+}
+
 /// The next value that has to come to its place, with where it is now, if it is there, and where it goes.
 fn step(now: &[Value], wanted: &[Value]) -> Option<(Option<usize>, usize, Value)> {
+    let (first, last) = ends(now, wanted);
+    let (now, wanted) = (&now[first..now.len() - last], &wanted[first..wanted.len() - last]);
+    let value = wanted.first()?;
+    if now.is_empty() {
+        return Some((None, first, value.clone()));
+    }
+    if let Some((from, to)) = one_move(now, wanted) {
+        return Some((Some(first + from), first + to, now[from].clone()));
+    }
+    let (from, to, value) = search(now, wanted)?;
+    Some((from.map(|from| first + from), first + to, value))
+}
+
+/// The same for what is between the ends.
+fn search(now: &[Value], wanted: &[Value]) -> Option<(Option<usize>, usize, Value)> {
     // How many of the values from here to the ends can stay as they are.
     let mut stay = vec![vec![0_usize; wanted.len() + 1]; now.len() + 1];
     for (a, one) in now.iter().enumerate().rev() {
@@ -185,7 +217,7 @@ fn own_line(before: &str) -> Option<usize> {
 }
 
 /// The comma in what is between two values, and not one in a comment.
-fn comma(between: &str) -> Option<usize> {
+pub(super) fn comma(between: &str) -> Option<usize> {
     let mut comment = false;
     between.char_indices().find_map(|(at, c)| {
         comment = c == '#' || comment && c != '\n';

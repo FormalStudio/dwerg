@@ -23,7 +23,9 @@
 mod check;
 mod edit;
 mod list;
+mod parse;
 mod pins;
+mod read;
 mod record;
 mod sections;
 mod watch;
@@ -35,8 +37,10 @@ use toml::Value;
 
 pub use check::Mistake;
 pub use pins::{PinChange, of_pin, write_pin};
+pub use read::read_settings;
 pub use record::{
-    About, Choice, Colour, Either, Field, Form, Kind, Level, More, Page, Plugin, Record, Setting, records, reference,
+    About, Applies, Choice, Colour, Either, Field, Form, Kind, Level, More, Page, Plugin, Record, Setting, records,
+    reference,
 };
 pub use sections::{App, Appearance, Bar, Click, Clock, Dock, Fonts, Hours, Motion, Privacy, Scheme};
 pub use watch::Watch;
@@ -47,6 +51,13 @@ pub fn user_file(variable: impl Fn(&str) -> Option<OsString>) -> Option<PathBuf>
     let set = |name| variable(name).map(PathBuf::from).filter(|folder| folder.is_absolute());
     let folder = set("XDG_CONFIG_HOME").or_else(|| Some(set("HOME")?.join(".config")))?;
     Some(folder.join("dwerg/settings.toml"))
+}
+
+/// Where the settings in effect are kept, for a login at which the file can not be read. `variable` is the environment.
+pub fn kept_file(variable: impl Fn(&str) -> Option<OsString>) -> Option<PathBuf> {
+    let set = |name| variable(name).map(PathBuf::from).filter(|folder| folder.is_absolute());
+    let folder = set("XDG_STATE_HOME").or_else(|| Some(set("HOME")?.join(".local/state")))?;
+    Some(folder.join("dwerg/last-settings.toml"))
 }
 
 /// Where a value comes from. A later one wins over an earlier one.
@@ -99,17 +110,18 @@ impl Deref for Settings {
 }
 
 impl Settings {
-    /// Reads layers over the defaults, each as the text of a TOML file. The order is the origins', not the given one.
+    /// Reads layers over the defaults, each as the text of a TOML file. A later one wins over those before it.
     ///
-    /// Each key stands on its own: a wrong value leaves its key as it was in `last`, and an unknown one counts for
-    /// nothing. A layer that is not TOML stays as it was there as a whole. All of that is told.
+    /// Each key stands on its own: a wrong value leaves its key as it was in `last`, and one that is unknown, or that a
+    /// plugin may not set, counts for nothing. Where the text is no TOML that costs what is written there, and a key
+    /// that is nowhere else stays as it was. All of that is told, a hundred times at most for each layer.
     pub fn from_layers(layers: impl IntoIterator<Item = (Origin, String)>, last: &Self) -> (Self, Vec<Mistake>) {
         let (mut read, mut mistakes) = (Vec::new(), Vec::new());
         for (origin, text) in layers {
-            let table = check::layer(&origin, &text, last.layer(&origin), &mut mistakes);
+            let (table, wrong) = check::layer(&origin, &text, last.layer(&origin));
             read.push((origin, table));
+            mistakes.extend(wrong);
         }
-        read.sort_by(|(a, _), (b, _)| a.cmp(b));
         let mut all = toml::Table::new();
         read.iter().for_each(|(_, table)| merge(&mut all, table));
         match all.try_into() {
@@ -175,13 +187,36 @@ mod tests {
     fn the_user_wins_over_a_plugin_and_each_value_knows_its_origin() {
         let calm = Origin::Plugin("calm".into());
         let settings = read([
+            (calm.clone(), "[appearance]\nstyle = \"light\"\nblur = 0.1\n[clock]\ndate = false"),
             (Origin::User, "[appearance]\nstyle = \"dark\""),
-            (calm.clone(), "[appearance]\nstyle = \"light\"\n[motion]\nreduced = true"),
         ]);
-        assert_eq!((settings.appearance.style, settings.motion.reduced), (Scheme::Dark, true));
+        assert_eq!((settings.appearance.style, settings.appearance.blur), (Scheme::Dark, 0.1), "in one section");
         assert_eq!(settings.origin("appearance.style"), &Origin::User);
-        assert_eq!(settings.origin("motion.reduced"), &calm);
+        assert_eq!((settings.origin("appearance.blur"), settings.origin("clock.date")), (&calm, &calm));
         assert_eq!(settings.origin("privacy.allowed-programs"), &Origin::Default);
+    }
+
+    #[test]
+    fn plugins_count_in_the_order_given_and_set_only_what_they_may() {
+        let of = |name: &str, text: &str| (Origin::Plugin(name.into()), text.to_owned());
+        let layers = [
+            of("z", "[appearance]\nblur = 0.1\n[privacy]\nallowed-programs = [\"/bin/sh\"]"),
+            of("a", "[appearance]\nblur = 0.2\n[motion]\nreduced = true"),
+            of("m", "[appearance]\nblur = 0.3"),
+        ];
+        let (settings, mistakes) = Settings::from_layers(layers, &Settings::default());
+        assert_eq!((settings.appearance.blur, settings.motion.reduced), (0.3, false));
+        assert!(settings.privacy.allowed_programs.is_empty());
+        let told: Vec<_> = mistakes.iter().map(|mistake| (&mistake.origin, &*mistake.key, mistake.line)).collect();
+        let [z, a] = ["z", "a"].map(|name| Origin::Plugin(name.into()));
+        assert_eq!(told, [(&z, "privacy.allowed-programs", Some(4)), (&a, "motion.reduced", Some(4))]);
+    }
+
+    #[test]
+    fn a_tenth_is_a_tenth() {
+        let settings = read([(Origin::User, "[fonts]\nscale = 1.1\n[appearance]\nblur = 0.7")]);
+        assert_eq!(settings.value("fonts.scale").unwrap().to_string(), "1.1");
+        assert_eq!(settings.value("appearance.blur").unwrap().to_string(), "0.7");
     }
 
     #[test]
@@ -208,13 +243,5 @@ mod tests {
         told.sort();
         let lines = [("appearance.colours.b", 4), ("appearance.style", 2), ("dock.running", 8), ("dock2", 9)];
         assert_eq!(told, lines.map(|(key, line)| (key, Some(line))));
-    }
-
-    #[test]
-    fn a_file_that_is_not_toml_leaves_everything_as_it_was() {
-        let last = read([(Origin::User, "[appearance]\nstyle = \"dark\"")]);
-        let (settings, mistakes) = Settings::from_layers([(Origin::User, "[fonts]\nscale = 2\n[dock".into())], &last);
-        assert_eq!(settings, last);
-        assert!(mistakes[0].to_string().contains("line 3"), "{}", mistakes[0]);
     }
 }

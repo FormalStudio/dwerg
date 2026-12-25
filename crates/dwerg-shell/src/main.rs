@@ -3,7 +3,7 @@
 use std::path::Path;
 
 use clap::Parser;
-use dwerg_settings::{Origin, Settings};
+use dwerg_settings::{Settings, read_settings};
 use dwerg_shell::{
     Shell,
     model::Desktop,
@@ -21,17 +21,10 @@ struct Arguments {
     no_plugins: bool,
 }
 
-/// The user's settings, and the default of each one that the file does not say or has a mistake in.
+/// The user's settings, with their mistakes in the log.
 fn settings(file: &Path) -> Settings {
-    let text = match std::fs::read_to_string(file) {
-        Ok(text) => text,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Settings::default(),
-        Err(error) => {
-            tracing::error!("{}: {error}", file.display());
-            return Settings::default();
-        }
-    };
-    let (settings, mistakes) = Settings::from_layers([(Origin::User, text)], &Settings::default());
+    let kept = dwerg_settings::kept_file(|name| std::env::var_os(name));
+    let (settings, mistakes) = read_settings(file, kept.as_deref());
     mistakes.iter().for_each(|mistake| tracing::error!("{}: {mistake}", file.display()));
     settings
 }

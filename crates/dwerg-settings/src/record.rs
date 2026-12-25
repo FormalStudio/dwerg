@@ -3,7 +3,12 @@
 use std::{collections::BTreeMap, path::PathBuf, sync::LazyLock};
 
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
-use toml::Value;
+use toml::{
+    Value,
+    de::{DeTable, DeValue},
+};
+
+use crate::edit;
 
 /// What can be written for a value.
 #[derive(Clone, Debug)]
@@ -139,11 +144,27 @@ pub struct More {
     pub gnome: &'static [&'static str],
     /// What a plugin may do with it.
     pub plugin: Plugin,
+    /// What a number counts, as it is written behind one: `px`. Nothing for a mere number.
+    pub unit: &'static str,
+    /// When a change is seen.
+    pub applies: Applies,
 }
 
 impl More {
     /// Nothing more to say.
-    pub const NONE: Self = Self { range: None, words: "", gnome: &[], plugin: Plugin::Set };
+    pub const NONE: Self =
+        Self { range: None, words: "", gnome: &[], plugin: Plugin::Set, unit: "", applies: Applies::AtOnce };
+}
+
+/// When a change of a setting is seen.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Applies {
+    /// As soon as it is in the file.
+    AtOnce,
+    /// Windows that are open stay as they are.
+    NewWindows,
+    /// After the user has logged out and in again.
+    NextLogin,
 }
 
 /// What a plugin may do with a setting, once the user has allowed it.
@@ -256,13 +277,25 @@ pub(crate) fn is_tables(path: &[String]) -> bool {
 
 /// The parts of a key, which is written as in the file: `apps."org.example.Notes".game`.
 pub(crate) fn path(key: &str) -> Option<Vec<String>> {
-    let parts = toml_edit::Key::parse(key).ok()?;
-    Some(parts.iter().map(|part| part.get().to_owned()).collect())
+    // It is read as the key of a value, with nothing else beside it.
+    let text = format!("{key}=0");
+    let mut table = DeTable::parse(&text).ok()?.into_inner();
+    let mut path = Vec::new();
+    loop {
+        let mut all = table.into_iter();
+        let (Some((name, value)), None) = (all.next(), all.next()) else { return None };
+        let whole = value.span() == (text.len() - 1..text.len());
+        path.push(name.into_inner().into_owned());
+        match value.into_inner() {
+            DeValue::Table(below) => table = below,
+            _ => return whole.then_some(path),
+        }
+    }
 }
 
 /// The key of a path, the way back.
 pub(crate) fn key(path: &[String]) -> String {
-    path.iter().map(|part| toml_edit::Key::new(part).to_string()).collect::<Vec<_>>().join(".")
+    edit::key(path)
 }
 
 macro_rules! kinds {
@@ -272,7 +305,6 @@ macro_rules! kinds {
 kinds! {
     bool: Kind::Switch,
     u32: Kind::Whole,
-    f32: Kind::Number,
     f64: Kind::Number,
     String: Kind::Text,
     PathBuf: Kind::File,
@@ -421,11 +453,19 @@ pub(crate) use {choices, table};
 
 /// All settings for a person to read, in Markdown.
 pub fn reference() -> String {
-    let mut text = String::from("| Key | Value | Default | What it does |\n| --- | --- | --- | --- |\n");
+    let mut text = String::from("| Key | Value | Default | Seen | What it does |\n| --- | --- | --- | --- | --- |\n");
     for Record { key, help, form, default, about } in records() {
-        let wanted = form.kind.wanted(about.more.range).unwrap_or_else(|| "a table".into());
+        let mut wanted = form.kind.wanted(about.more.range).unwrap_or_else(|| "a table".into());
+        if !about.more.unit.is_empty() {
+            wanted += &format!(", in {}", about.more.unit);
+        }
         let default = default.as_ref().map_or_else(|| "the system's".into(), |default| format!("`{default}`"));
-        text += &format!("| `{key}` | {wanted} | {default} | {help} |\n");
+        let seen = match about.more.applies {
+            Applies::AtOnce => "at once",
+            Applies::NewWindows => "in new windows",
+            Applies::NextLogin => "at the next login",
+        };
+        text += &format!("| `{key}` | {wanted} | {default} | {seen} | {help} |\n");
     }
     text
 }
