@@ -311,7 +311,7 @@ impl Desktop {
             _ => None,
         };
         match command {
-            Command::SetRules(rules) => self.rules = rules,
+            Command::SetRules(rules) => self.set_rules(rules),
             Command::SetOutputs(outputs) => self.set_outputs(outputs),
             Command::SetOutput(output) => {
                 if let Some(screen) = self.screens.get_mut(&output.id).filter(|_| output.id != OutputId::UNSEEN) {

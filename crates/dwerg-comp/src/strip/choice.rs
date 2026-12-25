@@ -114,7 +114,7 @@ impl State {
     /// The layout of a workspace, and whether it is the user's choice for this one.
     fn layout_of(&self, workspace: WorkspaceId) -> Option<(&'static str, bool)> {
         let layout = self.desktop.layout();
-        Some((layout.layout(workspace)?.name(), layout.has_own_layout(workspace)))
+        Some((layout.layout(workspace)?.name(), layout.own_layout(workspace).is_some()))
     }
 
     pub(crate) fn send_workspace_layout(&self, to: &DwergDesktopV1, workspace: WorkspaceId) {
