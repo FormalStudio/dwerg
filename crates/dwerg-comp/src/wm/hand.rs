@@ -174,7 +174,7 @@ impl State {
         if busy || self.desktop.view() != View::Desktop || fullscreen {
             return;
         }
-        let window = if sides.is_some() { window } else { self.whole_of(window) };
+        let window = if sides.is_some() { window } else { self.desktop.layout().whole_of(window) };
         if sides.is_some_and(|sides| !self.begin_pull(window, sides, from)) {
             return;
         }
@@ -185,12 +185,6 @@ impl State {
         if let Some(sides) = sides {
             self.set_cursor(CursorImageStatus::Named(shape(sides)));
         }
-    }
-
-    /// The window that goes with the hand when this one is taken: a dialog that is attached to another one takes that along.
-    fn whole_of(&self, window: WindowId) -> WindowId {
-        let layout = self.desktop.layout();
-        std::iter::successors(Some(window), |window| layout.attached_to(*window)).last().unwrap_or(window)
     }
 
     /// Whether a window or its border is in the hand, so that no surface hears of the pointer.
@@ -216,7 +210,7 @@ impl State {
             return;
         }
         self.apply(Command::ActivateWindow(window));
-        let window = if resize { window } else { self.whole_of(window) };
+        let window = if resize { window } else { self.desktop.layout().whole_of(window) };
         let at = Point::new(rect.x + (rect.width / 2.).round(), rect.y + (rect.height / 2.).round());
         self.put_pointer_near(at);
         let does = if resize { Does::Chooses } else { Does::Tugs };

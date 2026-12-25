@@ -65,6 +65,8 @@ pub struct Window {
     pub sticky: bool,
     /// Whether its app does not answer.
     pub hanging: bool,
+    /// Whether it is a dialog that is one with its parent.
+    pub attached: bool,
 }
 
 /// A keyboard layout.
@@ -237,6 +239,7 @@ impl Desktop {
                     above: is(WindowState::Above),
                     sticky: is(WindowState::Sticky),
                     hanging: is(WindowState::Hanging),
+                    attached: is(WindowState::Attached),
                 };
                 if self.windows.insert(window, known).is_none() {
                     // The model comes in the order of the focus. Later, one that opens without it was never used.
@@ -367,6 +370,13 @@ impl Desktop {
     /// Asks a window to close.
     pub fn close(&self, window: u32) {
         self.command(|desktop| desktop.close_window(window));
+    }
+
+    /// Asks a window to close, and before it the dialogs that are attached to it, since many an app stays open for those.
+    pub fn close_whole(&self, window: u32) {
+        let dialogs = self.windows.iter().filter(|(_, other)| other.attached && other.parent == window);
+        dialogs.for_each(|(dialog, _)| self.close_whole(*dialog));
+        self.close(window);
     }
 
     /// Turns one state of a window on or off.

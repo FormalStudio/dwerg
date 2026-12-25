@@ -1,6 +1,6 @@
 //! Dialogs that have to be answered before their window can be used again.
 
-use dwerg_comp::control::Command;
+use dwerg_comp::control::{Command, Frame};
 use dwerg_test::Desk;
 use wayland_protocols::xdg::{
     dialog::v1::client::xdg_wm_dialog_v1::XdgWmDialogV1, shell::client::xdg_toplevel::ResizeEdge,
@@ -15,11 +15,15 @@ use crate::windows::{
 
 /// A blue window of 600 by 400 at 200, 100, and a green dialog of 200 by 100 of it.
 fn dialog(desk: &Desk, app: &mut App) -> [Window; 2] {
-    let window = window_at(desk, app, "app", (200., 100.), (600, 400), BLUE);
+    dialog_of(desk, app, (600, 400), (200, 100))
+}
+
+fn dialog_of(desk: &Desk, app: &mut App, window: (i32, i32), size: (i32, i32)) -> [Window; 2] {
+    let window = window_at(desk, app, "app", (200., 100.), window, BLUE);
     let dialog = app.bare_window();
     dialog.toplevel.set_parent(Some(&window.toplevel));
     app.bind::<XdgWmDialogV1>().get_xdg_dialog(&dialog.toplevel, &app.handle, ()).set_modal();
-    app.paint(&dialog.surface, (200, 100), GREEN);
+    app.paint(&dialog.surface, size, GREEN);
     dialog.surface.commit();
     app.sync();
     [window, dialog]
@@ -30,6 +34,13 @@ fn blue(desk: &Desk) -> u8 {
     let [left, top, ..] = place(desk, 1);
     desk.frame();
     desk.capture(1).at(left as u32 + 10, top as u32 + 10)[2]
+}
+
+/// Where a window was drawn when it moved last.
+fn drawn(desk: &Desk, number: u32) -> [f64; 4] {
+    let frames = desk.report().frames;
+    let place = |frame: &Frame| frame.places.iter().find(|(id, _)| *id == number).map(|(_, place)| *place);
+    frames.iter().rev().find_map(place).unwrap()
 }
 
 fn used(desk: &Desk) -> u32 {
@@ -109,5 +120,37 @@ fn where_the_user_wants_that_a_modal_dialog_goes_its_own_way() {
     pointer(&desk, 210., 110.);
     desk.control(&Command::Button { code: LEFT, pressed: true });
     desk.control(&Command::Button { code: LEFT, pressed: false });
+    assert_eq!(used(&desk), 2);
+}
+
+#[test]
+fn a_window_and_its_dialog_are_one_preview_that_grows_and_is_clicked_as_a_whole() {
+    let desk = Desk::start(&["1280x800"]);
+    let mut app = app(&desk);
+    let _windows = dialog_of(&desk, &mut app, (300, 200), (500, 100));
+    let _other = window_at(&desk, &mut app, "other", (700., 400.), (300, 200), GREEN);
+    desk.control(&Command::Overview { view: 1 });
+    desk.advance(ms(400));
+    desk.frame();
+    let [window, dialog, other] = [1, 2, 3].map(|number| drawn(&desk, number));
+    let near = |a: f64, b: f64| assert!((a - b).abs() < 0.5, "{a} {b}, {window:?} {dialog:?}");
+    let middle = |[x, y, width, height]: [f64; 4]| (x + width / 2., y + height / 2.);
+    near(dialog[2] / window[2], 500. / 300.);
+    near(middle(dialog).0, middle(window).0);
+    near(middle(dialog).1, middle(window).1);
+    assert!(dialog[0] + dialog[2] <= other[0] || other[0] + other[2] <= dialog[0], "{dialog:?} {other:?}");
+
+    // The end of the dialog beside its window.
+    pointer(&desk, dialog[0] + 5., middle(dialog).1);
+    desk.advance(ms(400));
+    desk.frame();
+    let larger = [1, 2].map(|number| drawn(&desk, number));
+    near(larger[1][2], dialog[2] + 10.);
+    near(larger[0][2], window[2] * larger[1][2] / dialog[2]);
+    near(middle(larger[0]).0, middle(window).0);
+    near(middle(larger[0]).1, middle(window).1);
+    assert_eq!(used(&desk), 3);
+    button(&desk, true);
+    button(&desk, false);
     assert_eq!(used(&desk), 2);
 }

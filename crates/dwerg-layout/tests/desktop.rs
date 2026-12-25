@@ -278,6 +278,34 @@ fn a_modal_dialog_is_used_in_place_of_its_window_and_stays_in_the_middle_of_it()
 }
 
 #[test]
+fn a_window_and_its_attached_dialogs_are_one_preview() {
+    let mut desktop = desktop(1, Rules::default());
+    let sized = |raw, width, height| NewWindow { size: Size::new(width, height), ..window(raw) };
+    desktop.apply(Command::AddWindow(sized(1, 300., 200.)));
+    desktop.apply(Command::AddWindow(NewWindow { parent: Some(w(1)), modal: true, ..sized(2, 500., 100.) }));
+    desktop.apply(Command::AddWindow(NewWindow { parent: Some(w(2)), modal: true, ..sized(3, 100., 400.) }));
+    desktop.apply(Command::AddWindow(sized(4, 600., 400.)));
+    assert_eq!((desktop.whole_of(w(3)), desktop.whole_of(w(4))), (w(1), w(4)));
+    assert_eq!(desktop.extent(w(1)).unwrap().size(), Size::new(500., 400.));
+
+    let placement = desktop.placement(o(1), View::Windows).windows;
+    let [first, wide, tall, other] =
+        [1, 2, 3, 4].map(|raw| placement.iter().find(|(id, _)| *id == w(raw)).unwrap().1);
+    let scale = first.width / 300.;
+    for (rect, size) in [(wide, (500., 100.)), (tall, (100., 400.))] {
+        assert!((rect.width - size.0 * scale).abs() < 1e-6 && (rect.height - size.1 * scale).abs() < 1e-6);
+        let (a, b) = (rect.center(), first.center());
+        assert!((a.x - b.x).abs() < 1e-6 && (a.y - b.y).abs() < 1e-6, "{rect:?} in the middle of {first:?}");
+        let apart = rect.x + rect.width <= other.x || other.x + other.width <= rect.x;
+        assert!(apart, "{rect:?} {other:?}");
+    }
+
+    // On its own it has a preview too.
+    desktop.apply(Command::SetRules(Rules { detached: true, ..Rules::default() }));
+    assert_eq!((desktop.whole_of(w(3)), desktop.extent(w(1)).unwrap().size()), (w(3), Size::new(300., 200.)));
+}
+
+#[test]
 fn a_window_in_the_hand_stays_the_last_used_when_one_opens_where_it_came_from() {
     let mut desktop = desktop(1, Rules::default());
     open(&mut desktop, 1);

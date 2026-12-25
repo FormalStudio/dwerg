@@ -206,8 +206,8 @@ pub enum Change {
     Workspace(WorkspaceId),
     /// A workspace is gone.
     WorkspaceRemoved(WorkspaceId),
-    /// A window is new, or its state, workspace, parent, limits, [`Desktop::tiled`] or [`Desktop::tile`] are different, and
-    /// maybe its place.
+    /// A window is new, or its state, workspace, parent, limits, [`Desktop::tiled`], [`Desktop::tile`] or
+    /// [`Desktop::attached_to`] are different, and maybe its place.
     Window(WindowId),
     /// Nothing but a window's place or size is different, as with every step of a drag.
     Place(WindowId),
@@ -482,7 +482,19 @@ impl Desktop {
     pub fn attached_to(&self, id: WindowId) -> Option<WindowId> {
         let dialog = self.windows.get(&id).filter(|dialog| dialog.modal && !self.rules.detached)?;
         let parent = self.windows.get(&dialog.parent?)?;
-        (parent.workspace == dialog.workspace).then_some(parent.id)
+        (parent.listed && parent.workspace == dialog.workspace).then_some(parent.id)
+    }
+
+    /// The window that one is a part of: itself, or for a dialog the window that it and all between them are attached to.
+    pub fn whole_of(&self, id: WindowId) -> WindowId {
+        std::iter::successors(Some(id), |id| self.attached_to(*id)).last().unwrap_or(id)
+    }
+
+    /// What a window covers with the dialogs that are attached to it, wherever those reach out of it.
+    pub fn extent(&self, id: WindowId) -> Option<Rect> {
+        let own = self.windows.get(&id)?.rect;
+        let dialogs = self.windows.keys().filter(|other| self.whole_of(**other) == id && self.is_shown(**other));
+        Some(dialogs.filter_map(|dialog| self.windows.get(dialog)).fold(own, |all, dialog| all.around(dialog.rect)))
     }
 
     /// The dialog that has to be answered before a window can be used, or the window.
@@ -603,7 +615,7 @@ impl Desktop {
             }
         }
         for (id, window) in &self.windows {
-            let told = |desktop: &Self| (desktop.tiled(*id), desktop.tile(*id));
+            let told = |desktop: &Self| (desktop.tiled(*id), desktop.tile(*id), desktop.attached_to(*id));
             match before.windows.get(id).filter(|old| old.is_like(window) && told(self) == told(before)) {
                 Some(old) if old == window => {}
                 Some(_) => changes.push(Change::Place(*id)),

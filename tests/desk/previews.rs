@@ -211,3 +211,21 @@ fn a_window_has_the_icon_and_the_name_of_its_app_also_when_the_dash_has_not() {
     assert!(dash != shorter, "the dash has one app less");
     assert!(with == without, "and the window is as it was");
 }
+
+#[test]
+fn an_attached_dialog_wears_nothing_and_is_closed_with_its_window() {
+    let stage = one("Shopping");
+    let dialog = stage.app.borrow_mut().modal_dialog(&stage.windows[0], (200, 120), 0xff20_a040);
+    stage.app.borrow_mut().sync();
+    stage.settle();
+    stage.overview(1);
+    let [[x, y, width, _], [left, top, wide, high]] = stage.previews()[..] else { panic!("two windows") };
+    let green = |x: i64, y: i64| stage.desk.capture(1).at(x as u32, y as u32) == [0x20, 0xa0, 0x40, 255];
+    assert!(green(left + wide / 2, top + high - 5), "it has no icon");
+    assert!(!green(left + wide / 2, top + high + 5));
+    hover(&stage, (left + 10) as f64, (top + 10) as f64);
+    hover(&stage, (x + width - 5) as f64, (y - 5) as f64);
+    stage.click(LEFT);
+    stage.app.borrow_mut().sync();
+    assert_eq!(stage.app.borrow().heard.closing, [dialog.toplevel, stage.windows[0].toplevel.clone()]);
+}

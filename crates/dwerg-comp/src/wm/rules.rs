@@ -27,7 +27,6 @@ impl State {
         rules.uncentred = !self.settings.windows.centre_new;
         rules.detached = !self.settings.windows.attach_dialogs;
         self.apply(Command::SetRules(rules));
-        self.dim_behind_dialogs();
     }
 
     /// Has a new window as the rules of the user want it. Of two that say something else the last one counts.

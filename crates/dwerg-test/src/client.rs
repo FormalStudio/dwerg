@@ -49,10 +49,13 @@ use wayland_protocols::{
         },
         viewporter::client::{wp_viewport::WpViewport, wp_viewporter::WpViewporter},
     },
-    xdg::shell::client::{
-        xdg_surface::{self, XdgSurface},
-        xdg_toplevel::{self, XdgToplevel},
-        xdg_wm_base::{self, XdgWmBase},
+    xdg::{
+        dialog::v1::client::{xdg_dialog_v1::XdgDialogV1, xdg_wm_dialog_v1::XdgWmDialogV1},
+        shell::client::{
+            xdg_surface::{self, XdgSurface},
+            xdg_toplevel::{self, XdgToplevel},
+            xdg_wm_base::{self, XdgWmBase},
+        },
     },
 };
 
@@ -79,6 +82,7 @@ pub struct ScriptedClient {
     wm: XdgWmBase,
     dmabuf: Option<ZwpLinuxDmabufV1>,
     viewporter: WpViewporter,
+    dialogs: Option<XdgWmDialogV1>,
 }
 
 /// What the compositor said to a [`ScriptedClient`], in order.
@@ -163,6 +167,7 @@ impl ScriptedClient {
             wm: registry.bind(one("xdg_wm_base").0, 3, &handle, ()),
             dmabuf: named("zwp_linux_dmabuf_v1").first().map(|(name, _)| registry.bind(*name, 3, &handle, ())),
             viewporter: registry.bind(one("wp_viewporter").0, 1, &handle, ()),
+            dialogs: named("xdg_wm_dialog_v1").first().map(|(name, _)| registry.bind(*name, 1, &handle, ())),
             outputs: named("wl_output").iter().map(|o| registry.bind(o.0, 4, &handle, ())).collect(),
             shell: named("dwerg_shell_v1").first().map(|(name, version)| registry.bind(*name, *version, &handle, ())),
             connection,
@@ -234,11 +239,32 @@ impl ScriptedClient {
 
     /// Opens a window of one colour.
     pub fn window(&mut self, app_id: &str, size: (i32, i32), color: u32) -> Window {
+        self.window_that(app_id, size, color, |_, _| {})
+    }
+
+    /// Opens a dialog of one colour that has to be answered before its window can be used.
+    pub fn modal_dialog(&mut self, of: &Window, size: (i32, i32), color: u32) -> Window {
+        self.window_that("", size, color, |client, toplevel| {
+            toplevel.set_parent(Some(&of.toplevel));
+            let dialogs = client.dialogs.as_ref().expect("no xdg_wm_dialog_v1");
+            dialogs.get_xdg_dialog(toplevel, &client.handle, ()).set_modal();
+        })
+    }
+
+    /// One that says more of itself before it has a size.
+    fn window_that(
+        &mut self,
+        app_id: &str,
+        size: (i32, i32),
+        color: u32,
+        says: impl FnOnce(&Self, &XdgToplevel),
+    ) -> Window {
         let surface = self.compositor.create_surface(&self.handle, ());
         let xdg = self.wm.get_xdg_surface(&surface, &self.handle, ());
         let toplevel = xdg.get_toplevel(&self.handle, ());
         toplevel.set_app_id(app_id.into());
         toplevel.set_title(app_id.into());
+        says(self, &toplevel);
         surface.commit();
         self.sync();
         let serial = self.heard.windows.iter().rev().find(|(window, _)| *window == xdg).expect("no configure").1;
@@ -467,6 +493,8 @@ delegate_noop!(Heard: WlShmPool);
 delegate_noop!(Heard: WlRegion);
 delegate_noop!(Heard: ZwpPointerGesturesV1);
 delegate_noop!(Heard: WpViewporter);
+delegate_noop!(Heard: XdgWmDialogV1);
+delegate_noop!(Heard: ignore XdgDialogV1);
 delegate_noop!(Heard: WpViewport);
 delegate_noop!(Heard: ignore ZwpLinuxDmabufV1);
 delegate_noop!(Heard: ignore ZwpLinuxBufferParamsV1);
