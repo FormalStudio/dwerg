@@ -1,7 +1,7 @@
 //! `dwerg --backend nested`, as a window of the compositor under test.
 
 use std::{
-    io::Write,
+    io::{Read, Write},
     os::unix::net::UnixStream,
     process::{Child, Command, Stdio},
     time::{Duration, Instant},
@@ -36,11 +36,18 @@ impl Nested {
         nested
     }
 
-    /// Starts one that nobody is the parent of, as what is started in tmux descends from no terminal. It ends with the desk.
-    pub fn start_apart(desk: &Desk) {
+    /// Starts one right after something else, that nobody is the parent of, as what is started in tmux descends from no
+    /// terminal. It ends with the desk.
+    pub fn start_apart(desk: &Desk, after: impl FnOnce()) {
         let mut command = Command::new("sh");
-        command.args(["-c", "\"$0\" \"$@\" &"]).arg(program("dwerg")).args(Self::ARGUMENTS).stdin(Stdio::null());
-        assert!(Self::on(desk, &mut command).wait().unwrap().success());
+        command.args(["-c", "echo; read _; \"$0\" \"$@\" </dev/null >/dev/null &"]);
+        command.arg(program("dwerg")).args(Self::ARGUMENTS).stdin(Stdio::piped()).stdout(Stdio::piped());
+        let mut shell = Self::on(desk, &mut command);
+        // It runs already, or a busy machine could take long to start it.
+        shell.stdout.take().unwrap().read_exact(&mut [0]).unwrap();
+        after();
+        shell.stdin.take().unwrap().write_all(b"\n").unwrap();
+        assert!(shell.wait().unwrap().success());
         Self::opens(desk);
     }
 

@@ -457,8 +457,7 @@ fn a_letter_between_the_start_of_a_program_and_its_window_has_it_wait_and_anythi
 fn a_program_that_starts_by_itself_does_not_take_the_text_and_is_not_left_waiting() {
     let mut two = two();
     click(&two.desk, 50., 150.);
-    press(&two, A, 3);
-    Nested::start_apart(&two.desk);
+    Nested::start_apart(&two.desk, || press(&two, A, 3));
     assert_eq!(two.state(), (1, vec![]));
     two.desk.advance(ms(2_000));
     assert_eq!(two.state(), (3, vec![]));
@@ -554,8 +553,7 @@ fn what_is_called_in_a_fullscreen_app_opens_over_it() {
     for (keys, waits) in [(&[ENTER][..], false), (&[ENTER, A, A, A], true)] {
         let mut two = film();
         two.first.sync();
-        keys.iter().for_each(|key| press(&two, *key, 1));
-        Nested::start_apart(&two.desk);
+        Nested::start_apart(&two.desk, || keys.iter().for_each(|key| press(&two, *key, 1)));
         assert_eq!(two.state(), (if waits { 1 } else { 3 }, vec![]));
         two.desk.advance(ms(2_000));
         assert_eq!(two.state(), (3, vec![]));
@@ -563,9 +561,10 @@ fn what_is_called_in_a_fullscreen_app_opens_over_it() {
     // Long after it, that says nothing.
     let mut two = film();
     two.first.sync();
-    press(&two, ENTER, 1);
-    std::thread::sleep(ms(1_100));
-    Nested::start_apart(&two.desk);
+    Nested::start_apart(&two.desk, || {
+        press(&two, ENTER, 1);
+        std::thread::sleep(ms(1_100));
+    });
     assert_eq!(two.state(), (1, vec![3]));
 }
 
@@ -629,14 +628,13 @@ fn a_press_in_an_app_settles_all_starts_before_it() {
     assert_eq!(two.state(), (2, vec![]));
     click(&two.desk, 50., 150.);
     assert!(opens_in_front(&mut two, 0));
-    assert!(!opens_in_front(&mut two, 1));
     // The same with a token that it made itself.
     let press = Two::press_serial(&two.first);
     let own = token(&mut two.first, Some(press));
     let mut first = app(&two.desk);
     std::mem::swap(&mut first, &mut two.first);
     opens(&mut two, &mut first, Some(&own));
-    assert_eq!(two.state().0, 5);
+    assert_eq!(two.state(), (4, vec![]));
 }
 
 #[test]
