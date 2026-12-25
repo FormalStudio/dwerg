@@ -21,6 +21,7 @@
 
 mod arrangement;
 mod desktop;
+mod drop;
 mod dwindle;
 mod free;
 mod geometry;

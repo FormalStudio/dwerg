@@ -15,6 +15,8 @@ use crate::{Picture, blur::half, element::copy, tools::Tools};
 
 /// A window at a 64th of its size is a dot, so smaller ones are never looked at.
 const LEVELS: u32 = 6;
+/// In texels of the coarser mipmap.
+const REACH: f64 = 2.;
 
 #[derive(Debug)]
 pub(crate) struct Small {
@@ -87,13 +89,15 @@ pub(crate) fn is_for(texels: f64) -> bool {
 }
 
 /// How many texels of the picture the filter takes one of them beyond its place then, along each axis of the texture. It is
-/// in one texel of the coarser of the two mipmaps that are mixed, which goes on to half of the next one.
+/// in one texel of the coarser of the two mipmaps that are mixed, which goes on to half of the next one. Half a texel more is
+/// for sides that are odd, of which a mipmap has no whole half, and for how a driver rounds and makes mipmaps.
 pub(crate) fn reach(size: (f64, f64), texels: f64) -> (f64, f64) {
     let first = (half(size.0 as i32), half(size.1 as i32));
-    // Drivers do not work out the level to the last bit.
-    let level = ((texels / 2.).log2() + 0.01).ceil().clamp(0., f64::from(levels(first) - 1)) as u32;
+    // An odd side is more than halved into the first one, and drivers do not work out the level to the last bit.
+    let texels = texels * (f64::from(first.0) / size.0).max(f64::from(first.1) / size.1);
+    let level = (texels.log2() + 0.01).ceil().clamp(0., f64::from(levels(first) - 1)) as u32;
     let side = |whole: f64, first: i32| whole / f64::from((first >> level).max(1));
-    (1.5 * side(size.0, first.0), 1.5 * side(size.1, first.1))
+    (REACH * side(size.0, first.0), REACH * side(size.1, first.1))
 }
 
 fn mipmaps(gles: &mut GlesRenderer, of: &GlesTexture) -> Result<(), GlesError> {
@@ -126,4 +130,94 @@ fn empty(gles: &mut GlesRenderer, size: (i32, i32)) -> Result<GlesTexture, GlesE
     })?;
     // SAFETY: it was made just now, in this context, with this format and size.
     Ok(unsafe { GlesTexture::from_raw(gles, Some(ffi::RGBA8), false, texture, size.into()) })
+}
+
+#[cfg(test)]
+mod tests {
+    use dwerg_scene::{Color, Content, ContentId, Node, OutputId, Rect, Scene, Snap};
+    use smithay::{
+        backend::{allocator::Fourcc, renderer::ImportMem as _},
+        utils::{Rectangle, Transform},
+    };
+
+    use super::*;
+    use crate::Renderer;
+
+    /// Shows a picture of some size, black but for a white rectangle, and returns the pixels of the output.
+    fn draw(
+        renderer: &mut Renderer,
+        size: (i32, i32),
+        shown: Rect,
+        white: Rectangle<i32, smithay::utils::Buffer>,
+    ) -> crate::Image {
+        let inside = |i: i32| white.contains((i % size.0, i / size.0));
+        let pixels: Vec<u8> =
+            (0..size.0 * size.1).flat_map(|i| if inside(i) { [255; 4] } else { [0, 0, 0, 255] }).collect();
+        let picture = Picture {
+            texture: renderer.gles().import_memory(&pixels, Fourcc::Argb8888, size.into(), false).unwrap(),
+            size: size.into(),
+            transform: Transform::Normal,
+            opaque: Vec::new(),
+            buffer: None,
+            memory: None,
+            blank: false,
+        };
+        let id = ContentId(1);
+        renderer.set_picture(id, picture);
+        let (mut scene, output) = (Scene::new(), OutputId::new(1).unwrap());
+        let whole = ((shown.x + shown.width).ceil() as i32 + 2, (shown.y + shown.height).ceil() as i32 + 2);
+        let root = scene.set_output(output, whole, 1., Color::default());
+        let source = Rect::new(0., 0., f64::from(size.0), f64::from(size.1));
+        let content = Content::Picture { id, source: source.into() };
+        scene.insert(root, Node { snap: Snap::Off, ..Node::new(shown, content) }).unwrap();
+        let mut target = renderer.offscreen(whole).unwrap();
+        renderer.draw(&scene.sample(output, Time::ZERO).unwrap(), &mut target).unwrap();
+        renderer.read(&mut target).unwrap()
+    }
+
+    #[test]
+    fn a_change_is_seen_no_further_than_it_is_said_to_reach() {
+        let mut renderer = Renderer::software().unwrap();
+        // For each size how far, of what is said, and where.
+        let mut all = Vec::new();
+        for size in [(21, 37), (75, 75), (75, 128), (128, 75), (131, 90), (255, 301), (601, 77), (320, 256)] {
+            let mut most = (0., String::new());
+            for texels in [2.1, 2.6, 3.3, 3.99, 4.01, 5.7, 7.97, 8.2, 11., 15.9, 16.3, 23., 31.7, 40.] {
+                for of_height in [texels, 1.3] {
+                    let (width, height) = (f64::from(size.0) / texels, f64::from(size.1) / of_height);
+                    if width < 2. || height < 2. {
+                        continue;
+                    }
+                    let shown = Rect::new(3.3, 2.6, width, height);
+                    let before = draw(&mut renderer, size, shown, Rectangle::default());
+                    let reach = reach((size.0.into(), size.1.into()), texels);
+                    for part in (1..=12).map(|part| f64::from(part) / 13.) {
+                        let along = |side: i32, more: i32| {
+                            let from = (f64::from(side) * part) as i32 + more;
+                            (from, (texels * (1. + 2. * part)).ceil().min(f64::from(side - from)) as i32)
+                        };
+                        let ((x, w), (y, h)) = (along(size.0, 0), along(size.1, 1));
+                        let after = draw(&mut renderer, size, shown, Rectangle::new((x, y).into(), (w, h).into()));
+                        let pixels = before.pixels.as_chunks::<4>().0.iter().zip(after.pixels.as_chunks::<4>().0);
+                        for (i, _) in pixels.enumerate().filter(|(_, (before, after))| before != after) {
+                            let i = i as u32;
+                            let u = (f64::from(i % before.width) + 0.5 - shown.x) * texels;
+                            let v = (f64::from(i / before.width) + 0.5 - shown.y) * of_height;
+                            let beside = |at: f64, from: i32, length: i32| {
+                                (f64::from(from) - at).max(at - f64::from(from + length)).max(0.)
+                            };
+                            let share = (beside(u, x, w) / reach.0).max(beside(v, y, h) / reach.1);
+                            if share > most.0 {
+                                let what =
+                                    format!("{size:?} at {texels} and {of_height}, {w}x{h} at {x},{y}: {u}, {v}");
+                                most = (share, what);
+                            }
+                        }
+                    }
+                }
+            }
+            all.push(most);
+        }
+        assert!(all.iter().all(|(share, _)| (0.5..=1.).contains(share)), "{all:#?}");
+    }
 }

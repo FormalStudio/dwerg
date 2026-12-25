@@ -1,5 +1,9 @@
 //! What the user does with windows.
 
+mod acts;
+mod by_key;
+mod effects;
+mod games;
 mod hands;
 
 use std::{collections::BTreeSet, time::Duration};
@@ -276,6 +280,18 @@ fn a_mark_grows_where_the_window_goes_and_goes_with_the_hand() {
 }
 
 #[test]
+fn with_reduced_motion_a_mark_is_there_in_its_whole_size() {
+    let desk = Desk::start(&["1280x800"]);
+    desk.control(&Command::Settings { toml: "motion.reduced = true".into() });
+    let mut app = app(&desk);
+    let window = window_at(&desk, &mut app, "app", (400., 300.), (300, 200), GREEN);
+    grab(&desk, &mut app, &window, 450., 320.);
+    pointer(&desk, 40., 400.);
+    desk.advance(ms(250));
+    assert_eq!(marked(&desk), [0, 0, 640, 800]);
+}
+
+#[test]
 fn the_upper_edge_makes_the_whole_and_after_a_while_the_upper_half() {
     let desk = Desk::start(&["1280x800"]);
     let mut app = app(&desk);
@@ -458,6 +474,13 @@ fn a_window_across_two_displays_is_seen_and_used_on_both() {
     desk.frame();
     assert_eq!(desk.capture(2).at(50, 450)[..3], [0x35, 0x84, 0xe4]);
     drop(above);
+    // In the overview it is with the windows of its own.
+    desk.control(&Command::Overview { view: 1 });
+    desk.advance(ms(1000));
+    assert_eq!(part(&desk, 2), None);
+    desk.control(&Command::Overview { view: 0 });
+    desk.advance(ms(1000));
+    assert!(part(&desk, 2).is_some());
     // Fullscreen it is on its own.
     window.toplevel.set_fullscreen(None);
     app.sync();

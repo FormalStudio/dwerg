@@ -215,7 +215,7 @@ fn an_overlay_finds_the_game_and_follows_it_to_another_output() {
     assert_eq!(on(&discord), 0);
     let first = bare(&discord, Some(&discord.outputs[0]), Layer::Overlay);
     show(&mut discord, &first, (100, 100), GREEN);
-    desk.frame();
+    desk.advance(Duration::from_millis(200));
     assert_eq!(desk.capture(1).at(320, 240), rgba(GREEN));
 
     place(&mut playing, 1, (800, 600));

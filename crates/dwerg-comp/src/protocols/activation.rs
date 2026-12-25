@@ -87,11 +87,10 @@ impl State {
     /// Whether the user is using a client: it has the keyboard, or was pressed on last and the serial it gives is of that.
     fn is_in_use(&self, client: &ClientId, serial: Option<Serial>) -> bool {
         let focus = self.keyboard_focus().and_then(|surface| surface.client());
-        let pressed = self.pressed().filter(|pressed| pressed.clients.contains(client));
         // The shell can give any window the focus, so its word is enough.
         self.is_shell(client)
             || focus.is_some_and(|focus| focus.id() == *client)
-            || pressed.zip(serial).is_some_and(|(pressed, serial)| serial.is_no_older_than(&pressed.first))
+            || serial.is_some_and(|serial| self.was_pressed_on(client, serial))
     }
 
     /// A token for a program that a key starts.
@@ -145,6 +144,15 @@ impl XdgActivationHandler for State {
                 self.apply_for_an_app(Command::ActivateWindow(window));
             }
         } else {
+            self.ask_for_attention(window);
+        }
+    }
+
+    /// One that was used already, or was made too long ago. For a window that opens it says nothing: a terminal can hand
+    /// down the one that it was started with.
+    fn request_activation_unknown_token(&mut self, _: XdgActivationToken, surface: WlSurface) {
+        let open = self.xdg.window(&surface).filter(|window| self.desktop.layout().window(*window).is_some());
+        if let Some(window) = open {
             self.ask_for_attention(window);
         }
     }
