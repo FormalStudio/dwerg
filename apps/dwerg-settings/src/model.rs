@@ -18,6 +18,8 @@ use crate::{
     Output,
     appearance::is_wallpaper,
     outputs,
+    reader::{self, End, Hint, Order, Orders, Reader, Step},
+    ridges::before_the_last,
     writer::{Arranged, Asked, TIME, Writer},
 };
 
@@ -50,6 +52,62 @@ pub enum News {
     Arranged(Option<String>),
     /// Displays wait for somebody to say that they can be seen, or have gone back.
     Asks(Option<Asked>),
+    /// This is the reader of fingerprints, if there is one.
+    Reader(Option<Reader>),
+    /// What the reader says to the finger that is added with this number.
+    Adding(u64, Step),
+    /// A finger is no longer in the reader, or is for this reason.
+    Removed(String, Option<End>),
+}
+
+/// A finger that is being added.
+#[derive(Clone, Debug, Default)]
+pub struct Adding {
+    number: u64,
+    /// Its name.
+    pub finger: String,
+    /// Whether the reader waits for it.
+    pub has_begun: bool,
+    /// How often it is to be seen, if the reader knows that.
+    pub touches: Option<u32>,
+    /// How often it was seen.
+    pub seen: u32,
+    /// What helps after the last touch, if that was no good.
+    pub hint: Option<Hint>,
+    /// Whether the reader looks at a finger.
+    pub is_reading: bool,
+    /// Whether it has seen the finger that is still there.
+    pub is_to_lift: bool,
+    /// How it ended.
+    pub end: Option<End>,
+    is_touched: bool,
+}
+
+impl Adding {
+    fn hear(&mut self, step: Step) {
+        match step {
+            Step::Begins(touches) => (self.has_begun, self.touches) = (true, touches),
+            Step::Touched(is_there) => {
+                (self.is_touched, self.is_reading) = (is_there, is_there);
+                self.is_to_lift &= is_there;
+            }
+            Step::Seen => {
+                self.seen += 1;
+                (self.hint, self.is_reading, self.is_to_lift) = (None, false, self.is_touched);
+            }
+            Step::Missed(hint) => (self.hint, self.is_reading, self.is_to_lift) = (Some(hint), false, false),
+            Step::Ended(end) => (self.end, self.is_reading) = (Some(end), false),
+        }
+    }
+
+    /// How much of it is done. It is all only once it is saved.
+    pub fn share(&self) -> f32 {
+        match self.touches {
+            _ if self.end == Some(End::Added) => 1.,
+            Some(touches) => self.seen.min(touches - 1) as f32 / touches as f32,
+            None => (1. - 0.5_f32.powi(self.seen.min(32) as i32)) * before_the_last(),
+        }
+    }
 }
 
 /// A change made here that the settings do not have yet.
@@ -89,6 +147,12 @@ pub struct Model {
     asks: Option<Asked>,
     /// The last question that was answered.
     answered: u64,
+    reader: Option<Reader>,
+    adding: Option<Adding>,
+    /// The finger that is being removed.
+    removing: Option<String>,
+    not_removed: Option<(String, End)>,
+    fingers: Option<Orders>,
     writer: Arc<Writer>,
     _watch: Option<Watch>,
 }
@@ -126,6 +190,11 @@ impl Model {
             not_arranged: None,
             asks: None,
             answered: 0,
+            reader: None,
+            adding: None,
+            removing: None,
+            not_removed: None,
+            fingers: None,
             writer,
             _watch: watch,
         };
@@ -183,6 +252,16 @@ impl Model {
                 }
                 self.asks = asked.filter(|asked| asked.id > self.answered);
             }
+            News::Reader(reader) => self.reader = reader,
+            News::Adding(number, step) => {
+                let Some(adding) = self.adding.as_mut().filter(|adding| adding.number == number) else { return };
+                adding.hear(step);
+            }
+            News::Removed(finger, error) => {
+                self.removing = None;
+                // Somebody who gives no password knows why it is still there.
+                self.not_removed = error.filter(|error| *error != End::Refused).map(|error| (finger, error));
+            }
         }
         cx.notify();
     }
@@ -195,6 +274,69 @@ impl Model {
     /// The displays that are connected.
     pub fn outputs(&self) -> &[Output] {
         &self.outputs
+    }
+
+    /// Hears of the reader of fingerprints from now on.
+    pub fn follow_reader(&mut self) {
+        self.fingers = Some(reader::follow(self.writer.news()));
+    }
+
+    /// Looks whether the reader and its fingers are still the same.
+    pub fn look_for_reader(&self) {
+        // The thread looks by itself after it has added one.
+        if self.adding.is_none() {
+            self.order(Order::Look);
+        }
+    }
+
+    fn order(&self, order: Order) {
+        if let Some(fingers) = &self.fingers {
+            fingers.send(order);
+        }
+    }
+
+    /// The reader of fingerprints, if there is one.
+    pub fn reader(&self) -> Option<&Reader> {
+        self.reader.as_ref()
+    }
+
+    /// The finger that is being added.
+    pub fn adding(&self) -> Option<&Adding> {
+        self.adding.as_ref()
+    }
+
+    /// Adds a finger, from the start.
+    pub fn add_finger(&mut self, finger: &str, cx: &mut Context<Self>) {
+        self.last += 1;
+        self.not_removed = None;
+        self.adding = Some(Adding { number: self.last, finger: finger.to_owned(), ..Adding::default() });
+        self.order(Order::Add(self.last, finger.to_owned()));
+        cx.notify();
+    }
+
+    /// Adds it no longer.
+    pub fn stop_adding(&mut self, cx: &mut Context<Self>) {
+        if self.adding.take().is_some() {
+            self.order(Order::Stop);
+            cx.notify();
+        }
+    }
+
+    /// Removes a finger.
+    pub fn remove_finger(&mut self, finger: &str, cx: &mut Context<Self>) {
+        (self.removing, self.not_removed) = (Some(finger.to_owned()), None);
+        self.order(Order::Remove(finger.to_owned()));
+        cx.notify();
+    }
+
+    /// Whether a finger is being removed.
+    pub fn is_removing(&self, finger: &str) -> bool {
+        self.removing.as_deref() == Some(finger)
+    }
+
+    /// The last finger that was to be removed and is still there, and why.
+    pub fn not_removed(&self) -> Option<&(String, End)> {
+        self.not_removed.as_ref()
     }
 
     fn monitors(&self) -> Vec<Monitor> {

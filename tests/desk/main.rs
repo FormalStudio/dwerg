@@ -43,6 +43,8 @@ mod dash;
 mod displays;
 mod drag;
 mod emoji;
+#[path = "../../apps/dwerg-settings/tests/fprintd/mod.rs"]
+mod fprintd;
 mod frame_ring;
 mod frames;
 mod guests;
