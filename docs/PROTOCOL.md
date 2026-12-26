@@ -50,8 +50,9 @@ item of the panel closes the popup and opens that item's. All others let the res
 * The overview, the lock and a removed output close popups with the reason `desktop`.
 * Input reaches a surface from `opened` on. From `closed` on it gets none.
 * **A panel is made for every output,** and hidden with its items where `bar.displays` has no bar. It hears `visibility` hidden then and draws
-  nothing. When it is to come, because another output is the primary one or may soon be, it hears shown and `update`. It comes with the commit
-  that `ready` announces, in the frame in which the other one goes, and after 100 ms with its last picture.
+  nothing. When it is to come, because another output is the primary one or may soon be, it hears shown and `update`. Its items hear `update`
+  once it has answered, since it says where they are. The bar comes when all have answered with the commit that `ready` announces, in the
+  frame in which the other one goes, and after 100 ms with its last picture.
 * **A dialog that goes without an answer** goes with `withdraw`. The user may be in the middle of a password, so the next keys go to nobody
   until none came for half a second, and for two seconds at most. A dialog whose process ends does the same.
 

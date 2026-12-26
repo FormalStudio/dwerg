@@ -119,9 +119,7 @@ pub(super) fn open(
     };
     let heard = hint.downgrade();
     let listener = move |event, cx: &mut App| {
-        if event == SurfaceEvent::Arrived(ROLL) {
-            heard.update(cx, Hint::arrived).ok();
-        }
+        heard.update(cx, |hint, cx| hint.hear(event, cx)).ok();
     };
     let view = hint.clone();
     let surface = open_surface(cx, options, listener, move |window, cx| {
@@ -178,6 +176,17 @@ impl Hint {
             cx.notify();
         }
         self.roll(cx);
+    }
+
+    fn hear(&mut self, event: SurfaceEvent, cx: &mut Context<Self>) {
+        match event {
+            SurfaceEvent::Arrived(ROLL) => self.arrived(cx),
+            SurfaceEvent::Update(serial) => {
+                self.surface.iter().for_each(|surface| surface.ready(serial));
+                cx.notify();
+            }
+            _ => {}
+        }
     }
 
     /// How far round the title is.

@@ -268,3 +268,54 @@ fn a_hidden_panel_gets_nothing_and_comes_with_the_picture_it_was_asked_for() {
     desk.advance(ms(30));
     assert_eq!(bars(), [Some(GREEN), None], "nobody waits for ever");
 }
+
+/// The items of a bar are waited for in the time that its panel has, and one that is silent does not take more.
+#[test]
+fn an_item_that_never_answers_makes_a_bar_no_later() {
+    let desk = Desk::start(&["640x480"; 2]);
+    let primary = |display| format!("{DARK}[[display]]\nmodel = 'Headless {display}'\nprimary = true");
+    desk.control(&Command::Settings { toml: primary(1) });
+    let mut shell = shell(&desk);
+    let panels = [0, 1].map(|output| {
+        let panel = shell.part(Role::Panel, "", Some(output), (0, 32));
+        shell.fill(&panel, (640, 32), GREEN);
+        panel
+    });
+    let item = shell.part(Role::BarItem, "now-playing", Some(1), (40, 20));
+    item.role.set_anchor(&panels[1].role, 100., 0., 40., 32.);
+    shell.fill(&item, (40, 20), BLUE);
+    shell.sync();
+    desk.advance(ms(500));
+    let bars = || [1, 2].map(|display| desk.capture(display).at(320, 10) == rgba(GREEN));
+    assert_eq!(bars(), [true, false]);
+    let asked = |told: Option<&str>| -> Option<u32> {
+        told?.chars().filter(char::is_ascii_digit).collect::<String>().parse().ok()
+    };
+
+    for answers in [true, false] {
+        let before = asked(shell.last(&item.role, "Update"));
+        desk.control(&Command::Settings { toml: primary(2) });
+        desk.advance(ms(40));
+        shell.sync();
+        assert_eq!(asked(shell.last(&item.role, "Update")), before, "its panel says first where it is");
+        panels[1].role.ready(asked(shell.last(&panels[1].role, "Update")).unwrap());
+        shell.fill(&panels[1], (640, 32), GREEN);
+        shell.sync();
+        let serial = asked(shell.last(&item.role, "Update"));
+        assert_ne!(serial, before);
+        desk.advance(ms(40));
+        assert_eq!(bars(), [true, false], "the item is waited for");
+        if answers {
+            item.role.ready(serial.unwrap());
+            shell.fill(&item, (40, 20), BLUE);
+            desk.frame();
+        } else {
+            desk.advance(ms(40));
+        }
+        assert_eq!(bars(), [false, true], "{answers}");
+        desk.control(&Command::Settings { toml: primary(1) });
+        desk.advance(ms(200));
+        shell.sync();
+        assert_eq!(bars(), [true, false]);
+    }
+}

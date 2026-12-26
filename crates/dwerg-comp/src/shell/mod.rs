@@ -320,7 +320,7 @@ impl State {
             s.targets = targets;
         }
         let answers = pending.ready.is_some() && pending.ready == s.update;
-        let is_panel = s.role == Role::Panel;
+        let is_bar = matches!(s.role, Role::Panel | Role::BarItem);
         if answers {
             s.update = None;
         }
@@ -341,8 +341,8 @@ impl State {
             self.set_open(i, true, Reason::Request);
         }
         self.open_if_ready(i);
-        if answers && is_panel {
-            self.follow_bars();
+        if answers && is_bar {
+            self.bar_answered(i);
         }
         if answers {
             self.click_was_heard(root);

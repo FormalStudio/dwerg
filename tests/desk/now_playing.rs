@@ -899,6 +899,146 @@ fn the_bars_are_as_high_as_what_is_heard() {
     assert!(end(&stage, 2) == dots, "dots without motion");
 }
 
+/// A bar that comes to another display has the song of now, and not the one of when it was there last.
+#[test]
+fn a_bar_that_changes_displays_has_the_right_title_in_its_first_frame() {
+    let band = Band::new();
+    let dark = format!("{DARK}\nappearance.wallpaper = \"#203040\"\n");
+    let outputs = &["1512x982"; 2];
+    let stage = band.open(Scene { outputs, settings: &dark, windows: &[], machine: &BARS, ..Scene::default() });
+    let primary = |display| {
+        let toml = format!("{dark}[[display]]\nmodel = 'Headless {display}'\nprimary = true\n");
+        stage.desk.control(&Command::Settings { toml });
+    };
+    let bars = || [1, 2].map(|display| stage.bar(display, 32));
+    primary(1);
+    stage.settle();
+    // Behind it the workspaces of the two displays change places, so what is there without one moves.
+    let is_there = |bar: &Image| bar.at(0, 0) == BLACK;
+    let [here, _] = bars();
+    primary(2);
+    stage.settle();
+    let [_, there] = bars();
+    primary(1);
+    stage.settle();
+
+    let mut last = [here, there];
+    // A shorter and a longer one, which begin at other places.
+    for title in ["Tide", "Harbour Lights"] {
+        // A display that is not seen gets ten frames a second, so the second of two comes too late for one of those.
+        for title in ["Pier", title] {
+            let before = bars();
+            band.change(&Track { title, ..song(band.folder()) });
+            stage.desk.until("the bar that is there has it", |_| bars() != before);
+        }
+        for (display, comes, goes) in [(2, 1, 0), (1, 0, 1)] {
+            primary(display);
+            let mut steps = (0..100).map(|_| {
+                stage.desk.advance(Duration::from_millis(1));
+                // The shell draws in real time.
+                std::thread::sleep(Duration::from_millis(15));
+                bars()
+            });
+            let first = steps.find(|bars| is_there(&bars[comes])).expect("it does not come");
+            // Each display has its own time for a frame.
+            stage.desk.frame();
+            assert!(!is_there(&bars()[goes]), "{title} on {display}: the other bar is still there");
+            stage.settle();
+            let now = bars()[comes].clone();
+            assert!(now != last[comes], "{title} on {display}: the old one stays");
+            assert!(first[comes] == now, "{title} on {display}: it was not whole when it came");
+            last[comes] = now;
+        }
+    }
+}
+
+/// Bars and covers move where the bar is, and hold still on a display without one, which has the picture of now as soon as
+/// the bar comes to it.
+#[test]
+fn nothing_moves_on_a_display_without_a_bar() {
+    let band = Band::new();
+    let folder = band.folder().join("covers");
+    keep_film(&folder);
+    let covers = format!("covers={}", folder.display());
+    let playing = Track { title: "Night Ferry", ..song(band.folder()) };
+    let paused = Track { status: "Paused", ..playing };
+    band.change(&paused);
+    let machine = [BARS[0], BARS[1], &covers];
+    let dark = format!("{DARK}\nappearance.wallpaper = \"#203040\"\n");
+    let outputs = &[SCREEN[1]; 2];
+    let stage = band.open(Scene { outputs, settings: &dark, windows: &[], machine: &machine, ..Scene::default() });
+    let primary = |display| {
+        let toml = format!("{dark}[[display]]\nmodel = 'Headless {display}'\nprimary = true\n");
+        stage.desk.control(&Command::Settings { toml });
+    };
+    primary(1);
+    stage.settle();
+    let cover = small_cover(&stage);
+    // The bar is black, and what is there without one is not.
+    let shown = |display| {
+        stage.desk.frame();
+        let image = stage.desk.capture(display);
+        (image.at(0, 0) == BLACK).then(|| number(&image, cover, 2)).flatten()
+    };
+    // The shell hears of it in its own time, and one picture may be on its way.
+    let holds = |display| {
+        let mut at = None;
+        stage.desk.until("it is paused", |_| {
+            at = shown(display);
+            at.is_some()
+                && (0..4).all(|_| {
+                    std::thread::sleep(Duration::from_millis(150));
+                    shown(display) == at
+                })
+        });
+        at
+    };
+    let drawn = |name: &str| {
+        let commits = stage.desk.report().commits;
+        [1, 2].map(|display| commits.iter().filter(|(_, of, on)| of == name && *on == display).count())
+    };
+
+    // The other display has had the bar, and with it a picture of its own.
+    primary(2);
+    band.change(&playing);
+    stage.desk.until("it moves on the second", |_| shown(2).is_some());
+    band.change(&paused);
+    let old = holds(2);
+    primary(1);
+    stage.desk.until("the bar is back on the first", |_| shown(1).is_some());
+    stage.settle();
+
+    stage.desk.control(&Command::Reset);
+    band.change(&playing);
+    let begin = std::time::Instant::now();
+    while begin.elapsed() < Duration::from_secs(3) || shown(1) == old {
+        stage.desk.frame();
+        std::thread::sleep(Duration::from_millis(15));
+    }
+    band.change(&paused);
+    let mut now = holds(1);
+    while now == old {
+        band.change(&playing);
+        stage.desk.until("it goes on", |_| shown(1) != old);
+        band.change(&paused);
+        now = holds(1);
+    }
+    let [covers, bars] = ["now-playing-cover", EAR].map(drawn);
+    println!("covers {covers:?}, bars {bars:?}");
+    assert!(covers[0] > 10 && bars[0] > 1, "they move where the bar is: {covers:?} {bars:?}");
+    budget!("2H", "hidden-display-commits", (covers[1] + bars[1]) as u32);
+
+    primary(2);
+    let mut steps = (0..100).map(|_| {
+        stage.desk.advance(Duration::from_millis(1));
+        // The shell draws in real time.
+        std::thread::sleep(Duration::from_millis(15));
+        shown(2)
+    });
+    let first = steps.find(Option::is_some).expect("it does not come");
+    assert_eq!(first, now, "the first frame with the bar has {old:?} of before");
+}
+
 /// With the quiet before a measurement, longer than the 25 s that a call on the bus may take. The timer for that wakes a
 /// thread once more though the answer has long come.
 const ANSWERED: Duration = Duration::from_secs(16);

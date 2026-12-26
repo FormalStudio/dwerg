@@ -494,7 +494,7 @@ Where a crate of FormalShell differs from the extension, the extension wins. The
 | Moving covers, lookup | `applemusic.js` with libsoup | `fs-media:applemusic`, the same origin and the **MIT notice**. Change: key as in `cacheKey`, `normalizeName` for all scripts, the player's own album id and storefront first |
 | Moving covers, frames | `ffmpeg` to raw frames, `ffprobe` | decoded in the process, 96 or 640 |
 | Moving covers, off | no such setting | `now-playing.moving-covers`, on as here. Off, nothing is asked and no video is opened |
-| Moving cover on battery with the power saver on | moves | holds still on its frame. The bars go on. It costs the shell as much processor time as the bars |
+| Moving cover on battery with the power saver on | moves | holds still on its frame. The bars go on. It costs the shell several times the processor time of the bars |
 | Still cover | glycin and GdkPixbuf | `media/cover.rs` with `image`, on one of the shell's workers, with the same limits. PNG, JPEG and WebP |
 | Accent | `artwork.js:accentOf` | written new, step for step; test with the generated cover: `#eb663c` |
 | Name and icon of an app | `Shell.AppSystem`, `WindowTracker` | `dwerg-services`' desktop files; window class and process from the compositor |
