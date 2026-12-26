@@ -524,7 +524,7 @@ impl DesktopState {
     }
 
     /// What moves of each window that an output shows on the desktop, and where the window is on it, the furthest first.
-    pub(crate) fn in_view(&self, scene: &Scene, output: OutputId) -> Vec<(NodeId, Point)> {
+    pub(crate) fn in_view(&self, scene: &Scene, output: OutputId) -> Vec<(NodeId, Rect)> {
         let active = self.layout.active_workspace(output);
         let on = self.layout.output(output).map(|output| output.rect).unwrap_or_default();
         let screen = self.screens.get(&output);
@@ -533,7 +533,7 @@ impl DesktopState {
         let window = |node: &NodeId| {
             let (id, shown) = self.windows.iter().find(|(_, shown)| shown.node == *node)?;
             let rect = self.seen(*id).filter(|_| !shown.minimized)?.rect;
-            Some((shown.inside, Point::new(rect.x - on.x, rect.y - on.y)))
+            Some((shown.inside, Rect { x: rect.x - on.x, y: rect.y - on.y, ..rect }))
         };
         nodes.filter_map(window).collect()
     }
@@ -557,7 +557,7 @@ impl DesktopState {
         };
         let ids: Vec<_> = self.layout.workspaces(output).map(|workspace| workspace.id).collect();
         let before: Vec<_> = screen.spaces.iter().map(|space| space.id).collect();
-        let shape = (on.rect, on.work_area());
+        let shape = (on.rect, on.beside_bar());
         let new = screen.shape.is_none_or(|shape| shape.0.size() != on.rect.size());
         screen.shape = Some(shape);
 
@@ -849,7 +849,7 @@ impl DesktopState {
         }
     }
 
-    /// The wallpaper of a workspace, which shows as much of itself as the work area has.
+    /// The wallpaper of a workspace, which shows as much of itself as the overview has room for.
     fn lay_back(&self, scene: &mut Scene, space: &Space, (output, area): (Rect, Rect), plans: &[Plan]) {
         let whole = Rect::new(0., 0., output.width, output.height);
         let shown = |view: usize| {

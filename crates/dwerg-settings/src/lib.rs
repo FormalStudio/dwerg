@@ -66,9 +66,9 @@ pub use record::{
 };
 pub use search::search;
 pub use sections::{
-    Accent, Antialiasing, App, AppNotices, Appearance, Bar, BarDisplays, BarLockKeys, BarTray, Click, Clock, Dock, Fit,
-    Follow, Fonts, Hinting, Hours, Motion, NowPlaying, Overview, PICTURES, Picture, Privacy, Scheme, ScreenEdges,
-    Tiling, TilingLayout,
+    Accent, Antialiasing, App, AppNotices, Appearance, Bar, BarDisplays, BarEdge, BarHide, BarLockKeys, BarTray, Click,
+    Clock, Dock, Fit, Follow, Fonts, Hinting, Hours, Motion, NowPlaying, Overview, PICTURES, Picture, Privacy, Scheme,
+    ScreenEdges, Tiling, TilingLayout,
 };
 pub use startups::{Startup, Startups};
 pub use system::{

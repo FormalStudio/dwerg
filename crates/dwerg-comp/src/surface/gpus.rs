@@ -26,12 +26,17 @@ use crate::State;
 /// How long a picture stays on a GPU that shows it no more. A window that is carried over a border comes back in less.
 const KEEP: Duration = Duration::from_secs(10);
 
+/// How long after a client has let go of a buffer nothing here has it any more either.
+const GONE: Duration = Duration::from_secs(1);
+
 /// Pictures on GPUs that are not their own.
 #[derive(Default)]
 pub(crate) struct Guests {
     all: BTreeMap<(DeviceId, ContentId), Guest>,
     /// Whether there was a second GPU. The windows of one that is closed get to the last one later than that.
     several: bool,
+    /// The thread is about to be told that buffers are gone.
+    is_told: bool,
 }
 
 struct Guest {
@@ -177,6 +182,20 @@ impl State {
         }
         if let Some(thread) = &self.surfaces.uploads.thread {
             thread.push(Order::Clean);
+        }
+    }
+
+    /// A buffer goes, or a surface that may have the last one. The thread keeps the memory of what it copied until it looks
+    /// again, which without another picture it would not do.
+    pub(super) fn buffers_go(&mut self) {
+        if self.surfaces.guests.several && !self.surfaces.guests.is_told {
+            self.surfaces.guests.is_told = true;
+            self.after(GONE, |state| {
+                state.surfaces.guests.is_told = false;
+                if let Some(thread) = &state.surfaces.uploads.thread {
+                    thread.push(Order::Rest);
+                }
+            });
         }
     }
 

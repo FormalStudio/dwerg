@@ -23,15 +23,15 @@ fn a_display_that_comes_and_goes_takes_no_frame_from_the_one_that_stays() {
     std::thread::sleep(Duration::from_millis(500));
     let missed = Flips::missed(1, || {
         for _ in 0..10 {
-            // The compositor writes each report on the thread that draws, with all frames since the last reset.
-            seat.act(&Command::Reset);
             card.plug(1, false);
-            seat.lit(1);
+            seat.until_lit(1);
             std::thread::sleep(Duration::from_millis(50));
             card.plug(1, true);
-            seat.lit(2);
+            seat.until_lit(2);
             std::thread::sleep(Duration::from_millis(50));
         }
+        let gaps = &seat.displays()["displays"][&card.connectors()[0]]["timings"]["gaps"];
+        eprintln!("the longest times without a new picture, by the compositor's record: {gaps:#}");
     });
     painter.end();
     budget!("display", "missed-beside-a-hotplug", missed);
@@ -106,8 +106,7 @@ fn two_thousand_changes_at_any_distance_end_with_all_displays_and_take_no_frame(
                     card.plug(i + 1, true);
                     *plugged = true;
                 }
-                seat.act(&Command::Reset);
-                seat.lit(3);
+                seat.until_lit(3);
                 counts.push(card.framebuffers());
             }
         }

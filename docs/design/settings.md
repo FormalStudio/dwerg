@@ -191,6 +191,11 @@ An item is a name: `workspaces`, `live`, `clock`, `now-playing`, `tray`, `indica
 that are not named elsewhere, so a new plugin appears without a change here. An item in no list is hidden, with one exception: camera, microphone and
 screen sharing are shown while they are in use, whatever the lists say. Around a notch, `center` is divided over its two sides.
 
+With `bar.edge = "bottom"` what hangs from the bar opens upward, the dash is above it, and the bar is one piece on a display with a notch as well: the strip beside the
+notch stays free. A bar that hides takes no room from the windows and comes over them. With `"windows"` it is there until a window is where it would be, and with `"always"` only
+when it is called: by a pointer pushed against its edge, which a game in fullscreen does not hear of, and by the overview. It stays while the pointer is on it, while something hangs
+from it and while it has the keyboard. The signs of the camera and the microphone go with it.
+
 `tray` has the icons of apps in the order of their names, so that each login has them in the same places. Those over `bar.tray-max`, and those that would have no room beside the
 notch or the clock, are behind an arrow. An icon in one shade of grey takes the colour of the bar, and any other keeps its own. A click does what the app says, or opens its
 menu when the app knows no click; the right button and the menu key always open the menu. With `"off"`, or with `tray` in no list, apps are told that there is no place for icons,

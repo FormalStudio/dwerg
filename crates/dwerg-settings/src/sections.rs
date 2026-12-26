@@ -216,6 +216,15 @@ table! {
         pub displays: BarDisplays = BarDisplays::Primary => Bar / Shown: "Displays" {
             words: "top panel monitor screen all multiple",
         },
+        /// When it is out of the picture. The pointer brings it back when it is pushed against the edge, and so does the
+        /// overview.
+        pub hide: BarHide = BarHide::Never => Bar / Shown: "Hide Bar" {
+            words: "top panel autohide automatically intellihide",
+        },
+        /// The edge of the display that it is at.
+        pub edge: BarEdge = BarEdge::Top => Bar / Shown: "Bar Position" {
+            words: "top bottom panel taskbar edge",
+        },
         /// What is seen of the icons that apps have in it.
         pub tray: BarTray = BarTray::Shown => Bar / Shown: "App Icons" {
             words: "top panel tray status notifier indicator background",
@@ -369,6 +378,24 @@ choices! {
         Both = "both": "Both",
         /// Neither.
         Off = "off": "Off",
+    }
+
+    /// When the bar hides.
+    pub enum BarHide {
+        /// It is always there.
+        Never = "never": "Never",
+        /// While a window is where it would be.
+        Windows = "windows": "Under Windows",
+        /// Until it is called.
+        Always = "always": "Always",
+    }
+
+    /// The edge that the bar is at.
+    pub enum BarEdge {
+        /// Where GNOME has it.
+        Top = "top": "Top",
+        /// Under the windows.
+        Bottom = "bottom": "Bottom",
     }
 
     /// Where the icons are that apps have in the bar.
