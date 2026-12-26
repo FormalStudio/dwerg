@@ -9,6 +9,7 @@ mod games;
 mod hands;
 mod held;
 mod lift;
+mod offer;
 mod press;
 mod rules;
 mod sizes;

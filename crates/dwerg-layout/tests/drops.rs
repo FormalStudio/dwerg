@@ -6,8 +6,8 @@ mod common;
 
 use common::{Random, output, tiles::*, w};
 use dwerg_layout::{
-    Ask, Command, Desktop, Dwindle, Insets, Layout, Output, Place, Point, Rect, Rules, Scrolling, Side, Size, Spot,
-    Tiling,
+    Ask, Command, Desktop, Dwindle, Free, Insets, Layout, Output, Place, Point, Rect, Rules, Scrolling, Side, Size,
+    Spot, Tile, Tiling,
 };
 
 /// 1600 x 900 with windows 1 to `count`.
@@ -119,4 +119,26 @@ fn a_window_lands_where_it_was_said_to() {
             }
         }
     }
+}
+
+#[test]
+fn among_free_windows_only_a_tile_that_is_there_has_a_place() {
+    let mut desktop = screen(&Free, 3);
+    let on = first(&desktop);
+    let at = |desktop: &Desktop, x, y| desktop.over(w(3), on, Point::new(x, y));
+    assert_eq!(at(&desktop, 400., 450.), None);
+    put(&mut desktop, 1, Spot::Edge(Tile::Left));
+    hold(&mut desktop, 3);
+    assert_eq!(at(&desktop, 1200., 450.), None, "nobody is there");
+    let below = Place::Beside(w(1), Side::Bottom);
+    assert_eq!((at(&desktop, 400., 800.), at(&desktop, 400., 450.)), (Some(below), Some(Place::Swap(w(1)))));
+    let there = Rect::new(0., 450., 800., 450.);
+    assert_eq!(desktop.lands(w(3), on, below), Some(there));
+    put(&mut desktop, 3, Spot::At(below));
+    let rects = [1, 3].map(|raw| desktop.window(w(raw)).unwrap().rect);
+    assert_eq!(rects, [Rect::new(0., 0., 800., 450.), there]);
+    // Of two on each other it is the one in front, and never the window itself.
+    put(&mut desktop, 2, Spot::Edge(Tile::Left));
+    let on_top = |desktop: &Desktop, raw| desktop.over(w(raw), on, Point::new(400., 225.));
+    assert_eq!((on_top(&desktop, 3), on_top(&desktop, 2)), (Some(Place::Swap(w(2))), Some(Place::Swap(w(1)))));
 }

@@ -160,20 +160,23 @@ impl Node {
         match self {
             Self::Window(other) => (*other == id).then_some(place),
             Self::Hole => None,
-            Self::Split { axis, parts } => {
-                let mut from = 0.;
-                parts.iter().find_map(|(share, part)| {
-                    let at = from;
-                    from += share;
-                    let place = match axis {
-                        Axis::Horizontal => Rect { x: place.x + at * place.width, width: share * place.width, ..place },
-                        Axis::Vertical => {
-                            Rect { y: place.y + at * place.height, height: share * place.height, ..place }
-                        }
-                    };
-                    part.place(id, place)
-                })
-            }
+            Self::Split { axis, parts } => places(*axis, parts, place).find_map(|(part, place)| part.place(id, place)),
+        }
+    }
+
+    /// The open room in the smallest split round a window that has some, by the shares.
+    pub(crate) fn room_beside(&self, id: WindowId, place: Rect) -> Option<Rect> {
+        let Self::Split { axis, parts } = self else { return None };
+        let mut parts = places(*axis, parts, place);
+        let (own, within) = parts.clone().find(|(part, _)| part.contains(id))?;
+        own.room_beside(id, within).or_else(|| parts.find_map(|(part, place)| part.room(place)))
+    }
+
+    fn room(&self, place: Rect) -> Option<Rect> {
+        match self {
+            Self::Window(_) => None,
+            Self::Hole => Some(place),
+            Self::Split { axis, parts } => places(*axis, parts, place).find_map(|(part, place)| part.room(place)),
         }
     }
 
@@ -269,6 +272,20 @@ impl Node {
             Self::Split { parts, .. } => parts.iter_mut().for_each(|(_, part)| part.rename(to)),
         }
     }
+}
+
+/// The parts of a split in this place, each with its own by the shares.
+fn places(axis: Axis, parts: &Parts, place: Rect) -> impl Iterator<Item = (&Node, Rect)> + Clone {
+    let mut from = 0.;
+    parts.iter().map(move |(share, part)| {
+        let at = from;
+        from += share;
+        let place = match axis {
+            Axis::Horizontal => Rect { x: place.x + at * place.width, width: share * place.width, ..place },
+            Axis::Vertical => Rect { y: place.y + at * place.height, height: share * place.height, ..place },
+        };
+        (part, place)
+    })
 }
 
 /// A share as a plugin may have written it, as one that can be reckoned with.

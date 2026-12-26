@@ -504,6 +504,8 @@ pub struct Report {
     pub x11: Option<String>,
     /// How many nodes and how many progresses the scene has.
     pub scene: (usize, usize),
+    /// How many pictures the GPUs hold.
+    pub pictures: usize,
     /// The frames since the last reset.
     pub frames: Vec<Frame>,
     /// Where the time of the last ones went, by the number of the output, as the report of the session has it.
@@ -921,6 +923,8 @@ impl State {
 
     fn report(&mut self) -> Report {
         let first = self.backend::<Headless>().map(|headless| headless.answers.clone()).unwrap_or_default();
+        let devices = self.backend.devices().into_iter();
+        let pictures = devices.filter_map(|device| Some(self.backend.renderer(device)?.count_pictures())).sum();
         let log = self.frames.log.as_ref();
         let surface = |s: crate::shell::SurfaceInfo| Surface {
             role: s.role,
@@ -989,6 +993,7 @@ impl State {
             layouts: self.layouts_of_workspaces(),
             x11: self.x11.name(),
             scene: self.scene.size(),
+            pictures,
             frames: log.iter().flat_map(|log| &log.frames).map(Frame::from).collect(),
             commits: log.iter().flat_map(|log| &log.commits).map(|c| (c.0, c.1.clone(), c.2.raw())).collect(),
             updates: log.map_or(0, |log| log.updates),

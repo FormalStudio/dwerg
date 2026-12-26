@@ -22,11 +22,17 @@ fn side(at: Point, rect: Rect) -> Option<Side> {
 impl Desktop {
     /// The place that a point stands for while a window is in the hand, for [`Spot::At`]. Between two tiles and outside of
     /// all it is beside the nearest one, and in the room that the window left it is that: it changes places with itself.
-    /// None among free windows.
+    /// Among free windows it is only the tile that is there and in front, and none where there is no tile.
     ///
     /// This is cheap. Whether the window can have the place is what [`Desktop::lands`] says.
     pub fn over(&self, id: WindowId, on: WorkspaceId, at: Point) -> Option<Place> {
-        let laid = self.laid.get(&on).filter(|_| !self.is_free(on))?;
+        let laid = self.laid.get(&on)?;
+        if self.is_free(on) {
+            let tiles = self.windows().filter(|window| window.workspace == on && self.tile(window.id).is_some());
+            let there = tiles.filter(|window| window.id != id && window.rect.contains(at)).last()?;
+            let (other, rect) = (there.id, there.rect);
+            return Some(side(at, rect).map_or(Place::Swap(other), |side| Place::Beside(other, side)));
+        }
         let tiles = laid.places.keys().filter(|other| **other == id || self.is_laid_out(**other));
         let tiles = tiles.filter_map(|other| Some((*other, laid.place(*other)?.0)));
         let Some((other, rect)) = tiles.min_by(|(_, a), (_, b)| way(at, *a).total_cmp(&way(at, *b))) else {
@@ -42,6 +48,6 @@ impl Desktop {
     /// room that it left. None when there is no such room either, and it would float.
     pub fn lands(&self, id: WindowId, on: WorkspaceId, place: Place) -> Option<Rect> {
         let next = self.imagine(Command::Put { window: id, on, spot: Spot::At(place) });
-        next.windows.get(&id).filter(|_| next.is_laid_out(id)).map(|window| window.rect)
+        next.windows.get(&id).filter(|_| next.is_tiled(id)).map(|window| window.rect)
     }
 }

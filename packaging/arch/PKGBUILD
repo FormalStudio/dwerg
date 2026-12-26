@@ -12,7 +12,7 @@ license=(MIT)
 # libglvnd, vulkan-icd-loader and wayland. rtkit gives the compositor its priority, and
 # dconf writes GNOME's settings.
 depends=(
-    dbus dconf fontconfig freetype2 gcc-libs glibc libdisplay-info.so libglvnd libinput.so libpam.so
+    dbus dconf fontconfig freetype2 gcc-libs glibc libdisplay-info.so libglvnd libinput.so libpam.so noto-fonts-emoji
     libpipewire-0.3.so libseat.so libudev.so libwayland-server.so libxcb libxkbcommon.so libxkbcommon-x11.so mesa rtkit systemd util-linux
     vulkan-driver vulkan-icd-loader wayland xdg-desktop-portal xdg-desktop-portal-gtk xorg-xwayland
 )

@@ -38,6 +38,8 @@ pub struct Stop {
     pub rect: Bounds<Pixels>,
     /// Of its corners.
     pub radius: Pixels,
+    /// How far from its left and its right edge it goes from nothing to all of it.
+    pub fades: [Pixels; 2],
     /// 0 to 1.
     pub opacity: f32,
     /// Of a solid one.
@@ -47,12 +49,19 @@ pub struct Stop {
 impl Stop {
     /// A piece of the picture in the place it is drawn at, or a rectangle that says how large the surface is.
     pub fn picture(rect: Bounds<Pixels>) -> Self {
-        Self { source: rect.origin, rect, radius: Pixels::ZERO, opacity: 1., color: transparent_black() }
+        Self {
+            source: rect.origin,
+            rect,
+            radius: Pixels::ZERO,
+            fades: [Pixels::ZERO; 2],
+            opacity: 1.,
+            color: transparent_black(),
+        }
     }
 
     /// A rectangle of one colour.
     pub fn solid(rect: Bounds<Pixels>, radius: Pixels, color: Hsla) -> Self {
-        Self { source: Point::default(), rect, radius, opacity: 1., color }
+        Self { source: Point::default(), rect, radius, fades: [Pixels::ZERO; 2], opacity: 1., color }
     }
 
     /// The same as faint as this.
@@ -78,8 +87,9 @@ pub fn set(role: &DwergSurfaceV1, parts: &[Part]) {
             let Bounds { origin, size } = stop.rect;
             let lengths = [stop.source.x, stop.source.y, origin.x, origin.y, size.width, size.height, stop.radius];
             let [source_x, source_y, x, y, width, height, radius] = lengths.map(f64::from);
-            let opacity = f64::from(stop.opacity);
-            role.add_stop(*at, source_x, source_y, x, y, width, height, radius, 0., 0., opacity, argb(stop.color));
+            let [left, right] = stop.fades.map(f64::from);
+            let (opacity, color) = (f64::from(stop.opacity), argb(stop.color));
+            role.add_stop(*at, source_x, source_y, x, y, width, height, radius, left, right, opacity, color);
         }
     }
 }
