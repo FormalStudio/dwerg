@@ -40,6 +40,9 @@ use pipewire::{
 };
 use rustix::mm::{MapFlags, ProtFlags, mmap, munmap};
 
+/// The layout that a driver chooses and does not say, `DRM_FORMAT_MOD_INVALID`.
+pub const UNNAMED: i64 = 0x00ff_ffff_ffff_ffff;
+
 /// A PipeWire of the test's own.
 pub struct PipeWire(Child);
 
@@ -141,27 +144,31 @@ impl Drop for Reader {
 impl Reader {
     /// Reads a node, at most so many pictures a second when it says a number.
     pub fn start(node: u32, rate: Option<u32>) -> Self {
-        Self::with(node, rate, false, false)
+        Self::with(node, vec![format(rate, None)], false)
     }
 
     /// One that gets buffers and gives none of them back before it ends. It says of each that it has one.
     pub fn that_hangs(node: u32) -> Self {
-        Self::with(node, None, false, true)
+        Self::with(node, vec![format(None, None)], true)
     }
 
     /// The same with buffers in memory of a GPU, and nothing when there are none.
     pub fn of_gpu(node: u32) -> Self {
-        Self::with(node, None, true, false)
+        // The plain layout, which can be read without a GPU.
+        Self::with(node, vec![format(None, Some(0))], false)
     }
 
-    fn with(node: u32, rate: Option<u32>, gpu: bool, hangs: bool) -> Self {
+    /// One on another GPU, which has only the layout without a name in common with the first, or memory that is shared.
+    pub fn of_another_gpu(node: u32) -> Self {
+        Self::with(node, vec![format(None, Some(UNNAMED)), format(None, None)], false)
+    }
+
+    fn with(node: u32, formats: Vec<Vec<u8>>, hangs: bool) -> Self {
         let (gives, pictures) = mpsc::channel();
         let (says, said) = channel();
         let agreed = Arc::new(AtomicUsize::new(0));
         let counts = agreed.clone();
-        let thread = std::thread::spawn(move || {
-            read(node, [rate, Some(59)].map(|r| format(r, gpu)), hangs, gives, said, counts)
-        });
+        let thread = std::thread::spawn(move || read(node, formats, hangs, gives, said, counts));
         Self { pictures, says, agreed, thread: Some(thread) }
     }
 
@@ -209,7 +216,7 @@ impl Reader {
 
 fn read(
     node: u32,
-    [first, again]: [Vec<u8>; 2],
+    formats: Vec<Vec<u8>>,
     hangs: bool,
     gives: mpsc::Sender<Picture>,
     said: pipewire::channel::Receiver<bool>,
@@ -222,7 +229,7 @@ fn read(
     let stream = StreamRc::new(core.clone(), "reader", about).unwrap();
     let agrees = stream.clone();
     let _said = said.attach(main.loop_(), move |goes_on| match goes_on {
-        true => agrees.update_params(&mut [Pod::from_bytes(&again).unwrap()]).unwrap(),
+        true => agrees.update_params(&mut [Pod::from_bytes(&format(Some(59), None)).unwrap()]).unwrap(),
         false => quits.upgrade().iter().for_each(|main| main.quit()),
     });
     let quits = main.downgrade();
@@ -302,7 +309,7 @@ fn read(
         })
         .register()
         .unwrap();
-    let mut formats = [Pod::from_bytes(&first).unwrap()];
+    let mut formats: Vec<_> = formats.iter().map(|format| Pod::from_bytes(format).unwrap()).collect();
     stream.connect(Direction::Input, None, StreamFlags::empty(), &mut formats).unwrap();
     main.run();
 }
@@ -384,7 +391,7 @@ fn meta(kind: u32, bytes: usize) -> Vec<u8> {
     })
 }
 
-fn format(rate: Option<u32>, gpu: bool) -> Vec<u8> {
+fn format(rate: Option<u32>, layout: Option<i64>) -> Vec<u8> {
     let of = |key: FormatProperties, value| Property::new(key.as_raw(), value);
     let side = |side| Rectangle { width: side, height: side };
     let sizes = ChoiceEnum::Range { default: side(320), min: side(1), max: side(8192) };
@@ -397,10 +404,9 @@ fn format(rate: Option<u32>, gpu: bool) -> Vec<u8> {
     if let Some(num) = rate {
         properties.push(of(FormatProperties::VideoMaxFramerate, Value::Fraction(Fraction { num, denom: 1 })));
     }
-    if gpu {
-        // The plain layout, which can be read without a GPU.
+    if let Some(layout) = layout {
         let key = FormatProperties::VideoModifier.as_raw();
-        properties.push(Property { key, flags: PropertyFlags::MANDATORY, value: Value::Long(0) });
+        properties.push(Property { key, flags: PropertyFlags::MANDATORY, value: Value::Long(layout) });
     }
     write(Object { type_: SpaTypes::ObjectParamFormat.as_raw(), id: ParamType::EnumFormat.as_raw(), properties })
 }
