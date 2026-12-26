@@ -20,7 +20,7 @@ use players::{
     cider::{ASK, Cider},
 };
 #[path = "../../crates/dwerg-services/tests/listening/mod.rs"]
-mod listening;
+pub mod listening;
 use listening::EAR;
 
 /// The output of the extension's pictures.

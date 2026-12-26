@@ -223,6 +223,10 @@ table! {
         pub tray_max: u32 = 5 => Bar / Advanced: "Most App Icons" {
             range: Some((0., 20.)), words: "top panel tray overflow",
         },
+        /// Whether it says that Caps Lock or Num Lock is on.
+        pub lock_keys: bool = true => Bar / Shown: "Caps Lock and Num Lock" {
+            words: "top panel keyboard indicator capitals",
+        },
         /// How full the battery is, as a number.
         pub battery_percentage: bool = false => Power / Shown: "Show Battery Percentage" { waits: Some(Waits::For("2M")),
             words: "bar top panel", gnome: &["org.gnome.desktop.interface show-battery-percentage"],

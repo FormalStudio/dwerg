@@ -159,6 +159,11 @@ copy, so it gets the text as keys, and so does an X11 app. Without a window the 
 the keyboard is not at the app any more, the answer is `not_delivered` and the text is nowhere, not on the clipboard either. `take_back`
 removes the last commit, back to when the popup opened.
 
+## Caps Lock and Num Lock
+
+The bar shows which of the two is on. `lock_keys` says so with the model and when one of them changes, behind the lock too. Nothing else is ever
+told that way: no other key, not when a key is pressed, and not what is typed.
+
 ## Asking the user
 
 Some things an app gets only after the user has said yes, like all keys for a virtual machine. The compositor sends `question` with what it is

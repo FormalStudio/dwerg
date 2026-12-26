@@ -196,6 +196,11 @@ notch or the clock, are behind an arrow. An icon in one shade of grey takes the 
 menu when the app knows no click; the right button and the menu key always open the menu. With `"off"`, or with `tray` in no list, apps are told that there is no place for icons,
 so that none hides its last window behind one.
 
+`input` has the keys that are on before it, an A for Caps Lock and a 1 for Num Lock, unless `bar.lock-keys` is off. They are no button.
+
+`drives` has the USB sticks, memory cards and discs that are mounted, and is seen only while there is one. Its menu opens the folder of each and
+ejects a drive once everything is written. The icon goes when it is safe to take it out, and the menu says so when an app still uses it.
+
 ### Dock and dash
 
 | Key | Type | Default | Level | From | Plugin |
@@ -225,6 +230,8 @@ so that none hides its last window behind one.
 | `overview.middle-click-closes` | switch | false | a | I | |
 | `overview.grid-order` | `"manual"`, `"alphabetical"` | `"manual"` | s, with a reset button | X I | |
 | `overview.providers` | ordered list | all | s | S | read |
+
+The bar has the name of the workspace in view after its dots. One without a name has the dots alone.
 
 ### Windows
 

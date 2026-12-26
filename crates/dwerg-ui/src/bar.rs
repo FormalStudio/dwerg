@@ -2,7 +2,7 @@
 
 use nd_adwaita::{fade::Held, icon::Glyph, icon::glyph};
 use nd_gpui::gpui::{
-    AnyElement, Div, FontFeatures, Hsla, IntoElement, ParentElement, Pixels, Stateful, Styled, div, px,
+    AnyElement, Div, FontFeatures, Hsla, IntoElement, ParentElement, Pixels, Stateful, Styled, div, px, rgb,
 };
 use nd_theme::color::with_alpha;
 
@@ -15,6 +15,12 @@ pub const MARGIN: Pixels = px(3.);
 /// The icon of an app, and what is free beside it.
 const APP: f32 = 16.;
 const APP_SPACE: f32 = 6.;
+
+/// The colour of what says that somebody can see or hear the user, on a bar with this ink.
+pub fn in_use(ink: Hsla) -> Hsla {
+    let color = if ink.l > 0.5 { 0xff7800 } else { 0xe66100 };
+    Hsla { a: ink.a, ..rgb(color).into() }
+}
 
 impl Style {
     /// The height of the bar.
@@ -77,6 +83,13 @@ impl Style {
         self.bar_text(text).px(self.em(22.))
     }
 
+    /// The name of the workspace, after the dots.
+    pub fn bar_name(&self, name: impl IntoElement) -> Div {
+        let space = self.em(13.);
+        let name = div().child(name);
+        if self.is_rtl() { name.pl(space) } else { name.pr(space) }
+    }
+
     /// Text in a button of the bar, its digits all as wide.
     pub fn bar_text(&self, text: impl IntoElement) -> Div {
         div().px(self.em(13.)).font_features(FontFeatures(vec![("tnum".to_owned(), 1)].into())).child(text)
@@ -89,6 +102,16 @@ impl Style {
             div().px(space).child(glyph(icon, side, ink, nd_adwaita::button::STROKE)).into_any_element()
         };
         self.row().gap(space).px(self.em(9.)).children(icons.into_iter().map(icon))
+    }
+
+    /// Keys of the keyboard, each by what is on it. They take the room of icons.
+    pub fn bar_keys(&self, keys: impl IntoIterator<Item = &'static str>, ink: Hsla) -> Div {
+        let key = |key: &'static str| {
+            let line = div().border_1().border_color(ink).rounded(self.em(4.));
+            let line = line.flex().items_center().justify_center().size(self.em(16.)).text_size(self.em(10.5));
+            div().px(self.em(4.)).child(line.child(key))
+        };
+        self.row().gap(self.em(4.)).px(self.em(9.)).children(keys.into_iter().map(key))
     }
 
     /// The icon of an app in a button of its own.

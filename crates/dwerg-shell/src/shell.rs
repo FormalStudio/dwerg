@@ -62,6 +62,7 @@ impl Shell {
         let (playing, sound) = (shown.playing.clone(), shown.sound.clone());
         playing.update(cx, |playing, cx| playing.set(&settings.now_playing, cx));
         shown.tray.update(cx, |tray, cx| tray.set(&settings.bar, cx));
+        shown.drives.update(cx, |drives, cx| drives.set(&settings.bar, cx));
         let playing = cx.new(|cx| now_playing::Views::new(playing, desktop.clone(), apps.clone(), sound, cx));
         let shell = cx.new(|cx| Self {
             settings,
@@ -158,8 +159,9 @@ impl Shell {
         self.shown.playing.update(cx, |playing, cx| playing.set(&settings.now_playing, cx));
         self.apps.update(cx, |apps, cx| apps.set_dock(&settings.dock, cx));
         self.shown.tray.update(cx, |tray, cx| tray.set(&settings.bar, cx));
-        if is_other || before.bar != settings.bar {
-            self.bars.values().for_each(|bar| bar.update(cx, |bar, cx| bar.set_bar(&settings.bar, cx)));
+        self.shown.drives.update(cx, |drives, cx| drives.set(&settings.bar, cx));
+        if is_other || before.bar != settings.bar || before.workspaces.names != settings.workspaces.names {
+            self.bars.values().for_each(|bar| bar.update(cx, |bar, cx| bar.set(settings, cx)));
         }
         if let Some(dash) = self.dash.as_ref().filter(|_| is_other || before.dock.icon_size != settings.dock.icon_size)
         {
