@@ -199,7 +199,7 @@ class Machine:
         for frame in self.guest("recorded")["frames"]:
             picture = Image.open(io.BytesIO(self.guest.picture(frame["size"]))).convert("RGB")
             if frame["t"] > after:
-                films.setdefault(frame["output"], []).append(((frame["t"] - after) / 1e6, picture))
+                films.setdefault(frame["output"], []).append(((frame["t"] - after) / 1e9, picture))
         return films
 
     def until(self, what, script, seconds=20):
