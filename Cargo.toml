@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/*"]
+members = ["apps/*", "crates/*"]
 exclude = ["spikes", "vendor"]
 
 [workspace.package]
@@ -32,6 +32,7 @@ dwerg-test = { path = "crates/dwerg-test" }
 smithay = { git = "https://github.com/FormalSnake/smithay.git", rev = "6cd7a1f1fd81e80748a20fa966981d2f7f6d3d58", default-features = false, features = ["wayland_frontend", "renderer_gl", "use_system_lib", "desktop", "backend_drm", "backend_gbm", "backend_libinput", "backend_session_libseat", "backend_udev", "xwayland"] }
 
 # The one NativeDesktop pin, which the patches of GPUI at the end of this file have to be at as well.
+nd = { git = "https://github.com/FormalStudio/NativeDesktop", rev = "61a3275b61e530900d0da2195d40aad2261ef8e2", default-features = false }
 nd-adwaita = { git = "https://github.com/FormalStudio/NativeDesktop", rev = "61a3275b61e530900d0da2195d40aad2261ef8e2" }
 nd-gesture = { git = "https://github.com/FormalStudio/NativeDesktop", rev = "61a3275b61e530900d0da2195d40aad2261ef8e2" }
 nd-gpui = { git = "https://github.com/FormalStudio/NativeDesktop", rev = "61a3275b61e530900d0da2195d40aad2261ef8e2" }
@@ -151,6 +152,7 @@ dwerg-services = [
   "fs-system", "fs-tray", "fs-upower",
 ]
 dwerg-settings = ["libc", "rustix", "serde", "shlex", "tempfile", "thiserror", "toml", "tracing"]
+dwerg-settings-app = ["async-channel", "dwerg-settings", "nd", "toml", "tracing", "tracing-subscriber"]
 dwerg-theme = ["nd-theme", "material-colors", "serde", "serde_json", "thiserror", "toml"]
 dwerg-session = ["dwerg-settings", "zbus", "async-io", "clap", "serde", "serde_json", "tracing", "tracing-subscriber"]
 dwerg-portal = ["dwerg-protocol", "dwerg-settings", "zbus", "async-io", "tracing", "tracing-subscriber"]

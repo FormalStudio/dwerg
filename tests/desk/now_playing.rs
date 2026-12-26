@@ -14,7 +14,7 @@ use crate::{
 };
 
 #[path = "../../crates/dwerg-services/tests/players/mod.rs"]
-mod players;
+pub(crate) mod players;
 use players::{
     Bus, Kopuz, PLAYING, Track, change,
     cider::{ASK, Cider},

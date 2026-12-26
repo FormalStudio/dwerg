@@ -199,6 +199,8 @@ pub struct More {
     /// Whether it can give somebody a right. After a login at which the file can not be read it is its default, and not
     /// what it was: the user may just have taken that right away.
     pub opens: bool,
+    /// What 0 means where it is no number like the others: `Never`.
+    pub zero: &'static str,
     /// What a number counts, as it is written behind one: `px`. Nothing for a mere number.
     pub unit: &'static str,
     /// When a change is seen.
@@ -237,6 +239,7 @@ impl More {
         import: None,
         plugin: Plugin::Set,
         opens: false,
+        zero: "",
         unit: "",
         applies: Applies::AtOnce,
         waits: None,
@@ -309,6 +312,13 @@ pub struct Record {
     pub default: Option<Value>,
     /// Where the Settings app has it, and what it says there.
     pub about: About,
+}
+
+impl Record {
+    /// Its key for one of the names that the user chooses: `apps."org.example.Notes".game`.
+    pub fn key_of(&self, name: &str) -> String {
+        key(&self.key.split('.').map(|part| if part == "*" { name } else { part }.to_owned()).collect::<Vec<_>>())
+    }
 }
 
 /// Every setting there is, in the order of the sections.
@@ -575,6 +585,9 @@ pub fn reference() -> String {
         let mut wanted = form.kind.wanted(about.more.range).unwrap_or_else(|| "a table".into());
         if !about.more.unit.is_empty() {
             wanted += &format!(", in {}", about.more.unit);
+        }
+        if !about.more.zero.is_empty() {
+            wanted += &format!(", 0 for \"{}\"", about.more.zero);
         }
         let default = default.as_ref().map_or_else(|| "the system's".into(), |default| format!("`{default}`"));
         let seen = match about.more.applies {
