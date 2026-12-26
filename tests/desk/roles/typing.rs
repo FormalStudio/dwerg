@@ -174,7 +174,7 @@ fn a_key_is_let_go_where_it_was_pressed() {
 }
 
 #[test]
-fn a_picker_without_a_text_field_opens_in_the_window_and_says_what_became_of_the_text() {
+fn a_picker_without_a_text_field_opens_in_the_window_and_types_with_keys() {
     let desk = Desk::start(&["640x480"]);
     let mut app = app(&desk);
     app.window((400, 300), GREEN);
@@ -183,7 +183,7 @@ fn a_picker_without_a_text_field_opens_in_the_window_and_says_what_became_of_the
     method.commit("x".into());
     desk.frame();
     assert_eq!(desk.capture(1).at(320, 240), rgba(BLUE));
-    assert_eq!(answers(&mut shell, &method), ["NotDelivered"], "it is not on the clipboard either");
+    assert_eq!(answers(&mut shell, &method), ["Typed"], "the app has no clipboard to paste from");
     assert_eq!(shell.last(&method, "Field"), Some("Field { active: 0, purpose: Value(Normal) }"));
 }
 

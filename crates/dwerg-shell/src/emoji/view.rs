@@ -92,6 +92,9 @@ fn sign(style: &Style, entry: &Entry, text: String) -> Div {
 impl Picker {
     /// The selected one by the name it was found by, with the tone that the strip is at.
     fn name(&self) -> SharedString {
+        if self.copied.is_some() {
+            return words::COPIED.into();
+        }
         if let Some(tones) = &self.tones {
             return words::toned(tones.of.get().name(tones.of.language), &tones.named(tones.at));
         }

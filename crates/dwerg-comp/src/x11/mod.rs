@@ -13,6 +13,7 @@ mod manager;
 mod place;
 mod said;
 mod screen;
+mod typing;
 mod watch;
 
 use std::{

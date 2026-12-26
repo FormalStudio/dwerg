@@ -23,7 +23,7 @@ use crate::{
     model::Desktop,
     surface::{
         InputMethod, KeyState, Modifiers, Placement, Purpose, Role, State, Surface, SurfaceEvent, SurfaceOptions,
-        TypingEvent, open_surface,
+        TypingEvent, Way, open_for_app, open_surface,
     },
 };
 use habits::Habits;
@@ -35,6 +35,8 @@ use view::Measures;
 const NAME: &str = "emoji";
 /// A press as long as this asks for the skin tones.
 const LONG_PRESS: Duration = Duration::from_millis(400);
+/// How long it says that there was no app to type into.
+const SAYS_COPIED: Duration = Duration::from_secs(1);
 
 /// XKB's numbers of the keys that type nothing.
 mod keys {
@@ -97,6 +99,8 @@ pub struct Picker {
     is_secret: bool,
     /// It closes when it is known what became of the last text.
     leaves: bool,
+    /// The last one went to the clipboard, which is said for a while.
+    copied: Option<Task<()>>,
 
     /// Where the pointer was seen last. It was there already when it opened, so only the next place is a move.
     pointer: Option<Point<Pixels>>,
@@ -158,6 +162,7 @@ pub fn open(desktop: Entity<Desktop>, file: Option<PathBuf>, cx: &mut App) -> an
             has_field: false,
             is_secret: false,
             leaves: false,
+            copied: None,
             pointer: None,
             press: None,
             was_long: false,
@@ -199,6 +204,13 @@ impl Picker {
         });
     }
 
+    /// Opens for a button of an app, if the user pressed that.
+    pub fn open_for_app(&self, token: String, cx: &mut App) {
+        if let Some(surface) = &self.surface {
+            open_for_app(surface, token, cx);
+        }
+    }
+
     fn close(&self) {
         self.surface.iter().for_each(Surface::close);
     }
@@ -214,7 +226,7 @@ impl Picker {
             SurfaceEvent::Opened(_) => return self.opened_for = Some(self.desktop.read(cx).focus),
             SurfaceEvent::Closed(_) => {
                 self.opened_for = None;
-                self.press = None;
+                (self.press, self.copied) = (None, None);
             }
             SurfaceEvent::Settled(State::Closed) => {
                 self.typed.clear();
@@ -241,6 +253,20 @@ impl Picker {
                 if state != KeyState::Released || held != (self.shift, self.alt) {
                     cx.notify();
                 }
+            }
+            TypingEvent::Committed { way: WEnum::Value(Way::Copied) } => {
+                self.copied = Some(cx.spawn(async move |picker, cx| {
+                    cx.background_executor().timer(SAYS_COPIED).await;
+                    let done = picker.update(cx, |picker, cx| {
+                        picker.copied = None;
+                        if picker.leaves {
+                            picker.close();
+                        }
+                        cx.notify();
+                    });
+                    drop(done);
+                }));
+                cx.notify();
             }
             TypingEvent::Committed { .. } if self.leaves => self.close(),
             _ => {}
