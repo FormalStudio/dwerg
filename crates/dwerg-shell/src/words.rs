@@ -49,6 +49,40 @@ pub const CLEAR: &str = "Clear";
 /// An app that says neither its name nor its id.
 pub const UNKNOWN_APP: &str = "Unknown App";
 
+pub const EMOJI: &str = "Emoji";
+/// In the picker while nothing is typed.
+pub const SEARCH: &str = "Search";
+pub const KEEP_OPEN: &str = "Keep Open";
+pub const SKIN_TONE: &str = "Skin Tone";
+pub const LEFT_PERSON: &str = "Left Person";
+pub const RIGHT_PERSON: &str = "Right Person";
+/// The sections of the picker, in its order.
+pub const EMOJI_SECTIONS: [&str; 11] = [
+    "Most used",
+    "Smileys and emotion",
+    "People and body",
+    "Animals and nature",
+    "Food and drink",
+    "Travel and places",
+    "Activities",
+    "Objects",
+    "Symbols",
+    "Flags",
+    "Characters",
+];
+/// What comes after the name of an emoji with a skin tone, from none to the darkest.
+pub const SKIN_TONES: [&str; 6] = ["no skin tone", "light", "medium light", "medium", "medium dark", "dark"];
+
+pub fn nothing_found(text: &str) -> SharedString {
+    format!("Nothing found for “{text}”").into()
+}
+
+/// An emoji by its name with the skin tones of one or two people.
+pub fn toned(name: &str, tones: &[u8]) -> SharedString {
+    let tones: Vec<_> = tones.iter().filter_map(|tone| SKIN_TONES.get(usize::from(*tone))).copied().collect();
+    format!("{name}, {}", tones.join(" and ")).into()
+}
+
 pub const LOCK: &str = "Lock Screen";
 pub const LOCK_HINT: &str = "Click or press a key";
 pub const PASSWORD: &str = "Password";

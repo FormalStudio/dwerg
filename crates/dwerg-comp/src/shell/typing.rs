@@ -9,7 +9,10 @@ use smithay::{
         Keycode, Keysym, ModifiersState,
         xkb::{self, compose},
     },
-    reexports::wayland_server::{Client, DataInit, DisplayHandle, backend::ClientId, protocol::wl_surface::WlSurface},
+    reexports::{
+        wayland_protocols::wp::text_input::zv3::server::zwp_text_input_v3::ContentHint,
+        wayland_server::{Client, DataInit, DisplayHandle, backend::ClientId, protocol::wl_surface::WlSurface},
+    },
     wayland::Dispatch2,
 };
 
@@ -206,7 +209,13 @@ impl State {
 
     fn field(&self) -> (bool, Purpose) {
         let field = self.text_field();
-        let purpose = field.as_ref().and_then(|field| Purpose::try_from(field.purpose).ok());
+        // An app can say that a field is secret with its hint alone, whatever it is for.
+        let secret = (ContentHint::HiddenText | ContentHint::SensitiveData).bits();
+        let purpose = field.as_ref().and_then(|field| match Purpose::try_from(field.purpose) {
+            Ok(Purpose::Pin) => Some(Purpose::Pin),
+            _ if field.hint & secret != 0 => Some(Purpose::Password),
+            purpose => purpose.ok(),
+        });
         (field.is_some(), purpose.unwrap_or(Purpose::Normal))
     }
 

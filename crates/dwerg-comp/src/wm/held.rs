@@ -33,6 +33,11 @@ enum Click {
 }
 
 impl Held {
+    /// For what stays open until something is chosen or the user does something else.
+    pub fn by_nothing(output: OutputId, workspace: WorkspaceId) -> Self {
+        Self { output, workspace, modifiers: Modifiers::default(), click: Click::None }
+    }
+
     /// Whether anything is held. Without that there is no key that ends it when it is let go.
     pub fn is_by_keys(&self) -> bool {
         self.modifiers != Modifiers::default()

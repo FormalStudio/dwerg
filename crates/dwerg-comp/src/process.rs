@@ -69,13 +69,14 @@ pub fn start(command: &mut Command) -> io::Result<Child> {
 }
 
 /// Starts a client with a connection of its own in `WAYLAND_SOCKET`, and gives the compositor's end of that. `display` is for
-/// `WAYLAND_DISPLAY`: GPUI, which every one of them draws with, only looks for Wayland when it is there.
+/// `WAYLAND_DISPLAY`: GPUI, which every one of them draws with, only looks for Wayland when it is there. X11 is not for them.
 pub(crate) fn start_client(command: &mut Command, display: &str) -> io::Result<(Child, UnixStream)> {
     let (ours, theirs) = UnixStream::pair()?;
     // std makes both ends close on exec. The client's has to survive it, and no other process is started before it is closed
     // here again.
     rustix::io::fcntl_setfd(&theirs, FdFlags::empty())?;
     command.env("WAYLAND_DISPLAY", display).env("WAYLAND_SOCKET", theirs.as_raw_fd().to_string());
+    command.env_remove("DISPLAY");
     Ok((start(command.envs(gpu::environment()))?, ours))
 }
 

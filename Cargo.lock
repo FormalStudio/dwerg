@@ -1693,6 +1693,7 @@ dependencies = [
  "dwerg-services",
  "dwerg-settings",
  "dwerg-ui",
+ "icu_normalizer",
  "image",
  "libc",
  "nd-adwaita",
@@ -6077,7 +6078,7 @@ checksum = "a45c9b37f353e2af7d6d19bee9af91fb0c46dec0cdf92fa014e882ee916cb56b"
 [[package]]
 name = "smithay"
 version = "0.7.0"
-source = "git+https://github.com/FormalSnake/smithay.git?rev=6432578b529c4add1bb5ec44e8347d844decc03b#6432578b529c4add1bb5ec44e8347d844decc03b"
+source = "git+https://github.com/FormalSnake/smithay.git?rev=1f00160e93f4bc5634f0d8e1cc53ac6f488f0c4d#1f00160e93f4bc5634f0d8e1cc53ac6f488f0c4d"
 dependencies = [
  "appendlist",
  "bitflags 2.13.2",
