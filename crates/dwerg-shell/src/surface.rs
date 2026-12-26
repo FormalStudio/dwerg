@@ -282,10 +282,11 @@ pub fn open_surface<V: Render>(
     // GPUI sets a viewport of this size when it learns the scale, which is before the first configure, and a viewport
     // of 0 is an error.
     let asked = WindowOptions { display_id: display, ..window(kind, first) };
-    // The next opening shows what a closed surface has, so GPUI may not stop drawing it.
-    let closes = !matches!(role, Role::Panel | Role::BarItem | Role::Lock);
+    // The next opening shows what a closed surface has, and the first frame after a lock the bar as it was behind it, so
+    // GPUI may not stop drawing them.
+    let is_seen_again = role != Role::Lock;
     let window = cx.open_window(asked, |window, cx| {
-        window.set_prewarmed(closes);
+        window.set_prewarmed(is_seen_again);
         build(window, cx)
     })?;
     link.listen(cx);
