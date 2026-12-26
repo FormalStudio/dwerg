@@ -41,8 +41,10 @@ impl Xdg {
         said: Said,
         limits: Limits,
     ) -> Option<WindowId> {
-        let state = said.state;
-        self.add(Toplevel::X11(X11Window { surface, number, said, limits, next: None }), state)
+        let (state, barred) = (said.state, said.barred);
+        let id = self.add(Toplevel::X11(X11Window { surface, number, said, limits, next: None }), state)?;
+        self.windows.entry(id).and_modify(|entry| entry.wants_bar = barred);
+        Some(id)
     }
 
     /// The number in X11 of a window that is one of X11.
@@ -87,6 +89,15 @@ impl Xdg {
 }
 
 impl State {
+    /// An X11 window has other hints about its title bar.
+    pub(crate) fn set_x11_bar(&mut self, id: WindowId, barred: bool) {
+        if self.xdg.windows.get(&id).is_some_and(|entry| entry.wants_bar != barred)
+            && let Some(surface) = self.xdg.surface(id).cloned()
+        {
+            self.wants_bar(&surface, barred);
+        }
+    }
+
     pub(crate) fn set_x11_limits(&mut self, id: WindowId, limits: Limits) {
         let Some(window) = self.xdg.x11_mut(id) else { return };
         window.limits = limits;
@@ -122,6 +133,7 @@ impl State {
     /// A window of X11 is gone, or its picture is.
     pub(crate) fn remove_x11_window(&mut self, id: WindowId) {
         self.stop_asking(id);
+        self.bar_switched(id);
         let Some(entry) = self.xdg.windows.remove(&id) else { return };
         if entry.mapped {
             self.unmap_window(id, entry.toplevel.wl_surface());

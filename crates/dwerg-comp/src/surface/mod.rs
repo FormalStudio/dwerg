@@ -562,7 +562,9 @@ impl State {
         let own = tree.surfaces.iter().find(|shown| shown.surface == *surface)?.rect;
         let corner = self.geometry_corner(&root)?;
         let tree = self.scene.node(tree.node)?.rect.at_rest();
-        Some(Point::new(corner.x + tree.x + own.x, corner.y + tree.y + own.y))
+        // The surfaces of a window are laid from the corner of its title bar.
+        let bar = self.xdg.window(&root).map_or(0., |id| self.bar_height(id));
+        Some(Point::new(corner.x + tree.x + own.x, corner.y - bar + tree.y + own.y))
     }
 
     /// The output a tree of surfaces is on, or none when it is not known yet.

@@ -11,7 +11,8 @@ use smithay::{
             self,
             connection::Connection as _,
             errors::{ConnectionError, ReplyError},
-            protocol::xproto::{AtomEnum, ClientMessageEvent, ConnectionExt as _, EventMask, InputFocus},
+            protocol::xproto::{AtomEnum, ClientMessageEvent, ConnectionExt as _, EventMask, InputFocus, PropMode},
+            wrapper::ConnectionExt as _,
         },
     },
     utils::{Logical, Rectangle},
@@ -47,6 +48,7 @@ x11rb::atom_manager! {
         _GTK_WORKAREAS,
         _GTK_WORKAREAS_D0,
         _NET_SUPPORTED,
+        _NET_FRAME_EXTENTS,
     }
 }
 
@@ -68,6 +70,8 @@ struct Window {
     asked: bool,
     /// What it was told last.
     told: Option<(Rectangle<i32, Logical>, WindowState, bool)>,
+    /// The height of its title bar, as it was told that last.
+    bar: Option<u32>,
 }
 
 impl Manager {
@@ -115,6 +119,7 @@ impl Manager {
         &mut self,
         window: u32,
         rect: Rect,
+        bar: f64,
         state: WindowState,
         active: bool,
     ) -> Result<(), Box<dyn std::error::Error>> {
@@ -126,6 +131,20 @@ impl Manager {
         rect.size += (extents.left + extents.right, extents.top + extents.bottom).into();
         let now = (rect, state, active);
         let before = known.told.replace(now);
+        let above = to_x11(Rect::new(0., 0., 0., bar)).size.h as u32;
+        let above = if bar > 0. { above } else { 0 };
+        if known.bar.replace(above) != Some(above) && !surface.is_override_redirect() {
+            let connection = self.wm.connection();
+            let sides = [0, 0, above, 0];
+            connection.change_property32(
+                PropMode::REPLACE,
+                window,
+                self.atoms._NET_FRAME_EXTENTS,
+                AtomEnum::CARDINAL,
+                &sides,
+            )?;
+            connection.flush()?;
+        }
         if before == Some(now) || surface.is_override_redirect() {
             return Ok(());
         }
@@ -189,10 +208,10 @@ impl State {
     }
 
     /// The layout has a window here now.
-    pub(crate) fn x11_window_placed(&mut self, window: u32, rect: Rect, state: WindowState, active: bool) {
+    pub(crate) fn x11_window_placed(&mut self, window: u32, rect: Rect, bar: f64, state: WindowState, active: bool) {
         let told = self.in_x11(|state_of| {
             let manager = state_of.x11.manager();
-            manager.map_or(Ok(()), |manager| manager.tell(window, rect, state, active))
+            manager.map_or(Ok(()), |manager| manager.tell(window, rect, bar, state, active))
         });
         note(told);
     }
@@ -303,7 +322,7 @@ impl XwmHandler for State {
 
     fn new_window(&mut self, _: XwmId, window: X11Surface) {
         if let Some(manager) = self.x11.manager() {
-            let known = Window { surface: window.clone(), id: None, asked: false, told: None };
+            let known = Window { surface: window.clone(), id: None, asked: false, told: None, bar: None };
             manager.windows.insert(window.window_id(), known);
         }
     }
@@ -363,7 +382,10 @@ impl XwmHandler for State {
             own.loc += (extents.left, extents.top).into();
             own.size.w = (own.size.w - extents.left - extents.right).max(1);
             own.size.h = (own.size.h - extents.top - extents.bottom).max(1);
-            let own = from_x11(own);
+            let (mut own, bar) = (from_x11(own), self.told_bar(id));
+            // The place that it asks for is that of its title bar, and the one it was told is its own.
+            own.y -= if y.is_some() && to.1 != loc.y { 0. } else { bar };
+            own.height += bar;
             let used = layout.window(id).is_some_and(|window| window.standing.takes_focus());
             let rect = self.place_for_x11(own, used);
             self.apply_for_an_app(Command::SetRect { window: id, rect });
@@ -393,9 +415,12 @@ impl XwmHandler for State {
                     self.window_changed(&surface);
                 }
             }
-            WmWindowProperty::NormalHints | WmWindowProperty::FrameExtents => {
+            WmWindowProperty::NormalHints => self.set_x11_limits(id, Manager::limits(&window)),
+            WmWindowProperty::FrameExtents => {
                 self.set_x11_limits(id, Manager::limits(&window));
+                self.set_x11_bar(id, said_by(&window, false, false).barred);
             }
+            WmWindowProperty::MotifHints => self.set_x11_bar(id, said_by(&window, false, false).barred),
             WmWindowProperty::TransientFor => {
                 let parent = said_by(&window, false, false).parent.and_then(|parent| self.xdg.of_x11_window(parent));
                 self.apply_for_an_app(Command::SetParent { window: id, parent });

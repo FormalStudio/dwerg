@@ -4,7 +4,7 @@
 use dwerg_layout::{Edges, Point, Rect, Size, View, WindowId};
 use dwerg_scene::NodeId;
 
-use crate::{State, surface::geometry};
+use crate::{State, seat::Below};
 
 /// How wide it is, as `draggable-border-width` of Mutter.
 pub(super) const REACH: f64 = 10.;
@@ -65,16 +65,22 @@ fn reaches(tile: Rect, others: impl Iterator<Item = Rect>) -> [f64; 4] {
 impl State {
     /// The window that a node of the scene is the shadow of, with the sides of it that a point outside pulls. None when a
     /// press there is not for it.
-    pub(crate) fn border_at(&self, shadow: NodeId, at: Point) -> Option<(WindowId, Edges)> {
+    fn border_at(&self, shadow: NodeId, at: Point) -> Option<(WindowId, Edges)> {
         let (id, _) = self.framing.windows.iter().find(|(_, framed)| framed.shadow == shadow)?;
         let root = self.xdg.surface(*id)?;
         let there =
             self.desktop.view() == View::Desktop && self.desktop.layout().is_shown(*id) && self.modal_lets(root);
-        let size = geometry(root)?.size();
+        let size = self.window_geometry(*id)?.size();
         let sides = sides(size, at, self.moving_sides(*id)).filter(|_| there)?;
         let [left, right, top, bottom] = self.reaches_of(*id);
         let near = at.x >= -left && at.x < size.width + right && at.y >= -top && at.y < size.height + bottom;
         near.then_some((*id, sides))
+    }
+
+    /// What of a window's frame a node of the scene is, for a point that nothing in front takes.
+    pub(crate) fn framed_at(&self, node: NodeId, at: Point) -> Option<Below> {
+        let border = || self.border_at(node, at).map(|(window, sides)| Below::Border(window, sides));
+        self.bar_at(node, at).or_else(border)
     }
 
     fn reaches_of(&self, id: WindowId) -> [f64; 4] {

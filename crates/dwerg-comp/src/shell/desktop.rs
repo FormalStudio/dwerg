@@ -120,7 +120,12 @@ impl State {
 
     /// A window calls itself something else.
     pub(crate) fn window_changed(&mut self, surface: &WlSurface) {
-        self.shell.renamed.extend(self.xdg.window(surface));
+        let window = self.xdg.window(surface);
+        self.shell.renamed.extend(window);
+        // Its title bar has the title.
+        if let Some(id) = window.filter(|id| self.bar_height(*id) > 0.) {
+            self.frame_window(id);
+        }
     }
 
     /// Tells those that follow of new names, ten times a second at most. An app can change its title without an end, and a

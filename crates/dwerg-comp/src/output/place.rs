@@ -63,6 +63,14 @@ impl State {
         }
     }
 
+    /// The primary display once all that are on their way are there.
+    pub(crate) fn primary_to_be(&self) -> Option<OutputId> {
+        let mut all = self.outputs.with_coming();
+        self.outputs.held.sort_ids(&mut all);
+        self.primary_first(&mut all);
+        all.first().copied()
+    }
+
     /// Puts these outputs where the settings have them, and those on their way to the right of them.
     pub(super) fn place_outputs(&mut self, order: &[OutputId]) {
         let size = |id: &OutputId| self.outputs.rect(*id).map(|rect| (rect.width, rect.height)).unwrap_or_default();
