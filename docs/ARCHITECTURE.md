@@ -402,7 +402,7 @@ Chromium with its own title bar (Helium) is plain square and looks out of place 
 1. The buffer has no alpha channel, or the opaque region covers the corner: it is square. An opaque region that leaves the corner out settles
    nothing, since many apps set none.
 2. Otherwise twelve pixels decide. In each corner of the window geometry, the outermost pixel is compared with one on the diagonal just inside the
-   radius: about as opaque means square, clearly less means that the app rounds it. A fixed limit would be wrong on both sides: a
+   radius. At a fractional scale it is one 1.25 points further in, since the edge can lie between pixels and the outermost one is the app's shadow then. About as opaque means square, clearly less means that the app rounds it. A fixed limit would be wrong on both sides: a
    terminal at 80% opacity has square corners without one opaque pixel, and in the notch of a GTK corner lies the
    app's own shadow. The middle of each edge is read too, for the shadow below.
 
@@ -415,7 +415,7 @@ its region, as it must for a clean blur anywhere, is read as before. One that fo
 | A square corner | clipped to the radius of GNOME's own windows: the inner pixel is a quarter covered or more, and the outer one at least three quarters of that |
 | A corner the app rounds or cuts | left alone. A GTK 3 window, round at the top and square at the bottom, comes out right |
 | A corner with nothing in it | the window has a shape of its own, and gets no shadow and no hairline |
-| What is clipped | the window geometry with the whole surface tree, so also the subsurface with Chromium's video. The clip is part of the shader that draws the window, so it costs no pass. Of an app with its own shadow only the notch goes, since the shadow lies outside the geometry, and ours shows in the notch, or there would be a light speck |
+| What is clipped | the window geometry with the whole surface tree, so also the subsurface with Chromium's video. The clip is part of the shader that draws the window, so it costs no pass. Of an app with its own shadow only the notch goes, since the shadow lies outside the geometry, and ours shows in the notch, or there would be a light speck. At a fractional scale an edge can lie between pixels. An app may count that pixel to its window. So the pixel outside the middle of such an edge is read as well, and the notch begins there when it is filled |
 | Shadow and hairline | the hairline only where all four corners are ours; an app that rounds itself has its own. Both are given to a window whose edges are opaque and whose geometry is its whole surface. The geometry alone does not tell it: an X11 app with a shadow of its own says so only through `_GTK_FRAME_EXTENTS`, which few set. Without it the middle of the edge is transparent, and that settles it |
 | Tiled | a window with a side at an edge or a neighbour because of tiling (with a gap between tiles there is none) has four square corners, no shadow and one line around it, as GNOME's own have |
 | Never | fullscreen, maximised, popups and menus, windows under 100 px, a window taken for [a game](#games), and X11 windows that are override-redirect or of the type notification, tooltip, menu, DND, splash or dock |
@@ -425,10 +425,10 @@ its region, as it must for a clean blur anywhere, is read as before. One that fo
 **The border to resize by** is 10 px around every window whose shadow Dwerg draws, not only around those with its title bar. An app that draws no margin has nothing outside its window to grab. It lies at the height of its window, so a window in front keeps
 its own pixels, and it is only on the sides that can move: none for a window with one size (smallest and largest the same, or no resizing in its Motif hints), at a maximised edge or a tiled one that touches the edge of the work area, or for a fullscreen window. A border between two tiles moves both, and goes only 4 px into the other one, which can have its scrollbar there. What the app grabs inside its edge goes on working.
 
-**Reading does not wait.** An shm buffer is read in memory. For a dmabuf the pixels are drawn into a 12x1 texture and copied out, and the result is
-fetched once its fence has been reached; Smithay's `map_texture` alone would stall. One reading covers a combination of state, format, geometry
+**Reading does not wait.** An shm buffer is read in memory. For a dmabuf the pixels are drawn into a 16x1 texture and copied out, and the result is
+fetched once its fence has been reached; Smithay's `map_texture` alone would stall. One reading covers a combination of state, format, scale, geometry
 insets and frame mode, and is kept for the window. The state is the one that the app had been told when it drew, not the one it is asked for. It is made again when that changes and when a resize **ends**, not on each new size, which would
-be a reading per frame while a window is dragged. At rest there is none.
+be a reading per frame while a window is dragged. At a fractional scale it is also made again for a size whose edges are at another part of a pixel. At rest there is none.
 
 **No visible change of shape.** The opening motion starts at opacity 0 (`docs/research/gnome/windows.md`), so an answer one frame late is not seen.
 With animations off the window appears with the answer. After 50 ms without one it appears anyway, taken as square. A later change keeps the old

@@ -1,4 +1,4 @@
-//! What an app drew at the corners and the edges of its window, by twelve pixels at most. Those that a format or a region
+//! What an app drew at the corners and the edges of its window, by sixteen pixels at most. Those that a format or a region
 //! tells of are not read. The others are read in memory at once, or with the GPU, which nothing waits for.
 
 use std::sync::Arc;
@@ -20,20 +20,28 @@ use super::{PATIENCE, TRIES, Told};
 use crate::{
     State,
     protocols::{blurred_parts, when_reached},
-    surface::{points as points_of, tree_bounds},
+    surface::{picture_size, points as points_of, surface_size, tree_bounds},
 };
 
-/// Two in each corner and one in the middle of each edge.
-const POINTS: usize = 12;
+/// Two in each corner, one in the middle of each edge, and one outside of it.
+const POINTS: usize = 16;
+/// The first of those outside.
+const OUTSIDE: usize = 12;
 /// How far the inner pixel of a corner is from its two sides. That is in the picture of a corner up to a radius of 34.
 const INNER: f64 = 10.;
 /// In the outermost pixel, at every scale up to 4.
 const OUTER: f64 = 0.25;
+/// At a fractional scale an edge can lie between pixels, and the app has it on the one before or after. More than a pixel.
+const OUTER_BETWEEN: f64 = 1.25;
 /// From this much on a pixel is the window's. In the outermost one of a shadow there is next to nothing.
 const SEEN: f32 = 0.25;
+/// From this much on the pixel outside an edge is the window's, and not its shadow's.
+const FILLED: f32 = 0.5;
 /// How much larger than on a display of scale 1 the pixels are drawn, so that the outermost one is not at the edge of the
 /// picture, which is smooth.
 const ZOOM: f64 = 4.;
+/// An edge nearer than this to a whole pixel is on it.
+const ON_PIXEL: f64 = 1e-3;
 /// The pixels are drawn as an output of their own, whose number no other has.
 const STAGE: u32 = u32::MAX;
 
@@ -55,16 +63,35 @@ pub(super) struct Drawn {
     pub edges: bool,
     /// The window is all there is of its surfaces, so it says of no shadow.
     pub whole: bool,
+    /// The pixel outside the middle of an edge is the window's too. From the left one, clockwise.
+    pub beyond: [bool; 4],
 }
 
 /// What a reading is good for. Not the size, nor who has the focus.
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct Key {
     told: Told,
+    /// The scale of its display, and how many hundredths of a pixel its picture has for a point. The picture for another
+    /// display comes later than the move there.
+    drawn_for: (f64, i64),
+    /// How far its size is from whole pixels, in hundredths. An edge between two can be on either of them.
+    apart: [i64; 2],
     /// What is outside of the window's geometry on each side.
     margins: [f64; 4],
     /// Of each point: how many surfaces it has to be read of, or none when it is known to be the window's.
     points: [Option<usize>; POINTS],
+}
+
+/// On which sides an app that rounds the edges of its window to pixels can have one more than the window has here, from the
+/// left one, clockwise. `window` is in the coordinates of its root.
+pub(super) fn between_pixels(window: Rect, scale: f64) -> [bool; 4] {
+    let axis = |start: f64, length: f64| {
+        let (first, last) = (start * scale, (start + length) * scale);
+        let at = first.round();
+        [(first + ON_PIXEL).floor() < at, (last - ON_PIXEL).ceil() > at + (length * scale).round()]
+    };
+    let ([left, right], [top, bottom]) = (axis(window.x, window.width), axis(window.y, window.height));
+    [left, top, right, bottom]
 }
 
 /// A surface of a window.
@@ -80,23 +107,37 @@ struct Layer<'a> {
     solid: Vec<Rect>,
 }
 
-fn points(Rect { x, y, width, height }: Rect) -> [Point; POINTS] {
+/// Where a picture is on the display, which has its edges on whole pixels and stretches it by a part of one.
+fn on_pixels(Rect { x, y, width, height }: Rect, scale: f64) -> Rect {
+    let [left, top, right, bottom] = [x, y, x + width, y + height].map(|edge| (edge * scale).round() / scale);
+    Rect::new(left, top, right - left, bottom - top)
+}
+
+fn points(Rect { x, y, width, height }: Rect, scale: f64) -> [Point; POINTS] {
     let (right, bottom) = (x + width, y + height);
     let (across, down) = (x + width / 2., y + height / 2.);
     let far = INNER + OUTER;
+    let near = if scale.fract() == 0. { OUTER } else { OUTER_BETWEEN };
+    // The middle of the pixel that an edge goes through.
+    let before = |at: f64| ((at * scale + ON_PIXEL).floor() + 0.5) / scale;
+    let after = |at: f64| ((at * scale - ON_PIXEL).ceil() - 0.5) / scale;
     [
-        (x + OUTER, y + OUTER),
+        (x + near, y + near),
         (x + far, y + far),
-        (right - OUTER, y + OUTER),
+        (right - near, y + near),
         (right - far, y + far),
-        (right - OUTER, bottom - OUTER),
+        (right - near, bottom - near),
         (right - far, bottom - far),
-        (x + OUTER, bottom - OUTER),
+        (x + near, bottom - near),
         (x + far, bottom - far),
-        (across, y + OUTER),
-        (right - OUTER, down),
-        (across, bottom - OUTER),
-        (x + OUTER, down),
+        (across, y + near),
+        (right - near, down),
+        (across, bottom - near),
+        (x + near, down),
+        (before(x), down),
+        (across, before(y)),
+        (after(right), down),
+        (across, after(bottom)),
     ]
     .map(|(x, y)| Point::new(x, y))
 }
@@ -111,9 +152,15 @@ fn judge(alpha: [f32; POINTS], whole: bool) -> Drawn {
     };
     Drawn {
         corners: [corner(0), corner(2), corner(4), corner(6)],
-        edges: alpha[8..].iter().all(|alpha| *alpha >= SEEN),
+        edges: alpha[8..OUTSIDE].iter().all(|alpha| *alpha >= SEEN),
         whole,
+        beyond: std::array::from_fn(|side| alpha[OUTSIDE + side] >= FILLED),
     }
+}
+
+/// For a window that nothing could be read of: square, and nothing outside it.
+fn unread(whole: bool) -> Drawn {
+    judge(std::array::from_fn(|i| if i < OUTSIDE { 1. } else { 0. }), whole)
 }
 
 fn over(below: f32, alpha: f32) -> f32 {
@@ -180,7 +227,7 @@ fn is_in(part: &Rect, whole: Rect) -> bool {
 
 impl State {
     /// Finds out what the app of a window has drawn, unless that is known.
-    pub(super) fn look_at_corners(&mut self, id: WindowId, root: &WlSurface, window: Rect, told: Told) {
+    pub(super) fn look_at_corners(&mut self, id: WindowId, root: &WlSurface, window: Rect, told: Told, scale: f64) {
         let resized = self.pulled_size(id).is_some();
         let Some(framed) = self.framing.windows.get_mut(&id) else { return };
         framed.stale |= resized;
@@ -194,11 +241,17 @@ impl State {
             .filter_map(|laid| {
                 let (surface, node, rect) = *layers.iter().find(|(_, node, _)| *node == laid.node)?;
                 let solid = solid(surface, rect, window);
+                let rect = on_pixels(rect, scale);
                 Some(Layer { surface, node, content: laid.content, source: laid.source, rect, solid })
             })
             .collect();
-        let points = points(window);
-        let unknown = |point: Point| {
+        let (points, between) = (points(window, scale), between_pixels(window, scale));
+        let unknown = |i: usize| {
+            let point = points[i];
+            if let Some(side) = i.checked_sub(OUTSIDE) {
+                // An opaque region is in whole points, and says nothing of a part of one.
+                return Some(if between[side] { layers.iter().filter(|layer| layer.covers(point)).count() } else { 0 });
+            }
             let known = layers.iter().any(|layer| layer.solid.iter().any(|part| part.contains(point)));
             (!known).then(|| layers.iter().filter(|layer| layer.covers(point)).count())
         };
@@ -209,7 +262,12 @@ impl State {
             all.x + all.width - window.x - window.width,
             all.y + all.height - window.y - window.height,
         ];
-        let key = Key { told, margins, points: points.map(unknown) };
+        let wide = picture_size(root)
+            .zip(surface_size(root))
+            .map_or(1., |(picture, shown)| f64::from(picture.0) / shown.width);
+        let drawn_for = (scale, (wide * 100.).round() as i64);
+        let apart = [window.width, window.height].map(|side| (side * scale * 100.).round() as i64 % 100);
+        let key = Key { told, drawn_for, apart, margins, points: std::array::from_fn(unknown) };
         let Some(framed) = self.framing.windows.get_mut(&id) else { return };
         if framed.key.as_ref() == Some(&key) && !framed.stale && (framed.tries == 0 || framed.reading.is_some()) {
             return;
@@ -258,7 +316,7 @@ impl State {
         let gpu = self.window_gpu(id);
         let begun = self.begin_corners(gpu, quads);
         let Some((device, reading, _picture)) = begun else {
-            return self.corners_known(id, judge([1.; POINTS], whole));
+            return self.corners_known(id, self::unread(whole));
         };
         #[cfg(feature = "test-control")]
         if self.framing.by_gpu == Some(false) {
@@ -273,11 +331,16 @@ impl State {
             let pixels = renderer.and_then(|renderer| {
                 renderer.pixels(&reading).inspect_err(|error| tracing::warn!(%error, "no corner was read")).ok()
             });
-            let pixels = pixels.unwrap_or(&[u8::MAX; 4 * POINTS]);
-            for i in unread {
-                alpha[i] = pixels.get(i * 4 + 3).map_or(1., |alpha| f32::from(*alpha) / 255.);
-            }
-            state.corners_known(id, judge(alpha, whole));
+            let drawn = pixels.map_or_else(
+                || self::unread(whole),
+                |pixels| {
+                    for i in unread {
+                        alpha[i] = pixels.get(i * 4 + 3).map_or(1., |alpha| f32::from(*alpha) / 255.);
+                    }
+                    judge(alpha, whole)
+                },
+            );
+            state.corners_known(id, drawn);
             state.frame_window(id);
             state.redraw_all();
         });
@@ -315,7 +378,7 @@ impl State {
         let Some(framed) = self.framing.windows.get_mut(&id) else { return };
         framed.waits = None;
         if framed.drawn.is_none() {
-            framed.drawn = Some(judge([1.; POINTS], whole));
+            framed.drawn = Some(unread(whole));
             self.frame_window(id);
             self.redraw_all();
         }
@@ -366,7 +429,12 @@ mod tests {
 
     #[test]
     fn a_corner_is_square_when_it_is_about_as_opaque_as_the_window() {
-        let judged = |outer: f32, inner: f32| judge([outer, inner, 1., 1., 1., 1., 1., 1., 1., 1., 1., 1.], true);
+        let all = |change: &[(usize, f32)]| {
+            let mut alpha = [1.; POINTS];
+            change.iter().for_each(|(at, is)| alpha[*at] = *is);
+            judge(alpha, true)
+        };
+        let judged = |outer: f32, inner: f32| all(&[(0, outer), (1, inner)]);
         for (outer, inner, corner) in [
             (1., 1., Corner::Square),
             (0.8, 0.8, Corner::Square),
@@ -379,6 +447,21 @@ mod tests {
             assert_eq!(judged(outer, inner).corners[0], corner, "{outer} beside {inner}");
         }
         assert!(judged(0., 0.).edges);
-        assert!(!judge([1., 1., 1., 1., 1., 1., 1., 1., 1., 0.05, 1., 1.], true).edges);
+        assert!(!all(&[(9, 0.05)]).edges);
+    }
+
+    #[test]
+    fn an_app_can_have_a_pixel_more_only_where_an_edge_lies_between_two() {
+        let window = |x, y, width, height| Rect::new(x, y, width, height);
+        for (window, scale, between) in [
+            (window(16., 10., 1018., 744.), 1., [false; 4]),
+            (window(16., 10., 1018., 744.), 2., [false; 4]),
+            // Its upper edge is at 12.5, and the right one at 1292.5, which the window here goes over.
+            (window(16., 10., 1018., 744.), 1.25, [false, true, false, false]),
+            (window(16., 16., 1017., 745.), 1.25, [false, false, true, true]),
+            (window(0., 0., 1018., 744.), 1.25, [false; 4]),
+        ] {
+            assert_eq!(between_pixels(window, scale), between, "{window:?} at {scale}");
+        }
     }
 }
