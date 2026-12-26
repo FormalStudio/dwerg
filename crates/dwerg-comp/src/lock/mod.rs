@@ -51,8 +51,6 @@ pub struct Lock {
     papers: BTreeMap<OutputId, NodeId>,
     /// The lock came with a motion, so its surfaces do as well.
     fades: bool,
-    /// The time in the bar's picture, where the lock's process has none yet.
-    held: BTreeMap<OutputId, NodeId>,
     /// When the machine slept last.
     woke: Option<Time>,
 }
@@ -179,7 +177,6 @@ impl State {
         self.tell_bus(|bus| bus.locked(false));
         self.finish_lock_surfaces();
         self.drop_lock_papers();
-        self.drop_held_clocks();
         self.lock_captures();
         self.layout_of_lock(false);
         self.shell_desktops().for_each(|to| self.send_question(to));

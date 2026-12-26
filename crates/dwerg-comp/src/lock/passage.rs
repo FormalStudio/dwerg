@@ -6,53 +6,76 @@
 use std::time::Duration;
 
 use dwerg_anim::{Curve, Motion, Spring, Style, Time};
-use dwerg_layout::{OutputId, Point, Rect, Size};
-use dwerg_protocol::server::dwerg_shell_v1::Role;
+use dwerg_layout::{OutputId, Point, Rect};
 use dwerg_scene::{Content, ContentId, Node, NodeId, ProgressId, Transform, Value};
 
-use crate::{
-    State, TimerId,
-    desktop::Layer,
-    shell::{Clock, rests_at},
-};
+use crate::{State, TimerId, desktop::Layer, shell::rests_at};
 
 /// The wallpaper at the lock: how much larger and darker it is. Without one there is black.
-const NEAR: f64 = 1.08;
+const NEAR: f64 = 1.32;
 const SHADE: f64 = 0.35;
-/// A window at the lock: its size, and how far down it is.
-const FAR: f64 = 0.9;
-const BELOW: f64 = 48.;
 
-/// The time at the lock, as `lock::view` of the shell lays it out: how much larger its letters are than the bar's, the
-/// height of its line and of the bar's in the same measure, and how far down the display it begins.
-const LARGER: f64 = 96. / (44. / 3.);
-const CLOCK_LINE: f64 = 118.;
-const LINE: f64 = 19.;
-const CLOCK_AT: f64 = 0.14;
-/// While it takes the bar's ink, by the number the windows fade with: when that ink is dark they are light, and it passes over them.
-const INK: [f64; 2] = [0.25, 0.55];
-/// How far it has come when the bar's own picture takes the place of the lock's.
-const LANDS: f64 = 0.98;
+#[derive(Clone, Copy, PartialEq)]
+enum Arrival {
+    Rise,
+    Sides,
+}
 
-/// By how much later the bar comes, and each window than the one before, with all of them in this time.
-const BAR_WAITS: Duration = Duration::from_millis(80);
-const NEXT_WAITS: Duration = Duration::from_millis(30);
-const WINDOWS_WAIT: Duration = Duration::from_millis(150);
+impl Arrival {
+    fn current() -> Self {
+        #[cfg(feature = "test-control")]
+        if std::env::var("DWERG_FILM").is_ok_and(|name| name.ends_with("::sides")) {
+            return Self::Sides;
+        }
+        Self::Rise
+    }
 
-/// How long it takes to leave, and the last window of it.
+    fn window(self, progress: ProgressId, place: Rect, on: Rect) -> Transform {
+        let foot = Point::new(place.width / 2., place.height);
+        let (size, across, down) = match self {
+            Self::Rise => (0., 0., 0.08 * place.height),
+            Self::Sides => {
+                let x = place.center().x / on.width - 0.5;
+                let bottom = place.center().y / on.height - 0.5;
+                if bottom > x.abs() || x.abs() < 0.10 {
+                    (0.54, 0., on.height - place.y - 0.46 * place.height)
+                } else {
+                    let edge = if x < 0. { -0.27 * place.width } else { on.width + 0.27 * place.width };
+                    (0.54, edge - place.center().x, 0.12 * place.height)
+                }
+            }
+        };
+        // The inside node can still have the dimensions it opened at.
+        Transform {
+            origin: Point::default(),
+            scale: along(progress, size, 1.),
+            x: along(progress, across + foot.x * (1. - size), 0.),
+            y: along(progress, down + foot.y * (1. - size), 0.),
+            ..Transform::default()
+        }
+    }
+
+    fn spacing(self, count: usize, comes: bool) -> Duration {
+        let (gap, total) = match (self, comes) {
+            (Self::Rise, true) => (78, 195),
+            (Self::Sides, true) => (55, 155),
+            (Self::Rise, false) => (41, 90),
+            (Self::Sides, false) => (31, 80),
+        };
+        Duration::from_millis(gap.min(total / count.saturating_sub(1).max(1) as u64))
+    }
+}
+
 const LEAVES: Duration = Duration::from_millis(320);
-const LEAVE: Style = Style::new(320, Curve::EaseOutCubic);
-const WINDOW_LEAVES: Style = Style::new(240, Curve::EaseOutCubic);
-const NEXT_LEAVES: Duration = Duration::from_millis(15);
-const WINDOWS_LEAVE: Duration = Duration::from_millis(75);
+const LEAVE: Style = Style::new(320, Curve::EaseOutQuad);
+const WINDOW_LEAVES: Spring = Spring::with_omega(17.);
 
 /// Where nothing moves: the picture of the one goes over into that of the other. A film or a game has it sooner.
 const OVER: Style = Style::new(200, Curve::EaseOutQuad);
 const OVER_FULLSCREEN: Style = Style::new(150, Curve::EaseOutQuad);
 
 /// The prompt of an accepted password goes this way.
-const PROMPT: Style = Style::new(140, Curve::EaseOutQuad);
-const PROMPT_GROWS: f64 = 1.06;
+const PROMPT: Style = Style::new(115, Curve::EaseOutQuad);
 /// What the lock's process shows comes this way once the desktop is gone.
 const LOCK_COMES: Style = Style::new(150, Curve::EaseOutQuad);
 
@@ -67,7 +90,7 @@ fn along(progress: ProgressId, lock: f64, desktop: f64) -> Value {
 }
 
 /// The windows are opaque for the first part of leaving, and for the last of coming.
-const STACK: [(f64, f64); 2] = [(0., 0.), (0.7, 1.)];
+const STACK: [(f64, f64); 2] = [(0., 0.), (0.94, 1.)];
 
 /// What moves on one output.
 struct Screen {
@@ -78,13 +101,11 @@ struct Screen {
     paper: NodeId,
     focus: ProgressId,
     bar: ProgressId,
-    clock: ProgressId,
+    ink: ProgressId,
     /// How well the windows are seen, all of them as one picture.
     stack: ProgressId,
-    /// The time on its way.
-    flight: Option<NodeId>,
-    /// The lock's picture of it, which is kept for a bar that changes on the way.
-    large: Option<Clock>,
+    /// Edge surfaces, including docks supplied by layer-shell.
+    edges: Vec<NodeId>,
     /// The furthest first.
     windows: Vec<(NodeId, ProgressId)>,
 }
@@ -111,12 +132,6 @@ impl State {
         self.lock.passage.as_ref().is_some_and(|passage| !passage.comes)
     }
 
-    /// Whether the time is on its way between the lock and the bar of an output, and shown by nobody else.
-    pub(crate) fn clock_flies(&self, output: OutputId) -> bool {
-        let screens = self.lock.passage.iter().flat_map(|passage| &passage.screens);
-        screens.into_iter().any(|screen| screen.output == output && screen.flight.is_some())
-    }
-
     /// Whether anybody could see it.
     pub(super) fn can_pass(&self) -> bool {
         !self.are_all_dark()
@@ -136,7 +151,11 @@ impl State {
         let paper = self.blurred_paper(output, value(1., 0.));
         let shade = value(if paper.is_some() { SHADE } else { 1. }, 0.);
         let content = paper.unwrap_or(Content::Color(self.ground().into()));
-        let transform = Transform { scale: value(NEAR, 1.), ..Transform::default() };
+        let transform = Transform {
+            origin: if Arrival::current() == Arrival::Rise { Point::new(0.5, 0.08) } else { Point::new(0.5, 0.88) },
+            scale: value(NEAR, 1.),
+            ..Transform::default()
+        };
         Some(Node { shade, transform, ..Node::new(Rect::new(0., 0., on.width, on.height), content) })
     }
 
@@ -191,15 +210,10 @@ impl State {
 
     /// The lock's process has its first picture on an output.
     pub(crate) fn lock_surface_came(&mut self, output: OutputId) {
-        if self.is_leaving() {
-            // The large time is there to fly to.
-            return self.fly_clock(output);
-        }
-        if self.lock.fades {
+        if self.lock.fades && !self.is_leaving() {
             let mut opacity = Motion::at(0.);
             opacity.to(self.moment(), 1., LOCK_COMES);
             self.fade_lock_surface(output, opacity);
-            self.after(LOCK_COMES.duration, Self::drop_held_clocks);
         }
     }
 
@@ -219,7 +233,7 @@ impl State {
             if !comes && self.is_off(output) {
                 continue;
             }
-            let [focus, bar, clock, stack] = [(); 4].map(|()| self.scene.add_progress(at));
+            let [focus, bar, ink, stack] = [(); 4].map(|()| self.scene.add_progress(at));
             let layer = if over.is_some() { Layer::Lock } else { Layer::Background };
             let paper = match over {
                 Some(_) => self.lock_paper(output, None).map(|node| Node { opacity: along(focus, 1., 0.), ..node }),
@@ -235,21 +249,10 @@ impl State {
                 Some(node)
             });
             let (Some(paper), Some(on)) = (paper, self.outputs.rect(output)) else {
-                [focus, bar, clock, stack].into_iter().for_each(|progress| self.scene.remove_progress(progress));
+                [focus, bar, ink, stack].into_iter().for_each(|progress| self.scene.remove_progress(progress));
                 continue;
             };
-            let screen = Screen {
-                output,
-                over,
-                paper,
-                focus,
-                bar,
-                clock,
-                stack,
-                flight: None,
-                large: None,
-                windows: Vec::new(),
-            };
+            let screen = Screen { output, over, paper, focus, bar, ink, stack, edges: Vec::new(), windows: Vec::new() };
             if over.is_some() {
                 screens.push(screen);
                 continue;
@@ -258,124 +261,59 @@ impl State {
             let panel = self.desktop.layer(output, Layer::Panel);
             if let Some(panel) = panel.and_then(|panel| self.scene.node_mut(panel)) {
                 panel.transform.y = along(bar, -height, 0.);
+                if Arrival::current() == Arrival::Sides {
+                    panel.transform.origin = Point::default();
+                    panel.transform.stretch.0 = along(bar, 0.46, 1.);
+                    panel.transform.x = along(bar, on.width * 0.27, 0.);
+                }
             }
             if let Some(node) = self.window_stack(output) {
                 node.group = true;
                 node.opacity =
                     Value::Shared { progress: stack, stops: STACK.map(|(at, seen)| (at, Motion::at(seen))).into() };
             }
+            let mut edges = Vec::new();
+            for layer in [Layer::LayerBottom, Layer::LayerTop] {
+                let Some(layer) = self.desktop.layer(output, layer) else { continue };
+                for id in self.scene.children(layer).to_vec() {
+                    let Some(node) = self.scene.node_mut(id) else { continue };
+                    let r = node.rect.at_rest();
+                    if r.width > r.height && r.height < on.height * 0.25 {
+                        let y = if r.center().y < on.height / 2. { -r.y - r.height } else { on.height - r.y };
+                        node.transform.y = along(ink, y, 0.);
+                    } else if r.width < on.width * 0.25 {
+                        let x = if r.center().x < on.width / 2. { -r.x - r.width } else { on.width - r.x };
+                        node.transform.x = along(ink, x, 0.);
+                    } else {
+                        continue;
+                    }
+                    edges.push(id);
+                }
+            }
             let mut windows = Vec::new();
+            let arrival = Arrival::current();
             for (node, place) in self.desktop.in_view(&self.scene, output) {
                 let progress = self.scene.add_progress(at);
                 if let Some(node) = self.scene.node_mut(node) {
-                    // About the middle of the display, whatever rectangle the node has.
-                    let by = |middle: f64, place: f64| (middle - place) * (1. - FAR);
-                    node.transform = Transform {
-                        scale: along(progress, FAR, 1.),
-                        origin: dwerg_layout::Point::default(),
-                        x: along(progress, by(on.width / 2., place.x), 0.),
-                        y: along(progress, by(on.height / 2., place.y) + BELOW, 0.),
-                        ..Transform::default()
-                    };
+                    node.transform = arrival.window(progress, place, on);
                 }
                 windows.push((node, progress));
             }
-            screens.push(Screen { windows, ..screen });
+            screens.push(Screen { windows, edges, ..screen });
         }
         screens
     }
 
-    /// The bar or the lock has another picture of the time.
-    pub(crate) fn clock_changed(&mut self, output: OutputId) {
-        if self.lock.passage.as_ref().is_some_and(|passage| passage.screens.iter().any(|on| on.output == output)) {
-            self.fly_clock(output);
-        }
-    }
-
-    /// Where the lock has the time on an output, whose bar has it here.
-    fn lock_clock(&self, output: OutputId, small: Rect) -> Option<Rect> {
-        let on = self.outputs.rect(output)?;
-        let em = small.height / LINE;
-        let middle = Point::new(on.width / 2., on.height * CLOCK_AT + CLOCK_LINE * em / 2.);
-        let size = Size::new(small.width * LARGER, CLOCK_LINE * em);
-        Some(Rect::new(middle.x, middle.y, 0., 0.).centered(size))
-    }
-
-    /// Has the time fly: in the lock's picture, which is the sharper one, until it is all but in its place in the bar. As long
-    /// as the lock's process has none, in the bar's. Both have the same letters, and never show together.
-    fn fly_clock(&mut self, output: OutputId) {
-        let [new, small] = [Role::Lock, Role::Panel].map(|role| self.clock_on(role, output));
-        let expected = small.as_ref().and_then(|small| self.lock_clock(output, small.rect));
-        let layer = self.desktop.layer(output, Layer::Lock);
-        let screens = self.lock.passage.iter_mut().flat_map(|passage| &mut passage.screens);
-        let mut moves = screens.into_iter().filter(|screen| screen.over.is_none());
-        let Some(screen) = moves.find(|screen| screen.output == output) else { return };
-        if new.is_some() {
-            screen.large = new;
-        }
-        let large = screen.large.clone();
-        let from = large.as_ref().map(|large| large.rect).or(expected);
-        let (Some(from), Some(small), Some(layer)) = (from, small, layer) else { return };
-        let (progress, stack) = (screen.clock, screen.stack);
-        let before = screen.flight.take();
-        let to = small.rect;
-        let (across, down) = (to.center().x - from.center().x, to.center().y - from.center().y);
-        let Some(flight) = self.scene.insert(layer, Node::new(Rect::default(), Content::None)) else { return };
-        if let Some(before) = before {
-            self.scene.remove(before);
-        }
-        let shade = small.shade;
-        let until = if large.is_some() { LANDS } else { 0. };
-        let mut show = |clock: Clock, [lock, desktop]: [(f64, f64, f64); 2], [above, below]: [f64; 2]| {
-            if let Some(node) = self.scene.node_mut(clock.node) {
-                node.visible = false;
+    /// The shell can commit another picture of the bar in mid-motion.
+    pub(crate) fn panel_changed(&mut self, output: OutputId) {
+        let screens = self.lock.passage.iter().flat_map(|passage| &passage.screens);
+        let Some(screen) = screens.into_iter().find(|s| s.output == output && s.over.is_none()) else { return };
+        let height = self.desktop.layout().output(output).map_or(0., |o| o.reserved.top);
+        for id in self.panel_ink(output) {
+            if let Some(node) = self.scene.node_mut(id) {
+                node.transform.y = along(screen.ink, -height, 0.);
             }
-            let transform = Transform {
-                scale: along(progress, lock.0, desktop.0),
-                x: along(progress, lock.1, desktop.1),
-                y: along(progress, lock.2, desktop.2),
-                ..Transform::default()
-            };
-            let stops = vec![(until, Motion::at(above)), (until + 1e-9, Motion::at(below))];
-            let opacity = Value::Shared { progress, stops };
-            let shade =
-                Value::Shared { progress: stack, stops: vec![(INK[0], Motion::at(0.)), (INK[1], Motion::at(shade))] };
-            self.scene.insert(flight, Node { transform, opacity, shade, ..Node::new(clock.rect, clock.content) });
-        };
-        if let Some(large) = large {
-            show(large, [(1., 0., 0.), (1. / LARGER, across, down)], [1., 0.]);
-            show(small, [(LARGER, -across, -down), (1., 0., 0.)], [0., 1.]);
-        } else {
-            show(small, [(LARGER, -across, -down), (1., 0., 0.)], [1., 1.]);
         }
-        let screens = self.lock.passage.iter_mut().flat_map(|passage| &mut passage.screens);
-        if let Some(screen) = screens.into_iter().find(|screen| screen.output == output) {
-            screen.flight = Some(flight);
-        }
-        self.redraw(output);
-    }
-
-    /// Leaves the time at the lock, in the bar's picture, until the lock's process has its own.
-    fn hold_clock(&mut self, output: OutputId) {
-        if self.clock_on(Role::Lock, output).is_some() {
-            return;
-        }
-        let Some(small) = self.clock_on(Role::Panel, output) else { return };
-        let (Some(at), Some(layer)) = (self.lock_clock(output, small.rect), self.desktop.layer(output, Layer::Lock))
-        else {
-            return;
-        };
-        let (from, to) = (small.rect.center(), at.center());
-        let (x, y) = ((to.x - from.x).into(), (to.y - from.y).into());
-        let transform = Transform { scale: LARGER.into(), x, y, ..Transform::default() };
-        let node = self.scene.insert(layer, Node { transform, ..Node::new(small.rect, small.content) });
-        if let Some(before) = node.and_then(|node| self.lock.held.insert(output, node)) {
-            self.scene.remove(before);
-        }
-    }
-
-    pub(super) fn drop_held_clocks(&mut self) {
-        std::mem::take(&mut self.lock.held).into_values().for_each(|node| self.scene.remove(node));
     }
 
     /// The user has got in: the desktop comes. Before the lock ends, whose surfaces it takes.
@@ -388,33 +326,39 @@ impl State {
             turns.unwrap_or_else(|| Passage { comes: true, screens: self.set_off(true), left: Vec::new(), ends: None });
         passage.comes = true;
         self.lock.passage = Some(passage);
-        self.outputs.ids().into_iter().for_each(|output| self.fly_clock(output));
+        self.outputs.ids().into_iter().for_each(|output| self.panel_changed(output));
         let now = self.moment();
         let left = self.leave_lock_surfaces();
-        let grows = if self.settings.motion.reduced { 1. } else { PROMPT_GROWS };
         for (node, _) in &left {
             let Some(node) = self.scene.node_mut(*node) else { continue };
-            let (mut opacity, mut scale) = (Motion::at(1.), Motion::at(1.));
+            let mut opacity = match node.opacity {
+                Value::Own(motion) => motion,
+                _ => Motion::at(1.),
+            };
             opacity.to(now, 0., PROMPT);
-            scale.to(now, grows, PROMPT);
-            (node.opacity, node.transform.scale) = (Value::Own(opacity), Value::Own(scale));
+            node.opacity = Value::Own(opacity);
         }
         let Some(passage) = &mut self.lock.passage else { return };
         passage.left.extend(left);
         let mut all = Vec::new();
         for screen in &passage.screens {
-            all.push((screen.focus, Duration::ZERO, response(0.55)));
-            all.push((screen.clock, Duration::ZERO, response(0.5)));
-            all.push((screen.stack, Duration::ZERO, response(0.45)));
-            all.push((screen.bar, BAR_WAITS, response(0.42)));
-            let next = NEXT_WAITS.min(WINDOWS_WAIT / (screen.windows.len().max(1) as u32));
+            if screen.over.is_some() {
+                continue;
+            }
+            let arrival = Arrival::current();
+            let ms = Duration::from_millis;
+            all.push((screen.focus, Duration::ZERO, response(0.47)));
+            all.push((screen.stack, ms(36), response(0.32)));
+            all.push((screen.bar, ms(60), response(0.22)));
+            all.push((screen.ink, ms(106), response(0.24)));
+            let next = arrival.spacing(screen.windows.len(), true);
             for (i, (_, progress)) in screen.windows.iter().enumerate() {
-                all.push((*progress, next * i as u32, response(0.45)));
+                let swing = if arrival == Arrival::Rise { 0.30 } else { 0.36 };
+                all.push((*progress, ms(56) + next * i as u32, response(swing)));
             }
         }
         // They come in the time of the others at the latest.
         let over: Vec<_> = passage.screens.iter().filter_map(|on| Some((on.focus, on.over?))).collect();
-        all.retain(|(progress, ..)| !over.iter().any(|(focus, _)| focus == progress));
         for (progress, style) in &over {
             if let Some(motion) = self.scene.progress_mut(*progress) {
                 motion.to(now, 1., *style);
@@ -453,18 +397,25 @@ impl State {
                 paper.visible = false;
             }
         }
-        self.outputs.ids().into_iter().for_each(|output| self.fly_clock(output));
+        self.outputs.ids().into_iter().for_each(|output| self.panel_changed(output));
         let now = self.moment();
         let Some(passage) = &self.lock.passage else { return };
         for screen in &passage.screens {
-            let next = NEXT_LEAVES.min(WINDOWS_LEAVE / (screen.windows.len().max(1) as u32));
+            let next = Arrival::current().spacing(screen.windows.len(), false);
             // The one in use goes first.
-            let windows = screen.windows.iter().rev().enumerate();
-            let windows = windows.map(|(i, (_, progress))| (*progress, next * i as u32, WINDOW_LEAVES));
-            let stack = std::iter::once((screen.stack, Duration::ZERO, WINDOW_LEAVES));
-            let rest = [screen.focus, screen.clock, screen.bar]
-                .map(|progress| (progress, Duration::ZERO, screen.over.unwrap_or(LEAVE)));
-            for (progress, wait, style) in rest.into_iter().chain(stack).chain(windows) {
+            for (i, (_, progress)) in screen.windows.iter().rev().enumerate() {
+                if let Some(motion) = self.scene.progress_mut(*progress) {
+                    let wait = if motion.is_settled(now) { next * i as u32 } else { Duration::ZERO };
+                    motion.pull(now + wait, 0., WINDOW_LEAVES);
+                }
+            }
+            let rest = [
+                (screen.focus, Duration::ZERO, screen.over.unwrap_or(LEAVE)),
+                (screen.stack, Duration::ZERO, Style::new(320, Curve::EaseOutSine)),
+                (screen.bar, Duration::from_millis(55), Style::new(192, Curve::EaseOutQuad)),
+                (screen.ink, Duration::from_millis(28), Style::new(162, Curve::EaseOutQuad)),
+            ];
+            for (progress, wait, style) in rest {
                 if let Some(motion) = self.scene.progress_mut(progress) {
                     let wait = if motion.is_settled(now) { wait } else { Duration::ZERO };
                     motion.to(now + wait, 0., style);
@@ -510,8 +461,16 @@ impl State {
         }
         for screen in passage.screens {
             self.scene.remove(screen.paper);
-            if let Some(flight) = screen.flight {
-                self.scene.remove(flight);
+            [screen.focus, screen.bar, screen.ink, screen.stack]
+                .into_iter()
+                .for_each(|it| self.scene.remove_progress(it));
+            if screen.over.is_some() {
+                continue;
+            }
+            for id in screen.edges.into_iter().chain(self.panel_ink(screen.output)) {
+                if let Some(node) = self.scene.node_mut(id) {
+                    node.transform = Transform::default();
+                }
             }
             let panel = self.desktop.layer(screen.output, Layer::Panel);
             if let Some(panel) = panel.and_then(|panel| self.scene.node_mut(panel)) {
@@ -527,18 +486,6 @@ impl State {
             }
             if let Some(node) = self.window_stack(screen.output) {
                 (node.group, node.opacity) = (false, 1.0.into());
-            }
-            [screen.focus, screen.bar, screen.clock, screen.stack]
-                .into_iter()
-                .for_each(|it| self.scene.remove_progress(it));
-            for role in [Role::Lock, Role::Panel] {
-                let clock = self.clock_on(role, screen.output);
-                if let Some(node) = clock.and_then(|clock| self.scene.node_mut(clock.node)) {
-                    node.visible = true;
-                }
-            }
-            if !passage.comes {
-                self.hold_clock(screen.output);
             }
         }
         if !passage.comes {

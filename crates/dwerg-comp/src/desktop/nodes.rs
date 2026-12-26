@@ -522,7 +522,7 @@ impl DesktopState {
     }
 
     /// What moves of each window that an output shows on the desktop, and where the window is on it, the furthest first.
-    pub(crate) fn in_view(&self, scene: &Scene, output: OutputId) -> Vec<(NodeId, Point)> {
+    pub(crate) fn in_view(&self, scene: &Scene, output: OutputId) -> Vec<(NodeId, Rect)> {
         let active = self.layout.active_workspace(output);
         let on = self.layout.output(output).map(|output| output.rect).unwrap_or_default();
         let screen = self.screens.get(&output);
@@ -531,7 +531,7 @@ impl DesktopState {
         let window = |node: &NodeId| {
             let (id, shown) = self.windows.iter().find(|(_, shown)| shown.node == *node)?;
             let rect = self.seen(*id).filter(|_| !shown.minimized)?.rect;
-            Some((shown.inside, Point::new(rect.x - on.x, rect.y - on.y)))
+            Some((shown.inside, Rect { x: rect.x - on.x, y: rect.y - on.y, ..rect }))
         };
         nodes.filter_map(window).collect()
     }

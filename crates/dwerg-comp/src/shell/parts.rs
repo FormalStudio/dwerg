@@ -301,7 +301,6 @@ impl State {
                 fade: (along.value(|stop| stop.fade.0), along.value(|stop| stop.fade.1)),
                 opacity: along.value(|stop| stop.opacity),
                 input: matches!(part.kind, Kind::Picture | Kind::Clock),
-                visible: part.kind != Kind::Clock || !self.clock_flies(on),
                 ..Node::new(along.rect(|stop| moved(stop.rect, by)), content)
             };
             let Some(node) = self.scene.insert(into.unwrap_or(tree), node) else { continue };
@@ -316,7 +315,9 @@ impl State {
         (s.pieces, s.laid) = (pieces, Some(own));
         self.show_pieces(&root, nodes);
         self.tell_previews();
-        self.clock_changed(on);
+        if matches!(role, Role::Panel | Role::BarItem) {
+            self.panel_changed(on);
+        }
     }
 
     /// Takes the parts away, and lays the subsurfaces back into the surface.

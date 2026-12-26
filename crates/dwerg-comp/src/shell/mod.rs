@@ -31,7 +31,6 @@ use smithay::{
     wayland::{Dispatch2, GlobalDispatch2, compositor::give_role},
 };
 
-pub(crate) use clock::Clock;
 pub(crate) use motion::rests_at;
 use place::Spot;
 

@@ -77,6 +77,10 @@ impl Set {
 
     /// With this in the bar for the time, or the real one without a text.
     fn at(dark: bool, settings: &str, clock: &str) -> Self {
+        Self::on(dark, settings, clock, OUTPUT)
+    }
+
+    fn on(dark: bool, settings: &str, clock: &str, output: &str) -> Self {
         let home = tempfile::tempdir().unwrap();
         let path = home.path();
         let wallpaper = path.join("wallpaper.png");
@@ -121,7 +125,7 @@ impl Set {
             "audio-volume-high-symbolic".into(),
             "system-shutdown-symbolic".into(),
         ];
-        let desk = Desk::with(DeskOptions { outputs: vec![OUTPUT.into()], clock: ClockKind::Virtual, shell });
+        let desk = Desk::with(DeskOptions { outputs: vec![output.into()], clock: ClockKind::Virtual, shell });
         desk.control(&Do::Settings { toml: settings });
         desk.until("the bar is there", |report| report.surfaces.iter().any(|surface| surface.picture.is_some()));
         desk.control(&Do::Wallpaper { path: Some(wallpaper) });
@@ -192,13 +196,17 @@ impl Set {
 
     /// The film goes to a file without loss until the set is left.
     fn roll(&mut self, name: &str) {
+        self.roll_at(name, "50");
+    }
+
+    fn roll_at(&mut self, name: &str, hz: &str) {
         let folder = root().join("artifacts/film");
         fs::create_dir_all(&folder).unwrap();
         let sound = ["-y", "-loglevel", "error", "-f", "rawvideo", "-pixel_format", "rgba", "-video_size", "1600x1000"];
         let mut ffmpeg = Command::new("ffmpeg");
         ffmpeg.args(sound).args([
             "-framerate",
-            "50",
+            hz,
             "-i",
             "-",
             "-c:v",
@@ -218,7 +226,11 @@ impl Set {
     }
 
     fn frame(&mut self) {
-        self.desk.advance(FRAME);
+        self.step(FRAME);
+    }
+
+    fn step(&mut self, by: Duration) {
+        self.desk.advance(by);
         let picture = self.desk.capture(1);
         if let Some(film) = &mut self.film {
             film.stdin.as_mut().unwrap().write_all(&picture.pixels).unwrap();

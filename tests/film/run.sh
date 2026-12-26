@@ -14,17 +14,23 @@ app() {
 }
 app notes NativeDesktop "$(sed -n 's/^nd-adwaita = .*rev = "\(.*\)".*/\1/p' Cargo.toml)"
 app trove trove 6183c84
-dev/box cargo build --quiet --locked --package dwerg-test --package dwerg-shell --package dwerg-portal --bins --example stage
-# It paints the pictures of the set, which takes minutes without this.
-fast="--config profile.dev.package.dwerg-test.opt-level=2 --config profile.dev.package.image.opt-level=2"
-test=$(dev/box cargo test $fast --locked --package dwerg-test --test film --no-run 2>&1 | tee /dev/stderr |
-    sed -n 's/^ *Executable .*(\(.*\))$/\1/p')
-box="docker run --rm --init --network none --shm-size 1g -v $PWD:/src $(tests/apps/portal | tr '\n' ' ')"
+# Keep the builds in one slot on shared hosts.
+test=$(dev/box sh -ec '
+    cargo build --quiet --locked --package dwerg-test --package dwerg-shell --package dwerg-portal --bins --example stage
+    cargo test --config profile.dev.package.dwerg-test.opt-level=2 --config profile.dev.package.image.opt-level=2 \
+        --locked --package dwerg-test --test film --no-run
+    ' 2>&1 | tee /dev/stderr | sed -n 's/^ *Executable .*(\(.*\))$/\1/p')
+[ -n "$test" ]
+box="docker run --rm --init --cpus 4 --cpu-shares 256 --network none --shm-size 1g -v $PWD:/src $(tests/apps/portal | tr '\n' ' ')"
 # Each in a container of its own: a desktop waits until all programs beside it are at rest.
-$box "$image" "/src/$test" --list --format terse "${1-}" | sed -n 's/: test$//p' |
-    xargs -P 3 -I{} $box --cpus 4 --cpu-shares 256 -e FILM_APPS="/src/$apps" "$image" nice -n 19 "/src/$test" --nocapture --exact {}
+$box --name dwerg-film-$$-list "$image" "/src/$test" --list --format terse "${1-}" | sed -n 's/: test$//p' |
+    xargs -P 1 -I{} $box --name dwerg-film-$$-take -e DWERG_PATIENCE=90 -e DWERG_FILM={} -e FILM_APPS="/src/$apps" "$image" nice -n 19 "/src/$test" --nocapture --exact {}
 for film in hero-dark hero-light layouts-dark layouts-light; do
     [ "artifacts/film/$film.mkv" -nt "$test" ] || continue
-    $box "$image" ffmpeg -y -loglevel error -i "/src/artifacts/film/$film.mkv" -vf scale=1200:-1:flags=lanczos \
+    $box --name dwerg-film-$$-encode "$image" ffmpeg -y -loglevel error -i "/src/artifacts/film/$film.mkv" -vf scale=1200:-1:flags=lanczos \
         -c:v libwebp_anim -quality 72 -compression_level 5 -loop 0 "/src/docs/images/$film.webp"
+done
+for name in a b; do
+    [ "artifacts/film/unlock-$name.mkv" -nt "$test" ] || continue
+    $box --name dwerg-film-$$-encode "$image" sh /src/tests/film/arrival.sh "$name"
 done
