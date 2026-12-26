@@ -1,6 +1,6 @@
 //! The window manager: what X11 windows ask for goes to the layout, and what the layout made of it goes to them.
 
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, os::fd::OwnedFd};
 
 use dwerg_layout::{Command, Edges, Level, OutputId, Point, Rect, WindowId, WindowState};
 use smithay::{
@@ -16,7 +16,10 @@ use smithay::{
         },
     },
     utils::{Logical, Rectangle},
-    wayland::xwayland_shell::{XWaylandShellHandler, XWaylandShellState},
+    wayland::{
+        selection::SelectionTarget,
+        xwayland_shell::{XWaylandShellHandler, XWaylandShellState},
+    },
     xwayland::{
         X11Surface, X11Wm, XwmHandler,
         xwm::{Reorder, ResizeEdge, WmInputModel, WmWindowProperty, XwmId},
@@ -112,6 +115,10 @@ impl Manager {
         self.windows.iter().any(|(number, known)| known.plays_on == on && of(*number) == client)
     }
 
+    pub fn is_focused(&self) -> bool {
+        self.focused.is_some()
+    }
+
     /// Gives a window the keyboard as it wants it, or takes it from all.
     fn focus(&mut self, to: Option<u32>) -> Result<(), ConnectionError> {
         self.focused = to;
@@ -199,7 +206,7 @@ impl Manager {
 }
 
 /// What went wrong is mostly that the window or Xwayland is gone, which is heard of in another way.
-fn note(done: Option<Result<(), impl std::fmt::Display>>) {
+pub(super) fn note(done: Option<Result<(), impl std::fmt::Display>>) {
     if let Some(Err(error)) = done {
         tracing::debug!(%error, "X11 was not told");
     }
@@ -401,6 +408,22 @@ impl XwmHandler for State {
             };
             manager.windows.insert(window.window_id(), known);
         }
+    }
+
+    fn allow_selection_access(&mut self, _: XwmId, _: SelectionTarget) -> bool {
+        self.may_x11_paste()
+    }
+
+    fn send_selection(&mut self, _: XwmId, of: SelectionTarget, name: String, to: OwnedFd) {
+        self.write_to_x11(of, name, to);
+    }
+
+    fn new_selection(&mut self, _: XwmId, of: SelectionTarget, types: Vec<String>) {
+        self.x11_has_copied(of, types);
+    }
+
+    fn cleared_selection(&mut self, _: XwmId, of: SelectionTarget) {
+        self.x11_has_copied(of, Vec::new());
     }
 
     fn new_override_redirect_window(&mut self, xwm: XwmId, window: X11Surface) {

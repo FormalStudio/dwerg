@@ -655,7 +655,9 @@ macro_rules! gives {
                 if let $send { mime_type, fd } = event {
                     let copied = heard.copied.iter().find(|(of, _)| *of == object.id());
                     if let Some((_, content)) = copied {
-                        File::from(fd).write_all(content).unwrap();
+                        // Whoever pastes can change its mind.
+                        let written = File::from(fd).write_all(content);
+                        assert!(written.is_ok() || content.len() > 1 << 16);
                     }
                     return heard.events.push((object.id(), format!("Send {mime_type}")));
                 }

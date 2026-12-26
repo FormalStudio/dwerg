@@ -9,6 +9,7 @@
 //! and a clock runs ([`watch`]). Both cost the X11 apps, and nothing else.
 
 mod arrange;
+mod clipboard;
 mod display;
 mod manager;
 mod place;
@@ -161,6 +162,11 @@ fn is_awaited(display: &Display) -> bool {
 impl State {
     /// Takes a display. Without one the desktop is there all the same.
     pub(crate) fn open_x11(&mut self) {
+        if self.ready.is_session()
+            && let Err(error) = screen::forget_name()
+        {
+            tracing::error!(%error, "the name of an X11 display that is gone is still there");
+        }
         let display = match Display::take() {
             Ok(display) => display,
             Err(error) => return tracing::error!(%error, "there is no X11 display, so X11 apps do not start"),
@@ -304,6 +310,7 @@ impl State {
             }
             // Most apps read the size of text once, as soon as they can connect.
             state.tell_x11_screen();
+            state.tell_x11_all_copied();
             let manager = state.x11.manager().ok_or("it has ended")?;
             Ok::<_, Box<dyn std::error::Error>>(manager.wm.accept_clients()?)
         });
@@ -366,6 +373,7 @@ impl State {
             tracing::debug!("the window manager for X11 panicked once more when it was dropped");
         }
         self.x11.lost = false;
+        self.forget_x11_copied();
         for id in self.xdg.x11_windows() {
             self.remove_x11_window(id);
         }
