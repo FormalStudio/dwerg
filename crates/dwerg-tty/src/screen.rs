@@ -261,17 +261,14 @@ impl Screen {
         self.kind = if wanted.kind == Kind::Follows && rested { Kind::Rested } else { wanted.kind };
         let pending = self.flight.as_ref().map(|last| if last.drawing { Pending::Drawing } else { Pending::Drawn });
         let period = self.clock.period();
-        // A browser counts its own refreshes from the moments its frames were seen at. With one between two of them its clock is
-        // moved, and the pictures of a video come at uneven times.
-        let whole =
-            self.varies() && !self.vrr.playing() && self.steps.skips() && now <= self.flipped_at + period * PLAYS;
+        let plays = !self.vrr.playing() && now <= self.flipped_at + period * PLAYS;
+        let (steps, ahead) = self.steps.next(period, wanted.begins == Begins::Ahead && plays);
         let pace = |free: Time| {
             if self.tore {
                 return Some(Pace::Variable { from: free, steps: None });
             }
             if self.varies() {
                 let last = if pending.is_some() { free } else { self.flipped_at };
-                let steps = if whole { Some(self.steps.whole(period)) } else { self.steps.steps(period) };
                 return Some(Pace::Variable { from: last + period, steps });
             }
             Some(Pace::Fixed { next: self.clock.next(now.max(free))?, period })
@@ -285,8 +282,6 @@ impl Screen {
         let latch::Cost { thread, gpu, usual } = self.costs.expected(self.kind);
         let pace = pace(free)?;
         let needs = self.steps.needs(period);
-        // The display would take the step between two refreshes, so the frame must not be there for that.
-        let ahead = if whole { period * 2 / 5 } else { latch::ahead(period) };
         let ahead = (wanted.begins == Begins::Ahead && self.varies()).then_some(ahead);
         Some(Job {
             output: self.info.id,

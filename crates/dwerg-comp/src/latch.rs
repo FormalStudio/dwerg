@@ -55,11 +55,10 @@ pub struct Steps {
 }
 
 impl Steps {
-    /// These, but only whole refreshes of a display with this shortest frame time, as if its rate was fixed. The display may have
-    /// no steps that are known.
-    pub fn whole(steps: Option<Self>, period: Duration) -> Self {
+    /// These, but only whole refreshes, as if the rate was fixed.
+    pub fn whole(self) -> Self {
         const HALVES: u128 = u128::MAX / 3 * 2;
-        Self { length: period / 2, refused: steps.map_or(0, |steps| steps.refused) | HALVES }
+        Self { refused: self.refused | HALVES, ..self }
     }
 
     /// Whether the display takes a frame this many steps after the last one. Two are the least.
@@ -513,13 +512,12 @@ mod tests {
 
     #[test]
     fn a_variable_display_can_be_held_to_whole_refreshes() {
-        let whole = |steps| Some(Steps::whole(steps, ms(8.)));
+        let whole = |refused| Some(Steps { length: ms(4.), refused }.whole());
         let shown =
             |now, steps| planned(now, &Busy::default(), &[job(1, GPU, Pace::Variable { from: at(16.), steps })])[0].1;
-        assert_eq!([8., 17., 20.5, 24.5].map(|now| shown(now, whole(None))), [16., 24., 32., 32.]);
+        assert_eq!([8., 17., 20.5, 24.5].map(|now| shown(now, whole(0))), [16., 24., 32., 32.]);
         // The one it refuses is the fourth after its last flip, at 24.
-        let refuses = Some(Steps { length: ms(4.), refused: 1 << 4 });
-        assert_eq!([8., 17.].map(|now| shown(now, whole(refuses))), [16., 32.]);
+        assert_eq!([8., 17.].map(|now| shown(now, whole(1 << 4))), [16., 32.]);
     }
 
     #[test]
