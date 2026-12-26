@@ -16,7 +16,7 @@ use smithay::{
     wayland::Dispatch2,
 };
 
-use crate::State;
+use crate::{State, protocols::Of};
 
 pub struct Object;
 
@@ -52,6 +52,7 @@ impl State {
         to.lock_keys(self.shell.lock_keys);
         to.locked(self.is_locked().into());
         to.done();
+        self.send_shares(to);
         self.send_question(to);
     }
 
@@ -343,6 +344,18 @@ impl Dispatch2<DwergDesktopV1, State> for Object {
                 }
                 WEnum::Unknown(_) => object.post_error(Error::InvalidState, "not a way to end the session"),
             },
+            Request::ChooseDisplay { serial, output } => {
+                OutputId::new(output).into_iter().for_each(|id| state.choose_to_share(serial, Of::Output(id)));
+            }
+            Request::ChooseWindow { serial, window } => {
+                WindowId::new(window).into_iter().for_each(|id| state.choose_to_share(serial, Of::Window(id)));
+            }
+            Request::ChooseArea { serial, output, x, y, width, height } => {
+                if let Some(output) = OutputId::new(output) {
+                    state.choose_area(serial, output, [x, y, width, height]);
+                }
+            }
+            Request::EndShare { share } => state.end_share(share),
             Request::ToggleSurface { name } => state.toggle_surface(&name, Reason::Request),
             _ => {}
         }
@@ -350,5 +363,6 @@ impl Dispatch2<DwergDesktopV1, State> for Object {
 
     fn destroyed(&self, state: &mut State, _: ClientId, object: &DwergDesktopV1) {
         state.shell.desktops.retain(|desktop| desktop != object);
+        state.forget_chosen();
     }
 }

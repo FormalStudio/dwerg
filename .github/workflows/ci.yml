@@ -11,10 +11,13 @@ on:
       bless:
         description: The tests whose pictures are taken as golden images and offered as an artifact, like `roles::`
         type: string
+      tests:
+        description: Only these tests and nothing else, as nextest's arguments, like `--package dwerg-test results::`
+        type: string
 
 # A newer push makes the run of the one before it worthless.
 concurrency:
-  group: ci-${{ github.ref }}
+  group: ci-${{ github.ref }}${{ inputs.tests && '-some' || '' }}
   cancel-in-progress: true
 
 permissions:
@@ -61,8 +64,12 @@ jobs:
       - name: just ci
         env:
           BLESS: ${{ inputs.bless }}
+          TESTS: ${{ inputs.tests }}
         # More than one word is a filter with arguments.
-        run: if [ -n "$BLESS" ]; then dev/box just bless $BLESS; else dev/box just ci; fi
+        run: |
+          if [ -n "$BLESS" ]; then dev/box just bless $BLESS
+          elif [ -n "$TESTS" ]; then dev/box just test $TESTS
+          else dev/box just ci; fi
       - uses: actions/upload-artifact@v7
         if: failure() || inputs.bless
         with:
@@ -87,6 +94,7 @@ jobs:
   # The backend on the kernel's virtual displays, in place of the lab's virtual machine.
   displays:
     name: displays ${{ matrix.arch }}
+    if: ${{ !inputs.tests }}
     strategy: *both
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 60

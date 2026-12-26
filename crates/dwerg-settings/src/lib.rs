@@ -46,8 +46,9 @@ use std::{collections::BTreeMap, ffi::OsString, ops::Deref, path::PathBuf};
 pub use toml::Value;
 
 pub use check::Mistake;
+pub use font::Font;
 pub use gnome::FromGnome;
-pub use gtk::{Bridge, give_back, lent_file};
+pub use gtk::{Bridge, give_back, lent_file, theme_folders};
 pub use homes::{Home, write_home};
 pub use keys::{Action, Gestures, Input, Keyboard, Keys, Mouse, PointingStick, Touchpad};
 pub use layouts::{
@@ -62,9 +63,9 @@ pub use record::{
 };
 pub use search::search;
 pub use sections::{
-    Accent, Antialiasing, App, AppNotices, Appearance, Bar, BarDisplays, BarLockKeys, BarTray, Click, Clock, Dock, Fit,
-    Follow, Fonts, Hinting, Hours, Motion, NowPlaying, Overview, PICTURES, Picture, Privacy, QuickSettings, Scheme,
-    ScreenEdges, Tiling, TilingLayout,
+    Accent, Antialiasing, App, AppNotices, Appearance, Bar, BarDisplays, BarEdge, BarHide, BarLockKeys, BarTray, Click,
+    Clock, Dock, Fit, Follow, Fonts, Hinting, Hours, Motion, NowPlaying, Overview, PICTURES, Picture, Privacy,
+    QuickSettings, Scheme, ScreenEdges, Tiling, TilingLayout,
 };
 pub use startups::{Startup, Startups};
 pub use system::{

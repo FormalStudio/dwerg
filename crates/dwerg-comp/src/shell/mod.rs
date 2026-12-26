@@ -40,7 +40,7 @@ use crate::{
     desktop::Layer,
     input::hotkeys::is_shells,
     lock::LockObject,
-    output::Reserver,
+    output::{Outputs, Reserver},
     state::ClientState,
     surface::{Laid, picture_size, surface_size},
 };
@@ -241,6 +241,13 @@ fn visible(role: Role, view: View) -> bool {
     }
 }
 
+/// Whether it is a dialog as large as its display. Something is marked on the display itself there, so it has no material
+/// and what is behind it is not darkened.
+fn marks(s: &RoleSurface, outputs: &Outputs) -> bool {
+    let fills = |of: Rect| f64::from(s.asked.0) >= of.width && f64::from(s.asked.1) >= of.height;
+    s.role == Role::Dialog && outputs.rect(s.on).is_some_and(fills)
+}
+
 fn material(role: Role) -> Option<Material> {
     let color = match role {
         Role::Labels | Role::DragIcon | Role::GridPage | Role::Search | Role::BarItem | Role::Panel | Role::Lock => {
@@ -406,10 +413,14 @@ impl State {
         let Some(rect) = self.outputs.rect(s.on) else { return };
         let bounds = self.room_for(s.role, rect.size());
         let or = |asked: i32, bound: i32| if asked > 0 { asked.min(bound) } else { bound };
-        let size = (or(s.asked.0, bounds.0), or(s.asked.1, bounds.1));
+        let size = match marks(s, &self.outputs) {
+            true => (rect.width as i32, rect.height as i32),
+            false => (or(s.asked.0, bounds.0), or(s.asked.1, bounds.1)),
+        };
         let before = s.sent.as_ref();
         if s.role == Role::Panel {
-            let n = info.notch.unwrap_or_default();
+            // One at the bottom has nothing to go around.
+            let n = info.notch.filter(|_| !self.bar_is_at_bottom()).unwrap_or_default();
             let scale = info.scale;
             s.object.notch(n.x / scale, n.y / scale, n.width / scale, n.height / scale);
         }
@@ -448,6 +459,13 @@ impl State {
             }
         } else {
             self.update_tree(&root);
+        }
+        if role == Role::Dialog {
+            let s = &self.shell.surfaces[i];
+            let material = material(role).filter(|_| !marks(s, &self.outputs));
+            if let Some(node) = s.node.and_then(|node| self.scene.node_mut(node)) {
+                node.material = material;
+            }
         }
         let (pictures, own) = self.surfaces.laid(&root);
         let own = own.map(|own| pictures[own]);
@@ -512,6 +530,7 @@ impl State {
         self.scene.remove(node);
         if role == Role::Panel {
             self.reserve(on, Reserver::Panel, Insets::default());
+            self.cover_with_bar(on, Insets::default());
         }
         if role == Role::Lock {
             self.watch_lock();
@@ -533,8 +552,12 @@ impl State {
             _ => None,
         };
         // Without a bar there can still be a notch.
-        let reserved = self.desktop.layout().output(s.on).map_or(0., |o| o.work_area().y - o.rect.y);
-        let rect = place::rect(s.role, size, output.size(), reserved, spot);
+        let top = self.desktop.layout().output(s.on).map_or(0., |o| o.beside_bar().y - o.rect.y);
+        let bottom = self.desktop.layout().output(s.on).map_or(0., |o| o.bar.bottom);
+        let info = self.outputs.info(s.on).filter(|_| self.bar_is_at_bottom());
+        let low_bar = info.map(|info| f64::from(info.size.1) / info.scale);
+        let taken = place::Taken { top, bottom, low_bar };
+        let rect = place::rect(s.role, size, output.size(), taken, spot);
         let (rect, picture) = match &frame {
             Some(frame) => frame.laid(Point::new(rect.x, rect.y)),
             None => (rect.into(), RectValue::from(Rect::default())),

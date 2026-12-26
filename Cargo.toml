@@ -26,6 +26,7 @@ dwerg-settings = { path = "crates/dwerg-settings" }
 dwerg-theme = { path = "crates/dwerg-theme" }
 dwerg-plugin-api = { path = "crates/dwerg-plugin-api" }
 # For the tests of other crates only.
+dwerg-portal = { path = "crates/dwerg-portal" }
 dwerg-test = { path = "crates/dwerg-test" }
 
 # The one Smithay pin. Features are added here, not in a crate, so that every crate builds the same Smithay.
@@ -40,14 +41,14 @@ nd-icons = { git = "https://github.com/FormalStudio/NativeDesktop", rev = "61a32
 nd-theme = { git = "https://github.com/FormalStudio/NativeDesktop", rev = "61a3275b61e530900d0da2195d40aad2261ef8e2" }
 
 # The one FormalShell pin, for its service crates.
-fs-audio = { git = "https://github.com/FormalStudio/FormalShell", rev = "22bb58b540d15aac8015f778110807082df95a74", features = ["pipewire"] }
-fs-bluez = { git = "https://github.com/FormalStudio/FormalShell", rev = "22bb58b540d15aac8015f778110807082df95a74" }
-fs-dbus = { git = "https://github.com/FormalStudio/FormalShell", rev = "22bb58b540d15aac8015f778110807082df95a74" }
-fs-kopuz = { git = "https://github.com/FormalStudio/FormalShell", rev = "22bb58b540d15aac8015f778110807082df95a74" }
-fs-network = { git = "https://github.com/FormalStudio/FormalShell", rev = "22bb58b540d15aac8015f778110807082df95a74" }
-fs-notifd = { git = "https://github.com/FormalStudio/FormalShell", rev = "22bb58b540d15aac8015f778110807082df95a74" }
-fs-tray = { git = "https://github.com/FormalStudio/FormalShell", rev = "22bb58b540d15aac8015f778110807082df95a74" }
-fs-upower = { git = "https://github.com/FormalStudio/FormalShell", rev = "22bb58b540d15aac8015f778110807082df95a74" }
+fs-audio = { git = "https://github.com/FormalStudio/FormalShell", rev = "7fdfc1d4bd8b41e08c216265a27105aece065306", features = ["pipewire"] }
+fs-bluez = { git = "https://github.com/FormalStudio/FormalShell", rev = "7fdfc1d4bd8b41e08c216265a27105aece065306" }
+fs-dbus = { git = "https://github.com/FormalStudio/FormalShell", rev = "7fdfc1d4bd8b41e08c216265a27105aece065306" }
+fs-kopuz = { git = "https://github.com/FormalStudio/FormalShell", rev = "7fdfc1d4bd8b41e08c216265a27105aece065306" }
+fs-network = { git = "https://github.com/FormalStudio/FormalShell", rev = "7fdfc1d4bd8b41e08c216265a27105aece065306" }
+fs-notifd = { git = "https://github.com/FormalStudio/FormalShell", rev = "7fdfc1d4bd8b41e08c216265a27105aece065306" }
+fs-tray = { git = "https://github.com/FormalStudio/FormalShell", rev = "7fdfc1d4bd8b41e08c216265a27105aece065306" }
+fs-upower = { git = "https://github.com/FormalStudio/FormalShell", rev = "7fdfc1d4bd8b41e08c216265a27105aece065306" }
 
 anyhow = "1"
 async-channel = "2"
@@ -62,7 +63,10 @@ clap = { version = "4", features = ["derive"] }
 cosmic-text = { version = "0.19", default-features = false, features = ["fontconfig", "std", "swash"] }
 drm = "0.14"
 drm-ffi = "0.9"
+# In the version that resvg has.
+fontdb = { version = "0.23", default-features = false, features = ["fontconfig", "memmap"] }
 futures-lite = "2"
+gbm = { version = "0.18", default-features = false, features = ["drm-support"] }
 icu_normalizer = { version = "2", default-features = false, features = ["compiled_data"] }
 # Of libinput 1.30. What came with later ones is declared where it is used.
 input = { version = "0.10", default-features = false, features = ["libinput_1_30", "udev"] }
@@ -159,10 +163,15 @@ dwerg-services = [
   "fs-system", "fs-tray", "fs-upower",
 ]
 dwerg-settings = ["libc", "rustix", "serde", "shlex", "tempfile", "thiserror", "toml", "tracing"]
-dwerg-settings-app = ["async-channel", "dwerg-settings", "nd", "toml", "tracing", "tracing-subscriber"]
+dwerg-settings-app = [
+  "async-channel", "dwerg-settings", "fontdb", "image", "nd", "toml", "tracing", "tracing-subscriber", "xcursor",
+]
 dwerg-theme = ["nd-theme", "material-colors", "serde", "serde_json", "thiserror", "toml"]
 dwerg-session = ["dwerg-settings", "zbus", "async-io", "clap", "serde", "serde_json", "tracing", "tracing-subscriber"]
-dwerg-portal = ["dwerg-protocol", "dwerg-settings", "zbus", "async-io", "tracing", "tracing-subscriber"]
+dwerg-portal = [
+  "dwerg-protocol", "dwerg-settings", "async-channel", "async-io", "futures-lite", "gbm", "image", "pipewire", "rustix",
+  "tracing", "tracing-subscriber", "wayland-client", "wayland-protocols", "zbus",
+]
 dwerg-plugin-api = ["serde"]
 dwerg-plugin-host = ["dwerg-plugin-api"]
 dwerg-wlcs = ["dwerg-comp", "dwerg-layout", "dwerg-settings", "smithay", "tracing-subscriber", "wayland-sys", "wlcs"]

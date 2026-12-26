@@ -439,7 +439,7 @@ mod tests {
             let mut shown = Self { desktop, scene, panel };
             let rect = Rect::new(0., 0., 1920., 1080.);
             let reserved = Insets { top: 32., ..Insets::default() };
-            shown.apply(Command::SetOutputs(vec![Output { id: output(), rect, reserved, notch: None }]));
+            shown.apply(Command::SetOutputs(vec![Output { id: output(), rect, reserved, bar: reserved, notch: None }]));
             shown
         }
 

@@ -1834,11 +1834,20 @@ version = "0.1.0"
 name = "dwerg-portal"
 version = "0.1.0"
 dependencies = [
+ "async-channel",
  "async-io",
+ "dwerg-protocol",
  "dwerg-settings",
+ "futures-lite",
+ "gbm",
+ "image",
+ "pipewire",
+ "rustix 1.1.7",
  "tempfile",
  "tracing",
  "tracing-subscriber",
+ "wayland-client",
+ "wayland-protocols",
  "zbus 5.19.0",
 ]
 
@@ -1943,11 +1952,14 @@ version = "0.1.0"
 dependencies = [
  "async-channel",
  "dwerg-settings",
+ "fontdb",
+ "image",
  "nd",
  "tempfile",
  "toml 0.9.12+spec-1.1.0",
  "tracing",
  "tracing-subscriber",
+ "xcursor",
 ]
 
 [[package]]
@@ -1990,6 +2002,7 @@ dependencies = [
  "async-io",
  "drm",
  "dwerg-comp",
+ "dwerg-portal",
  "dwerg-protocol",
  "dwerg-render",
  "dwerg-settings",
@@ -1997,6 +2010,7 @@ dependencies = [
  "futures-lite",
  "image",
  "libc",
+ "pipewire",
  "png 0.18.1",
  "rustix 1.1.7",
  "serde",
@@ -2509,18 +2523,19 @@ dependencies = [
 [[package]]
 name = "fs-audio"
 version = "0.2.0"
-source = "git+https://github.com/FormalStudio/FormalShell?rev=22bb58b540d15aac8015f778110807082df95a74#22bb58b540d15aac8015f778110807082df95a74"
+source = "git+https://github.com/FormalStudio/FormalShell?rev=7fdfc1d4bd8b41e08c216265a27105aece065306#7fdfc1d4bd8b41e08c216265a27105aece065306"
 dependencies = [
  "async-channel",
  "fs-types",
  "pipewire",
  "serde_json",
+ "tracing",
 ]
 
 [[package]]
 name = "fs-bluez"
 version = "0.2.0"
-source = "git+https://github.com/FormalStudio/FormalShell?rev=22bb58b540d15aac8015f778110807082df95a74#22bb58b540d15aac8015f778110807082df95a74"
+source = "git+https://github.com/FormalStudio/FormalShell?rev=7fdfc1d4bd8b41e08c216265a27105aece065306#7fdfc1d4bd8b41e08c216265a27105aece065306"
 dependencies = [
  "async-channel",
  "async-io",
@@ -2533,7 +2548,7 @@ dependencies = [
 [[package]]
 name = "fs-dbus"
 version = "0.2.0"
-source = "git+https://github.com/FormalStudio/FormalShell?rev=22bb58b540d15aac8015f778110807082df95a74#22bb58b540d15aac8015f778110807082df95a74"
+source = "git+https://github.com/FormalStudio/FormalShell?rev=7fdfc1d4bd8b41e08c216265a27105aece065306#7fdfc1d4bd8b41e08c216265a27105aece065306"
 dependencies = [
  "async-io",
  "fs-types",
@@ -2544,7 +2559,7 @@ dependencies = [
 [[package]]
 name = "fs-kopuz"
 version = "0.2.0"
-source = "git+https://github.com/FormalStudio/FormalShell?rev=22bb58b540d15aac8015f778110807082df95a74#22bb58b540d15aac8015f778110807082df95a74"
+source = "git+https://github.com/FormalStudio/FormalShell?rev=7fdfc1d4bd8b41e08c216265a27105aece065306#7fdfc1d4bd8b41e08c216265a27105aece065306"
 dependencies = [
  "async-io",
  "futures-lite",
@@ -2553,7 +2568,7 @@ dependencies = [
 [[package]]
 name = "fs-network"
 version = "0.2.0"
-source = "git+https://github.com/FormalStudio/FormalShell?rev=22bb58b540d15aac8015f778110807082df95a74#22bb58b540d15aac8015f778110807082df95a74"
+source = "git+https://github.com/FormalStudio/FormalShell?rev=7fdfc1d4bd8b41e08c216265a27105aece065306#7fdfc1d4bd8b41e08c216265a27105aece065306"
 dependencies = [
  "async-io",
  "fs-dbus",
@@ -2565,7 +2580,7 @@ dependencies = [
 [[package]]
 name = "fs-notifd"
 version = "0.2.0"
-source = "git+https://github.com/FormalStudio/FormalShell?rev=22bb58b540d15aac8015f778110807082df95a74#22bb58b540d15aac8015f778110807082df95a74"
+source = "git+https://github.com/FormalStudio/FormalShell?rev=7fdfc1d4bd8b41e08c216265a27105aece065306#7fdfc1d4bd8b41e08c216265a27105aece065306"
 dependencies = [
  "async-channel",
  "enumflags2",
@@ -2576,7 +2591,7 @@ dependencies = [
 [[package]]
 name = "fs-tray"
 version = "0.2.0"
-source = "git+https://github.com/FormalStudio/FormalShell?rev=22bb58b540d15aac8015f778110807082df95a74#22bb58b540d15aac8015f778110807082df95a74"
+source = "git+https://github.com/FormalStudio/FormalShell?rev=7fdfc1d4bd8b41e08c216265a27105aece065306#7fdfc1d4bd8b41e08c216265a27105aece065306"
 dependencies = [
  "async-channel",
  "fs-dbus",
@@ -2588,7 +2603,7 @@ dependencies = [
 [[package]]
 name = "fs-types"
 version = "0.2.0"
-source = "git+https://github.com/FormalStudio/FormalShell?rev=22bb58b540d15aac8015f778110807082df95a74#22bb58b540d15aac8015f778110807082df95a74"
+source = "git+https://github.com/FormalStudio/FormalShell?rev=7fdfc1d4bd8b41e08c216265a27105aece065306#7fdfc1d4bd8b41e08c216265a27105aece065306"
 dependencies = [
  "serde",
 ]
@@ -2596,7 +2611,7 @@ dependencies = [
 [[package]]
 name = "fs-upower"
 version = "0.2.0"
-source = "git+https://github.com/FormalStudio/FormalShell?rev=22bb58b540d15aac8015f778110807082df95a74#22bb58b540d15aac8015f778110807082df95a74"
+source = "git+https://github.com/FormalStudio/FormalShell?rev=7fdfc1d4bd8b41e08c216265a27105aece065306#7fdfc1d4bd8b41e08c216265a27105aece065306"
 dependencies = [
  "fs-dbus",
  "fs-types",

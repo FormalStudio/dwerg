@@ -25,6 +25,7 @@ use crate::{
     question::{self, Ask},
     quick::{self, Quick},
     search::{self, Leaves, Search},
+    sharing::{self, Sharing},
     switcher::{self, Switcher},
     window_menu::{Said, WindowMenu},
 };
@@ -49,6 +50,7 @@ pub struct Shell {
     desktop_menu: Entity<DesktopMenu>,
     question: Option<Entity<Ask>>,
     ends: Option<Entity<Ends>>,
+    sharing: Option<Entity<Sharing>>,
     switcher: Option<Entity<Switcher>>,
     emoji: Option<Entity<Picker>>,
     osds: HashMap<DisplayId, Entity<Osd>>,
@@ -93,6 +95,7 @@ impl Shell {
             desktop_menu: cx.new(DesktopMenu::new),
             question: None,
             ends: None,
+            sharing: None,
             switcher: None,
             emoji: None,
             osds: HashMap::new(),
@@ -348,6 +351,12 @@ impl Shell {
             match end::open(desktop, machine, self.apps.clone(), cx) {
                 Ok(ends) => self.ends = Some(ends),
                 Err(error) => tracing::error!("no dialog for the end of the session: {error:#}"),
+            }
+        }
+        if self.sharing.is_none() {
+            match sharing::open(self.shown.desktop.clone(), self.apps.clone(), cx) {
+                Ok(sharing) => self.sharing = Some(sharing),
+                Err(error) => tracing::error!("no dialog for what to share: {error:#}"),
             }
         }
         if self.calendar.is_none() {

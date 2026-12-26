@@ -5,7 +5,7 @@
 use std::time::Duration;
 
 use dwerg_anim::Time;
-use dwerg_layout::{Insets, OutputId};
+use dwerg_layout::OutputId;
 use dwerg_scene::Frame;
 
 use dwerg_protocol::server::dwerg_shell_v1::Role;
@@ -169,7 +169,7 @@ impl State {
         }
         let alone =
             self.outputs.entries.get(&output).and_then(|entry| entry.coming.as_ref()).is_some_and(|it| it.alone);
-        let no_bar = alone || !self.has_shell() || !self.bar_belongs(output);
+        let no_bar = alone || !self.has_shell() || !self.bar_belongs(output) || !self.bar_is_there(output);
         self.has_wallpaper(output) && (no_bar || self.shell_has(Role::Panel, output))
     }
 
@@ -280,15 +280,21 @@ impl State {
             self.cancel(timer);
         }
         self.want_wallpaper();
-        if self.ready.at_login() || !coming.told || coming.whole || !self.has_shell() || !self.bar_belongs(output) {
+        if self.ready.at_login()
+            || !coming.told
+            || coming.whole
+            || !self.has_shell()
+            || !self.bar_belongs(output)
+            || self.bar_hides()
+        {
             return;
         }
         // Another display says how high it is.
         let known = self.outputs.entries.values().filter_map(|entry| entry.reserved.0.get(&Reserver::Panel));
-        let height = known.map(|insets| insets.top).fold(0., f64::max);
-        let top = if height > 0. { height } else { PANEL };
+        let height = known.map(|insets| insets.top + insets.bottom).fold(0., f64::max);
+        let insets = self.bar_insets(if height > 0. { height } else { PANEL });
         if let Some(entry) = self.outputs.entries.get_mut(&output) {
-            entry.reserved.0.entry(Reserver::Panel).or_insert(Insets { top, ..Insets::default() });
+            entry.bar = *entry.reserved.0.entry(Reserver::Panel).or_insert(insets);
         }
         self.panel_comes_late(output);
     }
