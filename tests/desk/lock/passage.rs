@@ -535,3 +535,103 @@ fn a_display_that_is_lit_only_after_the_motion_has_a_picture_of_the_lock() {
         assert_eq!(locked.desk.capture(3).at(320, 240) == WINDOW, mirrors);
     }
 }
+
+fn log_out(desk: &Desk) -> App {
+    let mut bar = shell(desk);
+    let model = bar.shell.as_ref().unwrap().get_desktop(&bar.handle, ());
+    model.end_session(dwerg_protocol::client::dwerg_desktop_v1::End::LogOut);
+    bar.sync();
+    bar
+}
+
+/// The 5 Hz display has drawn the last picture long before its next presentation.
+#[test]
+fn logout_waits_for_the_slower_display_and_keeps_its_picture_when_apps_go() {
+    let mut locked = Locked::open_on("works", ["640x480@120", "640x480@5"]);
+    locked.desk.advance(ms(1000));
+    keys(&mut locked.app);
+    let bar = log_out(&locked.desk);
+    assert!(locked.desk.report().locked.0);
+    tap(&locked.desk, A);
+    assert_eq!(keys(&mut locked.app), 0);
+    locked.at_once("both clocks", |r| r.surfaces.iter().filter(|s| s.picture.is_some()).count() >= 2);
+    let begin = locked.desk.report().now;
+    let report = locked.desk.until("the clock has reached both displays", |r| r.holding_session);
+    assert!((320_000_000..600_000_000).contains(&(report.now - begin)));
+    let last = report.frames.iter().rev().find(|frame| frame.output == 2 && frame.changed).unwrap();
+    assert!(last.seen_at <= report.now, "{last:?}");
+    assert!(locked.is_green());
+    let before = [1, 2].map(|output| locked.desk.capture(output));
+    drop((bar, locked.windows, locked.app));
+    locked.desk.advance(ms(2000));
+    assert_eq!(before, [1, 2].map(|output| locked.desk.capture(output)));
+}
+
+#[test]
+fn logout_waits_at_most_six_hundred_milliseconds_even_when_asked_twice() {
+    let mut locked = Locked::open("half");
+    let mut bar = log_out(&locked.desk);
+    locked.desk.advance(ms(300));
+    let model = bar.shell.as_ref().unwrap().get_desktop(&bar.handle, ());
+    model.end_session(dwerg_protocol::client::dwerg_desktop_v1::End::Restart);
+    bar.sync();
+    locked.desk.advance(ms(299));
+    assert!(!locked.desk.report().holding_session);
+    locked.desk.advance(ms(1));
+    assert!(locked.desk.report().holding_session);
+    locked.desk.advance(ms(9999));
+    assert!(locked.desk.is_alive());
+    locked.desk.advance(ms(1));
+    let start = std::time::Instant::now();
+    while locked.desk.is_alive() {
+        assert!(start.elapsed() < Duration::from_secs(30));
+        std::thread::sleep(ms(10));
+    }
+}
+
+/// Also on its way it is at its own edge, with nothing between the two.
+#[test]
+fn a_bar_that_hides_goes_and_comes_with_the_desktop_only_while_it_is_seen() {
+    const BAR: [u8; 4] = [0x19, 0x1b, 0x23, 255];
+    for (edge, last) in [("top", 0), ("bottom", 479)] {
+        let desk = Desk::start(&["640x480", "640x480"]);
+        let mut bar = shell(&desk);
+        let panel = bar.part(Role::Panel, "", Some(0), (0, 32));
+        bar.fill(&panel, (640, 32), 0xff19_1b23);
+        let mut app = app(&desk);
+        let windows = vec![window_at(&desk, &mut app, "secret", (0., 0.), (640, 480), RED)];
+        let locked = Locked::with("works", desk, app, windows);
+        let toml = format!("bar.hide = \"always\"\nbar.edge = \"{edge}\"");
+        locked.desk.control(&Command::Settings { toml });
+        locked.desk.advance(ms(1000));
+        let rows = |picture: &Image| {
+            let rows = (0..480).filter(|y| picture.at(320, *y) == BAR).count();
+            assert!(rows == 0 || picture.at(320, last) == BAR, "{edge}: {rows} rows away from it");
+            rows
+        };
+        let way = |there: usize| {
+            leave(&locked);
+            let mut goes = Vec::new();
+            while !locked.desk.report().locked.1 {
+                goes.push(rows(&next(&locked, 1)));
+            }
+            locked.until("only the lock", |report| report.locked.1 && locked.is_green());
+            come(&locked);
+            let comes: Vec<_> = (0..90).map(|_| rows(&next(&locked, 1))).collect();
+            assert_eq!((goes[0], comes[89]), (there, there), "{edge}: {goes:?} {comes:?}");
+            [goes, comes]
+        };
+        assert_eq!(way(0).concat().into_iter().max(), Some(0), "{edge}: it was hidden");
+
+        locked.desk.control(&Command::Pointer { x: 320., y: f64::from(last) });
+        for _ in 0..12 {
+            let y = if last == 0 { -10. } else { 10. };
+            locked.desk.control(&Command::PointerBy { x: 0., y });
+            locked.desk.advance(ms(8));
+        }
+        locked.desk.advance(ms(500));
+        for steps in way(32) {
+            assert!(steps.iter().any(|rows| (1..32).contains(rows)), "{edge}: {steps:?}");
+        }
+    }
+}

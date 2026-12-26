@@ -57,7 +57,7 @@ exec $here/client.sh
 S
     sway --unsupported-gpu -c "$here/sway.conf" > "$here/$name.log" 2>&1 & ;;
   dwerg*)
-    export DWERG_GPU=$I,$N
+    export DWERG_GPU=$I,$N RUST_LOG=${RUST_LOG:-info,dwerg_comp::surface=debug}
     "$here/dwerg-tty-desk" "$XDG_RUNTIME_DIR/control" wayland-dwerg > "$here/$name.log" 2>&1 &
     desk=$!
     for _ in $(seq 50); do [ -S "$XDG_RUNTIME_DIR/control" ] && break; sleep 0.2; done
@@ -81,6 +81,10 @@ for pair in said["copies"]:
     for way, took in pair["ways"].items():
         print(f"    {way}: {took['copies']}, {took['milliseconds'] / took['copies']:.2f} ms on average, {took['longest']:.2f} the longest")
     print("    pitches read right:", *[p for p, right in pair["pitches"].items() if right], "/ wrongly:", *[p for p, right in pair["pitches"].items() if not right])
+    if by := pair.get("vulkan"):
+        print("    Vulkan, by a queue that does nothing else:" if by["copies_only"] else "    Vulkan, by the queue that draws:")
+        for it in by["layouts"]:
+            print(f"      {it['format']} modifier {it['modifier']:#x}, {it['pitch']} bytes a row to {it['into']}:", "right" if it["is_right"] else "WRONG")
 for name, display in said["displays"].items():
     print(f"  {name} {display['mode']}: {display['missed']} of {display['frames']} frames missed")
 P

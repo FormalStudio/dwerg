@@ -24,14 +24,13 @@
     entries go at the end of their list and carry "since". Nothing is removed, reordered or given another meaning;
     that takes a new protocol, dwerg_shell_v2. A shell can be newer than the compositor it talks to, from an
     update until the next login, so it binds the lower of the two versions and works without what is missing. The
-    compositor sends no event or enum entry the bound version does not have. Version 1 covers milestones M1 and M2
-    and is open until its first release.
+    compositor sends no event or enum entry the bound version does not have.
 
     Races. The model changes on its own, so a request that names a window, workspace or surface name that is gone or
     not known is ignored. A request that is wrong in itself is a protocol error.
   </description>
 
-  <interface name="dwerg_shell_v1" version="1">
+  <interface name="dwerg_shell_v1" version="2">
     <description summary="the entry point">
       Gives wl_surfaces a role in the desktop, and hands out the model of the desktop.
     </description>
@@ -110,7 +109,7 @@
     </request>
   </interface>
 
-  <interface name="dwerg_lock_v1" version="1">
+  <interface name="dwerg_lock_v1" version="2">
     <description summary="the way out of a locked session">
       Locked is a state of the compositor. It begins before this process is started and ends with unlock and with
       nothing else: when the process ends or the object is destroyed, the outputs show a plain screen, and a new
@@ -169,7 +168,7 @@
     </event>
   </interface>
 
-  <interface name="dwerg_surface_v1" version="1">
+  <interface name="dwerg_surface_v1" version="2">
     <description summary="a picture the compositor places, scales, fades and clips">
       A surface stays mapped while it is closed, so that it can open on the frame after the key.
 
@@ -458,7 +457,8 @@
 
     <event name="bounds">
       <description summary="the largest size the surface can have">
-        Sent before the first configure and when it changes, each time followed by a configure.
+        Sent before the first configure and when it changes, each time followed by a configure. A dialog can also ask for
+        the size of its whole output, for something to be marked on that. It has no material then.
       </description>
       <arg name="width" type="int"/>
       <arg name="height" type="int"/>
@@ -547,7 +547,7 @@
     </event>
   </interface>
 
-  <interface name="dwerg_drag_v1" version="1">
+  <interface name="dwerg_drag_v1" version="2">
     <description summary="something the pointer carries over the desktop">
       Between the shell's surfaces, and to the workspaces, which the compositor draws. Drags to and from apps are
       wl_data_device's.
@@ -631,7 +631,7 @@
     </event>
   </interface>
 
-  <interface name="dwerg_input_method_v1" version="1">
+  <interface name="dwerg_input_method_v1" version="2">
     <description summary="typing without taking the focus">
       The keyboard is borrowed on the same step that opens the popup, so nothing typed after the shortcut reaches
       the app. The app sees no change of focus: its caret and its selection stay. It is given back when the popup
@@ -733,7 +733,7 @@
     </event>
   </interface>
 
-  <interface name="dwerg_desktop_v1" version="1">
+  <interface name="dwerg_desktop_v1" version="2">
     <description summary="the model of windows, workspaces and outputs, and commands to it">
       The compositor's model is the only one. Each event carries the whole record, so a repeated one replaces the
       earlier. Numbers are never 0 and are not used twice in a session. A group of events ends in done, and the
@@ -1205,5 +1205,90 @@
       <arg name="number" type="uint" summary="of the workspace in the settings, from 1"/>
       <arg name="layout" type="string" allow-null="true" summary="as in the settings, or null for that of the output"/>
     </event>
+
+    <enum name="share_purpose">
+      <entry name="cast" value="0" summary="an app wants to follow displays or windows"/>
+      <entry name="area" value="1" summary="one picture of a display or of a piece of it"/>
+      <entry name="colour" value="2" summary="the colour of one pixel"/>
+    </enum>
+
+    <enum name="share_kind" bitfield="true">
+      <entry name="display" value="1"/>
+      <entry name="window" value="2"/>
+    </enum>
+
+    <event name="share_question">
+      <description summary="an app wants to see something of the session">
+        A question like the others: one is open at a time, until answer or question_gone, and all that question says of its
+        dialog holds. The user chooses with choose_display, choose_window or choose_area before the answer, which is
+        allow only with something chosen; without that it counts as deny. Nothing is shown to the app before it.
+      </description>
+      <arg name="serial" type="uint" summary="from the same row as that of question"/>
+      <arg name="app_id" type="string" summary="as the portal says it, which can be nothing"/>
+      <arg name="purpose" type="uint" enum="share_purpose"/>
+      <arg name="kinds" type="uint" enum="share_kind" summary="what the app takes, for a cast"/>
+      <arg name="several" type="uint" summary="1 when it takes more than one"/>
+    </event>
+
+    <request name="choose_display">
+      <description summary="a display to share">
+        Takes the place of what was chosen before unless the question takes several.
+      </description>
+      <arg name="serial" type="uint" summary="of the open share_question"/>
+      <arg name="output" type="uint"/>
+    </request>
+
+    <request name="choose_window">
+      <description summary="a window to share">
+        The same for a window.
+      </description>
+      <arg name="serial" type="uint"/>
+      <arg name="window" type="uint"/>
+    </request>
+
+    <request name="choose_area">
+      <description summary="the piece of a display that the user has marked, for area and colour">
+        In logical pixels from the display's upper left corner. Cut off at its edges, and at least one pixel.
+      </description>
+      <arg name="serial" type="uint"/>
+      <arg name="output" type="uint"/>
+      <arg name="x" type="fixed"/>
+      <arg name="y" type="fixed"/>
+      <arg name="width" type="fixed"/>
+      <arg name="height" type="fixed"/>
+    </request>
+
+    <event name="share">
+      <description summary="something is shared from now on">
+        For the sign in the bar. A new shell gets one for each after its first done.
+      </description>
+      <arg name="share" type="uint"/>
+      <arg name="app_id" type="string" summary="which can be nothing"/>
+    </event>
+
+    <event name="share_gone">
+      <description summary="that is over"/>
+      <arg name="share" type="uint"/>
+    </event>
+
+    <request name="end_share">
+      <description summary="end it, as the user wishes">
+        No picture of it goes out after this, whatever the app or the portal does.
+      </description>
+      <arg name="share" type="uint"/>
+    </request>
+
+    <enum name="end" since="2">
+      <entry name="log_out" value="0" since="2"/>
+      <entry name="restart" value="1" since="2"/>
+      <entry name="power_off" value="2" since="2"/>
+    </enum>
+    <request name="end_session" since="2">
+      <description summary="the user has chosen to leave">
+        The shell has asked about unsaved work already. The first request takes input and the desktop leaves.
+        A second request while it leaves or holds the last frame has no effect.
+      </description>
+      <arg name="how" type="uint" enum="end"/>
+    </request>
   </interface>
 </protocol>

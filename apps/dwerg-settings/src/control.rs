@@ -1,8 +1,10 @@
 //! The control of a setting, chosen by what its record says can be written.
 
-use dwerg_settings::{Kind, Record};
+use dwerg_settings::{Kind, PICTURES, Record};
 use nd::prelude::*;
 use toml::Value;
+
+use crate::appearance::is_wallpaper;
 
 /// What a name in the file, or a number in it, means to a person.
 #[derive(Clone, Debug, PartialEq)]
@@ -63,7 +65,7 @@ fn shape(record: &Record) -> Shape<'_> {
     let mut entries = Vec::new();
     let mut others = Vec::new();
     if !has_default {
-        entries.push(Entry { value: None, label: AUTOMATIC.into() });
+        entries.push(Entry { value: None, label: nothing(record).into() });
     }
     for kind in kinds {
         match kind {
@@ -265,7 +267,7 @@ pub fn open(file: &std::path::Path) {
 }
 
 fn pick(title: &'static str, window: &mut Window, cx: &mut App, set: Set) {
-    window.open_dialog(cx, OpenDialog::file().prompt(title), move |paths, cx| {
+    window.open_dialog(cx, OpenDialog::file().prompt(title).extensions(PICTURES), move |paths, cx| {
         if let Some(path) = paths.and_then(|paths| paths.into_iter().next()) {
             let path = path.into_os_string().into_string().map_err(|_| "the path is no text in UTF-8".to_owned());
             set(path.map(|path| Some(path.into())), cx);
@@ -289,8 +291,8 @@ fn is_of(kind: &Kind, value: &Value) -> bool {
 /// What a kind is called beside the choices.
 fn name(kind: &Kind) -> String {
     match kind {
-        Kind::Colour => "Color",
-        Kind::File => "Picture…",
+        Kind::Colour => "Solid Color",
+        Kind::File => "Picture",
         _ => "Custom",
     }
     .into()
@@ -353,10 +355,20 @@ fn is_share(record: &Record) -> bool {
     matches!(&*record.key, "appearance.blur" | "fonts.scale" | "tiling.column-width")
 }
 
+/// What it is when nothing is set.
+fn nothing(record: &Record) -> &'static str {
+    match &*record.key {
+        "appearance.wallpaper" => "Default Wallpaper",
+        "appearance.wallpaper-dark" => "Same as Wallpaper",
+        "appearance.cursor" => "System Default",
+        _ => AUTOMATIC,
+    }
+}
+
 /// A value in words, as the control says it.
 pub fn said(record: &Record, value: Option<&Value>) -> String {
     let more = &record.about.more;
-    let Some(value) = value else { return AUTOMATIC.into() };
+    let Some(value) = value else { return nothing(record).into() };
     if let Shape::Choose(entries, _) = shape(record)
         && let Some(entry) = entries.into_iter().find(|entry| entry.value.as_ref() == Some(value))
     {
@@ -382,6 +394,10 @@ pub fn said(record: &Record, value: Option<&Value>) -> String {
         Value::Array(values) => values.iter().map(|value| said(record, Some(value))).collect::<Vec<_>>().join(", "),
         Value::Table(table) if table.is_empty() => "None".into(),
         Value::Table(table) => format!("{} Entries", table.len()),
+        Value::String(text) if is_wallpaper(&record.key) => match text.starts_with('#') {
+            true => "Solid Color".into(),
+            false => text.rsplit('/').next().unwrap_or(text).into(),
+        },
         Value::String(text) => text.clone(),
         other => other.to_string(),
     }
@@ -411,12 +427,14 @@ fn round(number: f64, step: f64) -> f64 {
     (number * steps).round() / steps
 }
 
-fn colour(text: &str) -> Option<Hsla> {
+/// A colour as the file has it.
+pub fn colour(text: &str) -> Option<Hsla> {
     let [r, g, b, a] = dwerg_settings::Colour::try_from(text.to_owned()).ok()?.rgba();
     Some(rgba(u32::from_be_bytes([r, g, b, a])).into())
 }
 
-fn hex(colour: Hsla) -> String {
+/// The other way round.
+pub fn hex(colour: Hsla) -> String {
     let Rgba { r, g, b, a } = colour.into();
     let [r, g, b, a] = [r, g, b, a].map(|part| (part * 255.).round() as u8);
     if a == 255 { format!("#{r:02x}{g:02x}{b:02x}") } else { format!("#{r:02x}{g:02x}{b:02x}{a:02x}") }

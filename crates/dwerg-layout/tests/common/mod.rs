@@ -21,7 +21,7 @@ pub fn o(raw: u32) -> OutputId {
 pub fn output(raw: u32) -> Output {
     let x = f64::from(raw - 1) * 1920.;
     let reserved = Insets { top: 32., ..Insets::default() };
-    Output { id: o(raw), rect: Rect::new(x, 0., 1920., 1080.), reserved, notch: None }
+    Output { id: o(raw), rect: Rect::new(x, 0., 1920., 1080.), reserved, bar: reserved, notch: None }
 }
 
 pub fn window(raw: u32) -> NewWindow {

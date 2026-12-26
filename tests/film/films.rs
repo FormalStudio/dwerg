@@ -157,18 +157,13 @@ fn arrival(name: &str) {
     }
     roll(&mut set, 15);
     set.cut();
-    set.record(&format!("unlock-{name}"), "240", "null");
+    set.record(&format!("accepted-{name}"), "240", "null");
     for _ in 0..48 {
         set.step(frame);
     }
     set.key(ENTER, true);
     set.key(ENTER, false);
-    // Waiting for PAM with Desk::until can skip the first 18 ms of the unlock.
-    let start = std::time::Instant::now();
-    while set.desk.report().locked.0 {
-        assert!(start.elapsed() < Duration::from_secs(60), "the lock never answered");
-        std::thread::sleep(Duration::from_millis(5));
-    }
+    wait_for_unlock(&set);
     for _ in 0..252 {
         set.step(frame);
     }
@@ -179,4 +174,96 @@ mod close_up {
     use crate::close_up::{emoji, music, notifications};
 
     films!(music, notifications, emoji);
+}
+
+/// A slow process must not take frames from the beginning of a motion.
+fn wait_for(set: &Set, what: &str, ready: impl Fn(&dwerg_test::Report) -> bool) -> dwerg_test::Report {
+    use std::time::{Duration, Instant};
+
+    let start = Instant::now();
+    loop {
+        set.desk.advance(Duration::ZERO);
+        let report = set.desk.report();
+        if ready(&report) {
+            return report;
+        }
+        assert!(start.elapsed() < Duration::from_secs(60), "{what}");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+fn wait_for_unlock(set: &Set) {
+    wait_for(set, "the lock never answered", |report| !report.locked.0);
+}
+
+mod session {
+    use super::{L, Role, SUPER, Set, wait_for, wait_for_unlock};
+    use dwerg_protocol::client::dwerg_desktop_v1::End;
+
+    films!(unlock, login, logout, shutdown);
+
+    fn wait_for_clock(set: &Set) -> u32 {
+        wait_for(set, "the clock never came", |report| {
+            report.surfaces.iter().any(|on| on.role == Role::Lock as u32 && on.picture.is_some())
+        })
+        .lock
+        .unwrap()
+    }
+
+    fn unlock(style: &str) {
+        use std::fs;
+
+        let mut set = Set::at(style == "dark", "[keyboard]\nrepeat = false", "Dec 25\u{2002}10:10 AM");
+        set.has_lock();
+        let proof = dwerg_test::root().join("tests/desk/lock/proof.sh");
+        let finger =
+            format!("auth required pam_exec.so quiet {} finger\naccount required pam_permit.so\n", proof.display());
+        fs::write("/etc/pam.d/dwerg-fingerprint", finger).unwrap();
+        set.furnish();
+        set.roll(&format!("unlock-{style}"));
+        set.hold(940);
+        set.key(SUPER, true);
+        set.key(L, true);
+        let pid = wait_for_clock(&set);
+        set.hold(60);
+        set.key(L, false);
+        set.key(SUPER, false);
+        set.hold(1580);
+        fs::write(format!("/tmp/dwerg-finger-{pid}"), "right").unwrap();
+        wait_for_unlock(&set);
+        set.hold(1540);
+        set.cut();
+    }
+
+    fn login(style: &str) {
+        let mut set = Set::start(style == "dark", "", "Dec 25\u{2002}10:10 AM", crate::OUTPUT, &[], &[], true);
+        set.roll(&format!("login-{style}"));
+        set.step(std::time::Duration::ZERO);
+        set.hold(1980);
+        set.cut();
+    }
+
+    fn end(style: &str, name: &str, how: End) {
+        let mut set = Set::at(style == "dark", "", "Dec 25\u{2002}10:10 AM");
+        set.has_lock();
+        set.furnish();
+        let mut shell = set.desk.connect_as(dwerg_comp::control::Client::Shell);
+        let model = shell.shell.as_ref().unwrap().get_desktop(&shell.handle, ());
+        set.roll(&format!("{name}-{style}"));
+        set.hold(840);
+        model.end_session(how);
+        shell.sync();
+        wait_for_clock(&set);
+        set.hold(1560);
+        assert!(set.desk.report().holding_session);
+        set.cut();
+    }
+
+    fn logout(style: &str) {
+        end(style, "logout", End::LogOut);
+    }
+
+    fn shutdown(style: &str) {
+        end(style, "shutdown", End::PowerOff);
+    }
 }

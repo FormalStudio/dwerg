@@ -69,8 +69,12 @@ pub struct Program {
 pub enum Restricted {
     /// `dwerg_shell_v1`.
     Role,
-    /// `ext-image-copy-capture-v1` and `wlr-screencopy`.
+    /// `wlr-screencopy`, and the sources of all displays and windows for `ext-image-copy-capture-v1`.
     ScreenCapture,
+    /// `ext-image-copy-capture-v1` itself, which shows nothing without a source.
+    Copies,
+    /// `dwerg_share_v1`, which gives the portal the sources that the user has chosen.
+    Share,
     /// `input-method-v2`.
     InputMethod,
     /// `virtual-keyboard-v1`.
@@ -112,6 +116,19 @@ impl Kind {
     }
 }
 
+impl Kind {
+    fn is_portal(&self) -> bool {
+        matches!(self, Self::App(program) if program.is_portal())
+    }
+
+    /// The portal, for a test that is not at its path.
+    #[cfg(feature = "test-control")]
+    pub(crate) fn portal() -> Self {
+        let (executable, unit) = (Some(PORTAL.0.into()), Some(PORTAL.1.into()));
+        Self::App(Program { executable, unit, ..Program::default() })
+    }
+}
+
 impl Program {
     fn is_portal(&self) -> bool {
         self.executable.as_deref() == Some(Path::new(PORTAL.0)) && self.unit.as_deref() == Some(PORTAL.1)
@@ -123,6 +140,7 @@ pub fn allows(kind: &Kind, global: Restricted, grants: &Grants) -> bool {
     match (kind, global) {
         (Kind::Shell | Kind::Lock, Restricted::Role) => true,
         (_, Restricted::Role) => false,
+        (kind, Restricted::Share) => kind.is_portal(),
         (Kind::Shell, _) => true,
         (Kind::Lock, _) => false,
         (
@@ -130,7 +148,8 @@ pub fn allows(kind: &Kind, global: Restricted, grants: &Grants) -> bool {
             Restricted::LayerShell | Restricted::SecurityContext | Restricted::Hotkeys | Restricted::Displays,
         ) => true,
         (Kind::App(program), _) => {
-            program.is_portal() || program.executable.as_ref().is_some_and(|path| grants.programs.contains(path))
+            (program.is_portal() && global != Restricted::ScreenCapture)
+                || program.executable.as_ref().is_some_and(|path| grants.programs.contains(path))
         }
         (Kind::Sandboxed { app_id, .. }, Restricted::LayerShell) => {
             app_id.as_ref().is_some_and(|id| grants.overlays.contains(id))
@@ -336,7 +355,20 @@ mod tests {
             let program = Program { executable: Some(path.into()), unit: Some(unit.into()), ..Program::default() };
             PRIVILEGED.map(|global| allows(&Kind::App(program.clone()), global, &Grants::default()))
         };
-        assert_eq!(sees(PORTAL.0, PORTAL.1), [true; 5]);
+        // It gets pictures of what was shared, and has no way of its own to any other.
+        for global in [Restricted::Share, Restricted::Copies] {
+            assert!(allows(
+                &Kind::App(Program {
+                    executable: Some(PORTAL.0.into()),
+                    unit: Some(PORTAL.1.into()),
+                    ..Program::default()
+                }),
+                global,
+                &Grants::default()
+            ));
+        }
+        assert!(!allows(&Kind::Shell, Restricted::Share, &Grants::default()));
+        assert_eq!(sees(PORTAL.0, PORTAL.1), [false, true, true, true, true]);
         assert_eq!(sees(PORTAL.0, "app-terminal.scope"), [false; 5]);
         assert_eq!(sees("/usr/bin/python3.14", PORTAL.1), [false; 5]);
     }

@@ -6,7 +6,9 @@ use std::{fs, os::unix::fs::PermissionsExt, path::PathBuf, time::Duration};
 
 use async_channel::Receiver;
 use dwerg_settings::{Kind, Level, Page, Record, Waits, records};
-use dwerg_settings_app::{Find, Leave, Model, News, PAGES, UseDefault, View, homes, place};
+use dwerg_settings_app::{
+    Family, Find, Installed, Leave, Model, News, PAGES, Put, Theme, UseDefault, View, homes, place,
+};
 use nd::{
     prelude::*,
     test::{Role, SemanticAction, SemanticNode, TestApp, by_test_id, click},
@@ -72,6 +74,30 @@ impl<'a> Settings<'a> {
     fn search(&mut self, text: &str) {
         let node = self.need("search");
         self.cx.emit(node.id, TextChanged { text: text.into() });
+        self.cx.run_until_idle();
+    }
+
+    /// Opens the page on which a setting is chosen, with a few things that could be installed.
+    fn choose(&mut self, key: &str) {
+        click(self.cx, self.window.id(), key);
+        let theme = || Theme { id: "Other".into(), name: "Another One".into(), samples: Vec::new() };
+        let family = |name: &str, is_monospaced: bool| Family {
+            name: name.into(),
+            is_monospaced,
+            styles: vec![String::new(), "Bold".into()],
+        };
+        let installed = Installed {
+            fonts: vec![family("Adwaita Sans", false), family("Other Mono", true), family("Other Black", false)],
+            icons: vec![theme()],
+            cursors: vec![theme()],
+        };
+        self.window.root().update(self.cx, |view, cx| view.offer(installed, cx));
+        self.cx.run_until_idle();
+    }
+
+    fn pick_font(&mut self, family: &str) {
+        let list = self.need("families");
+        self.cx.emit(list.id, SourceSelected { id: family.to_owned().into() });
         self.cx.run_until_idle();
     }
 
@@ -212,7 +238,28 @@ fn use_control(app: &mut Settings<'_>, record: &Record) -> bool {
             app.cx.emit(node.id, TextEditingEnded { text: text.into() });
         }
         Role::ColorWell => app.write(&record.key, "#102030"),
-        Role::Button => return false,
+        Role::Group => {
+            let Kind::Choice(choices) = (match &record.form.kind {
+                Kind::Either(kinds) => &kinds[0],
+                kind => kind,
+            }) else {
+                panic!("{} has pictures of what is no choice", record.key)
+            };
+            click(app.cx, app.window.id(), &format!("{}={}", record.key, choices[1].value));
+        }
+        Role::Button if app.said(&record.key).contains("Edit in File…") => return false,
+        // It opens a page of its own.
+        Role::Button => {
+            app.choose(&record.key);
+            match app.node(&record.key) {
+                Some(_) => return use_control(app, record),
+                None if record.key.starts_with("fonts.") => {
+                    app.pick_font("Other Mono");
+                    click(app.cx, app.window.id(), "select-font");
+                }
+                None => click(app.cx, app.window.id(), &format!("{}=Other", record.key)),
+            }
+        }
         role => panic!("{} has a {role:?}", record.key),
     }
     true
@@ -238,6 +285,9 @@ fn a_control_writes_its_own_key_and_the_menu_takes_it_back(cx: &mut TestApp) {
         assert_eq!(keys(&text.parse().unwrap(), ""), [key.as_str()], "{text}");
         let (_, mistakes) = dwerg_settings::read_settings(&app.file, None);
         assert!(mistakes.is_empty(), "{key}: {mistakes:?}");
+        if app.node(&format!("{key}-origin")).is_none() {
+            app.page(record.about.page);
+        }
         assert!(app.node(&format!("{key}-origin")).is_some(), "{key} does not say that the user set it");
         assert!(app.cx.dispatch_action(app.window.id(), &UseDefault(key.clone().into())));
         app.settle();
@@ -404,4 +454,70 @@ fn a_narrow_window_has_the_list_or_a_page(cx: &mut TestApp) {
     assert!(app.node("windows.round-corners").is_some());
     click(app.cx, window, "back");
     assert!(app.node("power.screen-off").is_some() && app.node("search").is_none(), "{}", app.text());
+}
+
+#[nd::test]
+fn a_font_is_looked_at_before_it_is_chosen(cx: &mut TestApp) {
+    let mut app = Settings::open(cx, "[fonts]\ninterface = \"Cantarell Bold 11 @wght=450\"\n");
+    app.choose("fonts.interface");
+    app.pick_font("Other Black");
+    let style = app.need("fonts.interface-style");
+    app.cx.emit(style.id, SelectChanged { index: 1 });
+    app.cx.run_until_idle();
+    app.cx.dispatch_action(app.window.id(), &Leave);
+    app.cx.run_until_idle();
+    assert!(app.said("fonts.interface").contains("Cantarell Bold 11 @wght=450"), "nothing was chosen");
+
+    app.choose("fonts.interface");
+    app.write("fonts.interface-size", "12");
+    click(app.cx, app.window.id(), "select-font");
+    app.settle();
+    assert_eq!(app.file(), "[fonts]\ninterface = \"Cantarell Bold 12 @wght=450\"\n", "the rest of it stays");
+
+    app.choose("fonts.interface");
+    app.pick_font("Other Black");
+    click(app.cx, app.window.id(), "select-font");
+    app.settle();
+    assert_eq!(app.file(), "[fonts]\ninterface = \"Other Black, 12\"\n");
+
+    app.edit("[fonts]\ninterface = \"Other Mono Regular 12\"\n");
+    app.wait("it is read", |app| app.said("fonts.interface").contains("Regular"));
+    app.choose("fonts.interface");
+    let style = app.need("fonts.interface-style");
+    app.cx.emit(style.id, SelectChanged { index: 1 });
+    click(app.cx, app.window.id(), "select-font");
+    app.settle();
+    assert_eq!(app.file(), "[fonts]\ninterface = \"Other Mono Bold 12\"\n", "it is regular only once in the list");
+
+    app.choose("fonts.monospace");
+    assert!(!app.need("families").subtree_text().contains("Other Black"), "it is not for code");
+}
+
+#[nd::test]
+fn an_accent_can_be_any_colour(cx: &mut TestApp) {
+    let mut app = Settings::open(cx, "");
+    let accent = "appearance.accent";
+    assert_eq!(app.need("appearance.accent=blue").checked, Some(true));
+    app.cx.dispatch_action(app.window.id(), &Put(accent.into(), "#3584e4".into()));
+    app.cx.run_until_idle();
+    assert_eq!(app.need("appearance.accent=blue").checked, Some(false));
+    app.write("appearance.accent-own", "#102030");
+    app.settle();
+    assert_eq!(app.file(), "[appearance]\naccent = \"#102030\"\n");
+    app.cx.dispatch_action(app.window.id(), &Put(accent.into(), "wallpaper".into()));
+    app.settle();
+    assert_eq!(app.need("appearance.accent-more").name, "From Wallpaper");
+}
+
+#[nd::test]
+fn what_was_searched_for_is_there_again_after_a_choice(cx: &mut TestApp) {
+    let mut app = Settings::open(cx, "");
+    app.search("cursor theme");
+    app.choose("appearance.cursor");
+    assert_eq!(app.need("appearance.cursor=").checked, Some(true), "the system's own is chosen");
+    click(app.cx, app.window.id(), "appearance.cursor=Other");
+    app.settle();
+    click(app.cx, app.window.id(), "back");
+    assert!(app.node("appearance.style").is_none(), "it is no page, but what was found");
+    assert!(app.said("appearance.cursor").contains("Other"));
 }
