@@ -490,7 +490,7 @@ Where a crate of FormalShell differs from the extension, the extension wins. The
 | Audio of a player | process id, then names | the same; `fs-media:stream_owner` only knows names |
 | Kopuz | `kopuz.js` and `grpc.js` | `media/kopuz.rs` over `fs-kopuz`' HTTP/2 and protobuf. While its player is paused, a link that was lost is looked for with the player's next change only, so that nothing wakes up for it |
 | Cider | `cider.js` with libsoup | written new; FormalShell has none. Keep the check of the port's owner |
-| Cider's token | libsecret | the Secret Service, same schema, so his token stays valid |
+| Cider's token | libsecret | the Secret Service, same schema, so an existing token stays valid |
 | Moving covers, lookup | `applemusic.js` with libsoup | `fs-media:applemusic`, the same origin and the **MIT notice**. Change: key as in `cacheKey`, `normalizeName` for all scripts, the player's own album id and storefront first |
 | Moving covers, frames | `ffmpeg` to raw frames, `ffprobe` | decoded in the process, 96 or 640 |
 | Moving covers, off | no such setting | `now-playing.moving-covers`, on as here. Off, nothing is asked and no video is opened |
