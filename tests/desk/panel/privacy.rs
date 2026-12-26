@@ -31,7 +31,7 @@ fn next(stage: &Stage, before: &Image) -> Image {
 #[track_caller]
 fn same(bar: &Image, other: &Image) {
     let differs = |x: &u32| (0..64).any(|y| bar.at(*x, y) != other.at(*x, y));
-    assert_eq!((0..bar.width).filter(differs).collect::<Vec<_>>(), []);
+    assert_eq!((0..bar.width).filter(differs).collect::<Vec<_>>(), [0_u32; 0]);
 }
 
 /// A MacBook's light is in the picture of its own display, and it is for its own camera and microphone.
