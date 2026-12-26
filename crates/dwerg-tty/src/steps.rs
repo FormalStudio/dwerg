@@ -33,11 +33,15 @@ const UNEVEN: (u32, u32, u32) = (3, 2, 1);
 const PLAYS: u32 = 12;
 /// For how many frames none of a video is wanted a refresh early after a late one, at first and at most.
 const CALM: (u32, u32) = (8, 32);
-/// After so many frames of a video a few are held to nothing, and how many those are. No round number, or a client that repeats
-/// itself could be asked at its slowest each time.
-const ASKED: (u32, u32) = (251, 8);
+/// After so many frames of a video some are held to nothing. Each time it is another number, by these steps and below that
+/// many more, or a client that repeats itself could be asked at its slowest each time.
+const ASKS: u32 = 240;
+const ASKS_LATER: (u32, u32) = (29, 64);
+/// How many those are: the first make up for what was late before, and the others are measured.
+const SETTLES: u32 = 4;
+const MEASURED: u32 = 8;
 /// For how many frames one is held to nothing after it was faster when it was asked.
-const FREE: u32 = 4 * ASKED.0;
+const FREE: u32 = 1004;
 
 /// What was measured on the panel of an M4 laptop, of 120 Hz, with a program that does nothing but flip. No document says it.
 ///
@@ -106,6 +110,8 @@ struct Video {
     long: u32,
     /// While it is held to nothing to see how fast it is.
     asked: Option<Asked>,
+    /// How often it was.
+    times: u32,
     /// For how many frames more it is held to nothing, because it was faster then.
     free: u32,
 }
@@ -115,8 +121,9 @@ struct Asked {
     /// The steps from one frame to the next until then.
     every: u32,
     frames: u32,
-    /// How many steps those took.
+    /// How many steps they took, and those of them that are measured.
     took: u32,
+    measured: u32,
 }
 
 impl Video {
@@ -145,20 +152,28 @@ impl Video {
         self.free = self.free.saturating_sub(1);
         let every = self.every();
         self.long = if every.is_some() { self.long + 1 } else { 0 };
-        self.asked = match self.asked.take().filter(|_| plays) {
-            Some(Asked { every, frames, took }) if frames + 1 == ASKED.1 => {
-                // An early frame of a video is made up for by a late one, so all of them together say it.
-                if took + gap <= every * frames {
+        if !plays {
+            // What a hand does says nothing of the program, and what comes after it can be another.
+            (self.asked, self.free) = (None, 0);
+        } else if let Some(asked) = &mut self.asked {
+            asked.frames += 1;
+            asked.took += gap;
+            asked.measured += if asked.frames > SETTLES { gap } else { 0 };
+            if asked.frames == SETTLES + MEASURED {
+                // An early frame of a video is made up for by a late one, so all of them together say it. When only the
+                // measured ones are early, that was for one that was late just before.
+                let is_faster = |took: u32, frames: u32| took <= asked.every * (frames - 1);
+                if is_faster(asked.measured, MEASURED) && is_faster(asked.took, asked.frames) {
                     self.free = FREE;
                 }
-                None
+                (self.asked, self.long) = (None, 0);
             }
-            Some(asked) => Some(Asked { frames: asked.frames + 1, took: asked.took + gap, ..asked }),
-            None if plays && self.long % ASKED.0 == ASKED.0 - ASKED.1 => {
-                every.map(|every| Asked { every, ..Asked::default() })
-            }
-            None => None,
-        };
+        } else if let Some(every) = every
+            && self.long >= ASKS + self.times * ASKS_LATER.0 % ASKS_LATER.1
+        {
+            self.asked = Some(Asked { every, ..Asked::default() });
+            self.times = (self.times + 1) % ASKS_LATER.1;
+        }
     }
 
     /// The steps that the last so many frames took, once there are that many.
@@ -571,7 +586,7 @@ mod tests {
                 played.frame(played.last + Duration::from_millis(takes[n % 3]), Begins::Ahead);
             }
             let held = played.gaps[14..].iter().take_while(|gap| **gap == 4).count();
-            assert!(held <= ASKED.0 as usize, "{held} at 60 with {takes:?}");
+            assert!(held <= (ASKS + SETTLES + MEASURED) as usize, "{held} at 60 with {takes:?}");
             let after = &played.gaps[14 + held..][..600];
             assert_eq!(after.iter().sum::<u32>() / 200, steps, "{takes:?}: {:?}", &after[..60]);
         }
@@ -620,6 +635,62 @@ mod tests {
             worst = worst.max(played.gaps[seen..].iter().filter(|gap| **gap != 4).count());
         }
         assert!(worst <= 60, "{worst} of 1000 are uneven");
+    }
+
+    /// What makes up for it is no speed. It comes shortly before the frames that are held to nothing, or among them.
+    #[test]
+    fn a_video_that_misses_a_frame_is_even_again() {
+        for (from, missed, late) in (0..42)
+            .step_by(6)
+            .flat_map(|from| (196..228).flat_map(move |n| [5, 7, 10].map(move |late| (from, n, late))))
+        {
+            let mut played = Played::new();
+            let begun = played.last + Duration::from_millis(from);
+            for n in 0..600 {
+                if n == missed {
+                    played.see(late);
+                } else {
+                    played.frame(begun + VIDEO * n + Duration::from_millis(2) * (n % 2), Begins::Ahead);
+                }
+                assert_eq!(played.steps.video.free, 0, "{late} at {missed}, frame {n}, from {from} ms");
+            }
+        }
+    }
+
+    /// It repeats itself after 36 frames, and 252 are seven times that.
+    #[test]
+    fn a_client_is_not_asked_at_its_slowest_each_time() {
+        for (slow, all) in [(8, 36), (10, 32), (6, 12)] {
+            let run = |held: bool| {
+                let mut played = Played::new();
+                (0..LOOKED_AT).for_each(|_| played.see(4));
+                for n in 0..4096 {
+                    let takes = Duration::from_micros(if n % all < all - slow { 8500 } else { 9000 });
+                    if !held {
+                        played.steps.video = Video::default();
+                    }
+                    played.frame(played.last + takes, Begins::Ahead);
+                }
+                played.gaps[1000..].iter().sum::<u32>()
+            };
+            let (held, free) = (run(true), run(false));
+            assert!(held * 100 <= free * 110, "{slow} of {all}: {held} steps, and {free} when nothing holds it");
+        }
+    }
+
+    #[test]
+    fn a_video_after_a_scroll_is_not_as_free_as_what_was_there_before() {
+        let mut played = Played::new();
+        (0..LOOKED_AT).for_each(|_| played.see(4));
+        for n in 0..(ASKS + SETTLES + MEASURED) as usize + 8 {
+            played.frame(played.last + Duration::from_millis([7, 7, 10][n % 3]), Begins::Ahead);
+        }
+        assert!(played.steps.video.free > 0);
+        (0..120).for_each(|_| played.frame(played.last + Duration::from_micros(500), Begins::Late));
+        let (seen, begun) = (played.gaps.len(), played.last + Duration::from_millis(3));
+        (0..1000).for_each(|n| played.frame(begun + VIDEO * n + Duration::from_millis(2) * (n % 2), Begins::Ahead));
+        let uneven = played.gaps[seen..].iter().filter(|gap| **gap != 4).count();
+        assert!(uneven <= 80, "{uneven} of 1000");
     }
 
     #[test]
