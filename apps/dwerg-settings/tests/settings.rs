@@ -145,6 +145,11 @@ impl<'a> Settings<'a> {
         fs::set_permissions(&self.file, fs::Permissions::from_mode(0o444)).unwrap();
     }
 
+    /// Lets it be written again.
+    fn unlock(&self) {
+        fs::set_permissions(&self.file, fs::Permissions::from_mode(0o644)).unwrap();
+    }
+
     fn write(&mut self, id: &str, value: &str) {
         let node = self.need(id);
         self.cx.perform(node.id, &SemanticAction::SetValue(value.into())).unwrap();
@@ -587,7 +592,7 @@ fn what_has_no_common_row_says_what_is_wrong_too(cx: &mut TestApp) {
     app.choose("appearance.icons");
     app.need("appearance.icons-retry");
     assert!(app.text().contains("Settings are locked."));
-    fs::set_permissions(&app.file, fs::Permissions::from_mode(0o644)).unwrap();
+    app.unlock();
     model.update(app.cx, Model::look);
     app.cx.run_until_idle();
     assert!(!app.text().contains("Settings are locked."), "it can be written again");
