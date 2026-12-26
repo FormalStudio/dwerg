@@ -87,6 +87,18 @@ impl Set {
     }
 
     fn screen(dark: bool, settings: &str, clock: &str, output: &str, environment: &[String], machine: &[&str]) -> Self {
+        Self::start(dark, settings, clock, output, environment, machine, false)
+    }
+
+    fn start(
+        dark: bool,
+        settings: &str,
+        clock: &str,
+        output: &str,
+        environment: &[String],
+        machine: &[&str],
+        login: bool,
+    ) -> Self {
         let home = tempfile::tempdir().unwrap();
         let path = home.path();
         let wallpaper = path.join("wallpaper.png");
@@ -139,7 +151,25 @@ impl Set {
             "system-shutdown-symbolic".into(),
         ]);
         shell.extend(machine.iter().map(Into::into));
-        let desk = Desk::with(DeskOptions { outputs: vec![output.into()], clock: ClockKind::Virtual, shell });
+        let options = DeskOptions { outputs: vec![output.into()], clock: ClockKind::Virtual, shell };
+        if login {
+            let path = home.path().join("notify");
+            let systemd = std::os::unix::net::UnixDatagram::bind(&path).unwrap();
+            let desk = Desk::start_with(options, Some(&path), &settings);
+            let start = std::time::Instant::now();
+            while desk.report().wallpapers == 0 {
+                desk.advance(Duration::ZERO);
+                assert!(start.elapsed() < Duration::from_secs(60), "the wallpaper never came");
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            desk.advance(FRAME);
+            systemd.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+            let mut word = [0; 64];
+            let length = systemd.recv(&mut word).unwrap();
+            assert_eq!(&word[..length], b"READY=1");
+            return Self { apps: Vec::new(), desk, home, film: None, hand: REST, time: None, beat: None };
+        }
+        let desk = Desk::with(options);
         desk.control(&Do::Settings { toml: settings });
         desk.until("the bar is there", |report| report.surfaces.iter().any(|surface| surface.picture.is_some()));
         desk.control(&Do::Wallpaper { path: Some(wallpaper) });
