@@ -55,10 +55,15 @@ const SEARCH: u64 = 2100;
 /// Counts as far apart: a sheet in flight is in no stack.
 const APART: f64 = 200.;
 
+/// How small a picture that hangs is as it comes in.
+const COMES: f64 = 0.92;
+
 impl Over {
     /// Scale, height, how far the sheets are spread, and opacity.
-    fn look(self) -> (f64, f64, f64, f64) {
+    fn look(self, hangs: bool) -> (f64, f64, f64, f64) {
         match self {
+            Self::Refused if hangs => (0.86, 0., 1., 0.72),
+            _ if hangs => (1., 0., 1., 1.),
             Self::Nothing => (1.06, 1., 1., 1.),
             Self::Thing => (0.6, 0.55, 0.8, 1.),
             Self::Place => (1.06, 0.9, 1., 1.),
@@ -104,6 +109,8 @@ pub struct Carry {
     gathered: Option<(Time, Motion)>,
     flight: Option<[Flight; 3]>,
     over: Over,
+    /// It has its size and its shadow already.
+    hangs: bool,
     pace: Pace,
 }
 
@@ -124,6 +131,7 @@ impl Carry {
             gathered: None,
             flight: None,
             over: Over::Nothing,
+            hangs: false,
             pace,
         };
         for (i, middle) in middles.iter().take(3).enumerate() {
@@ -132,6 +140,20 @@ impl Carry {
         }
         carry.gather(now);
         carry.dress(now);
+        carry
+    }
+
+    /// One picture that was made for the hand and hangs from it by a point, and that point is what the places are of. It
+    /// comes in where it is, in its own size, and throws no shadow.
+    pub fn hang(now: Time, hand: Hand, pace: Pace) -> Self {
+        let mut carry = Self { hangs: true, ..Self::lift(now, hand, hand.position(), &[hand.position()], pace) };
+        let (scale, height, _, opacity) = carry.over.look(true);
+        let first = &mut carry.sheets[0];
+        first.height.jump(height);
+        first.scale.jump(COMES);
+        first.scale.pull(now, scale, Spring::OPEN.at(pace));
+        carry.opacity.jump(0.);
+        carry.opacity.pull(now, opacity, Spring::OPEN.at(pace));
         carry
     }
 
@@ -191,7 +213,7 @@ impl Carry {
                 let (x, y) = hand.position();
                 self.grab = ((x - place.0.value) / scale.value, (y - place.1.value) / scale.value);
             }
-            let (to_scale, to_height, ..) = self.over.look();
+            let (to_scale, to_height, ..) = self.over.look(self.hangs);
             let spring = Spring::MOVE.at(self.pace);
             let sheet = &mut self.sheets[i];
             sheet.scale.jump(scale.value);
@@ -307,7 +329,7 @@ impl Carry {
     }
 
     fn dress(&mut self, now: Time) {
-        let (scale, height, spread, opacity) = self.over.look();
+        let (scale, height, spread, opacity) = self.over.look(self.hangs);
         let spring = Spring::MOVE.at(self.pace);
         for sheet in &mut self.sheets {
             sheet.scale.pull(now, scale, spring);
