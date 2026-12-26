@@ -184,6 +184,10 @@ are shown on both rows, and the second stays unbound. An action can be for free 
 | `clock.week-numbers` | switch | false | s | S | |
 | `clock.first-day` | a day, or `"region"` | `"region"` | s | S | |
 
+A tile is a name: `wired`, `wi-fi`, `vpn`, `bluetooth`, `power-mode`, `night-light`, `dark-style`, `do-not-disturb`, `keep-awake`,
+`keyboard-light`, `airplane-mode`, `window-layout`. That is the order without the setting. One for something that the machine lacks is not
+shown, so the same list fits a laptop and a desk. The sliders and the row above them are no tiles and stay where they are.
+
 The tiles can be arranged because GNOME's own designers
 [plan the same](https://discourse.gnome.org/t/gnome-shell-and-mutter-development-gnome-shell-design-dreams/37690) for the reason people give: not everyone needs the same ones.
 

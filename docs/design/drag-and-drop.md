@@ -262,7 +262,7 @@ the same. Scrolling with two fingers works under the same condition, and goes to
 | --- | --- | --- | --- |
 | Data, types, actions, the drop, `finish` | `wl_data_device` version 3 | Smithay has it | has it |
 | Its picture | the icon surface of `start_drag` | is carried as it is | has it, as one picture |
-| Tabs and windows torn off | `xdg-toplevel-drag-v1` | has it (`drag/tow.rs`), Smithay has none. The window is moved as any other, so it snaps and goes back with Escape. KWin and Mutter 51 have it, Qt and Chromium use it, GTK 4.24 does not yet | to be written |
+| Tabs and windows torn off | `xdg-toplevel-drag-v1` | has it (`drag/tow.rs`), Smithay has none. The window is moved as any other, so it snaps and goes back with Escape. After a drop that somebody takes it stays in front: a browser also takes a tab over its page, where that stays a window of its own. KWin and Mutter 51 have it, Qt and Chromium use it, GTK 4.24 does not yet | to be written |
 | Icon of a window torn off | `xdg-toplevel-icon-v1` | in 2D | later |
 | Files into a sandbox | FileTransfer portal, `application/vnd.portal.filetransfer` | 3B | has it, both ways |
 | The pointer's shape | `cursor-shape-v1` | ignored during a drag: the compositor's sign counts | has it |
@@ -295,8 +295,8 @@ using it halfway has a normal drag.
 | Message | Meaning |
 | --- | --- |
 | request `set_target(x, y, width, height)` | the thing that is marked, in the surface under the pointer: a folder, an icon, a tab. Over it the object gets small, and into it it shrinks when no place follows. Not sent for a view, a list or a text: nothing else tells the two apart. Empty when the pointer leaves the thing for such a place in the same surface; `leave` clears it too |
-| request `add_place(x, y, width, height, radius)` | after the drop and before `finish`: where the next item lands, in the order of the data. Places that are too many are ignored, items without a place shrink into the last one |
-| request `hold()` | after the drop: the object stays in the air while a menu asks. Ends with a place, with `finish`, or by destroying the offer |
+| request `add_place(x, y, width, height, radius)` | after the drop and before `finish`: where the next item lands, in the order of the data. They count when there is one for each picture, or with `finish`, or after 200 ms. Places that are too many are ignored, items without a place shrink into the last one |
+| request `hold()` | after the drop: the object stays in the air while a menu asks. Ends with a place, with `finish`, by destroying the offer, or when the user goes to another app |
 | event `landed` | the pictures lie in their places. The app commits its real view, and the pictures go with that commit or after 100 ms |
 | event `scroll(axis, value)` | the wheel or two fingers over this surface. `wl_pointer` is silent during a drag |
 | event `link(wanted)` | Ctrl+Shift is held or not. `wl_data_device` has copy, move and ask, and no link |
@@ -311,8 +311,8 @@ A source that has not heard of `add_item` and sets an icon surface has one item 
 * The target learns nothing it does not have today. The count, the pictures and where they came from stay with the compositor. `add_place` is not answered with how many were used.
 * The source learns that its drag went well or not, as today. It is not told over what it is, nor on which screen.
 * `scroll` and `link` go to the surface under the object only, which has the position already.
-* A picture hangs under the pointer at the compositor's size. An app cannot put anything over another window with this that it could not with an icon surface, and a rectangle outside its own surface is
-  cut to it.
+* A picture hangs under the pointer at the compositor's size. An app cannot put anything over another window with this that it could not with an icon surface: the middle of a rectangle is brought
+  into the window that names it, and none is larger than that.
 
 **When an answer is late.** `accept` and `set_actions` missing for 100 ms after enter leaves the object neutral, not refused. After the drop the object waits in the air for 200 ms for a place. Then it shrinks into the rectangle of `set_target`, or
 into the pointer's position without one. The data goes on being read all the same. An app that does not answer the drop for 10 s, with a dead `wl_display` ping, counts as gone: `cancelled`, home.
