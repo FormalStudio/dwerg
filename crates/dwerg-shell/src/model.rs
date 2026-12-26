@@ -5,10 +5,11 @@
 
 use std::collections::BTreeMap;
 
-use dwerg_protocol::client::dwerg_desktop_v1::{
-    Answer, Arrangement, DwergDesktopV1, OutputFlags, OverviewState, Question as About,
-};
 pub use dwerg_protocol::client::dwerg_desktop_v1::{SwitcherMode, WindowAction, WindowState};
+use dwerg_protocol::client::{
+    dwerg_desktop_v1::{Answer, Arrangement, DwergDesktopV1, OutputFlags, OverviewState, Question as About},
+    dwerg_input_method_v1::Modifiers,
+};
 use dwerg_ui::gpui::{App, Context, DisplayId, Entity, EventEmitter, SharedString};
 use uuid::Uuid;
 use wayland_client::WEnum;
@@ -45,6 +46,8 @@ pub struct Workspace {
     pub output: u32,
     /// Its place among those of the output, from 0.
     pub index: u32,
+    /// What a rule of the settings calls it. None for one that no rule can name.
+    pub number: Option<u32>,
     /// Whether the output shows it.
     pub active: bool,
 }
@@ -89,6 +92,15 @@ pub struct Layout {
     pub name: SharedString,
 }
 
+/// The keys that stay on once they were pressed.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct LockKeys {
+    /// Letters are capitals.
+    pub caps: bool,
+    /// The keys at the side are digits.
+    pub num: bool,
+}
+
 /// What a surface on a display shows of the desktop.
 ///
 /// A view keeps one and is drawn again when it has become another. One that reads the [`Desktop`] while it draws is drawn
@@ -107,6 +119,8 @@ pub struct Seen {
     pub overview: Overview,
     /// The keyboard layout, when there are several.
     pub layout: Option<Layout>,
+    /// What is on of Caps Lock and Num Lock.
+    pub lock_keys: LockKeys,
 }
 
 /// Something that only the user can allow an app.
@@ -157,6 +171,7 @@ pub struct Desktop {
     /// The keyboard layouts, in the order they are switched in.
     pub layouts: Vec<Layout>,
     layout: usize,
+    lock_keys: LockKeys,
     /// What the key that chooses a layout for windows has selected last: the workspace and the layout's name.
     pub selected: Option<(u32, String)>,
     /// What the key that chooses how the displays are used has selected last.
@@ -293,8 +308,9 @@ impl Desktop {
                 self.outputs.insert(output, Output { name, size: (width, height), primary, built_in });
             }
             DesktopEvent::OutputRemoved { output } => drop(self.outputs.remove(&output)),
-            DesktopEvent::Workspace { workspace, output, index, active } => {
-                self.workspaces.insert(workspace, Workspace { output, index, active: active != 0 });
+            DesktopEvent::Workspace { workspace, output, index, number, active } => {
+                let number = Some(number).filter(|number| *number != 0);
+                self.workspaces.insert(workspace, Workspace { output, index, number, active: active != 0 });
             }
             DesktopEvent::WorkspaceRemoved { workspace } => {
                 self.workspaces.remove(&workspace);
@@ -349,6 +365,12 @@ impl Desktop {
             }
             DesktopEvent::ActiveLayout { index } => {
                 self.layout = index as usize;
+                return true;
+            }
+            DesktopEvent::LockKeys { on } => {
+                let on = Modifiers::from_bits_truncate(on.into());
+                self.lock_keys =
+                    LockKeys { caps: on.contains(Modifiers::CapsLock), num: on.contains(Modifiers::NumLock) };
                 return true;
             }
             DesktopEvent::LayoutSelected { workspace, layout } => {
@@ -406,6 +428,7 @@ impl Desktop {
             at,
             overview: self.overview,
             layout: self.layout().filter(|_| self.layouts.len() > 1).cloned(),
+            lock_keys: self.lock_keys,
         }
     }
 
@@ -620,11 +643,18 @@ pub(crate) mod tests {
     #[test]
     fn a_change_is_seen_when_it_is_whole() {
         let mut desktop = Desktop::default();
-        let workspace = |workspace, index, active| DesktopEvent::Workspace { workspace, output: 7, index, active };
+        let on = |output, workspace, index, active| {
+            let number = index + 1;
+            DesktopEvent::Workspace { workspace, output, index, number, active }
+        };
+        let workspace = |workspace, index, active| on(7, workspace, index, active);
         assert!(!desktop.apply(workspace(1, 0, 0)));
         assert!(!desktop.apply(workspace(2, 1, 1)));
-        assert!(!desktop.apply(DesktopEvent::Workspace { workspace: 3, output: 8, index: 0, active: 1 }));
+        assert!(!desktop.apply(on(8, 3, 0, 1)));
         assert!(desktop.apply(DesktopEvent::Done));
         assert_eq!((desktop.view(7), desktop.view(8), desktop.view(9)), ((2, 1), (1, 0), (0, 0)));
+        desktop.apply(DesktopEvent::Workspace { workspace: 4, output: 9, index: 0, number: 0, active: 1 });
+        desktop.apply(DesktopEvent::Done);
+        assert_eq!([2, 4].map(|id| desktop.workspaces[&id].number), [Some(2), None]);
     }
 }

@@ -94,7 +94,7 @@ impl Ask {
             let done = window.update(cx, |_, window, cx| {
                 let height = ask.read_with(cx, |ask, cx| ask.height(&Look::of(cx).desktop.on(window), window, cx))?;
                 let all = ask.read_with(cx, |ask, _| ask.all.clone())?;
-                dialog::open(height, &all, window, cx, move |cx| {
+                dialog::open(surface, height, &all, window, cx, move |surface, cx| {
                     // It can be gone since.
                     let opens = |ask: &mut Self, cx: &mut Context<Self>| {
                         if ask.desktop.read(cx).asks().is_some_and(|open| open.serial == serial) {

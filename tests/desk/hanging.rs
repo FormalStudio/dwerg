@@ -119,3 +119,15 @@ fn the_keyboard_waits_and_ends_too() {
     stage.key(ENTER);
     assert_eq!(app.ends(), Some(9));
 }
+
+#[test]
+fn fractional_window_dialog_keeps_its_size() {
+    let stage = Scene { outputs: &["1920x1200*1.5"], windows: &[], ..Scene::default() }.open();
+    let app = App::start(&stage);
+    stage.point(500., 300.);
+    app.signal("-STOP");
+    use_it(&stage);
+    stage.rest(|report| dialog(report).is_some());
+    stage.sized(&[(dwerg_test::Role::WindowDialog, "1")]);
+    app.signal("-CONT");
+}

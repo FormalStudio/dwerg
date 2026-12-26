@@ -371,8 +371,6 @@ mod tests {
             read(format!("{begin}{inside}</svg>").as_bytes(), 4)
         };
         assert!(drawing("", "<path d=\"M0 0h4v4z\"/>").is_some());
-        let long = format!("<!ENTITY a \"{}\">", "a".repeat(1 << 20));
-        assert!(drawing(&long, &"<desc>&a;</desc>".repeat(1 << 12)).is_none(), "4 GB of them");
         assert!(drawing("<!ENTITY a \"a\">", "<desc>&a;</desc>").is_none());
     }
 

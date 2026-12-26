@@ -1,4 +1,5 @@
 //! A PipeWire of a test's own with an app that plays tones, and what a session manager would do for them.
+#![allow(dead_code, reason = "no test needs all of it")]
 
 use std::{
     collections::BTreeMap,
@@ -9,6 +10,9 @@ use std::{
 
 /// Has a stream get its ports by itself, which a session manager does otherwise. For the process that listens too.
 pub const PORTS: (&str, &str) = ("PIPEWIRE_PROPS", "{ adapter.auto-port-config = { mode = dsp } }");
+
+/// Where the microphone of the test gives what it hears.
+pub const MICROPHONE: &str = "microphone:monitor_MONO";
 
 /// The node of the bars.
 pub const EAR: &str = "now-playing-spectrum";
@@ -48,23 +52,51 @@ pub fn serve(folder: &Path) -> Running {
     server
 }
 
+fn tone(folder: &Path, name: &str, tones: &[&str]) -> Command {
+    let test = std::env::current_exe().unwrap();
+    let mut app = command(test.ancestors().nth(2).unwrap().join("examples/tone"), folder);
+    app.arg(name).args(tones);
+    app
+}
+
 /// Has an app play tones to the speakers, each for a tenth of a second.
 pub fn play(folder: &Path, name: &str, tones: &[&str]) -> Running {
-    let test = std::env::current_exe().unwrap();
-    let tone = test.ancestors().nth(2).unwrap().join("examples/tone");
-    let mut app = command(tone, folder);
-    app.arg(name).args(tones);
-    let app = run(app);
+    let app = run(tone(folder, name, tones));
     link(folder, name, "speakers:playback_FL");
+    app
+}
+
+/// Has an app take what a camera gives. Its pictures are a tone, as only its role says what it is.
+pub fn film(folder: &Path) -> [Running; 2] {
+    let mut camera = tone(folder, "camera", &["200"]);
+    camera.env(PORTS.0, "{ adapter.auto-port-config = { mode = dsp } media.role = Camera device.api = v4l2 }");
+    let camera = run(camera);
+    let app = run(tone(folder, "video-call", &[]));
+    // Only a device has the clock that both of them run by.
+    link(folder, "camera", "speakers:playback_FL");
+    link(folder, "camera", "video-call:input_MONO");
+    [camera, app]
+}
+
+/// Has an app record what comes from there, like `microphone:monitor_MONO`.
+pub fn record(folder: &Path, name: &str, from: &str, about: &str) -> Running {
+    let mut app = tone(folder, name, &[]);
+    app.env(PORTS.0, format!("{{ adapter.auto-port-config = {{ mode = dsp }} {about} }}"));
+    let app = run(app);
+    link_ports(folder, from, &format!("{name}:input_MONO"));
     app
 }
 
 /// Has what an app plays go somewhere.
 pub fn link(folder: &Path, from: &str, to: &str) {
+    link_ports(folder, &format!("{from}:output_MONO"), to);
+}
+
+fn link_ports(folder: &Path, from: &str, to: &str) {
     until(&format!("{from} is linked to {to}"), || {
         let mut link = command("pw-link", folder);
         #[allow(clippy::disallowed_methods, reason = "a test has nothing to protect what it starts from")]
-        let done = link.arg(format!("{from}:output_MONO")).arg(to).stderr(Stdio::null()).status().unwrap();
+        let done = link.arg(from).arg(to).stderr(Stdio::null()).status().unwrap();
         done.success()
     });
 }

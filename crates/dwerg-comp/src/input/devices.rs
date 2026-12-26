@@ -344,6 +344,7 @@ impl State {
         for device in self.input.devices.iter_mut().flat_map(|devices| &mut devices.all) {
             device.led_update(leds(state));
         }
+        self.tell_lock_keys(state);
     }
 
     /// Reads what they say. `all_go` when none of them stays, so that nothing that comes up now was let go of by a hand.

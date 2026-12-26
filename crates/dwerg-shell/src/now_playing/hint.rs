@@ -163,8 +163,8 @@ impl Hint {
             cx.notify();
         }
         let picture = shape.picture();
-        if window.viewport_size() != picture {
-            window.resize(picture);
+        if let Some(surface) = &self.surface {
+            surface.fit(window, picture);
         }
         if self.is_out != is_out {
             self.is_out = is_out;

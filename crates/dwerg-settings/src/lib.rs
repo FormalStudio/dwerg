@@ -51,7 +51,7 @@ pub use gtk::{Bridge, give_back, lent_file};
 pub use homes::{Home, write_home};
 pub use keys::{Action, Gestures, Input, Keyboard, Keys, Mouse, PointingStick, Touchpad};
 pub use layouts::{
-    Display, Monitor, Place, Said, Size, Turn, Use, Vary, WorkspaceLayout, of_monitors, write_display,
+    Display, Monitor, Place, Said, Size, Turn, Use, Vary, WorkspaceLayout, WorkspacePin, of_monitors, write_display,
     write_display_layout, write_workspace_layout,
 };
 pub use pins::{PinChange, of_pin, write_pin};
@@ -62,21 +62,21 @@ pub use record::{
 };
 pub use search::search;
 pub use sections::{
-    Accent, Antialiasing, App, AppNotices, Appearance, Bar, BarDisplays, BarTray, Click, Clock, Dock, Fit, Follow,
-    Fonts, Hinting, Hours, Motion, NowPlaying, Overview, PICTURES, Picture, Privacy, Scheme, ScreenEdges, Tiling,
-    TilingLayout,
+    Accent, Antialiasing, App, AppNotices, Appearance, Bar, BarDisplays, BarLockKeys, BarTray, Click, Clock, Dock, Fit,
+    Follow, Fonts, Hinting, Hours, Motion, NowPlaying, Overview, PICTURES, Picture, Privacy, Scheme, ScreenEdges,
+    Tiling, TilingLayout,
 };
 pub use startups::{Startup, Startups};
 pub use system::{
     Dynamic, Lid, Lock, Night, NightLight, Notifications, Position, Power, PowerButton, Sound, Times, UntilClosed,
-    Workspaces,
+    Workspaces, Workspread,
 };
 pub use watch::Watch;
 pub use windows::{
     Appears, Button, ButtonSet, Focus, FocusNew, Gnome, Modifier, Raise, Reach, Rule, RuleState, Side, Switcher,
     Through, TitleBar, Windows,
 };
-pub use write::{NotWritten, write, write_app};
+pub use write::{NotWritten, is_read_only, write, write_app};
 
 /// The folder for what can be made again. `variable` is the environment.
 pub fn cache_folder(variable: impl Fn(&str) -> Option<OsString>) -> Option<PathBuf> {
@@ -233,8 +233,18 @@ impl Settings {
     /// The value of a key, written like that too, as the file would have it. Nothing when it has none, which is so for
     /// those whose default depends on the system.
     pub fn value(&self, key: &str) -> Option<Value> {
-        get(&toml::Table::try_from(&self.values).ok()?, &record::path(key)?).cloned()
+        value_in(&self.table(), key).cloned()
     }
+
+    /// All values as the file would have them, for [`value_in`] and whoever asks for many.
+    pub fn table(&self) -> toml::Table {
+        toml::Table::try_from(&self.values).unwrap_or_default()
+    }
+}
+
+/// The value of a key in what [`Settings::table`] returned.
+pub fn value_in<'a>(table: &'a toml::Table, key: &str) -> Option<&'a Value> {
+    get(table, &record::path(key)?)
 }
 
 fn get<'a>(table: &'a toml::Table, path: &[String]) -> Option<&'a Value> {

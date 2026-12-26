@@ -1,4 +1,5 @@
 //! An app that plays tones, for tests: `tone <name> <frequency>...`. It goes from one to the next every tenth of a second.
+//! Without a frequency it records.
 
 use std::{f32::consts::TAU, io::Cursor};
 
@@ -31,16 +32,17 @@ fn main() -> Result<(), pipewire::Error> {
     let about = properties! {
         *keys::NODE_NAME => &*name,
         *keys::MEDIA_TYPE => "Audio",
-        *keys::MEDIA_CATEGORY => "Playback",
+        *keys::MEDIA_CATEGORY => if tones.is_empty() { "Capture" } else { "Playback" },
         *keys::MEDIA_ROLE => "Music",
         *keys::NODE_LATENCY => "1024/48000",
     };
     let stream = StreamBox::new(&core, &name, about)?;
+    let way = if tones.is_empty() { Direction::Input } else { Direction::Output };
     let (mut at, mut turn) = (0_usize, 0_f32);
     let _stream = stream
         .add_local_listener::<()>()
         .process(move |stream, ()| {
-            let Some(mut buffer) = stream.dequeue_buffer() else { return };
+            let Some(mut buffer) = stream.dequeue_buffer().filter(|_| !tones.is_empty()) else { return };
             let Some(data) = buffer.datas_mut().first_mut() else { return };
             let samples = data.data().unwrap_or_default().as_chunks_mut().0;
             let count = samples.len();
@@ -67,7 +69,7 @@ fn main() -> Result<(), pipewire::Error> {
     });
     let format = PodSerializer::serialize(Cursor::new(Vec::new()), &format).expect("a format").0.into_inner();
     let mut format = [Pod::from_bytes(&format).expect("a format")];
-    stream.connect(Direction::Output, None, StreamFlags::MAP_BUFFERS, &mut format)?;
+    stream.connect(way, None, StreamFlags::MAP_BUFFERS, &mut format)?;
     main.run();
     Ok(())
 }

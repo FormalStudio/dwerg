@@ -78,8 +78,7 @@ fn the_shell_sleeps_at_rest() {
         desk.control(&Command::Overview { view });
         std::thread::sleep(Duration::from_millis(100));
     }
-    begin_a_minute();
-    let woken = probe::wakeups(&[shell]);
+    let woken = probe::wakeups_within_a_minute(&[shell]);
     println!("{woken:?}");
     budget!("shell", "wakeups", woken.values().sum::<u64>() as u32);
 }
@@ -121,8 +120,7 @@ fn the_shell_sleeps_at_rest_with_sound() {
         }
         std::thread::sleep(Duration::from_millis(50));
     }
-    begin_a_minute();
-    let woken = probe::wakeups(&[shell]);
+    let woken = probe::wakeups_within_a_minute(&[shell]);
     println!("{woken:?}");
     budget!("2F", "sound-wakeups", woken.values().sum::<u64>() as u32);
 }
@@ -138,13 +136,16 @@ fn the_shell_sleeps_at_rest_with_notifications() {
         |report: &Report, role: Role, open| report.surfaces.iter().any(|s| s.role == u32::from(role) && s.open == open);
     send(&app, "Files", "Copied 3 files", "To Harbour", &[], Hints::new());
     desk.until("the banner opens", |report| is(report, Role::Banner, true));
+    // Its time begins when somebody is there.
+    desk.control(&Command::Pointer { x: 320., y: 300. });
     desk.until("the banner closes", |report| is(report, Role::Banner, false));
-    for _ in 0..2 {
+    for open in [true, false] {
         desk.control(&Command::Toggle { name: "calendar".into() });
+        let is_so = |report: &Report| report.surfaces.iter().any(|s| s.name == "calendar" && s.open == open);
+        desk.until("the list opens and closes", is_so);
         std::thread::sleep(Duration::from_millis(400));
     }
-    begin_a_minute();
-    let woken = probe::wakeups(&[shell]);
+    let woken = probe::wakeups_within_a_minute(&[shell]);
     println!("{woken:?}");
     budget!("2F", "notices-wakeups", woken.values().sum::<u64>() as u32);
     drop(app);

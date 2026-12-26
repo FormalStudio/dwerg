@@ -128,8 +128,6 @@ pub(crate) struct Calendar {
     is_seen: bool,
     /// The largest that the display has room for.
     most: Size<Pixels>,
-    /// The size that the picture is to have. The compositor gives another one in whole pixels, or for less room.
-    asked: Option<Size<Pixels>>,
     /// The app whose cards are not in a stack.
     open_app: Option<SharedString>,
     /// Cards that show all of their text.
@@ -176,7 +174,6 @@ pub(crate) fn open(
             is_open: false,
             is_seen: false,
             most: size(Pixels::MAX, Pixels::MAX),
-            asked: None,
             open_app: None,
             expanded: HashSet::new(),
             shown: HashMap::new(),
@@ -513,8 +510,11 @@ impl Render for Calendar {
         let now = window.viewport_size();
         // While it moves the picture is as high as the popup gets, and it is cut.
         let picture = size(whole, if high == wanted { wanted } else { wanted.max(now.height.min(self.most.height)) });
-        if self.asked.replace(picture) != Some(picture) {
-            window.defer(cx, move |window, _| window.resize(picture));
+        if let Some(surface) = self.surface.as_ref().filter(|s| s.asked() != crate::surface::viewport(picture)) {
+            let surface = surface.clone();
+            window.defer(cx, move |window, _| {
+                surface.fit(window, picture);
+            });
         }
         let high = high.min(now.height);
 

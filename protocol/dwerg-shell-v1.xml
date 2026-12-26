@@ -952,6 +952,13 @@
       <arg name="seconds" type="uint" summary="that are left, 0 for not at all, 4294967295 for no end"/>
     </event>
 
+    <event name="lock_keys">
+      <description summary="whether Caps Lock and Num Lock are on">
+        Sent with the model, and when one of the two changes. No other key is ever told of here.
+      </description>
+      <arg name="on" type="uint" enum="dwerg_input_method_v1.modifiers" summary="caps_lock and num_lock, and nothing else"/>
+    </event>
+
     <event name="locked">
       <description summary="whether the session is locked">
         Sent with the model, and when it changes, without a done. Until it ends nobody sees what the shell shows, and
@@ -995,6 +1002,7 @@
       <arg name="workspace" type="uint"/>
       <arg name="output" type="uint"/>
       <arg name="index" type="uint" summary="its place on the output, from 0"/>
+      <arg name="number" type="uint" summary="what a rule of the settings calls it, or 0 for one that none can name"/>
       <arg name="active" type="uint" summary="1 when it is the one its output shows"/>
     </event>
 

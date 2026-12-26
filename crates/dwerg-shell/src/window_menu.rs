@@ -69,7 +69,7 @@ fn home(window: &model::Window, desktop: &Desktop) -> Option<Home> {
     }
     let on = desktop.workspaces.get(&window.workspace)?;
     let output = desktop.outputs.get(&on.output)?.name.clone();
-    Some(Home { workspace: (!window.sticky).then_some(on.index + 1), output })
+    Some(Home { workspace: on.number.filter(|_| !window.sticky), output })
 }
 
 impl WindowMenu {
@@ -181,7 +181,7 @@ mod tests {
         let mut desktop = with_windows(&["org.example.Notes"]);
         let output = Output { name: "DP-1".into(), size: (1920, 1080), primary: true, built_in: false };
         desktop.outputs.insert(7, output);
-        desktop.workspaces.insert(1, Workspace { output: 7, index: 2, active: true });
+        desktop.workspaces.insert(1, Workspace { output: 7, index: 0, number: Some(3), active: true });
         let is = |change: fn(&mut model::Window)| {
             let mut window = desktop.windows[&1].clone();
             change(&mut window);
@@ -196,5 +196,7 @@ mod tests {
         assert_eq!(is(|window| window.app_id = "org\n".into()), None);
         assert_eq!(is(|window| window.parent = 2), None);
         assert_eq!(is(|window| window.workspace = 0), None);
+        desktop.workspaces.insert(1, Workspace { output: 7, index: 0, number: None, active: true });
+        assert_eq!(home(&desktop.windows[&1], &desktop), Some(Home { workspace: None, output: "DP-1".into() }));
     }
 }
