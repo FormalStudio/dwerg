@@ -103,6 +103,11 @@ pub fn write_app(file: &Path, id: &str, key: &str, value: Option<Value>) -> Resu
     write(file, &key, |_| value.clone()).map(drop)
 }
 
+/// Whether [`write`](fn@write) would say that the file is [read-only](NotWritten::ReadOnly). This reads a disk.
+pub fn is_read_only(file: &Path) -> bool {
+    target(file).and_then(|file| is_locked(&file)).unwrap_or(false)
+}
+
 /// Whether it is not to be written. One that is not there is not: an editor can have moved it away for a moment.
 fn is_locked(file: &Path) -> io::Result<bool> {
     match file.metadata() {

@@ -33,7 +33,7 @@ env:
 jobs:
   ci:
     name: ${{ matrix.arch }}
-    strategy:
+    strategy: &both
       fail-fast: false
       matrix:
         include:
@@ -42,12 +42,15 @@ jobs:
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 60
     steps:
-      - uses: actions/checkout@v7
-      - name: Get the image, or make it when the Dockerfile is new
+      - &checkout
+        uses: actions/checkout@v7
+      - &image
+        name: Get the image, or make it when the Dockerfile is new
         run: |
           echo "${{ github.token }}" | docker login ghcr.io --username "${{ github.actor }}" --password-stdin
           dev/box
-      - id: cache
+      - &cache
+        id: cache
         uses: actions/cache/restore@v6
         with:
           path: |
@@ -80,3 +83,18 @@ jobs:
             ~/dwerg-cache
             target
           key: ${{ steps.cache.outputs.cache-primary-key }}
+
+  # The backend on the kernel's virtual displays, in place of the lab's virtual machine.
+  displays:
+    name: displays ${{ matrix.arch }}
+    strategy: *both
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    env:
+      # The job beside it does that. Of two images under one name the first one would be lost.
+      DWERG_PUBLISH: ""
+    steps:
+      - *checkout
+      - *image
+      - *cache
+      - run: dev/vm/runner

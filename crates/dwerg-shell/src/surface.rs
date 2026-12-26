@@ -7,7 +7,7 @@
 //! The model of the desktop comes from [`desktop`].
 
 use std::{
-    cell::RefCell,
+    cell::{Cell, RefCell},
     collections::HashMap,
     fmt,
     future::poll_fn,
@@ -110,6 +110,7 @@ pub struct Surface {
     window: AnyWindowHandle,
     role: DwergSurfaceV1,
     surface: WlSurface,
+    asked: Rc<Cell<Size<Pixels>>>,
 }
 
 impl fmt::Debug for Surface {
@@ -157,13 +158,31 @@ impl Surface {
         wayland_flush(&self.role);
     }
 
+    /// The compositor may still be answering an earlier request, or have less room than this.
+    pub(crate) fn asked(&self) -> Size<Pixels> {
+        self.asked.get()
+    }
+
+    pub(crate) fn fit(&self, window: &mut Window, wanted: Size<Pixels>) -> bool {
+        let room = viewport(wanted);
+        if self.asked() == room {
+            return false;
+        }
+        window.resize(room);
+        true
+    }
+
     /// Asks for another height, and for all the width there is. With `skips` the size that comes next is still for the
     /// height before, and nothing is drawn for it.
     pub fn ask_height(&self, height: Pixels, skips: bool, cx: &App) {
+        let wanted = viewport(size(px(0.), height));
+        if self.asked.replace(wanted) == wanted {
+            return;
+        }
         if let Some(known) = cx.global::<Link>().0.borrow_mut().surfaces.get_mut(&self.role.id()) {
             known.skips = skips;
         }
-        self.role.set_size(0, whole(size(px(0.), height)).1);
+        send_size(&self.role, wanted);
         self.surface.commit();
         wayland_flush(&self.role);
     }
@@ -307,12 +326,12 @@ pub fn open_surface<V: Render>(
     let made = Rc::new(RefCell::new(None));
     let listener: Listener<SurfaceEvent> = Rc::new(listener);
     let (role, display) = (options.role, options.display);
-    let first = options.size.map(|length| length.max(px(1.)));
+    let first = viewport(options.size).map(|length| length.max(px(1.)));
     let kind = surface_role(format!("{role:?}"), {
         let (link, made) = (link.clone(), made.clone());
         move |context| {
             let object = link.give_role(&options, context, listener.clone())?;
-            *made.borrow_mut() = Some((object.role.clone(), object.surface.clone()));
+            *made.borrow_mut() = Some((object.role.clone(), object.surface.clone(), object.asked.clone()));
             Ok(Box::new(object))
         }
     });
@@ -327,8 +346,8 @@ pub fn open_surface<V: Render>(
         build(window, cx)
     })?;
     link.listen(cx);
-    let (role, surface) = made.borrow_mut().take().context("GPUI made a window without its role")?;
-    Ok(Surface { window: window.into(), role, surface })
+    let (role, surface, asked) = made.borrow_mut().take().context("GPUI made a window without its role")?;
+    Ok(Surface { window: window.into(), role, surface, asked })
 }
 
 /// The model of the desktop: outputs, workspaces, windows, the overview. All of it follows at once, up to `Done`, and
@@ -501,10 +520,10 @@ impl Link {
             &wayland.queue,
             (),
         );
-        let (width, height) = whole(options.size);
-        role.set_size(width, height);
+        let first = viewport(options.size);
+        send_size(&role, first);
         shared.surfaces.insert(role.id(), Known { window: context.events, skips: false, listener });
-        Ok(RoleObject { role, surface: context.surface, link: self.clone() })
+        Ok(RoleObject { role, surface: context.surface, link: self.clone(), asked: Rc::new(Cell::new(first)) })
     }
 
     /// Reads the events in a task of its own, once.
@@ -693,21 +712,28 @@ fn translate(event: dwerg_surface_v1::Event, window: &SurfaceRoleEvents) -> Opti
     }
 }
 
-fn whole(size: Size<Pixels>) -> (i32, i32) {
-    let [width, height] = [size.width, size.height].map(|length| f32::from(length).ceil() as i32);
-    (width, height)
+/// The protocol gives a surface whole points, even when its parts lie on a finer grid.
+pub(crate) fn viewport(wanted: Size<Pixels>) -> Size<Pixels> {
+    wanted.map(|length| length.ceil())
+}
+
+fn send_size(role: &DwergSurfaceV1, room: Size<Pixels>) {
+    role.set_size(room.width.as_f32() as i32, room.height.as_f32() as i32);
 }
 
 struct RoleObject {
     role: DwergSurfaceV1,
     surface: WlSurface,
     link: Link,
+    asked: Rc<Cell<Size<Pixels>>>,
 }
 
 impl SurfaceRoleObject for RoleObject {
     fn set_size(&self, size: Size<Pixels>) {
-        let (width, height) = whole(size);
-        self.role.set_size(width, height);
+        let wanted = viewport(size);
+        if self.asked.replace(wanted) != wanted {
+            send_size(&self.role, wanted);
+        }
     }
 
     fn ack_configure(&self, serial: u32) {

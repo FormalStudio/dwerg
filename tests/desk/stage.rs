@@ -144,8 +144,16 @@ impl Stage {
             if changes(report) != last || !so(report) {
                 (last, since, frame) = (changes(report), Instant::now(), report.now);
             }
-            // What can not be seen yet is told of a frame ten times a second of the desk's time only.
-            since.elapsed() > Duration::from_millis(400) && report.now - frame > 250_000_000
+            if since.elapsed() <= Duration::from_millis(400) {
+                return false;
+            }
+            // What can not be seen yet is told of a frame ten times a second of the desk's time only. That time goes on at once
+            // here: frame by frame a busy machine would need longer for it than a clock with seconds stands still.
+            let left = (frame + 250_000_000).saturating_sub(report.now);
+            if left > 0 {
+                self.desk.advance(Duration::from_nanos(left));
+            }
+            left == 0
         });
         self.desk.frame();
     }
@@ -307,4 +315,77 @@ pub fn near(what: &str, ours: Rect, theirs: Rect) {
     let edges = |[x, y, width, height]: Rect| [x, y, x + width, y + height];
     let off = edges(ours).into_iter().zip(edges(theirs)).map(|(a, b)| (a - b).abs()).max();
     assert!(off <= Some(1), "{what} is at {ours:?}, GNOME's at {theirs:?}");
+}
+
+impl Stage {
+    /// A frame of the right size is no reason to ask for that size again.
+    #[track_caller]
+    pub fn sized(&self, shown: &[(dwerg_test::Role, &str)]) {
+        use dwerg_test::Role;
+        let requests = || {
+            let report = self.desk.report();
+            shown
+                .iter()
+                .map(|&(role, name)| {
+                    let found = report.surfaces.iter().find(|s| s.role == u32::from(role) && s.name == name);
+                    let surface = found.unwrap_or_else(|| panic!("no {role:?} {name}"));
+                    assert!(surface.picture.is_some() && surface.size_requests > 0, "{surface:?}");
+                    if !matches!(role, Role::Panel | Role::Labels | Role::Search | Role::Dash | Role::BarItem) {
+                        assert!(surface.open, "{surface:?}");
+                    }
+                    surface.size_requests
+                })
+                .collect::<Vec<_>>()
+        };
+        self.settle();
+        let before = requests();
+        // A light bar also needs a second picture for the overview. Change only the surface colour.
+        let colour = "\nappearance.colours.surface = \"#1c1b1a\"";
+        let settings = self.settings();
+        match settings.strip_suffix(colour) {
+            Some(original) => self.follow(original),
+            None => self.follow(&(settings + colour)),
+        }
+        assert_eq!(before, requests(), "{shown:?}");
+    }
+}
+
+#[test]
+fn fractional_surfaces_keep_their_size() {
+    for output in ["1600x1000*1.25", "1920x1200*1.5"] {
+        surfaces_at(output);
+    }
+}
+
+fn surfaces_at(output: &str) {
+    use dwerg_test::Role;
+
+    let stage = Scene {
+        outputs: &[output],
+        apps: &[("Notes", "text-editor"), ("Files", "folder")],
+        windows: &["Notes: Shopping", "Files: Pictures"],
+        machine: &["speakers=50", "osd=600"],
+        ..Scene::default()
+    }
+    .open();
+    stage.overview(1);
+    let [x, y, ..] = stage.previews()[0];
+    stage.point((x + 40) as f64, (y + 40) as f64);
+    stage.sized(&[(Role::Panel, ""), (Role::Labels, ""), (Role::Search, ""), (Role::Dash, "")]);
+    stage.overview(0);
+
+    let chord = |held, key, role, name: &str| {
+        stage.desk.control(&Command::Key { code: held, pressed: true });
+        stage.press(key);
+        stage.sized(&[(role, name)]);
+        stage.desk.control(&Command::Key { code: held, pressed: false });
+        stage.key(ESCAPE);
+        stage.settle();
+    };
+    chord(ALT, 57, Role::Popup, "window-menu");
+    chord(ALT, TAB, Role::Switcher, "switcher");
+    chord(125, 20, Role::Switcher, "window-layout");
+    chord(125, 52, Role::Popup, "emoji");
+    stage.press(115);
+    stage.sized(&[(Role::Osd, "")]);
 }

@@ -223,6 +223,10 @@ table! {
         pub tray_max: u32 = 5 => Bar / Advanced: "Most App Icons" {
             range: Some((0., 20.)), words: "top panel tray overflow",
         },
+        /// Which keys that lock it shows while they are on.
+        pub lock_keys: BarLockKeys = BarLockKeys::CapsLock => Bar / Shown: "Caps Lock and Num Lock" {
+            words: "top panel keyboard indicator capitals",
+        },
         /// How full the battery is, as a number.
         pub battery_percentage: bool = false => Power / Shown: "Show Battery Percentage" { waits: Some(Waits::For("2M")),
             words: "bar top panel", gnome: &["org.gnome.desktop.interface show-battery-percentage"],
@@ -365,6 +369,16 @@ choices! {
         Primary = "primary": "Primary Display",
         /// Each one.
         All = "all": "All Displays",
+    }
+
+    /// Which keys the bar shows while they are on.
+    pub enum BarLockKeys {
+        /// Caps Lock alone, as Num Lock is on all day on most keyboards that have it.
+        CapsLock = "caps-lock": "Caps Lock",
+        /// Num Lock too.
+        Both = "both": "Both",
+        /// Neither.
+        Off = "off": "Off",
     }
 
     /// Where the icons are that apps have in the bar.

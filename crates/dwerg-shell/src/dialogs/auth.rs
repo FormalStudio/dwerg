@@ -294,7 +294,7 @@ impl Auth {
                     height
                 })?;
                 let entry = auth.read_with(cx, |auth, _| auth.focus[0].clone())?;
-                dialog::open(height, &entry, window, cx, move |cx| {
+                dialog::open(surface, height, &entry, window, cx, move |surface, cx| {
                     let opens = |auth: &mut Self, _: &mut Context<Self>| {
                         // It can be gone since.
                         if auth.requests.front().is_some_and(|request| request.cookie == cookie) {

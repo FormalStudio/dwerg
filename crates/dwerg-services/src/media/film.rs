@@ -9,6 +9,7 @@ use std::{
     io::{self, Cursor},
     ops::Range,
     path::Path,
+    sync::Arc,
     time::Duration,
 };
 
@@ -108,7 +109,7 @@ impl Film {
         bytes.extend((step.as_nanos() as u32).to_le_bytes());
         let mut pictures = Vec::new();
         for i in 0..count {
-            let picture = imageops::resize(&large.at(step * i)?, SMALL, SMALL, FilterType::Triangle);
+            let picture = imageops::resize(&*large.at(step * i)?, SMALL, SMALL, FilterType::Triangle);
             let mut jpeg = Vec::new();
             let plain = DynamicImage::from(picture).into_rgb8();
             JpegEncoder::new_with_quality(&mut jpeg, 90).encode_image(&plain)?;
@@ -135,14 +136,15 @@ impl Film {
     }
 
     /// The picture at a time, which is the last one from its length on. The next one is cheap. Another one has the video
-    /// decoded from the last place before it where that can begin.
-    pub fn at(&mut self, time: Duration) -> Result<RgbaImage, NoPicture> {
+    /// decoded from the last place before it where that can begin. The memory of one that nobody has any more is taken for a
+    /// later one.
+    pub fn at(&mut self, time: Duration) -> Result<Arc<RgbaImage>, NoPicture> {
         match &mut self.pictures {
             Pictures::Video(video) => video.at(time),
             Pictures::Small(pictures) => {
                 let i = (time.as_nanos() / self.step.as_nanos().max(1)) as usize;
                 let jpeg = &pictures[i.min(pictures.len() - 1)];
-                Ok(image::load(Cursor::new(jpeg), ImageFormat::Jpeg)?.into_rgba8())
+                Ok(image::load(Cursor::new(jpeg), ImageFormat::Jpeg)?.into_rgba8().into())
             }
         }
     }
@@ -175,8 +177,9 @@ struct Video {
     /// The pictures at the end of the video, which come all at once, and whether they have.
     last: VecDeque<RgbaImage>,
     is_over: bool,
-    /// The one asked for last, by its number.
-    shown: Option<(usize, RgbaImage)>,
+    /// The one asked for last, by its number, and the one before it.
+    shown: Option<(usize, Arc<RgbaImage>)>,
+    before: Option<Arc<RgbaImage>>,
 }
 
 impl Video {
@@ -220,11 +223,12 @@ impl Video {
             last: VecDeque::new(),
             is_over: false,
             shown: None,
+            before: None,
             bytes,
         })
     }
 
-    fn at(&mut self, time: Duration) -> Result<RgbaImage, NoPicture> {
+    fn at(&mut self, time: Duration) -> Result<Arc<RgbaImage>, NoPicture> {
         let wanted = self.times.partition_point(|begins| *begins <= time + OFF).saturating_sub(1);
         if let Some((_, picture)) = self.shown.as_ref().filter(|(number, _)| *number == wanted) {
             return Ok(picture.clone());
@@ -238,7 +242,8 @@ impl Video {
         let picture = loop {
             if self.next == self.samples.len() && !self.is_over {
                 self.is_over = true;
-                self.last = self.decoder.flush_remaining()?.iter().filter_map(square).collect();
+                let last = self.decoder.flush_remaining()?;
+                self.last = last.iter().filter_map(|picture| square(picture, Vec::new())).collect();
             }
             let number = self.given;
             if self.is_over {
@@ -258,14 +263,15 @@ impl Video {
             if let Some(picture) = self.decoder.decode(&packet)? {
                 self.given += 1;
                 if number == wanted {
-                    break square(&picture);
+                    let free = self.before.take().and_then(|before| Arc::try_unwrap(before).ok());
+                    break square(&picture, free.map(RgbaImage::into_raw).unwrap_or_default());
                 }
             }
         };
         // One that lacks its last pictures halts at its end.
-        let picture = picture.or_else(|| self.shown.take().map(|(_, picture)| picture));
+        let picture = picture.map(Arc::new).or_else(|| self.shown.take().map(|(_, picture)| picture));
         let picture = picture.ok_or(NoPicture::Other("a video without a picture"))?;
-        self.shown = Some((wanted, picture.clone()));
+        self.before = self.shown.replace((wanted, picture.clone())).map(|(_, picture)| picture);
         Ok(picture)
     }
 
@@ -285,12 +291,12 @@ impl Video {
 }
 
 /// The middle of a picture. The colours of these videos are BT.709 in the narrow range, and the decoder's own conversion is for
-/// another.
-fn square(picture: &DecodedYUV<'_>) -> Option<RgbaImage> {
+/// another. It is written over other pixels, which are opaque too.
+fn square(picture: &DecodedYUV<'_>, mut pixels: Vec<u8>) -> Option<RgbaImage> {
     let ((width, height), strides) = (picture.dimensions(), picture.strides());
     let side = width.min(height);
     let (left, top) = ((width - side) / 2, (height - side) / 2);
-    let mut pixels = vec![255; side * side * 4];
+    pixels.resize(side * side * 4, 255);
     for (y, row) in (top..).zip(pixels.chunks_exact_mut(side * 4)) {
         let bright = picture.y().get(y * strides.0..)?.get(left..left + side)?;
         let [blue, red] = [(picture.u(), strides.1), (picture.v(), strides.2)]
@@ -355,6 +361,17 @@ mod tests {
         for (at, is) in [(500, 6), (505, 6), (1900, 22), (100, 1), (9000, 23)] {
             assert_eq!(number(&film.at(Duration::from_millis(at)).unwrap()), is, "at {at} ms");
         }
+    }
+
+    #[test]
+    fn a_picture_that_nobody_has_gives_its_memory_to_a_later_one() {
+        let (_folder, file) = steps();
+        let mut film = Film::open(&file).unwrap();
+        let mut at = |i| film.at(film.step * i + Duration::from_millis(2)).unwrap();
+        let first = at(0);
+        let places: Vec<_> = (1..7).map(|i| at(i).as_ptr()).collect();
+        assert_eq!(number(&first), 0, "it is still had");
+        assert_eq!(places[2..4], places[4..6], "two take turns");
     }
 
     #[test]

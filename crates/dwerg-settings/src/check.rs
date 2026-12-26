@@ -16,11 +16,12 @@ use crate::{
 pub(crate) const MOST: usize = 100;
 
 /// Lists of tables with what each of them does nothing without.
-const NEEDS: [(&str, &[&str]); 4] = [
+const NEEDS: [(&str, &[&str]); 5] = [
     ("keys.command", &["shortcut", "command"]),
     ("input.device", &["name"]),
     ("windows.rule", &["app"]),
     ("workspaces.layout", &["workspace", "layout"]),
+    ("workspaces.pin", &["workspace", "output"]),
 ];
 
 /// Something in a layer that does not count.

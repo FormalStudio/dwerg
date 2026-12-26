@@ -86,8 +86,8 @@ table! {
         pub app: Option<String> = None => Windows / Shown: "App",
         /// The title that the window has when it opens, with `*` as in the id.
         pub title: Option<String> = None => Windows / Shown: "Title",
-        /// The number of its workspace as for the keys, or the last one where there are fewer. One that is not on its
-        /// display counts there. A dialog goes with its window.
+        /// The number of its workspace as for the keys, or the last one where there are fewer. Where the same number can
+        /// be on several displays it counts on the one that is named. A dialog goes with its window.
         pub workspace: Option<u32> = None => Windows / Shown: "Workspace" { range: Some((1., 36.)) },
         /// Its display, by the connector or by maker and model.
         pub output: Option<String> = None => Windows / Shown: "Display",

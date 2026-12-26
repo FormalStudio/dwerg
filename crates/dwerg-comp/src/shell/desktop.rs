@@ -5,9 +5,11 @@ use std::time::Duration;
 use dwerg_layout::{Change, Command, Level, OutputId, View, WindowId, WorkspaceId};
 use dwerg_protocol::server::{
     dwerg_desktop_v1::{Answer, DwergDesktopV1, Error, OutputFlags, OverviewState, Request, WindowState},
+    dwerg_input_method_v1::Modifiers,
     dwerg_surface_v1::Reason,
 };
 use smithay::{
+    input::keyboard::LedState,
     reexports::wayland_server::{
         Client, DataInit, DisplayHandle, Resource, WEnum, backend::ClientId, protocol::wl_surface::WlSurface,
     },
@@ -47,6 +49,7 @@ impl State {
         }
         self.send_layouts(to);
         to.awake(self.awake_for());
+        to.lock_keys(self.shell.lock_keys);
         to.locked(self.is_locked().into());
         to.done();
         self.send_question(to);
@@ -173,6 +176,16 @@ impl State {
         }
     }
 
+    /// The lights of the keyboard are others.
+    pub(crate) fn tell_lock_keys(&mut self, lights: LedState) {
+        let mut on = Modifiers::empty();
+        on.set(Modifiers::CapsLock, lights.caps == Some(true));
+        on.set(Modifiers::NumLock, lights.num == Some(true));
+        if std::mem::replace(&mut self.shell.lock_keys, on) != on {
+            self.shell.desktops.iter().for_each(|to| to.lock_keys(on));
+        }
+    }
+
     pub(crate) fn tell_awake(&self) {
         self.shell.desktops.iter().for_each(|to| to.awake(self.awake_for()));
     }
@@ -207,7 +220,8 @@ impl State {
         for output in layout.outputs() {
             if let Some(index) = layout.workspaces(output.id).position(|workspace| workspace.id == id) {
                 let active = layout.active_workspace(output.id) == Some(id);
-                to.workspace(id.raw(), output.id.raw(), index as u32, active.into());
+                let called = layout.called(id).unwrap_or(0);
+                to.workspace(id.raw(), output.id.raw(), index as u32, called, active.into());
             }
         }
     }

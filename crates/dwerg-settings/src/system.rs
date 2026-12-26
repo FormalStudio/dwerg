@@ -3,7 +3,7 @@
 use toml::Value;
 
 use crate::{
-    layouts::WorkspaceLayout,
+    layouts::{WorkspaceLayout, WorkspacePin},
     record::{Either, Kind, Plugin, Setting, Waits, choices, table},
 };
 
@@ -43,32 +43,32 @@ table! {
 
     /// Power.
     pub struct Power {
-        /// How many seconds without input until the screensaver, or 0 for never. Without a number only a display that is
-        /// marked as OLED has one, after 180.
+        /// The time without input until the screensaver. By itself only a display that is marked as OLED has one, after three
+        /// minutes.
         pub screensaver: Option<u32> = None => Power / Shown: "Screensaver" {
-            range: DAY, unit: "s", words: "oled burn-in idle", plugin: Plugin::Never,
+            range: DAY, zero: "Never", unit: "s", words: "oled burn-in idle", plugin: Plugin::Never,
         },
-        /// How many seconds without input, gamepads included, until a game no longer keeps a display on that is marked as
-        /// OLED, or 0 for never. Without a number it is 600.
+        /// The time without input, gamepads included, until a game no longer keeps a display on that is marked as OLED. By
+        /// itself that is ten minutes.
         pub game_idle: Option<u32> = None => Power / Advanced: "Screensaver During Games" {
-            range: DAY, unit: "s", words: "oled burn-in paused gamepad", plugin: Plugin::Never,
+            range: DAY, zero: "Never", unit: "s", words: "oled burn-in paused gamepad", plugin: Plugin::Never,
         },
-        /// How many seconds without input until the screen goes off, or 0 for never.
+        /// The time without input until the screen goes off.
         pub screen_off: u32 = 300 => Power / Shown: "Turn Off the Screen" {
-            range: DAY, unit: "s", words: "blank idle delay sleep", gnome: &["org.gnome.desktop.session idle-delay"], plugin: Plugin::Never,
+            range: DAY, zero: "Never", unit: "s", words: "blank idle delay sleep", gnome: &["org.gnome.desktop.session idle-delay"], plugin: Plugin::Never,
         },
-        /// How many seconds without input until the machine sleeps while it is plugged in, or 0 for never.
+        /// The time without input until the machine sleeps while it is plugged in.
         pub suspend_plugged: u32 = 900 => Power / Shown: "Suspend When Plugged In" {
-            range: DAY, unit: "s", words: "automatic sleep idle", plugin: Plugin::Never,
+            range: DAY, zero: "Never", unit: "s", words: "automatic sleep idle", plugin: Plugin::Never,
             gnome: &[
                 "org.gnome.settings-daemon.plugins.power sleep-inactive-ac-timeout",
                 "org.gnome.settings-daemon.plugins.power sleep-inactive-ac-type",
             ],
             import: Some(until_sleep),
         },
-        /// How many seconds without input until it sleeps on battery, or 0 for never.
+        /// The time without input until it sleeps on battery.
         pub suspend_battery: u32 = 900 => Power / Shown: "Suspend on Battery" {
-            range: DAY, unit: "s", words: "automatic sleep idle", plugin: Plugin::Never,
+            range: DAY, zero: "Never", unit: "s", words: "automatic sleep idle", plugin: Plugin::Never,
             gnome: &[
                 "org.gnome.settings-daemon.plugins.power sleep-inactive-battery-timeout",
                 "org.gnome.settings-daemon.plugins.power sleep-inactive-battery-type",
@@ -111,9 +111,9 @@ table! {
         pub on_screen_off: bool = true => Privacy / Shown: "Automatic Screen Lock" {
             words: "password blank", gnome: &["org.gnome.desktop.screensaver lock-enabled"], plugin: Plugin::Never, opens: true,
         },
-        /// How many seconds after that.
+        /// The time from then until it is locked.
         pub delay: u32 = 0 => Privacy / Shown: "Screen Lock Delay" {
-            range: DAY, unit: "s", words: "password blank", gnome: &["org.gnome.desktop.screensaver lock-delay"],
+            range: DAY, zero: "At Once", unit: "s", words: "password blank", gnome: &["org.gnome.desktop.screensaver lock-delay"],
             plugin: Plugin::Never, opens: true,
         },
     }
@@ -160,17 +160,38 @@ table! {
             }),
         },
         /// Their names, from the first one on.
-        pub names: Vec<String> = Vec::new() => Workspaces / Shown: "Names" { waits: Some(Waits::For("2M")),
+        pub names: Vec<String> = Vec::new() => Workspaces / Shown: "Names" {
             words: "virtual desktops", gnome: &["org.gnome.desktop.wm.preferences workspace-names"],
+        },
+        /// Which displays have them.
+        pub displays: Workspread = Workspread::Primary => Workspaces / Shown: "Displays" {
+            words: "monitors virtual desktops switch independent together separate per",
+            gnome: &["org.gnome.mutter workspaces-only-on-primary"],
+            import: Some(|said| Some(if said[0]?.as_bool()? { "primary" } else { "together" }.into())),
+        },
+        /// Which display has a workspace, by its number. It counts while each display has its own ones and their number is
+        /// a fixed one. The others are on the primary display.
+        pub pin: Vec<WorkspacePin> = Vec::new() => Workspaces / Shown: "Workspaces of a Display" {
+            words: "monitors pin assign",
         },
         /// How windows share single workspaces, by their numbers. It counts while there is a fixed number of workspaces.
         pub layout: Vec<WorkspaceLayout> = Vec::new() => Workspaces / Shown: "Layouts" {
-            waits: Some(Waits::For("2C")), words: "tiling", plugin: Plugin::Read,
+            words: "tiling", plugin: Plugin::Read,
         },
     }
 }
 
 choices! {
+    /// Which displays have workspaces.
+    pub enum Workspread {
+        /// The primary one. Every other one has a single workspace that stays.
+        Primary = "primary": "Primary Display Only",
+        /// All, which switch as one.
+        Together = "together": "All Displays Together",
+        /// All, and each switches by itself.
+        Separate = "separate": "Each Display by Itself",
+    }
+
     /// When the night light is on without times of the user's own.
     pub enum Night {
         /// Never.

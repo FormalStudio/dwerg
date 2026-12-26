@@ -1,5 +1,6 @@
 //! The top bar.
 
+mod drives;
 mod items;
 mod notch;
 mod pieces;
@@ -15,7 +16,7 @@ use std::{
 };
 
 use dwerg_services::audio::{Level, Way};
-use dwerg_settings::{Bar, BarDisplays, Either, Settings};
+use dwerg_settings::{Bar, BarDisplays, BarLockKeys, Either, Settings};
 use dwerg_ui::{
     bar::{MARGIN, OPEN},
     dots::Dots,
@@ -25,13 +26,14 @@ use dwerg_ui::{
         ScrollEvent, SharedString, StatefulInteractiveElement, Styled, Window, canvas, div, point,
         prelude::FluentBuilder, px, size,
     },
-    style::Style,
+    style::{Style, Type},
 };
 use nd_adwaita::{Fades, Glyph, ease::OUT_QUAD, fade::Held, glyph};
 use nd_icons::Icon;
 use notch::{INSET, Notch};
 use pieces::{Is, Pieces};
 
+pub use drives::Drives;
 pub use items::{Item, Items};
 pub(crate) use seat::Seats;
 pub use time::Clock;
@@ -45,12 +47,13 @@ use crate::{
     light::Light,
     look::Look,
     machine::Machine,
-    model::{Desktop, Overview, Seen},
+    model::{Desktop, LockKeys, Overview, Seen},
     notifications::{LIST, Notifications},
     now_playing::{self, Ground, NowPlaying, Seat},
     osd,
     parts::{self, Part},
     picture,
+    privacy::{InUse, Privacy},
     quick::{self, tiles},
     sound::Sound,
     surface::{Role, Surface, SurfaceEvent, SurfaceOptions, open_surface},
@@ -94,12 +97,16 @@ pub struct Shown {
     pub sound: Entity<Sound>,
     /// The light of the built-in display.
     pub light: Entity<Light>,
+    /// What apps use of the camera, the microphone and the location.
+    pub privacy: Entity<Privacy>,
     /// The notifications.
     pub notices: Entity<Notifications>,
     /// What plays.
     pub playing: Entity<NowPlaying>,
     /// The icons of apps.
     pub tray: Entity<Tray>,
+    /// The drives that can be taken out.
+    pub drives: Entity<Drives>,
 }
 
 impl Shown {
@@ -136,14 +143,19 @@ pub struct Panel {
     icons: (Vec<Glyph>, bool),
     /// What the user has set.
     bar: Bar,
+    /// What the workspaces are called, from the first one on.
+    names: Vec<String>,
     notch: Option<Notch>,
     playing: Option<Playing>,
     /// The time and the state of the system. GPUI draws a window for each change of an entity that it was drawn from, so
     /// these are kept here for a bar that rests.
     time: Time,
+    in_use: InUse,
     /// The icons of apps, as [`Tray::faces`] has them, and the button here whose menu is open.
     faces: Vec<Face>,
     hangs: Option<Item>,
+    /// Whether there is a drive that can be taken out, and whether their menu is open here.
+    drives: (bool, bool),
     /// How many of them there is room for, once the bar was laid out.
     room: Option<usize>,
     /// Whether the compositor says that it can be seen, or soon can.
@@ -238,7 +250,7 @@ enum Ink {
 
 /// Opens the bar of a display.
 pub fn open(display: DisplayId, shown: Shown, settings: &Settings, cx: &mut App) -> anyhow::Result<Entity<Panel>> {
-    let panel = cx.new(|cx| Panel::new(shown, display, &settings.bar, cx));
+    let panel = cx.new(|cx| Panel::new(shown, display, settings, cx));
     let size = size(px(0.), panel.read(cx).height(cx));
     let options = SurfaceOptions { role: Role::Panel, name: "".into(), display: Some(display), size };
     let (view, hears) = (panel.clone(), panel.clone());
@@ -251,7 +263,7 @@ pub fn open(display: DisplayId, shown: Shown, settings: &Settings, cx: &mut App)
 }
 
 impl Panel {
-    fn new(shown: Shown, display: DisplayId, bar: &Bar, cx: &mut Context<Self>) -> Self {
+    fn new(shown: Shown, display: DisplayId, settings: &Settings, cx: &mut Context<Self>) -> Self {
         cx.observe(&shown.desktop, |panel, desktop, cx| {
             panel.look_at_machine(cx);
             let desktop = desktop.read(cx);
@@ -280,6 +292,11 @@ impl Panel {
         cx.observe(&shown.status, |panel, _, cx| panel.look_at_machine(cx)).detach();
         cx.observe(&shown.machine, |panel, _, cx| panel.look_at_machine(cx)).detach();
         cx.observe(&shown.sound, |panel, _, cx| panel.look_at_machine(cx)).detach();
+        cx.observe(&shown.privacy, |panel, privacy, cx| {
+            panel.in_use = privacy.read(cx).said();
+            panel.draw(cx);
+        })
+        .detach();
         cx.observe(&shown.notices, |panel, notices, cx| {
             let news = News::new(notices.read(cx), |on| panel.is_here(on, cx));
             if panel.news != news {
@@ -307,13 +324,24 @@ impl Panel {
             panel.change(cx, |panel| (panel.faces, panel.hangs) = (faces, hangs));
         })
         .detach();
-        let items = Items::new(bar, false);
+        let bar = settings.bar.clone();
+        cx.observe(&shown.drives, |panel, drives, cx| {
+            let drives = drives.read(cx);
+            let now = (drives.are_there(), drives.is_open_on(panel.display));
+            if panel.drives != now {
+                panel.change(cx, |panel| panel.drives = now);
+            }
+        })
+        .detach();
+        let items = Items::new(&bar, false);
         let desktop = shown.desktop.read(cx);
         let (seen, moving) = (desktop.seen(display, cx), desktop.moving);
         let news = News::new(shown.notices.read(cx), |on| on == display);
         let playing = Playing::new(shown.playing.read(cx), |on| on == display);
         let (time, icons) = (shown.clock.read(cx).time.clone(), (shown.icons(cx), false));
         let faces = shown.tray.read(cx).faces().to_vec();
+        let in_use = shown.privacy.read(cx).said();
+        let shown_drives = shown.drives.read(cx).are_there();
         let mut panel = Self {
             shown,
             display,
@@ -321,13 +349,15 @@ impl Panel {
             moving: false,
             news,
             icons,
-            bar: bar.clone(),
+            bar,
+            names: settings.workspaces.names.clone(),
             notch: None,
             playing,
             time,
-            icons,
+            in_use,
             faces,
             hangs: None,
+            drives: (shown_drives, false),
             room: None,
             is_seen: false,
             rests: false,
@@ -371,8 +401,10 @@ impl Panel {
         items.iter().flat_map(of).collect()
     }
 
+    /// All that the keyboard goes through.
     fn all(&self) -> Vec<Item> {
-        self.list(&self.items.all().collect::<Vec<_>>())
+        let is_button = |item: &Item| !matches!(item, Item::LockKeys | Item::Privacy);
+        self.list(&self.items.all().filter(is_button).collect::<Vec<_>>())
     }
 
     /// Changes which items there are.
@@ -480,8 +512,9 @@ impl Panel {
     }
 
     /// Follows the settings, and the style with its height.
-    pub fn set_bar(&mut self, bar: &Bar, cx: &mut Context<Self>) {
-        self.bar = bar.clone();
+    pub fn set(&mut self, settings: &Settings, cx: &mut Context<Self>) {
+        self.bar.clone_from(&settings.bar);
+        self.names.clone_from(&settings.workspaces.names);
         self.arrange(false, cx);
     }
 
@@ -506,15 +539,15 @@ impl Panel {
         cx.defer(move |cx| {
             let height = panel.read(cx).height(cx);
             let done = surface.window().update(cx, |_, window, cx| {
-                let now = window.viewport_size();
-                if now.height == height {
+                let wanted = crate::surface::viewport(size(window.viewport_size().width, height));
+                if surface.asked().height == wanted.height {
                     return;
                 }
                 // How wide the display is comes with the first size.
-                if by_notch || now.width <= px(1.) {
+                if by_notch || wanted.width <= px(1.) {
                     surface.ask_height(height, by_notch, cx);
                 } else {
-                    window.resize(size(now.width, height));
+                    surface.fit(window, wanted);
                 }
             });
             if let Err(error) = done {
@@ -542,6 +575,7 @@ impl Panel {
         match item {
             Item::Input => self.seen.layout.is_some(),
             Item::NowPlaying => self.playing.is_some(),
+            Item::Drives => self.drives.0,
             Item::App(_) | Item::Others => self.all().contains(&item),
             _ => true,
         }
@@ -588,6 +622,12 @@ impl Panel {
         if item == Item::Status {
             self.shown.status.update(cx, |status, _| status.seats.press(self.display));
         }
+        if item == Item::Drives {
+            if let Some(seat) = self.seat_of(item, by_key) {
+                self.shown.drives.update(cx, |drives, cx| drives.press(seat, cx));
+            }
+            return;
+        }
         if let Some(seat) = self.seat_of(item, by_key) {
             return self.shown.tray.update(cx, |tray, cx| match item {
                 Item::App(id) => tray.press(id, seat, cx),
@@ -607,7 +647,7 @@ impl Panel {
             Item::NowPlaying => desktop.toggle(now_playing::NAME),
             Item::Input => desktop.next_layout(),
             Item::Status => desktop.toggle(quick::NAME),
-            Item::Tray | Item::App(_) | Item::Others => {}
+            Item::Drives | Item::LockKeys | Item::Privacy | Item::Tray | Item::App(_) | Item::Others => {}
         }
     }
 
@@ -642,7 +682,7 @@ impl Panel {
         let opens_menu = matches!(key, "down" | "menu") || key == "f10" && event.keystroke.modifiers.shift;
         if key == "escape" {
             self.set_keyboard(false, cx);
-        } else if key == "down" && matches!(at, Some(Item::NowPlaying | Item::Others)) {
+        } else if key == "down" && matches!(at, Some(Item::NowPlaying | Item::Others | Item::Drives)) {
             at.into_iter().for_each(|item| self.press(item, true, cx));
         } else if opens_menu && at.is_some_and(|item| self.open_menu(item, true, cx)) {
         } else if !focus::step(event, rtl, window, cx) {
@@ -667,18 +707,38 @@ impl Panel {
         let news = self.news.has_some.then_some(ink);
         let spoken = |clock: SharedString| if news.is_some() { words::with_news(&clock) } else { clock };
         let (name, content): (SharedString, AnyElement) = match item {
+            Item::LockKeys => {
+                let LockKeys { caps, num } = self.seen.lock_keys;
+                let num = num && self.bar.lock_keys == BarLockKeys::Both;
+                let keys = [caps.then_some("A"), num.then_some("1")].into_iter().flatten();
+                let keys = style.text(style.bar_keys(keys, ink), Type::Title).text_color(ink);
+                return (caps || num).then(|| self.sign(item, drawn, words::lock_keys(caps, num), keys));
+            }
+            Item::Privacy => {
+                let InUse { camera, microphone, location } = self.in_use;
+                let icons = [
+                    camera.then(|| Glyph::symbolic(Icon::Video, "camera-web-symbolic")),
+                    microphone.then(|| Glyph::symbolic(Icon::MicVocal, "audio-input-microphone-symbolic")),
+                    location.then(|| Glyph::symbolic(Icon::LocateFixed, "location-services-active-symbolic")),
+                ];
+                let icons = style.bar_icons(icons.into_iter().flatten(), dwerg_ui::bar::in_use(ink));
+                let is_used = camera || microphone || location;
+                return is_used.then(|| self.sign(item, drawn, words::in_use(camera, microphone, location), icons));
+            }
             Item::Workspaces => {
                 let Seen { workspaces: count, at, .. } = self.seen;
                 if count == 0 {
                     return None;
                 }
                 let row = style.bar_dots(&Dots::new(style, count));
-                let pill = div().relative().flex().items_center().h_full();
+                let pill = style.row().relative().h_full();
                 let pill = match drawn {
                     Ink::Desktop => pill.child(row.child(place(&self.places.dots))).child(place(&self.places.lit)),
                     Ink::Overview => pill.child(row),
                 };
-                (words::activities(at + 1, count), pill.into_any_element())
+                let name = self.names.get(at).filter(|name| !name.is_empty());
+                let pill = pill.children(name.map(|name| style.bar_name(name.clone())));
+                (words::activities(at + 1, count, name.map(String::as_str)), pill.into_any_element())
             }
             Item::Clock => {
                 let text = self.time.text.clone();
@@ -737,6 +797,13 @@ impl Panel {
                 let arrow = glyph(arrow, style.bar_app_side(), ink, nd_adwaita::button::STROKE);
                 (words::MORE_ICONS.into(), style.bar_app(arrow).into_any_element())
             }
+            Item::Drives => {
+                if !self.drives.0 {
+                    return None;
+                }
+                let icon = Glyph::symbolic(Icon::Archive, "media-removable-symbolic");
+                (words::DRIVES.into(), style.bar_icons([icon], ink).into_any_element())
+            }
             Item::Tray => return None,
         };
         let lit = item == Item::Workspaces && self.seen.overview != Overview::Closed;
@@ -744,6 +811,7 @@ impl Panel {
             Item::Clock | Item::Date | Item::Time => self.news.is_open,
             Item::NowPlaying => self.playing.as_ref().is_some_and(|playing| playing.is_open),
             Item::Status => self.icons.1,
+            Item::Drives => self.drives.1,
             _ => self.hangs == Some(item),
         };
         let open = lit || opens;
@@ -787,7 +855,7 @@ impl Panel {
                 });
                 button.on_aux_click(press)
             })
-            .when(is_tray && drawn == Ink::Desktop, |button| {
+            .when((is_tray || item == Item::Drives) && drawn == Ink::Desktop, |button| {
                 let places = self.places.tray.clone();
                 let tell = move |bounds, _: &mut Window, _: &mut App| {
                     places.borrow_mut().insert(item, bounds);
@@ -799,6 +867,13 @@ impl Panel {
             });
         let button = follow(button, (item, drawn), |panel: &mut Self| &mut panel.fades, cx);
         Some(style.bar_button(button, ink, fill, ring, content).into_any_element())
+    }
+
+    /// An item that only says something.
+    fn sign(&self, item: Item, drawn: Ink, name: SharedString, content: Div) -> AnyElement {
+        let sign = content.id(SharedString::from(format!("{item:?} {drawn:?}")));
+        let is_told = drawn == Ink::Desktop && !self.rests;
+        sign.when(is_told, |sign| sign.role(Name::Status).aria_label(name)).into_any_element()
     }
 
     /// The bar in one of its inks.

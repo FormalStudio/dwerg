@@ -19,6 +19,7 @@
 //! | `costs`, `dash`, `panel`, `previews`, `search`, `stage` | 1D |
 //! | `protocols` | 2D |
 //! | `settings` | 2G |
+//! | `settings_app` | 3G |
 //! | `roles`, `windows` | 1C |
 //! | `tiling` | 2S |
 //! | `session` | 2E |
@@ -58,6 +59,7 @@ mod roles;
 mod search;
 mod session;
 mod settings;
+mod settings_app;
 mod shell;
 mod stage;
 mod switcher;

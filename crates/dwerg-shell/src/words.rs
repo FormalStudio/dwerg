@@ -341,12 +341,41 @@ pub fn playing(title: &str, artist: &str) -> SharedString {
     if artist.is_empty() { title.to_owned() } else { format!("{title}, {artist}") }.into()
 }
 
-pub fn activities(workspace: usize, count: usize) -> SharedString {
-    format!("Activities, workspace {workspace} of {count}").into()
+pub fn activities(workspace: usize, count: usize, name: Option<&str>) -> SharedString {
+    let name = name.map(|name| format!(", {name}")).unwrap_or_default();
+    format!("Activities, workspace {workspace} of {count}{name}").into()
 }
 
 pub fn keyboard(layout: &str) -> SharedString {
     format!("Keyboard, {layout}").into()
+}
+
+pub const DRIVES: &str = "Drives";
+pub const DRIVE_IS_BUSY: &str = "An app still uses it";
+pub const DRIVE_STAYS: &str = "It can't be ejected";
+
+pub fn eject(drive: &str) -> SharedString {
+    if drive.is_empty() { "Eject".into() } else { format!("Eject {drive}").into() }
+}
+
+pub fn ejecting(drive: &str) -> SharedString {
+    if drive.is_empty() { "Ejecting…".into() } else { format!("Ejecting {drive}…").into() }
+}
+
+/// What apps use of the camera, the microphone and the location.
+pub fn in_use(camera: bool, microphone: bool, location: bool) -> SharedString {
+    let names = [(camera, "Camera"), (microphone, "Microphone"), (location, "Location")];
+    let names: Vec<_> = names.into_iter().filter(|(is_used, _)| *is_used).map(|(_, name)| name).collect();
+    format!("In use: {}", names.join(", ")).into()
+}
+
+/// Which of Caps Lock and Num Lock are on.
+pub fn lock_keys(caps: bool, num: bool) -> SharedString {
+    match (caps, num) {
+        (true, true) => "Caps Lock and Num Lock are on".into(),
+        (true, false) => CAPS_LOCK.into(),
+        _ => "Num Lock is on".into(),
+    }
 }
 
 /// The button that closes a window.

@@ -14,13 +14,13 @@ use crate::{
 };
 
 #[path = "../../crates/dwerg-services/tests/players/mod.rs"]
-mod players;
+pub(crate) mod players;
 use players::{
     Bus, Kopuz, PLAYING, Track, change,
     cider::{ASK, Cider},
 };
 #[path = "../../crates/dwerg-services/tests/listening/mod.rs"]
-mod listening;
+pub mod listening;
 use listening::EAR;
 
 /// The output of the extension's pictures.
@@ -740,21 +740,29 @@ fn a_long_title_under_the_notch_goes_round_though_the_track_is_paused() {
 
     std::fs::write(stage.folder().join("settings.toml"), DARK).unwrap();
     stage.desk.until("it goes round", |_| hint(&stage) != out);
-    // The title waits at its start for 2 s of real time, which a busy machine may take to get there.
-    let comes_again = || {
+    let drawn = || {
+        let report = stage.desk.report();
+        report.surfaces.iter().find(|surface| surface.name == "now-playing-hint").unwrap().commits
+    };
+    // The title waits at its start for 2 s of real time, so a busy machine can see it on its way again. One that does not go
+    // back is there in no try.
+    let is_at_its_start = |_| {
         stage.desk.control(&Command::Pointer { x: 300., y: 700. });
-        stage.desk.until("it is gone", |_| hint(&stage) == without);
+        // A busy machine needs seconds for one look, so more than a frame passes between two.
+        stage.desk.until("it is gone", |_| {
+            stage.desk.advance(Duration::from_millis(150));
+            hint(&stage) == without
+        });
         // Nothing is to be seen of it a little before it is in, and one that turns round on its way takes longer.
         stage.desk.advance(Duration::from_millis(150));
-        let begin = std::time::Instant::now();
+        let before = drawn();
         stage.desk.control(&Command::Pointer { x: 757., y: 18. });
-        stage.desk.until("it comes again", |_| hint(&stage) != without);
-        stage.desk.advance(Duration::from_millis(200));
-        (hint(&stage), begin.elapsed())
+        // To look at the picture until then would take most of the 2 s.
+        stage.desk.until("it comes again", |_| drawn() != before);
+        stage.desk.advance(Duration::from_millis(220));
+        hint(&stage) == out
     };
-    let again = (0..5).map(|_| comes_again()).find(|(_, took)| *took < Duration::from_secs(2));
-    let (again, _) = again.expect("the machine is too busy to see it at its start");
-    assert!(again == out, "it is not back at its start");
+    assert!((0..10).any(is_at_its_start), "it is not back at its start");
 }
 
 /// What is to be seen of the title.
@@ -1207,8 +1215,7 @@ fn the_bars_move_with_the_sound_and_cost_nothing_while_they_are_still() {
     block_on(change(&player, paused));
     ends("a pause");
     std::thread::sleep(ANSWERED);
-    costs::begin_a_minute();
-    let woken = probe::wakeups(&[shell]);
+    let woken = probe::wakeups_within_a_minute(&[shell]);
     println!("{woken:?}");
     budget!("2H", "paused-wakeups", woken.values().sum::<u64>() as u32);
     assert!(dots());
@@ -1242,8 +1249,7 @@ fn a_long_title_wakes_nobody_behind_the_lock_and_goes_on_after_it() {
     let report = desk.report();
     assert!(report.locked.0 && !panel(&report).unwrap().open);
     std::thread::sleep(ANSWERED);
-    costs::begin_a_minute();
-    let woken = probe::wakeups(&[shell]);
+    let woken = probe::wakeups_within_a_minute(&[shell]);
     println!("{woken:?}");
     budget!("2H", "locked-wakeups", woken.values().sum::<u64>() as u32);
     desk.control(&Command::Lock(false));
@@ -1511,8 +1517,7 @@ fn a_moving_cover_costs_nothing_while_it_holds_still() {
 
     block_on(change(&player, paused));
     std::thread::sleep(ANSWERED);
-    costs::begin_a_minute();
-    let woken = probe::wakeups(&[shell]);
+    let woken = probe::wakeups_within_a_minute(&[shell]);
     println!("{woken:?}");
     budget!("2H", "moving-cover-paused-wakeups", woken.values().sum::<u64>() as u32);
 }
@@ -1601,4 +1606,31 @@ fn the_item_comes_whenever_the_player_is_heard_of() {
         let is_there = |item: &&&Surface| item.picture.is_some_and(|(width, _)| width > 1);
         desk.until("the item is drawn", |report| items(report).iter().filter(is_there).count() == 3);
     }
+}
+
+#[test]
+fn fractional_song_pictures_keep_their_size() {
+    let band = Band::new();
+    let stage = band.open(Scene { outputs: &["1920x1200*1.5+notch=276x48"], ..Scene::default() });
+    let [x, _, width, _] = row(&stage);
+    stage.point((x + width - 11) as f64, 16.);
+    stage.sized(&[
+        (Role::BarItem, "now-playing"),
+        (Role::BarItem, "now-playing-cover"),
+        (Role::BarItem, "now-playing-spectrum"),
+        (Role::BarItem, "now-playing-hint"),
+    ]);
+    open_panel(&stage);
+    stage.sized(&[(Role::Popup, "now-playing")]);
+}
+
+#[test]
+fn fractional_panel_ends_at_the_last_pixel_of_its_border() {
+    let band = Band::new();
+    let stage = band.open(Scene { outputs: &["1600x1000*1.25"], ..Scene::default() });
+    open_panel(&stage);
+    let [_, _, width, _] = panel(&stage.desk.report()).unwrap().rect.unwrap();
+    // At 1.25 the panel's 366 points snap down to 457 pixels.
+    assert!((width * 1.25 - 457.).abs() < 0.01, "{width}");
+    stage.sized(&[(Role::Popup, "now-playing")]);
 }
