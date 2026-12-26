@@ -223,30 +223,47 @@ pub fn of_monitors(said: &[Display], monitors: &[Monitor]) -> Vec<Option<usize>>
 /// Something that a display has of its own, and its name in the file. With nothing it has it no more.
 pub type Said = (&'static str, Option<Value>);
 
+/// What some displays have of their own, each by its place among the monitors that are there.
+pub type SaidOf = Vec<(usize, Vec<Said>)>;
+
 /// Writes what a display has of its own into the user's file, all at once. `at` is its place among the `monitors` that are
 /// there. All else that is said of it stays.
 ///
 /// The answer is what the file said before. To write that is the way back, for one who cannot see anything in a new mode.
 pub fn write_display(file: &Path, monitors: &[Monitor], at: usize, values: &[Said]) -> Result<Vec<Said>, NotWritten> {
-    let Some(monitor) = monitors.get(at) else { return Err(NotWritten::Wrong("there is no such display".into())) };
+    let before = write_displays(file, monitors, &[(at, values.to_vec())])?;
+    Ok(before.into_iter().flat_map(|(_, before)| before).collect())
+}
+
+/// The same for several displays, in one change of the file.
+pub fn write_displays(file: &Path, monitors: &[Monitor], all: &[(usize, Vec<Said>)]) -> Result<SaidOf, NotWritten> {
+    if all.iter().any(|(at, _)| *at >= monitors.len()) {
+        return Err(NotWritten::Wrong("there is no such display".into()));
+    }
     let before = RefCell::new(Vec::new());
     change(file, "display", |tables| {
-        let said: Vec<_> = tables.iter().map(who).collect();
-        let one = of_monitors(&said, monitors)[at];
-        let was = |name: &str| one.and_then(|one| tables[one].get(name).cloned());
-        *before.borrow_mut() = values.iter().map(|(name, _)| (*name, was(name))).collect();
-        if one.is_none() && values.iter().all(|(_, value)| value.is_none()) {
-            return;
-        }
-        let one = one.unwrap_or_else(|| {
-            tables.push(table_of(monitor));
-            tables.len() - 1
-        });
-        // The table stays, also when nothing else is seen in it: it can have keys that this version does not know.
-        for (name, value) in values {
-            match value {
-                Some(value) => drop(tables[one].insert((*name).into(), value.clone())),
-                None => drop(tables[one].remove(*name)),
+        before.borrow_mut().clear();
+        for (at, values) in all {
+            let said: Vec<_> = tables.iter().map(who).collect();
+            let one = of_monitors(&said, monitors)[*at];
+            let was = |name: &str| one.and_then(|one| tables[one].get(name).cloned());
+            before.borrow_mut().push((*at, values.iter().map(|(name, _)| (*name, was(name))).collect()));
+            if one.is_none() && values.iter().all(|(_, value)| value.is_none()) {
+                continue;
+            }
+            let one = one.unwrap_or_else(|| {
+                tables.push(table_of(&monitors[*at]));
+                tables.len() - 1
+            });
+            for (name, value) in values {
+                match value {
+                    Some(value) => drop(tables[one].insert((*name).into(), value.clone())),
+                    None => drop(tables[one].remove(*name)),
+                }
+            }
+            // One that only says which monitor it is for, as it is written here, says nothing.
+            if tables[one] == table_of(&monitors[*at]) {
+                tables.remove(one);
             }
         }
     })?;
@@ -391,7 +408,9 @@ mod tests {
         let which = "connector = \"DP-2\"\nmake = \"Dell\"\nmodel = \"U2723\"\n";
         let which_and = which.replace("make", "layout = \"scrolling\"\nmake");
         assert_eq!(new, format!("[[display]]\n{which_and}"));
-        assert_eq!(set(&new, 1, None), format!("[[display]]\n{which}"));
+        assert_eq!(set(&new, 1, None), "", "nothing is left of one that was made here");
+        let other = format!("[[display]]\n{which}scale = 2\n");
+        assert_eq!(set(&format!("{other}layout = \"scrolling\"\n"), 1, None), other);
         assert_eq!(set("", 1, None), "");
     }
 

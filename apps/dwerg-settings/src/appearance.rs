@@ -21,7 +21,8 @@ use crate::{
 
 /// The setting that a page shows as pictures.
 pub const STYLE: &str = "appearance.style";
-const WALLPAPER: &str = "appearance.wallpaper";
+/// The setting with the wallpaper.
+pub const WALLPAPER: &str = "appearance.wallpaper";
 const DARK_WALLPAPER: &str = "appearance.wallpaper-dark";
 
 /// Whether a setting is chosen on a page of its own, which its row opens.
@@ -52,7 +53,7 @@ fn accent(value: Option<&Value>) -> Hsla {
 }
 
 /// What is behind the windows in a style.
-struct Backdrop {
+pub struct Backdrop {
     picture: Option<PathBuf>,
     ground: Hsla,
     is_whole: bool,
@@ -60,7 +61,7 @@ struct Backdrop {
 
 impl Backdrop {
     /// That of the wallpaper with a key. The dark one is the other while it has none itself.
-    fn of(key: &str, model: &Model) -> Self {
+    pub fn of(key: &str, model: &Model) -> Self {
         let own = model.now(key).filter(|_| key == DARK_WALLPAPER);
         let said = own.or_else(|| model.now(WALLPAPER)).and_then(Value::as_str).unwrap_or_default();
         let ground = || model.now("appearance.background-colour").and_then(Value::as_str).and_then(colour);
@@ -72,7 +73,7 @@ impl Backdrop {
     }
 
     /// It, in a box with round corners that is as large as what it is in.
-    fn draw(self, radius: Pixels, model: &Entity<Model>) -> Div {
+    pub fn draw(self, radius: Pixels, model: &Entity<Model>) -> Div {
         let picture = self.picture.map(|file| {
             let tell = |opens: bool| {
                 let (model, file) = (model.clone(), file.clone());
