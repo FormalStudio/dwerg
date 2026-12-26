@@ -15,6 +15,7 @@ use super::{
     freedesktop::{icon, picture},
     get, text,
 };
+use crate::bus::wait_for;
 
 const NAME: &str = "org.gtk.Notifications";
 const PATH: &str = "/org/gtk/Notifications";
@@ -34,8 +35,7 @@ impl Server {
     pub async fn start(serves: &Connection, reaches: Connection) -> zbus::Result<(Self, Receiver<Event>)> {
         let (tells, told) = unbounded();
         serves.object_server().at(PATH, Notifications(tells)).await?;
-        // Whoever has the name keeps it, and it comes here when they end.
-        serves.request_name_with_flags(NAME, Default::default()).await?;
+        wait_for(serves, NAME).await?;
         Ok((Self(reaches), told))
     }
 

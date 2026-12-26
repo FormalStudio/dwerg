@@ -1,11 +1,12 @@
 //! The two buses, with one connection to each for the whole shell.
 
 use std::{
+    iter,
     sync::{Mutex, PoisonError},
     time::Duration,
 };
 
-use zbus::{Connection, connection::Builder};
+use zbus::{Connection, connection::Builder, fdo::RequestNameFlags};
 
 /// How long somebody on a bus may take, which is the limit that D-Bus itself has.
 const PATIENCE: Duration = Duration::from_secs(25);
@@ -38,6 +39,14 @@ async fn kept(bus: &Kept, new: fn() -> zbus::Result<Builder<'static>>) -> zbus::
     }
     let new = new()?.method_timeout(PATIENCE).build().await?;
     Ok(kept().get_or_insert(new).clone())
+}
+
+/// Has a name come to this connection when whoever has it ends, or at once when nobody does. Nobody can take it after that.
+/// What is asked by the name can come before this returns, so everything that answers has to be there already.
+pub(crate) async fn wait_for(bus: &Connection, name: &str) -> zbus::Result<()> {
+    // The default takes the name from its owner, lets the next one take it from here, and does not wait.
+    let flags = iter::empty::<RequestNameFlags>().collect();
+    bus.request_name_with_flags(name, flags).await.map(drop)
 }
 
 /// Has the bus start a service that nobody has asked for yet. Without one there is nobody to follow, which is no mistake.
