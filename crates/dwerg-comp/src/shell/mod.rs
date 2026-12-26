@@ -1,7 +1,6 @@
 //! The compositor's side of the role protocol. `docs/PROTOCOL.md` says how each role behaves.
 //!
-//! A drag to a workspace waits for WP 1F, text for an app without a text field for WP 2I, and `wallpaper` and `recolour`
-//! for WP 2P.
+//! A drag to a workspace waits for WP 1F, and `wallpaper` and `recolour` for WP 2P.
 
 mod desktop;
 mod dialogs;
