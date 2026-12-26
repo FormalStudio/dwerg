@@ -28,7 +28,8 @@ use nd_adwaita::{
 use nd_icons::Icon;
 
 use super::{
-    Frames, NAME, NOTE, NowPlaying, Text, clock, framed, is_dark,
+    Frames, NAME, NOTE, NowPlaying, Text, clock, cover, framed, is_dark,
+    moving::Moving,
     spectrum::{Beat, STEP, Spectrum},
     tinted,
 };
@@ -241,6 +242,7 @@ type Places = Vec<(Key, Bounds<Pixels>)>;
 /// The panel.
 pub(super) struct Sheet {
     playing: Entity<NowPlaying>,
+    moving: Entity<Moving>,
     desktop: Entity<Desktop>,
     apps: Entity<Apps>,
     spectrum: Entity<Spectrum>,
@@ -269,12 +271,14 @@ pub(super) struct Sheet {
     presses: Fades<Key>,
     scroll: ScrollHandle,
     places: Rc<RefCell<Places>>,
-    anchors: HashMap<DisplayId, Bounds<Pixels>>,
+    /// What it hangs from on each display, and whether that is a notch.
+    anchors: HashMap<DisplayId, (Bounds<Pixels>, bool)>,
 }
 
 /// Makes it, closed.
 pub(super) fn open(
     playing: Entity<NowPlaying>,
+    moving: Entity<Moving>,
     desktop: Entity<Desktop>,
     apps: Entity<Apps>,
     spectrum: Entity<Spectrum>,
@@ -282,6 +286,7 @@ pub(super) fn open(
 ) -> anyhow::Result<Entity<Sheet>> {
     let sheet = cx.new(|cx| Sheet {
         playing: playing.clone(),
+        moving: moving.clone(),
         desktop,
         apps: apps.clone(),
         spectrum: spectrum.clone(),
@@ -314,6 +319,12 @@ pub(super) fn open(
     let surface = open_surface(cx, options, listener, move |window, cx| {
         view.update(cx, |_, cx| {
             cx.observe_in(&playing, window, |sheet, _, window, cx| sheet.follow(window, cx)).detach();
+            cx.observe(&moving, |sheet, _, cx| {
+                if sheet.is_open {
+                    cx.notify();
+                }
+            })
+            .detach();
             cx.subscribe(&spectrum, |sheet, _, beat, cx| sheet.beat(beat, cx)).detach();
             cx.observe_in(&apps, window, |sheet, _, window, cx| sheet.follow(window, cx)).detach();
             cx.observe_global_in::<Look>(window, |sheet, window, cx| sheet.follow(window, cx)).detach();
@@ -395,9 +406,17 @@ impl Sheet {
     fn hang(&mut self, cx: &App) {
         let Some(surface) = &self.surface else { return };
         for (display, seat) in &self.playing.read(cx).seats {
-            if self.anchors.get(display) != Some(&seat.rect) {
-                surface.set_anchor(&seat.bar, seat.rect);
-                self.anchors.insert(*display, seat.rect);
+            let hook = (seat.hook(), seat.gap.is_some());
+            let before = self.anchors.get(display).copied();
+            if before == Some(hook) {
+                continue;
+            }
+            surface.set_anchor(&seat.bar, hook.0);
+            self.anchors.insert(*display, hook);
+            // It does not go along when the item comes around the notch, or leaves it.
+            let is_moved = before.is_some_and(|(_, was_wrapped)| was_wrapped != hook.1);
+            if is_moved && self.playing.read(cx).open == Some(*display) {
+                surface.close();
             }
         }
     }
@@ -797,7 +816,7 @@ impl Sheet {
     fn header(&self, shown: &Shown, paint: &Paint<'_>, cx: &mut Context<Self>) -> Div {
         let style = paint.style;
         let (side, scale) = (paint.em(COVER), paint.window.scale_factor());
-        let picture = self.playing.update(cx, |playing, _| playing.picture(side, scale));
+        let picture = cover(&self.playing, &self.moving, side, scale, cx);
         let frames = Frames {
             side,
             radius: paint.em(12.),

@@ -30,7 +30,7 @@ use crate::{
     words,
 };
 
-/// So long after it has opened, the dialog takes neither Enter nor Escape nor a press: that was for what was there before.
+/// So long after it can be seen, the dialog takes neither Enter nor Escape nor a press: that was for what was there before.
 const READ: Duration = Duration::from_millis(500);
 /// How many letters of what a program has written are shown. pkexec has the whole command in its text.
 const LONGEST: usize = 4000;
@@ -50,6 +50,15 @@ enum Stage {
     Asks { echo: bool },
     /// It looks at the answer.
     Looks,
+}
+
+/// Whether the dialog is there.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Door {
+    Closed,
+    Open,
+    /// It is on its way out, and the next one waits for that.
+    Closing,
 }
 
 /// Who has to prove it.
@@ -87,7 +96,9 @@ pub struct Auth {
     /// The entry, Cancel and Authenticate.
     focus: [FocusHandle; 3],
     surface: Option<Surface>,
-    opened: Option<Instant>,
+    door: Door,
+    /// Since when it can be seen. The helper is there only then: a finger that is meant for the lock would answer it.
+    seen: Option<Instant>,
     shaken: Option<Instant>,
 }
 
@@ -113,17 +124,24 @@ pub fn start(desktop: Entity<Desktop>, places: Places, cx: &mut App) -> anyhow::
         attempt: None,
         focus: [(); 3].map(|()| cx.focus_handle().tab_stop(true)),
         surface: None,
-        opened: None,
+        door: Door::Closed,
+        seen: None,
         shaken: None,
     });
     let options =
         SurfaceOptions { role: Role::Dialog, name: "authentication".into(), display: None, size: size(WIDTH, px(1.)) };
     let (view, heard) = (auth.clone(), auth.downgrade());
     let listener = move |event, cx: &mut App| {
-        if event == SurfaceEvent::Settled(State::Closed) {
-            // The next one, or the same when something else had closed it.
-            heard.update(cx, |auth, cx| auth.show(cx)).ok();
-        }
+        let hears = |auth: &mut Auth, cx: &mut Context<Auth>| match event {
+            SurfaceEvent::Settled(State::Closed) => {
+                auth.door = Door::Closed;
+                // The next one, or the same when something else had closed it.
+                auth.show(cx);
+            }
+            SurfaceEvent::Seen(seen) => auth.set_seen(seen, cx),
+            _ => {}
+        };
+        heard.update(cx, hears).ok();
     };
     let surface = open_surface(cx, options, listener, move |_, _| view)?;
     surface.role().set_radius(RADIUS.into());
@@ -192,48 +210,59 @@ impl Auth {
         match event {
             Event::Asked(request) => {
                 self.requests.push_back(request);
-                if self.requests.len() == 1 {
+                if self.requests.len() == 1 && self.door == Door::Closed {
                     self.show(cx);
                 }
             }
             Event::Withdrawn(cookie) => {
-                let is_shown = self.requests.front().is_some_and(|request| request.cookie == cookie);
-                if is_shown {
-                    self.end(cx);
-                } else {
-                    self.requests.retain(|request| request.cookie != cookie);
-                }
+                let request = match self.requests.iter().position(|request| request.cookie == cookie) {
+                    Some(0) => self.end(false, cx),
+                    Some(at) => self.requests.remove(at),
+                    None => None,
+                };
+                // polkit still waits for the answer to what it had asked.
+                self.tell(request, false, cx);
             }
             Event::Gone => {
                 self.requests.truncate(1);
-                self.end(cx);
+                self.end(false, cx);
             }
         }
     }
 
-    /// Takes the request that is shown away and closes the dialog, which shows the next one after that.
-    fn end(&mut self, cx: &mut Context<Self>) -> Option<Request> {
+    /// Takes the first request away and closes the dialog, which shows the next one after that. The user has answered it, or
+    /// may be writing still.
+    fn end(&mut self, is_answered: bool, cx: &mut Context<Self>) -> Option<Request> {
         let request = self.requests.pop_front();
         self.secret.clear();
-        (self.attempt, self.opened, self.shaken) = (None, None, None);
-        if let Some(surface) = &self.surface {
-            surface.close();
+        (self.attempt, self.seen, self.shaken) = (None, None, None);
+        if let Some(surface) = self.surface.as_ref().filter(|_| self.door == Door::Open) {
+            if is_answered {
+                surface.close()
+            } else {
+                surface.withdraw()
+            }
+            self.door = Door::Closing;
         }
         if self.requests.is_empty() {
             lock::set_private(false);
             self.desktop.update(cx, |desktop, cx| desktop.set_proves(false, cx));
+        } else if self.door == Door::Closed {
+            // It had not opened yet, so nothing says that it is closed.
+            self.show(cx);
         }
         cx.notify();
         request
     }
 
     fn dismiss(&mut self, cx: &mut Context<Self>) {
-        self.answer(false, cx);
+        let request = self.end(true, cx);
+        self.tell(request, false, cx);
     }
 
-    /// Tells polkit how it ended.
-    fn answer(&mut self, done: bool, cx: &mut Context<Self>) {
-        let (Some(request), Some(agent)) = (self.end(cx), self.agent.clone()) else { return };
+    /// Tells polkit how a request ended.
+    fn tell(&self, request: Option<Request>, done: bool, cx: &Context<Self>) {
+        let (Some(request), Some(agent)) = (request, self.agent.clone()) else { return };
         cx.background_spawn(async move {
             let told = if done { agent.done(request).await } else { agent.dismiss(request).await };
             told.unwrap_or_else(|error| tracing::warn!("polkit does not hear how it ended: {error}"));
@@ -251,13 +280,10 @@ impl Auth {
         let cookie = request.cookie.clone();
         self.message = dialog::clean(&request.message, LONGEST).into();
         self.who = Some(who);
-        self.question = words::PASSWORD.into();
-        (self.note, self.opened, self.entered) = (None, None, false);
         self.scroll = ScrollHandle::new();
-        self.secret.clear();
         lock::set_private(true);
         self.desktop.update(cx, |desktop, cx| desktop.set_proves(true, cx));
-        self.begin(cx);
+        self.start_over();
         let auth = cx.weak_entity();
         // The height of the text needs the window, which can not be read while a window is what called this.
         cx.defer(move |cx| {
@@ -272,7 +298,7 @@ impl Auth {
                     let opens = |auth: &mut Self, _: &mut Context<Self>| {
                         // It can be gone since.
                         if auth.requests.front().is_some_and(|request| request.cookie == cookie) {
-                            auth.opened = Some(Instant::now());
+                            auth.door = Door::Open;
                             surface.open();
                         }
                     };
@@ -284,6 +310,23 @@ impl Auth {
                 tracing::error!("nobody can be asked who they are: {error:#}");
             }
         });
+    }
+
+    /// Forgets what was written and said.
+    fn start_over(&mut self) {
+        self.secret.clear();
+        self.question = words::PASSWORD.into();
+        (self.stage, self.entered, self.note, self.attempt) = (Stage::Begins, false, None, None);
+    }
+
+    /// Begins when the dialog can be seen, and again after it could not be.
+    fn set_seen(&mut self, seen: bool, cx: &mut Context<Self>) {
+        self.start_over();
+        self.seen = (seen && self.door == Door::Open).then(Instant::now);
+        if self.seen.is_some() {
+            self.begin(cx);
+        }
+        cx.notify();
     }
 
     /// Has the helper begin an attempt.
@@ -304,32 +347,28 @@ impl Auth {
                 loop {
                     let said = attempt.next().await?;
                     let over = matches!(said, Said::Right | Said::Wrong);
-                    // This task ends with the attempt that it is kept in, so what comes of the last word is not its own.
-                    let auth = auth.clone();
+                    // In this task, which ends with its attempt, so that no word of it is taken for one about the next.
+                    auth.update(cx, |auth, cx| auth.said(said, cx)).map_err(io::Error::other)?;
                     if over {
-                        cx.spawn(async move |cx| auth.update(cx, |auth, cx| auth.said(said, cx))).detach();
                         return Ok(());
                     }
-                    auth.update(cx, |auth, cx| auth.said(said, cx)).map_err(io::Error::other)?;
                 }
             };
             let ended: io::Result<()> = ended.await;
             if let Err(error) = ended {
-                tracing::error!("polkit's helper: {error}");
-                let failed = |auth: &mut Self, cx: &mut Context<Self>| {
-                    auth.secret.clear();
-                    auth.note = Some(words::LOCK_STOPPED.into());
-                    // Enter begins another one.
-                    (auth.stage, auth.entered) = (Stage::Begins, false);
-                    if let Some((way, _)) = &mut auth.attempt {
-                        *way = None;
-                    }
-                    cx.notify();
-                };
-                auth.update(cx, failed).ok();
+                auth.update(cx, |auth, cx| auth.failed(&error, cx)).ok();
             }
         });
         self.attempt = Some((None, hears));
+        cx.notify();
+    }
+
+    /// The helper is gone or hears nothing. Enter begins another attempt.
+    fn failed(&mut self, error: &io::Error, cx: &mut Context<Self>) {
+        tracing::error!("polkit's helper: {error}");
+        self.secret.clear();
+        self.note = Some(words::LOCK_STOPPED.into());
+        (self.stage, self.entered, self.attempt) = (Stage::Begins, false, None);
         cx.notify();
     }
 
@@ -346,7 +385,11 @@ impl Auth {
             }
             Said::Tells(text) => self.note = Some(dialog::clean(&text, LONGEST).into()),
             Said::Warns(text) => (self.note, self.warned) = (Some(dialog::clean(&text, LONGEST).into()), true),
-            Said::Right => return self.answer(true, cx),
+            Said::Right => {
+                // Without an answer that it looks at, it was a finger.
+                let request = self.end(self.stage == Stage::Looks, cx);
+                return self.tell(request, true, cx);
+            }
             Said::Wrong => {
                 self.secret.clear();
                 if !self.warned {
@@ -367,18 +410,21 @@ impl Auth {
 
     /// Gives what is written to the helper, or remembers to.
     fn enter(&mut self, cx: &mut Context<Self>) {
+        let is_empty = self.secret.text().is_empty();
         let way = self.attempt.as_ref().and_then(|(way, _)| way.as_ref());
         match (self.stage, way) {
             (Stage::Looks, _) => {}
+            // It would use up a try.
+            (Stage::Asks { echo: false }, Some(_)) if is_empty => {}
             (Stage::Asks { .. }, Some(way)) => {
                 if let Err(error) = way.send(self.secret.text()) {
-                    tracing::error!("polkit's helper takes no answer: {error}");
+                    return self.failed(&error, cx);
                 }
                 self.secret.clear();
                 (self.stage, self.note) = (Stage::Looks, None);
             }
             _ => {
-                self.entered = true;
+                self.entered = !is_empty;
                 if way.is_none() {
                     self.begin(cx);
                 }
@@ -388,12 +434,14 @@ impl Auth {
     }
 
     fn is_read(&self) -> bool {
-        self.opened.is_some_and(|opened| opened.elapsed() >= READ)
+        self.seen.is_some_and(|seen| seen.elapsed() >= READ)
     }
 
     fn key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let (key, modifiers) = (event.keystroke.key.as_str(), event.keystroke.modifiers);
         let writes = self.focus[0].is_focused(window);
+        // Until the helper asks it can be changed, and Enter was for what was there before.
+        self.entered &= key == "enter";
         match key {
             "escape" if self.is_read() => self.dismiss(cx),
             "escape" => {}

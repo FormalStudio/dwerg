@@ -11,7 +11,7 @@ use std::collections::{HashMap, HashSet};
 
 use dwerg_services::{
     calendar::{Ago, Month},
-    clock::{Locale, NaiveDate, locale},
+    clock::{Locale, Moment, NaiveDate, locale},
 };
 use dwerg_ui::{
     glide::Glide,
@@ -35,7 +35,7 @@ use crate::{
     look::Look,
     model::Desktop,
     notifications::{
-        Kept, LIST, Notifications, Sender,
+        Kept, LIST, Moved, Notifications, Sender,
         card::{self, Card, Cards, Hands, Key, On},
     },
     panel::Clock,
@@ -119,13 +119,17 @@ pub(crate) struct Calendar {
     surface: Option<Surface>,
     locale: Locale,
     week_numbers: bool,
+    /// GPUI draws a view again for whatever it has read, and the clock can go every second.
+    now: Moment,
     today: NaiveDate,
     month: Month,
     is_open: bool,
     /// It still can be while it closes.
     is_seen: bool,
     /// The largest that the display has room for.
-    most: Pixels,
+    most: Size<Pixels>,
+    /// The size that the picture is to have. The compositor gives another one in whole pixels, or for less room.
+    asked: Option<Size<Pixels>>,
     /// The app whose cards are not in a stack.
     open_app: Option<SharedString>,
     /// Cards that show all of their text.
@@ -154,13 +158,11 @@ pub(crate) fn open(
     cx: &mut App,
 ) -> anyhow::Result<Entity<Calendar>> {
     let calendar = cx.new(|cx| {
-        cx.observe(&notices, |calendar: &mut Calendar, _, cx| {
-            calendar.hang(cx);
-            cx.notify();
-        })
-        .detach();
+        cx.observe(&notices, |_, _, cx| cx.notify()).detach();
+        cx.subscribe(&notices, |calendar: &mut Calendar, _, Moved, cx| calendar.hang(cx)).detach();
         cx.observe(&clock, |calendar, _, cx| calendar.read_clock(cx)).detach();
-        let today = clock.read(cx).now().date_naive();
+        let now = clock.read(cx).now();
+        let today = now.date_naive();
         Calendar {
             notices,
             clock,
@@ -168,11 +170,13 @@ pub(crate) fn open(
             surface: None,
             locale: locale(|name| std::env::var(name).ok()),
             week_numbers,
+            now,
             today,
             month: Month::of(today),
             is_open: false,
             is_seen: false,
-            most: Pixels::MAX,
+            most: size(Pixels::MAX, Pixels::MAX),
+            asked: None,
             open_app: None,
             expanded: HashSet::new(),
             shown: HashMap::new(),
@@ -206,7 +210,7 @@ impl Calendar {
     fn hear(&mut self, event: SurfaceEvent, cx: &mut Context<Self>) {
         match event {
             SurfaceEvent::Bounds(most) => {
-                self.most = most.height;
+                self.most = most;
                 cx.notify();
             }
             SurfaceEvent::Opened(_) => {
@@ -252,6 +256,7 @@ impl Calendar {
     /// Shows the time that it is, when that makes a difference.
     fn read_clock(&mut self, cx: &mut Context<Self>) {
         let now = self.clock.read(cx).now();
+        self.now = now;
         let today = now.date_naive();
         if self.today != today {
             if self.month == Month::of(self.today) {
@@ -314,7 +319,7 @@ impl Calendar {
     /// Scrolls to the card that has the keyboard.
     fn reveal(&self, window: &Window, cx: &mut Context<Self>) {
         let Some((number, ..)) = self.hands.focused(window) else { return };
-        let style = Look::of(cx).desktop.on(window);
+        let style = self.style(window, cx);
         let (places, _) = list::places(&self.piles(&style, window, cx), |length| style.em(length));
         let Some((_, spot)) = places.iter().find(|(thing, _)| *thing == Thing::Card(number)) else { return };
         let beside = style.em(AROUND);
@@ -333,6 +338,18 @@ impl Calendar {
             self.press_own(if self.turned > 0. { Do::Before } else { Do::After }, window, cx);
             self.turned = 0.;
         }
+    }
+
+    /// How wide it is.
+    fn wide(&self, style: &Style) -> Pixels {
+        style.em(LINE) + month::wide(self.week_numbers, style)
+    }
+
+    /// The style of the moment, in which all of it has room on the display.
+    fn style(&self, window: &Window, cx: &App) -> Style {
+        let style = Look::of(cx).desktop.on(window);
+        let wide = self.wide(&style);
+        style.fitted(wide, self.most.width)
     }
 
     fn is_open_app(&self, name: &SharedString, count: usize) -> bool {
@@ -414,7 +431,7 @@ impl Calendar {
             origin: point(style.em(AROUND), style.shell.look.grid.snap((high - style.em(NOTHING)) / 2.)),
             size: size(style.em(LIST_WIDE + AROUND), style.em(NOTHING)),
         };
-        let whole = style.em(LINE) + month::wide(self.week_numbers, style);
+        let whole = self.wide(style);
         let words = style.text(div(), Type::Heading).text_color(text).child(words::NO_NOTIFICATIONS);
         let column = at(room, whole, style).flex().flex_col().items_center().justify_between();
         let icon = div().h(style.em(BELL_ROOM)).flex().items_center().child(icon);
@@ -466,7 +483,7 @@ impl Cards for Calendar {
 
 impl Render for Calendar {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let style = Look::of(cx).desktop.on(window);
+        let style = self.style(window, cx);
         // What nobody sees is where it belongs, for the next time.
         let time = style.time().filter(|_| self.is_seen);
         let piles = self.piles(&style, window, cx);
@@ -483,7 +500,7 @@ impl Render for Calendar {
         self.hands.keep(|(number, ..)| motion.has(&Thing::Card(*number)));
 
         let [around, under] = [AROUND, UNDER].map(|length| style.em(length));
-        let wanted = style.em(month::HIGH).max(around + list_high + under).min(self.most.max(px(1.)));
+        let wanted = style.em(month::HIGH).max(around + list_high + under).min(self.most.height.max(px(1.)));
         let is_empty = piles.is_empty() && !self.motion.is_leaving();
         let high = self.whole.sample(Whole::Popup, wanted, time);
         let list_now = self.whole.sample(Whole::List, list_high, time);
@@ -492,17 +509,16 @@ impl Render for Calendar {
             window.request_animation_frame();
         }
 
-        let whole = style.em(LINE) + month::wide(self.week_numbers, &style);
+        let whole = self.wide(&style);
         let now = window.viewport_size();
         // While it moves the picture is as high as the popup gets, and it is cut.
-        let picture = size(whole, if high == wanted { wanted } else { wanted.max(now.height.min(self.most)) });
-        if now != picture {
+        let picture = size(whole, if high == wanted { wanted } else { wanted.max(now.height.min(self.most.height)) });
+        if self.asked.replace(picture) != Some(picture) {
             window.defer(cx, move |window, _| window.resize(picture));
         }
         let high = high.min(now.height);
 
         let wide = style.em(LIST_WIDE);
-        let at_time = self.clock.read(cx).now();
         let mut things: Vec<AnyElement> = Vec::new();
         for (order, (thing, spot)) in (1..).zip(&shown) {
             if spot.seen <= 0. {
@@ -523,7 +539,7 @@ impl Render for Calendar {
                 kept,
                 sender: sender.clone(),
                 hands: &self.hands,
-                now: at_time,
+                now: self.now,
                 expanded,
                 expands: !is_first && card::has_more(kept, wide, &style, window),
                 depth: spot.depth,

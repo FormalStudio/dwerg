@@ -211,6 +211,10 @@ table! {
         pub height: Either<Notch, u32> = Either::This(Notch::Notch) => Bar / Advanced: "Height" {
             range: Some((24., 48.)), unit: "px", words: "top panel size notch",
         },
+        /// The displays that have one.
+        pub displays: BarDisplays = BarDisplays::Primary => Bar / Shown: "Displays" {
+            words: "top panel monitor screen all multiple",
+        },
         /// How full the battery is, as a number.
         pub battery_percentage: bool = false => Power / Shown: "Show Battery Percentage" { waits: Some(Waits::For("2M")),
             words: "bar top panel", gnome: &["org.gnome.desktop.interface show-battery-percentage"],
@@ -222,8 +226,13 @@ table! {
         /// Whether its title is beside the cover.
         pub show_title: bool = true => Bar / Shown: "Show the Song Title" { words: "music media player now playing track" },
         /// Whether it lies around the notch of a display that has one, or looks the same on every display.
-        pub wrap_notch: bool = true => Bar / Shown: "Wrap the Song Around the Notch" { waits: Some(Waits::For("2H")),
+        pub wrap_notch: bool = true => Bar / Shown: "Wrap the Song Around the Notch" {
             words: "music media player now playing island",
+        },
+        /// Whether the cover moves, for an album that has such a cover at Apple Music. For that, the artist and the album of
+        /// what plays are looked up there, whichever player it is. On battery it holds still while the power saver is on.
+        pub moving_covers: bool = true => Bar / Shown: "Moving Covers" {
+            words: "music media player now playing animated artwork album apple privacy",
         },
     }
 
@@ -340,6 +349,14 @@ choices! {
         List = "list": "Only in the List",
         /// They are nowhere.
         Off = "off": "Off",
+    }
+
+    /// Which displays have the bar.
+    pub enum BarDisplays {
+        /// Only the primary one.
+        Primary = "primary": "Primary Display",
+        /// Each one.
+        All = "all": "All Displays",
     }
 
     /// The part of a display that is not there.

@@ -449,6 +449,13 @@
       <arg name="serial" type="uint" summary="of the wl_pointer.button or wl_touch.down that began it"/>
     </request>
 
+    <request name="withdraw">
+      <description summary="close a dialog that the user has not answered">
+        dialog only. As close, for one that goes for another reason than what the user did in it. They may still be
+        writing there, so keys go to nobody until none came for half a second, and for two seconds at most.
+      </description>
+    </request>
+
     <event name="bounds">
       <description summary="the largest size the surface can have">
         Sent before the first configure and when it changes, each time followed by a configure.
@@ -480,7 +487,7 @@
 
     <event name="update">
       <description summary="the surface is about to open and needs a current picture">
-        Sent for the switcher and for the osd of a key, after the events of dwerg_desktop_v1 they depend on. The surface
+        Sent for the switcher, for the osd of a key and for a panel that was hidden, after the events of dwerg_desktop_v1 they depend on. The surface
         opens with the commit that ready announces. docs/PROTOCOL.md has the time each role waits for it and what is
         shown when it is over. Of several updates the last one counts.
       </description>
@@ -771,6 +778,14 @@
       <entry name="windows" value="2" summary="through all windows of the workspace"/>
     </enum>
 
+    <enum name="arrangement">
+      <description summary="the ways to use more than one display"/>
+      <entry name="mirror" value="0" summary="all show the same"/>
+      <entry name="join" value="1" summary="each has a part of the desktop"/>
+      <entry name="others" value="2" summary="all but the main one"/>
+      <entry name="main" value="3" summary="the laptop's own alone, or the primary one where there is none"/>
+    </enum>
+
     <enum name="overview_state">
       <entry name="closed" value="0"/>
       <entry name="windows" value="1" summary="window previews, dash and search entry"/>
@@ -895,6 +910,21 @@
       </description>
       <arg name="workspace" type="uint"/>
       <arg name="layout" type="string" allow-null="true" summary="as in the settings, or null for that of the output"/>
+    </request>
+
+    <request name="set_displays">
+      <description summary="use the displays in another way">
+        In force until the settings say something else of displays or the session ends. This closes the choice that a
+        key has open. With one display it is ignored.
+      </description>
+      <arg name="arrangement" type="uint" enum="arrangement"/>
+    </request>
+
+    <request name="set_direction">
+      <description summary="which way the shell's rows go">
+        For the arrow keys while something is chosen with held keys. From left to right until this is sent.
+      </description>
+      <arg name="rtl" type="uint" summary="1 from right to left"/>
     </request>
 
     <request name="set_output_layout">
@@ -1145,6 +1175,16 @@
       </description>
       <arg name="workspace" type="uint"/>
       <arg name="layout" type="string" summary="as in the settings"/>
+    </event>
+
+    <event name="displays_selected">
+      <description summary="what the key that chooses how the displays are used has selected">
+        Sent before the update of the switcher named displays, and with each further key. The compositor changes the
+        displays by itself when the keys held with it are let go, whether the switcher is on screen by then or not.
+      </description>
+      <arg name="arrangement" type="uint" enum="arrangement"/>
+      <arg name="builtin" type="uint" summary="1 when the main one is the laptop's own"/>
+      <arg name="others" type="uint" summary="how many there are beside the main one"/>
     </event>
 
     <event name="desktop_menu">

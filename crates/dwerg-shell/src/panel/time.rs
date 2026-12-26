@@ -6,21 +6,16 @@ use dwerg_services::clock::{ClockFormat, Moment, Ticks, locale};
 use dwerg_settings::{Clock as Wanted, Hours};
 use dwerg_ui::gpui::{App, AppContext, Context, Entity, SharedString, Task};
 
-/// What the clock shows. It changes when a minute begins, or a second if those are shown.
-pub struct Clock {
+/// What a clock shows.
+#[derive(Clone, Default)]
+pub struct Time {
     /// In the bar.
     pub text: SharedString,
     /// For a screen reader.
     pub spoken: SharedString,
-    /// How a time is written, without its date.
-    hours: ClockFormat,
-    /// The time that it is for ever, for one that stands still.
-    stands: Option<Moment>,
-    /// Keeps it going. One that stands still has none.
-    goes: Option<Task<()>>,
 }
 
-impl Clock {
+impl Time {
     /// The date and the time of the bar's text. Without a date the first is empty.
     pub fn halves(&self) -> [SharedString; 2] {
         Self::divide(&self.text, "\u{2002}")
@@ -35,7 +30,21 @@ impl Clock {
         let (date, time) = text.rsplit_once(at).unwrap_or(("", text));
         [date.to_owned().into(), time.to_owned().into()]
     }
+}
 
+/// The time, which changes when a minute begins, or a second if those are shown.
+pub struct Clock {
+    /// The time of the moment.
+    pub time: Time,
+    /// How a time is written, without its date.
+    hours: ClockFormat,
+    /// The time that it is for ever, for one that stands still.
+    stands: Option<Moment>,
+    /// Keeps it going. One that stands still has none.
+    goes: Option<Task<()>>,
+}
+
+impl Clock {
     /// A clock that goes.
     pub fn start(wanted: &Wanted, cx: &mut App) -> Entity<Self> {
         cx.new(|cx| {
@@ -47,7 +56,8 @@ impl Clock {
 
     /// A clock that shows this text for ever.
     pub fn still(text: SharedString) -> Self {
-        Self { spoken: text.clone(), text, hours: hours(&Wanted::default()), stands: None, goes: None }
+        let time = Time { spoken: text.clone(), text };
+        Self { time, hours: hours(&Wanted::default()), stands: None, goes: None }
     }
 
     /// The same with the time that everything else goes by.
@@ -98,8 +108,8 @@ impl Clock {
     fn read(&mut self, format: &ClockFormat, cx: &mut Context<Self>) {
         let now = dwerg_services::clock::now();
         let text = format.text(&now);
-        if *text != *self.text {
-            (self.text, self.spoken) = (text.into(), format.spoken(&now).into());
+        if *text != *self.time.text {
+            self.time = Time { text: text.into(), spoken: format.spoken(&now).into() };
             cx.notify();
         }
     }

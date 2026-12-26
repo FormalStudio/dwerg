@@ -24,10 +24,13 @@ pub(super) const PAPER: u32 = 0xff20_3040;
 const BLACK: [u8; 4] = [0, 0, 0, 255];
 const NONE: [(u32, bool); 0] = [];
 
+/// A bar for each display.
+const BARS: &str = "appearance.wallpaper = \"#203040\"\nbar.displays = \"all\"\n";
+
 /// A display with a wallpaper and its panel, and the shell.
 pub(super) fn stage() -> (Desk, App) {
     let desk = Desk::start(&["1280x800"]);
-    desk.control(&Command::Settings { toml: "appearance.wallpaper = \"#203040\"".into() });
+    desk.control(&Command::Settings { toml: BARS.into() });
     let mut shell = shell(&desk);
     let panel = shell.part(Role::Panel, "", Some(0), (0, 32));
     shell.fill(&panel, (1280, 32), GREEN);
@@ -90,6 +93,22 @@ fn a_display_is_lit_with_its_wallpaper_and_its_panel_and_apps_see_it_then() {
     assert_eq!(pictures(&desk).len(), 1);
     let picture = desk.capture(2);
     assert_eq!([picture.at(400, 10), picture.at(400, 300)], [GREEN, PAPER].map(rgba), "and nothing fades");
+}
+
+#[test]
+fn a_display_that_becomes_the_primary_one_takes_the_bar_over() {
+    let (desk, mut shell) = stage();
+    let toml = "appearance.wallpaper = \"#203040\"\n[[display]]\nmodel = 'Headless 2'\nprimary = true";
+    desk.control(&Command::Settings { toml: toml.into() });
+    come(&desk, "800x600");
+    let panel = bar(&mut shell);
+    shell.fill(&panel, (800, 32), GREEN);
+    assert_eq!(pictures(&desk), [(2, true)]);
+    let bars = || [(1, 640), (2, 400)].map(|(display, x)| desk.capture(display).at(x, 10) == rgba(GREEN));
+    assert_eq!(bars(), [true, true], "the first picture has it, and the other is the primary one until then");
+    desk.control(&Command::Lit { output: 2 });
+    desk.advance(ms(17));
+    assert_eq!(bars(), [false, true]);
 }
 
 #[test]

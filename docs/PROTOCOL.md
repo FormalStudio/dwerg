@@ -49,6 +49,11 @@ item of the panel closes the popup and opens that item's. All others let the res
 * **One popup is open at a time.** Another one closes it with the reason `replaced`, without a gap between them.
 * The overview, the lock and a removed output close popups with the reason `desktop`.
 * Input reaches a surface from `opened` on. From `closed` on it gets none.
+* **A panel is made for every output,** and hidden with its items where `bar.displays` has no bar. It hears `visibility` hidden then and draws
+  nothing. When it is to come, because another output is the primary one or may soon be, it hears shown and `update`. It comes with the commit
+  that `ready` announces, in the frame in which the other one goes, and after 100 ms with its last picture.
+* **A dialog that goes without an answer** goes with `withdraw`. The user may be in the middle of a password, so the next keys go to nobody
+  until none came for half a second, and for two seconds at most. A dialog whose process ends does the same.
 
 | Role | What the shell has to commit first | Without it |
 | --- | --- | --- |
@@ -59,10 +64,15 @@ item of the panel closes the popup and opens that item's. All others let the res
 
 Alt+Tab changes the window in the compositor with or without a switcher on the screen.
 
-**There are two switchers,** told apart by their names: the one of windows, and `window-layout` for `Super+T`. The second one goes by
+**There are three switchers,** told apart by their names: the one of windows, `window-layout` for `Super+T`, and `displays` for `Super+P`. The second one goes by
 `layout_selected`. The compositor counts through the layouts, takes the arrows and Escape while the keys are held, and lays the windows out
 once when they are let go. A shell that makes it only when it is wanted has it open with its first picture, and never after the keys were let go.
 A click on a layout in it is `set_workspace_layout`.
+
+The third is the same with `displays_selected` and `set_displays`. The display key of a keyboard opens it with nothing held, so it takes what
+is selected 1.5 s after the last press, or at once with Enter. What was chosen is not written into the file. It holds until the settings say
+something else of displays or the session ends. The shell says with `set_direction` when its rows go from right to left, and the arrow keys
+of both turn round with them.
 
 **A choice for a workspace with a fixed number is written by the shell:** `save_workspace_layout` follows the choice, whichever way it was
 made. Until the settings say it, the compositor goes by the choice and not by what the file said before. Where the file cannot be written the

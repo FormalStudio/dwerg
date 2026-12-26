@@ -215,6 +215,11 @@ impl Style {
         Self { shell: self.shell.on_grid(Grid::of(window)), ..self.clone() }
     }
 
+    /// The same with smaller text and lengths, for something that would be this wide and has less room.
+    pub fn fitted(self, wide: Pixels, room: Pixels) -> Self {
+        Self { scale: self.scale * (room.max(px(1.)) / wide).min(1.), ..self }
+    }
+
     /// Whether it is the dark one.
     pub fn is_dark(&self) -> bool {
         self.dark

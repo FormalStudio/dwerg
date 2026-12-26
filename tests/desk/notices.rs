@@ -19,6 +19,7 @@ use crate::{stage::*, windows::ms};
 
 const DARK: &str = "appearance.style = \"dark\"";
 const LIGHT: &str = "appearance.style = \"light\"";
+const ON_ALL: &str = "appearance.style = \"dark\"\nbar.displays = \"all\"";
 const LONG: Duration = Duration::from_secs(30);
 const NAME: &str = "org.freedesktop.Notifications";
 const PATH: &str = "/org/freedesktop/Notifications";
@@ -333,8 +334,10 @@ fn its_motion_is_smooth_and_can_be_turned_round() {
 #[test]
 fn the_clock_tells_of_what_is_new_and_opens_the_list() {
     let outputs = ["1920x1080", "1920x1080"];
-    let desk = Desk::open(Scene { outputs: &outputs, ..scene() });
+    let desk = Desk::open(Scene { outputs: &outputs, settings: ON_ALL, ..scene() });
     let stage = &desk.stage;
+    stage.desk.control(&control::Command::Settings { toml: ON_ALL.into() });
+    stage.settle();
     let clock = |output| stage.desk.capture(output).part((780, 0, 360, 32));
     let before = clock(1);
     desk.show("Ana Prieto", "See you there!", &[], Hints::new());
@@ -357,6 +360,76 @@ fn the_clock_tells_of_what_is_new_and_opens_the_list() {
     // By its key it opens where the user works, also when a clock elsewhere was the last to open it.
     desk.open_list();
     assert_eq!(list(&stage.desk.report()).output, 1);
+}
+
+/// The other display has no clock that anything could be under, and the user works there.
+#[test]
+fn with_one_bar_the_banner_and_the_list_come_where_that_is() {
+    let outputs = ["1920x1080", "1920x1080"];
+    let desk = Desk::open(Scene { outputs: &outputs, ..scene() });
+    let stage = &desk.stage;
+    stage.point(1920. + 300., 700.);
+    let clock = || stage.desk.capture(1).part((780, 0, 360, 32));
+    let (before, empty) = (clock(), stage.desk.capture(2));
+    desk.show("Ana Prieto", "See you there!", &[], Hints::new());
+    let report = stage.desk.report();
+    let [x, y, width, _] = rect(stage, banner);
+    assert_eq!((banner(&report).output, x + width / 2), (1, 960));
+    assert!((32..60).contains(&y), "{y} is under the bar");
+    assert!(stage.desk.capture(2).pixels == empty.pixels);
+    let news = clock();
+    assert!(news.pixels != before.pixels);
+
+    desk.open_list();
+    assert_eq!((list(&stage.desk.report()).output, rect(stage, list)[0]), (1, 583));
+    // Beside the text, where the button of a clock has another colour while its list is open.
+    assert!(clock().at(180, 4) != before.at(180, 4), "the clock has the list open");
+    stage.key(ESCAPE);
+    stage.settle();
+    assert!(clock().pixels == before.pixels);
+}
+
+/// The compositor gives less than is asked for where that has no room, and whole pixels at a scale like 1.25.
+#[test]
+fn a_list_that_is_wider_than_the_display_is_smaller_and_the_shell_rests() {
+    let large = format!("{DARK}\nfonts.scale = 2.0");
+    let mut pictures = Vec::new();
+    for (output, settings, room) in
+        [("640x480", DARK, 640), ("1280x800", &*large, 1280), ("1600x1000*1.25", DARK, 1280)]
+    {
+        let desk = Desk::open(Scene { outputs: &[output], settings, ..scene() });
+        desk.fill();
+        desk.open_list();
+        let [x, _, width, _] = rect(&desk.stage, list);
+        assert!(x >= 0 && x + width <= room, "{x} and {width} on {output}");
+        let whole = desk.stage.desk.capture(1);
+        pictures.push(whole.part((0, 0, whole.width, 480)));
+        desk.stage.key(ESCAPE);
+        desk.stage.settle();
+        let before = list(&desk.stage.desk.report()).commits;
+        for _ in 0..10 {
+            desk.stage.desk.advance(ms(100));
+            // The shell draws in real time.
+            std::thread::sleep(ms(20));
+        }
+        assert_eq!(list(&desk.stage.desk.report()).commits, before, "it draws for nobody on {output}");
+    }
+    golden!("2F", "calendar-narrow", Image::row(&pictures));
+}
+
+/// The clock goes and gets wider and narrower, and the list, which nobody sees, is not drawn for that.
+#[test]
+fn a_clock_with_seconds_does_not_draw_the_closed_list() {
+    let settings = format!("{DARK}\nclock.seconds = true");
+    let desk = Desk::open(Scene { settings: &settings, clock: "", environment: &[], ..scene() });
+    let drawn = || {
+        let report = desk.stage.desk.report();
+        let bar = report.surfaces.iter().find(|surface| surface.role == u32::from(Role::Panel)).unwrap();
+        [bar.commits, list(&report).commits]
+    };
+    let before = drawn();
+    desk.stage.desk.until("the clock has gone on for some seconds", |_| drawn()[0] >= before[0] + 4);
+    assert_eq!(drawn()[1], before[1]);
 }
 
 /// The owner's panel, whose notch divides the clock. The dot is after the time, and the list hangs from the middle.

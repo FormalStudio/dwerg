@@ -172,6 +172,15 @@ impl Dispatch2<DwergSurfaceV1, State> for Object {
                 }
                 state.set_open(i, false, Reason::Request);
             }
+            Request::Withdraw => {
+                if s.role != Role::Dialog {
+                    return wrong_role(object, "withdraw", s.role);
+                }
+                if s.open {
+                    state.still_writes();
+                }
+                state.set_open(i, false, Reason::Request);
+            }
             Request::Ready { serial } => {
                 let serial = Serial::from(serial);
                 let sent =

@@ -1,4 +1,4 @@
-//! A window with a text field, in NativeDesktop.
+//! A window with a text field, in NativeDesktop. It says what is in it.
 
 use nd::prelude::*;
 
@@ -13,6 +13,7 @@ impl Render for Page {
         let field = text_field("field").text(self.text.clone()).w(px(400.));
         let field = field.on_change(cx.listener(|this, event: &TextChanged, _, cx| {
             this.text = event.text.clone();
+            println!("text {}", this.text);
             cx.notify();
         }));
         let page = v_flex().id("page").size_full().p(px(20.)).context_menu(|menu, _, _| {

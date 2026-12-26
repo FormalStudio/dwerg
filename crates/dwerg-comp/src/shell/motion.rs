@@ -21,7 +21,7 @@ use super::{
     RoleSurface, opens,
     place::{self, Spot},
 };
-use crate::{State, TimerId, desktop::Layer, strip::choice};
+use crate::{State, TimerId, desktop::Layer, strip::choice, wm::displays};
 
 /// How long the OSD of a key waits for the picture that answers it.
 const OSD_WAITS: Duration = Duration::from_millis(100);
@@ -128,6 +128,9 @@ impl State {
         if self.shell.surfaces[i].name == choice::NAME {
             return self.strips.choice.as_ref().map(|choice| choice.held.output).or_else(|| self.output_in_use());
         }
+        if self.shell.surfaces[i].name == displays::NAME {
+            return self.output_with_keys();
+        }
         if let Some(room) = self.offered_room() {
             return self.output_at(room.center());
         }
@@ -211,7 +214,9 @@ impl State {
         let to = match role {
             Role::Switcher => self.output_of_switcher(i),
             Role::WindowDialog => self.output_of_dialog(i),
-            _ => of_point.or_else(|| self.output_of_caret(i)).or_else(|| self.output_for(reason)),
+            _ => of_point
+                .or_else(|| self.output_of_caret(i))
+                .or_else(|| Some(self.output_with_bar(i, self.output_for(reason)?))),
         };
         let s = &self.shell.surfaces[i];
         if let Some(output) = to.filter(|output| s.fixed.is_none() && s.on != *output) {
@@ -322,7 +327,7 @@ impl State {
 
     /// Opens or closes the surface of a name, as its key does.
     pub fn toggle_surface(&mut self, name: &str, reason: Reason) {
-        if name == choice::NAME && self.strips.choice.is_none() {
+        if [choice::NAME, displays::NAME].contains(&name) && self.held_open() != Some(name) {
             // No key is held that would close it.
             return;
         }
@@ -470,7 +475,7 @@ impl State {
     }
 
     /// Asks for a picture of what the shell knows now.
-    fn ask(&mut self, i: usize) {
+    pub(super) fn ask(&mut self, i: usize) {
         let serial = SERIAL_COUNTER.next_serial();
         let s = &mut self.shell.surfaces[i];
         let first = s.updates.map_or(serial, |(first, _)| first);

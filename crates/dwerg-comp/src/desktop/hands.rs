@@ -470,6 +470,7 @@ impl State {
                 Some(window) => Pressed::Window(window),
                 None => return false,
             },
+            None if self.workspace_pressed(hand, at) => return true,
             None => Pressed::Behind(self.workspace_at(at)),
         };
         self.desktop.hands.grip.begin(hand, Moves::Press(Press { on, from: at }));

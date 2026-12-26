@@ -58,6 +58,8 @@ use wayland_protocols::{
     },
 };
 
+use crate::parts::{self, Part};
+
 pub use dwerg_protocol::client::{
     dwerg_desktop_v1::Event as DesktopEvent,
     dwerg_drag_v1::Event as DragEvent,
@@ -98,6 +100,8 @@ pub enum SurfaceEvent {
     Arrived(u32),
     /// Where it came to rest among the outputs.
     Position(i32, i32),
+    /// Whether it can be seen, which it can not behind the lock or on a display that is off.
+    Seen(bool),
 }
 
 /// A window with a role. A clone is the same surface, and the window lives until it is removed or its output is gone.
@@ -137,6 +141,11 @@ impl Surface {
         self.role.close();
     }
 
+    /// Closes a dialog that the user has not answered, who may still be writing in it.
+    pub fn withdraw(&self) {
+        self.role.withdraw();
+    }
+
     /// Says that the picture GPUI draws next has everything that was known before an [`SurfaceEvent::Update`].
     pub fn ready(&self, serial: u32) {
         self.role.ready(serial);
@@ -155,6 +164,13 @@ impl Surface {
             known.skips = skips;
         }
         self.role.set_size(0, whole(size(px(0.), height)).1);
+        self.surface.commit();
+        wayland_flush(&self.role);
+    }
+
+    /// Has it shown in these pieces from now on, without a frame of GPUI.
+    pub fn show_parts(&self, parts: &[Part]) {
+        parts::set(&self.role, parts);
         self.surface.commit();
         wayland_flush(&self.role);
     }
@@ -656,7 +672,7 @@ fn translate(event: dwerg_surface_v1::Event, window: &SurfaceRoleEvents) -> Opti
         Event::Visibility { visibility } => {
             let shown = visibility == WEnum::Value(Visibility::Shown);
             window.visibility(if shown { WindowVisibility::Visible } else { WindowVisibility::Hidden });
-            None
+            Some(SurfaceEvent::Seen(shown))
         }
         Event::Finished => {
             window.closed();
