@@ -5,6 +5,8 @@ use super::*;
 const ENTER: u32 = 28;
 const F: u32 = 33;
 const UP: u32 = 103;
+/// How high the desktop's title bar is.
+const BAR: f64 = 46.;
 
 struct Opened {
     desk: Desk,
@@ -43,10 +45,10 @@ impl Opened {
         self.desk.report().places.iter().find(|(id, _)| *id == self.window).unwrap().1
     }
 
-    /// Goes to a place in the window.
+    /// Goes to a place in the window, below its title bar.
     fn point(&self, (x, y): (f64, f64)) {
         let [left, top, ..] = self.place();
-        point(&self.desk, (left + x, top + y));
+        point(&self.desk, (left + x, top + BAR + y));
         pause(100);
     }
 
@@ -229,7 +231,7 @@ fn plays(name: &str, command: &str) {
     let it = opened_on(&["1280x800", "1920x1200*2"], &["sh", "-c", &format!("{command} full")]);
     it.says("log", "draws 1280x800");
     let drawn = || std::fs::read_to_string(it.app.home.path().join("log")).unwrap_or_default();
-    is_sharp(&still(&it.desk));
+    is_sharp(&it.desk, 1, name);
     assert!(!drawn().contains("draws 2560x1600"), "{}", drawn());
     drop(it);
     // And in a window on the larger scale, which goes to the other one.
@@ -239,20 +241,20 @@ fn plays(name: &str, command: &str) {
     let before = it.place();
     key(&it.desk, &[F]);
     it.says("log", "draws 1280x800");
-    pause(500);
-    let picture = it.desk.capture(2);
-    keep(&picture, name);
-    is_sharp(&picture);
+    is_sharp(&it.desk, 2, name);
     key(&it.desk, &[F]);
     until("it is back", || (it.place() == before).then_some(()));
 }
 
-/// Black and white, and nothing between them.
-fn is_sharp(image: &Image) {
-    let grey = image.pixels.chunks(4).filter(|pixel| !matches!(pixel[..3], [0, 0, 0] | [255, 255, 255])).count();
-    let white = image.pixels.chunks(4).filter(|pixel| pixel[..3] == [255, 255, 255]).count();
-    let all = (image.width * image.height) as usize;
-    assert!(grey == 0 && white * 2 == all, "{grey} grey and {white} white of {all}");
+/// Waits until an output is black and white with nothing between them.
+fn is_sharp(desk: &Desk, output: u32, name: &str) {
+    until("it is sharp", || {
+        let image = desk.capture(output);
+        keep(&image, name);
+        let count = |color: [u8; 3]| image.pixels.chunks(4).filter(|pixel| pixel[..3] == color).count();
+        let half = (image.width * image.height / 2) as usize;
+        ([count([0; 3]), count([255; 3])] == [half; 2]).then_some(())
+    });
 }
 
 #[test]

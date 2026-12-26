@@ -21,8 +21,7 @@ const STOPPED: Duration = Duration::from_millis(250);
 /// How long it can for one answer of any other. An end costs the user every X11 app, and at a load of 65 the desk tests
 /// waited 0.9 s for an Xwayland in order.
 const MOST: Duration = Duration::from_secs(2);
-/// How long it can for all answers together. A client that takes the X server for itself again and again has each of them
-/// come late.
+/// How long it can for all answers together. A client that gives the X server much to do has each of them come late.
 const LONGEST: Duration = Duration::from_secs(5);
 /// Between two looks at it from then on.
 const AGAIN: Timespec = Timespec { tv_sec: 0, tv_nsec: 50_000_000 };

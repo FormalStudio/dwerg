@@ -111,14 +111,24 @@ fn differs(image: &Image, size: (u32, u32), wanted: impl Fn(u32, u32) -> [f64; 3
     by.fold(0., f64::max)
 }
 
-/// On the larger scale the picture is what the app drew, and on the smaller one that is shrunk once.
 #[test]
 fn a_picture_is_the_apps_own_on_one_display_and_shrunk_once_on_the_other() {
-    let desk = Desk::start(&TWICE);
-    let app = x11_app(&desk);
+    own_and_shrunk(&Desk::start(&TWICE));
+}
+
+#[test]
+fn a_picture_that_the_gpu_of_the_smaller_display_cannot_read_is_shrunk_there_too() {
+    let desk = Desk::start(&[TWICE[0], "640x480+gpu=1"]);
+    desk.control(&Command::Unread(1));
+    own_and_shrunk(&desk);
+}
+
+/// On the larger scale the picture is what the app drew, and on the smaller one that is shrunk once.
+fn own_and_shrunk(desk: &Desk) {
+    let app = x11_app(desk);
     let window = app.window("it", (0, 0, 200, 120), BLUE);
     app.configure(window, &at(100, 100));
-    open(&desk, &app, window, "it");
+    open(desk, &app, window, "it");
     draws_pattern(&app, window, (200, 120));
     desk.advance(ms(100));
     // Its corners are round.

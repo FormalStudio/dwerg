@@ -167,16 +167,20 @@ fn an_xwayland_that_does_not_answer_costs_the_x11_apps_only() {
     });
 }
 
-/// The X server answers nobody else then.
+/// Xwayland lets nobody but the window manager have the X server for itself.
 #[test]
-fn an_app_that_keeps_the_x_server_for_itself_costs_the_x11_apps_only() {
-    costs_only_x11(3.5, |desk, app, _| {
-        app.connection.grab_server().unwrap();
-        let window = app.window("grabs", (0, 0, 100, 100), RED);
-        app.connection.map_window(window).unwrap();
-        app.connection.flush().unwrap();
-        desk.until("it is ended", |report| report.windows.len() == 1);
-    });
+fn an_app_that_wants_the_x_server_for_itself_stops_nobody() {
+    let desk = Desk::start(&["800x600"]);
+    let app = with_a_window(&desk);
+    let before = xwayland(&desk);
+    app.connection.grab_server().unwrap();
+    app.sync();
+    let other = x11_app(&desk);
+    let window = other.window("other", (0, 0, 100, 100), RED);
+    other.configure(window, &at(20, 200));
+    open(&desk, &other, window, "other");
+    assert_eq!(seen(&desk, RED), Some([20., 200., 100., 100.]));
+    assert_eq!(xwayland(&desk), before);
 }
 
 /// The desktop asks nothing of it, so nobody waits.

@@ -453,7 +453,8 @@ impl XwmHandler for State {
         };
         let covered = self.x11.screens.covered_by(rect).filter(|_| window.is_decorated());
         let covers = self.x11_window(&window).is_some_and(|known| known.covers);
-        let laid = self.desktop.layout().window(id).map(|window| (window.standing.takes_focus(), window.state.fullscreen));
+        let laid =
+            self.desktop.layout().window(id).map(|window| (window.standing.takes_focus(), window.state.fullscreen));
         if covers && covered.is_none() {
             // It was fullscreen for its size alone.
             if let Some(known) = self.x11_window(&window) {

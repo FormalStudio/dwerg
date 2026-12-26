@@ -79,7 +79,8 @@ impl Xdg {
     ) -> Option<WindowId> {
         set_of_x11(&surface, of);
         let (state, barred) = (said.state, said.barred);
-        let id = self.add(Toplevel::X11(X11Window { surface, number, said, turns: None, given: None, next: None }), state)?;
+        let id =
+            self.add(Toplevel::X11(X11Window { surface, number, said, turns: None, given: None, next: None }), state)?;
         self.windows.entry(id).and_modify(|entry| entry.wants_bar = barred);
         Some(id)
     }
@@ -213,6 +214,9 @@ mod tests {
     fn a_picture_that_is_a_pixel_off_is_the_one_before_and_that_of_a_game_is_not() {
         let is = |more, size| Given { size: (640, 480), more }.is(size);
         assert_eq!([(640, 480), (641, 480), (639, 480)].map(|size| is(0, size)), [true, false, false]);
-        assert_eq!([(640, 480), (641, 481), (639, 480), (642, 480)].map(|size| is(1, size)), [true, true, false, false]);
+        assert_eq!(
+            [(640, 480), (641, 481), (639, 480), (642, 480)].map(|size| is(1, size)),
+            [true, true, false, false]
+        );
     }
 }
