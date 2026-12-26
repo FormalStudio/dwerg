@@ -1086,3 +1086,119 @@ fn the_item_comes_whenever_the_player_is_heard_of() {
         desk.until("the item is drawn", |report| items(report).iter().filter(is_there).count() == 3);
     }
 }
+
+/// Processor time of each thread, by the thread's name, in ms.
+fn processor(process: u32) -> BTreeMap<String, u64> {
+    let mut all = BTreeMap::new();
+    for task in std::fs::read_dir(format!("/proc/{process}/task")).unwrap().flatten() {
+        let Ok(stat) = std::fs::read_to_string(task.path().join("schedstat")) else { continue };
+        let name = std::fs::read_to_string(task.path().join("comm")).unwrap_or_default();
+        let name = name.trim().trim_end_matches(|c: char| c.is_ascii_digit() || c == '-').to_owned();
+        *all.entry(name).or_insert(0) += stat.split(' ').next().unwrap().parse::<u64>().unwrap() / 1000;
+    }
+    all
+}
+
+#[test]
+fn zz_measure() {
+    let bus = Bus::start();
+    let folder = bus.folder.path().join("dwerg/covers");
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::copy("/src/target/tmp/v.mp4", folder.join(FILM_NAME)).unwrap();
+    let with = Track { title: "Night Ferry", album: "Harbour Lights", ..PLAYING };
+    let without = Track { album: "", ..with };
+    let (player, _hears) = block_on(bus.play("music", with));
+    unsafe {
+        std::env::set_var("DBUS_SESSION_BUS_ADDRESS", &bus.address);
+        std::env::set_var("XDG_CACHE_HOME", bus.folder.path());
+        std::env::set_var(listening::PORTS.0, listening::PORTS.1);
+    }
+    let costs::Real { desk, shell, folder: _folder } = costs::start(&[]);
+    let _server = listening::serve(desk.dir());
+    let _app = listening::play(desk.dir(), "music", &["100", "400", "1200", "5000"]);
+    listening::until("it listens", || listening::node(desk.dir(), EAR).is_some());
+    listening::link(desk.dir(), "music", &format!("{EAR}:input_MONO"));
+    let first = cover_commits(&desk);
+    desk.until("the cover moves", |_| cover_commits(&desk) > first + 30);
+    for round in 0..3 {
+        for (what, track) in [("cover", with), ("no cover", without), ("paused", Track { status: "Paused", ..with })] {
+            block_on(change(&player, track));
+            std::thread::sleep(Duration::from_secs(4));
+            let commits = cover_commits(&desk);
+            let before = [shell, desk.pid()].map(processor);
+            std::thread::sleep(Duration::from_secs(6));
+            let after = [shell, desk.pid()].map(processor);
+            println!("round {round} {what}: {} covers a second", (cover_commits(&desk) - commits) as f64 / 6.);
+            for (who, (before, after)) in ["shell", "compositor"].iter().zip(before.iter().zip(&after)) {
+                let used: Vec<_> = after
+                    .iter()
+                    .map(|(name, time)| (name, (time - before.get(name).unwrap_or(&0)) as f64 / 6000.))
+                    .filter(|(_, time)| *time > 0.05)
+                    .collect();
+                let own: f64 = used.iter().filter(|(name, _)| !name.contains("llvmpipe")).map(|(_, time)| time).sum();
+                println!("  {who}: {own:.1} ms/s without the drawing threads, {used:.1?}");
+            }
+        }
+    }
+}
+
+/// Where each thread of a process is.
+fn threads(process: u32) -> String {
+    let mut all = String::new();
+    for task in std::fs::read_dir(format!("/proc/{process}/task")).unwrap().flatten() {
+        let read = |name| std::fs::read_to_string(task.path().join(name)).unwrap_or_default().trim().to_owned();
+        let stat = read("stat");
+        let state = stat.rsplit(')').next().unwrap_or_default().trim().chars().next();
+        all += &format!("    {} {state:?} {} {}\n", read("comm"), read("wchan"), read("syscall"));
+    }
+    all
+}
+
+#[test]
+fn zz_starts() {
+    let bus = Bus::start();
+    keep_film(&bus.folder.path().join("dwerg/covers"));
+    let track = Track { title: "Night Ferry", album: "Harbour Lights", ..PLAYING };
+    let (_player, _hears) = block_on(bus.play("music", track));
+    unsafe {
+        std::env::set_var("DBUS_SESSION_BUS_ADDRESS", &bus.address);
+        std::env::set_var("XDG_CACHE_HOME", bus.folder.path());
+    }
+    let begin = std::time::Instant::now();
+    let bad = std::sync::atomic::AtomicUsize::new(0);
+    let starts = std::sync::atomic::AtomicUsize::new(0);
+    std::thread::scope(|scope| {
+        for _ in 0..8 {
+            scope.spawn(|| {
+                while begin.elapsed() < Duration::from_secs(60) {
+                    let costs::Real { desk, shell, folder: _folder } = costs::start(&[]);
+                    starts.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    let from = std::time::Instant::now();
+                    let is_right = || {
+                        let report = desk.report();
+                        let of = |name: &str| report.surfaces.iter().find(|s| s.name == name && s.commits > 0).cloned();
+                        of("now-playing-spectrum").is_some_and(|bars| bars.picture.is_some_and(|(wide, _)| wide == 22))
+                    };
+                    while !is_right() && from.elapsed() < Duration::from_secs(8) {
+                        std::thread::sleep(Duration::from_millis(50));
+                    }
+                    if !is_right() {
+                        bad.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                        let report = desk.report();
+                        let surfaces: Vec<_> = report.surfaces.iter().map(|s| (&s.name, s.role, s.picture, s.commits)).collect();
+                        println!("BAD {surfaces:?}\n{}", threads(shell));
+                        std::thread::sleep(Duration::from_secs(2));
+                        println!("two seconds later\n{}", threads(shell));
+                        let stacks = std::process::Command::new("sh")
+                            .arg("-c")
+                            .arg(format!("gdb -p {shell} -batch -ex 'thread apply all bt 30' 2>&1 | head -200"))
+                            .output();
+                        println!("{}", stacks.map(|out| String::from_utf8_lossy(&out.stdout).into_owned()).unwrap_or_default());
+                    }
+                }
+            });
+        }
+    });
+    // It fails always, so that all of this is printed.
+    panic!("{} of {} starts were bad", bad.into_inner(), starts.into_inner());
+}
