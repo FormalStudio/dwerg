@@ -256,7 +256,11 @@ impl State {
         if are_dark {
             let since = *self.idle.all_dark.get_or_insert(due.now);
             // With no delay it comes before the displays go off, so that nothing else is on them when they are on again.
-            if lock.on_screen_off && !self.is_locked() && (lock.delay == 0 || due.is(Some(since), lock.delay)) {
+            // While the session ends it is behind the lock's picture only, and stays locked after a refusal when this is told.
+            if lock.on_screen_off
+                && (!self.is_locked() || self.is_ending())
+                && (lock.delay == 0 || due.is(Some(since), lock.delay))
+            {
                 self.lock();
             }
             self.power_new(false);

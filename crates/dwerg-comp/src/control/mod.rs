@@ -121,6 +121,8 @@ pub enum Command {
     AskLock,
     /// Hear that the machine is about to sleep, or that it is awake.
     Sleeps(bool),
+    /// Hear that logind lets nobody end the session.
+    EndRefused,
     /// Close or open the lid.
     Lid(bool),
     /// The session begins with the lid closed or open.
@@ -822,6 +824,7 @@ impl State {
             Command::Rest { fingers, lifted: false } => self.hands_did(HandEvent::HoldBegun(fingers)),
             Command::ShowPointer => self.show_cursor(true),
             Command::AskLock => self.lock(),
+            Command::EndRefused => self.end_refused(),
             Command::Lid(closed) => self.lid_moved(closed),
             Command::LidBegan(closed) => self.lid_began(closed),
             Command::Sleeps(true) => self.goes_to_sleep(0),

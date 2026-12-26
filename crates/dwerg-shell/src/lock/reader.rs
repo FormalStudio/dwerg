@@ -52,7 +52,8 @@ impl Reading {
     }
 
     /// `pam_fprintd` warns of a finger that was wrong and asks for the next one after it. It also warns before it gives up,
-    /// with the reason. Where it had asked for a finger, that is its answer to the one that was too many.
+    /// with the reason. Where it had asked for a finger, that is its answer to the one that was too many, and one
+    /// that wants the password after a long time sounds the same.
     pub(super) fn hears(&mut self, said: &Said) {
         match said {
             Said::Tells(text) => {
