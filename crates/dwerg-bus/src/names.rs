@@ -1,10 +1,11 @@
 //! The names by which programs ask that the displays stay on or the machine awake: `org.freedesktop.ScreenSaver` and the
-//! four calls of `org.gnome.SessionManager`. What a program asked for goes when its connection does.
+//! four calls of `org.gnome.SessionManager`. What a program asked for goes when its connection does. By
+//! `org.gnome.ScreenSaver` they lock the session and hear of the lock.
 
 use std::{
     collections::HashMap,
     sync::{Arc, Mutex, MutexGuard, PoisonError},
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use async_io::{Async, Timer};
@@ -21,10 +22,11 @@ use zbus::{
     interface,
     message::Header,
     names::{BusName, UniqueName},
+    object_server::SignalEmitter,
     zvariant::OwnedObjectPath,
 };
 
-use crate::{first, wake, woken};
+use crate::{Facts, first, wake, woken};
 
 /// How much one program can ask for at a time, and how many programs.
 const MOST: usize = 64;
@@ -38,6 +40,8 @@ const SUSPEND: u32 = 4;
 const IDLE: u32 = 8;
 
 const MANAGER: &str = "/org/gnome/SessionManager";
+const LOCK: &str = "/org/gnome/ScreenSaver";
+const LOCK_NAME: &str = "org.gnome.ScreenSaver";
 
 struct Hold {
     cookie: u32,
@@ -184,10 +188,81 @@ impl SessionManager {
     }
 }
 
+/// The lock, for everybody on the bus. Nobody ends it here.
+///
+/// GNOME's own service for this name ends at once without GNOME's shell, often before it has the name. dbus-broker then waits
+/// for it as long as the bus is there, and so does whoever asks in the user's next session.
+struct Lock {
+    facts: Arc<Facts>,
+    teller: Teller,
+}
+
+impl Lock {
+    fn since(&self) -> Option<Instant> {
+        *self.facts.since.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+#[interface(name = "org.gnome.ScreenSaver")]
+impl Lock {
+    fn lock(&self) {
+        self.teller.tell(News::Lock);
+    }
+
+    /// Only the user ends it, at the lock itself.
+    fn set_active(&self, value: bool) {
+        if value {
+            self.lock();
+        }
+    }
+
+    fn get_active(&self) -> bool {
+        self.since().is_some()
+    }
+
+    /// In seconds.
+    fn get_active_time(&self) -> u32 {
+        self.since().map_or(0, |since| since.elapsed().as_secs().try_into().unwrap_or(u32::MAX))
+    }
+
+    #[zbus(signal)]
+    async fn active_changed(emitter: &SignalEmitter<'_>, new_value: bool) -> zbus::Result<()>;
+
+    #[zbus(signal)]
+    async fn wake_up_screen(emitter: &SignalEmitter<'_>) -> zbus::Result<()>;
+}
+
+/// Without a flag that lets others replace this one, or any program could answer for the lock.
+async fn take(bus: &Connection, name: &str, flags: &[RequestNameFlags]) -> zbus::Result<()> {
+    match bus.request_name_with_flags(name, flags.iter().copied().collect()).await {
+        Ok(RequestNameReply::PrimaryOwner | RequestNameReply::AlreadyOwner) => Ok(()),
+        Ok(_) | Err(zbus::Error::NameTaken) => {
+            tracing::warn!("another program has {name}, so nobody can ask us by it");
+            Ok(())
+        }
+        Err(error) => Err(error),
+    }
+}
+
+/// Whether the lock's name is free, or with the login's process, which has it again when this one ends. The user can have
+/// GNOME on another terminal, whose service would let anybody replace it.
+async fn is_ours_to_take(names: &DBusProxy<'_>) -> zbus::Result<bool> {
+    let owner = async |name: &str| match names.get_name_owner(name.try_into()?).await {
+        Ok(owner) => Ok(Some(owner)),
+        Err(fdo::Error::NameHasNoOwner(_)) => Ok(None),
+        Err(error) => Err(zbus::Error::from(error)),
+    };
+    Ok(match owner(LOCK_NAME).await? {
+        Some(has) => owner("org.dwerg.Login").await? == Some(has),
+        None => owner("org.gnome.Shell").await?.is_none(),
+    })
+}
+
 /// Answers to the names until the bus ends, or without an error until the compositor has gone.
 pub async fn serve(
     bus: &Connection,
     changed: Async<OwnedFd>,
+    facts: &Arc<Facts>,
     teller: &Teller,
     works: impl FnOnce(),
 ) -> zbus::Result<()> {
@@ -200,14 +275,15 @@ pub async fn serve(
     server.at("/org/freedesktop/ScreenSaver", ScreenSaver(list.clone())).await?;
     server.at("/ScreenSaver", ScreenSaver(list.clone())).await?;
     server.at(MANAGER, SessionManager(list.clone())).await?;
+    server.at(LOCK, Lock { facts: facts.clone(), teller: teller.clone() }).await?;
+    let alone = RequestNameFlags::DoNotQueue;
+    if is_ours_to_take(&names).await? {
+        take(bus, LOCK_NAME, &[alone, RequestNameFlags::ReplaceExisting]).await?;
+    } else {
+        tracing::warn!("another desktop has {LOCK_NAME}, so programs ask that one for the lock");
+    }
     for name in ["org.freedesktop.ScreenSaver", "org.gnome.SessionManager"] {
-        match bus.request_name_with_flags(name, RequestNameFlags::DoNotQueue.into()).await {
-            Ok(RequestNameReply::PrimaryOwner | RequestNameReply::AlreadyOwner) => {}
-            Ok(_) | Err(zbus::Error::NameTaken) => {
-                tracing::warn!("another program has {name}, so nobody can ask us by it");
-            }
-            Err(error) => return Err(error),
-        }
+        take(bus, name, &[alone]).await?;
     }
     works();
     let leaves = async {
@@ -233,5 +309,22 @@ pub async fn serve(
             Timer::after(REST).await;
         }
     };
-    first(leaves, tells).await
+    let lock = server.interface::<_, Lock>(LOCK).await?;
+    let locks = async {
+        let mut told = lock.get().await.get_active();
+        loop {
+            woken(&facts.lock_changed).await?;
+            let active = lock.get().await.get_active();
+            if std::mem::replace(&mut told, active) != active {
+                Lock::active_changed(lock.signal_emitter(), active).await?;
+            }
+        }
+    };
+    let wakes = async {
+        loop {
+            woken(&facts.lit).await?;
+            Lock::wake_up_screen(lock.signal_emitter()).await?;
+        }
+    };
+    first(first(leaves, tells), first(locks, wakes)).await
 }

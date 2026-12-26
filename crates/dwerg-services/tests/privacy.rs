@@ -8,11 +8,11 @@ use std::{cell::RefCell, path::Path, time::Duration};
 
 use async_io::{Timer, block_on};
 use dwerg_services::{
-    audio::{Audio, Sound, socket},
+    audio::{Audio, Command, Sound, socket},
     privacy::follow_location,
 };
 use futures_lite::future::or;
-use listening::{MICROPHONE, film, record, serve};
+use listening::{MICROPHONE, film, play, record, serve};
 use players::Bus;
 use zbus::{connection::Builder, interface};
 
@@ -67,6 +67,41 @@ fn a_microphone_and_a_camera_are_in_use_from_the_first_app_to_the_last() {
         drop(films);
         until("it has let go of it", || used() == (false, false)).await;
     });
+}
+
+/// It asks each new stream for its volume, and PipeWire answers with an error when the stream went before it was asked.
+#[test]
+fn a_stream_that_goes_while_it_is_asked_something_takes_nothing_else_with_it() {
+    let folder = tempfile::tempdir().unwrap();
+    let folder = folder.path();
+    set("XDG_RUNTIME_DIR", folder);
+    let server = serve(folder);
+    let (sound, audio) = (RefCell::new(Sound::default()), Audio::default());
+    let socket = socket(|name| (name == "XDG_RUNTIME_DIR").then(|| folder.into())).unwrap();
+    let follow = async {
+        let Err(error) = audio.follow(&socket, |event| sound.borrow_mut().hear(event)).await;
+        panic!("{error}");
+    };
+    let test = async {
+        let _call = record(folder, "call", MICROPHONE, "");
+        let song = play(folder, "song", &["200"]);
+        let stream = || sound.borrow().streams().find(|(_, is_heard)| *is_heard).map(|(node, _)| node.id);
+        let records = || sound.borrow().microphones().is_some();
+        until("both are there", || stream().is_some() && records()).await;
+        let node = stream().unwrap();
+        server.signal("STOP");
+        drop(song);
+        audio.send(Command::SetMuted { node, muted: true });
+        Timer::after(Duration::from_millis(100)).await;
+        server.signal("CONT");
+        until("the song went", || stream().is_none()).await;
+        // Without the connection it knows of nothing for a second.
+        for _ in 0..25 {
+            assert!(records(), "the call goes on");
+            Timer::after(Duration::from_millis(20)).await;
+        }
+    };
+    block_on(or(follow, test));
 }
 
 struct Manager(bool);

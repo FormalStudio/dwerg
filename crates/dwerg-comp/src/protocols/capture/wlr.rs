@@ -95,7 +95,7 @@ impl State {
         let frame = init.init(frame, Piece { manager: manager.clone(), output, shows, part, used });
         frame.buffer(Format::Xrgb8888, width, height, width * 4);
         if frame.version() >= zwlr_screencopy_frame_v1::EVT_BUFFER_DONE_SINCE {
-            let into = self.captured_into(Of::Output(output));
+            let into = self.captured_into(Of::Output(output), None);
             if into.is_some_and(|(_, formats)| formats.iter().any(|(code, _)| *code == Fourcc::Xrgb8888)) {
                 frame.linux_dmabuf(Fourcc::Xrgb8888 as u32, width, height);
             }
@@ -195,7 +195,7 @@ impl Dispatch2<ZwlrScreencopyFrameV1, State> for Piece {
         };
         if !state.protocols.captures.streams.iter().any(is) {
             let Some(size) = state.captured_size(of).filter(|_| state.has_room()) else { return frame.failed() };
-            state.add_stream(of, self.shows, size, Owner::Manager(self.manager.clone()));
+            state.add_stream(of, self.shows, size, Owner::Manager(self.manager.clone()), None);
         }
         let (client, answer) = (client.id(), Answer::Wlr(Asked(frame.clone(), waits)));
         state.want(is, Wanted { client, answer, buffer, part: Some(self.part), old: None, waits });

@@ -39,6 +39,7 @@ compile_error!("test-control lets any client inject input, so no release build m
 mod accent;
 pub mod access;
 pub mod backend;
+mod bar;
 pub mod bus;
 #[cfg(feature = "test-control")]
 pub mod control;

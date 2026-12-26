@@ -191,6 +191,11 @@ An item is a name: `workspaces`, `live`, `clock`, `now-playing`, `tray`, `indica
 that are not named elsewhere, so a new plugin appears without a change here. An item in no list is hidden, with one exception: camera, microphone and
 screen sharing are shown while they are in use, whatever the lists say. Around a notch, `center` is divided over its two sides.
 
+With `bar.edge = "bottom"` what hangs from the bar opens upward, the dash is above it, and the bar is one piece on a display with a notch as well: the strip beside the
+notch stays free. A bar that hides takes no room from the windows and comes over them. With `"windows"` it is there until a window is where it would be, and with `"always"` only
+when it is called: by a pointer pushed against its edge, which a game in fullscreen does not hear of, and by the overview. It stays while the pointer is on it, while something hangs
+from it and while it has the keyboard. The signs of the camera and the microphone go with it.
+
 `tray` has the icons of apps in the order of their names, so that each login has them in the same places. Those over `bar.tray-max`, and those that would have no room beside the
 notch or the clock, are behind an arrow. An icon in one shade of grey takes the colour of the bar, and any other keeps its own. A click does what the app says, or opens its
 menu when the app knows no click; the right button and the menu key always open the menu. With `"off"`, or with `tray` in no list, apps are told that there is no place for icons,
@@ -472,6 +477,13 @@ it changes one. What a plugin set stays.
 control, with a line of one pixel between two rows that ends 16 before each side. The sidebar is 260 wide and has the search field in its header.
 
 **A window narrower than 740** shows one thing at a time: the list of pages with the search field over it, or a page with a way back and a search button in its header.
+
+**Appearance** begins with the two styles as pictures: a small window in that style, in the accent there is, over the wallpaper that the style has. They are drawn from the theme's colours and show no window that is open. The accents
+are discs, with the picture's, the theme's and any colour in a menu behind them. A wallpaper's row has the picture before its name.
+
+**A setting that needs more than a row** opens a page of its own, with a way back that keeps what was searched for. A wallpaper has a large preview there, and themes have a list with some of their icons or pointers; both change at once.
+A font is only looked at until "Select" is pressed, for every window would take each one on the way. The lists have what is installed, and what is set stays in them when it is not. A font keeps the parts that the page does not show, such as
+its variations, until another family is chosen.
 
 ### Plugins page
 
