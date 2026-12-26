@@ -749,6 +749,7 @@ section were measured on it ([gaming-x11.md](research/gaming-x11.md#two-gpus)), 
 4. **A texture belongs to a device,** and one renderer draws to it. A window on both screens has a texture on each, and so have the wallpaper, blur and previews.
 5. **A GPU is opened for an output or a game** and for nothing else. When the last output leaves it, its textures and its context go within a few seconds. **One that goes and comes back is opened again,** an external card or one whose driver was reset, as often as it does: with a new context, the test of the ways to copy, and its displays
    [lit like new ones](design/displays.md#two-graphics-cards). Nothing made on the old one is used again.
+   Which one is integrated is read from its place on the PCI bus. The graphics of an AMD processor are not on bus 0 and count as discrete, so there the one that the firmware chose comes first.
 6. The guess can be corrected per GPU, by PCI path, because card numbers and connector names change with the switch that moves the built-in panel (`[[gpu]]` in `settings.md`).
 
 **A buffer from the other GPU is copied once,** into a texture of the GPU that shows it: the damage only, and the copy waits on the fence of the GPU that drew it. Both drivers take each other's
