@@ -151,7 +151,7 @@ pub enum Done {
     },
     Opened(Result<Box<Opened>, (DeviceFd, BackendError)>),
     Closed {
-        fd: DeviceFd,
+        fd: Result<OwnedFd, DeviceFd>,
     },
     /// A frame of a display that stays was handed over by its `flip` thread.
     Flipped {

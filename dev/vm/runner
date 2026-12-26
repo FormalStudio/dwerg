@@ -1,0 +1,70 @@
+#!/bin/bash
+# The tests of dev/vm/run on this machine itself, which they take over: its terminals, logins and displays. For a runner of
+# GitHub's, which is thrown away afterwards.
+#
+#   dev/vm/runner            all but the ones that are left out below
+#   dev/vm/runner name...    those whose names contain one of these, left out or not
+#
+# The programs are built in the image of dev/Dockerfile, and its files are the root directory of the tests and of the
+# compositor. The kernel, udev, logind and the systemd that starts the compositor are the runner's.
+set -euo pipefail
+cd "$(dirname "$0")/../.."
+[ "${GITHUB_ACTIONS-}" = true ] || { echo "this takes over the machine it runs on, use dev/vm/run" >&2; exit 1; }
+stop() { echo "::error::$1" >&2; exit 1; }
+
+features="--locked --package dwerg-tty --features test-control"
+dev/box cargo build $features --example dwerg-tty-desk
+dev/box cargo test $features --test vm --no-run --message-format json >"$RUNNER_TEMP/tests.json"
+tests=$(jq -r 'select(.executable and .target.name == "vm").executable' "$RUNNER_TEMP/tests.json")
+
+# It gives the main thread its priority, and the runner has none.
+sudo apt-get install --quiet --yes rtkit >/dev/null
+sudo modprobe vkms create_default_dev=0 ||
+    stop "the kernel $(uname -r) of this runner has no vkms, so no test of the displays has run"
+mountpoint -q /sys/kernel/config || sudo mount -t configfs none /sys/kernel/config
+[ -d /sys/kernel/config/vkms ] || stop "vkms of the kernel $(uname -r) has no configfs, so no test of the displays has run"
+
+root=/opt/dwerg
+sudo mkdir -p $root
+container=$(docker create "dwerg-ci:$(sha256sum dev/Dockerfile | cut -c1-16)" true)
+docker export "$container" | sudo tar -x -C $root
+docker rm "$container" >/dev/null
+sudo useradd --create-home lab
+getent passwd lab | sudo tee -a $root/etc/passwd >/dev/null
+getent group lab | sudo tee -a $root/etc/group >/dev/null
+sudo cp /etc/machine-id $root/etc/
+sudo mkdir -p $root/src $root/var/log/journal
+for folder in /dev /proc /run /sys /tmp /home /var/log/journal; do sudo mount --rbind $folder $root$folder; done
+sudo mount --bind . $root/src
+sudo tee $root/usr/local/bin/systemd-run >/dev/null <<S
+#!/bin/sh
+exec /usr/bin/systemd-run -p RootDirectory=$root -p MountAPIVFS=yes -p "BindPaths=/run /tmp /home $PWD:/src" "\$@"
+S
+sudo chmod +x $root/usr/local/bin/systemd-run
+
+in_root() {
+    # systemctl does nothing in a chroot unless it is told that this one is meant.
+    sudo chroot $root env -C /src PATH=/usr/local/bin:/usr/bin SYSTEMD_IGNORE_CHROOT=1 \
+        DWERG_TTY_DESK=/src/target/debug/examples/dwerg-tty-desk "$tests" --ignored "$@"
+}
+
+# Those run in dev/vm/run alone.
+left_out=(
+    # A runner that sleeps is a runner that is lost, and the one for x86-64 cannot.
+    sleep::
+    away::the_displays_are_lit_after_a_sleep
+    # It measures time: 2 of 100 refreshes may be missed at 144 Hz, and with the four processors of a runner it is 2 to 4.
+    session::two_displays_keep_their_rates_together
+    # It measures time too: 3 of 30 changes may be late, and there it is 4 to 6.
+    driver::what_is_drawn_after_the_pointer_alone_is_in_time
+)
+skips=()
+if [ $# = 0 ]; then
+    names=$(in_root --list)
+    for name in "${left_out[@]}"; do
+        grep -q "^$name" <<<"$names" || stop "no test is called $name any more, see dev/vm/runner"
+        skips+=(--skip "$name")
+    done
+fi
+[ "$(in_root --list "${skips[@]}" "$@" | grep -c ': test$')" -gt 0 ] || stop "there is no such test, so none has run"
+in_root --test-threads 1 "${skips[@]}" "$@"

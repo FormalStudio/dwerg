@@ -4,8 +4,9 @@
 //! when nothing has been for a while. Each time it is a new [`DeviceId`], so that nothing made on the last one can be used.
 
 use std::{
+    os::fd::OwnedFd,
     path::{Path, PathBuf},
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use dwerg_comp::backend::BackendError;
@@ -208,6 +209,9 @@ fn rehearse(
     Ok(renderer.rehearse(&mut buffer.export()?)?)
 }
 
+/// How long a card that is closed waits for the other thread that draws with it.
+const PATIENCE: Duration = Duration::from_secs(2);
+
 /// What is left of a card that is closed.
 pub struct Closing {
     pub fd: DrmDeviceFd,
@@ -218,8 +222,9 @@ pub struct Closing {
 }
 
 impl Closing {
-    /// Lets go of everything, and gives the file back that the seat has opened.
-    pub fn finish(self) -> DeviceFd {
+    /// Lets go of everything, and gives the file back that the seat has opened, once the thread for large pictures has let go of
+    /// it too.
+    pub fn finish(self) -> Result<OwnedFd, DeviceFd> {
         let Self { fd, device, gbm, renderer } = self;
         drop(renderer.map(Moved::arrive));
         drop(gbm);
@@ -227,8 +232,15 @@ impl Closing {
         if let Some(mut device) = device {
             device.pause();
         }
-        let file = fd.device_fd();
+        let mut file = fd.device_fd();
         drop(fd);
-        file
+        let until = Instant::now() + PATIENCE;
+        loop {
+            match file.try_into() {
+                Err(still) if Instant::now() < until => file = still,
+                result => return result,
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
     }
 }

@@ -2,12 +2,14 @@
 
 use std::{
     fs,
+    os::fd::AsFd,
     path::PathBuf,
     time::{Duration, Instant},
 };
 
-use dwerg_comp::control::Command;
+use dwerg_comp::control::{Command, Level};
 use dwerg_test::{Client, budget};
+use wayland_client::protocol::wl_pointer;
 
 use crate::{
     hands::{leave_by_keys, plugged},
@@ -17,6 +19,7 @@ use crate::{
 };
 
 const GREEN: u32 = 0xff20_8040;
+const BLUE: u32 = 0xff20_4080;
 
 /// A card for the apps and another one, each with a display.
 fn cards() -> [Card; 2] {
@@ -101,6 +104,98 @@ fn a_window_is_seen_on_the_display_of_the_second_card() {
     seat.lit(2);
     let _app = fill_second(&seat);
     shows_window(&cards[1]);
+}
+
+/// Which columns of the desktop have a colour in a row that goes over both displays. The first card's is on the left.
+fn columns(cards: &[Card; 2], y: u32, color: u32) -> Option<Vec<u32>> {
+    let rows = [0, 1].map(|n| cards[n].open().row(0, y));
+    let [first, second] = [rows[0].as_ref()?, rows[1].as_ref()?];
+    let all = first.iter().chain(second).zip(0..);
+    Some(all.filter(|(seen, _)| **seen == color & 0xff_ffff).map(|(_, x)| x).collect())
+}
+
+/// Moves a window from the second display to the first and back, and looks whether all of it is there wherever it stops.
+fn goes_over_both(from_gpu: bool, is_read: bool) {
+    const LEFT: u32 = 0x110;
+    const SIZE: (i32, i32) = (600, 400);
+    let cards = cards();
+    let seat = start(&cards);
+    seat.lit(2);
+    if !is_read {
+        // The numbers are given in the order in which the cards were opened.
+        seat.act(&Command::Unread(gpus(&seat)[1]));
+    }
+    let mut app = seat.connect_as(Client::Sandboxed);
+    seat.act(&Command::Pointer { x: 1024. + 500., y: 700. });
+    let place = Some((1024. + 200., 200.));
+    seat.act(&Command::Wish { app: "app".into(), place, level: Level::Normal, listed: true, focus: true });
+    let window = app.window("app", SIZE, GREEN);
+    let device = cards[0].open();
+    let show = |app: &mut dwerg_test::ScriptedClient, color: u32| {
+        if from_gpu {
+            let (memory, stride) = device.picture(SIZE, color);
+            let buffer = app.gpu_buffer(memory.as_fd(), SIZE, stride);
+            window.surface.attach(Some(&buffer), 0, 0);
+            window.surface.damage_buffer(0, 0, i32::MAX, i32::MAX);
+            window.surface.commit();
+            app.sync();
+        } else {
+            app.commit(&window.surface, SIZE, color);
+        }
+    };
+    let whole = |at: u32, color: u32| {
+        // Its frame has a line of one pixel over each edge.
+        let right: Vec<_> = (at + 1..at + SIZE.0 as u32 - 1).collect();
+        let begin = Instant::now();
+        loop {
+            let seen = columns(&cards, 300, color);
+            if seen.as_ref() == Some(&right) {
+                break;
+            }
+            let ends = seen.map(|seen| (seen.first().copied(), seen.last().copied(), seen.len()));
+            assert!(begin.elapsed() < Duration::from_secs(10), "{color:x} is to begin at {at} and is at {ends:?}");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    };
+    show(&mut app, GREEN);
+    whole(1224, GREEN);
+    seat.act(&Command::Pointer { x: 1224. + 300., y: 500. });
+    seat.act(&Command::Button { code: LEFT, pressed: true });
+    app.sync();
+    let pressed = app.heard.pointer.iter().rev().find_map(|event| match event {
+        wl_pointer::Event::Button { serial, .. } => Some(*serial),
+        _ => None,
+    });
+    window.toplevel._move(&app.seat, pressed.expect("the window was not pressed"));
+    app.sync();
+    // Whole on one, over the border with most of it on either, and back.
+    for (n, at) in [1100, 1000, 724, 440, 300, 500, 900, 1023, 1024, 1300].into_iter().enumerate() {
+        let last = if n % 2 == 0 { GREEN } else { BLUE };
+        let next = if n % 2 == 0 { BLUE } else { GREEN };
+        seat.act(&Command::Pointer { x: f64::from(at) + 300., y: 500. });
+        whole(at, last);
+        show(&mut app, next);
+        whole(at, next);
+    }
+    seat.act(&Command::Button { code: LEFT, pressed: false });
+}
+
+#[test]
+#[ignore = "runs in the virtual machine, by dev/vm/run"]
+fn a_window_is_whole_while_it_goes_from_one_card_to_the_other() {
+    goes_over_both(false, true);
+}
+
+#[test]
+#[ignore = "runs in the virtual machine, by dev/vm/run"]
+fn a_window_drawn_by_one_card_is_whole_while_it_goes_to_the_other() {
+    goes_over_both(true, true);
+}
+
+#[test]
+#[ignore = "runs in the virtual machine, by dev/vm/run"]
+fn a_window_that_the_other_card_cannot_read_is_whole_while_it_goes_there() {
+    goes_over_both(true, false);
 }
 
 #[test]

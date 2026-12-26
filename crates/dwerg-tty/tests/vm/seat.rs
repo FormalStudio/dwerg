@@ -476,6 +476,8 @@ pub struct Commit {
 }
 
 impl Commit {
+    /// The kernel says when the picture is seen.
+    pub const EVENT: u32 = 0x1;
     /// Nothing is to be changed, only looked at.
     pub const TEST: u32 = 0x100;
     /// A mode may be set.
