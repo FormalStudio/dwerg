@@ -130,8 +130,6 @@ pub(super) fn open(
             cx.observe_in(&playing, window, |hint, _, window, cx| hint.follow(window, cx)).detach();
             cx.observe_in(&desktop, window, |hint, _, window, cx| hint.follow(window, cx)).detach();
             cx.observe_global_in::<Look>(window, |hint, window, cx| hint.follow(window, cx)).detach();
-            // A configure takes back what was asked for before it.
-            cx.observe_window_bounds(window, |hint, window, cx| hint.follow(window, cx)).detach();
         });
         view
     })?;
