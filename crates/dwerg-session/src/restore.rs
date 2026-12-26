@@ -36,7 +36,8 @@ const LOGIN: &str = "org.dwerg.Login";
 pub async fn keep_screen_saver(bus: &Connection) -> zbus::Result<()> {
     // Without it a call to the name is left without an answer.
     bus.object_server();
-    bus.request_name_with_flags(LOGIN, [].into_iter().collect()).await?;
+    let none: [RequestNameFlags; 0] = [];
+    bus.request_name_with_flags(LOGIN, none.into_iter().collect()).await?;
     if DBusProxy::new(bus).await?.name_has_owner("org.gnome.Shell".try_into()?).await? {
         return Ok(());
     }
