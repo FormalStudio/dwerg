@@ -10,7 +10,7 @@ use dwerg_ui::{
 };
 use nd_adwaita::Pointer;
 
-use crate::words;
+use crate::{surface::Surface, words};
 
 /// As wide as GNOME's log out dialog.
 pub const WIDTH: Pixels = px(400.);
@@ -52,15 +52,16 @@ pub fn card([title, name, text]: Texts, buttons: [Stateful<Div>; 2], style: &Sty
 /// focus, which it begins with: keys reach nothing in a window without one, and none of them may press a button that the
 /// user has not gone to.
 pub fn open(
+    surface: Surface,
     height: Pixels,
     all: &FocusHandle,
     window: &mut Window,
     cx: &mut App,
-    opens: impl FnOnce(&mut App) + 'static,
+    opens: impl FnOnce(Surface, &mut App) + 'static,
 ) {
-    crate::surface::fit(window, size(WIDTH, height));
+    surface.fit(window, size(WIDTH, height));
     all.focus(window, cx);
-    window.on_next_frame(move |_, cx| opens(cx));
+    window.on_next_frame(move |_, cx| opens(surface, cx));
 }
 
 /// As high as its texts need.

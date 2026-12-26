@@ -163,7 +163,9 @@ impl Hint {
             cx.notify();
         }
         let picture = shape.picture();
-        crate::surface::fit(window, picture);
+        if let Some(surface) = &self.surface {
+            surface.fit(window, picture);
+        }
         if self.is_out != is_out {
             self.is_out = is_out;
             // It goes in as far round as it is, and comes out at its start.

@@ -425,8 +425,8 @@ impl Sheet {
     fn fit(&self, window: &mut Window, cx: &App) {
         let style = Look::of(cx).desktop.on(window);
         let size = self.size(&style);
-        crate::surface::fit(window, size);
         if let Some(surface) = &self.surface {
+            surface.fit(window, size);
             surface.role().set_radius(style.em(RADIUS).into());
         }
     }

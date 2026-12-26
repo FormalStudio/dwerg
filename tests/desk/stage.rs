@@ -329,9 +329,9 @@ impl Stage {
         self.settle();
         let before = requests();
         // Changing colours asks the shell to measure again without moving anything.
-        let (from, to) = if self.settings().contains("dark") { ("dark", "light") } else { ("light", "dark") };
-        self.edit_settings(from, to);
-        self.settle();
+        let settings = self.settings();
+        let (from, to) = if settings.contains("dark") { ("dark", "light") } else { ("light", "dark") };
+        self.follow(&settings.replace(from, to));
         assert_eq!(before, requests(), "{shown:?}");
     }
 }

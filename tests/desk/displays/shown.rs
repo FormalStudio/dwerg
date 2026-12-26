@@ -77,7 +77,24 @@ fn a_click_on_a_way_chooses_it() {
 
 #[test]
 fn fractional_display_choices_keep_their_size() {
-    let stage = Scene { outputs: &["1920x1200*1.5", "960x640"], ..Scene::default() }.open();
-    hold(&stage);
-    stage.sized(&[(dwerg_test::Role::Switcher, "displays")]);
+    for first in ["1920x1200*1.5", "960x720*1.5"] {
+        let stage = Scene { outputs: &[first, "960x640"], ..Scene::default() }.open();
+        hold(&stage);
+        stage.sized(&[(dwerg_test::Role::Switcher, "displays")]);
+    }
+}
+
+#[test]
+fn the_last_size_wins_even_before_the_first_answer() {
+    let picture = |environment: &[&str]| {
+        let stage = held(Scene { environment, ..Scene::default() });
+        let report = stage.desk.report();
+        let row = report.surfaces.iter().find(|s| s.name == "displays").unwrap();
+        assert!(row.open);
+        (row.picture.unwrap(), row.size_requests)
+    };
+    let (usual, _) = picture(&[]);
+    let (back, requests) = picture(&["STAGE_RESIZE_TWICE=1"]);
+    assert_eq!(usual, back);
+    assert_eq!(requests, 3);
 }

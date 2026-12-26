@@ -131,7 +131,7 @@ impl Previews {
                     let style = Look::of(cx).overview.on(window);
                     previews.sheet(&previews.windows, &style, window).0.size()
                 })?;
-                crate::surface::fit(window, wanted);
+                surface.fit(window, wanted);
                 anyhow::Ok(())
             });
             if let Err(error) = done.and_then(|done| done) {

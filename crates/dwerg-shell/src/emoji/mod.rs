@@ -194,7 +194,7 @@ impl Picker {
         cx.defer(move |cx| {
             let wanted = Measures::of(&Look::of(cx).desktop).size;
             let done = surface.window().update(cx, |_, window, _| {
-                crate::surface::fit(window, wanted);
+                surface.fit(window, wanted);
             });
             if let Err(error) = done {
                 tracing::debug!("the emoji picker is gone: {error}");

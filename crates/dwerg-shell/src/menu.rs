@@ -201,7 +201,8 @@ pub fn open(
         offset: point(px(0.), SHADOW - GAP),
         grab: true,
     });
-    let options = WindowOptions { focus: true, ..surface::window(kind, with_margin(sheet.size, SHADOW)) };
+    let options =
+        WindowOptions { focus: true, ..surface::window(kind, surface::viewport(with_margin(sheet.size, SHADOW))) };
     cx.open_window(options, |window, cx| {
         let close: Close = Rc::new(|window, _| window.remove_window());
         cx.new(|cx| Menu::new(sheet, name, SHADOW, close, by_key, window, cx))
@@ -298,22 +299,28 @@ impl Menu {
         let there = self.at.filter(|at| sheet.lines.get(*at).is_some_and(can_be_chosen));
         let stays = there.filter(|at| same(&sheet.lines[*at]));
         let at = stays.or_else(|| sheet.lines.iter().position(same)).or(there);
+        let before = self.size;
         Sheet { lines: self.lines, room: self.room, of: self.of, size: self.size, style: self.style } = sheet;
         self.focus = self.lines.iter().map(|_| cx.focus_handle()).collect();
         self.go(at, window, cx);
-        self.resize(window, cx);
+        self.resize(before, window, cx);
     }
 
     /// Becomes one of the shell's new look.
     fn follow(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let before = self.size;
         self.style = (self.of)(Look::of(cx)).on(window);
         self.size = measure(&self.lines, (self.room)(&self.style), &self.style, window);
-        self.resize(window, cx);
+        self.resize(before, window, cx);
     }
 
-    fn resize(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn resize(&mut self, before: Size<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
         self.jumps = true;
-        crate::surface::fit(window, with_margin(self.size, self.margin));
+        // An anchored menu uses an XDG positioner instead of a shell role.
+        let room = |size| surface::viewport(with_margin(size, self.margin));
+        if room(before) != room(self.size) {
+            window.resize(room(self.size));
+        }
         self.reveal();
         cx.notify();
     }

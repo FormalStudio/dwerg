@@ -367,7 +367,7 @@ impl Banner {
                 let kept = banner.read_with(cx, |banner, _| banner.kept.clone())?;
                 let wanted = kept.map(|kept| Shape::new(&kept, &style, window).size());
                 if let Some(wanted) = wanted {
-                    crate::surface::fit(window, wanted);
+                    surface.fit(window, wanted);
                 }
                 anyhow::Ok(())
             });

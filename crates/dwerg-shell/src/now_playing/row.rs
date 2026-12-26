@@ -203,7 +203,9 @@ impl Row {
             }
         }
         let picture = picture(&shape, &style, cx);
-        crate::surface::fit(window, picture);
+        if let Some(surface) = &self.surface {
+            surface.fit(window, picture);
+        }
         let is_other = seen.title != self.seen.title || shape.round != self.round;
         self.round = shape.round;
         if (&seen, ground) != (&self.seen, self.ground) {
