@@ -177,6 +177,7 @@ are shown on both rows, and the second stays unbound. An action can be for free 
 | `bar.lock-keys` | switch | true **new** | s | X I | |
 | `now-playing.show-title` | switch: the song's title beside its cover | true | s | X | |
 | `now-playing.wrap-notch` | switch: the song lies around the notch. Off, it looks the same on every display | true | s | X | |
+| `now-playing.moving-covers` | switch: the cover moves, for an album that has such a cover. Looks up the artist and the album of what plays at Apple Music. Off, nothing is asked there | true | s | X | |
 | `quick-settings.tiles` | ordered list of tiles; what is not in it is hidden | GNOME's | s, with an edit button in the popup | I | read |
 | `clock.format` | `"24h"`, `"12h"` | the region's | s | S | |
 | `clock.date`, `clock.weekday`, `clock.seconds` | switch | true, false, false | s | S | |

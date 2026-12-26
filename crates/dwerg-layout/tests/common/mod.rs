@@ -5,8 +5,8 @@ pub mod layouts;
 pub mod tiles;
 
 use dwerg_layout::{
-    Change, Command, Count, Desktop, Displays, Insets, NewWindow, Output, OutputId, Rect, Rules, Size, WindowId,
-    WindowState, WorkspaceId,
+    Change, Command, Count, Desktop, Displays, Insets, NewWindow, Output, OutputId, Rect, Rules, Size, Standing,
+    WindowId, WindowState, WorkspaceId,
 };
 
 pub fn w(raw: u32) -> WindowId {
@@ -36,7 +36,7 @@ pub fn window(raw: u32) -> NewWindow {
         max_size: None,
         state: WindowState::default(),
         focus: true,
-        listed: true,
+        standing: Standing::Listed,
         sized: false,
         floats: None,
         modal: false,

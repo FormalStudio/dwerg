@@ -11,7 +11,10 @@ mod spectrum;
 use std::{
     collections::HashMap,
     path::PathBuf,
-    sync::{Arc, Mutex},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
     time::{Duration, Instant},
 };
 
@@ -114,6 +117,8 @@ pub struct NowPlaying {
     pictures: Pictures,
     /// What finds the covers that move.
     apple: Option<Arc<Mutex<Apple>>>,
+    /// Whether it may ask for them.
+    looks_up: Arc<AtomicBool>,
     seats: HashMap<DisplayId, Seat>,
     /// Where the panel is open, and where an item was pressed last and by which means.
     open: Option<DisplayId>,
@@ -129,8 +134,9 @@ pub struct NowPlaying {
 impl NowPlaying {
     /// Follows the players of the session, for as long as the shell runs. Covers that move are kept in a folder.
     pub fn start(channels: Channels, covers: Option<PathBuf>, cx: &mut App) -> Entity<Self> {
-        let apple = covers.map(|folder| Arc::new(Mutex::new(Apple::new(folder))));
-        let playing = cx.new(|_| Self { apple, ..Self::default() });
+        let looks_up = Arc::<AtomicBool>::default();
+        let apple = covers.map(|folder| Arc::new(Mutex::new(Apple::new(folder, looks_up.clone()))));
+        let playing = cx.new(|_| Self { apple, looks_up, ..Self::default() });
         playing.update(cx, |_, cx| {
             cx.spawn(async move |playing, cx| {
                 let run = async {
@@ -201,6 +207,7 @@ impl NowPlaying {
 
     /// Shows it in another way.
     pub(crate) fn set(&mut self, wanted: &dwerg_settings::NowPlaying, cx: &mut Context<Self>) {
+        self.looks_up.store(wanted.moving_covers, Ordering::Relaxed);
         if self.wanted != *wanted {
             self.wanted = wanted.clone();
             cx.notify();

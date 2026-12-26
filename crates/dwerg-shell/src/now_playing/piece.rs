@@ -106,8 +106,6 @@ pub(super) fn open(
                 .detach();
                 cx.observe_global_in::<Look>(window, |piece, window, cx| piece.follow(window, cx)).detach();
                 cx.observe_window_visibility(window, |piece, _, window, cx| piece.see(window, cx)).detach();
-                // A configure takes back what was asked for before it.
-                cx.observe_window_bounds(window, |piece, window, cx| piece.follow(window, cx)).detach();
             });
             view
         },
