@@ -143,8 +143,10 @@ impl Results {
         let Some(row) = self.more.get(index) else { return };
         match row.action {
             Action::System(action) => {
-                self.desktop.read(cx).show(Overview::Closed);
-                self.desktop.update(cx, |_, cx| cx.emit(Wanted(action.wanted().into())));
+                if let Some(name) = action.question() {
+                    self.desktop.read(cx).show(Overview::Closed);
+                    self.desktop.update(cx, |_, cx| cx.emit(Wanted(name.into())));
+                }
             }
             Action::Setting { key, file } => self.apps.update(cx, |apps, cx| apps.setting(key, file, cx)),
             Action::Copy => {
@@ -229,10 +231,9 @@ mod tests {
             let rows = find(word, word, true);
             assert!(matches!(rows[0].action, Action::System(a) if a == action), "{word}");
             assert!(rows[0].exact(word));
-            assert_eq!(
-                rows[0].label.ends_with('…'),
-                matches!(action, System::LogOut | System::Restart | System::PowerOff)
-            );
+            let asks = matches!(action, System::LogOut | System::Restart | System::PowerOff);
+            assert_eq!(action.question().is_some(), asks);
+            assert_eq!(rows[0].label.ends_with('…'), asks);
         }
     }
 

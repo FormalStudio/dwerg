@@ -26,14 +26,13 @@ impl System {
         }
     }
 
-    // The three endings ask Quick Settings for its question. Search cannot end a session.
-    pub(super) fn wanted(self) -> &'static str {
+    // Search can ask for the question. Only the dialog can end a session.
+    pub(super) fn question(self) -> Option<&'static str> {
         match self {
-            Self::Lock => "lock-screen",
-            Self::LogOut => "log-out",
-            Self::Restart => "restart",
-            Self::PowerOff => "power-off",
-            Self::Suspend => "suspend",
+            Self::LogOut => Some("log-out"),
+            Self::Restart => Some("restart"),
+            Self::PowerOff => Some("power-off"),
+            Self::Lock | Self::Suspend => None,
         }
     }
 }
