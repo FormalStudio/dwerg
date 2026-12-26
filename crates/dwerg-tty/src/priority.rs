@@ -387,8 +387,8 @@ fn is_lent(stat: &str) -> bool {
     // The name before it is in brackets and can have any letter in it. What follows begins with the third field.
     let fields: Vec<_> = stat.rsplit_once(") ").map_or(stat, |(_, fields)| fields).split(' ').collect();
     let field = |number: usize| fields.get(number - 3).and_then(|field| field.parse::<i32>().ok());
-    let (priority, policy) = (field(18), field(41));
-    priority.is_some_and(|priority| priority < 0) && policy == Some(libc::SCHED_OTHER)
+    let own = |policy| matches!(policy, libc::SCHED_FIFO | libc::SCHED_RR | libc::SCHED_DEADLINE);
+    field(18).is_some_and(|priority| priority < 0) && field(41).is_some_and(|policy| !own(policy))
 }
 
 /// How long the main thread is ordinary now, by how long it was so the last time, and how long it had its priority since.
@@ -508,8 +508,12 @@ mod tests {
             let zeros = |count| vec!["0"; count].join(" ");
             format!("7 (a) b) R {} {priority} {} {policy} 0 0\n", zeros(14), zeros(22))
         };
-        assert!(is_lent(&stat(-2, libc::SCHED_OTHER)));
-        assert!(!is_lent(&stat(-2, libc::SCHED_RR)));
+        for policy in [libc::SCHED_OTHER, libc::SCHED_BATCH, libc::SCHED_IDLE] {
+            assert!(is_lent(&stat(-2, policy)));
+        }
+        for policy in [libc::SCHED_RR, libc::SCHED_FIFO, libc::SCHED_DEADLINE] {
+            assert!(!is_lent(&stat(-2, policy)));
+        }
         assert!(!is_lent(&stat(20, libc::SCHED_OTHER)));
         assert!(!is_lent(""));
         let own = std::fs::read_to_string("/proc/thread-self/stat").unwrap();

@@ -170,6 +170,9 @@ fn lend() {
                 BOTH.wait();
                 LOCK.during(|| {
                     BOTH.wait();
+                    // Whoever waits for the lock of a thread that runs does so on its own processor, and only sleeps when that
+                    // one is off it, as on a busy machine.
+                    std::thread::sleep(STALL / 4);
                     spin();
                 });
             }
