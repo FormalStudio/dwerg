@@ -87,9 +87,13 @@ fn main() -> ExitCode {
         };
         let shell = Shell::start(settings, file, shown, cx);
         changes.reach(&shell, cx);
-        if let Err(error) = dialogs::auth::start(desktop, Places::default(), cx) {
-            tracing::error!("no dialog for polkit: {error:#}");
-        }
+        shell.update(cx, |shell, cx| {
+            shell.after_panels(cx, move |cx| {
+                if let Err(error) = dialogs::auth::start(desktop, Places::default(), cx) {
+                    tracing::error!("no dialog for polkit: {error:#}");
+                }
+            })
+        });
     });
     ExitCode::SUCCESS
 }
