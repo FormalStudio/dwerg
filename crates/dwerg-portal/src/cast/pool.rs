@@ -248,8 +248,9 @@ impl Pool {
                 let size = meta.size as usize;
                 match meta.type_ {
                     sys::SPA_META_Header if size >= size_of::<sys::spa_meta_header>() => {
+                        // Marked as corrupt here, readers such as OBS throw all of it away, the pointer too.
                         let header = sys::spa_meta_header {
-                            flags: if about.changed.is_some() { 0 } else { sys::SPA_META_HEADER_FLAG_CORRUPTED },
+                            flags: 0,
                             offset: 0,
                             pts: about.at,
                             dts_offset: 0,

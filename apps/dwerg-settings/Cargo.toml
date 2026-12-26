@@ -13,14 +13,19 @@ path = "src/main.rs"
 
 [dependencies]
 async-channel.workspace = true
+async-io.workspace = true
 dwerg-settings.workspace = true
 fontdb.workspace = true
 image.workspace = true
 nd = { workspace = true, features = ["runtime"] }
+serde.workspace = true
 toml.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
+wayland-client.workspace = true
+wayland-protocols-wlr = { workspace = true, features = ["client"] }
 xcursor.workspace = true
+zbus.workspace = true
 
 [build-dependencies]
 nd = { workspace = true, features = ["build"] }

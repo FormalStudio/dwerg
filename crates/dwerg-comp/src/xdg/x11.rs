@@ -5,31 +5,67 @@ use dwerg_layout::{Command, Rect, WindowId};
 use smithay::{
     backend::renderer::buffer_dimensions,
     reexports::wayland_server::protocol::wl_surface::WlSurface,
-    utils::{Rectangle, Transform},
-    wayland::{
-        compositor::{BufferAssignment, SurfaceAttributes, with_states},
-        shell::xdg::SurfaceCachedState,
-    },
+    utils::Transform,
+    wayland::compositor::{BufferAssignment, SurfaceAttributes, with_states},
 };
 
 use super::{Limits, Toplevel, WindowInfo, X11Window, Xdg};
 use crate::{
     State,
-    surface::{geometry, surface_size},
+    surface::{OfX11, geometry, of_x11, set_of_x11, size_in_x11},
     x11::Said,
 };
 
+/// How a window is drawn once it has another size, after it went to a place in X11 with points of another size.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Turns {
+    /// The size it had there.
+    from: (i32, i32),
+    scale: f64,
+    /// A picture that is larger than this is one for the place before.
+    within: (i32, i32),
+}
+
+impl Turns {
+    fn is_for(&self, size: (i32, i32)) -> bool {
+        // Some games have a row or a column more than the display.
+        size != self.from && size.0 <= self.within.0 + 1 && size.1 <= self.within.1 + 1
+    }
+}
+
+/// The size that a window was given in X11, and how much more it may have. A picture of the size before can be as near as one
+/// pixel, but some games have a row or a column more than the display.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Given {
+    size: (i32, i32),
+    more: i32,
+}
+
+impl Given {
+    fn is(&self, size: (i32, i32)) -> bool {
+        let more = 0..=self.more;
+        more.contains(&(size.0 - self.size.0)) && more.contains(&(size.1 - self.size.1))
+    }
+}
+
 impl X11Window {
-    /// Whether the commit that is about to be made has a picture of this size without its shadow.
-    pub(super) fn commits_size(&self, size: (i32, i32)) -> bool {
-        let [left, top, right, below] = self.limits.shadow;
+    /// Whether the commit that is about to be made has a picture of the size it was given, without its shadow.
+    pub(super) fn commits_size(&self) -> bool {
+        let Some((OfX11 { limits, .. }, given)) = of_x11(&self.surface).zip(self.given) else { return false };
+        let [left, top, right, below] = limits.shadow;
         with_states(&self.surface, |states| {
             let mut attributes = states.cached_state.get::<SurfaceAttributes>();
             let attributes = attributes.pending();
             let Some(BufferAssignment::NewBuffer(buffer)) = &attributes.buffer else { return false };
             let is = buffer_dimensions(buffer).map(|is| is.to_logical(attributes.buffer_scale, Transform::Normal));
-            is.is_some_and(|is| (is.w - left - right, is.h - top - below) == size)
+            is.is_some_and(|is| given.is((is.w - left - right, is.h - top - below)))
         })
+    }
+
+    /// Whether it has a picture of the size it was given.
+    pub(super) fn has_size(&self) -> bool {
+        let size = of_x11(&self.surface).and_then(|of| size_in_x11(&self.surface, of));
+        size.zip(self.given).is_some_and(|(size, given)| given.is(size))
     }
 }
 
@@ -39,10 +75,12 @@ impl Xdg {
         surface: WlSurface,
         number: u32,
         said: Said,
-        limits: Limits,
+        of: OfX11,
     ) -> Option<WindowId> {
+        set_of_x11(&surface, of);
         let (state, barred) = (said.state, said.barred);
-        let id = self.add(Toplevel::X11(X11Window { surface, number, said, limits, next: None }), state)?;
+        let id =
+            self.add(Toplevel::X11(X11Window { surface, number, said, turns: None, given: None, next: None }), state)?;
         self.windows.entry(id).and_modify(|entry| entry.wants_bar = barred);
         Some(id)
     }
@@ -99,31 +137,50 @@ impl State {
     }
 
     pub(crate) fn set_x11_limits(&mut self, id: WindowId, limits: Limits) {
-        let Some(window) = self.xdg.x11_mut(id) else { return };
-        window.limits = limits;
-        let surface = window.surface.clone();
-        self.commit_window(&surface);
+        let Some(surface) = self.xdg.surface(id).cloned() else { return };
+        if let Some(of) = of_x11(&surface) {
+            set_of_x11(&surface, OfX11 { limits, ..of });
+            self.x11_window_looks_new(&surface);
+        }
     }
 
-    /// A commit of an X11 window: gives the surface what an xdg window says there by itself, and has the window go where it
-    /// said when this is the picture for that.
-    pub(super) fn fit_x11_window(&mut self, id: WindowId) {
-        let Some(X11Window { surface, limits: Limits { min, max, shadow }, next, .. }) = self.xdg.x11_mut(id) else {
+    /// A window went to a place in X11 with so many points for each of the desktop's, and was given a size there that is at most
+    /// `within`. It is drawn by that from its next picture on, or at once if there is none to come.
+    pub(crate) fn set_x11_scale(&mut self, id: WindowId, scale: f64, given: (i32, i32), within: (i32, i32)) {
+        let Some(window) = self.xdg.x11_mut(id) else { return };
+        let surface = window.surface.clone();
+        let Some(of) = of_x11(&surface) else { return };
+        window.turns = None;
+        window.given = Some(Given { size: given, more: i32::from(within == given) });
+        if of.scale == scale {
             return;
-        };
-        let [left, top, right, below] = *shadow;
-        let inner = surface_size(surface).filter(|_| *shadow != [0; 4]).map(|size| {
-            let (width, height) = (size.width as i32 - left - right, size.height as i32 - top - below);
-            Rectangle::new((left, top).into(), (width.max(1), height.max(1)).into())
-        });
-        with_states(surface, |states| {
-            let mut cached = states.cached_state.get::<SurfaceCachedState>();
-            let set = |state: &mut SurfaceCachedState| {
-                (state.min_size, state.max_size, state.geometry) = ((*min).into(), (*max).into(), inner);
-            };
-            set(cached.pending());
-            set(cached.current());
-        });
+        }
+        match size_in_x11(&surface, of).filter(|size| *size != given) {
+            Some(from) => window.turns = Some(Turns { from, scale, within }),
+            None => {
+                set_of_x11(&surface, OfX11 { scale, ..of });
+                self.x11_window_looks_new(&surface);
+            }
+        }
+    }
+
+    /// It has another size on the desktop with the same picture.
+    fn x11_window_looks_new(&mut self, surface: &WlSurface) {
+        self.commit_window(surface);
+        self.update_tree(surface);
+        self.refresh_pointer();
+        self.redraw_all();
+    }
+
+    /// A commit of an X11 window: it is drawn by the points of the place that it is for, and goes where it said when this is the
+    /// picture for that.
+    pub(super) fn fit_x11_window(&mut self, id: WindowId) {
+        let Some(X11Window { surface, turns, next, .. }) = self.xdg.x11_mut(id) else { return };
+        let Some(of) = of_x11(surface) else { return };
+        let size = size_in_x11(surface, of);
+        if let Some(turned) = turns.take_if(|turns| size.is_some_and(|size| turns.is_for(size))) {
+            set_of_x11(surface, OfX11 { scale: turned.scale, ..of });
+        }
         let size = geometry(surface).map(Rect::size);
         if let Some(rect) = next.take_if(|next| Some(next.size()) == size) {
             self.apply_for_an_app(Command::SetRect { window: id, rect });
@@ -146,5 +203,20 @@ impl State {
         if let Some(id) = self.xdg.window(surface).filter(|id| self.xdg.x11_window(*id).is_some()) {
             self.remove_x11_window(id);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_picture_that_is_a_pixel_off_is_the_one_before_and_that_of_a_game_is_not() {
+        let is = |more, size| Given { size: (640, 480), more }.is(size);
+        assert_eq!([(640, 480), (641, 480), (639, 480)].map(|size| is(0, size)), [true, false, false]);
+        assert_eq!(
+            [(640, 480), (641, 481), (639, 480), (642, 480)].map(|size| is(1, size)),
+            [true, true, false, false]
+        );
     }
 }

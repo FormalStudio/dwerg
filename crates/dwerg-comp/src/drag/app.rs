@@ -1,7 +1,7 @@
 //! What one app gives to another with `wl_data_device`. The one under the hand says whether it takes it and what it would do
 //! with it, and never keeps the hand waiting: what has not answered yet looks as if it were nothing.
 
-use std::{sync::Arc, time::Duration};
+use std::{any::Any, sync::Arc, time::Duration};
 
 use dwerg_anim::{Carry, Curve, Motion, Over, Style};
 use dwerg_layout::{Point, WindowId};
@@ -15,7 +15,7 @@ use smithay::{
     reexports::wayland_server::{
         Resource,
         backend::ClientId,
-        protocol::{wl_data_device_manager::DndAction as Actions, wl_surface::WlSurface},
+        protocol::{wl_data_device_manager::DndAction as Actions, wl_data_source::WlDataSource, wl_surface::WlSurface},
     },
     utils::{IsAlive, SERIAL_COUNTER, Serial},
     wayland::selection::data_device::{WaylandDndGrabHandler, WlOfferData},
@@ -45,9 +45,9 @@ pub(super) struct Parcel {
     source: Arc<Dragged>,
     pub icon: Option<Icon>,
     /// The surface that it began in, and the point that was pressed, in it when that is known and on the desktop.
-    origin: WlSurface,
+    pub origin: WlSurface,
     inside: Option<Point>,
-    pressed: Point,
+    pub pressed: Point,
     over: Option<Target>,
     /// How many bytes of the names of its types each app was told that has answered none of it since. A window that changes
     /// below the hand is told them again and again, and one that does not read would be ended for it.
@@ -139,10 +139,12 @@ impl State {
         }
     }
 
-    /// Has the hand that went down with a serial carry what an app gives. The source hears at once when it can not.
+    /// Has the hand that went down with a serial carry what an app gives. The source hears at once when it can not. `own` is
+    /// that source when it is one of Wayland.
     pub(crate) fn start_app_drag(
         &mut self,
         source: Box<dyn Source>,
+        own: Option<&WlDataSource>,
         origin: WlSurface,
         icon: Option<WlSurface>,
         serial: Serial,
@@ -150,8 +152,10 @@ impl State {
         let Some((holder, pressed, at)) = self.holder_of(serial, &origin).filter(|_| !self.drags()) else {
             return source.cancel();
         };
-        // What is dragged out of a window that lies behind another can go to that one.
-        self.forget_press();
+        self.press_drags(self.xdg.window(&self.base_of(&origin)));
+        if let Some(own) = own {
+            self.drag.begin(own);
+        }
         let inside = self.surface_corner(&origin).map(|corner| Point::new(pressed.x - corner.x, pressed.y - corner.y));
         let parcel = Parcel {
             source: Arc::new(Dragged::new(source)),
@@ -174,6 +178,7 @@ impl State {
         }
         self.sign(holder, CursorIcon::Default);
         self.lift(drag);
+        self.tow();
     }
 
     /// Has the pointer say what becomes of what it holds. One that holds nothing says what it did before.
@@ -267,7 +272,11 @@ impl State {
     /// Shows what the target has said, when that is something else than before.
     fn look_at_verdict(&mut self) {
         let Some(parcel) = self.parcel() else { return };
-        let verdict = parcel.judge();
+        let verdict = match parcel.judge() {
+            // It can be let go everywhere.
+            Verdict::Refused if self.towed().is_some() => Verdict::Nothing,
+            verdict => verdict,
+        };
         if verdict == parcel.verdict {
             return;
         }
@@ -331,6 +340,8 @@ impl State {
 
     /// The one that began it is gone, and nobody can give it any more.
     fn parcel_dissolves(&mut self) {
+        self.set_down_tow(false);
+        self.rest_ends();
         self.leave_target();
         let now = self.now();
         let Some(drag) = &mut self.drag.held else { return };
@@ -354,8 +365,27 @@ impl State {
         chosen(wish, available, preferred)
     }
 
+    /// The hand let go. False when nobody takes it and it goes back.
+    pub(super) fn drop_parcel(&mut self) -> bool {
+        if !self.tows() {
+            return self.give_parcel();
+        }
+        let is_taken = self.parcel().is_some_and(|parcel| matches!(parcel.judge(), Verdict::Takes(_)));
+        self.set_down_tow(is_taken);
+        if !self.give_parcel() {
+            // The window stays here, and so nothing goes back.
+            if let Some(parcel) = self.parcel() {
+                parcel.source.drop_performed();
+            }
+            self.take_parcel_back();
+            let gone = self.fade(0.);
+            self.fly(gone, Self::end_drag);
+        }
+        true
+    }
+
     /// Gives it to the target. False when there is none that takes it.
-    pub(super) fn give_parcel(&mut self) -> bool {
+    fn give_parcel(&mut self) -> bool {
         let Some(parcel) = self.parcel_mut() else { return false };
         let source = parcel.source.clone();
         let takes = |target: &mut Target| match &target.offer {
@@ -379,6 +409,8 @@ impl State {
             let timer = self.after(TAKES, move |state| state.look_for_taker(&of));
             self.drag.given.push(Given { source, offer, window, timer });
         }
+        self.rest_ends();
+        self.use_target(&surface);
         let (now, still) = (self.now(), self.settings.motion.reduced);
         let Some(drag) = &mut self.drag.held else { return true };
         let holder = drag.holder;
@@ -390,6 +422,8 @@ impl State {
 
     /// It is not given to anybody.
     pub(super) fn take_parcel_back(&mut self) {
+        self.take_tow_back();
+        self.rest_ends();
         self.leave_target();
         let Some(holder) = self.drag.held.as_ref().map(|drag| drag.holder) else { return };
         if let Some(parcel) = self.parcel() {
@@ -406,6 +440,7 @@ impl State {
     }
 
     pub(super) fn parcel_ends(&mut self, parcel: Parcel) {
+        self.rest_ends();
         if let Some(timer) = parcel.thinks {
             self.cancel(timer);
         }
@@ -451,7 +486,8 @@ impl WaylandDndGrabHandler for State {
         serial: Serial,
         _: GrabType,
     ) {
-        self.start_app_drag(Box::new(source), origin, icon, serial);
+        let own = (&source as &dyn Any).downcast_ref::<WlDataSource>().cloned();
+        self.start_app_drag(Box::new(source), own.as_ref(), origin, icon, serial);
     }
 }
 

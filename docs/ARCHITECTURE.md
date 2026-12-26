@@ -272,8 +272,8 @@ crates/
   dwerg-bus        logind for the compositor, on a thread of its own      comp, async-io, rustix, zbus
   dwerg            the binary, which picks a backend and starts the bus   comp, settings, tty, bus
   dwerg-ui         controls only a shell has: panel items, dots, tiles    nd-gpui, nd-adwaita, nd-gesture, unicode-bidi, unicode-segmentation
-  dwerg-shell      panel, dash, popups, lock, greeter                     ui, protocol, services, settings, nd-icons, image, resvg
-  dwerg-services   audio, players, network, power, tray, notifications    FormalShell's fs-* crates, zbus, async-io, async-channel, blocking, chrono, futures-lite, image, openh264, pipewire, re_mp4, serde_json, sha1_smol, ureq, url
+  dwerg-shell      panel, dash, popups, lock, greeter                     anim, ui, protocol, services, settings, nd-icons, image, resvg
+  dwerg-services   audio, players, network, power, tray, notifications    FormalShell's fs-* crates, zbus, async-io, async-channel, blocking, chrono, futures-lite, image, openh264, pipewire, pure-rust-locales, re_mp4, serde_json, sha1_smol, ureq, url
   dwerg-settings   records, layers, the files, watched by both processes  serde, shlex, toml, tempfile, rustix,
                                                                    libc
   dwerg-theme      palettes from a picture or a theme, files for toolkits nd-theme, material-colors
@@ -1045,8 +1045,8 @@ and never gave a toast the keyboard. xwayland-satellite had 0 of 8 and gave it t
 * **A panic in the X11 module is caught where its events come in.** If it came while a lock was held, that lock is poisoned, and the next call that takes it panics as well, from wherever it is made. So nothing outside the module
   keeps a handle to an X11 window: the scene and the layout know a window by its number. At the first panic the module counts as lost, nothing in it is used any more, and Xwayland is killed. Its handles are dropped at the end of the turn. What Xwayland had sent by then still comes, and until
   its client is gone these requests are known as its own and caught in the same way. The next X11 client starts both anew.
-* **A hang is not a panic.** For a new window the module asks Xwayland for its attributes and place and waits for the reply on the main thread (`xwm/mod.rs`). An Xwayland that stands still would stop the desktop. A thread of its own watches: when the main thread has been in the X11 module for
-  500 ms it kills Xwayland, the wait ends with an error, and the rest is as after a panic. Fewer such waits is work for the fork.
+* **A hang is not a panic.** For a new window the module asks Xwayland for its attributes and place and waits for the reply on the main thread (`xwm/mod.rs`). An Xwayland that stands still would stop the desktop. A thread of its own watches: when the main thread has been in
+  the X11 module for 250 ms and Xwayland is stopped, or has had no answer for 2 s, or has waited for 5 s in all, it kills Xwayland, the wait ends with an error, and the rest is as after a panic. With 500 ms for all a loaded computer lost its X11 apps: over 630 desk tests at a load of 65 the longest wait for an Xwayland in order was 0.9 s. Fewer such waits is work for the fork.
 * The hostile X11 client of 2O runs in CI, with a panic planted under a held lock and with Xwayland stopped by `SIGSTOP`. Every panic it finds is fixed upstream.
 * **What is left:** a panic in a place outside these entrances, or memory damaged by `unsafe` code, ends the session like any other fault of the compositor.
 
@@ -1112,7 +1112,7 @@ Above a ratio of 2 the shrinking takes a mean of all the points under a pixel, n
 * An app that is no game has its text S / s times too large when it is fullscreen on the smaller scale. `apps."<id>".x11-scale = "same-size"` keeps it in the output for windows then, too.
 * A list of monitors in a program shows one more than there are.
 
-None of it has been run. 2O starts with it, before the rest of the window manager is written on top.
+GTK 2 and Qt 5 have run with it on scales 1 and 2 and on 1 and 1.25: each menu is exactly where it is on one display of the larger scale. So have a game by SDL and one under Wine. Steam has not.
 
 ### X11 games
 

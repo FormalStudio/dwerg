@@ -8,6 +8,7 @@ use rustix::process::{Pid, Signal, kill_process};
 use x11rb::{
     connection::Connection as _,
     protocol::xproto::{AtomEnum, ConnectionExt as _, PropMode},
+    rust_connection::RustConnection,
     wrapper::ConnectionExt as _,
 };
 
@@ -67,10 +68,14 @@ fn xwayland_ends_some_time_after_its_last_app() {
     let next = with_a_window(&desk);
     let second = xwayland(&desk).unwrap();
     assert_ne!(second, first);
-    // One that comes while it is just ending is the first of the one after.
+    // One that comes while it ends, and that it takes no more, is the first of the one after.
     drop(next);
-    signal(second, Signal::TERM);
-    let _last = with_a_window(&desk);
+    signal(second, Signal::STOP);
+    let name = display(&desk);
+    let comes = std::thread::spawn(move || RustConnection::connect(Some(&name)));
+    std::thread::sleep(ms(200));
+    signal(second, Signal::KILL);
+    let _last = comes.join().unwrap().unwrap();
     assert_ne!(xwayland(&desk), Some(second));
 }
 
@@ -92,7 +97,7 @@ fn desktops_beside_each_other_have_a_display_each() {
 }
 
 /// Breaks X11 in some way with three windows open, and looks how much longer than without that it is until the desktop
-/// answers and draws.
+/// answers and draws: less than a second.
 fn costs_only_x11(breaks: impl Fn(&Desk, &X11App, [u32; 2])) {
     let mut desk = Desk::start(&["800x600"]);
     let mut wayland = app(&desk);
@@ -160,6 +165,22 @@ fn an_xwayland_that_does_not_answer_costs_the_x11_apps_only() {
         desk.control(&Command::BreakX11(X11Fault::Hang));
         desk.until("it is ended", |report| report.windows.len() == 1);
     });
+}
+
+/// Xwayland lets nobody but the window manager have the X server for itself.
+#[test]
+fn an_app_that_wants_the_x_server_for_itself_stops_nobody() {
+    let desk = Desk::start(&["800x600"]);
+    let app = with_a_window(&desk);
+    let before = xwayland(&desk);
+    app.connection.grab_server().unwrap();
+    app.sync();
+    let other = x11_app(&desk);
+    let window = other.window("other", (0, 0, 100, 100), RED);
+    other.configure(window, &at(20, 200));
+    open(&desk, &other, window, "other");
+    assert_eq!(seen(&desk, RED), Some([20., 200., 100., 100.]));
+    assert_eq!(xwayland(&desk), before);
 }
 
 /// The desktop asks nothing of it, so nobody waits.

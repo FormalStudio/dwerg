@@ -1,4 +1,5 @@
-//! The Settings app of Dwerg. `dwerg-settings keyboard` opens it on a page.
+//! The Settings app of Dwerg. `dwerg-settings keyboard` opens it on a page, and
+//! `dwerg-settings windows.buttons` at a setting.
 
 use std::process::ExitCode;
 

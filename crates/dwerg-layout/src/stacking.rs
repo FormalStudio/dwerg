@@ -42,6 +42,48 @@ impl Desktop {
         self.raised = order;
     }
 
+    /// The families that come to the front with a window, the highest first: the first window of each, and all that is over
+    /// that and not of its family.
+    pub fn above(&self, id: WindowId) -> Vec<(WindowId, Vec<WindowId>)> {
+        let pack = self.pack(id);
+        let first = |(_, other): &(usize, &WindowId)| pack.contains(&Some(**other));
+        let over = |(at, first): (usize, &WindowId)| {
+            let others = self.raised.iter().skip(at).filter(|other| self.family(**other) != Some(*first));
+            (*first, others.copied().collect())
+        };
+        self.raised.iter().enumerate().rev().filter(first).map(over).collect()
+    }
+
+    /// Puts a family under the lowest of these, unless it is there.
+    pub(crate) fn lower(&mut self, id: WindowId, under: &[WindowId]) {
+        let family = self.family(id);
+        let is_own = |other: &WindowId| self.family(*other) == family;
+        let (Some(at), Some(first)) =
+            (self.raised.iter().position(|other| under.contains(other)), self.raised.iter().position(is_own))
+        else {
+            return;
+        };
+        if at < first {
+            let (own, mut others): (Vec<_>, Vec<_>) = self.raised.iter().copied().partition(is_own);
+            others.splice(at..at, own);
+            self.raised = others;
+        }
+    }
+
+    /// Whether [`Command::Raise`](crate::Command::Raise) would show more of a window: another one lies over it that is not
+    /// over it for what it is.
+    pub fn is_covered(&self, id: WindowId) -> bool {
+        let Some(window) = self.windows.get(&id) else { return false };
+        let pack = self.pack(id);
+        let on = |other: &Window| other.workspace == window.workspace;
+        let rank = |other| self.rank(other, self.fullscreen_among(on));
+        let order = self.stacked_among(on);
+        order.into_iter().rev().take_while(|other| *other != id).any(|other| {
+            let meets = self.windows.get(&other).is_some_and(|other| other.rect.meets(window.rect));
+            meets && self.is_shown(other) && !pack.contains(&self.family(other)) && rank(other) == rank(id)
+        })
+    }
+
     /// Puts a new window into the order: in front, or, when it may not cover what is in use, in front of its own family
     /// or behind that of the focus with its group and that of a fullscreen window on its workspace.
     pub(crate) fn insert_raised(&mut self, id: WindowId, in_front: bool) {
@@ -103,14 +145,19 @@ impl Desktop {
         let mut order: Vec<WindowId> =
             self.raised.iter().copied().filter(|id| self.windows.get(id).is_some_and(&on)).collect();
         let fullscreen = self.fullscreen_among(on);
-        order.sort_by_key(|id| match self.level(*id) {
-            Level::OverFullscreen => 4,
-            _ if fullscreen.is_some_and(|fullscreen| self.descends(*id, fullscreen)) => 3,
-            Level::Above => 2,
-            Level::Normal if !self.lies_low(*id) => 1,
-            Level::Normal => 0,
-        });
+        order.sort_by_key(|id| self.rank(*id, fullscreen));
         order
+    }
+
+    /// What decides over which others a window is before the order they were raised in does.
+    fn rank(&self, id: WindowId, fullscreen: Option<WindowId>) -> u8 {
+        match self.level(id) {
+            Level::OverFullscreen => 4,
+            _ if fullscreen.is_some_and(|fullscreen| self.descends(id, fullscreen)) => 3,
+            Level::Above => 2,
+            Level::Normal if !self.lies_low(id) => 1,
+            Level::Normal => 0,
+        }
     }
 
     /// Whether a layout gave a window its place, and those it is a dialog of theirs.

@@ -10,7 +10,7 @@ RUN pacman -Syu --noconfirm --needed \
 RUN pacman -Syu --noconfirm --needed fcitx5 fcitx5-anthy \
  && rm -rf /var/cache/pacman/pkg/* /var/lib/pacman/sync/*
 # Apps that only know X11. Arch has dropped GTK 2, and this is its last package.
-RUN pacman -Syu --noconfirm --needed xterm ttf-dejavu \
+RUN pacman -Syu --noconfirm --needed xterm ttf-dejavu python-pyqt5 sdl2-compat wine \
  && pacman -U --noconfirm https://archive.archlinux.org/packages/g/gtk2/gtk2-2.24.33-5-x86_64.pkg.tar.zst \
  && rm -rf /var/cache/pacman/pkg/* /var/lib/pacman/sync/*
 # Without a session manager PipeWire connects no reader with a stream.
