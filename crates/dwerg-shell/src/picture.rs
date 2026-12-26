@@ -135,13 +135,22 @@ fn drawable(mut picture: RgbaImage) -> Arc<RenderImage> {
     Arc::new(RenderImage::new(vec![Frame::new(picture)]))
 }
 
+/// The picture in a file that an app has named, in a square of this many pixels, or its shape in an ink. It blocks.
+pub fn of_file(path: &Path, side: u32, ink: Option<[u8; 3]>) -> Option<Arc<RenderImage>> {
+    let mut picture = read(&bytes_of(path)?, side)?;
+    if let Some(ink) = ink {
+        dye(&mut picture, ink);
+    }
+    Some(drawable(picture))
+}
+
+fn dye(picture: &mut RgbaImage, ink: [u8; 3]) {
+    picture.pixels_mut().for_each(|pixel| pixel.0[..3].copy_from_slice(&ink));
+}
+
 fn make(sources: &[Source], side: u32, ink: [u8; 3]) -> Option<RgbaImage> {
     let mut picture = sources.iter().find_map(|source| match source {
-        Source::Named { name, folder } => {
-            let mut bytes = Vec::new();
-            open(&find(name, folder, side)?)?.take(LARGEST).read_to_end(&mut bytes).ok()?;
-            read(&bytes, side)
-        }
+        Source::Named { name, folder } => read(&bytes_of(&find(name, folder, side)?)?, side),
         Source::Pixels(all) => {
             let one = closest_pixmap(all, side as i32, side as i32)?;
             Some(fit(RgbaImage::from_raw(one.width as u32, one.height as u32, one.rgba.clone())?, side))
@@ -149,7 +158,7 @@ fn make(sources: &[Source], side: u32, ink: [u8; 3]) -> Option<RgbaImage> {
         Source::File(bytes) => read(bytes, side),
     })?;
     if is_one_grey(&picture) {
-        picture.pixels_mut().for_each(|pixel| pixel.0[..3].copy_from_slice(&ink));
+        dye(&mut picture, ink);
     }
     Some(picture)
 }
@@ -162,6 +171,12 @@ fn open(path: &Path) -> Option<File> {
 
 fn dimensions(file: impl BufRead + Seek) -> Option<(u32, u32)> {
     ImageReader::new(file).with_guessed_format().ok()?.into_dimensions().ok()
+}
+
+fn bytes_of(path: &Path) -> Option<Vec<u8>> {
+    let mut bytes = Vec::new();
+    open(path)?.take(LARGEST).read_to_end(&mut bytes).ok()?;
+    Some(bytes)
 }
 
 /// The kind of a picture that is not too large to be drawn.
@@ -343,6 +358,16 @@ mod tests {
             assert!(make(&[there], 16, [0; 3]).is_none(), "{name} by its path");
         }
         assert!(make(&[Source::Named { name: "/dev/zero".into(), folder: String::new() }], 16, [0; 3]).is_none());
+        assert!(of_file(Path::new("/dev/zero"), 16, None).is_none());
+    }
+
+    #[test]
+    fn words_that_stand_for_many_others_are_no_drawing() {
+        let word = |n: u8| format!("<!ENTITY w{} \"{}\">", n + 1, format!("&w{n};").repeat(10));
+        let words: String = (0..12).map(word).collect();
+        let drawing =
+            format!("<!DOCTYPE svg [<!ENTITY w0 \"w\">{words}]><svg xmlns=\"http://www.w3.org/2000/svg\">&w12;</svg>");
+        assert!(read(drawing.as_bytes(), 16).is_none());
     }
 
     #[test]
