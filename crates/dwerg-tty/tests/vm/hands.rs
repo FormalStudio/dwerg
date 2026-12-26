@@ -260,6 +260,34 @@ fn a_button_and_a_lock_of_the_pointer_live_through_a_switch_of_the_terminal() {
 
 #[test]
 #[ignore = "runs in the virtual machine, by dev/vm/run"]
+fn a_finger_on_a_turned_display_is_where_it_is_seen() {
+    let mut screen = plugged(Device::screen("Test Screen"));
+    let card = Card::new(1, &[]);
+    let (seat, mut app, window) = start(&card);
+    let toml = format!("[[display]]\nconnector = '{}'\ntransform = '90'", card.connectors()[0]);
+    seat.act(&Command::Settings { toml });
+    until("the window is as large as the display", || {
+        app.sync();
+        (seat.report().places[0].1 == [0., 0., 768., 1024.]).then_some(())
+    });
+    app.acknowledge(&window);
+    app.commit(&window.surface, (768, 1024), 0xff00_8000);
+    let place = |event: &wl_touch::Event| match event {
+        wl_touch::Event::Down { x, y, .. } => Some((*x, *y)),
+        _ => None,
+    };
+    // A fifth from the left of the panel and a quarter from its upper edge, which is on the right.
+    hears(&mut app, "the finger is there", |app| {
+        screen.begin();
+        screen.fingers(1, (20., 15.), (0., 0.), 1);
+        screen.lift(1);
+        let (x, y) = app.heard.touch.iter().rev().find_map(place)?;
+        ((x - 576.).abs() < 1. && (y - 204.8).abs() < 1.).then_some(())
+    });
+}
+
+#[test]
+#[ignore = "runs in the virtual machine, by dev/vm/run"]
 fn fingers_that_are_down_while_the_terminal_is_switched_are_gone() {
     let mut screen = Device::screen("Test Screen");
     let mut pad = plugged(Device::touchpad("Test Touchpad"));

@@ -18,7 +18,6 @@ use smithay::reexports::wayland_server::DisplayHandle;
 use smithay::{
     output::{Mode, Output, PhysicalProperties, Scale, Subpixel},
     reexports::wayland_server::{Client, backend::GlobalId, protocol::wl_output::WlOutput},
-    utils::Transform,
     wayland::output::{OutputHandler, OutputManagerState},
 };
 
@@ -406,10 +405,10 @@ impl State {
 
     /// Makes what the shell and the scene know of a display, or brings it up to another mode.
     fn put_output(&mut self, info: OutputInfo) {
-        let OutputInfo { id, size, scale, refresh, .. } = info;
+        let OutputInfo { id, size, transform, scale, refresh, .. } = info;
         let logical = |pixels: i32| (f64::from(pixels) / scale).round();
         let (width, height) = (logical(size.0), logical(size.1));
-        let (mode, by) = (Mode { size: size.into(), refresh }, Scale::Fractional(scale));
+        let (mode, by) = (Mode { size: info.mode().into(), refresh }, Scale::Fractional(scale));
         if let Some(entry) = self.outputs.entries.get_mut(&id) {
             let same = entry.info.is_like(&info);
             // It can hang on another connector now.
@@ -418,8 +417,8 @@ impl State {
                 return;
             }
             (entry.rect.width, entry.rect.height) = (width, height);
-            entry.output.delete_mode(Mode { size: before.size.into(), refresh: before.refresh });
-            entry.output.change_current_state(Some(mode), None, Some(by), None);
+            entry.output.delete_mode(Mode { size: before.mode().into(), refresh: before.refresh });
+            entry.output.change_current_state(Some(mode), Some(transform), Some(by), None);
             entry.output.set_preferred(mode);
             // What moves behind the lock or back is on its way over the old size.
             self.cut_passage();
@@ -444,7 +443,7 @@ impl State {
         // Where it is follows with all others.
         let x = self.outputs.entries.values().map(|entry| entry.rect.x + entry.rect.width).fold(0., f64::max);
         let rect = Rect::new(x, 0., width, height);
-        output.change_current_state(Some(mode), Some(Transform::Normal), Some(by), Some((x as i32, 0).into()));
+        output.change_current_state(Some(mode), Some(transform), Some(by), Some((x as i32, 0).into()));
         output.set_preferred(mode);
         let own = output.create_global_with_filter::<Self, _>(&self.display, is_own);
         self.add_output_nodes(id, size, scale);

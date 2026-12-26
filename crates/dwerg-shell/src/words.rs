@@ -1,6 +1,7 @@
 //! Every text the shell shows or has read out, in one place so that it can be translated. What stands alone has header
 //! capitals, as GNOME writes its menu items, buttons and tooltips. What runs on after something else has none.
 
+use dwerg_services::calendar::Ago;
 use dwerg_ui::gpui::SharedString;
 
 pub const NEW_WINDOW: &str = "New Window";
@@ -59,6 +60,63 @@ pub const SEARCH_HINT: &str = "Type to search";
 pub const CLEAR: &str = "Clear";
 /// An app that says neither its name nor its id.
 pub const UNKNOWN_APP: &str = "Unknown App";
+
+/// What the desktop calls itself in a notification of its own.
+pub const NOTIFICATIONS: &str = "Notifications";
+pub const NO_NOTIFICATIONS: &str = "No Notifications";
+pub const EXPAND: &str = "Expand";
+pub const COLLAPSE: &str = "Collapse";
+pub const CALENDAR: &str = "Calendar";
+pub const MONTH_BEFORE: &str = "Previous Month";
+pub const MONTH_AFTER: &str = "Next Month";
+
+/// How long ago a notification came.
+pub fn ago(ago: Ago) -> SharedString {
+    let some = |count: u32, one: &str| match count {
+        1 => format!("1 {one} ago"),
+        _ => format!("{count} {one}s ago"),
+    };
+    let said = match ago {
+        Ago::Now => "Just now".into(),
+        Ago::Minutes(count) => some(count, "minute"),
+        Ago::Hours(count) => some(count, "hour"),
+        Ago::Yesterday => "Yesterday".into(),
+        Ago::Days(count) => some(count, "day"),
+        Ago::Weeks(count) => some(count, "week"),
+        Ago::Months(count) => some(count, "month"),
+        Ago::Years(count) => some(count, "year"),
+    };
+    said.into()
+}
+
+/// One for all that came while a game was played.
+pub fn while_you_played(count: usize) -> String {
+    format!("{count} notifications while you played")
+}
+
+/// The same for all that came while the session was locked.
+pub fn while_you_were_away(count: usize) -> String {
+    format!("{count} notifications while you were away")
+}
+
+/// Names in one line, like `Mail, Files and Notes`.
+pub fn list(names: &[SharedString]) -> String {
+    match names {
+        [] => String::new(),
+        [one] => one.to_string(),
+        [first @ .., last] => format!("{} and {last}", first.join(", ")),
+    }
+}
+
+/// The clock, with whether there is something the user has not seen.
+pub fn with_news(clock: &str) -> SharedString {
+    format!("{clock}, new notifications").into()
+}
+
+/// The week's number before its days, for a screen reader.
+pub fn week(number: u32) -> SharedString {
+    format!("Week {number}").into()
+}
 
 pub const EMOJI: &str = "Emoji";
 /// In the picker while nothing is typed.

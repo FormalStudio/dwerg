@@ -267,7 +267,7 @@ table! {
             words: "clock", gnome: &["org.gnome.desktop.interface clock-show-seconds"],
         },
         /// The number of the week in the calendar.
-        pub week_numbers: bool = false => Region / Shown: "Week Numbers" { waits: Some(Waits::For("2F")),
+        pub week_numbers: bool = false => Region / Shown: "Week Numbers" {
             words: "calendar", gnome: &["org.gnome.desktop.calendar show-weekdate"],
         },
     }
@@ -332,10 +332,26 @@ table! {
         },
         /// How far it scrolls, as a factor on what others do.
         pub scroll_speed: Option<f64> = None => Apps / Advanced: "Scroll Speed" { range: SCROLL, words: "wheel touchpad" },
+        /// What becomes of its notifications. Without it they have a banner, as with `banner`.
+        pub notifications: Option<AppNotices> = None => Notifications / Shown: "Notifications of an App" {
+            words: "banner silent block mute", plugin: Plugin::Read,
+        },
     }
 }
 
 choices! {
+    /// What becomes of the notifications of an app.
+    pub enum AppNotices {
+        /// They have a banner whatever the user is doing.
+        Always = "always": "Always a Banner",
+        /// They have a banner, but not over a game or with Do Not Disturb.
+        Banner = "banner": "Banner",
+        /// They are only in the list.
+        List = "list": "Only in the List",
+        /// They are nowhere.
+        Off = "off": "Off",
+    }
+
     /// Which displays have the bar.
     pub enum BarDisplays {
         /// Only the primary one.

@@ -72,6 +72,8 @@ which ShojiWM keeps using and which nothing here touches.
 | `6432578b` | The source of X11's focus release ends with the window manager | It held its own ping, so every start of Xwayland left a descriptor open | No |
 | `1f00160e` | The window manager's connection does not count for Xwayland's `-terminate`, and has said so before clients can come | Xwayland never ended, since it always had one client left | No |
 | `4f5f512d` | Each commit of the active field is answered with `done`, which repeats what is being composed. What an input method had not finished is taken back when its field goes | Chromium sends its caret and its text only when the serial of a `done` is the number of its commits, so the emoji picker did not hang at the caret there and could take nothing back. Mutter answers too | No |
+| `5dd89f68` | A plane turns a buffer as it would be drawn on a turned output | A mirrored output asked the plane for a mirror without a turn, which the kernel refuses, so a game was never scanned out there. With a quarter turn as well it was mirrored the wrong way, and a buffer that is upside down was mirrored from left to right | No |
+| `6cd7a1f1` | The pointer keeps its plane on a turned output. A buffer that is larger than what a client shows of it is not copied to the plane | The pointer was drawn into the picture, which ended the scanout of a game whenever it moved | No |
 
 A client that never commits the parent does not get its subsurface shown since `b9feb6dd`. wlroots (`subsurface_handle_parent_commit`) and
 Mutter (`meta_wayland_surface_apply_placement_ops`) do the same, and mpv (`flip_page`), GTK (`has_pending_subsurface_commits`), Chromium

@@ -17,7 +17,7 @@ The shell supplies a picture and a role. The compositor decides where it is, wha
 | `labels` | one each | with the overview | overview; nothing | none | the same |
 | `grid_page` | one each | in the app grid | overview; nothing | none | the same |
 | `popup` | in use | `open`, a key, a click | popup; popup material, shadow | while open, unless it has an input method | closes it, and goes no further |
-| `banner` | primary | `open` | banner; popup material, shadow | with `set_keyboard` | nothing |
+| `banner` | primary, at the edge or corner of `notifications.position` | `open` | banner; popup material, shadow | with `set_keyboard` | nothing |
 | `osd` | one each | a key, `open` | OSD; popup material | none, and lets the pointer through | nothing |
 | `switcher` | primary, or the one with the pointer by `switcher.display` | its key | OSD; popup material, shadow | none: the compositor reads the keys itself | cancels it |
 | `dialog` | in use | `open` | dialog; popup material over dimmed outputs | while open, nobody else gets it | nothing: it is modal |
@@ -99,6 +99,7 @@ between them. **A declared motion costs one commit at its start and none on the 
 | --- | --- | --- |
 | Workspace dots in the panel | `workspace` | one for each workspace: the pill long at its own, short at the others |
 | The panel's background, and its text where that has another colour in the overview | `overview` | 0 and 1. The second text lies under the first in the picture, and a `frame` part says how high the panel is |
+| A banner that expands | `track` | the card with one line in front at 0, all of it at 100, and the `frame` part for the height. All of it is not there at 0, or it would shine through while the banner fades in. At the lower edge the frame grows upwards |
 | A submenu that opens in place | `track` | rows below it at 0 and at 1, and the `frame` part for the height |
 | The bar of an OSD | `track` | empty at 0, full at 1, and what is louder in a part of its own from 1 on; `set_track` to the volume, with a time of 0 when it opens |
 | The title under a window's preview | `hover` | 0 and 1 |
@@ -106,7 +107,7 @@ between them. **A declared motion costs one commit at its start and none on the 
 | A long title that scrolls | `track` | `source_x` at 0 and at its end, `fade_left` and `fade_right` for the soft edges |
 
 What cannot be said this way the shell animates itself, with one commit a frame **of that surface only**: a slider under the finger, a
-toggle's colour, a spinner. A colour that changes under a pointer is one of these, and lasts 150 ms.
+toggle's colour, a spinner, the cards of the message list when one of them leaves. A colour that changes under a pointer is one of these, and lasts 150 ms.
 
 * A press belongs to the part it began on. Positions keep counting from that part until the release, wherever it moves.
 * Positions are in the picture, never on the screen. For assistive technology there is `position`, sent at rest.

@@ -211,6 +211,9 @@ impl State {
         self.look_at_idle();
         self.show_backdrops();
         self.rules_changed();
+        if before.apps != self.settings.apps {
+            self.apps_changed();
+        }
         if before.display != self.settings.display {
             self.settings_said_displays(&before.display);
         }

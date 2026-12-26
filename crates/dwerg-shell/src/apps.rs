@@ -32,6 +32,17 @@ pub struct Entry {
     pub windows: Vec<u32>,
 }
 
+/// An installed app that something is of.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Found {
+    /// Its id.
+    pub id: SharedString,
+    /// Its name.
+    pub name: SharedString,
+    /// Its icon's name in the theme or path, or nothing.
+    pub icon: SharedString,
+}
+
 /// Something that the menu of an app offers.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Offer {
@@ -141,6 +152,24 @@ impl Apps {
     pub fn name_of(&self, app_id: &str) -> Option<SharedString> {
         let app = self.installed.as_ref()?.of_window(app_id);
         Some(one_line(app.map_or(app_id, |app| &app.name)))
+    }
+
+    /// The installed app with this id, or else the one that is called this.
+    pub fn find(&self, id: Option<&str>, name: &str) -> Option<Found> {
+        let installed = self.installed.as_ref()?;
+        let by_id = id.filter(|id| !id.is_empty()).and_then(|id| installed.of_window(id));
+        let app = by_id.or_else(|| installed.iter().find(|app| !name.is_empty() && app.name == name))?;
+        Some(Found { id: app.id.clone().into(), name: one_line(&app.name), icon: app.icon.clone().into() })
+    }
+
+    /// Goes to the window that was used last of an app, or starts it.
+    pub fn open(&self, id: &str, cx: &mut App) {
+        let window = self.entries.iter().find(|entry| entry.id == id).and_then(|entry| entry.windows.first());
+        match (window, self.installed.as_ref().and_then(|installed| installed.get(id))) {
+            (Some(window), _) => self.desktop.read(cx).activate(*window),
+            (None, Some(app)) => self.launch(app.clone(), Start::Open, cx),
+            (None, None) => {}
+        }
     }
 
     /// The app of a player, by its desktop file, its window's class or its process: its id, its name and its icon.

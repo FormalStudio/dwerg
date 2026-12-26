@@ -34,7 +34,7 @@ use smithay::{
 
 use crate::{
     State,
-    surface::{compositor_state, upload},
+    surface::{across, compositor_state, upload},
 };
 
 /// How many commits of a client can wait, for whatever they wait. Each further one looks through all of them, and the time
@@ -199,9 +199,11 @@ impl State {
         self.hold_until_due(surface, &client);
         let Some(buffer) = attached(surface)? else {
             upload::forget(surface);
+            across::forget(surface);
             return None;
         };
         if let Some(number) = self.upload(surface, &buffer, |state| state.sync.number()) {
+            across::forget(surface);
             self.hold(number, surface, client, None);
             return Some(number);
         }
@@ -210,47 +212,54 @@ impl State {
             return Some(number);
         }
         let need = match (acquire_point(surface), get_dmabuf(&buffer)) {
-            (Some(point), _) if !point.is_signaled() => Need::Point(point),
+            (Some(point), _) if !point.is_signaled() => Some(Need::Point(point)),
             (None, Ok(dmabuf)) => {
                 if self.sync.syncobj.is_some() && is_nvidias(dmabuf) {
                     self.note_without_points(&client);
                 }
-                Need::Fence(dmabuf.clone())
+                Some(Need::Fence(dmabuf.clone()))
             }
-            _ => return None,
+            _ => None,
         };
         let number = self.sync.number();
+        let is_copied = self.copy_later(number, surface, &buffer);
+        let own = surface.clone();
         let ready = move |state: &mut Self| {
-            state.buffer_ready(number);
+            state.buffer_readable(number, &own);
             Ok(PostAction::Remove)
         };
         let source = match need {
-            Need::Point(point) => match point.eventfd() {
+            None => Ok(None),
+            Some(Need::Point(point)) => match point.eventfd() {
                 Ok(fd) => {
                     let source = Generic::<Arc<OwnedFd>>::new(fd, Interest::READ, Mode::Level);
-                    self.handle.insert_source(source, move |_, _, state| ready(state)).map_err(|e| e.error)
+                    self.handle.insert_source(source, move |_, _, state| ready(state)).map(Some).map_err(|e| e.error)
                 }
                 Err(error) => Err(error.into()),
             },
-            Need::Fence(dmabuf) => match fence(&dmabuf) {
+            Some(Need::Fence(dmabuf)) => match fence(&dmabuf) {
                 Ok(Some(source)) => {
                     let ready = move |(), _: &mut Dmabuf, state: &mut Self| ready(state).map(drop);
-                    self.handle.insert_source(source, ready).map_err(|e| e.error)
+                    self.handle.insert_source(source, ready).map(Some).map_err(|e| e.error)
                 }
-                Ok(None) => return None,
+                Ok(None) => Ok(None),
                 Err(error) => Err(error.into()),
             },
         };
-        match source {
-            Ok(source) => {
-                self.hold(number, surface, client, Some(source));
-                Some(number)
+        let source = source.unwrap_or_else(|error| {
+            tracing::warn!(%error, "a buffer is shown without knowing whether it is ready");
+            None
+        });
+        if source.is_none() {
+            if !is_copied {
+                return None;
             }
-            Err(error) => {
-                tracing::warn!(%error, "a buffer is shown without knowing whether it is ready");
-                None
-            }
+            // Not now: the commit is not there yet to be applied.
+            let own = surface.clone();
+            self.handle.insert_idle(move |state| state.buffer_readable(number, &own));
         }
+        self.hold(number, surface, client, source);
+        Some(number)
     }
 
     fn hold(&mut self, number: u64, surface: &WlSurface, client: Client, source: Option<RegistrationToken>) {
@@ -283,6 +292,7 @@ impl State {
         let gone: Vec<_> = self.sync.waits.extract_if(.., |wait| wait.surface == *surface).collect();
         for wait in &gone {
             wait.barrier.signal();
+            self.copy_never(wait.number);
             if let Some(source) = wait.source {
                 self.handle.remove(source);
             }

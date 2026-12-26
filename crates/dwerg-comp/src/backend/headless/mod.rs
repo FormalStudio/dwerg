@@ -15,13 +15,14 @@ use dwerg_scene::Frame;
 use dwerg_settings::{Display, Use, Vary, of_monitors};
 use smithay::{
     backend::drm::DrmDeviceFd,
-    reexports::wayland_protocols::wp::presentation_time::server::wp_presentation_feedback::Kind, utils::DeviceFd,
+    reexports::wayland_protocols::wp::presentation_time::server::wp_presentation_feedback::Kind,
+    utils::{DeviceFd, Transform},
     wayland::presentation::Refresh,
 };
 
 use super::{
     Backend, BackendError, Begins, Gpu, Offer, OfferedMode, OutputInfo, Plane, Schedule, Submission, Submitted, Wanted,
-    Way,
+    Way, transform,
 };
 use crate::{
     ClockKind, Presented,
@@ -194,6 +195,25 @@ impl Screen {
         of_size.find(is_near).or(self.modes.first()).copied()
     }
 
+    /// The size and the rate it has.
+    fn mode(&self) -> ((i32, i32), i32) {
+        (self.info.mode(), self.info.refresh)
+    }
+
+    /// Gives it a mode, and turns it.
+    fn set(
+        &mut self,
+        renderer: &mut Renderer,
+        (size, refresh): ((i32, i32), i32),
+        transform: Transform,
+    ) -> Result<(), dwerg_render::Error> {
+        let upright = self.info.clone().turned(Transform::Normal);
+        let info = OutputInfo { size, refresh, ..upright }.turned(transform);
+        self.target = renderer.offscreen_turned(info.size, transform)?;
+        self.info = info;
+        Ok(())
+    }
+
     /// From one frame to the next, at its highest rate.
     fn period(&self) -> Duration {
         Duration::from_nanos(1_000_000_000_000 / self.info.refresh.max(1) as u64)
@@ -227,6 +247,21 @@ impl Screen {
         let job = Job { output, device, pace, pending, free, thread, gpu, usual, needs, margin, at_once, gives_way };
         (!self.vrr || self.shown_at <= now).then_some(job)
     }
+}
+
+/// What somebody sees who looks at the panel of a turned display.
+fn upright(panel: &Image, info: &OutputInfo) -> Image {
+    let (width, height) = (info.size.0 as usize, info.size.1 as usize);
+    let mut pixels = vec![0; panel.pixels.len()];
+    let row = panel.width as usize;
+    for (i, pixel) in panel.pixels.as_chunks::<4>().0.iter().enumerate() {
+        // The middle of the pixel, so that it is on the same side of every edge.
+        let share = |at: usize, all: u32| (at as f64 + 0.5) / f64::from(all);
+        let (x, y) = info.on_turned((share(i % row, panel.width), share(i / row, panel.height)));
+        let to = (y * height as f64) as usize * width + (x * width as f64) as usize;
+        pixels[to * 4..][..4].copy_from_slice(pixel);
+    }
+    Image { width: width as u32, height: height as u32, pixels }
 }
 
 /// Outputs in memory.
@@ -314,6 +349,7 @@ impl Headless {
             name: name.clone(),
             identity: Identity { model: format!("Headless {number}"), connector: name, ..Identity::default() },
             size: output.size,
+            transform: Transform::Normal,
             millimetres: (0, 0),
             scale: output.scale,
             refresh: output.refresh * 1000,
@@ -354,15 +390,25 @@ impl Headless {
 
     /// Finds an output that is to be lit, for [`State::output_comes`](crate::State::output_comes).
     pub fn come(&mut self, output: &HeadlessOutput) -> Result<OutputInfo, BackendError> {
-        let screen = self.make(output)?;
+        let mut screen = self.make(output)?;
+        self.turn(&mut screen)?;
         let info = screen.info.clone();
         self.coming.insert(info.id, (screen, false));
         Ok(info)
     }
 
+    /// Turns one that is to be lit as is said of it.
+    fn turn(&mut self, screen: &mut Screen) -> Result<(), BackendError> {
+        let at = of_monitors(&self.said, &[screen.info.identity.clone().into()]).into_iter().flatten().next();
+        let turned = at.map(|at| transform(&self.said[at])).unwrap_or_default();
+        let renderer = self.renderers.get_mut(&screen.info.device).ok_or(BackendError::NoOutput(screen.info.id))?;
+        Ok(screen.set(renderer, screen.mode(), turned)?)
+    }
+
     /// The same with one that was lost.
     pub fn come_back(&mut self, output: OutputId) -> Option<OutputInfo> {
-        let screen = self.lost.remove(&output)?;
+        let mut screen = self.lost.remove(&output)?;
+        self.turn(&mut screen).ok()?;
         let info = screen.info.clone();
         self.coming.insert(output, (screen, false));
         Some(info)
@@ -372,9 +418,9 @@ impl Headless {
     pub fn refuse(&mut self, output: OutputId, size: (i32, i32)) -> Result<OutputInfo, BackendError> {
         let (screen, ready) = self.coming.get_mut(&output).ok_or(BackendError::NoOutput(output))?;
         let renderer = self.renderers.get_mut(&screen.info.device).ok_or(BackendError::NoOutput(output))?;
-        let target = renderer.offscreen(size)?;
         screen.modes = vec![OfferedMode { size, refresh: screen.info.refresh, preferred: true }];
-        (screen.info.size, screen.target, *ready) = (size, target, false);
+        screen.set(renderer, (size, screen.info.refresh), screen.info.transform)?;
+        *ready = false;
         Ok(screen.info.clone())
     }
 
@@ -433,17 +479,14 @@ impl Headless {
         self.unused = self.screens.extract_if(.., |id, _| is_off(id) && Some(*id) != kept).collect();
         for (id, screen) in &mut self.screens {
             let Some(mode) = said.get(id).and_then(|said| screen.asked_for(said)) else { continue };
-            let is_other = (screen.info.size, screen.info.refresh) != (mode.size, mode.refresh);
-            if is_other
-                && screen.drops != Some(mode.size)
-                && let Some(renderer) = self.renderers.get_mut(&screen.info.device)
-            {
-                match renderer.offscreen(mode.size) {
-                    Ok(target) => {
-                        (screen.info.size, screen.info.refresh, screen.target) = (mode.size, mode.refresh, target)
-                    }
-                    Err(error) => tracing::error!(%error, "a display keeps its mode"),
-                }
+            let mode = if screen.drops == Some(mode.size) { screen.mode() } else { (mode.size, mode.refresh) };
+            let turned = said.get(id).map(transform).unwrap_or_default();
+            if (screen.mode(), screen.info.transform) == (mode, turned) {
+                continue;
+            }
+            let Some(renderer) = self.renderers.get_mut(&screen.info.device) else { continue };
+            if let Err(error) = screen.set(renderer, mode, turned) {
+                tracing::error!(%error, "a display keeps its mode");
             }
         }
     }
@@ -500,8 +543,7 @@ impl Backend for Headless {
         let all: BTreeMap<_, _> = self.screens.iter().chain(&self.unused).collect();
         let said = self.of_each(&self.said);
         let offer = |(id, screen): (&OutputId, &Screen)| {
-            let now = (screen.info.size, screen.info.refresh);
-            let place = screen.modes.iter().position(|mode| (mode.size, mode.refresh) == now);
+            let place = screen.modes.iter().position(|mode| (mode.size, mode.refresh) == screen.mode());
             Offer {
                 id: *id,
                 name: screen.info.name.clone(),
@@ -535,7 +577,7 @@ impl Backend for Headless {
         let said = self.of_each(&self.said[..first]);
         let has = |(id, screen): (&OutputId, &Screen)| {
             let mode = said.get(id).and_then(|said| screen.asked_for(said));
-            mode.is_none_or(|mode| (mode.size, mode.refresh) == (screen.info.size, screen.info.refresh))
+            mode.is_none_or(|mode| (mode.size, mode.refresh) == screen.mode())
         };
         Some(if self.screens.iter().all(has) { Ok(()) } else { Err("a display was to refuse this".into()) })
     }
@@ -597,7 +639,7 @@ impl Backend for Headless {
         let drawn = renderer.draw(frame, &mut screen.target)?;
         if !drawn.damage.is_empty() {
             for _ in 1..screen.passes {
-                let mut unseen = renderer.offscreen(screen.info.size)?;
+                let mut unseen = renderer.offscreen_turned(screen.info.size, screen.info.transform)?;
                 renderer.draw(frame, &mut unseen)?;
             }
         }
@@ -672,7 +714,8 @@ impl Backend for Headless {
 
     fn capture(&mut self, output: OutputId) -> Result<Image, BackendError> {
         let (renderer, screen) = self.screen(output)?;
-        Ok(renderer.read(&mut screen.target)?)
+        let panel = renderer.read(&mut screen.target)?;
+        Ok(upright(&panel, &screen.info))
     }
 
     fn refresh(&self, output: OutputId) -> Refresh {

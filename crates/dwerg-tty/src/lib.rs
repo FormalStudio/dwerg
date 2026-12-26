@@ -62,7 +62,7 @@ use smithay::{
         },
         wayland_protocols::wp::presentation_time::server::wp_presentation_feedback::Kind,
     },
-    utils::DeviceFd,
+    utils::{DeviceFd, Transform},
     wayland::presentation::Refresh,
 };
 
@@ -333,6 +333,7 @@ fn describe(device: DeviceId, monitor: &Monitor, id: OutputId, mode: &Mode) -> O
         name: monitor.name.clone(),
         identity: monitor.identity.clone(),
         size: (width.into(), height.into()),
+        transform: Transform::Normal,
         millimetres: monitor.millimetres,
         scale: monitor.scale(mode),
         refresh: monitor::rate(mode) as i32,
@@ -534,7 +535,7 @@ impl Tty {
             Err((fd, error)) => {
                 tracing::error!(%error, "a GPU cannot be used");
                 let is_another = self.places.iter().any(|place| place.lost == Some(device));
-                self.closed(device, fd);
+                self.closed(device, fd.try_into());
                 // The same one is not tried again before something is different on it.
                 if is_another {
                     self.open_cards();
@@ -598,26 +599,18 @@ impl Tty {
         let renderer = Moved::new(renderer);
         #[cfg(feature = "test-control")]
         let renderer = renderer.and_then(|renderer| work::trouble::gpu().map(|()| renderer));
-        match renderer {
-            Ok(renderer) => {
-                let closing = Closing { fd, device: drm, gbm, renderer: Some(renderer) };
-                Work::Close(Box::new(closing)).start(device, self.tell.clone());
-            }
-            Err(error) => {
-                tracing::warn!(%error, "a GPU is closed on the main thread");
-                let fd = Closing { fd, device: drm, gbm, renderer: None }.finish();
-                self.closed(device, fd);
-            }
-        }
+        let renderer = renderer.inspect_err(|error| tracing::warn!(%error, "a renderer was closed on the main thread"));
+        let closing = Closing { fd, device: drm, gbm, renderer: renderer.ok() };
+        Work::Close(Box::new(closing)).start(device, self.tell.clone());
     }
 
     /// Nothing is left of a card but its file, which goes back to the seat, for that has it open as well.
-    fn closed(&mut self, device: DeviceId, fd: DeviceFd) {
+    fn closed(&mut self, device: DeviceId, fd: Result<OwnedFd, DeviceFd>) {
         for place in self.places.iter_mut().filter(|place| place.now == Now::Away(device)) {
             place.now = Now::Closed;
         }
         self.places.retain(|place| place.there || place.now != Now::Closed);
-        match TryInto::<OwnedFd>::try_into(fd) {
+        match fd {
             Ok(fd) => {
                 if let Err(error) = self.session.close(fd) {
                     tracing::warn!(%error, "the seat keeps a GPU that is closed");
@@ -766,12 +759,15 @@ impl Tty {
             Ok((Box::new(screen), place))
         });
         self.displays.prepared(on, what.connector, result);
-        self.vary();
+        self.as_said();
     }
 
-    /// Tells each display when its rate varies.
-    fn vary(&mut self) {
-        self.displays.varying().for_each(|(screen, when)| screen.vrr.set(when));
+    /// Tells each display when its rate varies, and turns it.
+    fn as_said(&mut self) {
+        for (screen, when, transform) in self.displays.as_said() {
+            screen.vrr.set(when);
+            screen.turn(transform);
+        }
     }
 
     /// The compositor of a display is back from the thread that handed its frame over.
@@ -1101,8 +1097,8 @@ impl Backend for Tty {
         // seen, and the compositor's buffers have what was there before the display went.
         (screen.first, screen.locks) = (None, true);
         if let (Some(frame), Some(compositor)) = (frame, &screen.compositor) {
-            let draw = |target: &mut Dmabuf| renderer.draw_whole(frame, target);
-            match work::Drawn::new(compositor, fd, gbm, &self.lock, frame.size, draw) {
+            let draw = |target: &mut Dmabuf| renderer.draw_whole(frame, target, screen.info.transform);
+            match work::Drawn::new(compositor, fd, gbm, &self.lock, screen.info.mode(), draw) {
                 Ok(drawn) => {
                     let until = now() + screen.costs.expected(latch::Kind::Rested).gpu;
                     let reached = move |_: Readiness, fence: &mut NoIoDrop<OwnedFd>, state: &mut State| {
@@ -1147,7 +1143,7 @@ impl Backend for Tty {
 
     fn set_displays(&mut self, said: &[Display]) {
         if self.displays.set_said(said) {
-            self.vary();
+            self.as_said();
             self.handle.insert_idle(|state| with(state, |tty, news| tty.begin(news)));
         }
     }

@@ -7,6 +7,9 @@
 #   dev/gnome-shots dark-1-overview  the overview with 1, 3, 8 and 20 windows and with nine workspaces. The first line
 #                                    includes it, at scale 1 and 2; its pictures are the ones at scale 1
 #   dev/gnome-shots light-2-frame    the frame of a libadwaita window. The first line includes it, dark and light
+#   dev/gnome-shots dark-1-notices   banners and the message list with notifications that come over the bus, light-2 too
+#   dev/gnome-shots dark-1-senders   what becomes of a notification when its sender leaves the bus, into
+#                                    artifacts/gnome-shots/dark-1-senders/senders.json
 #   dev/gnome-shots wallpaper        wide.png and tall.png of tests/golden/settings/wallpaper as wallpapers, placed in each way on
 #                                    two displays, for the test in crates/dwerg-comp/src/desktop/wallpaper/place.rs
 #   dev/gnome-shots now-playing      the Now Playing extension instead, into docs/design/now-playing. Each variant is
@@ -117,11 +120,13 @@ if [ $scenes = now-playing ]; then
 else
     measured=()
     for v in "${variants[@]}"; do
-        case $v in dark-1 | *-overview | *-frame) measured+=("$raw/$v/geometry.json") ;; esac
+        case $v in dark-1 | *-overview | *-frame | *-notices) measured+=("$raw/$v/geometry.json") ;; esac
         [ "$v" != dark-2-overview ] || continue
         for f in "$raw/$v"/*.png; do
             case $f in */raw-*) continue ;; esac
+            [ -f "$f" ] || continue
             name=${v%-overview}
+            name=${name%-notices}
             cp "$f" "$out/shots/$(basename "$f" .png)-${name%-frame}.png"
         done
     done

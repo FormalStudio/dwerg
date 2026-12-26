@@ -1,6 +1,6 @@
 use std::collections::{BTreeSet, btree_map};
 
-use dwerg_settings::Size;
+use dwerg_settings::{Size, Turn};
 use smithay::reexports::drm::control::{Mode, from_u32};
 
 use super::*;
@@ -16,8 +16,8 @@ struct Fake {
     overlaid: bool,
     /// It has a frame that was not seen yet.
     flies: bool,
-    /// It has what it is to be lit with.
-    first: bool,
+    /// It has what it is to be lit with, which is turned like this.
+    first: Option<Option<Turn>>,
 }
 
 impl Fake {
@@ -44,7 +44,7 @@ impl Pipe for Fake {
     }
 
     fn forget_first(&mut self) {
-        self.first = false;
+        self.first = None;
     }
 }
 
@@ -283,7 +283,9 @@ impl World {
                 let id = self.displays.on(device, connector).unwrap().id;
                 self.check(self.wishes[&socket(connector)].0, "it lights a display that is to stay dark");
                 self.check(self.displays.shows(id), "an old picture may be seen on it, and nobody says so");
-                let ready = self.displays.on(device, connector).is_some_and(|screen| std::mem::take(&mut screen.first));
+                let first =
+                    self.displays.on(device, connector).and_then(|screen| Some((screen.serial, screen.first.take()?)));
+                let ready = first.is_some_and(|(serial, turn)| turn == self.turn(serial));
                 self.check(ready || self.lit.contains_key(&id), "a new one is lit without its first picture");
                 Doing::Light(connector)
             }
@@ -402,7 +404,7 @@ impl World {
                                 home: true,
                                 overlaid: false,
                                 flies: false,
-                                first: false,
+                                first: None,
                             },
                             place,
                         )),
@@ -514,14 +516,20 @@ impl World {
         let r#use = if self.dice.one_in(2) { Use::Off } else { Use::Extend };
         let serial = self.dice.below(HEADSET);
         self.said.retain(|said| said.serial != Some(serial.to_string()));
-        self.said.push(say(serial, mode, r#use));
-        self.note(format!("of {serial} is said: mode {mode:?} and {:?}", r#use));
+        let transform = self.dice.one_in(2).then_some(Turn::Quarter);
+        self.said.push(Display { transform, ..say(serial, mode, r#use) });
+        self.note(format!("of {serial} is said: mode {mode:?}, {:?} and {transform:?}", r#use));
         self.staying.retain(|at, _| self.sockets[*at] != Some(serial));
         self.refusals.clear();
         if self.dice.one_in(3) {
             self.displays.try_out(&self.said);
         }
         self.displays.set_said(&self.said);
+    }
+
+    /// How a monitor is to be turned.
+    fn turn(&self, serial: usize) -> Option<Turn> {
+        self.said.iter().find(|said| said.serial == Some(serial.to_string()))?.transform
     }
 
     fn is_said_off(&self, serial: usize) -> bool {
@@ -566,13 +574,20 @@ impl World {
         }
     }
 
+    /// What a display is to be lit with, turned as it is said now.
+    fn draw_first(&mut self, id: OutputId) {
+        let serial = self.displays.ready(id).map(|screen| screen.serial);
+        let turn = serial.map(|serial| self.turn(serial));
+        self.displays.ready(id).into_iter().for_each(|screen| screen.first = turn);
+    }
+
     /// The compositor has the first picture of a display, or of all.
     fn answer_for(&mut self, all: bool) {
-        for (id, answered) in &mut self.coming {
-            if !*answered && (all || self.dice.one_in(2)) {
-                *answered = true;
+        for id in self.coming.keys().copied().collect::<Vec<_>>() {
+            if !self.coming[&id] && (all || self.dice.one_in(2)) {
+                self.coming.insert(id, true);
                 self.told.push(format!("{id:?} is ready"));
-                self.displays.ready(*id).into_iter().for_each(|screen| screen.first = true);
+                self.draw_first(id);
             }
         }
     }
@@ -581,10 +596,11 @@ impl World {
     fn lock(&mut self) {
         self.note("locked".into());
         self.displays.lock();
-        let old = self.displays.screens().any(|screen| screen.first);
+        let old = self.displays.screens().any(|screen| screen.first.is_some());
         self.check(!old, "a picture from before the lock is kept");
-        for id in self.coming.iter().filter(|(_, answered)| **answered).map(|(id, _)| *id) {
-            self.displays.ready(id).into_iter().for_each(|screen| screen.first = true);
+        let answered = self.coming.iter().filter(|(_, answered)| **answered).map(|(id, _)| *id);
+        for id in answered.collect::<Vec<_>>() {
+            self.draw_first(id);
         }
     }
 
@@ -686,7 +702,7 @@ impl World {
             let connector = self.displays.entries.iter().find_map(on);
             self.note(format!("seen on {connector:?}"));
             connector.into_iter().for_each(|connector| self.displays.seen(device, connector));
-            let kept = self.displays.known().any(|screen| screen.first);
+            let kept = self.displays.known().any(|screen| screen.first.is_some());
             self.check(!kept, "a first picture is kept that will never be shown");
         }
         // The other kind of picture that is seen.
@@ -985,7 +1001,7 @@ fn a_display_that_comes_takes_nothing_from_what_is_said_of_its_twin() {
         home: true,
         overlaid: false,
         flies: false,
-        first: false,
+        first: None,
     };
     displays.prepared(FIRST, what.connector, Ok((own, 0)));
     displays.looked(FIRST, vec![twin(1)], false);

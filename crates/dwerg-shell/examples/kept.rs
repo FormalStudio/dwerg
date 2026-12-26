@@ -1,6 +1,6 @@
-//! The real shell and what will be kept ready beside its bar, dash, OSD and emoji picker: four surfaces of the output in
-//! use. Eleven seconds after one has closed, which is past the ten that GPUI leaves a hidden window its buffers, its
-//! colour changes from blue to green.
+//! The real shell and what will be kept ready beside its bar, dash, OSD, emoji picker and calendar: three surfaces of the
+//! output in use. Eleven seconds after one has closed, which is past the ten that GPUI leaves a hidden window its buffers,
+//! its colour changes from blue to green.
 
 use std::{path::PathBuf, time::Duration};
 
@@ -9,6 +9,7 @@ use dwerg_shell::{
     Shell,
     light::Light,
     model::Desktop,
+    notifications::{Notifications, Times},
     now_playing::NowPlaying,
     panel::{Clock, Drives, Shown, Status, Tray},
     privacy::Privacy,
@@ -21,11 +22,8 @@ use dwerg_ui::gpui::{
 use nd_gpui::gpui_platform;
 
 /// As large as those of GNOME.
-const KEPT: [(Role, &str, f32, f32); 3] = [
-    (Role::Popup, "quick-settings", 380., 480.),
-    (Role::Popup, "calendar", 720., 560.),
-    (Role::Popup, "now-playing", 640., 420.),
-];
+const KEPT: [(Role, &str, f32, f32); 2] =
+    [(Role::Popup, "quick-settings", 380., 480.), (Role::Popup, "now-playing", 640., 420.)];
 
 struct Kept {
     color: u32,
@@ -71,6 +69,7 @@ fn open(cx: &mut App) -> anyhow::Result<()> {
     let (desktop, sound) = (cx.new(|_| Desktop::default()), cx.new(|_| Sound::new(|_, _| {})));
     let shown = Shown {
         privacy: cx.new(|cx| Privacy::new(&sound, &desktop, PathBuf::new(), cx)),
+        notices: cx.new(|cx| Notifications::new(desktop.clone(), Times::default(), cx)),
         desktop,
         clock: Clock::start(&Settings::default().clock, cx),
         status: cx.new(|_| Status::default()),
@@ -91,6 +90,6 @@ fn open(cx: &mut App) -> anyhow::Result<()> {
 fn main() {
     tracing_subscriber::fmt().with_max_level(tracing::Level::INFO).with_writer(std::io::stderr).init();
     // As the shell's own `main` does.
-    dwerg_services::use_small_pages().expect("small pages");
+    dwerg_shell::memory::keep_small().expect("small pages");
     gpui_platform::application().run(|cx: &mut App| open(cx).expect("the surfaces"));
 }

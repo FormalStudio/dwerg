@@ -103,7 +103,8 @@ def main():
     with Guest(host, "--cold") as guest:
         release = guest.root("uname -r").strip()
         module = WORK / release / "vkms.ko"
-        if not module.exists():
+        script = REPO / "dev/vm/vkms.sh"
+        if not module.exists() or module.stat().st_mtime < script.stat().st_mtime:
             module.parent.mkdir(exist_ok=True)
             (module.parent / "config").write_text(guest.root("zcat /proc/config.gz"))
             docker("bash", "/src/dev/vm/vkms.sh", f"/src/target/vm/{release}", release)

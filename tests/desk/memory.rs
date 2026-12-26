@@ -6,8 +6,8 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use dwerg_comp::{ClockKind, control::Command};
 use dwerg_test::{Desk, DeskOptions, Report, Role, budget, probe, program};
 
-/// The first is the shell's own, and the others stand in for those that are not made yet.
-const POPUPS: [&str; 4] = ["emoji", "quick-settings", "calendar", "now-playing"];
+/// The first two are the shell's own, and the others stand in for those that are not made yet.
+const POPUPS: [&str; 4] = ["emoji", "calendar", "quick-settings", "now-playing"];
 const GREEN: [u8; 4] = [0x2e, 0xc2, 0x7e, 255];
 
 /// The owner's displays, or one that is small.
@@ -54,7 +54,7 @@ fn seven_popups_that_are_kept_ready_take_little_memory() {
     let second = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs() % 60;
     std::thread::sleep(Duration::from_secs(12_u64.saturating_sub(second)));
     budget!("memory", "kept-popups-buffers-at-rest", buffers());
-    let name = POPUPS[1];
+    let name = POPUPS[2];
     toggle(&desk, name);
     std::thread::sleep(Duration::from_millis(400));
     let [x, y, ..] = desk.report().surfaces.iter().find(|s| s.name == name).unwrap().rect.unwrap();
@@ -67,7 +67,7 @@ fn seven_popups_that_are_kept_ready_take_little_memory() {
 fn a_popup_that_is_kept_ready_opens_on_the_next_frame_with_what_is_new() {
     let (desk, _) = start(&["1280x800@60"], ClockKind::Virtual);
     let rest = || desk.advance(Duration::from_millis(500));
-    let stand_ins = &POPUPS[1..];
+    let stand_ins = &POPUPS[2..];
     for name in stand_ins {
         toggle(&desk, name);
         rest();

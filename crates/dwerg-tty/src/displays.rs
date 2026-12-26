@@ -23,12 +23,15 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use dwerg_comp::{
-    backend::{Offer, OfferedMode},
+    backend::{Offer, OfferedMode, transform},
     output::{Identity, recognise},
 };
 use dwerg_render::{DeviceId, OutputId};
 use dwerg_settings::{Display, Use, Vary, of_monitors};
-use smithay::reexports::drm::control::{Mode, ModeTypeFlags, connector, crtc};
+use smithay::{
+    reexports::drm::control::{Mode, ModeTypeFlags, connector, crtc},
+    utils::Transform,
+};
 
 use crate::{
     monitor::{Found, Monitor, rate},
@@ -397,11 +400,11 @@ impl<S: Pipe> Displays<S> {
         self.pipes().filter(|screen| screen.known).map(|screen| &screen.own)
     }
 
-    /// All screens, each with when its rate varies.
-    pub fn varying(&mut self) -> impl Iterator<Item = (&mut S, Vary)> {
+    /// All screens, each with when its rate varies and how it is turned.
+    pub fn as_said(&mut self) -> impl Iterator<Item = (&mut S, Vary, Transform)> {
         self.entries.values_mut().filter_map(|entry| {
-            let vary = entry.vary();
-            if let Place::Screen(screen) = &mut entry.place { Some((&mut screen.own, vary)) } else { None }
+            let (vary, transform) = (entry.vary(), transform(&entry.said));
+            if let Place::Screen(screen) = &mut entry.place { Some((&mut screen.own, vary, transform)) } else { None }
         })
     }
 
@@ -604,6 +607,15 @@ impl<S: Pipe> Displays<S> {
         let mode = entry.monitor.modes.get(entry.mode).copied();
         entry.monitor.order(&said);
         let before = std::mem::replace(&mut entry.said, said);
+        // What was drawn for one that comes is turned as it was.
+        if let Place::Screen(screen) = &mut entry.place
+            && !screen.known
+            && matches!(screen.light, Light::Off | Light::Dark)
+            && before.transform != entry.said.transform
+        {
+            screen.first = First::Unasked;
+            screen.own.forget_first();
+        }
         if (before.mode, before.rate) == (entry.said.mode, entry.said.rate) {
             return;
         }
@@ -1160,6 +1172,11 @@ impl<S: Pipe> Displays<S> {
             card.plain.take_if(|other| *other == connector);
         }
         entry.place = match result {
+            // The ones before it may have been refused only because another session had the card.
+            Ok((own, mode)) if card.foreign && mode != entry.mode => {
+                card.leaving.push(Leaving { crtc, shows: false, own });
+                Place::Waits
+            }
             Ok((own, mode)) => {
                 entry.mode = mode;
                 // What could not be taken from the pipe is still on it.

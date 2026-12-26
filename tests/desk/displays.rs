@@ -11,6 +11,7 @@ mod random;
 mod said;
 mod shown;
 mod tried;
+mod turned;
 
 use std::time::Duration;
 
