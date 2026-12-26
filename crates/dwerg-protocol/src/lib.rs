@@ -8,8 +8,9 @@
 pub const VERSION: u32 = 2;
 
 // The macros below read these files without telling Cargo, which would not build again after a change to one.
-const _: [&str; 4] = [
+const _: [&str; 5] = [
     include_str!("../../../protocol/dwerg-shell-v1.xml"),
+    include_str!("../../../protocol/dwerg-drag-items-v1.xml"),
     include_str!("../../../protocol/dwerg-test-v1.xml"),
     include_str!("../../../protocol/dwerg-share-v1.xml"),
     include_str!("../../../protocol/xx-hotkey-v1.xml"),
@@ -128,5 +129,37 @@ pub mod share {
         use self::__interfaces::*;
 
         wayland_scanner::generate_client_code!("../../protocol/dwerg-share-v1.xml");
+    }
+}
+
+/// What is said of the things in a drag between apps, from `protocol/dwerg-drag-items-v1.xml`. Every app can use it.
+#[allow(missing_docs, non_camel_case_types, non_upper_case_globals, unused, clippy::all)]
+pub mod items {
+    /// The compositor's side.
+    #[cfg(feature = "server")]
+    pub mod server {
+        use wayland_server::{self, protocol::*};
+
+        pub mod __interfaces {
+            use wayland_server::protocol::__interfaces::*;
+            wayland_scanner::generate_interfaces!("../../protocol/dwerg-drag-items-v1.xml");
+        }
+        use self::__interfaces::*;
+
+        wayland_scanner::generate_server_code!("../../protocol/dwerg-drag-items-v1.xml");
+    }
+
+    /// An app's side.
+    #[cfg(feature = "client")]
+    pub mod client {
+        use wayland_client::{self, protocol::*};
+
+        pub mod __interfaces {
+            use wayland_client::protocol::__interfaces::*;
+            wayland_scanner::generate_interfaces!("../../protocol/dwerg-drag-items-v1.xml");
+        }
+        use self::__interfaces::*;
+
+        wayland_scanner::generate_client_code!("../../protocol/dwerg-drag-items-v1.xml");
     }
 }

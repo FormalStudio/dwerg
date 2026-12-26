@@ -3,7 +3,7 @@
 
 use std::{any::Any, sync::Arc, time::Duration};
 
-use dwerg_anim::{Carry, Curve, Motion, Over, Style};
+use dwerg_anim::{Curve, Motion, Over, Style};
 use dwerg_layout::{Point, WindowId};
 use dwerg_settings::keys::Modifiers;
 use smithay::{
@@ -15,7 +15,10 @@ use smithay::{
     reexports::wayland_server::{
         Resource,
         backend::ClientId,
-        protocol::{wl_data_device_manager::DndAction as Actions, wl_data_source::WlDataSource, wl_surface::WlSurface},
+        protocol::{
+            wl_data_device_manager::DndAction as Actions, wl_data_offer::WlDataOffer, wl_data_source::WlDataSource,
+            wl_surface::WlSurface,
+        },
     },
     utils::{IsAlive, SERIAL_COUNTER, Serial},
     wayland::selection::data_device::{WaylandDndGrabHandler, WlOfferData},
@@ -24,6 +27,7 @@ use smithay::{
 use super::{
     Drag, Home, Party,
     icon::Icon,
+    items::{Landing, Load},
     source::{Dragged, End},
 };
 use crate::{
@@ -43,7 +47,12 @@ const MIDDLE: u32 = 0x112;
 /// Something that one app gives to another.
 pub(super) struct Parcel {
     source: Arc<Dragged>,
-    pub icon: Option<Icon>,
+    /// The first is under the hand and on the others.
+    pub pictures: Vec<Icon>,
+    /// The things, when the source has said something of them.
+    pub load: Option<Load>,
+    /// What the target says after the drop.
+    pub landing: Option<Landing>,
     /// The surface that it began in, and the point that was pressed, in it when that is known and on the desktop.
     pub origin: WlSurface,
     inside: Option<Point>,
@@ -99,6 +108,8 @@ pub(super) struct Given {
     offer: WlOfferData<Dragged>,
     /// The window it was dropped on, whose app can be asked whether it is alive.
     window: Option<WindowId>,
+    /// The things, once nothing of them flies any more. Their source still has to hear when they were not taken after all.
+    load: Option<Load>,
     timer: TimerId,
 }
 
@@ -125,22 +136,22 @@ fn chosen(wish: Option<Actions>, available: Actions, preferred: Actions) -> Acti
 }
 
 impl State {
-    fn parcel(&self) -> Option<&Parcel> {
-        match &self.drag.held.as_ref()?.party {
-            Party::App(parcel) => Some(parcel),
-            Party::Shell(_) => None,
-        }
+    pub(super) fn parcel(&self) -> Option<&Parcel> {
+        self.drag.held.as_ref()?.parcel()
     }
 
-    fn parcel_mut(&mut self) -> Option<&mut Parcel> {
-        match &mut self.drag.held.as_mut()?.party {
-            Party::App(parcel) => Some(parcel),
-            Party::Shell(_) => None,
-        }
+    pub(super) fn parcel_mut(&mut self) -> Option<&mut Parcel> {
+        self.drag.held.as_mut()?.parcel_mut()
     }
 
-    /// Has the hand that went down with a serial carry what an app gives. The source hears at once when it can not. `own` is
-    /// that source when it is one of Wayland.
+    /// The objects that the app below the hand has of what is over it.
+    pub(super) fn offers_below(&self) -> Vec<WlDataOffer> {
+        let target = self.parcel().and_then(|parcel| parcel.over.as_ref());
+        target.and_then(|target| target.offer.as_ref()).map_or(Vec::new(), |offer| offer.wl_offers().to_vec())
+    }
+
+    /// Has the hand that went down with a serial carry what an app gives, with the pictures that it has said or with one. The
+    /// source hears at once when it can not. `own` is that source when it is one of Wayland.
     pub(crate) fn start_app_drag(
         &mut self,
         source: Box<dyn Source>,
@@ -153,13 +164,19 @@ impl State {
             return source.cancel();
         };
         self.press_drags(self.xdg.window(&self.base_of(&origin)));
-        if let Some(own) = own {
-            self.drag.begin(own);
-        }
+        // What lies nowhere hangs from the hand as one picture.
+        let ground = self.seen_of(&origin);
+        let mut lifts = own.and_then(|own| self.drag.begin(own)).zip(ground);
         let inside = self.surface_corner(&origin).map(|corner| Point::new(pressed.x - corner.x, pressed.y - corner.y));
+        let pictures = match &mut lifts {
+            Some((load, ground)) => load.pictures(*ground),
+            None => icon.map(Icon::new).into_iter().collect(),
+        };
         let parcel = Parcel {
             source: Arc::new(Dragged::new(source)),
-            icon: icon.map(Icon::new),
+            pictures,
+            load: lifts.map(|(load, _)| load),
+            landing: None,
             origin,
             inside,
             pressed,
@@ -171,7 +188,8 @@ impl State {
         };
         let now = self.now();
         let (hand, pace) = self.hand_at(at);
-        let mut drag = Drag::new(Party::App(parcel), holder, Carry::hang(now, hand, pace));
+        let carry = self.carry_of(&parcel, hand, pace);
+        let mut drag = Drag::new(Party::App(parcel), holder, carry);
         if self.settings.motion.reduced {
             drag.opacity = Motion::at(0.);
             drag.opacity.to(now, 1., Style::new(100, Curve::Linear));
@@ -295,19 +313,22 @@ impl State {
 
     fn show_verdict(&mut self, verdict: Verdict) {
         let now = self.now();
+        let (thing, links) = (self.thing_below(), self.links());
         let Some(drag) = self.drag.held.as_mut().filter(|drag| drag.is_held()) else { return };
         let over = match verdict {
             Verdict::Refused => Over::Refused,
+            Verdict::Takes(_) if thing.is_some() => Over::Thing,
             Verdict::Takes(_) => Over::Place,
             Verdict::Nothing | Verdict::Thinks => Over::Nothing,
         };
         drag.carry.over(now, over);
         let holder = drag.holder;
-        self.sign(holder, verdict.sign());
+        let sign = if links && matches!(verdict, Verdict::Takes(_)) { CursorIcon::Alias } else { verdict.sign() };
+        self.sign(holder, sign);
         self.redraw_all();
     }
 
-    /// Has it shown again, for a picture that has only come now.
+    /// Has it shown again, for a picture that has only come now or a target that has said more.
     pub(super) fn forget_verdict(&mut self) {
         let Some(verdict) = self.parcel().map(|parcel| parcel.verdict) else { return };
         if verdict != Verdict::Thinks {
@@ -319,6 +340,7 @@ impl State {
     /// once, also while the hand lies still.
     pub(crate) fn look_at_drag(&mut self) {
         self.look_at_given();
+        self.look_at_air();
         if self.drag.held.as_ref().is_none_or(|drag| !drag.is_held()) {
             return;
         }
@@ -335,7 +357,11 @@ impl State {
                 }
             });
         }
+        let links = self.tell_link();
         self.look_at_verdict();
+        if links {
+            self.forget_verdict();
+        }
     }
 
     /// The one that began it is gone, and nobody can give it any more.
@@ -400,6 +426,7 @@ impl State {
         }
         source.drop_performed();
         DndFocus::leave(&surface, self, offer.as_mut(), &seat);
+        let offers = offer.as_ref().map_or(Vec::new(), |offer| offer.wl_offers().to_vec());
         if let Some(offer) = offer {
             let window = self.xdg.window(&self.base_of(&surface));
             if let Some(window) = window {
@@ -407,16 +434,14 @@ impl State {
             }
             let of = source.clone();
             let timer = self.after(TAKES, move |state| state.look_for_taker(&of));
-            self.drag.given.push(Given { source, offer, window, timer });
+            self.drag.given.push(Given { source, offer, window, load: None, timer });
         }
         self.rest_ends();
         self.use_target(&surface);
-        let (now, still) = (self.now(), self.settings.motion.reduced);
-        let Some(drag) = &mut self.drag.held else { return true };
-        let holder = drag.holder;
-        let gone = if still { self.fade(0.) } else { drag.shrink(now, 200) };
-        self.sign(holder, CursorIcon::Default);
-        self.fly(gone, Self::end_drag);
+        if let Some(holder) = self.drag.held.as_ref().map(|drag| drag.holder) {
+            self.sign(holder, CursorIcon::Default);
+        }
+        self.wait_for_places(surface, offers);
         true
     }
 
@@ -439,24 +464,35 @@ impl State {
         corner.map_or(Home::Gone, |corner| Home::At((corner.x + inside.x, corner.y + inside.y)))
     }
 
-    pub(super) fn parcel_ends(&mut self, parcel: Parcel) {
+    pub(super) fn parcel_ends(&mut self, mut parcel: Parcel, has_landed: bool) {
         self.rest_ends();
+        self.tell_of_end(&mut parcel, has_landed);
+        if let Some(given) = self.drag.given.iter_mut().find(|given| Arc::ptr_eq(&given.source, &parcel.source)) {
+            given.load = parcel.load.take();
+        }
         if let Some(timer) = parcel.thinks {
             self.cancel(timer);
         }
-        if let Some(icon) = parcel.icon {
-            self.icon_ends(icon);
-        }
+        parcel.pictures.into_iter().for_each(|icon| self.icon_ends(icon));
+    }
+
+    /// Whether something that was given can still be seen.
+    fn is_seen(&self, source: &Arc<Dragged>) -> bool {
+        self.parcel().is_some_and(|parcel| Arc::ptr_eq(&parcel.source, source))
     }
 
     /// Forgets what was taken. What was not after all goes home as long as it can still be seen.
     fn look_at_given(&mut self) {
         let ended = |given: &mut Given| given.source.end().is_some() || !given.source.alive();
-        for Given { source, timer, .. } in self.drag.given.extract_if(.., ended).collect::<Vec<_>>() {
+        for Given { source, load, timer, .. } in self.drag.given.extract_if(.., ended).collect::<Vec<_>>() {
             self.cancel(timer);
-            let is_seen = self.parcel().is_some_and(|parcel| Arc::ptr_eq(&parcel.source, &source));
-            if is_seen && source.end() == Some(End::Cancelled) {
-                self.fly_home();
+            match (source.end(), load) {
+                (Some(End::Cancelled), Some(mut load)) => load.come_home(|_| true),
+                _ if !self.is_seen(&source) => {}
+                (Some(End::Cancelled), _) => self.fly_home(),
+                (Some(End::Finished), _) if self.waits() => self.set_down_pictures(),
+                (None, _) if self.waits() => self.parcel_dissolves(),
+                _ => {}
             }
         }
     }
@@ -464,9 +500,18 @@ impl State {
     /// Something was dropped a while ago. An app that lives can take as long as it likes, and one that ends says so.
     fn look_for_taker(&mut self, source: &Arc<Dragged>) {
         let Some(i) = self.drag.given.iter().position(|given| Arc::ptr_eq(&given.source, source)) else { return };
-        let Given { offer, window, .. } = self.drag.given.swap_remove(i);
-        if window.is_some_and(|window| self.hangs(window)) {
-            offer.give_up();
+        if self.drag.given[i].window.is_some_and(|window| self.hangs(window)) {
+            // This ends it, and it is looked at when the turn does.
+            return self.drag.given[i].offer.give_up();
+        }
+        if self.is_seen(source) {
+            if let Some(window) = self.drag.given[i].window {
+                self.app_owes_answer(window);
+            }
+            let of = source.clone();
+            self.drag.given[i].timer = self.after(TAKES, move |state| state.look_for_taker(&of));
+        } else if self.drag.given[i].load.is_none() {
+            self.drag.given.swap_remove(i);
         }
     }
 }
