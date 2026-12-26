@@ -74,6 +74,7 @@ openh264 = "0.9.10"
 pam-sys2 = "1"
 pipewire = "0.10.1"
 png = "0.18"
+pure-rust-locales = "0.8.2"
 re_mp4 = "0.6"
 rustix = { version = "1", features = ["event", "fs", "mm", "net", "param", "process", "stdio", "thread", "time"] }
 resvg = { version = "0.46", default-features = false }
@@ -151,7 +152,7 @@ dwerg-shell = [
   "image", "libc", "pam-sys2", "resvg", "rustix", "tracing", "tracing-subscriber", "uuid", "wayland-client", "wayland-protocols", "zeroize",
 ]
 dwerg-services = [
-  "async-channel", "async-io", "blocking", "chrono", "futures-lite", "image", "openh264", "pipewire", "re_mp4", "rustix",
+  "async-channel", "async-io", "blocking", "chrono", "futures-lite", "image", "openh264", "pipewire", "pure-rust-locales", "re_mp4", "rustix",
   "zbus", "tracing", "thiserror", "serde", "serde_json", "sha1_smol", "ureq", "url",
   "fs-audio", "fs-bluez", "fs-dbus", "fs-kopuz", "fs-media", "fs-menu", "fs-mpris", "fs-network", "fs-notifd",
   "fs-system", "fs-tray", "fs-upower",

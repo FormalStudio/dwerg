@@ -1890,6 +1890,7 @@ dependencies = [
  "image",
  "openh264",
  "pipewire",
+ "pure-rust-locales",
  "re_mp4",
  "rustix 1.1.7",
  "serde",
