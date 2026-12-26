@@ -8,7 +8,8 @@ use std::{
 use toml::Value;
 
 use crate::{
-    font, gnome,
+    font::Font,
+    gnome,
     keys::{HotCorner, SCROLL},
     record::{Applies, Colour, Either, Plugin, Waits, choices, table},
 };
@@ -457,9 +458,9 @@ choices! {
         /// GNOME's.
         Slate = "slate": "Slate",
         /// The strongest colour of the picture.
-        Wallpaper = "wallpaper": "From the Wallpaper",
+        Wallpaper = "wallpaper": "From Wallpaper",
         /// The theme's own.
-        Theme = "theme": "From the Theme",
+        Theme = "theme": "From Theme",
     }
 
     /// How much letters are moved onto the pixels.
@@ -503,15 +504,33 @@ choices! {
     }
 }
 
+impl Accent {
+    /// Its colour, which is libadwaita's.
+    pub fn rgb(self) -> [u8; 3] {
+        match self {
+            // What the picture and the theme have is WP 2P.
+            Self::Blue | Self::Wallpaper | Self::Theme => [0x35, 0x84, 0xe4],
+            Self::Teal => [0x21, 0x90, 0xa4],
+            Self::Green => [0x3a, 0x94, 0x4a],
+            Self::Yellow => [0xc8, 0x88, 0x00],
+            Self::Orange => [0xed, 0x5b, 0x00],
+            Self::Red => [0xe6, 0x2d, 0x42],
+            Self::Pink => [0xd5, 0x61, 0x99],
+            Self::Purple => [0x91, 0x41, 0xac],
+            Self::Slate => [0x6f, 0x83, 0x96],
+        }
+    }
+}
+
 impl Fonts {
     /// The family of the interface font.
     pub fn family(&self) -> Option<String> {
-        Some(font::read(&self.interface).0).filter(|family| !family.is_empty())
+        Some(Font::read(&self.interface).family().to_owned()).filter(|family| !family.is_empty())
     }
 
     /// How large the text of the interface is beside GNOME's 11 points.
     pub fn text_scale(&self) -> f64 {
-        self.scale * font::read(&self.interface).1.unwrap_or(11.) / 11.
+        self.scale * Font::read(&self.interface).size.unwrap_or(11.) / 11.
     }
 }
 
