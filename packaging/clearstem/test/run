@@ -62,7 +62,7 @@ Target = *
 When = PostTransaction
 Exec = /bin/sh -c "ldconfig -p >/tmp/probe"
 END
-mkdir /tmp/cache && pacman -Sw --noconfirm --cachedir /tmp/cache "${names[@]}"
+mkdir /tmp/cache && pacman -Sw --noconfirm --cachedir /tmp/cache "${names[@]}" xorg-xauth
 for name in "${names[@]}"; do
     version=$(pacman -Q "$name" | cut -d ' ' -f 2)
     theirs=$(ls /tmp/cache/"$name"-[0-9]*.pkg.tar.* | grep -v '\.sig$')
@@ -89,6 +89,22 @@ pacman -Rdd --noconfirm "$last"
 ! grep -q "$last" /etc/ld.so.conf.d/00-dwerg-clearstem.conf || fail "ours is still used without Arch's $last"
 pacman -U --noconfirm "$theirs"
 is_ours "$last" "after it came back"
+
+# Another hook stops a transaction after ours has gone back to Arch's, and the next transaction is about something else.
+cat >/etc/pacman.d/hooks/zz-stop.hook <<END
+[Trigger]
+Type = Package
+Operation = Upgrade
+Target = $last
+[Action]
+When = PreTransaction
+Exec = /usr/bin/false
+AbortOnFail
+END
+! pacman -U --noconfirm "$theirs" || fail "the transaction was not stopped"
+for name in "${names[@]}"; do is_archs "$name" "after a transaction that was stopped"; done
+pacman -U --noconfirm /tmp/cache/xorg-xauth-[0-9]*.pkg.tar.*[!g]
+for name in "${names[@]}"; do is_ours "$name" "after the transaction that follows"; done
 
 pacman -R --noconfirm dwerg-clearstem
 [ ! -e /etc/ld.so.conf.d/00-dwerg-clearstem.conf ] && [ ! -e /usr/lib/dwerg-clearstem ] || fail "the removal leaves something"

@@ -1,12 +1,10 @@
+# After every transaction: one that was aborted or interrupted leaves Arch's libraries chosen, and the next one puts that right.
 [Trigger]
 Type = Package
 Operation = Install
 Operation = Upgrade
 Operation = Remove
-Target = freetype2
-Target = cairo
-Target = gtk4
-Target = dwerg-clearstem
+Target = *
 
 [Action]
 Description = Choosing the libraries that draw text...

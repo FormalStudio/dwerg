@@ -65,7 +65,8 @@ END
     # The licences ask for their text beside the library, and for the source beside the package.
     folder=src/${source/'$pkgver'/${version%-*}}
     install -Dm644 -t "$work/licences/$name" "${licences[@]/#/$folder/}"
-    tar --zstd -cf "$work/out/$name-$tag-source.tar.zst" --exclude-vcs "${recipe[@]}" clearstem.patch "$folder"
+    # Not in src, where makepkg wants to clone what the recipe names.
+    tar --zstd -cf "$work/out/$name-$tag-source.tar.zst" --exclude-vcs --transform 's,^src/,patched/,S' "${recipe[@]}" clearstem.patch "$folder"
 done
 
 cp -r "$here" $work/package && chown -R nobody $work/package && cd $work/package
