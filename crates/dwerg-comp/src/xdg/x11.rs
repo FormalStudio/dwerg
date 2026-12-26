@@ -59,6 +59,12 @@ impl Xdg {
         self.windows.iter().filter(|(_, entry)| entry.toplevel.x11().is_some()).map(|(id, _)| *id).collect()
     }
 
+    /// Whether a window is one of X11 that is no window as others: a menu, a tooltip, a splash screen.
+    pub(crate) fn is_bare(&self, window: WindowId) -> bool {
+        let window = self.windows.get(&window).and_then(|entry| entry.toplevel.x11());
+        window.is_some_and(|window| !window.said.framed)
+    }
+
     fn x11_mut(&mut self, window: WindowId) -> Option<&mut X11Window> {
         match &mut self.windows.get_mut(&window)?.toplevel {
             Toplevel::X11(window) => Some(window),

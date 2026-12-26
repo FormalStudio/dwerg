@@ -226,7 +226,7 @@ table! {
             words: "music media player now playing island",
         },
         /// Whether the cover moves, for an album that has such a cover at Apple Music. For that, the artist and the album of
-        /// what plays are looked up there, whichever player it is.
+        /// what plays are looked up there, whichever player it is. On battery it holds still while the power saver is on.
         pub moving_covers: bool = true => Bar / Shown: "Moving Covers" {
             words: "music media player now playing animated artwork album apple privacy",
         },
@@ -301,7 +301,7 @@ table! {
         /// Whether its windows are games. Without it that is told from what is known of them.
         pub game: Option<bool> = None => Apps / Advanced: "Is a Game" { words: "gaming fullscreen" },
         /// Whether its windows get round corners where they draw square ones. Without it, as all windows.
-        pub round_corners: Option<bool> = None => Apps / Advanced: "Round Corners" { waits: Some(Waits::For("2N")), words: "shadow frame" },
+        pub round_corners: Option<bool> = None => Apps / Advanced: "Round Corners" { words: "shadow frame" },
         /// Whether the pointer stays on its screen while it is fullscreen and in use. Without it that is so for a game.
         pub hold_pointer: Option<bool> = None => Apps / Advanced: "Keep the Pointer on Its Screen" {
             words: "game mouse confine fullscreen",

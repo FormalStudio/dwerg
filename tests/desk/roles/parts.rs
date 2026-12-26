@@ -8,7 +8,7 @@ use super::{button, point, rest};
 use crate::windows::{
     app,
     client::{App, Part},
-    ms, rgba, shell,
+    ms, plain, rgba, shell,
 };
 
 const RED: u32 = 0xffe0_1b24;
@@ -229,8 +229,13 @@ fn a_preview_shows_what_its_window_draws_now() {
         stop(part, 0, (0., 0.), (0., 0., 100., 100.));
     });
     // Half as large, in the middle of a square of 100.
-    assert_eq!([at(&desk, 50, 50), at(&desk, 2, 27)], [rgba(GREEN); 2]);
+    assert_eq!([at(&desk, 50, 50), at(&desk, 4, 26)], [rgba(GREEN); 2]);
     assert_ne!(at(&desk, 50, 10), rgba(GREEN));
+    // With the corners that the window has.
+    assert_ne!(at(&desk, 99, 74), rgba(GREEN));
+    plain(&desk);
+    desk.frame();
+    assert_eq!(at(&desk, 99, 74), rgba(GREEN));
     app.paint(&window.surface, (100, 100), RED);
     window.surface.commit();
     app.sync();
@@ -352,6 +357,7 @@ fn what_the_bar_shows_follows_the_overview_and_the_workspace() {
 #[test]
 fn a_label_goes_with_its_window() {
     let desk = Desk::start(&["640x480"]);
+    plain(&desk);
     let mut app = app(&desk);
     let window = app.window((100, 100), GREEN);
     let mut shell = shell(&desk);

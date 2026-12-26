@@ -5,6 +5,7 @@
 //! GNOME (`docs/design/now-playing/spec.md`).
 
 pub mod apple;
+pub mod battery;
 pub mod capture;
 mod cider;
 pub mod cover;
