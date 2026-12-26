@@ -46,8 +46,10 @@ PAM service, for the session from the greeter through greetd's `start_session`.
   not from the message, and keeps it in `/var/lib/dwerg/greeter/<uid>`: name, picture (256 x 256), theme, clock, and the wallpaper
   as large as each display, 3 at most. Pictures are bare pixels with a fixed head, so the greeter decodes no file format and only compares a
   length. A record that is too large, damaged or of another version is as if there were none.
-* **It leaves the user's home,** and others can see the wallpaper on the login screen. A setting turns that off, and the greeter then has
-  the default wallpaper. This is for the user to know on an encrypted home.
+  Only the greeter's user can read the folder.
+* **It leaves the user's home,** and others can see the wallpaper on the login screen. A setting turns that off, and the greeter and the
+  hand-over then have the default wallpaper, so the motion stays whole. It is off by default for a home that is encrypted by itself
+  (systemd-homed, fscrypt), and the setting says why.
 * **The hand-over** is a record with a version: per display its connector, mode, scale and turn, the number of the
   wallpaper with its crop, blur, shade and scale, the theme, the place and format of the clock, and the time. Numbers and enumerations
   only, 16 KiB at most, given to the uid it is for and only once. No picture, no text that was typed.
@@ -85,7 +87,12 @@ whether greetd needs a fix, which would go upstream.
 ## Steps
 
 1. **The curtain alone,** in the VM: two bare compositors after each other under greetd with `vt = "none"`. The CRC of each vkms frame says
-   whether anything but the one picture was scanned out. If this fails, the plan changes before anything else is built.
+   whether anything but the one picture was scanned out. If this fails, the plan changes before anything else is built. Also:
+   * the first compositor has its card from logind's `TakeDevice`, and its session ends;
+   * what the held file does to the next one's becoming master and to its first atomic commit: planes, a cursor plane and VRR left on;
+   * a login without the curtain, to see what the black moment is;
+   * whether the fd store of a systemd service can hold the file with no program of ours that has a capability. Fewer parts win if the
+     picture stays.
 2. The greeter with one user: right and wrong password, a password that has expired, the crash of each part.
 3. Records of users, several users, the choice of a session.
 4. The hand-over both ways with 2U's motion.
