@@ -947,7 +947,7 @@ impl Panel {
         let panel = cx.weak_entity();
         // Nobody hears of a change that is made while GPUI draws.
         cx.defer(move |cx| {
-            panel.update(cx, |panel, cx| panel.change(cx, |panel| panel.room = room)).ok();
+            panel.update(cx, |panel, cx| panel.change(cx, |panel| (panel.room, panel.signs) = (room, None))).ok();
         });
     }
 
