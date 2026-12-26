@@ -17,9 +17,12 @@ async-executor.workspace = true
 async-io.workspace = true
 dwerg-services.workspace = true
 dwerg-settings.workspace = true
+dwerg-ui.workspace = true
 fontdb.workspace = true
 image.workspace = true
 nd = { workspace = true, features = ["runtime"] }
+nd-backend-gpui.workspace = true
+nd-ui.workspace = true
 roxmltree.workspace = true
 serde.workspace = true
 toml.workspace = true
