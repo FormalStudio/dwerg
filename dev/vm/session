@@ -938,6 +938,11 @@ def a_finger_opens_the_lock_once_a_password_was_right(m):
 
         screen.lock()
         happened("reads")
+        screen.view.settle(m.guest("clock")["t"], STILL | {"expect": False})
+        screen.view.shot("lock-takes-a-finger")
+        finger("touches")
+        screen.view.settle(m.guest("clock")["t"], STILL | {"expect": False})
+        screen.view.shot("lock-reads")
         finger("verify-match")
         screen.opens("a finger opens it")
         happened("verify-match")

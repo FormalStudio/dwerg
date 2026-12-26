@@ -18,6 +18,7 @@ DEVICE = "/net/reactivated/Fprint/Device/0"
 INTERFACES = {
     MANAGER: """<node><interface name="net.reactivated.Fprint.Manager">
   <method name="GetDevices"><arg type="ao" direction="out"/></method>
+  <method name="GetDefaultDevice"><arg type="o" direction="out"/></method>
 </interface></node>""",
     DEVICE: """<node><interface name="net.reactivated.Fprint.Device">
   <method name="ListEnrolledFingers"><arg type="s" direction="in"/><arg type="as" direction="out"/></method>
@@ -28,16 +29,29 @@ INTERFACES = {
   <signal name="VerifyStatus"><arg type="s"/><arg type="b"/></signal>
   <signal name="VerifyFingerSelected"><arg type="s"/></signal>
   <property name="scan-type" type="s" access="read"/>
+  <property name="name" type="s" access="read"/>
+  <property name="finger-present" type="b" access="read"/>
 </interface></node>""",
 }
 
 
 class Reader:
     def __init__(self, bus):
-        self.bus, self.reads = bus, False
+        self.bus, self.reads, self.touched = bus, False, False
         for path, xml in INTERFACES.items():
-            bus.register_object(path, Gio.DBusNodeInfo.new_for_xml(xml).interfaces[0], self.asked, lambda *_: GLib.Variant("s", "press"), None)
+            bus.register_object(path, Gio.DBusNodeInfo.new_for_xml(xml).interfaces[0], self.asked, self.has, None)
         GLib.timeout_add(20, self.look)
+
+    def has(self, bus, who, path, interface, name):
+        if name == "finger-present":
+            return GLib.Variant("b", self.touched)
+        return GLib.Variant("s", {"scan-type": "press", "name": "Apple secure enclave fingerprint sensor"}[name])
+
+    def touches(self, touched):
+        if touched != self.touched:
+            self.touched = touched
+            changed = ("net.reactivated.Fprint.Device", {"finger-present": GLib.Variant("b", touched)}, [])
+            self.bus.emit_signal(None, DEVICE, "org.freedesktop.DBus.Properties", "PropertiesChanged", GLib.Variant("(sa{sv}as)", changed))
 
     def note(self, what):
         with open(FOLDER / "log", "a") as log:
@@ -52,7 +66,7 @@ class Reader:
         self.says("VerifyStatus", GLib.Variant("(sb)", (result, True)))
 
     def asked(self, bus, who, path, interface, method, values, call):
-        answers = {"GetDevices": GLib.Variant("(ao)", ([DEVICE],)), "ListEnrolledFingers": GLib.Variant("(as)", (["right-index-finger"],))}
+        answers = {"GetDevices": GLib.Variant("(ao)", ([DEVICE],)), "GetDefaultDevice": GLib.Variant("(o)", (DEVICE,)), "ListEnrolledFingers": GLib.Variant("(as)", (["right-index-finger"],))}
         call.return_value(answers.get(method))
         if method == "VerifyStart":
             GLib.timeout_add(20, self.starts)
@@ -72,7 +86,11 @@ class Reader:
         finger = FOLDER / "finger"
         if self.reads and finger.exists() and (result := finger.read_text().strip()):
             finger.unlink()
+            self.touches(True)
+            if result == "touches":
+                return True
             self.ends(result)
+            self.touches(False)
         return True
 
     def password(self, listener, _):
