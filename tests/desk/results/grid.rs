@@ -142,7 +142,7 @@ fn more_matches_are_reached_from_the_count_under_the_row() {
     let stage = many("");
     stage.overview(1);
     query(&stage, "book");
-    stage.point(1020., 337.);
+    stage.point(1020., 301.);
     stage.click(LEFT);
     stage.key(ENTER);
     stage.starts("Notebook 006");
@@ -196,7 +196,7 @@ fn a_full_row_with_more_under_it() {
         stage.press(DOWN);
     }
     stage.settle();
-    golden!("3C", "search-more", crop(&stage.desk.capture(1), 0, 514));
+    golden!("3C", "search-more", crop(&stage.desk.capture(1), 0, 454));
 }
 
 #[test]

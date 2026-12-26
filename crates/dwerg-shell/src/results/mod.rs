@@ -140,6 +140,8 @@ impl Results {
         let start = self.selected / columns * columns;
         let count = columns.min(self.found.len() - start);
         let inset = (wide - pitch * count as f32 + px(30.)) / 2.;
+        // Reserve two lines even on a page of short names. The next arrow stays under the pointer.
+        let mut lines = style.em(38.);
         for pos in 0..count {
             let i = start + pos;
             let col = if style.is_rtl() { count - pos - 1 } else { pos };
@@ -147,6 +149,10 @@ impl Results {
             let origin = point(left, top);
             let area = Bounds::new(origin, size(tile, tile));
             let app = &self.items[self.found[i]];
+            if self.found.len() > columns {
+                let width = (tile - px(16.)).max(px(1.));
+                lines = lines.max(style.text_height(&app.name, Type::Body, width, window));
+            }
             row = row.child(
                 button(app, area, px(96.), i == self.selected, style, window, (cx.weak_entity(), cx))
                     .absolute()
@@ -156,7 +162,14 @@ impl Results {
         if self.found.len() > columns {
             let ink = style.shell.text;
             let label = words::range(start + 1, start + count, self.found.len());
-            let mut turns = style.row().absolute().bottom(px(0.)).w_full().justify_center().gap(px(8.));
+            let below = tile.max(px(126.) + lines) + px(12.);
+            let mut turns = style
+                .row()
+                .absolute()
+                .top(below.min(window.viewport_size().height - top - px(34.)))
+                .w_full()
+                .justify_center()
+                .gap(px(8.));
             for next in [false, true] {
                 if next {
                     turns =
