@@ -1,6 +1,6 @@
 //! What the compositor has to say itself, when there may be no shell to say it.
 
-use std::time::Duration;
+use std::{sync::Arc, time::Duration};
 
 use cosmic_text::{
     Attrs, Buffer, Ellipsize, EllipsizeHeightLimit, Family, FontSystem, Metrics, Shaping, SwashCache, Weight, Wrap,
@@ -74,7 +74,7 @@ impl State {
     /// lock while it is locked.
     pub(crate) fn say(&mut self, text: &'static str) {
         let info = self.output_in_use().and_then(|output| self.outputs.info(output));
-        let Some((output, scale)) = info.map(|info| (info.id, info.scale)) else { return };
+        let Some((output, device, scale)) = info.map(|info| (info.id, info.device, info.scale)) else { return };
         self.work(
             move || {
                 let scale = scale as f32;
@@ -85,7 +85,9 @@ impl State {
             },
             move |state, pixels| {
                 let size = (f64::from(pixels.size.0) / scale, f64::from(pixels.size.1) / scale);
-                state.upload_picture(pixels, false, move |state, id| state.show_words(output, id, size, scale));
+                state.upload_picture(device, Arc::new(pixels), false, move |state, id| {
+                    state.show_words(output, id, size, scale);
+                });
             },
         );
     }

@@ -1,8 +1,9 @@
 //! `wl_surface` trees as pictures and scene nodes. Windows, shell surfaces and the cursor all come through here.
 
+mod gpus;
 pub(crate) mod upload;
 
-use std::{collections::HashMap, ffi::CString, time::Duration};
+use std::{collections::HashMap, ffi::CString, sync::Arc, time::Duration};
 
 use dwerg_layout::{OutputId, Point, Rect, Size};
 use dwerg_render::{DeviceId, Picture};
@@ -41,7 +42,7 @@ use smithay::{
 };
 
 use self::upload::{Piece, few};
-use crate::{State, fifo::has_turn, state::ClientState};
+use crate::{State, desktop::Pixels, fifo::has_turn, state::ClientState};
 
 struct Tree {
     root: WlSurface,
@@ -144,6 +145,12 @@ pub struct Surfaces {
     /// The longest side a picture can have on every GPU in use.
     largest: i32,
     pub(crate) uploads: upload::Uploads,
+    guests: gpus::Guests,
+    /// The pixels of small pictures of the compositor's own, for each GPU that is to show them.
+    pub(crate) kept: HashMap<ContentId, Arc<Pixels>>,
+    /// A test has this GPU read no buffer of a client.
+    #[cfg(feature = "test-control")]
+    pub(crate) unread: Option<DeviceId>,
     _viewporter: ViewporterState,
     _fractional_scale: FractionalScaleManagerState,
     _presentation: PresentationState,
@@ -158,6 +165,10 @@ impl Surfaces {
             last_content: 0,
             largest: i32::MAX,
             uploads: upload::Uploads::default(),
+            guests: gpus::Guests::default(),
+            kept: HashMap::new(),
+            #[cfg(feature = "test-control")]
+            unread: None,
             _viewporter: ViewporterState::new::<State>(display),
             _fractional_scale: FractionalScaleManagerState::new::<State>(display),
             _presentation: PresentationState::new::<State>(display, rustix::time::ClockId::Monotonic as u32),
@@ -200,6 +211,20 @@ impl Surfaces {
         if let Some(tree) = self.tree(root) {
             tree.previews = nodes;
         }
+    }
+
+    /// The surface with this picture, after the root of its tree.
+    fn of_content(&self, content: ContentId) -> Option<(WlSurface, WlSurface)> {
+        self.trees.iter().find_map(|tree| {
+            let shown = tree.surfaces.iter().find(|shown| shown.content == content)?;
+            Some((tree.root.clone(), shown.surface.clone()))
+        })
+    }
+
+    /// The pictures of a tree.
+    fn contents(&self, root: &WlSurface) -> Vec<ContentId> {
+        let tree = self.trees.iter().find(|tree| tree.root == *root);
+        tree.into_iter().flat_map(|tree| &tree.surfaces).map(|shown| shown.content).collect()
     }
 
     /// Has a tree laid again at the end of the turn.
@@ -434,7 +459,8 @@ impl State {
             let known = old.get(&surface).copied();
             let content = known.map_or_else(|| self.surfaces.new_content(), |(_, content, _)| content);
             let before = known.and_then(|(.., commit)| commit);
-            let Some(Imported { pictures, commit, damage, source, size }) = self.import(&surface, before) else {
+            let gpus = self.gpus_for(root, content);
+            let Some(Imported { pictures, commit, damage, source, size }) = self.import(&surface, before, &gpus) else {
                 continue;
             };
             for (device, picture) in pictures {
@@ -519,6 +545,9 @@ impl State {
             tree.each_alive(|surface| [&on].into_iter().chain(&tree.beyond).for_each(|on| on.enter(surface)));
             tree.on.replace(on.clone()).filter(|before| *before != on)
         });
+        if before.is_some() {
+            self.home_moves(root);
+        }
         self.scale_for(root);
         self.tell_feedback(root);
         before
@@ -579,6 +608,8 @@ impl State {
 
     /// Lets go of a picture on every device.
     pub(crate) fn remove_picture(&mut self, content: ContentId) {
+        self.surfaces.guests.forget(content);
+        self.surfaces.kept.remove(&content);
         for device in self.backend.devices() {
             if let Some(renderer) = self.backend.renderer(device) {
                 renderer.remove_picture(content);
@@ -586,43 +617,15 @@ impl State {
         }
     }
 
-    fn import(&mut self, surface: &WlSurface, before: Option<CommitCounter>) -> Option<Imported> {
-        let (mut pictures, mut whole) = (Vec::new(), true);
+    fn import(&mut self, surface: &WlSurface, before: Option<CommitCounter>, gpus: &[DeviceId]) -> Option<Imported> {
         let largest = self.surfaces.largest;
         if picture_size(surface).is_some_and(|(width, height)| width.max(height) > largest as u32) {
             surface.post_error(wl_surface::Error::InvalidSize, format!("no side of a buffer can be over {largest}"));
             return None;
         }
-        let mut uploaded = self.uploaded(surface);
-        for device in self.backend.devices() {
-            let Some(renderer) = self.backend.renderer(device) else { continue };
-            let gles = renderer.gles();
-            // The thread works for the first one.
-            let uploaded = uploaded.take();
-            if uploaded.is_none()
-                && let Err(error) = with_states(surface, |states| import_surface(gles, states))
-            {
-                tracing::warn!(%error, ?device, "a buffer could not be read");
-                whole = false;
-            }
-            let context = gles.context_id();
-            let picture = with_renderer_surface_state(surface, |state| {
-                let texture = uploaded.or_else(|| state.texture(context).cloned())?;
-                let view = state.view()?;
-                Some(Picture {
-                    texture,
-                    size: state.buffer_size().unwrap_or(view.dst),
-                    transform: state.buffer_transform(),
-                    opaque: Picture::regions(state.opaque_regions().unwrap_or_default(), view.src, view.dst),
-                    buffer: state.buffer().cloned(),
-                    memory: None,
-                    blank: state.buffer().is_some_and(|buffer| is_blank(buffer)),
-                })
-            });
-            let picture = picture.flatten().map(|picture| (device, picture));
-            whole &= picture.is_some();
-            pictures.extend(picture);
-        }
+        let pictures: Vec<_> =
+            gpus.iter().filter_map(|device| Some((*device, self.picture_on(*device, surface)?))).collect();
+        let whole = pictures.len() == gpus.len();
         let (view, commit, damage) = with_renderer_surface_state(surface, |state| {
             let damage = before.map(|before| few(state.damage_since(Some(before)).into_iter().collect()));
             Some((state.view()?, state.current_commit(), damage))
@@ -631,6 +634,39 @@ impl State {
         let source = Rect::new(view.src.loc.x, view.src.loc.y, view.src.size.w, view.src.size.h);
         let size = Size::new(f64::from(view.dst.w), f64::from(view.dst.h));
         Some(Imported { pictures, commit: whole.then_some(commit), damage, source, size })
+    }
+
+    /// What a surface shows, on a GPU that can read its buffer. None when that cannot.
+    fn read_on(&mut self, device: DeviceId, surface: &WlSurface) -> Option<Picture> {
+        #[cfg(feature = "test-control")]
+        if self.surfaces.unread == Some(device) {
+            return None;
+        }
+        // The thread works for the first one.
+        let is_first = self.backend.devices().first() == Some(&device);
+        let uploaded = is_first.then(|| self.uploaded(surface)).flatten();
+        let gles = self.backend.renderer(device)?.gles();
+        if uploaded.is_none()
+            && let Err(error) = with_states(surface, |states| import_surface(gles, states))
+        {
+            tracing::debug!(%error, ?device, "a buffer could not be read");
+        }
+        let context = gles.context_id();
+        with_renderer_surface_state(surface, |state| {
+            let texture = uploaded.or_else(|| state.texture(context.clone()).cloned())?;
+            let view = state.view()?;
+            Some(Picture {
+                texture,
+                context,
+                size: state.buffer_size().unwrap_or(view.dst),
+                transform: state.buffer_transform(),
+                opaque: Picture::regions(state.opaque_regions().unwrap_or_default(), view.src, view.dst),
+                buffer: state.buffer().cloned(),
+                memory: None,
+                blank: state.buffer().is_some_and(|buffer| is_blank(buffer)),
+            })
+        })
+        .flatten()
     }
 
     /// Sees to the callback of a tree that no output shows.

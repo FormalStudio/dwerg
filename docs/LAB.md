@@ -48,6 +48,8 @@ most and an hour to live: 18 cores while his session is locked and 12 when it is
 game or with less than 6 GB of memory to spare. Runs hold `/tmp/dwerg-g815.lock`, which everyone who measures
 on that machine takes. The six processors are pinned to the fast cores.
 
+One VM runs at a time on each host: `vm.lock` in the lab's folder there. The next one says whose it waits for.
+
 No VM has a window. The guest's network ends at an ssh port on the host's loopback, which takes one key, in
 `~/.local/state/dwerg-lab` on the skaibox.
 

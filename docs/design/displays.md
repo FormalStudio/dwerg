@@ -314,7 +314,8 @@ Unlocking does not need this: a lock that is shown for a frame too long tells no
 * **A display on a card that sleeps** opens it in step 3, on the `display` thread: context, shaders, the test pattern for copies ([Two GPUs](../ARCHITECTURE.md#two-gpus)). Here the limit of 500 ms does not hold, since without a context there is no frame. The display is dark for longer and nothing else waits.
 * **The windows it will get are copied there before it is lit,** or the first frame with them would wait for all copies at once.
 * **When its last display goes** the card stays open for 10 s, which is longer than the wait, and is then closed.
-* **A card that goes itself** (an external one, a driver that fails): its displays go without a wait. Pictures that were only there come again from the clients' buffers. **When it is back it is opened again** like one nobody has seen, as often as that happens, and its displays are the same monitors with the same homes.
+* **A card that goes itself** (an external one, a driver that fails): its displays go without a wait. Pictures that were only there come again from the clients' buffers. **When it is back it is opened again** like one nobody has seen, as often as that happens, and its displays are the same monitors with the same homes. If something still has a file of the old one, the kernel gives it another number in `/dev/dri`, and it is opened under that.
+* **Before another terminal is seen, the displays of a card without the text console go dark,** since nothing else takes the last picture off them. That works when the switch comes from our own keys, and at the end of the session. A switch from outside (`chvt`) has taken the card from us before we hear of it, so the last picture stays there until the session is back.
 
 ## The model
 

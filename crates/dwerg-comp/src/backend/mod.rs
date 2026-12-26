@@ -344,6 +344,9 @@ pub trait Backend: std::any::Any {
         false
     }
 
+    /// The session ends, and its seat is given back after this.
+    fn end(&mut self) {}
+
     /// The outputs that really went on or off since the last call. One that is new counts as on before. When there is news of
     /// this the backend calls [`State::note_power`](crate::State::note_power).
     fn take_powered(&mut self) -> Vec<(OutputId, bool)> {
