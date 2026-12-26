@@ -198,7 +198,8 @@ fn enter_and_escape_and_the_same_key_take_it_back() {
             desk.stage.desk.control(&Command::Key { code, pressed });
         }
     };
-    for takes_back in [&|| desk.stage.key(ENTER) as _, &|| desk.stage.key(ESCAPE), &keys as &dyn Fn()] {
+    let ways: [&dyn Fn(); 3] = [&|| desk.stage.key(ENTER), &|| desk.stage.key(ESCAPE), &keys];
+    for takes_back in ways {
         keys();
         desk.stage.desk.until("the dialog opens", is_open);
         desk.stage.settle();

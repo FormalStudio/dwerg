@@ -290,14 +290,14 @@ fn the_end_of_the_day_names_who_holds_it_up() {
         assert_eq!(fake.next(), "suspend");
         let updates = Blocker { who: "Software".into(), why: "installs updates".into() };
         assert_eq!(machine.blockers(End::LogOut).await, []);
-        assert_eq!(machine.blockers(End::PowerOff).await, [updates.clone()]);
+        assert_eq!(machine.blockers(End::PowerOff).await, std::slice::from_ref(&updates));
         // One app twice with the same, one with something else, and one that only keeps the machine awake.
         let letter = ("org.gnome.TextEditor", "a letter is not saved", 1);
         fake.busy(Some(&[letter, letter, ("disc", "writes a disc", 1 | 4), ("player", "a film", 8)]));
         let blocker = |who: &str, why: &str| Blocker { who: who.into(), why: why.into() };
         let apps = [blocker(letter.0, letter.1), blocker("disc", "writes a disc")];
         assert_eq!(machine.blockers(End::LogOut).await, apps);
-        assert_eq!(machine.blockers(End::Restart).await, [&apps[..], &[updates.clone()]].concat());
+        assert_eq!(machine.blockers(End::Restart).await, [&apps[..], std::slice::from_ref(&updates)].concat());
         // Nobody waits for good for one that does not answer, and the others are heard all the same.
         fake.busy(None);
         let begin = Instant::now();

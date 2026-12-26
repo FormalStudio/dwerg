@@ -366,13 +366,14 @@ impl Render for Ends {
         let title = self.shows.as_ref().map_or("", |shows| words::end(shows.end));
         let text = self.text(self.left);
         let named = self.shows.iter().flat_map(|shows| &shows.rows);
-        let named: Vec<_> = named.map(|busy| words::held_up(&busy.name, &busy.why)).collect();
+        let named = named.map(|busy| words::held_up(&busy.name, &busy.why));
+        let told: Vec<_> = std::iter::once(text.clone()).chain(named).collect();
         let buttons = [false, true].map(|yes| self.button(yes, &style, window, cx));
         div()
             .id("dialog")
             .role(Name::AlertDialog)
             .aria_label(title)
-            .aria_description([&[text.clone()], &named[..]].concat().join(". "))
+            .aria_description(told.join(". "))
             .on_key_down(cx.listener(|ends, event, window, cx| ends.key(event, window, cx)))
             .size_full()
             .bg(style.shell.surface)
