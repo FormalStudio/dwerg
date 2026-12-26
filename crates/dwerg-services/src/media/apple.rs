@@ -4,7 +4,10 @@ use std::{
     collections::HashSet,
     fs, io,
     path::{Path, PathBuf},
-    sync::{Arc, Mutex, PoisonError},
+    sync::{
+        Arc, Mutex, PoisonError,
+        atomic::{AtomicBool, Ordering},
+    },
     time::{Duration, SystemTime},
 };
 
@@ -47,6 +50,9 @@ pub enum NoAnswer {
     /// It could not be written down.
     #[error("{0}")]
     File(#[from] io::Error),
+    /// The user has turned it off meanwhile.
+    #[error("moving covers are off")]
+    Off,
 }
 
 /// Gets an address, with a token where one is needed.
@@ -59,11 +65,13 @@ pub struct Apple {
     misses: HashSet<String>,
     token: Option<String>,
     get: Get,
+    is_on: Arc<AtomicBool>,
 }
 
 impl Apple {
-    /// What it finds goes into this folder, from which it takes what is old.
-    pub fn new(folder: PathBuf) -> Self {
+    /// What it finds goes into this folder, from which it takes what is old. It asks for nothing more as soon as `is_on` is
+    /// false, in the middle of a search as well.
+    pub fn new(folder: PathBuf, is_on: Arc<AtomicBool>) -> Self {
         match prune(&folder) {
             Err(error) if error.kind() != io::ErrorKind::NotFound => tracing::warn!("old moving covers stay: {error}"),
             _ => {}
@@ -77,7 +85,7 @@ impl Apple {
             }
             asks.call()?.into_body().into_with_config().limit(MOST_BYTES).read_to_vec()
         };
-        Self { folder, misses: HashSet::new(), token: None, get: Box::new(get) }
+        Self { folder, misses: HashSet::new(), token: None, get: Box::new(get), is_on }
     }
 
     /// The file with the moving cover of an album, or none when it has none. It blocks, for a minute or more where the web
@@ -96,7 +104,7 @@ impl Apple {
             self.misses.insert(miss);
             return Ok(None);
         };
-        let bytes = (self.get)(&video, None)?;
+        let bytes = self.ask(&video, None)?;
         write(&file, &bytes)?;
         Ok(Some(file))
     }
@@ -183,12 +191,19 @@ impl Apple {
         Ok(token.to_owned())
     }
 
+    fn ask(&self, address: &str, token: Option<&str>) -> Result<Vec<u8>, NoAnswer> {
+        if !self.is_on.load(Ordering::Relaxed) {
+            return Err(NoAnswer::Off);
+        }
+        Ok((self.get)(address, token)?)
+    }
+
     fn text(&self, address: &str) -> Result<String, NoAnswer> {
-        Ok(String::from_utf8_lossy(&(self.get)(address, None)?).into_owned())
+        Ok(String::from_utf8_lossy(&self.ask(address, None)?).into_owned())
     }
 
     fn json(&self, address: &str, token: Option<&str>) -> Result<Value, NoAnswer> {
-        serde_json::from_slice(&(self.get)(address, token)?).map_err(|_| NoAnswer::Other("it is no JSON"))
+        serde_json::from_slice(&self.ask(address, token)?).map_err(|_| NoAnswer::Other("it is no JSON"))
     }
 }
 
@@ -354,7 +369,7 @@ large.m3u8";
                     None => Err(ureq::Error::StatusCode(404)),
                 }
             };
-            Apple { get: Box::new(get), ..Apple::new(folder.join("motion")) }
+            Apple { get: Box::new(get), ..Apple::new(folder.join("motion"), Arc::new(true.into())) }
         }
 
         fn asked(&self) -> Vec<String> {
@@ -412,6 +427,30 @@ large.m3u8";
     }
 
     #[test]
+    fn turned_off_it_asks_for_nothing_more_and_that_is_no_miss() {
+        let (folder, web) = (tempfile::tempdir().unwrap(), Web::new());
+        web.has_video("us", 71, "motionDetailSquare");
+        let mut apple = web.apple(folder.path());
+        let is_on = apple.is_on.clone();
+        is_on.store(false, Ordering::Relaxed);
+        assert!(matches!(apple.find(&album(None)), Err(NoAnswer::Off)));
+        assert!(web.asked().is_empty());
+
+        // In the middle of a search, the request that is on its way is the last.
+        is_on.store(true, Ordering::Relaxed);
+        let get = std::mem::replace(&mut apple.get, Box::new(|_, _| unreachable!()));
+        let goes_off = is_on.clone();
+        apple.get = Box::new(move |address, token| {
+            goes_off.store(false, Ordering::Relaxed);
+            get(address, token)
+        });
+        assert!(matches!(apple.find(&album(None)), Err(NoAnswer::Off)));
+        assert_eq!(web.asked().len(), 1);
+        apple = web.apple(folder.path());
+        assert!(apple.find(&album(None)).unwrap().is_some());
+    }
+
+    #[test]
     fn names_are_compared_without_what_shops_write_differently() {
         for (name, is) in [
             ("Harbour  Lights (Deluxe) - Single", "harbour lights"),
@@ -436,7 +475,7 @@ large.m3u8";
             let file = fs::File::create(folder.path().join(name)).unwrap();
             file.set_modified(SystemTime::now() - Duration::from_secs(days * 24 * 60 * 60)).unwrap();
         }
-        Apple::new(folder.path().into());
+        Apple::new(folder.path().into(), Arc::default());
         let left: Vec<_> = fs::read_dir(folder.path()).unwrap().map(|file| file.unwrap().file_name()).collect();
         assert_eq!(left, ["new.mp4"]);
     }

@@ -1039,6 +1039,46 @@ fn a_cover_moves_while_its_album_plays() {
     }
 }
 
+/// The lookup is what finds a film that is kept as well, so one that is not shown was not looked for.
+#[test]
+fn a_cover_moves_only_while_that_is_turned_on() {
+    let band = Band::new();
+    let folder = band.folder().join("covers");
+    keep_film(&folder);
+    let covers = format!("covers={}", folder.display());
+    band.change(&Track { title: "Night Ferry", ..song(band.folder()) });
+    let off = format!("{DARK}\nnow-playing.moving-covers = false");
+    let machine = ["players=still", &covers];
+    let stage = band.open(Scene { outputs: &[SCREEN[1]], settings: &off, machine: &machine, ..Scene::default() });
+    let bar = small_cover(&stage);
+    let shown = || {
+        stage.desk.frame();
+        number(&stage.desk.capture(1), bar, 2)
+    };
+    let turn = |to: &str| std::fs::write(stage.folder().join("settings.toml"), to).unwrap();
+    let stays_still = || {
+        let begin = std::time::Instant::now();
+        while begin.elapsed() < Duration::from_millis(2500) {
+            assert_eq!(shown(), None, "it is off");
+        }
+    };
+    stays_still();
+
+    // It is turned off again while the lookup still waits.
+    turn(DARK);
+    std::thread::sleep(Duration::from_millis(700));
+    turn(&off);
+    stays_still();
+
+    for _ in 0..2 {
+        turn(DARK);
+        stage.desk.until("it moves for the track that plays", |_| shown().is_some());
+        turn(&off);
+        stage.desk.until("the still cover is back", |_| shown().is_none());
+        stays_still();
+    }
+}
+
 /// The shell that is shipped, whose covers are in the user's folder for what can be made again.
 #[test]
 fn a_moving_cover_costs_nothing_while_it_holds_still() {

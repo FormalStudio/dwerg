@@ -85,9 +85,10 @@ impl Moving {
         Some(self.pictures.at(side, scale, |side| shrunk(picture, side)))
     }
 
-    /// Looks for the one of another album. The one of the same album goes on.
+    /// Looks for the one of another album. The one of the same album goes on. Turned off, there is none of any album.
     fn follow(&mut self, cx: &mut Context<Self>) {
-        let album = self.playing.read(cx).current().and_then(album);
+        let playing = self.playing.read(cx);
+        let album = playing.current().filter(|_| playing.wanted.moving_covers).and_then(album);
         let name = |album: &Option<Album>| album.as_ref().map(|album| (album.artist.clone(), album.name.clone()));
         if name(&self.album) != name(&album) {
             self.album = album;
