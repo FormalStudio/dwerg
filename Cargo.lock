@@ -1920,6 +1920,7 @@ dependencies = [
  "async-io",
  "clap",
  "dwerg-settings",
+ "futures-lite",
  "serde",
  "serde_json",
  "tempfile",
@@ -7459,7 +7460,7 @@ dependencies = [
 [[package]]
 name = "smithay"
 version = "0.7.0"
-source = "git+https://github.com/FormalSnake/smithay.git?rev=1377875986a6f268e38ff042d185a78cd576dee4#1377875986a6f268e38ff042d185a78cd576dee4"
+source = "git+https://github.com/FormalSnake/smithay.git?rev=b44d45f23c7899a61c8c73d96803a3f81438bed8#b44d45f23c7899a61c8c73d96803a3f81438bed8"
 dependencies = [
  "appendlist",
  "bitflags 2.13.2",

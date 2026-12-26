@@ -145,7 +145,11 @@ impl State {
         let paper = self.blurred_paper(output, value(1., 0.));
         let shade = value(if paper.is_some() || self.ready.at_login() || self.is_ending() { SHADE } else { 1. }, 0.);
         let content = paper.unwrap_or(Content::Color(self.ground().into()));
-        let transform = Transform { origin: Point::new(0.5, 0.88), scale: value(NEAR, 1.), ..Transform::default() };
+        let transform = if self.settings.motion.reduced {
+            Transform::default()
+        } else {
+            Transform { origin: Point::new(0.5, 0.88), scale: value(NEAR, 1.), ..Transform::default() }
+        };
         Some(Node { shade, transform, ..Node::new(Rect::new(0., 0., on.width, on.height), content) })
     }
 

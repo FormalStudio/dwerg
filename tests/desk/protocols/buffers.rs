@@ -174,3 +174,24 @@ fn a_gpu_that_comes_later_brings_no_kind_of_pixels_that_an_app_would_be_ended_fo
     assert_eq!(told(&app, &own).last(), Some(&plain(STRONG, &[BLOCKS, LINEAR])));
     assert!(is_taken(&mut app, &buffers, PLAIN));
 }
+
+/// As Mesa makes them for an Intel GPU: 64 rows of 512 bytes are two rows of four tiles, and of the last only the first tile is
+/// there. No GPU here reads them, which `create` tells the app and does not end it for.
+#[test]
+fn a_buffer_in_tiles_can_end_in_its_last_row_and_no_sooner() {
+    let desk = Desk::start(&["640x480"]);
+    desk.control(&Command::Gpus { gpus: vec![apps()], plane: None });
+    let is_right = |modifier: u64, bytes: u64| {
+        let mut app = app(&desk);
+        let buffers: ZwpLinuxDmabufV1 = app.bind();
+        let params = buffers.create_params(&app.handle, ());
+        let file = File::from(rustix::fs::memfd_create("dwerg-test", MemfdFlags::CLOEXEC).unwrap());
+        file.set_len(bytes).unwrap();
+        params.add(file.as_fd(), 0, 0, 512, (modifier >> 32) as u32, modifier as u32);
+        params.create(1, 64, PLAIN, Flags::empty());
+        !app.is_dead()
+    };
+    assert!(is_right(Y, 5 * 4096));
+    assert!(!is_right(Y, 5 * 4096 - 1), "Dwerg would read beyond its end");
+    assert!(!is_right(LINEAR, 5 * 4096), "one without tiles has all its rows");
+}

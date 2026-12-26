@@ -41,7 +41,7 @@ build() {
     cd "$_root"
     DWERG_VERSION=$pkgver CARGO_PROFILE_RELEASE_STRIP=debuginfo CARGO_TARGET_DIR=$srcdir/target \
         cargo build --release --locked --package dwerg --package dwerg-shell --package dwerg-session --package dwerg-settings \
-        --package dwerg-portal
+        --package dwerg-settings-app --package dwerg-portal
 }
 
 package() {

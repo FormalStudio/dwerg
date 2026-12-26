@@ -116,6 +116,7 @@ impl State {
         }
         let Some(end) = self.lock.ending.take() else { return };
         self.cancel(end.timer);
+        self.start_shell_again();
         if end.locked || self.sleep.is_some() {
             self.start_lock();
         } else {

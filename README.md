@@ -59,6 +59,29 @@ Every workspace and monitor can have its own layout, so the laptop can scroll wh
 Your password manager and your messages are covered for everyone who's watching, and still there for you. A small live
 picture shows you exactly what the others see.
 
+## Forgot what it's called?
+
+Tap <kbd>Super</kbd> twice to see all your apps under your workspaces. If the name comes back to you, just start typing.
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: light)" srcset="docs/images/welcome-light.webp">
+    <img src="docs/images/welcome-dark.webp" width="860" alt="The top bar opens over Loom as you log in, then the overview opens to a grid of apps">
+  </picture>
+</p>
+
+## Let search do the maths
+
+Press <kbd>Super</kbd> and start typing to find an app or a setting. Try `1920/16` and watch the answer change as
+you put in the last digit. Press <kbd>Enter</kbd> to copy it.
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: light)" srcset="docs/images/search-light.webp">
+    <img src="docs/images/search-dark.webp" width="860" alt="Search works out 1920 divided by 16 as you type. A search for Trove brings the window with your photos to the front">
+  </picture>
+</p>
+
 ## Press Space
 
 A photo, a film or a document grows out of its icon so you can have a look. Press <kbd>Space</kbd> again and it shrinks back
@@ -67,6 +90,7 @@ in. It works in the file manager, in search and when an app asks you to pick a f
 ## Drag anything anywhere
 
 Pick up a few photos, hold them over a folder until it opens, and drop them in. Or drop them straight into a chat.
+Pull a tab out and it follows your pointer as a window of its own.
 
 <p align="center">
   <picture>
@@ -129,10 +153,17 @@ more room than one message. Click the clock to find them all next to your calend
 A fullscreen game goes straight to the screen, with no desktop in between. Press <kbd>Super</kbd> <kbd>G</kbd> to see how
 smoothly it runs and to give that game its own settings. Notifications wait until you're done.
 
+## Give it fifteen seconds
+
+Open Displays in Settings and try a bigger scale on your laptop alone. Can't see the button to keep the change?
+Wait fifteen seconds and the old scale comes back.
+
 ## Make it yours
 
-Take your colours from your wallpaper or from a theme like Flexoki, and your apps and terminal change along. Everything
-you can set is in one Settings app and in one text file you can put in your dotfiles.
+Take your colours from your wallpaper or from a theme like Flexoki, and your apps and terminal change along. Dwerg's
+own wallpaper, Loom, goes dark when you do.
+
+Everything you can set is in one Settings app and in one text file you can put in your dotfiles.
 
 Want something nobody thought of? Write a plugin in JavaScript or TypeScript. It can add to the desktop, replace a part of
 it, or bring its own window manager.
