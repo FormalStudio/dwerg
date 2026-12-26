@@ -14,19 +14,6 @@ sudo pacman -U ./dwerg-*.pkg.tar.zst
 
 Nothing has to be enabled or started again, and GNOME goes on. Its settings, its default apps and its login stay as they are.
 
-## Give the terminal a key
-
-Search and the app grid open nothing yet, so this is the way to a terminal. `kgx` is GNOME's; put yours in its place:
-
-```sh
-mkdir -p ~/.config/dwerg && cat >>~/.config/dwerg/settings.toml <<end
-[[keys.command]]
-name = "Terminal"
-shortcut = "Super+Return"
-command = "kgx"
-end
-```
-
 ## Log in
 
 1. Save your work and log out of GNOME.
@@ -36,8 +23,8 @@ end
 
 ## In the session
 
-Super+Enter opens the terminal, and Super the overview, whose dash has the apps that GNOME has there at first. A click
-starts one. `dwerg-settings`, typed in the terminal, opens the settings of Dwerg.
+Super opens the overview, whose dash has the apps that GNOME has there at first. A click starts one. Everything else is found by typing in
+the overview: `console` and Enter for GNOME's terminal, `settings` for those of Dwerg.
 
 There is no menu to log out with yet. This does it from the terminal, and closes every app without a question:
 

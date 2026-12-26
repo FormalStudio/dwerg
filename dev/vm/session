@@ -614,7 +614,7 @@ def the_second_gpu_stays_closed(m):
 def commands():
     """Those of the document, by their first word that says something."""
     lines = re.findall(r"```sh\n(.*?)\n *```", (REPO / "docs/FIRST-LOGIN.md").read_text(), re.S)
-    return {next(name for name in ("pacman -U", "pacman -R", "keys.command", "report", "stop", "journalctl") if name in line): line.strip() for line in lines}
+    return {next(name for name in ("pacman -U", "pacman -R", "report", "stop", "journalctl") if name in line): line.strip() for line in lines}
 
 
 def a_first_login(m):
@@ -657,9 +657,15 @@ def a_first_login(m):
         return {"settings": m.user("dconf dump /"), "environment": sorted(re.sub(r"(Xwaylandauth)\..*", r"\1", line) for line in m.environment()), "files": files, "enabled": links.splitlines(),
                 "apps": m.user("cat ~/.config/mimeapps.list; for kind in text/plain inode/directory text/html; do xdg-mime query default $kind; done")}
 
+    def by_name(name):
+        """In a session of Dwerg, the app that its search finds first."""
+        still(m.guest("key", keys="Super")["t"])
+        still(m.guest("type", text=name, gap=20)["t"])
+        view.shot(f"first-search-{name}")
+        m.guest("key", keys="Return")
+
     def in_a_terminal(command):
-        """In a session of Dwerg."""
-        m.guest("key", keys="Super+Return")
+        by_name("console")
         m.until("there is a terminal", "pgrep -u lab -t pts/0 bash")
         # Until its window is there, the desktop has nothing in the middle.
         while not m.middle():
@@ -702,12 +708,16 @@ def a_first_login(m):
     lab.say(m.guest.root(f"cd /home/lab; yes | {say['pacman -U']} 2>&1 | tail -3; rm {m.package.name}; pacman -Q dwerg"))
     now = gnome()
     assert {**now, "files": None} == {**before, "files": None}, now
-    m.user(say["keys.command"])
     leave_gnome()
     m.until("GNOME's session has ended", "! systemctl --user is-active -q graphical-session.target")
     own = m.environment()
     log_in("Dwerg")
     from_the_dash()
+    by_name("settings")
+    m.until("Dwerg's settings are open", "pgrep -u lab -x dwerg-settings")
+    while not m.middle():
+        time.sleep(.2)
+    m.user("pkill -x dwerg-settings")
     assert m.user(LOCKED) == "b false", m.user(LOCKED)
     in_a_terminal(f"{say['report']} >/tmp/report")
     m.until("there is a report", "grep -q ' frames, ' /tmp/report")
