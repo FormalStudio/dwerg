@@ -46,8 +46,9 @@ use std::{collections::BTreeMap, ffi::OsString, ops::Deref, path::PathBuf};
 use toml::Value;
 
 pub use check::Mistake;
+pub use font::Font;
 pub use gnome::FromGnome;
-pub use gtk::{Bridge, give_back, lent_file};
+pub use gtk::{Bridge, give_back, lent_file, theme_folders};
 pub use homes::{Home, write_home};
 pub use keys::{Action, Gestures, Input, Keyboard, Keys, Mouse, PointingStick, Touchpad};
 pub use layouts::{

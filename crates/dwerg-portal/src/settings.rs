@@ -70,25 +70,13 @@ impl Look {
     }
 }
 
-/// The colours are libadwaita's.
 fn rgb(accent: &Either<Accent, Colour>) -> (f64, f64, f64) {
     let [red, green, blue] = match accent {
         Either::That(colour) => {
             let [red, green, blue, _] = colour.rgba();
             [red, green, blue]
         }
-        Either::This(accent) => match accent {
-            // What the picture and the theme have is WP 2P.
-            Accent::Blue | Accent::Wallpaper | Accent::Theme => [0x35, 0x84, 0xe4],
-            Accent::Teal => [0x21, 0x90, 0xa4],
-            Accent::Green => [0x3a, 0x94, 0x4a],
-            Accent::Yellow => [0xc8, 0x88, 0x00],
-            Accent::Orange => [0xed, 0x5b, 0x00],
-            Accent::Red => [0xe6, 0x2d, 0x42],
-            Accent::Pink => [0xd5, 0x61, 0x99],
-            Accent::Purple => [0x91, 0x41, 0xac],
-            Accent::Slate => [0x6f, 0x83, 0x96],
-        },
+        Either::This(accent) => accent.rgb(),
     };
     let part = |of: u8| f64::from(of) / 255.;
     (part(red), part(green), part(blue))

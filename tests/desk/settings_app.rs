@@ -3,7 +3,7 @@
 use std::{
     collections::HashMap,
     fs,
-    path::PathBuf,
+    path::{Path, PathBuf},
     process::{Child, Command},
     time::Duration,
 };
@@ -22,6 +22,9 @@ const DESKTOP: &str = "1040x760";
 /// The left button, and the dot of "Turn Screen Off After" on that desktop.
 const LEFT: u32 = 0x110;
 const DOT: [f64; 2] = [526., 221.];
+const WALLPAPERS: &str = "[appearance]\nwallpaper = \"Hills.png\"\nwallpaper-dark = \"Hills at Night.png\"\n";
+/// The middle of the small wallpaper before its name.
+const THUMBNAIL: [usize; 2] = [405, 480];
 
 /// The portal, which says whether apps are dark. This is the number that means it, or 2 for light.
 struct Portal(u32);
@@ -48,6 +51,29 @@ impl Portal {
     }
 }
 
+/// A wallpaper: a sky over three rows of hills.
+fn hills(file: &Path, is_night: bool) {
+    const SIZE: (u32, u32) = (960, 600);
+    let [top, bottom, land] = if is_night {
+        [[24., 36., 69.], [131., 127., 181.], [59., 68., 120.]]
+    } else {
+        [[143., 193., 234.], [253., 240., 223.], [93., 128., 170.]]
+    };
+    let mut pixels = Vec::new();
+    for (y, x) in (0..SIZE.1).flat_map(|y| (0..SIZE.0).map(move |x| (y, x))) {
+        let (across, down) = (x as f32 / SIZE.0 as f32, y as f32 / SIZE.1 as f32);
+        let hill = |row: f32| 0.5 + row * 0.14 - ((across + row * 0.21) * (9. - row * 2.)).sin() * 0.07;
+        let near = [0., 1., 2.].into_iter().filter(|row| down > hill(*row)).count() as f32;
+        pixels.extend([0, 1, 2].map(|part| {
+            let sky = top[part] + (bottom[part] - top[part]) * (down * 1.6).min(1.);
+            let shade = if near > 0. { land[part] * (1.35 - near * 0.25) } else { sky };
+            shade.min(255.) as u8
+        }));
+        pixels.push(255);
+    }
+    golden::write(file, &Image { width: SIZE.0, height: SIZE.1, pixels }).unwrap();
+}
+
 struct Settings {
     desk: Desk,
     app: Child,
@@ -67,6 +93,13 @@ impl Settings {
         let folder = tempfile::tempdir().unwrap();
         let path = |name: &str| folder.path().join(name);
         fs::create_dir(path("dwerg")).unwrap();
+        let text = ["Hills.png", "Hills at Night.png"].iter().fold(text.to_owned(), |text, name| {
+            if !text.contains(name) {
+                return text;
+            }
+            hills(&path(name), name.contains("Night"));
+            text.replace(name, &path(name).display().to_string())
+        });
         fs::write(path("dwerg/settings.toml"), text).unwrap();
         let bus = Bus::start();
         let portal = connection::Builder::address(&*bus.address).unwrap();
@@ -96,6 +129,14 @@ impl Settings {
         settings
     }
 
+    fn press(&self, at: [f64; 2]) {
+        self.desk.control(&control::Command::Pointer { x: at[0], y: at[1] });
+        for pressed in [true, false] {
+            self.desk.control(&control::Command::Button { code: LEFT, pressed });
+        }
+        self.desk.control(&control::Command::Pointer { x: 1., y: 1. });
+    }
+
     /// The desktop once nothing on it moves.
     fn picture(&self) -> Image {
         let mut before = self.desk.capture(1);
@@ -120,7 +161,7 @@ impl Drop for Settings {
 
 #[test]
 fn its_pages_look_like_the_desktop_they_are_of() {
-    let text = "[appearance]\nblur = 0.6\n[tiling]\ngap = 8.0\n[power]\nscreen-off = 600\n";
+    let text = "[appearance]\nblur = 0.6\nwallpaper = \"Hills.png\"\nwallpaper-dark = \"Hills at Night.png\"\n[tiling]\ngap = 8.0\n[power]\nscreen-off = 600\n";
     let mut wrong = Vec::new();
     for style in ["light", "dark"] {
         for page in ["appearance", "windows", "power"] {
@@ -128,8 +169,45 @@ fn its_pages_look_like_the_desktop_they_are_of() {
             let name = format!("settings-{page}-{style}");
             wrong.extend(golden::check("3G", &name, &app.picture()).err());
         }
-        let app = Settings::open_at("480x760", "power", style, text);
-        wrong.extend(golden::check("3G", &format!("settings-power-narrow-{style}"), &app.picture()).err());
+        for page in ["appearance", "power"] {
+            let app = Settings::open_at("480x760", page, style, text);
+            wrong.extend(golden::check("3G", &format!("settings-{page}-narrow-{style}"), &app.picture()).err());
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// NativeDesktop opens pictures in a second process of the same program, which has no home folder.
+#[test]
+fn a_wallpaper_is_seen_in_the_row_that_names_it() {
+    let app = Settings::open("appearance", "light", "[appearance]\nwallpaper = \"Hills.png\"\n");
+    app.desk.until("the wallpaper is in its row", |_| {
+        let now = app.desk.capture(1);
+        let [red, .., blue, _] = now.pixels[(THUMBNAIL[1] * now.width as usize + THUMBNAIL[0]) * 4..][..4] else {
+            return false;
+        };
+        blue > red.saturating_add(20)
+    });
+}
+
+#[test]
+fn a_page_on_which_something_is_chosen_shows_what_there_is() {
+    let mut wrong = Vec::new();
+    for (name, style, clicks, row) in [
+        ("wallpaper", "light", 0, 492.),
+        ("font", "dark", 0, 671.),
+        ("icons", "light", 5, 638.),
+        ("cursor", "dark", 5, 693.),
+    ] {
+        let app = Settings::open("appearance", style, WALLPAPERS);
+        app.picture();
+        if clicks > 0 {
+            app.desk.control(&control::Command::Pointer { x: 900., y: 640. });
+            app.desk.control(&control::Command::Wheel { x: 0, y: clicks * 120 });
+            app.picture();
+        }
+        app.press([700., row]);
+        wrong.extend(golden::check("3G", &format!("settings-choose-{name}-{style}"), &app.picture()).err());
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
@@ -138,14 +216,13 @@ fn its_pages_look_like_the_desktop_they_are_of() {
 fn the_dot_beside_a_label_has_a_menu_with_the_way_back() {
     let app = Settings::open("power", "light", "# mine\n[power]\nscreen-off = 600\n");
     app.picture();
-    let press = |at: [f64; 2]| {
-        app.desk.control(&control::Command::Pointer { x: at[0], y: at[1] });
-        for pressed in [true, false] {
-            app.desk.control(&control::Command::Button { code: LEFT, pressed });
-        }
-        app.desk.control(&control::Command::Pointer { x: 1., y: 1. });
-    };
-    press(DOT);
+    app.press(DOT);
+    app.picture();
+    // It fades by the real clock, some time after the pointer has moved.
+    app.desk.until("the scroll bar is gone", |_| {
+        let now = app.desk.capture(1);
+        now.at(1034, 300) == now.at(1020, 300)
+    });
     golden::check("3G", "settings-dot-menu", &app.picture()).unwrap();
 }
 

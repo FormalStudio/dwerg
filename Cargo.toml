@@ -59,6 +59,8 @@ clap = { version = "4", features = ["derive"] }
 cosmic-text = { version = "0.19", default-features = false, features = ["fontconfig", "std", "swash"] }
 drm = "0.14"
 drm-ffi = "0.9"
+# In the version that resvg has.
+fontdb = { version = "0.23", default-features = false, features = ["fontconfig", "memmap"] }
 futures-lite = "2"
 gbm = { version = "0.18", default-features = false, features = ["drm-support"] }
 icu_normalizer = { version = "2", default-features = false, features = ["compiled_data"] }
@@ -157,7 +159,9 @@ dwerg-services = [
   "fs-system", "fs-tray", "fs-upower",
 ]
 dwerg-settings = ["libc", "rustix", "serde", "shlex", "tempfile", "thiserror", "toml", "tracing"]
-dwerg-settings-app = ["async-channel", "dwerg-settings", "nd", "toml", "tracing", "tracing-subscriber"]
+dwerg-settings-app = [
+  "async-channel", "dwerg-settings", "fontdb", "image", "nd", "toml", "tracing", "tracing-subscriber", "xcursor",
+]
 dwerg-theme = ["nd-theme", "material-colors", "serde", "serde_json", "thiserror", "toml"]
 dwerg-session = ["dwerg-settings", "zbus", "async-io", "clap", "serde", "serde_json", "tracing", "tracing-subscriber"]
 dwerg-portal = [

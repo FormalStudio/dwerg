@@ -9,12 +9,13 @@ use nd::{
 };
 
 use crate::{
-    Model, UseDefault,
-    control::{Now, Set, control, open, press, said},
+    Choose, Model, UseDefault, appearance,
+    control::{self, Now, Set, control, open, press},
     prefs, words,
 };
 
 /// What a row says beside its setting.
+#[derive(Default)]
 pub struct Said {
     /// Its label.
     pub label: String,
@@ -22,6 +23,10 @@ pub struct Said {
     pub of: Option<String>,
     /// Whether what is only in the file has a way to it in place of a control.
     pub is_found: bool,
+    /// Whether it is on its own page, with what it is chosen with.
+    pub is_chosen: bool,
+    /// Whether a wide control goes under the label.
+    pub is_narrow: bool,
 }
 
 /// The row of a key. Its control has the key for an id, so a test and a screen reader find it.
@@ -48,16 +53,27 @@ pub fn row(said: Said, record: &'static Record, key: &str, model: &Entity<Model>
         let button = button(key.to_owned(), "Open in File…").on_click(move |_: &ClickEvent, _, _| open(&file));
         return row.control(button).build(cx);
     }
-    let set: Set = {
-        let (model, key) = (model.clone(), key.to_owned());
-        Rc::new(move |value, cx| {
-            model.update(cx, |model, cx| match value {
-                Ok(value) => model.set(&key, value, cx),
-                Err(error) => model.refuse(&key, error, cx),
-            });
-        })
-    };
+    let set = set(key, model);
     let now = Now { record, name: name.clone(), key, value: state.value(record, key), disabled: is_locked || is_idle };
+    let source = Source::of(record, key, state, is_locked || is_waiting);
+    row = row
+        .beside(source.clone().map(|source| source.dot(key, &name, cx)))
+        .menu(source.map(|source| move |menu| source.menu(menu)));
+    if appearance::has_page(record) && !said.is_chosen {
+        let open = Choose(key.to_owned().into());
+        let press = open.clone();
+        let value = control::said(record, now.value);
+        let button = icon_button(key.to_owned(), Icon::ChevronRight)
+            .tooltip(format!("{name}, {value}"))
+            .on_click(move |_: &ClickEvent, window, cx| _ = cx.dispatch_action(window.id(), &open));
+        let picture = appearance::is_wallpaper(key).then(|| appearance::thumbnail(key, said.is_narrow, model, cx));
+        let row = row.before(picture).note(Some(value)).control(button);
+        return row.on_press(move |window, cx| _ = cx.dispatch_action(window.id(), &press)).build(cx);
+    }
+    if key == "appearance.accent" {
+        let accents = appearance::accents(&now, &set, cx);
+        return if said.is_narrow { row.below(accents) } else { row.control(accents) }.build(cx);
+    }
     if let Some(press) = press(&now, &set) {
         row = row.on_press(move |_, cx| press(cx));
     }
@@ -69,18 +85,33 @@ pub fn row(said: Said, record: &'static Record, key: &str, model: &Entity<Model>
             .on_click(move |_: &ClickEvent, _, cx| model.update(cx, |model, cx| model.retry(&key, cx)));
         control = h_flex().gap_2().items_center().child(retry).child(control).into_any_element();
     }
-    let source = Source::of(record, key, state, is_locked || is_waiting);
-    let dot = source.clone().map(|source| {
-        let name = format!("{name}, s{}, options", &source.from[1..]);
-        prefs::dot(format!("{key}-origin"), name, move |menu| source.menu(menu), cx)
-    });
-    row.beside(dot).menu(source.map(|source| move |menu| source.menu(menu))).control(control).build(cx)
+    row.control(control).build(cx)
+}
+
+/// What changes a key.
+pub fn set(key: &str, model: &Entity<Model>) -> Set {
+    let (model, key) = (model.clone(), key.to_owned());
+    Rc::new(move |value, cx| {
+        model.update(cx, |model, cx| match value {
+            Ok(value) => model.set(&key, value, cx),
+            Err(error) => model.refuse(&key, error, cx),
+        });
+    })
+}
+
+/// What stands beside the heading of a setting that has no row: a dot, if its value is not the default.
+pub fn dot(record: &Record, model: &Model, cx: &App) -> Option<AnyElement> {
+    let is_locked = model.broken().is_some_and(|(_, is_locked)| is_locked);
+    let source = Source::of(record, &record.key, model, is_locked)?;
+    Some(source.dot(&record.key, record.about.label, cx))
 }
 
 /// Where a value is from that is not the default, and the way back.
 #[derive(Clone)]
 struct Source {
     from: String,
+    /// The same as a part of what the dot is called.
+    spoken: String,
     /// The value in place of it, with what that is.
     back: String,
     /// What takes the user's value away, and is called this.
@@ -89,19 +120,26 @@ struct Source {
 
 impl Source {
     fn of(record: &Record, key: &str, model: &Model, is_locked: bool) -> Option<Self> {
-        let default = || format!("Default · {}", said(record, record.default.as_ref()));
-        let (from, back, undo) = match model.origin(key) {
+        let default = || format!("Default · {}", control::said(record, record.default.as_ref()));
+        let (from, spoken) = match model.origin(key) {
             Origin::Default => return None,
-            Origin::Plugin(name) => (format!("Set by {name}"), default(), None),
-            Origin::User => match model.beneath(record, key) {
-                (Origin::Plugin(name), value) => {
-                    ("Set by you".into(), format!("{name} · {}", said(record, value)), Some("Remove My Override"))
-                }
-                _ => ("Set by you".into(), default(), Some("Use Default")),
-            },
+            Origin::Plugin(name) => (format!("Set by {name}"), format!("set by {name}")),
+            Origin::User => ("Set by you".into(), "set by you".into()),
+        };
+        let (back, undo) = match (model.origin(key), model.beneath(record, key)) {
+            (Origin::User, (Origin::Plugin(name), value)) => {
+                (format!("{name} · {}", control::said(record, value)), Some("Remove My Override"))
+            }
+            (Origin::User, _) => (default(), Some("Use Default")),
+            _ => (default(), None),
         };
         let undo = undo.filter(|_| !is_locked).map(|name| (name, UseDefault(key.to_owned().into())));
-        Some(Self { from, back, undo })
+        Some(Self { from, spoken, back, undo })
+    }
+
+    fn dot(self, key: &str, name: &str, cx: &App) -> AnyElement {
+        let name = format!("{name}, {}, options", self.spoken);
+        prefs::dot(format!("{key}-origin"), name, move |menu| self.menu(menu), cx)
     }
 
     fn menu(&self, menu: ContextMenu) -> ContextMenu {
