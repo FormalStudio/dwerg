@@ -13,7 +13,7 @@ use nd_icons::Icon;
 
 use super::{Greeter, Person, Stage, Who};
 use crate::{
-    lock::view::{BELOW, CLOCK, Entry, clock, dots, hint, notes},
+    lock::view::{Entry, clock, dots, hint, notes, places},
     look::Look,
     words,
 };
@@ -106,17 +106,18 @@ impl Render for Screen {
         let room = window.viewport_size();
         let small = room.height < px(860.) || room.width < px(520.);
         let owns = greeter.owner == Some(display);
+        let size = if small { 72. } else { 96. };
+        let prompts = owns && greeter.prompt;
+        let (above, below) = places(room.height, size, prompts, &style);
+        let now = dwerg_services::clock::now();
         let inside = match greeter.prompt {
-            true if owns => {
-                let size = if small { 72. } else { 96. };
-                Some(prompt(greeter, &style, window.capslock().on, size).into_any_element())
-            }
+            true if owns => Some(prompt(greeter, &style, window.capslock().on, size).into_any_element()),
             // The last frame is the time alone, which the session begins with.
             false if owns && greeter.over.is_none() => Some(hint(&style).into_any_element()),
             _ => None,
         };
         let layout = style.text(div(), Type::Title).absolute().top(style.em(7.)).right(style.em(16.));
-        let at = |top| div().absolute().top(relative(top)).left_0().w_full().flex().justify_center();
+        let at = |top| div().absolute().top(top).left_0().w_full().flex().justify_center();
         div()
             .id("login")
             .role(Name::Group)
@@ -136,7 +137,7 @@ impl Render for Screen {
             .relative()
             .text_color(white())
             .when(greeter.over.is_none(), |all| all.child(layout.child(greeter.layout.clone())))
-            .child(at(CLOCK).child(clock(&greeter.format, &style)))
-            .children(inside.map(|inside| at(BELOW).child(inside)))
+            .children(above.map(|above| at(above).child(clock(&greeter.format, &now, &style))))
+            .children(inside.map(|inside| at(below).child(inside)))
     }
 }

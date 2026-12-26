@@ -134,7 +134,7 @@ table! {
         },
         /// How long after a key it does nothing. At 0 it always works.
         pub off_while_typing: u32 = 500 => Pointing / Shown: "Off While Typing" {
-            range: Some((0., 5000.)), unit: "ms", words: "disable palm touchpad trackpad",
+            range: Some((0., 5000.)), zero: "Off", unit: "ms", words: "disable palm touchpad trackpad",
             gnome: &[
                 "org.gnome.desktop.peripherals.touchpad disable-while-typing",
                 "org.gnome.desktop.peripherals.touchpad disable-while-typing-timeout",

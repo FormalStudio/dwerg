@@ -1,0 +1,37 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>ready</title>
+<style>
+  body { margin: 0; height: 100vh; background: #0000ff }
+</style>
+<script>
+  // At a press it shares a screen, turns green once it sees itself in blue, and says in its title what it sees.
+  const video = document.createElement("video");
+  const canvas = document.createElement("canvas");
+  const pen = canvas.getContext("2d", { willReadFrequently: true });
+  const sees = () => {
+    [canvas.width, canvas.height] = [video.videoWidth, video.videoHeight];
+    if (!canvas.width) return;
+    pen.drawImage(video, 0, 0);
+    const { data } = pen.getImageData(0, 0, canvas.width, canvas.height);
+    let [green, blue] = [0, 0];
+    for (let at = 0; at < data.length; at += 4) {
+      const [r, g, b] = data.subarray(at, at + 3);
+      if (r < 60 && g > 200 && b < 60) green++;
+      if (r < 60 && g < 60 && b > 200) blue++;
+    }
+    const most = data.length / 40;
+    if (blue > most) document.body.style.background = "#00ff00";
+    if (green > most) document.title = `sees green in ${canvas.width}x${canvas.height}`;
+  };
+  addEventListener("click", async () => {
+    try {
+      video.srcObject = await navigator.mediaDevices.getDisplayMedia({ video: true });
+      video.srcObject.getVideoTracks()[0].addEventListener("ended", () => (document.title = "it is over"));
+      await video.play();
+      setInterval(sees, 200);
+    } catch (error) {
+      document.title = `failed: ${error}`;
+    }
+  });
+</script>

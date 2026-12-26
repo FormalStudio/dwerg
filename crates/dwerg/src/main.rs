@@ -65,6 +65,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         socket,
         pointer,
         wallpaper,
+        backgrounds: Some(PathBuf::from(dwerg_settings::BACKGROUNDS)),
         settings: dwerg_settings::user_file(variable),
         kept: dwerg_settings::kept_file(variable),
         wallpapers: dwerg_settings::cache_folder(variable).map(|folder| folder.join("wallpapers")),
@@ -82,6 +83,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     if matches!(backend, Backend::Tty) {
         let session = std::env::var("XDG_SESSION_ID").ok();
         compositor.connect_bus(|teller| dwerg_bus::start(Places { session, ..Places::default() }, teller))?;
+    } else {
+        dwerg_tty::listen_for_exit(&compositor.state().handle())?;
     }
     compositor.run()?;
     Ok(())

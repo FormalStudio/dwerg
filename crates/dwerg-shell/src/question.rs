@@ -1,8 +1,6 @@
 //! The dialog that asks whether an app may do what is only the user's to allow. The compositor keeps the question and
 //! the answer.
 
-use std::time::{Duration, Instant};
-
 use dwerg_protocol::client::dwerg_desktop_v1::{Answer, Question as About};
 use dwerg_settings::write_app;
 use dwerg_ui::{
@@ -15,17 +13,13 @@ use dwerg_ui::{
 
 use crate::{
     apps::Apps,
-    dialog::{self, PADDING, RADIUS, Texts, WIDTH, plain},
+    dialog::{self, PADDING, RADIUS, Read, Texts, WIDTH, plain},
     focus,
     look::Look,
     model::{Desktop, Question},
     surface::{Role, State, Surface, SurfaceEvent, SurfaceOptions, open_surface},
     words,
 };
-
-/// How long nothing has to be pressed before the dialog takes anything. An app can ask at the moment when the user types or
-/// clicks for something else, and goes on with that without looking.
-const READ: Duration = Duration::from_millis(500);
 
 /// The longest app id that is written into the user's file, as long as the name of a file can be.
 pub(crate) const LONGEST_ID: usize = 255;
@@ -41,9 +35,7 @@ pub struct Ask {
     /// No, and yes.
     buttons: [FocusHandle; 2],
     surface: Option<Surface>,
-    /// When it began to show this question or something was pressed after that, and whether it took what was pressed last.
-    since: Option<Instant>,
-    taken: bool,
+    read: Read,
 }
 
 /// Makes the dialog, closed.
@@ -52,7 +44,7 @@ pub fn open(desktop: Entity<Desktop>, apps: Entity<Apps>, cx: &mut App) -> anyho
         cx.observe(&desktop, |ask: &mut Ask, _, cx| ask.follow(cx)).detach();
         cx.observe(&apps, |ask, _, cx| ask.follow(cx)).detach();
         let buttons = [(); 2].map(|()| cx.focus_handle().tab_stop(true));
-        Ask { desktop, apps, shown: None, all: cx.focus_handle(), buttons, surface: None, since: None, taken: false }
+        Ask { desktop, apps, shown: None, all: cx.focus_handle(), buttons, surface: None, read: Read::default() }
     });
     let options =
         SurfaceOptions { role: Role::Dialog, name: "question".into(), display: None, size: size(WIDTH, px(1.)) };
@@ -84,7 +76,7 @@ impl Ask {
         let Some(name) = self.apps.read(cx).name_of(&question.app_id) else { return };
         let serial = question.serial;
         // What was pressed for the one before is no answer to this one.
-        (self.since, self.taken) = (None, false);
+        self.read = Read::default();
         self.shown = Some((question, plain(&name)));
         cx.notify();
         let ask = cx.weak_entity();
@@ -94,11 +86,11 @@ impl Ask {
             let done = window.update(cx, |_, window, cx| {
                 let height = ask.read_with(cx, |ask, cx| ask.height(&Look::of(cx).desktop.on(window), window, cx))?;
                 let all = ask.read_with(cx, |ask, _| ask.all.clone())?;
-                dialog::open(height, &all, window, cx, move |cx| {
+                dialog::open(surface, height, &all, window, cx, move |surface, cx| {
                     // It can be gone since.
                     let opens = |ask: &mut Self, cx: &mut Context<Self>| {
                         if ask.desktop.read(cx).asks().is_some_and(|open| open.serial == serial) {
-                            ask.since = Some(Instant::now());
+                            ask.read.begin();
                             surface.open();
                         }
                     };
@@ -147,9 +139,7 @@ impl Ask {
 
     /// Something is pressed, whatever it is. It goes no further when the user can have meant it for the app.
     fn pressed(&mut self, cx: &mut Context<Self>) {
-        self.taken = self.since.is_some_and(|since| since.elapsed() >= READ);
-        self.since = self.since.map(|_| Instant::now());
-        if !self.taken {
+        if !self.read.pressed() {
             cx.stop_propagation();
         }
     }
@@ -183,7 +173,7 @@ impl Ask {
     fn button(&self, yes: bool, style: &Style, window: &Window, cx: &Context<Self>) -> Stateful<Div> {
         let (focus, label) = (&self.buttons[usize::from(yes)], if yes { words::ALLOW } else { words::DENY });
         let answers = cx.listener(move |ask, _, _, cx| {
-            if ask.taken {
+            if ask.read.is_taken() {
                 ask.write_down(yes, cx);
                 ask.answer(if yes { Answer::Allow } else { Answer::Deny }, cx);
             }

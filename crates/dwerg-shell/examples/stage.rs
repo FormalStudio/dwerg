@@ -3,24 +3,30 @@
 //! volume, with a minus muted, `light=<folder>` is where the light of the built-in display is, and with `osd=60` what a
 //! key has done is shown for so many seconds. `players=goes` follows the players of the session, and with `players=still`
 //! the time of what they play stands still too, and the bars of the sound with it, at `bars=0,0.5,1,1,0.5,0`.
-//! `cider=10767` is where Cider listens. With `tray=goes` the bar has the icons of the apps on the session's bus. With `focus-bar` among the icons the bar has the keyboard, and with `focus-dash`
-//! the dash once the overview is open. It has been up for a day, as a shell of a test is not and that of a user is. With
-//! `STAGE_POLKIT_HELPER` and `STAGE_SYSTEM_BUS` polkit asks through it, and with `STAGE_SESSION_BUS` it takes notifications
-//! from there. `STAGE_NOW` is the time for everything but the clock's text, `STAGE_BANNER` how many milliseconds a banner
-//! stays, and `STAGE_AWAY` after how many a game counts as over. All that moves in the shell goes by the seconds in the
-//! file `STAGE_TIME` as soon as that is there.
+//! `cider=10767` is where Cider listens. With `tray=goes` the bar has the icons of the apps on the session's bus. With
+//! `sound=goes` the devices are PipeWire's, and with `location=goes` GeoClue on the system's bus is asked, and UDisks with
+//! `drives=goes`. `displays=<folder>` is where the kernel lists them. With `focus-bar` among the icons the bar has the
+//! keyboard, and with `focus-dash` the dash once the overview is open. It has been up for a day, as a shell of a test is
+//! not and that of a user is. With `STAGE_POLKIT_HELPER` and `STAGE_SYSTEM_BUS` polkit asks through it, and with
+//! `STAGE_SESSION_BUS` it takes notifications from there. `STAGE_NOW` is the time for everything but the clock's text,
+//! `STAGE_BANNER` how many milliseconds a banner stays, and `STAGE_AWAY` after how many a game counts as over. All that
+//! moves in the shell goes by the seconds in the file `STAGE_TIME` as soon as that is there.
+//! With `STAGE_COVER` the cover is that movie, and each step of the clock brings six heights of the bars to the socket
+//! beside its file, with the extension `.beat`.
 
 use std::{
     cell::RefCell,
     path::PathBuf,
+    sync::Arc,
     time::{Duration, Instant},
 };
 
 use dwerg_services::{
     agents::polkit::Places,
     audio::{AudioState, Command, Defaults, Event, Node, Visual},
-    media::{Channels, spectrum::BANDS},
+    media::{Channels, film::Film, spectrum::BANDS},
 };
+use dwerg_settings::{Origin, Settings};
 use dwerg_shell::{
     Shell, dialogs,
     light::Light,
@@ -28,7 +34,8 @@ use dwerg_shell::{
     notifications::{Notifications, Times},
     now_playing::NowPlaying,
     osd,
-    panel::{Clock, Shown, Status, Tray},
+    panel::{Clock, Drives, Shown, Status, Tray},
+    privacy::Privacy,
     sound::Sound,
 };
 use dwerg_ui::gpui::{App, AppContext, Entity, SharedString};
@@ -91,6 +98,25 @@ fn light(folder: PathBuf) -> Light {
 }
 
 #[allow(clippy::expect_used, reason = "the test shows the message")]
+fn play(playing: Entity<NowPlaying>, cover: PathBuf, clock: PathBuf, cx: &mut App) {
+    let beats = async_io::Async::<std::os::unix::net::UnixDatagram>::bind(clock.with_extension("beat")).expect("beats");
+    let mut film = Film::open(&cover).expect("a moving cover");
+    cx.spawn(async move |cx| {
+        let mut start = None;
+        let mut bytes = [0; BANDS * 4];
+        while let Ok(size) = beats.recv(&mut bytes).await {
+            assert_eq!(size, bytes.len());
+            let heights = std::array::from_fn(|i| f32::from_le_bytes(*bytes[i * 4..].first_chunk().expect("a bar")));
+            let now: f64 = std::fs::read_to_string(&clock).expect("the clock").trim().parse().expect("seconds");
+            let elapsed = Duration::from_secs_f64(now - *start.get_or_insert(now));
+            let picture = film.at(elapsed).expect("a picture");
+            playing.update(cx, |playing, cx| playing.step(elapsed, heights, Arc::unwrap_or_clone(picture), cx));
+        }
+    })
+    .detach();
+}
+
+#[allow(clippy::expect_used, reason = "the test shows the message")]
 fn main() {
     tracing_subscriber::fmt().with_max_level(tracing::Level::INFO).with_writer(std::io::stderr).init();
     // As the shell's own `main` does.
@@ -109,13 +135,18 @@ fn main() {
         arguments.map(|name| &*name.leak()).partition(|name| name.contains('='));
     let (asks, icons): (Vec<&str>, _) = names.into_iter().partition(|name| name.starts_with("focus-"));
     let (mut devices, mut folder, mut players, mut bars) = (Vec::new(), PathBuf::new(), None, [0.; BANDS]);
-    let (mut covers, mut has_tray) = (None, false);
+    let (mut covers, mut has_tray, mut has_sound, mut has_location) = (None, false, false, false);
+    let (mut displays, mut has_drives) = (PathBuf::new(), false);
     let mut channels = Channels::of_session();
     for (name, value) in machine.into_iter().filter_map(|given| given.split_once('=')) {
         match name {
             "light" => folder = value.into(),
             "players" => players = Some(value),
             "tray" => has_tray = value == "goes",
+            "drives" => has_drives = value == "goes",
+            "sound" => has_sound = value == "goes",
+            "location" => has_location = value == "goes",
+            "displays" => displays = value.into(),
             "covers" => covers = Some(value.into()),
             "cider" => channels.cider = value.parse().expect("a port"),
             "bars" => {
@@ -128,6 +159,11 @@ fn main() {
     gpui_platform::application().run(move |cx: &mut App| {
         let (settings, changes) = dwerg_shell::settings::read(&file, None);
         let desktop = cx.new(|_| Desktop::default());
+        let sound = if has_sound { Sound::start(cx) } else { sound(devices, cx) };
+        let privacy = cx.new(|cx| Privacy::new(&sound, &desktop, displays, cx));
+        if has_location {
+            privacy.update(cx, |privacy, cx| privacy.follow_location(cx));
+        }
         let variable = |name| std::env::var(name).ok();
         let time = |name| variable(name).map(|time| Duration::from_millis(time.parse().expect("milliseconds")));
         let times = Times { stays: time("STAGE_BANNER"), away: time("STAGE_AWAY").unwrap_or(Times::default().away) };
@@ -137,6 +173,7 @@ fn main() {
         }
         let shown = Shown {
             desktop: desktop.clone(),
+            privacy,
             clock: match text.is_empty() {
                 true => Clock::start(&settings.clock, cx),
                 false => cx.new(|_| match variable("STAGE_NOW") {
@@ -150,7 +187,7 @@ fn main() {
                     Status { icons: icons.into_iter().map(|name| Glyph::symbolic(Icon::Settings, name)).collect() }
                 }
             }),
-            sound: sound(devices, cx),
+            sound,
             light: cx.new(|_| light(folder)),
             notices,
             playing: match players {
@@ -158,15 +195,33 @@ fn main() {
                     let playing = NowPlaying::start(channels, covers, cx);
                     if time == "still" {
                         playing.update(cx, |playing, _| playing.stand_still(bars));
+                        if let Some(cover) = variable("STAGE_COVER") {
+                            play(playing.clone(), cover.into(), variable("STAGE_TIME").expect("a clock").into(), cx);
+                        }
                     }
                     playing
                 }
                 None => cx.new(|_| NowPlaying::default()),
             },
             tray: cx.new(|cx| Tray::new(has_tray, cx)),
+            drives: cx.new(|cx| Drives::new(has_drives, cx)),
         };
+        let twice = variable("STAGE_RESIZE_TWICE").map(|_| settings.clone());
         let shell = Shell::start(settings, Some(file), shown, cx);
         changes.reach(&shell, cx);
+        if let Some(original) = twice {
+            let change = shell.clone();
+            cx.subscribe(&desktop, move |_, _: &dwerg_shell::model::Wanted, cx| {
+                // Both measurements have to precede the first configure that answers them.
+                let change_font = [(Origin::User, "fonts.scale = 1.5".into())];
+                let (larger, _) = Settings::from_layers(change_font, &original);
+                change.update(cx, |shell, cx| {
+                    shell.set_settings(larger, cx);
+                    shell.set_settings(original.clone(), cx);
+                });
+            })
+            .detach();
+        }
         if let Some(helper) = std::env::var_os("STAGE_POLKIT_HELPER") {
             let places = Places { bus: std::env::var("STAGE_SYSTEM_BUS").ok(), helper: helper.into() };
             dialogs::auth::start(desktop.clone(), places, cx).expect("a dialog");

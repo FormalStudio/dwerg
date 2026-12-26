@@ -15,15 +15,19 @@ use smithay::{
         allocator::{Fourcc, format::has_alpha},
         renderer::{ExportMem as _, ImportMem as _, Renderer as _, Texture as _, utils::with_renderer_surface_state},
     },
-    reexports::wayland_server::protocol::wl_surface::WlSurface,
+    reexports::wayland_server::protocol::{wl_buffer::WlBuffer, wl_surface::WlSurface},
     utils::Rectangle,
+    wayland::dmabuf::get_dmabuf,
 };
 
-use super::{across, shown};
+use super::{across, shown, upload::Order};
 use crate::State;
 
 /// How long a picture stays on a GPU that shows it no more. A window that is carried over a border comes back in less.
 const KEEP: Duration = Duration::from_secs(10);
+
+/// How long after a client has let go of a buffer nothing here has it any more either.
+const GONE: Duration = Duration::from_secs(1);
 
 /// Pictures on GPUs that are not their own.
 #[derive(Default)]
@@ -31,6 +35,8 @@ pub(crate) struct Guests {
     all: BTreeMap<(DeviceId, ContentId), Guest>,
     /// Whether there was a second GPU. The windows of one that is closed get to the last one later than that.
     several: bool,
+    /// The thread is about to be told that buffers are gone.
+    is_told: bool,
 }
 
 struct Guest {
@@ -174,6 +180,23 @@ impl State {
                 across::leave(&surface, device);
             }
         }
+        if let Some(thread) = &self.surfaces.uploads.thread {
+            thread.push(Order::Clean);
+        }
+    }
+
+    /// A buffer goes, or a surface that may have the last one. The thread keeps the memory of what it copied until it looks
+    /// again, which without another picture it would not do.
+    pub(super) fn buffers_go(&mut self) {
+        if self.surfaces.guests.several && !self.surfaces.guests.is_told {
+            self.surfaces.guests.is_told = true;
+            self.after(GONE, |state| {
+                state.surfaces.guests.is_told = false;
+                if let Some(thread) = &state.surfaces.uploads.thread {
+                    thread.push(Order::Rest);
+                }
+            });
+        }
     }
 
     /// A GPU is closed, or gone from the machine, and all pictures that were on it. For the backend.
@@ -186,21 +209,36 @@ impl State {
         }
     }
 
-    /// What a surface shows, on a GPU. One that cannot read the buffer gets the picture from another one that can.
+    /// The GPU that a client's buffer was drawn on, if it is open: the one that the client was told to draw on, or the first.
+    pub(super) fn maker(&self, buffer: &WlBuffer) -> Option<DeviceId> {
+        let node = get_dmabuf(buffer).ok()?.node().map(|node| node.dev_id());
+        let own = self.backend.gpus().into_iter().find(|gpu| Some(gpu.node) == node).map(|gpu| gpu.device);
+        let devices = self.backend.devices();
+        own.filter(|own| devices.contains(own)).or_else(|| if node.is_none() { devices.first().copied() } else { None })
+    }
+
+    /// What a surface shows, on a GPU. A buffer of another one is never drawn from as it is, for it may be read wrongly without
+    /// an error.
     pub(super) fn picture_on(&mut self, device: DeviceId, surface: &WlSurface) -> Option<Picture> {
         if let Some(texture) = self.taken_over(surface, device) {
             let context = self.backend.renderer(device)?.context();
             let picture = with_renderer_surface_state(surface, |state| shown(state, texture, context)).flatten();
             return picture.map(|picture| Picture { buffer: None, ..picture });
         }
-        self.read_on(device, surface).or_else(|| {
-            let others = self.others_to_read(device).into_iter();
+        let buffer =
+            with_renderer_surface_state(surface, |state| state.buffer().map(|it| WlBuffer::clone(it))).flatten();
+        let maker = buffer.and_then(|buffer| self.maker(&buffer)).filter(|maker| *maker != device);
+        let own = if maker.is_none() { self.read_on(device, surface) } else { None };
+        own.or_else(|| {
+            let mut others = self.others_to_read(device);
+            others.sort_by_key(|other| Some(*other) != maker);
             let (other, picture) = others.into_iter().find_map(|other| Some((other, self.read_on(other, surface)?)))?;
             let buffer = picture.buffer.clone();
             let copy = self.copy_across(other, device, picture)?;
             buffer.into_iter().for_each(|buffer| across::note(surface, device, &buffer));
             Some(copy)
         })
+        .or_else(|| maker.and_then(|_| self.read_on(device, surface)))
     }
 
     /// The GPUs from which this one can have a picture. None hangs, for it would be waited for.

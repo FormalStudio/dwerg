@@ -57,6 +57,24 @@ pub const DASH: &str = "Dash";
 pub const APPS: &str = "Apps";
 /// In the search entry while nothing is written there.
 pub const SEARCH_HINT: &str = "Type to search";
+pub const NO_APPS: &str = "No Apps";
+pub const PREVIOUS_PAGE: &str = "Previous Page";
+pub const NEXT_PAGE: &str = "Next Page";
+
+/// The page of the grid, for a screen reader.
+pub fn page(number: usize) -> SharedString {
+    format!("Page {number}").into()
+}
+
+/// The range of apps shown in search.
+pub fn range(start: usize, end: usize, total: usize) -> SharedString {
+    if start == end { format!("{start} of {total}").into() } else { format!("{start}–{end} of {total}").into() }
+}
+
+pub const OPEN_SETTINGS_FILE: &str = "Open Settings File";
+pub const SETTINGS: &str = "Settings";
+pub const COPY_RESULT: &str = "Copy Result";
+pub const NO_RESULTS: &str = "No Results";
 pub const CLEAR: &str = "Clear";
 /// An app that says neither its name nor its id.
 pub const UNKNOWN_APP: &str = "Unknown App";
@@ -159,7 +177,6 @@ pub const LOCK_HINT: &str = "Click or press a key";
 pub const PASSWORD: &str = "Password";
 pub const CAPS_LOCK: &str = "Caps lock is on";
 pub const LOCK_WRONG: &str = "Sorry, that didn’t work. Please try again.";
-pub const FINGER_WRONG: &str = "Your fingerprint wasn’t recognized. Use your password.";
 pub const LOCK_STOPPED: &str = "Your password couldn’t be checked. Please try again.";
 
 /// The login screen.
@@ -185,6 +202,20 @@ pub const ADMINISTRATOR: &str = "Administrator";
 pub const ALL_KEYS: &str = "Allow Use of All Keys?";
 pub const ALLOW: &str = "Allow";
 pub const DENY: &str = "Deny";
+
+/// The dialog that asks what an app may see.
+pub const SHARE: &str = "Share Your Screen?";
+pub const SHARE_ONE: &str = "Choose a display or a window that this app can see until you stop it.";
+pub const SHARE_SEVERAL: &str = "Choose the displays and windows that this app can see until you stop it.";
+pub const SHARE_YES: &str = "Share";
+/// The same for one picture and for a colour, over the whole display.
+pub const MARK_AREA: &str = "Drag over a piece of the screen, or click for all of it";
+pub const PICK_COLOUR: &str = "Click on a color";
+
+/// How large a display is.
+pub fn display((width, height): (i32, i32)) -> SharedString {
+    format!("{width} \u{d7} {height}").into()
+}
 
 /// The dialog over a window whose app does not answer.
 pub const NOT_RESPONDING: &str = "App Is Not Responding";
@@ -248,12 +279,44 @@ pub fn playing(title: &str, artist: &str) -> SharedString {
     if artist.is_empty() { title.to_owned() } else { format!("{title}, {artist}") }.into()
 }
 
-pub fn activities(workspace: usize, count: usize) -> SharedString {
-    format!("Activities, workspace {workspace} of {count}").into()
+pub fn activities(workspace: usize, count: usize, name: Option<&str>) -> SharedString {
+    let name = name.map(|name| format!(", {name}")).unwrap_or_default();
+    format!("Activities, workspace {workspace} of {count}{name}").into()
 }
 
 pub fn keyboard(layout: &str) -> SharedString {
     format!("Keyboard, {layout}").into()
+}
+
+pub const DRIVES: &str = "Drives";
+pub const DRIVE_IS_BUSY: &str = "An app still uses it";
+pub const DRIVE_STAYS: &str = "It can't be ejected";
+
+pub fn eject(drive: &str) -> SharedString {
+    if drive.is_empty() { "Eject".into() } else { format!("Eject {drive}").into() }
+}
+
+pub fn ejecting(drive: &str) -> SharedString {
+    if drive.is_empty() { "Ejecting…".into() } else { format!("Ejecting {drive}…").into() }
+}
+
+/// The button in the bar while the screen is shared.
+pub const STOP_SHARING: &str = "Stop Sharing Your Screen";
+
+/// What apps use of the camera, the microphone and the location.
+pub fn in_use(camera: bool, microphone: bool, location: bool) -> SharedString {
+    let names = [(camera, "Camera"), (microphone, "Microphone"), (location, "Location")];
+    let names: Vec<_> = names.into_iter().filter(|(is_used, _)| *is_used).map(|(_, name)| name).collect();
+    format!("In use: {}", names.join(", ")).into()
+}
+
+/// Which of Caps Lock and Num Lock are on.
+pub fn lock_keys(caps: bool, num: bool) -> SharedString {
+    match (caps, num) {
+        (true, true) => "Caps Lock and Num Lock are on".into(),
+        (true, false) => CAPS_LOCK.into(),
+        _ => "Num Lock is on".into(),
+    }
 }
 
 /// The button that closes a window.

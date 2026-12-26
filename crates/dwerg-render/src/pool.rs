@@ -48,6 +48,10 @@ pub(crate) struct Pool {
     free: RefCell<Vec<Target>>,
     now: Cell<Time>,
     counts: Rc<Counts>,
+    /// Of all of them, also those that are lent.
+    bytes: Cell<u64>,
+    /// No more than this is made.
+    pub(crate) limit: Cell<u64>,
 }
 
 /// A texture that goes back to its pool when it is dropped. It is as large as asked for, or larger.
@@ -60,7 +64,12 @@ pub(crate) struct Lease {
 
 impl Pool {
     pub(crate) fn new(counts: Rc<Counts>) -> Self {
-        Self { free: RefCell::default(), now: Cell::new(Time::ZERO), counts }
+        let (now, bytes, limit) = (Cell::new(Time::ZERO), Cell::new(0), Cell::new(u64::MAX));
+        Self { free: RefCell::default(), now, counts, bytes, limit }
+    }
+
+    pub(crate) fn bytes(&self) -> u64 {
+        self.bytes.get()
     }
 
     pub(crate) fn take(
@@ -82,6 +91,10 @@ impl Pool {
 
     #[expect(clippy::disallowed_methods, reason = "nothing is drawn")]
     fn make(&self, gles: &mut GlesRenderer, format: Format, size: (i32, i32)) -> Result<Target, GlesError> {
+        let bytes = self.bytes.get() + bytes(size);
+        if bytes > self.limit.get() {
+            return Err(GlesError::FramebufferBindingError);
+        }
         let code = match format {
             Format::Fine => Fourcc::Abgr2101010,
             Format::Alpha => Fourcc::Abgr8888,
@@ -106,6 +119,7 @@ impl Pool {
         })?;
         let framebuffer = framebuffer.ok_or(GlesError::FramebufferBindingError)?;
         self.counts.add(|c| c.objects += 2);
+        self.bytes.set(bytes);
         Ok(Target { texture, framebuffer, format, size, used: self.now.get() })
     }
 
@@ -118,6 +132,7 @@ impl Pool {
         if old.is_empty() {
             return Ok(());
         }
+        self.bytes.set(self.bytes.get() - old.iter().map(|target| bytes(target.size)).sum::<u64>());
         gles.with_context(|gl| {
             for target in old {
                 // SAFETY: the context is current and nothing names the framebuffer any more.
@@ -125,6 +140,11 @@ impl Pool {
             }
         })
     }
+}
+
+/// Both formats have four bytes for a pixel.
+pub(crate) fn bytes(size: (i32, i32)) -> u64 {
+    4 * u64::from(size.0.unsigned_abs()) * u64::from(size.1.unsigned_abs())
 }
 
 /// The length of a texture for this many pixels. Of powers of two alone, a texel of a larger texture is at the same place

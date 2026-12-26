@@ -22,6 +22,7 @@ lint:
     # Alone, as they are shipped: in the whole workspace each crate has the features that any other asked for.
     {{ box }}cargo check --locked --package dwerg
     {{ box }}cargo check --locked --package dwerg-shell
+    {{ box }}cargo check --locked --package dwerg-settings-app
     {{ box }}cargo check --locked --package dwerg-protocol --features client
     {{ box }}cargo check --locked --package dwerg-protocol --features server
 

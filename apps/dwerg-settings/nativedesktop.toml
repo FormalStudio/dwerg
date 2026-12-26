@@ -1,0 +1,4 @@
+[app]
+id = "org.dwerg.Settings"
+display_name = "Settings"
+categories = ["Settings"]

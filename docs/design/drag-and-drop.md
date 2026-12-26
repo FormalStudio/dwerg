@@ -172,6 +172,7 @@ something out does not scroll. The wheel and two fingers scroll too.
 
 **A window that is covered** comes to the front after a rest of 500 ms on it, without taking the focus. When nothing is dropped on it, it goes back to where it was.
 When something is, it stays in front and gets the focus. The same rest on a window in the overview opens it.
+A rest is within 8 px here too. The window that the drag comes from is left out, and one that a click brought to the front on the way stays there.
 
 **The window you drag from does not jump in front.** A press on a window in the background gives it the focus at once and raises it at the release, or after 200 ms. A drag that
 starts before that leaves it where it is, and one that starts later puts it back. Otherwise it would cover the very window you want to drag to. This needs nothing from the app.
@@ -184,7 +185,7 @@ A press on a title bar raises at once.
 | Where | A file | An app icon | A window |
 | --- | --- | --- | --- |
 | Icon in the dash, app grid or dock | opens the file with it. Icons of apps that cannot open the type go to 40% when the file comes over the dash or the grid. A rest of 500 ms shows its windows as previews | puts it before or after, or makes a folder in the grid | |
-| Preview of a window, in the overview and over the dock | drops at that point of the window. A rest opens it | | |
+| Preview of a window, in the overview and over the dock | drops at that point of the window, which opens, since the app can have a question. A rest opens it | | |
 | Workspace in the overview | a rest goes there | opens the app there | moves it there |
 | Edge of the screen | in the overview, a rest of 750 ms goes to the next workspace. Not on the desktop: people drop things at edges | the same | snaps, as without this document |
 | Trash in the dock | trashes, without a question | takes it out of the dash | |
@@ -238,7 +239,7 @@ past it, and never what. It can be a source like the shell. This needs one word 
 
 **Touch.** A long press of 500 ms lifts, with the same spring, so the finger feels that it has something. The object hangs 24 px above the finger and not under it. A second finger
 works on as usual: it scrolls, opens folders, presses Back, swipes to another workspace. More items join with a tap of another finger, as on the iPad: they fly to the stack.
-Smithay's touch grab drops all other fingers today. That is a patch in the fork.
+Smithay's touch grab drops all other fingers, so the compositor holds the drag itself and takes no grab.
 
 **Touchpad.** With a finger holding a clickpad down, libinput gives no gestures, except when it recognises that finger as a thumb. During
 tap and drag it gives none at all. So three fingers during a drag work with a thumb on the pad, or with a mouse in the other hand. Dwerg does not depend on it: the hot corner, Super and Super+Page Down do
@@ -261,7 +262,7 @@ the same. Scrolling with two fingers works under the same condition, and goes to
 | --- | --- | --- | --- |
 | Data, types, actions, the drop, `finish` | `wl_data_device` version 3 | Smithay has it | has it |
 | Its picture | the icon surface of `start_drag` | is carried as it is | has it, as one picture |
-| Tabs and windows torn off | `xdg-toplevel-drag-v1` | to be written: Smithay has none. KWin and Mutter 51 have it, Qt and Chromium use it, GTK 4.24 does not yet | to be written |
+| Tabs and windows torn off | `xdg-toplevel-drag-v1` | has it (`drag/tow.rs`), Smithay has none. The window is moved as any other, so it snaps and goes back with Escape. KWin and Mutter 51 have it, Qt and Chromium use it, GTK 4.24 does not yet | to be written |
 | Icon of a window torn off | `xdg-toplevel-icon-v1` | in 2D | later |
 | Files into a sandbox | FileTransfer portal, `application/vnd.portal.filetransfer` | 3B | has it, both ways |
 | The pointer's shape | `cursor-shape-v1` | ignored during a drag: the compositor's sign counts | has it |

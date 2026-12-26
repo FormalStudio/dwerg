@@ -27,6 +27,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
     }
     let settings = Some(control.with_file_name("settings.toml"));
+    let backgrounds = Some(control.with_file_name("backgrounds"));
     let options = Options {
         socket: Some(socket),
         clock,
@@ -34,6 +35,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         greeter: !lock.is_empty(),
         lock,
         settings,
+        backgrounds,
         control: Some(control),
         ..Default::default()
     };

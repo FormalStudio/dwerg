@@ -2,7 +2,10 @@
 
 use std::{fs::File, io::Write, os::fd::AsFd};
 
-use dwerg_comp::control::Command;
+use dwerg_comp::{
+    control::Command,
+    surface::{Found, Way},
+};
 use dwerg_test::{Desk, Image, budget};
 use rustix::fs::MemfdFlags;
 use wayland_client::protocol::{
@@ -159,9 +162,13 @@ fn a_cursor_that_blinks_in_a_large_window_is_all_that_is_read() {
 
 /// Over the border of two displays, the second of which has a GPU that cannot read the window. The thread takes it there.
 fn over_a_border() -> (Desk, Canvas, Window) {
+    over_a_border_with(&[Command::Unread(1)])
+}
+
+fn over_a_border_with(faults: &[Command]) -> (Desk, Canvas, Window) {
     let desk = Desk::start(&["1280x800", "1280x800+gpu=1"]);
     plain(&desk);
-    desk.control(&Command::Unread(1));
+    faults.iter().for_each(|fault| _ = desk.control(fault));
     desk.control(&Command::Apart);
     let mut canvas = Canvas::new(&desk, Memory::Gpu, (800, 600));
     let window = window_at(&desk, &mut canvas.app, "app", (1000., 100.), canvas.size, BLUE);
@@ -217,6 +224,147 @@ fn a_window_that_a_gpu_cannot_read_is_whole_there_after_every_commit() {
     canvas.commit(&window.surface, &[part(20)]);
     rest(&desk);
     assert!(desk.capture(1).bounds(rgba(0xff00_ff00)).is_some());
+}
+
+#[test]
+fn a_picture_counts_on_the_gpu_that_has_a_copy_of_it() {
+    let desk = Desk::start(&["1280x800", "1280x800+gpu=1"]);
+    let pictures = || desk.report().memory.iter().map(|(_, [pictures, _])| *pictures).collect::<Vec<_>>();
+    let before = pictures();
+    desk.control(&Command::Unread(1));
+    let mut canvas = Canvas::new(&desk, Memory::Gpu, (800, 600));
+    let window = window_at(&desk, &mut canvas.app, "app", (1000., 100.), canvas.size, BLUE);
+    canvas.commit(&window.surface, &[EVERYWHERE]);
+    rest(&desk);
+    let with = pictures();
+    // On the first one it is the client's own.
+    let copy = with[1] - before[1];
+    let whole = 4 * 800 * 600;
+    assert!(copy >= whole && copy < whole + whole / 2, "{before:?} and {with:?}");
+    assert!(with[0] - before[0] < whole / 2, "{before:?} and {with:?}");
+    desk.control(&Command::Lose { output: 2 });
+    desk.control(&Command::CloseGpu(1));
+    assert_eq!(pictures().len(), 1);
+}
+
+/// Says that a window of the first GPU is whole on the second one after each change, and went there by this way alone. Its
+/// rows are 3200 bytes apart.
+fn goes_there(faults: &[Command], way: Way) -> Found {
+    let (desk, mut canvas, window) = over_a_border_with(faults);
+    assert_eq!(wrong(&desk, &canvas), [0, 0], "{way:?}");
+    for at in 0..12 {
+        let part = [at * 97 % 700, at * 61 % 500, 90, 70];
+        canvas.change(part, 0xff00_4060 + at as u32);
+        canvas.commit(&window.surface, &[part]);
+        if at % 3 > 0 {
+            rest(&desk);
+            assert_eq!(wrong(&desk, &canvas), [0, 0], "{way:?}, {at}");
+        }
+    }
+    // What is seen through in the new picture has nothing of the old one.
+    let red = 0xffc0_2020;
+    canvas.change([400, 200, 100, 100], red);
+    canvas.commit(&window.surface, &[[400, 200, 100, 100]]);
+    rest(&desk);
+    assert_eq!(desk.capture(2).at(150, 350), rgba(red));
+    canvas.change([400, 200, 100, 100], 0);
+    canvas.commit(&window.surface, &[[400, 200, 100, 100]]);
+    rest(&desk);
+    assert_ne!(desk.capture(2).at(150, 350), rgba(red), "{way:?}");
+    let mut copies = desk.report().copies;
+    assert_eq!(copies.len(), 1, "{copies:?}");
+    assert_eq!((copies[0].from, copies[0].to), (0, 1));
+    assert_eq!(copies[0].ways.keys().collect::<Vec<_>>(), [&way], "{copies:?}");
+    assert_eq!(copies[0].pitches.get(&3200), Some(&(way == Way::Imported)), "{copies:?}");
+    copies.remove(0)
+}
+
+#[test]
+fn a_window_of_another_gpu_is_whole_there_when_that_one_reads_its_buffer() {
+    goes_there(&[Command::Misread(1, 1)], Way::Imported);
+}
+
+#[test]
+fn a_window_that_another_gpu_reads_wrongly_is_whole_there_through_a_buffer_of_ours() {
+    goes_there(&[Command::Misread(1, 1024)], Way::Between);
+}
+
+#[test]
+fn a_window_of_another_gpu_is_whole_there_when_that_one_reads_nothing_right() {
+    let copies = goes_there(&[Command::Misread(1, 1 << 20)], Way::Read);
+    let layouts = &copies.vulkan.as_ref().unwrap().layouts;
+    assert!(!layouts.is_empty() && layouts.iter().all(|tried| !tried.is_right), "{copies:?}");
+}
+
+/// As NVIDIA's driver does, whose GLES draws into no buffer that others read.
+#[test]
+fn a_window_of_a_gpu_that_draws_for_no_other_is_whole_there_by_vulkan() {
+    let copies = goes_there(&NO_WAY_BUT_VULKAN, Way::Vulkan);
+    // It draws on the processor, which has one queue for everything.
+    let vulkan = copies.vulkan.as_ref().unwrap();
+    assert!(!vulkan.copies_only);
+    let last = vulkan.layouts.last().unwrap();
+    assert!(last.is_right && last.into.is_multiple_of(1024) && last.pitch == 3200, "{copies:?}");
+    assert!(vulkan.layouts.iter().filter(|tried| !tried.is_right).all(|tried| !tried.into.is_multiple_of(1024)));
+}
+
+const NO_WAY_BUT_VULKAN: [Command; 2] = [Command::Misread(1, 1024), Command::Undrawn(0)];
+
+/// One that is wide and one that is high, neither of which has room in a buffer that was made for the other.
+#[test]
+fn windows_that_go_to_another_gpu_in_turn_share_a_buffer() {
+    for (faults, way) in [(&NO_WAY_BUT_VULKAN[..1], Way::Between), (&NO_WAY_BUT_VULKAN, Way::Vulkan)] {
+        let desk = Desk::start(&["1280x800", "1280x800+gpu=1"]);
+        plain(&desk);
+        faults.iter().for_each(|fault| _ = desk.control(fault));
+        desk.control(&Command::Apart);
+        let mut windows =
+            [("wide", (1400., 50.), (700, 300)), ("high", (2150., 50.), (300, 700))].map(|(name, at, size)| {
+                let mut canvas = Canvas::new(&desk, Memory::Gpu, size);
+                let window = window_at(&desk, &mut canvas.app, name, at, size, BLUE);
+                (canvas, window)
+            });
+        let mut in_turn = |times: usize| {
+            for _ in 0..times {
+                for (canvas, window) in &mut windows {
+                    let copies = || {
+                        desk.report().copies.first().map_or(0, |found| found.ways.get(&way).map_or(0, |it| it.copies))
+                    };
+                    let before = copies();
+                    // The first picture of a window goes there on the main thread, and is none of these.
+                    for _ in 0..20 {
+                        if copies() == before {
+                            canvas.commit(&window.surface, &[EVERYWHERE]);
+                            rest(&desk);
+                        }
+                    }
+                    assert!(copies() > before, "{way:?}");
+                }
+            }
+            desk.report().copies.remove(0)
+        };
+        // The first copies open Vulkan, which on a busy machine is so slow that another thread begins anew.
+        let (before, after) = (in_turn(2), in_turn(4));
+        assert_eq!(after.buffers, before.buffers, "{way:?}: {before:?} {after:?}");
+    }
+}
+
+#[test]
+fn the_memory_of_a_window_that_closes_is_let_go_of_without_another_picture() {
+    let (desk, mut canvas, window) = over_a_border_with(&NO_WAY_BUT_VULKAN);
+    for _ in 0..3 {
+        canvas.commit(&window.surface, &[EVERYWHERE]);
+        rest(&desk);
+    }
+    let buffers = || desk.report().copies[0].vulkan.as_ref().unwrap().buffers;
+    assert!(buffers() > 1);
+    drop((canvas, window));
+    // Ours is left for the next one. Before a picture that no display shows is thrown away, and all else with it.
+    for _ in 0..20 {
+        desk.advance(ms(100));
+        std::thread::sleep(ms(5));
+    }
+    assert_eq!(buffers(), 1);
 }
 
 /// Looks until the window is so on the two displays. The thread is waited for by the clock on the wall.

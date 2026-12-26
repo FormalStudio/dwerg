@@ -8,7 +8,8 @@ use std::{
 use toml::Value;
 
 use crate::{
-    font, gnome,
+    font::Font,
+    gnome,
     keys::{HotCorner, SCROLL},
     record::{Applies, Colour, Either, Plugin, Waits, choices, table},
 };
@@ -27,7 +28,7 @@ table! {
         },
         /// The colour of what is chosen, turned on or suggested: one of GNOME's, one like `#4385be`, the wallpaper's or
         /// the theme's.
-        pub accent: Either<Accent, Colour> = Either::This(Accent::Blue) => Appearance / Shown: "Accent Color" { waits: Some(Waits::Partly("2P", "the desktop itself")),
+        pub accent: Either<Accent, Colour> = Either::This(Accent::Blue) => Appearance / Shown: "Accent Color" { waits: Some(Waits::Partly("2P", "on the desktop")),
             words: "highlight colour", gnome: &["org.gnome.desktop.interface accent-color"],
             // The names that only Dwerg has are none of GNOME's.
             import: Some(|said| said[0].filter(|name| !["wallpaper", "theme"].map(Some).contains(&name.as_str())).cloned()),
@@ -43,8 +44,8 @@ table! {
             import: Some(background),
         },
         /// The one in the dark style, or the same.
-        pub wallpaper_dark: Option<Picture> = None => Appearance / Shown: "Wallpaper in the Dark Style" {
-            words: "background picture desktop image night",
+        pub wallpaper_dark: Option<Picture> = None => Appearance / Shown: "Dark Wallpaper" {
+            words: "background picture desktop image night style",
             gnome: &[
                 "org.gnome.desktop.background picture-uri-dark",
                 "org.gnome.desktop.background picture-options",
@@ -53,8 +54,8 @@ table! {
             import: Some(|said| if gnome::is_plain(said[1]) { None } else { picture(said[0]?) }),
         },
         /// How the picture goes on a display.
-        pub wallpaper_fit: Fit = Fit::Fill => Appearance / Advanced: "Wallpaper Adjustment" {
-            words: "background picture zoom scale stretch size", gnome: &["org.gnome.desktop.background picture-options"],
+        pub wallpaper_fit: Fit = Fit::Fill => Appearance / Advanced: "Picture Fit" {
+            words: "background picture zoom scale stretch size wallpaper adjustment", gnome: &["org.gnome.desktop.background picture-options"],
             import: Some(|said| Some(match said[0]?.as_str()? {
                 "zoom" => "fill",
                 "scaled" => "fit",
@@ -66,7 +67,7 @@ table! {
         },
         /// The colour around and behind the picture, and where there is none.
         pub background_colour: Colour = Colour::of([0x24, 0x24, 0x29]) => Appearance / Advanced: "Background Color" {
-            words: "wallpaper picture desktop colour behind empty",
+            note: "Fills the space around the picture.", words: "wallpaper picture desktop colour behind empty",
             gnome: &[
                 "org.gnome.desktop.background primary-color",
                 "org.gnome.desktop.background picture-options",
@@ -75,9 +76,9 @@ table! {
             import: Some(|said| if gnome::shows_colour(said[1], said[2]) { colour(said[0]) } else { None }),
         },
         /// How much what is behind a popup or a see-through part of a window is blurred, from 0 for not at all to 1.
-        pub blur: f64 = 1. => Appearance / Shown: "Blur" { range: Some((0., 1.)), words: "transparency glass" },
+        pub blur: f64 = 1. => Appearance / Shown: "Background Blur" { note: "Affects what you see through menus and windows.", range: Some((0., 1.)), words: "transparency glass" },
         /// The cursor theme by its name, or the system's own.
-        pub cursor: Option<String> = None => Appearance / Shown: "Cursor" {
+        pub cursor: Option<String> = None => Appearance / Shown: "Cursor Theme" {
             words: "mouse pointer theme", gnome: &["org.gnome.desktop.interface cursor-theme"],
         },
         /// The size of the pointer, in logical pixels.
@@ -85,24 +86,24 @@ table! {
             range: Some((1., 256.)), unit: "px", words: "mouse pointer large", gnome: &["org.gnome.desktop.interface cursor-size"],
         },
         /// Colours in place of the theme's, by the names of `docs/design/shared/spec.md`, each like `#36363a`.
-        pub colours: BTreeMap<String, Colour> = BTreeMap::new() => Appearance / File: "Colours" {
-            words: "tokens theme colors",
+        pub colours: BTreeMap<String, Colour> = BTreeMap::new() => Appearance / File: "Custom Theme Colors" {
+            words: "tokens theme colors colours",
         },
         /// The icon theme, by the name of its folder.
-        pub icons: String = "Adwaita".into() => Appearance / Shown: "Icons" {
-            words: "theme", gnome: &["org.gnome.desktop.interface icon-theme"],
+        pub icons: String = "Adwaita".into() => Appearance / Shown: "Icon Theme" {
+            words: "theme icons", gnome: &["org.gnome.desktop.interface icon-theme"],
         },
         /// The theme of the sounds that apps play, by the name of its folder.
         pub sounds: String = "freedesktop".into() => Sound / Shown: "Sound Theme" {
             words: "alert event", gnome: &["org.gnome.desktop.sound theme-name"],
         },
         /// Whether apps play a sound when something happens.
-        pub event_sounds: bool = true => Sound / Shown: "Event Sounds" {
+        pub event_sounds: bool = true => Sound / Shown: "Play Event Sounds" {
             words: "alert beep", gnome: &["org.gnome.desktop.sound event-sounds"],
         },
         /// The theme of GTK 3's apps, by the name of its folder. The dark style takes the one of this name and `-dark`.
-        pub gtk3_theme: String = "adw-gtk3".into() => Appearance / Advanced: "GTK 3 Theme" {
-            words: "legacy applications", gnome: &["org.gnome.desktop.interface gtk-theme"],
+        pub gtk3_theme: String = "adw-gtk3".into() => Appearance / Advanced: "Theme for Older Apps" {
+            words: "legacy applications gtk 3", gnome: &["org.gnome.desktop.interface gtk-theme"],
             import: Some(|said| Some(said[0]?.as_str()?.trim_end_matches("-dark").into())),
         },
     }
@@ -119,57 +120,57 @@ table! {
     /// How windows share a workspace.
     pub struct Tiling {
         /// Whether windows lie where they are put, fill the screen, or are columns side by side that go past it.
-        pub layout: TilingLayout = TilingLayout::Free => Windows / Shown: "Layout" {
+        pub layout: TilingLayout = TilingLayout::Free => Windows / Shown: "Window Layout" {
             words: "tiling tiles dwindle hyprland scrolling niri columns strip floating",
         },
         /// What becomes of a window that is dragged to an edge of the screen and let go there.
-        pub edges: ScreenEdges = ScreenEdges::Quarters => Windows / Shown: "Drag to the Edges" {
-            words: "edge tiling snap halves quarters corners maximise maximize",
+        pub edges: ScreenEdges = ScreenEdges::Quarters => Windows / Shown: "Tile at Screen Edges" {
+            words: "edge tiling snap halves quarters corners maximise maximize drag",
         },
         /// Whether windows that were put beside each other at the edges come to the front together, and a border between
         /// two of them resizes both.
-        pub together: bool = true => Windows / Shown: "Resize Neighbours Together" {
-            words: "tiling group snap border pair",
+        pub together: bool = true => Windows / Shown: "Resize Tiled Windows Together" {
+            note: "The windows also come to the front together.", words: "tiling group snap border pair neighbours",
         },
         /// Whether the other windows are offered for the space beside one that was just tiled.
-        pub offer: bool = true => Windows / Shown: "Offer Windows for the Space Left" {
-            words: "tiling popup assistant suggest half",
+        pub offer: bool = true => Windows / Shown: "Suggest Windows for Empty Space" {
+            words: "tiling popup assistant suggest half offer left",
         },
         /// Between two windows side by side.
-        pub gap: f64 = 0. => Windows / Shown: "Gap" {
-            range: Some((0., 64.)), unit: "px", words: "tiling space between windows",
+        pub gap: f64 = 0. => Windows / Shown: "Space Between Windows" {
+            range: Some((0., 64.)), unit: "px", words: "tiling space between windows gap",
         },
         /// Between windows and the edges of the screen.
-        pub outer_gap: f64 = 0. => Windows / Shown: "Gap at the Edges" {
-            range: Some((0., 64.)), unit: "px", words: "tiling space around windows margin",
+        pub outer_gap: f64 = 0. => Windows / Shown: "Space at Screen Edges" {
+            range: Some((0., 64.)), unit: "px", words: "tiling space around windows margin gap",
         },
         /// The sizes that the shortcut for the next size goes through, as shares of the screen.
-        pub widths: Vec<f64> = vec![1. / 3., 0.5, 2. / 3., 1.] => Windows / Advanced: "Sizes" {
-            range: Some((0.1, 1.)), words: "tiling preset column width next",
+        pub widths: Vec<f64> = vec![1. / 3., 0.5, 2. / 3., 1.] => Windows / Advanced: "Window Sizes" {
+            note: "The Next Size shortcut cycles through these sizes.", range: Some((0.1, 1.)), words: "tiling preset column width next",
         },
         /// How wide a new column is, as a share of the screen.
-        pub column_width: f64 = 0.5 => Windows / Shown: "Width of a New Column" {
+        pub column_width: f64 = 0.5 => Windows / Shown: "New Column Width" {
             range: Some((0.1, 1.)), words: "tiling scrolling strip",
         },
         /// Where columns go when one of them gets the focus.
-        pub follow: Follow = Follow::Least => Windows / Advanced: "Show the Focused Column" {
-            words: "tiling scrolling strip centre center",
+        pub follow: Follow = Follow::Least => Windows / Advanced: "Focused Column Position" {
+            words: "tiling scrolling strip centre center show",
         },
     }
 
     /// Text.
     pub struct Fonts {
         /// The font of windows and of the desktop, and its size in points.
-        pub interface: String = "Adwaita Sans 11".into() => Appearance / Shown: "Interface Text" {
-            words: "font typeface", gnome: &["org.gnome.desktop.interface font-name"],
+        pub interface: String = "Adwaita Sans 11".into() => Appearance / Shown: "Interface Font" {
+            words: "font typeface text", gnome: &["org.gnome.desktop.interface font-name"],
         },
         /// The font of documents.
-        pub document: String = "Adwaita Sans 12".into() => Appearance / Shown: "Document Text" {
-            words: "font typeface", gnome: &["org.gnome.desktop.interface document-font-name"],
+        pub document: String = "Adwaita Sans 12".into() => Appearance / Shown: "Document Font" {
+            words: "font typeface text", gnome: &["org.gnome.desktop.interface document-font-name"],
         },
         /// The font of terminals and code, whose letters are all as wide.
-        pub monospace: String = "Adwaita Mono 11".into() => Appearance / Shown: "Monospace Text" {
-            words: "font typeface terminal code", gnome: &["org.gnome.desktop.interface monospace-font-name"],
+        pub monospace: String = "Adwaita Mono 11".into() => Appearance / Shown: "Monospace Font" {
+            words: "font typeface terminal code text", gnome: &["org.gnome.desktop.interface monospace-font-name"],
         },
         /// How much larger than its set size all text is.
         pub scale: f64 = 1. => Appearance / Shown: "Text Size" {
@@ -177,12 +178,12 @@ table! {
             gnome: &["org.gnome.desktop.interface text-scaling-factor"],
         },
         /// How much letters are moved onto the pixels.
-        pub hinting: Hinting = Hinting::Slight => Appearance / Advanced: "Hinting" {
-            words: "font sharp", gnome: &["org.gnome.desktop.interface font-hinting"],
+        pub hinting: Hinting = Hinting::Slight => Appearance / Advanced: "Font Hinting" {
+            note: "Aligns letters with the pixel grid for sharper text.", words: "font sharp", gnome: &["org.gnome.desktop.interface font-hinting"],
         },
         /// How the edges of letters are smoothed.
-        pub antialiasing: Antialiasing = Antialiasing::Greyscale => Appearance / Advanced: "Antialiasing" {
-            words: "font smooth subpixel rgba", gnome: &["org.gnome.desktop.interface font-antialiasing"],
+        pub antialiasing: Antialiasing = Antialiasing::Greyscale => Appearance / Advanced: "Font Smoothing" {
+            words: "font smooth subpixel rgba antialiasing", gnome: &["org.gnome.desktop.interface font-antialiasing"],
             import: Some(|said| Some(match said[0]?.as_str()? {
                 "none" => "none",
                 "grayscale" => "greyscale",
@@ -215,6 +216,15 @@ table! {
         pub displays: BarDisplays = BarDisplays::Primary => Bar / Shown: "Displays" {
             words: "top panel monitor screen all multiple",
         },
+        /// When it is out of the picture. The pointer brings it back when it is pushed against the edge, and so does the
+        /// overview.
+        pub hide: BarHide = BarHide::Never => Bar / Shown: "Hide Bar" {
+            words: "top panel autohide automatically intellihide",
+        },
+        /// The edge of the display that it is at.
+        pub edge: BarEdge = BarEdge::Top => Bar / Shown: "Bar Position" {
+            words: "top bottom panel taskbar edge",
+        },
         /// What is seen of the icons that apps have in it.
         pub tray: BarTray = BarTray::Shown => Bar / Shown: "App Icons" {
             words: "top panel tray status notifier indicator background",
@@ -222,6 +232,10 @@ table! {
         /// How many of them are in it. The others are in a menu.
         pub tray_max: u32 = 5 => Bar / Advanced: "Most App Icons" {
             range: Some((0., 20.)), words: "top panel tray overflow",
+        },
+        /// Which keys that lock it shows while they are on.
+        pub lock_keys: BarLockKeys = BarLockKeys::CapsLock => Bar / Shown: "Caps Lock and Num Lock" {
+            words: "top panel keyboard indicator capitals",
         },
         /// How full the battery is, as a number.
         pub battery_percentage: bool = false => Power / Shown: "Show Battery Percentage" { waits: Some(Waits::For("2M")),
@@ -300,6 +314,18 @@ table! {
         },
     }
 
+    /// What a hand does that rests with something in it.
+    pub struct Drag {
+        /// How long until a folder, an icon, a preview or a workspace opens.
+        pub spring_delay: Either<Never, u32> = Either::That(500) => Pointing / Shown: "Open Folders While Dragging" {
+            range: Some((300., 1000.)), unit: "ms", words: "spring loaded rest hover delay drop workspace overview",
+        },
+        /// How long until a window that is covered comes to the front.
+        pub raise_delay: Either<Never, u32> = Either::That(500) => Pointing / Advanced: "Raise Windows While Dragging" {
+            range: Some((300., 1000.)), unit: "ms", words: "rest hover delay drop front covered",
+        },
+    }
+
     /// Who may do what others may not.
     pub struct Privacy {
         /// Programs that may record the screen, type and read the clipboard, by the full path of their file.
@@ -313,7 +339,7 @@ table! {
         /// Whether its windows are games. Without it that is told from what is known of them.
         pub game: Option<bool> = None => Apps / Advanced: "Is a Game" { words: "gaming fullscreen" },
         /// Whether its windows get round corners where they draw square ones. Without it, as all windows.
-        pub round_corners: Option<bool> = None => Apps / Advanced: "Round Corners" { words: "shadow frame" },
+        pub round_corners: Option<bool> = None => Apps / Advanced: "Round Window Corners" { words: "shadow frame" },
         /// Whether the pointer stays on its screen while it is fullscreen and in use. Without it that is so for a game.
         pub hold_pointer: Option<bool> = None => Apps / Advanced: "Keep the Pointer on Its Screen" {
             words: "game mouse confine fullscreen",
@@ -348,12 +374,46 @@ choices! {
         Off = "off": "Off",
     }
 
+    /// No time at which something happens.
+    pub enum Never {
+        /// It does not.
+        Off = "off": "Off",
+    }
+
     /// Which displays have the bar.
     pub enum BarDisplays {
         /// Only the primary one.
         Primary = "primary": "Primary Display",
         /// Each one.
         All = "all": "All Displays",
+    }
+
+    /// Which keys the bar shows while they are on.
+    pub enum BarLockKeys {
+        /// Caps Lock alone, as Num Lock is on all day on most keyboards that have it.
+        CapsLock = "caps-lock": "Caps Lock",
+        /// Num Lock too.
+        Both = "both": "Both",
+        /// Neither.
+        Off = "off": "Off",
+    }
+
+    /// When the bar hides.
+    pub enum BarHide {
+        /// It is always there.
+        Never = "never": "Never",
+        /// While a window is where it would be.
+        Windows = "windows": "Under Windows",
+        /// Until it is called.
+        Always = "always": "Always",
+    }
+
+    /// The edge that the bar is at.
+    pub enum BarEdge {
+        /// Where GNOME has it.
+        Top = "top": "Top",
+        /// Under the windows.
+        Bottom = "bottom": "Bottom",
     }
 
     /// Where the icons are that apps have in the bar.
@@ -443,9 +503,9 @@ choices! {
         /// GNOME's.
         Slate = "slate": "Slate",
         /// The strongest colour of the picture.
-        Wallpaper = "wallpaper": "From the Wallpaper",
+        Wallpaper = "wallpaper": "From Wallpaper",
         /// The theme's own.
-        Theme = "theme": "From the Theme",
+        Theme = "theme": "From Theme",
     }
 
     /// How much letters are moved onto the pixels.
@@ -489,15 +549,48 @@ choices! {
     }
 }
 
+impl Accent {
+    /// Its colour, which is libadwaita's.
+    pub fn rgb(self) -> [u8; 3] {
+        match self {
+            // What the picture and the theme have is WP 2P.
+            Self::Blue | Self::Wallpaper | Self::Theme => [0x35, 0x84, 0xe4],
+            Self::Teal => [0x21, 0x90, 0xa4],
+            Self::Green => [0x3a, 0x94, 0x4a],
+            Self::Yellow => [0xc8, 0x88, 0x00],
+            Self::Orange => [0xed, 0x5b, 0x00],
+            Self::Red => [0xe6, 0x2d, 0x42],
+            Self::Pink => [0xd5, 0x61, 0x99],
+            Self::Purple => [0x91, 0x41, 0xac],
+            Self::Slate => [0x6f, 0x83, 0x96],
+        }
+    }
+}
+
 impl Fonts {
     /// The family of the interface font.
     pub fn family(&self) -> Option<String> {
-        Some(font::read(&self.interface).0).filter(|family| !family.is_empty())
+        Some(Font::read(&self.interface).family().to_owned()).filter(|family| !family.is_empty())
     }
 
     /// How large the text of the interface is beside GNOME's 11 points.
     pub fn text_scale(&self) -> f64 {
-        self.scale * font::read(&self.interface).1.unwrap_or(11.) / 11.
+        self.scale * Font::read(&self.interface).size.unwrap_or(11.) / 11.
+    }
+}
+
+/// Where the package installs the two pictures.
+pub const BACKGROUNDS: &str = "/usr/share/backgrounds/dwerg";
+
+impl Scheme {
+    /// The picture of this style, or none for the plain background.
+    pub fn wallpaper_in(self, folder: &Path) -> Option<PathBuf> {
+        let name = match self {
+            Self::Light => "loom-light.webp",
+            Self::Dark => "loom-dark.webp",
+        };
+        let file = folder.join(name);
+        file.is_file().then_some(file)
     }
 }
 

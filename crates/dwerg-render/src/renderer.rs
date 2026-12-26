@@ -13,7 +13,7 @@ use smithay::{
         allocator::{Fourcc, dmabuf::Dmabuf},
         egl::{EGLContext, EGLDevice, EGLDisplay},
         renderer::{
-            Bind as _, Color32F, ContextId, ExportMem as _, Frame as _, Offscreen as _, Renderer as _,
+            Bind as _, Color32F, ContextId, ExportMem as _, Frame as _, Offscreen as _, Renderer as _, Texture as _,
             damage::OutputDamageTracker,
             element::Id,
             gles::{GlesError, GlesRenderer, GlesTexture},
@@ -22,6 +22,7 @@ use smithay::{
         },
     },
     utils::{Buffer as Pixels, Physical, Point, Rectangle, Size, Transform},
+    wayland::dmabuf::get_dmabuf,
 };
 
 use crate::{
@@ -30,7 +31,7 @@ use crate::{
     element::{Behind, Key, Look, Made, Second, What, blended},
     offscreen::Shows,
     picture::{Kept, buffer_rect},
-    pool::{Format, KEEP},
+    pool::{Format, KEEP, bytes},
     small::{self, Small},
     tools::{Tools, area},
 };
@@ -56,6 +57,15 @@ pub enum Error {
 /// own, and a [`Picture`] belongs to the one it was made with.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct DeviceId(pub u32);
+
+/// How many bytes of a GPU's memory are the compositor's own there, apart from the buffers of the displays.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Memory {
+    /// Copies of what clients have in ordinary memory, and what the compositor draws itself, such as wallpapers.
+    pub pictures: u64,
+    /// What can be made again: what is blurred, and windows at a smaller size.
+    pub caches: u64,
+}
 
 /// What drawing cost since the renderer was made, in counts that are the same on every machine.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -220,6 +230,27 @@ impl Renderer {
     /// How many contents have pixels here.
     pub fn count_pictures(&self) -> usize {
         self.pictures.len()
+    }
+
+    /// What it has in the memory of its GPU. A buffer that a client has there is the client's.
+    pub fn memory(&self) -> Memory {
+        let mut seen = BTreeSet::new();
+        let mut memory = Memory { pictures: 0, caches: self.tools.pool.bytes() };
+        for Kept { picture, small, .. } in self.pictures.values() {
+            let is_clients = picture.buffer.as_ref().is_some_and(|buffer| get_dmabuf(buffer).is_ok());
+            // Some contents have the same picture.
+            if !is_clients && seen.insert(picture.texture.tex_id()) {
+                memory.pictures += bytes(picture.texture.size().into());
+            }
+            // Half of it and so on add up to a third.
+            memory.caches += small.as_ref().map_or(0, |small| bytes(small.texture.size().into()) * 4 / 3);
+        }
+        memory
+    }
+
+    /// Has it make no more for what it blurs than so many bytes, as when the GPU has no more. For tests.
+    pub fn limit_blurs(&mut self, bytes: u64) {
+        self.tools.pool.limit.set(bytes);
     }
 
     /// The pixels of a content.

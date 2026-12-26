@@ -75,6 +75,8 @@ pub struct App {
     pub file: PathBuf,
     /// Its name.
     pub name: String,
+    /// The kind of application in the user's language.
+    pub generic_name: String,
     /// Words it is found by besides its name.
     pub keywords: Vec<String>,
     /// The name of its icon in the theme, or a path.
@@ -141,6 +143,7 @@ impl App {
         Some(Self {
             id: id.to_owned(),
             file: file.to_owned(),
+            generic_name: entry.text("GenericName").unwrap_or_default(),
             keywords: entry.list("Keywords"),
             folder: entry.text("Path").filter(|path| !path.is_empty()).map(PathBuf::from),
             terminal: entry.is("Terminal"),
@@ -284,6 +287,9 @@ mod tests {
 [Desktop Entry]
 Type=Application
 Name=Text Editor
+GenericName=Editor
+GenericName[pt]=Redator
+Keywords[pt]=escrever;
 Name[pt]=Editor de texto
 Name[pt_BR]=Editor de textos
 Keywords=write;a\\;b;
@@ -327,6 +333,10 @@ Exec=editor
     fn an_app_is_read_with_its_actions_and_its_command() {
         let app = read(EDITOR, &session("en_US.UTF-8")).unwrap();
         assert_eq!((app.name.as_str(), app.shown, app.on_bus), ("Text Editor", true, true));
+        assert_eq!(app.generic_name, "Editor");
+        let local = read(EDITOR, &session("pt_BR.UTF-8")).unwrap();
+        assert_eq!(local.generic_name, "Redator");
+        assert_eq!(local.keywords, ["escrever"]);
         assert_eq!(app.keywords, ["write", "a;b"]);
         assert_eq!(app.exec, ["editor", "--name", "Text Editor", "a $b", "100%"]);
         // One without a name cannot be shown.

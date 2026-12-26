@@ -29,4 +29,4 @@ pub use element::Element;
 pub use offscreen::{Image, Offscreen};
 pub use picture::Picture;
 pub use rehearsal::REHEARSAL;
-pub use renderer::{Counters, DeviceId, Drawn, Error, Renderer};
+pub use renderer::{Counters, DeviceId, Drawn, Error, Memory, Renderer};

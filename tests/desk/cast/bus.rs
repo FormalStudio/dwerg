@@ -1,0 +1,265 @@
+//! The way of an app that uses the portal: the frontend asks the real backend over D-Bus.
+
+use std::{
+    collections::HashMap,
+    io::{BufRead, BufReader},
+    process::{Child, Command as Program, Stdio},
+    thread::{self, JoinHandle},
+};
+
+use async_io::block_on;
+use dwerg_test::program;
+use tempfile::TempDir;
+use zbus::{
+    Connection as Bus, MatchRule, MessageStream,
+    connection::Builder,
+    export::ordered_stream::OrderedStreamExt,
+    message::Type,
+    zvariant::{ObjectPath, OwnedValue, Value},
+};
+
+use super::*;
+
+const BACKEND: &str = "org.freedesktop.impl.portal.desktop.dwerg";
+const PATH: &str = "/org/freedesktop/portal/desktop";
+const CAST: &str = "org.freedesktop.impl.portal.ScreenCast";
+const PICTURE: &str = "org.freedesktop.impl.portal.Screenshot";
+const APP: &str = "org.example.Call";
+
+type Results = (u32, HashMap<String, OwnedValue>);
+type Streams = Vec<(u32, HashMap<String, OwnedValue>)>;
+
+struct Runs(Child);
+
+impl Drop for Runs {
+    fn drop(&mut self) {
+        self.0.kill().unwrap();
+        self.0.wait().unwrap();
+    }
+}
+
+/// The frontend, with the backend beside it.
+struct Frontend {
+    bus: Bus,
+    _backend: Runs,
+    _daemon: Runs,
+    address: String,
+    home: TempDir,
+}
+
+fn path(name: &str) -> ObjectPath<'static> {
+    ObjectPath::try_from(format!("/{name}")).unwrap()
+}
+
+impl Frontend {
+    #[allow(clippy::disallowed_methods, reason = "this process is no compositor that has to protect what it starts")]
+    fn start(desk: &Desk) -> Self {
+        let home = tempfile::tempdir().unwrap();
+        let address = format!("unix:path={}", home.path().join("bus").display());
+        let mut daemon = Program::new("dbus-daemon");
+        daemon.args(["--session", "--nofork", "--print-address", "--address", &address]).stdout(Stdio::piped());
+        let mut daemon = Runs(daemon.spawn().unwrap());
+        // It listens once it has said where.
+        BufReader::new(daemon.0.stdout.take().unwrap()).read_line(&mut String::new()).unwrap();
+        let mut backend = Program::new(program("dwerg-portal"));
+        backend.env("DBUS_SESSION_BUS_ADDRESS", &address).env("HOME", home.path());
+        backend.env("WAYLAND_DISPLAY", desk.listen(Client::Portal));
+        for name in ["XDG_CONFIG_HOME", "XDG_STATE_HOME", "XDG_CACHE_HOME"] {
+            backend.env_remove(name);
+        }
+        let backend = Runs(backend.spawn().unwrap());
+        let bus = Builder::address(&*address).unwrap().name("org.freedesktop.portal.Desktop").unwrap();
+        let own = Self { bus: block_on(bus.build()).unwrap(), _backend: backend, _daemon: daemon, address, home };
+        let names = block_on(zbus::fdo::DBusProxy::new(&own.bus)).unwrap();
+        let begun = Instant::now();
+        while !block_on(names.name_has_owner(BACKEND.try_into().unwrap())).unwrap() {
+            assert!(begun.elapsed() < Duration::from_secs(20), "the backend does not come");
+            thread::sleep(Duration::from_millis(5));
+        }
+        own
+    }
+
+    /// Begins with a cast that uses this session, with what was allowed before.
+    fn select(&self, session: &str, restore: Option<Value<'_>>) {
+        let (request, session, none) = (path("select"), path(session), HashMap::<&str, Value<'_>>::new());
+        let ask = |method, options: &HashMap<&str, Value<'_>>| {
+            let body = (&request, &session, APP, options);
+            let answer = block_on(self.bus.call_method(Some(BACKEND), PATH, Some(CAST), method, &body)).unwrap();
+            assert_eq!(answer.body().deserialize::<Results>().unwrap().0, 0, "{method}");
+        };
+        ask("CreateSession", &none);
+        let mut options = HashMap::from([("types", 3_u32.into()), ("persist_mode", 2_u32.into())]);
+        options.extend(restore.map(|data| ("restore_data", data)));
+        ask("SelectSources", &options);
+    }
+
+    /// Asks for something that the user can take a while for.
+    fn asks<B>(&self, interface: &'static str, method: &'static str, body: B) -> JoinHandle<Results>
+    where
+        B: serde::Serialize + zbus::zvariant::DynamicType + Send + Sync + 'static,
+    {
+        let bus = self.bus.clone();
+        thread::spawn(move || {
+            let answer = block_on(bus.call_method(Some(BACKEND), PATH, Some(interface), method, &body)).unwrap();
+            answer.body().deserialize().unwrap()
+        })
+    }
+
+    fn begin(&self, session: &str) -> JoinHandle<Results> {
+        let none = HashMap::<&str, Value<'_>>::new();
+        self.asks(CAST, "Start", (path("start"), path(session), APP, "", none))
+    }
+
+    fn waits(desk: &Desk, answer: JoinHandle<Results>) -> Results {
+        let begun = Instant::now();
+        while !answer.is_finished() {
+            assert!(begun.elapsed() < Duration::from_secs(20), "no answer comes");
+            desk.frame();
+            thread::sleep(Duration::from_millis(5));
+        }
+        answer.join().unwrap()
+    }
+
+    fn close(&self, object: &str, interface: &str) {
+        let interface = format!("org.freedesktop.impl.portal.{interface}");
+        block_on(self.bus.call_method(Some(BACKEND), path(object), Some(&*interface), "Close", &())).unwrap();
+    }
+}
+
+fn streams(answer: &Results) -> Streams {
+    assert_eq!(answer.0, 0);
+    Streams::try_from(answer.1["streams"].try_clone().unwrap()).unwrap()
+}
+
+#[test]
+fn an_app_casts_through_the_portal_and_is_told_when_it_is_over() {
+    let desk = Desk::start(&["320x240@60"]);
+    let _pipewire = PipeWire::start(desk.dir());
+    let frontend = Frontend::start(&desk);
+    let mut user = User::new(&desk);
+
+    frontend.select("one", None);
+    let begins = frontend.begin("one");
+    user.answers(&[Choice::Display(1)], Answer::Allow);
+    let first = begins.join().unwrap();
+    let all = streams(&first);
+    let [(node, about)] = &all[..] else { panic!("{all:?}") };
+    assert_eq!(<(i32, i32)>::try_from(about["size"].try_clone().unwrap()).unwrap(), (320, 240));
+    assert_eq!(u32::try_from(&about["source_type"]).unwrap(), 1);
+    let reader = Reader::start(*node, None);
+    desk.frame();
+    let now = opaque(desk.capture(1));
+    reader.until(frames(&desk), shows(&now));
+    user.hears("Share {");
+    frontend.close("one", "Session");
+    user.hears("ShareGone");
+
+    // What came with it is enough the next time, and the user can end it.
+    let restore = first.1["restore_data"].try_clone().unwrap();
+    frontend.select("two", Some(restore.into()));
+    streams(&frontend.begin("two").join().unwrap());
+    let share = number(&user.hears("Share {"), "share");
+    let closed = MatchRule::builder().msg_type(Type::Signal).member("Closed").unwrap().build();
+    let mut closed = block_on(MessageStream::for_match_rule(closed, &frontend.bus, None)).unwrap();
+    user.desktop.end_share(share);
+    user.app.sync();
+    let closed = block_on(closed.next()).unwrap().unwrap();
+    assert_eq!(closed.header().path().unwrap().as_str(), "/two");
+}
+
+#[test]
+fn a_question_goes_with_the_app_and_a_cast_with_the_frontend() {
+    let desk = Desk::start(&["320x240@60"]);
+    let _pipewire = PipeWire::start(desk.dir());
+    let frontend = Frontend::start(&desk);
+    let mut user = User::new(&desk);
+    frontend.select("one", None);
+    let begins = frontend.begin("one");
+    user.hears("ShareQuestion");
+    frontend.close("start", "Request");
+    assert_eq!(begins.join().unwrap().0, 1);
+    user.hears("QuestionGone");
+
+    let begins = frontend.begin("one");
+    user.answers(&[Choice::Display(1)], Answer::Allow);
+    streams(&begins.join().unwrap());
+    user.hears("Share {");
+    block_on(frontend.bus.release_name("org.freedesktop.portal.Desktop")).unwrap();
+    user.hears("ShareGone");
+}
+
+/// Any program of the user is on the bus. One that says itself what it was allowed gets nothing.
+#[test]
+fn a_program_that_is_not_the_frontend_gets_nothing() {
+    let desk = Desk::start(&["320x240@60"]);
+    let frontend = Frontend::start(&desk);
+    let mut user = User::new(&desk);
+    frontend.select("one", None);
+    let other = block_on(Builder::address(&*frontend.address).unwrap().build()).unwrap();
+    let denied = |interface, method, body: &dyn Fn(&str) -> zbus::Result<zbus::Message>| {
+        let error = body(method).unwrap_err().to_string();
+        assert!(error.contains("AccessDenied"), "{interface} {method}: {error}");
+    };
+    let none = || HashMap::<&str, Value<'_>>::new();
+    let yes = || HashMap::from([("permission_store_checked", Value::from(true))]);
+    let (request, session) = (path("other"), path("one"));
+    denied(CAST, "CreateSession", &|method| {
+        block_on(other.call_method(Some(BACKEND), PATH, Some(CAST), method, &(&request, path("own"), APP, none())))
+    });
+    denied(CAST, "SelectSources", &|method| {
+        block_on(other.call_method(Some(BACKEND), PATH, Some(CAST), method, &(&request, &session, APP, none())))
+    });
+    denied(CAST, "Start", &|method| {
+        block_on(other.call_method(Some(BACKEND), PATH, Some(CAST), method, &(&request, &session, APP, "", none())))
+    });
+    for method in ["Screenshot", "PickColor"] {
+        denied(PICTURE, method, &|method| {
+            block_on(other.call_method(Some(BACKEND), PATH, Some(PICTURE), method, &(&request, APP, "", yes())))
+        });
+    }
+    assert!(!user.has_heard("ShareQuestion"));
+}
+
+#[test]
+fn an_app_gets_a_picture_and_a_colour() {
+    let desk = Desk::start(&["320x240@60"]);
+    let frontend = Frontend::start(&desk);
+    let mut app = app(&desk);
+    window_at(&desk, &mut app, "app", (60., 50.), (120, 80), GREEN);
+    let mut user = User::new(&desk);
+    desk.frame();
+    let before = opaque(desk.capture(1));
+    let picture = |options: HashMap<&'static str, Value<'static>>| {
+        frontend.asks(PICTURE, "Screenshot", (path("picture"), APP, "", options))
+    };
+    let read = |answer: &Results| {
+        assert_eq!(answer.0, 0);
+        let uri = <&str>::try_from(&answer.1["uri"]).unwrap();
+        let file = uri.strip_prefix("file://").unwrap();
+        assert!(file.starts_with(frontend.home.path().to_str().unwrap()), "{file}");
+        let picture = image::open(file).unwrap().into_rgba8();
+        Image { width: picture.width(), height: picture.height(), pixels: picture.into_raw() }
+    };
+    let whole = picture(HashMap::from([("permission_store_checked", true.into())]));
+    assert!(read(&Frontend::waits(&desk, whole)) == before);
+
+    // One that the frontend has not asked about is a question.
+    let piece = picture(HashMap::new());
+    let mut answers = |area: [f64; 4]| {
+        let serial = number(&user.hears("ShareQuestion"), "serial");
+        let [x, y, width, height] = area;
+        user.desktop.choose_area(serial, 1, x, y, width, height);
+        user.desktop.answer(serial, Answer::Allow);
+        user.app.sync();
+    };
+    answers([50., 40., 100., 60.]);
+    assert!(read(&Frontend::waits(&desk, piece)) == before.part((50, 40, 100, 60)));
+
+    let none = HashMap::<&str, Value<'_>>::new();
+    let colour = frontend.asks(PICTURE, "PickColor", (path("colour"), APP, "", none));
+    answers([100., 90., 1., 1.]);
+    let (end, said) = Frontend::waits(&desk, colour);
+    let said = <(f64, f64, f64)>::try_from(said["color"].try_clone().unwrap()).unwrap();
+    let [red, green, blue, _] = rgba(GREEN).map(|part| f64::from(part) / 255.);
+    assert_eq!((end, said), (0, (red, green, blue)));
+}

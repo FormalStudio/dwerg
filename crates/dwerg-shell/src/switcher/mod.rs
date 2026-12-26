@@ -298,8 +298,7 @@ impl Switcher {
                     let style = Look::of(cx).overview.on(window);
                     switcher.now.as_ref().and_then(|now| switcher.shape(now, &style)).map(|shape| shape.size)
                 })?;
-                if let Some(wanted) = wanted.filter(|wanted| window.viewport_size() != *wanted) {
-                    window.resize(wanted);
+                if wanted.is_some_and(|wanted| surface.fit(window, wanted)) {
                     switcher.update(cx, |switcher, _| switcher.pointer = None)?;
                 }
                 anyhow::Ok(())

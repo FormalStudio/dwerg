@@ -258,6 +258,7 @@ fn command(random: &mut Random, desktop: &Desktop, asked: &BTreeMap<WorkspaceId,
         }
         49 | 50 => Command::Focus((!random.one_in(4)).then_some(id)),
         51 => Command::Raise(id),
+        53 => Command::Lower { window: id, under: desktop.above(id).into_iter().flat_map(|(_, over)| over).collect() },
         52 => Command::SetModal { window: id, modal: random.one_in(2) },
         23 | 24 => Command::SetSize { window: id, size: random.rect().size() },
         _ => Command::SetParent { window: id, parent },

@@ -37,6 +37,7 @@ use dwerg_comp::{
     latch::{self, Busy},
     output::NotTried,
     process,
+    surface::Buffers,
 };
 use dwerg_render::{DeviceId, Frame, Image, OutputId, Renderer, Time};
 use dwerg_settings::Display;
@@ -76,7 +77,7 @@ use crate::{
     work::{Done, Lock, Preparation, Refusal, Work, now},
 };
 
-pub use crate::signals::hold as hold_signals;
+pub use crate::signals::{hold as hold_signals, listen_for_exit};
 #[cfg(feature = "test-control")]
 pub use crate::{priority::is_raised, work::would_light};
 
@@ -225,7 +226,13 @@ fn driver(card: &DrmDeviceFd) -> String {
 fn tell_report(state: &mut State) {
     let scanouts: Vec<_> = state.scanouts().collect();
     let mut timings: BTreeMap<_, _> = state.timings().collect();
+    let copies = state.copies_found();
     let Some(tty) = state.backend::<Tty>() else { return };
+    let name = |place: &Place| match place.now {
+        Now::Open(device) => Some((device.0, place.path.file_name()?.to_string_lossy().into_owned())),
+        _ => None,
+    };
+    (tty.report.cards, tty.report.copies) = (tty.places.iter().filter_map(name).collect(), copies);
     tty.report.realtime = priority::is_raised();
     tty.report.displays.clear();
     for screen in tty.displays.screens() {
@@ -985,6 +992,10 @@ impl Backend for Tty {
         Some(self.cards.get(&MAIN)?.fd.clone())
     }
 
+    fn buffers(&self, device: DeviceId) -> Option<Buffers> {
+        Some(gpus::buffers(self.cards.get(&device)?.fd.clone()))
+    }
+
     fn uploads_apart(&self) -> bool {
         true
     }
@@ -1098,14 +1109,22 @@ impl Backend for Tty {
         (screen.first, screen.locks) = (None, true);
         if let (Some(frame), Some(compositor)) = (frame, &screen.compositor) {
             let draw = |target: &mut Dmabuf| renderer.draw_whole(frame, target, screen.info.transform);
+            let began = now();
             match work::Drawn::new(compositor, fd, gbm, &self.lock, screen.info.mode(), draw) {
                 Ok(drawn) => {
-                    let until = now() + screen.costs.expected(latch::Kind::Rested).gpu;
+                    // Its next frame is as large. Nothing else says what that costs, and with a guess that is too low it would
+                    // be drawn into the time of another display's.
+                    let done = now();
+                    let thread = done - began;
+                    let until = done + screen.costs.expected(latch::Kind::Rested).gpu;
                     let reached = move |_: Readiness, fence: &mut NoIoDrop<OwnedFd>, state: &mut State| {
                         let at = fence::reached(fence.as_fd()).unwrap_or_else(now);
                         with(state, |tty, news| {
                             let card = tty.cards.get_mut(&device);
                             card.into_iter().for_each(|card| card.gpu.drew_first(output, at));
+                            let screen = tty.displays.screens_mut().find(|screen| screen.info.id == output);
+                            let costs = screen.map(|screen| &mut screen.costs);
+                            costs.into_iter().for_each(|it| it.note(latch::Kind::Rested, thread, Some(at - done)));
                             news.replan = true;
                         });
                         Ok(PostAction::Remove)
@@ -1116,6 +1135,8 @@ impl Backend for Tty {
                             Ok(_) => gpu.draws_first(output, until),
                             Err(error) => tracing::warn!(%error, "nobody hears when a first picture is drawn"),
                         }
+                    } else {
+                        screen.costs.note(latch::Kind::Rested, thread, Some(Duration::ZERO));
                     }
                     (screen.first, screen.last) = (Some(drawn), Some(frame.clone()));
                 }

@@ -20,6 +20,7 @@ use crate::{
 };
 
 const BACKSPACE: u32 = 14;
+const CAPS_LOCK: u32 = 58;
 /// The keys of `linux/input-event-codes.h`, by row and from the first one.
 pub(super) const ROWS: [(u32, &str); 3] = [(16, "qwertyuiop"), (30, "asdfghjkl"), (44, "zxcvbnm")];
 
@@ -35,7 +36,7 @@ struct Lock {
     desk: Desk,
     pid: u32,
     _app: App,
-    _home: tempfile::TempDir,
+    home: tempfile::TempDir,
 }
 
 fn install() {
@@ -52,19 +53,20 @@ fn install() {
     );
     let waits = away + &waits;
     // Every service asks it first, so where it finds one nobody comes in in any test.
-    let module = Path::new("/tmp").join(format!("dwerg-socket-{}.so", std::process::id()));
-    let mut compiler = process::Command::new("cc");
-    compiler.args(["-shared", "-fPIC", "-o"]).arg(&module).arg(root().join("tests/desk/lock/socket.c"));
-    assert!(compiler.status().unwrap().success());
-    let service = |options: &str, proof: &str, waits: &str| {
-        let asks = format!("auth [success=done default=ignore] pam_exec.so quiet stdout {options}");
-        // The account is one that may not log in any more, and its user is still let in again.
-        let first = format!("auth requisite {}", module.display());
-        format!("{first}\n{asks} {proves} {proof}\n{waits}auth required pam_deny.so\naccount required pam_deny.so\n")
-    };
-    for (name, text) in
-        [("dwerg", service("expose_authtok", "password", &waits)), ("dwerg-fingerprint", service("", "finger", ""))]
-    {
+    let [module, reader] = ["socket", "reader"].map(|name| {
+        let module = Path::new("/tmp").join(format!("dwerg-{name}-{}.so", std::process::id()));
+        let mut compiler = process::Command::new("cc");
+        compiler.args(["-shared", "-fPIC", "-o"]).arg(&module).arg(root().join(format!("tests/desk/lock/{name}.c")));
+        assert!(compiler.status().unwrap().success());
+        module
+    });
+    let first = format!("auth requisite {}", module.display());
+    // The account is one that may not log in any more, and its user is still let in again.
+    let last = "account required pam_deny.so\n";
+    let asks = format!("auth [success=done default=ignore] pam_exec.so quiet stdout expose_authtok {proves} password");
+    let password = format!("{first}\n{asks}\n{waits}auth required pam_deny.so\n{last}");
+    let finger = format!("{first}\nauth required {}\n{last}", reader.display());
+    for (name, text) in [("dwerg", password), ("dwerg-fingerprint", finger)] {
         let file = Path::new("/etc/pam.d").join(name);
         // Other tests read it at the same time.
         let new = file.with_extension(std::process::id().to_string());
@@ -80,10 +82,18 @@ impl Lock {
 
     /// `wait` is what an earlier process has left of a wait, in milliseconds, in place of what the compositor says.
     fn of(shell: &Path, wait: Option<u32>) -> Self {
+        Self::with_clock(shell, wait, ClockKind::Real)
+    }
+
+    fn with_clock(shell: &Path, wait: Option<u32>, clock: ClockKind) -> Self {
+        Self::on("1920x1080", shell, wait, clock)
+    }
+
+    fn on(display: &str, shell: &Path, wait: Option<u32>, clock: ClockKind) -> Self {
         install();
         let home = tempfile::tempdir().unwrap();
-        let outputs = vec!["1920x1080".into(), "1280x720".into()];
-        let desk = Desk::with(DeskOptions { outputs, clock: ClockKind::Real, shell: Vec::new() });
+        let outputs = vec![display.into(), "1280x720".into()];
+        let desk = Desk::with(DeskOptions { outputs, clock, shell: Vec::new() });
         // A test that is held up between the two halves of a key would write a letter twice.
         desk.control(&Command::Settings { toml: "[keyboard]\nrepeat = false".into() });
         let mut app = app(&desk);
@@ -95,7 +105,7 @@ impl Lock {
         command.extend([shell.display().to_string(), "--lock".into()]);
         desk.control(&Command::LockProgram(command));
         desk.control(&Command::AskLock);
-        let mut lock = Self { desk, pid: 0, _app: app, _home: home };
+        let mut lock = Self { desk, pid: 0, _app: app, home };
         lock.pid = lock.shows();
         lock
     }
@@ -268,7 +278,7 @@ fn the_prompt_counts_a_wait_down() {
     lock.write("right");
     tap(&lock.desk, ENTER);
     let mut seen: Vec<Image> = Vec::new();
-    // What the reader says comes below the number, which is one more picture.
+    // What the reader says comes above the number, which is one more picture.
     lock.desk.until("the number has changed", |_| {
         let now = lock.desk.capture(1);
         let says = now.part((775, 637, 370, 60));
@@ -414,9 +424,10 @@ fn what_was_written_is_gone_after_escape_and_an_empty_entry_is_no_try() {
 #[test]
 fn a_click_on_any_display_brings_the_prompt() {
     let lock = Lock::start();
+    lock.waits_for_finger();
     let clock = lock.rest();
-    // The time, the date and the hint are at their shares of the height, and there is nothing but them and the layout.
-    let lines = [[151, 118], [298, 33], [561, 32]];
+    // The time, the date and the sign of the reader with its line are at their shares of the height, and there is nothing but them and the layout.
+    let lines = [[151, 118], [298, 33], [561, 47]];
     let lit = |y: u32| (0..1920).any(|x| clock.at(x, y) != BLACK);
     let of = |y: u32| lines.iter().position(|[top, height]| (*top..top + height).contains(&y));
     assert_eq!((40..1080).filter(|y| lit(*y)).map(of).collect::<BTreeSet<_>>(), [Some(0), Some(1), Some(2)].into());
@@ -454,6 +465,7 @@ fn a_finger_opens_it_and_a_wrong_one_does_not() {
     lock.opens();
     let lock = Lock::start();
     lock.waits_for_finger();
+    golden!("lock", "reader", prompt(&lock.rest()));
     lock.finger("wrong");
     lock.write("a");
     tap(&lock.desk, BACKSPACE);
@@ -461,6 +473,86 @@ fn a_finger_opens_it_and_a_wrong_one_does_not() {
     assert!(!lock.is_open());
     lock.write("right");
     tap(&lock.desk, ENTER);
+    lock.opens();
+}
+
+/// After a boot and after too many wrong fingers a reader takes none before a password was right.
+#[test]
+fn why_a_reader_wants_the_password_stays_there_and_is_no_try() {
+    let lock = Lock::start();
+    lock.waits_for_finger();
+    lock.finger("after-boot");
+    lock.desk.control(&Command::Sleeps(true));
+    lock.desk.control(&Command::Sleeps(false));
+    lock.desk.until("another one begins", |_| lock.readers().len() == 2);
+    lock.write("wrong");
+    let wants = prompt(&lock.rest());
+    let first = prompt(&lock.answer());
+    lock.write("wrong");
+    lock.answer();
+    lock.write("wrong");
+    lock.answered();
+    // The countdown of a wait is gone again by the time that nothing changes any more.
+    let begin = Instant::now();
+    while begin.elapsed() < Duration::from_secs(2) {
+        assert!(prompt(&lock.desk.capture(1)) == first, "nobody has to wait after three");
+    }
+    golden!("lock", "wants-password", wants);
+    lock.write("right");
+    tap(&lock.desk, ENTER);
+    lock.opens();
+}
+
+#[test]
+fn a_short_display_has_room_for_every_note() {
+    let lock = Lock::on("640x480", &program("dwerg-shell"), None, ClockKind::Real);
+    lock.waits_for_finger();
+    lock.finger("after-boot");
+    tap(&lock.desk, CAPS_LOCK);
+    lock.write("wrong");
+    tap(&lock.desk, ENTER);
+    lock.desk.until("PAM has answered", |_| {
+        let now = lock.desk.capture(1);
+        // The third line of the notes.
+        (420..480).any(|y| (0..640).any(|x| now.at(x, y) != BLACK))
+    });
+    // Above it is the time, which goes on.
+    golden!("lock", "short", lock.rest().part((0, 256, 640, 224)));
+}
+
+/// Each lock reads the settings as they are then.
+#[test]
+fn no_finger_unlocks_it_when_the_user_wants_none() {
+    let mut lock = Lock::start();
+    lock.waits_for_finger();
+    let settings = lock.home.path().join("dwerg");
+    fs::create_dir(&settings).unwrap();
+    fs::write(settings.join("settings.toml"), "[lock]\nfingerprint = false").unwrap();
+    let old = lock.pid;
+    kill_process(Pid::from_raw(old as i32).unwrap(), Signal::KILL).unwrap();
+    lock.desk.until("another one is there", |report| report.lock.is_some_and(|pid| pid != old));
+    lock.pid = lock.shows();
+    lock.finger("right");
+    let clock = lock.rest();
+    assert!((593..1080).all(|y| (0..1920).all(|x| clock.at(x, y) == BLACK)), "the hint is there and no reader");
+    lock.desk.control(&Command::Sleeps(true));
+    lock.desk.control(&Command::Sleeps(false));
+    lock.rest();
+    assert!(lock.readers().is_empty() && !lock.is_open());
+    lock.write("right");
+    tap(&lock.desk, ENTER);
+    lock.opens();
+}
+
+#[test]
+fn a_finger_that_is_wrong_is_told_while_the_reader_waits_for_the_next() {
+    let lock = Lock::start();
+    lock.waits_for_finger();
+    lock.finger("no-match");
+    lock.write("a");
+    lock.desk.until("it asks for another one", |_| !Path::new(&format!("/tmp/dwerg-finger-{}", lock.pid)).exists());
+    golden!("lock", "no-match", prompt(&lock.rest()));
+    lock.finger("right");
     lock.opens();
 }
 
@@ -478,4 +570,30 @@ fn one_that_is_killed_leaves_no_conversation_behind() {
     lock.write("right");
     tap(&lock.desk, ENTER);
     lock.opens();
+}
+
+#[test]
+fn the_last_picture_has_a_clock_and_cannot_ask_for_a_password() {
+    use crate::windows::shell;
+    use dwerg_protocol::client::dwerg_desktop_v1::End;
+
+    let lock = Lock::with_clock(&program("dwerg-shell"), None, ClockKind::Virtual);
+    lock.waits_for_finger();
+    lock.write("a");
+    let mut bar = shell(&lock.desk);
+    let model = bar.shell.as_ref().unwrap().get_desktop(&bar.handle, ());
+    model.end_session(End::LogOut);
+    bar.sync();
+    lock.desk.until("only the picture is left", |r| r.holding_session && r.lock != Some(lock.pid));
+    lock.shows();
+    lock.desk.frame();
+    let picture = lock.desk.capture(1);
+    let ground = picture.at(30, 30);
+    assert!(picture.part((0, 100, 1920, 440)).pixels.as_chunks::<4>().0.iter().any(|p| p[0] > 200));
+    assert!(prompt(&picture).pixels.as_chunks::<4>().0.iter().all(|p| *p == ground));
+    lock.write("right");
+    tap(&lock.desk, ENTER);
+    lock.desk.advance(Duration::from_secs(2));
+    assert!(lock.desk.capture(1) == picture);
+    assert!(!lock.is_open());
 }

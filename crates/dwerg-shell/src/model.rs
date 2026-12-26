@@ -5,10 +5,11 @@
 
 use std::collections::BTreeMap;
 
-use dwerg_protocol::client::dwerg_desktop_v1::{
-    Answer, Arrangement, DwergDesktopV1, OutputFlags, OverviewState, Question as About,
+pub use dwerg_protocol::client::dwerg_desktop_v1::{ShareKind, SharePurpose, SwitcherMode, WindowAction, WindowState};
+use dwerg_protocol::client::{
+    dwerg_desktop_v1::{Answer, Arrangement, DwergDesktopV1, OutputFlags, OverviewState, Question as About},
+    dwerg_input_method_v1::Modifiers,
 };
-pub use dwerg_protocol::client::dwerg_desktop_v1::{SwitcherMode, WindowAction, WindowState};
 use dwerg_ui::gpui::{App, Context, DisplayId, Entity, EventEmitter, SharedString};
 use uuid::Uuid;
 use wayland_client::WEnum;
@@ -23,6 +24,8 @@ use crate::{
 pub struct Output {
     /// The connector, like `eDP-1`, which is also the name of its `wl_output`.
     pub name: String,
+    /// What its monitor is, for people, which can be nothing.
+    pub description: String,
     /// Its size in logical pixels.
     pub size: (i32, i32),
     /// Whether it is the main one.
@@ -91,6 +94,15 @@ pub struct Layout {
     pub name: SharedString,
 }
 
+/// The keys that stay on once they were pressed.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct LockKeys {
+    /// Letters are capitals.
+    pub caps: bool,
+    /// The keys at the side are digits.
+    pub num: bool,
+}
+
 /// What a surface on a display shows of the desktop.
 ///
 /// A view keeps one and is drawn again when it has become another. One that reads the [`Desktop`] while it draws is drawn
@@ -109,6 +121,8 @@ pub struct Seen {
     pub overview: Overview,
     /// The keyboard layout, when there are several.
     pub layout: Option<Layout>,
+    /// What is on of Caps Lock and Num Lock.
+    pub lock_keys: LockKeys,
 }
 
 /// Something that only the user can allow an app.
@@ -124,6 +138,21 @@ pub struct Question {
     pub vouched: bool,
     /// The shortcut that takes back what is allowed, which can be nothing.
     pub way_back: String,
+}
+
+/// An app wants to see something of the session.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ShareQuestion {
+    /// What the answer names it by.
+    pub serial: u32,
+    /// The app, which can be nothing.
+    pub app_id: String,
+    /// What for.
+    pub purpose: SharePurpose,
+    /// What it takes.
+    pub kinds: ShareKind,
+    /// Whether it takes more than one.
+    pub several: bool,
 }
 
 /// What the key that chooses how the displays are used is at.
@@ -159,6 +188,7 @@ pub struct Desktop {
     /// The keyboard layouts, in the order they are switched in.
     pub layouts: Vec<Layout>,
     layout: usize,
+    lock_keys: LockKeys,
     /// What the key that chooses a layout for windows has selected last: the workspace and the layout's name.
     pub selected: Option<(u32, String)>,
     /// What the key that chooses how the displays are used has selected last.
@@ -169,6 +199,10 @@ pub struct Desktop {
     pub moving: bool,
     /// The question that waits for an answer.
     pub question: Option<Question>,
+    /// The same for what an app may see.
+    share_question: Option<ShareQuestion>,
+    /// What is shared now, each with the app it is for.
+    pub shares: BTreeMap<u32, String>,
     /// Whether the session is locked, and nobody sees what the shell shows.
     pub locked: bool,
     /// Whether the user is asked for a password, and nothing else may ask then.
@@ -289,10 +323,10 @@ impl Desktop {
     fn apply(&mut self, event: DesktopEvent) -> bool {
         let moves = matches!(event, DesktopEvent::Overview { .. });
         match event {
-            DesktopEvent::Output { output, name, width, height, flags, .. } => {
+            DesktopEvent::Output { output, name, description, width, height, flags, .. } => {
                 let flags = OutputFlags::from_bits_truncate(flags.into());
                 let [primary, built_in] = [OutputFlags::Primary, OutputFlags::Builtin].map(|one| flags.contains(one));
-                self.outputs.insert(output, Output { name, size: (width, height), primary, built_in });
+                self.outputs.insert(output, Output { name, description, size: (width, height), primary, built_in });
             }
             DesktopEvent::OutputRemoved { output } => drop(self.outputs.remove(&output)),
             DesktopEvent::Workspace { workspace, output, index, number, active } => {
@@ -354,6 +388,12 @@ impl Desktop {
                 self.layout = index as usize;
                 return true;
             }
+            DesktopEvent::LockKeys { on } => {
+                let on = Modifiers::from_bits_truncate(on.into());
+                self.lock_keys =
+                    LockKeys { caps: on.contains(Modifiers::CapsLock), num: on.contains(Modifiers::NumLock) };
+                return true;
+            }
             DesktopEvent::LayoutSelected { workspace, layout } => {
                 self.selected = Some((workspace, layout));
                 return true;
@@ -378,8 +418,24 @@ impl Desktop {
                 return true;
             }
             DesktopEvent::QuestionGone { serial } => {
-                return self.question.take_if(|open| open.serial == serial).is_some();
+                let is_share = self.share_question.take_if(|open| open.serial == serial).is_some();
+                return self.question.take_if(|open| open.serial == serial).is_some() || is_share;
             }
+            DesktopEvent::ShareQuestion {
+                serial,
+                app_id,
+                purpose: WEnum::Value(purpose),
+                kinds: WEnum::Value(kinds),
+                several,
+            } => {
+                self.share_question = Some(ShareQuestion { serial, app_id, purpose, kinds, several: several == 1 });
+                return true;
+            }
+            DesktopEvent::Share { share, app_id } => {
+                self.shares.insert(share, app_id);
+                return true;
+            }
+            DesktopEvent::ShareGone { share } => return self.shares.remove(&share).is_some(),
             DesktopEvent::Locked { on } => {
                 return std::mem::replace(&mut self.locked, on == 1) != self.locked;
             }
@@ -409,6 +465,7 @@ impl Desktop {
             at,
             overview: self.overview,
             layout: self.layout().filter(|_| self.layouts.len() > 1).cloned(),
+            lock_keys: self.lock_keys,
         }
     }
 
@@ -539,6 +596,39 @@ impl Desktop {
             self.command(|desktop| desktop.answer(serial, answer));
             cx.notify();
         }
+    }
+
+    /// The question what to share, to show now.
+    pub fn asks_to_share(&self) -> Option<&ShareQuestion> {
+        self.share_question.as_ref().filter(|_| !self.proves)
+    }
+
+    /// Chooses a display for it.
+    pub fn choose_display(&self, serial: u32, output: u32) {
+        self.command(|desktop| desktop.choose_display(serial, output));
+    }
+
+    /// Chooses a window for it.
+    pub fn choose_window(&self, serial: u32, window: u32) {
+        self.command(|desktop| desktop.choose_window(serial, window));
+    }
+
+    /// Chooses a piece of a display for it.
+    pub fn choose_area(&self, serial: u32, output: u32, [x, y, width, height]: [f64; 4]) {
+        self.command(|desktop| desktop.choose_area(serial, output, x, y, width, height));
+    }
+
+    /// Answers it, if it is still open.
+    pub fn answer_to_share(&mut self, serial: u32, answer: Answer, cx: &mut Context<Self>) {
+        if self.share_question.take_if(|open| open.serial == serial).is_some() {
+            self.command(|desktop| desktop.answer(serial, answer));
+            cx.notify();
+        }
+    }
+
+    /// Ends everything that is shared.
+    pub fn end_shares(&self) {
+        self.command(|desktop| self.shares.keys().for_each(|share| desktop.end_share(*share)));
     }
 
     /// Goes to the workspace that is this many further on an output, if there is one.

@@ -37,6 +37,7 @@ use crate::{
     frame::Log,
     input::{HandEvent, Scroll, ToolDid, ToolEvent},
     scanout::Scanout,
+    surface::Found,
     xdg::Wish,
 };
 
@@ -120,6 +121,8 @@ pub enum Command {
     AskLock,
     /// Hear that the machine is about to sleep, or that it is awake.
     Sleeps(bool),
+    /// Hear that logind lets nobody end the session.
+    EndRefused,
     /// Close or open the lid.
     Lid(bool),
     /// The session begins with the lid closed or open.
@@ -323,10 +326,19 @@ pub enum Command {
     HangUploads(Option<u32>),
     /// Have a GPU read no buffer of a client from now on, by its number.
     Unread(u32),
+    /// Have a GPU have no more memory than so many bytes for what is blurred, by its number.
+    LimitBlurs(u32, u64),
+    /// Have a GPU read buffers wrongly whose pitch is no multiple of so many bytes, by its number.
+    Misread(u32, u32),
+    /// Have a GPU draw nothing into a buffer for another one, by its number.
+    Undrawn(u32),
     /// Close a GPU by its number, as when it is taken out of the machine. Its displays are to be lost before.
     CloseGpu(u32),
     /// Have the next frame drawn from the clients' pictures alone, as if nothing had been drawn before it.
     DrawAfresh,
+    /// Say how many outputs there are. For somebody who waits for one: a [`Report`](Self::Report) keeps the thread that draws
+    /// from its work for milliseconds.
+    Outputs,
     /// Say what there is and what it has cost.
     Report,
     /// Forget the frames so far, so that the next report has only what follows.
@@ -438,6 +450,8 @@ pub enum Client {
     Lock,
     /// A sandboxed app.
     Sandboxed,
+    /// The portal.
+    Portal,
 }
 
 /// The answer to a command.
@@ -458,6 +472,8 @@ pub enum Reply {
         /// Rows.
         height: u32,
     },
+    /// The answer to [`Command::Outputs`].
+    Outputs(usize),
     /// The answer to [`Command::Report`].
     Report(Box<Report>),
     /// It could not be done, and why.
@@ -475,8 +491,12 @@ pub struct Report {
     pub lock: Option<u32>,
     /// Whether the session is locked, and whether every output has shown that.
     pub locked: (bool, bool),
+    /// Whether the last picture has been shown and the session is waiting to stop.
+    pub holding_session: bool,
     /// Whether the machine is about to sleep, or sleeps.
     pub asleep: bool,
+    /// When the machine was asked to sleep last, in milliseconds.
+    pub fell_asleep: u128,
     /// Whether logind has the machine sleep when the lid is closed, and not the compositor.
     pub lid_is_loginds: bool,
     /// Where the pointer is on the desktop.
@@ -534,6 +554,10 @@ pub struct Report {
     pub wallpapers: usize,
     /// How many pictures each GPU has that is open, by its number.
     pub pictures: Vec<(u32, usize)>,
+    /// How many bytes of its memory each of them has given for pictures and for what can be made again.
+    pub memory: Vec<(u32, [u64; 2])>,
+    /// How pictures went from one GPU to another.
+    pub copies: Vec<Found>,
     /// What keys, gestures and the corner had the desktop do since the last reset.
     pub actions: Vec<String>,
 }
@@ -585,6 +609,8 @@ pub struct Surface {
     pub open: bool,
     /// Commits since it was made.
     pub commits: u64,
+    /// Size requests since it was made, including those for the size it has.
+    pub size_requests: u64,
 }
 
 /// One frame.
@@ -706,6 +732,7 @@ impl State {
             Command::Listen { path, client } => {
                 let kind = match client {
                     Client::Shell => Kind::Shell,
+                    Client::Portal => Kind::portal(),
                     Client::Lock => Kind::Lock,
                     Client::Sandboxed => Kind::Sandboxed {
                         engine: None,
@@ -797,6 +824,7 @@ impl State {
             Command::Rest { fingers, lifted: false } => self.hands_did(HandEvent::HoldBegun(fingers)),
             Command::ShowPointer => self.show_cursor(true),
             Command::AskLock => self.lock(),
+            Command::EndRefused => self.end_refused(),
             Command::Lid(closed) => self.lid_moved(closed),
             Command::LidBegan(closed) => self.lid_began(closed),
             Command::Sleeps(true) => self.goes_to_sleep(0),
@@ -922,7 +950,12 @@ impl State {
             Command::Apart => self.backend::<Headless>().ok_or("not a headless compositor")?.apart = true,
             Command::BreakUploads => self.surfaces.uploads.breaks = true,
             Command::HangUploads(gpu) => self.surfaces.uploads.hang(gpu.map(DeviceId)),
-            Command::Unread(gpu) => self.surfaces.unread = Some(DeviceId(gpu)),
+            Command::LimitBlurs(gpu, bytes) => {
+                self.backend.renderer(DeviceId(gpu)).ok_or("there is no such GPU")?.limit_blurs(bytes);
+            }
+            Command::Unread(gpu) => self.surfaces.faults.unread = Some(DeviceId(gpu)),
+            Command::Undrawn(gpu) => self.surfaces.faults.undrawn = Some(DeviceId(gpu)),
+            Command::Misread(gpu, right) => self.surfaces.faults.misread = Some((DeviceId(gpu), right)),
             Command::CloseGpu(gpu) => {
                 self.backend::<Headless>().ok_or("not a headless compositor")?.close(DeviceId(gpu));
                 self.gpu_closed(DeviceId(gpu));
@@ -931,6 +964,7 @@ impl State {
                 self.backend::<Headless>().ok_or("not a headless compositor")?.forget();
                 self.redraw_all();
             }
+            Command::Outputs => return Ok(Reply::Outputs(self.outputs.ids().len())),
             Command::Report => return Ok(Reply::Report(Box::new(self.report()))),
             Command::Reset => {
                 self.frames.log = Some(Log::default());
@@ -946,6 +980,12 @@ impl State {
         let devices = self.backend.devices().into_iter();
         let pictures =
             devices.filter_map(|device| Some((device.0, self.backend.renderer(device)?.count_pictures()))).collect();
+        let devices = self.backend.devices().into_iter();
+        let memory = |device: DeviceId| {
+            let memory = self.backend.renderer(device)?.memory();
+            Some((device.0, [memory.pictures, memory.caches]))
+        };
+        let memory = devices.filter_map(memory).collect();
         let log = self.frames.log.as_ref();
         let surface = |s: crate::shell::SurfaceInfo| Surface {
             role: s.role,
@@ -955,6 +995,7 @@ impl State {
             rect: s.rect.map(|rect| [rect.x, rect.y, rect.width, rect.height]),
             open: s.open,
             commits: s.commits,
+            size_requests: s.size_requests,
         };
         let output = |id: OutputId| {
             let info = self.outputs.info(id)?;
@@ -995,7 +1036,9 @@ impl State {
             shell: self.shell_process.pid(),
             lock: self.lock_pid(),
             locked: (self.is_locked(), self.shows_lock()),
+            holding_session: self.holding_session(),
             asleep: self.sleep.is_some(),
+            fell_asleep: self.fell_asleep(),
             lid_is_loginds: self.lid_is_loginds(),
             pointer: (self.pointer().x, self.pointer().y),
             outputs: self.outputs.ids().into_iter().filter_map(output).collect(),
@@ -1003,7 +1046,7 @@ impl State {
             surfaces: self.shell_surfaces().into_iter().map(surface).collect(),
             windows: self.desktop.layout().windows().map(|w| window(w.id)).collect(),
             limits: self.desktop.layout().windows().map(limits).collect(),
-            places: self.desktop.layout().windows().map(place).collect(),
+            places: self.desktop.layout().all_windows().map(place).collect(),
             answers: self.wm.answers.iter().map(|(id, took)| (id.raw(), took.as_nanos() as u64)).collect(),
             waiting: self.sync.waiting(),
             games: those(&|surface| self.is_game(surface)),
@@ -1015,6 +1058,8 @@ impl State {
             x11: self.x11.name(),
             scene: self.scene.size(),
             pictures,
+            memory,
+            copies: self.copies_found(),
             frames: log.iter().flat_map(|log| &log.frames).map(Frame::from).collect(),
             commits: log.iter().flat_map(|log| &log.commits).map(|c| (c.0, c.1.clone(), c.2.raw())).collect(),
             updates: log.map_or(0, |log| log.updates),

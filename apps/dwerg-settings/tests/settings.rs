@@ -1,0 +1,601 @@
+//! The app as somebody uses it, with a file of its own and without a display.
+
+#![allow(clippy::unwrap_used, clippy::panic, reason = "a test ends at the first thing that is wrong")]
+
+use std::{fs, os::unix::fs::PermissionsExt, path::PathBuf, time::Duration};
+
+use async_channel::Receiver;
+use dwerg_settings::{Kind, Level, Page, Record, Waits, records};
+use dwerg_settings_app::{
+    Family, Find, Installed, Leave, Model, News, PAGES, Put, Reader, Theme, UseDefault, View, homes, place,
+};
+use nd::{
+    prelude::*,
+    test::{Role, SemanticAction, SemanticNode, TestApp, by_test_id, click},
+};
+use toml::{Table, Value};
+
+/// The app, its file, and what its threads say, which here nobody else passes on.
+struct Settings<'a> {
+    cx: &'a mut TestApp,
+    window: WindowHandle<View>,
+    model: Entity<Model>,
+    news: Receiver<News>,
+    file: PathBuf,
+    _folder: tempfile::TempDir,
+}
+
+impl<'a> Settings<'a> {
+    fn open(cx: &'a mut TestApp, text: &str) -> Self {
+        let folder = tempfile::tempdir().unwrap();
+        let file = folder.path().join("settings.toml");
+        fs::write(&file, text).unwrap();
+        let (model, news) = Model::open(&file, None);
+        let model = cx.new(|_| model);
+        let window = dwerg_settings_app::open(cx, model.clone(), Page::Appearance);
+        // Without a reader the page of the fingerprints is not there.
+        model.update(cx, |model, cx| model.hear(News::Reader(Some(Reader::default())), cx));
+        cx.run_until_idle();
+        Self { cx, window, model, news, file, _folder: folder }
+    }
+
+    /// Asks for a page or a setting, as another start of the app does.
+    fn go_to(&mut self, wanted: &str) {
+        self.window.root().update(self.cx, |view, cx| view.open(wanted, cx));
+        self.cx.run_until_idle();
+    }
+
+    fn marked(&mut self) -> Option<String> {
+        self.window.root().read(self.cx).marked().map(ToOwned::to_owned)
+    }
+
+    /// Opens a page, and "Advanced" on it.
+    fn page(&mut self, page: Page) {
+        let list = self.need("pages");
+        self.cx.emit(list.id, SourceSelected { id: place(page).id.into() });
+        self.open_advanced();
+    }
+
+    fn open_advanced(&mut self) {
+        if self.tree().iter().any(|node| node.test_id.as_deref() == Some("advanced") && node.name.starts_with("Show")) {
+            click(self.cx, self.window.id(), "advanced");
+        }
+    }
+
+    fn tree(&mut self) -> SemanticNode {
+        nd::test::tree(self.cx, self.window.id())
+    }
+
+    fn node(&mut self, id: &str) -> Option<SemanticNode> {
+        by_test_id(self.cx, self.window.id(), id)
+    }
+
+    fn need(&mut self, id: &str) -> SemanticNode {
+        self.node(id).unwrap_or_else(|| panic!("there is no {id}"))
+    }
+
+    fn text(&mut self) -> String {
+        nd::test::text(self.cx, self.window.id())
+    }
+
+    /// All that the row of a setting says.
+    fn said(&mut self, key: &str) -> String {
+        self.need(&format!("{key}-row")).subtree_text()
+    }
+
+    fn search(&mut self, text: &str) {
+        let node = self.need("search");
+        self.cx.emit(node.id, TextChanged { text: text.into() });
+        self.cx.run_until_idle();
+    }
+
+    /// Opens the page on which a setting is chosen, with a few things that could be installed.
+    fn choose(&mut self, key: &str) {
+        click(self.cx, self.window.id(), key);
+        let theme = || Theme { id: "Other".into(), name: "Another One".into(), samples: Vec::new() };
+        let family = |name: &str, is_monospaced: bool| Family {
+            name: name.into(),
+            is_monospaced,
+            styles: vec![String::new(), "Bold".into()],
+        };
+        let installed = Installed {
+            fonts: vec![family("Adwaita Sans", false), family("Other Mono", true), family("Other Black", false)],
+            icons: vec![theme()],
+            cursors: vec![theme()],
+        };
+        self.window.root().update(self.cx, |view, cx| view.offer(installed, cx));
+        self.cx.run_until_idle();
+    }
+
+    fn pick_font(&mut self, family: &str) {
+        let list = self.need("families");
+        self.cx.emit(list.id, SourceSelected { id: family.to_owned().into() });
+        self.cx.run_until_idle();
+    }
+
+    /// Passes on what the threads say until `is` so.
+    fn wait(&mut self, what: &str, is: impl Fn(&mut Self) -> bool) {
+        for _ in 0..500 {
+            while let Ok(news) = self.news.try_recv() {
+                self.model.update(self.cx, |model, cx| model.hear(news, cx));
+            }
+            self.cx.run_until_idle();
+            if is(self) {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        panic!("never: {what}\n{}", self.file());
+    }
+
+    fn settle(&mut self) {
+        self.wait("every change is in the file and read", |this| this.model.read(this.cx).is_settled());
+    }
+
+    fn file(&self) -> String {
+        fs::read_to_string(&self.file).unwrap()
+    }
+
+    /// Replaces the file like an editor.
+    fn edit(&self, text: &str) {
+        let new = self.file.with_extension("new");
+        fs::write(&new, text).unwrap();
+        fs::rename(new, &self.file).unwrap();
+    }
+
+    fn lock(&self) {
+        fs::set_permissions(&self.file, fs::Permissions::from_mode(0o444)).unwrap();
+    }
+
+    /// Lets it be written again.
+    fn unlock(&self) {
+        fs::set_permissions(&self.file, fs::Permissions::from_mode(0o644)).unwrap();
+    }
+
+    fn write(&mut self, id: &str, value: &str) {
+        let node = self.need(id);
+        self.cx.perform(node.id, &SemanticAction::SetValue(value.into())).unwrap();
+        self.cx.run_until_idle();
+    }
+}
+
+/// The keys in a table, down to what is no table.
+fn keys(table: &Table, before: &str) -> Vec<String> {
+    let all = table.iter().flat_map(|(key, value)| match value {
+        Value::Table(below) => keys(below, &format!("{before}{key}.")),
+        _ => vec![format!("{before}{key}")],
+    });
+    all.collect()
+}
+
+fn is_waiting(record: &Record) -> bool {
+    matches!(record.about.more.waits, Some(Waits::For(_)))
+}
+
+#[nd::test]
+fn every_setting_has_a_control_on_its_page(cx: &mut TestApp) {
+    let mut app = Settings::open(cx, "[tiling]\nlayout = \"scrolling\"\n[apps.\"org.example.Notes\"]\ngame = true\n");
+    let mut missing = Vec::new();
+    let pages: Vec<Page> = PAGES.iter().flat_map(|(_, pages)| *pages).copied().collect();
+    for record in records().iter().filter(|record| record.about.level != Level::File) {
+        assert!(pages.contains(&record.about.page), "{} is on a page that nobody can open", record.key);
+    }
+    for page in pages {
+        app.page(page);
+        for record in records().iter().filter(|record| record.about.page == page && record.about.level != Level::File) {
+            let key = if record.key.contains('*') {
+                if app.node("app-org.example.Notes").is_some() {
+                    click(app.cx, app.window.id(), "app-org.example.Notes");
+                    app.open_advanced();
+                }
+                record.key_of("org.example.Notes")
+            } else {
+                record.key.clone()
+            };
+            match app.node(&key) {
+                None => missing.push(key),
+                Some(node) => assert_eq!(node.enabled, !is_waiting(record), "{key}"),
+            }
+        }
+    }
+    // An app has all that is its own on its page, also what another page has for every app.
+    app.page(Page::Apps);
+    click(app.cx, app.window.id(), "app-org.example.Notes");
+    app.open_advanced();
+    for record in records().iter().filter(|record| record.key.contains('*') && record.about.level != Level::File) {
+        let key = record.key_of("org.example.Notes");
+        assert!(app.node(&key).is_some(), "{key} is not with the app");
+    }
+    assert!(missing.is_empty(), "without a control: {missing:#?}");
+}
+
+/// Uses the control of a setting in the way of its kind, and says whether that has to change something.
+fn use_control(app: &mut Settings<'_>, record: &Record) -> bool {
+    let node = app.need(&record.key);
+    match node.role {
+        Role::Switch => click(app.cx, app.window.id(), &record.key),
+        Role::PopUpButton => {
+            let choices = match &record.form.kind {
+                Kind::Either(kinds) => kinds.iter().find(|kind| matches!(kind, Kind::Choice(_))).cloned(),
+                kind => Some(kind.clone()),
+            };
+            let at_first = record.default.as_ref().and_then(Value::as_str);
+            let index = match &choices {
+                Some(Kind::Choice(choices)) => {
+                    // After the last of them is what is no choice, such as a number.
+                    let other = choices.iter().position(|choice| Some(choice.value) != at_first);
+                    let other = other.unwrap_or(choices.len());
+                    other + usize::from(record.default.is_none())
+                }
+                // Automatic, then the first of what there is, or for a colour or a file the colour, which needs no dialog.
+                _ => 1,
+            };
+            app.cx.emit(node.id, SelectChanged { index });
+        }
+        Role::Slider | Role::Incrementor => {
+            let (least, most) = record.about.more.range.unwrap();
+            let default = record.default.as_ref();
+            let default = default.and_then(|value| value.as_float().or(value.as_integer().map(|value| value as f64)));
+            let to = if default == Some(most) { least } else { most };
+            let in_percent = if record.key == "fonts.scale" { 100. } else { 1. };
+            app.write(&record.key, &(to * in_percent).to_string());
+        }
+        Role::TextField => {
+            let text = match &record.form.kind {
+                Kind::List(form) => match form.kind {
+                    Kind::Number => "0.25, 0.5",
+                    Kind::Shortcut => "Super+Ctrl+Alt+z",
+                    Kind::KeyboardLayout => "es, us(intl)",
+                    Kind::KeyboardOption => "caps:escape",
+                    Kind::File => "/usr/bin/one",
+                    _ => "one, two",
+                },
+                _ => "Other",
+            };
+            app.cx.emit(node.id, TextEditingEnded { text: text.into() });
+        }
+        Role::ColorWell => app.write(&record.key, "#102030"),
+        Role::Group => {
+            let Kind::Choice(choices) = (match &record.form.kind {
+                Kind::Either(kinds) => &kinds[0],
+                kind => kind,
+            }) else {
+                panic!("{} has pictures of what is no choice", record.key)
+            };
+            click(app.cx, app.window.id(), &format!("{}={}", record.key, choices[1].value));
+        }
+        Role::Button if app.said(&record.key).contains("Edit in File…") => return false,
+        // It opens a page of its own.
+        Role::Button => {
+            app.choose(&record.key);
+            match app.node(&record.key) {
+                Some(_) => return use_control(app, record),
+                None if record.key.starts_with("fonts.") => {
+                    app.pick_font("Other Mono");
+                    click(app.cx, app.window.id(), "select-font");
+                }
+                None => click(app.cx, app.window.id(), &format!("{}=Other", record.key)),
+            }
+        }
+        role => panic!("{} has a {role:?}", record.key),
+    }
+    true
+}
+
+#[nd::test]
+fn a_control_writes_its_own_key_and_the_menu_takes_it_back(cx: &mut TestApp) {
+    let mut app = Settings::open(cx, "");
+    let shown = records().iter().filter(|record| record.about.level != Level::File && !record.key.contains('*'));
+    let mut only_in_the_file = Vec::new();
+    for record in shown.filter(|record| !is_waiting(record)) {
+        app.page(record.about.page);
+        if app.node(&record.key).is_none() {
+            // One that its page has only together with another setting.
+            app.search(record.about.label);
+        }
+        if !use_control(&mut app, record) {
+            only_in_the_file.push(&*record.key);
+            continue;
+        }
+        app.settle();
+        let (key, text) = (&record.key, app.file());
+        assert_eq!(keys(&text.parse().unwrap(), ""), [key.as_str()], "{text}");
+        let (_, mistakes) = dwerg_settings::read_settings(&app.file, None);
+        assert!(mistakes.is_empty(), "{key}: {mistakes:?}");
+        if app.node(&format!("{key}-origin")).is_none() {
+            app.page(record.about.page);
+        }
+        assert!(app.node(&format!("{key}-origin")).is_some(), "{key} does not say that the user set it");
+        assert!(app.cx.dispatch_action(app.window.id(), &UseDefault(key.clone().into())));
+        app.settle();
+        assert!(keys(&app.file().parse().unwrap(), "").is_empty(), "{key} is still in the file: {}", app.file());
+        assert!(app.node(&format!("{key}-origin")).is_none(), "{key} is the default again");
+    }
+    // Lists of tables, which get pages of their own.
+    assert_eq!(
+        only_in_the_file,
+        ["display", "windows.rule", "workspaces.pin", "workspaces.layout", "keys.command", "input.device"]
+    );
+}
+
+#[nd::test]
+fn a_change_in_the_file_moves_the_control(cx: &mut TestApp) {
+    let mut app = Settings::open(cx, "");
+    app.page(Page::Windows);
+    assert_eq!(app.need("tiling.together").checked, Some(true));
+    app.edit("[tiling]\ntogether = false\ngap = 12.0\n");
+    app.wait("the switch is off", |app| app.need("tiling.together").checked == Some(false));
+    assert_eq!(app.need("tiling.gap").value.as_deref(), Some("12"));
+    app.edit("[tiling]\ntogether = 3\n");
+    app.wait("the mistake is beside it", |app| app.said("tiling.together").contains("Line 2 of the file"));
+}
+
+#[nd::test]
+fn the_last_of_many_fast_changes_counts(cx: &mut TestApp) {
+    let text = "# mine\n[windows]\nfocus = \"sloppy\" # as before\n\n[tiling]\n# wide\ngap = 4.0\n";
+    let mut app = Settings::open(cx, text);
+    app.page(Page::Windows);
+    for gap in 5..=40 {
+        app.write("tiling.gap", &gap.to_string());
+        assert_eq!(app.need("tiling.gap").value.as_deref(), Some(&*gap.to_string()), "it never goes back");
+    }
+    app.settle();
+    assert_eq!(app.file(), text.replace("4.0", "40.0"));
+    assert_eq!(app.need("tiling.gap").value.as_deref(), Some("40"));
+}
+
+#[nd::test]
+fn an_editor_and_the_app_lose_nothing_of_each_other(cx: &mut TestApp) {
+    let mut app = Settings::open(cx, "# mine\n[tiling]\ngap = 4.0 # wide\n");
+    app.page(Page::Windows);
+    app.write("tiling.gap", "8");
+    app.settle();
+    // The editor saves what it has read before that, with a line of its own.
+    app.edit("# mine\n[tiling]\ngap = 4.0 # wide\nouter-gap = 2.0\n");
+    app.write("tiling.gap", "9");
+    app.settle();
+    app.wait("both are there", |app| app.need("tiling.outer-gap").value.as_deref() == Some("2"));
+    assert_eq!(app.file(), "# mine\n[tiling]\ngap = 9.0 # wide\nouter-gap = 2.0\n");
+}
+
+#[nd::test]
+fn a_broken_file_is_told_and_left_alone(cx: &mut TestApp) {
+    let broken = "[tiling]\ngap = 4.0\ntogether = \n";
+    let mut app = Settings::open(cx, broken);
+    app.page(Page::Windows);
+    assert!(app.text().contains("Line 3 of settings.toml"), "{}", app.text());
+    let gap = app.need("tiling.gap");
+    assert!(!gap.enabled);
+    assert!(app.cx.perform(gap.id, &SemanticAction::SetValue("9".into())).is_err());
+    // One that is on its way when it breaks is refused by the file itself.
+    let model = app.model.clone();
+    model.update(app.cx, |model, cx| model.set("tiling.gap", Some(9.0.into()), cx));
+    app.wait("the refusal is told", |app| app.said("tiling.gap").contains("Couldn’t save this change"));
+    assert!(!app.need("tiling.gap-retry").enabled, "there is nothing to try while it is broken");
+    assert_eq!(app.file(), broken);
+    app.edit("[tiling]\ngap = 4.0\ntogether = false\n");
+    app.wait("it is right again", |app| app.need("tiling.gap").enabled);
+    assert!(!app.text().contains("Line 3"), "{}", app.text());
+}
+
+#[nd::test]
+fn a_file_of_another_program_is_not_written(cx: &mut TestApp) {
+    let mut app = Settings::open(cx, "");
+    app.page(Page::Windows);
+    app.lock();
+    click(app.cx, app.window.id(), "tiling.together");
+    app.wait("it is told", |app| app.text().contains("Settings are locked."));
+    assert_eq!(app.need("tiling.together").checked, Some(true));
+    assert!(!app.need("tiling.together").enabled);
+    assert_eq!(app.file(), "");
+}
+
+#[nd::test]
+fn a_file_that_is_not_there_is_made_to_be_opened(cx: &mut TestApp) {
+    let mut app = Settings::open(cx, "");
+    app.page(Page::Windows);
+    fs::remove_file(&app.file).unwrap();
+    click(app.cx, app.window.id(), "windows.rule");
+    app.wait("it is there", |app| app.file.exists());
+    assert_eq!(app.file(), "");
+}
+
+#[nd::test]
+fn what_waits_is_grey_and_says_so(cx: &mut TestApp) {
+    let mut app = Settings::open(cx, "");
+    let waits = records().iter().filter(|record| record.about.more.waits.is_some());
+    for record in waits.filter(|record| record.about.level != Level::File) {
+        app.page(record.about.page);
+        let text = app.said(&record.key);
+        let wanted = match record.about.more.waits {
+            Some(Waits::Partly(_, what)) => format!("Not yet {what}"),
+            _ => "Not yet".into(),
+        };
+        assert!(text.contains(&wanted), "{}: {text}", record.key);
+        assert_eq!(app.need(&record.key).enabled, !is_waiting(record), "{}", record.key);
+    }
+}
+
+#[nd::test]
+fn a_search_finds_what_is_only_in_the_file_too(cx: &mut TestApp) {
+    let mut app = Settings::open(cx, "");
+    for (text, key) in [
+        ("button-layout", "windows.buttons"),
+        ("minimize button", "windows.buttons"),
+        ("tokens", "appearance.colours"),
+        ("song", "now-playing.show-title"),
+    ] {
+        app.search(text);
+        assert!(app.node(key).is_some(), "{text}: {}", app.text());
+    }
+    app.search("zzz");
+    assert!(app.text().contains("No Results for “zzz”"));
+    click(app.cx, app.window.id(), "clear-search");
+    assert!(app.node("appearance.style").is_some(), "the page from before is there again");
+    app.search("corner");
+    assert!(app.cx.dispatch_action(app.window.id(), &Leave));
+    assert!(app.node("appearance.style").is_some(), "Escape ends a search");
+}
+
+#[nd::test]
+fn every_setting_has_one_home_and_is_found(cx: &mut TestApp) {
+    let mut app = Settings::open(cx, "");
+    for record in records() {
+        let homes: Vec<_> = homes(record.about.page)
+            .into_iter()
+            .filter(|(_, records)| records.iter().any(|other| other.key == record.key))
+            .collect();
+        // What is of single apps is with them, and what is advanced is under the one row for that.
+        let is_grouped = record.about.level == Level::Shown && !record.key.contains('*');
+        assert_eq!(homes.len(), usize::from(is_grouped), "{}", record.key);
+        assert!(homes.iter().all(|(title, _)| !title.is_empty()), "{} is in no group of its page", record.key);
+        app.search(record.about.label);
+        assert!(app.node(&record.key).is_some(), "{} is not found by “{}”", record.key, record.about.label);
+    }
+}
+
+#[nd::test]
+fn a_narrow_window_has_the_list_or_a_page(cx: &mut TestApp) {
+    let mut app = Settings::open(cx, "");
+    let window = app.window.id();
+    assert!(app.node("pages").is_some() && app.node("find").is_none());
+    app.cx.resize_window(window, nd::test::Size { width: 480., height: 760. });
+    app.cx.run_until_idle();
+    assert!(app.node("pages").is_none() && app.node("appearance.style").is_some());
+    click(app.cx, window, "back");
+    assert!(app.node("pages").is_some() && app.node("search").is_some() && app.node("appearance.style").is_none());
+    app.page(Page::Power);
+    assert!(app.node("pages").is_none() && app.node("search").is_none());
+    assert!(app.cx.dispatch_action(window, &Find));
+    app.search("corner");
+    assert!(app.node("windows.round-corners").is_some());
+    click(app.cx, window, "back");
+    assert!(app.node("power.screen-off").is_some() && app.node("search").is_none(), "{}", app.text());
+}
+
+#[nd::test]
+fn a_font_is_looked_at_before_it_is_chosen(cx: &mut TestApp) {
+    let mut app = Settings::open(cx, "[fonts]\ninterface = \"Cantarell Bold 11 @wght=450\"\n");
+    app.choose("fonts.interface");
+    app.pick_font("Other Black");
+    let style = app.need("fonts.interface-style");
+    app.cx.emit(style.id, SelectChanged { index: 1 });
+    app.cx.run_until_idle();
+    app.cx.dispatch_action(app.window.id(), &Leave);
+    app.cx.run_until_idle();
+    assert!(app.said("fonts.interface").contains("Cantarell Bold 11 @wght=450"), "nothing was chosen");
+
+    app.choose("fonts.interface");
+    app.write("fonts.interface-size", "12");
+    click(app.cx, app.window.id(), "select-font");
+    app.settle();
+    assert_eq!(app.file(), "[fonts]\ninterface = \"Cantarell Bold 12 @wght=450\"\n", "the rest of it stays");
+
+    app.choose("fonts.interface");
+    app.pick_font("Other Black");
+    click(app.cx, app.window.id(), "select-font");
+    app.settle();
+    assert_eq!(app.file(), "[fonts]\ninterface = \"Other Black, 12\"\n");
+
+    app.edit("[fonts]\ninterface = \"Other Mono Regular 12\"\n");
+    app.wait("it is read", |app| app.said("fonts.interface").contains("Regular"));
+    app.choose("fonts.interface");
+    let style = app.need("fonts.interface-style");
+    app.cx.emit(style.id, SelectChanged { index: 1 });
+    click(app.cx, app.window.id(), "select-font");
+    app.settle();
+    assert_eq!(app.file(), "[fonts]\ninterface = \"Other Mono Bold 12\"\n", "it is regular only once in the list");
+
+    app.choose("fonts.monospace");
+    assert!(!app.need("families").subtree_text().contains("Other Black"), "it is not for code");
+}
+
+#[nd::test]
+fn an_accent_can_be_any_colour(cx: &mut TestApp) {
+    let mut app = Settings::open(cx, "");
+    let accent = "appearance.accent";
+    assert_eq!(app.need("appearance.accent=blue").checked, Some(true));
+    app.cx.dispatch_action(app.window.id(), &Put(accent.into(), "#3584e4".into()));
+    app.cx.run_until_idle();
+    assert_eq!(app.need("appearance.accent=blue").checked, Some(false));
+    app.write("appearance.accent-own", "#102030");
+    app.settle();
+    assert_eq!(app.file(), "[appearance]\naccent = \"#102030\"\n");
+    app.cx.dispatch_action(app.window.id(), &Put(accent.into(), "wallpaper".into()));
+    app.settle();
+    assert_eq!(app.need("appearance.accent-more").name, "From Wallpaper");
+}
+
+#[nd::test]
+fn what_was_searched_for_is_there_again_after_a_choice(cx: &mut TestApp) {
+    let mut app = Settings::open(cx, "");
+    app.search("cursor theme");
+    app.choose("appearance.cursor");
+    assert_eq!(app.need("appearance.cursor=").checked, Some(true), "the system's own is chosen");
+    click(app.cx, app.window.id(), "appearance.cursor=Other");
+    app.settle();
+    click(app.cx, app.window.id(), "back");
+    assert!(app.node("appearance.style").is_none(), "it is no page, but what was found");
+    assert!(app.said("appearance.cursor").contains("Other"));
+}
+
+#[nd::test]
+fn every_setting_can_be_asked_for_by_its_key(cx: &mut TestApp) {
+    let mut app = Settings::open(cx, "[apps.\"org.example.Notes\"]\ngame = true\n");
+    for page in PAGES.iter().flat_map(|(_, pages)| *pages) {
+        app.go_to(page.id());
+        assert!(app.text().contains(page.title()) && app.marked().is_none(), "{page:?}");
+    }
+    for record in records().iter().filter(|record| record.about.level != Level::File) {
+        app.go_to(&record.key);
+        let selected =
+            app.need("pages").iter().any(|node| node.selected == Some(true) && node.name == record.about.page.title());
+        assert!(selected, "{} is on another page", record.key);
+        if record.key.contains('*') {
+            assert_eq!(app.marked(), None, "{} has no row without an app", record.key);
+        } else {
+            assert_eq!(app.marked().as_deref(), Some(&*record.key));
+            app.need(&format!("{}-row", record.key));
+        }
+    }
+    let key = "apps.\"org.example.Notes\".game";
+    app.go_to(key);
+    app.need(&format!("{key}-row"));
+    app.go_to("no.such.setting");
+    assert_eq!(app.marked().as_deref(), Some(key), "it stays where it is");
+}
+
+#[nd::test]
+fn a_font_that_is_gone_stays_in_the_list_and_none_is_taken_while_the_file_is_broken(cx: &mut TestApp) {
+    let mut app = Settings::open(cx, "[fonts]\ninterface = \"Gone Sans 12\"\n");
+    app.choose("fonts.interface");
+    let gone = app.need("families").iter().find(|node| node.name == "Gone Sans").cloned();
+    assert_eq!(gone.and_then(|node| node.selected), Some(true));
+    app.pick_font("Other Black");
+    assert!(app.need("select-font").enabled);
+    let broken = "[fonts]\ninterface = \n";
+    app.edit(broken);
+    app.wait("it is broken", |app| app.node("broken").is_some());
+    assert!(!app.need("select-font").enabled, "what is looked at stays, and waits");
+    app.edit("[fonts]\n");
+    app.wait("it is right again", |app| app.need("select-font").enabled);
+}
+
+#[nd::test]
+fn what_has_no_common_row_says_what_is_wrong_too(cx: &mut TestApp) {
+    let mut app = Settings::open(cx, "[appearance]\nstyle = \"purple\"\n");
+    assert!(app.text().contains("Line 2 of the file"), "{}", app.text());
+    app.lock();
+    let model = app.model.clone();
+    for key in ["appearance.style", "appearance.accent", "appearance.icons"] {
+        model.update(app.cx, |model, cx| model.set(key, Some("dark".into()), cx));
+        app.wait("there is a way to try again", |app| app.node(&format!("{key}-retry")).is_some());
+    }
+    app.choose("appearance.icons");
+    app.need("appearance.icons-retry");
+    assert!(app.text().contains("Settings are locked."));
+    app.unlock();
+    model.update(app.cx, Model::look);
+    app.cx.run_until_idle();
+    assert!(!app.text().contains("Settings are locked."), "it can be written again");
+}

@@ -5,39 +5,49 @@ backwards for leaving. Package 2U, with the greeter from 3A and the end of the s
 
 ## In short
 
-* **The desktop is always there, only out of focus.** Lock screen, greeter and desktop have the same wallpaper. Coming in pulls it into
-  focus, and leaving lets it go.
-* **The clock does not travel.** The large clock of the lock stays where it is and fades, and the bar comes with its own. There are never two
-  clear clocks at once, and never a moment in which the lack of one is noticed.
-* **The windows come from the depth,** the furthest first and the one in use last, and settle with a little weight.
-* **It never makes anybody wait.** The keyboard is the session's from the first frame of an unlock, and the lock's from the first frame of a lock.
-* **Every display runs it at its own full rate,** 120 on the laptop's panel while the monitor beside it does 60.
-* **No black in between.** The last picture of the greeter is the first of the session, and the other way round.
+The large clock stays where it is and fades with the prompt. The panel brings its own time.
+The hills of the wallpaper move back into focus as the windows open, back to front. On the way
+out the front window leaves first. The session gets the keyboard on the first frame of an
+unlock, and the lock gets it on the first frame of a lock.
 
 ## Coming in
 
-Begins when the password or the finger is accepted.
+After GDM the first frame shows the wallpaper out of focus. That frame tells systemd the session
+is ready. The desktop comes in when the wallpaper and each bar have a picture, or one second
+after that first frame, whichever comes first. A bar that arrives later fades in.
 
-| What | From | To | How |
-| --- | --- | --- | --- |
-| Large clock, date and prompt | as they are | gone, in the same place and size | 140 ms, eased out, at once |
-| Wallpaper | out of focus, 1.08 times as large | sharp, 1 | spring, response 0.55 s, no overshoot |
-| Bar | its height above the edge | its place | spring, response 0.42 s, from 80 ms on; its clock comes with it like everything in it |
-| Dock, where there is one | its size beyond its edge | its place | the same |
-| Windows | 0.90 times as large, 48 px lower, clear | their place | spring, response 0.45 s, no overshoot; 30 ms between two, 150 ms for all of them at most; they fade as one picture, since those behind would shine through |
+At unlock the first instant is the acceptance of the password or fingerprint. The lock fades out in place in
+115 ms. The bar comes in from its own edge at 60 ms. Its text, dots and icons follow
+46 ms later, as does a dock at its own edge.
 
-The scale of everything is about the middle of its display, so it moves towards the user as one picture. All is at rest after about 650 ms.
+Each window comes in from the left, right or bottom edge, starting at 54 percent of its size.
+A window near the middle comes up from the bottom. The first starts at 56 ms, the next
+55 ms later, with at most 155 ms between first and last. The bar widens from its middle.
+The wallpaper pulls back towards the bottom of the display.
+
+The scale of the wallpaper starts at 1.32. Each window has its own spring and moves with all
+its content, corners and shadow. The compositor draws them in their usual order and applies
+opacity to that result so an opaque window hides the one behind it throughout. No client has
+to draw or change size.
 
 ## Leaving
 
-The same the other way, in 320 ms and without overshoot: who leaves has decided already. The window in use goes first.
+The windows go back by the same paths in reverse order. The bar empties as it leaves and
+the wallpaper comes forward. The desktop is gone in 320 ms. The lock fades in where it stands.
 
-* The bar leaves with its clock. The large clock fades in at its place, over 220 ms from 100 ms on, or as soon as the process of the lock has drawn it.
-* **Lock by key or menu, and logout:** ends as the lock or the greeter, without the prompt, which comes with the first key as always.
-* **Restart and switching off:** leaves in the same way. Then the clock fades and the wallpaper sinks into the dark in 400 ms, so the display goes black by itself before the machine does it.
-* **After a start of the machine** the wallpaper comes up out of the dark, out of focus, with the clock.
+The large clock fades in over 220 ms starting at 100 ms. A lock by key or menu can turn
+around at any moment and takes its place and speed along with it.
 
-A motion can turn round at any moment and takes its place and speed along: a lock during an unlock, a key during a lock on idle's warning.
+Logout, restart and power off end on the same wallpaper and clock, with no prompt.
+The clock stands still and takes no input. A session that was already locked goes
+straight there. Once every lit display has presented that picture, or after 600 ms,
+the compositor asks the user's systemd to stop the graphical session for a logout,
+or logind to restart or turn off the machine. Apps keep their display while they
+finish. Nothing they do changes the picture.
+
+The compositor keeps that picture until SIGTERM, at most ten seconds. A SIGTERM
+on its own plays the way out and ends there. If logind refuses, the desktop comes
+back with its input. A session that was locked or asked to lock stays locked.
 
 ## Where it is not played
 

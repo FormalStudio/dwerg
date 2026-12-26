@@ -11,7 +11,8 @@ use dwerg_shell::{
     model::Desktop,
     notifications::{Notifications, Times},
     now_playing::NowPlaying,
-    panel::{Clock, Shown, Status, Tray},
+    panel::{Clock, Drives, Shown, Status, Tray},
+    privacy::Privacy,
     sound::Sound,
     surface::{Role, State, Surface, SurfaceEvent, SurfaceOptions, open_surface},
 };
@@ -65,16 +66,18 @@ fn keep(cx: &mut App, options: SurfaceOptions) -> anyhow::Result<Surface> {
 }
 
 fn open(cx: &mut App) -> anyhow::Result<()> {
-    let desktop = cx.new(|_| Desktop::default());
+    let (desktop, sound) = (cx.new(|_| Desktop::default()), cx.new(|_| Sound::new(|_, _| {})));
     let shown = Shown {
+        privacy: cx.new(|cx| Privacy::new(&sound, &desktop, PathBuf::new(), cx)),
         notices: cx.new(|cx| Notifications::new(desktop.clone(), Times::default(), cx)),
         desktop,
         clock: Clock::start(&Settings::default().clock, cx),
         status: cx.new(|_| Status::default()),
-        sound: cx.new(|_| Sound::new(|_, _| {})),
+        sound,
         light: cx.new(|_| Light::new(PathBuf::new(), |_, _| Box::pin(async { Ok(()) }))),
         playing: cx.new(|_| NowPlaying::default()),
         tray: cx.new(|cx| Tray::new(false, cx)),
+        drives: cx.new(|cx| Drives::new(false, cx)),
     };
     Shell::start(Settings::default(), None, shown, cx);
     for (role, name, width, height) in KEPT {

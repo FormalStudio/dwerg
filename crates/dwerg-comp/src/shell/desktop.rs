@@ -5,16 +5,18 @@ use std::time::Duration;
 use dwerg_layout::{Change, Command, Level, OutputId, View, WindowId, WorkspaceId};
 use dwerg_protocol::server::{
     dwerg_desktop_v1::{Answer, DwergDesktopV1, Error, OutputFlags, OverviewState, Request, WindowState},
+    dwerg_input_method_v1::Modifiers,
     dwerg_surface_v1::Reason,
 };
 use smithay::{
+    input::keyboard::LedState,
     reexports::wayland_server::{
         Client, DataInit, DisplayHandle, Resource, WEnum, backend::ClientId, protocol::wl_surface::WlSurface,
     },
     wayland::Dispatch2,
 };
 
-use crate::State;
+use crate::{State, protocols::Of};
 
 pub struct Object;
 
@@ -47,8 +49,10 @@ impl State {
         }
         self.send_layouts(to);
         to.awake(self.awake_for());
+        to.lock_keys(self.shell.lock_keys);
         to.locked(self.is_locked().into());
         to.done();
+        self.send_shares(to);
         self.send_question(to);
     }
 
@@ -170,6 +174,16 @@ impl State {
             } else {
                 to.active_layout(self.layout_in_use());
             }
+        }
+    }
+
+    /// The lights of the keyboard are others.
+    pub(crate) fn tell_lock_keys(&mut self, lights: LedState) {
+        let mut on = Modifiers::empty();
+        on.set(Modifiers::CapsLock, lights.caps == Some(true));
+        on.set(Modifiers::NumLock, lights.num == Some(true));
+        if std::mem::replace(&mut self.shell.lock_keys, on) != on {
+            self.shell.desktops.iter().for_each(|to| to.lock_keys(on));
         }
     }
 
@@ -321,6 +335,22 @@ impl Dispatch2<DwergDesktopV1, State> for Object {
             },
             Request::SetDirection { rtl } => state.shell.is_rtl = rtl != 0,
             Request::Answer { serial, answer } => state.answered(serial, answer.into_result().unwrap_or(Answer::Deny)),
+            Request::EndSession { how } => match how {
+                WEnum::Value(how) => state.end_session(how),
+                WEnum::Unknown(_) => object.post_error(Error::InvalidState, "not a way to end the session"),
+            },
+            Request::ChooseDisplay { serial, output } => {
+                OutputId::new(output).into_iter().for_each(|id| state.choose_to_share(serial, Of::Output(id)));
+            }
+            Request::ChooseWindow { serial, window } => {
+                WindowId::new(window).into_iter().for_each(|id| state.choose_to_share(serial, Of::Window(id)));
+            }
+            Request::ChooseArea { serial, output, x, y, width, height } => {
+                if let Some(output) = OutputId::new(output) {
+                    state.choose_area(serial, output, [x, y, width, height]);
+                }
+            }
+            Request::EndShare { share } => state.end_share(share),
             Request::ToggleSurface { name } => state.toggle_surface(&name, Reason::Request),
             _ => {}
         }
@@ -328,5 +358,6 @@ impl Dispatch2<DwergDesktopV1, State> for Object {
 
     fn destroyed(&self, state: &mut State, _: ClientId, object: &DwergDesktopV1) {
         state.shell.desktops.retain(|desktop| desktop != object);
+        state.forget_chosen();
     }
 }

@@ -1,12 +1,13 @@
 //! What a display shows of the lock: the time, and under it a hint or the prompt. Behind it is the wallpaper, which is the
 //! compositor's.
 
-use dwerg_services::clock::ClockFormat;
+use dwerg_services::clock::{ClockFormat, Moment};
 use dwerg_ui::{
+    fingerprint::Ink,
     gpui::{
-        App, AppContext, Context, Entity, FocusHandle, FontFeatures, FontWeight, InteractiveElement, IntoElement,
-        KeyDownEvent, MouseButton, ParentElement, Render, Role as Name, SharedString, StatefulInteractiveElement,
-        Styled, Window, div, prelude::FluentBuilder, px, relative, white,
+        App, AppContext, Context, Div, Entity, FocusHandle, FontFeatures, FontWeight, InteractiveElement, IntoElement,
+        KeyDownEvent, MouseButton, ParentElement, Pixels, Render, Role as Name, SharedString,
+        StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder, px, white,
     },
     style::{Style, Type},
 };
@@ -17,8 +18,22 @@ use super::{Lock, Stage};
 use crate::{look::Look, words};
 
 /// How far down the time and what is under it begin, as shares of the display.
-pub(crate) const CLOCK: f32 = 0.14;
-pub(crate) const BELOW: f32 = 0.52;
+const CLOCK: f32 = 0.14;
+const BELOW: f32 = 0.52;
+/// What the prompt takes with all of its notes. It begins higher where there is less room, so that it never moves for one.
+const PROMPT: f32 = 210.;
+/// What the time takes with its date, and what is kept free below it.
+const TIME: f32 = 192.;
+
+/// Where the time and what is under it begin. The password goes before the time where there is no room for both. `face` is how
+/// high the picture above the name is.
+pub(crate) fn places(height: Pixels, face: f32, prompts: bool, style: &Style) -> (Option<Pixels>, Pixels) {
+    let time = style.em(TIME);
+    let below = (height * BELOW).min(height - style.em(PROMPT));
+    let clock = (height * CLOCK).min(below - style.em(face) - time).max(px(0.));
+    let has_room = clock + style.em(face) + time <= below;
+    ((has_room || !prompts).then_some(clock), if prompts { below } else { below.max(clock + time) })
+}
 
 /// The lock on one display.
 pub struct Screen {
@@ -38,8 +53,7 @@ impl Screen {
 }
 
 /// The time with its date.
-pub(crate) fn clock(format: &ClockFormat, style: &Style) -> impl IntoElement + use<> {
-    let now = dwerg_services::clock::now();
+pub(crate) fn clock(format: &ClockFormat, now: &Moment, style: &Style) -> impl IntoElement + use<> {
     let line =
         |size: f32, high: f32| div().font_family(style.font()).text_size(style.em(size)).line_height(style.em(high));
     div()
@@ -50,15 +64,25 @@ pub(crate) fn clock(format: &ClockFormat, style: &Style) -> impl IntoElement + u
             line(96., 118.)
                 .font_weight(FontWeight::BOLD)
                 .font_features(FontFeatures(vec![("tnum".to_owned(), 1)].into()))
-                .child(format.text(&now)),
+                .child(format.text(now)),
         )
-        .child(line(26.66, 33.).mt(style.em(29.)).child(format.day(&now)))
+        .child(line(26.66, 33.).mt(style.em(29.)).child(format.day(now)))
 }
 
 /// What says how to begin.
 pub(crate) fn hint(style: &Style) -> impl IntoElement + use<> {
     let line = div().font_family(style.font()).text_size(style.em(14.66)).line_height(style.em(31.));
     line.font_weight(FontWeight::BOLD).child(words::LOCK_HINT)
+}
+
+/// The sign of the reader and what there is to say of it, if there is one.
+fn reader(lock: &Lock, style: &Style) -> Option<impl IntoElement + use<>> {
+    let words = lock.reading.reader.words(lock.kind?)?;
+    let ink = style.shell.text;
+    let sign = lock.sign.draw(Ink { rest: ink.opacity(0.78), full: ink }, false, style);
+    let line = style.text(div(), Type::Body).text_center().max_w(style.em(500.)).child(words);
+    let status = line.id("fingerprint").role(Name::Status);
+    Some(div().flex().flex_col().items_center().gap(style.em(4.)).child(sign).child(status))
 }
 
 /// The line that is written in.
@@ -112,11 +136,11 @@ impl Entry {
     }
 }
 
-/// What is to be known under the entry. Its place is kept, so that nothing moves when there is something.
-pub(crate) fn notes<const N: usize>(notes: [Option<SharedString>; N], style: &Style) -> impl IntoElement + use<N> {
+/// What is to be known under the entry. It begins below it and grows downwards, so that the entry never moves.
+pub(crate) fn notes<const N: usize>(notes: [Option<SharedString>; N], style: &Style) -> Div {
     let note = |text| style.text(div(), Type::Body).text_center().max_w(style.em(500.)).child(text);
     let notes: Vec<_> = notes.into_iter().flatten().map(note).collect();
-    div().flex().flex_col().items_center().h(style.em(60.)).children(notes)
+    div().flex().flex_col().items_center().children(notes)
 }
 
 fn prompt(lock: &Lock, style: &Style, caps: bool) -> impl IntoElement + use<> {
@@ -135,7 +159,7 @@ fn prompt(lock: &Lock, style: &Style, caps: bool) -> impl IntoElement + use<> {
         is_busy: lock.stage == Stage::Looks,
         icon: (Icon::Lock, "system-lock-screen-symbolic"),
     };
-    let password = lock.waits_for().map(words::lock_waits).or_else(|| lock.notes.password.clone());
+    let password = lock.waits_for().map(words::lock_waits).or_else(|| lock.note.clone());
     div()
         .flex()
         .flex_col()
@@ -143,21 +167,35 @@ fn prompt(lock: &Lock, style: &Style, caps: bool) -> impl IntoElement + use<> {
         .gap(style.em(12.))
         .child(style.text(div(), Type::Title).child(lock.user.clone()))
         .child(entry.show(style))
-        .child(notes([caps.then(|| words::CAPS_LOCK.into()), password, lock.notes.finger.clone()], style))
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .items_center()
+                .children(reader(lock, style))
+                .child(notes([caps.then(|| words::CAPS_LOCK.into()), password], style)),
+        )
 }
 
 impl Render for Screen {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let style = Look::of(cx).overview.on(window);
         let lock = self.lock.read(cx);
+        let (above, below) = places(window.viewport_size().height, 0., lock.prompt, &style);
+        let at = |top| div().absolute().top(top).left_0().w_full().flex().justify_center();
+        let now = lock.picture.unwrap_or_else(dwerg_services::clock::now);
+        let clock = above.map(|above| at(above).child(clock(&lock.format, &now, &style)));
+        if lock.picture.is_some() {
+            return div().relative().size_full().text_color(white()).children(clock).into_any_element();
+        }
         let layout = style.text(div(), Type::Title).absolute().top(style.em(7.)).right(style.em(16.));
         let inside = if lock.prompt {
             prompt(lock, &style, window.capslock().on).into_any_element()
+        } else if let Some(reader) = reader(lock, &style) {
+            reader.into_any_element()
         } else {
             hint(&style).into_any_element()
         };
-        let at = |top| div().absolute().top(relative(top)).left_0().w_full().flex().justify_center();
-        let clock = clock(&lock.format, &style);
         let pressed = |screen: &mut Self, cx: &mut Context<Self>| screen.lock.update(cx, Lock::touched);
         div()
             .id("lock")
@@ -173,7 +211,8 @@ impl Render for Screen {
             .relative()
             .text_color(white())
             .child(layout.child(lock.layout.clone()))
-            .child(at(CLOCK).child(clock))
-            .child(at(BELOW).child(inside))
+            .children(clock)
+            .child(at(below).child(inside))
+            .into_any_element()
     }
 }

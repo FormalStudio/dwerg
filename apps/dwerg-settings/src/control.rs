@@ -1,0 +1,499 @@
+//! The control of a setting, chosen by what its record says can be written.
+
+use dwerg_settings::{Kind, PICTURES, Record};
+use nd::prelude::*;
+use toml::Value;
+
+use crate::appearance::is_wallpaper;
+
+/// What a name in the file, or a number in it, means to a person.
+#[derive(Clone, Debug, PartialEq)]
+struct Entry {
+    /// Without one the key goes from the file.
+    value: Option<Value>,
+    label: String,
+}
+
+impl Entry {
+    fn new(value: impl Into<Value>, label: impl Into<String>) -> Self {
+        Self { value: Some(value.into()), label: label.into() }
+    }
+}
+
+/// How a setting is shown.
+#[derive(Debug)]
+enum Shape<'a> {
+    Switch,
+    /// A number that is on or off to most people: 0, or its default.
+    OnOrOff,
+    /// One of these, or a value of one of these kinds.
+    Choose(Vec<Entry>, Vec<&'a Kind>),
+    One(&'a Kind),
+}
+
+/// Takes what the user chose, or an error about what they wrote.
+pub type Set = std::rc::Rc<dyn Fn(Result<Option<Value>, String>, &mut App)>;
+
+/// What there is to say of one setting now.
+pub struct Now<'a> {
+    pub record: &'a Record,
+    /// What the control is called for who does not see where it stands.
+    pub name: String,
+    pub key: &'a str,
+    pub value: Option<&'a Value>,
+    pub disabled: bool,
+}
+
+const AUTOMATIC: &str = "Automatic";
+/// How many seconds are offered for something that happens after a time.
+const TIMES: [i64; 14] = [30, 60, 120, 180, 300, 600, 900, 1200, 1800, 2700, 3600, 5400, 7200, 14_400];
+
+fn shape(record: &Record) -> Shape<'_> {
+    let more = &record.about.more;
+    let kinds = match &record.form.kind {
+        Kind::Either(kinds) => kinds.iter().collect(),
+        kind => vec![kind],
+    };
+    let has_default = record.default.is_some();
+    match kinds[..] {
+        [Kind::Switch] if has_default => return Shape::Switch,
+        [Kind::Whole] if has_default && more.zero == "Off" => return Shape::OnOrOff,
+        // Nothing in the field is nothing in the file.
+        [Kind::Text] => return Shape::One(kinds[0]),
+        _ => {}
+    }
+    let mut entries = Vec::new();
+    let mut others = Vec::new();
+    if !has_default {
+        entries.push(Entry { value: None, label: nothing(record).into() });
+    }
+    for kind in kinds {
+        match kind {
+            Kind::Switch => entries.extend([Entry::new(true, "On"), Entry::new(false, "Off")]),
+            Kind::Choice(choices) => {
+                entries.extend(choices.iter().map(|choice| Entry::new(choice.value, choice.label)));
+            }
+            Kind::Whole if more.unit == "s" => {
+                let (least, most) = more.range.unwrap_or((0., f64::MAX));
+                let fits = |time: &i64| (least..=most).contains(&(*time as f64));
+                entries.extend((!more.zero.is_empty()).then(|| Entry::new(0, more.zero)));
+                entries.extend(TIMES.into_iter().filter(fits).map(|time| Entry::new(time, duration(time))));
+            }
+            kind => others.push(kind),
+        }
+    }
+    match others[..] {
+        [kind] if entries.is_empty() => Shape::One(kind),
+        _ => Shape::Choose(entries, others),
+    }
+}
+
+/// The control. Its id is the key.
+pub fn control(now: &Now<'_>, file: &std::path::Path, set: &Set) -> AnyElement {
+    match shape(now.record) {
+        Shape::Switch => toggle(now, now.value == Some(&Value::Boolean(true)), Value::Boolean, set),
+        Shape::OnOrOff => {
+            let on = now.record.default.clone().unwrap_or(Value::Integer(1));
+            toggle(now, now.value != Some(&Value::Integer(0)), move |is| if is { on.clone() } else { 0.into() }, set)
+        }
+        Shape::One(kind) => one(now, kind, now.key.to_owned(), file, set),
+        Shape::Choose(entries, others) => choose(now, entries, &others, file, set),
+    }
+}
+
+/// What a press on the row does, for a control that is on or off.
+pub fn press(now: &Now<'_>, set: &Set) -> Option<impl Fn(&mut App) + use<>> {
+    let to = match shape(now.record) {
+        Shape::Switch => Value::Boolean(now.value != Some(&Value::Boolean(true))),
+        Shape::OnOrOff if now.value == Some(&Value::Integer(0)) => {
+            now.record.default.clone().unwrap_or(Value::Integer(1))
+        }
+        Shape::OnOrOff => Value::Integer(0),
+        _ => return None,
+    };
+    let set = set.clone();
+    (!now.disabled).then_some(move |cx: &mut App| set(Ok(Some(to.clone())), cx))
+}
+
+fn toggle(now: &Now<'_>, on: bool, value: impl Fn(bool) -> Value + 'static, set: &Set) -> AnyElement {
+    let set = set.clone();
+    switch(now.key.to_owned())
+        .label(now.name.clone())
+        .checked(on)
+        .disabled(now.disabled)
+        .on_toggle(move |to: &Toggled, _, cx| set(Ok(Some(value(to.checked))), cx))
+        .into_any_element()
+}
+
+fn choose(now: &Now<'_>, mut entries: Vec<Entry>, others: &[&Kind], file: &std::path::Path, set: &Set) -> AnyElement {
+    let other = now.value.and_then(|value| others.iter().position(|kind| is_of(kind, value)));
+    let is_now = |entry: &Entry| entry.value.as_ref() == now.value;
+    if other.is_none() && !entries.iter().any(is_now) {
+        // A number of seconds that is not among those that are offered.
+        let label = said(now.record, now.value);
+        let number = |value: Option<&Value>| value.and_then(Value::as_integer);
+        let place = entries.iter().position(|entry| number(entry.value.as_ref()) > number(now.value));
+        entries.insert(place.unwrap_or(entries.len()), Entry { value: now.value.cloned(), label });
+    }
+    let first = entries.len();
+    let selected = other.map(|at| first + at).or_else(|| entries.iter().position(is_now)).unwrap_or(0);
+    let labels: Vec<_> =
+        entries.iter().map(|entry| entry.label.clone()).chain(others.iter().map(|kind| name(kind))).collect();
+    let starts: Vec<_> = others.iter().map(|kind| start(kind, now.record)).collect();
+    let (to, title) = (set.clone(), now.record.about.label);
+    let list =
+        select(now.key.to_owned(), labels).selected(selected).label(now.name.clone()).disabled(now.disabled).on_change(
+            move |to_: &SelectChanged, window, cx| match entries.get(to_.index) {
+                Some(entry) => to(Ok(entry.value.clone()), cx),
+                None => match starts.get(to_.index - entries.len()) {
+                    Some(Some(value)) => to(Ok(Some(value.clone())), cx),
+                    Some(None) => pick(title, window, cx, to.clone()),
+                    None => {}
+                },
+            },
+        );
+    match other {
+        Some(at) => h_flex()
+            .gap_2()
+            .items_center()
+            .child(list)
+            .child(one(now, others[at], format!("{}-own", now.key), file, set))
+            .into_any_element(),
+        None => list.into_any_element(),
+    }
+}
+
+/// The control of a value that is not one of a few.
+fn one(now: &Now<'_>, kind: &Kind, id: String, file: &std::path::Path, set: &Set) -> AnyElement {
+    let (title, label) = (now.record.about.label, now.name.clone());
+    let (more, disabled) = (&now.record.about.more, now.disabled);
+    let set = set.clone();
+    let number = now.value.and_then(|value| value.as_float().or_else(|| Some(value.as_integer()? as f64)));
+    match (kind, more.range) {
+        (Kind::Number, Some((least, most))) if now.record.key != "fonts.scale" => {
+            let step = step(least, most);
+            let number = number.unwrap_or(least);
+            let control = slider(id, number as f32)
+                .range(least as f32..=most as f32)
+                .label(label)
+                .disabled(disabled)
+                .w(px(180.))
+                .on_change(move |to: &SliderChanged, _, cx| {
+                    set(Ok(Some(Value::Float(round(f64::from(to.value), step).clamp(least, most)))), cx);
+                });
+            let said = text(said(now.record, now.value)).text_color_secondary();
+            h_flex().gap_3().items_center().child(said).child(control).into_any_element()
+        }
+        (Kind::Number | Kind::Whole, range) => {
+            let is_whole = matches!(kind, Kind::Whole);
+            let (least, most) = range.unwrap_or((0., f64::from(u32::MAX)));
+            // Percent of a number that is a share.
+            let times = if is_share(now.record) { 100. } else { 1. };
+            let control = stepper(id, number.unwrap_or(least) * times)
+                .range(least * times..=most * times)
+                .step(if more.unit == "ms" {
+                    50.
+                } else if times > 1. {
+                    5.
+                } else {
+                    1.
+                })
+                .with_field(if is_whole || times > 1. { 0 } else { 2 })
+                .label(label)
+                .disabled(disabled)
+                .on_change(move |to: &StepperChanged, _, cx| {
+                    let value =
+                        if is_whole { Value::Integer(to.value.round() as i64) } else { Value::Float(to.value / times) };
+                    set(Ok(Some(value)), cx);
+                });
+            h_flex()
+                .gap_2()
+                .items_center()
+                .child(control)
+                .child(text(if times > 1. { "%" } else { more.unit }).text_color_secondary())
+                .into_any_element()
+        }
+        (Kind::Colour, _) => color_well(id, now.value.and_then(Value::as_str).and_then(colour).unwrap_or_default())
+            .label(label)
+            .disabled(disabled)
+            .on_change(move |to: &ColorChanged, _, cx| set(Ok(Some(hex(to.color).into())), cx))
+            .into_any_element(),
+        (Kind::File, _) => {
+            let path = now.value.and_then(Value::as_str).unwrap_or_default();
+            let name = path.rsplit('/').next().unwrap_or(path).to_owned();
+            button(id, if name.is_empty() { "Choose…".into() } else { name })
+                .tooltip(path.to_owned())
+                .disabled(disabled)
+                .on_click(move |_: &ClickEvent, window, cx| pick(title, window, cx, set.clone()))
+                .into_any_element()
+        }
+        (kind, _) => match written(kind, now.value) {
+            Some(was) => {
+                let (kind, before) = (kind.clone(), was.clone());
+                text_field(id)
+                    .text(was)
+                    .label(label)
+                    .placeholder(if now.record.default.is_none() { AUTOMATIC } else { "" })
+                    .disabled(disabled)
+                    .w(px(220.))
+                    .on_end_editing(move |to: &TextEditingEnded, _, cx| {
+                        if *to.text != *before {
+                            set(read(&kind, &to.text), cx);
+                        }
+                    })
+                    .into_any_element()
+            }
+            None => {
+                let file = file.to_owned();
+                button(id, "Edit in File…")
+                    .disabled(disabled)
+                    .on_click(move |_: &ClickEvent, _, _| open(&file))
+                    .into_any_element()
+            }
+        },
+    }
+}
+
+/// Opens the file in the user's editor. It is made when nothing was changed yet.
+pub fn open(file: &std::path::Path) {
+    let (file, makes) = (file.to_owned(), file.to_owned());
+    nd::system::spawn(async move { dwerg_settings::make(&makes) }, move |made, _| {
+        if let Err(error) = made {
+            tracing::error!("{} is not made: {error}", file.display());
+        } else if let Err(error) = nd::system::open_path(&file) {
+            tracing::error!("{} is not opened: {error}", file.display());
+        }
+    });
+}
+
+fn pick(title: &'static str, window: &mut Window, cx: &mut App, set: Set) {
+    window.open_dialog(cx, OpenDialog::file().prompt(title).extensions(PICTURES), move |paths, cx| {
+        if let Some(path) = paths.and_then(|paths| paths.into_iter().next()) {
+            let path = path.into_os_string().into_string().map_err(|_| "the path is no text in UTF-8".to_owned());
+            set(path.map(|path| Some(path.into())), cx);
+        }
+    });
+}
+
+/// Whether a value is of a kind, for those that can be beside others.
+fn is_of(kind: &Kind, value: &Value) -> bool {
+    match (kind, value) {
+        (Kind::Whole, Value::Integer(_)) | (Kind::Number, Value::Integer(_) | Value::Float(_)) => true,
+        (Kind::Colour, Value::String(text)) => text.starts_with('#'),
+        (Kind::Times, Value::String(text)) => text.contains(':'),
+        (Kind::File, Value::String(text)) => !text.starts_with('#'),
+        (Kind::List(_), Value::Array(_)) => true,
+        (Kind::Text | Kind::Size | Kind::Shortcut, Value::String(_)) => true,
+        _ => false,
+    }
+}
+
+/// What a kind is called beside the choices.
+fn name(kind: &Kind) -> String {
+    match kind {
+        Kind::Colour => "Solid Color",
+        Kind::File => "Picture",
+        _ => "Custom",
+    }
+    .into()
+}
+
+/// What a value of a kind is before the user has said more. Nothing for a file, which has to be picked.
+fn start(kind: &Kind, record: &Record) -> Option<Value> {
+    let (least, most) = record.about.more.range.unwrap_or((1., 1.));
+    Some(match kind {
+        Kind::File => return None,
+        Kind::Whole if least > 0. => (least as i64).into(),
+        Kind::Whole => ((most / 20.) as i64).into(),
+        Kind::Number => ((least + most) / 2.).into(),
+        Kind::Colour => "#3584e4".into(),
+        Kind::Times => "20:00-06:00".into(),
+        Kind::List(form) => match &form.kind {
+            Kind::Choice(choices) => Value::Array(choices.iter().take(1).map(|choice| choice.value.into()).collect()),
+            _ => Value::Array(Vec::new()),
+        },
+        _ => "".into(),
+    })
+}
+
+/// A value as a line that [`read`] takes. Nothing for what does not fit in one.
+fn written(kind: &Kind, value: Option<&Value>) -> Option<String> {
+    let plain = |value: &Value| match value {
+        Value::String(text) => Some(text.clone()),
+        Value::Integer(number) => Some(number.to_string()),
+        Value::Float(number) => Some(number.to_string()),
+        _ => None,
+    };
+    match (kind, value) {
+        (Kind::Table(_) | Kind::Map(_), _) => None,
+        (Kind::List(form), _) if matches!(form.kind, Kind::Table(_) | Kind::Map(_) | Kind::List(_)) => None,
+        (Kind::List(_), Some(Value::Array(values))) => {
+            let values: Vec<_> = values.iter().map(plain).collect::<Option<_>>()?;
+            values.iter().all(|value| !value.contains(',')).then(|| values.join(", "))
+        }
+        (Kind::Place, Some(_)) => None,
+        (_, None) => Some(String::new()),
+        (_, Some(value)) => plain(value),
+    }
+}
+
+/// The value that a line stands for. Whether it fits is for the settings to say.
+fn read(kind: &Kind, line: &str) -> Result<Option<Value>, String> {
+    let line = line.trim();
+    let Kind::List(form) = kind else { return Ok(Some(line).filter(|line| !line.is_empty()).map(Value::from)) };
+    let one = |part: &str| match form.kind {
+        Kind::Number => part.parse().map(Value::Float).map_err(|_| format!("“{part}” is no number")),
+        Kind::Whole => part.parse().map(Value::Integer).map_err(|_| format!("“{part}” is no whole number")),
+        _ => Ok(part.into()),
+    };
+    let parts = line.split(',').map(str::trim).filter(|part| !part.is_empty());
+    parts.map(one).collect::<Result<Vec<_>, _>>().map(|values| Some(Value::Array(values)))
+}
+
+/// Whether a number is a part of a whole, which is said in percent.
+fn is_share(record: &Record) -> bool {
+    matches!(&*record.key, "appearance.blur" | "fonts.scale" | "tiling.column-width")
+}
+
+/// What it is when nothing is set.
+fn nothing(record: &Record) -> &'static str {
+    match &*record.key {
+        "appearance.wallpaper" => "Default Wallpaper",
+        "appearance.wallpaper-dark" => "Same as Wallpaper",
+        "appearance.cursor" => "System Default",
+        _ => AUTOMATIC,
+    }
+}
+
+/// A value in words, as the control says it.
+pub fn said(record: &Record, value: Option<&Value>) -> String {
+    let more = &record.about.more;
+    let Some(value) = value else { return nothing(record).into() };
+    if let Shape::Choose(entries, _) = shape(record)
+        && let Some(entry) = entries.into_iter().find(|entry| entry.value.as_ref() == Some(value))
+    {
+        return entry.label;
+    }
+    let with_unit = |number: String| match more.unit {
+        "" => number,
+        "%" => format!("{number}%"),
+        unit => format!("{number} {unit}"),
+    };
+    match value {
+        Value::Boolean(is) => if *is { "On" } else { "Off" }.into(),
+        Value::Integer(0) if !more.zero.is_empty() => more.zero.into(),
+        Value::Integer(seconds) if more.unit == "s" => duration(*seconds),
+        Value::Integer(number) => with_unit(number.to_string()),
+        Value::Float(number) if is_share(record) => format!("{}%", (number * 100.).round()),
+        Value::Float(number) => with_unit(((number * 100.).round() / 100.).to_string()),
+        Value::Array(values) if values.is_empty() => "None".into(),
+        Value::Array(values) if values.iter().any(Value::is_table) => match values.len() {
+            1 => "1 Entry".into(),
+            many => format!("{many} Entries"),
+        },
+        Value::Array(values) => values.iter().map(|value| said(record, Some(value))).collect::<Vec<_>>().join(", "),
+        Value::Table(table) if table.is_empty() => "None".into(),
+        Value::Table(table) => format!("{} Entries", table.len()),
+        Value::String(text) if is_wallpaper(&record.key) => match text.starts_with('#') {
+            true => "Solid Color".into(),
+            false => text.rsplit('/').next().unwrap_or(text).into(),
+        },
+        Value::String(text) => text.clone(),
+        other => other.to_string(),
+    }
+}
+
+fn duration(seconds: i64) -> String {
+    let of = |number: i64, one: &str| if number == 1 { format!("1 {one}") } else { format!("{number} {one}s") };
+    let (hours, minutes, rest) = (seconds / 3600, seconds / 60 % 60, seconds % 60);
+    let parts = [(hours, "hour"), (minutes, "minute"), (rest, "second")];
+    let parts: Vec<_> =
+        parts.into_iter().filter(|(number, _)| *number > 0).map(|(number, one)| of(number, one)).collect();
+    if parts.is_empty() { of(0, "second") } else { parts.join(" ") }
+}
+
+/// A step that is a round number, with about a hundred of them or fewer on the way.
+fn step(least: f64, most: f64) -> f64 {
+    match most - least {
+        ..=5. => 0.05,
+        ..=10. => 0.1,
+        _ => 1.,
+    }
+}
+
+/// To a whole number of steps, without the ends that a small number has in binary.
+fn round(number: f64, step: f64) -> f64 {
+    let steps = (1. / step).round();
+    (number * steps).round() / steps
+}
+
+/// A colour as the file has it.
+pub fn colour(text: &str) -> Option<Hsla> {
+    let [r, g, b, a] = dwerg_settings::Colour::try_from(text.to_owned()).ok()?.rgba();
+    Some(rgba(u32::from_be_bytes([r, g, b, a])).into())
+}
+
+/// The other way round.
+pub fn hex(colour: Hsla) -> String {
+    let Rgba { r, g, b, a } = colour.into();
+    let [r, g, b, a] = [r, g, b, a].map(|part| (part * 255.).round() as u8);
+    if a == 255 { format!("#{r:02x}{g:02x}{b:02x}") } else { format!("#{r:02x}{g:02x}{b:02x}{a:02x}") }
+}
+
+/// Text in the weaker of the theme's two colours.
+trait Secondary {
+    fn text_color_secondary(self) -> AnyElement;
+}
+
+impl Secondary for Text {
+    fn text_color_secondary(self) -> AnyElement {
+        deferred(move |_, cx| self.text_color(cx.theme().text.secondary).into_any_element()).into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn record(key: &str) -> &'static Record {
+        dwerg_settings::records().iter().find(|record| record.key == key).unwrap()
+    }
+
+    #[test]
+    fn numbers_are_round_and_said_with_what_they_count() {
+        assert_eq!(round(0.350_000_01, 0.05), 0.35);
+        assert_eq!(round(0.1 + 0.2, 0.05), 0.3);
+        assert_eq!(duration(5400), "1 hour 30 minutes");
+        for (key, value, wanted) in [
+            ("power.screen-off", Value::Integer(0), "Never"),
+            ("power.screen-off", Value::Integer(301), "5 minutes 1 second"),
+            ("lock.delay", Value::Integer(0), "At Once"),
+            ("tiling.gap", Value::Float(8.), "8 px"),
+            ("appearance.blur", Value::Float(0.35), "35%"),
+            ("fonts.scale", Value::Float(1.), "100%"),
+            ("sound.maximum", Value::Integer(150), "150%"),
+            ("windows.buttons", Value::from("close"), "Close"),
+        ] {
+            assert_eq!(said(record(key), Some(&value)), wanted, "{key}");
+        }
+        assert_eq!(said(record("dock.icon-size"), None), "Automatic");
+    }
+
+    #[test]
+    fn a_line_is_read_as_it_is_written() {
+        for (key, line) in [("tiling.widths", "0.25, 0.5"), ("keys.close", "Super+q, Alt+F4"), ("bar.center", "")] {
+            let kind = &record(key).form.kind;
+            let value = read(kind, line).unwrap();
+            assert_eq!(written(kind, value.as_ref()).as_deref(), Some(line));
+        }
+        assert_eq!(read(&record("tiling.widths").form.kind, "0.5, half").unwrap_err(), "“half” is no number");
+        assert_eq!(read(&record("appearance.cursor").form.kind, " ").unwrap(), None);
+    }
+
+    #[test]
+    fn a_colour_is_the_same_after_its_way_through_the_well() {
+        for text in ["#3584e4", "#24242980", "#ffffff", "#010203"] {
+            assert_eq!(hex(colour(text).unwrap()), text);
+        }
+    }
+}

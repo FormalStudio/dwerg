@@ -42,7 +42,10 @@ use smithay::{
     },
 };
 
-use super::across::{self, Copying};
+use super::{
+    across::{self, Copying},
+    ways::{All, Buffers, Ways},
+};
 use crate::State;
 
 /// From this many bytes on. Less is done sooner than a thread is woken.
@@ -143,11 +146,13 @@ pub(super) fn few(pieces: Vec<Piece>) -> Vec<Piece> {
 
 pub(super) enum Order {
     /// To work on a GPU as well, with this context.
-    Open(DeviceId, EGLContext),
+    Open(DeviceId, EGLContext, Option<Buffers>),
     /// To let go of it, for it is closed.
     Close(DeviceId),
     Read(Job),
     Copy(Copying),
+    /// To let go of what clients have let go of, which it does after each order.
+    Rest,
     /// Textures were let go of, which their context has to do on its own thread.
     Clean,
 }
@@ -220,8 +225,8 @@ impl Queue {
     }
 
     /// Before all else, which may need it.
-    fn open(&self, device: DeviceId, context: EGLContext) {
-        self.state().orders.push_front(Order::Open(device, context));
+    fn open(&self, device: DeviceId, context: EGLContext, buffers: Option<Buffers>) {
+        self.state().orders.push_front(Order::Open(device, context, buffers));
         self.more.notify_all();
     }
 
@@ -303,6 +308,8 @@ pub(crate) struct Uploads {
     hung: BTreeMap<u32, Hangs>,
     /// What it is to take to other GPUs once the buffer can be read, by the number of the commit.
     pub(super) later: HashMap<u64, Copying>,
+    /// What the threads have found of the ways between the GPUs.
+    pub(super) found: All,
     /// There can be none, so everything is done on the main thread.
     failed: bool,
     /// The thread ends in the middle of its next picture.
@@ -548,7 +555,8 @@ impl State {
         let context = EGLContext::new_shared(main.display(), main);
         let context =
             context.inspect_err(|error| tracing::warn!(%error, ?device, "the main thread reads all pictures"));
-        let lent = context.map(|context| thread.open(device, context)).is_ok();
+        let buffers = self.backend.buffers(device);
+        let lent = context.map(|context| thread.open(device, context, buffers)).is_ok();
         self.surfaces.uploads.contexts.insert(device, lent);
         lent
     }
@@ -617,43 +625,53 @@ impl State {
         };
         self.handle.insert_source(done, ready).map_err(|error| error.to_string())?;
         let queue = self.surfaces.uploads.thread.clone().ok_or("nothing to do")?;
+        let found = self.surfaces.uploads.found.clone();
         let thread = std::thread::Builder::new().name("upload".into());
         let (ends, end) = mpsc::channel::<()>();
         let thread = thread.spawn(move || {
             let _ends = ends;
-            read_all(&Worker { queue, thread: own }, &tell);
+            read_all(&Worker { queue, thread: own }, &tell, found);
         });
         self.surfaces.uploads.end = Some((thread.map_err(|error| error.to_string())?, end));
         Ok(())
     }
 }
 
-fn read_all(worker: &Worker, tell: &Sender<Told>) {
-    let mut renderers = BTreeMap::new();
+fn read_all(worker: &Worker, tell: &Sender<Told>, found: All) {
+    let (mut renderers, mut ways) = (BTreeMap::new(), Ways::new(found));
     while let Some(order) = worker.queue.next(worker.thread) {
         let told = match order {
-            Order::Open(device, context) => {
+            Order::Open(device, context, buffers) => {
                 worker.reach(device, false);
                 // SAFETY: the context was made for this thread and moved into it, so it is current on no other one.
                 match unsafe { GlesRenderer::new(context) } {
-                    Ok(gles) => _ = renderers.insert(device, gles),
+                    Ok(gles) => {
+                        renderers.insert(device, gles);
+                        ways.open(device, buffers);
+                    }
                     Err(error) => tracing::warn!(%error, ?device, "the main thread reads all pictures"),
                 }
                 None
             }
             Order::Close(device) => {
                 worker.reach(device, false);
+                ways.close(device);
                 renderers.remove(&device);
                 None
             }
             Order::Read(job) => Some(job.run(&mut renderers, worker)),
             Order::Copy(copying) => {
                 let number = copying.number();
-                copying.run(&mut renderers, worker);
+                copying.run(&mut renderers, worker, &mut ways);
                 Some(Told { number, short: false })
             }
-            Order::Clean => None,
+            Order::Rest => None,
+            Order::Clean => {
+                ways.clean();
+                None
+            }
         };
+        ways.rest();
         // The main thread looks whether anybody else has a texture, so nothing of the job is here any more.
         if told.is_some_and(|told| tell.send(told).is_err()) {
             return;

@@ -77,6 +77,8 @@ pub struct Seats {
     seat: Seat<State>,
     /// On the desktop.
     pointer: Point,
+    /// Where it was when the button went down that a surface has it by.
+    pressed_at: Point,
     /// The surface that was under the pointer last and the point in it, or that there was none, so that a frame in which
     /// nothing moved below it is not a movement. None when the pointer itself moved.
     sent: Option<Option<(WlSurface, Point)>>,
@@ -128,6 +130,7 @@ impl Seats {
             _text_input: text_input::Manager::new(display, &seat),
             seat,
             pointer: Point::default(),
+            pressed_at: Point::default(),
             sent: None,
             moved_below: false,
             pressed_buttons: BTreeSet::new(),
@@ -202,15 +205,22 @@ impl State {
         let origin = self.outputs.rect(output)?;
         let surfaces = self.surfaces.by_node();
         let takes = |node, point| {
-            let Some((root, shown)) = surfaces.get(&node) else { return self.framed_at(node, point).is_some() };
+            let Some((root, shown)) = surfaces.get(&node) else {
+                return self.framed_at(node, point).is_some_and(|below| match below {
+                    Below::Border(window, _) | Below::Bar(window, _) => !self.is_towed(window),
+                    Below::Surface(..) => true,
+                });
+            };
             let base = self.xdg.base(root);
             // One that is minimized is still seen on its way.
-            let is_there = self.xdg.window(&base).is_none_or(|id| self.desktop.layout().is_shown(id));
+            let is_there =
+                self.xdg.window(&base).is_none_or(|id| self.desktop.layout().is_shown(id) && !self.is_towed(id));
             takes_input(&shown.surface, shown.at(point))
                 && is_there
                 && self.modal_lets(&base)
                 && !self.shell_ignores_pointer(&base)
                 && !self.is_cursor(root)
+                && !self.is_icon(root)
         };
         let (now, at) = (self.now(), Point::new(at.x - origin.x, at.y - origin.y));
         // What is drawn is what takes input.
@@ -293,17 +303,28 @@ impl State {
         self.seats.moved_below = true;
     }
 
-    /// Whether a key, a button or a finger is down beside this key.
+    /// Whether this hand has something that it can take through the overview. A window stays on the desktop.
+    fn carries(&self, holder: Holder) -> bool {
+        self.holds(holder) && !self.holds_window(holder)
+    }
+
+    /// Whether a key, a button or a finger is down beside this key. The one that carries something has no part in it.
     pub(crate) fn holds_beside(&self, key: u32) -> bool {
         let seats = &self.seats;
         let keys = seats.keyboard_handle().map(|keyboard| keyboard.pressed_keys()).unwrap_or_default();
-        keys.iter().any(|other| other.raw() != key + XKB_KEYS) || self.has_hand_down() || self.drags()
+        let buttons = seats.pressed_buttons.iter().chain(&seats.swallowed_buttons);
+        let fingers = seats.fingers.keys().chain(&seats.swallowed_fingers);
+        keys.iter().any(|other| other.raw() != key + XKB_KEYS)
+            || buttons.copied().any(|button| !self.carries(Holder::Button(button)))
+            || fingers.copied().any(|finger| !self.carries(Holder::Finger(slot(finger))))
+            || seats.tablets.are_pressed() && (!self.pointer_holds() || self.pointer_has_window())
     }
 
     /// Whether a button is down that nothing is carried with.
     pub(crate) fn has_button_down(&self) -> bool {
         let seats = &self.seats;
-        !(seats.pressed_buttons.is_empty() && seats.swallowed_buttons.is_empty()) && !self.pointer_holds()
+        let is_down = !(seats.pressed_buttons.is_empty() && seats.swallowed_buttons.is_empty());
+        is_down && (!self.pointer_holds() || self.pointer_has_window())
     }
 
     /// Whether any button, finger or pen is down.
@@ -341,7 +362,6 @@ impl State {
         if !std::mem::take(&mut self.seats.moved_below) {
             return;
         }
-        self.look_below_drag();
         let Some(pointer) = self.seats.pointer_handle() else { return };
         let held = self.held_pointer();
         let at = self.seats.pointer;
@@ -375,21 +395,19 @@ impl State {
             self.set_cursor(CursorImageStatus::Named(shape(sides)));
         }
         self.look_at_hold(under.as_ref().map(|(surface, inside)| (surface, *inside)));
+        // After the pointer has left the surface that it was taken from.
+        self.look_below_drag();
     }
 
     fn send_motion(&mut self, pointer: &PointerHandle<Self>, at: Point, under: Option<(WlSurface, Point)>) {
-        // Smithay subtracts the second value from the pointer's place, which has to give the point in the surface.
-        let focus = under.map(|(surface, inside)| (surface, (at.x - inside.x, at.y - inside.y).into()));
-        let event = MotionEvent {
-            location: (at.x, at.y).into(),
-            serial: SERIAL_COUNTER.next_serial(),
-            time: self.input_time(),
-        };
+        let grabbed = pointer.grab_start_data().and_then(|start| start.focus).map(|(surface, _)| surface);
+        let (location, focus) = self.hand_for(at, under, grabbed.as_ref());
+        let event = MotionEvent { location, serial: SERIAL_COUNTER.next_serial(), time: self.input_time() };
         self.send_place(pointer, focus, event);
     }
 
     /// The window whose preview in the overview a surface is, or the label of that.
-    fn preview_of(&self, surface: &WlSurface, point: Point) -> Option<WindowId> {
+    pub(crate) fn preview_of(&self, surface: &WlSurface, point: Point) -> Option<WindowId> {
         if self.desktop.view() == View::Desktop {
             return None;
         }
@@ -502,6 +520,9 @@ impl State {
             button,
             state: if pressed { ButtonState::Pressed } else { ButtonState::Released },
         };
+        if pressed && !pointer.is_grabbed() {
+            self.seats.pressed_at = self.pointer();
+        }
         pointer.button(self, &event);
         pointer.frame(self);
         if pressed {
@@ -720,6 +741,10 @@ impl SeatHandler for State {
             && !self.is_locks(surface)
         {
             return;
+        }
+        if let CursorImageStatus::Surface(surface) = &image {
+            // Xwayland has one for as long as it runs.
+            self.scale_of_x11(surface);
         }
         self.set_cursor(image);
     }

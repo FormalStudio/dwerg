@@ -19,6 +19,7 @@ use crate::{
     Presented,
     latch::Kind,
     output::{Identity, NotTried},
+    surface::Buffers,
 };
 
 /// Why a backend cannot go on.
@@ -283,6 +284,11 @@ pub trait Backend: std::any::Any {
     /// What clients' sync points are waited for on: the GPU of the first of [`devices`](Self::devices). Without one clients
     /// are offered no explicit sync.
     fn sync_device(&self) -> Option<DrmDeviceFd> {
+        None
+    }
+
+    /// What makes buffers on a device that another one can read, for the thread that copies between them.
+    fn buffers(&self, _device: DeviceId) -> Option<Buffers> {
         None
     }
 

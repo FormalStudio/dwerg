@@ -17,6 +17,7 @@ use dwerg_protocol::client::{
     dwerg_surface_v1::{self, DwergSurfaceV1},
 };
 use dwerg_protocol::hotkey::client::{xx_hotkey_manager_v1::XxHotkeyManagerV1, xx_hotkey_v1::XxHotkeyV1};
+use dwerg_protocol::share::client::{dwerg_share_manager_v1::DwergShareManagerV1, dwerg_share_v1::DwergShareV1};
 use rustix::fs::MemfdFlags;
 use wayland_client::{
     Connection, Dispatch, DispatchError, EventQueue, Proxy, QueueHandle,
@@ -139,6 +140,9 @@ use wayland_protocols::{
             xdg_surface::{self, XdgSurface},
             xdg_toplevel::XdgToplevel,
             xdg_wm_base::{self, XdgWmBase},
+        },
+        toplevel_drag::v1::client::{
+            xdg_toplevel_drag_manager_v1::XdgToplevelDragManagerV1, xdg_toplevel_drag_v1::XdgToplevelDragV1,
         },
         xdg_output::zv1::client::{zxdg_output_manager_v1::ZxdgOutputManagerV1, zxdg_output_v1::ZxdgOutputV1},
     },
@@ -742,6 +746,8 @@ use wayland_protocols::wp::primary_selection::zv1::client::{
 };
 
 keep! {
+    DwergShareManagerV1,
+    DwergShareV1,
     ExtBackgroundEffectManagerV1,
     ExtBackgroundEffectSurfaceV1,
     ExtForeignToplevelImageCaptureSourceManagerV1,
@@ -796,6 +802,8 @@ keep! {
     XdgPopup,
     XdgPositioner,
     XdgToplevel,
+    XdgToplevelDragManagerV1,
+    XdgToplevelDragV1,
     ZwpTabletManagerV2,
     ZwpTabletToolV2 [zwp_tablet_tool_v2::Event::ProximityIn, zwp_tablet_tool_v2::Event::Down],
     ZwpTabletV2,

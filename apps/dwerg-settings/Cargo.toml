@@ -1,0 +1,38 @@
+[package]
+# The library with the settings has the name of the folder.
+name = "dwerg-settings-app"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "dwerg-settings"
+path = "src/main.rs"
+
+[dependencies]
+async-channel.workspace = true
+async-io.workspace = true
+dwerg-settings.workspace = true
+fontdb.workspace = true
+image.workspace = true
+nd = { workspace = true, features = ["runtime"] }
+serde.workspace = true
+toml.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+wayland-client.workspace = true
+wayland-protocols-wlr = { workspace = true, features = ["client"] }
+xcursor.workspace = true
+zbus.workspace = true
+
+[build-dependencies]
+nd = { workspace = true, features = ["build"] }
+
+[dev-dependencies]
+nd = { workspace = true, features = ["test"] }
+tempfile.workspace = true
+
+[lints]
+workspace = true

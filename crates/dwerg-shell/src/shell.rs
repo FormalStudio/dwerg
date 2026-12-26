@@ -23,6 +23,7 @@ use crate::{
     previews::{self, Previews},
     question::{self, Ask},
     search::{self, Leaves, Search},
+    sharing::{self, Sharing},
     switcher::{self, Switcher},
     window_menu::{Said, WindowMenu},
 };
@@ -45,6 +46,7 @@ pub struct Shell {
     window_menu: Entity<WindowMenu>,
     desktop_menu: Entity<DesktopMenu>,
     question: Option<Entity<Ask>>,
+    sharing: Option<Entity<Sharing>>,
     switcher: Option<Entity<Switcher>>,
     emoji: Option<Entity<Picker>>,
     osds: HashMap<DisplayId, Entity<Osd>>,
@@ -70,6 +72,7 @@ impl Shell {
         let (playing, sound) = (shown.playing.clone(), shown.sound.clone());
         playing.update(cx, |playing, cx| playing.set(&settings.now_playing, cx));
         shown.tray.update(cx, |tray, cx| tray.set(&settings.bar, cx));
+        shown.drives.update(cx, |drives, cx| drives.set(&settings.bar, cx));
         let playing = cx.new(|cx| now_playing::Views::new(playing, desktop.clone(), apps.clone(), sound, cx));
         let shell = cx.new(|cx| Self {
             settings,
@@ -86,6 +89,7 @@ impl Shell {
             window_menu: cx.new(WindowMenu::new),
             desktop_menu: cx.new(DesktopMenu::new),
             question: None,
+            sharing: None,
             switcher: None,
             emoji: None,
             osds: HashMap::new(),
@@ -173,8 +177,9 @@ impl Shell {
         self.shown.playing.update(cx, |playing, cx| playing.set(&settings.now_playing, cx));
         self.apps.update(cx, |apps, cx| apps.set_dock(&settings.dock, cx));
         self.shown.tray.update(cx, |tray, cx| tray.set(&settings.bar, cx));
-        if is_other || before.bar != settings.bar {
-            self.bars.values().for_each(|bar| bar.update(cx, |bar, cx| bar.set_bar(&settings.bar, cx)));
+        self.shown.drives.update(cx, |drives, cx| drives.set(&settings.bar, cx));
+        if is_other || before.bar != settings.bar || before.workspaces.names != settings.workspaces.names {
+            self.bars.values().for_each(|bar| bar.update(cx, |bar, cx| bar.set(settings, cx)));
         }
         if let Some(dash) = self.dash.as_ref().filter(|_| is_other || before.dock.icon_size != settings.dock.icon_size)
         {
@@ -285,7 +290,7 @@ impl Shell {
             }
             Err(error) => tracing::error!("no dash: {error:#}"),
         }
-        match search::open(primary, self.shown.desktop.clone(), cx) {
+        match search::open(primary, self.shown.desktop.clone(), self.apps.clone(), cx) {
             Ok(search) => {
                 cx.subscribe(&search, |shell, _, Leaves, cx| shell.focus_dash(cx)).detach();
                 self.search = Some(search);
@@ -325,6 +330,12 @@ impl Shell {
             match question::open(self.shown.desktop.clone(), self.apps.clone(), cx) {
                 Ok(question) => self.question = Some(question),
                 Err(error) => tracing::error!("no dialog for questions: {error:#}"),
+            }
+        }
+        if self.sharing.is_none() {
+            match sharing::open(self.shown.desktop.clone(), self.apps.clone(), cx) {
+                Ok(sharing) => self.sharing = Some(sharing),
+                Err(error) => tracing::error!("no dialog for what to share: {error:#}"),
             }
         }
         if self.calendar.is_none() {
