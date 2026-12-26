@@ -17,7 +17,7 @@ use common::{
 use dwerg_layout::{
     Arrangement, Ask, Axis, Change, Command, Count, Desktop, Displays, Dwindle, Edges, Follow, Free, Given, Insets,
     Layout, Level, NewWindow, Node, Output, OutputId, Over, Picker, Pin, Place, Point, Rect, Rules, Scroll, Scrolling,
-    Side, Size, Spot, Tile, Tiling, View, Window, WindowId, WindowState, Workspace, WorkspaceId,
+    Side, Size, Spot, Standing, Tile, Tiling, View, Window, WindowId, WindowState, Workspace, WorkspaceId,
 };
 
 const LAYOUTS: [&dyn Layout; 9] = [&Free, &Free, &Halves, &Row, &Dwindle, &Dwindle, &Scrolling, &Scrolling, &Wild];
@@ -205,7 +205,11 @@ fn command(random: &mut Random, desktop: &Desktop, asked: &BTreeMap<WorkspaceId,
                 state: if random.one_in(2) { random.state() } else { WindowState::default() },
                 focus: !random.one_in(4),
                 modal: random.one_in(3),
-                listed: !random.one_in(5),
+                standing: match random.below(8) {
+                    0 => Standing::Drawn,
+                    1 => Standing::Unlisted,
+                    _ => Standing::Listed,
+                },
                 floats: random.one_in(5).then(|| random.one_in(2)),
                 sized: random.one_in(4),
                 ..window(id.raw())
@@ -283,11 +287,11 @@ fn hold_windows(desktop: &Desktop, known: &BTreeSet<WindowId>, held: Option<Wind
     let ids: BTreeSet<_> = desktop.all_windows().map(|w| w.id).collect();
     assert_eq!(&ids, known, "a window is lost or came back");
     let listed: BTreeSet<_> = desktop.windows().map(|w| w.id).collect();
-    let expected: BTreeSet<_> = desktop.all_windows().filter(|w| w.listed).map(|w| w.id).collect();
+    let expected: BTreeSet<_> = desktop.all_windows().filter(|w| w.standing.is_listed()).map(|w| w.id).collect();
     assert_eq!((listed.len(), &listed), (desktop.windows().count(), &expected));
     if let Some(focus) = desktop.focus() {
-        assert!(desktop.window(focus).unwrap().listed && is_shown(desktop, focus));
-        assert_eq!(desktop.windows().last().map(|w| w.id), Some(focus));
+        assert!(desktop.window(focus).unwrap().standing.takes_focus() && is_shown(desktop, focus));
+        assert_eq!(desktop.used().last().map(|w| w.id), Some(focus));
     }
     for window in desktop.all_windows() {
         assert!(window.parent.is_none_or(|parent| known.contains(&parent)));
@@ -534,7 +538,7 @@ fn hold_tiles(desktop: &Desktop, known: &Known, workspace: &Workspace) {
                     .find_map(|window| strip.column(window.id))
                     .filter(|_| window.workspace == workspace.id && is_shown(desktop, window.id))
             };
-            if let Some(column) = desktop.windows().filter_map(column).last().filter(|_| !stays) {
+            if let Some(column) = desktop.used().filter_map(column).last().filter(|_| !stays) {
                 let (from, to) = (column.x - strip.view, column.x - strip.view + column.width - area.width);
                 let covers = column.windows.iter().any(|id| covers(desktop.window(*id).unwrap()));
                 assert!(
@@ -586,7 +590,7 @@ fn hold_layers(desktop: &Desktop, workspace: &Workspace) {
     assert!(workspace.windows.iter().filter(|id| !lower(id)).all(|id| over.contains(id)));
     let there =
         |window: &&Window| window.workspace == workspace.id && is_shown(desktop, window.id) && lower(&&window.id);
-    let used = desktop.windows().filter(there).last();
+    let used = desktop.used().filter(there).last();
     let game = used.and_then(|window| {
         lineage(desktop, window.id).find(|window| window.state.fullscreen && window.workspace == workspace.id)
     });
@@ -643,7 +647,7 @@ fn hold(desktop: &Desktop, known: &Known) {
             }
             seen.extend(&workspace.windows);
         }
-        let empty = |i: usize| !row[i].windows.iter().any(|id| desktop.window(*id).unwrap().listed);
+        let empty = |i: usize| !row[i].windows.iter().any(|id| desktop.window(*id).unwrap().standing.is_listed());
         let primary = desktop.primary_output() == Some(*output);
         match (rules.displays, rules.count) {
             (Displays::Primary, _) if !primary => assert_eq!(row.len(), 1),
@@ -656,7 +660,8 @@ fn hold(desktop: &Desktop, known: &Known) {
                 let used = |i: usize| {
                     outputs.iter().filter_map(|output| desktop.workspaces(*output).nth(i)).any(|workspace| {
                         workspace.windows.iter().any(|id| {
-                            desktop.window(*id).unwrap().listed && !lineage(desktop, *id).any(|w| w.state.sticky)
+                            desktop.window(*id).unwrap().standing.is_listed()
+                                && !lineage(desktop, *id).any(|w| w.state.sticky)
                         })
                     })
                 };
@@ -694,7 +699,7 @@ fn hold(desktop: &Desktop, known: &Known) {
         assert_eq!(desktop.numbered(count as usize + 1), None);
     }
     if let Some(focus) = desktop.focus().and_then(|focus| desktop.window(focus)) {
-        let asks = |other: &Window| other.modal && other.listed && other.parent == Some(focus.id);
+        let asks = |other: &Window| other.modal && other.standing.takes_focus() && other.parent == Some(focus.id);
         assert!(!desktop.all_windows().any(|other| asks(other) && desktop.is_visible(other.id)), "{focus:?}");
         let active = |output: &OutputId| desktop.active_workspace(*output) == Some(focus.workspace);
         assert!(desktop.stays(focus.id) || outputs.iter().any(active));

@@ -40,7 +40,7 @@ use wayland_protocols::xdg::{
 pub use dwerg_protocol::client::{
     dwerg_desktop_v1::Event as DesktopEvent,
     dwerg_drag_v1::Event as DragEvent,
-    dwerg_input_method_v1::{Event as TypingEvent, KeyState, Modifiers, Purpose},
+    dwerg_input_method_v1::{Event as TypingEvent, KeyState, Modifiers, Purpose, Way},
     dwerg_shell_v1::Role,
     dwerg_surface_v1::{Placement, Reason, State},
 };
@@ -124,6 +124,17 @@ impl Surface {
     /// Takes the keyboard while it can be seen, or lets go of it. For a panel, a dash and a banner.
     pub fn set_keyboard(&self, on: bool) {
         self.role.set_keyboard(on.into());
+        wayland_flush(&self.role);
+    }
+
+    /// Asks for another height, and for all the width there is. With `skips` the size that comes next is still for the
+    /// height before, and nothing is drawn for it.
+    pub fn ask_height(&self, height: Pixels, skips: bool, cx: &App) {
+        if let Some(known) = cx.global::<Link>().0.borrow_mut().surfaces.get_mut(&self.role.id()) {
+            known.skips = skips;
+        }
+        self.role.set_size(0, whole(size(px(0.), height)).1);
+        self.surface.commit();
         wayland_flush(&self.role);
     }
 
@@ -319,6 +330,17 @@ pub fn activation_token(app_id: &str, cx: &mut App, then: impl FnOnce(Option<Str
     }
 }
 
+/// Opens a popup of the shell for an app that hands over this token. Whether it opens is for the compositor to say, which
+/// knows the press that the token is of.
+pub fn open_for_app(surface: &Surface, token: String, cx: &mut App) {
+    let link = cx.default_global::<Link>().clone();
+    let shared = link.0.borrow();
+    if let Some(activation) = shared.wayland.as_ref().and_then(|wayland| wayland.activation.as_ref()) {
+        activation.activate(token, &surface.surface);
+        wayland_flush(activation);
+    }
+}
+
 /// GPUI flushes what its own windows send. A request made outside of one waits for the next time without this.
 pub(crate) fn wayland_flush(object: &impl Proxy) {
     if let Some(backend) = object.backend().upgrade() {
@@ -332,6 +354,8 @@ type Then = Box<dyn FnOnce(Option<String>, &mut App)>;
 
 struct Known {
     window: SurfaceRoleEvents,
+    /// The next size is out of date.
+    skips: bool,
     listener: Listener<SurfaceEvent>,
 }
 
@@ -394,7 +418,7 @@ impl Link {
         );
         let (width, height) = whole(options.size);
         role.set_size(width, height);
-        shared.surfaces.insert(role.id(), Known { window: context.events, listener });
+        shared.surfaces.insert(role.id(), Known { window: context.events, skips: false, listener });
         Ok(RoleObject { role, surface: context.surface, link: self.clone() })
     }
 
@@ -454,8 +478,13 @@ impl Link {
                 }
             }
             Event::Surface(id, event) => {
-                let known = self.0.borrow().surfaces.get(&id).map(|k| (k.window.clone(), k.listener.clone()));
-                let Some((window, listener)) = known else { return };
+                let mut shared = self.0.borrow_mut();
+                let Some(known) = shared.surfaces.get_mut(&id) else { return };
+                if matches!(event, dwerg_surface_v1::Event::Configure { .. }) && std::mem::take(&mut known.skips) {
+                    return;
+                }
+                let (window, listener) = (known.window.clone(), known.listener.clone());
+                drop(shared);
                 if let Some(event) = translate(event, &window) {
                     listener(event, cx);
                 }

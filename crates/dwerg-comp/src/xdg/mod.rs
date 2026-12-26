@@ -12,7 +12,7 @@ use std::{
     time::Duration,
 };
 
-use dwerg_layout::{Command, Edges, NewWindow, OutputId, Point, Rect, Size, WindowId, WindowState};
+use dwerg_layout::{Command, Edges, NewWindow, OutputId, Point, Rect, Size, Standing, WindowId, WindowState};
 use smithay::{
     reexports::{
         wayland_protocols::xdg::shell::server::{xdg_surface, xdg_toplevel},
@@ -506,7 +506,7 @@ impl State {
         let Some(mut new) = self.new_window(id, size) else { return };
         let borderless = !new.state.fullscreen && !new.state.maximized && self.is_borderless(id, new.output, size);
         new.state.fullscreen |= borderless;
-        let allowed = new.focus && new.listed;
+        let allowed = new.focus && new.standing.takes_focus();
         let token = self.token_of_opening(id);
         let opens = self.may_open_in_front(&new, token.as_ref());
         // The layout gives it no focus on a workspace that nobody sees, and so it asks for attention.
@@ -529,7 +529,7 @@ impl State {
             self.xdg.still.insert(id);
         }
         // Its app has chosen where it is.
-        if self.xdg.x11_window(id).is_some() && (new.place.is_some() || !new.listed) {
+        if self.xdg.x11_window(id).is_some() && (new.place.is_some() || !new.standing.takes_focus()) {
             self.xdg.still.insert(id);
         }
         self.apply(Command::AddWindow(new));
@@ -548,7 +548,7 @@ impl State {
         let said = entry.toplevel.x11().map(|window| window.said.clone());
         let place = said.as_ref().and_then(|said| {
             let own = Rect::new(said.place?.x, said.place?.y, size.width, size.height);
-            let rect = self.place_for_x11(own, said.listed);
+            let rect = self.place_for_x11(own, said.standing.takes_focus());
             Some(Point::new(rect.x, rect.y))
         });
         let parent = match (&said, &entry.toplevel) {
@@ -556,6 +556,13 @@ impl State {
             (_, toplevel) => {
                 toplevel.xdg().and_then(ToplevelSurface::parent).and_then(|parent| self.xdg.window(&parent))
             }
+        };
+        let standing = said.as_ref().map_or(Standing::Listed, |said| said.standing);
+        // A dialog adds nothing to a list that has its window. Many a toolkit keeps all of them out by itself.
+        let is_listed = |parent| self.desktop.layout().window(parent).is_some_and(|window| window.standing.is_listed());
+        let standing = match standing {
+            Standing::Unlisted if parent.is_some_and(is_listed) => Standing::Listed,
+            standing => standing,
         };
         let (min_size, max_size) = limits(entry.toplevel.wl_surface());
         let mut new = NewWindow {
@@ -570,14 +577,19 @@ impl State {
             max_size,
             state,
             focus: said.as_ref().is_none_or(|said| said.focus),
-            listed: said.as_ref().is_none_or(|said| said.listed),
+            standing,
             floats: None,
             modal: said.map_or_else(|| entry.toplevel.xdg().is_some_and(is_modal), |said| said.modal),
         };
         self.rule_window(&mut new);
         #[cfg(feature = "test-control")]
         if let Some(wish) = self.xdg.wishes.get(&self.xdg.info(id).app_id) {
-            (new.place, new.listed, new.focus) = (wish.place, wish.listed, wish.focus);
+            (new.place, new.focus) = (wish.place, wish.focus);
+            new.standing = match (wish.listed, wish.focus) {
+                (true, _) => Standing::Listed,
+                (_, true) => Standing::Unlisted,
+                _ => Standing::Drawn,
+            };
             new.state.level = wish.level;
         }
         Some(new)

@@ -378,7 +378,7 @@ impl State {
 #[allow(clippy::unwrap_used, reason = "a test ends at the first thing that is wrong")]
 mod tests {
     use dwerg_anim::Time;
-    use dwerg_layout::{Insets, NewWindow, Output, Point, Rect, Spot, Tile, WindowState};
+    use dwerg_layout::{Insets, NewWindow, Output, Point, Rect, Spot, Standing, Tile, WindowState};
     use dwerg_scene::{Color, Content, Node};
 
     use super::*;
@@ -456,7 +456,7 @@ mod tests {
                 max_size: None,
                 state: WindowState { fullscreen, ..WindowState::default() },
                 focus: true,
-                listed: true,
+                standing: Standing::Listed,
                 sized: false,
                 floats: None,
                 modal: false,

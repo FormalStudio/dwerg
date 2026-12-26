@@ -25,6 +25,7 @@
 //! | [`lock`] | The lock, and the process that shows it | 2K |
 //! | [`protocols`] | The clipboard, activation, the list of windows | 2D |
 //! | [`x11`] | Xwayland and its window manager | 2O |
+//! | `paste` | Text for an app without a text field | 2I |
 //! | [`strip`] | Windows that are laid out, and the strip that goes past an output | 2S |
 //! | `ring` | Where the time of the last frames went | 2A |
 //! | `ready` | Telling systemd that the desktop is there | 2E |
@@ -48,6 +49,7 @@ pub mod latch;
 pub mod layers;
 pub mod lock;
 pub mod output;
+mod paste;
 pub mod process;
 pub mod protocols;
 mod ready;

@@ -117,9 +117,12 @@ impl State {
 
     /// The user changes the state of a window.
     pub(crate) fn change_state(&mut self, window: WindowId, change: impl FnOnce(&mut WindowState)) {
-        let Some(was) = self.desktop.layout().window(window).map(|window| window.state) else { return };
+        let Some(now) = self.desktop.layout().window(window) else { return };
+        let (was, listed) = (now.state, now.standing.is_listed());
         let mut state = was;
         change(&mut state);
+        // Nothing would bring back one that is in no list.
+        state.minimized &= listed || was.minimized;
         self.note_user(window, was, state);
         self.apply(Command::SetState { window, state });
     }

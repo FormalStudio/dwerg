@@ -31,6 +31,7 @@ use super::{
     place::reachable,
     said::{Said, said_by},
     screen::Screen,
+    typing::Bound,
 };
 use crate::{
     State,
@@ -61,6 +62,7 @@ pub(super) struct Manager {
     /// The window that got the keyboard last.
     focused: Option<u32>,
     pub screen: Screen,
+    pub bound: Bound,
 }
 
 struct Window {
@@ -81,7 +83,8 @@ struct Window {
 impl Manager {
     pub fn new(wm: X11Wm) -> Result<Self, ReplyError> {
         let atoms = Atoms::new(wm.connection())?.reply()?;
-        let manager = Self { wm, atoms, windows: BTreeMap::new(), focused: None, screen: Screen::default() };
+        let (windows, screen, bound) = Default::default();
+        let manager = Self { wm, atoms, windows, focused: None, screen, bound };
         manager.support()?;
         Ok(manager)
     }
@@ -197,11 +200,11 @@ impl State {
     }
 
     /// Where a window is on the desktop that has this place in X11, and the points of X11 for each of the desktop's there.
-    /// `listed` when it is one of the windows that the desktop places.
-    fn place_of_x11(&mut self, window: &X11Surface, rect: Rectangle<i32, Logical>, listed: bool) -> (Rect, f64) {
+    /// `used` when it is one of the windows that the desktop places.
+    fn place_of_x11(&mut self, window: &X11Surface, rect: Rectangle<i32, Logical>, used: bool) -> (Rect, f64) {
         let on = self.x11.screens.games_at(rect).map(|(display, _)| display.id);
         // What a game opens there is a part of its picture.
-        let is_its = on.is_some() && !listed && self.x11.manager().is_some_and(|manager| manager.plays(window, on));
+        let is_its = on.is_some() && !used && self.x11.manager().is_some_and(|manager| manager.plays(window, on));
         let screens = &self.x11.screens;
         match screens.games_at(rect) {
             Some(there) if is_its => (screens.games_to_desktop(there, rect), there.0.scale),
@@ -214,14 +217,14 @@ impl State {
         let rect = window.last_configure();
         let asked = self.x11_window(window).is_some_and(|known| known.asked);
         let silent = self.x11.manager().is_some_and(|manager| manager.is_silent(window.window_id()).unwrap_or(false));
-        let listed = said_by(window, Point::default(), false, false).listed;
-        let (own, scale) = self.place_of_x11(window, rect, listed);
+        let used = said_by(window, Point::default(), false, false).standing.takes_focus();
+        let (own, scale) = self.place_of_x11(window, rect, used);
         let mut said = said_by(window, Point::new(own.x, own.y), asked, silent);
-        let covers = listed && window.is_decorated() && self.x11.screens.is_covered(rect);
+        let covers = used && window.is_decorated() && self.x11.screens.is_covered(rect);
         said.state.fullscreen |= covers;
         if let Some(known) = self.x11_window(window) {
             known.covers = covers;
-            known.own = (!listed).then_some((own, rect));
+            known.own = (!used).then_some((own, rect));
         }
         (said, scale)
     }
@@ -286,15 +289,15 @@ impl State {
         self.outputs.ids().into_iter().filter_map(|id| layout.work_area(id)).collect()
     }
 
-    /// Where a window goes that wants to be here. The top of one in the list stays in reach, unless it covers a display.
-    pub(crate) fn place_for_x11(&self, own: Rect, listed: bool) -> Rect {
+    /// Where a window goes that wants to be here. The top of one that is used stays in reach, unless it covers a display.
+    pub(crate) fn place_for_x11(&self, own: Rect, used: bool) -> Rect {
         let covers = |rect: Rect| {
             own.x <= rect.x
                 && own.y <= rect.y
                 && own.x + own.width >= rect.x + rect.width
                 && own.y + own.height >= rect.y + rect.height
         };
-        if !listed || self.outputs.ids().into_iter().filter_map(|id| self.outputs.rect(id)).any(covers) {
+        if !used || self.outputs.ids().into_iter().filter_map(|id| self.outputs.rect(id)).any(covers) {
             return own;
         }
         reachable(own, &self.free_areas())
@@ -437,7 +440,11 @@ impl XwmHandler for State {
         } else if window.is_decorated()
             && (w, h) != (None, None)
             && self.x11.screens.is_covered(rect)
-            && self.desktop.layout().window(id).is_some_and(|window| window.listed && !window.state.fullscreen)
+            && self
+                .desktop
+                .layout()
+                .window(id)
+                .is_some_and(|window| window.standing.takes_focus() && !window.state.fullscreen)
         {
             if let Some(known) = self.x11_window(&window) {
                 known.covers = true;
@@ -451,11 +458,11 @@ impl XwmHandler for State {
             own.loc += (extents.left, extents.top).into();
             own.size.w = (own.size.w - extents.left - extents.right).max(1);
             own.size.h = (own.size.h - extents.top - extents.bottom).max(1);
-            let listed = layout.window(id).is_some_and(|window| window.listed);
+            let used = layout.window(id).is_some_and(|window| window.standing.takes_focus());
             let there = own;
-            let (own, scale) = self.place_of_x11(&window, there, listed);
-            let rect = self.place_for_x11(own, listed);
-            if !listed {
+            let (own, scale) = self.place_of_x11(&window, there, used);
+            let rect = self.place_for_x11(own, used);
+            if !used {
                 self.x11_window_puts_itself(id, &window, (own, there), scale);
             }
             self.apply_for_an_app(Command::SetRect { window: id, rect });

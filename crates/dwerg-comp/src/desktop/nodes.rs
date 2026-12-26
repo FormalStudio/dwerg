@@ -775,7 +775,7 @@ impl DesktopState {
                     (node, inside, !self.layout.is_shown(id), false)
                 }
             };
-            let listed = window.listed;
+            let listed = window.standing.is_listed();
             let goes_on = was_here.filter(|_| part == Part::None);
             let by = goes_on.map_or((Motion::at(0.), Motion::at(0.)), |shown| shown.by);
             let shape = shape_of(&self.layout, id);
