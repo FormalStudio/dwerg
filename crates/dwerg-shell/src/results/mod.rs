@@ -1,0 +1,212 @@
+//! Local results. The order and selection are ready before the next key, even if the shell has yet to draw.
+
+mod index;
+
+use dwerg_services::apps::Start;
+use dwerg_ui::{
+    gpui::{
+        App, Bounds, ClickEvent, Context, Div, Entity, InteractiveElement, KeyDownEvent, MouseButton, ParentElement,
+        Pixels, Role, SharedString, StatefulInteractiveElement, Styled, Window, div, point, prelude::FluentBuilder, px,
+        size,
+    },
+    style::{Style, Type, all_of},
+};
+
+use crate::{
+    apps::{Apps, Offer},
+    icon::AppIcon,
+    menu::{self, Place, Row},
+    search::Search,
+};
+
+use index::{History, Item, catalog, fold, now};
+
+pub(crate) struct Results {
+    apps: Entity<Apps>,
+    history: History,
+    items: Vec<Item>,
+    found: Vec<usize>,
+    selected: usize,
+    navigating: bool,
+}
+
+impl Results {
+    pub fn new(apps: Entity<Apps>, cx: &App) -> Self {
+        let items = catalog(apps.read(cx).shown());
+        Self { apps, history: History::load(), items, found: Vec::new(), selected: 0, navigating: false }
+    }
+
+    pub fn refresh(&mut self, text: &str, cx: &App) {
+        let current = self.at(self.selected).map(|app| app.id.clone());
+        self.items = catalog(self.apps.read(cx).shown());
+        self.find(text);
+        if let Some(id) = current {
+            self.selected = self.found.iter().position(|&i| self.items[i].id == id).unwrap_or_default();
+        }
+    }
+
+    pub fn find(&mut self, text: &str) {
+        self.selected = 0;
+        self.navigating = false;
+        self.found.clear();
+        let query = fold(text);
+        if query.is_empty() {
+            return;
+        }
+        let time = now();
+        let mut matches: Vec<_> = self
+            .items
+            .iter()
+            .enumerate()
+            .filter_map(|(i, app)| {
+                let rank = app.words.score(&query)? + self.history.bonus(&app.id, time);
+                Some((-rank, i))
+            })
+            .collect();
+        matches.sort_unstable();
+        self.found.extend(matches.into_iter().map(|(_, i)| i));
+    }
+
+    fn at(&self, index: usize) -> Option<&Item> {
+        self.items.get(*self.found.get(index)?)
+    }
+
+    fn start(&mut self, id: &SharedString, another: bool, cx: &mut App) {
+        let Some(app) = self.apps.read(cx).shown().find(|app| app.id == id.as_str()) else { return };
+        let new = another && app.opens_windows();
+        self.history.choose(id, cx);
+        self.apps.update(cx, |apps, cx| {
+            if new {
+                apps.take(id, &Offer::Start(Start::NewWindow), cx);
+            } else {
+                apps.open(id, cx);
+            }
+        });
+    }
+
+    pub fn key(&mut self, event: &KeyDownEvent, rtl: bool, cx: &mut Context<Search>) -> bool {
+        let Some(app) = self.at(self.selected) else { return false };
+        let key = &event.keystroke;
+        let direction = if rtl { -1 } else { 1 };
+        let by = match key.key.as_str() {
+            "enter" => {
+                let id = app.id.clone();
+                self.start(&id, key.modifiers.control, cx);
+                return true;
+            }
+            "tab" => {
+                if key.modifiers.shift {
+                    -1
+                } else {
+                    1
+                }
+            }
+            "down" => 1,
+            "up" => -1,
+            "right" if self.navigating => direction,
+            "left" if self.navigating => -direction,
+            _ => return false,
+        };
+        self.navigating = true;
+        self.selected = (self.selected as isize + by).rem_euclid(self.found.len() as isize) as usize;
+        cx.notify();
+        true
+    }
+
+    /// The first section has a fixed origin. Later sections can append below it.
+    pub fn draw(&mut self, top: Pixels, style: &Style, window: &Window, cx: &Context<Search>) -> Div {
+        let wide = window.viewport_size().width;
+        let mut row = div()
+            .absolute()
+            .top(top)
+            .w_full()
+            .h(window.viewport_size().height - top)
+            .text_center()
+            .text_color(style.shell.text);
+        if self.found.is_empty() {
+            return style.text(row.pt(style.em(40.)), Type::Heading).child("No Results");
+        }
+        let tile = style.em(145.).min(wide);
+        let pitch = tile + px(30.);
+        let columns = (((wide + px(6.)) / pitch).floor() as usize).max(1);
+        let start = self.selected / columns * columns;
+        let count = columns.min(self.found.len() - start);
+        let inset = (wide - pitch * count as f32 + px(30.)) / 2.;
+        for pos in 0..count {
+            let i = start + pos;
+            let col = if style.is_rtl() { count - pos - 1 } else { pos };
+            let left = (inset + pitch * col as f32).round();
+            let origin = point(left, top);
+            let area = Bounds::new(origin, size(tile, tile));
+            let app = &self.items[self.found[i]];
+            row = row.child(button(app, area, px(96.), i == self.selected, style, window, cx).absolute().left(left));
+        }
+        row
+    }
+}
+
+fn button(
+    app: &Item,
+    area: Bounds<Pixels>,
+    side: Pixels,
+    selected: bool,
+    style: &Style,
+    window: &Window,
+    cx: &Context<Search>,
+) -> impl Styled + dwerg_ui::gpui::IntoElement + use<> {
+    let side = side.min(area.size.width - px(16.)).max(px(1.));
+    let icon = AppIcon::new(&app.icon, side, window, cx);
+    let name = all_of(&app.name);
+    let id = app.id.clone();
+    let press = |another: bool| {
+        let id = id.clone();
+        cx.listener(move |view, event: &ClickEvent, _, cx| {
+            view.results.start(&id, another || event.modifiers().control, cx);
+        })
+    };
+    let (click, middle) = (press(false), press(true));
+    let ink = style.shell.text;
+    let label = style.text(div(), Type::Body).w_full().text_center().text_color(ink).child(name.clone());
+    div()
+        .id(id.clone())
+        .role(Role::Button)
+        .aria_label(name.clone())
+        .flex()
+        .flex_col()
+        .items_center()
+        .w(area.size.width)
+        .min_h(area.size.height)
+        .rounded(px(24.))
+        .px(px(6.))
+        .py(px(10.))
+        .gap(px(6.))
+        .when(selected, |tile| tile.bg(ink.opacity(0.13)).border_2().border_color(style.shell.focus))
+        .when(!selected, |tile| tile.border_2().border_color(ink.opacity(0.)).hover(|s| s.bg(ink.opacity(0.09))))
+        .active(|tile| tile.bg(ink.opacity(0.22)))
+        .child(icon.draw())
+        .child(label)
+        .on_click(click)
+        .on_aux_click(move |event, window, cx| {
+            if event.is_middle_click() {
+                middle(event, window, cx);
+            }
+        })
+        .on_mouse_down(
+            MouseButton::Right,
+            cx.listener(move |view, _, window, cx| {
+                let apps = &view.results.apps;
+                let sections = apps.read(cx).offers(&id, cx);
+                let row = |(label, offer): (SharedString, Offer)| {
+                    let (apps, id) = (apps.clone(), id.clone());
+                    Row::new(label, move |cx| apps.update(cx, |apps, cx| apps.take(&id, &offer, cx)))
+                };
+                let sections = sections.into_iter().map(|section| section.into_iter().map(row).collect()).collect();
+                let room = window.viewport_size().height;
+                let place = Place { parent: window.window_handle(), over: area, room: Box::new(move |_| room) };
+                if let Err(error) = menu::open(place, name.clone(), sections, |look| &look.overview, false, window, cx)
+                {
+                    tracing::warn!("no app menu: {error:#}");
+                }
+            }),
+        )
+}
