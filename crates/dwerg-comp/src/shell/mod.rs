@@ -954,7 +954,12 @@ impl State {
     pub(crate) fn shell_popup_layer(&self, root: &WlSurface, rect: Rect) -> Option<(NodeId, Point)> {
         let s = &self.shell.surfaces[self.shell.index(root)?];
         let (frame, by) = (self.scene.node(s.node?)?.rect.at_rest(), self.shell_shift(root, rect));
-        Some((self.desktop.layer(s.on, place::layer(s.role))?, Point::new(frame.x + by.x, frame.y + by.y)))
+        // A new picture can reorder the labels, results and dash while their menu is open.
+        let layer = match place::layer(s.role) {
+            Layer::Overview => Layer::Popup,
+            layer => layer,
+        };
+        Some((self.desktop.layer(s.on, layer)?, Point::new(frame.x + by.x, frame.y + by.y)))
     }
 
     /// How far a rectangle of a surface's picture is from where it would be without parts.

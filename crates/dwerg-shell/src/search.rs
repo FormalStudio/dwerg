@@ -4,8 +4,8 @@ use dwerg_ui::{
     field::{Changed, Field},
     gpui::{
         App, AppContext, Bounds, Context, CursorStyle, DisplayId, Entity, EventEmitter, InteractiveElement,
-        IntoElement, KeyDownEvent, ParentElement, Render, Role as Name, Size, StatefulInteractiveElement, Styled,
-        Window, div, point, prelude::FluentBuilder, px, size,
+        IntoElement, KeyDownEvent, ParentElement, Pixels, Render, Role as Name, Size, StatefulInteractiveElement,
+        Styled, Window, div, point, prelude::FluentBuilder, px, size,
     },
 };
 use nd_adwaita::{Glyph, glyph};
@@ -32,12 +32,18 @@ pub struct Search {
     surface: Option<Surface>,
     pub(crate) results: Results,
     display: DisplayId,
-    expanded: bool,
     grid: Option<Entity<Grid>>,
     parts: Vec<Part>,
 }
 
 impl EventEmitter<Leaves> for Search {}
+
+// Keep the first row ready behind the entry. Resizing on the way into or out of
+// the overview would make the shell commit again during the compositor's motion.
+fn room(both: bool, cx: &App) -> Size<Pixels> {
+    let style = &Look::of(cx).overview;
+    size(px(1044.).max(style.entry_size().width), style.em(if both { 556. } else { 310. }))
+}
 
 /// Opens the search entry of a display.
 pub fn open(
@@ -86,13 +92,9 @@ pub fn open(
                     });
                 });
             }
-            if search.expanded != visible {
-                search.expanded = visible;
-                if !visible {
-                    search.field.update(cx, Field::clear);
-                    search.drop_grid(cx);
-                }
-                search.measure(cx);
+            if !visible {
+                search.field.update(cx, Field::clear);
+                search.drop_grid(cx);
             }
         })
         .detach();
@@ -102,12 +104,11 @@ pub fn open(
             surface: None,
             results: Results::new(apps, desktop, cx),
             display,
-            expanded: false,
             grid: None,
             parts: Vec::new(),
         }
     });
-    let size = Look::of(cx).overview.entry_size();
+    let size = room(false, cx);
     let options = SurfaceOptions { role: Role::Search, name: "".into(), display: Some(display), size };
     let view = search.clone();
     let surface = open_surface(
@@ -132,15 +133,9 @@ impl Search {
     /// Has the size that the style gives it.
     pub fn measure(&self, cx: &mut App) {
         let Some(surface) = self.surface.clone() else { return };
-        let expanded = self.expanded;
-        let height = if self.results.has_both_sections() { 556. } else { 310. };
+        let both = self.results.has_both_sections();
         cx.defer(move |cx| {
-            let style = &Look::of(cx).overview;
-            let wanted = if expanded {
-                size(px(1044.).max(style.entry_size().width), style.em(height))
-            } else {
-                style.entry_size()
-            };
+            let wanted = room(both, cx);
             let done = surface.window().update(cx, |_, window, _| {
                 surface.fit(window, wanted);
             });
