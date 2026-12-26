@@ -70,25 +70,38 @@ pub fn row(said: Said, record: &'static Record, key: &str, model: &Entity<Model>
             .tooltip(format!("{name}, {value}"))
             .on_click(move |_: &ClickEvent, window, cx| _ = cx.dispatch_action(window.id(), &open));
         let picture = appearance::is_wallpaper(key).then(|| appearance::thumbnail(key, said.is_narrow, model, cx));
-        let row = row.before(picture).note(Some(value)).control(button);
+        let row = row.before(picture).note(Some(value)).control(with_retry(button, key, model, cx));
         return row.on_press(move |window, cx| _ = cx.dispatch_action(window.id(), &press)).build(cx);
     }
     if key == "appearance.accent" {
-        let accents = appearance::accents(&now, &set, cx);
+        let accents = with_retry(appearance::accents(&now, &set, cx), key, model, cx);
         return if said.is_narrow { row.below(accents) } else { row.control(accents) }.build(cx);
     }
     if let Some(press) = press(&now, &set) {
         row = row.on_press(move |_, cx| press(cx));
     }
-    let mut control = control(&now, state.file(), &set);
-    if state.can_retry(key) {
-        let (model, key) = (model.clone(), key.to_owned());
-        let retry = button(format!("{key}-retry"), "Try Again")
-            .disabled(is_locked)
-            .on_click(move |_: &ClickEvent, _, cx| model.update(cx, |model, cx| model.retry(&key, cx)));
-        control = h_flex().gap_2().items_center().child(retry).child(control).into_any_element();
+    let control = control(&now, state.file(), &set);
+    row.control(with_retry(control, key, model, cx)).build(cx)
+}
+
+/// A control, after a button that writes the last change again when it was refused.
+fn with_retry(control: impl IntoElement, key: &str, model: &Entity<Model>, cx: &App) -> AnyElement {
+    let state = model.read(cx);
+    if !state.can_retry(key) {
+        return control.into_any_element();
     }
-    row.control(control).build(cx)
+    let (model, key) = (model.clone(), key.to_owned());
+    let retry = button(format!("{key}-retry"), "Try Again")
+        .disabled(state.broken().is_some_and(|(_, is_locked)| is_locked))
+        .on_click(move |_: &ClickEvent, _, cx| model.update(cx, |model, cx| model.retry(&key, cx)));
+    h_flex().gap_2().items_center().child(retry).child(control).into_any_element()
+}
+
+/// What is wrong with a setting that has no row, under what it has in place of one.
+pub fn trouble(key: &str, model: &Entity<Model>, cx: &App) -> Option<AnyElement> {
+    let line = text(model.read(cx).trouble(key)?).text_size(px(13.)).text_color(cx.theme().text.secondary);
+    let line = h_flex().w_full().gap(px(12.)).justify_center().items_center().child(line);
+    Some(line.child(with_retry(div(), key, model, cx)).into_any_element())
 }
 
 /// What changes a key.

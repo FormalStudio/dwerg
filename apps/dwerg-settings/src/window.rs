@@ -11,7 +11,7 @@ use crate::{
     control::{Now, open, said},
     pages::{homes, page, place},
     prefs,
-    row::{Said, dot, row, set},
+    row::{Said, dot, row, set, trouble},
     words,
 };
 
@@ -337,7 +337,9 @@ impl View {
                     for record in pictures {
                         let pictures =
                             self.with(record, cx, |now, set| appearance::styles(now, is_narrow, set, &self.model, cx));
-                        group = group.beside(dot(record, self.model.read(cx), cx)).above(pictures);
+                        let trouble = trouble(&record.key, &self.model, cx);
+                        let pictures = v_flex().w_full().gap(px(8.)).child(pictures).children(trouble);
+                        group = group.beside(dot(record, self.model.read(cx), cx)).above(pictures.into_any_element());
                     }
                     groups.push(group);
                 }
@@ -400,7 +402,7 @@ impl View {
             name: record.about.label.to_owned(),
             key: &record.key,
             value: state.value(record, &record.key),
-            disabled: state.broken().is_some_and(|(_, is_locked)| is_locked),
+            disabled: self.is_locked(cx),
         };
         make(&now, &set(&record.key, &self.model))
     }
@@ -425,6 +427,11 @@ impl View {
         prefs::page(id, is_narrow, groups)
     }
 
+    /// Whether nothing can be written now.
+    fn is_locked(&self, cx: &App) -> bool {
+        self.model.read(cx).broken().is_some_and(|(_, is_locked)| is_locked)
+    }
+
     /// The font that is looked at, or that is set.
     fn looked_at(&self, key: &str, cx: &App) -> Font {
         let now = || Font::read(self.model.read(cx).now(key).and_then(Value::as_str).unwrap_or_default());
@@ -444,11 +451,20 @@ impl View {
         let wanted = self.families.read(cx).text().trim().to_lowercase();
         let is_it =
             |family: &&Family| (family.is_monospaced || !is_code) && family.name.to_lowercase().contains(&wanted);
-        let nodes =
-            installed.fonts.iter().filter(is_it).map(|family| source_node(family.name.clone(), family.name.clone()));
+        // The one that is set stays in the list when it is not installed, or not made for this.
+        let set = Font::read(self.model.read(cx).now(&record.key).and_then(Value::as_str).unwrap_or_default());
+        let set = Some(set.family()).filter(|set| {
+            let is_there = |family: &Family| family.name == *set && (family.is_monospaced || !is_code);
+            !set.is_empty() && set.to_lowercase().contains(&wanted) && !installed.fonts.iter().any(is_there)
+        });
+        let names = set.into_iter().chain(installed.fonts.iter().filter(is_it).map(|family| &*family.name));
+        let nodes = names.map(|name| source_node(name.to_owned(), name.to_owned()));
         let list = source_list("families").nodes(nodes).selected(font.family().to_owned()).on_select(cx.listener(
             |this, to: &SourceSelected, _, cx| {
                 let Shown::Choice(key) = this.shown else { return };
+                if this.is_locked(cx) {
+                    return;
+                }
                 let font = this.looked_at(key, cx);
                 if font.family() != &*to.id {
                     this.font = Some(Font { families: to.id.to_string(), size: font.size, ..Font::default() });
@@ -522,9 +538,8 @@ impl View {
     }
 
     fn reset(&self, cx: &mut Context<Self>) -> AnyElement {
-        let is_locked = self.model.read(cx).broken().is_some_and(|(_, is_locked)| is_locked);
         let button = button("reset", "Reset This Page…")
-            .disabled(is_locked || self.changed(cx).is_empty())
+            .disabled(self.is_locked(cx) || self.changed(cx).is_empty())
             .on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.ask_to_reset(window, cx)));
         h_flex().justify_center().child(button).into_any_element()
     }
@@ -610,7 +625,7 @@ impl View {
         let select = is_font.then(|| {
             button("select-font", "Select")
                 .variant(ButtonVariant::Accent)
-                .disabled(self.font.is_none())
+                .disabled(self.font.is_none() || self.is_locked(cx))
                 .on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.take_font(window, cx)))
         });
         let back = |cx: &mut Context<Self>| {
