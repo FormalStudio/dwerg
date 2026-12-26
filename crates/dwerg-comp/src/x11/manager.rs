@@ -222,15 +222,15 @@ impl State {
         self.outputs.ids().into_iter().filter_map(|id| layout.work_area(id)).collect()
     }
 
-    /// Where a window goes that wants to be here. The top of one in the list stays in reach, unless it covers a display.
-    pub(crate) fn place_for_x11(&self, own: Rect, listed: bool) -> Rect {
+    /// Where a window goes that wants to be here. The top of one that is used stays in reach, unless it covers a display.
+    pub(crate) fn place_for_x11(&self, own: Rect, used: bool) -> Rect {
         let covers = |rect: Rect| {
             own.x <= rect.x
                 && own.y <= rect.y
                 && own.x + own.width >= rect.x + rect.width
                 && own.y + own.height >= rect.y + rect.height
         };
-        if !listed || self.outputs.ids().into_iter().filter_map(|id| self.outputs.rect(id)).any(covers) {
+        if !used || self.outputs.ids().into_iter().filter_map(|id| self.outputs.rect(id)).any(covers) {
             return own;
         }
         reachable(own, &self.free_areas())
@@ -364,8 +364,8 @@ impl XwmHandler for State {
             own.size.w = (own.size.w - extents.left - extents.right).max(1);
             own.size.h = (own.size.h - extents.top - extents.bottom).max(1);
             let own = from_x11(own);
-            let listed = layout.window(id).is_some_and(|window| window.listed);
-            let rect = self.place_for_x11(own, listed);
+            let used = layout.window(id).is_some_and(|window| window.standing.takes_focus());
+            let rect = self.place_for_x11(own, used);
             self.apply_for_an_app(Command::SetRect { window: id, rect });
         }
         // Only over the windows of apps in use.

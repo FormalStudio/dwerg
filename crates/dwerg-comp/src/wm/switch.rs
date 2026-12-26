@@ -248,7 +248,7 @@ impl State {
     fn head(&self, mut id: WindowId) -> WindowId {
         let layout = self.desktop.layout();
         while let Some(parent) = layout.window(id).and_then(|window| layout.window(window.parent?)) {
-            if !parent.listed {
+            if !parent.standing.is_listed() {
                 break;
             }
             id = parent.id;

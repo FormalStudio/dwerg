@@ -695,13 +695,15 @@ fn what_is_on_all_workspaces_what_has_no_name_and_a_dialog_of_nothing_have_their
     hidden.toplevel.set_app_id("hidden".into());
     other.paint(&hidden.surface, (100, 100), GREEN);
     hidden.surface.commit();
+    other.sync();
+    assert_eq!(goes(), says(4, &[&[4], &[3], &[2, 1]], "Apps"), "back to the one used before it");
     let dialog = other.bare_window();
     dialog.toplevel.set_app_id("dialog".into());
     dialog.toplevel.set_parent(Some(&hidden.toplevel));
     other.paint(&dialog.surface, (50, 50), GREEN);
     dialog.surface.commit();
     other.sync();
-    assert_eq!(goes(), says(6, &[&[4], &[6], &[3], &[2, 1]], "Apps"));
+    assert_eq!(goes(), says(4, &[&[6], &[4], &[3], &[2, 1]], "Apps"));
 
     settings(&desk, "switcher.workspace = \"current\"");
     model.set_window_state(3, WindowState::Sticky, 1);
