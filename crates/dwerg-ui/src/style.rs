@@ -13,6 +13,7 @@ use nd_theme::{
     color::{parse_hex, with_alpha},
     matugen::DWERG_MAP,
 };
+use unicode_bidi::{BidiClass, Direction, bidi_class, get_base_direction};
 
 /// When the clock of all that moves began. There is one for as long as the program runs, whatever its styles become: a clock
 /// that begins again is behind what already moves, which then draws until it has caught up.
@@ -21,6 +22,28 @@ static BEGAN: OnceLock<Instant> = OnceLock::new();
 /// Has the program be up for this long already, for a test of one that is. It has to come before the first style.
 pub fn up_for(time: Duration) {
     BEGAN.get_or_init(|| Instant::now().checked_sub(time).unwrap_or_else(Instant::now));
+}
+
+/// A clock of a test's own in its place.
+static CLOCK: OnceLock<Box<dyn Fn() -> f64 + Send + Sync>> = OnceLock::new();
+
+/// Has everything that moves go by this clock, in seconds, for a film of it. It has to come before the first style.
+pub fn go_by(clock: impl Fn() -> f64 + Send + Sync + 'static) {
+    CLOCK.get_or_init(|| Box::new(clock));
+}
+
+/// The text with all that it says. Of a line that runs from right to left cosmic-text 0.19 leaves out the first word when
+/// that is a number or in Latin letters, unless something stands before it. The mark there is not seen.
+pub fn all_of(text: &str) -> SharedString {
+    let is_cut = |line: &str| {
+        let first = line.chars().next().map(bidi_class);
+        get_base_direction(line) == Direction::Rtl && !matches!(first, Some(BidiClass::R | BidiClass::AL))
+    };
+    if !text.split('\n').any(is_cut) {
+        return text.to_owned().into();
+    }
+    let lines = text.split('\n').map(|line| if is_cut(line) { format!("\u{200f}{line}") } else { line.to_owned() });
+    lines.collect::<Vec<_>>().join("\n").into()
 }
 
 /// GNOME's 11 pt.
@@ -107,6 +130,10 @@ pub enum Type {
     Body,
     /// Second lines.
     Caption,
+    /// The same, as strong as a title: the days of a calendar.
+    Number,
+    /// What stands over a part of a surface.
+    Heading,
 }
 
 /// Colours, sizes and motion of one scheme.
@@ -218,7 +245,8 @@ impl Style {
 
     /// Seconds for what moves inside of a surface, or nothing when it has to be at its end at once.
     pub fn time(&self) -> Option<f64> {
-        (!self.still).then(|| BEGAN.get_or_init(Instant::now).elapsed().as_secs_f64())
+        let began = || BEGAN.get_or_init(Instant::now).elapsed().as_secs_f64();
+        (!self.still).then(|| CLOCK.get().map_or_else(began, |clock| clock()))
     }
 
     /// The interface font.
@@ -271,6 +299,8 @@ impl Type {
             Self::Title => (BODY, 19., FontWeight::BOLD),
             Self::Body => (BODY, 19., FontWeight::NORMAL),
             Self::Caption => (12., 15., FontWeight::NORMAL),
+            Self::Number => (12., 15., FontWeight::BOLD),
+            Self::Heading => (20., 25., FontWeight::BOLD),
         }
     }
 }
@@ -334,6 +364,16 @@ mod tests {
             for (shown, spec) in shown.into_iter().zip(spec.map(|hex| parse_hex(hex).unwrap())) {
                 assert!(contrast(shown, spec) < 1.03, "{} for {}", to_hex(shown), to_hex(spec));
             }
+        }
+    }
+
+    #[test]
+    fn a_line_from_the_right_keeps_its_first_word() {
+        let day = "24 \u{62f}\u{64a}\u{633}\u{645}\u{628}\u{631} 2026";
+        assert_eq!(all_of(day), format!("\u{200f}{day}"));
+        assert_eq!(all_of(&format!("Mail\n{day}")), format!("Mail\n\u{200f}{day}"));
+        for same in ["", "24 files", "Mail \u{62f}", "\u{62f}\u{64a} 24"] {
+            assert_eq!(all_of(same), same);
         }
     }
 

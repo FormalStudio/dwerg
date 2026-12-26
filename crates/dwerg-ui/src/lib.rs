@@ -6,6 +6,7 @@
 #![warn(missing_docs)]
 
 pub mod bar;
+pub mod calendar;
 pub mod caption;
 pub mod dash;
 pub mod dots;
@@ -13,6 +14,7 @@ pub mod entry;
 pub mod field;
 pub mod glide;
 pub mod label;
+pub mod message;
 mod sight;
 pub mod soft;
 pub mod spring;
