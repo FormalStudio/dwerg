@@ -1,0 +1,239 @@
+//! The corner of the display with the prompt: what somebody may need before they log in, and the machine's end.
+
+use std::rc::Rc;
+
+use dwerg_services::machine::End;
+use dwerg_ui::{
+    gpui::{
+        App, AppContext, Context, Div, Entity, FocusHandle, InteractiveElement, IntoElement, MouseButton,
+        ParentElement, Pixels, Role as Name, SharedString, Stateful, StatefulInteractiveElement, Styled, Window,
+        deferred, div, px, white,
+    },
+    style::{Style, Type},
+};
+use nd_adwaita::{Glyph, Pointer, glyph};
+use nd_icons::Icon;
+
+use super::{
+    Asks, Greeter,
+    view::{Paper, Screen},
+};
+use crate::{
+    dialog,
+    menu::{Close, Menu, Row, Sheet},
+    picture::{Picture, Source},
+    words,
+};
+
+/// From the display's top and side to the controls, and between two of them.
+const TOP: Pixels = px(4.);
+const SIDE: Pixels = px(10.);
+const GAP: Pixels = px(4.);
+const LEAST: Pixels = px(40.);
+/// Between a control and its menu, and the least from a menu to the display's edge.
+const BELOW: Pixels = px(6.);
+const FREE: Pixels = px(12.);
+/// The middle of the question is as far down as that of the list.
+const MIDDLE: f32 = 0.56;
+
+/// What a menu is open for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Open {
+    Desktop,
+    Access,
+    Power,
+}
+
+fn high(style: &Style) -> Pixels {
+    style.em(34.).max(LEAST)
+}
+
+fn control(
+    id: &'static str,
+    label: &'static str,
+    sign: Glyph,
+    focus: &FocusHandle,
+    is_open: bool,
+    paper: &Paper,
+) -> Stateful<Div> {
+    let style = paper.style;
+    let high = high(style);
+    let fills = if is_open { [0.28, 0.32, 0.36] } else { [0., 0.17, 0.24] };
+    let [rest, hover, press] = fills.map(|share| paper.behind(white().opacity(share)));
+    let button = div().id(id).role(Name::Button).aria_label(label).aria_expanded(is_open).track_focus(focus);
+    Pointer::Own
+        .style(button.bg(rest), move |s| s.bg(hover), move |s| s.bg(press))
+        .relative()
+        .flex_none()
+        .size(high)
+        .rounded_full()
+        .flex()
+        .items_center()
+        .justify_center()
+        .cursor_default()
+        .child(glyph(sign, style.em(16.), white(), nd_adwaita::button::STROKE))
+        .children(paper.ring(focus, high / 2.))
+}
+
+impl Screen {
+    /// The menu of this one, if that is the one which is open.
+    pub(super) fn menu_of(&self, open: Open) -> Option<&Entity<Menu>> {
+        self.menu.as_ref().filter(|(of, _)| *of == open).map(|(_, menu)| menu)
+    }
+
+    /// Shows a menu in place of the one there is.
+    pub(super) fn show_menu(
+        &mut self,
+        open: Open,
+        name: &'static str,
+        sheet: Sheet,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let screen = cx.weak_entity();
+        let close: Close = Rc::new(move |window, cx| {
+            let closed = |screen: &mut Self, cx: &mut Context<Self>| {
+                screen.menu = None;
+                cx.notify();
+                match open {
+                    Open::Desktop => screen.desktop.clone(),
+                    Open::Access => screen.access.clone(),
+                    Open::Power => screen.power.clone(),
+                }
+            };
+            if let Ok(button) = screen.update(cx, closed) {
+                window.focus(&button, cx);
+            }
+        });
+        self.menu = Some((open, cx.new(|cx| Menu::new(sheet, name.into(), None, close, true, window, cx))));
+        cx.notify();
+    }
+
+    /// How high a menu of the corner can be.
+    fn sheet(rows: Vec<Row>, window: &Window, cx: &App) -> Sheet {
+        let all = window.viewport_size().height;
+        let room = Box::new(move |style: &Style| all - TOP - high(style) - BELOW - FREE);
+        Sheet::new(vec![rows], |look| &look.overview, room, window, cx)
+    }
+
+    /// What the menu for whoever needs something else has now.
+    pub(super) fn access_sheet(&self, window: &Window, cx: &App) -> Sheet {
+        let now = self.greeter.read(cx).access;
+        let row = |label: &'static str, on: bool, other| {
+            let greeter = self.greeter.clone();
+            Row::switch(label, on, move |cx| greeter.update(cx, |greeter, cx| greeter.looks(other, cx)))
+        };
+        let mut others = [now; 3];
+        others[0].large_text ^= true;
+        others[1].high_contrast ^= true;
+        others[2].reduced_motion ^= true;
+        let rows = vec![
+            row(words::LARGE_TEXT, now.large_text, others[0]),
+            row(words::HIGH_CONTRAST, now.high_contrast, others[1]),
+            row(words::REDUCE_MOTION, now.reduced_motion, others[2]),
+        ];
+        Self::sheet(rows, window, cx)
+    }
+
+    /// Opens a menu of the corner, or closes it.
+    pub(super) fn open_corner(&mut self, open: Open, window: &mut Window, cx: &mut Context<Self>) {
+        if self.menu.take().is_some_and(|(of, _)| of == open) {
+            return cx.notify();
+        }
+        if open == Open::Access {
+            let sheet = self.access_sheet(window, cx);
+            return self.show_menu(open, words::ACCESSIBILITY, sheet, window, cx);
+        }
+        let ends = self.greeter.read(cx).ends.clone();
+        let rows = ends.into_iter().map(|end| {
+            let (label, name) = match end {
+                End::Restart => (words::RESTART_ASKS, "system-reboot-symbolic"),
+                End::PowerOff => (words::POWER_OFF_ASKS, "system-shutdown-symbolic"),
+            };
+            let picture = Source::Named { name: name.to_owned(), folder: String::new() };
+            let greeter = self.greeter.clone();
+            let row = Row::new(label, move |cx| greeter.update(cx, |greeter, cx| greeter.asks_for(end, cx)));
+            Row { picture: Some(cx.new(|cx| Picture::new(vec![picture], cx))), ..row }
+        });
+        let rows = rows.collect();
+        let sheet = Self::sheet(rows, window, cx);
+        self.show_menu(open, words::POWER, sheet, window, cx);
+    }
+
+    /// The keyboard's layout and the controls, with the menu of one of them.
+    pub(super) fn corner(&self, paper: &Paper, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let style = paper.style;
+        let greeter = self.greeter.read(cx);
+        let has_power = !greeter.ends.is_empty();
+        let layout = style.text(div(), Type::Title).px(px(8.)).child(greeter.layout.clone());
+        let opens = |open| cx.listener(move |screen: &mut Self, _, window, cx| screen.open_corner(open, window, cx));
+        let access = control(
+            "access",
+            words::ACCESSIBILITY,
+            Glyph::symbolic(Icon::User, "preferences-desktop-accessibility-symbolic"),
+            &self.access,
+            self.menu_of(Open::Access).is_some(),
+            paper,
+        );
+        let access = access.on_click(opens(Open::Access));
+        let power = has_power.then(|| {
+            let sign = Glyph::symbolic(Icon::Settings, "system-shutdown-symbolic");
+            let is_open = self.menu_of(Open::Power).is_some();
+            control("power", words::POWER, sign, &self.power, is_open, paper).on_click(opens(Open::Power))
+        });
+        let high = high(style);
+        // Its end is where that of its control is.
+        let menu = self.menu.as_ref().filter(|(open, _)| *open != Open::Desktop).map(|(open, menu)| {
+            let beside = if *open == Open::Access && has_power { SIDE + high + GAP } else { SIDE.max(FREE) };
+            let place = div().absolute().top(TOP + high + BELOW).occlude();
+            let place = if style.is_rtl() { place.left(beside) } else { place.right(beside) };
+            deferred(place.on_key_down(|_, _, cx| cx.stop_propagation()).child(menu.clone()))
+        });
+        let row = div().absolute().top(TOP).flex().items_center().gap(GAP).h(high);
+        let row = if style.is_rtl() { row.left(SIDE).flex_row_reverse() } else { row.right(SIDE) };
+        div()
+            .absolute()
+            .top_0()
+            .left_0()
+            .w_full()
+            // A press here is for no prompt.
+            .child(
+                row.on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .child(layout)
+                    .child(access)
+                    .children(power),
+            )
+            .children(
+                menu.map(|menu| div().on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation()).child(menu)),
+            )
+    }
+
+    /// Whether the machine is to end, in place of the prompt.
+    pub(super) fn question(&self, asks: Asks, paper: &Paper, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let (style, window) = (paper.style, paper.window);
+        let (title, does, refused) = match asks.end {
+            End::Restart => (words::RESTART_TITLE, words::RESTART, words::RESTART_REFUSED),
+            End::PowerOff => (words::POWER_OFF_TITLE, words::POWER_OFF, words::POWER_OFF_REFUSED),
+        };
+        let cancel = cx.listener(|screen, _, _, cx| screen.greeter.update(cx, Greeter::asks_no_more));
+        let begin = cx.listener(|screen, _, _, cx| screen.greeter.update(cx, Greeter::end));
+        let cancel = dialog::button(words::CANCEL, &self.cancel, style, window, cancel);
+        let begin = dialog::danger(does, &self.confirm, style, window, begin);
+        let size = window.viewport_size();
+        let text = |kind, text: SharedString| style.text(div(), kind).text_center().child(text);
+        let refused = asks.is_refused.then(|| text(Type::Body, refused.into()).id("refused").role(Name::Alert));
+        let card = style.shell.menu().w(style.em(370.).min(size.width - px(32.))).p(dialog::PADDING);
+        let card = card
+            .id("question")
+            .role(Name::AlertDialog)
+            .aria_label(title)
+            .occlude()
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .child(text(Type::Title, title.into()))
+            .children(refused.map(|refused| refused.mt(px(12.))))
+            .child(style.row().mt(px(20.)).gap(dialog::BUTTON_GAP).child(cancel).child(begin));
+        // The middle of what is from here to the bottom.
+        let top = size.height * (MIDDLE * 2. - 1.);
+        div().absolute().top(top).bottom_0().left_0().w_full().flex().items_center().justify_center().child(card)
+    }
+}

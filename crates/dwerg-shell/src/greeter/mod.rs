@@ -4,6 +4,7 @@
 //! A login is a conversation with greetd in a process of its own ([`crate::lock::login`]), one for each try. greetd starts the
 //! session after this program and the compositor have gone.
 
+mod corner;
 mod list;
 mod people;
 mod sessions;
@@ -14,13 +15,14 @@ use std::{
     time::{Duration, Instant},
 };
 
-use dwerg_curtain::{Last, Login, Order as Word};
+use dwerg_curtain::{Access, Last, Login, Order as Word};
 use dwerg_protocol::client::dwerg_lock_v1::DwergLockV1;
 use dwerg_services::{
     apps::App as Desktop,
     clock::{ClockFormat, Ticks, locale},
+    machine::End,
 };
-use dwerg_settings::Settings;
+use dwerg_settings::{Origin, Settings};
 use dwerg_ui::gpui::{
     AnyWindowHandle, App, AppContext, Context, DisplayId, Entity, KeyDownEvent, SharedString, Task, px, size,
 };
@@ -41,6 +43,8 @@ use crate::{
 const LEFT_ALONE: Duration = Duration::from_secs(120);
 /// A check that takes longer says so.
 const SLOW: Duration = Duration::from_millis(500);
+/// How much larger the text is for whoever needs that.
+const LARGE: f64 = 1.5;
 /// How long the compositor can take to end. libwayland throws away what a client said last when it has gone by the time that
 /// it is read, so this process may not end sooner by itself.
 const GOES: Duration = Duration::from_secs(10);
@@ -60,6 +64,14 @@ enum Who {
     Unlisted,
     /// Somebody who has.
     Named(String),
+}
+
+/// A question whether the machine is to end.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Asks {
+    end: End,
+    /// It did not.
+    is_refused: bool,
 }
 
 /// How far the login is.
@@ -89,6 +101,10 @@ struct Greeter {
     desktop: usize,
     /// The last login, where that is known.
     last: Option<Last>,
+    access: Access,
+    /// How the machine may be ended from here.
+    ends: Vec<End>,
+    asks: Option<Asks>,
     /// Its desktop never showed anything, and the user has not said yet what comes next. Which one it was, if it is still there.
     failed: Option<Option<usize>>,
     who: Who,
@@ -120,7 +136,12 @@ struct Greeter {
 
 /// Shows the login screen on the displays there are, and on those that come later.
 pub fn start(cx: &mut App) {
-    Look::set(&Settings::default(), cx);
+    // Not later, since nothing may change its size once it is seen.
+    let known = dwerg_curtain::known(&dwerg_curtain::socket()).unwrap_or_else(|error| {
+        tracing::warn!("nobody knows who logged in last: {error}");
+        dwerg_curtain::Known::default()
+    });
+    Look::set(&settings(known.access), cx);
     let region = ClockFormat::of_region(locale(|name| std::env::var(name).ok()));
     let greeter = cx.new(|cx| Greeter {
         format: ClockFormat { date: false, weekday: false, seconds: false, ..region },
@@ -130,7 +151,10 @@ pub fn start(cx: &mut App) {
         people: Vec::new(),
         desktops: Vec::new(),
         desktop: 0,
-        last: None,
+        last: known.last,
+        access: known.access,
+        ends: Vec::new(),
+        asks: None,
         failed: None,
         who: Who::Unlisted,
         prompt: false,
@@ -170,7 +194,19 @@ pub fn start(cx: &mut App) {
     greeter.update(cx, |greeter, cx| {
         Greeter::tick(cx);
         greeter.look_up(cx);
+        Greeter::look_at_ends(cx);
     });
+}
+
+/// What the look of this program is made from.
+fn settings(access: Access) -> Settings {
+    let scale = if access.large_text { LARGE } else { 1. };
+    let text = format!("fonts.scale = {scale:?}\nmotion.reduced = {}", access.reduced_motion);
+    let (settings, mistakes) = Settings::from_layers([(Origin::User, text)], &Settings::default());
+    for mistake in mistakes {
+        tracing::error!("{mistake}");
+    }
+    settings
 }
 
 /// Gives every display its screen.
@@ -223,7 +259,12 @@ impl Greeter {
                 if let Err(error) = ticks.next(false).await {
                     return tracing::error!("the clock stands still: {error}");
                 }
-                if greeter.update(cx, |_, cx| cx.notify()).is_err() {
+                // Who else is logged in decides how the machine may be ended.
+                let minute = |_: &mut Self, cx: &mut Context<Self>| {
+                    Self::look_at_ends(cx);
+                    cx.notify();
+                };
+                if greeter.update(cx, minute).is_err() {
                     return;
                 }
             }
@@ -233,18 +274,13 @@ impl Greeter {
 
     /// Finds out who can log in, and into what.
     fn look_up(&self, cx: &mut Context<Self>) {
-        let read = cx.background_spawn(async {
-            let last = dwerg_curtain::last(&dwerg_curtain::socket()).unwrap_or_else(|error| {
-                tracing::warn!("nobody knows who logged in last: {error}");
-                None
-            });
-            (people::everybody(), sessions::installed(|name| std::env::var(name).ok()), last)
-        });
+        let read =
+            cx.background_spawn(async { (people::everybody(), sessions::installed(|name| std::env::var(name).ok())) });
         cx.spawn(async move |greeter, cx| {
-            let (people, desktops, last) = read.await;
+            let (people, desktops) = read.await;
             greeter
                 .update(cx, |greeter, cx| {
-                    (greeter.people, greeter.desktops, greeter.last) = (people, desktops, last);
+                    (greeter.people, greeter.desktops) = (people, desktops);
                     // Whoever writes a name already is not interrupted.
                     if greeter.stage == Stage::Rest && greeter.secret.text().is_empty() {
                         greeter.choose_first();
@@ -258,6 +294,76 @@ impl Greeter {
                 .ok();
         })
         .detach();
+    }
+
+    /// Finds out how the machine may be ended.
+    fn look_at_ends(cx: &mut Context<Self>) {
+        let read = cx.background_spawn(async {
+            let mut ends = Vec::new();
+            for end in [End::Restart, End::PowerOff] {
+                match end.is_allowed().await {
+                    Ok(true) => ends.push(end),
+                    Ok(false) => {}
+                    Err(error) => tracing::warn!("logind does not say whether it does {end:?}: {error}"),
+                }
+            }
+            ends
+        });
+        cx.spawn(async move |greeter, cx| {
+            let ends = read.await;
+            greeter
+                .update(cx, |greeter, cx| {
+                    greeter.ends = ends;
+                    cx.notify();
+                })
+                .ok();
+        })
+        .detach();
+    }
+
+    /// The machine is to end, if the user says so once more.
+    fn asks_for(&mut self, end: End, cx: &mut Context<Self>) {
+        if self.can_leave() {
+            self.asks = Some(Asks { end, is_refused: false });
+            self.stays(cx);
+            cx.notify();
+        }
+    }
+
+    fn asks_no_more(&mut self, cx: &mut Context<Self>) {
+        self.asks = None;
+        cx.notify();
+    }
+
+    /// The user has said so.
+    fn end(&mut self, cx: &mut Context<Self>) {
+        let Some(asks) = self.asks else { return };
+        let begun = cx.background_spawn(asks.end.begin());
+        cx.spawn(async move |greeter, cx| {
+            if let Err(error) = begun.await {
+                tracing::warn!("logind does not do {:?}: {error}", asks.end);
+                greeter
+                    .update(cx, |greeter, cx| {
+                        greeter.asks = greeter.asks.map(|asks| Asks { is_refused: true, ..asks });
+                        cx.notify();
+                    })
+                    .ok();
+            }
+        })
+        .detach();
+    }
+
+    /// Is to look like this from now on, also the next time.
+    fn looks(&mut self, access: Access, cx: &mut Context<Self>) {
+        self.access = access;
+        Look::set(&settings(access), cx);
+        cx.background_spawn(async move {
+            if let Err(error) = dwerg_curtain::tell(&dwerg_curtain::socket(), &Word::Access(access)) {
+                tracing::warn!("how this is to look is not remembered: {error}");
+            }
+        })
+        .detach();
+        cx.notify();
     }
 
     fn choose_first(&mut self) {
@@ -479,14 +585,19 @@ impl Greeter {
     /// Somebody is there, so the prompt is.
     fn touched(&mut self, on: DisplayId, cx: &mut Context<Self>) {
         (self.prompt, self.owner) = (true, Some(on));
-        self.alone = Some(cx.spawn(async move |greeter, cx| {
-            cx.background_executor().timer(LEFT_ALONE).await;
-            greeter.update(cx, Self::leave).ok();
-        }));
+        self.stays(cx);
         if self.stage == Stage::Rest && self.failed.is_none() {
             self.begin(cx);
         }
         cx.notify();
+    }
+
+    /// Goes back to the time once nobody has done anything for a while.
+    fn stays(&mut self, cx: &mut Context<Self>) {
+        self.alone = Some(cx.spawn(async move |greeter, cx| {
+            cx.background_executor().timer(LEFT_ALONE).await;
+            greeter.update(cx, Self::leave).ok();
+        }));
     }
 
     /// Back to the time, and whatever was under way is over. One whose session begins can not be called back.
@@ -495,7 +606,7 @@ impl Greeter {
             return;
         }
         self.stop();
-        (self.prompt, self.alone) = (false, None);
+        (self.prompt, self.alone, self.asks) = (false, None, None);
         // What went wrong is still there for whoever comes next.
         if self.failed.is_none() {
             self.choose_first();

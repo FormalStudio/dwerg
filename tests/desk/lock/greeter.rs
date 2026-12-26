@@ -6,21 +6,26 @@ use std::{
     os::unix::net::{UnixListener, UnixStream},
     path::Path,
     process,
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, atomic::Ordering},
     time::{Duration, Instant},
 };
 
 use dwerg_comp::{ClockKind, control::Command};
-use dwerg_curtain::{Keeper, Login, serve};
+use dwerg_curtain::{Access, Keeper, Login, serve};
 use dwerg_test::{Desk, Image, Report, golden, program, root};
 use rustix::process::{Pid, Signal, kill_process};
 
+#[path = "../../../crates/dwerg-services/tests/logind/mod.rs"]
+mod logind;
+
+use self::logind::Logind;
 use super::{A, ENTER, ESCAPE, button, point, screen::ROWS, tap};
-use crate::windows::ms;
+use crate::{notices::Bus, windows::ms};
 
 const BACKSPACE: u32 = 14;
 const TAB: u32 = 15;
 const DOWN: u32 = 108;
+const F6: u32 = 64;
 
 const GREEN: [u8; 4] = [0x2e, 0xc2, 0x7e, 255];
 
@@ -149,11 +154,15 @@ fn write(desk: &Desk, text: &str) {
 
 /// The picture below the time, once nothing changes any more.
 fn rest(desk: &Desk) -> Image {
-    let below = || desk.capture(1).part((0, 440, 1920, 640));
-    let (mut last, mut same) = (below(), 0);
+    rest_of(desk, (0, 440, 1920, 640))
+}
+
+fn rest_of(desk: &Desk, part: (u32, u32, u32, u32)) -> Image {
+    let part = || desk.capture(1).part(part);
+    let (mut last, mut same) = (part(), 0);
     while same < 10 {
         std::thread::sleep(ms(50));
-        let next = below();
+        let next = part();
         same = if next == last { same + 1 } else { 0 };
         last = next;
     }
@@ -167,7 +176,7 @@ fn has_prompt(below: &Image) -> bool {
 
 /// The login screen that is shipped, with these sessions and these people.
 fn shipped(sessions: &[&str], people: &[&str]) -> (tempfile::TempDir, Greetd, Desk) {
-    shipped_after(None, sessions, people)
+    shipped_after(None, &[], sessions, people)
 }
 
 /// The service that knows who logged in last, in this process.
@@ -177,8 +186,13 @@ fn remembers(folder: &Path, boot: &str) {
     std::thread::spawn(move || serve(&listener, keeper));
 }
 
-/// After this login, whose desktop did or did not come.
-fn shipped_after(last: Option<(Login, bool)>, sessions: &[&str], people: &[&str]) -> (tempfile::TempDir, Greetd, Desk) {
+/// After this login, whose desktop did or did not come, and with these variables.
+fn shipped_after(
+    last: Option<(Login, bool)>,
+    environment: &[String],
+    sessions: &[&str],
+    people: &[&str],
+) -> (tempfile::TempDir, Greetd, Desk) {
     let dir = tempfile::tempdir().unwrap();
     if let Some((login, came)) = last {
         // Nobody is asked about a desktop of an earlier start of the machine.
@@ -219,6 +233,7 @@ fn shipped_after(last: Option<(Login, bool)>, sessions: &[&str], people: &[&str]
     assert!(compiler.status().unwrap().success());
     fs::write(dir.path().join("passwd"), people.iter().map(|line| format!("{line}\n")).collect::<String>()).unwrap();
     program_of_it.extend([of("LD_PRELOAD", module), of("DWERG_TEST_PEOPLE", dir.path().join("passwd"))]);
+    program_of_it.extend(environment.iter().map(Into::into));
     program_of_it.extend([program("dwerg-shell").into(), "--greeter".into()]);
     let desk = Desk::greeter(&["1920x1080", "1280x720"], ClockKind::Real, program_of_it);
     // A test that is held up between the two halves of a key would write a letter twice.
@@ -406,7 +421,7 @@ fn started(greetd: &Greetd) -> serde_json::Value {
 
 #[test]
 fn whoever_logged_in_last_is_asked_first_and_gets_the_desktop_they_had() {
-    let (dir, greetd, mut desk) = shipped_after(Some((ines("gnome"), true)), &["dwerg", "gnome"], &PEOPLE);
+    let (dir, greetd, mut desk) = shipped_after(Some((ines("gnome"), true)), &[], &["dwerg", "gnome"], &PEOPLE);
     tap(&desk, ENTER);
     asks(&greetd, 1);
     write(&desk, "right");
@@ -417,7 +432,7 @@ fn whoever_logged_in_last_is_asked_first_and_gets_the_desktop_they_had() {
         (names(&greetd), started(&greetd)),
         (vec!["ines".into()], serde_json::json!(["'/usr/bin/gnome-session'"]))
     );
-    let last = dwerg_curtain::last(&dir.path().join("curtain")).unwrap().unwrap();
+    let last = dwerg_curtain::known(&dir.path().join("curtain")).unwrap().last.unwrap();
     assert!(last.login == ines("gnome") && last.is_unseen, "{last:?}");
 }
 
@@ -432,7 +447,7 @@ fn says_it_failed(desk: &Desk) -> Image {
 
 #[test]
 fn after_a_desktop_that_did_not_start_another_one_is_a_press_away() {
-    let (_dir, greetd, mut desk) = shipped_after(Some((ines("dwerg"), false)), &["dwerg", "gnome"], &PEOPLE);
+    let (_dir, greetd, mut desk) = shipped_after(Some((ines("dwerg"), false)), &[], &["dwerg", "gnome"], &PEOPLE);
     says_it_failed(&desk);
     write(&desk, "wr");
     golden!("greeter", "failed", rest(&desk));
@@ -451,7 +466,7 @@ fn after_a_desktop_that_did_not_start_another_one_is_a_press_away() {
 #[test]
 fn a_desktop_that_did_not_start_is_tried_again_or_is_one_of_several() {
     let sessions = ["dwerg", "gnome", "sway"];
-    let (_dir, greetd, mut desk) = shipped_after(Some((ines("dwerg"), false)), &sessions, &PEOPLE);
+    let (_dir, greetd, mut desk) = shipped_after(Some((ines("dwerg"), false)), &[], &sessions, &PEOPLE);
     says_it_failed(&desk);
     tap(&desk, DOWN);
     golden!("greeter", "failed-several", rest(&desk));
@@ -464,4 +479,59 @@ fn a_desktop_that_did_not_start_is_tried_again_or_is_one_of_several() {
     tap(&desk, ENTER);
     assert!(desk.ends());
     assert_eq!(started(&greetd), serde_json::json!(["'/usr/bin/dwerg-session'"]));
+}
+
+#[test]
+fn the_corner_has_what_is_needed_before_a_login() {
+    let corner = |desk: &Desk| rest_of(desk, (1520, 0, 400, 400));
+    let press = |desk: &Desk, x| {
+        point(desk, x, 30.);
+        button(desk, true);
+        button(desk, false);
+    };
+    let (bus, logind) = (Bus::start(), Logind::default());
+    let _logind = async_io::block_on(logind.on(&bus.address));
+    let environment = [format!("DBUS_SYSTEM_BUS_ADDRESS={}", bus.address)];
+    let (dir, greetd, desk) = shipped_after(Some((ines("dwerg"), true)), &environment, &["dwerg"], &PEOPLE);
+    desk.until("logind has said what can be done", |_| has_prompt(&desk.capture(1).part((1872, 4, 36, 40))));
+    golden!("greeter", "corner", corner(&desk));
+    press(&desk, 1846.);
+    golden!("greeter", "access", corner(&desk));
+    // The menu stays, and what it does is seen at once.
+    tap(&desk, ENTER);
+    tap(&desk, DOWN);
+    tap(&desk, ENTER);
+    golden!("greeter", "access-on", corner(&desk));
+    tap(&desk, ESCAPE);
+    assert!(names(&greetd).is_empty(), "none of it is for the prompt");
+    let known = dwerg_curtain::known(&dir.path().join("curtain")).unwrap();
+    assert_eq!(known.access, Access { large_text: true, high_contrast: true, reduced_motion: false });
+    // The first letter goes to the prompt.
+    write(&desk, "a");
+    asks(&greetd, 1);
+    golden!("greeter", "large", rest(&desk));
+
+    press(&desk, 1884.);
+    golden!("greeter", "power", corner(&desk));
+    tap(&desk, DOWN);
+    tap(&desk, ENTER);
+    golden!("greeter", "power-off", rest(&desk));
+    // It asks with the way back in use.
+    tap(&desk, ENTER);
+    rest(&desk);
+    assert_eq!(logind.heard(), [""; 0]);
+    logind.is_held.store(true, Ordering::Relaxed);
+    tap(&desk, F6);
+    tap(&desk, TAB);
+    tap(&desk, ENTER);
+    tap(&desk, ENTER);
+    rest(&desk);
+    tap(&desk, TAB);
+    tap(&desk, ENTER);
+    desk.until("logind is asked", |_| logind.heard() == ["restart false"]);
+    golden!("greeter", "restart-refused", rest(&desk));
+    // What was written before is still there.
+    tap(&desk, ESCAPE);
+    golden!("greeter", "large", rest(&desk));
+    assert_eq!(names(&greetd), ["ines"]);
 }

@@ -198,6 +198,19 @@ pub const CONFIRM_PASSWORD: &str = "Confirm new password";
 pub const CHANGE_PASSWORD: &str = "Change password";
 pub const NO_SESSION: &str = "The desktop couldn’t start.";
 pub const TRY_AGAIN: &str = "Try again";
+pub const ACCESSIBILITY: &str = "Accessibility";
+pub const LARGE_TEXT: &str = "Large text";
+pub const HIGH_CONTRAST: &str = "High contrast";
+pub const REDUCE_MOTION: &str = "Reduce motion";
+pub const POWER: &str = "Power";
+pub const RESTART: &str = "Restart";
+pub const RESTART_ASKS: &str = "Restart…";
+pub const RESTART_TITLE: &str = "Restart the computer?";
+pub const RESTART_REFUSED: &str = "The computer couldn’t restart.";
+pub const POWER_OFF: &str = "Power off";
+pub const POWER_OFF_ASKS: &str = "Power off…";
+pub const POWER_OFF_TITLE: &str = "Power off the computer?";
+pub const POWER_OFF_REFUSED: &str = "The computer couldn’t power off.";
 pub const CHOOSE_DESKTOP: &str = "Choose desktop";
 pub fn did_not_start(desktop: &str) -> SharedString {
     format!("{desktop} couldn’t start.").into()

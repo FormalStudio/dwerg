@@ -1,25 +1,29 @@
-//! The side of the service: who may say what, and the one file that is kept.
+//! The side of the service: who may say what, and the files that are kept.
 
 use std::{
     collections::BTreeMap,
     fs, io,
     os::unix::net::{UnixListener, UnixStream},
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::{Arc, Mutex, PoisonError},
 };
 
 use rustix::net::sockopt::socket_peercred;
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use tempfile::NamedTempFile;
 
-use crate::{Last, Login, Order, receive, send};
+use crate::{Access, Known, Last, Login, Order, receive, send};
 
 /// So many are heard at the same time. Anybody on the machine can connect.
 const AT_ONCE: usize = 16;
 /// Of so many people it is known which desktop they opened last.
 const PEOPLE: usize = 256;
 
-/// What the file has.
+/// The names of the files.
+const LAST: &str = "last";
+const ACCESS: &str = "access";
+
+/// What the file of the last login has.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 struct Kept {
     login: Login,
@@ -29,29 +33,34 @@ struct Kept {
     desktops: BTreeMap<String, String>,
 }
 
-/// Knows the last login.
+/// Knows the last login, and what the login screen is to look like.
 pub struct Keeper {
     folder: PathBuf,
     /// The user that the login screen runs as. Nobody else says who logs in, or hears it.
     greeter: u32,
     boot: String,
     kept: Option<Kept>,
+    access: Access,
+}
+
+/// What an earlier one has left. A file that cannot be read is as if there were none.
+fn read<T: DeserializeOwned>(folder: &Path, name: &str) -> Option<T> {
+    let read = fs::read(folder.join(name)).and_then(|text| Ok(serde_json::from_slice(&text)?));
+    match read {
+        Ok(read) => Some(read),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+        Err(error) => {
+            tracing::warn!(%error, name, "what was kept cannot be read");
+            None
+        }
+    }
 }
 
 impl Keeper {
-    /// With what an earlier one has left in its folder. A file that cannot be read is as if there were none.
+    /// With what an earlier one has left in its folder.
     pub fn new(folder: PathBuf, greeter: u32, boot: String) -> Self {
-        let kept = match fs::read(folder.join("last")) {
-            Ok(text) => serde_json::from_slice(&text)
-                .inspect_err(|error| tracing::warn!(%error, "who logged in last cannot be read"))
-                .ok(),
-            Err(error) if error.kind() == io::ErrorKind::NotFound => None,
-            Err(error) => {
-                tracing::warn!(%error, "who logged in last cannot be read");
-                None
-            }
-        };
-        Self { folder, greeter, boot, kept }
+        let (kept, access) = (read(&folder, LAST), read(&folder, ACCESS).unwrap_or_default());
+        Self { folder, greeter, boot, kept, access }
     }
 
     fn opens(&mut self, from: u32, login: Login) -> io::Result<()> {
@@ -72,14 +81,20 @@ impl Keeper {
         self.keep(Kept { shown: true, ..kept })
     }
 
-    fn last(&self, from: u32) -> io::Result<Option<Last>> {
+    fn known(&self, from: u32) -> io::Result<Known> {
         self.only_greeter(from)?;
         let last = |kept: &Kept| Last {
             login: kept.login.clone(),
             is_unseen: !kept.shown && kept.boot == self.boot,
             desktops: kept.desktops.clone(),
         };
-        Ok(self.kept.as_ref().map(last))
+        Ok(Known { last: self.kept.as_ref().map(last), access: self.access })
+    }
+
+    fn looks(&mut self, from: u32, access: Access) -> io::Result<()> {
+        self.only_greeter(from)?;
+        self.access = access;
+        self.write(ACCESS, &access)
     }
 
     fn only_greeter(&self, from: u32) -> io::Result<()> {
@@ -88,11 +103,14 @@ impl Keeper {
 
     /// Also where the file cannot be written: then it is known until this process ends.
     fn keep(&mut self, kept: Kept) -> io::Result<()> {
-        let text = serde_json::to_vec(&kept)?;
         self.kept = Some(kept);
+        self.write(LAST, &self.kept)
+    }
+
+    fn write(&self, name: &str, what: &impl Serialize) -> io::Result<()> {
         let mut file = NamedTempFile::new_in(&self.folder)?;
-        io::Write::write_all(&mut file, &text)?;
-        file.persist(self.folder.join("last"))?;
+        io::Write::write_all(&mut file, &serde_json::to_vec(what)?)?;
+        file.persist(self.folder.join(name))?;
         Ok(())
     }
 }
@@ -126,10 +144,11 @@ fn answer(mut stream: UnixStream, keeper: &Mutex<Keeper>) -> io::Result<()> {
     match order {
         Order::Opens(login) => keeper.opens(from, login)?,
         Order::Shown => keeper.shown(from)?,
-        Order::Last => {
-            let last = keeper.last(from)?;
+        Order::Access(access) => keeper.looks(from, access)?,
+        Order::Known => {
+            let known = keeper.known(from)?;
             drop(keeper);
-            return send(&mut stream, &last);
+            return send(&mut stream, &known);
         }
     }
     drop(keeper);
@@ -140,7 +159,6 @@ fn answer(mut stream: UnixStream, keeper: &Mutex<Keeper>) -> io::Result<()> {
 mod tests {
     use std::{
         io::Write,
-        path::Path,
         time::{Duration, Instant},
     };
 
@@ -156,15 +174,19 @@ mod tests {
         Keeper::new(folder.into(), GREETER, boot.into())
     }
 
+    fn last(keeper: &Keeper) -> Option<Last> {
+        keeper.known(GREETER).unwrap().last
+    }
+
     fn is_unseen(keeper: &Keeper) -> bool {
-        keeper.last(GREETER).unwrap().unwrap().is_unseen
+        last(keeper).unwrap().is_unseen
     }
 
     #[test]
     fn a_desktop_is_unseen_until_its_own_user_says_so() {
         let dir = tempfile::tempdir().unwrap();
         let mut keeper = keeper(dir.path(), "a");
-        assert_eq!(keeper.last(GREETER).unwrap(), None);
+        assert_eq!(last(&keeper), None);
         keeper.opens(GREETER, login(Some(1000))).unwrap();
         for other in [1001, GREETER] {
             keeper.shown(other).unwrap();
@@ -184,8 +206,9 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let mut keeper = keeper(dir.path(), "a");
         assert!(keeper.opens(1000, login(Some(1000))).is_err());
-        assert_eq!(keeper.last(GREETER).unwrap(), None);
-        assert!(keeper.last(1000).is_err());
+        assert!(keeper.looks(1000, Access { large_text: true, ..Access::default() }).is_err());
+        assert_eq!(keeper.known(GREETER).unwrap(), Known::default());
+        assert!(keeper.known(1000).is_err());
     }
 
     #[test]
@@ -193,18 +216,20 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         keeper(dir.path(), "a").opens(GREETER, login(Some(1000))).unwrap();
         assert!(is_unseen(&keeper(dir.path(), "a")));
+        let access = Access { high_contrast: true, ..Access::default() };
+        keeper(dir.path(), "a").looks(GREETER, access).unwrap();
+        assert_eq!(keeper(dir.path(), "b").known(GREETER).unwrap().access, access);
         let mut next = keeper(dir.path(), "b");
         let desktops = BTreeMap::from([("leo".to_owned(), "dwerg".to_owned())]);
-        let last = Last { login: login(Some(1000)), is_unseen: false, desktops: desktops.clone() };
-        assert_eq!(next.last(GREETER).unwrap(), Some(last));
+        assert_eq!(last(&next), Some(Last { login: login(Some(1000)), is_unseen: false, desktops }));
         next.shown(1000).unwrap();
         let other = Login { name: "ada".into(), id: Some(1001), desktop: "gnome".into() };
         next.opens(GREETER, other).unwrap();
-        let known = keeper(dir.path(), "b").last(GREETER).unwrap().unwrap().desktops;
+        let known = last(&keeper(dir.path(), "b")).unwrap().desktops;
         assert_eq!((known.len(), &known["leo"], &known["ada"]), (2, &"dwerg".to_owned(), &"gnome".to_owned()));
         for text in ["", "{}", "[1", "\0\0"] {
             fs::write(dir.path().join("last"), text).unwrap();
-            assert_eq!(keeper(dir.path(), "a").last(GREETER).unwrap(), None, "{text:?}");
+            assert_eq!(last(&keeper(dir.path(), "a")), None, "{text:?}");
         }
     }
 
@@ -222,18 +247,21 @@ mod tests {
         // It hangs up in the middle of it.
         _ = loud.write_all(&vec![b'['; 1 << 20]);
         crate::tell(&socket, &Order::Opens(login(None))).unwrap();
-        let last = crate::last(&socket).unwrap().unwrap();
-        assert!(last.login == login(None) && last.is_unseen);
+        let access = Access { large_text: true, ..Access::default() };
+        crate::tell(&socket, &Order::Access(access)).unwrap();
+        let known = crate::known(&socket).unwrap();
+        let last = known.last.unwrap();
+        assert!(last.login == login(None) && last.is_unseen && known.access == access);
     }
 
     #[test]
     fn one_that_does_not_answer_is_not_waited_for() {
         let dir = tempfile::tempdir().unwrap();
         let socket = dir.path().join("socket");
-        assert!(crate::last(&socket).is_err(), "there is none");
+        assert!(crate::known(&socket).is_err(), "there is none");
         let _listener = UnixListener::bind(&socket).unwrap();
         let begin = Instant::now();
-        assert!(crate::last(&socket).is_err());
+        assert!(crate::known(&socket).is_err());
         assert!(begin.elapsed() < Duration::from_secs(5));
     }
 }

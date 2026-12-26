@@ -1,6 +1,6 @@
-//! What outlives a change between the login screen and a session: who logged in last, into which desktop, and whether that ever
-//! showed anything. A small service keeps it under a user of its own (`docs/research/greeter.md`), and both sides ask it by
-//! [`tell`] and [`last`]. Without it a login works as well, and nobody is remembered.
+//! What outlives a change between the login screen and a session: who logged in last, into which desktop, whether that ever
+//! showed anything, and how the login screen is to look. A small service keeps it under a user of its own (`docs/research/greeter.md`), and both sides ask it by
+//! [`tell`] and [`known`]. Without it a login works as well, and nobody is remembered.
 
 use std::{
     collections::BTreeMap,
@@ -35,8 +35,10 @@ pub enum Order {
     Opens(Login),
     /// The session of whoever says it has shown its first picture.
     Shown,
-    /// The login screen asks for the last login.
-    Last,
+    /// The login screen asks for all of it.
+    Known,
+    /// How the login screen is to look from now on.
+    Access(Access),
 }
 
 /// Somebody who was let in.
@@ -48,6 +50,23 @@ pub struct Login {
     pub id: Option<u32>,
     /// The name of the desktop's file, without its ending.
     pub desktop: String,
+}
+
+/// All that it knows.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Known {
+    /// None before the first login.
+    pub last: Option<Last>,
+    pub access: Access,
+}
+
+/// What somebody needs to use the login screen. It is the same for all, since nobody has logged in there yet.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Access {
+    pub large_text: bool,
+    pub high_contrast: bool,
+    pub reduced_motion: bool,
 }
 
 /// The last login.
@@ -70,9 +89,9 @@ pub fn tell(socket: &Path, order: &Order) -> io::Result<()> {
     ask::<()>(socket, order)
 }
 
-/// The last login there was.
-pub fn last(socket: &Path) -> io::Result<Option<Last>> {
-    ask(socket, &Order::Last)
+/// What there is to know before anybody logs in.
+pub fn known(socket: &Path) -> io::Result<Known> {
+    ask(socket, &Order::Known)
 }
 
 /// On a thread of its own: a service that hangs can hold up the connection itself, which takes no time limit.
