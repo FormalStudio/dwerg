@@ -41,6 +41,8 @@ struct Framed {
     /// What clips the window's surfaces, which are in it.
     content: NodeId,
     drawn: Option<Drawn>,
+    /// The corners of the picture that are cut off now.
+    cut: Cut,
     /// What `drawn` is of, or what is being read.
     key: Option<Key>,
     /// The number of the reading that is under way.
@@ -61,13 +63,19 @@ struct Told {
     tiled: bool,
 }
 
+/// What of a window's picture is not shown.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) struct Cut {
+    /// The radius of each corner that is cut off, or 0. From the upper left one, clockwise.
+    pub corners: [f64; 4],
+    /// What lies outside the window's geometry stays: the app's own shadow.
+    pub open: bool,
+}
+
 /// The frame of a window.
 #[derive(Debug, Default, PartialEq)]
 struct Look {
-    /// The radius of each corner that is cut off, or 0. From the upper left one, clockwise.
-    cut: [f64; 4],
-    /// What lies outside the window's geometry stays: the app's own shadow.
-    open: bool,
+    cut: Cut,
     /// The shape that casts the shadow.
     around: [f64; 4],
     shadows: Vec<Shadow>,
@@ -101,7 +109,8 @@ impl Look {
             if told.tiled || cut == [0.; 4] {
                 return Self::default();
             }
-            return Self { cut, open: true, around: cut, shadows: shadows(focused), hairline: None };
+            let cut = Cut { corners: cut, open: true };
+            return Self { cut, around: cut.corners, shadows: shadows(focused), hairline: None };
         }
         if !edges || corners.contains(&Corner::Empty) {
             return Self::default();
@@ -110,7 +119,8 @@ impl Look {
             return Self { shadows: vec![edge(dark)], ..Self::default() };
         }
         let hairline = (*corners == [Corner::Square; 4]).then(|| Color::from_argb(0x12ff_ffff));
-        Self { cut, open: false, around: [radius; 4], shadows: shadows(focused), hairline }
+        let cut = Cut { corners: cut, open: false };
+        Self { cut, around: [radius; 4], shadows: shadows(focused), hairline }
     }
 }
 
@@ -126,6 +136,7 @@ impl State {
             shadow,
             content,
             drawn: None,
+            cut: Cut::default(),
             key: None,
             reading: None,
             waits: None,
@@ -170,22 +181,32 @@ impl State {
         let Some(framed) = self.framing.windows.get(&id) else { return };
         let look = framed.drawn.as_ref().zip(radius);
         let look = look.map(|(drawn, radius)| Look::new(drawn, told, radius, focused, dark)).unwrap_or_default();
+        let cut = look.cut;
         let visible = radius.is_none() || framed.drawn.is_some();
         let own = Rect::new(0., 0., size.width, size.height);
         if let Some(node) = self.scene.node_mut(framed.node) {
             (node.rect, node.visible) = (own.into(), visible);
         }
         if let Some(node) = self.scene.node_mut(framed.shadow) {
-            (node.rect, node.confined) = (own.into(), look.open);
+            (node.rect, node.confined) = (own.into(), cut.open);
             node.radius = rounded(look.around);
             node.shadows = look.shadows.into_iter().map(Into::into).collect();
         }
         if let Some(node) = self.scene.node_mut(framed.content) {
             node.rect = own.into();
-            (node.clip, node.open) = (look.cut != [0.; 4], look.open);
-            node.radius = rounded(look.cut);
+            (node.clip, node.open) = (cut.corners != [0.; 4], cut.open);
+            node.radius = rounded(cut.corners);
             node.hairline = look.hairline.map(|color| (color, 1.));
         }
+        let before = self.framing.windows.get_mut(&id).map(|framed| std::mem::replace(&mut framed.cut, cut));
+        if before != Some(cut) {
+            self.lay_previews(&root);
+        }
+    }
+
+    /// The corners that are cut off a window, for what shows its picture elsewhere.
+    pub(crate) fn cut_of(&self, id: WindowId) -> Cut {
+        self.framing.windows.get(&id).map(|framed| framed.cut).unwrap_or_default()
     }
 
     /// The node that a window's surfaces are in, for what is drawn in their place.
@@ -219,19 +240,19 @@ mod tests {
         use Corner::{Empty, Rounded, Square};
         let look = |drawn: &Drawn, tiled| Look::new(drawn, Told { covers: false, tiled }, 15., true, true);
         let square = look(&SQUARE, false);
-        assert_eq!((square.cut, square.open, square.shadows.len()), ([15.; 4], false, 3));
+        assert_eq!((square.cut.corners, square.cut.open, square.shadows.len()), ([15.; 4], false, 3));
         assert!(square.hairline.is_some());
 
         let own = look(&Drawn { corners: [Rounded; 4], ..SQUARE }, false);
-        assert_eq!((own.cut, own.around, own.shadows.len(), own.hairline), ([0.; 4], [15.; 4], 3, None));
+        assert_eq!((own.cut.corners, own.around, own.shadows.len(), own.hairline), ([0.; 4], [15.; 4], 3, None));
 
         let gtk3 = look(&Drawn { corners: [Rounded, Rounded, Square, Square], whole: false, ..SQUARE }, false);
         let cut = [0., 0., 15., 15.];
-        assert_eq!((gtk3.cut, gtk3.around, gtk3.open), (cut, cut, true));
+        assert_eq!((gtk3.cut.corners, gtk3.around, gtk3.cut.open), (cut, cut, true));
 
         assert_eq!(look(&Drawn { edges: false, ..SQUARE }, false), Look::default(), "it has a shadow of its own");
         assert_eq!(look(&Drawn { corners: [Empty, Square, Square, Square], ..SQUARE }, false), Look::default());
         let tiled = look(&SQUARE, true);
-        assert_eq!((tiled.cut, tiled.shadows, tiled.hairline), ([0.; 4], vec![edge(true)], None));
+        assert_eq!((tiled.cut.corners, tiled.shadows, tiled.hairline), ([0.; 4], vec![edge(true)], None));
     }
 }

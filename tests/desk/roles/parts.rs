@@ -229,8 +229,13 @@ fn a_preview_shows_what_its_window_draws_now() {
         stop(part, 0, (0., 0.), (0., 0., 100., 100.));
     });
     // Half as large, in the middle of a square of 100.
-    assert_eq!([at(&desk, 50, 50), at(&desk, 2, 27)], [rgba(GREEN); 2]);
+    assert_eq!([at(&desk, 50, 50), at(&desk, 4, 26)], [rgba(GREEN); 2]);
     assert_ne!(at(&desk, 50, 10), rgba(GREEN));
+    // With the corners that the window has.
+    assert_ne!(at(&desk, 99, 74), rgba(GREEN));
+    plain(&desk);
+    desk.frame();
+    assert_eq!(at(&desk, 99, 74), rgba(GREEN));
     app.paint(&window.surface, (100, 100), RED);
     window.surface.commit();
     app.sync();
