@@ -133,7 +133,7 @@ impl Sharing {
                 let wanted = sharing.read_with(cx, |sharing, cx| sharing.size(window, cx))?;
                 let all = sharing.read_with(cx, |sharing, _| sharing.all.clone())?;
                 if is_same {
-                    window.resize(wanted);
+                    surface.fit(window, wanted);
                     return anyhow::Ok(());
                 }
                 dialog::open_as(surface, wanted, &all, window, cx, move |surface, cx| {
