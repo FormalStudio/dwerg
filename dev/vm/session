@@ -234,8 +234,16 @@ class Machine:
         after = self.environment()
         assert after == before, f"left behind: {after - before}, gone: {before - after}"
         assert not self.ours(), f"still there: {self.ours()}"
-        units = self.user("systemctl --user list-units --plain --no-legend --state=active,activating,deactivating,failed 'dwerg*' 'graphical-session*'")
+        units = self.user("systemctl --user list-units --plain --no-legend --state=active,activating,deactivating,failed 'dwerg*' 'graphical-session*' 'xdg-desktop-portal*' 'run-*.scope'")
         assert not units, units
+        names = [line.split()[:3] for line in self.user("busctl --user list --acquired --no-legend").splitlines()]
+        owned = [one for one in names if one[0].startswith(("org.dwerg.", "org.gnome.ScreenSaver", "org.freedesktop.portal.", "org.freedesktop.impl.portal.", "org.a11y."))]
+        assert not owned, owned
+
+    def check_gnome_is_answered(self):
+        """A service that a session before this one asked for and that never came would keep the next one waiting."""
+        said = self.user("busctl --user --timeout=5 call org.gnome.ScreenSaver /org/gnome/ScreenSaver org.gnome.ScreenSaver GetActive 2>&1")
+        assert said == "b false", said
 
 
 def dwerg_starts(m):
@@ -664,12 +672,16 @@ def a_first_login(m):
     assert {**now, "files": None} == {**before, "files": None}, now
     m.user(say["keys.command"])
     leave_gnome()
+    m.until("GNOME's session has ended", "! systemctl --user is-active -q graphical-session.target")
+    own = m.environment()
     log_in("Dwerg")
     in_a_terminal(f"{say['report']} >/tmp/report")
     m.until("there is a report", "grep -q ' frames, ' /tmp/report")
     m.user("pkill -x kgx")
     in_a_terminal(say["stop"])
     m.wait_for_login_screen()
+    m.until("its units are gone", "! systemctl --user is-active -q dwerg-leader.service graphical-session.target")
+    m.check_nothing_is_left(own)
     log_in("Dwerg", chooses=False)
     m.guest("key", keys="Ctrl+Alt+F3")
     m.until("there is another terminal", "[ $(cat /sys/class/tty/tty0/active) = tty3 ] && pgrep -t tty3 agetty")
@@ -680,7 +692,10 @@ def a_first_login(m):
         m.until(f"it has taken {begins!r}", begins)
     m.wait_for_login_screen()
     m.until("GDM is in front", "[ $(cat /sys/class/tty/tty0/active) = tty1 ]")
+    m.until("its units are gone", "! systemctl --user is-active -q dwerg-leader.service graphical-session.target")
+    m.check_nothing_is_left(own)
     log_in("GNOME")
+    m.check_gnome_is_answered()
     after = gnome()
     changed = {name for name in after["files"] | before["files"] if after["files"].get(name) != before["files"].get(name)}
     changed = {name for name in changed - its_own if not name.startswith(("./.config/dwerg/", "./.local/state/dwerg/"))}
