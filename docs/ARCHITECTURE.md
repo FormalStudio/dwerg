@@ -263,7 +263,7 @@ crates/
   dwerg-bus        logind for the compositor, on a thread of its own      comp, async-io, rustix, zbus
   dwerg            the binary, which picks a backend and starts the bus   comp, settings, tty, bus
   dwerg-ui         controls only a shell has: panel items, dots, tiles    nd-gpui, nd-adwaita, nd-gesture, unicode-bidi, unicode-segmentation
-  dwerg-shell      panel, dash, popups, lock, greeter                     ui, protocol, services, settings, nd-icons
+  dwerg-shell      panel, dash, popups, lock, greeter                     ui, protocol, services, settings, nd-icons, image
   dwerg-services   audio, players, network, power, tray, notifications    FormalShell's fs-* crates, chrono, futures-lite, image, ureq, url
   dwerg-settings   records, layers, the files, watched by both processes  serde, shlex, toml, tempfile, rustix,
                                                                    libc
