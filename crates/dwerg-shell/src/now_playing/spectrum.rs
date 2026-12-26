@@ -258,8 +258,6 @@ pub(super) fn open(
                 cx.observe_in(&spectrum, window, |bars, _, window, cx| bars.follow(window, cx)).detach();
                 cx.observe_global_in::<Look>(window, |bars, window, cx| bars.follow(window, cx)).detach();
                 cx.observe_window_visibility(window, |bars, _, window, cx| bars.see(window, cx)).detach();
-                // A configure takes back what was asked for before it.
-                cx.observe_window_bounds(window, |bars, window, cx| bars.follow(window, cx)).detach();
             });
             view
         },
