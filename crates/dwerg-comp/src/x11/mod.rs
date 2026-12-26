@@ -74,8 +74,10 @@ pub struct X11 {
     listens: bool,
     server: Option<Server>,
     starts: u64,
-    /// How many times its apps have copied something.
+    /// How many times its apps have copied something, and which of these copies can still be read: of the clipboard and
+    /// of the primary selection.
     copies: u64,
+    copied: [Option<u64>; 2],
     /// The displays as X11 has them, which are there before Xwayland is.
     screens: Screens,
     outputs: Outputs,
@@ -109,6 +111,7 @@ impl X11 {
             server: None,
             starts: 0,
             copies: 0,
+            copied: [None, None],
             screens: Screens::default(),
             outputs: Outputs::default(),
             depth: 0,

@@ -422,6 +422,10 @@ impl XwmHandler for State {
         self.x11_has_copied(of, types);
     }
 
+    fn selection_taken(&mut self, _: XwmId, of: SelectionTarget) {
+        self.x11_copies(of);
+    }
+
     fn cleared_selection(&mut self, _: XwmId, of: SelectionTarget) {
         self.x11_has_copied(of, Vec::new());
     }

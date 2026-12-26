@@ -21,7 +21,7 @@ use smithay::wayland::selection::{
 use super::manager::note;
 use crate::{
     State, paste,
-    protocols::selection::{Copied, MOST},
+    protocols::selection::{Copied, MOST, index},
 };
 
 const BOTH: [SelectionTarget; 2] = [SelectionTarget::Clipboard, SelectionTarget::Primary];
@@ -54,8 +54,14 @@ impl State {
         BOTH.into_iter().for_each(|of| self.x11_has_copied(of, Vec::new()));
     }
 
+    /// Another X11 app has copied something, and has not said yet what that is. Who asks for the last copy would get it.
+    pub(super) fn x11_copies(&mut self, of: SelectionTarget) {
+        self.x11.copied[index(of)] = None;
+    }
+
     /// An X11 app copied something of these types, or what it had copied is gone.
     pub(super) fn x11_has_copied(&mut self, of: SelectionTarget, mut types: Vec<String>) {
+        self.x11_copies(of);
         // Two names of X11 can stand for the same one.
         let mut known = std::collections::BTreeSet::new();
         types.retain(|name| known.insert(name.clone()));
@@ -74,6 +80,7 @@ impl State {
         }
         self.protocols.forget_types(of);
         self.x11.copies += 1;
+        self.x11.copied[index(of)] = Some(self.x11.copies);
         let copied = Copied::X11(self.x11.copies);
         match of {
             SelectionTarget::Clipboard => set_data_device_selection(&display, &seat, types, copied),
@@ -83,7 +90,7 @@ impl State {
 
     /// Has the X11 app that copied it write it.
     pub(crate) fn read_from_x11(&mut self, of: SelectionTarget, copy: u64, name: String, to: OwnedFd) {
-        if !matches!(self.owned(of), Some(Copied::X11(now)) if now == copy) {
+        if self.x11.copied[index(of)] != Some(copy) {
             return;
         }
         let told =

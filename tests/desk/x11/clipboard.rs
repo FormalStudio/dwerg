@@ -277,6 +277,17 @@ fn what_a_wayland_app_copied_is_pasted_in_an_x11_app() {
     first.sync();
     desk.settle();
     assert_eq!(x11.targets(own), None);
+
+    // It can do so before X11 has heard of what it copied.
+    click(&desk, 50., 150.);
+    let copied = source(&mut first, &manager, &["image/png"], b"");
+    device.set_selection(Some(&copied), 0);
+    copied.destroy();
+    first.sync();
+    click(&desk, 350., 150.);
+    desk.settle();
+    let owner = x11.connection.get_selection_owner(x11.atom("CLIPBOARD")).unwrap().reply().unwrap().owner;
+    assert_eq!(owner, NONE);
 }
 
 #[test]
@@ -304,10 +315,55 @@ fn what_an_x11_app_copied_is_pasted_in_a_wayland_app() {
             pasted
         });
         assert!(pasted == content, "{} of {}", pasted.len(), content.len());
+        // It copies something else, and does not say what.
+        x11.copy(window, "CLIPBOARD");
+        x11.sync();
+        desk.settle();
+        let last = before.as_ref().unwrap();
+        assert_eq!(read(&mut second, |pipe| last.receive("image/png".into(), pipe.as_fd())), b"");
         x11.connection.set_selection_owner(NONE, x11.atom("CLIPBOARD"), CURRENT_TIME).unwrap();
         x11.sync();
         told(&mut second, "it is gone", |app| offered(app, &device).is_none());
     }
+}
+
+/// It puts all of it into one property, and the next thing over it before that is read.
+#[test]
+fn a_copy_that_changes_while_it_is_pasted_is_not_mixed_with_the_next_one() {
+    let desk = Desk::start(&["640x480"]);
+    let (x11, window) = with_window(&desk);
+    let (mut second, _, device) = clicked(&desk, "second");
+    x11.copy(window, "CLIPBOARD");
+    let enough = AtomicBool::new(false);
+    scope(|scope| {
+        scope.spawn(|| x11.serve(&[x11.atom("image/png")], b"", &enough));
+        told(&mut second, "it is offered", |app| offered(app, &device).is_some());
+        enough.store(true, Ordering::Relaxed);
+    });
+    let Some(Made::Offer(offer)) = second.made(&device).pop() else { panic!() };
+    let (mut out, into) = pipe().unwrap();
+    offer.receive("image/png".into(), into.as_fd());
+    drop(into);
+    second.sync();
+    let asked = x11.next("a question", |event| match event {
+        Event::SelectionRequest(asked) => Some(asked),
+        _ => None,
+    });
+    let (to, into) = (asked.requestor, asked.property);
+    let put = |byte: u8| {
+        let content = vec![byte; LARGE];
+        x11.connection.change_property8(PropMode::REPLACE, to, into, asked.target, &content).unwrap();
+    };
+    put(1);
+    x11.connection.send_event(false, to, EventMask::NO_EVENT, answer_to(&asked)).unwrap();
+    x11.sync();
+    desk.settle();
+    put(2);
+    x11.sync();
+    desk.settle();
+    let mut content = Vec::new();
+    out.read_to_end(&mut content).unwrap();
+    assert!(content.len() < LARGE && content.iter().all(|byte| *byte == 1), "{} bytes", content.len());
 }
 
 #[test]

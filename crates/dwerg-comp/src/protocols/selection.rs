@@ -103,7 +103,7 @@ impl Selections {
     }
 }
 
-fn index(of: SelectionTarget) -> usize {
+pub(crate) fn index(of: SelectionTarget) -> usize {
     match of {
         SelectionTarget::Clipboard => 0,
         SelectionTarget::Primary => 1,
