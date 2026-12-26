@@ -579,6 +579,21 @@ impl Fonts {
     }
 }
 
+/// Where the package installs the two pictures.
+pub const BACKGROUNDS: &str = "/usr/share/backgrounds/dwerg";
+
+impl Scheme {
+    /// The picture of this style, or none for the plain background.
+    pub fn wallpaper_in(self, folder: &Path) -> Option<PathBuf> {
+        let name = match self {
+            Self::Light => "loom-light.webp",
+            Self::Dark => "loom-dark.webp",
+        };
+        let file = folder.join(name);
+        file.is_file().then_some(file)
+    }
+}
+
 impl Appearance {
     /// What is behind the windows in the style that there is now, or nothing for Dwerg's own.
     pub fn picture(&self) -> Option<&Picture> {
