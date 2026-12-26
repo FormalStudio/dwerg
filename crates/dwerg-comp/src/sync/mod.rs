@@ -32,7 +32,10 @@ use smithay::{
     },
 };
 
-use crate::{State, state::ClientState, surface::upload};
+use crate::{
+    State,
+    surface::{compositor_state, upload},
+};
 
 /// How many commits of a client can wait, for whatever they wait. Each further one looks through all of them, and the time
 /// is everybody's.
@@ -178,7 +181,7 @@ impl State {
     /// which it is a part of. Gives the number of the wait, if there is one.
     fn hold_until_ready(&mut self, surface: &WlSurface) -> Option<u64> {
         let client = surface.client()?;
-        let held = client.get_data::<ClientState>().map_or(0, |data| data.compositor.held_commits());
+        let held = compositor_state(&client).map_or(0, |state| state.held_commits());
         let waits = self.sync.waits.iter().filter(|wait| wait.client == client).count();
         let due = self.fifo.waits_of(&client);
         if held.max(due) >= MOST_HELD || waits >= MOST_WAITS {
@@ -266,8 +269,9 @@ impl State {
     /// Applies the commits of a client that nothing holds back any more.
     pub(crate) fn apply_ready(&mut self, client: &Client) {
         let display = self.display.clone();
-        if let Some(data) = client.get_data::<ClientState>() {
-            data.compositor.blocker_cleared(self, &display);
+        match compositor_state(client) {
+            Some(state) => state.blocker_cleared(self, &display),
+            None => tracing::error!(client = ?client.id(), "a commit that was held back is never seen"),
         }
     }
 

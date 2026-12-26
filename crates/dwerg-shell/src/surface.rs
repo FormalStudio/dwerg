@@ -127,6 +127,17 @@ impl Surface {
         wayland_flush(&self.role);
     }
 
+    /// Asks for another height, and for all the width there is. With `skips` the size that comes next is still for the
+    /// height before, and nothing is drawn for it.
+    pub fn ask_height(&self, height: Pixels, skips: bool, cx: &App) {
+        if let Some(known) = cx.global::<Link>().0.borrow_mut().surfaces.get_mut(&self.role.id()) {
+            known.skips = skips;
+        }
+        self.role.set_size(0, whole(size(px(0.), height)).1);
+        self.surface.commit();
+        wayland_flush(&self.role);
+    }
+
     /// Says from which rectangle of a panel or a bar item it opens. For a surface that goes with the output in use,
     /// once for the panel of each.
     pub fn set_anchor(&self, parent: &Surface, rect: Bounds<Pixels>) {
@@ -343,6 +354,8 @@ type Then = Box<dyn FnOnce(Option<String>, &mut App)>;
 
 struct Known {
     window: SurfaceRoleEvents,
+    /// The next size is out of date.
+    skips: bool,
     listener: Listener<SurfaceEvent>,
 }
 
@@ -405,7 +418,7 @@ impl Link {
         );
         let (width, height) = whole(options.size);
         role.set_size(width, height);
-        shared.surfaces.insert(role.id(), Known { window: context.events, listener });
+        shared.surfaces.insert(role.id(), Known { window: context.events, skips: false, listener });
         Ok(RoleObject { role, surface: context.surface, link: self.clone() })
     }
 
@@ -465,8 +478,13 @@ impl Link {
                 }
             }
             Event::Surface(id, event) => {
-                let known = self.0.borrow().surfaces.get(&id).map(|k| (k.window.clone(), k.listener.clone()));
-                let Some((window, listener)) = known else { return };
+                let mut shared = self.0.borrow_mut();
+                let Some(known) = shared.surfaces.get_mut(&id) else { return };
+                if matches!(event, dwerg_surface_v1::Event::Configure { .. }) && std::mem::take(&mut known.skips) {
+                    return;
+                }
+                let (window, listener) = (known.window.clone(), known.listener.clone());
+                drop(shared);
                 if let Some(event) = translate(event, &window) {
                     listener(event, cx);
                 }

@@ -55,6 +55,34 @@ fn xwayland_starts_with_the_first_app_and_again_after_its_end() {
 }
 
 #[test]
+fn xwayland_ends_some_time_after_its_last_app() {
+    let desk = Desk::start(&["800x600"]);
+    let app = with_a_window(&desk);
+    let first = xwayland(&desk).unwrap();
+    std::thread::sleep(ms(2500));
+    app.sync();
+    assert_eq!(xwayland(&desk), Some(first), "an app is there");
+    drop(app);
+    desk.until("it has ended", |_| xwayland(&desk).is_none());
+    let next = with_a_window(&desk);
+    let second = xwayland(&desk).unwrap();
+    assert_ne!(second, first);
+    // One that comes while it is just ending is the first of the one after.
+    drop(next);
+    signal(second, Signal::TERM);
+    let _last = with_a_window(&desk);
+    assert_ne!(xwayland(&desk), Some(second));
+}
+
+#[test]
+fn xwayland_ends_too_when_its_only_app_was_there_for_a_moment() {
+    let desk = Desk::start(&["800x600"]);
+    drop(x11_app(&desk));
+    assert!(xwayland(&desk).is_some());
+    desk.until("it has ended", |_| xwayland(&desk).is_none());
+}
+
+#[test]
 fn desktops_beside_each_other_have_a_display_each() {
     let desks = [0; 3].map(|_| Desk::start(&["800x600"]));
     let mut names = desks.each_ref().map(display);

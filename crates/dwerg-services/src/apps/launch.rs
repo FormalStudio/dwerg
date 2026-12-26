@@ -1,5 +1,6 @@
 use std::{
     collections::HashMap,
+    ffi::OsString,
     hash::{BuildHasher, RandomState},
     os::unix::process::CommandExt,
     path::{Path, PathBuf},
@@ -194,6 +195,7 @@ impl Run<'_> {
     fn alone(&self) -> std::io::Result<()> {
         let mut command = Command::new("setsid");
         command.arg("--fork").arg(&self.program).args(&self.arguments).envs(self.environment()).stdin(Stdio::null());
+        give_x11(&mut command, std::env::var_os(X11_DISPLAY));
         if let Some(folder) = &self.folder {
             command.current_dir(folder);
         }
@@ -202,6 +204,16 @@ impl Run<'_> {
         unsafe { command.pre_exec(|| Ok(disable_transparent_huge_pages(false)?)) };
         let ended = command.status()?;
         if ended.success() { Ok(()) } else { Err(std::io::Error::other(format!("setsid: {ended}"))) }
+    }
+}
+
+/// Where the compositor leaves the display for X11 apps. The shell has none in `DISPLAY`, since Mesa connects to that when
+/// Vulkan starts.
+const X11_DISPLAY: &str = "DWERG_X11_DISPLAY";
+
+fn give_x11(command: &mut Command, display: Option<OsString>) {
+    if let Some(display) = display {
+        command.env("DISPLAY", display).env_remove(X11_DISPLAY);
     }
 }
 
@@ -291,6 +303,17 @@ mod tests {
             self.0.send(format!("{name} {}", all.join(" "))).unwrap();
             ObjectPath::from_static_str_unchecked("/job/1")
         }
+    }
+
+    #[test]
+    fn an_app_finds_the_x11_display_that_the_shell_has_none_of() {
+        let given = |display: Option<&str>| {
+            let mut command = Command::new("env");
+            give_x11(&mut command, display.map(Into::into));
+            command.get_envs().map(|(name, value)| (name.to_owned(), value.map(ToOwned::to_owned))).collect::<Vec<_>>()
+        };
+        assert_eq!(given(Some(":3")), [("DISPLAY".into(), Some(":3".into())), (X11_DISPLAY.into(), None)]);
+        assert_eq!(given(None), []);
     }
 
     fn app(on_bus: bool, mark: &Path) -> App {
