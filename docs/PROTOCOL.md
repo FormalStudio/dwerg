@@ -177,6 +177,8 @@ often it tries. The shell writes what a button said to `settings.toml`, as `all-
 that file says of the app comes before the answer. A question that was closed with Escape is asked once more after the app has started again, and is a
 no for this session the second time. Neither is written.
 
+* The Settings app has all keys without a question, for it records shortcuts. It is known by its file, `/usr/bin/dwerg-settings`, that only root
+  can write to. A build that runs from elsewhere is asked about like any other app.
 * One question is open at a time, until its `answer` or `question_gone`. A dialog that closes for another reason (its output is
   gone, the shell crashed) is no answer: it opens again, and a new shell gets the open question after its first `done`.
 * It stays open for as long as the surface that asked is there. Apps that use SDL want all keys only while they have the keyboard, and the dialog
@@ -201,9 +203,11 @@ different:
 * The user chooses first: `choose_display`, `choose_window` or `choose_area`, then `answer`. `allow` with nothing chosen is a no. So is anything but
   `allow`, and without an answer nothing starts. What a shell chose is forgotten when it goes away before the answer, and the next one is asked anew.
 * The answer goes out when the dialog has closed, so that the dialog is not in the picture.
-* It holds for this share. An app that kept a restore token is not asked again when all it names is there. A display is the same one when its monitor
-  is, by maker, model and serial, whatever its connector. A window is when exactly one has that app id and that title. With none or several the user is
-  asked. A no uses the token up, and ending the share does not.
+* It holds for this share. An app that kept a restore token is not asked again when all it names is there. A display is the same one with the same maker,
+  model, serial and connector: many monitors that are alike have no serial, or all the same. With two that fit the user is asked. One without a serial
+  that is replaced by its twin on the same connector passes for it, since nothing tells them apart. A window is by its identifier, for as long as it is
+  open and has the same app id: its title is its own word, which another one can say too. With anything else the user is asked. A no uses the token up,
+  and ending the share does not.
 * An app that got no yes ten times in ten minutes is refused without a question. The user begins a share in the app, so that is more than for the others.
 * A question waits until the session is unlocked. Nothing of the session is in a picture while it is locked, and a cast goes on after that.
 * `share` and `share_gone` say what is shared as a cast, for the sign in the bar. A new shell hears it after its first `done`.

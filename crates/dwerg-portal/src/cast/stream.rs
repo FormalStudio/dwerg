@@ -220,6 +220,13 @@ impl Stream {
 
     /// What PipeWire says of it. False when it is over.
     pub fn is(&mut self, state: &StreamState) -> bool {
+        // PipeWire says this of a reader's link that failed too, and leaves the stream as it is for the others.
+        if let StreamState::Error(error) = state
+            && !matches!(self.pipewire.state(), StreamState::Error(_))
+        {
+            tracing::warn!("a reader does not get a cast: {error}");
+            return true;
+        }
         self.is_read = matches!(state, StreamState::Streaming);
         match state {
             StreamState::Paused | StreamState::Streaming => self.node = Some(self.pipewire.node_id()),
@@ -273,7 +280,8 @@ impl Stream {
         self.asked = Some(Asked { frame, into: raw, number: own, changed: Vec::new(), at: 0 });
         // In step with the last ones, so that there are never more in a second than agreed on.
         self.due = (self.due + every).max(now);
-        None
+        // The picture comes when something changes, which can take long. What is new of the pointer goes out without it.
+        points.then_some(self.due)
     }
 
     fn take(&self) -> Option<Raw> {

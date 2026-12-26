@@ -102,21 +102,27 @@ impl Drop for Reader {
 impl Reader {
     /// Reads a node, at most so many pictures a second when it says a number.
     pub fn start(node: u32, rate: Option<u32>) -> Self {
-        Self::with(node, rate, false)
+        Self::with(node, rate, None)
     }
 
     /// The same with buffers in memory of a GPU, and nothing when there are none.
     pub fn of_gpu(node: u32) -> Self {
-        Self::with(node, None, true)
+        // The plain layout, which can be read without a GPU.
+        Self::with(node, None, Some(0))
     }
 
-    fn with(node: u32, rate: Option<u32>, gpu: bool) -> Self {
+    /// One that takes nothing that there is.
+    pub fn of_nothing(node: u32) -> Self {
+        Self::with(node, None, Some(i64::MAX))
+    }
+
+    fn with(node: u32, rate: Option<u32>, layout: Option<i64>) -> Self {
         let (gives, pictures) = mpsc::channel();
         let (says, said) = channel();
         let agreed = Arc::new(AtomicUsize::new(0));
         let counts = agreed.clone();
         let thread =
-            std::thread::spawn(move || read(node, [rate, Some(59)].map(|r| format(r, gpu)), gives, said, counts));
+            std::thread::spawn(move || read(node, [rate, Some(59)].map(|r| format(r, layout)), gives, said, counts));
         Self { pictures, says, agreed, thread: Some(thread) }
     }
 
@@ -265,6 +271,10 @@ unsafe fn picture(buffer: &sys::spa_buffer, (width, height): (u32, u32)) -> Pict
         }
         for meta in std::slice::from_raw_parts(buffer.metas, buffer.n_metas as usize) {
             match meta.type_ {
+                sys::SPA_META_Header => {
+                    let header = &*meta.data.cast::<sys::spa_meta_header>();
+                    assert_eq!(header.flags & sys::SPA_META_HEADER_FLAG_CORRUPTED, 0, "OBS would not look at it");
+                }
                 sys::SPA_META_VideoDamage => {
                     let count = meta.size as usize / size_of::<sys::spa_meta_region>();
                     let all = std::slice::from_raw_parts(meta.data.cast::<sys::spa_meta_region>(), count);
@@ -314,7 +324,7 @@ fn meta(kind: u32, bytes: usize) -> Vec<u8> {
     })
 }
 
-fn format(rate: Option<u32>, gpu: bool) -> Vec<u8> {
+fn format(rate: Option<u32>, layout: Option<i64>) -> Vec<u8> {
     let of = |key: FormatProperties, value| Property::new(key.as_raw(), value);
     let side = |side| Rectangle { width: side, height: side };
     let sizes = ChoiceEnum::Range { default: side(320), min: side(1), max: side(8192) };
@@ -327,10 +337,9 @@ fn format(rate: Option<u32>, gpu: bool) -> Vec<u8> {
     if let Some(num) = rate {
         properties.push(of(FormatProperties::VideoMaxFramerate, Value::Fraction(Fraction { num, denom: 1 })));
     }
-    if gpu {
-        // The plain layout, which can be read without a GPU.
+    if let Some(layout) = layout {
         let key = FormatProperties::VideoModifier.as_raw();
-        properties.push(Property { key, flags: PropertyFlags::MANDATORY, value: Value::Long(0) });
+        properties.push(Property { key, flags: PropertyFlags::MANDATORY, value: Value::Long(layout) });
     }
     write(Object { type_: SpaTypes::ObjectParamFormat.as_raw(), id: ParamType::EnumFormat.as_raw(), properties })
 }
