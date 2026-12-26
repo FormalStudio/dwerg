@@ -139,9 +139,9 @@ struct Shown {
 }
 
 impl Shown {
-    fn new(playing: &NowPlaying, apps: &Apps) -> Option<Self> {
+    fn new(playing: &NowPlaying, apps: &Apps, cx: &App) -> Option<Self> {
         let of = |player: &Player| {
-            let app = apps.of_player(player).map(|[_, name, icon]| (name, icon));
+            let app = apps.of_player(player, cx).map(|[_, name, icon]| (name, icon));
             let (name, icon) = app.map(|(name, icon)| (name, Some(icon))).unwrap_or_default();
             (if name.is_empty() { player.name().to_owned().into() } else { name }, icon)
         };
@@ -378,7 +378,7 @@ impl Sheet {
     /// Shows what there is now.
     fn follow(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.hang(cx);
-        let Some(shown) = Shown::new(self.playing.read(cx), self.apps.read(cx)) else {
+        let Some(shown) = Shown::new(self.playing.read(cx), self.apps.read(cx), cx) else {
             // What it showed stays until it is out of sight.
             return self.surface.iter().for_each(Surface::close);
         };
