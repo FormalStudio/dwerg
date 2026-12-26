@@ -6,20 +6,24 @@ use dwerg_services::apps::Start;
 use dwerg_ui::{
     gpui::{
         App, Bounds, ClickEvent, Context, Div, Entity, InteractiveElement, KeyDownEvent, MouseButton, ParentElement,
-        Pixels, Role, SharedString, StatefulInteractiveElement, Styled, Window, div, point, prelude::FluentBuilder, px,
-        size,
+        Pixels, Role, SharedString, StatefulInteractiveElement, Styled, WeakEntity, Window, div, point,
+        prelude::FluentBuilder, px, size,
     },
     style::{Style, Type, all_of},
 };
+use nd_adwaita::{Glyph, glyph};
+use nd_icons::Icon;
 
 use crate::{
     apps::{Apps, Offer},
     icon::AppIcon,
     menu::{self, Place, Row},
     search::Search,
+    words,
 };
 
-use index::{History, Item, catalog, fold, now};
+pub(crate) use index::Item;
+use index::{History, catalog, fold, now};
 
 pub(crate) struct Results {
     apps: Entity<Apps>,
@@ -71,7 +75,11 @@ impl Results {
         self.items.get(*self.found.get(index)?)
     }
 
-    fn start(&mut self, id: &SharedString, another: bool, cx: &mut App) {
+    pub fn items(&self) -> Vec<Item> {
+        self.items.clone()
+    }
+
+    pub fn start(&mut self, id: &SharedString, another: bool, cx: &mut App) {
         let Some(app) = self.apps.read(cx).shown().find(|app| app.id == id.as_str()) else { return };
         let new = another && app.opens_windows();
         self.history.choose(id, cx);
@@ -139,20 +147,65 @@ impl Results {
             let origin = point(left, top);
             let area = Bounds::new(origin, size(tile, tile));
             let app = &self.items[self.found[i]];
-            row = row.child(button(app, area, px(96.), i == self.selected, style, window, cx).absolute().left(left));
+            row = row.child(
+                button(app, area, px(96.), i == self.selected, style, window, (cx.weak_entity(), cx))
+                    .absolute()
+                    .left(left),
+            );
+        }
+        if self.found.len() > columns {
+            let ink = style.shell.text;
+            let label = words::range(start + 1, start + count, self.found.len());
+            let mut turns = style.row().absolute().bottom(px(0.)).w_full().justify_center().gap(px(8.));
+            for next in [false, true] {
+                if next {
+                    turns =
+                        turns.child(style.text(div(), Type::Caption).text_color(ink.opacity(0.8)).child(label.clone()));
+                }
+                let destination = if next { start + count } else { start.saturating_sub(columns) };
+                let enabled = destination != start && destination < self.found.len();
+                let id = if next { words::NEXT_PAGE } else { words::PREVIOUS_PAGE };
+                let icon = if next != style.is_rtl() { Icon::ChevronRight } else { Icon::ChevronLeft };
+                let turn = div()
+                    .id(id)
+                    .role(Role::Button)
+                    .aria_label(id)
+                    .rounded_full()
+                    .size(px(34.))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(glyph(
+                        Glyph::of(icon),
+                        px(16.),
+                        ink.opacity(if enabled { 1. } else { 0.25 }),
+                        nd_adwaita::button::STROKE,
+                    ))
+                    .when(enabled, |d| {
+                        d.hover(|h| h.bg(ink.opacity(0.1))).on_click(cx.listener(move |view, _, _, cx| {
+                            if destination < view.results.found.len() {
+                                view.results.selected = destination;
+                                view.results.navigating = true;
+                                cx.notify();
+                            }
+                        }))
+                    });
+                turns = turns.child(turn);
+            }
+            row = row.child(turns);
         }
         row
     }
 }
 
-fn button(
+pub(crate) fn button(
     app: &Item,
     area: Bounds<Pixels>,
     side: Pixels,
     selected: bool,
     style: &Style,
     window: &Window,
-    cx: &Context<Search>,
+    (search, cx): (WeakEntity<Search>, &App),
 ) -> impl Styled + dwerg_ui::gpui::IntoElement + use<> {
     let side = side.min(area.size.width - px(16.)).max(px(1.));
     let icon = AppIcon::new(&app.icon, side, window, cx);
@@ -160,9 +213,10 @@ fn button(
     let id = app.id.clone();
     let press = |another: bool| {
         let id = id.clone();
-        cx.listener(move |view, event: &ClickEvent, _, cx| {
-            view.results.start(&id, another || event.modifiers().control, cx);
-        })
+        let search = search.clone();
+        move |event: &ClickEvent, _: &mut Window, cx: &mut App| {
+            let _ = search.update(cx, |view, cx| view.results.start(&id, another || event.modifiers().control, cx));
+        }
     };
     let (click, middle) = (press(false), press(true));
     let ink = style.shell.text;
@@ -191,22 +245,19 @@ fn button(
                 middle(event, window, cx);
             }
         })
-        .on_mouse_down(
-            MouseButton::Right,
-            cx.listener(move |view, _, window, cx| {
-                let apps = &view.results.apps;
-                let sections = apps.read(cx).offers(&id, cx);
-                let row = |(label, offer): (SharedString, Offer)| {
-                    let (apps, id) = (apps.clone(), id.clone());
-                    Row::new(label, move |cx| apps.update(cx, |apps, cx| apps.take(&id, &offer, cx)))
-                };
-                let sections = sections.into_iter().map(|section| section.into_iter().map(row).collect()).collect();
-                let room = window.viewport_size().height;
-                let place = Place { parent: window.window_handle(), over: area, room: Box::new(move |_| room) };
-                if let Err(error) = menu::open(place, name.clone(), sections, |look| &look.overview, false, window, cx)
-                {
-                    tracing::warn!("no app menu: {error:#}");
-                }
-            }),
-        )
+        .on_mouse_down(MouseButton::Right, move |_, window, cx| {
+            let Some(search) = search.upgrade() else { return };
+            let apps = &search.read(cx).results.apps.clone();
+            let sections = apps.read(cx).offers(&id, cx);
+            let row = |(label, offer): (SharedString, Offer)| {
+                let (apps, id) = (apps.clone(), id.clone());
+                Row::new(label, move |cx| apps.update(cx, |apps, cx| apps.take(&id, &offer, cx)))
+            };
+            let sections = sections.into_iter().map(|section| section.into_iter().map(row).collect()).collect();
+            let room = window.viewport_size().height;
+            let place = Place { parent: window.window_handle(), over: area, room: Box::new(move |_| room) };
+            if let Err(error) = menu::open(place, name.clone(), sections, |look| &look.overview, false, window, cx) {
+                tracing::warn!("no app menu: {error:#}");
+            }
+        })
 }

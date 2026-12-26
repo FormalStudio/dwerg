@@ -1,4 +1,6 @@
 //! Starting an app from the overview.
+mod grid;
+
 use std::{fs, time::Duration};
 
 use dwerg_comp::control::{Command, Touch};
