@@ -1952,6 +1952,7 @@ dependencies = [
  "anyhow",
  "async-io",
  "clap",
+ "dwerg-anim",
  "dwerg-protocol",
  "dwerg-services",
  "dwerg-settings",
