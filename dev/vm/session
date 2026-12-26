@@ -343,6 +343,23 @@ def every_end_leaves_nothing(m):
         m.user("rm ~/.config/dwerg/settings.toml")
 
 
+def a_refused_login_leaves_the_other_desktop_alone(m):
+    """GNOME of the same user on another terminal is such a one. No unit of the refused session starts, so none cleans up after it."""
+    theirs = "other-desktop.service graphical-session.target"
+    m.user("systemd-run --user --quiet --collect --unit=other-desktop --property=BindsTo=graphical-session.target sleep 600")
+    m.until("there is another desktop", f"systemctl --user is-active -q {theirs}")
+    began = m.user(f"systemctl --user show --value -p ActiveEnterTimestampMonotonic {theirs}")
+    m.type_password("dwerg")
+    now = m.user("date +%s")
+    m.guest("key", keys="Return")
+    m.until("the login is refused", "journalctl -b -q _COMM=dwerg-session | grep -q 'another desktop of this user runs already'", 40)
+    m.wait_for_login_screen()
+    assert m.user(f"systemctl --user show --value -p ActiveEnterTimestampMonotonic {theirs}; systemctl --user is-active {theirs}") == f"{began}\nactive\nactive"
+    said = m.user(f"journalctl -b -q --no-pager --user-unit=dwerg-leader.service --since=@{now}")
+    assert not said, said
+    m.user("systemctl --user stop other-desktop.service graphical-session.target")
+
+
 def a_state_folder_of_the_users_own(m):
     """Its name is one of the login's variables, and those are taken back at the end too."""
     settings = m.settings()
@@ -1077,7 +1094,7 @@ def polkit_asks_who_the_user_is(m):
 
 
 TESTS = [dwerg_starts, dwerg_starts_with_less_motion, without_a_display_it_waits, it_goes_before_other_programs, programs_start_with_it, a_report_says_nothing_of_the_user,
-         a_report_ends_no_session_that_starts, every_end_leaves_nothing, a_state_folder_of_the_users_own,
+         a_report_ends_no_session_that_starts, every_end_leaves_nothing, a_refused_login_leaves_the_other_desktop_alone, a_state_folder_of_the_users_own,
          gnome_gets_its_settings_back_after_a_power_cut, gnome_starts_afterwards, gnome_has_its_settings_back, what_the_user_started_stays,
          x11_apps_have_a_display, what_cannot_be_read_keeps_nobody_in, the_lock_asks_the_pam_of_the_system,
          a_finger_opens_the_lock_once_a_password_was_right,
