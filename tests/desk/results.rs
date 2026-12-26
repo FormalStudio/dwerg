@@ -66,6 +66,33 @@ fn an_open_window_is_raised_unless_another_was_asked_for() {
 }
 
 #[test]
+fn the_dash_menu_stays_over_the_results_when_the_entry_changes_size() {
+    let stage = Scene {
+        outputs: &["1280x720"],
+        settings: "dock.pinned = [\"org.example.Notes\"]",
+        apps: &[("Notes", "text-editor")],
+        ..Scene::default()
+    }
+    .open();
+    stage.overview(1);
+    query(&stage, "notes");
+    let open = || {
+        stage.point(600., 670.);
+        stage.click(RIGHT_BUTTON);
+        assert!(has_popup(&stage.desk.report()));
+        stage.point(20., 400.);
+        stage.desk.capture(1)
+    };
+    let small = open();
+    stage.follow("dock.pinned = [\"org.example.Notes\"]\nfonts.scale = 1.5");
+    let changed = stage.desk.capture(1);
+    assert!(small != changed);
+    stage.key(ESCAPE);
+    assert!(stage.desk.capture(1) != changed, "the menu was covered");
+    assert!(open() == changed, "resizing put the results over the menu");
+}
+
+#[test]
 fn pointer_menu_and_another_window() {
     let stage = Scene { apps: &[("Paint", "image-x-generic")], ..Scene::default() }.open();
     stage.overview(1);
