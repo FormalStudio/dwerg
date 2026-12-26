@@ -328,10 +328,13 @@ impl Stage {
         };
         self.settle();
         let before = requests();
-        // Changing colours asks the shell to measure again without moving anything.
+        // A light bar also needs a second picture for the overview. Change only the surface colour.
+        let colour = "\nappearance.colours.surface = \"#1c1b1a\"";
         let settings = self.settings();
-        let (from, to) = if settings.contains("dark") { ("dark", "light") } else { ("light", "dark") };
-        self.follow(&settings.replace(from, to));
+        match settings.strip_suffix(colour) {
+            Some(original) => self.follow(original),
+            None => self.follow(&(settings + colour)),
+        }
         assert_eq!(before, requests(), "{shown:?}");
     }
 }
