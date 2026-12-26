@@ -1,86 +1,106 @@
-//! A scripted shell answers the requests from search until Quick Settings can do it here.
+//! Search uses the same machine and confirmation dialog as Quick Settings.
 
-#[path = "../../../crates/dwerg-shell/src/results/system.rs"]
-mod system;
-
-use dwerg_protocol::client::dwerg_desktop_v1::{End, Event};
-use dwerg_test::{Client, Desk, Role};
-use wayland_client::{WEnum, protocol::wl_keyboard};
+use dwerg_test::Report;
 
 use super::*;
-use system::System;
+use crate::quick::{Desk, laptop};
 
-#[test]
-fn an_app_keeps_the_first_place_for_a_prefix_of_an_action() {
-    let stage = Scene { apps: &[("RestartStudio", "utilities-terminal")], ..Scene::default() }.open();
+fn machine() -> Desk {
+    let machine = laptop();
+    machine.ends(["yes"; 3], &[]);
+    Desk::open(Scene { machine: &["ends=still"], ..Scene::default() }, machine)
+}
+
+fn choose(stage: &Stage, text: &str) {
     stage.overview(1);
-    query(&stage, "res");
-    stage.key(ENTER);
-    stage.starts("RestartStudio");
-    assert!(!stage.desk.report().holding_session);
+    query(stage, text);
+    stage.press(ENTER);
 }
 
 #[test]
-fn ending_the_session_waits_for_the_answer_to_the_question() {
-    for (query, expected) in [("log out", End::LogOut), ("restart", End::Restart), ("switch off", End::PowerOff)] {
-        let desk = Desk::start(&["640x480"]);
-        let mut shell = desk.connect_as(Client::Shell);
-        let model = shell.shell.as_ref().unwrap().get_desktop(&shell.handle, ());
-        let dialog = shell.surface(Role::Dialog, "end-session", None, (300, 160));
-        shell.fill(&dialog, 0xff35_84e4);
-        let open = || desk.report().surfaces.iter().any(|s| s.name == "end-session" && s.open);
-        for answer in [&[ESCAPE][..], &[ENTER], &[RIGHT, ENTER]] {
-            // Have the compositor deliver the same Wanted that search emits in the shell.
-            let action = System::matching(query).next().unwrap();
-            shell.heard.desktop.clear();
-            model.toggle_surface(action.question().unwrap().into());
-            shell.sync();
-            let wanted = shell.heard.desktop.iter().find_map(|event| match event {
-                Event::Wanted { name, .. } => Some(name.as_str()),
-                _ => None,
-            });
-            let end = match wanted {
-                Some("log-out") => End::LogOut,
-                Some("restart") => End::Restart,
-                Some("power-off") => End::PowerOff,
-                other => panic!("no question for {other:?}"),
-            };
-            assert_eq!(end, expected);
-            dialog.role.open();
-            dialog.surface.commit();
-            shell.sync();
-            desk.advance(Duration::from_secs(1));
-            assert!(open());
-            assert!(!desk.report().locked.0 && !desk.report().holding_session);
+fn an_app_keeps_the_first_place_for_a_prefix_of_an_action() {
+    let machine = laptop();
+    machine.ends(["yes"; 3], &[]);
+    let desk = Desk::open(Scene { apps: &[("RestartStudio", "utilities-terminal")], ..Scene::default() }, machine);
+    choose(&desk.stage, "res");
+    desk.stage.starts("RestartStudio");
+    assert!(!asking(&desk.stage.desk.report()));
+}
 
-            shell.heard.keyboard.clear();
-            for &code in answer {
-                for pressed in [true, false] {
-                    desk.control(&Command::Key { code, pressed });
-                }
-            }
-            shell.sync();
-            let keys: Vec<_> = shell
-                .heard
-                .keyboard
-                .iter()
-                .filter_map(|event| match event {
-                    wl_keyboard::Event::Key { key, state: WEnum::Value(wl_keyboard::KeyState::Pressed), .. } => {
-                        Some(*key)
-                    }
-                    _ => None,
-                })
-                .collect();
-            assert_eq!(keys, answer);
-            dialog.role.close();
-            // Cancel has focus when the question opens. A second Enter takes it back.
-            if keys == [RIGHT, ENTER] {
-                model.end_session(end);
-            }
-            shell.sync();
-            desk.advance(Duration::from_secs(1));
-            assert!(!open());
-            assert_eq!(desk.report().holding_session, answer == [RIGHT, ENTER]);
-        }
-    }
+#[test]
+fn sleep_asks_the_machine_to_suspend() {
+    let desk = machine();
+    choose(&desk.stage, "sleep");
+    assert_eq!(desk.machine.next(), "suspend");
+    assert!(!desk.stage.desk.report().holding_session);
+}
+
+fn asking(report: &Report) -> bool {
+    report.surfaces.iter().any(|surface| surface.name == "end-session" && surface.open)
+}
+
+fn ask(stage: &Stage, text: &str) {
+    choose(stage, text);
+    stage.desk.until("the session question is open", asking);
+    stage.settle();
+    // Give the dialog the half second in which it refuses a confirmation.
+    std::thread::sleep(Duration::from_millis(510));
+    assert!(!stage.desk.report().holding_session);
+}
+
+fn cancel(stage: &Stage, key: u32) {
+    stage.press(key);
+    stage.desk.until("the question was cancelled", |report| !asking(report));
+    stage.desk.advance(Duration::from_millis(700));
+    let report = stage.desk.report();
+    assert!(!report.holding_session);
+    assert!(!report.actions.iter().any(|a| a.starts_with("end ")));
+    stage.settle();
+}
+
+fn confirm(text: &str, action: &str) {
+    let desk = machine();
+    let stage = &desk.stage;
+    // Enter again without moving focus must select Cancel.
+    ask(stage, text);
+    cancel(stage, ENTER);
+    ask(stage, text);
+    stage.key(RIGHT);
+    stage.press(ENTER);
+    let report = stage.desk.until("the session is ending", |report| report.holding_session);
+    let ends: Vec<_> = report.actions.into_iter().filter(|a| a.starts_with("end ")).collect();
+    assert_eq!(ends, [action]);
+}
+
+#[test]
+fn log_out_waits_for_confirmation() {
+    confirm("log out", "end LogOut");
+}
+
+#[test]
+fn restart_waits_for_confirmation() {
+    confirm("restart", "end Restart");
+}
+
+#[test]
+fn power_off_waits_for_confirmation() {
+    confirm("switch off", "end PowerOff");
+}
+
+#[test]
+fn escape_takes_back_the_request() {
+    let desk = machine();
+    ask(&desk.stage, "reboot");
+    cancel(&desk.stage, ESCAPE);
+}
+
+#[test]
+fn locking_from_search() {
+    let stage = Scene::default().open();
+    let folder = tempfile::tempdir().unwrap();
+    fs::write(folder.path().join("mode"), "works").unwrap();
+    let lock = [dwerg_test::program("dwerg-lock"), folder.path().into()].map(|path| path.display().to_string());
+    stage.desk.control(&Command::LockProgram(lock.into()));
+    choose(&stage, "lock");
+    stage.desk.until("the test program locked the session", |report| report.locked.0);
 }

@@ -82,10 +82,6 @@ pub fn range(start: usize, end: usize, total: usize) -> SharedString {
 pub const OPEN_SETTINGS_FILE: &str = "Open Settings File";
 pub const SETTINGS: &str = "Settings";
 pub const COPY_RESULT: &str = "Copy Result";
-pub const SEARCH_SUSPEND: &str = "Suspend";
-pub const SEARCH_RESTART: &str = "Restart\u{2026}";
-pub const SEARCH_POWER_OFF: &str = "Power Off\u{2026}";
-pub const SEARCH_LOG_OUT: &str = "Log Out\u{2026}";
 pub const NO_RESULTS: &str = "No Results";
 pub const CLEAR: &str = "Clear";
 /// An app that says neither its name nor its id.
