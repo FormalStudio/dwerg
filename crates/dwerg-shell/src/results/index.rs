@@ -9,7 +9,7 @@ use std::{
 };
 
 use dwerg_services::apps::App as Installed;
-use dwerg_ui::gpui::{App, SharedString, Task};
+use dwerg_ui::gpui::{App, AppContext, SharedString, Task};
 use icu_normalizer::DecomposingNormalizerBorrowed;
 
 use crate::apps::one_line;

@@ -1,4 +1,9 @@
 //! Starting an app from the overview.
+use std::{fs, time::Duration};
+
+use dwerg_comp::control::{Command, Touch};
+use dwerg_test::{budget, golden, probe};
+
 use crate::stage::*;
 
 #[test]
@@ -10,9 +15,6 @@ fn type_and_enter_starts_an_unpinned_app() {
     stage.key(ENTER);
     stage.starts("Notes");
 }
-
-use dwerg_comp::control::{Command, Touch};
-use dwerg_test::golden;
 
 fn query(stage: &Stage, text: &str) {
     stage.desk.control(&Command::Compose { done: Some(text.into()), open: None });
@@ -112,4 +114,66 @@ fn names_in_the_results() {
         query(&stage, "ca");
         golden!("3C", name, crop(&stage.desk.capture(1), 0, 344 * scale));
     }
+}
+
+#[test]
+fn a_result_on_the_first_frame_with_four_hundred_apps() {
+    let names: Vec<_> = (0..400).map(|i| format!("Notebook {i:03}")).collect();
+    let apps: Vec<_> = names.iter().map(|name| (name.as_str(), "x-office-document")).collect();
+    let stage = Scene { apps: &apps, windows: &[], ..Scene::default() }.open();
+    stage.overview(1);
+    stage.after_a_refresh();
+    let before = crop(&stage.desk.capture(1), 108, 145);
+    let period = stage.desk.report().outputs[0].period;
+    stage.press(49);
+    for frames in 1..=2 {
+        stage.desk.advance(Duration::from_nanos(period));
+        if crop(&stage.desk.capture(1), 108, 145) != before {
+            budget!("3C", "search-frames", frames);
+            break;
+        }
+        assert!(frames < 2, "no results");
+    }
+    stage.rest(|_| true);
+    let memory = probe::memory(stage.desk.report().shell.unwrap());
+    println!("with 400 apps: {memory:.2} MB");
+    budget!("3C", "search-memory", memory);
+    stage.key(ENTER);
+    stage.starts("Notebook 000");
+}
+
+#[test]
+fn words_from_files_and_removal_while_searching() {
+    let stage = Scene { apps: &[], windows: &[], ..Scene::default() }.open();
+    stage.overview(1);
+    query(&stage, "brush edit");
+    let empty = stage.desk.capture(1);
+    let folder = stage.folder().join("applications");
+    let add = |id: &str, visible: bool| {
+        let file = folder.join(format!("{id}.desktop"));
+        let target = stage.folder().join(id);
+        fs::write(&file,format!("[Desktop Entry]\nType=Application\nName=رسام\nGenericName=Éditeur\nKeywords=brush;draw;\nIcon=missing-image\nExec=touch {}\nNoDisplay={}\n",target.display(),!visible)).unwrap();
+        file
+    };
+    add("Hidden", false);
+    let one = add("A", true);
+    let two = add("B", true);
+    stage.rest(|_| true);
+    let both = stage.desk.capture(1);
+    assert!(both != empty);
+    stage.key(TAB);
+    fs::remove_file(one).unwrap();
+    stage.rest(|_| true);
+    let remaining = stage.desk.capture(1);
+    assert!(remaining != both && remaining != empty);
+    fs::remove_file(two).unwrap();
+    stage.rest(|_| true);
+    assert!(stage.desk.capture(1) == empty);
+    stage.key(ENTER);
+    assert!(!stage.started("Hidden") && !stage.started("A") && !stage.started("B"));
+    add("Only", true);
+    stage.rest(|_| true);
+    stage.point(960., 170.);
+    stage.click(LEFT);
+    stage.starts("Only");
 }
