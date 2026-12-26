@@ -1,6 +1,6 @@
 //! What may wait in the kernel, away from the main thread. The `display` thread asks monitors what they are, sets modes and
 //! switches displays off, one thing after the other. While it holds the kernel's locks for that, the frames of the displays
-//! that stay go through a `flip` thread each. A thread lives as long as its piece of work.
+//! that stay go through a `flip` thread each. Each card has a `display` thread of its own. A thread lives as long as its piece of work.
 //!
 //! What a piece of work needs is handed over to it and comes back with [`Done`], so nothing is locked on this side. It comes
 //! back as well when the work breaks off, and where no thread can be started it is done on the main one.
@@ -16,7 +16,8 @@ use std::{
     time::Duration,
 };
 
-use dwerg_render::Time;
+use dwerg_comp::backend::BackendError;
+use dwerg_render::{DeviceId, Time};
 use rustix::{
     event::{PollFd, PollFlags, poll},
     time::Timespec,
@@ -44,11 +45,12 @@ use smithay::{
             control::{Device as _, Mode, connector, crtc, dumbbuffer::DumbBuffer, framebuffer},
         },
     },
-    utils::{Clock, Monotonic, Rectangle, Size, Transform},
+    utils::{Clock, DeviceFd, Monotonic, Rectangle, Transform},
 };
 
 use crate::{
     displays::Prepare,
+    gpus::{self, Closing, Opened},
     monitor::{self, Found, Wish},
     trial::{self, Want},
     vrr::{Display, Vrr},
@@ -89,6 +91,10 @@ pub enum Work {
     /// Switches a display off that is gone. The picture its mode was set with may still be seen, so that
     /// goes after it.
     PutOut { crtc: crtc::Handle, compositor: Option<Box<Compositor>>, picture: Option<Picture>, card: DrmDeviceFd },
+    /// Makes a card ready to draw and show on.
+    Open { fd: DeviceFd },
+    /// Lets go of a card.
+    Close(Box<Closing>),
 }
 
 /// What a display is made of.
@@ -142,6 +148,10 @@ pub enum Done {
     },
     PutOut {
         result: Result<(), Refusal>,
+    },
+    Opened(Result<Box<Opened>, (DeviceFd, BackendError)>),
+    Closed {
+        fd: DeviceFd,
     },
     /// A frame of a display that stays was handed over by its `flip` thread.
     Flipped {
@@ -266,8 +276,8 @@ fn rested<P, T>(parts: P, act: impl FnOnce(&mut P) -> Result<T, Refusal>) -> (P,
 
 impl Work {
     /// Does it on a thread of its own.
-    pub fn start(self, tell: Sender<Done>) {
-        apart(Box::new(move || drop(tell.send(self.run()))), on_a_thread("display"));
+    pub fn start(self, device: DeviceId, tell: Sender<(DeviceId, Done)>) {
+        apart(Box::new(move || drop(tell.send((device, self.run())))), on_a_thread("display"));
     }
 
     fn run(self) -> Done {
@@ -338,6 +348,13 @@ impl Work {
                 });
                 Done::PutOut { result }
             }
+            Self::Open { fd } => {
+                let kept = fd.clone();
+                let opened = catch_unwind(AssertUnwindSafe(|| gpus::open(fd).map(Box::new)));
+                let broken = |_| Err((kept, BackendError::Unavailable("the thread for it has broken off".into())));
+                Done::Opened(opened.unwrap_or_else(broken))
+            }
+            Self::Close(card) => Done::Closed { fd: card.finish() },
         }
     }
 }
@@ -479,7 +496,14 @@ fn light(
 }
 
 /// Hands over the frame of a display that stays, while the `display` thread holds the kernel's locks.
-pub fn flip(crtc: crtc::Handle, compositor: Box<Compositor>, number: u64, lock: Lock, tell: Sender<Done>) {
+pub fn flip(
+    device: DeviceId,
+    crtc: crtc::Handle,
+    compositor: Box<Compositor>,
+    number: u64,
+    lock: Lock,
+    tell: Sender<(DeviceId, Done)>,
+) {
     let drawn_under = lock.number();
     let work = move || {
         let began = now();
@@ -490,7 +514,7 @@ pub fn flip(crtc: crtc::Handle, compositor: Box<Compositor>, number: u64, lock: 
                 compositor.queue_frame(number).map_err(|error| Refusal::Driver(error.to_string()))
             })
         });
-        drop(tell.send(Done::Flipped { crtc, compositor, result, took: now() - began }));
+        drop(tell.send((device, Done::Flipped { crtc, compositor, result, took: now() - began })));
     };
     apart(Box::new(work), on_a_thread("flip"));
 }
@@ -554,6 +578,11 @@ fn prepare(from: &mut Preparation) -> Result<Box<Ready>, Refusal> {
     Err(refused)
 }
 
+/// What a display's compositor has to know of it: the size of its mode, and how it is turned.
+pub fn mode_source(size: (i32, i32), transform: Transform) -> OutputModeSource {
+    OutputModeSource::Static { size: size.into(), scale: 1.0.into(), transform }
+}
+
 fn compositor(
     device: &mut DrmDevice,
     gbm: &GbmDevice<DrmDeviceFd>,
@@ -564,13 +593,8 @@ fn compositor(
 ) -> Result<Compositor, String> {
     let surface = device.create_surface(crtc, mode, &[connector]).map_err(|error| error.to_string())?;
     let (width, height) = mode.size();
-    let source = OutputModeSource::Static {
-        size: Size::from((i32::from(width), i32::from(height))),
-        scale: 1.0.into(),
-        transform: Transform::Normal,
-    };
     DrmCompositor::new(
-        source,
+        mode_source((width.into(), height.into()), Transform::Normal),
         surface,
         None,
         GbmAllocator::new(gbm.clone(), GbmBufferFlags::RENDERING | GbmBufferFlags::SCANOUT),
@@ -587,7 +611,8 @@ fn compositor(
 /// `refuse=1920x1080` for a size that passes the test and fails when it is set, `doubt=1920x1080` for one that does not pass
 /// that of a whole set, or `refuse=off` for a pipe that stays on, and `only=eDP-1` for a room in which no other display may be
 /// lit. `link=bad` is for a link that has failed while there is a file of that name in the runtime directory, and `frames=bad`
-/// for frames that are refused for as long. A mode set takes the file away.
+/// for frames that are refused for as long. A mode set takes the file away. `gpu=bad` is for a GPU that can neither be used nor
+/// be left to a thread to close while there is that file.
 #[cfg(feature = "test-control")]
 pub mod trouble {
     use std::{path::PathBuf, time::Duration};
@@ -625,6 +650,10 @@ pub mod trouble {
 
     pub fn frame() -> Result<(), String> {
         if bad("frames").is_some() { Err("a test wants to see this".into()) } else { Ok(()) }
+    }
+
+    pub fn gpu() -> Result<(), String> {
+        if bad("gpu").is_some() { Err("a test wants to see this".into()) } else { Ok(()) }
     }
 
     pub fn darken() -> Result<(), String> {

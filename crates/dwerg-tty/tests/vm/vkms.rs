@@ -2,6 +2,7 @@
 
 use std::{
     fs::{self, File},
+    io::{BufRead, BufReader},
     os::{
         fd::{AsFd, BorrowedFd, OwnedFd},
         unix::fs::symlink,
@@ -35,9 +36,14 @@ pub struct Card {
 impl Card {
     /// A card with connected displays, each with a primary plane and these besides.
     pub fn new(displays: usize, planes: &[Plane]) -> Self {
+        Self::called("dwerg", displays, planes)
+    }
+
+    /// The same with a name of its own, for a machine with several.
+    pub fn called(name: &str, displays: usize, planes: &[Plane]) -> Self {
         let root = Path::new("/sys/kernel/config/vkms");
         assert!(root.exists(), "vkms is not loaded, see dev/vm/run");
-        let dir = root.join("dwerg");
+        let dir = root.join(name);
         if dir.exists() {
             remove(&dir);
         }
@@ -59,15 +65,19 @@ impl Card {
             symlink(&encoder, make(format!("connectors/{n}")).join("possible_encoders/encoder")).unwrap();
         }
         fs::write(dir.join("enabled"), "1").unwrap();
-        let begin = Instant::now();
-        let number = loop {
-            if let Some(new) = cards().into_iter().find(|card| !before.contains(card)) {
-                break new;
-            }
-            assert!(begin.elapsed() < Duration::from_secs(5), "the card did not come");
-            std::thread::sleep(Duration::from_millis(10));
-        };
+        let number = new_card(&before);
         Self { dir, number }
+    }
+
+    /// One with a display whose planes turn a picture only like this, as `DRM_MODE_ROTATE_*` and `DRM_MODE_REFLECT_*` have
+    /// it. With none they have no such property.
+    pub fn that_turns(turns: u32, planes: &[Plane]) -> Self {
+        let parameter = Path::new("/sys/module/vkms/parameters/turns");
+        let all = fs::read_to_string(parameter).unwrap();
+        fs::write(parameter, turns.to_string()).unwrap();
+        let card = Self::new(1, planes);
+        fs::write(parameter, all.trim()).unwrap();
+        card
     }
 
     pub fn path(&self) -> String {
@@ -101,6 +111,23 @@ impl Card {
         fs::write(self.dir.join("enabled"), "0").unwrap();
     }
 
+    /// Puts it into the machine again. It has another number if somebody still has a file of it.
+    pub fn give_back(&mut self) {
+        let before = cards();
+        fs::write(self.dir.join("enabled"), "1").unwrap();
+        self.number = new_card(&before);
+    }
+
+    /// Whether one of its pipes is on.
+    pub fn is_lit(&self) -> bool {
+        self.state().lines().any(|line| line.trim() == "active=1")
+    }
+
+    /// Whether nothing but the kernel's console is on its one pipe. The kernel puts that there when nobody has the card.
+    pub fn is_let_go(&self) -> bool {
+        !self.is_lit() || self.state().contains("allocated by = [fbcon]")
+    }
+
     /// What the kernel has on its pipes and planes.
     pub fn state(&self) -> String {
         fs::read_to_string(format!("/sys/kernel/debug/dri/{}/state", self.number)).unwrap()
@@ -110,6 +137,25 @@ impl Card {
     pub fn planes(&self) -> usize {
         let state = self.state();
         state.lines().filter_map(|line| line.trim().strip_prefix("fb=")).filter(|fb| *fb != "0").count()
+    }
+
+    /// The kernel's checksum of all that its first display shows, once that stays the same.
+    pub fn checksum(&self) -> String {
+        let dir = PathBuf::from(format!("/sys/kernel/debug/dri/{}/crtc-0/crc", self.number));
+        fs::write(dir.join("control"), "auto").unwrap();
+        // One line for each refresh, for as long as it is open.
+        let mut lines = BufReader::new(File::open(dir.join("data")).unwrap()).lines();
+        let (mut last, mut same) = (String::new(), 0);
+        for _ in 0..600 {
+            let line = lines.next().unwrap().unwrap();
+            let sum = line.split_whitespace().last().unwrap().to_owned();
+            same = if sum == last { same + 1 } else { 0 };
+            last = sum;
+            if same == 10 {
+                return last;
+            }
+        }
+        panic!("the picture does not stay the same");
     }
 
     /// How many framebuffers there are.
@@ -160,11 +206,14 @@ impl Device {
         }
     }
 
-    /// A picture of one colour, and the bytes in a row of it.
-    pub fn picture(&self, (width, height): (i32, i32), color: u32) -> (OwnedFd, u32) {
+    /// A picture with a colour for each pixel, and the bytes in a row of it.
+    pub fn picture(&self, (width, height): (i32, i32), color: impl Fn(i32, i32) -> u32) -> (OwnedFd, u32) {
         let mut buffer = self.create_dumb_buffer((width as u32, height as u32), Fourcc::Xrgb8888, 32).unwrap();
-        for pixel in self.map_dumb_buffer(&mut buffer).unwrap().as_chunks_mut().0 {
-            *pixel = color.to_le_bytes();
+        let row = buffer.pitch() as usize;
+        for (y, row) in self.map_dumb_buffer(&mut buffer).unwrap().chunks_exact_mut(row).enumerate() {
+            for (x, pixel) in row.as_chunks_mut().0.iter_mut().enumerate() {
+                *pixel = color(x as i32, y as i32).to_le_bytes();
+            }
         }
         (self.buffer_to_prime_fd(buffer.handle(), drm::CLOEXEC | drm::RDWR).unwrap(), buffer.pitch())
     }
@@ -179,6 +228,18 @@ impl Drop for Card {
 fn cards() -> Vec<u32> {
     let names = fs::read_dir("/dev/dri").unwrap().map(|entry| entry.unwrap().file_name());
     names.filter_map(|name| name.to_str()?.strip_prefix("card")?.parse().ok()).collect()
+}
+
+/// The number of the card that was not there before.
+fn new_card(before: &[u32]) -> u32 {
+    let begin = Instant::now();
+    loop {
+        if let Some(new) = cards().into_iter().find(|card| !before.contains(card)) {
+            return new;
+        }
+        assert!(begin.elapsed() < Duration::from_secs(5), "the card did not come");
+        std::thread::sleep(Duration::from_millis(10));
+    }
 }
 
 /// configfs lets go of a directory once its links are gone, from the inside out.

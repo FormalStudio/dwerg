@@ -548,6 +548,21 @@ mod tests {
     }
 
     #[test]
+    fn a_frame_that_never_ends_on_one_gpu_costs_the_displays_of_the_other_nothing() {
+        for step in 0..1000 {
+            let now = 8. * f64::from(step);
+            // Each time it is said to be done a little later, for nobody knows better.
+            let busy = Busy { thread: at(now), devices: [(OTHER, at(now + 7.9))].into() };
+            let hangs = Job { pending: Some(Pending::Drawing), ..job(2, OTHER, fixed(now + 8.5)) };
+            let waits = job(3, OTHER, fixed(now + 8.2));
+            let stays = job(1, GPU, fixed(now + 8.));
+            let alone = plan(at(now), &Busy { thread: at(now), ..Busy::default() }, &[stays]);
+            let beside = plan(at(now), &busy, &[stays, hangs, waits]);
+            assert_eq!(beside.iter().find(|plan| plan.output == stays.output), alone.first(), "at {now} ms");
+        }
+    }
+
+    #[test]
     fn margins_give_way_before_a_frame_is_lost() {
         let jobs = [job(1, GPU, fixed(16.)), Job { gpu: ms(3.), ..job(2, GPU, fixed(16.5)) }];
         assert_eq!(planned(9.5, &Busy::default(), &jobs), [(9.5, 16.), (11.5, 16.5)]);

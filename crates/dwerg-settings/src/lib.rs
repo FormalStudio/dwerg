@@ -51,8 +51,8 @@ pub use gtk::{Bridge, give_back, lent_file};
 pub use homes::{Home, write_home};
 pub use keys::{Action, Gestures, Input, Keyboard, Keys, Mouse, PointingStick, Touchpad};
 pub use layouts::{
-    Display, Monitor, Place, Said, Size, Use, Vary, WorkspaceLayout, of_monitors, write_display, write_display_layout,
-    write_workspace_layout,
+    Display, Monitor, Place, Said, Size, Turn, Use, Vary, WorkspaceLayout, of_monitors, write_display,
+    write_display_layout, write_workspace_layout,
 };
 pub use pins::{PinChange, of_pin, write_pin};
 pub use read::read_settings;

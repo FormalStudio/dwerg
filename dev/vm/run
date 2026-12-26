@@ -95,15 +95,19 @@ def main():
 
     host = tools.Host(args.host)
     host.sync()
+    if not (WORK / "sysroot/usr/lib/crt1.o").exists():
+        with Guest(host, "--cold") as guest:
+            libraries(guest)
+    # Before the VM starts, because others wait for it to end.
+    compositor, tests = build()
     with Guest(host, "--cold") as guest:
         release = guest.root("uname -r").strip()
         module = WORK / release / "vkms.ko"
-        libraries(guest)
-        if not module.exists():
+        script = REPO / "dev/vm/vkms.sh"
+        if not module.exists() or module.stat().st_mtime < script.stat().st_mtime:
             module.parent.mkdir(exist_ok=True)
             (module.parent / "config").write_text(guest.root("zcat /proc/config.gz"))
             docker("bash", "/src/dev/vm/vkms.sh", f"/src/target/vm/{release}", release)
-        compositor, tests = build()
         files = [a for file in (module, compositor, tests, REPO / "budgets") for a in ("-C", str(file.parent), file.name)]
         bundle = subprocess.run(["tar", "-c", "--mode=0755", *files], stdout=subprocess.PIPE, check=True).stdout
         subprocess.run([*guest.ssh, "mkdir -p /run/dwerg /src/crates/dwerg-test && tar -x -C /run/dwerg && ln -sfn /run/dwerg/budgets /src/budgets"], input=bundle, check=True)

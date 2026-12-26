@@ -9,7 +9,7 @@ use std::{
 };
 
 use dwerg_comp::Timings;
-use dwerg_render::Time;
+use dwerg_render::{DeviceId, Time};
 use serde::Serialize;
 
 /// Of what happens now and then, as many of the last ones are kept.
@@ -24,9 +24,9 @@ pub struct Report {
     pub displays: BTreeMap<String, Display>,
     pub steps: VecDeque<Step>,
     pub gaps: VecDeque<Gap>,
-    /// The mode that is set at the moment, or was last: of which display, from when, and until when.
+    /// The mode that is set at the moment on each card, or was last: of which display, from when, and until when.
     #[serde(skip)]
-    setting: Option<(String, Time, Option<Time>)>,
+    setting: BTreeMap<DeviceId, (String, Time, Option<Time>)>,
 }
 
 /// What a display showed in the mode it has.
@@ -130,22 +130,24 @@ impl Report {
     }
 
     /// A display is about to get a mode, or to be switched off.
-    pub fn sets(&mut self, name: &str, at: Time) {
-        self.setting = Some((name.into(), at, None));
+    pub fn sets(&mut self, device: DeviceId, name: &str, at: Time) {
+        self.setting.insert(device, (name.into(), at, None));
     }
 
-    pub fn has_set(&mut self, at: Time) {
-        self.setting.iter_mut().for_each(|(_, _, end)| *end = Some(at));
+    pub fn has_set(&mut self, device: DeviceId, at: Time) {
+        self.setting.get_mut(&device).into_iter().for_each(|(_, _, end)| *end = Some(at));
     }
 
     /// A frame of a display was seen, which was begun and planned for these times. The call that handed it over took this
     /// long.
     pub fn seen(&mut self, name: &str, began: Time, planned: Time, at: Time, period: Duration, call: Duration) {
-        let Some((during, from, until)) = &self.setting else { return };
-        let beside = during != name && *from <= at && until.is_none_or(|until| until >= began);
-        if !beside || at <= planned + period * 3 / 2 {
+        // The locks of a card are its own, but the thread that hands frames over is one for all.
+        let beside = |(during, from, until): &&(String, Time, Option<Time>)| {
+            during != name && *from <= at && until.is_none_or(|until| until >= began)
+        };
+        let Some((during, ..)) = self.setting.values().find(beside).filter(|_| at > planned + period * 3 / 2) else {
             return;
-        }
+        };
         let late = at - planned;
         tracing::warn!(output = name, during, ?late, ?call, driver = self.driver, "a display that stays stood still");
         let gap = Gap {
@@ -182,11 +184,11 @@ mod tests {
             report.gaps.len()
         };
         assert_eq!(seen(&mut report, "A", 100, 180), 0, "no mode is set");
-        report.sets("B", ms(200));
+        report.sets(DeviceId(0), "B", ms(200));
         assert_eq!(seen(&mut report, "A", 210, 220), 0, "one refresh late is a missed frame");
         assert_eq!(seen(&mut report, "B", 210, 290), 0, "the one that gets it");
         assert_eq!(seen(&mut report, "A", 220, 290), 1);
-        report.has_set(ms(300));
+        report.has_set(DeviceId(0), ms(300));
         assert_eq!(seen(&mut report, "A", 304, 400), 2, "it was begun before the end");
         assert_eq!(seen(&mut report, "A", 410, 500), 2);
         assert_eq!((report.gaps[0].milliseconds, report.gaps[0].during.as_str()), (70., "B"));
