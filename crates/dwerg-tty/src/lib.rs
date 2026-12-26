@@ -19,6 +19,7 @@ mod report;
 mod screen;
 mod signals;
 mod steps;
+mod trial;
 mod vrr;
 mod work;
 
@@ -31,10 +32,12 @@ use std::{
 
 use dwerg_comp::{
     Presented, State,
-    backend::{Backend, BackendError, Gpu, OutputInfo, Plane, Schedule, Submission, Submitted, Wanted},
+    backend::{Backend, BackendError, Gpu, Offer, OutputInfo, Plane, Schedule, Submission, Submitted, Wanted},
     latch::{self, Busy},
+    output::NotTried,
 };
 use dwerg_render::{DeviceId, Frame, Image, OutputId, REHEARSAL, Renderer, Time};
+use dwerg_settings::Display;
 use rustix::fs::{Dev, OFlags};
 use smithay::{
     backend::{
@@ -295,6 +298,10 @@ struct News {
     presented: Vec<(OutputId, Presented)>,
     /// Frames can be planned again.
     replan: bool,
+    /// Something of the monitors may be different.
+    displays: bool,
+    /// What the driver says to a set of displays.
+    tested: Option<Result<(), String>>,
     /// Displays whose picture is not the last frame any more.
     redraw: Vec<OutputId>,
     /// Displays that did not take their last frame, and why.
@@ -341,6 +348,12 @@ fn with(state: &mut State, act: impl FnOnce(&mut Tty, &mut News)) {
         }
     }
     state.note_power();
+    if let Some(answer) = news.tested {
+        state.displays_tested(answer);
+    }
+    if news.displays {
+        state.displays_moved();
+    }
     for (output, presented) in news.presented {
         state.presented(output, presented);
     }
@@ -438,6 +451,7 @@ impl Tty {
             Step::Look { known, asked } => {
                 Work::Look { card: self.card.fd.clone(), known, asked, wishes: self.wishes.clone() }
             }
+            Step::Test(wants) => Work::Test { card: self.card.fd.clone(), wants },
             Step::Prepare(what) => {
                 if let Some(since) = self.lost.remove(&what.id) {
                     self.report.step(now(), &what.monitor.name, What::Loss, now() - since, None);
@@ -508,6 +522,7 @@ impl Tty {
 
     /// A thread has done its piece of work.
     fn finished(&mut self, done: Done, news: &mut News) {
+        news.displays |= !matches!(done, Done::Flipped { .. });
         match done {
             Done::Cleared { device, result } => {
                 self.card.device = Some(device);
@@ -524,6 +539,14 @@ impl Tty {
                 self.note(changes, |connector| {
                     took.iter().find(|(other, _)| *other == connector).map(|(_, took)| *took).unwrap_or_default()
                 });
+            }
+            Done::Tested { result } => {
+                if let Err(error) = &result {
+                    tracing::info!(%error, "the driver would not have these displays");
+                }
+                if self.card.displays.tested() {
+                    news.tested = Some(result.map_err(|error| error.to_string()));
+                }
             }
             Done::Prepared { from, result, took } => self.prepared(*from, result, took, news),
             Done::Lit { connector, crtc, compositor, result, took } => {
@@ -599,6 +622,12 @@ impl Tty {
             Ok((Box::new(screen), place))
         });
         self.card.displays.prepared(what.connector, result);
+        self.vary();
+    }
+
+    /// Tells each display when its rate varies.
+    fn vary(&mut self) {
+        self.card.displays.varying().for_each(|(screen, when)| screen.vrr.set(when));
     }
 
     /// The compositor of a display is back from the thread that handed its frame over.
@@ -672,6 +701,7 @@ impl Tty {
             tracing::info!(output = screen.info.name, mode = ?screen.mode, "a display is lit");
             self.report.step(at, &screen.info.name, What::Link, at - flight.began, None);
             self.card.displays.seen(connector);
+            news.displays = true;
             news.redraw.push(output);
         }
         self.begin(news);
@@ -883,6 +913,30 @@ impl Backend for Tty {
     fn power_new(&mut self, on: bool) {
         self.card.displays.power_new(on);
         self.handle.insert_idle(|state| with(state, |tty, news| tty.begin(news)));
+    }
+
+    fn set_displays(&mut self, said: &[Display]) {
+        if self.card.displays.set_said(said) {
+            self.vary();
+            self.handle.insert_idle(|state| with(state, |tty, news| tty.begin(news)));
+        }
+    }
+
+    fn offers(&self) -> Vec<Offer> {
+        self.card.displays.offers()
+    }
+
+    fn test_displays(&mut self, said: &[Display]) -> Option<Result<(), NotTried>> {
+        if !self.card.displays.ours() {
+            return Some(Err("another session has the displays".into()));
+        }
+        self.card.displays.try_out(said);
+        self.handle.insert_idle(|state| with(state, |tty, news| tty.begin(news)));
+        None
+    }
+
+    fn keeps_to(&self, first: usize) -> Option<Result<(), NotTried>> {
+        self.card.displays.keeps_to(first)
     }
 
     fn shows(&self, output: OutputId) -> bool {

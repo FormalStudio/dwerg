@@ -25,6 +25,7 @@ pub const MOVE: &str = "Move";
 pub const RESIZE: &str = "Resize";
 pub const ON_TOP: &str = "Always on Top";
 pub const ON_ALL_WORKSPACES: &str = "Always on Visible Workspace";
+pub const OPEN_HERE: &str = "Always Open Here";
 pub const WORKSPACE_LEFT: &str = "Move to Workspace Left";
 pub const WORKSPACE_RIGHT: &str = "Move to Workspace Right";
 pub const DISPLAY_LEFT: &str = "Move to Monitor Left";
@@ -101,6 +102,40 @@ pub fn week(number: u32) -> SharedString {
     format!("Week {number}").into()
 }
 
+pub const EMOJI: &str = "Emoji";
+/// In the picker while nothing is typed.
+pub const SEARCH: &str = "Search";
+pub const KEEP_OPEN: &str = "Keep Open";
+pub const SKIN_TONE: &str = "Skin Tone";
+pub const LEFT_PERSON: &str = "Left Person";
+pub const RIGHT_PERSON: &str = "Right Person";
+/// The sections of the picker, in its order.
+pub const EMOJI_SECTIONS: [&str; 11] = [
+    "Most used",
+    "Smileys and emotion",
+    "People and body",
+    "Animals and nature",
+    "Food and drink",
+    "Travel and places",
+    "Activities",
+    "Objects",
+    "Symbols",
+    "Flags",
+    "Characters",
+];
+/// What comes after the name of an emoji with a skin tone, from none to the darkest.
+pub const SKIN_TONES: [&str; 6] = ["no skin tone", "light", "medium light", "medium", "medium dark", "dark"];
+
+pub fn nothing_found(text: &str) -> SharedString {
+    format!("Nothing found for “{text}”").into()
+}
+
+/// An emoji by its name with the skin tones of one or two people.
+pub fn toned(name: &str, tones: &[u8]) -> SharedString {
+    let tones: Vec<_> = tones.iter().filter_map(|tone| SKIN_TONES.get(usize::from(*tone))).copied().collect();
+    format!("{name}, {}", tones.join(" and ")).into()
+}
+
 pub const LOCK: &str = "Lock Screen";
 pub const LOCK_HINT: &str = "Click or press a key";
 pub const PASSWORD: &str = "Password";
@@ -145,6 +180,46 @@ pub fn all_keys(way_back: &str) -> SharedString {
 /// The same for one that may want to draw over games.
 pub const OVERLAYS: &str = "Allow Overlay Over Games?";
 pub const OVERLAYS_TEXT: &str = "This app can then draw over other windows and see which game is running.";
+
+/// The panel of what plays.
+pub const NOW_PLAYING: &str = "Now Playing";
+pub const OPEN_PLAYER: &str = "Open player";
+pub const LIKED: &str = "Liked, remove like";
+pub const NOT_LIKED: &str = "Not liked, like track";
+pub const POSITION: &str = "Playback position";
+pub const SHUFFLE_ON: &str = "Shuffle on";
+pub const SHUFFLE_OFF: &str = "Shuffle off";
+pub const PREVIOUS: &str = "Previous track";
+pub const PLAY: &str = "Play";
+pub const PAUSE: &str = "Pause";
+pub const NEXT: &str = "Next track";
+pub const REPEAT_OFF: &str = "Repeat off";
+pub const REPEAT_PLAYLIST: &str = "Repeat playlist";
+pub const REPEAT_TRACK: &str = "Repeat track";
+/// The choice of a player, one that has no name, and the choice that is made by itself.
+pub const SOURCE: &str = "Source";
+pub const PLAYER: &str = "Player";
+pub const AUTOMATIC: &str = "Automatic";
+
+/// Goes to the window of a player.
+pub fn open(player: &str) -> SharedString {
+    format!("Open {player}").into()
+}
+
+pub fn source(player: &str) -> SharedString {
+    format!("{SOURCE}, {player}").into()
+}
+
+/// A player in the list, and what it plays.
+pub fn choice(player: &str, track: &str, is_playing: bool, is_selected: bool) -> SharedString {
+    let states = [(is_playing, "playing"), (is_selected, "selected")];
+    let states = states.into_iter().filter(|(is, _)| *is).map(|(_, state)| state);
+    [player, track].into_iter().filter(|part| !part.is_empty()).chain(states).collect::<Vec<_>>().join(", ").into()
+}
+
+pub fn playing(title: &str, artist: &str) -> SharedString {
+    if artist.is_empty() { title.to_owned() } else { format!("{title}, {artist}") }.into()
+}
 
 pub fn activities(workspace: usize, count: usize) -> SharedString {
     format!("Activities, workspace {workspace} of {count}").into()

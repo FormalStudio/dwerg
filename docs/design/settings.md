@@ -166,7 +166,7 @@ are shown on both rows, and the second stays unbound. An action can be for free 
 
 | Key | Type | Default | Level | From | Plugin |
 | --- | --- | --- | --- | --- | --- |
-| `bar.left`, `bar.center`, `bar.right` | lists of items | `["workspaces", "live"]`, `["clock"]`, `["plugins", "tray", "indicators", "input", "status"]` | s, by dragging | X I | read |
+| `bar.left`, `bar.center`, `bar.right` | lists of items | `["workspaces", "live"]`, `["clock"]`, `["now-playing", "plugins", "tray", "indicators", "input", "status"]` | s, by dragging | X I | read |
 | `bar.displays` | `"primary"`, `"all"` | `"primary"` | s | I | |
 | `bar.hide` | `"never"`, `"windows"`, `"always"` | `"never"` | s | X | |
 | `bar.edge` | `"top"`, `"bottom"` | `"top"` | s | X | |
@@ -237,6 +237,7 @@ screen sharing are shown while they are in use, whatever the lists say. Around a
 | `apps."<id>".round-corners` | switch | as `windows.round-corners` | a, also in the window menu | O | |
 | `tiling.edges` | `"halves"`, `"quarters"`, `"off"` | `"quarters"` **new** | s | S X I | |
 | `tiling.together` | switch: neighbours resize together | true **new** | s | X | |
+| `tiling.offer` | switch: other windows for the space beside a tiled one | true **new** | s | X | |
 | `tiling.gap`, `tiling.outer-gap` | 0 to 64 px, in every layout | 0, 0 | s | X | |
 | `tiling.layout` | `"free"`, `"dwindle"`, `"scrolling"`, or the name of a plugin's | `"free"` **new** | s, first on the page, as pictures | X I O | read |
 | `[[workspaces.layout]]` | workspace number, layout | none: `layout` of the display, else `tiling.layout` | s, on the desktop's menu, Super+T, quick settings | O | read |
@@ -564,7 +565,7 @@ As proposed, package by package. They are in `ARCHITECTURE.md`, `ROADMAP.md` and
 | 2N | `appearance.radius`, a factor on every corner that is ours |
 | 2C | `windows.focus-new` by activation token, no "is ready" banner; quarters and `tiling.together`; the model of [tiling.md](tiling.md#the-model) in `dwerg-layout`; `switcher.*`; buttons passed on through XSETTINGS and the portal |
 | 2S | `tiling.layout` and its values per display and workspace, `tiling.widths`, `tiling.column-width`, `tiling.follow`, `gestures.three-horizontal = "sideways"` |
-| 2T | Of `[[display]]`: `scale`, `mode`, `rate`, `vrr`, `primary`, `use`, `place` closing up when one is missing. The record, its matching by monitor and `connector` come from 2S, `transform` from 2C with output management |
+| 2T | Of `[[display]]`: `scale`, `mode` (`"2560x1440"`), `rate` in hertz, `vrr`, `primary` (the first one that is there counts), `use`, `place` (`[1920, 0]`) closing up when one is missing. `write_display` gives back what the file said before, and writing that is the way back from a mode in which nothing can be seen, for the question of 3G. The record, its matching by monitor and `connector` come from 2S, `transform` from 2C with output management |
 | 2E | `overview.at-login`; `session.autostart` as a view of the standard folder |
 | 2F | Banner place and time; `notifications.wake-screen`; Log Out always shown; `quick-settings.tiles` |
 | 2G | The record per setting, GNOME's names for import and search |

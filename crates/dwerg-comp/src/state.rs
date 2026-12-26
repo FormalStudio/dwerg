@@ -212,6 +212,9 @@ impl State {
         if before.apps != self.settings.apps {
             self.apps_changed();
         }
+        if before.display != self.settings.display {
+            self.settings_said_displays(&before.display);
+        }
         if before.motion.reduced != self.settings.motion.reduced {
             // What is on its way or under a hand is at its place then.
             self.arrange();
@@ -361,6 +364,7 @@ impl Compositor {
             display: dh,
         };
         state.rules_changed();
+        state.backend.set_displays(&settings.display);
         state.grant();
         state.window_rules_changed();
         state.input_changed(None);

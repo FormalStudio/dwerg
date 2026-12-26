@@ -64,7 +64,7 @@ fn shows(report: &Report, role: Role) -> bool {
 }
 
 /// The clock draws once a minute. Waits until a minute has just begun, so that none ends in what follows.
-fn begin_a_minute() {
+pub fn begin_a_minute() {
     let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_millis() as u64 % 60_000;
     if !(1_000..15_000).contains(&now) {
         std::thread::sleep(Duration::from_millis((61_000 - now) % 60_000));

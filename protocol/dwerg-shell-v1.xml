@@ -704,7 +704,8 @@
 
     <event name="field">
       <description summary="what the focused text field is">
-        Sent before opened and when it changes while the popup is open, never while it is closed.
+        Sent before opened and when it changes while the popup is open, never while it is closed. A field whose hint
+        says that its text is hidden or sensitive has the purpose password.
       </description>
       <arg name="active" type="uint" summary="1 when a text field listens, 0 when text will be pasted or copied"/>
       <arg name="purpose" type="uint" enum="purpose"/>

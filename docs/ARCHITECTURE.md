@@ -259,11 +259,11 @@ crates/
   dwerg-render     a sampled scene as Smithay render elements, counters   scene, smithay's renderer
   dwerg-protocol   the XML and both generated sides                       wayland-scanner
   dwerg-comp       state, protocols, input, frames, headless and nested   all above, settings, smithay, wayland-client, cosmic-text, libc, image, input, jxl-oxide, tempfile, xcursor
-  dwerg-tty        the DRM backend: planes, VRR, flip clock               comp, render, smithay, drm-ffi, libc, libdisplay-info, zbus (rtkit)
+  dwerg-tty        the DRM backend: planes, VRR, flip clock               comp, render, settings, smithay, drm-ffi, libc, libdisplay-info, zbus (rtkit)
   dwerg-bus        logind for the compositor, on a thread of its own      comp, async-io, rustix, zbus
   dwerg            the binary, which picks a backend and starts the bus   comp, settings, tty, bus
   dwerg-ui         controls only a shell has: panel items, dots, tiles    nd-gpui, nd-adwaita, nd-gesture, unicode-bidi, unicode-segmentation
-  dwerg-shell      panel, dash, popups, lock, greeter                     ui, protocol, services, settings, nd-icons
+  dwerg-shell      panel, dash, popups, lock, greeter                     ui, protocol, services, settings, nd-icons, image
   dwerg-services   audio, players, network, power, tray, notifications    FormalShell's fs-* crates, zbus, async-io, async-channel, chrono, futures-lite, image, ureq, url
   dwerg-settings   records, layers, the files, watched by both processes  serde, shlex, toml, tempfile, rustix,
                                                                    libc

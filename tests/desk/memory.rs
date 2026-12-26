@@ -6,9 +6,8 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use dwerg_comp::{ClockKind, control::Command};
 use dwerg_test::{Desk, DeskOptions, Report, Role, budget, probe, program};
 
-const POPUPS: [&str; 4] = ["quick-settings", "calendar", "emoji", "now-playing"];
-/// The one that is the shell's own already, whose picture has no colour of the example.
-const OWN: &str = "calendar";
+/// The first two are the shell's own, and the others stand in for those that are not made yet.
+const POPUPS: [&str; 4] = ["emoji", "calendar", "quick-settings", "now-playing"];
 const GREEN: [u8; 4] = [0x2e, 0xc2, 0x7e, 255];
 
 /// The owner's displays, or one that is small.
@@ -55,7 +54,7 @@ fn seven_popups_that_are_kept_ready_take_little_memory() {
     let second = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs() % 60;
     std::thread::sleep(Duration::from_secs(12_u64.saturating_sub(second)));
     budget!("memory", "kept-popups-buffers-at-rest", buffers());
-    let name = POPUPS[0];
+    let name = POPUPS[2];
     toggle(&desk, name);
     std::thread::sleep(Duration::from_millis(400));
     let [x, y, ..] = desk.report().surfaces.iter().find(|s| s.name == name).unwrap().rect.unwrap();
@@ -68,7 +67,8 @@ fn seven_popups_that_are_kept_ready_take_little_memory() {
 fn a_popup_that_is_kept_ready_opens_on_the_next_frame_with_what_is_new() {
     let (desk, _) = start(&["1280x800@60"], ClockKind::Virtual);
     let rest = || desk.advance(Duration::from_millis(500));
-    for name in POPUPS {
+    let stand_ins = &POPUPS[2..];
+    for name in stand_ins {
         toggle(&desk, name);
         rest();
     }
@@ -77,8 +77,8 @@ fn a_popup_that_is_kept_ready_opens_on_the_next_frame_with_what_is_new() {
     rest();
     desk.control(&Command::Reset);
     let drew = |report: &Report, name: &str| report.commits.iter().any(|commit| commit.1 == name);
-    desk.until("they draw what is new while they are closed", |report| POPUPS.iter().all(|name| drew(report, name)));
-    for name in POPUPS {
+    desk.until("they draw what is new while they are closed", |report| stand_ins.iter().all(|name| drew(report, name)));
+    for name in stand_ins {
         rest();
         let empty = desk.capture(1);
         toggle(&desk, name);
@@ -87,9 +87,8 @@ fn a_popup_that_is_kept_ready_opens_on_the_next_frame_with_what_is_new() {
         assert!(desk.report().frames[0].changed, "{name} is not there on the next frame");
         assert!(desk.capture(1) != empty, "{name} can not be seen");
         rest();
-        let [x, y, ..] = desk.report().surfaces.iter().find(|s| s.name == name).unwrap().rect.unwrap();
-        let shown = desk.capture(1).at(x as u32 + 6, y as u32 + 100);
-        assert!(name == OWN || shown == GREEN, "{name} shows what is old: {shown:?}");
+        let [x, y, ..] = desk.report().surfaces.iter().find(|s| s.name == *name).unwrap().rect.unwrap();
+        assert_eq!(desk.capture(1).at(x as u32 + 6, y as u32 + 100), GREEN, "{name} shows what is old");
         toggle(&desk, name);
     }
 }

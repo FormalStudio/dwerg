@@ -63,7 +63,8 @@ pub fn bounds(role: Role, output: Size) -> (i32, i32) {
     match role {
         // With its picture there twice, for its two inks.
         Role::Panel => (w, 192.min(h)),
-        Role::BarItem => (w, 64.min(h)),
+        // With a title that goes round in a line of its own, however narrow the output is.
+        Role::BarItem => (w.max(4400), 192.min(h)),
         Role::Labels | Role::Lock => (w, h),
         Role::GridPage | Role::Search => (w, h - 200),
         _ => ((w - 24).max(1), (h - 80).max(1)),
@@ -109,6 +110,7 @@ pub fn rect(role: Role, size: Size, output: Size, reserved: f64, spot: Option<Sp
         }
         Role::Search => (across, reserved + 12.),
         Role::GridPage => (across, reserved + 100.),
+        Role::Switcher if spot.is_some() => popup(size, output, reserved, spot),
         Role::Osd => (across, output.height - size.height - 59.),
         Role::Switcher | Role::Dialog | Role::WindowDialog => (across, (output.height - size.height) / 2.),
         _ => popup(size, output, reserved, spot),
@@ -133,12 +135,13 @@ pub fn out_of_sight(rect: Rect, spot: Option<Spot>) -> f64 {
 fn popup(size: Size, output: Size, reserved: f64, spot: Option<Spot>) -> (f64, f64) {
     let within = |x: f64, y: f64, margin: f64| {
         let right = (output.width - size.width - margin).max(margin);
-        let top = reserved + 8.;
+        // As far below the bar as GNOME's.
+        let top = reserved + 6.;
         (x.clamp(margin, right), y.clamp(top, (output.height - size.height - 8.).max(top)))
     };
     match spot {
-        None | Some(Spot::Edge { .. }) => within((output.width - size.width) / 2., 0., 12.),
-        Some(Spot::Under(anchor)) => within(anchor.x + (anchor.width - size.width) / 2., 0., 12.),
+        None | Some(Spot::Edge { .. }) => within((output.width - size.width) / 2., 0., 6.),
+        Some(Spot::Under(anchor)) => within(anchor.x + (anchor.width - size.width) / 2., 0., 6.),
         Some(Spot::At(point)) => within(point.x, point.y, 8.),
         Some(Spot::Middle(of)) => {
             within(of.x + (of.width - size.width) / 2., of.y + (of.height - size.height) / 2., 8.)
@@ -183,9 +186,9 @@ mod tests {
             let button = Spot::Under(Rect::new(x, 0., 60., 32.));
             rect(Role::Popup, Size::new(400., 300.), output, 32., Some(button))
         };
-        assert_eq!(at(930.), Rect::new(760., 40., 400., 300.));
-        assert_eq!(at(1860.).x, 1508.);
-        assert_eq!(at(0.).x, 12.);
+        assert_eq!(at(930.), Rect::new(760., 38., 400., 300.));
+        assert_eq!(at(1860.).x, 1514.);
+        assert_eq!(at(0.).x, 6.);
     }
 
     #[test]
@@ -206,6 +209,6 @@ mod tests {
         assert_eq!(at(500., 900.), (480., 592.), "above without room below");
         assert_eq!(at(3., 400.).0, 8.);
         assert_eq!(at(1900., 400.).0, 1512.);
-        assert_eq!(at(500., 5.).1, 40.);
+        assert_eq!(at(500., 5.).1, 38.);
     }
 }

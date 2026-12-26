@@ -8,9 +8,11 @@
 //! | `bench` | 1E |
 //! | `binary`, `damage`, `frames`, `latch`, `shell` | the core owner |
 //! | `idle`, `lock` | 2K |
+//! | `emoji` | 2I |
 //! | `frame_ring` | 2A |
 //! | `memory` | 1G |
 //! | `notices`, `osd` | 2F |
+//! | `now_playing` | 2H |
 //! | `input` | 2B |
 //! | `overview` | 1F |
 //! | `displays` | 2T |
@@ -33,6 +35,7 @@ mod costs;
 mod damage;
 mod dash;
 mod displays;
+mod emoji;
 mod frame_ring;
 mod frames;
 mod guests;
@@ -43,6 +46,7 @@ mod latch;
 mod lock;
 mod memory;
 mod notices;
+mod now_playing;
 mod osd;
 mod overview;
 mod panel;

@@ -3,6 +3,7 @@
 //!
 //! From ShojiWM's `backend/tty/vrr.rs`, copyright (c) 2026 bea4dev, under the MIT licence.
 
+use dwerg_settings::Vary;
 use smithay::{backend::drm::VrrSupport, reexports::drm::control::connector};
 
 use crate::work::Compositor;
@@ -19,8 +20,7 @@ pub trait Control {
 /// The switch of one display in one mode.
 #[derive(Debug)]
 pub struct Vrr {
-    /// Not only for games.
-    always: bool,
+    when: Vary,
     /// A game was scanned out and has not left the screen since. A menu over it is no reason to switch, which can be seen.
     game: bool,
     /// It is not tried again in this mode.
@@ -28,8 +28,13 @@ pub struct Vrr {
 }
 
 impl Vrr {
-    pub fn new(always: bool) -> Self {
-        Self { always, game: false, refused: false }
+    pub fn new(when: Vary) -> Self {
+        Self { when, game: false, refused: false }
+    }
+
+    /// The settings say something else.
+    pub fn set(&mut self, when: Vary) {
+        self.when = when;
     }
 
     /// Whether the display or its driver has no variable rate, as far as that was tried.
@@ -44,7 +49,12 @@ impl Vrr {
 
     /// Has the next frame carry the right state.
     pub fn sync(&mut self, output: &str, control: &mut impl Control) {
-        let wanted = (self.always || self.game) && !self.refused;
+        let wanted = match self.when {
+            Vary::Always => true,
+            Vary::Games => self.game,
+            Vary::Off => false,
+        };
+        let wanted = wanted && !self.refused;
         if wanted == control.is_on() {
             return;
         }
@@ -152,7 +162,7 @@ mod tests {
 
     #[test]
     fn a_monitor_has_it_from_the_first_frame_of_a_game_until_that_leaves() {
-        let (mut vrr, mut display) = (Vrr::new(false), capable());
+        let (mut vrr, mut display) = (Vrr::new(Vary::Games), capable());
         let steps = [
             (false, false, false),
             // A film, scanned out as well.
@@ -174,24 +184,24 @@ mod tests {
     #[test]
     fn a_built_in_panel_has_it_without_a_game_from_its_mode_set_on() {
         let mut display = Fake { sets_mode: true, needs_mode: true, ..capable() };
-        Vrr::new(true).sync("eDP-1", &mut display);
+        Vrr::new(Vary::Always).sync("eDP-1", &mut display);
         assert!(display.on);
     }
 
     #[test]
     fn a_display_that_cannot_is_left_alone() {
         let mut display = Fake::default();
-        Vrr::new(true).sync("eDP-1", &mut display);
+        Vrr::new(Vary::Always).sync("eDP-1", &mut display);
         assert!(display.turns.is_empty());
     }
 
     #[test]
     fn what_was_refused_is_not_tried_again() {
-        let (mut vrr, mut display) = (Vrr::new(true), Fake { refuses: true, ..capable() });
+        let (mut vrr, mut display) = (Vrr::new(Vary::Always), Fake { refuses: true, ..capable() });
         (0..3).for_each(|_| vrr.sync("eDP-1", &mut display));
         assert_eq!(display.turns, [true]);
 
-        let (mut vrr, mut display) = (Vrr::new(true), capable());
+        let (mut vrr, mut display) = (Vrr::new(Vary::Always), capable());
         vrr.sync("eDP-1", &mut display);
         // The frame went out without it.
         display.on = false;
@@ -202,7 +212,7 @@ mod tests {
 
     #[test]
     fn no_mode_is_set_only_for_it() {
-        let (mut vrr, mut display) = (Vrr::new(true), Fake { needs_mode: true, ..capable() });
+        let (mut vrr, mut display) = (Vrr::new(Vary::Always), Fake { needs_mode: true, ..capable() });
         (0..3).for_each(|_| vrr.sync("eDP-1", &mut display));
         assert!(!display.on && !display.sets_mode);
         assert_eq!(display.turns, [true, false]);

@@ -38,6 +38,7 @@ use crate::{
     look::Look,
     model::{Desktop, Overview, Seen},
     notifications::{LIST, Notifications},
+    now_playing::{self, NowPlaying, Seat},
     parts::{self, Part},
     sound::Sound,
     surface::{Role, Surface, SurfaceOptions, open_surface},
@@ -77,6 +78,8 @@ pub struct Shown {
     pub light: Entity<Light>,
     /// The notifications.
     pub notices: Entity<Notifications>,
+    /// What plays.
+    pub playing: Entity<NowPlaying>,
 }
 
 /// The bar of one display.
@@ -87,6 +90,7 @@ pub struct Panel {
     /// Whether the overview is on its way.
     moving: bool,
     news: News,
+    playing: Option<Playing>,
     items: Items,
     /// Of each item in each ink.
     fades: Fades<(Item, Ink)>,
@@ -111,6 +115,8 @@ struct Places {
     dots: Rc<Cell<Option<Bounds<Pixels>>>>,
     /// The clock.
     clock: Rc<Cell<Option<Bounds<Pixels>>>>,
+    /// What plays.
+    playing: Rc<Cell<Option<Bounds<Pixels>>>>,
 }
 
 /// What of the notifications the clock shows.
@@ -125,6 +131,22 @@ struct News {
 impl News {
     fn new(notices: &Notifications, display: DisplayId) -> Self {
         Self { has_some: notices.has_news(), is_open: notices.seats.open_on() == Some(display) }
+    }
+}
+
+/// What of the players the bar shows itself.
+#[derive(Clone, Default, PartialEq)]
+struct Playing {
+    title: SharedString,
+    artist: SharedString,
+    is_open: bool,
+}
+
+impl Playing {
+    fn new(playing: &NowPlaying, display: DisplayId) -> Option<Self> {
+        let player = playing.current()?;
+        let [title, artist] = [player.title(), player.artist()].map(|text| text.to_owned().into());
+        Some(Self { title, artist, is_open: playing.open_on() == Some(display) })
     }
 }
 
@@ -193,16 +215,27 @@ impl Panel {
             }
         })
         .detach();
+        cx.observe(&shown.playing, |panel, playing, cx| {
+            let playing = Playing::new(playing.read(cx), panel.display);
+            if panel.playing != playing {
+                panel.playing = playing;
+                panel.keep_focus(cx);
+                cx.notify();
+            }
+        })
+        .detach();
         let focus = items.all().map(|item| (item, cx.focus_handle().tab_stop(true))).collect();
         let desktop = shown.desktop.read(cx);
         let (seen, moving) = (desktop.seen(display, cx), desktop.moving);
         let news = News::new(shown.notices.read(cx), display);
+        let playing = Playing::new(shown.playing.read(cx), display);
         let mut panel = Self {
             shown,
             display,
             seen: Seen::default(),
             moving: false,
             news,
+            playing,
             items,
             fades: Fades::default(),
             focus,
@@ -272,7 +305,11 @@ impl Panel {
 
     /// Whether an item has something to show, once the compositor has told of the desktop.
     fn shows(&self, item: Item) -> bool {
-        item != Item::Input || self.seen.layout.is_some()
+        match item {
+            Item::Input => self.seen.layout.is_some(),
+            Item::NowPlaying => self.playing.is_some(),
+            _ => true,
+        }
     }
 
     /// Has the keyboard go on to a neighbour of an item that has nothing to show any more.
@@ -307,9 +344,12 @@ impl Panel {
     }
 
     /// Does what a click on the item does.
-    fn press(&self, item: Item, cx: &mut App) {
+    fn press(&self, item: Item, by_key: bool, cx: &mut App) {
         if item == Item::Clock {
             self.shown.notices.update(cx, |notices, _| notices.seats.press(self.display));
+        }
+        if item == Item::NowPlaying {
+            self.shown.playing.update(cx, |playing, _| playing.pressed(self.display, by_key));
         }
         let desktop = self.shown.desktop.read(cx);
         match item {
@@ -318,6 +358,7 @@ impl Panel {
                 _ => Overview::Closed,
             }),
             Item::Clock => desktop.toggle(LIST),
+            Item::NowPlaying => desktop.toggle(now_playing::NAME),
             Item::Input => desktop.next_layout(),
             Item::Status => desktop.toggle("quick-settings"),
         }
@@ -335,8 +376,11 @@ impl Panel {
     }
 
     fn key(&mut self, event: &KeyDownEvent, rtl: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let playing = self.focus.get(&Item::NowPlaying).is_some_and(|handle| handle.is_focused(window));
         if event.keystroke.key == "escape" {
             self.set_keyboard(false, cx);
+        } else if event.keystroke.key == "down" && playing {
+            self.press(Item::NowPlaying, true, cx);
         } else if !focus::step(event, rtl, window, cx) {
             return;
         }
@@ -371,6 +415,13 @@ impl Panel {
                 let text = if drawn == Ink::Desktop { text.child(place(&self.places.clock)) } else { text };
                 (spoken, text.into_any_element())
             }
+            Item::NowPlaying => {
+                let Playing { title, artist, .. } = self.playing.as_ref()?;
+                // It has a surface of its own over this.
+                let room = div().relative().mx(style.em(9.)).w(now_playing::width(title, style, window)).h_full();
+                let room = if drawn == Ink::Desktop { room.child(place(&self.places.playing)) } else { room };
+                (words::playing(title, artist), room.into_any_element())
+            }
             Item::Input => {
                 let layout = self.seen.layout.as_ref()?;
                 (words::keyboard(&layout.name), style.bar_text(layout.short.clone()).into_any_element())
@@ -381,7 +432,11 @@ impl Panel {
             }
         };
         let lit = item == Item::Workspaces && self.seen.overview != Overview::Closed;
-        let open = lit || item == Item::Clock && self.news.is_open;
+        let open = match item {
+            Item::Clock => self.news.is_open,
+            Item::NowPlaying => self.playing.as_ref().is_some_and(|playing| playing.is_open),
+            _ => lit,
+        };
         let [a, b] = [Ink::Desktop, Ink::Overview].map(|ink| held(&self.fades, (item, ink), window));
         let held = Held { hovered: a.hovered || b.hovered, pressed: a.pressed || b.pressed };
         let time = style.time();
@@ -400,10 +455,11 @@ impl Panel {
                 button.when(item != Item::Input, |button| button.aria_expanded(open))
             })
             .on_click(cx.listener(move |panel, event: &ClickEvent, _, cx| {
-                if panel.keyboard && !matches!(event, ClickEvent::Keyboard(_)) {
+                let by_key = matches!(event, ClickEvent::Keyboard(_));
+                if panel.keyboard && !by_key {
                     panel.set_keyboard(false, cx);
                 }
-                panel.press(item, cx);
+                panel.press(item, by_key, cx);
             }))
             .when(item == Item::Workspaces, |button| {
                 button.on_scroll(cx.listener(|panel, event: &ScrollEvent, _, cx| panel.scroll(event, cx)))
@@ -448,11 +504,19 @@ impl Panel {
         }
     }
 
-    /// Tells the popups from where they open.
+    /// Tells what opens from the bar, or stands over it, where its place is.
     fn seat(&self, cx: &mut App) {
-        if let (Some(bar), Some(clock)) = (&self.surface, self.places.clock.get()) {
-            self.shown.notices.update(cx, |notices, cx| notices.sit(self.display, bar, clock, cx));
-        }
+        let Some(bar) = self.surface.clone() else { return };
+        let (clock, playing) = (self.places.clock.get(), self.places.playing.get());
+        let (shown, display) = (self.shown.clone(), self.display);
+        // Nobody hears of a change that is made while GPUI draws.
+        cx.defer(move |cx| {
+            if let Some(clock) = clock {
+                shown.notices.update(cx, |notices, cx| notices.sit(display, &bar, clock, cx));
+            }
+            let seat = playing.map(|rect| Seat { bar, rect });
+            shown.playing.update(cx, |playing, cx| playing.sit(display, seat, cx));
+        });
     }
 
     /// Has the compositor draw it in these pieces, from the commit on that this frame ends with.

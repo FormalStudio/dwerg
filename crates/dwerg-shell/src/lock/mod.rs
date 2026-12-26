@@ -90,6 +90,8 @@ struct Lock {
     /// What PAM asks for.
     question: SharedString,
     secret: Secret,
+    /// How long the answer is that PAM has.
+    sent: usize,
     stage: Stage,
     /// Enter was pressed before PAM had asked.
     entered: bool,
@@ -131,6 +133,7 @@ pub fn start(settings: &Settings, cx: &mut App) {
         prompt: false,
         question: words::PASSWORD.into(),
         secret: Secret::default(),
+        sent: 0,
         stage: Stage::Rest,
         entered: false,
         warned: false,
@@ -498,6 +501,7 @@ impl Lock {
             Stage::Asks { .. } if self.waits.is_none() => {
                 self.stage = Stage::Looks;
                 self.looks_for(HANGS, false, cx);
+                self.sent = self.secret.text().chars().count();
                 let answer = Order::Answer(self.secret.take());
                 self.send(&answer, cx);
             }

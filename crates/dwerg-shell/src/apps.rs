@@ -2,7 +2,10 @@
 
 use std::path::{Path, PathBuf};
 
-use dwerg_services::apps::{self, App as Installed, Apps as AllApps, NEW_WINDOW, Session, Start, Watch};
+use dwerg_services::{
+    apps::{self, App as Installed, Apps as AllApps, NEW_WINDOW, Session, Start, Watch},
+    media::Player,
+};
 use dwerg_settings::{Click, Dock, PinChange, of_pin, write_pin};
 use dwerg_ui::gpui::{App, AppContext, Context, Entity, SharedString, Task};
 
@@ -167,6 +170,35 @@ impl Apps {
             (None, Some(app)) => self.launch(app.clone(), Start::Open, cx),
             (None, None) => {}
         }
+    }
+
+    /// The app of a player, by its desktop file or its window's class: its id, its name and its icon.
+    pub fn of_player(&self, player: &Player) -> Option<[SharedString; 3]> {
+        let app = self.installed.as_ref()?.of_window(player.desktop_entry()?)?;
+        Some([app.id.clone().into(), one_line(&app.name), app.icon.clone().into()])
+    }
+
+    /// Goes to a player's window, or opens its app. Returns whether there is one or the other.
+    pub fn raise(&self, player: &Player, cx: &mut App) -> bool {
+        let names = [player.desktop_entry().unwrap_or_default(), player.name()].map(str::to_lowercase);
+        let app = self.of_player(player).map(|[id, ..]| id);
+        let desktop = self.desktop.read(cx);
+        // One without a desktop file, or whose sound comes from a daemon, still has a window of its name.
+        let is_named = |id: &str| {
+            let id = id.to_lowercase();
+            let end = id.rsplit('.').next().unwrap_or_default();
+            !end.is_empty() && names.iter().any(|name| *name == id || *name == end)
+        };
+        let named = desktop.recent().find(|(_, window)| is_named(&window.app_id)).map(|(number, _)| number);
+        let own = || self.entries.iter().find(|entry| Some(&entry.id) == app.as_ref())?.windows.first().copied();
+        if let Some(window) = named.or_else(own) {
+            desktop.activate(window);
+            return true;
+        }
+        let app = app.and_then(|id| self.installed.as_ref()?.get(&id).cloned());
+        let is_there = app.is_some();
+        app.into_iter().for_each(|app| self.launch(app, Start::Open, cx));
+        is_there
     }
 
     /// How many are pinned, and how many are not.

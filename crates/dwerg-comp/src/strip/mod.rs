@@ -151,7 +151,7 @@ pub(crate) struct Strips {
     /// Those of displays. A monitor keeps its number while the session lasts.
     of_outputs: BTreeMap<OutputId, &'static dyn Layout>,
     /// Which monitor each display is or was, for what the file says of it.
-    monitors: BTreeMap<OutputId, Monitor>,
+    pub(crate) monitors: BTreeMap<OutputId, Monitor>,
     /// What the shell was told of each workspace.
     told: BTreeMap<WorkspaceId, (&'static str, bool)>,
 }

@@ -10,6 +10,7 @@ use dwerg_shell::{
     lock,
     model::Desktop,
     notifications::{Notifications, Times},
+    now_playing::NowPlaying,
     panel::{Clock, Shown, Status},
     settings,
     sound::Sound,
@@ -77,6 +78,7 @@ fn main() -> ExitCode {
             sound: Sound::start(cx),
             light: cx.new(|_| Light::default()),
             notices,
+            playing: NowPlaying::start(cx),
         };
         let shell = Shell::start(settings, file, shown, cx);
         changes.reach(&shell, cx);
