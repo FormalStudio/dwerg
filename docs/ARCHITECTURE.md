@@ -1017,6 +1017,8 @@ and never gave a toast the keyboard. xwayland-satellite had 0 of 8 and gave it t
 * **What is left:** a panic in a place outside these entrances, or memory damaged by `unsafe` code, ends the session like any other fault of the compositor.
 
 The compositor holds the X11 display from its start and starts Xwayland on the first connection, so a day without X11 does not pay its 49 MB. Xwayland ends ten seconds after its last client, and the next one finds the same display. When it does not take a client that connects within a second and a half, it is ended and started anew.
+It ends only when every connection that is left has said that it does not count (XFixes 6, the terminate mode), which the window manager's does.
+**The shell and the lock have no `DISPLAY`.** Mesa's Vulkan layer for choosing a device connects to the one it finds, which would start Xwayland at the login and keep it. The shell has the name in `DWERG_X11_DISPLAY` and gives it to the apps that it launches.
 The scene, the overview and tiling still know one kind of window, since the X11 module offers its own through the
 interface xdg windows use, with three things more: a place the client asked for, a layer (normal, above, over fullscreen), and "in no list".
 

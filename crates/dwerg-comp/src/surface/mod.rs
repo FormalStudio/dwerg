@@ -667,6 +667,12 @@ fn offset(states: &SurfaceData) -> Option<smithay::utils::Point<i32, Logical>> {
     Some(view.offset)
 }
 
+/// What Smithay keeps of a client's commits. Xwayland's client has data of Smithay's own in place of ours.
+pub(crate) fn compositor_state(client: &Client) -> Option<&CompositorClientState> {
+    let own = client.get_data::<ClientState>().map(|data| &data.compositor);
+    own.or_else(|| Some(&client.get_data::<XWaylandClientData>()?.compositor_state))
+}
+
 impl CompositorHandler for State {
     fn compositor_state(&mut self) -> &mut CompositorState {
         &mut self.surfaces.compositor
@@ -674,8 +680,7 @@ impl CompositorHandler for State {
 
     #[expect(clippy::expect_used, reason = "every client is inserted by insert_client or is Xwayland")]
     fn client_compositor_state<'a>(&self, client: &'a Client) -> &'a CompositorClientState {
-        let own = client.get_data::<ClientState>().map(|data| &data.compositor);
-        own.or_else(|| Some(&client.get_data::<XWaylandClientData>()?.compositor_state)).expect("a client without data")
+        compositor_state(client).expect("a client without data")
     }
 
     fn new_surface(&mut self, surface: &WlSurface) {

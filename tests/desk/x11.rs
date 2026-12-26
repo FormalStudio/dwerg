@@ -92,6 +92,41 @@ fn a_window_opens_where_there_is_room_or_where_its_app_wants_it() {
     app.numbers(hints, AtomEnum::WM_NORMAL_HINTS.into(), AtomEnum::WM_SIZE_HINTS, &[&[1][..], &[0; 17]].concat());
     assert_eq!(open(&desk, &app, hints, "hints"), (500, 57, 120, 80));
     assert_eq!((seen(&desk, RED), app.place(hints)), (Some([500., 57., 120., 80.]), (500, 57, 120, 80)));
+
+    let sized = app.window("sized", (0, 0, 1, 1), GREEN);
+    app.configure(sized, &at(0, 0).width(120).height(80));
+    let is = open(&desk, &app, sized, "sized");
+    assert_ne!((is.0, is.1), (0, 0), "it has named the place that it had");
+    assert_eq!((is.2, is.3), (120, 80));
+    let high = app.window("high", (0, 0, 120, 80), GREEN);
+    app.configure(high, &at(300, -60));
+    assert_eq!(open(&desk, &app, high, "high"), (300, 0, 120, 80), "a hand has to reach its top");
+    let covers = app.window("covers", (0, 0, 800, 601), GREEN);
+    app.configure(covers, &at(0, -1));
+    assert_eq!(open(&desk, &app, covers, "covers"), (0, -1, 800, 601));
+}
+
+/// A commit of Xwayland is held back like that of any app: a large picture is read by a thread, and one that a GPU draws is
+/// waited for.
+#[test]
+fn a_window_whose_picture_takes_time_is_seen_once_that_is_there() {
+    let desk = Desk::start(&["800x600"]);
+    desk.control(&Command::Apart);
+    let app = x11_app(&desk);
+    let large = app.window("large", (0, 0, 600, 500), BLUE);
+    app.configure(large, &at(20, 20));
+    open(&desk, &app, large, "large");
+    desk.until("it is seen", |_| seen(&desk, BLUE) == Some([20., 20., 600., 500.]));
+
+    let size = (120, 80);
+    desk.control(&Command::Ready { size, ready: false });
+    let drawn = app.window("drawn", (0, 0, 120, 80), GREEN);
+    app.configure(drawn, &at(650, 500));
+    app.show(drawn);
+    desk.until("its picture is waited for", |report| report.waiting > 0);
+    assert_eq!(seen(&desk, GREEN), None);
+    desk.control(&Command::Ready { size, ready: true });
+    desk.until("it is seen", |_| seen(&desk, GREEN) == Some([650., 500., 120., 80.]));
 }
 
 /// Types a letter, and says which windows heard of what key.
