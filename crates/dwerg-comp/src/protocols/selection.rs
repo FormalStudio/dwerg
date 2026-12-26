@@ -14,13 +14,16 @@ use smithay::{
     reexports::wayland_server::{
         Client, DataInit, DisplayHandle, New, Resource,
         backend::{ClientId, DisconnectReason},
-        protocol::{wl_data_device_manager::WlDataDeviceManager, wl_surface::WlSurface},
+        protocol::{
+            wl_data_device_manager::{DndAction, WlDataDeviceManager},
+            wl_surface::WlSurface,
+        },
     },
     wayland::{
         GlobalData, GlobalDispatch2,
         selection::{
             SelectionHandler, SelectionSource, SelectionTarget,
-            data_device::{DataDeviceHandler, DataDeviceState, WaylandDndGrabHandler, set_data_device_focus},
+            data_device::{DataDeviceHandler, DataDeviceState, set_data_device_focus},
             ext_data_control,
             primary_selection::{PrimarySelectionHandler, PrimarySelectionState, set_primary_focus},
             wlr_data_control,
@@ -55,7 +58,12 @@ struct Told {
 /// How many bytes of the names of types a client can have others told in a second. Only the app with the keyboard and the
 /// programs that may see the clipboard can copy, so a few of these together are less than what is kept for one that does not
 /// read: a busy program that follows the clipboard is not ended for what others do.
-const MOST: usize = MOST_UNREAD / 8;
+pub(crate) const MOST: usize = MOST_UNREAD / 8;
+
+/// How many bytes it takes to tell a client the names of types, with a header for each.
+pub(crate) fn size_of_names(names: &[String]) -> usize {
+    names.iter().map(|name| name.len() + 16).sum()
+}
 
 /// Everybody but the lock.
 fn copies(client: &Client) -> bool {
@@ -102,8 +110,7 @@ impl SelectionHandler for State {
     fn new_selection(&mut self, _: SelectionTarget, source: Option<SelectionSource>, _: Seat<Self>) {
         let Some((client, source)) = source.and_then(|source| Some((source.client()?, source))) else { return };
         let now = self.now();
-        // The names, and a header for each of them.
-        let bytes: usize = source.mime_types().iter().map(|name| name.len() + 16).sum();
+        let bytes = size_of_names(&source.mime_types());
         let told = &mut self.protocols.selections.told;
         told.retain(|told| now < told.since + Duration::from_secs(1));
         let own = told.iter().position(|told| told.client == client.id()).unwrap_or_else(|| {
@@ -144,10 +151,11 @@ impl DataDeviceHandler for State {
     fn data_device_state(&mut self) -> &mut DataDeviceState {
         &mut self.protocols.selections.clipboard
     }
-}
 
-/// Every drag is refused before WP 2Q.
-impl WaylandDndGrabHandler for State {}
+    fn action_choice(&mut self, available: DndAction, preferred: DndAction) -> DndAction {
+        self.action_for(available, preferred)
+    }
+}
 
 impl PrimarySelectionHandler for State {
     fn primary_selection_state(&mut self) -> &mut PrimarySelectionState {

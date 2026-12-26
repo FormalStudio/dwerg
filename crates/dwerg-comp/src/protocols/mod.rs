@@ -6,7 +6,7 @@ mod blur;
 mod capture;
 mod displays;
 mod feedback;
-mod selection;
+pub(crate) mod selection;
 mod share;
 mod windows;
 

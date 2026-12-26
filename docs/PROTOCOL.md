@@ -144,7 +144,7 @@ as with the pointer. Without the global the app starts without a token.
 | --- | --- |
 | Two surfaces of the shell (dash, app grid, folders) | `start_drag` with a `drag_icon`, and `add_drop_target` on both |
 | A surface of the shell and a workspace | the same; the compositor tells `over_workspace` |
-| The shell and an app, or two apps | `wl_data_device` |
+| The shell and an app, or two apps | `wl_data_device`. There is one drag at a time: one asked for while another is held is refused with `cancelled` |
 
 During a drag the shell gets no pointer events but those of `dwerg_drag_v1`. Drop targets are in the picture and move with their part.
 After `dropped` the shell has to answer with `finish`: accepted with the rectangle where the thing now lies, into which the icon flies, or refused, and then it

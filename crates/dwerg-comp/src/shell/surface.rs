@@ -13,11 +13,10 @@ use smithay::{
 };
 
 use super::{
-    drag::{self, Target},
-    parts::{Part, SetTrack, Stop, curve},
+    parts::{Part, SetTrack, Stop, Target, curve},
     typing::{self, Typing},
 };
-use crate::State;
+use crate::{State, drag};
 
 pub struct Object;
 
