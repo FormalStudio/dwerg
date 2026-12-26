@@ -340,11 +340,10 @@ fn a_mode_that_is_set_on_one_card_takes_no_frame_from_the_other() {
     std::thread::sleep(Duration::from_millis(500));
     let missed = Flips::missed(1, || {
         for _ in 0..3 {
-            seat.act(&Command::Reset);
             cards[1].plug(1, false);
-            seat.lit(1);
+            seat.until_lit(1);
             cards[1].plug(1, true);
-            seat.lit(2);
+            seat.until_lit(2);
         }
     });
     painter.end();

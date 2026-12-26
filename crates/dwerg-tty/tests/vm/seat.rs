@@ -12,11 +12,12 @@ use std::{
         atomic::{AtomicBool, Ordering},
     },
     thread::JoinHandle,
-    time::{Duration, Instant},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
 use dwerg_comp::control::{self, Reply, Report};
 use dwerg_test::{Client, Role, ScriptedClient};
+use rustix::time::{ClockId, clock_gettime};
 
 use crate::vkms::Card;
 
@@ -206,10 +207,16 @@ impl Seat {
 
     /// Waits until this many displays are lit.
     pub fn lit(&self, displays: usize) -> Report {
-        until(&format!("{displays} displays are lit"), || {
-            let report = self.report();
-            (report.outputs.len() == displays).then_some(report)
-        })
+        self.until_lit(displays);
+        self.report()
+    }
+
+    /// The same where frames are counted, which a report would cost some.
+    pub fn until_lit(&self, displays: usize) {
+        until(&format!("{displays} displays are lit"), || match self.control(&control::Command::Outputs) {
+            Reply::Outputs(outputs) => (outputs == displays).then_some(()),
+            other => panic!("{other:?}"),
+        });
     }
 
     /// Connects a client that is the shell, or another kind.
@@ -404,6 +411,26 @@ impl Host {
     }
 }
 
+/// A new picture on a display.
+pub struct Flip {
+    /// The pipe.
+    pub crtc: u32,
+    /// The refresh.
+    pub seq: u32,
+    /// When the kernel said so, in seconds.
+    pub at: f64,
+}
+
+impl Flip {
+    /// By the clock of the compositor's log, in minutes and seconds.
+    fn say(&self) {
+        let now = clock_gettime(ClockId::Monotonic);
+        let ago = now.tv_sec as f64 + now.tv_nsec as f64 / 1e9 - self.at;
+        let at = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs_f64() - ago;
+        eprintln!("  none after the one at {:02}:{:09.6}", at as u64 / 60 % 60, at % 60.);
+    }
+}
+
 /// Every flip the kernel tells anybody of, as its own trace has them. The compositor's word is not taken for it.
 pub struct Flips(&'static Path);
 
@@ -434,10 +461,11 @@ impl Flips {
             let seen = flips.take();
             calm += u32::from(taken == 0);
             let shares = (0..pipes).map(|pipe| {
-                let at: Vec<_> = seen.iter().filter(|(crtc, _)| *crtc == pipe).map(|(_, seq)| *seq).collect();
-                let all = at.last().unwrap() - at.first().unwrap();
+                let at: Vec<_> = seen.iter().filter(|flip| flip.crtc == pipe).collect();
+                let all = at.last().unwrap().seq - at.first().unwrap().seq;
                 let missed = all + 1 - at.len() as u32;
                 eprintln!("pipe {pipe}: {missed} of {all} refreshes without a new frame");
+                at.windows(2).filter(|flips| flips[1].seq - flips[0].seq > 1).for_each(|flips| flips[0].say());
                 f64::from(missed) * 100. / f64::from(all)
             });
             let worst = shares.fold(0., f64::max);
@@ -448,16 +476,21 @@ impl Flips {
         runs.fold((true, f64::INFINITY), better).1
     }
 
-    /// The pipe and the refresh each flip was at, since the last call.
-    pub fn take(&self) -> Vec<(u32, u32)> {
+    /// Those since the last call.
+    pub fn take(&self) -> Vec<Flip> {
         let trace = fs::read_to_string(self.0.join("trace")).unwrap();
         fs::write(self.0.join("trace"), "").unwrap();
         let number = |line: &str, name: &str| -> Option<u32> {
             let (_, rest) = line.split_once(name)?;
             rest.split(|c: char| !c.is_ascii_digit()).next()?.parse().ok()
         };
-        let flips = trace.lines().filter(|line| line.contains("drm_vblank_event_delivered:"));
-        flips.filter_map(|line| Some((number(line, "crtc=")?, number(line, "seq=")?))).collect()
+        let flip = |line: &str| {
+            // "name-thread [processor] flags time: drm_vblank_event_delivered: ... crtc=0, seq=1"
+            let (head, tail) = line.split_once(": drm_vblank_event_delivered:")?;
+            let at = head.split_whitespace().last()?.parse().ok()?;
+            Some(Flip { crtc: number(tail, "crtc=")?, seq: number(tail, "seq=")?, at })
+        };
+        trace.lines().filter_map(flip).collect()
     }
 }
 

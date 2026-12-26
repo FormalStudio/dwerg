@@ -334,6 +334,9 @@ pub enum Command {
     CloseGpu(u32),
     /// Have the next frame drawn from the clients' pictures alone, as if nothing had been drawn before it.
     DrawAfresh,
+    /// Say how many outputs there are. For somebody who waits for one: a [`Report`](Self::Report) keeps the thread that draws
+    /// from its work for milliseconds.
+    Outputs,
     /// Say what there is and what it has cost.
     Report,
     /// Forget the frames so far, so that the next report has only what follows.
@@ -465,6 +468,8 @@ pub enum Reply {
         /// Rows.
         height: u32,
     },
+    /// The answer to [`Command::Outputs`].
+    Outputs(usize),
     /// The answer to [`Command::Report`].
     Report(Box<Report>),
     /// It could not be done, and why.
@@ -947,6 +952,7 @@ impl State {
                 self.backend::<Headless>().ok_or("not a headless compositor")?.forget();
                 self.redraw_all();
             }
+            Command::Outputs => return Ok(Reply::Outputs(self.outputs.ids().len())),
             Command::Report => return Ok(Reply::Report(Box::new(self.report()))),
             Command::Reset => {
                 self.frames.log = Some(Log::default());
