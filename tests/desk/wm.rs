@@ -413,14 +413,14 @@ fn two_apps_at_a_border_are_always_seen_with_it_at_one_place() {
 fn an_app_that_is_gone_or_never_answers_holds_nobody_up() {
     let desk = Desk::start(&["1280x800"]);
     let [(mut one, left), (two, right)] = pair(&desk);
-    pull(&desk, &mut one, &left, (638., 400.), ResizeEdge::Right);
-    drag(&desk, 738., 400.);
+    pull(&desk, &mut one, &left, (634., 400.), ResizeEdge::Right);
+    drag(&desk, 734., 400.);
     one.sync();
     answer(&mut one, &left, BLUE);
     drop((two, right));
     // It is alone now, with room beside it.
     desk.advance(Duration::from_millis(20));
-    drag(&desk, 838., 400.);
+    drag(&desk, 834., 400.);
     one.sync();
     assert_eq!(asked(&one, &left).0, 840);
     // And when it goes itself, the hand is empty.

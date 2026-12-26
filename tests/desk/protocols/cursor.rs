@@ -13,7 +13,7 @@ use crate::windows::{BLUE, GREEN, RED, app, ms, rgba, window_at};
 pub const WHITE: u32 = 0xffff_ffff;
 
 /// A file of a theme with pictures of 8 by 8, each of one colour, for a nominal size of 24. The hotspot is at 2 and 3.
-fn write_shape(theme: &Path, name: &str, colors: &[u32], delay: u32) {
+pub fn write_shape(theme: &Path, name: &str, colors: &[u32], delay: u32) {
     let words = |words: &[u32]| words.iter().flat_map(|word| word.to_le_bytes()).collect::<Vec<_>>();
     let count = colors.len() as u32;
     let mut file = b"Xcur".to_vec();

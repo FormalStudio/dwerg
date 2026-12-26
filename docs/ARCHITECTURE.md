@@ -410,7 +410,7 @@ its region, as it must for a clean blur anywhere, is read as before. One that fo
 | Sharing one window | sends the app's picture, unclipped |
 
 **The border to resize by** is 10 px around every window whose shadow Dwerg draws, not only around those with its title bar. An app that draws no margin has nothing outside its window to grab. It lies at the height of its window, so a window in front keeps
-its own pixels, and it is only on the sides that can move: none for a window with one size (smallest and largest the same, or no resizing in its Motif hints), at a maximised edge or a tiled one that touches the edge of the work area, or for a fullscreen window. A border between two tiles moves both. What the app grabs inside its edge goes on working.
+its own pixels, and it is only on the sides that can move: none for a window with one size (smallest and largest the same, or no resizing in its Motif hints), at a maximised edge or a tiled one that touches the edge of the work area, or for a fullscreen window. A border between two tiles moves both, and goes only 4 px into the other one, which can have its scrollbar there. What the app grabs inside its edge goes on working.
 
 **Reading does not wait.** An shm buffer is read in memory. For a dmabuf the pixels are drawn into a 12x1 texture and copied out, and the result is
 fetched once its fence has been reached; Smithay's `map_texture` alone would stall. One reading covers a combination of state, format, geometry

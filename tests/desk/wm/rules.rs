@@ -904,7 +904,7 @@ fn a_border_takes_the_neighbour_along_unless_the_file_says_no() {
     };
     // The windows that are a pair already are none any more.
     settings(&desk, "tiling.together = false");
-    assert_eq!(pulls(638., 738.), (740., 640.));
+    assert_eq!(pulls(634., 734.), (740., 640.));
     settings(&desk, "");
-    assert_eq!(pulls(738., 638.), (640., 640.), "they do not become one by themselves");
+    assert_eq!(pulls(734., 634.), (640., 640.), "they do not become one by themselves");
 }
