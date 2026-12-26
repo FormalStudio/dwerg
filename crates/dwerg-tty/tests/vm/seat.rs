@@ -149,7 +149,10 @@ impl Seat {
         });
         std::mem::forget(failed);
         stream.set_read_timeout(Some(PATIENCE)).unwrap();
-        Self { dir, control: RefCell::new(BufReader::new(stream)), sockets: RefCell::new(0) }
+        let seat = Self { dir, control: RefCell::new(BufReader::new(stream)), sockets: RefCell::new(0) };
+        // What is drawn on a display here is its bar.
+        seat.act(&control::Command::Settings { toml: "bar.displays = \"all\"".into() });
+        seat
     }
 
     /// The compositor's process, while it runs.
