@@ -1,9 +1,10 @@
 //! What apps use beside windows and input: the clipboard, the way to the front, the list of windows, pictures of the screen,
-//! blur behind a window, a parent in another app, and which buffers to share. Who may see the ones that are not for everybody is [`access`](crate::access)'s to say.
+//! blur behind a window, a parent in another app, how displays are arranged, and which buffers to share. Who may see the ones that are not for everybody is [`access`](crate::access)'s to say.
 
 mod activation;
 mod blur;
 mod capture;
+mod displays;
 mod feedback;
 mod selection;
 mod windows;
@@ -26,6 +27,7 @@ pub struct Protocols {
     buffers: feedback::Buffers,
     captures: capture::Captures,
     effects: blur::Effects,
+    displays: displays::Displays,
     /// Windows that an app names for another one, as for the portal, whose dialog then belongs to it.
     foreign: XdgForeignState,
 }
@@ -39,6 +41,7 @@ impl Protocols {
             buffers: feedback::Buffers::new(),
             captures: capture::Captures::new(display, access),
             effects: blur::Effects::new(display, &settings.appearance),
+            displays: displays::Displays::new(display, access),
             foreign: XdgForeignState::new::<State>(display),
         }
     }
