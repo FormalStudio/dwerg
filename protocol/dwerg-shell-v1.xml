@@ -217,6 +217,8 @@
              summary="bar_item: the bar's lower edge, under the middle of the notch. Drawn behind the bar"/>
       <entry name="window_bottom" value="4" summary="labels: the middle of the lower edge of the target's preview"/>
       <entry name="window_corner" value="5" summary="labels: the preview's corner for the close button"/>
+      <entry name="bar" value="6"
+             summary="panel: the surface's upper left corner. Seen only while the bar is hidden, and not moved with it"/>
     </enum>
 
     <enum name="driver">

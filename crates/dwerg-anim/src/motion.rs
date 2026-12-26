@@ -269,6 +269,17 @@ impl Motion {
         }
     }
 
+    /// The same motion on the other side of zero.
+    pub fn mirrored(mut self) -> Self {
+        self.target = -self.target;
+        match &mut self.path {
+            Path::Rest => {}
+            Path::Curve { from, .. } => *from = -*from,
+            Path::Spring { from, .. } => *from = Sample { value: -from.value, speed: -from.speed },
+        }
+        self
+    }
+
     fn spring(&mut self, now: Time, from: Sample, target: f64, spring: Spring) {
         let omega = spring.stiffness.sqrt();
         let path = if omega.is_finite() { Path::Spring { from, start: now, omega } } else { Path::Rest };

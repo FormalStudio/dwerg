@@ -4,7 +4,7 @@ use async_io::block_on;
 use dwerg_test::{Image, golden};
 use zbus::{connection::Builder, interface};
 
-use super::reader::Daemon;
+use super::{displays::say, reader::Daemon};
 use crate::{
     now_playing::listening::{MICROPHONE, film, record, serve},
     stage::{Scene, Stage},
@@ -95,4 +95,40 @@ fn the_camera_the_microphone_and_the_location_are_in_the_bar_while_they_are_used
     same(&next(&stage, &two), &one);
     drop(records);
     same(&next(&stage, &one), &none);
+}
+
+/// The sign alone stays, where the bar has it, and the whole bar is what it always is.
+#[test]
+fn a_hidden_bar_leaves_the_sign_that_somebody_listens() {
+    let folder = tempfile::tempdir().unwrap();
+    let folder = folder.path();
+    let _server = serve(folder);
+    let settings = "appearance.style = \"dark\"\nbar.hide = \"always\"\nbar.center = []";
+    let stage = Scene {
+        outputs: &["1280x720*2"],
+        settings,
+        environment: &[&format!("XDG_RUNTIME_DIR={}", folder.display())],
+        machine: &["sound=goes"],
+        ..Scene::default()
+    }
+    .open();
+    say(&stage, settings);
+    stage.settle();
+    let none = stage.bar(1, 64);
+    let records = record(folder, "call", MICROPHONE, "");
+    let sign = next(&stage, &none);
+    let changed = |x: &u32| (0..64).any(|y| sign.at(*x, y) != none.at(*x, y));
+    let changed: Vec<_> = (0..none.width).filter(changed).collect();
+    let (from, to) = (changed[0], changed[changed.len() - 1]);
+    assert!(from > 900 && to - from < 100, "{from} to {to}");
+
+    stage.overview(1);
+    stage.settle();
+    let bar = stage.bar(1, 64);
+    golden!("shell", "bar-hidden-sign", Image::row(&[&sign, &bar].map(|bar| bar.part((bar.width - 320, 0, 320, 64)))));
+    stage.overview(0);
+    stage.settle();
+    same(&stage.bar(1, 64), &sign);
+    drop(records);
+    same(&next(&stage, &sign), &none);
 }

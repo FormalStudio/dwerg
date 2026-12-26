@@ -13,7 +13,7 @@ use dwerg_scene::{Color, ColorValue, Content, ContentId, Corners, Node, NodeId, 
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
 
 use super::{motion::rests_at, place};
-use crate::{State, TimerId, frames::Cut, surface::Laid};
+use crate::{State, TimerId, bar::SLIDES, desktop::Layer, frames::Cut, surface::Laid};
 
 /// Where a drag can be let go, in the picture of a surface.
 #[derive(Clone, Copy, Debug)]
@@ -321,6 +321,13 @@ impl State {
                     }
                     (holder, holder)
                 }
+                Attach::Bar => {
+                    let layer = self.desktop.layer(on, place::layer(role));
+                    let faint = Value::from(f64::from(self.bar_is_gone(on)));
+                    let place = Node { opacity: faint, ..Node::new(Rect::new(at.x, at.y, 0., 0.), Content::None) };
+                    let holder = layer.and_then(|layer| self.scene.insert(layer, place));
+                    (holder, holder)
+                }
                 Attach::WindowBottom | Attach::WindowCorner => {
                     let place = WindowId::new(part.target).and_then(|window| self.at_window(window, on, part.attach));
                     // One whose window is not on this output is not shown.
@@ -357,7 +364,31 @@ impl State {
         self.show_pieces(&root, nodes);
         self.tell_previews();
         if matches!(role, Role::Panel | Role::BarItem) {
+            self.keep_signs(on);
             self.panel_changed(on);
+        }
+    }
+
+    /// Has what stays of a bar that hides stand still while the bar moves, and come as that goes.
+    pub(crate) fn keep_signs(&mut self, on: OutputId) {
+        let (now, gone, still) = (self.now(), self.bar_is_gone(on), self.settings.motion.reduced);
+        let bar = self.desktop.layer(on, Layer::Panel).and_then(|layer| self.scene.node(layer));
+        let down = match bar.map(|bar| &bar.transform.y) {
+            Some(Value::Own(down)) => *down,
+            _ => Motion::at(0.),
+        };
+        let panels = self.shell.surfaces.iter().filter(|s| s.role == Role::Panel && s.on == on);
+        let signs = panels.flat_map(|s| &s.pieces).filter(|piece| piece.part.attach == Attach::Bar);
+        for sign in signs.filter_map(|piece| piece.holder) {
+            let Some(sign) = self.scene.node_mut(sign) else { continue };
+            sign.transform.y = Value::Own(down.mirrored());
+            if let Value::Own(opacity) = &mut sign.opacity {
+                if still {
+                    opacity.jump(gone.into());
+                } else {
+                    opacity.to(now, gone.into(), SLIDES);
+                }
+            }
         }
     }
 

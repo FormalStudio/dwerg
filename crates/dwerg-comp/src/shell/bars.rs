@@ -170,6 +170,7 @@ impl State {
         }
         for output in changed {
             self.reserve_bar(output);
+            self.keep_signs(output);
             if self.has_bar(output) {
                 self.bar_comes(output);
             }

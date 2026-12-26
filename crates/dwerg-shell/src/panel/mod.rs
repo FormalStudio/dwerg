@@ -161,6 +161,8 @@ struct Places {
     playing: Rc<Cell<Option<Bounds<Pixels>>>>,
     /// The buttons of the icons of apps.
     tray: Rc<RefCell<HashMap<Item, Bounds<Pixels>>>>,
+    /// That the screen is shared, and what else apps use.
+    signs: [Rc<Cell<Option<Bounds<Pixels>>>>; 2],
     /// How wide what is in each of the bar's lists is.
     wide: Rc<Cell<[Pixels; 4]>>,
     /// Whether the pointer is on that.
@@ -414,13 +416,14 @@ impl Panel {
         }
     }
 
-    /// Draws a change, unless it rests. Behind the lock it goes on, but for a bar that hides, which is drawn when it comes.
+    /// Draws a change, unless it rests. Behind the lock it goes on, but for a bar that hides, which is drawn when it comes, or for its
+    /// signs.
     fn draw(&mut self, cx: &mut Context<Self>) {
         let belongs = || {
             let primary = self.shown.desktop.read(cx).primary(cx);
             self.bar.displays == BarDisplays::All || primary.is_none_or(|primary| primary == self.display)
         };
-        let rests = !self.is_seen && (self.bar.hide != BarHide::Never || !belongs());
+        let rests = !self.is_seen && (self.bar.hide != BarHide::Never && !self.has_sign() || !belongs());
         let rested = std::mem::replace(&mut self.rests, rests);
         if rested && rests {
             return;
@@ -432,6 +435,11 @@ impl Panel {
             self.keep_buffers(!rests, cx);
         }
         cx.notify();
+    }
+
+    /// Whether it says that somebody sees, hears or finds the user, which is seen without the bar as well.
+    fn has_sign(&self) -> bool {
+        self.is_shared || self.in_use != InUse::default()
     }
 
     /// Whether GPUI holds on to what it draws in while nobody sees it.
@@ -685,6 +693,8 @@ impl Panel {
                     location.then(|| Glyph::symbolic(Icon::LocateFixed, "location-services-active-symbolic")),
                 ];
                 let icons = style.bar_icons(icons.into_iter().flatten(), dwerg_ui::bar::in_use(ink));
+                let icons =
+                    icons.when(drawn == Ink::Desktop, |icons| icons.relative().child(place(&self.places.signs[1])));
                 let is_used = camera || microphone || location;
                 return is_used.then(|| self.sign(item, drawn, words::in_use(camera, microphone, location), icons));
             }
@@ -768,7 +778,9 @@ impl Panel {
                     return None;
                 }
                 let icon = Glyph::symbolic(Icon::Share, "screen-shared-symbolic");
-                (words::STOP_SHARING.into(), style.bar_icons([icon], dwerg_ui::bar::in_use(ink)).into_any_element())
+                let icon = style.bar_icons([icon], dwerg_ui::bar::in_use(ink));
+                let icon = icon.when(drawn == Ink::Desktop, |icon| icon.relative().child(place(&self.places.signs[0])));
+                (words::STOP_SHARING.into(), icon.into_any_element())
             }
             Item::Tray => return None,
         };
@@ -928,12 +940,19 @@ impl Panel {
 
     /// What the compositor draws of it, now that everything has its place.
     fn pieces(&self, style: &Style, cx: &App) -> Pieces {
+        let signs = self.places.signs.iter().filter_map(|sign| sign.get());
+        let signs = signs.reduce(|all, sign| all.union(&sign)).filter(|_| self.bar.hide != BarHide::Never);
+        let gap = style.em(4.);
         Pieces {
             desktop: style.bar,
             overview: Look::of(cx).overview.bar.ink,
             // Half a pixel, as far as the display has one.
             hairline: px(1. / style.shell.look.grid.scale().round().max(1.)),
             lit: self.places.lit.get().map(|pill| (pill, OPEN)),
+            signs: signs.map(|Bounds { origin, size: signs }| Bounds {
+                origin: point(origin.x, gap),
+                size: size(signs.width, style.bar_height() - gap * 2.),
+            }),
             dots: self.places.dots.get().map(|row| (Dots::new(style, self.seen.workspaces), row)),
             rtl: style.is_rtl(),
             views: self.views,
