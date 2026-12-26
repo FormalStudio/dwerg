@@ -67,6 +67,21 @@ impl Number {
         self.aims.get(view)
     }
 
+    /// On the desktop it stays what it is at the first or the last workspace when a finger pulls the switch past that.
+    pub fn held_at_ends(&self, first: bool, last: bool) -> Self {
+        let mut held = self.clone();
+        if let Some(Aim::Row(row)) = held.aims.first_mut() {
+            let end = row.len() - 1;
+            if first {
+                row[0] = row[1];
+            }
+            if last {
+                row[end] = row[end - 1];
+            }
+        }
+        held
+    }
+
     /// Whether nothing is left of its way.
     pub fn is_settled(&self, time: Time) -> bool {
         self.left.iter().all(|left| left.is_settled(time))

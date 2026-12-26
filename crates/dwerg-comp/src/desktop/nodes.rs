@@ -638,6 +638,9 @@ impl DesktopState {
                     node.visible = visible;
                 }
             }
+            if let Some(node) = scene.node_mut(space.back) {
+                node.rect.x = space.place.x.held_at_ends(i == 0, i + 1 == order.len()).value(follows.0, follows.1);
+            }
             if let Some(node) = scene.node_mut(space.back)
                 && is_new
                 && glides
