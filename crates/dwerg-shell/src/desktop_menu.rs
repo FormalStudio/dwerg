@@ -40,7 +40,8 @@ impl DesktopMenu {
         let Some(now) = desktop.read(cx).laid_out.get(&workspace).cloned() else { return Ok(()) };
         let rows = sections(workspace, &now, desktop);
         let sheet = near.window().update(cx, |_, window, cx| sheet(rows, desktop, window, cx))?;
-        self.popup.update(cx, |popup, cx| popup.open("desktop-menu", words::DESKTOP_MENU.into(), sheet, cx))?;
+        self.popup
+            .update(cx, |popup, cx| popup.open("desktop-menu", words::DESKTOP_MENU.into(), sheet, None, true, cx))?;
         self.of = Some(Of { workspace, now, _follows: cx.observe(desktop, Self::follow) });
         Ok(())
     }

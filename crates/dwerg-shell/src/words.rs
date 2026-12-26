@@ -49,6 +49,7 @@ pub const MICROPHONE: &str = "Microphone";
 pub const BRIGHTNESS: &str = "Brightness";
 
 pub const TOP_BAR: &str = "Top Bar";
+pub const MORE_ICONS: &str = "More Icons";
 pub const SYSTEM: &str = "System";
 pub const DASH: &str = "Dash";
 /// The button of the app grid.

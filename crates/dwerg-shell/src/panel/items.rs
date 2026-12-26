@@ -15,6 +15,12 @@ pub enum Item {
     Time,
     /// What plays, while something does. It opens the panel of Now Playing.
     NowPlaying,
+    /// The icons that apps have there. The bar has an [`Item::App`] for each in its place.
+    Tray,
+    /// The icon of an app, by its number.
+    App(u32),
+    /// What opens the menu of the icons that are not in the bar.
+    Others,
     /// The keyboard layout, when there are several.
     Input,
     /// The state of the system, which opens the quick settings.
@@ -48,8 +54,9 @@ impl Items {
                     "now-playing" => Item::NowPlaying,
                     "input" => Item::Input,
                     "status" => Item::Status,
+                    "tray" => Item::Tray,
                     // Parts of the shell that put their own items there.
-                    "plugins" | "tray" | "indicators" => continue,
+                    "plugins" | "indicators" => continue,
                     other => {
                         tracing::warn!("the bar has no item {other:?}");
                         continue;
@@ -91,8 +98,8 @@ mod tests {
         let (left, center, right) = (list(&["clock", "weather"]), list(&["clock"]), list(&["status", "tray"]));
         let bar = Bar { left, center, right, ..Bar::default() };
         let items = Items::new(&bar, false);
-        assert_eq!(items, Items { start: vec![Item::Clock], end: vec![Item::Status], ..Items::default() });
-        assert_eq!(items.all().collect::<Vec<_>>(), [Item::Clock, Item::Status]);
+        assert_eq!(items, Items { start: vec![Item::Clock], end: vec![Item::Status, Item::Tray], ..Items::default() });
+        assert_eq!(items.all().collect::<Vec<_>>(), [Item::Clock, Item::Status, Item::Tray]);
     }
 
     #[test]
