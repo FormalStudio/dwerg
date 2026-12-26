@@ -1,0 +1,5 @@
+# WP 2U, docs/design/coming-and-going.md. The windows fade as one picture, which is the second.
+
+[passes-in-a-frame]
+limit = 2
+unit = "times a framebuffer is drawn into, in a frame of an unlock or of a lock"

@@ -176,5 +176,9 @@ fn a_lock_ends_what_a_hand_holds_up() {
     assert_eq!(desk.report().locked, (true, false), "both have yet to show it");
     desk.frame();
     assert_eq!(desk.report().locked, (true, true));
-    assert_eq!(desk.capture(2).bounds([0, 0, 0, 255]), Some([0., 0., 800., 600.]));
+    // The desktop's own colour, for there is no wallpaper. The bar is under it.
+    let shown = desk.capture(2);
+    let ground = shown.at(400, 300);
+    assert_ne!(ground, rgba(GREEN));
+    assert_eq!(shown.bounds(ground), Some([0., 0., 800., 600.]));
 }

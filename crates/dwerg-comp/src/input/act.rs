@@ -84,7 +84,7 @@ impl State {
             Action::NextSize => self.ask_layout(Ask::NextSize),
             Action::PreviousSize => self.ask_layout(Ask::Turn),
             Action::ChooseLayout => self.choose_layout(),
-            Action::Lock => self.lock(),
+            Action::Lock => self.lock_slowly(),
             Action::RestoreShortcuts => self.restore_shortcuts(),
             // The record of each says which package it waits for.
             Action::Switch { which: Cycle::Regions | Cycle::RegionsAtOnce, .. }
