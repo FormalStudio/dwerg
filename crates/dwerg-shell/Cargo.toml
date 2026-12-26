@@ -15,10 +15,12 @@ dwerg-services.workspace = true
 dwerg-settings.workspace = true
 dwerg-ui.workspace = true
 icu_normalizer.workspace = true
+image.workspace = true
 libc.workspace = true
 nd-adwaita.workspace = true
 nd-gpui = { workspace = true, features = ["platform"] }
 nd-icons.workspace = true
+nd-theme.workspace = true
 pam-sys2.workspace = true
 rustix.workspace = true
 tracing.workspace = true

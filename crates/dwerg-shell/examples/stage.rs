@@ -1,7 +1,8 @@
 //! The real shell at a time that stands still, for pictures: `stage <settings file> <the clock's text> <status
 //! icon>...`. Without a text the clock goes. `speakers=40`, `headphones=40` and `microphone=40` are devices of that
 //! volume, with a minus muted, `light=<folder>` is where the light of the built-in display is, and with `osd=60` what a
-//! key has done is shown for so many seconds. With `focus-bar` among the icons the bar has the keyboard, and with
+//! key has done is shown for so many seconds. `players=goes` follows the players of the session, and with `players=still`
+//! the time of what they play stands still too. With `focus-bar` among the icons the bar has the keyboard, and with
 //! `focus-dash` the dash once the overview is open. It has been up for a day, as a shell of a test is not and that of a
 //! user is. With `STAGE_POLKIT_HELPER` and `STAGE_SYSTEM_BUS` polkit asks through it.
 
@@ -15,6 +16,7 @@ use dwerg_shell::{
     Shell, dialogs,
     light::Light,
     model::{Desktop, Overview},
+    now_playing::NowPlaying,
     osd,
     panel::{Clock, Shown, Status},
     sound::Sound,
@@ -89,10 +91,11 @@ fn main() {
     let (machine, names): (Vec<&str>, Vec<&str>) =
         arguments.map(|name| &*name.leak()).partition(|name| name.contains('='));
     let (asks, icons): (Vec<&str>, _) = names.into_iter().partition(|name| name.starts_with("focus-"));
-    let (mut devices, mut folder) = (Vec::new(), PathBuf::new());
+    let (mut devices, mut folder, mut players) = (Vec::new(), PathBuf::new(), None);
     for (name, value) in machine.into_iter().filter_map(|given| given.split_once('=')) {
         match name {
             "light" => folder = value.into(),
+            "players" => players = Some(value),
             "osd" => osd::stay_for(Duration::from_secs(value.parse().expect("seconds"))),
             _ => devices.push(device(devices.len() + 40, name, value)),
         }
@@ -113,6 +116,16 @@ fn main() {
             }),
             sound: sound(devices, cx),
             light: cx.new(|_| light(folder)),
+            playing: match players {
+                Some(time) => {
+                    let playing = NowPlaying::start(cx);
+                    if time == "still" {
+                        playing.update(cx, |playing, _| playing.stand_still());
+                    }
+                    playing
+                }
+                None => cx.new(|_| NowPlaying::default()),
+            },
         };
         let desktop = shown.desktop.clone();
         let shell = Shell::start(settings, Some(file), shown, cx);

@@ -166,7 +166,7 @@ are shown on both rows, and the second stays unbound. An action can be for free 
 
 | Key | Type | Default | Level | From | Plugin |
 | --- | --- | --- | --- | --- | --- |
-| `bar.left`, `bar.center`, `bar.right` | lists of items | `["workspaces", "live"]`, `["clock"]`, `["plugins", "tray", "indicators", "input", "status"]` | s, by dragging | X I | read |
+| `bar.left`, `bar.center`, `bar.right` | lists of items | `["workspaces", "live"]`, `["clock"]`, `["now-playing", "plugins", "tray", "indicators", "input", "status"]` | s, by dragging | X I | read |
 | `bar.displays` | `"primary"`, `"all"` | `"primary"` | s | I | |
 | `bar.hide` | `"never"`, `"windows"`, `"always"` | `"never"` | s | X | |
 | `bar.edge` | `"top"`, `"bottom"` | `"top"` | s | X | |
@@ -237,6 +237,7 @@ screen sharing are shown while they are in use, whatever the lists say. Around a
 | `apps."<id>".round-corners` | switch | as `windows.round-corners` | a, also in the window menu | O | |
 | `tiling.edges` | `"halves"`, `"quarters"`, `"off"` | `"quarters"` **new** | s | S X I | |
 | `tiling.together` | switch: neighbours resize together | true **new** | s | X | |
+| `tiling.offer` | switch: other windows for the space beside a tiled one | true **new** | s | X | |
 | `tiling.gap`, `tiling.outer-gap` | 0 to 64 px, in every layout | 0, 0 | s | X | |
 | `tiling.layout` | `"free"`, `"dwindle"`, `"scrolling"`, or the name of a plugin's | `"free"` **new** | s, first on the page, as pictures | X I O | read |
 | `[[workspaces.layout]]` | workspace number, layout | none: `layout` of the display, else `tiling.layout` | s, on the desktop's menu, Super+T, quick settings | O | read |
