@@ -237,7 +237,10 @@ fn a_control_writes_its_own_key_and_the_menu_takes_it_back(cx: &mut TestApp) {
         assert!(app.node(&format!("{key}-origin")).is_none(), "{key} is the default again");
     }
     // Lists of tables, which get pages of their own.
-    assert_eq!(only_in_the_file, ["display", "windows.rule", "keys.command", "input.device"]);
+    assert_eq!(
+        only_in_the_file,
+        ["display", "windows.rule", "workspaces.pin", "workspaces.layout", "keys.command", "input.device"]
+    );
 }
 
 #[nd::test]

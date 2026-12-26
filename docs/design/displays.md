@@ -147,6 +147,7 @@ When a display goes, each window on it gets a **home**: display, workspace, plac
 * **A workspace the user moves to another display** has that as its new home.
 * **What the returning display shows** is the workspace it showed when it went, or, if the user has gone to another of its workspaces since, that one.
 * **The focus stays with its window,** and so the display in use may change. The pointer never jumps when a display comes.
+* **A number that leads to another display takes the pointer along,** to the same relative place, unless a hand holds something. That is with `"separate"` and a fixed count alone, and it is so that the next app opens where the user went. In the other modes the pointer stays, as in GNOME.
 * **A monitor nobody knows** gets an empty workspace. Nothing goes there by itself.
 * Homes are written with the windows' places, by the monitor's identity, so they survive a login (4E).
 

@@ -76,6 +76,9 @@ impl State {
         if others && !self.settings.display.is_empty() {
             self.rules_changed();
         }
+        if others && !self.settings.workspaces.pin.is_empty() {
+            self.window_rules_changed();
+        }
     }
 }
 

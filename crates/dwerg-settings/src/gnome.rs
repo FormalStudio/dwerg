@@ -564,6 +564,7 @@ y={'a': <1>}
             (format!("{light}\nnight-light-schedule-automatic=false"), "night-light.when = \"20:00-06:00\"", ""),
             ("[org/gnome/mutter]\ndynamic-workspaces=false".into(), "workspaces.count = 4", ""),
             ("[org/gnome/desktop/wm/preferences]\nnum-workspaces=7".into(), "", ""),
+            ("[org/gnome/mutter]\nworkspaces-only-on-primary=false".into(), "workspaces.displays = \"together\"", ""),
             ("[org/gnome/desktop/interface]\naccent-color='wallpaper'".into(), "", "accent-color"),
             ("[org/gnome/desktop/interface]\naccent-color='teal'".into(), "appearance.accent = \"teal\"", ""),
             (format!("{background}\npicture-uri='file:///a.xml'"), "", "picture-uri"),

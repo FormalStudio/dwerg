@@ -693,8 +693,8 @@ fn hold(desktop: &Desktop, known: &Known) {
         for number in 1..=count {
             let workspace = desktop.numbered(number as usize).unwrap();
             let on = outputs.iter().find(|output| desktop.workspaces(**output).any(|w| w.id == workspace)).copied();
-            let pin = rules.pins.iter().find(|pin| pin.workspace == number).map(|pin| pin.output);
-            assert_eq!(on, pin.filter(|output| outputs.contains(output)).or(desktop.primary_output()));
+            let mut own = rules.pins.iter().filter(|pin| pin.workspace == number).map(|pin| pin.output);
+            assert_eq!(on, own.find(|output| outputs.contains(output)).or(desktop.primary_output()));
         }
         assert_eq!(desktop.numbered(count as usize + 1), None);
     }
@@ -852,6 +852,7 @@ fn told(before: &Desktop, after: &Desktop, changes: &[Change]) {
         for (i, workspace) in after.workspaces(on).enumerate() {
             let same = old.get(i).is_some_and(|w| w.id == workspace.id)
                 && before.layout(workspace.id) == after.layout(workspace.id)
+                && before.called(workspace.id) == after.called(workspace.id)
                 && (before.active_workspace(on) == Some(workspace.id))
                     == (after.active_workspace(on) == Some(workspace.id));
             assert_eq!(changes.contains(&Change::Workspace(workspace.id)), !same);

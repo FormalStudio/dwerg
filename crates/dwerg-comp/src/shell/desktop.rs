@@ -207,7 +207,8 @@ impl State {
         for output in layout.outputs() {
             if let Some(index) = layout.workspaces(output.id).position(|workspace| workspace.id == id) {
                 let active = layout.active_workspace(output.id) == Some(id);
-                to.workspace(id.raw(), output.id.raw(), index as u32, active.into());
+                let called = layout.called(id).unwrap_or(0);
+                to.workspace(id.raw(), output.id.raw(), index as u32, called, active.into());
             }
         }
     }

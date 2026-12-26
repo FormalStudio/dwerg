@@ -13,12 +13,13 @@ use dwerg_scene::{ContentId, Frame, Paint};
 use smithay::{
     backend::{
         allocator::{Fourcc, format::has_alpha},
-        renderer::{ExportMem as _, ImportMem as _, Renderer as _, Texture as _},
+        renderer::{ExportMem as _, ImportMem as _, Renderer as _, Texture as _, utils::with_renderer_surface_state},
     },
     reexports::wayland_server::protocol::wl_surface::WlSurface,
     utils::Rectangle,
 };
 
+use super::{across, shown};
 use crate::State;
 
 /// How long a picture stays on a GPU that shows it no more. A window that is carried over a border comes back in less.
@@ -60,7 +61,7 @@ impl Guests {
 
 impl State {
     /// The GPU of the output that a tree of surfaces is on.
-    fn home_gpu(&self, root: &WlSurface) -> Option<DeviceId> {
+    pub(super) fn home_gpu(&self, root: &WlSurface) -> Option<DeviceId> {
         Some(self.outputs.info(self.output_of(root)?)?.device)
     }
 
@@ -169,6 +170,9 @@ impl State {
             if let Some(renderer) = self.backend.renderer(device) {
                 renderer.remove_picture(content);
             }
+            if let Some((_, surface)) = self.surfaces.of_content(content) {
+                across::leave(&surface, device);
+            }
         }
     }
 
@@ -176,20 +180,40 @@ impl State {
     pub fn gpu_closed(&mut self, device: DeviceId) {
         self.surfaces.guests.all.retain(|(on, _), _| *on != device);
         self.forget_papers_on(device);
+        self.end_context(device);
+        for shown in self.surfaces.trees.iter().flat_map(|tree| &tree.surfaces) {
+            across::leave(&shown.surface, device);
+        }
     }
 
     /// What a surface shows, on a GPU. One that cannot read the buffer gets the picture from another one that can.
     pub(super) fn picture_on(&mut self, device: DeviceId, surface: &WlSurface) -> Option<Picture> {
+        if let Some(texture) = self.taken_over(surface, device) {
+            let context = self.backend.renderer(device)?.context();
+            let picture = with_renderer_surface_state(surface, |state| shown(state, texture, context)).flatten();
+            return picture.map(|picture| Picture { buffer: None, ..picture });
+        }
         self.read_on(device, surface).or_else(|| {
-            let others = self.backend.devices().into_iter().filter(|other| *other != device);
+            let others = self.others_to_read(device).into_iter();
             let (other, picture) = others.into_iter().find_map(|other| Some((other, self.read_on(other, surface)?)))?;
-            self.copy_across(other, device, picture)
+            let buffer = picture.buffer.clone();
+            let copy = self.copy_across(other, device, picture)?;
+            buffer.into_iter().for_each(|buffer| across::note(surface, device, &buffer));
+            Some(copy)
         })
+    }
+
+    /// The GPUs from which this one can have a picture. None hangs, for it would be waited for.
+    fn others_to_read(&mut self, to: DeviceId) -> Vec<DeviceId> {
+        let mut others = self.backend.devices();
+        let uploads = &self.surfaces.uploads;
+        others.retain(|other| *other != to && !uploads.is_hung(*other) && !uploads.is_hung(to));
+        others
     }
 
     /// A picture that no client has any more, or never had, from the GPU that has it.
     fn read_over(&mut self, to: DeviceId, content: ContentId) -> Option<Picture> {
-        let from = self.backend.devices().into_iter().find_map(|device| {
+        let from = self.others_to_read(to).into_iter().find_map(|device| {
             let picture = self.backend.renderer(device)?.picture(content)?.clone();
             Some((device, picture))
         });
@@ -209,7 +233,8 @@ impl State {
             let is_opaque = picture.texture.format().is_some_and(|format| !has_alpha(format));
             let format = if is_opaque { Fourcc::Xbgr8888 } else { Fourcc::Abgr8888 };
             let texture = gles.import_memory(&pixels, format, size, picture.texture.is_y_inverted())?;
-            Ok(Picture { texture, context: gles.context_id(), ..picture })
+            // Nothing here reads the client's buffer.
+            Ok(Picture { texture, context: gles.context_id(), buffer: None, ..picture })
         });
         there.inspect_err(|error| tracing::warn!(%error, ?from, ?to, "a picture could not be taken over")).ok()
     }
