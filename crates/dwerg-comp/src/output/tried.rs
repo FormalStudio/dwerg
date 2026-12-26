@@ -163,16 +163,24 @@ impl State {
         self.tell_managers();
     }
 
-    /// What is said of each of these monitors now, as a record for that one alone.
+    /// What is said of each of these monitors now, as a record for that one alone. Without a mode that it fell back from, or
+    /// nothing else could be tried either.
     pub(crate) fn records_for(&self, offers: &[(Offer, Option<Shown>)]) -> Vec<Display> {
         let monitors: Vec<_> = offers.iter().map(|(offer, _)| Monitor::from(offer.identity.clone())).collect();
         let of = of_monitors(&self.outputs.records, &monitors);
         let text = |text: String| Some(text).filter(|text| !text.is_empty());
-        let record = |(Monitor { make, model, serial, connector }, at): (Monitor, Option<usize>)| {
-            let said = at.and_then(|at| self.outputs.records.get(at)).cloned().unwrap_or_default();
+        let record = |((Monitor { make, model, serial, connector }, at), (offer, _)): (
+            (Monitor, Option<usize>),
+            &(Offer, _),
+        )| {
+            let mut said = at.and_then(|at| self.outputs.records.get(at)).cloned().unwrap_or_default();
+            let has = |mode: &OfferedMode| is_asked_for(mode, &said);
+            if !offer.mode.map_or_else(|| offer.modes.iter().any(has), |at| offer.modes.get(at).is_some_and(has)) {
+                (said.mode, said.rate) = (None, None);
+            }
             Display { make: text(make), model: text(model), serial: text(serial), connector: text(connector), ..said }
         };
-        monitors.into_iter().zip(of).map(record).collect()
+        monitors.into_iter().zip(of).zip(offers).map(record).collect()
     }
 }
 
@@ -192,6 +200,7 @@ mod tests {
             id: OutputId::new(number).unwrap(),
             name: format!("DP-{number}"),
             identity: Identity { connector: format!("DP-{number}"), ..Identity::default() },
+            builtin: false,
             millimetres: (0, 0),
             modes: modes.map(mode).to_vec(),
             mode: Some(0),

@@ -506,7 +506,7 @@ fn the_item_is_never_behind_the_notch() {
     stage.rest(|_| ink(375, 520) == before);
 }
 
-/// The owner's panel.
+/// The panel of a 14-inch laptop with a notch.
 const NOTCHED: &str = "3024x1964*2+notch=368x63";
 const BLACK: [u8; 4] = [0, 0, 0, 255];
 
@@ -706,14 +706,21 @@ fn a_long_title_under_the_notch_goes_round_though_the_track_is_paused() {
 
     std::fs::write(stage.folder().join("settings.toml"), DARK).unwrap();
     stage.desk.until("it goes round", |_| hint(&stage) != out);
-    stage.desk.control(&Command::Pointer { x: 300., y: 700. });
-    stage.desk.until("it is gone", |_| hint(&stage) == without);
-    // Nothing is to be seen of it a little before it is in, and one that turns round on its way takes longer.
-    stage.desk.advance(Duration::from_millis(150));
-    stage.desk.control(&Command::Pointer { x: 757., y: 18. });
-    stage.desk.until("it comes again", |_| hint(&stage) != without);
-    stage.desk.advance(Duration::from_millis(200));
-    assert!(hint(&stage) == out, "it is not back at its start");
+    // The title waits at its start for 2 s of real time, which a busy machine may take to get there.
+    let comes_again = || {
+        stage.desk.control(&Command::Pointer { x: 300., y: 700. });
+        stage.desk.until("it is gone", |_| hint(&stage) == without);
+        // Nothing is to be seen of it a little before it is in, and one that turns round on its way takes longer.
+        stage.desk.advance(Duration::from_millis(150));
+        let begin = std::time::Instant::now();
+        stage.desk.control(&Command::Pointer { x: 757., y: 18. });
+        stage.desk.until("it comes again", |_| hint(&stage) != without);
+        stage.desk.advance(Duration::from_millis(200));
+        (hint(&stage), begin.elapsed())
+    };
+    let again = (0..5).map(|_| comes_again()).find(|(_, took)| *took < Duration::from_secs(2));
+    let (again, _) = again.expect("the machine is too busy to see it at its start");
+    assert!(again == out, "it is not back at its start");
 }
 
 /// What is to be seen of the title.
@@ -946,6 +953,12 @@ fn the_bars_are_as_high_as_what_is_heard() {
 /// thread once more though the answer has long come.
 const ANSWERED: Duration = Duration::from_secs(16);
 
+/// How long the main thread of a process has run.
+fn processor(process: u32) -> Duration {
+    let times = std::fs::read_to_string(format!("/proc/{process}/task/{process}/schedstat")).unwrap();
+    Duration::from_nanos(times.split(' ').next().unwrap().parse().unwrap())
+}
+
 /// The shell that is shipped, with a player on its bus and PipeWire of the test's own.
 #[test]
 fn the_bars_move_with_the_sound_and_cost_nothing_while_they_are_still() {
@@ -991,7 +1004,9 @@ fn the_bars_move_with_the_sound_and_cost_nothing_while_they_are_still() {
     std::thread::sleep(Duration::from_secs(1));
     costs::begin_a_minute();
     desk.control(&Command::Reset);
+    let before = processor(shell);
     std::thread::sleep(Duration::from_secs(5));
+    let busy = processor(shell) - before;
     let mut commits = BTreeMap::new();
     for (_, name, _) in desk.report().commits {
         *commits.entry(name).or_insert(0) += 1;
@@ -1001,6 +1016,7 @@ fn the_bars_move_with_the_sound_and_cost_nothing_while_they_are_still() {
     assert!(bars > 25, "the bars were drawn {bars} times in 5 s");
     budget!("2H", "spectrum-commits", (bars as f64 / 5.).round() as u32);
     budget!("2H", "commits-beside-spectrum", commits.values().sum::<u32>());
+    budget!("2H", "spectrum-processor", busy.as_secs_f64() * 1000. / 5.);
 
     let mut app = desk.connect();
     let window = app.window("org.example.Film", (400, 300), 0xff80_8080);

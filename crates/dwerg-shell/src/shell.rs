@@ -7,11 +7,13 @@ use dwerg_ui::gpui::{App, AppContext, Context, DisplayId, Entity};
 use crate::{
     apps::Apps,
     calendar::{self, Calendar},
+    choices::{self, Choices, Row},
     dash::{self, Dash, Typed},
     desktop_menu::DesktopMenu,
+    displays::Ways,
     emoji::{self, Picker},
     hanging::Hanging,
-    layouts::{self, Layouts, Saves},
+    layouts::{Layouts, Saves},
     look::Look,
     model::{Action, Desktop, MenuOf, MenuOfDesktop, SaveLayout, Wanted},
     notifications::{self, Banner},
@@ -38,7 +40,8 @@ pub struct Shell {
     search: Option<Entity<Search>>,
     banner: Option<Entity<Banner>>,
     calendar: Option<Entity<Calendar>>,
-    layouts: Option<Entity<Layouts>>,
+    layouts: Option<Entity<Row<Layouts>>>,
+    displays: Option<Entity<Row<Ways>>>,
     window_menu: Entity<WindowMenu>,
     desktop_menu: Entity<DesktopMenu>,
     question: Option<Entity<Ask>>,
@@ -78,6 +81,7 @@ impl Shell {
             banner: None,
             calendar: None,
             layouts: None,
+            displays: None,
             window_menu: cx.new(WindowMenu::new),
             desktop_menu: cx.new(DesktopMenu::new),
             question: None,
@@ -189,6 +193,12 @@ impl Shell {
             if let Some(emoji) = &self.emoji {
                 emoji.update(cx, |emoji, cx| emoji.measure(cx));
             }
+            if let Some(layouts) = &self.layouts {
+                layouts.update(cx, |layouts, cx| layouts.measure(cx));
+            }
+            if let Some(displays) = &self.displays {
+                displays.update(cx, |displays, cx| displays.measure(cx));
+            }
         }
     }
 
@@ -219,11 +229,11 @@ impl Shell {
 
     /// Makes what the compositor is to open and does not find.
     fn make(&mut self, name: &str, cx: &mut App) {
-        if name == layouts::NAME && self.layouts.is_none() {
-            match layouts::open(self.shown.desktop.clone(), cx) {
-                Ok(layouts) => self.layouts = Some(layouts),
-                Err(error) => tracing::error!("no window layouts: {error:#}"),
-            }
+        let desktop = &self.shown.desktop;
+        match name {
+            Layouts::NAME => make_row(&mut self.layouts, desktop, cx),
+            Ways::NAME => make_row(&mut self.displays, desktop, cx),
+            _ => {}
         }
     }
 
@@ -344,5 +354,14 @@ impl Shell {
             Desktop::follow(&self.shown.desktop, cx)?;
         }
         Ok(bar)
+    }
+}
+
+fn make_row<C: Choices>(row: &mut Option<Entity<Row<C>>>, desktop: &Entity<Desktop>, cx: &mut App) {
+    if row.is_none() {
+        match choices::open(desktop.clone(), cx) {
+            Ok(made) => *row = Some(made),
+            Err(error) => tracing::error!(name = C::NAME, "no row of choices: {error:#}"),
+        }
     }
 }

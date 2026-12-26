@@ -5,13 +5,18 @@
 
 use std::collections::BTreeMap;
 
-use dwerg_protocol::client::dwerg_desktop_v1::{Answer, DwergDesktopV1, OutputFlags, OverviewState, Question as About};
+use dwerg_protocol::client::dwerg_desktop_v1::{
+    Answer, Arrangement, DwergDesktopV1, OutputFlags, OverviewState, Question as About,
+};
 pub use dwerg_protocol::client::dwerg_desktop_v1::{SwitcherMode, WindowAction, WindowState};
 use dwerg_ui::gpui::{App, Context, DisplayId, Entity, EventEmitter, SharedString};
 use uuid::Uuid;
 use wayland_client::WEnum;
 
-use crate::surface::{self, DesktopEvent};
+use crate::{
+    look::Look,
+    surface::{self, DesktopEvent},
+};
 
 /// A display.
 #[derive(Clone, Debug, PartialEq)]
@@ -119,6 +124,17 @@ pub struct Question {
     pub way_back: String,
 }
 
+/// What the key that chooses how the displays are used is at.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Displays {
+    /// The way that is selected.
+    pub selected: Arrangement,
+    /// Whether the main one is the laptop's own.
+    pub builtin: bool,
+    /// How many there are beside the main one.
+    pub others: u32,
+}
+
 /// All of it, by the compositor's numbers.
 #[derive(Default)]
 pub struct Desktop {
@@ -143,6 +159,8 @@ pub struct Desktop {
     layout: usize,
     /// What the key that chooses a layout for windows has selected last: the workspace and the layout's name.
     pub selected: Option<(u32, String)>,
+    /// What the key that chooses how the displays are used has selected last.
+    pub displays: Option<Displays>,
     /// Where the overview is or is going.
     pub overview: Overview,
     /// Whether it is on its way there.
@@ -254,6 +272,8 @@ impl Desktop {
                 }
             });
         })?;
+        // The compositor has the arrow keys while something is chosen with held keys.
+        commands.set_direction(Look::of(cx).desktop.is_rtl().into());
         model.update(cx, |desktop, _| desktop.commands = Some(commands));
         Ok(())
     }
@@ -333,6 +353,10 @@ impl Desktop {
             }
             DesktopEvent::LayoutSelected { workspace, layout } => {
                 self.selected = Some((workspace, layout));
+                return true;
+            }
+            DesktopEvent::DisplaysSelected { arrangement: WEnum::Value(selected), builtin, others } => {
+                self.displays = Some(Displays { selected, builtin: builtin != 0, others });
                 return true;
             }
             DesktopEvent::Overview { state } | DesktopEvent::OverviewSettled { state } => {
@@ -446,6 +470,11 @@ impl Desktop {
     /// Has the windows of a workspace laid out in another way, or as those of its display.
     pub fn lay_out(&self, workspace: u32, layout: Option<&str>) {
         self.command(|desktop| desktop.set_workspace_layout(workspace, layout.map(ToOwned::to_owned)));
+    }
+
+    /// Has the displays used in this way.
+    pub fn arrange(&self, way: Arrangement) {
+        self.command(|desktop| desktop.set_displays(way));
     }
 
     /// Goes to a window.

@@ -15,6 +15,16 @@ pub const FREE: &str = "Free";
 pub const SPLIT: &str = "Split";
 pub const SCROLLING: &str = "Scrolling";
 
+/// The ways to use more than one display. The last ones are for a laptop, for two monitors and for more.
+pub const DISPLAYS: &str = "Displays";
+pub const MIRROR: &str = "Mirror";
+pub const JOIN: &str = "Join Displays";
+pub const EXTERNAL_ONLY: &str = "External Only";
+pub const BUILT_IN_ONLY: &str = "Built-in Only";
+pub const MAIN_ONLY: &str = "Main Display Only";
+pub const SECOND_ONLY: &str = "Second Display Only";
+pub const OTHERS_ONLY: &str = "Other Displays Only";
+
 pub const WINDOW_MENU: &str = "Window Menu";
 pub const DESKTOP_MENU: &str = "Desktop Menu";
 pub const AS_THE_DISPLAY: &str = "As the Display";

@@ -383,7 +383,8 @@ fn a_program_changes_one_display_and_the_other_stays_as_it_is() {
     let set = program.wants(&[FIRST, smaller]);
     assert_eq!(program.answer(&set, true), "succeeded");
     assert_eq!(program.all(), [Some(((1280, 800), 60_000, (0, 0), 1.)), Some(((1280, 800), 60_000, (1280, 0), 1.))]);
-    let set = program.wants(&[FIRST, smaller]);
+    // One that nothing is said of stays where it is.
+    let set = program.wants(&[Some(&|_, _| {}), smaller]);
     assert_eq!(program.answer(&set, false), "succeeded");
     let now = [Some(((1280, 800), 60_000, (0, 0), 1.)), Some(((800, 600), 60_000, (0, 800), 1.25))];
     assert_eq!(program.all(), now);

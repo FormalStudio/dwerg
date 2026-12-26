@@ -8,10 +8,12 @@
 
 pub mod apps;
 mod calendar;
+mod choices;
 pub mod dash;
 mod desktop_menu;
 mod dialog;
 pub mod dialogs;
+mod displays;
 mod emoji;
 mod focus;
 mod hanging;

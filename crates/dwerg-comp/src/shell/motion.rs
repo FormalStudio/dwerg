@@ -21,7 +21,7 @@ use super::{
     RoleSurface, opens,
     place::{self, Spot},
 };
-use crate::{State, TimerId, desktop::Layer, strip::choice};
+use crate::{State, TimerId, desktop::Layer, strip::choice, wm::displays};
 
 /// How long the OSD of a key waits for the picture that answers it.
 const OSD_WAITS: Duration = Duration::from_millis(100);
@@ -127,6 +127,9 @@ impl State {
     pub(super) fn output_of_switcher(&self, i: usize) -> Option<OutputId> {
         if self.shell.surfaces[i].name == choice::NAME {
             return self.strips.choice.as_ref().map(|choice| choice.held.output).or_else(|| self.output_in_use());
+        }
+        if self.shell.surfaces[i].name == displays::NAME {
+            return self.output_with_keys();
         }
         if let Some(room) = self.offered_room() {
             return self.output_at(room.center());
@@ -324,7 +327,7 @@ impl State {
 
     /// Opens or closes the surface of a name, as its key does.
     pub fn toggle_surface(&mut self, name: &str, reason: Reason) {
-        if name == choice::NAME && self.strips.choice.is_none() {
+        if [choice::NAME, displays::NAME].contains(&name) && self.held_open() != Some(name) {
             // No key is held that would close it.
             return;
         }
