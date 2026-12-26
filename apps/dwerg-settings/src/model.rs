@@ -1,0 +1,224 @@
+//! The settings as the pages show them: what the file says, and over it what has been changed here and is on its way.
+
+use std::{
+    collections::BTreeMap,
+    path::{Path, PathBuf},
+    sync::Arc,
+};
+
+use async_channel::Receiver;
+use dwerg_settings::{Mistake, Origin, Record, Settings, Watch, is_read_only, records, value_in};
+use nd::prelude::*;
+use toml::{Table, Value};
+
+use crate::writer::Writer;
+
+/// What the threads beside the one that draws have to say.
+#[derive(Debug)]
+pub enum News {
+    /// The file says something else now.
+    Read {
+        /// What is in effect.
+        settings: Box<Settings>,
+        /// What is wrong in it.
+        mistakes: Vec<Mistake>,
+        /// Whether it can not be written.
+        read_only: bool,
+    },
+    /// A change is in the file, or is refused with an error.
+    Written {
+        /// Its key.
+        key: String,
+        /// Which change of that key.
+        number: u64,
+        /// Why it is not written.
+        error: Option<String>,
+        /// Whether that is because nothing can be written.
+        read_only: bool,
+    },
+}
+
+/// A change made here that the settings do not have yet.
+#[derive(Debug)]
+struct Change {
+    number: u64,
+    value: Option<Value>,
+    written: bool,
+}
+
+/// The settings and what the pages need to change them.
+pub struct Model {
+    file: PathBuf,
+    settings: Settings,
+    table: Table,
+    mistakes: Vec<Mistake>,
+    read_only: bool,
+    changes: BTreeMap<String, Change>,
+    refused: BTreeMap<String, String>,
+    last: u64,
+    writer: Arc<Writer>,
+    _watch: Option<Watch>,
+}
+
+impl Model {
+    /// Reads the file and follows it. What the receiver gets is for [`Model::hear`].
+    pub fn open(file: &Path, kept: Option<PathBuf>) -> (Self, Receiver<News>) {
+        let (sender, news) = async_channel::unbounded();
+        let (to, of) = (sender.clone(), file.to_owned());
+        let changed = move |settings, mistakes| {
+            let read_only = is_read_only(&of);
+            to.send_blocking(News::Read { settings: Box::new(settings), mistakes, read_only }).ok();
+        };
+        let (settings, mistakes, watch) = Watch::start(file, kept, changed);
+        let watch = watch.inspect_err(|error| tracing::error!("{} is not followed: {error}", file.display())).ok();
+        let model = Self {
+            file: file.to_owned(),
+            table: settings.table(),
+            settings,
+            mistakes,
+            read_only: is_read_only(file),
+            changes: BTreeMap::new(),
+            refused: BTreeMap::new(),
+            last: 0,
+            writer: Arc::new(Writer::start(file, sender)),
+            _watch: watch,
+        };
+        (model, news)
+    }
+
+    /// The thread that writes, to wait for at the end.
+    pub(crate) fn writer(&self) -> Arc<Writer> {
+        self.writer.clone()
+    }
+
+    /// Takes what a thread says.
+    pub fn hear(&mut self, news: News, cx: &mut Context<Self>) {
+        match news {
+            News::Read { settings, mistakes, read_only } => {
+                // What was refused may be possible after somebody else has changed the file.
+                if self.changes.values().all(|change| !change.written) {
+                    self.refused.clear();
+                }
+                self.changes.retain(|_, change| !change.written);
+                self.table = settings.table();
+                (self.settings, self.mistakes, self.read_only) = (*settings, mistakes, read_only);
+            }
+            News::Written { key, number, error, read_only } => {
+                self.read_only |= read_only;
+                let Some(change) = self.changes.get_mut(&key).filter(|change| change.number == number) else { return };
+                let is_read = match &change.value {
+                    Some(value) => value_in(&self.table, &key) == Some(value),
+                    None => *self.settings.origin(&key) != Origin::User,
+                };
+                change.written = true;
+                if is_read || error.is_some() {
+                    self.changes.remove(&key);
+                }
+                if let Some(error) = error {
+                    self.refused.insert(key, error);
+                }
+            }
+        }
+        cx.notify();
+    }
+
+    /// Changes a key, or takes it out of the file.
+    pub fn set(&mut self, key: &str, value: Option<Value>, cx: &mut Context<Self>) {
+        self.refused.remove(key);
+        self.last += 1;
+        self.writer.send(key, self.last, value.clone());
+        self.changes.insert(key.to_owned(), Change { number: self.last, value, written: false });
+        cx.notify();
+    }
+
+    /// Says beside a control why it did not take something.
+    pub fn refuse(&mut self, key: &str, error: String, cx: &mut Context<Self>) {
+        self.refused.insert(key.to_owned(), error);
+        cx.notify();
+    }
+
+    /// The value of a key of a record.
+    pub fn value<'a>(&'a self, record: &'a Record, key: &str) -> Option<&'a Value> {
+        match self.changes.get(key) {
+            Some(change) => change.value.as_ref().or(record.default.as_ref()),
+            None => value_in(&self.table, key),
+        }
+    }
+
+    /// Where that is from.
+    pub fn origin(&self, key: &str) -> &Origin {
+        match self.changes.get(key) {
+            Some(Change { value: Some(_), .. }) => &Origin::User,
+            Some(_) => &Origin::Default,
+            None => self.settings.origin(key),
+        }
+    }
+
+    /// What is wrong with a key: why the last change was refused, or else what the file has.
+    pub fn trouble(&self, key: &str) -> Option<String> {
+        let mistake = || {
+            let mistake = self.mistakes.iter().find(|mistake| mistake.key == key)?;
+            Some(match mistake.line {
+                Some(line) => format!("Line {line} of the file: {}.", mistake.error),
+                None => format!("In the file: {}.", mistake.error),
+            })
+        };
+        self.refused.get(key).map(|error| format!("Not changed: {error}.")).or_else(mistake)
+    }
+
+    /// What is wrong with the whole file, and whether nothing can be written because of it.
+    pub fn broken(&self) -> Option<(String, bool)> {
+        let name = self.file.file_name().unwrap_or_default().to_string_lossy();
+        if self.read_only {
+            return Some((format!("{name} is read-only, so another program may make it. Change it there."), true));
+        }
+        let mistake = self.mistakes.iter().find(|mistake| mistake.origin == Origin::User && mistake.key.is_empty())?;
+        Some(match mistake.line {
+            Some(line) => {
+                (format!("Line {line} of {name}: {}. Nothing is changed until it is right.", mistake.error), true)
+            }
+            None => (format!("{name}: {}.", mistake.error), false),
+        })
+    }
+
+    /// The user's file.
+    pub fn file(&self) -> &Path {
+        &self.file
+    }
+
+    /// The names under which the user has something of `apps`.
+    pub fn apps(&self) -> Vec<&str> {
+        let apps = self.table.get("apps").and_then(Value::as_table);
+        apps.into_iter().flat_map(Table::keys).map(String::as_str).collect()
+    }
+
+    /// The app that a key is of, for a record of apps.
+    pub fn app(&self, record: &Record, key: &str) -> Option<&str> {
+        self.apps().into_iter().find(|app| record.key.contains('*') && record.key_of(app) == key)
+    }
+
+    /// Every setting for which `on` is true, with its key: one for each app where the record is of apps.
+    pub fn settings(&self, on: impl Fn(&Record) -> bool) -> Vec<(&'static Record, String)> {
+        let mut all = Vec::new();
+        for record in records().iter().filter(|record| on(record)) {
+            if record.key.contains('*') {
+                all.extend(self.apps().into_iter().map(|app| (record, record.key_of(app))));
+            } else {
+                all.push((record, record.key.clone()));
+            }
+        }
+        all
+    }
+
+    /// Those of them that the user has set.
+    pub fn changed(&self, on: impl Fn(&Record) -> bool) -> Vec<(&'static Record, String)> {
+        let mut all = self.settings(on);
+        all.retain(|(_, key)| *self.origin(key) == Origin::User);
+        all
+    }
+
+    /// Whether every change is in the file, and read again.
+    pub fn is_settled(&self) -> bool {
+        self.changes.is_empty()
+    }
+}
