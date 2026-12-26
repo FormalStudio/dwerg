@@ -265,6 +265,82 @@ fn a_menu_is_where_its_app_puts_it_and_leaves_the_keyboard() {
     }
 }
 
+/// Like a tool palette, or a panel that an app opens from its own icon.
+#[test]
+fn a_window_that_skips_the_taskbar_is_used_by_a_click_and_in_no_list() {
+    let desk = Desk::start(&["800x600"]);
+    let app = x11_app(&desk);
+    let window = app.window("it", (0, 0, 200, 100), BLUE);
+    app.configure(window, &at(50, 60));
+    open(&desk, &app, window, "it");
+    let skips = |title: &str, x: i32, color: u32| {
+        let window = app.window(title, (0, 0, 200, 100), color);
+        app.configure(window, &at(x, 300));
+        app.atoms(window, "_NET_WM_STATE", &["_NET_WM_STATE_SKIP_TASKBAR"]);
+        window
+    };
+    let palette = skips("palette", 100, GREEN);
+    app.show(palette);
+    let there = Some([100., 300., 200., 100.]);
+    desk.until("the palette is there", |_| desk.capture(1).bounds(rgba(GREEN)) == there);
+    let code = KEY_A as u8 + 8;
+    assert_eq!(typed(&desk, &app), [(palette, code)], "it opens in use");
+    assert_eq!(number(&desk, "palette"), None);
+    app.configure(palette, &at(100, -50));
+    desk.settle();
+    assert_eq!(app.place(palette), (100, 0, 200, 100), "a hand can reach it");
+    app.configure(palette, &at(100, 300));
+    desk.settle();
+    click(&desk, 100., 100.);
+    assert_eq!(typed(&desk, &app), [(window, code)]);
+    click(&desk, 150., 350.);
+    assert_eq!(typed(&desk, &app), [(palette, code)]);
+
+    desk.control(&Command::Settings { toml: "[keys]\nminimise = [\"Super+x\"]".into() });
+    let minimise = || {
+        for pressed in [true, false] {
+            for code in [125, 45] {
+                desk.control(&Command::Key { code, pressed });
+            }
+        }
+        desk.advance(ms(1000));
+    };
+    minimise();
+    assert_eq!((seen(&desk, GREEN), typed(&desk, &app)), (there, vec![(palette, code)]));
+    app.ask(palette, "WM_CHANGE_STATE", [ICONIC, 0, 0, 0, 0]);
+    desk.advance(ms(1000));
+    assert_eq!((seen(&desk, GREEN), typed(&desk, &app)), (None, vec![(window, code)]), "its app may do that");
+    minimise();
+    assert_eq!(seen(&desk, BLUE), None);
+
+    // A dialog of a window that is in the lists is one with it there.
+    app.ask(window, "_NET_ACTIVE_WINDOW", [1, 0, 0, 0, 0]);
+    let dialog = skips("dialog", 400, RED);
+    app.numbers(dialog, AtomEnum::WM_TRANSIENT_FOR.into(), AtomEnum::WINDOW, &[window]);
+    app.show(dialog);
+    desk.until("the dialog is there", |_| desk.capture(1).bounds(rgba(RED)).is_some());
+    assert!(number(&desk, "dialog").is_some());
+}
+
+#[test]
+fn one_that_skips_the_taskbar_opens_like_any_other_and_waits_while_the_user_types() {
+    let desk = Desk::start(&["800x600"]);
+    let (app, mut other) = (x11_app(&desk), app(&desk));
+    let _wayland = window_at(&desk, &mut other, "wayland", (550., 100.), (200, 200), RED);
+    let palette = app.window("palette", (0, 0, 200, 100), GREEN);
+    app.atoms(palette, "_NET_WM_STATE", &["_NET_WM_STATE_SKIP_PAGER"]);
+    // So many in a row are typing.
+    (0..3).for_each(|_| key(&desk, KEY_A));
+    app.show(palette);
+    let size = || desk.capture(1).bounds(rgba(GREEN)).map(|[.., width, height]| [width, height]);
+    desk.until("it is there", |_| size().is_some());
+    assert_ne!(size(), Some([200., 100.]), "it is on its way");
+    assert_eq!(typed(&desk, &app), []);
+    desk.advance(ms(3000));
+    assert_eq!((size(), typed(&desk, &app)), (Some([200., 100.]), vec![(palette, KEY_A as u8 + 8)]));
+    assert_eq!(number(&desk, "palette"), None);
+}
+
 #[test]
 fn apps_hear_of_the_displays_and_of_what_is_free() {
     let desk = Desk::start(&["800x600", "640x480"]);

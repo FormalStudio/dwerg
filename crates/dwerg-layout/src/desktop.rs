@@ -25,10 +25,10 @@ pub enum Command {
     /// A window is gone. Its dialogs stay, without a parent.
     RemoveWindow(WindowId),
     /// Focus and raise a window with its dialogs, and go where it is. It is minimized no longer. Changes nothing for one
-    /// in no list.
+    /// that takes no focus.
     ActivateWindow(WindowId),
-    /// Give the focus to a window where it lies, or to none until another one is used. Changes nothing for one in no list or
-    /// that nobody sees.
+    /// Give the focus to a window where it lies, or to none until another one is used. Changes nothing for one that
+    /// takes none or that nobody sees.
     Focus(Option<WindowId>),
     /// Put a window in front with its dialogs. The focus stays where it is.
     Raise(WindowId),
@@ -537,7 +537,7 @@ impl Desktop {
     pub fn attached_to(&self, id: WindowId) -> Option<WindowId> {
         let dialog = self.windows.get(&id).filter(|dialog| dialog.modal && !self.rules.detached)?;
         let parent = self.windows.get(&dialog.parent?)?;
-        (parent.listed && parent.workspace == dialog.workspace).then_some(parent.id)
+        (parent.standing.is_listed() && parent.workspace == dialog.workspace).then_some(parent.id)
     }
 
     /// The window that one is a part of: itself, or for a dialog the window that it and all between them are attached to.
@@ -555,7 +555,7 @@ impl Desktop {
     /// The dialog that has to be answered before a window can be used, or the window.
     fn answers_for(&self, mut id: WindowId) -> WindowId {
         let asks = |other: &WindowId, id| {
-            let window = self.windows.get(other).filter(|window| window.modal && window.listed);
+            let window = self.windows.get(other).filter(|window| window.modal && window.standing.takes_focus());
             window.is_some_and(|window| window.parent == Some(id)) && self.is_visible(*other)
         };
         // Parents make no circle.
@@ -743,7 +743,7 @@ impl Desktop {
     }
 
     pub(crate) fn activate(&mut self, id: WindowId) {
-        if self.windows.get(&id).is_some_and(|window| window.listed) {
+        if self.takes_focus(id) {
             self.raise(id);
         }
         self.go_to(id);
@@ -751,7 +751,9 @@ impl Desktop {
 
     /// Uses a window where it is among the others.
     pub(crate) fn go_to(&mut self, id: WindowId) {
-        let Some(workspace) = self.windows.get(&id).filter(|w| w.listed).map(|w| w.workspace) else { return };
+        let Some(workspace) = self.windows.get(&id).filter(|_| self.takes_focus(id)).map(|w| w.workspace) else {
+            return;
+        };
         let lineage: Vec<_> = self.lineage(id).map(|w| w.id).collect();
         for id in lineage {
             self.windows.entry(id).and_modify(|w| w.state.minimized = false);
@@ -762,7 +764,7 @@ impl Desktop {
 
     /// Uses a window where it lies.
     pub(crate) fn use_there(&mut self, id: WindowId) {
-        if self.is_visible(id) && self.windows.get(&id).is_some_and(|window| window.listed) {
+        if self.is_visible(id) && self.takes_focus(id) {
             self.set_focus(id);
         }
     }
@@ -786,6 +788,10 @@ impl Desktop {
         if self.focus == Some(other) {
             self.focus = Some(id);
         }
+    }
+
+    fn takes_focus(&self, id: WindowId) -> bool {
+        self.windows.get(&id).is_some_and(|window| window.standing.takes_focus())
     }
 
     fn set_focus(&mut self, id: WindowId) {
@@ -908,8 +914,13 @@ impl Desktop {
         }
     }
 
-    /// The windows in lists, the one in use last at the end. The switcher shows them from there.
+    /// The windows in the lists, the one in use last at the end. The switcher shows them from there.
     pub fn windows(&self) -> impl Iterator<Item = &Window> {
+        self.used().filter(|window| window.standing.is_listed())
+    }
+
+    /// Every window that can have the focus, the one in use last at the end.
+    pub fn used(&self) -> impl Iterator<Item = &Window> {
         self.history.iter().filter_map(|id| self.windows.get(id))
     }
 
@@ -932,7 +943,7 @@ impl Desktop {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{Insets, Point};
+    use crate::{Insets, Point, Standing};
 
     fn screen() -> (Desktop, WindowId) {
         let mut desktop = Desktop::new();
@@ -957,7 +968,7 @@ mod tests {
             max_size: None,
             state: WindowState::default(),
             focus: true,
-            listed: true,
+            standing: Standing::Listed,
             sized: false,
             floats: None,
             modal: false,
@@ -977,9 +988,9 @@ mod tests {
     fn a_window_that_asks_for_a_place_gets_it() {
         let (mut desktop, id) = screen();
         let place = Some(Point::new(1600., 1000.));
-        desktop.apply(Command::AddWindow(NewWindow { place, listed: false, ..window(id) }));
+        desktop.apply(Command::AddWindow(NewWindow { place, standing: Standing::Drawn, ..window(id) }));
         let window = desktop.window(id).unwrap();
-        assert_eq!((window.rect, window.listed), (Rect::new(1600., 1000., 800., 600.), false));
+        assert_eq!((window.rect, window.standing), (Rect::new(1600., 1000., 800., 600.), Standing::Drawn));
     }
 
     #[test]

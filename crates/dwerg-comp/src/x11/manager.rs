@@ -346,8 +346,8 @@ impl XwmHandler for State {
             own.size.w = (own.size.w - extents.left - extents.right).max(1);
             own.size.h = (own.size.h - extents.top - extents.bottom).max(1);
             let own = from_x11(own);
-            let listed = layout.window(id).is_some_and(|window| window.listed);
-            let rect = if listed { reachable(own, &self.free_areas()) } else { own };
+            let used = layout.window(id).is_some_and(|window| window.standing.takes_focus());
+            let rect = if used { reachable(own, &self.free_areas()) } else { own };
             self.apply_for_an_app(Command::SetRect { window: id, rect });
         }
         // Only over the windows of apps in use.

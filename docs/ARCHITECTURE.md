@@ -1018,7 +1018,7 @@ and never gave a toast the keyboard. xwayland-satellite had 0 of 8 and gave it t
 
 The compositor holds the X11 display from its start and starts Xwayland on the first connection, so a day without X11 does not pay its 49 MB. Xwayland ends ten seconds after its last client, and the next one finds the same display. When it does not take a client that connects within a second and a half, it is ended and started anew.
 The scene, the overview and tiling still know one kind of window, since the X11 module offers its own through the
-interface xdg windows use, with three things more: a place the client asked for, a layer (normal, above, over fullscreen), and "in no list".
+interface xdg windows use, with three things more: a place the client asked for, a layer (normal, above, over fullscreen), and what the user can do with it: find it in the lists, only use it where it is, or only see it.
 
 **The rules hold for every X11 window, and none has a program's name in it:**
 
@@ -1028,7 +1028,7 @@ interface xdg windows use, with three things more: a place the client asked for,
 | Notification, tooltip, menu, DND | never the keyboard, in no list, no frame and no animation |
 | Override-redirect | exactly where it is, no focus from us, in no list |
 | Always above | above normal windows. Above a fullscreen one only if it cannot take the focus or is a notification |
-| Skip taskbar or pager | not in the dash, Alt+Tab or the overview. One that takes the keyboard stays in them for now, since the layout gives it to no window that is in no list |
+| Skip taskbar or pager | not in the dash, Alt+Tab or the overview, and used by a click if it takes the keyboard. The user cannot minimise it, since nothing would bring it back. A dialog of a window that is in them goes with that one |
 | Input off, or user time 0 | no keyboard when it opens |
 | Anything | below the authentication dialog and the lock |
 
