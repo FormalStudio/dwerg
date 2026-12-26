@@ -13,7 +13,8 @@ use std::{collections::VecDeque, rc::Rc, sync::Arc, time::Duration};
 use dwerg_services::notices::{Act, End, Event, Id, Notice, Notices, Picture, Urgency};
 use dwerg_settings::{AppNotices, Settings};
 use dwerg_ui::gpui::{
-    App, AppContext, Bounds, Context, DisplayId, Entity, FutureExt, Pixels, RenderImage, SharedString, Task,
+    App, AppContext, Bounds, Context, DisplayId, Entity, EventEmitter, FutureExt, Pixels, RenderImage, SharedString,
+    Task,
 };
 use image::{Frame, RgbaImage};
 
@@ -108,6 +109,11 @@ pub(crate) struct Sender {
     /// Whether that is what an installed app has, and not what somebody has sent.
     pub is_installed: bool,
 }
+
+/// The clock of a display has another place.
+pub(crate) struct Moved;
+
+impl EventEmitter<Moved> for Notifications {}
 
 impl Notifications {
     /// Without any.
@@ -338,7 +344,7 @@ impl Notifications {
     /// The clock of a display is here.
     pub(crate) fn sit(&mut self, display: DisplayId, bar: &Surface, rect: Bounds<Pixels>, cx: &mut Context<Self>) {
         if self.seats.sit(display, bar, rect) {
-            cx.notify();
+            cx.emit(Moved);
         }
     }
 
