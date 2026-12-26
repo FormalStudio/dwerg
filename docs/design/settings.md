@@ -473,6 +473,13 @@ control, with a line of one pixel between two rows that ends 16 before each side
 
 **A window narrower than 740** shows one thing at a time: the list of pages with the search field over it, or a page with a way back and a search button in its header.
 
+**Appearance** begins with the two styles as pictures: a small window in that style, in the accent there is, over the wallpaper that the style has. They are drawn from the theme's colours and show no window that is open. The accents
+are discs, with the picture's, the theme's and any colour in a menu behind them. A wallpaper's row has the picture before its name.
+
+**A setting that needs more than a row** opens a page of its own, with a way back that keeps what was searched for. A wallpaper has a large preview there, and themes have a list with some of their icons or pointers; both change at once.
+A font is only looked at until "Select" is pressed, for every window would take each one on the way. The lists have what is installed, and what is set stays in them when it is not. A font keeps the parts that the page does not show, such as
+its variations, until another family is chosen.
+
 ### Plugins page
 
 | Function | GNOME has it in | Here |
@@ -500,6 +507,10 @@ One index, made from the settings' records and the manifests of installed plugin
 **GNOME's old name**: `button-layout`, "minimize" and "title bar buttons" all find `windows.buttons`, so guides written for GNOME keep working as search terms. A result is the control itself and can be used
 from the list, with its dot and menu. Results stand in groups by page, the best page first, and what is for all apps comes before the same for one. One that is only in the file has "Open in File…" in place of a control. Ctrl+F goes to
 the field, and Escape ends the search on the page it began on. The overview's search shows the same entries through 3C.
+
+**From outside**, `dwerg-settings windows.buttons` opens the page of that setting, scrolls to its row and marks it for a moment, and `dwerg-settings windows` opens a page by its id. A setting that is only in the file opens the file.
+There is one window: another start hands on what it was asked for over `org.freedesktop.Application` as `org.dwerg.Settings`, with the action `show`, and ends. The id and the title of a setting's page are in its record
+(`Page::id`, `Page::title`).
 
 ### Every switch of Tweaks
 
