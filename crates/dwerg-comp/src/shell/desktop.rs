@@ -115,7 +115,7 @@ impl State {
     /// The number of a window the shell knows, or 0 for one that is in no list.
     fn listed(&self, window: Option<WindowId>) -> u32 {
         let window = window.and_then(|id| self.desktop.layout().window(id));
-        window.filter(|window| window.listed).map_or(0, |window| window.id.raw())
+        window.filter(|window| window.standing.is_listed()).map_or(0, |window| window.id.raw())
     }
 
     /// A window calls itself something else.
@@ -198,7 +198,9 @@ impl State {
     }
 
     fn send_window(&self, to: &DwergDesktopV1, id: WindowId) {
-        let Some(window) = self.desktop.layout().window(id).filter(|window| window.listed) else { return };
+        let Some(window) = self.desktop.layout().window(id).filter(|window| window.standing.is_listed()) else {
+            return;
+        };
         let info = self.xdg.info(id);
         let mut state = WindowState::empty();
         state.set(WindowState::Minimized, window.state.minimized);
