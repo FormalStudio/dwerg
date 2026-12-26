@@ -295,6 +295,56 @@ mod tests {
         assert_eq!(copied.to_str(), Ok("pässword"));
     }
 
+    /// What `packaging/pam/dwerg` returns with other modules in the place of its own, and whether Touch ID got the password.
+    fn stack(homed: &str, unix: &str, has_touch_id: bool) -> (c_int, bool) {
+        unsafe extern "C" {
+            fn pam_start_confdir(
+                service: *const c_char,
+                user: *const c_char,
+                conversation: *const sys::pam_conv,
+                folder: *const c_char,
+                handle: *mut *mut sys::pam_handle_t,
+            ) -> c_int;
+        }
+        let folder = tempfile::tempdir().unwrap();
+        let armed = folder.path().join("armed");
+        let says = |status: &str| format!("pam_debug.so auth={status} #");
+        let touch_id = match has_touch_id {
+            true => format!("pam_exec.so quiet /usr/bin/touch {}", armed.display()),
+            false => "/nowhere/pam_aurora_touchid.so".into(),
+        };
+        let modules =
+            [("pam_systemd_home.so", says(homed)), ("pam_unix.so", says(unix)), ("pam_aurora_touchid.so", touch_id)];
+        let mut text = include_str!("../../../../packaging/pam/dwerg").to_owned();
+        for (name, instead) in modules {
+            let line = text.lines().find(|line| line.contains(name) && !line.starts_with('#')).unwrap().to_owned();
+            text = text.replace(&line, &line.replace(name, &instead));
+        }
+        std::fs::write(folder.path().join("lock"), text).unwrap();
+        let place = CString::new(folder.path().to_str().unwrap()).unwrap();
+        let conversation = sys::pam_conv { conv: Some(converse), appdata_ptr: ptr::null_mut() };
+        let mut handle = ptr::null_mut();
+        // SAFETY: all of it lives until after `pam_end`, and no module here has anything to say.
+        let status = unsafe {
+            let started =
+                pam_start_confdir(c"lock".as_ptr(), c"root".as_ptr(), &conversation, place.as_ptr(), &mut handle);
+            assert_eq!(started, sys::PAM_SUCCESS);
+            let status = sys::pam_authenticate(handle, 0);
+            sys::pam_end(handle, status);
+            status
+        };
+        (status, armed.exists())
+    }
+
+    #[test]
+    fn a_right_password_arms_touch_id_where_there_is_one_and_opens_the_lock_without() {
+        for has in [true, false] {
+            assert_eq!(stack("user_unknown", "success", has), (sys::PAM_SUCCESS, has));
+            assert_eq!(stack("success", "auth_err", has), (sys::PAM_SUCCESS, has), "a home of systemd's");
+            assert_eq!(stack("user_unknown", "auth_err", has), (sys::PAM_AUTH_ERR, false));
+        }
+    }
+
     #[test]
     fn the_user_of_this_process_has_a_name() {
         let (name, shown) = user(own_id()).unwrap();

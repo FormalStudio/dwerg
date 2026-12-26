@@ -308,8 +308,8 @@ impl State {
         if near.draws() {
             // What it was put down on keeps it, as a pressed button does for the pointer.
             let on = near.on.clone()?;
-            let corner = self.surface_corner(&on).unwrap_or_default();
-            return Some((on, Point::new(at.x - corner.x, at.y - corner.y)));
+            let inside = self.point_in(&on, at).unwrap_or(at);
+            return Some((on, inside));
         }
         let (surface, inside) = under?;
         let knows = near.tool.client_tools(&surface.client()?).next().is_some();
@@ -318,15 +318,15 @@ impl State {
 
     /// Tells a surface that the tool is on it, and the one before that it is not there any more.
     pub(super) fn place_tool(&mut self, at: Point, on: Option<(WlSurface, Point)>) {
+        let surface = on.as_ref().map(|(surface, _)| surface.clone());
+        let (location, focus) = self.hand_for(at, on, None);
         let Some(near) = &mut self.seats.tablets.near else { return };
-        let (surface, tells) = (on.as_ref().map(|(surface, _)| surface.clone()), near.tells);
+        let tells = near.tells;
         let (tool, axes) = (near.tool.clone(), near.axes.clone());
         let comes = near.on != surface;
         let before = std::mem::replace(&mut near.on, surface.clone());
-        // Smithay subtracts the second value from the tool's place, which has to give the point in the surface.
-        let focus = on.map(|(surface, inside)| (surface, (at.x - inside.x, at.y - inside.y).into()));
         let (serial, time) = (SERIAL_COUNTER.next_serial(), self.input_time());
-        let event = MotionEvent { location: (at.x, at.y).into(), serial, time };
+        let event = MotionEvent { location, serial, time };
         if comes {
             if let Some(before) = &before {
                 self.catch_up_with(before);

@@ -140,15 +140,16 @@ fn said<'a>(index: &'a Index, group: &str, key: &str) -> &'a str {
     index.get(group).and_then(|group| group.get(key)).map_or("", String::as_str)
 }
 
-/// The folders of all themes with the names they have there. Of two with one name the first counts.
+/// The folders of all themes with the names they have there, those of the first folder first. Of two that have what is
+/// looked for the first counts.
 fn themes(folders: &[PathBuf]) -> Vec<(String, PathBuf)> {
-    let mut themes = BTreeMap::new();
+    let mut themes = Vec::new();
     for entry in folders.iter().filter_map(|folder| fs::read_dir(folder).ok()).flatten().flatten() {
         if let (Ok(name), true) = (entry.file_name().into_string(), entry.path().is_dir()) {
-            themes.entry(name).or_insert_with(|| entry.path());
+            themes.push((name, entry.path()));
         }
     }
-    themes.into_iter().collect()
+    themes
 }
 
 fn theme(id: String, index: &Index, samples: Vec<ImageSource>) -> Theme {
@@ -162,10 +163,11 @@ fn sorted(mut themes: Vec<Theme>) -> Vec<Theme> {
 }
 
 fn icons(folders: &[PathBuf]) -> Vec<Theme> {
-    let mut icons = Vec::new();
+    let (mut icons, mut seen) = (Vec::new(), BTreeSet::new());
     for (id, folder) in themes(folders) {
         let index = index(&folder);
-        if said(&index, "Icon Theme", "Directories").is_empty() || said(&index, "Icon Theme", "Hidden") == "true" {
+        let is_one = !said(&index, "Icon Theme", "Directories").is_empty() && seen.insert(id.clone());
+        if !is_one || said(&index, "Icon Theme", "Hidden") == "true" {
             continue;
         }
         let names = ["folder", "text-x-generic", "application-x-executable"];
@@ -195,9 +197,9 @@ fn icon(folders: &[PathBuf], theme: &Path, index: &Index, name: &str, deep: u8) 
 }
 
 fn cursors(folders: &[PathBuf], size: u32) -> Vec<Theme> {
-    let mut cursors = Vec::new();
+    let (mut cursors, mut seen) = (Vec::new(), BTreeSet::new());
     for (id, folder) in themes(folders) {
-        if !folder.join("cursors").is_dir() {
+        if !folder.join("cursors").is_dir() || !seen.insert(id.clone()) {
             continue;
         }
         let names = [["default", "left_ptr"], ["pointer", "hand2"], ["text", "xterm"]];
@@ -250,7 +252,10 @@ mod tests {
         write("Base/index.theme", "[Icon Theme]\nName=Base\nHidden=true\nDirectories=48\n[48]\nSize=48\n");
         write("Base/48/text-x-generic.svg", "");
         write("Points/cursors/default", "");
-        let folders = [folder.path().join("none"), folder.path().to_owned()];
+        // One of the user's that lacks what is looked for does not hide the system's.
+        write("own/Mine/cursors.txt", "");
+        write("own/Points/index.theme", "[Icon Theme]\nName=Half\n");
+        let folders = [folder.path().join("own"), folder.path().join("none"), folder.path().to_owned()];
         let [mine] = &icons(&folders)[..] else { panic!("only one can be chosen") };
         assert_eq!((&*mine.id, &*mine.name), ("Mine", "My Icons"));
         let files = ["Mine/48/folder.svg", "Base/48/text-x-generic.svg"];

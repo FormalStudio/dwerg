@@ -23,6 +23,7 @@ futures-lite.workspace = true
 image.workspace = true
 openh264.workspace = true
 pipewire.workspace = true
+pure-rust-locales.workspace = true
 re_mp4.workspace = true
 rustix.workspace = true
 serde.workspace = true

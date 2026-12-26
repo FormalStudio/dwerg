@@ -10,7 +10,7 @@ use common::{connect, desktop, o, output, row, rules, shape, w, window};
 use dwerg_anim::{Curve, Motion, Style, Time, Tracker, TrackerConfig};
 use dwerg_layout::{
     Change, Command, Count, Desktop, Displays, Edges, Insets, Level, NewWindow, Output, Picker, Pin, Point, Rect,
-    Rules, Size, Spot, Standing, Tile, View, WindowState,
+    Rules, Size, Spot, Standing, Tile, View, WindowId, WindowState,
 };
 
 fn open(desktop: &mut Desktop, raw: u32) {
@@ -391,6 +391,51 @@ fn a_window_can_have_the_focus_where_it_lies_and_come_to_the_front_without_it() 
     assert_eq!(desktop.apply(Command::Focus(Some(w(2)))), []);
     desktop.apply(Command::AddWindow(NewWindow { standing: Standing::Drawn, ..window(4) }));
     assert_eq!(desktop.apply(Command::Focus(Some(w(4)))), [], "an app's own notification");
+}
+
+#[test]
+fn what_came_to_the_front_goes_back_under_what_was_over_it() {
+    let mut desktop = desktop(1, Rules::default());
+    (1..=4).for_each(|raw| open(&mut desktop, raw));
+    desktop.apply(Command::SetParent { window: w(4), parent: Some(w(2)) });
+    desktop.apply(Command::Raise(w(3)));
+    assert_eq!(shape(&desktop, 1), "[1 2 4 3]|");
+    let over = desktop.above(w(4));
+    assert_eq!(over, [(w(2), vec![w(3)])], "the whole family");
+    let back = |desktop: &mut Desktop, over: Vec<(WindowId, Vec<WindowId>)>| {
+        for (window, under) in over {
+            desktop.apply(Command::Lower { window, under });
+        }
+        shape(desktop, 1)
+    };
+    desktop.apply(Command::Raise(w(4)));
+    assert_eq!(shape(&desktop, 1), "[1 3 2 4]|");
+    // One that has opened since stays in front.
+    open(&mut desktop, 5);
+    assert_eq!(back(&mut desktop, over.clone()), "[1 2 4 3 5]|");
+    assert_eq!(back(&mut desktop, over), "[1 2 4 3 5]|", "it is there already");
+    let lowest = desktop.above(w(1));
+    desktop.apply(Command::Raise(w(1)));
+    desktop.apply(Command::Raise(w(3)));
+    desktop.apply(Command::RemoveWindow(w(2)));
+    assert_eq!(back(&mut desktop, lowest), "[1 4 5 3]|", "what is over it now stays there");
+}
+
+#[test]
+fn a_window_is_covered_by_what_it_would_come_in_front_of() {
+    let mut desktop = desktop(1, Rules::default());
+    (1..=3).for_each(|raw| open(&mut desktop, raw));
+    let rect = |x| Rect::new(x, 100., 200., 200.);
+    let put = |desktop: &mut Desktop, raw, x| drop(desktop.apply(Command::SetRect { window: w(raw), rect: rect(x) }));
+    (1..=3).zip([100., 500., 300.]).for_each(|(raw, x)| put(&mut desktop, raw, x));
+    let covered = |desktop: &Desktop| [1, 2, 3].map(|raw| desktop.is_covered(w(raw)));
+    assert_eq!(covered(&desktop), [false; 3], "they lie beside each other");
+    put(&mut desktop, 2, 200.);
+    assert_eq!(covered(&desktop), [true, true, false]);
+    state(&mut desktop, 3, WindowState { minimized: true, ..Default::default() });
+    assert_eq!(covered(&desktop), [true, false, false]);
+    state(&mut desktop, 2, WindowState { level: Level::Above, ..Default::default() });
+    assert_eq!(covered(&desktop), [false; 3], "that one stays over it whatever is raised");
 }
 
 /// It can lie over the edge of its output, and the ones there are under it then.

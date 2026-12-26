@@ -133,8 +133,8 @@ a shortcut from GNOME comes before a plugin's and before that of an action nobod
 | `gestures.four-horizontal` | action | `"workspaces"` | s | I | read |
 | `gestures.<three or four>-<pinch or hold>` | action | `"none"` | a | I | read |
 | `gestures.distance` | 0.5 to 2, a factor on a step | 1 | s | I | |
-| `drag.spring-delay` | 300 to 1000 ms, or `"off"`: a rest on a folder, icon or workspace opens it | 500 | s | O | |
-| `drag.raise-delay` | 300 to 1000 ms, or `"off"`: a rest on a covered window brings it up | 500 | a | O | |
+| `drag.spring-delay` | 300 to 1000 ms, or `"off"`: a rest on a folder, icon or workspace opens it | 500 | s | O | read |
+| `drag.raise-delay` | 300 to 1000 ms, or `"off"`: a rest on a covered window brings it up | 500 | a | O | read |
 
 * **Actions** are the ones of the key bindings, and `none`. Settings lists those that make sense. A plugin's action is `"plugin:<id>/<name>"`.
 * Two devices of a kind differ: a scroll speed for the built-in pad should not change the one on the desk. `[[input.device]]` overrides by name.
@@ -489,6 +489,18 @@ are discs, with the picture's, the theme's and any colour in a menu behind them.
 A font is only looked at until "Select" is pressed, for every window would take each one on the way. The lists have what is installed, and what is set stays in them when it is not. A font keeps the parts that the page does not show, such as
 its variations, until another family is chosen.
 
+**Displays** reads the monitors, their modes and what is on now over `wlr-output-management`, and writes to the file as every other page does. The displays stand in a picture of the desktop, where they are dragged: one ends beside another
+and never over it. Below are the settings of the one that is picked. What cannot make a screen dark is written at once: place, scale, orientation and which one is primary. Turning a display off, mirroring, the resolution and the
+refresh rate wait for "Apply" in the header.
+
+After "Apply" a dialog asks "Keep Display Changes?" and counts from 15 seconds. The old values come back when they are over, on "Revert", when the window closes, and before another such change. A thread of its own counts, so a window on a
+display that went dark does not hold it up. What somebody else changes in the file meanwhile stays, the rest goes back within about a second, and the question goes. If the file cannot be written then, the dialog says so and tries again every two seconds.
+
+Before the file is changed, what was there goes into `displays-before.toml` beside `last-settings.toml`, and the answer removes it. When the app is killed or the machine goes off before that, the next start of the compositor or of the app takes the
+old values back. The app holds a lock on this note while it asks, so nobody takes them back under it. A note that cannot be read is renamed to `displays-before.wrong`.
+
+The scales on offer leave at least 800 × 480 on the display, or the window that changes them back would not fit. One that is in the file is offered as well.
+
 ### Plugins page
 
 | Function | GNOME has it in | Here |
@@ -516,6 +528,10 @@ One index, made from the settings' records and the manifests of installed plugin
 **GNOME's old name**: `button-layout`, "minimize" and "title bar buttons" all find `windows.buttons`, so guides written for GNOME keep working as search terms. A result is the control itself and can be used
 from the list, with its dot and menu. Results stand in groups by page, the best page first, and what is for all apps comes before the same for one. One that is only in the file has "Open in File…" in place of a control. Ctrl+F goes to
 the field, and Escape ends the search on the page it began on. The overview's search shows the same entries through 3C.
+
+**From outside**, `dwerg-settings windows.buttons` opens the page of that setting, scrolls to its row and marks it for a moment, and `dwerg-settings windows` opens a page by its id. A setting that is only in the file opens the file.
+There is one window: another start hands on what it was asked for over `org.freedesktop.Application` as `org.dwerg.Settings`, with the action `show`, and ends. The id and the title of a setting's page are in its record
+(`Page::id`, `Page::title`).
 
 ### Every switch of Tweaks
 

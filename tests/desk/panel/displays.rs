@@ -188,7 +188,9 @@ fn nothing_leaves_a_strip_where_no_bar_is() {
     let windows = maximized(&stage);
     let whole = |what: &str| {
         let picture = stage.desk.capture(2);
-        let same = |x: u32| (1..40).all(|y| picture.at(x, y) == picture.at(x, 0));
+        // What is blurred and dimmed takes turns between two colours of the display.
+        let near = |a: [u8; 4], b: [u8; 4]| a.iter().zip(b).all(|(a, b)| a.abs_diff(b) <= 1);
+        let same = |x: u32| (1..40).all(|y| near(picture.at(x, y), picture.at(x, 0)));
         assert!([2, 36, 640, 1240].into_iter().all(same), "{what}");
     };
     whole("a window that is maximized");

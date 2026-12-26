@@ -20,6 +20,7 @@
 //! | `drag` | 2Q |
 //! | `costs`, `dash`, `panel`, `previews`, `search`, `stage` | 1D |
 //! | `protocols` | 2D |
+//! | `results` | 3C |
 //! | `settings` | 2G |
 //! | `settings_app` | 3G |
 //! | `roles`, `windows` | 1C |
@@ -60,6 +61,7 @@ mod panel;
 mod previews;
 mod protocols;
 mod quick;
+mod results;
 mod roles;
 mod search;
 mod session;

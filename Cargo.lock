@@ -1903,6 +1903,7 @@ dependencies = [
  "image",
  "openh264",
  "pipewire",
+ "pure-rust-locales",
  "re_mp4",
  "rustix 1.1.7",
  "serde",
@@ -1952,15 +1953,20 @@ name = "dwerg-settings-app"
 version = "0.1.0"
 dependencies = [
  "async-channel",
+ "async-io",
  "dwerg-settings",
  "fontdb",
  "image",
  "nd",
+ "serde",
  "tempfile",
  "toml 0.9.12+spec-1.1.0",
  "tracing",
  "tracing-subscriber",
+ "wayland-client",
+ "wayland-protocols-wlr",
  "xcursor",
+ "zbus 5.19.0",
 ]
 
 [[package]]
@@ -1970,6 +1976,7 @@ dependencies = [
  "anyhow",
  "async-io",
  "clap",
+ "dwerg-anim",
  "dwerg-protocol",
  "dwerg-services",
  "dwerg-settings",
