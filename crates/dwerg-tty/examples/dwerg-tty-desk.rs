@@ -2,14 +2,17 @@
 //! `dwerg-tty-desk <control socket> <wayland socket>`, and the shell's program with its arguments after that.
 //! `dwerg-tty-desk would-light` only says which displays that would light, and needs no seat. With
 //! `DWERG_TTY_TEST=kernel` its main thread is in one call of the kernel for over 200 ms whenever it was before others for
-//! a second, and with `loop` it is in its own code for that long. With `again` it does so once, and from then on it is busy
+//! a second, with `loop` it is in its own code for that long, and with `lock` it waits for that long for a lock that
+//! inherits its priority, whose owner does not rest. With `again` it does so once, and from then on it is busy
 //! whenever it can get its priority back, and goes on for a while when it does. With `leaves` it leaves an open file to every program it
 //! starts, as Mesa does with the render node of some GPUs.
 
 use std::{
+    cell::UnsafeCell,
     io::Write,
     os::fd::IntoRawFd,
     ptr::null_mut,
+    sync::Barrier,
     time::{Duration, Instant},
 };
 
@@ -49,6 +52,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let stalls: Option<fn()> = match test.as_str() {
         "kernel" => Some(fill),
         "loop" => Some(spin),
+        "lock" => Some(lend),
         _ => None,
     };
     let mut compositor = Compositor::new(options, |handle| {
@@ -120,4 +124,38 @@ fn fill() {
 fn spin() {
     let begin = Instant::now();
     while begin.elapsed() < STALL * 2 {}
+}
+
+/// As NVIDIA's driver does when a thread of its own or of ours is busy in it.
+fn lend() {
+    struct Lock(UnsafeCell<libc::pthread_mutex_t>);
+    // SAFETY: a mutex is there for more than one thread.
+    unsafe impl Sync for Lock {}
+    let lock = Lock(UnsafeCell::new(libc::PTHREAD_MUTEX_INITIALIZER));
+    // SAFETY: the values outlive the calls, and nobody else has the mutex yet.
+    unsafe {
+        let mut kind = std::mem::zeroed();
+        assert_eq!(libc::pthread_mutexattr_init(&mut kind), 0);
+        assert_eq!(libc::pthread_mutexattr_setprotocol(&mut kind, libc::PTHREAD_PRIO_INHERIT), 0);
+        assert_eq!(libc::pthread_mutex_init(lock.0.get(), &kind), 0);
+    }
+    let (lock, has_it) = (&lock, &Barrier::new(2));
+    let locked = |during: &dyn Fn()| {
+        // SAFETY: the mutex is there until both threads are done with it, and each gives it back itself.
+        unsafe {
+            assert_eq!(libc::pthread_mutex_lock(lock.0.get()), 0);
+            during();
+            assert_eq!(libc::pthread_mutex_unlock(lock.0.get()), 0);
+        }
+    };
+    std::thread::scope(|scope| {
+        scope.spawn(|| {
+            locked(&|| {
+                has_it.wait();
+                spin();
+            });
+        });
+        has_it.wait();
+        locked(&|| {});
+    });
 }
