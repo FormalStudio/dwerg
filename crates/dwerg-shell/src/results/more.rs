@@ -44,6 +44,7 @@ struct Setting {
     key: &'static str,
     file: bool,
     words: Words,
+    help: String,
 }
 
 fn settings() -> &'static [Setting] {
@@ -63,18 +64,11 @@ fn settings() -> &'static [Setting] {
                     detail: words::SETTINGS,
                     key: page.id(),
                     words: Words::new(page.title(), page.id()),
+                    help: String::new(),
                 });
             }
             let more = about.more;
-            let other = format!(
-                "{} {} {} {} {} {}",
-                record.key,
-                more.words,
-                more.note,
-                record.help,
-                more.gnome.join(" "),
-                page.title()
-            );
+            let other = format!("{} {} {}", record.key, more.words, more.gnome.join(" "));
             let file = about.level == dwerg_settings::Level::File;
             let detail = if file { words::OPEN_SETTINGS_FILE } else { page.title() };
             settings.push(Setting {
@@ -83,6 +77,7 @@ fn settings() -> &'static [Setting] {
                 detail,
                 key: &record.key,
                 words: Words::new(about.label, &other),
+                help: fold(&format!("{} {}", record.help, more.note)),
             });
         }
         settings
@@ -99,7 +94,7 @@ pub(super) fn find(text: &str, query: &str) -> Vec<Row> {
     let mut matched: Vec<_> = settings()
         .iter()
         .filter_map(|s| {
-            let score = if text.eq_ignore_ascii_case(s.key) { 110 } else { s.words.score(query)? };
+            let score = if text.eq_ignore_ascii_case(s.key) { 110 } else { s.words.score_with_help(query, &s.help)? };
             Some((-score, s))
         })
         .collect();
@@ -167,5 +162,26 @@ impl Results {
                 .child(turns(self.found.len(), start, count, self.more.len(), style, cx).top(height * count as f32));
         }
         section
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_long_word_prefixes_find_settings_by_help() {
+        let found = |query: &str, key: &str| {
+            settings().iter().any(|s| s.key == key && s.words.score_with_help(query, &s.help).is_some())
+        };
+        // The size of the pointer, in logical pixels.
+        for short in ["the", "of", "log", "ogic"] {
+            assert!(!found(short, "appearance.cursor-size"), "{short}");
+        }
+        for word in ["logi", "logical", "cursor pixels"] {
+            assert!(found(word, "appearance.cursor-size"), "{word}");
+        }
+        assert!(found("affects", "appearance.blur"));
+        assert!(!found("ffects", "appearance.blur"));
     }
 }
