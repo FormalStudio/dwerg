@@ -3,8 +3,10 @@
 use std::{
     cell::{Cell, RefCell},
     io::Cursor,
+    os::fd::BorrowedFd,
     path::Path,
     process::{Child, Command},
+    ptr::null_mut,
     rc::Rc,
     sync::mpsc::{self, Receiver, RecvTimeoutError},
     thread::JoinHandle,
@@ -24,12 +26,13 @@ use pipewire::{
             format::{FormatProperties, MediaSubtype, MediaType},
             video::{VideoFormat, VideoInfoRaw},
         },
-        pod::{ChoiceValue, Object, Pod, Property, Value, serialize::PodSerializer},
+        pod::{ChoiceValue, Object, Pod, Property, PropertyFlags, Value, serialize::PodSerializer},
         sys,
         utils::{Choice, ChoiceEnum, ChoiceFlags, Direction, Fraction, Id, Rectangle, SpaTypes},
     },
     stream::{StreamFlags, StreamRc, StreamState},
 };
+use rustix::mm::{MapFlags, ProtFlags, mmap, munmap};
 
 /// A PipeWire of the test's own.
 pub struct PipeWire(Child);
@@ -69,6 +72,7 @@ impl Drop for PipeWire {
 pub struct Picture {
     /// None when only the pointer moved.
     pub image: Option<Image>,
+    pub is_of_gpu: bool,
     /// What is different: left, top, width and height.
     pub changed: Vec<[i32; 4]>,
     /// Where the pointer is, with its picture if it has one.
@@ -92,9 +96,18 @@ impl Drop for Reader {
 impl Reader {
     /// Reads a node, at most so many pictures a second when it says a number.
     pub fn start(node: u32, rate: Option<u32>) -> Self {
+        Self::with(node, rate, false)
+    }
+
+    /// The same with buffers in memory of a GPU, and nothing when there are none.
+    pub fn of_gpu(node: u32) -> Self {
+        Self::with(node, None, true)
+    }
+
+    fn with(node: u32, rate: Option<u32>, gpu: bool) -> Self {
         let (gives, pictures) = mpsc::channel();
         let (end, ends) = channel();
-        let thread = std::thread::spawn(move || read(node, rate, gives, ends));
+        let thread = std::thread::spawn(move || read(node, format(rate, gpu), gives, ends));
         Self { pictures, end, thread: Some(thread) }
     }
 
@@ -129,7 +142,7 @@ impl Reader {
     }
 }
 
-fn read(node: u32, rate: Option<u32>, gives: mpsc::Sender<Picture>, ends: pipewire::channel::Receiver<()>) {
+fn read(node: u32, format: Vec<u8>, gives: mpsc::Sender<Picture>, ends: pipewire::channel::Receiver<()>) {
     let main = MainLoopRc::new(None).unwrap();
     let core = ContextRc::new(&main, None).unwrap().connect_rc(None).unwrap();
     let quits = main.downgrade();
@@ -192,22 +205,32 @@ fn read(node: u32, rate: Option<u32>, gives: mpsc::Sender<Picture>, ends: pipewi
         })
         .register()
         .unwrap();
-    let format = format(rate);
     let mut formats = [Pod::from_bytes(&format).unwrap()];
-    stream.connect(Direction::Input, None, StreamFlags::MAP_BUFFERS, &mut formats).unwrap();
+    stream.connect(Direction::Input, None, StreamFlags::empty(), &mut formats).unwrap();
     main.run();
 }
 
 /// Copies what a buffer has.
 unsafe fn picture(buffer: &sys::spa_buffer, (width, height): (u32, u32)) -> Picture {
-    let mut picture = Picture { image: None, changed: Vec::new(), pointer: None };
-    // SAFETY: PipeWire has mapped the buffer and says how long each part of it is.
+    let mut picture = Picture { image: None, is_of_gpu: false, changed: Vec::new(), pointer: None };
+    // SAFETY: PipeWire says how long each part of the buffer is.
     unsafe {
         let data = &*buffer.datas;
         let chunk = &*data.chunk;
         if chunk.size > 0 {
-            assert_eq!((chunk.stride as u32, chunk.size), (width * 4, width * height * 4));
-            picture.image = Some(image(data.data.cast(), (width, height), true));
+            let stride = chunk.stride as u32;
+            assert_eq!(chunk.size, stride * height);
+            let memory = BorrowedFd::borrow_raw(data.fd as i32);
+            let length = data.maxsize as usize;
+            let all = mmap(null_mut(), length, ProtFlags::READ, MapFlags::SHARED, memory, 0).unwrap();
+            let first = all.cast::<u8>().add(chunk.offset as usize);
+            let mut whole = image(first, (stride / 4, height), true);
+            munmap(all, length).unwrap();
+            let rows = whole.pixels.chunks_exact(stride as usize);
+            whole.pixels = rows.flat_map(|row| row[..width as usize * 4].to_vec()).collect();
+            whole.width = width;
+            picture.image = Some(whole);
+            picture.is_of_gpu = data.type_ == sys::SPA_DATA_DmaBuf;
         }
         for meta in std::slice::from_raw_parts(buffer.metas, buffer.n_metas as usize) {
             match meta.type_ {
@@ -260,7 +283,7 @@ fn meta(kind: u32, bytes: usize) -> Vec<u8> {
     })
 }
 
-fn format(rate: Option<u32>) -> Vec<u8> {
+fn format(rate: Option<u32>, gpu: bool) -> Vec<u8> {
     let of = |key: FormatProperties, value| Property::new(key.as_raw(), value);
     let side = |side| Rectangle { width: side, height: side };
     let sizes = ChoiceEnum::Range { default: side(320), min: side(1), max: side(8192) };
@@ -272,6 +295,11 @@ fn format(rate: Option<u32>) -> Vec<u8> {
     ];
     if let Some(num) = rate {
         properties.push(of(FormatProperties::VideoMaxFramerate, Value::Fraction(Fraction { num, denom: 1 })));
+    }
+    if gpu {
+        // The plain layout, which can be read without a GPU.
+        let key = FormatProperties::VideoModifier.as_raw();
+        properties.push(Property { key, flags: PropertyFlags::MANDATORY, value: Value::Long(0) });
     }
     write(Object { type_: SpaTypes::ObjectParamFormat.as_raw(), id: ParamType::EnumFormat.as_raw(), properties })
 }

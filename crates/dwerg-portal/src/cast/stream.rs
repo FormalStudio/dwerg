@@ -2,6 +2,7 @@
 
 use std::{
     cell::RefCell,
+    io,
     rc::{Rc, Weak},
     time::{Duration, Instant},
 };
@@ -22,6 +23,7 @@ use wayland_protocols::ext::image_copy_capture::v1::client::{
 use super::{
     Inbox, Turn,
     format::{self, Format},
+    gpu::{Gpu, Layouts},
     pointer::Pointer,
     pool::{About, Part, Pool, Raw},
     state::{Heard, Of, State},
@@ -62,6 +64,10 @@ pub(super) struct Stream {
     /// The size that the compositor has pictures of, once it has said so, and the one that PipeWire was told.
     pub size: (u32, u32),
     told: Option<(u32, u32)>,
+    /// How its pictures can lie in memory of a GPU, as far as the compositor has said it.
+    pub layouts: Layouts,
+    /// The same once it had said all of it.
+    can_be_on: Layouts,
     asked: Option<Asked>,
     /// No picture is asked for before.
     due: Instant,
@@ -121,6 +127,8 @@ impl Stream {
             pointer,
             size: (0, 0),
             told: None,
+            layouts: Layouts::default(),
+            can_be_on: Layouts::default(),
             asked: None,
             due: Instant::now(),
             sequence: 0,
@@ -150,24 +158,56 @@ impl Stream {
         (self.pointer, self.is_away) = (pointer, false);
     }
 
-    /// The compositor has said all about the pictures it has. The reader is told when they have another size.
+    /// The compositor has said all about the pictures it has. The reader is told when they have another size or are on
+    /// another GPU.
     pub fn can_be(&mut self) -> Result<(), pipewire::Error> {
-        if self.told == Some(self.size) || self.size.0 == 0 || self.size.1 == 0 {
+        let layouts = std::mem::take(&mut self.layouts);
+        let is_same = self.can_be_on == layouts;
+        if self.told == Some(self.size) && is_same || self.size.0 == 0 || self.size.1 == 0 {
             return Ok(());
+        }
+        if !is_same {
+            self.pool.borrow_mut().gpu = Gpu::open(layouts.clone());
+            self.can_be_on = layouts;
         }
         let is_first = self.told.replace(self.size).is_none();
         let flags = StreamFlags::DRIVER | StreamFlags::ALLOC_BUFFERS;
-        format::with_pods(&[format::offer(self.size)], |formats| match is_first {
+        format::with_pods(&self.offers(None), |formats| match is_first {
             true => self.pipewire.connect(Direction::Output, None, flags, formats),
             false => self.pipewire.update_params(formats),
         })
     }
 
+    fn offers(&self, chosen: Option<(bool, u64)>) -> Vec<Vec<u8>> {
+        format::offers(self.size, chosen, self.pool.borrow().gpu.as_ref().map(|gpu| &gpu.layouts))
+    }
+
     /// It was agreed on a format, or on none any more.
     pub fn has(&mut self, format: Option<Format>) -> Result<(), pipewire::Error> {
-        self.pool.borrow_mut().format = format;
+        self.pool.borrow_mut().format = format.clone();
         let Some(format) = format else { return Ok(()) };
-        let params = format::buffers(format, self.pointer.is_some());
+        let planes = if format.modifiers.is_empty() {
+            1
+        } else {
+            // Only the driver knows which of the layouts it has for this, and in how many parts. So one is made to see.
+            let made = match &self.pool.borrow().gpu {
+                Some(gpu) => gpu.make(format.size, format.alpha, &format.modifiers),
+                None => Err(io::ErrorKind::Unsupported.into()),
+            };
+            match made {
+                Ok(made) if format.is_open => {
+                    let offers = self.offers(Some((format.alpha, made.modifier)));
+                    return format::with_pods(&offers, |formats| self.pipewire.update_params(formats));
+                }
+                Ok(made) => made.planes.len() as u32,
+                Err(error) => {
+                    tracing::warn!("a cast has no buffers of the GPU: {error}");
+                    self.pool.borrow_mut().gpu = None;
+                    return format::with_pods(&self.offers(None), |formats| self.pipewire.update_params(formats));
+                }
+            }
+        };
+        let params = format::buffers(&format, planes, self.pointer.is_some());
         format::with_pods(&params, |params| self.pipewire.update_params(params))
     }
 
@@ -187,7 +227,7 @@ impl Stream {
     }
 
     fn every(&self) -> Option<Duration> {
-        self.pool.borrow().format.map(|format| format.every)
+        self.pool.borrow().format.as_ref().map(|format| format.every)
     }
 
     /// Asks for the next picture when it is time, and says of the pointer what is new. Returns when there is something to do

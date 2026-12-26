@@ -29,6 +29,9 @@ use wayland_protocols::ext::{
         ext_image_copy_capture_session_v1::{self, ExtImageCopyCaptureSessionV1},
     },
 };
+use wayland_protocols::wp::linux_dmabuf::zv1::client::{
+    zwp_linux_buffer_params_v1::ZwpLinuxBufferParamsV1, zwp_linux_dmabuf_v1::ZwpLinuxDmabufV1,
+};
 
 use dwerg_protocol::share::client::{
     dwerg_share_manager_v1::DwergShareManagerV1,
@@ -71,6 +74,7 @@ pub(super) struct Share {
     globals: GlobalList,
     handle: QueueHandle<State>,
     shm: WlShm,
+    dmabuf: Option<ZwpLinuxDmabufV1>,
     share: DwergShareV1,
 }
 
@@ -94,6 +98,7 @@ impl State {
         let (globals, queue) = registry_queue_init::<Self>(connection)?;
         let handle = queue.handle();
         let shm = globals.bind(&handle, 1..=1, ())?;
+        let dmabuf = globals.bind(&handle, 3..=3, ()).ok();
         let shares: DwergShareManagerV1 = globals.bind(&handle, 1..=1, ())?;
         let share = shares.create_share(&handle, ());
         shares.destroy();
@@ -111,7 +116,7 @@ impl State {
             }
         }
         share.ask(Purpose::Cast);
-        Ok((queue, Share { globals, handle, shm, share }))
+        Ok((queue, Share { globals, handle, shm, dmabuf, share }))
     }
 
     pub fn new(of: Share, pointer: Wants, tell: Tell, timer: Rc<OwnedFd>, core: CoreRc, hears: Hears) -> Self {
@@ -142,7 +147,7 @@ impl State {
 
     fn stream(&self, number: usize) -> Result<Stream, Box<dyn std::error::Error>> {
         let sessions = self.sessions(number)?;
-        let pool = Pool::new(self.of.shm.clone(), self.of.handle.clone());
+        let pool = Pool::new(self.of.shm.clone(), self.of.dmabuf.clone(), self.of.handle.clone());
         Ok(Stream::new(number, sessions, pool, &self.core, &self.hears)?)
     }
 
@@ -239,6 +244,8 @@ delegate_noop!(State: DwergShareManagerV1);
 delegate_noop!(State: ExtImageCaptureSourceV1);
 delegate_noop!(State: ExtImageCopyCaptureManagerV1);
 delegate_noop!(State: WlShmPool);
+delegate_noop!(State: ignore ZwpLinuxBufferParamsV1);
+delegate_noop!(State: ignore ZwpLinuxDmabufV1);
 delegate_noop!(State: ignore WlBuffer);
 delegate_noop!(State: ignore WlPointer);
 delegate_noop!(State: ignore WlSeat);
@@ -312,13 +319,25 @@ impl Dispatch<ExtImageCopyCaptureSessionV1, Of> for State {
         _: &Connection,
         _: &QueueHandle<Self>,
     ) {
-        use ext_image_copy_capture_session_v1::Event::{BufferSize, Done, Stopped};
+        use ext_image_copy_capture_session_v1::Event::{BufferSize, DmabufDevice, DmabufFormat, Done, Stopped};
         match (event, *of) {
             (BufferSize { width, height }, Of::Stream(number)) => {
                 state.get(number).into_iter().for_each(|stream| stream.size = (width, height));
             }
             (BufferSize { width, height }, Of::Pointer(number)) => {
                 state.pointer(number).into_iter().for_each(|pointer| pointer.size = (width, height));
+            }
+            (DmabufDevice { device }, Of::Stream(number)) => {
+                let device = device.try_into().map(u64::from_ne_bytes).unwrap_or_default();
+                state.get(number).into_iter().for_each(|stream| stream.layouts.device = device);
+            }
+            (DmabufFormat { format, modifiers }, Of::Stream(number)) => {
+                let modifiers: Vec<_> = modifiers.as_chunks().0.iter().copied().map(u64::from_ne_bytes).collect();
+                if !modifiers.is_empty()
+                    && let Some(stream) = state.get(number)
+                {
+                    stream.layouts.formats.push((format, modifiers));
+                }
             }
             (Done, Of::Stream(number)) => {
                 if let Some(done) = state.get(number).map(Stream::can_be) {

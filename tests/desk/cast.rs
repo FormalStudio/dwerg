@@ -12,13 +12,17 @@ use std::{
 use dwerg_comp::control::{Client, Command};
 use dwerg_portal::cast::{Cast, Event, Known, Node, Pointer, Wish};
 use dwerg_protocol::client::dwerg_desktop_v1::{Answer, DwergDesktopV1};
-use dwerg_test::{Desk, Image};
+use dwerg_test::{Desk, Image, budget};
 use wayland_client::Connection;
 
-use crate::protocols::cursor::{once, with_pointer};
+use crate::protocols::{
+    capture::{card, draw_on},
+    cursor::{once, with_pointer},
+};
 use crate::windows::{
     BLUE, GREEN, RED, app,
     client::{App, Window},
+    cost::used,
     rgba, shell, window_at,
 };
 use reader::{Picture, PipeWire, Reader};
@@ -186,6 +190,87 @@ fn a_display_that_is_cast_is_what_it_shows() {
     assert_eq!(reader.rest().len(), 0);
 }
 
+/// With a DRM device only, which `dev/vm` has. A reader that takes no memory of a GPU gets the other kind beside it.
+#[test]
+fn a_reader_that_takes_the_memory_of_the_gpu_gets_it() {
+    let Some((_, node)) = card() else { return };
+    let desk = Desk::start(&["322x240@60"]);
+    draw_on(&desk, node);
+    let _pipewire = PipeWire::start(desk.dir());
+    let mut app = app(&desk);
+    let window = window_at(&desk, &mut app, "app", (100., 50.), (120, 80), RED);
+    for is_of_gpu in [true, false] {
+        let casting = Casting::start(&desk, Choice::Display(1), Pointer::Hidden);
+        let reader = if is_of_gpu { Reader::of_gpu(casting.nodes[0].id) } else { casting.reader() };
+        for color in [GREEN, BLUE, RED] {
+            paint(&mut app, &window, (120, 80), color);
+            desk.frame();
+            let picture = reader.until(frames(&desk), shows(&opaque(desk.capture(1))));
+            assert_eq!(picture.is_of_gpu, is_of_gpu);
+        }
+    }
+}
+
+/// Two seconds of a game that draws for each refresh of a display of 240 Hz, and an app in a call that says no rate.
+#[test]
+fn a_game_at_240_loses_nothing_to_a_cast_at_60() {
+    let desk = Desk::start(&["320x240@240"]);
+    let _pipewire = PipeWire::start(desk.dir());
+    let mut app = app(&desk);
+    let size = (320, 240);
+    let window = window_at(&desk, &mut app, "game", (0., 0.), size, RED);
+    let casting = Casting::start(&desk, Choice::Display(1), Pointer::Hidden);
+    let reader = casting.reader();
+    reader.next(frames(&desk));
+
+    let (refreshes, begun) = (480, Instant::now());
+    let cost = desk.cost(|| {
+        for refresh in 0..refreshes {
+            paint(&mut app, &window, size, 0xff00_0000 | refresh);
+            desk.frame();
+            let next = Duration::from_secs(1) * (refresh + 1) / 240;
+            std::thread::sleep(next.saturating_sub(begun.elapsed()));
+        }
+    });
+    let most = begun.elapsed().as_secs_f64() * 60. + 2.;
+    let shown = cost.frames.iter().filter(|frame| frame.changed).count();
+    assert_eq!(shown, refreshes as usize);
+    let told = reader.rest().iter().filter(|picture| picture.image.is_some()).count();
+    assert!(told > 30 && told as f64 <= most, "{told} pictures, {most} at most");
+}
+
+/// A display that is new in every pixel, with a cast and without. In processor time of the compositor's main thread, of
+/// which the least of many frames is hardly touched by what else the machine does.
+#[test]
+fn a_cast_of_a_whole_display_costs_little_beside_drawing_it() {
+    let desk = Desk::start(&["1280x800@60"]);
+    let _pipewire = PipeWire::start(desk.dir());
+    let mut app = app(&desk);
+    let size = (1280, 800);
+    let window = window_at(&desk, &mut app, "app", (0., 0.), size, RED);
+    let mut frame = |then: &dyn Fn()| {
+        let colors = (1..=40).map(|step| 0xff00_0000 | step);
+        let each = colors.map(|color| {
+            app.paint(&window.surface, size, color);
+            app.sync();
+            let before = used(&desk);
+            window.surface.commit();
+            app.sync();
+            desk.frame();
+            then();
+            used(&desk) - before
+        });
+        each.min().unwrap() as f64
+    };
+    let alone = frame(&|| ());
+    let casting = Casting::start(&desk, Choice::Display(1), Pointer::Hidden);
+    let reader = Reader::start(casting.nodes[0].id, Some(1000));
+    reader.next(frames(&desk));
+    let cast = frame(&|| drop(reader.next(frames(&desk))));
+    eprintln!("{alone} ns for a frame, {cast} ns with a cast");
+    budget!("3B", "cast-processor", cast / alone);
+}
+
 /// A piece of the picture has the colours of the app, and a window needs no screen that shows it.
 #[test]
 fn a_window_is_cast_alone_and_goes_on_out_of_view() {
@@ -343,6 +428,24 @@ fn nothing_is_cast_without_a_yes() {
     drop(casting);
     desk.frame();
     user.hears("QuestionGone");
+}
+
+#[test]
+fn an_app_that_is_refused_goes_on_asking_in_vain() {
+    let desk = Desk::start(&["320x240@60"]);
+    let _pipewire = PipeWire::start(desk.dir());
+    let mut user = User::new(&desk);
+    for _ in 0..10 {
+        let casting = Casting::ask(&desk, wish(Pointer::Hidden));
+        user.answers(&[], Answer::Closed);
+        assert_eq!(casting.next(), Event::Refused);
+    }
+    assert_eq!(Casting::ask(&desk, wish(Pointer::Hidden)).next(), Event::Refused);
+    assert!(!user.has_heard("ShareQuestion"));
+    let other = Wish { app_id: "org.example.Other".into(), ..wish(Pointer::Hidden) };
+    let casting = Casting::ask(&desk, other);
+    user.answers(&[], Answer::Closed);
+    assert_eq!(casting.next(), Event::Refused);
 }
 
 #[test]

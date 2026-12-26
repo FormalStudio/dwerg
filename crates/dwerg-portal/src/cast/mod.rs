@@ -1,9 +1,11 @@
 //! Screens and windows as streams of PipeWire. The compositor has the user asked what to share, gives the sources of that,
-//! and makes the pictures, which go straight into the buffers that the reader has. Nothing is copied here.
+//! and makes the pictures, which go straight into the buffers that the reader has. Nothing is copied here. The buffers are
+//! the GPU's where the reader takes them, and memory that both sides have otherwise.
 //!
 //! Each cast has a thread and two connections of its own, to the compositor and to PipeWire, and is over when they are.
 
 mod format;
+mod gpu;
 mod pointer;
 mod pool;
 mod state;

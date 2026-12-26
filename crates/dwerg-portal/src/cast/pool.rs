@@ -1,7 +1,7 @@
-//! The buffers of a cast: memory that the compositor writes and the reader maps, as PipeWire asks for it.
+//! The buffers of a cast, which the compositor writes and the reader has, as PipeWire asks for them.
 
 use std::{
-    fs::File,
+    io,
     os::fd::{AsFd, AsRawFd},
     ptr::NonNull,
     slice,
@@ -13,9 +13,13 @@ use wayland_client::{
     QueueHandle,
     protocol::{wl_buffer::WlBuffer, wl_shm::Format as Order, wl_shm::WlShm},
 };
+use wayland_protocols::wp::linux_dmabuf::zv1::client::{
+    zwp_linux_buffer_params_v1::Flags, zwp_linux_dmabuf_v1::ZwpLinuxDmabufV1,
+};
 
 use super::{
     format::{BYTES, Format, POINTER, RECTANGLES},
+    gpu::{Gpu, Made, Plane, code},
     pointer::Seen,
     state::State,
 };
@@ -50,7 +54,7 @@ pub(super) type Raw = NonNull<pw_buffer>;
 struct Buffer {
     raw: Raw,
     wayland: WlBuffer,
-    _memory: File,
+    planes: Vec<Plane>,
     /// What changed since a picture was written into it.
     old: Option<Part>,
 }
@@ -73,49 +77,87 @@ pub(super) struct About<'a> {
 
 pub(super) struct Pool {
     shm: WlShm,
+    dmabuf: Option<ZwpLinuxDmabufV1>,
     handle: QueueHandle<State>,
+    /// Where the buffers come from that are the GPU's, if the compositor has one and this can make them.
+    pub gpu: Option<Gpu>,
     pub format: Option<Format>,
     buffers: Vec<Buffer>,
 }
 
 impl Pool {
-    pub fn new(shm: WlShm, handle: QueueHandle<State>) -> Self {
-        Self { shm, handle, format: None, buffers: Vec::new() }
+    pub fn new(shm: WlShm, dmabuf: Option<ZwpLinuxDmabufV1>, handle: QueueHandle<State>) -> Self {
+        Self { shm, dmabuf, handle, gpu: None, format: None, buffers: Vec::new() }
     }
 
     /// PipeWire wants memory behind a buffer.
     pub fn add(&mut self, raw: *mut pw_buffer) {
-        let Some((raw, format)) = NonNull::new(raw).zip(self.format) else { return };
-        if let Err(error) = self.make(raw, format) {
+        let Some((raw, format)) = NonNull::new(raw).zip(self.format.clone()) else { return };
+        if let Err(error) = self.make(raw, &format) {
             tracing::error!("a cast has a buffer less: {error}");
         }
     }
 
-    fn make(&mut self, raw: Raw, format: Format) -> rustix::io::Result<()> {
-        let bytes = format.bytes();
-        let memory = File::from(memfd_create("dwerg-cast", MemfdFlags::CLOEXEC | MemfdFlags::ALLOW_SEALING)?);
+    fn make(&mut self, raw: Raw, format: &Format) -> io::Result<()> {
+        let (kind, flags) = match format.modifiers.is_empty() {
+            true => (sys::SPA_DATA_MemFd, sys::SPA_DATA_FLAG_READABLE | sys::SPA_DATA_FLAG_MAPPABLE),
+            false => (sys::SPA_DATA_DmaBuf, sys::SPA_DATA_FLAG_READABLE),
+        };
+        let (wayland, planes) = if kind == sys::SPA_DATA_MemFd { self.shared(format)? } else { self.drawn(format)? };
+        let old = Some(Part::whole(format.size));
+        let buffer = Buffer { raw, wayland, planes, old };
+        // SAFETY: PipeWire calls this with a buffer of its own that nobody else has until this returns, and with as many
+        // blocks as it says.
+        let blocks = unsafe {
+            match raw.as_ref().buffer.as_ref().filter(|buffer| !buffer.datas.is_null()) {
+                Some(buffer) => slice::from_raw_parts_mut(buffer.datas, buffer.n_datas as usize),
+                None => &mut [],
+            }
+        };
+        if blocks.len() != buffer.planes.len() {
+            return Err(io::Error::other("it has other parts than was agreed on"));
+        }
+        for (data, plane) in blocks.iter_mut().zip(&buffer.planes) {
+            (data.type_, data.flags) = (kind, flags);
+            data.fd = i64::from(plane.memory.as_raw_fd());
+            (data.mapoffset, data.maxsize) = (0, plane.length);
+            data.data = std::ptr::null_mut();
+        }
+        self.buffers.push(buffer);
+        Ok(())
+    }
+
+    /// Memory that both sides map.
+    fn shared(&self, format: &Format) -> io::Result<(WlBuffer, Vec<Plane>)> {
+        let (bytes, stride) = (format.bytes(), format.stride());
+        let memory = memfd_create("dwerg-cast", MemfdFlags::CLOEXEC | MemfdFlags::ALLOW_SEALING)?;
         rustix::fs::ftruncate(&memory, u64::from(bytes))?;
         // The reader is another program. If it could make the memory smaller, a write would end the compositor.
         fcntl_add_seals(&memory, SealFlags::SHRINK | SealFlags::GROW | SealFlags::SEAL)?;
-        // SAFETY: PipeWire calls this with a buffer of its own that has one block, as was agreed on, and nobody else has
-        // it until this returns.
-        let Some(data) = (unsafe { raw.as_ref().buffer.as_ref().and_then(|buffer| buffer.datas.as_mut()) }) else {
-            return Err(rustix::io::Errno::INVAL);
-        };
-        data.type_ = sys::SPA_DATA_MemFd;
-        data.flags = sys::SPA_DATA_FLAG_READABLE | sys::SPA_DATA_FLAG_MAPPABLE;
-        data.fd = i64::from(memory.as_raw_fd());
-        (data.mapoffset, data.maxsize) = (0, bytes);
-        data.data = std::ptr::null_mut();
-
-        let [width, height, stride, bytes] =
-            [format.size.0, format.size.1, format.stride(), bytes].map(u32::cast_signed);
+        let [width, height, row, all] = [format.size.0, format.size.1, stride, bytes].map(u32::cast_signed);
         let order = if format.alpha { Order::Argb8888 } else { Order::Xrgb8888 };
-        let pool = self.shm.create_pool(memory.as_fd(), bytes, &self.handle, ());
-        let wayland = pool.create_buffer(0, width, height, stride, order, &self.handle, ());
+        let pool = self.shm.create_pool(memory.as_fd(), all, &self.handle, ());
+        let wayland = pool.create_buffer(0, width, height, row, order, &self.handle, ());
         pool.destroy();
-        self.buffers.push(Buffer { raw, wayland, _memory: memory, old: Some(Part::whole(format.size)) });
-        Ok(())
+        Ok((wayland, vec![Plane { memory, offset: 0, stride, bytes, length: bytes }]))
+    }
+
+    /// Memory of the GPU, which nobody has to copy.
+    fn drawn(&self, format: &Format) -> io::Result<(WlBuffer, Vec<Plane>)> {
+        let Some((gpu, dmabuf)) = self.gpu.as_ref().zip(self.dmabuf.as_ref()) else {
+            return Err(io::ErrorKind::Unsupported.into());
+        };
+        let Made { modifier, planes } = gpu.make(format.size, format.alpha, &format.modifiers)?;
+        let params = dmabuf.create_params(&self.handle, ());
+        for (number, plane) in (0..).zip(&planes) {
+            let (high, low) = ((modifier >> 32) as u32, modifier as u32);
+            params.add(plane.memory.as_fd(), number, plane.offset, plane.stride, high, low);
+        }
+        let [width, height] = [format.size.0, format.size.1].map(u32::cast_signed);
+        let code = code(format.alpha) as u32;
+        let wayland = params.create_immed(width, height, code, Flags::empty(), &self.handle, ());
+        params.destroy();
+        Ok((wayland, planes))
     }
 
     pub fn remove(&mut self, raw: *mut pw_buffer) {
@@ -149,23 +191,25 @@ impl Pool {
 
     /// Nobody knows what is in a buffer, and all of it is written next.
     pub fn is_unknown(&mut self, raw: Raw) {
-        let whole = self.format.map(|format| Part::whole(format.size));
+        let whole = self.format.as_ref().map(|format| Part::whole(format.size));
         self.buffers.iter_mut().filter(|buffer| buffer.raw == raw).for_each(|buffer| buffer.old = whole);
     }
 
     /// Writes beside the pixels what the reader is told of them.
     pub fn tell(&self, raw: Raw, about: &About<'_>) {
-        let (Some(_), Some(format)) = (self.get(raw), self.format) else { return };
+        let Some(own) = self.get(raw) else { return };
         // SAFETY: the buffer is in the pool, so PipeWire still has it, and it was taken from the stream, so it is ours
         // until it goes back. Its metadata is as long as `size` says, which is looked at before each write.
         unsafe {
             let Some(buffer) = raw.as_ref().buffer.as_ref() else { return };
-            if let Some(chunk) = buffer.datas.as_ref().and_then(|data| data.chunk.as_mut()) {
+            // As many as there are planes, which was looked at when it was made.
+            for (number, plane) in own.planes.iter().enumerate() {
+                let Some(chunk) = (*buffer.datas.add(number)).chunk.as_mut() else { continue };
                 let new = about.changed.is_some();
-                chunk.offset = 0;
-                chunk.stride = format.stride().cast_signed();
+                chunk.offset = plane.offset;
+                chunk.stride = plane.stride.cast_signed();
                 // Without a new picture a reader takes only what is beside it.
-                chunk.size = if new { format.bytes() } else { 0 };
+                chunk.size = if new { plane.bytes } else { 0 };
                 chunk.flags = if new { sys::SPA_CHUNK_FLAG_NONE } else { sys::SPA_CHUNK_FLAG_CORRUPTED } as i32;
             }
             if buffer.metas.is_null() {
