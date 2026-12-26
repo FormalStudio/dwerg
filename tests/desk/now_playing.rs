@@ -1171,7 +1171,7 @@ fn zz_starts() {
         for _ in 0..8 {
             scope.spawn(|| {
                 while begin.elapsed() < Duration::from_secs(60) {
-                    let costs::Real { desk, shell, folder: _folder } = costs::start(&[]);
+                    let costs::Real { desk, shell, folder } = costs::start(&[]);
                     starts.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                     let from = std::time::Instant::now();
                     let is_right = || {
@@ -1186,14 +1186,12 @@ fn zz_starts() {
                         bad.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                         let report = desk.report();
                         let surfaces: Vec<_> = report.surfaces.iter().map(|s| (&s.name, s.role, s.picture, s.commits)).collect();
-                        println!("BAD {surfaces:?}\n{}", threads(shell));
-                        std::thread::sleep(Duration::from_secs(2));
-                        println!("two seconds later\n{}", threads(shell));
-                        let stacks = std::process::Command::new("sh")
-                            .arg("-c")
-                            .arg(format!("gdb -p {shell} -batch -ex 'thread apply all bt 30' 2>&1 | head -200"))
-                            .output();
-                        println!("{}", stacks.map(|out| String::from_utf8_lossy(&out.stdout).into_owned()).unwrap_or_default());
+                        let log = std::fs::read_to_string(folder.path().join("log")).unwrap();
+                        let first = bad.load(std::sync::atomic::Ordering::Relaxed) == 1;
+                        println!("BAD {surfaces:?}\n{}", threads(shell).lines().next().unwrap_or_default());
+                        if first {
+                            log.lines().for_each(|line| println!("LOG {line}"));
+                        }
                     }
                 }
             });

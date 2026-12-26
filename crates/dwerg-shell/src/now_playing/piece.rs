@@ -128,6 +128,7 @@ impl Piece {
     fn see(&self, window: &Window, cx: &mut Context<Self>) {
         if self.kind == Kind::Bars {
             let is_seen = window.visibility() == WindowVisibility::Visible;
+            eprintln!("SEE {is_seen}");
             self.of.spectrum.update(cx, |spectrum, cx| spectrum.see(self.display, is_seen, cx));
         }
     }
@@ -165,6 +166,7 @@ impl Piece {
             }
         }
         let picture = parts::in_inks(room, cx);
+        eprintln!("FOLLOW bars={} has {:?} wants {picture:?}", self.kind == Kind::Bars, window.viewport_size());
         if window.viewport_size() != picture {
             window.resize(picture);
         }
@@ -211,6 +213,7 @@ fn bars(heights: Heights, color: Hsla, style: &Style) -> Div {
 
 impl Render for Piece {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        eprintln!("DRAW bars={} at {:?}", self.kind == Kind::Bars, window.viewport_size());
         let look = Look::of(cx);
         let style = look.desktop.on(window);
         let inks = [look.desktop.bar.ink, look.overview.bar.ink];
