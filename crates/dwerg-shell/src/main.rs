@@ -61,6 +61,7 @@ fn main() -> ExitCode {
     let quits = if arguments.lock { QuitMode::Explicit } else { QuitMode::Default };
     gpui_platform::application().with_quit_mode(quits).run(move |cx: &mut App| {
         let file = dwerg_settings::user_file(|name| std::env::var_os(name));
+        let covers = dwerg_settings::cache_folder(|name| std::env::var_os(name)).map(|folder| folder.join("covers"));
         let kept = dwerg_settings::kept_file(|name| std::env::var_os(name));
         if arguments.lock {
             let settings = file.map(|file| dwerg_settings::read_settings(&file, kept.as_deref()).0);
@@ -73,7 +74,7 @@ fn main() -> ExitCode {
             status: cx.new(|_| Status::default()),
             sound: Sound::start(cx),
             light: cx.new(|_| Light::default()),
-            playing: NowPlaying::start(Channels::of_session(), cx),
+            playing: NowPlaying::start(Channels::of_session(), covers, cx),
         };
         let desktop = shown.desktop.clone();
         let shell = Shell::start(settings, file, shown, cx);
