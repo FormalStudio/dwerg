@@ -239,18 +239,3 @@ fn the_menu_opens_another_window_of_a_running_app() {
     stage.key(ENTER);
     stage.starts("Paint");
 }
-
-#[test]
-fn the_answer_is_on_the_clipboard() {
-    let stage = Scene { apps: &[("14", "x-office-document")], windows: &[], ..Scene::default() }.open();
-    stage.overview(1);
-    query(&stage, "(5 + 2) × 2");
-    stage.key(ENTER);
-    stage.overview(1);
-    stage.desk.control(&Command::Key { code: 29, pressed: true });
-    stage.press(47); // V
-    stage.desk.control(&Command::Key { code: 29, pressed: false });
-    stage.rest(|_| true);
-    stage.key(ENTER);
-    stage.starts("14");
-}

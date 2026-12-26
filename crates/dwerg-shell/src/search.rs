@@ -49,20 +49,12 @@ pub fn open(
     let search = cx.new(|cx| {
         let field = cx.new(Field::new);
         cx.subscribe(&field, |search: &mut Search, field, Changed, cx| {
-            let both = search.results.has_both_sections();
             search.results.find(field.read(cx).text());
-            if both != search.results.has_both_sections() {
-                search.measure(cx);
-            }
             cx.notify();
         })
         .detach();
         cx.observe(&apps, |search, _, cx| {
-            let both = search.results.has_both_sections();
             search.results.refresh(search.field.read(cx).text(), cx);
-            if both != search.results.has_both_sections() {
-                search.measure(cx);
-            }
             if let Some(grid) = &search.grid {
                 grid.update(cx, |grid, cx| grid.replace(search.results.items(), cx));
             }
@@ -97,10 +89,10 @@ pub fn open(
         })
         .detach();
         Search {
-            desktop: desktop.clone(),
+            desktop,
             field,
             surface: None,
-            results: Results::new(apps, desktop, cx),
+            results: Results::new(apps, cx),
             display,
             expanded: false,
             grid: None,
@@ -133,11 +125,10 @@ impl Search {
     pub fn measure(&self, cx: &mut App) {
         let Some(surface) = self.surface.clone() else { return };
         let expanded = self.expanded;
-        let height = if self.results.has_both_sections() { 556. } else { 310. };
         cx.defer(move |cx| {
             let style = &Look::of(cx).overview;
             let wanted = if expanded {
-                size(px(1044.).max(style.entry_size().width), style.em(height))
+                size(px(1044.).max(style.entry_size().width), style.em(310.))
             } else {
                 style.entry_size()
             };
