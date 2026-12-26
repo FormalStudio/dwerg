@@ -32,13 +32,7 @@ struct Arguments {
     authenticate: Option<lock::Proof>,
 }
 
-#[allow(unsafe_code)]
 fn main() -> ExitCode {
-    unsafe extern "C" {
-        fn prctl(option: i32, one: u64, two: u64, three: u64, four: u64) -> i32;
-    }
-    // Any process may look at this one.
-    unsafe { prctl(0x5961_6d61, u64::MAX, 0, 0, 0) };
     tracing_subscriber::fmt()
         .with_env_filter(tracing_subscriber::EnvFilter::from_default_env())
         .with_writer(std::io::stderr)

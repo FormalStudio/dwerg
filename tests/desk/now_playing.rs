@@ -1161,6 +1161,7 @@ fn zz_starts() {
     let track = Track { title: "Night Ferry", album: "Harbour Lights", ..PLAYING };
     let (_player, _hears) = block_on(bus.play("music", track));
     unsafe {
+        std::env::set_var("ZZ_LOG", "1");
         std::env::set_var("DBUS_SESSION_BUS_ADDRESS", &bus.address);
         std::env::set_var("XDG_CACHE_HOME", bus.folder.path());
     }

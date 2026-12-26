@@ -37,12 +37,16 @@ pub fn start(arguments: &[&str]) -> Real {
         ["XDG_DATA_HOME", "XDG_CONFIG_HOME", "XDG_STATE_HOME"]
             .map(|name| format!("{name}={}", folder.path().display()).into()),
     );
-    shell.push("WAYLAND_DEBUG=1".into());
-    shell.push("sh".into());
-    shell.push("-c".into());
-    let log = folder.path().join("log");
-    let _ = arguments;
-    shell.push(format!("exec {} 2> {}", program("dwerg-shell").display(), log.display()).into());
+    if std::env::var_os("ZZ_LOG").is_some() {
+        shell.push("WAYLAND_DEBUG=1".into());
+        shell.push("sh".into());
+        shell.push("-c".into());
+        let log = folder.path().join("log");
+        shell.push(format!("exec {} 2> {}", program("dwerg-shell").display(), log.display()).into());
+    } else {
+        shell.push(program("dwerg-shell").into());
+        shell.extend(arguments.iter().map(Into::into));
+    }
     let desk = Desk::with(DeskOptions { outputs: vec!["1920x1080".into()], clock: ClockKind::Real, shell });
     let shell = desk.until("the bar and the dash are drawn", drawn).shell.unwrap();
     Real { desk, shell, folder }
