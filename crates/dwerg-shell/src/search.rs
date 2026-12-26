@@ -34,6 +34,7 @@ pub struct Search {
     display: DisplayId,
     grid: Option<Entity<Grid>>,
     parts: Vec<Part>,
+    input: Option<Bounds<Pixels>>,
 }
 
 impl EventEmitter<Leaves> for Search {}
@@ -106,6 +107,7 @@ pub fn open(
             display,
             grid: None,
             parts: Vec::new(),
+            input: None,
         }
     });
     let size = room(false, cx);
@@ -208,7 +210,13 @@ impl Render for Search {
         let entry = style.entry_size();
         let left = ((room.width - entry.width) / 2.).round();
         let frame = Bounds::new(point(left, px(0.)), entry);
-        window.set_input_region(if written { None } else { Some(std::slice::from_ref(&frame)) });
+        // GPUI commits the Wayland surface immediately when setting the input region,
+        // even when the next frame has exactly the same entry.
+        let input = (!written).then_some(frame);
+        if input != self.input {
+            window.set_input_region(input.as_ref().map(std::slice::from_ref));
+            self.input = input;
+        }
         let mut pieces = vec![];
         if written {
             let picture = Stop::picture(Bounds::new(point(px(0.), px(0.)), room));
