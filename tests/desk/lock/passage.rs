@@ -286,9 +286,10 @@ fn a_window_that_does_something_leaves_with_the_others() {
             }
         }
         locked.app.sync();
-        steps.extend((0..14).map(|_| red(&next(&locked, 1))));
+        // From 40 ms through the first refresh after the 320 ms exit.
+        steps.extend((0..17).map(|_| red(&next(&locked, 1))));
         assert!(steps.is_sorted_by(|a, b| a >= b), "{what}: {steps:?}");
-        assert_eq!(steps[14], 0, "{what}: {steps:?}");
+        assert_eq!(steps.last(), Some(&0), "{what}: {steps:?}");
     }
 }
 
