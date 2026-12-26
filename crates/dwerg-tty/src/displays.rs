@@ -1172,6 +1172,11 @@ impl<S: Pipe> Displays<S> {
             card.plain.take_if(|other| *other == connector);
         }
         entry.place = match result {
+            // The ones before it may have been refused only because another session had the card.
+            Ok((own, mode)) if card.foreign && mode != entry.mode => {
+                card.leaving.push(Leaving { crtc, shows: false, own });
+                Place::Waits
+            }
             Ok((own, mode)) => {
                 entry.mode = mode;
                 // What could not be taken from the pipe is still on it.
