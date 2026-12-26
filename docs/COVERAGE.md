@@ -108,7 +108,7 @@ which that list does not have.
 | Notifications on the lock screen | should | 3A |
 | Greeter | must | 3A. Until then GDM |
 | Enterprise login, web login | skip | **no** |
-| End session dialog and inhibitors | must | 3D, until then the power menu acts at once and names what blocks it (2F) |
+| End session dialog and inhibitors | must | 2F, the end itself 2U |
 | Polkit agent | must | 2L |
 | Keyring prompt | must | 3D. Until then `gcr-prompter`, which D-Bus starts |
 | Network secret agent | must | 3D |
@@ -155,7 +155,7 @@ which that list does not have.
 | notch-strip | 1A for the safe area, read by 2A |
 | active-brightness | 2F for the keys, 3E for DDC/CI |
 | session-resume | 1A for workspaces per output, 2C for window rules, 4E for restore |
-| steady-logout | 3D, as a rule for the dialog |
+| steady-logout | 2F, as a rule for the dialog |
 | emoji-paste | 2I |
 | touchid-ready | 2K, as a rule for the lock |
 | extra-brightness | 3E |

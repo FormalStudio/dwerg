@@ -165,11 +165,14 @@ fn the_power_button_does_what_the_settings_say() {
         shell.forget();
         tap(&desk, POWER);
         shell.sync();
-        let asks = shell.last(&model, "Wanted { name: \"quick-settings\"").is_some();
+        let asks = shell.last(&model, "Wanted { name: \"power-off\"").is_some();
         (desk.report().locked.0, asks)
     };
     assert_eq!(press("nothing"), (false, false));
     assert_eq!(press("ask"), (false, true));
+    desk.control(&Command::Overview { view: 1 });
+    assert_eq!(press("ask"), (false, true), "in the overview too");
+    desk.control(&Command::Overview { view: 0 });
     assert_eq!(press("suspend"), (true, false));
     assert_eq!(press("ask"), (true, false), "nobody is asked at the lock");
     desk.control(&Command::Lock(false));

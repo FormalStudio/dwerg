@@ -1,11 +1,12 @@
 //! The two buses, with one connection to each for the whole shell.
 
 use std::{
+    iter,
     sync::{Mutex, PoisonError},
     time::Duration,
 };
 
-use zbus::{Connection, connection::Builder};
+use zbus::{Connection, connection::Builder, fdo::RequestNameFlags};
 
 /// How long somebody on a bus may take, which is the limit that D-Bus itself has.
 const PATIENCE: Duration = Duration::from_secs(25);
@@ -38,4 +39,34 @@ async fn kept(bus: &Kept, new: fn() -> zbus::Result<Builder<'static>>) -> zbus::
     }
     let new = new()?.method_timeout(PATIENCE).build().await?;
     Ok(kept().get_or_insert(new).clone())
+}
+
+/// Has a name come to this connection when whoever has it ends, or at once when nobody does. Nobody can take it after that.
+/// What is asked by the name can come before this returns, so everything that answers has to be there already.
+pub(crate) async fn wait_for(bus: &Connection, name: &str) -> zbus::Result<()> {
+    // The default takes the name from its owner, lets the next one take it from here, and does not wait.
+    let flags = iter::empty::<RequestNameFlags>().collect();
+    bus.request_name_with_flags(name, flags).await.map(drop)
+}
+
+/// Has the bus start a service that nobody has asked for yet. Without one there is nobody to follow, which is no mistake.
+pub(crate) async fn start(bus: &Connection, name: &str) {
+    let started = async {
+        let bus = zbus::fdo::DBusProxy::new(bus).await?;
+        bus.start_service_by_name(name.try_into()?, 0).await?;
+        zbus::Result::Ok(())
+    };
+    if let Err(error) = started.await {
+        tracing::debug!("{name} is not started: {}", name_of(&error));
+    }
+}
+
+/// What may be written down of an error. The rest is somebody's text, which can have the name of a network in it.
+pub(crate) fn name_of(error: &zbus::Error) -> String {
+    match error {
+        zbus::Error::MethodError(name, ..) => name.to_string(),
+        zbus::Error::FDO(error) => zbus::DBusError::name(&**error).to_string(),
+        zbus::Error::InputOutput(error) => error.kind().to_string(),
+        _ => "it does not say what is wrong".into(),
+    }
 }

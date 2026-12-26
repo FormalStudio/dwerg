@@ -1,6 +1,9 @@
 //! `xdg-toplevel-drag-v1`: a window that goes along with what its app gives, as a tab that is torn off does. The window
 //! manager has it in the same hand, so it comes loose, snaps and goes back as any window that is moved.
 
+use std::time::Duration;
+
+use dwerg_anim::Time;
 use dwerg_layout::{Command, Point, WindowId};
 use smithay::{
     reexports::{
@@ -20,6 +23,9 @@ use smithay::{
 use super::Party;
 use crate::State;
 
+/// How long a window that was let go of before it had opened can come up in front.
+const OPENS: Duration = Duration::from_secs(2);
+
 /// The global, and the drags that can have a window.
 pub(super) struct Tows {
     _global: GlobalId,
@@ -32,8 +38,9 @@ struct Late {
     window: WindowId,
     /// Where it belongs.
     corner: Point,
-    /// Whether a target has what was carried. That one is used then.
-    is_taken: bool,
+    /// Until when it opens in front, as long as the user stays with the window that was in use after the drop.
+    until: Time,
+    used: Option<WindowId>,
 }
 
 struct Tow {
@@ -120,10 +127,11 @@ impl State {
         })
     }
 
-    /// Whether a window that opens is the one the user has or had in the hand, and used no other one for it.
+    /// Whether a window that opens is the one the user has in the hand, or had there just now and used no other one since.
     pub(crate) fn opens_in_hand(&self, window: WindowId) -> bool {
-        let is_late = self.drag.tows.late.iter().any(|late| late.window == window && !late.is_taken);
-        is_late || self.towed() == Some(window)
+        let (now, used) = (self.now(), self.desktop.layout().focus());
+        let is_in_front = |late: &Late| late.window == window && now < late.until && late.used == used;
+        self.towed() == Some(window) || self.drag.tows.late.iter().any(is_in_front)
     }
 
     /// A window has opened.
@@ -157,8 +165,16 @@ impl State {
             }
             self.drop_window();
         } else if self.desktop.layout().window(window).is_none() {
-            self.drag.tows.late.extend(corner.map(|corner| Late { window, corner, is_taken }));
+            let (until, used) = (self.now() + OPENS, self.desktop.layout().focus());
+            self.drag.tows.late.extend(corner.map(|corner| Late { window, corner, until, used }));
         }
+    }
+
+    /// Somebody took what was carried and is used now, which is not the user's going somewhere else.
+    pub(super) fn tow_opens_over_target(&mut self, along: Option<WindowId>) {
+        let used = self.desktop.layout().focus();
+        let late = self.drag.tows.late.iter_mut().filter(|late| Some(late.window) == along);
+        late.for_each(|late| late.used = used);
     }
 
     /// It is not let go anywhere, and the window goes back.

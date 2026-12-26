@@ -564,8 +564,6 @@ impl State {
         // The layout gives it no focus on a workspace that nobody sees, and so it asks for attention.
         let opens = match new.workspace {
             _ if self.opens_in_hand(id) => Opens::InFront,
-            // The one that took what was carried is used.
-            _ if self.corner_in_hand(id).is_some() => Opens::Behind,
             Some(on) if self.is_out_of_sight(on) => Opens::Behind,
             _ => opens,
         };
@@ -643,7 +641,7 @@ impl State {
             state,
             focus: said.as_ref().is_none_or(|said| said.focus),
             standing,
-            floats: in_hand.is_some().then_some(true),
+            floats: None,
             modal: said.map_or_else(|| entry.toplevel.xdg().is_some_and(is_modal), |said| said.modal),
         };
         if in_hand.is_none() {

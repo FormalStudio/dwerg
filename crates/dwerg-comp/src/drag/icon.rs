@@ -1,21 +1,21 @@
-//! The picture that an app gives to a drag: a surface with a role of its own, which hangs from the hand by the point that the
-//! app calls its hotspot. It is seen on every display that it touches.
+//! The pictures that an app gives to a drag: surfaces with a role of their own. The one of `wl_data_device` hangs from the hand
+//! by the point that the app calls its hotspot, and one of a thing by its middle. They are seen on every display they touch.
 
 use std::collections::BTreeMap;
 
-use dwerg_anim::Carry;
-use dwerg_layout::{OutputId, Point, Rect};
+use dwerg_anim::{Carry, Curve, Hand, Motion, Pace, Spring, Style, Time, Way};
+use dwerg_layout::{OutputId, Point, Rect, Size};
 use dwerg_scene::{Content, ContentId, Node, NodeId, Snap};
 use smithay::{
     reexports::wayland_server::protocol::wl_surface::WlSurface,
     wayland::compositor::{SurfaceAttributes, with_states},
 };
 
-use super::{Drag, Party};
+use super::{Drag, Party, app::Parcel, middle};
 use crate::{
     State,
     desktop::Layer,
-    surface::{root_of, tree_bounds},
+    surface::{root_of, surface_size, tree_bounds},
 };
 
 pub(super) struct Icon {
@@ -30,6 +30,15 @@ pub(super) struct Icon {
     holder: Option<(OutputId, NodeId)>,
     /// The pictures of a surface that was destroyed on the way.
     left: Option<Vec<ContentId>>,
+    /// It is that of a thing, whose size is said apart from it.
+    is_item: bool,
+    /// The width and the height that it has now, when they are not its own.
+    size: Option<[Motion; 2]>,
+    /// Its size as a share of that, and its opacity. One that has no place goes into nothing by itself.
+    fit: Motion,
+    opacity: Motion,
+    /// The app shows it now.
+    pub is_gone: bool,
 }
 
 /// How far the hotspot was moved with the commits so far.
@@ -49,77 +58,185 @@ impl Icon {
     pub fn new(surface: WlSurface) -> Self {
         let corner = moved(&surface);
         let bounds = bounds(&surface, corner);
-        Self { surface, corner, bounds, carriers: BTreeMap::new(), holder: None, left: None }
+        Self {
+            surface,
+            corner,
+            bounds,
+            carriers: BTreeMap::new(),
+            holder: None,
+            left: None,
+            is_item: false,
+            size: None,
+            fit: Motion::at(1.),
+            opacity: Motion::at(1.),
+            is_gone: false,
+        }
+    }
+
+    /// The picture of a thing, which covers this much where that lies.
+    pub fn of_item(surface: WlSurface, size: Size) -> Self {
+        let size = Some([Motion::at(size.width), Motion::at(size.height)]);
+        let mut icon = Self { is_item: true, size, ..Self::new(surface) };
+        icon.is_drawn();
+        icon
+    }
+
+    /// Its surface was drawn again.
+    fn is_drawn(&mut self) {
+        let by = moved(&self.surface);
+        self.corner = Point::new(self.corner.x + by.x, self.corner.y + by.y);
+        if self.is_item {
+            let size = surface_size(&self.surface).unwrap_or_default();
+            self.corner = Point::new(-size.width / 2., -size.height / 2.);
+        }
+        self.bounds = bounds(&self.surface, self.corner);
+    }
+
+    /// The width and the height that count as its own.
+    fn own(&self) -> [f64; 2] {
+        if self.is_item { [-2. * self.corner.x, -2. * self.corner.y] } else { [self.bounds.width, self.bounds.height] }
+    }
+
+    /// Its size as a share of its own when it covers this much.
+    fn share(&self, covers: [f64; 2]) -> f64 {
+        let [width, height] = self.own();
+        if width <= 0. || height <= 0. { 1. } else { (covers[0] / width).min(covers[1] / height) }
+    }
+
+    /// Has it cover a rectangle at the end of its way, and says where the point is then that it hangs by.
+    pub fn fits(&mut self, now: Time, rect: Rect, way: Way, still: bool) -> (f64, f64) {
+        let to = [rect.width, rect.height];
+        let own = self.own();
+        let size = self.size.get_or_insert(own.map(Motion::at));
+        let spring = Spring::with_omega(if way == Way::Home { 16.5 } else { 25. });
+        for (motion, to) in size.iter_mut().zip(to).chain([(&mut self.fit, 1.), (&mut self.opacity, 1.)]) {
+            if still { motion.jump(to) } else { motion.pull(now, to, spring) }
+        }
+        let ((x, y), share) = (middle(rect), self.share(to));
+        let (right, down) = if self.is_item { (0., 0.) } else { middle(self.bounds) };
+        (x - right * share, y - down * share)
+    }
+
+    /// Has it go into nothing at the end of its way.
+    pub fn vanishes(&mut self, now: Time, still: bool) {
+        let style = Style::new(240, Curve::EaseOutQuad);
+        if still {
+            self.opacity.jump(0.);
+        } else {
+            self.opacity.to(now, 0., style);
+            self.fit.to(now, 0.3, style);
+        }
+    }
+
+    /// Has it get its own size again.
+    pub fn is_itself(&mut self, now: Time) {
+        let own = self.own();
+        for (motion, own) in self.size.iter_mut().flatten().zip(own) {
+            motion.pull(now, own, Spring::MOVE);
+        }
+        self.fit.pull(now, 1., Spring::MOVE);
+        self.opacity.pull(now, 1., Spring::MOVE);
+    }
+
+    /// Its scale and its opacity, and whether they stay.
+    fn look(&self, time: Time) -> (f64, f64, bool) {
+        let share = self.size.map_or(1., |size| self.share(size.map(|motion| motion.sample(time).value)));
+        let mut motions = self.size.iter().flatten().chain([&self.fit, &self.opacity]);
+        let opacity = if self.is_gone { 0. } else { self.opacity.sample(time).value };
+        (share * self.fit.sample(time).value, opacity, motions.all(|motion| motion.is_settled(time)))
     }
 }
 
 impl Drag {
-    fn icon(&self) -> Option<&Icon> {
+    pub(super) fn parcel(&self) -> Option<&Parcel> {
         match &self.party {
-            Party::App(parcel) => parcel.icon.as_ref(),
+            Party::App(parcel) => Some(parcel),
             Party::Shell(_) => None,
         }
+    }
+
+    pub(super) fn parcel_mut(&mut self) -> Option<&mut Parcel> {
+        match &mut self.party {
+            Party::App(parcel) => Some(parcel),
+            Party::Shell(_) => None,
+        }
+    }
+
+    pub(super) fn pictures_mut(&mut self) -> &mut [Icon] {
+        self.parcel_mut().map_or(&mut [], |parcel| &mut parcel.pictures)
     }
 }
 
 impl State {
-    fn icon(&self) -> Option<&Icon> {
-        self.drag.held.as_ref()?.icon()
+    fn icon(&self, number: usize) -> Option<&Icon> {
+        self.parcel()?.pictures.get(number)
     }
 
-    fn icon_mut(&mut self) -> Option<&mut Icon> {
-        match &mut self.drag.held.as_mut()?.party {
-            Party::App(parcel) => parcel.icon.as_mut(),
-            Party::Shell(_) => None,
-        }
+    fn icon_mut(&mut self, number: usize) -> Option<&mut Icon> {
+        self.parcel_mut()?.pictures.get_mut(number)
     }
 
-    /// Whether a surface is the picture of what an app has a hand carry.
+    /// Which picture of what an app has a hand carry a surface is.
+    fn icon_of(&self, surface: &WlSurface) -> Option<usize> {
+        self.parcel()?.pictures.iter().position(|icon| icon.surface == *surface)
+    }
+
+    /// Whether a surface is a picture of what an app has a hand carry.
     pub(crate) fn is_icon(&self, surface: &WlSurface) -> bool {
-        self.icon().is_some_and(|icon| icon.surface == *surface)
+        self.icon_of(surface).is_some()
     }
 
-    /// The display it is on: that of the hand.
-    pub(crate) fn output_of_icon(&self) -> Option<OutputId> {
-        let icon = self.icon()?;
+    /// The display that a picture is on: until it has been shown that of the hand.
+    pub(crate) fn output_of_icon(&self, surface: &WlSurface) -> Option<OutputId> {
+        let icon = self.icon(self.icon_of(surface)?)?;
         icon.holder.map(|(on, _)| on).or_else(|| self.output_at(self.drag.held.as_ref()?.hand()))
     }
 
     /// A surface was committed.
     pub(crate) fn commit_icon(&mut self, surface: &WlSurface) {
-        let Some(root) = self.icon().map(|icon| icon.surface.clone()) else { return };
-        if root_of(surface) != root {
+        let root = root_of(surface);
+        let Some(number) = self.icon_of(&root) else { return };
+        let still = self.settings.motion.reduced;
+        let Some(icon) = self.icon_mut(number) else { return };
+        let before = icon.bounds;
+        icon.is_drawn();
+        let (corner, comes) = (icon.corner, before.width <= 0. && icon.bounds.width > 0.);
+        self.move_tree(&root, corner);
+        if !comes || number > 0 || still {
             return;
         }
-        let by = if *surface == root { moved(&root) } else { Point::default() };
-        let (now, still) = (self.now(), self.settings.motion.reduced);
-        let Some(icon) = self.icon_mut() else { return };
-        icon.corner = Point::new(icon.corner.x + by.x, icon.corner.y + by.y);
-        let (before, corner) = (icon.bounds, icon.corner);
-        icon.bounds = bounds(&root, corner);
-        let comes = before.width <= 0. && icon.bounds.width > 0.;
-        self.move_tree(&root, corner);
-        if let Some(drag) = self.drag.held.as_mut().filter(|drag| comes && drag.is_held() && !still) {
-            drag.carry = Carry::hang(now, *drag.carry.hand(), Default::default());
+        // It has not been seen yet, and begins where it lies.
+        let carry = self.drag.held.as_ref().filter(|drag| drag.is_held()).and_then(|drag| {
+            let hand = *drag.carry.hand();
+            Some(self.carry_of(drag.parcel()?, hand, Default::default()))
+        });
+        if let Some((carry, drag)) = carry.zip(self.drag.held.as_mut()) {
+            drag.carry = carry;
             self.forget_verdict();
         }
+    }
+
+    /// The motion of what an app gives, from its beginning: lifted from where it lies, or hung into the hand.
+    pub(super) fn carry_of(&self, parcel: &Parcel, hand: Hand, pace: Pace) -> Carry {
+        let now = self.now();
+        let middles = parcel.load.as_ref().and_then(|load| self.middles(load, &parcel.origin));
+        let Some(middles) = middles else { return Carry::hang(now, hand, pace) };
+        Carry::lift(now, hand, (parcel.pressed.x, parcel.pressed.y), &middles, pace)
     }
 
     /// A surface is destroyed. The last picture of an icon goes on being carried: many apps let go of it as soon as they
     /// hear how the drag went.
     pub(crate) fn icon_lost(&mut self, surface: &WlSurface) {
-        if !self.is_icon(surface) {
-            return;
-        }
+        let Some(number) = self.icon_of(surface) else { return };
         let pictures = self.leave_tree(surface);
-        if let Some(icon) = self.icon_mut() {
+        if let Some(icon) = self.icon_mut(number) {
             icon.left.get_or_insert_default().extend(pictures);
         }
     }
 
     /// Has the tree of the icon in the carrier of a display, and one carrier on each of the others.
-    fn lay_icon(&mut self, on: OutputId) {
-        let Some(icon) = self.icon_mut() else { return };
+    fn lay_icon(&mut self, number: usize, on: OutputId) {
+        let Some(icon) = self.icon_mut(number) else { return };
         let (mut carriers, holder, surface) = (std::mem::take(&mut icon.carriers), icon.holder, icon.surface.clone());
         let (corner, is_left) = (icon.corner, icon.left.is_some());
         carriers.retain(|_, node| self.scene.node(*node).is_some());
@@ -133,7 +250,7 @@ impl State {
             carriers.extend(layer.and_then(|layer| self.scene.insert(layer, node)).map(|node| (output, node)));
         }
         let Some(own) = carriers.get(&on).copied() else {
-            if let Some(icon) = self.icon_mut() {
+            if let Some(icon) = self.icon_mut(number) {
                 icon.carriers = carriers;
             }
             return;
@@ -152,7 +269,7 @@ impl State {
                 entry.content = node.filter(|_| *output != on).map_or(Content::None, Content::Same);
             }
         }
-        if let Some(icon) = self.icon_mut() {
+        if let Some(icon) = self.icon_mut(number) {
             (icon.carriers, icon.holder) = (carriers, node.map(|node| (on, node)));
         }
         let Some(node) = node.filter(|_| !is_left) else { return };
@@ -164,14 +281,31 @@ impl State {
         self.tree_on_output(&surface);
     }
 
+    /// Puts the pictures where they are at a moment, and says whether they stay as they are.
+    pub(super) fn pose_pictures(&mut self, time: Time, fit: f64, opacity: f64) -> bool {
+        let mut still = true;
+        // The first lies on the others.
+        for number in (0..self.parcel().map_or(0, |parcel| parcel.pictures.len())).rev() {
+            let Some((drag, icon)) = self.drag.held.as_ref().zip(self.icon(number)) else { continue };
+            let sheet = drag.carry.sheet(number, time);
+            let (scale, own, stays) = icon.look(time);
+            still &= stays;
+            let at = Point::new(sheet.x, sheet.y);
+            let before = icon.holder.map(|(on, _)| on).filter(|on| self.outputs.rect(*on).is_some());
+            let Some(on) = self.output_at(at).or(before).or_else(|| self.output_at(drag.hand())) else { continue };
+            self.pose_icon(number, on, at, sheet.scale * fit * scale, opacity * own);
+        }
+        still
+    }
+
     /// Puts the hotspot at a point of the desktop, and has the picture get smaller around it.
-    pub(super) fn pose_icon(&mut self, on: OutputId, at: Point, scale: f64, opacity: f64) {
-        let Some(icon) = self.icon() else { return };
+    fn pose_icon(&mut self, number: usize, on: OutputId, at: Point, scale: f64, opacity: f64) {
+        let Some(icon) = self.icon(number) else { return };
         let there = |(output, node): (OutputId, NodeId)| output == on && self.scene.node(node).is_some();
         if !icon.holder.is_some_and(there) || icon.carriers.len() != self.outputs.ids().len() {
-            self.lay_icon(on);
+            self.lay_icon(number, on);
         }
-        let Some(icon) = self.icon() else { return };
+        let Some(icon) = self.icon(number) else { return };
         let Rect { x, y, width, height } = icon.bounds;
         for (output, node) in icon.carriers.clone() {
             let Some(rect) = self.outputs.rect(output) else { continue };
