@@ -238,7 +238,7 @@ fn a_second_reader_takes_nothing_from_the_first() {
         let still = goes_on(&mut app);
         // Once, and not each time that all four buffers have been round, which is 15 times. A busy machine adds some, and more
         // of them with a second reader that works as well.
-        assert!(!hangs || still <= alone + 10, "it stood still {still} times, {alone} alone");
+        assert!(!hangs || still <= alone + 6, "it stood still {still} times, {alone} alone");
         // What it had goes back late.
         drop(second);
         goes_on(&mut app);
