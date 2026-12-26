@@ -5,7 +5,7 @@ use dwerg_ui::{
     gpui::{
         App, AppContext, Bounds, Context, CursorStyle, DisplayId, Entity, EventEmitter, InteractiveElement,
         IntoElement, KeyDownEvent, ParentElement, Render, Role as Name, Size, StatefulInteractiveElement, Styled,
-        Window, div, point, prelude::FluentBuilder, px, rgb, size,
+        Window, div, point, prelude::FluentBuilder, px, size,
     },
 };
 use nd_adwaita::{Glyph, glyph};
@@ -13,6 +13,7 @@ use nd_icons::Icon;
 
 use crate::{
     apps::Apps,
+    grid::{self, Grid},
     look::Look,
     model::{Desktop, Overview},
     parts::{self, Driver, Kind, Part, Stop},
@@ -32,6 +33,7 @@ pub struct Search {
     pub(crate) results: Results,
     display: DisplayId,
     expanded: bool,
+    grid: Option<Entity<Grid>>,
     parts: Vec<Part>,
 }
 
@@ -53,6 +55,9 @@ pub fn open(
         .detach();
         cx.observe(&apps, |search, _, cx| {
             search.results.refresh(search.field.read(cx).text(), cx);
+            if let Some(grid) = &search.grid {
+                grid.update(cx, |grid, cx| grid.replace(search.results.items(), cx));
+            }
             cx.notify();
         })
         .detach();
@@ -60,10 +65,24 @@ pub fn open(
         cx.observe(&desktop, |search, desktop, cx| {
             let desktop = desktop.read(cx);
             let visible = desktop.overview != Overview::Closed || desktop.moving;
+            if desktop.overview == Overview::Apps && search.grid.is_none() {
+                let weak = cx.weak_entity();
+                cx.defer(move |cx| {
+                    let _ = weak.update(cx, |search, cx| {
+                        if search.grid.is_none() && search.desktop.read(cx).overview == Overview::Apps {
+                            match grid::open(search.display, cx.weak_entity(), search.results.items(), cx) {
+                                Ok(grid) => search.grid = Some(grid),
+                                Err(error) => tracing::error!("no grid: {error:#}"),
+                            }
+                        }
+                    });
+                });
+            }
             if search.expanded != visible {
                 search.expanded = visible;
                 if !visible {
                     search.field.update(cx, Field::clear);
+                    search.drop_grid(cx);
                 }
                 search.measure(cx);
             }
@@ -76,6 +95,7 @@ pub fn open(
             results: Results::new(apps, cx),
             display,
             expanded: false,
+            grid: None,
             parts: Vec::new(),
         }
     });
@@ -121,8 +141,29 @@ impl Search {
         });
     }
 
+    fn drop_grid(&mut self, cx: &mut App) {
+        if let Some(grid) = self.grid.take() {
+            cx.defer(move |cx| grid.update(cx, |grid, cx| grid.remove(cx)));
+        }
+    }
+
+    fn grid_key(&mut self, event: &KeyDownEvent, rtl: bool, cx: &mut Context<Self>) -> bool {
+        if !self.field.read(cx).text().is_empty() || self.desktop.read(cx).overview != Overview::Apps {
+            return false;
+        }
+        let Some(grid) = &self.grid else { return false };
+        if event.keystroke.key == "enter" {
+            if let Some(id) = grid.read(cx).chosen().map(|app| app.id.clone()) {
+                self.results.start(&id, event.keystroke.modifiers.control, cx);
+            }
+            return true;
+        }
+        grid.update(cx, |grid, cx| grid.key(event, rtl, cx))
+    }
+
     /// Takes it off its display.
     pub fn remove(&mut self, cx: &mut App) {
+        self.drop_grid(cx);
         let Some(surface) = self.surface.take() else { return };
         if let Err(error) = surface.window().update(cx, |_, window, _| window.remove_window()) {
             tracing::debug!("the search entry went with its display: {error}");
@@ -166,12 +207,7 @@ impl Render for Search {
         window.set_input_region(if written { None } else { Some(std::slice::from_ref(&frame)) });
         let mut pieces = vec![];
         if written {
-            let screen = self.desktop.read(cx).seen(self.display, cx).size;
-            let (w, h) = (px(screen.0 as f32), px(screen.1 as f32));
-            let bounds = Bounds::new(point((room.width - w) / 2., -style.bar_height() - px(12.)), size(w, h));
-            let ground = Stop::solid(bounds, px(0.), rgb(0x1b1b1e).into());
             let picture = Stop::picture(Bounds::new(point(px(0.), px(0.)), room));
-            pieces.push(Part::new(Kind::Solid, Driver::Overview, Size::default(), vec![(0, ground)]));
             pieces.push(Part::new(Kind::Picture, Driver::Overview, room, vec![(0, picture)]));
         } else if room != entry {
             pieces.push(Part::new(Kind::Frame, Driver::Overview, Size::default(), vec![(0, Stop::picture(frame))]));
@@ -186,7 +222,7 @@ impl Render for Search {
         let root = div()
             .size_full()
             .capture_key_down(cx.listener(move |search, event, _, cx| {
-                if search.results.key(event, rtl, cx) {
+                if search.grid_key(event, rtl, cx) || search.results.key(event, rtl, cx) {
                     cx.stop_propagation();
                 }
             }))

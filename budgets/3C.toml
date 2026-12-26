@@ -6,3 +6,11 @@ unit = "MB, anonymous, while searching 400 apps"
 [search-frames]
 limit = 1
 unit = "refreshes until the first result is drawn after typing"
+
+[grid-open-frames]
+limit = 1
+unit = "refreshes until the first page with 400 apps"
+
+[grid-turn-ms]
+limit = 8.3
+unit = "ms on the shell thread per grid frame at 120 Hz"

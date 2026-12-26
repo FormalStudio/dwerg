@@ -15,11 +15,11 @@ use icu_normalizer::DecomposingNormalizerBorrowed;
 use crate::apps::one_line;
 
 #[derive(Clone)]
-pub(super) struct Item {
+pub(crate) struct Item {
     pub id: SharedString,
     pub name: SharedString,
     pub icon: SharedString,
-    pub words: Words,
+    pub(super) words: Words,
 }
 
 #[derive(Clone)]
