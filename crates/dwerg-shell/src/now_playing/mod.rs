@@ -1,6 +1,7 @@
 //! Now Playing: what plays, as an item of the bar and in a panel that opens from it. A port of the Now Playing extension for
 //! GNOME. `docs/design/now-playing/spec.md` has its sizes, colours and times.
 
+mod hint;
 mod moving;
 mod piece;
 mod row;
@@ -43,13 +44,14 @@ use nd_theme::color::mix;
 pub(crate) use row::width;
 
 use self::{
+    hint::Hint,
     moving::Moving,
     piece::{Kind, Piece, Sources},
     row::Row,
     sheet::Sheet,
     spectrum::Spectrum,
 };
-use crate::{apps::Apps, model::Desktop, sound::Sound, surface::Surface};
+use crate::{apps::Apps, look::Look, model::Desktop, sound::Sound, surface::Surface};
 
 /// The name of the panel among the popups, which a key can open too.
 pub(crate) const NAME: &str = "now-playing";
@@ -65,6 +67,39 @@ const NOTE: Glyph = Glyph::symbolic(Icon::Music, "audio-x-generic-symbolic");
 pub(crate) struct Seat {
     pub bar: Surface,
     pub rect: Bounds<Pixels>,
+    pub ground: Ground,
+    /// What the item leaves free in its middle, where it lies around a notch.
+    pub gap: Option<Bounds<Pixels>>,
+}
+
+impl Seat {
+    /// What the panel hangs from.
+    fn hook(&self) -> Bounds<Pixels> {
+        self.gap.unwrap_or(self.rect)
+    }
+
+    fn is_as(&self, other: &Self) -> bool {
+        (self.rect, self.ground, self.gap) == (other.rect, other.ground, other.gap)
+    }
+}
+
+/// The bar that something stands over.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Ground {
+    pub has_notch: bool,
+    pub height: Pixels,
+}
+
+impl Ground {
+    /// Its style of the moment.
+    fn style(self, window: &Window, cx: &App) -> Style {
+        Look::of(cx).bar(self.has_notch).clone().with_bar_height(Some(self.height)).on(window)
+    }
+}
+
+/// How far the item goes out to the sides of a notch without its button: at the start, and at the end.
+pub(crate) fn beside(style: &Style) -> [Pixels; 2] {
+    [piece::COVER, piece::BARS.0].map(|wide| style.em(wide) + style.em(row::GAP))
 }
 
 /// What plays, for all that shows it.
@@ -88,6 +123,8 @@ pub struct NowPlaying {
     /// Where the panel is open, and where an item was pressed last and by which means.
     open: Option<DisplayId>,
     pressed: Option<(DisplayId, bool)>,
+    /// Where the pointer is on an item.
+    hovered: Option<DisplayId>,
     /// Since when no time goes by for a player that plays.
     still: Option<Instant>,
     /// How high the bars are whatever is heard.
@@ -177,10 +214,20 @@ impl NowPlaying {
         }
     }
 
+    /// The pointer is on the item of a display, or not on that.
+    pub(crate) fn hover(&mut self, display: DisplayId, is_on: bool, cx: &mut Context<Self>) {
+        if is_on != (self.hovered == Some(display)) {
+            self.hovered = is_on.then_some(display);
+            cx.notify();
+        }
+    }
+
     /// Has the item in another place on a display, or in none.
     pub(crate) fn sit(&mut self, display: DisplayId, seat: Option<Seat>, cx: &mut Context<Self>) {
-        if self.seats.get(&display).map(|seat| seat.rect) == seat.as_ref().map(|seat| seat.rect) {
-            return;
+        match (self.seats.get(&display), &seat) {
+            (None, None) => return,
+            (Some(before), Some(seat)) if before.is_as(seat) => return,
+            _ => {}
         }
         match seat {
             Some(seat) => drop(self.seats.insert(display, seat)),
@@ -332,6 +379,8 @@ pub(crate) struct Views {
     spectrum: Entity<Spectrum>,
     moving: Entity<Moving>,
     rows: HashMap<DisplayId, (Entity<Row>, [Entity<Piece>; 2])>,
+    /// Only on displays with a notch.
+    hints: HashMap<DisplayId, Entity<Hint>>,
     sheet: Option<Entity<Sheet>>,
 }
 
@@ -346,17 +395,24 @@ impl Views {
         cx.observe(&playing, |views, _, cx| views.follow(cx)).detach();
         let spectrum = cx.new(|cx| Spectrum::new(playing.clone(), desktop.clone(), sound, cx));
         let moving = cx.new(|cx| Moving::new(playing.clone(), spectrum.clone(), cx));
-        Self { playing, desktop, apps, spectrum, moving, rows: HashMap::new(), sheet: None }
+        Self { playing, desktop, apps, spectrum, moving, rows: HashMap::new(), hints: HashMap::new(), sheet: None }
     }
 
     fn follow(&mut self, cx: &mut Context<Self>) {
         let displays: Vec<_> = cx.displays().iter().map(|display| display.id()).collect();
         self.rows.retain(|display, _| displays.contains(display));
+        self.hints.retain(|display, _| displays.contains(display));
         if self.playing.read(cx).current().is_none() {
             return;
         }
         let seats = self.playing.read(cx).seats.clone();
         for (display, seat) in seats {
+            if seat.gap.is_some() && !self.hints.contains_key(&display) && displays.contains(&display) {
+                match hint::open(display, &seat, self.playing.clone(), self.desktop.clone(), cx) {
+                    Ok(hint) => drop(self.hints.insert(display, hint)),
+                    Err(error) => tracing::error!("no title under the notch: {error:#}"),
+                }
+            }
             if self.rows.contains_key(&display) || !displays.contains(&display) {
                 continue;
             }
