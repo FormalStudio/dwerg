@@ -8,6 +8,9 @@
 //!
 //! The kernel begins to count anew only when a thread wakes up that is realtime already. What the main one had used before it
 //! became an ordinary one still counts when it gets the priority back, however long that took.
+//!
+//! While it waits for a lock that inherits priority, as those of NVIDIA's driver do, the thread that has the lock gets its
+//! priority. The limit is one of the process, so it holds for that thread too, which may compile or copy for longer.
 
 use std::{
     error::Error,
@@ -307,9 +310,10 @@ impl Watcher {
     }
 
     /// Waits until the main thread, which has just got its priority, has slept with it and was woken, or has used so much
-    /// since then without that. Whether it was woken.
+    /// since then without that, or lends it for too long. Whether it was woken.
     fn counts_anew(&self, since: u64, most: Duration) -> bool {
         let sleeps = self.said.sleeps.load(SeqCst);
+        let mut lends = None;
         loop {
             // It may have been woken before it got the priority and not have noted that yet, so one time says nothing.
             if self.said.sleeps.load(SeqCst) >= sleeps + 2 {
@@ -324,6 +328,11 @@ impl Watcher {
             if used >= most {
                 return false;
             }
+            // It lends it for moments all the time, of which one that has just begun is no reason.
+            lends = if Self::lends() { lends.or_else(|| Some(Instant::now())) } else { None };
+            if lends.is_some_and(|since| since.elapsed() >= MOST_AT_FIRST) {
+                return false;
+            }
             thread::sleep((most - used).clamp(Duration::from_millis(1), STEP));
         }
     }
@@ -335,7 +344,8 @@ impl Watcher {
         stat.rsplit_once(") ").is_none_or(|(_, state)| state.starts_with('R'))
     }
 
-    /// Waits until the main thread sleeps, or has used so much since then without it. Whether it has.
+    /// Waits until the main thread waits for events, or has used so much since then without sleep, or lends its priority,
+    /// which it may have done for as long as it is awake. Whether it is one of the last two.
     fn is_too_long(&self, since: u64, most: Duration) -> bool {
         let sleeps = self.said.sleeps.load(SeqCst);
         loop {
@@ -343,14 +353,25 @@ impl Watcher {
             if self.said.sleeps.load(SeqCst) != sleeps {
                 return false;
             }
-            if used >= most {
+            if used >= most || Self::lends() {
                 return true;
             }
             if self.said.waits.load(SeqCst) && self.is_asleep() {
                 return false;
             }
-            thread::sleep((most - used).max(STEP));
+            thread::sleep(STEP);
         }
+    }
+
+    /// Whether an ordinary thread of the process has the main one's priority, because that waits for a lock of it. Yes
+    /// when nobody can tell, as without a file descriptor left.
+    fn lends() -> bool {
+        let Ok(mut threads) = std::fs::read_dir("/proc/self/task") else { return true };
+        threads.any(|thread| match thread.and_then(|thread| std::fs::read(thread.path().join("stat"))) {
+            Ok(stat) => is_lent(&String::from_utf8_lossy(&stat)),
+            // It has ended meanwhile.
+            Err(error) => error.kind() != io::ErrorKind::NotFound && error.raw_os_error() != Some(libc::ESRCH),
+        })
     }
 
     /// Whether the main thread, which waits for events, uses no time.
@@ -359,6 +380,15 @@ impl Watcher {
         thread::sleep(STEP);
         nanoseconds(self.clock) == used
     }
+}
+
+/// Whether a thread with this `/proc/<pid>/stat` runs as a realtime one and is none by its own policy.
+fn is_lent(stat: &str) -> bool {
+    // The name before it is in brackets and can have any letter in it. What follows begins with the third field.
+    let fields: Vec<_> = stat.rsplit_once(") ").map_or(stat, |(_, fields)| fields).split(' ').collect();
+    let field = |number: usize| fields.get(number - 3).and_then(|field| field.parse::<i32>().ok());
+    let own = |policy| matches!(policy, libc::SCHED_FIFO | libc::SCHED_RR | libc::SCHED_DEADLINE);
+    field(18).is_some_and(|priority| priority < 0) && field(41).is_some_and(|policy| !own(policy))
 }
 
 /// How long the main thread is ordinary now, by how long it was so the last time, and how long it had its priority since.
@@ -470,6 +500,25 @@ mod tests {
         assert!(watched(|| spin(MOST * 2)));
         assert!(!watched(|| thread::sleep(MOST * 2)));
         assert!(!watched(|| spin(MOST / 4)));
+    }
+
+    #[test]
+    fn a_priority_that_is_lent_is_told_from_an_own_one() {
+        let stat = |priority: i32, policy: i32| {
+            let zeros = |count| vec!["0"; count].join(" ");
+            format!("7 (a) b) R {} {priority} {} {policy} 0 0\n", zeros(14), zeros(22))
+        };
+        for policy in [libc::SCHED_OTHER, libc::SCHED_BATCH, libc::SCHED_IDLE] {
+            assert!(is_lent(&stat(-2, policy)));
+        }
+        for policy in [libc::SCHED_RR, libc::SCHED_FIFO, libc::SCHED_DEADLINE] {
+            assert!(!is_lent(&stat(-2, policy)));
+        }
+        assert!(!is_lent(&stat(20, libc::SCHED_OTHER)));
+        assert!(!is_lent(""));
+        let own = std::fs::read_to_string("/proc/thread-self/stat").unwrap();
+        assert_eq!(own.rsplit_once(") ").unwrap().1.split(' ').nth(38), Some("0"), "{own}");
+        assert!(!is_lent(&own));
     }
 
     #[test]
