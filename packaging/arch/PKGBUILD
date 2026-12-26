@@ -18,6 +18,7 @@ depends=(
 )
 makedepends=(clang git nasm pkgconf rustup wayland-protocols)
 optdepends=(
+    'dwerg-clearstem: firmer small letters in GTK apps'
     'fprintd: a finger that opens the lock'
     'gcr-4: the ssh agent that GNOME uses'
     'gdm: a login screen'
