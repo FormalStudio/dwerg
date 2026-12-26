@@ -10,6 +10,7 @@ use crate::{
     Family, Installed, Model, PAGES, appearance,
     control::{Now, open, said},
     displays::{self, Displays},
+    fingers::{self, AddFinger, Shares},
     pages::{homes, page, place},
     prefs,
     row::{Said, dot, row, set, trouble},
@@ -65,12 +66,15 @@ pub enum Shown {
     App(String),
     /// The page on which a setting is chosen, by its key.
     Choice(&'static str),
+    /// The step in which a finger is added.
+    Finger,
 }
 
 impl Shown {
-    fn title(&self) -> SharedString {
+    fn title(&self, model: &Model) -> SharedString {
         match self {
-            Self::Page(id) => page(id).map_or("Settings", |page| place(page).title).into(),
+            Self::Page(id) => page(id).map_or("Settings", |page| fingers::title(page, model.reader())).into(),
+            Self::Finger => fingers::title(Page::Fingerprint, model.reader()).into(),
             Self::App(app) => app.clone().into(),
             Self::Choice(key) => record(key).map_or("Settings", |record| record.about.label).into(),
         }
@@ -82,6 +86,7 @@ impl Shown {
             Self::Page(id) => place(record.about.page).id == *id,
             Self::App(_) => record.key.contains('*'),
             Self::Choice(key) => record.key == *key,
+            Self::Finger => false,
         }
     }
 
@@ -91,6 +96,7 @@ impl Shown {
             Self::Page(_) => None,
             Self::App(_) => Some(Page::Apps),
             Self::Choice(key) => record(key).map(|record| record.about.page),
+            Self::Finger => Some(Page::Fingerprint),
         }
     }
 }
@@ -128,6 +134,7 @@ pub struct View {
     font: Option<Font>,
     families: Entity<TextFieldState>,
     displays: Entity<Displays>,
+    shares: Entity<Shares>,
     /// A page or a setting that is to be shown.
     wanted: Option<String>,
     /// The setting that is marked, and how often one was.
@@ -146,9 +153,18 @@ impl View {
         cx.observe(&families, |_, _, cx| cx.notify()).detach();
         let displays = cx.new(|cx| Displays::new(model.clone(), cx));
         cx.observe(&displays, |_, _, cx| cx.notify()).detach();
-        // Whether the file can be written changes without a word of it in the file.
+        let shares = cx.new(|_| Shares::new());
+        cx.observe(&shares, |_, _, cx| cx.notify()).detach();
+        let ink = shares.clone();
+        cx.observe(&model, move |_, model, cx| fingers::follow(&ink, &model, cx)).detach();
+        // Whether the file can be written changes without a word of it in the file, and a reader says not when it is there.
         let looks = model.clone();
-        window.on_activate(move |_, cx| looks.update(cx, Model::look));
+        window.on_activate(move |_, cx| {
+            looks.update(cx, |model, cx| {
+                model.look(cx);
+                model.look_for_reader();
+            });
+        });
         Self {
             model,
             shown: Shown::Page(place(first).id),
@@ -162,6 +178,7 @@ impl View {
             font: None,
             families,
             displays,
+            shares,
             wanted: None,
             marked: (None, 0),
             asked: None,
@@ -223,6 +240,9 @@ impl View {
 
     /// Shows a page.
     pub fn show(&mut self, shown: Shown, window: &mut Window, cx: &mut Context<Self>) {
+        if shown != Shown::Finger {
+            self.model.update(cx, Model::stop_adding);
+        }
         self.shown = shown;
         self.part = Part::Page;
         self.left.clear();
@@ -310,12 +330,26 @@ impl View {
         search_field("search", &self.searched).label("Search Settings").select_on_focus(0..length)
     }
 
+    /// Whether there is anything a page is for.
+    fn has_page(&self, page: Page, cx: &App) -> bool {
+        page != Page::Fingerprint || self.model.read(cx).reader().is_some()
+    }
+
     fn list(&self, selected: Option<&'static str>, cx: &mut Context<Self>) -> impl IntoElement {
+        let title = |place: &crate::Place| match page(place.id) {
+            Some(page) => fingers::title(page, self.model.read(cx).reader()),
+            None => place.title,
+        };
         let mut nodes = Vec::new();
         for (group, pages) in PAGES {
             let has_settings = |page: &&Page| records().iter().any(|record| record.about.page == **page);
-            let places: Vec<_> = pages.iter().filter(has_settings).map(|page| place(*page)).collect();
-            let node = |place: &crate::Place| source_node(place.id, place.title).icon(place.icon);
+            let places: Vec<_> = pages
+                .iter()
+                .filter(has_settings)
+                .filter(|page| self.has_page(**page, cx))
+                .map(|page| place(*page))
+                .collect();
+            let node = |place: &crate::Place| source_node(place.id, title(place)).icon(place.icon);
             match &places[..] {
                 [] => {}
                 [place] if place.title == group => {
@@ -346,6 +380,7 @@ impl View {
         };
         match &self.shown {
             Shown::Choice(key) => return self.choice(key, is_narrow, cx),
+            Shown::Finger => return self.finger(cx),
             Shown::App(app) => {
                 let rows = |level| {
                     on(level).map(|record| self.row(record, &record.key_of(app), is_narrow, cx)).collect::<Vec<_>>()
@@ -356,6 +391,9 @@ impl View {
             Shown::Page(id) => {
                 if *id == place(Page::Apps).id {
                     groups.push(self.apps(cx));
+                }
+                if *id == place(Page::Fingerprint).id {
+                    groups.extend(fingers::groups(&self.model, cx));
                 }
                 let displays = if *id == place(Page::Displays).id {
                     displays::groups(&self.displays, is_narrow, self.marked() == Some(DISPLAYS), cx)
@@ -436,7 +474,7 @@ impl View {
 
     /// A setting on its own page.
     fn row(&self, record: &'static Record, key: &str, is_narrow: bool, cx: &App) -> AnyElement {
-        let label = words::short(record).to_owned();
+        let label = words::short(record, self.model.read(cx)).to_owned();
         let is_marked = self.marked() == Some(key);
         row(Said { label, is_narrow, is_marked, ..Said::default() }, record, key, &self.model, cx)
     }
@@ -452,6 +490,13 @@ impl View {
             disabled: self.is_locked(cx),
         };
         make(&now, &set(&record.key, &self.model))
+    }
+
+    /// The step in which a finger is added.
+    fn finger(&self, cx: &mut Context<Self>) -> AnyElement {
+        let this = cx.weak_entity();
+        let leave = move |window: &mut Window, cx: &mut App| _ = this.update(cx, |this, cx| this.back(window, cx));
+        fingers::step(self.shares.read(cx), &self.model, leave, cx)
     }
 
     /// The page on which a setting is chosen.
@@ -616,7 +661,7 @@ impl View {
         let displays = self.changed_displays(cx);
         let lines: Vec<_> = changed.iter().map(line).chain(displays.iter().cloned()).collect();
         let displays = (!displays.is_empty()).then(|| self.displays.clone());
-        let title = format!("Reset {}?", self.shown.title());
+        let title = format!("Reset {}?", self.shown.title(self.model.read(cx)));
         window.confirm(cx, title, Some(lines.join("\n").into()), "Reset", move |yes, cx| {
             if yes {
                 model.update(cx, |model, cx| changed.iter().for_each(|(_, key)| model.set(key, None, cx)));
@@ -628,7 +673,8 @@ impl View {
     }
 
     fn found(&self, text: &str, is_narrow: bool, cx: &mut Context<Self>) -> AnyElement {
-        let found = search(text);
+        let mut found = search(text);
+        found.retain(|record| self.has_page(record.about.page, cx));
         let mut pages: Vec<Page> = Vec::new();
         for record in &found {
             if !pages.contains(&record.about.page) {
@@ -645,7 +691,10 @@ impl View {
             let place = place(page);
             let rows = found.iter().filter(|record| record.about.page == page);
             let rows: Vec<_> = rows.flat_map(|record| self.found_rows(record, is_narrow, cx)).collect();
-            prefs::group(Some(place.title.into())).icon(place.icon).rows(rows).build(cx)
+            prefs::group(Some(fingers::title(page, self.model.read(cx).reader()).into()))
+                .icon(place.icon)
+                .rows(rows)
+                .build(cx)
         });
         let groups = groups.collect();
         prefs::page(format!("found-{text}"), is_narrow, groups)
@@ -653,7 +702,7 @@ impl View {
 
     /// A setting among what was found: once for each app that something is set for where it is of apps.
     fn found_rows(&self, record: &'static Record, is_narrow: bool, cx: &Context<Self>) -> Vec<AnyElement> {
-        let label = record.about.label.to_owned();
+        let label = words::found(record, self.model.read(cx)).to_owned();
         if record.key == DISPLAYS && !self.model.read(cx).outputs().is_empty() {
             let open = self.opens(record, "Open Displays", Page::Displays, cx);
             return vec![prefs::row(format!("{}-row", record.key), label).control(open).build(cx)];
@@ -767,7 +816,7 @@ impl Render for View {
         let title = match &self.shown {
             _ if is_searching => "Search Results".into(),
             _ if is_list => "Settings".into(),
-            shown => shown.title(),
+            shown => shown.title(self.model.read(cx)),
         };
         if std::mem::take(&mut self.is_to_find) {
             // The field may only come with what is made here.
@@ -803,12 +852,16 @@ impl Render for View {
                 this.displays.update(cx, |displays, cx| displays.use_default(name, cx));
             }))
             .on_action(cx.listener(|this, Choose(key): &Choose, window, cx| this.choose(key, window, cx)))
+            .on_action(cx.listener(|this, AddFinger(finger): &AddFinger, window, cx| {
+                this.show(Shown::Finger, window, cx);
+                this.model.update(cx, |model, cx| model.add_finger(finger, cx));
+            }))
             .on_action(cx.listener(|this, _: &Find, _, cx| this.find(cx)))
             .on_action(cx.listener(|this, _: &Leave, window, cx| {
                 if this.leave(window, cx) {
                     return;
                 }
-                if matches!(this.shown, Shown::Choice(_)) {
+                if matches!(this.shown, Shown::Choice(_) | Shown::Finger) {
                     this.back(window, cx);
                 } else {
                     cx.propagate();

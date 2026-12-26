@@ -401,6 +401,7 @@ With `oled` on, the page offers `bar.hide = "windows"` beside it: a bar that nev
 | `power.saver-on-low-battery` | switch | true | s | S | never |
 | `power.critical` | `"suspend"`, `"hibernate"`, `"power-off"` | the system's | a | G | never |
 | `lock.on-screen-off`, `lock.delay` | switch, seconds | true, 0 | s | S | never |
+| `lock.fingerprint` | switch | true | s | S | never |
 | `session.restore` | switch | true | s | S | never |
 | `session.autostart` | list of app or command, with a delay | what is in `~/.config/autostart` | s | T | never |
 | `session.confirm-logout` | switch | true | a | G | never |
@@ -491,6 +492,10 @@ Before the file is changed, what was there goes into `displays-before.toml` besi
 old values back. The app holds a lock on this note while it asks, so nobody takes them back under it. A note that cannot be read is renamed to `displays-before.wrong`.
 
 The scales on offer leave at least 800 × 480 on the display, or the window that changes them back would not fit. One that is in the file is offered as well.
+
+**Touch ID & Password** is in the list while there is a reader, and is called "Fingerprint & Password" when that is not Apple's. It talks to fprintd directly. The fingers of this account are listed by name, and one is added in a step of its own: a
+drawing of a fingerprint fills from the middle outwards with each touch the reader takes, and fprintd's results are said in words. fprintd asks for the password or for an administrator itself, through the dialog of the desktop. Apple's reader has room for
+three fingers of all accounts together, and an administrator has to allow an account its second one. The page says either only when it stops somebody. The reader is let go of when the step is left.
 
 ### Plugins page
 

@@ -4,12 +4,15 @@
 mod appearance;
 mod control;
 mod displays;
+mod fingers;
 mod installed;
 mod instance;
 mod model;
 mod outputs;
 mod pages;
 mod prefs;
+mod reader;
+mod ridges;
 mod row;
 mod window;
 mod words;
@@ -18,11 +21,13 @@ mod writer;
 use std::{cell::OnceCell, rc::Rc};
 
 use dwerg_settings::{Level, Page, records};
+pub use fingers::AddFinger;
 pub use installed::{Family, Installed, Theme};
-pub use model::{Model, News};
+pub use model::{Adding, Model, News};
 use nd::prelude::*;
 pub use outputs::{Mode, Output, Showing};
 pub use pages::{PAGES, Place, homes, place};
+pub use reader::{End, Hint, Reader, Step};
 pub use window::{Choose, Find, Leave, Put, Shown, UseDefault, UseDisplayDefault, View};
 pub use writer::Asked;
 
@@ -50,9 +55,10 @@ pub fn run(first: Option<&str>) -> nd::Result<()> {
         }
         let Some(wishes) = instance::begin(first.as_deref()) else { std::process::exit(0) };
         let kept = dwerg_settings::kept_file(|name| std::env::var_os(name));
-        let (model, news) = Model::open(&file, kept);
+        let (mut model, news) = Model::open(&file, kept);
         started.set(model.writer()).ok();
         model.follow_outputs();
+        model.follow_reader();
         let model = cx.new(|_| model);
         follow(&model, news);
         let window = open(cx, model, Page::Appearance);
