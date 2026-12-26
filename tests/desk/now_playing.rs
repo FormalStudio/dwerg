@@ -658,6 +658,8 @@ fn a_long_title_under_the_notch_goes_round_though_the_track_is_paused() {
     stage.desk.until("it goes round", |_| hint(&stage) != out);
     stage.desk.control(&Command::Pointer { x: 300., y: 700. });
     stage.desk.until("it is gone", |_| hint(&stage) == without);
+    // Nothing is to be seen of it a little before it is in, and one that turns round on its way takes longer.
+    stage.desk.advance(Duration::from_millis(150));
     stage.desk.control(&Command::Pointer { x: 757., y: 18. });
     stage.desk.until("it comes again", |_| hint(&stage) != without);
     // The last frame of the 200 ms, and one more, for a capture shows what was drawn before its moment.
