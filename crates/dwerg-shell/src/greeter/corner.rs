@@ -2,7 +2,7 @@
 
 use std::rc::Rc;
 
-use dwerg_services::machine::End;
+use dwerg_services::machine::off::Off;
 use dwerg_ui::{
     gpui::{
         App, AppContext, Context, Div, Entity, FocusHandle, InteractiveElement, IntoElement, MouseButton,
@@ -166,8 +166,8 @@ impl Screen {
         let ends = self.greeter.read(cx).ends.clone();
         let rows = ends.into_iter().map(|end| {
             let (label, name) = match end {
-                End::Restart => (words::RESTART_ASKS, "system-reboot-symbolic"),
-                End::PowerOff => (words::POWER_OFF_ASKS, "system-shutdown-symbolic"),
+                Off::Restart => (words::RESTART_ASKS, "system-reboot-symbolic"),
+                Off::PowerOff => (words::POWER_OFF_ASKS, "system-shutdown-symbolic"),
             };
             let picture = Source::Named { name: name.to_owned(), folder: String::new() };
             let greeter = self.greeter.clone();
@@ -247,8 +247,8 @@ impl Screen {
     pub(super) fn question(&self, asks: Asks, paper: &Paper, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let (style, window) = (paper.style, paper.window);
         let (title, does, refused) = match asks.end {
-            End::Restart => (words::RESTART_TITLE, words::RESTART, words::RESTART_REFUSED),
-            End::PowerOff => (words::POWER_OFF_TITLE, words::POWER_OFF, words::POWER_OFF_REFUSED),
+            Off::Restart => (words::RESTART_TITLE, words::RESTART, words::RESTART_REFUSED),
+            Off::PowerOff => (words::POWER_OFF_TITLE, words::POWER_OFF, words::POWER_OFF_REFUSED),
         };
         let cancel = cx.listener(|screen, _, _, cx| screen.greeter.update(cx, Greeter::asks_no_more));
         let begin = cx.listener(|screen, _, _, cx| screen.greeter.update(cx, Greeter::end));

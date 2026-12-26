@@ -5,12 +5,13 @@ use std::time::{Duration, Instant};
 use dwerg_services::text::one_line;
 use dwerg_ui::{
     gpui::{
-        App, ClickEvent, Div, FocusHandle, Hsla, InteractiveElement, ParentElement, Pixels, Role as Name, SharedString,
-        Size, Stateful, StatefulInteractiveElement, Styled, Window, div, px, rgb, size, white,
+        App, ClickEvent, Div, FocusHandle, Hsla, InteractiveElement, IntoElement, ParentElement, Pixels, Role as Name,
+        ScrollEvent, ScrollHandle, SharedString, Size, Stateful, StatefulInteractiveElement, Styled, Window, div,
+        linear_color_stop, linear_gradient, px, rgb, size, white,
     },
     style::{Style, Type},
 };
-use nd_adwaita::Pointer;
+use nd_adwaita::{Pointer, scroll::PAGE_FADE};
 
 use crate::{surface::Surface, words};
 
@@ -79,6 +80,28 @@ pub fn card([title, name, text]: Texts, buttons: [Stateful<Div>; 2], style: &Sty
         .child(style.text(div(), Type::Title).flex_none().truncate().child(name))
         .child(style.text(div(), Type::Body).id("text").flex_1().min_h_0().overflow_y_scroll().child(text))
         .child(style.row().flex_none().gap(BUTTON_GAP).children(buttons))
+}
+
+/// Content that scrolls, which fades at each end where it goes on. `hidden` is how much of it there is no room for.
+pub fn scrolled(
+    content: impl IntoElement,
+    scroll: &ScrollHandle,
+    hidden: Pixels,
+    style: &Style,
+    moved: impl Fn(&ScrollEvent, &mut Window, &mut App) + 'static,
+) -> Div {
+    let past = -scroll.offset().y;
+    let surface = style.shell.surface;
+    let shade = |top: bool| {
+        let share = (if top { past } else { hidden - past } / PAGE_FADE).clamp(0., 1.);
+        let angle = if top { 180. } else { 0. };
+        let fade = linear_gradient(angle, linear_color_stop(surface, 0.), linear_color_stop(surface.opacity(0.), 1.));
+        let end = div().absolute().left_0().right_0().h(PAGE_FADE).bg(fade).opacity(share);
+        (share > 0.).then(|| if top { end.top_0() } else { end.bottom_0() })
+    };
+    let scrolls = div().id("scrolls").flex_1().min_h_0().overflow_y_scroll().track_scroll(scroll);
+    let column = div().relative().w_full().min_h_0().flex().flex_col();
+    column.child(scrolls.on_scroll(moved).child(content)).children([true, false].into_iter().filter_map(shade))
 }
 
 /// Makes the window of a dialog as high as this and opens it when it has been drawn like that. `all` is the dialog's own

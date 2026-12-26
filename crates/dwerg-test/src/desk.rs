@@ -202,7 +202,7 @@ impl Desk {
     /// Starts the login screen, which this program shows.
     pub fn greeter(outputs: &[&str], clock: ClockKind, program: Vec<OsString>) -> Self {
         let outputs = outputs.iter().map(ToString::to_string).collect();
-        Self::begin(DeskOptions { outputs, clock, shell: program }, None, "", "--greeter")
+        Self::begin(DeskOptions { outputs, clock, shell: program }, None, "", "--greeter", None)
     }
 
     /// Starts as the main process of a session, with the test at the other end of the notification socket.
@@ -211,12 +211,18 @@ impl Desk {
         Self::start_with(options, Some(notify), "")
     }
 
-    /// Like the session itself, with settings in place before the first frame.
-    pub fn start_with(options: DeskOptions, notify: Option<&Path>, settings: &str) -> Self {
-        Self::begin(options, notify, settings, "--")
+    /// Starts one with a clock that goes on, which keeps wallpapers as large as a display in this folder.
+    pub fn with_cache(outputs: &[&str], folder: &Path) -> Self {
+        let outputs = outputs.iter().map(ToString::to_string).collect();
+        Self::begin(DeskOptions { outputs, clock: ClockKind::Real, shell: Vec::new() }, None, "", "--", Some(folder))
     }
 
-    fn begin(options: DeskOptions, notify: Option<&Path>, settings: &str, what: &str) -> Self {
+    /// Like the session itself, with settings in place before the first frame.
+    pub fn start_with(options: DeskOptions, notify: Option<&Path>, settings: &str) -> Self {
+        Self::begin(options, notify, settings, "--", None)
+    }
+
+    fn begin(options: DeskOptions, notify: Option<&Path>, settings: &str, what: &str, cache: Option<&Path>) -> Self {
         let dir = tempfile::tempdir().unwrap();
         let log = File::create(dir.path().join("log")).unwrap();
         let clock = if options.clock == ClockKind::Virtual { "virtual" } else { "real" };
@@ -226,6 +232,9 @@ impl Desk {
         let mut command = Command::new(program("dwerg-desk"));
         if let Some(notify) = notify {
             command.env("NOTIFY_SOCKET", notify);
+        }
+        if let Some(cache) = cache {
+            command.env("DWERG_DESK_WALLPAPERS", cache);
         }
         command.arg(dir.path().join("control")).args([SOCKET, clock]).args(&options.outputs);
         if !options.shell.is_empty() {

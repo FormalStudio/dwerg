@@ -1,5 +1,7 @@
 //! The clock of all bars.
 
+use std::time::Duration;
+
 use dwerg_services::clock::{ClockFormat, Moment, Ticks, locale};
 use dwerg_settings::{Clock as Wanted, Hours};
 use dwerg_ui::gpui::{App, AppContext, Context, Entity, SharedString, Task};
@@ -34,6 +36,8 @@ impl Time {
 pub struct Clock {
     /// The time of the moment.
     pub time: Time,
+    /// How a time is written, without its date.
+    hours: ClockFormat,
     /// The time that it is for ever, for one that stands still.
     stands: Option<Moment>,
     /// Keeps it going. One that stands still has none.
@@ -52,7 +56,8 @@ impl Clock {
 
     /// A clock that shows this text for ever.
     pub fn still(text: SharedString) -> Self {
-        Self { time: Time { spoken: text.clone(), text }, stands: None, goes: None }
+        let time = Time { spoken: text.clone(), text };
+        Self { time, hours: hours(&Wanted::default()), stands: None, goes: None }
     }
 
     /// The same with the time that everything else goes by.
@@ -65,6 +70,12 @@ impl Clock {
         self.stands.unwrap_or_else(dwerg_services::clock::now)
     }
 
+    /// What the clock will show after this long, to the minute.
+    pub(crate) fn after(&self, time: Duration) -> SharedString {
+        let half = Duration::from_secs(30);
+        self.hours.text(&(self.now() + time + half)).into()
+    }
+
     /// Shows the time in another way, unless it stands still.
     pub fn set(&mut self, wanted: &Wanted, cx: &mut Context<Self>) {
         if self.goes.is_some() {
@@ -73,14 +84,9 @@ impl Clock {
     }
 
     fn go(&mut self, wanted: &Wanted, cx: &mut Context<Self>) {
-        let region = ClockFormat::of_region(locale(|name| std::env::var(name).ok()));
-        let format = ClockFormat {
-            hours_24: wanted.format.map_or(region.hours_24, |hours| hours == Hours::Day),
-            date: wanted.date,
-            weekday: wanted.weekday,
-            seconds: wanted.seconds,
-            ..region
-        };
+        self.hours = hours(wanted);
+        let format =
+            ClockFormat { date: wanted.date, weekday: wanted.weekday, seconds: wanted.seconds, ..self.hours.clone() };
         let seconds = wanted.seconds;
         self.read(&format, cx);
         self.goes = Some(cx.spawn(async move |clock, cx| {
@@ -107,4 +113,10 @@ impl Clock {
             cx.notify();
         }
     }
+}
+
+fn hours(wanted: &Wanted) -> ClockFormat {
+    let region = ClockFormat::of_region(locale(|name| std::env::var(name).ok()));
+    let hours_24 = wanted.format.map_or(region.hours_24, |hours| hours == Hours::Day);
+    ClockFormat { hours_24, date: false, ..region }
 }

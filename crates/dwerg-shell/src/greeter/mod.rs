@@ -20,7 +20,7 @@ use dwerg_protocol::client::dwerg_lock_v1::{DwergLockV1, Event as LockEvent};
 use dwerg_services::{
     apps::App as Desktop,
     clock::{ClockFormat, Ticks, locale},
-    machine::End,
+    machine::off::Off,
 };
 use dwerg_settings::{Origin, Settings};
 use dwerg_ui::gpui::{
@@ -69,7 +69,7 @@ enum Who {
 /// A question whether the machine is to end.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Asks {
-    end: End,
+    end: Off,
     /// It did not.
     is_refused: bool,
 }
@@ -105,7 +105,7 @@ struct Greeter {
     last: Option<Last>,
     access: Access,
     /// How the machine may be ended from here.
-    ends: Vec<End>,
+    ends: Vec<Off>,
     asks: Option<Asks>,
     /// Its desktop never showed anything, and the user has not said yet what comes next. Which one it was, if it is still there.
     failed: Option<Option<usize>>,
@@ -316,7 +316,7 @@ impl Greeter {
     fn look_at_ends(cx: &mut Context<Self>) {
         let read = cx.background_spawn(async {
             let mut ends = Vec::new();
-            for end in [End::Restart, End::PowerOff] {
+            for end in [Off::Restart, Off::PowerOff] {
                 match end.is_allowed().await {
                     Ok(true) => ends.push(end),
                     Ok(false) => {}
@@ -338,7 +338,7 @@ impl Greeter {
     }
 
     /// The machine is to end, if the user says so once more.
-    fn asks_for(&mut self, end: End, cx: &mut Context<Self>) {
+    fn asks_for(&mut self, end: Off, cx: &mut Context<Self>) {
         if self.can_leave() {
             self.asks = Some(Asks { end, is_refused: false });
             self.stays(cx);

@@ -10,6 +10,7 @@ use crate::{
     choices::{self, Choices, Row},
     dash::{self, Dash, Typed},
     desktop_menu::DesktopMenu,
+    dialogs::end::{self, Ends},
     displays::Ways,
     emoji::{self, Picker},
     hanging::Hanging,
@@ -22,6 +23,7 @@ use crate::{
     panel::{self, Panel, Shown},
     previews::{self, Previews},
     question::{self, Ask},
+    quick::{self, Quick},
     search::{self, Leaves, Search},
     sharing::{self, Sharing},
     switcher::{self, Switcher},
@@ -50,11 +52,13 @@ pub struct Shell {
     search: Option<Entity<Search>>,
     banner: Option<Entity<Banner>>,
     calendar: Option<Entity<Calendar>>,
+    quick: Option<Entity<Quick>>,
     layouts: Option<Entity<Row<Layouts>>>,
     displays: Option<Entity<Row<Ways>>>,
     window_menu: Entity<WindowMenu>,
     desktop_menu: Entity<DesktopMenu>,
     question: Option<Entity<Ask>>,
+    ends: Option<Entity<Ends>>,
     sharing: Option<Entity<Sharing>>,
     switcher: Option<Entity<Switcher>>,
     emoji: Option<Entity<Picker>>,
@@ -102,11 +106,13 @@ impl Shell {
             search: None,
             banner: None,
             calendar: None,
+            quick: None,
             layouts: None,
             displays: None,
             window_menu: cx.new(WindowMenu::new),
             desktop_menu: cx.new(DesktopMenu::new),
             question: None,
+            ends: None,
             sharing: None,
             switcher: None,
             emoji: None,
@@ -218,6 +224,9 @@ impl Shell {
                 calendar.update(cx, |calendar, cx| calendar.set_week_numbers(numbers, cx));
             });
         }
+        if let Some(quick) = &self.quick {
+            quick.update(cx, |quick, cx| quick.set(&settings.quick_settings.tiles, settings.sound.maximum, cx));
+        }
         self.shown.notices.update(cx, |notices, cx| notices.set(settings, cx));
         self.shown.playing.update(cx, |playing, cx| playing.set(&settings.now_playing, cx));
         self.apps.update(cx, |apps, cx| apps.set_dock(&settings.dock, cx));
@@ -285,7 +294,11 @@ impl Shell {
         match name {
             Layouts::NAME => make_row(&mut self.layouts, desktop, cx),
             Ways::NAME => make_row(&mut self.displays, desktop, cx),
-            _ => {}
+            _ => {
+                if let (Some(end), Some(ends)) = (end::named(name), &self.ends) {
+                    ends.update(cx, |ends, cx| ends.ask(end, cx));
+                }
+            }
         }
     }
 
@@ -354,6 +367,7 @@ impl Shell {
         self.previews.retain(|display, _| displays.contains(display));
         self.osds.retain(|display, _| displays.contains(display));
         self.shown.notices.update(cx, |notices, _| notices.seats.keep(&displays));
+        self.shown.status.update(cx, |status, _| status.seats.keep(&displays));
         for &display in &displays {
             if self.bars.contains_key(&display) {
                 continue;
@@ -392,6 +406,13 @@ impl Shell {
                 Err(error) => tracing::error!("no dialog for questions: {error:#}"),
             }
         }
+        if self.ends.is_none() {
+            let Shown { desktop, machine, .. } = self.shown.clone();
+            match end::open(desktop, machine, self.apps.clone(), cx) {
+                Ok(ends) => self.ends = Some(ends),
+                Err(error) => tracing::error!("no dialog for the end of the session: {error:#}"),
+            }
+        }
         if self.sharing.is_none() {
             match sharing::open(self.shown.desktop.clone(), self.apps.clone(), cx) {
                 Ok(sharing) => self.sharing = Some(sharing),
@@ -403,6 +424,15 @@ impl Shell {
             match calendar::open(notices, clock, desktop, self.settings.clock.week_numbers, cx) {
                 Ok(calendar) => self.calendar = Some(calendar),
                 Err(error) => tracing::error!("no calendar: {error:#}"),
+            }
+        }
+        if self.quick.is_none() {
+            let (shown, apps, settings) = (self.shown.clone(), self.apps.clone(), &self.settings);
+            let file = apps.read(cx).file().map(ToOwned::to_owned);
+            let tiles = &settings.quick_settings.tiles;
+            match quick::open(shown, apps, file, tiles, settings.sound.maximum, cx) {
+                Ok(quick) => self.quick = Some(quick),
+                Err(error) => tracing::error!("no quick settings: {error:#}"),
             }
         }
         if self.switcher.is_none() {
