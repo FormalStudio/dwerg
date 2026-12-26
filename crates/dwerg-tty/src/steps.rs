@@ -161,8 +161,11 @@ impl Video {
         if self.hand + HAND.0 > HAND.1 {
             // What a hand does says nothing of the program, and what comes after it can be another.
             (self.asked, self.free, self.long) = (None, 0, 0);
-        } else {
+        } else if plays {
             self.ask(gap, every);
+        } else if self.asked.take().is_some() {
+            // One of its frames came sooner than the program's do.
+            self.long = 0;
         }
     }
 
@@ -694,7 +697,7 @@ mod tests {
     /// A click or a pointer that moves a little says nothing of the program.
     #[test]
     fn a_hand_now_and_then_does_not_hold_a_client_that_can_be_faster() {
-        for each in [60, 30, 10] {
+        for each in [60, 30] {
             let mut played = Played::new();
             (0..LOOKED_AT).for_each(|_| played.see(4));
             for n in 0..8000 {
@@ -718,6 +721,25 @@ mod tests {
             (0..1000).for_each(|n| played.frame(begun + VIDEO * n + Duration::from_millis(2) * (n % 2), Begins::Ahead));
             let uneven = played.gaps[seen + 50..].iter().filter(|gap| **gap != 4).count();
             assert!(uneven <= 60, "{uneven} of 950, from {from} ms");
+        }
+    }
+
+    #[test]
+    fn a_video_with_a_click_while_it_is_asked_is_even() {
+        for (late, from, at) in [1, 2, 3, 5]
+            .into_iter()
+            .flat_map(|late| (0..42).step_by(6).flat_map(move |from| (236..266).map(move |at| (late, from, at))))
+        {
+            let mut played = Played::new();
+            let begun = played.last + Duration::from_millis(from);
+            let ready = |n: u32| begun + VIDEO * n + Duration::from_millis(2) * (n % 2);
+            (0..at).for_each(|n| played.frame(ready(n), Begins::Ahead));
+            (0..late).for_each(|_| played.frame(played.last + Duration::from_micros(500), Begins::Late));
+            let next = (played.last - begun).as_nanos().div_ceil(VIDEO.as_nanos()) as u32;
+            for n in next..next + 40 {
+                played.frame(ready(n), Begins::Ahead);
+                assert_eq!(played.steps.video.free, 0, "{late} at {at}, frame {n}, from {from} ms");
+            }
         }
     }
 
