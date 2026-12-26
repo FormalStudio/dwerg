@@ -255,6 +255,81 @@ fn a_long_press_with_a_finger_opens_the_menu_of_the_desktop() {
     assert_eq!((is_open(), layouts()), (false, vec!["dwindle".to_owned(), "scrolling".to_owned()]));
 }
 
+/// Of a finger that is down when the session locks, and of one that is cancelled.
+#[test]
+fn a_long_press_opens_nothing_behind_the_lock_or_after_it() {
+    let stage = Scene { outputs: &["960x640"], windows: &["Notes"], ..Scene::default() }.open();
+    let desk = &stage.desk;
+    let is_open = || desk.report().surfaces.iter().any(|s| s.name == "desktop-menu" && s.open);
+    let waits = |what: &str| {
+        for _ in 0..12 {
+            desk.advance(ms(100));
+            assert!(!is_open(), "{what}");
+        }
+    };
+    let lock = |on| {
+        desk.control(&Command::Lock(on));
+        assert_eq!(desk.report().locked.0, on);
+    };
+    for (view, x, y) in [(0, 40., 60.), (1, 950., 300.)] {
+        stage.overview(view);
+        let down = || desk.touch(Touch::Down { finger: 0, x, y });
+        let up = || desk.touch(Touch::Up { finger: 0 });
+
+        down();
+        desk.advance(ms(300));
+        lock(true);
+        waits("behind the lock");
+        lock(false);
+        waits("after the lock");
+        up();
+
+        stage.overview(view);
+        down();
+        desk.advance(ms(100));
+        lock(true);
+        desk.advance(ms(100));
+        lock(false);
+        waits("after a short lock");
+        up();
+
+        stage.overview(view);
+        down();
+        desk.advance(ms(300));
+        desk.touch(Touch::Cancel);
+        waits("cancelled");
+
+        // The same place has the menu otherwise.
+        stage.overview(view);
+        down();
+        stage.settle();
+        assert!(is_open(), "in view {view}");
+        up();
+        desk.touch(Touch::Down { finger: 0, x: 900., y: 60. });
+        up();
+        stage.settle();
+        assert!(!is_open());
+    }
+}
+
+/// Of a finger that is put on the lock, which goes before the press is a long one.
+#[test]
+fn a_long_press_that_begins_on_the_lock_opens_nothing_after_it() {
+    let stage = Scene { outputs: &["960x640"], windows: &["Notes"], ..Scene::default() }.open();
+    let desk = &stage.desk;
+    for (view, x, y) in [(0, 40., 60.), (1, 950., 300.)] {
+        stage.overview(view);
+        desk.control(&Command::Lock(true));
+        desk.touch(Touch::Down { finger: 0, x, y });
+        desk.advance(ms(100));
+        desk.control(&Command::Lock(false));
+        assert!(!desk.report().locked.0);
+        stage.settle();
+        assert!(!desk.report().surfaces.iter().any(|s| s.name == "desktop-menu" && s.open), "in view {view}");
+        desk.touch(Touch::Up { finger: 0 });
+    }
+}
+
 #[test]
 fn the_menu_of_the_desktop_in_light() {
     let scene = Scene { outputs: &["960x640"], settings: "appearance.style = \"light\"", ..Scene::default() };

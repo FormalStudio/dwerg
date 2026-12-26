@@ -31,6 +31,10 @@ impl State {
 
     /// The only finger on a screen went down where nothing takes it.
     pub(crate) fn long_press_begins(&mut self, finger: u32, from: Point) {
+        // What is over the desktop now, the lock for one, can be gone before the time is over.
+        if self.menu_is_for(from).is_none() {
+            return;
+        }
         let timer = self.after(LONG, move |state| {
             state.desktop.long_press = None;
             state.long_press_is_there(finger, from);
