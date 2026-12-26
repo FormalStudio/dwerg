@@ -288,7 +288,7 @@ impl State {
             ESCAPE => Some(Step::Cancel),
             TAB => Some(Step::Next { back: shift }),
             ABOVE_TAB => Some(Step::Window { back: shift }),
-            LEFT | RIGHT => Some(Step::Beside { back: key == LEFT }),
+            LEFT | RIGHT => Some(self.beside(key)),
             DOWN => Some(Step::Into),
             UP => Some(Step::OutOf),
             SPACE | ENTER | KEYPAD_ENTER => Some(Step::Go),
@@ -309,6 +309,11 @@ impl State {
         };
         self.do_step(key, step);
         true
+    }
+
+    /// The arrows go the way they point, also where the first one is at the right.
+    pub(super) fn beside(&self, key: u32) -> Step {
+        Step::Beside { back: (key == LEFT) != self.shell.is_rtl }
     }
 
     pub(super) fn do_step(&mut self, key: u32, step: Step) {

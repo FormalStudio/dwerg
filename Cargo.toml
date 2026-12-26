@@ -42,6 +42,7 @@ nd-theme = { git = "https://github.com/FormalStudio/NativeDesktop", rev = "61a32
 fs-audio = { git = "https://github.com/FormalStudio/FormalShell", rev = "22bb58b540d15aac8015f778110807082df95a74", features = ["pipewire"] }
 fs-kopuz = { git = "https://github.com/FormalStudio/FormalShell", rev = "22bb58b540d15aac8015f778110807082df95a74" }
 fs-notifd = { git = "https://github.com/FormalStudio/FormalShell", rev = "22bb58b540d15aac8015f778110807082df95a74" }
+fs-tray = { git = "https://github.com/FormalStudio/FormalShell", rev = "22bb58b540d15aac8015f778110807082df95a74" }
 
 anyhow = "1"
 async-channel = "2"
@@ -141,7 +142,7 @@ dwerg-ui = ["nd-gpui", "nd-theme", "nd-adwaita", "nd-gesture", "unicode-bidi", "
 dwerg-shell = [
   "dwerg-ui", "dwerg-protocol", "dwerg-services", "dwerg-settings", "dwerg-theme", "dwerg-plugin-api",
   "nd-gpui", "nd-theme", "nd-adwaita", "nd-icons", "anyhow", "async-io", "clap", "icu_normalizer", "image", "libc",
-  "pam-sys2", "rustix", "tracing", "tracing-subscriber", "uuid", "wayland-client", "wayland-protocols", "zeroize",
+  "pam-sys2", "resvg", "rustix", "tracing", "tracing-subscriber", "uuid", "wayland-client", "wayland-protocols", "zeroize",
 ]
 dwerg-services = [
   "async-channel", "async-io", "blocking", "chrono", "futures-lite", "image", "openh264", "pipewire", "re_mp4", "rustix",

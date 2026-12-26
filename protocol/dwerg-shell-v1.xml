@@ -487,9 +487,9 @@
 
     <event name="update">
       <description summary="the surface is about to open and needs a current picture">
-        Sent for the switcher, for the osd of a key and for a panel that was hidden, after the events of dwerg_desktop_v1 they depend on. The surface
-        opens with the commit that ready announces. docs/PROTOCOL.md has the time each role waits for it and what is
-        shown when it is over. Of several updates the last one counts.
+        Sent for the switcher, for the osd of a key and for a panel that was hidden and its items, after the events of
+        dwerg_desktop_v1 they depend on. The surface opens with the commit that ready announces. docs/PROTOCOL.md has
+        the time each role waits for it and what is shown when it is over. Of several updates the last one counts.
       </description>
       <arg name="serial" type="uint"/>
     </event>

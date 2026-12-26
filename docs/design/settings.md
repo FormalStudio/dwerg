@@ -191,6 +191,11 @@ An item is a name: `workspaces`, `live`, `clock`, `now-playing`, `tray`, `indica
 that are not named elsewhere, so a new plugin appears without a change here. An item in no list is hidden, with one exception: camera, microphone and
 screen sharing are shown while they are in use, whatever the lists say. Around a notch, `center` is divided over its two sides.
 
+`tray` has the icons of apps in the order of their names, so that each login has them in the same places. Those over `bar.tray-max`, and those that would have no room beside the
+notch or the clock, are behind an arrow. An icon in one shade of grey takes the colour of the bar, and any other keeps its own. A click does what the app says, or opens its
+menu when the app knows no click; the right button and the menu key always open the menu. With `"off"`, or with `tray` in no list, apps are told that there is no place for icons,
+so that none hides its last window behind one.
+
 ### Dock and dash
 
 | Key | Type | Default | Level | From | Plugin |

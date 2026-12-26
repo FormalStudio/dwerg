@@ -14,6 +14,7 @@ chrono.workspace = true
 fs-audio.workspace = true
 fs-kopuz.workspace = true
 fs-notifd.workspace = true
+fs-tray.workspace = true
 futures-lite.workspace = true
 image.workspace = true
 openh264.workspace = true

@@ -165,7 +165,8 @@ impl State {
         }
         let alone =
             self.outputs.entries.get(&output).and_then(|entry| entry.coming.as_ref()).is_some_and(|it| it.alone);
-        self.has_wallpaper(output) && (alone || !self.has_shell() || self.shell_has(Role::Panel, output))
+        let no_bar = alone || !self.has_shell() || !self.bar_belongs(output);
+        self.has_wallpaper(output) && (no_bar || self.shell_has(Role::Panel, output))
     }
 
     /// Gives the backend the first picture of a display. While a lit one has a frame coming, that goes first: there is no more

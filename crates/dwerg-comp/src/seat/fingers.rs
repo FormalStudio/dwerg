@@ -36,8 +36,13 @@ impl State {
         self.look_below_pointer();
         self.wake_cursor(false);
         let Some(touch) = self.touch() else { return };
+        self.long_press_ends();
+        let alone = self.seats.fingers.is_empty() && self.seats.swallowed_fingers.is_empty();
         if !self.press(at, Hand::Finger(finger)) {
             self.seats.swallowed_fingers.insert(finger);
+            if alone && self.presses_overview(Hand::Finger(finger)) {
+                self.long_press_begins(finger, at);
+            }
             return;
         }
         // Smithay subtracts the second value from the finger's place, which has to give the point in the surface.
@@ -45,6 +50,9 @@ impl State {
         let focus = self.focus_at(at).map(|(surface, inside)| (surface, (at.x - inside.x, at.y - inside.y).into()));
         let serial = SERIAL_COUNTER.next_serial();
         let on = focus.as_ref().map(|(surface, _)| surface.clone());
+        if alone && on.is_none() && frame.is_none() {
+            self.long_press_begins(finger, at);
+        }
         self.seats.fingers.insert(finger, Down { serial, at, on });
         let location = (at.x, at.y).into();
         let event = DownEvent { slot: slot(finger), location, serial, time: self.input_time() };
@@ -62,6 +70,7 @@ impl State {
 
     /// A finger moved on a screen. The surface it was put on hears of it, wherever it is now.
     pub(crate) fn touch_moved(&mut self, finger: u32, to: Point) {
+        self.long_press_moves(finger, to);
         if self.holds(Holder::Finger(slot(finger))) {
             return self.drag_moved(to);
         }
@@ -81,6 +90,7 @@ impl State {
     pub(crate) fn touch_up(&mut self, finger: u32) {
         self.look_below_pointer();
         self.hand_rests();
+        self.long_press_ends();
         let Some(touch) = self.touch() else { return };
         self.seats.fingers.remove(&finger);
         if self.seats.swallowed_fingers.remove(&finger) {
@@ -122,6 +132,7 @@ impl State {
 
     /// No surface hears of the fingers that are down any more.
     pub(crate) fn lose_fingers(&mut self) {
+        self.long_press_ends();
         self.seats.fingers.clear();
         self.seats.behind.fingers.clear();
         if let Some(touch) = self.touch() {

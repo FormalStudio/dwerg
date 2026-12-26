@@ -69,6 +69,7 @@ impl Shell {
         let hanging = cx.new(|cx| Hanging::new(desktop.clone(), apps.clone(), cx));
         let (playing, sound) = (shown.playing.clone(), shown.sound.clone());
         playing.update(cx, |playing, cx| playing.set(&settings.now_playing, cx));
+        shown.tray.update(cx, |tray, cx| tray.set(&settings.bar, cx));
         let playing = cx.new(|cx| now_playing::Views::new(playing, desktop.clone(), apps.clone(), sound, cx));
         let shell = cx.new(|cx| Self {
             settings,
@@ -171,6 +172,7 @@ impl Shell {
         self.shown.notices.update(cx, |notices, cx| notices.set(settings, cx));
         self.shown.playing.update(cx, |playing, cx| playing.set(&settings.now_playing, cx));
         self.apps.update(cx, |apps, cx| apps.set_dock(&settings.dock, cx));
+        self.shown.tray.update(cx, |tray, cx| tray.set(&settings.bar, cx));
         if is_other || before.bar != settings.bar {
             self.bars.values().for_each(|bar| bar.update(cx, |bar, cx| bar.set_bar(&settings.bar, cx)));
         }

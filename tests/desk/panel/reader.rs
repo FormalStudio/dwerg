@@ -25,12 +25,34 @@ const ACCESSIBLE: &str = "org.a11y.atspi.Accessible";
 /// Something that can be read: the name of its program on the bus, and its path.
 type Place = (String, OwnedObjectPath);
 
-struct Daemon(Child);
+/// A bus that ends with this.
+pub struct Daemon {
+    child: Child,
+    _folder: tempfile::TempDir,
+}
+
+impl Daemon {
+    /// With its address.
+    pub fn start() -> (Self, String) {
+        let folder = tempfile::tempdir().unwrap();
+        let address = format!("unix:path={}", folder.path().join("bus").display());
+        let mut command = Command::new("dbus-daemon");
+        command.args(["--session", "--nofork", "--print-address", "--address", &address]);
+        #[allow(
+            clippy::disallowed_methods,
+            reason = "this process is no compositor that has to protect what it starts"
+        )]
+        let mut child = command.stdout(Stdio::piped()).spawn().unwrap();
+        // It listens once it has said where.
+        BufReader::new(child.stdout.take().unwrap()).read_line(&mut String::new()).unwrap();
+        (Self { child, _folder: folder }, address)
+    }
+}
 
 impl Drop for Daemon {
     fn drop(&mut self) {
-        self.0.kill().unwrap();
-        self.0.wait().unwrap();
+        self.child.kill().unwrap();
+        self.child.wait().unwrap();
     }
 }
 
@@ -59,28 +81,17 @@ struct Reader {
     bus: Connection,
     programs: Receiver<Place>,
     _daemon: Daemon,
-    _folder: tempfile::TempDir,
 }
 
 impl Reader {
     fn start() -> (Self, String) {
-        let folder = tempfile::tempdir().unwrap();
-        let address = format!("unix:path={}", folder.path().join("bus").display());
-        let mut command = Command::new("dbus-daemon");
-        command.args(["--session", "--nofork", "--print-address", "--address", &address]);
-        #[allow(
-            clippy::disallowed_methods,
-            reason = "this process is no compositor that has to protect what it starts"
-        )]
-        let mut child = command.stdout(Stdio::piped()).spawn().unwrap();
-        // It listens once it has said where.
-        BufReader::new(child.stdout.take().unwrap()).read_line(&mut String::new()).unwrap();
+        let (daemon, address) = Daemon::start();
         let (tells, programs) = channel();
         let builder = Builder::address(&*address).unwrap();
         let builder = builder.serve_at("/org/a11y/bus", Status).unwrap().serve_at(ROOT, Registry(tells)).unwrap();
         let builder = builder.name("org.a11y.Bus").unwrap().name("org.a11y.atspi.Registry").unwrap();
         let bus = block_on(builder.build()).unwrap();
-        (Self { bus, programs, _daemon: Daemon(child), _folder: folder }, address)
+        (Self { bus, programs, _daemon: daemon }, address)
     }
 
     /// The names of all that is in something. What goes meanwhile has none.

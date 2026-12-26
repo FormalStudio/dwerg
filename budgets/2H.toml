@@ -10,7 +10,7 @@ limit = 0
 unit = "of any other surface in 5 s in which something plays and only the bars move"
 
 [spectrum-processor]
-limit = 40
+limit = 15
 unit = "ms of the shell's main thread a second, while something plays and only the bars move"
 
 [paused-wakeups]
@@ -28,3 +28,7 @@ unit = "of the cover in the bar a second, while it moves"
 [moving-cover-paused-wakeups]
 limit = 0
 unit = "of any thread of the shell in 20 s with a cover that would move and a track that is paused"
+
+[hidden-display-commits]
+limit = 0
+unit = "of the bars and the moving cover of a display without a bar, while a track plays, pauses and goes on"
