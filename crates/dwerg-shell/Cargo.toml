@@ -22,6 +22,7 @@ nd-gpui = { workspace = true, features = ["platform"] }
 nd-icons.workspace = true
 nd-theme.workspace = true
 pam-sys2.workspace = true
+resvg = { workspace = true, features = ["raster-images"] }
 rustix.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true

@@ -4,9 +4,10 @@ mod items;
 mod notch;
 mod pieces;
 mod time;
+mod tray;
 
 use std::{
-    cell::Cell,
+    cell::{Cell, RefCell},
     collections::HashMap,
     rc::Rc,
     time::{Duration, Instant},
@@ -24,7 +25,7 @@ use dwerg_ui::{
     },
     style::Style,
 };
-use nd_adwaita::{Fades, Glyph, ease::OUT_QUAD, fade::Held};
+use nd_adwaita::{Fades, Glyph, ease::OUT_QUAD, fade::Held, glyph};
 use nd_icons::Icon;
 use notch::{INSET, Notch};
 use pieces::{Is, Pieces};
@@ -32,6 +33,8 @@ use pieces::{Is, Pieces};
 pub use items::{Item, Items};
 pub use time::Clock;
 use time::Time;
+pub use tray::Tray;
+use tray::{Face, Seat as TraySeat, split};
 
 use crate::{
     focus,
@@ -41,6 +44,7 @@ use crate::{
     model::{Desktop, Overview, Seen},
     now_playing::{self, Ground, NowPlaying, Seat},
     parts::{self, Part},
+    picture,
     sound::Sound,
     surface::{Role, Surface, SurfaceEvent, SurfaceOptions, open_surface},
     words,
@@ -81,6 +85,8 @@ pub struct Shown {
     pub light: Entity<Light>,
     /// What plays.
     pub playing: Entity<NowPlaying>,
+    /// The icons of apps.
+    pub tray: Entity<Tray>,
 }
 
 /// The bar of one display.
@@ -98,6 +104,11 @@ pub struct Panel {
     /// these are kept here for a bar that rests.
     time: Time,
     icons: Vec<Glyph>,
+    /// The icons of apps, as [`Tray::faces`] has them, and the button here whose menu is open.
+    faces: Vec<Face>,
+    hangs: Option<Item>,
+    /// How many of them there is room for, once the bar was laid out.
+    room: Option<usize>,
     /// Whether the compositor says that it can be seen, or soon can.
     is_seen: bool,
     /// Whether its display is to have no bar. Nothing is drawn for a change then, and a screen reader hears nothing of it.
@@ -126,6 +137,10 @@ struct Places {
     dots: Rc<Cell<Option<Bounds<Pixels>>>>,
     /// What plays.
     playing: Rc<Cell<Option<Bounds<Pixels>>>>,
+    /// The buttons of the icons of apps.
+    tray: Rc<RefCell<HashMap<Item, Bounds<Pixels>>>>,
+    /// How wide what is in each of the bar's lists is.
+    wide: Rc<Cell<[Pixels; 4]>>,
     /// Whether the pointer is on that.
     pointed: Rc<Cell<bool>>,
 }
@@ -196,7 +211,7 @@ impl Panel {
             if panel.keyboard && panel.seen.overview != Overview::Closed {
                 panel.set_keyboard(false, cx);
             }
-            panel.keep_focus(cx);
+            panel.keep_focus(panel.all(), cx);
             panel.draw(cx);
         })
         .detach();
@@ -214,17 +229,27 @@ impl Panel {
             let playing = Playing::new(playing.read(cx), panel.display);
             if panel.playing != playing {
                 panel.playing = playing;
-                panel.keep_focus(cx);
+                panel.keep_focus(panel.all(), cx);
                 panel.draw(cx);
             }
         })
         .detach();
+        cx.observe(&shown.tray, |panel, tray, cx| {
+            let tray = tray.read(cx);
+            let hangs = tray.open_on(panel.display);
+            if panel.hangs == hangs && panel.faces == tray.faces() {
+                return;
+            }
+            let faces = tray.faces().to_vec();
+            panel.change(cx, |panel| (panel.faces, panel.hangs) = (faces, hangs));
+        })
+        .detach();
         let items = Items::new(bar, false);
-        let focus = items.all().map(|item| (item, cx.focus_handle().tab_stop(true))).collect();
         let desktop = shown.desktop.read(cx);
         let (seen, moving) = (desktop.seen(display, cx), desktop.moving);
         let playing = Playing::new(shown.playing.read(cx), display);
         let (time, icons) = (shown.clock.read(cx).time.clone(), shown.status.read(cx).icons.clone());
+        let faces = shown.tray.read(cx).faces().to_vec();
         let mut panel = Self {
             shown,
             display,
@@ -235,11 +260,14 @@ impl Panel {
             playing,
             time,
             icons,
+            faces,
+            hangs: None,
+            room: None,
             is_seen: false,
             rests: false,
             items,
             fades: Fades::default(),
-            focus,
+            focus: HashMap::new(),
             keyboard: false,
             surface: None,
             stepped: None,
@@ -248,7 +276,39 @@ impl Panel {
             parts: Vec::new(),
         };
         panel.see(seen, moving);
+        panel.make_focus(&[], cx);
         panel
+    }
+
+    /// The items that a list has now, with those of the apps.
+    fn list(&self, items: &[Item]) -> Vec<Item> {
+        let (count, more) = split(self.faces.len(), &self.bar, self.room);
+        let apps = self.faces.iter().take(count).map(|face| Item::App(face.id));
+        let tray: Vec<_> = more.then_some(Item::Others).into_iter().chain(apps).collect();
+        let of = |item: &Item| if *item == Item::Tray { tray.clone() } else { vec![*item] };
+        items.iter().flat_map(of).collect()
+    }
+
+    fn all(&self) -> Vec<Item> {
+        self.list(&self.items.all().collect::<Vec<_>>())
+    }
+
+    /// Changes which items there are.
+    fn change(&mut self, cx: &mut Context<Self>, change: impl FnOnce(&mut Self)) {
+        let before = self.all();
+        change(self);
+        self.make_focus(&before, cx);
+        self.keep_focus(before, cx);
+        self.draw(cx);
+    }
+
+    /// Has every item able to have the keyboard, and those that were there `before` until it has gone on from them.
+    fn make_focus(&mut self, before: &[Item], cx: &App) {
+        let all = self.all();
+        self.focus.retain(|item, _| all.contains(item) || before.contains(item));
+        for item in all {
+            self.focus.entry(item).or_insert_with(|| cx.focus_handle().tab_stop(true));
+        }
     }
 
     fn see(&mut self, seen: Seen, moving: bool) {
@@ -353,13 +413,11 @@ impl Panel {
     /// Lays it out anew. What the notch is comes right before the size for the height that the bar had without it.
     fn arrange(&mut self, by_notch: bool, cx: &mut Context<Self>) {
         let items = Items::new(&self.bar, self.notch.is_some());
-        for item in items.all() {
-            self.focus.entry(item).or_insert_with(|| cx.focus_handle().tab_stop(true));
-        }
         if self.keyboard && items != self.items {
             self.set_keyboard(false, cx);
         }
-        self.items = items;
+        (self.items, self.room) = (items, None);
+        self.make_focus(&[], cx);
         self.draw(cx);
         let Some(surface) = self.surface.clone() else { return };
         let panel = cx.entity();
@@ -385,7 +443,8 @@ impl Panel {
 
     /// Takes the keyboard and begins at the first item. Escape and a click let go of it.
     pub fn take_keyboard(&mut self, cx: &mut Context<Self>) {
-        let first = self.items.all().find(|item| self.shows(*item)).and_then(|item| self.focus.get(&item)).cloned();
+        let first =
+            self.all().into_iter().find(|item| self.shows(*item)).and_then(|item| self.focus.get(&item)).cloned();
         let (Some(first), Some(surface)) = (first, self.surface.clone()) else { return };
         self.set_keyboard(true, cx);
         cx.defer(move |cx| {
@@ -401,14 +460,14 @@ impl Panel {
         match item {
             Item::Input => self.seen.layout.is_some(),
             Item::NowPlaying => self.playing.is_some(),
+            Item::App(_) | Item::Others => self.all().contains(&item),
             _ => true,
         }
     }
 
-    /// Has the keyboard go on to a neighbour of an item that has nothing to show any more.
-    fn keep_focus(&self, cx: &mut Context<Self>) {
+    /// Has the keyboard go on to a neighbour of an item that has nothing to show any more, of these.
+    fn keep_focus(&self, all: Vec<Item>, cx: &mut Context<Self>) {
         let Some(surface) = self.surface.clone().filter(|_| self.keyboard) else { return };
-        let all: Vec<_> = self.items.all().collect();
         let panel = cx.weak_entity();
         cx.defer(move |cx| {
             let done = surface.window().update(cx, |_, window, cx| {
@@ -441,6 +500,15 @@ impl Panel {
         if item == Item::NowPlaying {
             self.shown.playing.update(cx, |playing, _| playing.pressed(self.display, by_key));
         }
+        if let Some(seat) = self.seat_of(item, by_key) {
+            return self.shown.tray.update(cx, |tray, cx| match item {
+                Item::App(id) => tray.press(id, seat, cx),
+                _ => {
+                    let (count, _) = split(self.faces.len(), &self.bar, self.room);
+                    tray.open_others(self.faces[count..].iter().map(|face| face.id).collect(), seat, cx);
+                }
+            });
+        }
         let desktop = self.shown.desktop.read(cx);
         match item {
             Item::Workspaces => desktop.show(match desktop.overview {
@@ -451,7 +519,22 @@ impl Panel {
             Item::NowPlaying => desktop.toggle(now_playing::NAME),
             Item::Input => desktop.next_layout(),
             Item::Status => desktop.toggle("quick-settings"),
+            Item::Tray | Item::App(_) | Item::Others => {}
         }
+    }
+
+    /// Where the menu of an item of the tray hangs.
+    fn seat_of(&self, item: Item, by_key: bool) -> Option<TraySeat> {
+        let rect = *self.places.tray.borrow().get(&item)?;
+        let (bar, desktop) = (self.surface.clone()?, self.shown.desktop.clone());
+        Some(TraySeat { bar, display: self.display, item, rect, by_key, desktop })
+    }
+
+    /// Opens the menu of an app's icon. False for an item that has none.
+    fn open_menu(&self, item: Item, by_key: bool, cx: &mut App) -> bool {
+        let (Item::App(id), Some(seat)) = (item, self.seat_of(item, by_key)) else { return false };
+        self.shown.tray.update(cx, |tray, cx| tray.open_menu(id, seat, cx));
+        true
     }
 
     fn scroll(&mut self, event: &ScrollEvent, cx: &Context<Self>) {
@@ -466,11 +549,14 @@ impl Panel {
     }
 
     fn key(&mut self, event: &KeyDownEvent, rtl: bool, window: &mut Window, cx: &mut Context<Self>) {
-        let playing = self.focus.get(&Item::NowPlaying).is_some_and(|handle| handle.is_focused(window));
-        if event.keystroke.key == "escape" {
+        let key = &*event.keystroke.key;
+        let at = self.focus.iter().find(|(_, handle)| handle.is_focused(window)).map(|(item, _)| *item);
+        let opens_menu = matches!(key, "down" | "menu") || key == "f10" && event.keystroke.modifiers.shift;
+        if key == "escape" {
             self.set_keyboard(false, cx);
-        } else if event.keystroke.key == "down" && playing {
-            self.press(Item::NowPlaying, true, cx);
+        } else if key == "down" && matches!(at, Some(Item::NowPlaying | Item::Others)) {
+            at.into_iter().for_each(|item| self.press(item, true, cx));
+        } else if opens_menu && at.is_some_and(|item| self.open_menu(item, true, cx)) {
         } else if !focus::step(event, rtl, window, cx) {
             return;
         }
@@ -478,7 +564,14 @@ impl Panel {
     }
 
     /// An item with its name, or nothing while it has nothing to show.
-    fn item(&self, item: Item, drawn: Ink, style: &Style, window: &Window, cx: &Context<Self>) -> Option<AnyElement> {
+    fn item(
+        &self,
+        item: Item,
+        drawn: Ink,
+        style: &Style,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
         let ink = match drawn {
             Ink::Desktop => style.bar.ink,
             Ink::Overview => Look::of(cx).overview.bar.ink,
@@ -530,9 +623,27 @@ impl Panel {
                 (words::keyboard(&layout.name), style.bar_text(layout.short.clone()).into_any_element())
             }
             Item::Status => (words::SYSTEM.into(), style.bar_icons(self.icons.iter().copied(), ink).into_any_element()),
+            Item::App(id) => {
+                let face = self.faces.iter().find(|face| face.id == id)?;
+                let side = style.bar_app_side();
+                // A bar that rests does not hear when an app changes its picture.
+                let picture = match self.rests {
+                    true => div().size(side).into_any_element(),
+                    false => picture::draw(&face.picture, side, ink, window, cx),
+                };
+                (face.name.clone(), style.bar_app(picture).into_any_element())
+            }
+            Item::Others => {
+                let arrow = Glyph::symbolic(Icon::ChevronDown, "pan-down-symbolic");
+                let arrow = glyph(arrow, style.bar_app_side(), ink, nd_adwaita::button::STROKE);
+                (words::MORE_ICONS.into(), style.bar_app(arrow).into_any_element())
+            }
+            Item::Tray => return None,
         };
         let lit = item == Item::Workspaces && self.seen.overview != Overview::Closed;
-        let open = lit || item == Item::NowPlaying && self.playing.as_ref().is_some_and(|playing| playing.is_open);
+        let plays = item == Item::NowPlaying && self.playing.as_ref().is_some_and(|playing| playing.is_open);
+        let open = lit || plays || self.hangs == Some(item);
+        let is_tray = matches!(item, Item::App(_) | Item::Others);
         let [a, b] = [Ink::Desktop, Ink::Overview].map(|ink| held(&self.fades, (item, ink), window));
         let held = Held { hovered: a.hovered || b.hovered, pressed: a.pressed || b.pressed };
         if item == Item::NowPlaying && drawn == Ink::Desktop {
@@ -561,6 +672,24 @@ impl Panel {
                 }
                 panel.press(item, by_key, cx);
             }))
+            .when(is_tray, |button| {
+                let press = cx.listener(move |panel, event: &ClickEvent, _, cx| {
+                    panel.set_keyboard(false, cx);
+                    if event.is_right_click() {
+                        panel.open_menu(item, false, cx);
+                    } else if let (true, Item::App(id)) = (event.is_middle_click(), item) {
+                        panel.shown.tray.read(cx).press_middle(id, cx);
+                    }
+                });
+                button.on_aux_click(press)
+            })
+            .when(is_tray && drawn == Ink::Desktop, |button| {
+                let places = self.places.tray.clone();
+                let tell = move |bounds, _: &mut Window, _: &mut App| {
+                    places.borrow_mut().insert(item, bounds);
+                };
+                button.relative().child(canvas(tell, |_, _, _, _| {}).absolute().top_0().left_0().size_full())
+            })
             .when(item == Item::Workspaces, |button| {
                 button.on_scroll(cx.listener(|panel, event: &ScrollEvent, _, cx| panel.scroll(event, cx)))
             });
@@ -569,36 +698,88 @@ impl Panel {
     }
 
     /// The bar in one of its inks.
-    fn row(&self, ink: Ink, style: &Style, window: &Window, cx: &Context<Self>) -> impl IntoElement + use<> {
+    fn row(&self, ink: Ink, style: &Style, window: &Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let wrapped = self.wrapped();
-        let list = |items: &[Item]| -> Vec<AnyElement> {
-            let items = items.iter().filter(|item| wrapped.is_none() || **item != Item::NowPlaying);
-            items.filter_map(|item| self.item(*item, ink, style, window, cx)).collect()
+        let mut list = |items: &[Item]| -> Vec<AnyElement> {
+            let items = self.list(items).into_iter().filter(|item| wrapped.is_none() || *item != Item::NowPlaying);
+            items.filter_map(|item| self.item(item, ink, style, window, cx)).collect()
+        };
+        let wide = |list: usize, div: Div| {
+            let all = self.places.wide.clone();
+            div.on_children_prepainted(move |children, _, _| {
+                let mut now = all.get();
+                now[list] = children.iter().fold(px(0.), |sum, child| sum + child.size.width);
+                all.set(now);
+            })
         };
         let Items { start, middle, after, end } = &self.items;
         let [start, middle, after, end] = [start, middle, after, end].map(|items| list(items));
         // Both sides take the same share, so the middle is in the middle until one of them needs more.
         let side = || style.row().flex_1().min_w_0();
-        let [start, end] = [style.at_start(side()).children(start), style.at_end(side()).children(end)];
-        let [middle, after] = [middle, after].map(|items| style.row().flex_none().children(items));
+        let [start, end] =
+            [wide(0, style.at_start(side())).children(start), wide(3, style.at_end(side())).children(end)];
+        let [middle, after] =
+            [(1, middle), (2, after)].map(|(list, items)| wide(list, style.row().flex_none()).children(items));
         let row = style.row().w_full().h(style.bar_height());
         let Some(notch) = self.notch else { return row.child(start).child(middle).child(end) };
         // What has no room ends at the notch and never goes on behind it.
-        let (mut from, mut to) = notch.gap();
+        let (from, to) = self.gap(notch, style);
         let around = wrapped.and_then(|_| self.item(Item::NowPlaying, ink, style, window, cx));
-        if around.is_some() {
-            let [mut left, mut right] = now_playing::beside(style).map(|side| side + style.em(BESIDE) + MARGIN);
-            if style.is_rtl() {
-                std::mem::swap(&mut left, &mut right);
-            }
-            (from, to) = (from - left, to + right);
-        }
         let left = |side: Div| side.flex_none().w(from - INSET).overflow_hidden();
         let right = |side: Div| side.flex_1().min_w_0().overflow_hidden();
         let start = style.row().child(start.overflow_hidden()).child(middle);
         let end = style.row().child(after).child(end.overflow_hidden());
         let (start, end) = if style.is_rtl() { (right(start), left(end)) } else { (left(start), right(end)) };
         row.px(INSET).child(start).child(div().flex_none().w(to - from).children(around)).child(end)
+    }
+
+    /// From where to where the notch takes the bar, with what plays when that lies around it.
+    fn gap(&self, notch: Notch, style: &Style) -> (Pixels, Pixels) {
+        let (from, to) = notch.gap();
+        if self.wrapped().is_none() {
+            return (from, to);
+        }
+        let [mut left, mut right] = now_playing::beside(style).map(|side| side + style.em(BESIDE) + MARGIN);
+        if style.is_rtl() {
+            std::mem::swap(&mut left, &mut right);
+        }
+        (from - left, to + right)
+    }
+
+    /// How many icons of apps have room beside what else is on their side, in a bar of this width. In the middle they take
+    /// what they need.
+    fn room(&self, width: Pixels, style: &Style) -> Option<usize> {
+        let Items { start, middle, after, end } = &self.items;
+        let list = [start, middle, after, end].into_iter().position(|items| items.contains(&Item::Tray))?;
+        let wide = self.places.wide.get();
+        let (whole, taken) = match self.notch.map(|notch| self.gap(notch, style)) {
+            Some((from, to)) => {
+                let is_left = (list < 2) != style.is_rtl();
+                let whole = if is_left { from } else { width - to } - INSET;
+                (whole, if list < 2 { wide[0] + wide[1] } else { wide[2] + wide[3] })
+            }
+            None if list == 1 => return None,
+            None => ((width - wide[1]) / 2., wide[list]),
+        };
+        let one = style.bar_app_width();
+        let (count, more) = split(self.faces.len(), &self.bar, self.room);
+        let free = whole - taken + one * (count + usize::from(more)) as f32;
+        Some((free / one + 0.01).max(0.) as usize)
+    }
+
+    /// Has the icons that have no room go into the menu, and come back from there.
+    fn make_room(&mut self, width: Pixels, style: &Style, cx: &mut Context<Self>) {
+        let room = self.room(width, style);
+        let split = |room| split(self.faces.len(), &self.bar, room);
+        if split(self.room) == split(room) {
+            self.room = room;
+            return;
+        }
+        let panel = cx.weak_entity();
+        // Nobody hears of a change that is made while GPUI draws.
+        cx.defer(move |cx| {
+            panel.update(cx, |panel, cx| panel.change(cx, |panel| panel.room = room)).ok();
+        });
     }
 
     /// What the compositor draws of it, now that everything has its place.
@@ -677,6 +858,7 @@ impl Render for Panel {
                         let parts = panel.read(cx).pieces(&style, cx).parts(size);
                         panel.update(cx, |panel, cx| {
                             panel.cut(parts);
+                            panel.make_room(size.width, &style, cx);
                             panel.seat(cx);
                         });
                     },

@@ -112,6 +112,19 @@ fn a_display_that_becomes_the_primary_one_takes_the_bar_over() {
 }
 
 #[test]
+fn a_display_that_gets_no_bar_waits_for_none() {
+    let (desk, mut shell) = stage();
+    desk.control(&Command::Settings { toml: "appearance.wallpaper = \"#203040\"".into() });
+    come(&desk, "800x600");
+    let panel = bar(&mut shell);
+    assert_eq!(pictures(&desk), [(2, true)]);
+    desk.control(&Command::Lit { output: 2 });
+    shell.fill(&panel, (800, 32), GREEN);
+    desk.advance(ms(1000));
+    assert_eq!(desk.capture(2).at(400, 10), rgba(PAPER));
+}
+
+#[test]
 fn a_display_waits_half_a_second_for_its_panel_which_then_fades_in_where_it_has_room() {
     let (desk, mut shell) = stage();
     come(&desk, "800x600");
@@ -468,6 +481,7 @@ fn the_first_display_of_a_session_waits_longer_for_its_panel() {
 #[test]
 fn only_the_first_display_of_a_session_waits_longer() {
     let desk = Desk::start(&[]);
+    desk.control(&Command::Settings { toml: BARS.into() });
     let mut shell = shell(&desk);
     come(&desk, "800x600");
     let panel = bar(&mut shell);

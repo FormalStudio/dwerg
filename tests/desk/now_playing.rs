@@ -7,7 +7,11 @@ use dwerg_comp::control::{Command, Surface};
 use dwerg_test::{Desk, Image, Report, Role, budget, golden, probe, root};
 use zbus::{Connection, interface};
 
-use crate::{costs, stage::*};
+use crate::{
+    costs,
+    panel::tray::{App, RED, discs},
+    stage::*,
+};
 
 #[path = "../../crates/dwerg-services/tests/players/mod.rs"]
 mod players;
@@ -504,6 +508,36 @@ fn the_item_is_never_behind_the_notch() {
     assert_eq!(ink(265, 375), 0, "it goes behind the notch");
     band.change(&short);
     stage.rest(|_| ink(375, 520) == before);
+}
+
+/// What plays takes some of the bar beside the notch, so fewer icons of apps have room there.
+#[test]
+fn icons_of_apps_keep_off_the_song_around_the_notch() {
+    let band = Band::new();
+    let settings =
+        format!("{DARK}\nbar = {{ tray-max = 20, center = [\"now-playing\"], right = [\"tray\", \"status\"] }}");
+    let machine = &["players=still", "bars=0.6,0.9,0.4,0.2,0.1,0.5", "tray=goes"];
+    let outputs = &["640x480*1+notch=100x32"];
+    let stage = band.open(Scene { outputs, settings: &settings, machine, ..Scene::default() });
+    let song = || stage.bar(1, 32).part((200, 0, 215, 32));
+    let before = song();
+    let _apps: Vec<_> = (0..10)
+        .map(|app| {
+            let drawn = stage.drawn();
+            let app = App::join(&band.bus.address, &format!("App {app}"), RED, true);
+            stage.desk.until("the bar has the icon", |_| stage.drawn() != drawn);
+            stage.settle();
+            app
+        })
+        .collect();
+    let bar = stage.bar(1, 32);
+    let there = discs(&bar, 1, RED).len();
+    assert!((1..10).contains(&there), "{there} icons");
+    let is_red = |x: &u32| (0..3).all(|part| bar.at(*x, 16)[part].abs_diff(RED[part + 1]) < 12);
+    let red = (0..640).filter(is_red).count();
+    assert_eq!(red % there, 0, "an icon is cut off");
+    assert!(song() == before, "an icon is on the song");
+    golden!("shell", "tray-song", bar);
 }
 
 /// The panel of a 14-inch laptop with a notch.
