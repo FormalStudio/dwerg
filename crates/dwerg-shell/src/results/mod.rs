@@ -3,8 +3,11 @@
 mod calc;
 mod index;
 mod more;
+mod system;
 
-use dwerg_services::apps::Start;
+const SYSTEM_ACTIONS: bool = true;
+
+use dwerg_services::{apps::Start, machine::Ask};
 use dwerg_ui::{
     gpui::{
         App, Bounds, ClickEvent, Context, Div, Entity, InteractiveElement, KeyDownEvent, MouseButton, ParentElement,
@@ -19,6 +22,7 @@ use nd_icons::Icon;
 use crate::{
     apps::{Apps, Offer},
     icon::AppIcon,
+    machine::Machine,
     menu::{self, Place, Row},
     model::Desktop,
     search::Search,
@@ -32,6 +36,7 @@ pub(crate) struct Results {
     apps: Entity<Apps>,
     history: History,
     desktop: Entity<Desktop>,
+    machine: Entity<Machine>,
     more: Vec<more::Row>,
     items: Vec<Item>,
     found: Vec<usize>,
@@ -40,11 +45,12 @@ pub(crate) struct Results {
 }
 
 impl Results {
-    pub fn new(apps: Entity<Apps>, desktop: Entity<Desktop>, cx: &App) -> Self {
+    pub fn new(apps: Entity<Apps>, desktop: Entity<Desktop>, machine: Entity<Machine>, cx: &App) -> Self {
         let items = catalog(apps.read(cx).shown());
         Self {
             apps,
             desktop,
+            machine,
             more: Vec::new(),
             history: History::load(),
             items,
@@ -54,21 +60,41 @@ impl Results {
         }
     }
 
+    pub fn ask_capabilities(&self, cx: &mut App) {
+        if SYSTEM_ACTIONS {
+            self.machine.update(cx, |machine, cx| machine.ask(Ask::Able, cx));
+        }
+    }
+
+    // Only redraw for a change to the actions that match this query. The machine also
+    // reports things like battery levels while the user is moving through results.
+    pub fn capabilities(&mut self, text: &str, cx: &App) -> bool {
+        if !SYSTEM_ACTIONS || text.is_empty() {
+            return false;
+        }
+        let able = &self.machine.read(cx).known().able;
+        if system::System::matching(&fold(text), Some(able)).eq(self.more.iter().filter_map(more::Row::system)) {
+            return false;
+        }
+        self.find(text, cx);
+        true
+    }
+
     pub fn refresh(&mut self, text: &str, cx: &App) {
         let current = self.at(self.selected).map(|app| app.id.clone());
         self.items = catalog(self.apps.read(cx).shown());
-        self.find(text);
+        self.find(text, cx);
         if let Some(id) = current {
             self.selected = self.found.iter().position(|&i| self.items[i].id == id).unwrap_or_default();
         }
     }
 
-    pub fn find(&mut self, text: &str) {
+    pub fn find(&mut self, text: &str, cx: &App) {
         self.selected = 0;
         self.navigating = false;
         self.found.clear();
         let query = fold(text);
-        self.more = more::find(text, &query);
+        self.more = more::find(text, &query, SYSTEM_ACTIONS.then_some(&self.machine.read(cx).known().able));
         if query.is_empty() || self.more.first().is_some_and(more::Row::answer) {
             return;
         }
