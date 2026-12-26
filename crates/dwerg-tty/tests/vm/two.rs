@@ -133,7 +133,7 @@ fn goes_over_both(from_gpu: bool, is_read: bool) {
     let device = cards[0].open();
     let show = |app: &mut dwerg_test::ScriptedClient, color: u32| {
         if from_gpu {
-            let (memory, stride) = device.picture(SIZE, color);
+            let (memory, stride) = device.picture(SIZE, |_, _| color);
             let buffer = app.gpu_buffer(memory.as_fd(), SIZE, stride);
             window.surface.attach(Some(&buffer), 0, 0);
             window.surface.damage_buffer(0, 0, i32::MAX, i32::MAX);
