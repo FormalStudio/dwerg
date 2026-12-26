@@ -57,6 +57,7 @@ cosmic-text = { version = "0.19", default-features = false, features = ["fontcon
 drm = "0.14"
 drm-ffi = "0.9"
 futures-lite = "2"
+gbm = { version = "0.18", default-features = false, features = ["drm-support"] }
 icu_normalizer = { version = "2", default-features = false, features = ["compiled_data"] }
 # Of libinput 1.30. What came with later ones is declared where it is used.
 input = { version = "0.10", default-features = false, features = ["libinput_1_30", "udev"] }
@@ -155,8 +156,8 @@ dwerg-settings = ["libc", "rustix", "serde", "shlex", "tempfile", "thiserror", "
 dwerg-theme = ["nd-theme", "material-colors", "serde", "serde_json", "thiserror", "toml"]
 dwerg-session = ["dwerg-settings", "zbus", "async-io", "clap", "serde", "serde_json", "tracing", "tracing-subscriber"]
 dwerg-portal = [
-  "dwerg-protocol", "dwerg-settings", "async-channel", "async-io", "futures-lite", "image", "pipewire", "rustix", "tracing",
-  "tracing-subscriber", "wayland-client", "wayland-protocols", "zbus",
+  "dwerg-protocol", "dwerg-settings", "async-channel", "async-io", "futures-lite", "gbm", "image", "pipewire", "rustix",
+  "tracing", "tracing-subscriber", "wayland-client", "wayland-protocols", "zbus",
 ]
 dwerg-plugin-api = ["serde"]
 dwerg-plugin-host = ["dwerg-plugin-api"]

@@ -279,7 +279,7 @@ crates/
   dwerg-theme      palettes from a picture or a theme, files for toolkits nd-theme, material-colors
   dwerg-headphones the protocols of AirPods, Nothing and CMF              made by 2J
   dwerg-session    the systemd session, its end, restore, report          settings (which programs start with it), zbus
-  dwerg-portal     the portal backend                                     protocol, settings, async-channel, futures-lite, image, pipewire, rustix, wayland-client, wayland-protocols, zbus
+  dwerg-portal     the portal backend                                     protocol, settings, async-channel, futures-lite, gbm, image, pipewire, rustix, wayland-client, wayland-protocols, zbus
   dwerg-plugin-api the tree, the diff, the manifest, the wire             serde
   dwerg-plugin-host  QuickJS and its sandbox, one process per plugin      plugin-api
   dwerg-test       virtual clock, scripted clients, golden images, gates  comp, render
