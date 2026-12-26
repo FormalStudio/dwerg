@@ -61,6 +61,8 @@ const GOES: Duration = Duration::from_secs(10);
 const WAIT: &str = "DWERG_LOCK_WAIT";
 /// The reader of a lock that was ended just now can still be taken, so it is asked once more after this.
 const READER: Duration = Duration::from_secs(2);
+/// How long fprintd may take to name the reader before it is called by what every reader is.
+const NAME: Duration = Duration::from_secs(1);
 
 /// How far the conversation about the password is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -112,6 +114,8 @@ struct Lock {
     reading: Reading,
     /// What it is called, once that is known. Nothing is said of it before.
     kind: Option<Kind>,
+    /// Hears of the reader from fprintd.
+    follows: Option<Task<()>>,
     sign: Fingerprint,
     /// The reader is to wait for a finger once no try has to wait.
     due: bool,
@@ -152,6 +156,7 @@ pub fn start(settings: &Settings, cx: &mut App) {
         finger: None,
         reading: Reading::default(),
         kind: None,
+        follows: None,
         sign: Fingerprint::default(),
         due: settings.lock.fingerprint,
         way: None,
@@ -187,7 +192,7 @@ pub fn start(settings: &Settings, cx: &mut App) {
     lock.update(cx, |lock, cx| {
         lock.tick(cx);
         if lock.takes_fingers {
-            lock.follow_reader(cx);
+            lock.name_reader_soon(cx);
         }
         lock.wait(wait, cx);
     });
@@ -562,9 +567,24 @@ impl Lock {
         cx.notify();
     }
 
-    /// Hears from fprintd what the reader is called, and when a finger is on it. PAM says neither.
-    fn follow_reader(&self, cx: &mut Context<Self>) {
+    /// What PAM says of the reader is not kept from the user for longer than this by an fprintd that does not say its name.
+    fn name_reader_soon(&self, cx: &mut Context<Self>) {
         cx.spawn(async move |lock, cx| {
+            cx.background_executor().timer(NAME).await;
+            lock.update(cx, Self::reader_has_no_name).ok();
+        })
+        .detach();
+    }
+
+    fn reader_has_no_name(&mut self, cx: &mut Context<Self>) {
+        self.kind.get_or_insert_default();
+        cx.notify();
+    }
+
+    /// Hears from fprintd what the reader is called, and when a finger is on it. PAM says neither. An fprintd that was started
+    /// again has another device, so every conversation asks for it anew.
+    fn follow_reader(&mut self, cx: &mut Context<Self>) {
+        self.follows = Some(cx.spawn(async move |lock, cx| {
             let mut to = cx.clone();
             let hear = |heard| {
                 lock.update(&mut to, |lock, cx| lock.reader_said(heard, cx)).ok();
@@ -573,13 +593,8 @@ impl Lock {
                 tracing::info!("nothing is known of a fingerprint reader: {error}");
             }
             // PAM can still have one.
-            let any = |lock: &mut Self, cx: &mut Context<Self>| {
-                lock.kind.get_or_insert_default();
-                cx.notify();
-            };
-            lock.update(cx, any).ok();
-        })
-        .detach();
+            lock.update(cx, Self::reader_has_no_name).ok();
+        }));
     }
 
     fn reader_said(&mut self, heard: Heard, cx: &mut Context<Self>) {
@@ -605,9 +620,7 @@ impl Lock {
         self.due = self.takes_fingers;
         let said = self.reading.reader.clone();
         self.finger_breaks_off(cx);
-        // The next conversation begins at once, unless a try has to wait.
-        self.reading.reader = if self.waits.is_none() { said } else { Reader::Rests };
-        self.reading.touched(false);
+        self.reading.wakes(said, self.waits.is_none());
         self.sign_shows(false, cx);
         self.go_on(cx);
     }
@@ -620,10 +633,14 @@ impl Lock {
         let talk = Talk::start(Proof::Fingerprint).and_then(|talk| talk.send(&Order::Begin).map(|()| talk));
         let talk = match talk {
             Ok(talk) => talk,
-            Err(error) => return tracing::error!("no process for a fingerprint: {error}"),
+            Err(error) => {
+                tracing::error!("no process for a fingerprint: {error}");
+                return self.finger_breaks_off(cx);
+            }
         };
         let listener = talk.listen();
         self.finger = Some(talk);
+        self.follow_reader(cx);
         cx.spawn(async move |lock, cx| {
             let mut silent = true;
             loop {
@@ -662,8 +679,8 @@ impl Lock {
 
     /// False when that was the last of it.
     fn finger_said(&mut self, said: &Said, cx: &mut Context<Self>) -> bool {
-        self.reading.hears(said);
-        self.sign_shows(matches!(said, Said::Warns(_)), cx);
+        let wrong_again = self.reading.hears(said);
+        self.sign_shows(wrong_again, cx);
         match said {
             Said::Tells(_) | Said::Warns(_) | Said::Waits(_) => return true,
             Said::Right => self.unlock(cx),

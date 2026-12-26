@@ -6,7 +6,7 @@ use dwerg_ui::{
     gpui::{
         App, AppContext, Context, Entity, FocusHandle, FontFeatures, FontWeight, InteractiveElement, IntoElement,
         KeyDownEvent, MouseButton, ParentElement, Render, Role as Name, StatefulInteractiveElement, Styled, Window,
-        div, prelude::FluentBuilder, px, relative, white,
+        div, prelude::FluentBuilder, px, white,
     },
     style::{Style, Type},
 };
@@ -19,6 +19,8 @@ use crate::{look::Look, words};
 /// How far down the time and what is under it begin, as shares of the display.
 const CLOCK: f32 = 0.14;
 const BELOW: f32 = 0.52;
+/// What the prompt takes with all of its notes. It begins higher where there is less room, so that it never moves for one.
+const PROMPT: f32 = 210.;
 
 /// The lock on one display.
 pub struct Screen {
@@ -137,8 +139,9 @@ impl Render for Screen {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let style = Look::of(cx).overview.on(window);
         let lock = self.lock.read(cx);
-        let at = |top| div().absolute().top(relative(top)).left_0().w_full().flex().justify_center();
-        let clock = at(CLOCK).child(Self::picture_at_rest(lock, &style));
+        let height = window.viewport_size().height;
+        let at = |top| div().absolute().top(top).left_0().w_full().flex().justify_center();
+        let clock = at(height * CLOCK).child(Self::picture_at_rest(lock, &style));
         if lock.picture.is_some() {
             return div().relative().size_full().text_color(white()).child(clock).into_any_element();
         }
@@ -166,7 +169,7 @@ impl Render for Screen {
             .text_color(white())
             .child(layout.child(lock.layout.clone()))
             .child(clock)
-            .child(at(BELOW).child(inside))
+            .child(at((height * BELOW).min(height - style.em(PROMPT))).child(inside))
             .into_any_element()
     }
 }

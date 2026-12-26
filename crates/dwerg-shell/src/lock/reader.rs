@@ -34,6 +34,8 @@ pub(super) struct Reading {
     pub(super) reader: Reader,
     /// It has asked for a finger, so a reason for the password can be the answer to one.
     asked: bool,
+    /// It waits for a finger that was not wrong yet.
+    waits: bool,
     /// The last warning had words that are not known here.
     unsure: bool,
     /// A finger was wrong.
@@ -62,21 +64,34 @@ impl Reader {
 impl Reading {
     /// The next conversation begins. What was said last stays until this one says something.
     pub(super) fn next(&mut self) {
-        (self.asked, self.unsure) = (false, false);
+        (self.asked, self.waits, self.unsure) = (false, false, false);
+    }
+
+    /// The machine has slept. Unless the next conversation begins `at_once`, only the reason for a password still holds.
+    pub(super) fn wakes(&mut self, said: Reader, at_once: bool) {
+        if at_once {
+            self.reader = said;
+        } else if !matches!(self.reader, Reader::Says(Says::WantsPassword(_))) {
+            self.reader = Reader::Rests;
+        }
+        self.touched(false);
     }
 
     /// Takes what the conversation said. `pam_fprintd` warns of a finger that was wrong and asks for the next one after it. It
     /// also warns of a finger that it could not read, which is no try, and before it gives up, with the reason. Where it had
     /// asked for a finger, that is its answer to the one that was too many, and one that wants the password after a long time
-    /// sounds the same.
-    pub(super) fn hears(&mut self, said: &Said) {
+    /// sounds the same. True when one more finger was wrong.
+    pub(super) fn hears(&mut self, said: &Said) -> bool {
         match said {
             Said::Tells(_) => {
                 let begins = !std::mem::replace(&mut self.asked, true);
                 self.missed |= self.unsure;
+                self.waits = true;
                 if std::mem::take(&mut self.unsure) {
                     self.reader = Reader::Says(Says::Wrong { again: true });
-                } else if begins {
+                    return true;
+                }
+                if begins {
                     self.reader = Reader::Says(Says::Ready);
                 }
             }
@@ -90,19 +105,24 @@ impl Reading {
                     None if text == NO_MATCH => Reader::Says(Says::Wrong { again: true }),
                     None => Reader::Hints(text.clone().into()),
                 };
+                return text == NO_MATCH && std::mem::take(&mut self.waits);
             }
             // What was painted last goes with the lock.
             Said::Waits(_) | Said::Right => {}
             // A reader has no questions.
             Said::Asks { .. } | Said::Wrong => {
                 self.missed = true;
-                self.reader = Reader::Says(Says::Wrong { again: false });
+                if !matches!(self.reader, Reader::Says(Says::WantsPassword(_))) {
+                    self.reader = Reader::Says(Says::Wrong { again: false });
+                    return std::mem::take(&mut self.waits);
+                }
             }
             Said::Unavailable(_) => {
                 self.unsure &= self.asked;
                 self.goes();
             }
         }
+        false
     }
 
     /// The conversation is over, or its process is. Why a password is needed stays there to be read.
@@ -151,7 +171,9 @@ mod tests {
 
     fn reading(said: &[Said]) -> Reading {
         let mut reading = Reading::default();
-        said.iter().for_each(|said| reading.hears(said));
+        for said in said {
+            reading.hears(said);
+        }
         reading
     }
 
@@ -187,6 +209,42 @@ mod tests {
         assert_eq!(after(&[&first[..], &[Said::Wrong]].concat()), (wrong(false), true));
         let locked_out = [&first[..], &[warns(REASONS[1].0), away()]].concat();
         assert_eq!(after(&locked_out), (wants(Why::LockedOut), true));
+    }
+
+    /// `pam_fprintd` can end without a warning about the last one, and also end after it.
+    #[test]
+    fn each_wrong_finger_is_shown_once() {
+        let shown = |said: &[Said]| {
+            let mut reading = Reading::default();
+            said.iter().filter(|said| reading.hears(said)).count()
+        };
+        assert_eq!(shown(&[tells(PLACE), warns(NO_MATCH), tells(PLACE), Said::Wrong]), 2);
+        assert_eq!(shown(&[tells(PLACE), warns(NO_MATCH), tells(PLACE), warns(NO_MATCH), Said::Wrong]), 2);
+        assert_eq!(shown(&[tells(PLACE), warns("Another word for it"), tells(PLACE), Said::Wrong]), 2);
+        assert_eq!(shown(&[tells(PLACE), warns(AGAIN), warns(REASONS[1].0), away()]), 0);
+    }
+
+    /// The service can answer either way after it. It stays a try, which is the strict side.
+    #[test]
+    fn a_reason_for_the_password_also_stays_when_the_reader_says_wrong_after_it() {
+        for (words, why) in REASONS {
+            assert_eq!(after(&[tells(PLACE), warns(words), Said::Wrong]), (wants(why), true));
+        }
+    }
+
+    #[test]
+    fn after_a_sleep_with_a_try_that_waits_only_a_reason_for_the_password_is_left() {
+        let woken = |said: &[Said], at_once| {
+            let mut reading = reading(said);
+            let said = reading.reader.clone();
+            reading.goes();
+            reading.wakes(said, at_once);
+            reading.reader
+        };
+        let wrong = [tells(PLACE), warns(NO_MATCH), tells(PLACE)];
+        assert_eq!(woken(&wrong, false), Reader::Rests);
+        assert_eq!(woken(&wrong, true), Reader::Says(Says::Wrong { again: true }));
+        assert_eq!(woken(&[warns(REASONS[0].0)], false), wants(Why::AfterBoot));
     }
 
     #[test]

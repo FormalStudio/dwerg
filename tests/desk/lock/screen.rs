@@ -20,6 +20,7 @@ use crate::{
 };
 
 const BACKSPACE: u32 = 14;
+const CAPS_LOCK: u32 = 58;
 /// The keys of `linux/input-event-codes.h`, by row and from the first one.
 const ROWS: [(u32, &str); 3] = [(16, "qwertyuiop"), (30, "asdfghjkl"), (44, "zxcvbnm")];
 
@@ -85,9 +86,13 @@ impl Lock {
     }
 
     fn with_clock(shell: &Path, wait: Option<u32>, clock: ClockKind) -> Self {
+        Self::on("1920x1080", shell, wait, clock)
+    }
+
+    fn on(display: &str, shell: &Path, wait: Option<u32>, clock: ClockKind) -> Self {
         install();
         let home = tempfile::tempdir().unwrap();
-        let outputs = vec!["1920x1080".into(), "1280x720".into()];
+        let outputs = vec![display.into(), "1280x720".into()];
         let desk = Desk::with(DeskOptions { outputs, clock, shell: Vec::new() });
         // A test that is held up between the two halves of a key would write a letter twice.
         desk.control(&Command::Settings { toml: "[keyboard]\nrepeat = false".into() });
@@ -496,6 +501,23 @@ fn why_a_reader_wants_the_password_stays_there_and_is_no_try() {
     lock.write("right");
     tap(&lock.desk, ENTER);
     lock.opens();
+}
+
+#[test]
+fn a_short_display_has_room_for_every_note() {
+    let lock = Lock::on("640x480", &program("dwerg-shell"), None, ClockKind::Real);
+    lock.waits_for_finger();
+    lock.finger("after-boot");
+    tap(&lock.desk, CAPS_LOCK);
+    lock.write("wrong");
+    tap(&lock.desk, ENTER);
+    lock.desk.until("PAM has answered", |_| {
+        let now = lock.desk.capture(1);
+        // The third line of the notes.
+        (420..480).any(|y| (0..640).any(|x| now.at(x, y) != BLACK))
+    });
+    // Above it is the time, which goes on.
+    golden!("lock", "short", lock.rest().part((0, 256, 640, 224)));
 }
 
 /// Each lock reads the settings as they are then.
