@@ -22,7 +22,7 @@ use smithay::{
     wayland::{Dispatch2, GlobalDispatch2},
 };
 
-use super::{Answer, Of, Owner, Shows, Stream, Wanted, kind};
+use super::{Answer, Of, Owner, Shows, Stream, Wanted, kind, on_panel};
 use crate::{
     State,
     access::{Access, Restricted},
@@ -65,15 +65,16 @@ struct Piece {
 }
 
 impl State {
-    /// The part of an output that a client means, all of it unless it names a piece in logical pixels.
+    /// The part of an output's panel that a client means, all of it unless it names a piece in logical pixels.
     fn piece(&self, output: OutputId, named: Option<[i32; 4]>) -> Option<Rectangle<i32, Pixels>> {
         let info = self.outputs.info(output)?;
-        let Some([x, y, width, height]) = named else { return Some(Rectangle::from_size(info.size.into())) };
+        let Some([x, y, width, height]) = named else { return Some(Rectangle::from_size(info.mode().into())) };
         let edge = |at: f64, most: i32| (at * info.scale).round().clamp(0., f64::from(most)) as i32;
         let (x, y, width, height) = (f64::from(x), f64::from(y), f64::from(width), f64::from(height));
         let (left, right) = (edge(x, info.size.0), edge(x + width, info.size.0));
         let (top, bottom) = (edge(y, info.size.1), edge(y + height, info.size.1));
-        (left < right && top < bottom).then(|| Rectangle::new((left, top).into(), (right - left, bottom - top).into()))
+        let part = || Rectangle::new((left, top).into(), (right - left, bottom - top).into());
+        (left < right && top < bottom).then(|| on_panel(info.transform, part(), info.size.into()))
     }
 
     fn offer_piece(

@@ -2,6 +2,7 @@
 
 use std::{
     fs::{self, File},
+    io::{BufRead, BufReader},
     os::{
         fd::{AsFd, BorrowedFd, OwnedFd},
         unix::fs::symlink,
@@ -68,6 +69,17 @@ impl Card {
         Self { dir, number }
     }
 
+    /// One with a display whose planes turn a picture only like this, as `DRM_MODE_ROTATE_*` and `DRM_MODE_REFLECT_*` have
+    /// it. With none they have no such property.
+    pub fn that_turns(turns: u32, planes: &[Plane]) -> Self {
+        let parameter = Path::new("/sys/module/vkms/parameters/turns");
+        let all = fs::read_to_string(parameter).unwrap();
+        fs::write(parameter, turns.to_string()).unwrap();
+        let card = Self::new(1, planes);
+        fs::write(parameter, all.trim()).unwrap();
+        card
+    }
+
     pub fn path(&self) -> String {
         format!("/dev/dri/card{}", self.number)
     }
@@ -127,6 +139,25 @@ impl Card {
         state.lines().filter_map(|line| line.trim().strip_prefix("fb=")).filter(|fb| *fb != "0").count()
     }
 
+    /// The kernel's checksum of all that its first display shows, once that stays the same.
+    pub fn checksum(&self) -> String {
+        let dir = PathBuf::from(format!("/sys/kernel/debug/dri/{}/crtc-0/crc", self.number));
+        fs::write(dir.join("control"), "auto").unwrap();
+        // One line for each refresh, for as long as it is open.
+        let mut lines = BufReader::new(File::open(dir.join("data")).unwrap()).lines();
+        let (mut last, mut same) = (String::new(), 0);
+        for _ in 0..600 {
+            let line = lines.next().unwrap().unwrap();
+            let sum = line.split_whitespace().last().unwrap().to_owned();
+            same = if sum == last { same + 1 } else { 0 };
+            last = sum;
+            if same == 10 {
+                return last;
+            }
+        }
+        panic!("the picture does not stay the same");
+    }
+
     /// How many framebuffers there are.
     pub fn framebuffers(&self) -> usize {
         let list = fs::read_to_string(format!("/sys/kernel/debug/dri/{}/framebuffer", self.number)).unwrap();
@@ -175,11 +206,14 @@ impl Device {
         }
     }
 
-    /// A picture of one colour, and the bytes in a row of it.
-    pub fn picture(&self, (width, height): (i32, i32), color: u32) -> (OwnedFd, u32) {
+    /// A picture with a colour for each pixel, and the bytes in a row of it.
+    pub fn picture(&self, (width, height): (i32, i32), color: impl Fn(i32, i32) -> u32) -> (OwnedFd, u32) {
         let mut buffer = self.create_dumb_buffer((width as u32, height as u32), Fourcc::Xrgb8888, 32).unwrap();
-        for pixel in self.map_dumb_buffer(&mut buffer).unwrap().as_chunks_mut().0 {
-            *pixel = color.to_le_bytes();
+        let row = buffer.pitch() as usize;
+        for (y, row) in self.map_dumb_buffer(&mut buffer).unwrap().chunks_exact_mut(row).enumerate() {
+            for (x, pixel) in row.as_chunks_mut().0.iter_mut().enumerate() {
+                *pixel = color(x as i32, y as i32).to_le_bytes();
+            }
         }
         (self.buffer_to_prime_fd(buffer.handle(), drm::CLOEXEC | drm::RDWR).unwrap(), buffer.pitch())
     }

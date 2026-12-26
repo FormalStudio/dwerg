@@ -55,7 +55,7 @@ niri (`7ad955d`, GPL, facts only) keeps workspaces apart: each has the monitor i
 | 2 | [Which monitor it is](#which-monitor-it-is), and from its settings mode, scale, place and layout. One nobody knows gets its own best mode at its highest rate, a scale by its size, and a place to the right of the others. It never becomes the primary one by itself | main, as a pure function |
 | 3 | All at the same time: the wallpaper at the display's size; buffers; pictures of the windows it will get, if it hangs on another GPU. The shell is told of the output and makes its panel at the right scale. | worker, `display`, upload, shell |
 | 4 | [Whether the driver takes it](#the-displays-that-stay) | `display` thread |
-| 5 | The first frame is drawn, wallpaper and panel and [never a window](#the-lock), and goes out **in the commit that sets the mode.** No display lights up black | main draws, `display` thread commits |
+| 5 | The first frame is drawn, wallpaper and panel and [never a window](#the-lock), and goes out **in the commit that sets the mode.** No display lights up black, and one that is [turned](settings.md) is so in this picture | main draws, `display` thread commits |
 | 6 | The flip event: the display is lit. Now the model gets [the new set](#the-model), its workspaces go there, and each window hears of its new scale and size, once | main |
 | 7 | The next frame shows the windows, those of another size or scale stretched until they answer, as [with every command](tiling.md#what-is-drawn-while-windows-change-size), 1 s at most | main |
 

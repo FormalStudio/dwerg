@@ -29,7 +29,7 @@ use smithay::{
             protocol::{wl_buffer::WlBuffer, wl_shm::Format, wl_surface::WlSurface},
         },
     },
-    utils::{Buffer as Pixels, Rectangle, Size},
+    utils::{Buffer as Pixels, Rectangle, Size, Transform},
     wayland::{
         dmabuf::get_dmabuf,
         shm::{shm_format_to_fourcc, with_buffer_contents, with_buffer_contents_mut},
@@ -94,6 +94,8 @@ struct Stream {
     of: Of,
     shows: Shows,
     owner: Owner,
+    /// How its picture is turned, and the size of that.
+    transform: Transform,
     size: Size<i32, Pixels>,
     picture: Option<(DeviceId, Offscreen)>,
     changes: Changes,
@@ -240,6 +242,11 @@ fn write(buffer: &WlBuffer, to: Rectangle<i32, Pixels>, pixels: &[u8]) -> bool {
     written.unwrap_or(false)
 }
 
+/// Where a part of what a display shows is on its panel. The size is that of the display as it is turned.
+fn on_panel(transform: Transform, part: Rectangle<i32, Pixels>, size: Size<i32, Pixels>) -> Rectangle<i32, Pixels> {
+    transform.invert().transform_rect_in(part, &size)
+}
+
 fn pixels(size: f64) -> i32 {
     size.round().max(1.) as i32
 }
@@ -279,6 +286,16 @@ impl State {
         }
     }
 
+    /// How a stream's picture is turned. Clients of `wlr-screencopy` are not told that, and take it for the panel's own
+    /// pixels.
+    fn stream_transform(&self, stream: &Stream) -> Transform {
+        match (&stream.owner, stream.of) {
+            (Owner::Manager(_), Of::Output(output)) => self.outputs.info(output).map(|info| info.transform),
+            _ => None,
+        }
+        .unwrap_or_default()
+    }
+
     /// The display that a stream is drawn after.
     fn captured_with(&self, of: Of) -> Option<OutputId> {
         match of {
@@ -311,7 +328,8 @@ impl State {
         captures.next -= 1;
         let changes = Changes { new: Some(Rectangle::from_size(size)), ..Changes::default() };
         let (wanted, copies) = (Vec::new(), Vec::new());
-        captures.streams.push(Stream { number, of, shows, owner, size, picture: None, changes, wanted, copies });
+        let (transform, picture) = (Transform::Normal, None);
+        captures.streams.push(Stream { number, of, shows, owner, transform, size, picture, changes, wanted, copies });
         // A pointer has a place to tell before anybody asks for its picture.
         if let Some(output) = self.captured_with(of) {
             self.redraw(output);
@@ -435,10 +453,12 @@ impl State {
     fn draw_stream(&mut self, stream: &mut Stream, frame: &Frame, begun: &mut Vec<Begun>) {
         let Some(mut picture) = self.stream_frame(stream, frame) else { return };
         picture.output = stream.number;
-        let size = picture.size.into();
+        let upright = Size::from(picture.size);
+        let transform = self.stream_transform(stream);
+        let size = transform.transform_size(upright);
         let whole = Rectangle::from_size(size);
-        if stream.size != size {
-            (stream.size, stream.picture) = (size, None);
+        if (stream.transform, stream.size) != (transform, size) {
+            (stream.transform, stream.size, stream.picture) = (transform, size, None);
             let into = self.captured_into(stream.of);
             stream.owner.resize(size, into);
         }
@@ -450,7 +470,8 @@ impl State {
         self.bring_for_reading(device, &picture);
         let Some(renderer) = self.backend.renderer(device) else { return };
         if stream.picture.as_ref().is_none_or(|(on, _)| *on != device) {
-            stream.picture = renderer.offscreen(picture.size).map(|new| (device, new)).inspect_err(complain).ok();
+            let new = renderer.offscreen_turned(picture.size, transform);
+            stream.picture = new.map(|new| (device, new)).inspect_err(complain).ok();
             stream.changes.add(whole);
         }
         let drawn = stream.picture.as_mut().and_then(|(_, target)| {
@@ -465,7 +486,7 @@ impl State {
             .damage
             .iter()
             .map(|part| Rectangle::new((part.loc.x, part.loc.y).into(), (part.size.w, part.size.h).into()));
-        new.for_each(|part| stream.changes.add(part));
+        new.for_each(|part| stream.changes.add(on_panel(transform, part, upright)));
         let changed = stream.changes.new;
         let due = |wanted: &mut Wanted| {
             !wanted.waits || changed.is_some_and(|changed| changed.overlaps(wanted.part.unwrap_or(whole)))

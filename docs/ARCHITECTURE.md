@@ -808,6 +808,7 @@ Only what is in this list. Every frame of an output is logged as scanned out or 
 | Night light, white point | through the output's matrix. Without one, that output goes without them while a game is scanned out | no |
 | A screenshot or a screen cast | copies the game's buffer | no |
 | A game that draws smaller than the screen | scaled by the plane | only if the plane cannot |
+| A display that is turned (`[[display]].transform`) | the plane turns the game, and the pointer goes on its plane as it is seen. A game that draws turned as `wl_output` and `preferred_buffer_transform` say needs no such plane | only if the plane cannot turn it that way |
 | The switcher | small enough for the overlay plane, it goes there as an overlay does | only if the plane is refused or taken |
 | Overview, authentication dialog, lock | the user asked for them, or they must be seen | yes |
 

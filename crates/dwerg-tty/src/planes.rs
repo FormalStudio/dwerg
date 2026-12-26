@@ -545,7 +545,7 @@ impl Planes {
             return Way::Place;
         }
         self.stuck = first.node().map(|node| (node, fit(first, renderer)));
-        let source = first.src().size;
+        let source = first.transform().transform_size(first.src().size);
         if (source.w, source.h) == (f64::from(size.0), f64::from(size.1)) { Way::Buffer } else { Way::Size }
     }
 }

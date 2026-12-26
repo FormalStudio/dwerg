@@ -234,3 +234,34 @@ fn an_output_that_is_gone_takes_its_blurs_with_it() {
     }
     assert_eq!(stage.renderer.counters().objects, warm);
 }
+
+/// By hand, as the protocol says it: mirrored from left to right, and then turned counter clockwise.
+#[test]
+fn a_picture_of_a_turned_display_is_the_pixels_of_its_panel() {
+    // Red is above on the left, green is above on the right and blue is below on the left.
+    let corners = [
+        (Transform::Normal, [[0, 0], [2, 0], [0, 1]]),
+        (Transform::_90, [[0, 2], [0, 0], [1, 2]]),
+        (Transform::_180, [[2, 1], [0, 1], [2, 0]]),
+        (Transform::_270, [[1, 0], [1, 2], [0, 0]]),
+        (Transform::Flipped, [[2, 0], [0, 0], [2, 1]]),
+        (Transform::Flipped90, [[0, 0], [0, 2], [1, 0]]),
+        (Transform::Flipped180, [[0, 1], [2, 1], [0, 0]]),
+        (Transform::Flipped270, [[1, 2], [1, 0], [0, 2]]),
+    ];
+    let mut stage = Stage::new((3, 2), 1., 0xff00_0000);
+    let colors = [0xffff_0000, 0xff00_ff00, 0xff00_00ff];
+    for ((x, y), argb) in [(0., 0.), (2., 0.), (0., 1.)].into_iter().zip(colors) {
+        stage.insert(stage.root, Node::new(at(x, y, 1., 1.), fill(argb)));
+    }
+    for (at, (transform, places)) in corners.into_iter().enumerate() {
+        let mut target = stage.renderer.offscreen_turned((3, 2), transform).unwrap();
+        stage.renderer.draw(&stage.frame(), &mut target).unwrap();
+        let panel: Image = stage.renderer.read(&mut target).unwrap().into();
+        assert_eq!((panel.width, panel.height), if at % 2 == 1 { (2, 3) } else { (3, 2) }, "{transform:?}");
+        for ([x, y], argb) in places.into_iter().zip(colors) {
+            let [_, r, g, b] = u32::to_be_bytes(argb);
+            assert_eq!(panel.at(x, y), [r, g, b, 255], "{transform:?}");
+        }
+    }
+}
