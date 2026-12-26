@@ -16,6 +16,7 @@ pub mod field;
 pub mod glide;
 pub mod label;
 pub mod message;
+pub mod quick;
 mod sight;
 pub mod soft;
 pub mod spring;
