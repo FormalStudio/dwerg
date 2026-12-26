@@ -88,6 +88,14 @@ whether greetd needs a fix, which would first be a patch in our packaging.
 * **From Codex, to draw:** the choice of a user and of a session, which the lock does not have, the message after a desktop that did
   not start, and the greeter without any known user.
 
+## The first build
+
+One known account, several, the choice of a session, a wrong and an expired password, a desktop that did not start, a name typed by hand,
+and power. The accessibility menu has large text, high contrast and reduced motion. The screen keyboard and the screen reader have no row
+until they work (4D). The portrait is the greeter's alone, the lock has none. The way into the desktop is 2U's, one implementation for
+unlock and login; the fade of the prompt, the held frame and who owns the input are the greeter's. Of two wallpapers that change over, the last
+wish counts, unless mixing three costs nothing.
+
 ## Steps
 
 1. **The curtain alone,** in the VM: two bare compositors after each other under greetd with `vt = "none"`. The CRC of each vkms frame says
