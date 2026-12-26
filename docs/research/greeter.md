@@ -63,12 +63,16 @@ PAM service, for the session from the greeter through greetd's `start_session`.
 | the greeter's shell or `--login` | the compositor starts it again, as the lock. A try that was under way is cancelled |
 | the greeter's compositor | `dwerg-session greet` starts it again, 3 per minute free and then once a second |
 | `dwerg-session greet` or greetd | greetd ends with it, and systemd starts greetd after 1 s |
-| greetd 5 times in 30 s | systemd gives up on it. A drop-in with `OnFailure=gdm.service` then starts GDM |
+| greetd 5 times in 30 s | systemd gives up on it, and the unit's `OnFailure=gdm.service` starts GDM |
 | the session before its first frame | its end starts the greeter, which says that the desktop did not start and offers the other sessions |
 | the curtain | black in place of the picture. systemd starts it again |
 
 A session begins by one way only, greetd's `start_session` after PAM's yes. No end of a process is one. GDM stays installed, and
 `systemctl enable --force gdm` is the way back.
+
+**The unit is our own,** `dwerg-greeter.service`, which runs greetd with `/etc/dwerg/greetd.toml`: greetd's own unit and settings can be in
+use for another greeter. Both PAM services are named there by the key `service`, which greetd 0.10.3 reads and its manual does not mention.
+A greetd that is not installed is a failure too, so GDM comes.
 
 **A limit of greetd:** it holds one lock while it waits for a PAM module (`get_question`), so a module that hangs also blocks
 `cancel_session` and the end of the greeter. No fingerprint in this service for that reason, and a VM test with a module that hangs decides
@@ -76,8 +80,8 @@ whether greetd needs a fix, which would first be a patch in our packaging.
 
 ## What I need
 
-* **From 2E:** the package `greetd` as optional, both PAM services, the two users (`sysusers.d`), the curtain's unit, the drop-in, and
-  a yes to these in `packaging/`. In `leader.rs`: the record is read before the compositor starts, and at a logout the
+* **From 2E:** the package `greetd` as optional, both PAM services, the two users (`sysusers.d`), both units with
+  `greetd.toml`, and the curtain's terminal opened by systemd (`TTYPath=`). Agreed, and built after step 1. In `leader.rs`: the record is read before the compositor starts, and at a logout the
   compositor stays until the curtain has its file. `docs/LAB.md`: an image with `greetd` and a second user.
 * **From 2U:** one function that draws the picture at rest from the record, used by greeter, session and logout, and the three moments
   that end on it: prompt accepted, logout, and after boot. B's motion starts from it.
