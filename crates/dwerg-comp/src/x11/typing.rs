@@ -80,10 +80,17 @@ impl Manager {
     }
 }
 
+/// What a key means that types a character. Some have a name from before Unicode too, but xterm reads those of U+27E8 and
+/// U+27E9 as other brackets.
+fn keysym(letter: char) -> u32 {
+    let point = u32::from(letter);
+    if point < 0x100 { Keysym::from_char(letter).raw() } else { 0x100_0000 | point }
+}
+
 impl State {
     /// Types text into an X11 app that has the keyboard.
     pub(crate) fn type_into_x11(&mut self, focus: &WlSurface, text: &str) -> Way {
-        let letters: Vec<_> = text.chars().map(|letter| Keysym::from_char(letter).raw()).collect();
+        let letters: Vec<_> = text.chars().map(keysym).collect();
         self.reads_by_seat();
         if let Err(error) = self.display.flush_clients() {
             tracing::debug!(%error, "Xwayland may not know the keymap yet");

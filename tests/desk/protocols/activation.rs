@@ -904,7 +904,7 @@ fn a_button_of_the_focused_app_opens_the_picker_once_for_each_press() {
     assert!(!picker.opens_with(&two.desk, &tokens[2]), "it is of no press");
     assert!(!picker.opens_with(&two.desk, "made-up"));
     assert!(picker.opens_with(&two.desk, &tokens[0]));
-    assert_eq!(picker.commit("x"), "Committed { way: Value(Pasted) }");
+    assert_eq!(picker.commit("x"), "Committed { way: Value(Typed) }");
     picker.close();
     assert!(!picker.opens_with(&two.desk, &tokens[1]), "the press has had its popup");
     // A token of the next one does it again.
