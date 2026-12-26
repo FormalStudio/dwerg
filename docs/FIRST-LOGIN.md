@@ -5,7 +5,8 @@ From an installed package to a session of Dwerg and back to GNOME. It needs Arch
 
 ## Install it
 
-In GNOME, in the folder with the package:
+The [releases](https://github.com/FormalStudio/dwerg/releases) have a package of each of the last states of main, for `aarch64` and `x86_64`.
+In GNOME, in the folder with the one for your machine:
 
 ```sh
 sudo pacman -U ./dwerg-*.pkg.tar.zst
@@ -35,7 +36,8 @@ end
 
 ## In the session
 
-Super+Enter opens the terminal, and Super the overview, whose dash has the apps that GNOME has there at first.
+Super+Enter opens the terminal, and Super the overview, whose dash has the apps that GNOME has there at first. A click
+starts one. `dwerg-settings`, typed in the terminal, opens the settings of Dwerg.
 
 There is no menu to log out with yet. This does it from the terminal, and closes every app without a question:
 

@@ -644,6 +644,21 @@ def a_first_login(m):
         view.shot("first-terminal")
         m.guest("key", keys="Return")
 
+    def from_the_dash():
+        """In a session of Dwerg, Text Editor, which is the last one before the app grid."""
+        still(m.guest("key", keys="Super")["t"])
+        view.shot("first-dash")
+        # The pointer goes over both displays, of which the left one has 3024 of 4389 pixels.
+        still(m.guest("point", x=1551 / 4389, y=1901 / 1964)["t"], expect=False)
+        m.guest("click")
+        m.until("the dash has started an app", "pgrep -u lab -f [g]nome-text-editor")
+        while not m.middle():
+            time.sleep(.2)
+        still(m.guest("clock")["t"], expect=False)
+        view.shot("first-app")
+        # It keeps the size of its window in GNOME's settings when it is closed.
+        m.user("pkill -KILL -f [g]nome-text-editor")
+
     m.guest.root("rm /usr/local/share/wayland-sessions/dwerg.desktop; busctl call org.freedesktop.Accounts /org/freedesktop/Accounts/User1000 org.freedesktop.Accounts.User SetSession s gnome")
     # The lab keeps its journal in memory, where a user has none. Arch has it on the disk.
     m.guest.root("rm /etc/systemd/journald.conf.d/*; systemctl restart systemd-journald; journalctl --flush")
@@ -665,6 +680,7 @@ def a_first_login(m):
     m.user(say["keys.command"])
     leave_gnome()
     log_in("Dwerg")
+    from_the_dash()
     in_a_terminal(f"{say['report']} >/tmp/report")
     m.until("there is a report", "grep -q ' frames, ' /tmp/report")
     m.user("pkill -x kgx")
@@ -683,7 +699,7 @@ def a_first_login(m):
     log_in("GNOME")
     after = gnome()
     changed = {name for name in after["files"] | before["files"] if after["files"].get(name) != before["files"].get(name)}
-    changed = {name for name in changed - its_own if not name.startswith(("./.config/dwerg/", "./.local/state/dwerg/"))}
+    changed = {name for name in changed - its_own if not name.startswith(("./.config/dwerg/", "./.local/state/dwerg/", "./.local/share/org.gnome.TextEditor/"))}
     assert not changed, changed
     before["files"] = after["files"]
     for what in before:
