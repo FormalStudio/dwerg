@@ -170,6 +170,12 @@ impl State {
     /// Ends the screensavers and switches the displays on. False when there was nothing of that.
     fn light(&mut self) -> bool {
         let rests = !self.idle.savers.is_empty() || !self.idle.dark.is_empty() || self.idle.all_dark.is_some();
+        if !rests {
+            return false;
+        }
+        if self.outputs.ids().into_iter().any(|output| self.is_dark(output) || self.is_black(output)) {
+            self.comes_back();
+        }
         for (_, node, _) in std::mem::take(&mut self.idle.savers) {
             self.scene.remove(node);
             self.redraw_all();
@@ -181,7 +187,7 @@ impl State {
         for output in std::mem::take(&mut self.idle.dark) {
             self.power(output, true);
         }
-        rests
+        true
     }
 
     /// Something that holds the displays or the machine came or went.
@@ -292,6 +298,19 @@ impl State {
         });
     }
 
+    /// Has the machine sleep. The lock comes now, and not when logind says that it is time.
+    pub(crate) fn fall_asleep(&mut self) {
+        self.idle.sent = self.now();
+        self.lock();
+        self.tell_bus(|bus| bus.suspend());
+    }
+
+    /// When that was last, in milliseconds.
+    #[cfg(feature = "test-control")]
+    pub(crate) fn fell_asleep(&self) -> u128 {
+        (self.idle.sent - Time::ZERO).as_millis()
+    }
+
     fn suspend_when_due(&mut self, due: &mut Due) {
         if self.idle.machine.held {
             return;
@@ -316,7 +335,7 @@ impl State {
         };
         if due.is(Some(since), seconds) {
             tracing::info!("nobody was there for {seconds} s, so the machine sleeps");
-            (self.idle.sent, self.idle.battery) = (due.now, None);
+            self.idle.battery = None;
             self.fall_asleep();
             due.is(Some(due.now), seconds);
         }

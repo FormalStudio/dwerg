@@ -48,6 +48,13 @@ command = open("/proc/cmdline", "rb").read().strip() + b" nr_cpus=1\\0"
 if libc.syscall(294, kernel, initramfs, ctypes.c_ulong(len(command)), command, ctypes.c_ulong(0)):
     raise SystemExit(os.strerror(ctypes.get_errno()))
 """
+# The PAM modules of a machine with Touch ID, from Aurora Silicon's packages, which are for Arch Linux ARM too.
+TOUCH_FROM = "https://github.com/aurora-silicon/alarm-aurora/releases/download/testing-20261226.2/"
+TOUCH_PARTS = {
+    "fprintd-aurora-1.94.5-6-aarch64.pkg.tar.xz": ("73cb09c64af7c7391e1149f04f2b4669ff4cd00acbf90c8511dba78ee3aa6864",
+                                                   "usr/lib/security/pam_fprintd.so usr/share/dbus-1/system.d/net.reactivated.Fprint.conf"),
+    "aurora-touchid-rearm-1-10-aarch64.pkg.tar.xz": ("0b05b4a2ea7ae54895f83d333bad9d3ad9b9a39c9be8992b3223cc0a7a673fea", "usr/lib/security/pam_aurora_touchid.so"),
+}
 BUS = "XDG_RUNTIME_DIR=/run/user/1000 DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1000/bus"
 # Each asks a part of the desktop that the next session has to find as it was, and says a word when that answers.
 PARTS = {
@@ -795,34 +802,43 @@ def gnome_has_its_settings_back(m):
     m.wait_for_login_screen()
 
 
-def the_lock_asks_the_pam_of_the_system(m):
-    """The lock that is shipped, with the services that are, and the account of the image. Each round begins with a new lock."""
-    m.log_in("dwerg")
-    pid = m.user("systemctl --user show -P MainPID dwerg.service")
-    session = m.guest.root(f"tr '\\0' '\\n' </proc/{pid}/environ | sed -n s/^XDG_SESSION_ID=//p").strip()
-    hint = f"$(loginctl show-session {session} --value -p LockedHint)"
-    view = lab.Session(m.guest, {}, m.log)
+class Lock:
+    """The lock that is shipped, in a session that has begun."""
 
-    def lock():
-        m.guest.root(f"loginctl lock-session {session}")
-        m.until("it is locked", f"[ {hint} = yes ] && pgrep -f 'dwerg-shell --lock'")
-        view.settle(m.guest("clock")["t"], STILL | {"expect": False})
+    def __init__(self, m):
+        self.m = m
+        pid = m.user("systemctl --user show -P MainPID dwerg.service")
+        self.session = m.guest.root(f"tr '\\0' '\\n' </proc/{pid}/environ | sed -n s/^XDG_SESSION_ID=//p").strip()
+        self.hint = f"$(loginctl show-session {self.session} --value -p LockedHint)"
+        self.view = lab.Session(m.guest, {}, m.log)
 
-    def answer(text):
+    def lock(self):
+        self.m.guest.root(f"loginctl lock-session {self.session}")
+        self.m.until("it is locked", f"[ {self.hint} = yes ] && pgrep -f 'dwerg-shell --lock'")
+        self.view.settle(self.m.guest("clock")["t"], STILL | {"expect": False})
+
+    def answer(self, text):
         """What the user writes, with Enter after it."""
         if text:
-            m.guest("type", text=text, gap=30)
-        m.guest("key", keys="Return")
+            self.m.guest("type", text=text, gap=30)
+        self.m.guest("key", keys="Return")
 
-    def opens(what):
-        m.until(what, f"[ {hint} = no ]")
-        m.until("its process has ended", "! pgrep -f 'dwerg-shell --lock'")
+    def opens(self, what):
+        self.m.until(what, f"[ {self.hint} = no ]")
+        self.m.until("its process has ended", "! pgrep -f 'dwerg-shell --lock'")
 
-    def stays(what):
+    def stays(self, what):
         time.sleep(4)
-        said = m.user(f"echo {hint}").strip()
+        said = self.m.user(f"echo {self.hint}").strip()
         assert said, "the session has ended"
         assert said == "yes", what
+
+
+def the_lock_asks_the_pam_of_the_system(m):
+    """With the services that are shipped, and the account of the image. Each round begins with a new lock."""
+    m.log_in("dwerg")
+    screen = Lock(m)
+    lock, answer, opens, stays, view = screen.lock, screen.answer, screen.opens, screen.stays, screen.view
 
     lock()
     answer(lab.PASSWORD)
@@ -876,6 +892,85 @@ def the_lock_asks_the_pam_of_the_system(m):
         opens("an account without a password needs none")
     finally:
         m.guest.root("mv /etc/shadow.test /etc/shadow")
+    a_logout(m)
+    m.wait_for_login_screen()
+
+
+def a_finger_opens_the_lock_once_a_password_was_right(m):
+    """The PAM modules of a MacBook, with a reader and an enclave that do what this says."""
+    folder, unit = "/run/reader", "mock-fprintd"
+    for name, (checksum, files) in TOUCH_PARTS.items():
+        package = fetched(run.WORK / "touch-id", TOUCH_FROM + name, checksum)
+        subprocess.run([*m.guest.ssh, f"tar -xJ -C / {files}"], input=package, check=True)
+    subprocess.run([*m.guest.ssh, "cat >/root/fprintd.py"], input=(REPO / "dev/vm/fprintd.py").read_bytes(), check=True)
+    m.guest.root(f"mkdir -p {folder}; busctl call org.freedesktop.DBus / org.freedesktop.DBus ReloadConfig")
+
+    def says(result):
+        m.guest.root(f"echo {result} >{folder}/new; mv {folder}/new {folder}/wants")
+
+    def finger(result):
+        m.guest.root(f"echo {result} >{folder}/new; mv {folder}/new {folder}/finger")
+
+    def happened(*what):
+        """All that did since the last time, in this order."""
+        m.until(f"the reader has {what}", f"[ $(wc -l <{folder}/log) -ge {len(what)} ]")
+        log = m.guest.root(f"cat {folder}/log; : >{folder}/log").splitlines()
+        assert log == list(what), log
+
+    says("verify-password-required-after-boot")
+    m.guest.root(f"systemd-run --quiet --unit={unit} python3 /root/fprintd.py {folder} {lab.PASSWORD}")
+    try:
+        happened("ready")
+        m.log_in("dwerg")
+        screen = Lock(m)
+
+        screen.lock()
+        m.guest("type", text="a")
+        happened("verify-password-required-after-boot")
+        screen.view.settle(m.guest("clock")["t"], STILL | {"expect": False})
+        screen.view.shot("lock-after-boot")
+        screen.answer("wrong")
+        screen.stays("a wrong password opened it")
+        happened()
+        screen.answer(lab.PASSWORD)
+        screen.opens("the password opens it")
+        happened("armed")
+
+        screen.lock()
+        happened("reads")
+        finger("verify-match")
+        screen.opens("a finger opens it")
+        happened("verify-match")
+
+        screen.lock()
+        happened("reads")
+        says("verify-lockout")
+        finger("verify-no-match")
+        happened("verify-no-match", "verify-lockout")
+        screen.stays("a wrong finger opened it")
+        m.guest("key", keys="a")
+        screen.view.settle(m.guest("clock")["t"], STILL | {"expect": False})
+        screen.view.shot("lock-out-of-fingers")
+        m.guest("key", keys="Backspace")
+        screen.answer(lab.PASSWORD)
+        screen.opens("the password opens it when the reader takes no finger")
+        happened("armed")
+
+        # The reader is in the power button.
+        lit = "cat /sys/class/drm/card*-*/dpms | grep -qx On"
+        m.user("mkdir -p ~/.config/dwerg; echo 'power.screen-off = 10' >~/.config/dwerg/settings.toml")
+        m.until("the displays are off, and it is locked", f"[ {screen.hint} = yes ] && ! {lit}", 60)
+        happened("reads")
+        finger("verify-match")
+        screen.opens("a finger opens it in the dark")
+        assert m.user(f"{lit} && echo yes") == "yes", "nothing is seen of the session"
+        m.guest("key", keys="Power")
+        time.sleep(3)
+        assert m.user(f"echo {screen.hint}") == "no", "the press that goes with the finger locked it again"
+    finally:
+        m.user("rm -f ~/.config/dwerg/settings.toml")
+        parts = " ".join(files for _, files in TOUCH_PARTS.values())
+        m.guest.root(f"systemctl stop {unit}; cd / && rm -rf {folder} /run/aurora-touchid-rearm.sock {parts}")
     a_logout(m)
     m.wait_for_login_screen()
 
@@ -936,6 +1031,7 @@ TESTS = [dwerg_starts, without_a_display_it_waits, it_goes_before_other_programs
          a_report_ends_no_session_that_starts, every_end_leaves_nothing, a_state_folder_of_the_users_own,
          gnome_gets_its_settings_back_after_a_power_cut, gnome_starts_afterwards, gnome_has_its_settings_back, what_the_user_started_stays,
          x11_apps_have_a_display, what_cannot_be_read_keeps_nobody_in, the_lock_asks_the_pam_of_the_system,
+         a_finger_opens_the_lock_once_a_password_was_right,
          polkit_asks_who_the_user_is]
 # After these there is none.
 OF_THE_PACKAGE = [removing_the_package_gives_gnome_its_settings_back]
@@ -975,21 +1071,27 @@ def main():
             in_guest(guest, None, args.package, args.large_pages, WITHOUT_IT)
 
 
+def fetched(folder, source, checksum):
+    """A file from elsewhere, which stays in the folder."""
+    file = folder / Path(source).name
+    if not file.exists():
+        folder.mkdir(parents=True, exist_ok=True)
+        new = file.with_suffix(".new")
+        subprocess.run(["curl", "-sfL", "--retry", "3", "-o", new, source], check=True)
+        new.rename(file)
+    if hashlib.sha256(file.read_bytes()).hexdigest() != checksum:
+        raise SystemExit(f"{file} is not what it was")
+    return file.read_bytes()
+
+
 def large_pages(guest):
     """Goes on in a kernel whose pages are as large as on Apple's machines, with the same disk."""
     folder = run.WORK / "16k"
-    folder.mkdir(parents=True, exist_ok=True)
     guest.root("mkdir -p /root/kernel")
     for part, checksum in LARGE_PARTS.items():
-        file = folder / Path(part).name
-        if not file.exists():
-            new = file.with_suffix(".new")
-            subprocess.run(["curl", "-sfL", "--retry", "3", "-o", new, LARGE_FROM + part.replace("+", "%2B")], check=True)
-            new.rename(file)
-        if hashlib.sha256(file.read_bytes()).hexdigest() != checksum:
-            raise SystemExit(f"{file} is not what it was")
+        package = fetched(folder, LARGE_FROM + part.replace("+", "%2B"), checksum)
         subprocess.run([*guest.ssh, "cd /root/kernel && cat >part.deb && ar x part.deb && tar -xf data.tar.* && rm part.deb data.tar.*"],
-                       input=file.read_bytes(), check=True)
+                       input=package, check=True)
     prepared = subprocess.run([*guest.ssh, f"""exec 2>&1; set -e; cd /root/kernel
 cp -r usr/lib/modules/{LARGE} /usr/lib/modules/; mv usr/lib/modules/{LARGE}/vmlinuz .; depmod {LARGE}
 mkinitcpio -k {LARGE} -g /root/kernel/initramfs | grep -i error || true

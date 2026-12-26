@@ -6,6 +6,7 @@
 //! lock. The one for the password begins when somebody wants to write one, and the reader waits for a finger all the time.
 
 mod pam;
+mod reader;
 mod secret;
 mod talk;
 mod view;
@@ -29,6 +30,7 @@ pub(crate) use self::{
     secret::Secret,
 };
 use self::{
+    reader::Reading,
     talk::Talk,
     view::Screen,
     wire::{Order, Said},
@@ -42,8 +44,8 @@ use crate::{
 /// The time comes back after so long without a key, and what was written is gone.
 const LEFT_ALONE: Duration = Duration::from_secs(120);
 /// How long PAM can look at an answer before Escape ends it. Sooner, that would be the way around the wait after a wrong one,
-/// and around what counts the tries.
-const HANGS: Duration = Duration::from_secs(10);
+/// and around what counts the tries. `pam_aurora_touchid` can take 10 s after a right one.
+const HANGS: Duration = Duration::from_secs(11);
 /// How much longer than PAM's own wait it is waited for.
 const LATE: Duration = Duration::from_secs(1);
 /// A wait of up to this long is over before anybody has read of it.
@@ -69,15 +71,6 @@ enum Stage {
     Looks,
 }
 
-/// Something to know under the entry.
-#[derive(Clone, Debug, Default)]
-struct Notes {
-    /// Of the password.
-    password: Option<SharedString>,
-    /// Of the reader.
-    finger: Option<SharedString>,
-}
-
 /// The lock, which the screens of all displays show.
 struct Lock {
     format: ClockFormat,
@@ -97,7 +90,8 @@ struct Lock {
     entered: bool,
     /// PAM has said itself what is wrong.
     warned: bool,
-    notes: Notes,
+    /// Something to know of the password.
+    note: Option<SharedString>,
     password: Option<Talk>,
     /// Until when PAM may look at the answer it has.
     looks_until: Instant,
@@ -108,8 +102,7 @@ struct Lock {
     /// Until when the user is told to wait, and what counts that down.
     told: Option<(Instant, Task<()>)>,
     finger: Option<Talk>,
-    /// A finger was wrong since the reader began to wait.
-    missed: bool,
+    reading: Reading,
     /// The reader is to wait for a finger once no try has to wait.
     due: bool,
     /// The compositor's end of it, once there is a surface.
@@ -137,14 +130,14 @@ pub fn start(settings: &Settings, cx: &mut App) {
         stage: Stage::Rest,
         entered: false,
         warned: false,
-        notes: Notes::default(),
+        note: None,
         password: None,
         looks_until: Instant::now(),
         left: None,
         waits: None,
         told: None,
         finger: None,
-        missed: false,
+        reading: Reading::default(),
         due: true,
         way: None,
         over: None,
@@ -295,7 +288,7 @@ impl Lock {
             Stage::Rest | Stage::Asks { .. } => {}
         }
         (self.prompt, self.entered, self.alone) = (false, false, None);
-        self.notes.password = None;
+        self.note = None;
         cx.notify();
     }
 
@@ -460,7 +453,7 @@ impl Lock {
             .detach();
             self.password = Some(talk);
         }
-        (self.stage, self.warned, self.notes.password) = (Stage::Begins, false, None);
+        (self.stage, self.warned, self.note) = (Stage::Begins, false, None);
         self.send(&Order::Begin, cx);
     }
 
@@ -486,7 +479,7 @@ impl Lock {
         }
         (self.stage, self.entered) = (Stage::Rest, false);
         if !self.warned {
-            self.notes.password = Some(why);
+            self.note = Some(why);
         }
         cx.notify();
     }
@@ -527,12 +520,12 @@ impl Lock {
                 }
             }
             Said::Tells(text) => {
-                self.notes.password = Some(text.into());
+                self.note = Some(text.into());
                 // What comes after the answer is about it.
                 self.warned |= self.stage == Stage::Looks;
             }
             Said::Warns(text) => {
-                self.notes.password = Some(text.into());
+                self.note = Some(text.into());
                 self.warned = true;
             }
             Said::Waits(time) => self.pam_waits(time, cx),
@@ -550,32 +543,24 @@ impl Lock {
     /// The machine has slept. A reader hears nothing of that, and its process may wait for ever for one that lost its power.
     /// A sleep is no way to more tries: what was wrong before it counts, and has the next one wait as any other.
     fn read_finger_anew(&mut self, cx: &mut Context<Self>) {
-        self.finger = None;
         self.due = true;
-        self.count_missed();
+        self.finger_breaks_off(cx);
         self.go_on(cx);
-    }
-
-    /// Wrong fingers count as one try, however the conversation ends that they were in.
-    fn count_missed(&mut self) {
-        if std::mem::take(&mut self.missed) {
-            self.was_wrong();
-        }
     }
 
     /// Has the reader wait for a finger. It gets no more than the one conversation, which has as many tries as its service
     /// allows.
     fn read_finger(&mut self, again: bool, cx: &mut Context<Self>) {
-        (self.finger, self.missed) = (None, false);
+        (self.finger, self.reading) = (None, Reading::default());
         let talk = Talk::start(Proof::Fingerprint).and_then(|talk| talk.send(&Order::Begin).map(|()| talk));
         let talk = match talk {
             Ok(talk) => talk,
             Err(error) => return tracing::error!("no process for a fingerprint: {error}"),
         };
         let listener = talk.listen();
-        self.finger = Some(talk);
+        (self.finger, self.reading) = (Some(talk), Reading::begins());
         cx.spawn(async move |lock, cx| {
-            let mut said = Vec::new();
+            let mut silent = true;
             loop {
                 let next = listener.next().await;
                 let is_current = |lock: &mut Self, _: &mut Context<Self>| {
@@ -586,23 +571,25 @@ impl Lock {
                 }
                 let Ok(next) = next else {
                     tracing::error!("the process for a fingerprint ended");
-                    return drop(lock.update(cx, |lock, cx| lock.finger_ended(None, cx)));
+                    return drop(lock.update(cx, Self::finger_breaks_off));
                 };
                 if let Said::Unavailable(why) = &next {
                     tracing::info!("no fingerprint: {why}");
-                    if again && said.is_empty() {
+                    if again && silent {
                         cx.background_executor().timer(READER).await;
-                        lock.update(cx, |lock, cx| lock.read_finger(false, cx)).ok();
-                    } else {
-                        lock.update(cx, |lock, cx| lock.finger_ended(None, cx)).ok();
+                        // A sleep has begun another one by now, where a finger can have been wrong.
+                        return drop(lock.update(cx, |lock, cx| {
+                            if is_current(lock, cx) {
+                                lock.read_finger(false, cx);
+                            }
+                        }));
                     }
-                    return;
                 }
                 let goes_on = lock.update(cx, |lock, cx| lock.finger_said(&next, cx));
                 if !goes_on.unwrap_or(false) {
                     return;
                 }
-                said.push(next);
+                silent = false;
             }
         })
         .detach();
@@ -610,31 +597,27 @@ impl Lock {
 
     /// False when that was the last of it.
     fn finger_said(&mut self, said: &Said, cx: &mut Context<Self>) -> bool {
+        self.reading.hears(said);
+        cx.notify();
         match said {
-            Said::Tells(text) | Said::Warns(text) => {
-                self.missed |= matches!(said, Said::Warns(_));
-                self.notes.finger = Some(text.clone().into());
-                cx.notify();
-                true
-            }
-            Said::Right => {
-                self.unlock(cx);
-                false
-            }
-            Said::Waits(_) => true,
-            // A reader has no questions.
-            Said::Asks { .. } | Said::Wrong | Said::Unavailable(_) => {
-                self.missed = true;
-                self.finger_ended(Some(words::FINGER_WRONG.into()), cx);
-                false
-            }
+            Said::Tells(_) | Said::Warns(_) | Said::Waits(_) => return true,
+            Said::Right => self.unlock(cx),
+            Said::Asks { .. } | Said::Wrong | Said::Unavailable(_) => self.finger_ended(cx),
         }
+        false
     }
 
-    fn finger_ended(&mut self, why: Option<SharedString>, cx: &mut Context<Self>) {
+    fn finger_breaks_off(&mut self, cx: &mut Context<Self>) {
+        self.reading.breaks_off();
+        self.finger_ended(cx);
+    }
+
+    /// Wrong fingers count as one try, however the conversation ends that they were in.
+    fn finger_ended(&mut self, cx: &mut Context<Self>) {
         self.finger = None;
-        self.count_missed();
-        self.notes.finger = why;
+        if self.reading.take_missed() {
+            self.was_wrong();
+        }
         cx.notify();
     }
 

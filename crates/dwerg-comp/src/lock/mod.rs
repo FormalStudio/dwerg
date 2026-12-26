@@ -51,8 +51,8 @@ pub struct Lock {
     papers: BTreeMap<OutputId, NodeId>,
     /// The lock came with a motion, and so do its surfaces, from this moment on.
     comes: Option<Time>,
-    /// When the machine slept last.
-    woke: Option<Time>,
+    /// When somebody came back last: the machine woke, a dark display was lit, or the lock ended.
+    back: Option<Time>,
 }
 
 /// How far the lock has come to be seen.
@@ -356,6 +356,8 @@ impl Dispatch2<DwergLockV1, State> for LockObject {
                     });
                     return;
                 }
+                // A finger does it with no key, and on displays that are off.
+                state.touched();
                 state.still_types();
                 state.enter_session();
                 state.end_lock();

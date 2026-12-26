@@ -52,19 +52,20 @@ fn install() {
     );
     let waits = away + &waits;
     // Every service asks it first, so where it finds one nobody comes in in any test.
-    let module = Path::new("/tmp").join(format!("dwerg-socket-{}.so", std::process::id()));
-    let mut compiler = process::Command::new("cc");
-    compiler.args(["-shared", "-fPIC", "-o"]).arg(&module).arg(root().join("tests/desk/lock/socket.c"));
-    assert!(compiler.status().unwrap().success());
-    let service = |options: &str, proof: &str, waits: &str| {
-        let asks = format!("auth [success=done default=ignore] pam_exec.so quiet stdout {options}");
-        // The account is one that may not log in any more, and its user is still let in again.
-        let first = format!("auth requisite {}", module.display());
-        format!("{first}\n{asks} {proves} {proof}\n{waits}auth required pam_deny.so\naccount required pam_deny.so\n")
-    };
-    for (name, text) in
-        [("dwerg", service("expose_authtok", "password", &waits)), ("dwerg-fingerprint", service("", "finger", ""))]
-    {
+    let [module, reader] = ["socket", "reader"].map(|name| {
+        let module = Path::new("/tmp").join(format!("dwerg-{name}-{}.so", std::process::id()));
+        let mut compiler = process::Command::new("cc");
+        compiler.args(["-shared", "-fPIC", "-o"]).arg(&module).arg(root().join(format!("tests/desk/lock/{name}.c")));
+        assert!(compiler.status().unwrap().success());
+        module
+    });
+    let first = format!("auth requisite {}", module.display());
+    // The account is one that may not log in any more, and its user is still let in again.
+    let last = "account required pam_deny.so\n";
+    let asks = format!("auth [success=done default=ignore] pam_exec.so quiet stdout expose_authtok {proves} password");
+    let password = format!("{first}\n{asks}\n{waits}auth required pam_deny.so\n{last}");
+    let finger = format!("{first}\nauth required {}\n{last}", reader.display());
+    for (name, text) in [("dwerg", password), ("dwerg-fingerprint", finger)] {
         let file = Path::new("/etc/pam.d").join(name);
         // Other tests read it at the same time.
         let new = file.with_extension(std::process::id().to_string());
@@ -461,6 +462,45 @@ fn a_finger_opens_it_and_a_wrong_one_does_not() {
     assert!(!lock.is_open());
     lock.write("right");
     tap(&lock.desk, ENTER);
+    lock.opens();
+}
+
+/// After a boot and after too many wrong fingers a reader takes none before a password was right.
+#[test]
+fn why_a_reader_wants_the_password_stays_there_and_is_no_try() {
+    let lock = Lock::start();
+    lock.waits_for_finger();
+    lock.finger("after-boot");
+    lock.desk.control(&Command::Sleeps(true));
+    lock.desk.control(&Command::Sleeps(false));
+    lock.desk.until("another one begins", |_| lock.readers().len() == 2);
+    lock.write("wrong");
+    let wants = prompt(&lock.rest());
+    let first = prompt(&lock.answer());
+    lock.write("wrong");
+    lock.answer();
+    lock.write("wrong");
+    lock.answered();
+    // The countdown of a wait is gone again by the time that nothing changes any more.
+    let begin = Instant::now();
+    while begin.elapsed() < Duration::from_secs(2) {
+        assert!(prompt(&lock.desk.capture(1)) == first, "nobody has to wait after three");
+    }
+    golden!("lock", "wants-password", wants);
+    lock.write("right");
+    tap(&lock.desk, ENTER);
+    lock.opens();
+}
+
+#[test]
+fn a_finger_that_is_wrong_is_told_while_the_reader_waits_for_the_next() {
+    let lock = Lock::start();
+    lock.waits_for_finger();
+    lock.finger("no-match");
+    lock.write("a");
+    lock.desk.until("it asks for another one", |_| !Path::new(&format!("/tmp/dwerg-finger-{}", lock.pid)).exists());
+    golden!("lock", "no-match", prompt(&lock.rest()));
+    lock.finger("right");
     lock.opens();
 }
 

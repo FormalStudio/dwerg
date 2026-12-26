@@ -219,6 +219,7 @@ impl State {
     /// The session is there again. Without a try under way it was a finger that did it.
     pub(super) fn still_types(&mut self) {
         if self.lock.process.tries.is_none() {
+            self.comes_back();
             self.still_writes();
         }
     }
