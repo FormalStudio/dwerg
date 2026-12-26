@@ -239,7 +239,13 @@ impl State {
             None => self.lock_paper(output, Some(focus)),
         };
         let layer = self.desktop.layer(output, if over.is_some() { Layer::Lock } else { Layer::Background });
-        let Some((layer, paper)) = layer.zip(paper) else { return Vec::new() };
+        let Some((layer, mut paper)) = layer.zip(paper) else { return Vec::new() };
+        // How dark the plain colour is depends on what the passage began with.
+        let before =
+            behind.and_then(|node| self.scene.node(node)).filter(|_| matches!(paper.content, Content::Color(_)));
+        if let Some(before) = before {
+            paper.shade = before.shade.clone();
+        }
         let mut papers = Vec::new();
         for paper in self.coming_paper(output, paper) {
             let Some(node) = self.scene.insert(layer, paper) else { continue };

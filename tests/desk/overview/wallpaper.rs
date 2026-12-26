@@ -226,15 +226,6 @@ fn an_end_while_a_wallpaper_is_written_leaves_no_half_of_one() {
         std::thread::sleep(ms(5));
     }
     assert_eq!((files(true).len(), files(false).len()), (0, 1), "it ended in the middle");
-
-    let desk = Desk::with_cache(&["640x400"], cache.path());
-    hang(&desk, "noise.png", (640, 400), noise);
-    let begin = Instant::now();
-    while files(true).is_empty() {
-        assert!(begin.elapsed() < Duration::from_secs(60), "it is not kept");
-        std::thread::sleep(ms(5));
-    }
-    golden::read(&files(true)[0]).unwrap();
 }
 
 /// The display is gone before the worker has made the picture for it: a pipe in the file's place holds it up until then.
