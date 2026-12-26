@@ -186,6 +186,16 @@ impl drm::control::Device for Device {}
 impl Device {
     /// The colour at the middle of the upper edge of what a pipe shows now, a few pixels down, and the one at its middle.
     pub fn shown(&self, pipe: usize) -> Option<[u32; 2]> {
+        self.look(pipe, |(width, height), pixel| [pixel(width / 2, 5), pixel(width / 2, height / 2)])
+    }
+
+    /// The colours of one row of what a pipe shows now.
+    pub fn row(&self, pipe: usize, y: u32) -> Option<Vec<u32>> {
+        self.look(pipe, |(width, _), pixel| (0..width).map(|x| pixel(x, y)).collect())
+    }
+
+    /// Looks at what a pipe shows now, by its size and the colour of each pixel.
+    fn look<T>(&self, pipe: usize, look: impl FnOnce((u32, u32), &dyn Fn(u32, u32) -> u32) -> T) -> Option<T> {
         self.set_client_capability(drm::ClientCapability::UniversalPlanes, true).unwrap();
         let crtc = self.resource_handles().unwrap().crtcs()[pipe];
         let planes = self.plane_handles().unwrap().into_iter().filter_map(|plane| self.get_plane(plane).ok());
@@ -199,10 +209,13 @@ impl Device {
         // SAFETY: the mapping is new and as long as the picture, and is only read until it is unmapped.
         unsafe {
             let at = mmap(null_mut(), length, ProtFlags::READ, MapFlags::SHARED, &memory, 0).unwrap();
-            let pixel = |x: u32, y: u32| at.byte_add((y * row + x * 4) as usize).cast::<u32>().read_volatile();
-            let colors = [pixel(width / 2, 5), pixel(width / 2, height / 2)].map(|color| color & 0xff_ffff);
+            let pixel = |x: u32, y: u32| {
+                assert!(x < width && y < height);
+                at.byte_add((y * row + x * 4) as usize).cast::<u32>().read_volatile() & 0xff_ffff
+            };
+            let seen = look((width, height), &pixel);
             munmap(at, length).unwrap();
-            Some(colors)
+            Some(seen)
         }
     }
 

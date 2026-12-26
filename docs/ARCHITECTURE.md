@@ -769,6 +769,12 @@ fences. Without the wait, 60 of 60 frames showed old content.
 | NVIDIA to Intel, a game above all | Vulkan, into a `LINEAR` buffer of the Intel. GLES cannot do it. On the copy queue, which a game was seen to leave free in the other direction | 1.5 ms, 0.06 on the thread | read back |
 | Either, read back | on the upload thread, for that surface alone | 4.4 to 5.9 ms, most of it on that thread | the surface keeps its last picture |
 
+* **What is read back:** the first picture whole and on the main thread, so that no frame waits for a thread that has nothing of this window yet. Then only the damage, and the commit is held until it is there. A format that a GPU refused goes this way without another
+  try until the window has buffers of another one. The first three rows are not built yet, so today every such window is read back.
+* **A GPU that hangs in a copy, or goes in the middle of one,** holds a window for 1 s at most. Then that commit counts, another thread goes on with the orders that waited, and the hung GPU gets no more of them. Its display keeps the last picture until the thread is back
+  or the GPU is closed. Windows on the other displays go on.
+  * *How many threads:* one is left behind for each GPU at most, since nothing goes to a GPU that has one, and one more for all the files of clients that do not answer. A GPU that hangs again and again has its one thread each time, never two. One that was closed and opened again is a new one.
+  * *Who frees the pictures:* the thread that hangs has only the copy it is at: one texture, one pixel buffer and the client's buffer. It frees them when it is back, or they go with the process. All others are freed by the main thread, as the contexts of a GPU share one list of what is to be freed.
 * **A buffer is labelled with the GPU that made it,** by the feedback its client was given and the device it names. Smithay scans out only what carries the display's own GPU, and a label of the main one on everything keeps a game off the plane.
 * **Which pitches are right is tried, not assumed.** NVIDIA read Intel buffers of 300, 37 and 1201 pixels wide wrongly and reported no error. When a second GPU opens, a test pattern goes through each way, and the result decides per pitch.
 * **A fullscreen game on the Intel's screen** is copied into a buffer the Intel's plane takes, and that is scanned out. So nothing is composited there either. This path has not been run.
@@ -1217,7 +1223,7 @@ The compositor has the power button from logind (`handle-power-key`), so `power.
 | Two GPUs | The rules and the life cycle in a VM with two virtual GPUs and a screen on each, `dev/lab/lab run two-gpus`. Its times mean nothing | `dev/lab` |
 | Two GPUs, for real | `dev/lab/lab run --real` on the g815, as a test account while the owner's session is locked ([LAB.md](LAB.md)): scanout or copy, missed frames, memory, power. `spikes/two-gpus/run-as-slot.sh` after each driver update | the g815 |
 | Displays that come and go | Random rows of events on a virtual clock; films of both displays from `Desk`; random changes of `vkms` connectors through configfs in the VM, which have no EDID and never disturb a staying display; a list by hand on the MacBook | `dwerg-layout`, `tests/desk`, `dev/vm`, `dev/lab` |
-| Display paths | A VM with two `vkms` outputs and recorded libinput traces through `uinput`. `vkms` lists no mode above 61 Hz, so the test sets a mode of its own at 144 Hz | `dev/vm` |
+| Display paths | A VM with two `vkms` outputs and recorded libinput traces through `uinput`. `vkms` lists no mode above 61 Hz, so the test sets a mode of its own at 144 Hz. In the lab's VM, `dev/vm/run`, and for each merge on GitHub's runners themselves, `dev/vm/runner`: their kernel has `vkms`, and the files of the container are the root directory. That script names the few tests that only the VM can run | `dev/vm` |
 | Hardware only | VRR (`vkms` has none), the overlay plane for the cursor, scanout, the colour matrix. Listed in `dwerg-session report` as seen or not seen | the owner's sessions, and `--real` on the g815 |
 | Speed and memory | The budgets above, in each of the runs above | `budgets/` |
 

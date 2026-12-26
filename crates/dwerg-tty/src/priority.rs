@@ -29,7 +29,7 @@ use smithay::reexports::calloop::{
     EventIterator, EventSource, LoopHandle, Poll, PostAction, Readiness, Token, TokenFactory,
     ping::{Ping, make_ping},
 };
-use zbus::{Connection, proxy};
+use zbus::{Connection, proxy, proxy::CacheProperties};
 
 /// Below everything else that is realtime: the driver's thread that stamps the flips, and the sound.
 const PRIORITY: u32 = 1;
@@ -382,7 +382,8 @@ fn is_ordinary(thread: libc::pid_t) -> bool {
 /// Has rtkit give a thread of this process a priority.
 async fn ask(thread: libc::pid_t, priority: u32) -> Answer {
     let bus = Connection::system().await?;
-    let rtkit = RealtimeKitProxy::new(&bus).await?;
+    // To fill a cache zbus asks for all properties at once, which the rtkit of Debian and Ubuntu does not know.
+    let rtkit = RealtimeKitProxy::builder(&bus).cache_properties(CacheProperties::No).build().await?;
     limit(rtkit.longest().await?.try_into()?)?;
     Ok(rtkit.make_thread_realtime(thread.try_into()?, priority).await?)
 }

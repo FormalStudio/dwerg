@@ -125,7 +125,9 @@ fn the_main_thread_asks_the_driver_nothing_while_a_mode_is_set() {
         let within = commits.iter().filter(|it| it.thread == main && (from..to).contains(&it.at));
         within.filter(|it| it.flags & (Commit::TEST | Commit::MODE) != 0).count()
     };
-    let sets = |it: &&Commit| it.thread != main && it.flags & Commit::MODE != 0 && it.flags & Commit::TEST == 0;
+    // One that lights a display. That which puts it out is not slow here, and a frame may be tried just before it.
+    let lights = Commit::MODE | Commit::EVENT;
+    let sets = |it: &&Commit| it.thread != main && it.flags & (lights | Commit::TEST) == lights;
     let set: Vec<_> = commits.iter().filter(sets).map(|it| it.at).collect();
     assert!(set.len() >= 2, "{} commits, and none sets a mode", commits.len());
     for at in set {
