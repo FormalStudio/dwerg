@@ -172,6 +172,14 @@ impl Action {
         table::ROWS.iter().find(|row| row.name == name).map(|row| row.action)
     }
 
+    /// The heading that it is under in a list of all.
+    pub fn section(self) -> &'static str {
+        let begins = |name: &str| table::ROWS.iter().position(|row| row.name == name);
+        let at = table::ROWS.iter().position(|row| row.action == self);
+        let sections = table::SECTIONS.iter().rev();
+        sections.clone().find(|(first, _)| begins(first) <= at).map_or("", |(_, title)| title)
+    }
+
     /// On which workspaces its keys count.
     pub fn scope(self) -> Scope {
         self.row().map_or(Scope::Any, |row| row.scope)

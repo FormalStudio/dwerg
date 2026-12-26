@@ -683,3 +683,28 @@ fn fractional_dialog_keeps_its_size() {
         asked.stage.sized(&[(dwerg_test::Role::Dialog, "authentication")]);
     }
 }
+
+/// With two at once one of them would not have the keyboard, and the time of the other would run where nobody sees it.
+#[test]
+fn the_question_before_the_end_of_the_session_makes_room_and_comes_back() {
+    let asked = Asked::start("dark", "800x600");
+    let comes_to = |ends: bool, auth: bool| {
+        asked.stage.rest(|report| is_open(report, "end-session") == ends && is_open(report, "authentication") == auth);
+    };
+    asked.stage.desk.control(&control::Command::Toggle { name: "power-off".into() });
+    comes_to(true, false);
+    let _answer = asked.ask("1");
+    comes_to(false, true);
+    asked.withdraw("1");
+    comes_to(true, false);
+    // The other way round it waits for its turn. Right after the password no key gets to anybody.
+    asked.stage.settle();
+    asked.stage.key(ESCAPE);
+    comes_to(false, false);
+    let _answer = asked.ask("2");
+    comes_to(false, true);
+    asked.stage.desk.control(&control::Command::Toggle { name: "power-off".into() });
+    comes_to(false, true);
+    asked.withdraw("2");
+    comes_to(true, false);
+}

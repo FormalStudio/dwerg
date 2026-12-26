@@ -16,6 +16,7 @@ pub mod clock;
 pub mod drives;
 pub mod fingerprint;
 mod keyring;
+pub mod machine;
 pub mod media;
 pub mod notices;
 pub mod privacy;

@@ -43,6 +43,7 @@ mod dash;
 mod displays;
 mod drag;
 mod emoji;
+mod ends;
 #[allow(dead_code, reason = "the app's own tests use the rest")]
 #[path = "../../apps/dwerg-settings/tests/fprintd/mod.rs"]
 mod fprintd;
@@ -62,6 +63,7 @@ mod overview;
 mod panel;
 mod previews;
 mod protocols;
+mod quick;
 mod results;
 mod roles;
 mod search;

@@ -10,6 +10,7 @@ mod compose;
 mod emoji;
 mod look;
 mod share;
+mod tabs;
 mod x11;
 
 use std::{

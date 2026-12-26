@@ -14,6 +14,7 @@ mod prefs;
 mod reader;
 mod ridges;
 mod row;
+mod shortcuts;
 mod window;
 mod words;
 mod writer;
@@ -28,6 +29,7 @@ use nd::prelude::*;
 pub use outputs::{Mode, Output, Showing};
 pub use pages::{PAGES, Place, homes, place};
 pub use reader::{End, Hint, Reader, Step};
+pub use shortcuts::{EditCommand, TakeAway};
 pub use window::{Choose, Find, Leave, Put, Shown, UseDefault, UseDisplayDefault, View};
 pub use writer::Asked;
 

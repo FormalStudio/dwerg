@@ -1,11 +1,13 @@
 //! The real shell at a time that stands still, for pictures: `stage <settings file> <the clock's text> <status
 //! icon>...`. Without a text the clock goes. `speakers=40`, `headphones=40` and `microphone=40` are devices of that
 //! volume, with a minus muted, `light=<folder>` is where the light of the built-in display is, and with `osd=60` what a
-//! key has done is shown for so many seconds. `players=goes` follows the players of the session, and with `players=still`
+//! key has done is shown for so many seconds. `ends=5` is after how many the question before the end of the session goes on
+//! by itself, or never with `ends=still`. `players=goes` follows the players of the session, and with `players=still`
 //! the time of what they play stands still too, and the bars of the sound with it, at `bars=0,0.5,1,1,0.5,0`.
 //! `cider=10767` is where Cider listens. With `tray=goes` the bar has the icons of the apps on the session's bus. With
 //! `sound=goes` the devices are PipeWire's, and with `location=goes` GeoClue on the system's bus is asked, and UDisks with
-//! `drives=goes`. `displays=<folder>` is where the kernel lists them. With `focus-bar` among the icons the bar has the
+//! `drives=goes`. `displays=<folder>` is where the kernel lists them. With `machine=<file>` it follows the services of the
+//! system bus, and that file is where the switches of its radios are. With `focus-bar` among the icons the bar has the
 //! keyboard, and with `focus-dash` the dash once the overview is open. It has been up for a day, as a shell of a test is
 //! not and that of a user is. With `STAGE_POLKIT_HELPER` and `STAGE_SYSTEM_BUS` polkit asks through it, and with
 //! `STAGE_SESSION_BUS` it takes notifications from there. `STAGE_NOW` is the time for everything but the clock's text,
@@ -24,12 +26,14 @@ use std::{
 use dwerg_services::{
     agents::polkit::Places,
     audio::{AudioState, Command, Defaults, Event, Node, Visual},
+    machine as services,
     media::{Channels, film::Film, spectrum::BANDS},
 };
 use dwerg_settings::{Origin, Settings};
 use dwerg_shell::{
     Shell, dialogs,
     light::Light,
+    machine::Machine,
     model::{Desktop, Overview},
     notifications::{Notifications, Times},
     now_playing::NowPlaying,
@@ -38,7 +42,7 @@ use dwerg_shell::{
     privacy::Privacy,
     sound::Sound,
 };
-use dwerg_ui::gpui::{App, AppContext, Entity, SharedString};
+use dwerg_ui::gpui::{App, AppContext, Entity, SharedString, Task};
 use nd_adwaita::Glyph;
 use nd_gpui::gpui_platform;
 use nd_icons::Icon;
@@ -85,14 +89,15 @@ fn sound(devices: Vec<Node>, cx: &mut App) -> Entity<Sound> {
     sound
 }
 
-/// A light that takes a moment to change, as the real one does.
+/// A light that takes a moment to change, as the real one does. With a file `refuses` beside it that is not allowed.
 fn light(folder: PathBuf) -> Light {
     let to_file = folder.clone();
     Light::new(folder, move |light, to| {
-        let file = to_file.join(light.name()).join("brightness");
+        let folder = to_file.join(light.name());
         Box::pin(async move {
             async_io::Timer::after(Duration::from_millis(20)).await;
-            Ok(std::fs::write(file, to.to_string())?)
+            anyhow::ensure!(!folder.join("refuses").exists(), "it is not allowed");
+            Ok(std::fs::write(folder.join("brightness"), to.to_string())?)
         })
     })
 }
@@ -136,11 +141,12 @@ fn main() {
     let (asks, icons): (Vec<&str>, _) = names.into_iter().partition(|name| name.starts_with("focus-"));
     let (mut devices, mut folder, mut players, mut bars) = (Vec::new(), PathBuf::new(), None, [0.; BANDS]);
     let (mut covers, mut has_tray, mut has_sound, mut has_location) = (None, false, false, false);
-    let (mut displays, mut has_drives) = (PathBuf::new(), false);
+    let (mut displays, mut has_drives, mut switches) = (PathBuf::new(), false, None);
     let mut channels = Channels::of_session();
     for (name, value) in machine.into_iter().filter_map(|given| given.split_once('=')) {
         match name {
             "light" => folder = value.into(),
+            "machine" => switches = Some(PathBuf::from(value)),
             "players" => players = Some(value),
             "tray" => has_tray = value == "goes",
             "drives" => has_drives = value == "goes",
@@ -151,6 +157,9 @@ fn main() {
             "cider" => channels.cider = value.parse().expect("a port"),
             "bars" => {
                 bars.iter_mut().zip(value.split(',')).for_each(|(bar, high)| *bar = high.parse().expect("a height"))
+            }
+            "ends" => {
+                dialogs::end::stay_for((value != "still").then(|| Duration::from_secs(value.parse().expect("seconds"))))
             }
             "osd" => osd::stay_for(Duration::from_secs(value.parse().expect("seconds"))),
             _ => devices.push(device(devices.len() + 40, name, value)),
@@ -181,11 +190,13 @@ fn main() {
                     None => Clock::still(text),
                 }),
             },
+            machine: match switches {
+                Some(switches) => Machine::start(services::Machine::new(switches, None), cx),
+                None => cx.new(|_| Machine::new(|_, _| Task::ready(Ok(None)))),
+            },
             status: cx.new(|_| match icons.is_empty() {
                 true => Status::default(),
-                false => {
-                    Status { icons: icons.into_iter().map(|name| Glyph::symbolic(Icon::Settings, name)).collect() }
-                }
+                false => Status::of(icons.into_iter().map(|name| Glyph::symbolic(Icon::Settings, name)).collect()),
             }),
             sound,
             light: cx.new(|_| light(folder)),
