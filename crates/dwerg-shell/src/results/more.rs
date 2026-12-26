@@ -13,9 +13,14 @@ use nd_icons::Icon;
 use super::{
     Results, calc,
     index::{Words, fold},
+    system::System,
     turns,
 };
-use crate::{model::Overview, search::Search, words};
+use crate::{
+    model::{Overview, Wanted},
+    search::Search,
+    words,
+};
 
 pub(super) struct Row {
     label: SharedString,
@@ -23,14 +28,19 @@ pub(super) struct Row {
     action: Action,
 }
 
+#[derive(Clone, Copy)]
 enum Action {
+    System(System),
     Copy,
     Setting { key: &'static str, file: bool },
 }
 
 impl Row {
     pub(super) fn exact(&self, query: &str) -> bool {
-        fold(&self.label) == query
+        match self.action {
+            Action::System(action) => action.names().contains(&query),
+            _ => fold(&self.label) == query,
+        }
     }
 
     pub(super) fn answer(&self) -> bool {
@@ -84,7 +94,18 @@ fn settings() -> &'static [Setting] {
     })
 }
 
-pub(super) fn find(text: &str, query: &str) -> Vec<Row> {
+fn system_row(action: System) -> Row {
+    let label = match action {
+        System::Lock => words::LOCK,
+        System::LogOut => words::SEARCH_LOG_OUT,
+        System::Restart => words::SEARCH_RESTART,
+        System::PowerOff => words::SEARCH_POWER_OFF,
+        System::Suspend => words::SEARCH_SUSPEND,
+    };
+    Row { label: label.into(), detail: words::SYSTEM.into(), action: Action::System(action) }
+}
+
+pub(super) fn find(text: &str, query: &str, system: bool) -> Vec<Row> {
     if let Some(value) = calc::calculate(text) {
         return vec![Row { label: value.into(), detail: words::COPY_RESULT.into(), action: Action::Copy }];
     }
@@ -99,20 +120,32 @@ pub(super) fn find(text: &str, query: &str) -> Vec<Row> {
         })
         .collect();
     matched.sort_by_key(|(score, _)| *score);
-    matched
-        .into_iter()
-        .map(|(_, setting)| Row {
-            label: setting.label.into(),
-            detail: setting.detail.into(),
-            action: Action::Setting { key: setting.key, file: setting.file },
-        })
-        .collect()
+    let settings = matched.into_iter().map(|(_, setting)| Row {
+        label: setting.label.into(),
+        detail: setting.detail.into(),
+        action: Action::Setting { key: setting.key, file: setting.file },
+    });
+    let mut rows: Vec<_> = if system { System::matching(query).map(system_row).collect() } else { Vec::new() };
+    let first = rows.len();
+    rows.extend(settings);
+    // For "power" the page is a better match than the action "Power Off".
+    if first > 0
+        && rows.get(first).is_some_and(|row| row.exact(query))
+        && !rows[..first].iter().any(|row| row.exact(query))
+    {
+        rows[..=first].rotate_right(1);
+    }
+    rows
 }
 
 impl Results {
     pub(super) fn take(&self, index: usize, cx: &mut App) {
         let Some(row) = self.more.get(index) else { return };
         match row.action {
+            Action::System(action) => {
+                self.desktop.read(cx).show(Overview::Closed);
+                self.desktop.update(cx, |_, cx| cx.emit(Wanted(action.wanted().into())));
+            }
             Action::Setting { key, file } => self.apps.update(cx, |apps, cx| apps.setting(key, file, cx)),
             Action::Copy => {
                 cx.write_to_clipboard(ClipboardItem::new_string(row.label.to_string()));
@@ -131,6 +164,11 @@ impl Results {
         for (i, row) in self.more.iter().enumerate().skip(start).take(count) {
             let selected = self.selected == self.found.len() + i;
             let symbol = match row.action {
+                Action::System(System::Lock) => Glyph::symbolic(Icon::Lock, "system-lock-screen-symbolic"),
+                Action::System(System::Suspend) => Glyph::symbolic(Icon::Moon, "weather-clear-night-symbolic"),
+                Action::System(System::LogOut) => Glyph::symbolic(Icon::Circle, "system-log-out-symbolic"),
+                Action::System(System::PowerOff) => Glyph::symbolic(Icon::Circle, "system-shutdown-symbolic"),
+                Action::System(System::Restart) => Glyph::symbolic(Icon::Circle, "system-reboot-symbolic"),
                 Action::Setting { .. } => Glyph::symbolic(Icon::Settings, "preferences-system-symbolic"),
                 Action::Copy => Glyph::symbolic(Icon::Copy, "edit-copy-symbolic"),
             };
@@ -168,6 +206,46 @@ impl Results {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn system_words_select_their_row_only_when_offered() {
+        for (word, action) in [
+            ("lock screen", System::Lock),
+            ("lock", System::Lock),
+            ("sign out", System::LogOut),
+            ("logout", System::LogOut),
+            ("log out", System::LogOut),
+            ("reboot", System::Restart),
+            ("restart", System::Restart),
+            ("shutdown", System::PowerOff),
+            ("shut down", System::PowerOff),
+            ("switch off", System::PowerOff),
+            ("power off", System::PowerOff),
+            ("sleep", System::Suspend),
+            ("suspend", System::Suspend),
+        ] {
+            let hidden = find(word, word, false);
+            assert!(!hidden.iter().any(|row| matches!(row.action, Action::System(_))));
+            let rows = find(word, word, true);
+            assert!(matches!(rows[0].action, Action::System(a) if a == action), "{word}");
+            assert!(rows[0].exact(word));
+            assert_eq!(
+                rows[0].label.ends_with('…'),
+                matches!(action, System::LogOut | System::Restart | System::PowerOff)
+            );
+        }
+    }
+
+    #[test]
+    fn short_prefixes_leave_apps_and_exact_settings_first() {
+        assert_eq!(System::matching("l").count(), 0);
+        let rows = find("lo", "lo", true);
+        assert!(matches!(rows[0].action, Action::System(System::Lock)));
+        assert!(!rows[0].exact("lo"));
+        let rows = find("power", "power", true);
+        assert!(matches!(rows[0].action, Action::Setting { key: "power", .. }));
+        assert!(matches!(rows[1].action, Action::System(System::PowerOff)));
+    }
 
     #[test]
     fn only_long_word_prefixes_find_settings_by_help() {

@@ -3,6 +3,10 @@
 mod calc;
 mod index;
 mod more;
+mod system;
+
+// Keep the rows out of search until Quick Settings handles their requests.
+const SYSTEM_ACTIONS: bool = false;
 
 use dwerg_services::apps::Start;
 use dwerg_ui::{
@@ -68,7 +72,7 @@ impl Results {
         self.navigating = false;
         self.found.clear();
         let query = fold(text);
-        self.more = more::find(text, &query);
+        self.more = more::find(text, &query, SYSTEM_ACTIONS);
         if query.is_empty() || self.more.first().is_some_and(more::Row::answer) {
             return;
         }
