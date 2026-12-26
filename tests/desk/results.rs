@@ -198,10 +198,22 @@ fn the_empty_entry_leaves_the_previews_to_the_pointer_and_touch() {
                 stage.settle();
             }
             _ => {
-                stage.carry((x, y), (480., 410.));
-                let [left, top, w, h] = stage.previews()[0];
+                stage.point(x, y);
+                stage.button(true);
+                // Keep the frame log of the hand. Stage::settle would clear it.
+                stage.desk.control(&Command::Pointer { x: x + 20., y });
+                stage.desk.control(&Command::Pointer { x: 480., y: 410. });
+                stage.desk.advance(Duration::from_millis(400));
+                stage.desk.frame();
+                let frames = stage.desk.report().frames;
+                let (_, [left, top, w, h]) = frames
+                    .iter()
+                    .rev()
+                    .flat_map(|frame| &frame.places)
+                    .find(|(id, _)| *id == 1)
+                    .expect("the preview in the hand");
                 assert!(
-                    (left..left + w).contains(&480) && (top..top + h).contains(&410) && w < width,
+                    (*left..left + w).contains(&480.) && (*top..top + h).contains(&410.) && *w < width as f64,
                     "{left} {top} {w} {h}"
                 );
                 stage.button(false);
