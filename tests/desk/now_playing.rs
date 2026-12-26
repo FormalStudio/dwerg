@@ -1207,8 +1207,7 @@ fn the_bars_move_with_the_sound_and_cost_nothing_while_they_are_still() {
     block_on(change(&player, paused));
     ends("a pause");
     std::thread::sleep(ANSWERED);
-    costs::begin_a_minute();
-    let woken = probe::wakeups(&[shell]);
+    let woken = probe::wakeups_within_a_minute(&[shell]);
     println!("{woken:?}");
     budget!("2H", "paused-wakeups", woken.values().sum::<u64>() as u32);
     assert!(dots());
@@ -1242,8 +1241,7 @@ fn a_long_title_wakes_nobody_behind_the_lock_and_goes_on_after_it() {
     let report = desk.report();
     assert!(report.locked.0 && !panel(&report).unwrap().open);
     std::thread::sleep(ANSWERED);
-    costs::begin_a_minute();
-    let woken = probe::wakeups(&[shell]);
+    let woken = probe::wakeups_within_a_minute(&[shell]);
     println!("{woken:?}");
     budget!("2H", "locked-wakeups", woken.values().sum::<u64>() as u32);
     desk.control(&Command::Lock(false));
@@ -1511,8 +1509,7 @@ fn a_moving_cover_costs_nothing_while_it_holds_still() {
 
     block_on(change(&player, paused));
     std::thread::sleep(ANSWERED);
-    costs::begin_a_minute();
-    let woken = probe::wakeups(&[shell]);
+    let woken = probe::wakeups_within_a_minute(&[shell]);
     println!("{woken:?}");
     budget!("2H", "moving-cover-paused-wakeups", woken.values().sum::<u64>() as u32);
 }
