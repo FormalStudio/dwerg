@@ -402,7 +402,8 @@ fn a_list_that_is_wider_than_the_display_is_smaller_and_the_shell_rests() {
         desk.open_list();
         let [x, _, width, _] = rect(&desk.stage, list);
         assert!(x >= 0 && x + width <= room, "{x} and {width} on {output}");
-        pictures.push(desk.stage.desk.capture(1).part((0, 0, room as u32, 480)));
+        let whole = desk.stage.desk.capture(1);
+        pictures.push(whole.part((0, 0, whole.width, 480)));
         desk.stage.key(ESCAPE);
         desk.stage.settle();
         let before = list(&desk.stage.desk.report()).commits;
@@ -420,7 +421,7 @@ fn a_list_that_is_wider_than_the_display_is_smaller_and_the_shell_rests() {
 #[test]
 fn a_clock_with_seconds_does_not_draw_the_closed_list() {
     let settings = format!("{DARK}\nclock.seconds = true");
-    let desk = Desk::open(Scene { settings: &settings, environment: &[], ..scene() });
+    let desk = Desk::open(Scene { settings: &settings, clock: "", environment: &[], ..scene() });
     let drawn = || {
         let report = desk.stage.desk.report();
         let bar = report.surfaces.iter().find(|surface| surface.role == u32::from(Role::Panel)).unwrap();
