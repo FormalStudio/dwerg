@@ -505,19 +505,25 @@ fn why_a_reader_wants_the_password_stays_there_and_is_no_try() {
 
 #[test]
 fn a_short_display_has_room_for_every_note() {
-    let lock = Lock::on("640x480", &program("dwerg-shell"), None, ClockKind::Real);
+    let lock = Lock::on("640x420", &program("dwerg-shell"), None, ClockKind::Real);
     lock.waits_for_finger();
     lock.finger("after-boot");
+    lock.desk.control(&Command::Sleeps(true));
+    lock.desk.control(&Command::Sleeps(false));
+    lock.desk.until("another one begins", |_| lock.readers().len() == 2);
     tap(&lock.desk, CAPS_LOCK);
     lock.write("wrong");
     tap(&lock.desk, ENTER);
     lock.desk.until("PAM has answered", |_| {
         let now = lock.desk.capture(1);
-        // The third line of the notes.
-        (420..480).any(|y| (0..640).any(|x| now.at(x, y) != BLACK))
+        // The line below the sign, its words and the one about Caps Lock.
+        (358..374).any(|y| (0..640).any(|x| now.at(x, y) != BLACK))
     });
-    // Above it is the time, which goes on.
-    golden!("lock", "short", lock.rest().part((0, 256, 640, 224)));
+    let now = lock.rest();
+    let is_lit = |y| (0..640).any(|x| now.at(x, y) != BLACK);
+    assert!((60..198).any(is_lit) && !(198..210).any(is_lit), "the time has made room");
+    // The time goes on.
+    golden!("lock", "short", now.part((0, 204, 640, 216)));
 }
 
 /// Each lock reads the settings as they are then.
