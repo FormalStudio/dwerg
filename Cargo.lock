@@ -1893,9 +1893,13 @@ dependencies = [
  "blocking",
  "chrono",
  "fs-audio",
+ "fs-bluez",
+ "fs-dbus",
  "fs-kopuz",
+ "fs-network",
  "fs-notifd",
  "fs-tray",
+ "fs-upower",
  "futures-lite",
  "image",
  "openh264",
@@ -1909,9 +1913,11 @@ dependencies = [
  "tempfile",
  "thiserror 2.0.24",
  "tracing",
+ "tracing-subscriber",
  "ureq",
  "url",
  "zbus 5.19.0",
+ "zeroize",
 ]
 
 [[package]]
@@ -1921,6 +1927,7 @@ dependencies = [
  "async-io",
  "clap",
  "dwerg-settings",
+ "futures-lite",
  "serde",
  "serde_json",
  "tempfile",
@@ -1961,6 +1968,7 @@ dependencies = [
  "wayland-client",
  "wayland-protocols-wlr",
  "xcursor",
+ "xkbcommon 0.9.0",
  "zbus 5.19.0",
 ]
 
@@ -2536,6 +2544,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "fs-bluez"
+version = "0.2.0"
+source = "git+https://github.com/FormalStudio/FormalShell?rev=7fdfc1d4bd8b41e08c216265a27105aece065306#7fdfc1d4bd8b41e08c216265a27105aece065306"
+dependencies = [
+ "async-channel",
+ "async-io",
+ "fs-dbus",
+ "fs-types",
+ "futures-lite",
+ "zbus 5.19.0",
+]
+
+[[package]]
 name = "fs-dbus"
 version = "0.2.0"
 source = "git+https://github.com/FormalStudio/FormalShell?rev=7fdfc1d4bd8b41e08c216265a27105aece065306#7fdfc1d4bd8b41e08c216265a27105aece065306"
@@ -2553,6 +2574,18 @@ source = "git+https://github.com/FormalStudio/FormalShell?rev=7fdfc1d4bd8b41e08c
 dependencies = [
  "async-io",
  "futures-lite",
+]
+
+[[package]]
+name = "fs-network"
+version = "0.2.0"
+source = "git+https://github.com/FormalStudio/FormalShell?rev=7fdfc1d4bd8b41e08c216265a27105aece065306#7fdfc1d4bd8b41e08c216265a27105aece065306"
+dependencies = [
+ "async-io",
+ "fs-dbus",
+ "fs-types",
+ "futures-lite",
+ "zbus 5.19.0",
 ]
 
 [[package]]
@@ -2584,6 +2617,17 @@ version = "0.2.0"
 source = "git+https://github.com/FormalStudio/FormalShell?rev=7fdfc1d4bd8b41e08c216265a27105aece065306#7fdfc1d4bd8b41e08c216265a27105aece065306"
 dependencies = [
  "serde",
+]
+
+[[package]]
+name = "fs-upower"
+version = "0.2.0"
+source = "git+https://github.com/FormalStudio/FormalShell?rev=7fdfc1d4bd8b41e08c216265a27105aece065306#7fdfc1d4bd8b41e08c216265a27105aece065306"
+dependencies = [
+ "fs-dbus",
+ "fs-types",
+ "futures-lite",
+ "zbus 5.19.0",
 ]
 
 [[package]]
@@ -7460,7 +7504,7 @@ dependencies = [
 [[package]]
 name = "smithay"
 version = "0.7.0"
-source = "git+https://github.com/FormalSnake/smithay.git?rev=79f5204579fb389fb4c20b9f6bf623f91384ca07#79f5204579fb389fb4c20b9f6bf623f91384ca07"
+source = "git+https://github.com/FormalSnake/smithay.git?rev=2a35043961d7a7867da32786efb2b70d95e1f04e#2a35043961d7a7867da32786efb2b70d95e1f04e"
 dependencies = [
  "appendlist",
  "bitflags 2.13.2",

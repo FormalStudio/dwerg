@@ -122,11 +122,17 @@ impl State {
 
     /// Something was dropped on a surface. Its window is the one in use then, also when that was only its preview: the app
     /// can have a question, and nothing in a preview can be answered.
-    pub(super) fn use_target(&mut self, surface: &WlSurface) {
-        let Some(window) = self.xdg.window(&self.base_of(surface)) else { return };
+    ///
+    /// A window that went along is used after it, and so stays in front: a browser also takes a tab over its page, where that
+    /// stays a window of its own.
+    pub(super) fn use_target(&mut self, surface: &WlSurface, along: Option<WindowId>) {
+        let Some(over) = self.xdg.window(&self.base_of(surface)) else { return };
         if self.desktop.view() != View::Desktop {
             self.show(View::Desktop);
         }
-        self.apply(Command::ActivateWindow(window));
+        self.apply(Command::ActivateWindow(over));
+        if let Some(window) = along {
+            self.apply(Command::ActivateWindow(window));
+        }
     }
 }

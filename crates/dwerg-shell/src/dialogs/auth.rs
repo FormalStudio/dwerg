@@ -14,18 +14,15 @@ use dwerg_ui::{
     gpui::{
         App, AppContext, Context, Div, Entity, FocusHandle, InteractiveElement, IntoElement, KeyDownEvent,
         ParentElement, Pixels, Render, Role as Name, ScrollHandle, SharedString, Stateful, StatefulInteractiveElement,
-        Styled, StyledImage, Task, Window, div, img, linear_color_stop, linear_gradient, point, prelude::FluentBuilder,
-        px, size,
+        Styled, Task, Window, div, point, prelude::FluentBuilder, px, size,
     },
     style::{Style, Type},
 };
-use nd_adwaita::{Glyph, glyph, scroll::PAGE_FADE};
-use nd_icons::Icon;
 
 use crate::{
     dialog::{self, PADDING, RADIUS, SPACING, WIDTH},
-    focus,
-    lock::{self, Secret},
+    face, focus,
+    lock::{self, Private, Secret},
     look::Look,
     model::Desktop,
     surface::{Role, State, Surface, SurfaceEvent, SurfaceOptions, open_surface},
@@ -86,6 +83,8 @@ pub struct Auth {
     question: SharedString,
     note: Option<SharedString>,
     secret: Secret,
+    /// For as long as it has requests.
+    private: Option<Private>,
     stage: Stage,
     /// Enter was pressed before the helper had asked.
     entered: bool,
@@ -119,6 +118,7 @@ pub fn start(desktop: Entity<Desktop>, places: Places, cx: &mut App) -> anyhow::
         question: words::PASSWORD.into(),
         note: None,
         secret: Secret::default(),
+        private: None,
         stage: Stage::Begins,
         entered: false,
         asked: false,
@@ -201,10 +201,7 @@ impl Who {
         let id = choose(&request.users, own)?;
         let (login, shown) = lock::user(id)?;
         let login = login.into_string().ok()?;
-        // Where AccountsService keeps the pictures, readable for everybody.
-        let kept = PathBuf::from("/var/lib/AccountsService/icons").join(&login);
-        let home = std::env::home_dir().filter(|_| id == own).map(|home| home.join(".face"));
-        let picture = [Some(kept), home].into_iter().flatten().find(|file| file.is_file());
+        let picture = face::picture(&login, id == own);
         let shown = if id == 0 { words::ADMINISTRATOR.into() } else { shown.into() };
         Some(Self { login, shown, picture })
     }
@@ -250,7 +247,7 @@ impl Auth {
             self.door = Door::Closing;
         }
         if self.requests.is_empty() {
-            lock::set_private(false);
+            self.private = None;
             self.desktop.update(cx, |desktop, cx| desktop.set_proves(false, cx));
         } else if self.door == Door::Closed {
             // It had not opened yet, so nothing says that it is closed.
@@ -286,7 +283,7 @@ impl Auth {
         self.message = dialog::clean(&request.message, LONGEST).into();
         self.who = Some(who);
         self.scroll = ScrollHandle::new();
-        lock::set_private(true);
+        self.private.get_or_insert_with(Private::begin);
         self.desktop.update(cx, |desktop, cx| desktop.set_proves(true, cx));
         self.start_over();
         let auth = cx.weak_entity();
@@ -502,35 +499,8 @@ impl Auth {
 
     /// The message, which fades where it goes on.
     fn text(&self, style: &Style, cx: &mut Context<Self>) -> impl IntoElement {
-        let past = -self.scroll.offset().y;
-        let surface = style.shell.surface;
-        let shade = |top: bool| {
-            let hidden = if top { past } else { self.hidden() - past };
-            let share = (hidden / PAGE_FADE).clamp(0., 1.);
-            let angle = if top { 180. } else { 0. };
-            let fade =
-                linear_gradient(angle, linear_color_stop(surface, 0.), linear_color_stop(surface.opacity(0.), 1.));
-            let end = div().absolute().left_0().right_0().h(PAGE_FADE).bg(fade).opacity(share);
-            (share > 0.).then(|| if top { end.top_0() } else { end.bottom_0() })
-        };
-        let text = style
-            .text(div(), Type::Body)
-            .id("text")
-            .flex_1()
-            .min_h_0()
-            .overflow_y_scroll()
-            .track_scroll(&self.scroll)
-            .on_scroll(cx.listener(|_, _, _, cx| cx.notify()))
-            .child(self.message.clone());
-        div()
-            .relative()
-            .w_full()
-            .flex_1()
-            .min_h_0()
-            .flex()
-            .flex_col()
-            .child(text)
-            .children([true, false].into_iter().filter_map(shade))
+        let text = style.text(div(), Type::Body).child(self.message.clone());
+        dialog::scrolled(text, &self.scroll, self.hidden(), style, cx.listener(|_, _, _, cx| cx.notify())).flex_1()
     }
 
     /// How far the entry is from its place after a wrong answer.
@@ -602,22 +572,6 @@ fn note_height(style: &Style, window: &Window) -> Pixels {
     style.text_height(&"A".into(), Type::Body, WIDTH, window)
 }
 
-fn avatar(who: Option<&Who>, style: &Style) -> impl IntoElement {
-    let ink = style.shell.text;
-    let nobody = move || {
-        let sign =
-            glyph(Glyph::symbolic(Icon::User, "avatar-default-symbolic"), AVATAR / 2., ink, nd_adwaita::button::STROKE);
-        div().size(AVATAR).rounded_full().bg(ink.opacity(0.1)).flex().items_center().justify_center().child(sign)
-    };
-    let place = div().flex_none().size(AVATAR);
-    match who.and_then(|who| who.picture.clone()) {
-        Some(file) => {
-            place.child(img(file).size_full().rounded_full().with_fallback(move || nobody().into_any_element()))
-        }
-        None => place.child(nobody()),
-    }
-}
-
 impl Render for Auth {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let style = Look::of(cx).desktop.on(window);
@@ -643,7 +597,7 @@ impl Render for Auth {
             .text_center()
             .child(style.text(div(), Type::Title).flex_none().child(words::AUTHENTICATION))
             .child(self.text(&style, cx))
-            .child(avatar(self.who.as_ref(), &style))
+            .child(face::draw(self.who.as_ref().and_then(|who| who.picture.clone()), AVATAR, style.shell.text))
             .child(style.text(div(), Type::Title).flex_none().max_w_full().truncate().child(name))
             .child(self.entry(&style, window, shake))
             .child(

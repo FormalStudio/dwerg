@@ -7,6 +7,8 @@ use std::collections::HashMap;
 use futures_lite::StreamExt;
 use zbus::{Connection, Message, MessageStream, connection::Builder, message::Type, zvariant::Value};
 
+use crate::bus::wait_for;
+
 /// Who the shell is on the bus.
 pub const NAME: &str = "org.dwerg.Shell";
 /// Where it is there.
@@ -33,11 +35,11 @@ impl Asks {
         Self::start_on(Builder::session()?).await
     }
 
-    async fn start_on(bus: Builder<'_>) -> zbus::Result<Self> {
+    /// The same on any bus.
+    pub async fn start_on(bus: Builder<'_>) -> zbus::Result<Self> {
         let bus = bus.build().await?;
         let messages = MessageStream::from(&bus);
-        // While a shell before this one still has the name, this waits for it.
-        bus.request_name_with_flags(NAME, Default::default()).await?;
+        wait_for(&bus, NAME).await?;
         Ok(Self { bus, messages })
     }
 

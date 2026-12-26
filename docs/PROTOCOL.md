@@ -154,6 +154,12 @@ After `dropped` the shell has to answer with `finish`: accepted with the rectang
 flies back: to where it was pressed, or to where `set_home` said last that this place is now, since a list can scroll during a drag. When it is there `landed` says so, and the picture that the surface commits next has the thing itself: the icon goes with that very frame. Its shadow comes from the compositor when the shell gives the `drag_icon` its corners with `set_radius`; one without a radius has none, since its
 outline is not known. How a carried thing looks and moves is in [`design/drag-and-drop.md`](design/drag-and-drop.md), the same for the shell and for apps.
 
+Between apps `wl_data_device` has one picture and says nothing of where that lay or where it lands. `dwerg_drag_items_v1` (`protocol/dwerg-drag-items-v1.xml`) adds
+that, for every app and without a permission. The source gives each thing a surface and the rectangle that it covers, before `start_drag`. The target marks the thing
+that takes it with `set_target`, and after the drop names a place for each with `add_place`, or asks for time with `hold`. A place counts as soon as it is there for
+each of the pictures; otherwise the compositor waits for 200 ms or for `wl_data_offer.finish`. `returned` and `landed` say that a picture lies where it belongs, and it
+goes with the next commit of that surface, or after 100 ms. The middle of every rectangle is brought into the window that names it.
+
 ## Typing into an app
 
 Only a `popup` can, after `get_input_method`, and that is for the emoji picker. It opens at the caret, or in the middle of the focused
@@ -203,9 +209,11 @@ different:
 * The user chooses first: `choose_display`, `choose_window` or `choose_area`, then `answer`. `allow` with nothing chosen is a no. So is anything but
   `allow`, and without an answer nothing starts. What a shell chose is forgotten when it goes away before the answer, and the next one is asked anew.
 * The answer goes out when the dialog has closed, so that the dialog is not in the picture.
-* It holds for this share. An app that kept a restore token is not asked again when all it names is there. A display is the same one when its monitor
-  is, by maker, model and serial, whatever its connector. A window is when exactly one has that app id and that title. With none or several the user is
-  asked. A no uses the token up, and ending the share does not.
+* It holds for this share. An app that kept a restore token is not asked again when all it names is there. A display is the same one with the same maker,
+  model, serial and connector: many monitors that are alike have no serial, or all the same. With two that fit the user is asked. One without a serial
+  that is replaced by its twin on the same connector passes for it, since nothing tells them apart. A window is by its identifier, for as long as it is
+  open and has the same app id: its title is its own word, which another one can say too. With anything else the user is asked. A no uses the token up,
+  and ending the share does not.
 * An app that got no yes ten times in ten minutes is refused without a question. The user begins a share in the app, so that is more than for the others.
 * A question waits until the session is unlocked. Nothing of the session is in a picture while it is locked, and a cast goes on after that.
 * `share` and `share_gone` say what is shared as a cast, for the sign in the bar. A new shell hears it after its first `done`.
@@ -254,6 +262,10 @@ The compositor hands the socket to what it starts: the shell, and the lock. No o
 make `lock` surfaces and unlock, and nothing else; the shell can do all but that. `dwerg_share_manager_v1` is there for the portal and for nobody else,
 the shell included. `ARCHITECTURE.md`, "Who may use it", has the
 other privileged globals.
+
+The shell can lock the session too, with `lock` of version 3, for the button in the quick settings. It is the same lock that the key makes, and the shell
+cannot end it. `end_session` is for the user who has said yes to the shell's question (`ARCHITECTURE.md`, "The question comes first"): the
+compositor asks nothing more and has the desktop leave before the session ends.
 
 ## Asking for a change
 

@@ -6,12 +6,20 @@ use toml::Value;
 use crate::Model;
 
 /// What a setting is called under a heading that says the rest of its label.
-pub fn short(record: &Record) -> &'static str {
+pub fn short(record: &Record, model: &Model) -> &'static str {
     match &*record.key {
         "power.suspend-battery" => "On Battery",
         "power.suspend-plugged" => "When Plugged In",
         "switcher.alt-tab" => "Alt+Tab",
         "switcher.super-tab" => "Super+Tab",
+        _ => found(record, model),
+    }
+}
+
+/// What it is called with the reader there is.
+pub fn found(record: &Record, model: &Model) -> &'static str {
+    match &*record.key {
+        "lock.fingerprint" if model.reader().is_some_and(|reader| reader.is_touch_id) => "Unlock with Touch ID",
         _ => record.about.label,
     }
 }
@@ -20,6 +28,10 @@ pub fn short(record: &Record) -> &'static str {
 pub fn under(record: &Record, trouble: Option<String>, model: &Model) -> Vec<String> {
     if let Some(trouble) = trouble {
         return vec![trouble];
+    }
+    let lost: Vec<_> = model.bindings().lost(&record.key).map(|(_, line)| line.clone()).collect();
+    if !lost.is_empty() {
+        return lost;
     }
     let more = &record.about.more;
     if let Some(Waits::Partly(_, place)) = more.waits {

@@ -64,6 +64,9 @@ pub trait Bus {
     /// The last picture is on every display. Ask the session manager or logind to end the session.
     fn end_session(&mut self, how: End);
 
+    /// Somebody is at the lock, whose displays were dark.
+    fn lit_at_lock(&mut self);
+
     /// The input method does not answer, and typing goes on without it. For the user.
     fn input_method_hangs(&mut self);
 }

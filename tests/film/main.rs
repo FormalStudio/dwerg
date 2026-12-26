@@ -101,17 +101,22 @@ impl Set {
     ) -> Self {
         let home = tempfile::tempdir().unwrap();
         let path = home.path();
-        let wallpaper = path.join("wallpaper.png");
-        let (sky, land): (_, &[u32]) = if dark {
-            ([0x0018_2445, 0x0083_7fb5], &[0x005a_5f96, 0x003b_4478, 0x0026_2f5a, 0x0017_1d3d])
+        let style = if dark { "dark" } else { "light" };
+        let wallpaper = if login {
+            root().join(format!("packaging/backgrounds/loom-{style}.webp"))
         } else {
-            ([0x008f_c1ea, 0x00fd_f0df], &[0x00b4_c6dc, 0x0088_a6c8, 0x005d_80aa, 0x003c_5c86])
+            let wallpaper = path.join("wallpaper.png");
+            let (sky, land): (_, &[u32]) = if dark {
+                ([0x0018_2445, 0x0083_7fb5], &[0x005a_5f96, 0x003b_4478, 0x0026_2f5a, 0x0017_1d3d])
+            } else {
+                ([0x008f_c1ea, 0x00fd_f0df], &[0x00b4_c6dc, 0x0088_a6c8, 0x005d_80aa, 0x003c_5c86])
+            };
+            picture(&wallpaper, (1600, 1000), |u, v| photo::hills(u, v, sky, land, 3.4));
+            wallpaper
         };
-        picture(&wallpaper, (1600, 1000), |u, v| photo::hills(u, v, sky, land, 3.4));
         for folder in ["config/dwerg", "config/ghostty", "data/applications"] {
             fs::create_dir_all(path.join(folder)).unwrap();
         }
-        let style = if dark { "dark" } else { "light" };
         let settings = format!(
             "[appearance]\nstyle = \"{style}\"\nwallpaper = \"{0}\"\nwallpaper-dark = \"{0}\"\n[dock]\n\
              pinned = [\"dev.formalsnake.trove\", \"com.mitchellh.ghostty\", \"dev.formalsnake.notes\", \"firefox\"]\n{settings}",
@@ -373,8 +378,7 @@ impl Set {
         dwerg_test::golden::write(&path, &picture).unwrap();
     }
 
-    /// The three apps that all films have.
-    fn furnish(&mut self) {
+    fn harbour(&self) -> PathBuf {
         let photos = self.desk.dir().join("trove-demo/Pictures/Harbour");
         fs::create_dir_all(&photos).unwrap();
         for name in PHOTOS {
@@ -382,6 +386,12 @@ impl Set {
             let file = if name == "Lighthouse" { "Light" } else { name };
             picture(&photos.join(format!("{file}.jpg")), (960, 720), |u, v| photo::paint(name, u, v));
         }
+        photos
+    }
+
+    /// The three windows of the overview.
+    fn furnish(&mut self) {
+        let photos = self.harbour();
         let apps = PathBuf::from(std::env::var_os("FILM_APPS").unwrap());
         let at = |name: &str| apps.join(name).to_str().unwrap().to_owned();
         self.open(&at("notes"), &[], [530., 60., 720., 440.]);

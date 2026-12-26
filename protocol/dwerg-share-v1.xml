@@ -88,24 +88,23 @@
 
     <request name="restore_display">
       <description summary="a display that the user has allowed this app before">
-        For a cast. When all that is named to be restored is there, it is granted without a question. A display is the same
-        one when its monitor is: with another one on its connector the user is asked.
+        For a cast. When all that is named to be restored is there, and nothing twice, it is granted without a question. A
+        display is the same one when its monitor is and hangs where it did: many monitors that are alike have no serial number,
+        or all the same.
       </description>
       <arg name="make" type="string"/>
       <arg name="model" type="string"/>
       <arg name="serial" type="string"/>
-      <arg name="connector" type="string" summary="decides between monitors that are alike, and for one that says nothing"/>
+      <arg name="connector" type="string"/>
     </request>
 
     <request name="restore_window">
       <description summary="a window that the user has allowed this app before">
-        It is the window with this identifier and this app id while that is there, whatever its title is by now. Without one
-        it is there when exactly one window has this app id and this title. An identifier is random, so that it fits no
-        window of a later session.
+        It is the window with this identifier and this app id, whatever its title is by now. One that was closed and opened
+        again is another one. An identifier is random, so that it fits no window of a later session.
       </description>
       <arg name="identifier" type="string" summary="as in ext_foreign_toplevel_handle_v1"/>
       <arg name="app_id" type="string"/>
-      <arg name="title" type="string"/>
     </request>
 
     <request name="ask">

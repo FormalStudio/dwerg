@@ -1,14 +1,17 @@
 //! A window that goes along with what its app gives (`xdg-toplevel-drag-v1`), as a tab that is torn off does.
 
 use wayland_protocols::xdg::{
-    dialog::v1::client::xdg_wm_dialog_v1::XdgWmDialogV1,
+    dialog::v1::client::{xdg_dialog_v1::XdgDialogV1, xdg_wm_dialog_v1::XdgWmDialogV1},
     shell::client::xdg_toplevel::XdgToplevel,
     toplevel_drag::v1::client::{
         xdg_toplevel_drag_manager_v1::XdgToplevelDragManagerV1, xdg_toplevel_drag_v1::XdgToplevelDragV1,
     },
 };
 
-use super::{rest::used, *};
+use super::{
+    rest::{settings, used},
+    *,
+};
 
 /// Where the hand has a torn off window, and its size.
 const INSIDE: (i32, i32) = (30, 10);
@@ -70,6 +73,17 @@ impl Side {
         self.app.sync();
     }
 
+    /// Opens a modal dialog of its window, and gives what says that it is one.
+    fn dialog(&mut self) -> (Window, XdgDialogV1) {
+        let dialog = self.app.bare_window();
+        dialog.toplevel.set_app_id("torn".into());
+        dialog.toplevel.set_parent(Some(&self.window.toplevel));
+        let hint = self.app.bind::<XdgWmDialogV1>().get_xdg_dialog(&dialog.toplevel, &self.app.handle, ());
+        hint.set_modal();
+        self.draws(&dialog);
+        (dialog, hint)
+    }
+
     fn told_of(&mut self, torn: &Torn) -> Vec<String> {
         self.app.sync();
         let told = self.app.order(&[torn.source.id()]).into_iter().map(str::to_owned).collect();
@@ -84,6 +98,17 @@ impl Scene {
         button(&self.desk, LEFT, true);
         let pointer = self.from.app.pointer.clone();
         self.from.tears(&pointer, None)
+    }
+
+    /// Takes a dialog along to the right and down.
+    fn drag_dialog(&mut self, dialog: &Window) -> Torn {
+        assert_eq!(place(&self.desk, "torn"), [40., 160., 120., 80.]);
+        point(&self.desk, FROM);
+        button(&self.desk, LEFT, true);
+        let pointer = self.from.app.pointer.clone();
+        let torn = self.from.tears(&pointer, Some(&dialog.toplevel));
+        point(&self.desk, (420., 320.));
+        torn
     }
 
     fn tab(&self) -> Option<[f64; 4]> {
@@ -136,11 +161,14 @@ fn a_target_takes_it_and_the_window_goes_to_no_edge() {
     scene.drop();
     assert_eq!(scene.to.drags().last_chunk().unwrap(), &["Drop", "Leave"]);
     assert_eq!(place(&scene.desk, "torn"), [450., 190., 120., 80.]);
-    assert_eq!(used(&scene.desk), "to");
+    assert_eq!(used(&scene.desk), "torn", "it is still there");
     offer.finish();
     scene.to.app.sync();
     let told = scene.from.told_of(&torn);
     assert_eq!(told.last_chunk().unwrap(), &["DndDropPerformed", "DndFinished"], "{told:?}");
+    tab.toplevel.destroy();
+    scene.from.app.sync();
+    assert_eq!(used(&scene.desk), "to", "it went into that one");
 }
 
 /// The window that is dragged by its only tab is moved as with `xdg_toplevel.move`.
@@ -176,6 +204,7 @@ fn a_window_that_is_there_goes_along_snaps_and_goes_back() {
 fn one_that_opens_after_the_drop_is_where_that_was() {
     for is_taken in [false, true] {
         let mut scene = Scene::new();
+        settings(&scene.desk, "windows.focus-new = \"never\"");
         let torn = scene.tear();
         let tab = scene.from.tab(&torn);
         let at = if is_taken { TO } else { (450., 350.) };
@@ -189,7 +218,35 @@ fn one_that_opens_after_the_drop_is_where_that_was() {
         scene.from.draws(&tab);
         let [x, y, width, height] = below(at).unwrap();
         assert_eq!(place(&scene.desk, "torn"), [x, y, width, height]);
-        assert_eq!(used(&scene.desk), if is_taken { "to" } else { "torn" });
+        assert_eq!(used(&scene.desk), "torn");
+    }
+}
+
+/// Its place is still its own, but an app can not keep such a window and come up in front of the user with it.
+#[test]
+fn one_that_opens_long_after_the_drop_is_like_any_other() {
+    for is_taken in [false, true] {
+        let mut scene = Scene::new();
+        settings(&scene.desk, "windows.focus-new = \"never\"");
+        let torn = scene.tear();
+        let tab = scene.from.tab(&torn);
+        let at = if is_taken { TO } else { (450., 350.) };
+        point(&scene.desk, at);
+        if is_taken {
+            scene.to.takes(DndAction::Move);
+        }
+        scene.drop();
+        if is_taken {
+            scene.after(3000);
+        } else {
+            point(&scene.desk, TO);
+            button(&scene.desk, LEFT, true);
+            button(&scene.desk, LEFT, false);
+        }
+        assert_eq!(used(&scene.desk), "to");
+        scene.from.draws(&tab);
+        assert_eq!(used(&scene.desk), "to", "{is_taken}");
+        assert_eq!(place(&scene.desk, "torn"), below(at).unwrap());
     }
 }
 
@@ -222,24 +279,23 @@ fn a_hand_that_can_not_have_its_window_moves_no_other_one() {
 }
 
 #[test]
+fn a_dialog_that_closes_leaves_its_window_where_the_hand_had_it() {
+    let mut scene = Scene::new();
+    let (dialog, _) = scene.from.dialog();
+    let _torn = scene.drag_dialog(&dialog);
+    dialog.surface.attach(None, 0, 0);
+    dialog.surface.commit();
+    scene.from.app.sync();
+    point(&scene.desk, (250., 60.));
+    assert_eq!(place(&scene.desk, "from"), [280., 160., 200., 200.]);
+}
+
+#[test]
 fn a_dialog_goes_along_with_the_window_that_it_is_part_of() {
     for comes_off in [false, true] {
         let mut scene = Scene::new();
-        let parent = scene.from.window.toplevel.clone();
-        let app = &mut scene.from.app;
-        let dialog = app.bare_window();
-        dialog.toplevel.set_app_id("torn".into());
-        dialog.toplevel.set_parent(Some(&parent));
-        let hint = app.bind::<XdgWmDialogV1>().get_xdg_dialog(&dialog.toplevel, &app.handle, ());
-        hint.set_modal();
-        scene.from.draws(&dialog);
-        assert_eq!(place(&scene.desk, "torn"), [40., 160., 120., 80.]);
-        point(&scene.desk, FROM);
-        button(&scene.desk, LEFT, true);
-        scene.from.app.sync();
-        let pointer = scene.from.app.pointer.clone();
-        let _torn = scene.from.tears(&pointer, Some(&dialog.toplevel));
-        point(&scene.desk, (420., 320.));
+        let (dialog, hint) = scene.from.dialog();
+        let _torn = scene.drag_dialog(&dialog);
         let there = ([320., 220., 120., 80.], [280., 160., 200., 200.]);
         let places = |desk: &Desk| (place(desk, "torn"), place(desk, "from"));
         assert_eq!(places(&scene.desk), there);
@@ -297,22 +353,32 @@ fn a_finger_carries_a_window_too() {
 /// It would have a column there, and push the others away under the hand.
 #[test]
 fn among_windows_that_are_laid_out_it_is_under_the_hand_and_moves_none_of_them() {
-    let desk = Desk::start(&["640x480"]);
-    desk.control(&Command::Settings { toml: "tiling.layout = \"scrolling\"".into() });
-    let mut scene = Scene::on(desk);
-    let others = |desk: &Desk| [place(desk, "from"), place(desk, "to")];
-    let before = others(&scene.desk);
-    let [x, y, width, height] = before[0];
-    let middle = (x + width / 2., y + height / 2.);
-    let at = if (0. ..640.).contains(&middle.0) { middle } else { (x.max(0.) + 5., middle.1) };
-    point(&scene.desk, at);
-    button(&scene.desk, LEFT, true);
-    let pointer = scene.from.app.pointer.clone();
-    let torn = scene.from.tears(&pointer, None);
-    let tab = scene.from.tab(&torn);
-    scene.from.draws(&tab);
-    assert_eq!(scene.tab(), below(at));
-    assert_eq!(others(&scene.desk), before);
+    for is_late in [false, true] {
+        let desk = Desk::start(&["640x480"]);
+        desk.control(&Command::Settings { toml: "tiling.layout = \"scrolling\"".into() });
+        let mut scene = Scene::on(desk);
+        let others = |desk: &Desk| [place(desk, "from"), place(desk, "to")];
+        let before = others(&scene.desk);
+        let [x, y, width, height] = before[0];
+        let middle = (x + width / 2., y + height / 2.);
+        let at = if (0. ..640.).contains(&middle.0) { middle } else { (x.max(0.) + 5., middle.1) };
+        point(&scene.desk, at);
+        button(&scene.desk, LEFT, true);
+        let pointer = scene.from.app.pointer.clone();
+        let torn = scene.from.tears(&pointer, None);
+        let tab = scene.from.tab(&torn);
+        if is_late {
+            scene.drop();
+        }
+        scene.from.draws(&tab);
+        assert_eq!(scene.tab(), below(at), "{is_late}");
+        assert_eq!(others(&scene.desk), before, "{is_late}");
+        if !is_late {
+            scene.drop();
+        }
+        scene.after(1000);
+        assert_eq!((place(&scene.desk, "torn"), others(&scene.desk)), (below(at).unwrap(), before), "it is let go");
+    }
 }
 
 /// The window that comes up under the hand does not cover the one that is in it.
