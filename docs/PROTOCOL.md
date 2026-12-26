@@ -59,10 +59,15 @@ item of the panel closes the popup and opens that item's. All others let the res
 
 Alt+Tab changes the window in the compositor with or without a switcher on the screen.
 
-**There are two switchers,** told apart by their names: the one of windows, and `window-layout` for `Super+T`. The second one goes by
+**There are three switchers,** told apart by their names: the one of windows, `window-layout` for `Super+T`, and `displays` for `Super+P`. The second one goes by
 `layout_selected`. The compositor counts through the layouts, takes the arrows and Escape while the keys are held, and lays the windows out
 once when they are let go. A shell that makes it only when it is wanted has it open with its first picture, and never after the keys were let go.
 A click on a layout in it is `set_workspace_layout`.
+
+The third is the same with `displays_selected` and `set_displays`. The display key of a keyboard opens it with nothing held, so it takes what
+is selected 1.5 s after the last press, or at once with Enter. What was chosen is not written into the file. It holds until the settings say
+something else of displays or the session ends. The shell says with `set_direction` when its rows go from right to left, and the arrow keys
+of both turn round with them.
 
 **A choice for a workspace with a fixed number is written by the shell:** `save_workspace_layout` follows the choice, whichever way it was
 made. Until the settings say it, the compositor goes by the choice and not by what the file said before. Where the file cannot be written the

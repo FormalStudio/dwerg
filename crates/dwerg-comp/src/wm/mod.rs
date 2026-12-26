@@ -4,6 +4,7 @@ mod acts;
 mod answers;
 pub(crate) mod asked;
 mod behind;
+pub(crate) mod displays;
 mod drift;
 mod effects;
 mod hand;
@@ -40,6 +41,7 @@ pub struct Wm {
     dropped: BTreeMap<WindowId, (Point, hand::Grip)>,
     asked: asked::Asked,
     switch: Option<switch::Switch>,
+    displays: Option<displays::Choice>,
     /// The windows that a dialog keeps from being used.
     behind: BTreeSet<WindowId>,
     asked_for_life: Vec<answers::Asked>,

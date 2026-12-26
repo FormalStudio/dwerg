@@ -298,6 +298,11 @@ impl Dispatch2<DwergDesktopV1, State> for Object {
                     state.set_output_layout(output, layout.as_deref());
                 }
             }
+            Request::SetDisplays { arrangement } => match arrangement {
+                WEnum::Value(way) => state.set_displays(way),
+                WEnum::Unknown(_) => object.post_error(Error::InvalidState, "not a way to use the displays"),
+            },
+            Request::SetDirection { rtl } => state.shell.is_rtl = rtl != 0,
             Request::Answer { serial, answer } => state.answered(serial, answer.into_result().unwrap_or(Answer::Deny)),
             Request::ToggleSurface { name } => state.toggle_surface(&name, Reason::Request),
             _ => {}

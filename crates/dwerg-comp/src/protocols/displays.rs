@@ -496,6 +496,7 @@ mod tests {
             id,
             name: "DP-1".into(),
             identity: Identity::default(),
+            builtin: false,
             millimetres: (0, 0),
             modes: vec![mode, OfferedMode { refresh: 60_000, ..mode }],
             mode: Some(0),

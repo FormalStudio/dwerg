@@ -770,6 +770,14 @@
       <entry name="windows" value="2" summary="through all windows of the workspace"/>
     </enum>
 
+    <enum name="arrangement">
+      <description summary="the ways to use more than one display"/>
+      <entry name="mirror" value="0" summary="all show the same"/>
+      <entry name="join" value="1" summary="each has a part of the desktop"/>
+      <entry name="others" value="2" summary="all but the main one"/>
+      <entry name="main" value="3" summary="the laptop's own alone, or the primary one where there is none"/>
+    </enum>
+
     <enum name="overview_state">
       <entry name="closed" value="0"/>
       <entry name="windows" value="1" summary="window previews, dash and search entry"/>
@@ -894,6 +902,21 @@
       </description>
       <arg name="workspace" type="uint"/>
       <arg name="layout" type="string" allow-null="true" summary="as in the settings, or null for that of the output"/>
+    </request>
+
+    <request name="set_displays">
+      <description summary="use the displays in another way">
+        In force until the settings say something else of displays or the session ends. This closes the choice that a
+        key has open. With one display it is ignored.
+      </description>
+      <arg name="arrangement" type="uint" enum="arrangement"/>
+    </request>
+
+    <request name="set_direction">
+      <description summary="which way the shell's rows go">
+        For the arrow keys while something is chosen with held keys. From left to right until this is sent.
+      </description>
+      <arg name="rtl" type="uint" summary="1 from right to left"/>
     </request>
 
     <request name="set_output_layout">
@@ -1130,6 +1153,16 @@
       </description>
       <arg name="workspace" type="uint"/>
       <arg name="layout" type="string" summary="as in the settings"/>
+    </event>
+
+    <event name="displays_selected">
+      <description summary="what the key that chooses how the displays are used has selected">
+        Sent before the update of the switcher named displays, and with each further key. The compositor changes the
+        displays by itself when the keys held with it are let go, whether the switcher is on screen by then or not.
+      </description>
+      <arg name="arrangement" type="uint" enum="arrangement"/>
+      <arg name="builtin" type="uint" summary="1 when the main one is the laptop's own"/>
+      <arg name="others" type="uint" summary="how many there are beside the main one"/>
     </event>
 
     <event name="desktop_menu">
