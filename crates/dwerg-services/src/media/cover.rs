@@ -3,6 +3,7 @@
 use std::{
     fs::File,
     io::{self, BufRead, Cursor, Read},
+    path::Path,
     time::Duration,
 };
 
@@ -61,12 +62,7 @@ pub fn load(address: &str) -> Result<Cover, NoCover> {
     let address = Url::parse(address).map_err(|_| NoCover::Address)?;
     let bytes = match address.scheme() {
         "file" => {
-            let path = address.to_file_path().map_err(|()| NoCover::Address)?;
-            // To open a pipe would wait for somebody who writes.
-            if !path.metadata()?.is_file() {
-                return Err(NoCover::Address);
-            }
-            all_of(File::open(path)?)?
+            return of_file(&address.to_file_path().map_err(|()| NoCover::Address)?);
         }
         "http" | "https" => {
             let agent = ureq::Agent::config_builder().timeout_global(Some(PATIENCE)).user_agent("Mozilla/5.0").build();
@@ -76,6 +72,26 @@ pub fn load(address: &str) -> Result<Cover, NoCover> {
         _ => return Err(NoCover::Address),
     };
     Cover::read(Cursor::new(bytes))
+}
+
+/// Reads one from a file.
+pub fn of_file(path: &Path) -> Result<Cover, NoCover> {
+    // To open a pipe would wait for somebody who writes.
+    if !path.metadata()?.is_file() {
+        return Err(NoCover::Address);
+    }
+    Cover::read(Cursor::new(all_of(File::open(path)?)?))
+}
+
+/// Reads one from what a file of it has in it.
+pub fn of_bytes(bytes: &[u8]) -> Result<Cover, NoCover> {
+    Cover::read(Cursor::new(bytes))
+}
+
+/// Makes one of red, green, blue and how opaque, 8 bits each, row by row.
+pub fn of_pixels(width: u32, height: u32, rgba: &[u8]) -> Result<Cover, NoCover> {
+    let picture = RgbaImage::from_raw(width, height, rgba.to_vec()).filter(|_| width > 0 && height > 0);
+    Ok(Cover::of(&picture.ok_or(NoCover::Address)?.into()))
 }
 
 fn all_of(source: impl Read) -> Result<Vec<u8>, NoCover> {
