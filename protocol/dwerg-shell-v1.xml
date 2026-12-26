@@ -449,6 +449,13 @@
       <arg name="serial" type="uint" summary="of the wl_pointer.button or wl_touch.down that began it"/>
     </request>
 
+    <request name="withdraw">
+      <description summary="close a dialog that the user has not answered">
+        dialog only. As close, for one that goes for another reason than what the user did in it. They may still be
+        writing there, so keys go to nobody until none came for half a second, and for two seconds at most.
+      </description>
+    </request>
+
     <event name="bounds">
       <description summary="the largest size the surface can have">
         Sent before the first configure and when it changes, each time followed by a configure.

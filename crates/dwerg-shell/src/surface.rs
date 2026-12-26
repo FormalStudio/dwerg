@@ -75,6 +75,8 @@ pub enum SurfaceEvent {
     Arrived(u32),
     /// Where it came to rest among the outputs.
     Position(i32, i32),
+    /// Whether it can be seen, which it can not behind the lock or on a display that is off.
+    Seen(bool),
 }
 
 /// A window with a role. A clone is the same surface, and the window lives until it is removed or its output is gone.
@@ -112,6 +114,11 @@ impl Surface {
     /// Closes it.
     pub fn close(&self) {
         self.role.close();
+    }
+
+    /// Closes a dialog that the user has not answered, who may still be writing in it.
+    pub fn withdraw(&self) {
+        self.role.withdraw();
     }
 
     /// Says that the picture GPUI draws next has everything that was known before an [`SurfaceEvent::Update`].
@@ -443,7 +450,7 @@ fn translate(event: dwerg_surface_v1::Event, window: &SurfaceRoleEvents) -> Opti
         Event::Visibility { visibility } => {
             let shown = visibility == WEnum::Value(Visibility::Shown);
             window.visibility(if shown { WindowVisibility::Visible } else { WindowVisibility::Hidden });
-            None
+            Some(SurfaceEvent::Seen(shown))
         }
         Event::Finished => {
             window.closed();

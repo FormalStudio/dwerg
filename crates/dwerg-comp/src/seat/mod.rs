@@ -540,7 +540,7 @@ impl State {
         }
         let ended = pressed
             && (self.key_woke(key)
-                || self.is_for_lock_still()
+                || self.is_for_what_went()
                 || self.key_goes_through(key)
                 || key == ESCAPE && self.empty_hands()
                 || self.key_moves_window(key)
