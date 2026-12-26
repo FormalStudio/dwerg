@@ -1,6 +1,6 @@
 //! X11 apps.
 
-mod client;
+pub mod client;
 mod faults;
 mod sizes;
 mod typing;
