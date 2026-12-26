@@ -136,3 +136,16 @@ fn more_matches_are_reached_from_the_count_under_the_row() {
     stage.key(ENTER);
     stage.starts("Notebook 006");
 }
+
+#[test]
+fn the_grid_does_not_take_a_click_through_the_results() {
+    let stage = many("");
+    stage.overview(2);
+    query(&stage, "no such notebook");
+    stage.point(325., 435.);
+    stage.click(LEFT);
+    assert!(!stage.started("Notebook 000"));
+    stage.overview(2);
+    stage.click(LEFT);
+    stage.starts("Notebook 000");
+}

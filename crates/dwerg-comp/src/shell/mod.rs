@@ -311,9 +311,21 @@ impl State {
         Some((s.object.clone(), target.id))
     }
 
+    fn searching(&self, on: OutputId) -> bool {
+        self.shell.surfaces.iter().any(|s| s.on == on && s.node.is_some() && s.has_results())
+    }
+
     /// Whether a surface lets the pointer through to what is behind it.
     pub(crate) fn shell_ignores_pointer(&self, root: &WlSurface) -> bool {
         let s = self.shell.index(root).map(|i| &self.shell.surfaces[i]);
+        // The cover extends beyond the search buffer. Nothing underneath it should take that press.
+        if self.desktop.view() != View::Desktop
+            && (self.xdg.window(root).is_some() || s.is_some_and(|s| matches!(s.role, Role::Labels | Role::GridPage)))
+            && let Some(output) = self.output_of(root)
+            && self.searching(output)
+        {
+            return true;
+        }
         // A preview in the overview takes a press as a whole.
         let is_seen_only = |role| {
             matches!(role, Role::Osd | Role::DragIcon)
@@ -470,8 +482,7 @@ impl State {
             self.place_hanging(i);
         }
         if matches!(role, Role::Search | Role::GridPage | Role::Labels | Role::Dash) && (cut || first) {
-            let searching = self.shell.surfaces.iter().any(|s| s.on == on && s.node.is_some() && s.has_results());
-            if searching {
+            if self.searching(on) {
                 self.raise(Role::Search, on);
                 self.raise(Role::Dash, on);
             } else {
