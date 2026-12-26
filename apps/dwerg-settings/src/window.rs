@@ -1,16 +1,17 @@
 //! The window: the pages at the side, and the one that is shown or what was found.
 
-use std::collections::BTreeSet;
+use std::{collections::BTreeSet, rc::Rc};
 
-use dwerg_settings::{Level, Page, Record, Waits, records, search};
+use dwerg_settings::{Font, Level, Page, Record, Waits, records, search};
 use nd::prelude::*;
+use toml::Value;
 
 use crate::{
-    Model, PAGES,
-    control::{open, said},
+    Family, Installed, Model, PAGES, appearance,
+    control::{Now, open, said},
     pages::{homes, page, place},
     prefs,
-    row::{Said, row},
+    row::{Said, dot, row, set},
     words,
 };
 
@@ -22,6 +23,16 @@ const SIDEBAR: Pixels = px(260.);
 #[derive(Clone, Debug, PartialEq, Action)]
 #[action(namespace = settings, no_json)]
 pub struct UseDefault(pub SharedString);
+
+/// Gives a key something else, from a menu.
+#[derive(Clone, Debug, PartialEq, Action)]
+#[action(namespace = settings, no_json)]
+pub struct Put(pub SharedString, pub SharedString);
+
+/// Shows the page on which a key is chosen.
+#[derive(Clone, Debug, PartialEq, Action)]
+#[action(namespace = settings, no_json)]
+pub struct Choose(pub SharedString);
 
 actions!(settings, [Find, Leave, Back]);
 
@@ -41,6 +52,8 @@ pub enum Shown {
     Page(&'static str),
     /// The page of an app, by the app's id.
     App(String),
+    /// The page on which a setting is chosen, by its key.
+    Choice(&'static str),
 }
 
 impl Shown {
@@ -48,6 +61,7 @@ impl Shown {
         match self {
             Self::Page(id) => page(id).map_or("Settings", |page| place(page).title).into(),
             Self::App(app) => app.clone().into(),
+            Self::Choice(key) => record(key).map_or("Settings", |record| record.about.label).into(),
         }
     }
 
@@ -56,8 +70,22 @@ impl Shown {
         match self {
             Self::Page(id) => place(record.about.page).id == *id,
             Self::App(_) => record.key.contains('*'),
+            Self::Choice(key) => record.key == *key,
         }
     }
+
+    /// The page above it.
+    fn above(&self) -> Option<Page> {
+        match self {
+            Self::Page(_) => None,
+            Self::App(_) => Some(Page::Apps),
+            Self::Choice(key) => record(key).map(|record| record.about.page),
+        }
+    }
+}
+
+fn record(key: &str) -> Option<&'static Record> {
+    records().iter().find(|record| record.key == key)
 }
 
 /// Which part of a window without room for two is shown.
@@ -79,6 +107,15 @@ pub struct View {
     part: Part,
     /// Whether the field to search in gets the focus once it is there.
     is_to_find: bool,
+    /// What was searched for where a setting was opened from.
+    left: String,
+    /// What there is to choose from, once it has been read.
+    installed: Option<Rc<Installed>>,
+    /// How often that was read.
+    reads: u64,
+    /// The font that is looked at, before it is chosen.
+    font: Option<Font>,
+    families: Entity<TextFieldState>,
 }
 
 impl View {
@@ -87,15 +124,60 @@ impl View {
         let searched = cx.new(|cx| TextFieldState::new(window, cx).placeholder("Search Settings"));
         cx.observe(&model, |_, _, cx| cx.notify()).detach();
         cx.observe(&searched, |_, _, cx| cx.notify()).detach();
-        let shown = Shown::Page(place(first).id);
-        Self { model, shown, searched, open: BTreeSet::new(), part: Part::Page, is_to_find: false }
+        let families = cx.new(|cx| TextFieldState::new(window, cx).placeholder("Search Fonts"));
+        cx.observe(&families, |_, _, cx| cx.notify()).detach();
+        Self {
+            model,
+            shown: Shown::Page(place(first).id),
+            searched,
+            open: BTreeSet::new(),
+            part: Part::Page,
+            is_to_find: false,
+            left: String::new(),
+            installed: None,
+            reads: 0,
+            font: None,
+            families,
+        }
     }
 
     /// Shows a page.
     pub fn show(&mut self, shown: Shown, window: &mut Window, cx: &mut Context<Self>) {
         self.shown = shown;
         self.part = Part::Page;
+        self.left.clear();
+        self.font = None;
         self.clear(window, cx);
+    }
+
+    /// Opens the page on which a setting is chosen.
+    fn choose(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(record) = record(key).filter(|record| appearance::has_page(record)) else { return };
+        let left = self.searched.read(cx).text().to_string();
+        self.show(Shown::Choice(&record.key), window, cx);
+        self.left = left;
+        self.families.update(cx, |families, cx| families.set_text("", window, cx));
+        if !appearance::is_wallpaper(key) {
+            // Something may have been installed since the last time. What was there is shown until this is read.
+            self.reads += 1;
+            let read = self.reads;
+            let size = self.model.read(cx).now("appearance.cursor-size").and_then(Value::as_integer);
+            let size = size.and_then(|size| size.try_into().ok()).unwrap_or(24);
+            let this = cx.weak_entity();
+            nd::system::spawn(async move { Installed::read(size) }, move |installed, cx| {
+                let _ = this.update(cx, |this, cx| {
+                    if this.reads == read {
+                        this.offer(installed, cx);
+                    }
+                });
+            });
+        }
+    }
+
+    /// Takes what there is to choose from.
+    pub fn offer(&mut self, installed: Installed, cx: &mut Context<Self>) {
+        self.installed = Some(Rc::new(installed));
+        cx.notify();
     }
 
     fn clear(&self, window: &mut Window, cx: &mut Context<Self>) {
@@ -127,12 +209,13 @@ impl View {
         if self.leave(window, cx) {
             return;
         }
-        match self.shown {
-            Shown::App(_) => self.show(Shown::Page(place(Page::Apps).id), window, cx),
-            Shown::Page(_) => {
-                self.part = Part::List;
-                cx.notify();
-            }
+        if let Some(page) = self.shown.above() {
+            let left = std::mem::take(&mut self.left);
+            self.show(Shown::Page(place(page).id), window, cx);
+            self.searched.update(cx, |searched, cx| searched.set_text(left, window, cx));
+        } else {
+            self.part = Part::List;
+            cx.notify();
         }
     }
 
@@ -180,9 +263,11 @@ impl View {
             records().iter().filter(is_it)
         };
         match &self.shown {
+            Shown::Choice(key) => return self.choice(key, is_narrow, cx),
             Shown::App(app) => {
-                let rows =
-                    |level| on(level).map(|record| self.row(record, &record.key_of(app), cx)).collect::<Vec<_>>();
+                let rows = |level| {
+                    on(level).map(|record| self.row(record, &record.key_of(app), is_narrow, cx)).collect::<Vec<_>>()
+                };
                 groups.push(prefs::group(None).rows(rows(Level::Shown)));
                 advanced = rows(Level::Advanced);
             }
@@ -192,17 +277,25 @@ impl View {
                 }
                 for (title, records) in page(id).map(homes).unwrap_or_default() {
                     let here = records.into_iter().filter(|record| words::is_shown(record, self.model.read(cx)));
-                    let rows: Vec<_> = here.map(|record| self.row(record, &record.key, cx)).collect();
-                    groups.push(prefs::group((!title.is_empty()).then(|| title.into())).rows(rows));
+                    let (pictures, here): (Vec<_>, Vec<_>) = here.partition(|record| record.key == appearance::STYLE);
+                    let rows: Vec<_> =
+                        here.into_iter().map(|record| self.row(record, &record.key, is_narrow, cx)).collect();
+                    let mut group = prefs::group((!title.is_empty()).then(|| title.into())).rows(rows);
+                    for record in pictures {
+                        let pictures =
+                            self.with(record, cx, |now, set| appearance::styles(now, is_narrow, set, &self.model, cx));
+                        group = group.beside(dot(record, self.model.read(cx), cx)).above(pictures);
+                    }
+                    groups.push(group);
                 }
                 for (record, apps) in self.of_apps(cx) {
-                    let rows = apps.into_iter().map(|(app, key)| {
-                        row(Said { label: app, of: None, is_found: false }, record, &key, &self.model, cx)
-                    });
+                    let rows = apps
+                        .into_iter()
+                        .map(|(app, key)| row(Said { label: app, ..Said::default() }, record, &key, &self.model, cx));
                     groups.push(prefs::group(Some(record.about.label.into())).rows(rows.collect::<Vec<_>>()));
                 }
                 let of_all = on(Level::Advanced).filter(|record| !record.key.contains('*'));
-                advanced.extend(of_all.map(|record| self.row(record, &record.key, cx)));
+                advanced.extend(of_all.map(|record| self.row(record, &record.key, is_narrow, cx)));
             }
         }
         if !advanced.is_empty() {
@@ -240,9 +333,96 @@ impl View {
     }
 
     /// A setting on its own page.
-    fn row(&self, record: &'static Record, key: &str, cx: &App) -> AnyElement {
+    fn row(&self, record: &'static Record, key: &str, is_narrow: bool, cx: &App) -> AnyElement {
         let label = words::short(record).to_owned();
-        row(Said { label, of: None, is_found: false }, record, key, &self.model, cx)
+        row(Said { label, is_narrow, ..Said::default() }, record, key, &self.model, cx)
+    }
+
+    /// Makes something of a setting that is no row.
+    fn with<T>(&self, record: &'static Record, cx: &App, make: impl FnOnce(&Now<'_>, &crate::control::Set) -> T) -> T {
+        let state = self.model.read(cx);
+        let now = Now {
+            record,
+            name: record.about.label.to_owned(),
+            key: &record.key,
+            value: state.value(record, &record.key),
+            disabled: state.broken().is_some_and(|(_, is_locked)| is_locked),
+        };
+        make(&now, &set(&record.key, &self.model))
+    }
+
+    /// The page on which a setting is chosen.
+    fn choice(&self, key: &'static str, is_narrow: bool, cx: &mut Context<Self>) -> AnyElement {
+        let Some(record) = record(key) else { return div().into_any_element() };
+        let installed = self.installed.clone().unwrap_or_default();
+        let id = format!("{:?}", self.shown);
+        if appearance::is_font(key) {
+            return self.font_choice(record, &installed, id, is_narrow, cx);
+        }
+        let groups = self.with(record, cx, |now, set| {
+            if appearance::is_wallpaper(key) {
+                let said = Said { label: record.about.label.to_owned(), is_chosen: true, is_narrow, ..Said::default() };
+                appearance::wallpaper_page(now, row(said, record, key, &self.model, cx), is_narrow, &self.model, cx)
+            } else {
+                let themes = if key == "appearance.icons" { &installed.icons } else { &installed.cursors };
+                appearance::themes_page(now, themes, set, cx)
+            }
+        });
+        prefs::page(id, is_narrow, groups)
+    }
+
+    /// The font that is looked at, or that is set.
+    fn looked_at(&self, key: &str, cx: &App) -> Font {
+        let now = || Font::read(self.model.read(cx).now(key).and_then(Value::as_str).unwrap_or_default());
+        self.font.clone().unwrap_or_else(now)
+    }
+
+    fn font_choice(
+        &self,
+        record: &'static Record,
+        installed: &Installed,
+        id: String,
+        is_narrow: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let font = self.looked_at(&record.key, cx);
+        let is_code = record.key == "fonts.monospace";
+        let wanted = self.families.read(cx).text().trim().to_lowercase();
+        let is_it =
+            |family: &&Family| (family.is_monospaced || !is_code) && family.name.to_lowercase().contains(&wanted);
+        let nodes =
+            installed.fonts.iter().filter(is_it).map(|family| source_node(family.name.clone(), family.name.clone()));
+        let list = source_list("families").nodes(nodes).selected(font.family().to_owned()).on_select(cx.listener(
+            |this, to: &SourceSelected, _, cx| {
+                let Shown::Choice(key) = this.shown else { return };
+                let font = this.looked_at(key, cx);
+                if font.family() != &*to.id {
+                    this.font = Some(Font { families: to.id.to_string(), size: font.size, ..Font::default() });
+                    cx.notify();
+                }
+            },
+        ));
+        let this = cx.weak_entity();
+        let to: appearance::ToFont = Rc::new(move |font, cx| {
+            let _ = this.update(cx, |this, cx| {
+                this.font = Some(font);
+                cx.notify();
+            });
+        });
+        let mut parts = self.with(record, cx, |now, _| appearance::font_page(now, &font, &installed.fonts, &to, cx));
+        let length = self.families.read(cx).text().chars().count();
+        let field = search_field("search-fonts", &self.families).label("Search Fonts").select_on_focus(0..length);
+        parts.push(field.into_any_element());
+        parts.push(div().flex_1().min_h_0().w_full().child(list).into_any_element());
+        prefs::still_page(id, is_narrow, parts)
+    }
+
+    /// Sets the font that is looked at, and goes back.
+    fn take_font(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let (Shown::Choice(key), Some(font)) = (&self.shown, self.font.take()) {
+            self.model.update(cx, |model, cx| model.set(key, Some(font.to_string().into()), cx));
+        }
+        self.back(window, cx);
     }
 
     /// What this page has for each app, when it is not the page of apps: the record, and the apps with their keys.
@@ -331,7 +511,7 @@ impl View {
         let groups = pages.into_iter().map(|page| {
             let place = place(page);
             let rows = found.iter().filter(|record| record.about.page == page);
-            let rows: Vec<_> = rows.flat_map(|record| self.found_rows(record, cx)).collect();
+            let rows: Vec<_> = rows.flat_map(|record| self.found_rows(record, is_narrow, cx)).collect();
             prefs::group(Some(place.title.into())).icon(place.icon).rows(rows).build(cx)
         });
         let groups = groups.collect();
@@ -339,10 +519,16 @@ impl View {
     }
 
     /// A setting among what was found: once for each app that something is set for where it is of apps.
-    fn found_rows(&self, record: &'static Record, cx: &Context<Self>) -> Vec<AnyElement> {
+    fn found_rows(&self, record: &'static Record, is_narrow: bool, cx: &Context<Self>) -> Vec<AnyElement> {
         let label = record.about.label.to_owned();
         if !record.key.contains('*') {
-            return vec![row(Said { label, of: None, is_found: true }, record, &record.key, &self.model, cx)];
+            return vec![row(
+                Said { label, is_found: true, is_narrow, ..Said::default() },
+                record,
+                &record.key,
+                &self.model,
+                cx,
+            )];
         }
         let apps: Vec<_> = self.model.read(cx).apps().into_iter().map(ToOwned::to_owned).collect();
         if apps.is_empty() {
@@ -354,12 +540,25 @@ impl View {
         }
         let rows = apps.into_iter().map(|app| {
             let key = record.key_of(&app);
-            row(Said { label: label.clone(), of: Some(app), is_found: true }, record, &key, &self.model, cx)
+            row(
+                Said { label: label.clone(), of: Some(app), is_found: true, ..Said::default() },
+                record,
+                &key,
+                &self.model,
+                cx,
+            )
         });
         rows.collect()
     }
 
     fn toolbar(&self, part: Option<Part>, title: SharedString, cx: &mut Context<Self>) -> Toolbar {
+        let is_font = matches!(self.shown, Shown::Choice(key) if appearance::is_font(key)) && !self.is_searching(cx);
+        let select = is_font.then(|| {
+            button("select-font", "Select")
+                .variant(ButtonVariant::Accent)
+                .disabled(self.font.is_none())
+                .on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.take_font(window, cx)))
+        });
         let back = |cx: &mut Context<Self>| {
             icon_button("back", Icon::ArrowLeft)
                 .tooltip("Back")
@@ -371,8 +570,12 @@ impl View {
             None => {
                 let field = div().ml(px(6.)).w(SIDEBAR - px(24.)).child(self.field(cx));
                 let toolbar = toolbar.sidebar_end(field).navigation(toolbar_sidebar_toggle());
-                let is_below = matches!(self.shown, Shown::App(_)) && !self.is_searching(cx);
-                if is_below { toolbar.navigation(back(cx)) } else { toolbar }
+                let is_below = self.shown.above().is_some() && !self.is_searching(cx);
+                let toolbar = if is_below { toolbar.navigation(back(cx)) } else { toolbar };
+                match select {
+                    Some(select) => toolbar.flexible_space().item(select),
+                    None => toolbar,
+                }
             }
             Some(Part::List) => toolbar,
             Some(Part::Finding) => toolbar.navigation(back(cx)),
@@ -380,7 +583,11 @@ impl View {
                 let find = icon_button("find", Icon::Search)
                     .tooltip("Search Settings")
                     .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.find(cx)));
-                toolbar.navigation(back(cx)).flexible_space().item(find)
+                let toolbar = toolbar.navigation(back(cx)).flexible_space();
+                match select {
+                    Some(select) => toolbar.item(select),
+                    None => toolbar.item(find),
+                }
             }
         }
     }
@@ -425,14 +632,23 @@ impl Render for View {
             .on_action(cx.listener(|this, UseDefault(key): &UseDefault, _, cx| {
                 this.model.update(cx, |model, cx| model.set(key, None, cx));
             }))
+            .on_action(cx.listener(|this, Put(key, value): &Put, _, cx| {
+                this.model.update(cx, |model, cx| model.set(key, Some(value.to_string().into()), cx));
+            }))
+            .on_action(cx.listener(|this, Choose(key): &Choose, window, cx| this.choose(key, window, cx)))
             .on_action(cx.listener(|this, _: &Find, _, cx| this.find(cx)))
             .on_action(cx.listener(|this, _: &Leave, window, cx| {
-                if !this.leave(window, cx) {
+                if this.leave(window, cx) {
+                    return;
+                }
+                if matches!(this.shown, Shown::Choice(_)) {
+                    this.back(window, cx);
+                } else {
                     cx.propagate();
                 }
             }))
             .on_action(cx.listener(move |this, _: &Back, window, cx| {
-                if is_narrow || is_searching || matches!(this.shown, Shown::App(_)) {
+                if is_narrow || is_searching || this.shown.above().is_some() {
                     this.back(window, cx);
                 }
             }))
@@ -443,7 +659,7 @@ impl Render for View {
             let selected = match &self.shown {
                 _ if is_searching => None,
                 Shown::Page(id) => Some(*id),
-                Shown::App(_) => Some(place(Page::Apps).id),
+                shown => shown.above().map(|page| place(page).id),
             };
             window.sidebar(sidebar().min_w(SIDEBAR).child(self.list(selected, cx)))
         };

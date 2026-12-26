@@ -3,12 +3,13 @@
 use std::{os::unix::fs::PermissionsExt, process::Command as Process, time::Instant};
 
 use dwerg_comp::ClockKind;
+use dwerg_protocol::client::dwerg_desktop_v1::End;
 use dwerg_test::{Desk, DeskOptions, Report, golden, program};
 
 use super::rest;
 use crate::{
     costs::{self, Real},
-    windows::ms,
+    windows::{ms, shell},
 };
 
 const WITHOUT: &str = "--no-plugins";
@@ -42,6 +43,34 @@ fn kill(desk: &Desk) -> u32 {
     assert!(Process::new("kill").args(["-9", &old.to_string()]).status().unwrap().success());
     let is_new = |report: &Report| report.shell.is_some_and(|pid| pid != old) && drawn(report);
     desk.until("the shell is back", is_new).shell.unwrap()
+}
+
+/// The session's end takes the shell as well, and a new one would only be in its way.
+#[test]
+fn no_shell_starts_while_the_session_ends() {
+    let end = |desk: &Desk| {
+        let mut asks = shell(desk);
+        asks.shell.as_ref().unwrap().get_desktop(&asks.handle, ()).end_session(End::LogOut);
+        asks.sync();
+    };
+    for ended_before in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let mut desk = start(dir.path());
+        // The next one after these is not started at once.
+        (0..3).for_each(|_| drop(kill(&desk)));
+        let last = desk.until("there is a shell", drawn).shell.unwrap();
+        if !ended_before {
+            end(&desk);
+        }
+        assert!(Process::new("kill").args(["-9", &last.to_string()]).status().unwrap().success());
+        desk.until("it is gone", |report| report.shell.is_none());
+        if ended_before {
+            end(&desk);
+        }
+        desk.advance(ms(9000));
+        assert!(desk.is_alive());
+        assert_eq!((desk.report().shell, starts(dir.path()).len()), (None, 4), "{ended_before}");
+    }
 }
 
 #[test]

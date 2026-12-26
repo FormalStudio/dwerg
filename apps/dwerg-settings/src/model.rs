@@ -1,7 +1,7 @@
 //! The settings as the pages show them: what the file says, and over it what has been changed here and is on its way.
 
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     path::{Path, PathBuf},
     sync::Arc,
 };
@@ -11,7 +11,7 @@ use dwerg_settings::{Mistake, Origin, Record, Settings, Watch, is_read_only, rec
 use nd::prelude::*;
 use toml::{Table, Value};
 
-use crate::writer::Writer;
+use crate::{appearance::is_wallpaper, writer::Writer};
 
 /// What the threads beside the one that draws have to say.
 #[derive(Debug)]
@@ -63,6 +63,8 @@ pub struct Model {
     read_only: bool,
     changes: BTreeMap<String, Change>,
     refused: BTreeMap<String, Refused>,
+    /// Pictures that can not be shown.
+    unseen: BTreeSet<PathBuf>,
     last: u64,
     writer: Arc<Writer>,
     _watch: Option<Watch>,
@@ -87,6 +89,7 @@ impl Model {
             read_only: is_read_only(file),
             changes: BTreeMap::new(),
             refused: BTreeMap::new(),
+            unseen: BTreeSet::new(),
             last: 0,
             writer: Arc::new(Writer::start(file, sender)),
             _watch: watch,
@@ -145,6 +148,14 @@ impl Model {
         cx.notify();
     }
 
+    /// Hears whether a picture can be shown.
+    pub fn sees(&mut self, picture: &Path, is_seen: bool, cx: &mut Context<Self>) {
+        let is_new = if is_seen { self.unseen.remove(picture) } else { self.unseen.insert(picture.to_owned()) };
+        if is_new {
+            cx.notify();
+        }
+    }
+
     /// Whether a change that was refused can be tried again.
     pub fn can_retry(&self, key: &str) -> bool {
         self.refused.get(key).is_some_and(|refused| refused.value.is_some())
@@ -196,7 +207,15 @@ impl Model {
                 None => format!("In the file: {}.", mistake.error),
             })
         };
-        self.refused.get(key).map(|refused| format!("Couldn’t save this change: {}.", refused.error)).or_else(mistake)
+        let unseen = || {
+            let picture = self.now(key).filter(|_| is_wallpaper(key))?.as_str()?;
+            self.unseen.contains(Path::new(picture)).then(|| "This picture can’t be opened.".into())
+        };
+        self.refused
+            .get(key)
+            .map(|refused| format!("Couldn’t save this change: {}.", refused.error))
+            .or_else(mistake)
+            .or_else(unseen)
     }
 
     /// What is wrong with the whole file, and whether nothing can be written because of it.

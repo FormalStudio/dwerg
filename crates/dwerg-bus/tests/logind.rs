@@ -3,6 +3,7 @@
 
 use std::{
     cell::RefCell,
+    ffi::OsString,
     io::{BufRead, BufReader, Read},
     os::unix::net::{UnixListener, UnixStream},
     path::Path,
@@ -258,11 +259,21 @@ impl Machine {
         session: Option<&str>,
         wrap: impl FnOnce(Box<dyn Bus>) -> Box<dyn Bus>,
     ) -> Self {
+        Self::with_shell(dir, outputs, session, wrap, Vec::new())
+    }
+
+    fn with_shell(
+        dir: TempDir,
+        outputs: &[&str],
+        session: Option<&str>,
+        wrap: impl FnOnce(Box<dyn Bus>) -> Box<dyn Bus>,
+        shell: Vec<OsString>,
+    ) -> Self {
         // SAFETY: this is the only thread there is yet.
         unsafe { std::env::set_var("XDG_RUNTIME_DIR", dir.path()) };
         std::fs::write(dir.path().join("mode"), "works").unwrap();
         let lock = vec![program("dwerg-lock").into(), dir.path().into()];
-        let options = Options { clock: ClockKind::Real, lock, ..Options::default() };
+        let options = Options { clock: ClockKind::Real, lock, shell, ..Options::default() };
         let outputs: Vec<_> = outputs.iter().map(|output| output.parse().unwrap()).collect();
         let mut compositor = Compositor::new(options, |_| Headless::open(&outputs, ClockKind::Real)).unwrap();
         let places = Places {
@@ -704,6 +715,54 @@ fn a_refused_restart_brings_the_desktop_back_and_it_can_leave_again() {
     machine.compositor.state().end_session(End::PowerOff);
     machine.until("logind will turn it off", |_| *logind.asked.ends.lock().unwrap() == 1);
     assert!(machine.compositor.state().shows_lock());
+}
+
+#[test]
+fn a_shell_that_went_in_a_refused_restart_is_back_once_and_one_that_stayed_is_the_same() {
+    for goes in [true, false] {
+        let dir = tempfile::tempdir().unwrap();
+        let _daemon = Daemon::start(dir.path());
+        let logind = Logind::start(dir.path());
+        let starts = dir.path().join("starts");
+        let script = format!("echo $$ >>'{}'; exec sleep 1000", starts.display());
+        let shell = ["sh", "-c", &script].map(Into::into).into();
+        let mut machine = Machine::with_shell(dir, &["640x480"], Some("7"), |bus| bus, shell);
+        let shells = || std::fs::read_to_string(&starts).unwrap_or_default().lines().map(str::to_owned).collect();
+        let mut first: Vec<String> = Vec::new();
+        machine.until("there is a shell and a session", |_| {
+            first = shells();
+            first.len() == 1 && logind.asked.holds_up_sleep()
+        });
+        machine.compositor.state().end_session(End::Restart);
+        if goes {
+            assert!(Command::new("kill").args(["-9", &first[0]]).status().unwrap().success());
+        }
+        machine.until("the user is back in", |compositor| !compositor.state().is_locked());
+        assert_eq!(*logind.asked.restarts.lock().unwrap(), 1);
+        let count = 1 + usize::from(goes);
+        machine.until("there is a shell", |_| shells().len() == count);
+        machine.rests();
+        let all = shells();
+        assert_eq!(all.len(), count, "{all:?}");
+    }
+}
+
+/// What the picture's process asks of the user's bus would start services that end with the session.
+#[test]
+fn the_last_picture_has_no_bus() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut machine = Machine::start(dir, None);
+    let bus = |compositor: &mut Compositor| {
+        let pid = compositor.state().lock_pid()?;
+        let all = std::fs::read(format!("/proc/{pid}/environ")).ok()?;
+        let all = String::from_utf8(all).unwrap();
+        // Before it runs its own program it has the compositor's.
+        all.contains("DWERG_LOCK_WAIT").then(|| all.split('\0').any(|one| one == "DBUS_SESSION_BUS_ADDRESS=disabled:"))
+    };
+    machine.compositor.state().lock();
+    machine.until("the lock is there", |compositor| bus(compositor) == Some(false));
+    machine.compositor.state().end_session(End::LogOut);
+    machine.until("the picture is there", |compositor| bus(compositor) == Some(true));
 }
 
 #[test]

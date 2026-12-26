@@ -588,3 +588,50 @@ fn logout_waits_at_most_six_hundred_milliseconds_even_when_asked_twice() {
         std::thread::sleep(ms(10));
     }
 }
+
+/// Also on its way it is at its own edge, with nothing between the two.
+#[test]
+fn a_bar_that_hides_goes_and_comes_with_the_desktop_only_while_it_is_seen() {
+    const BAR: [u8; 4] = [0x19, 0x1b, 0x23, 255];
+    for (edge, last) in [("top", 0), ("bottom", 479)] {
+        let desk = Desk::start(&["640x480", "640x480"]);
+        let mut bar = shell(&desk);
+        let panel = bar.part(Role::Panel, "", Some(0), (0, 32));
+        bar.fill(&panel, (640, 32), 0xff19_1b23);
+        let mut app = app(&desk);
+        let windows = vec![window_at(&desk, &mut app, "secret", (0., 0.), (640, 480), RED)];
+        let locked = Locked::with("works", desk, app, windows);
+        let toml = format!("bar.hide = \"always\"\nbar.edge = \"{edge}\"");
+        locked.desk.control(&Command::Settings { toml });
+        locked.desk.advance(ms(1000));
+        let rows = |picture: &Image| {
+            let rows = (0..480).filter(|y| picture.at(320, *y) == BAR).count();
+            assert!(rows == 0 || picture.at(320, last) == BAR, "{edge}: {rows} rows away from it");
+            rows
+        };
+        let way = |there: usize| {
+            leave(&locked);
+            let mut goes = Vec::new();
+            while !locked.desk.report().locked.1 {
+                goes.push(rows(&next(&locked, 1)));
+            }
+            locked.until("only the lock", |report| report.locked.1 && locked.is_green());
+            come(&locked);
+            let comes: Vec<_> = (0..90).map(|_| rows(&next(&locked, 1))).collect();
+            assert_eq!((goes[0], comes[89]), (there, there), "{edge}: {goes:?} {comes:?}");
+            [goes, comes]
+        };
+        assert_eq!(way(0).concat().into_iter().max(), Some(0), "{edge}: it was hidden");
+
+        locked.desk.control(&Command::Pointer { x: 320., y: f64::from(last) });
+        for _ in 0..12 {
+            let y = if last == 0 { -10. } else { 10. };
+            locked.desk.control(&Command::PointerBy { x: 0., y });
+            locked.desk.advance(ms(8));
+        }
+        locked.desk.advance(ms(500));
+        for steps in way(32) {
+            assert!(steps.iter().any(|rows| (1..32).contains(rows)), "{edge}: {steps:?}");
+        }
+    }
+}
