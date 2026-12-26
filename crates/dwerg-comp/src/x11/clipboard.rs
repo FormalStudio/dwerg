@@ -61,7 +61,7 @@ impl State {
         types.retain(|name| known.insert(name.clone()));
         let (display, seat) = (self.display.clone(), self.seats.seat().clone());
         if types.is_empty() {
-            if matches!(self.owned(of), Some(Copied::X11)) {
+            if matches!(self.owned(of), Some(Copied::X11(_))) {
                 match of {
                     SelectionTarget::Clipboard => clear_data_device_selection(&display, &seat),
                     SelectionTarget::Primary => clear_primary_selection(&display, &seat),
@@ -73,14 +73,19 @@ impl State {
             return tracing::debug!("an X11 app copies without an end, and is not heard for a while");
         }
         self.protocols.forget_types(of);
+        self.x11.copies += 1;
+        let copied = Copied::X11(self.x11.copies);
         match of {
-            SelectionTarget::Clipboard => set_data_device_selection(&display, &seat, types, Copied::X11),
-            SelectionTarget::Primary => set_primary_selection(&display, &seat, types, Copied::X11),
+            SelectionTarget::Clipboard => set_data_device_selection(&display, &seat, types, copied),
+            SelectionTarget::Primary => set_primary_selection(&display, &seat, types, copied),
         }
     }
 
     /// Has the X11 app that copied it write it.
-    pub(crate) fn read_from_x11(&mut self, of: SelectionTarget, name: String, to: OwnedFd) {
+    pub(crate) fn read_from_x11(&mut self, of: SelectionTarget, copy: u64, name: String, to: OwnedFd) {
+        if !matches!(self.owned(of), Some(Copied::X11(now)) if now == copy) {
+            return;
+        }
         let told =
             self.in_x11(|state| state.x11.manager().map_or(Ok(()), |manager| manager.wm.send_selection(of, name, to)));
         note(told);
@@ -94,7 +99,7 @@ impl State {
     pub(super) fn write_to_x11(&mut self, of: SelectionTarget, name: String, to: OwnedFd) {
         match self.owned(of) {
             Some(Copied::Text(text)) => return paste::write(&text, &to),
-            Some(Copied::X11) => return,
+            Some(Copied::X11(_)) => return,
             None => {}
         }
         let seat = self.seats.seat();

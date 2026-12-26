@@ -661,7 +661,9 @@ macro_rules! gives {
                     if let Some((_, content)) = copied {
                         // Whoever pastes can change its mind.
                         let written = File::from(fd).write_all(content);
-                        assert!(written.is_ok() || content.len() > 1 << 16);
+                        let is_left =
+                            |error: &std::io::Error| error.kind() == ErrorKind::BrokenPipe && content.len() > 1 << 16;
+                        assert!(written.as_ref().err().is_none_or(is_left), "{written:?}");
                     }
                     return heard.events.push((object.id(), format!("Send {mime_type}")));
                 }

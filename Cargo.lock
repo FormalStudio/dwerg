@@ -128,7 +128,6 @@ checksum = "ee2b2e91eb5db869ce567ad25f44ac14e1e3d1017d9866214b4314c108909860"
 dependencies = [
  "cfg-if",
  "const-random",
- "getrandom 0.3.4",
  "getrandom 0.4.4",
  "once_cell",
  "serde",
@@ -7504,7 +7503,7 @@ dependencies = [
 [[package]]
 name = "smithay"
 version = "0.7.0"
-source = "git+https://github.com/FormalSnake/smithay.git?rev=2a35043961d7a7867da32786efb2b70d95e1f04e#2a35043961d7a7867da32786efb2b70d95e1f04e"
+source = "git+https://github.com/FormalSnake/smithay.git?rev=ac478914161f15e613c0454ab53e633eea1773f4#ac478914161f15e613c0454ab53e633eea1773f4"
 dependencies = [
  "appendlist",
  "bitflags 2.13.2",
@@ -7825,7 +7824,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "32497e9a4c7b38532efcdebeef879707aa9f794296a4f0244f6f69e9bc8574bd"
 dependencies = [
  "fastrand",
- "getrandom 0.3.4",
+ "getrandom 0.4.4",
  "once_cell",
  "rustix 1.1.7",
  "windows-sys 0.61.2",

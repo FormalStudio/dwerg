@@ -74,6 +74,8 @@ pub struct X11 {
     listens: bool,
     server: Option<Server>,
     starts: u64,
+    /// How many times its apps have copied something.
+    copies: u64,
     /// The displays as X11 has them, which are there before Xwayland is.
     screens: Screens,
     outputs: Outputs,
@@ -106,6 +108,7 @@ impl X11 {
             listens: false,
             server: None,
             starts: 0,
+            copies: 0,
             screens: Screens::default(),
             outputs: Outputs::default(),
             depth: 0,
@@ -366,10 +369,17 @@ impl State {
             // Its client goes with this.
             self.handle.remove(server.source);
         }
-        let manager = self.x11.server.take().and_then(|server| server.manager);
+        let mut manager = self.x11.server.take().and_then(|server| server.manager);
         let was_ready = manager.is_some();
         // A lock that was held at a panic is poisoned, and it is taken once more here.
-        if catch_unwind(AssertUnwindSafe(|| drop(manager))).is_err() {
+        let handle = &self.handle;
+        let ends = || {
+            if let Some(manager) = &mut manager {
+                manager.wm.end_transfers(handle);
+            }
+            drop(manager);
+        };
+        if catch_unwind(AssertUnwindSafe(ends)).is_err() {
             tracing::debug!("the window manager for X11 panicked once more when it was dropped");
         }
         self.x11.lost = false;

@@ -9,7 +9,10 @@ use std::{
 };
 
 use dwerg_test::Desk;
-use rustix::process::Signal;
+use rustix::{
+    fs::{OFlags, fcntl_setfl},
+    process::Signal,
+};
 use wayland_client::{
     Proxy,
     protocol::{wl_data_device::WlDataDevice, wl_data_device_manager::WlDataDeviceManager},
@@ -268,6 +271,12 @@ fn what_a_wayland_app_copied_is_pasted_in_an_x11_app() {
     desk.settle();
     let pasted = with_owner(&mut first, || x11.paste(own, "CLIPBOARD", "image/png"));
     assert!(pasted == Some(large()));
+
+    // It takes that away again, as it does when it ends.
+    copied.destroy();
+    first.sync();
+    desk.settle();
+    assert_eq!(x11.targets(own), None);
 }
 
 #[test]
@@ -276,6 +285,7 @@ fn what_an_x11_app_copied_is_pasted_in_a_wayland_app() {
     let (x11, window) = with_window(&desk);
     let (mut second, _, device) = clicked(&desk, "second");
     let targets = ["TARGETS", "UTF8_STRING", TEXT, "image/png"].map(|name| x11.atom(name));
+    let mut before = None;
     for content in [b"one".to_vec(), large()] {
         let enough = AtomicBool::new(false);
         // It has not the keyboard, as a tool in a terminal has not.
@@ -286,7 +296,11 @@ fn what_an_x11_app_copied_is_pasted_in_a_wayland_app() {
             assert_eq!(offered(&second, &device), Some(vec![TEXT.into(), "image/png".into()]), "each once");
             let Some(Made::Offer(offer)) = second.made(&device).pop() else { panic!() };
             let pasted = read(&mut second, |pipe| offer.receive("image/png".into(), pipe.as_fd()));
+            let old = before
+                .replace(offer)
+                .map(|old| read(&mut second, |pipe| old.receive("image/png".into(), pipe.as_fd())));
             enough.store(true, Ordering::Relaxed);
+            assert!(old.is_none_or(|old| old.is_empty()), "that is not there any more");
             pasted
         });
         assert!(pasted == content, "{} of {}", pasted.len(), content.len());
@@ -495,4 +509,35 @@ fn an_x11_app_that_answers_over_and_over_costs_the_compositor_little() {
     }
     let more = desk.memory() - before;
     assert!(more < 8., "{more} MB more");
+}
+
+/// It has the same open pipe as the compositor, and with it a say in whether a write waits.
+#[test]
+fn a_wayland_app_that_does_not_read_what_it_pastes_stops_nobody() {
+    let desk = Desk::start(&["640x480"]);
+    let (x11, window) = with_window(&desk);
+    let (mut second, _, device) = clicked(&desk, "second");
+    x11.copy(window, "CLIPBOARD");
+    let (mut out, into) = pipe().unwrap();
+    let enough = AtomicBool::new(false);
+    scope(|scope| {
+        scope.spawn(|| x11.serve(&[x11.atom("image/png")], &large(), &enough));
+        told(&mut second, "it is offered", |app| offered(app, &device).is_some());
+        let Some(Made::Offer(offer)) = second.made(&device).pop() else { panic!() };
+        offer.receive("image/png".into(), into.as_fd());
+        second.sync();
+        let begin = Instant::now();
+        while begin.elapsed() < ms(500) {
+            fcntl_setfl(&into, OFlags::empty()).unwrap();
+            sleep(ms(1));
+        }
+        desk.report();
+        enough.store(true, Ordering::Relaxed);
+    });
+    drop(into);
+    // Nothing of a paste is left when the X11 apps are gone.
+    signal(xwayland(&desk).unwrap(), Signal::KILL);
+    let mut content = Vec::new();
+    out.read_to_end(&mut content).unwrap();
+    assert!(!content.is_empty() && large().starts_with(&content), "{} bytes", content.len());
 }

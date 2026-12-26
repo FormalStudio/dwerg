@@ -78,8 +78,8 @@ fn copies(client: &Client) -> bool {
 pub enum Copied {
     /// Text of the shell's.
     Text(Arc<str>),
-    /// An X11 app has it.
-    X11,
+    /// An X11 app has it. The number is of this one copy: an app can still ask for one that is gone.
+    X11(u64),
 }
 
 /// In place of Smithay's, which every client sees.
@@ -156,7 +156,10 @@ impl SelectionHandler for State {
         match copied {
             Copied::Text(text) => paste::write(text, &to),
             // Its data is not to be touched while Smithay is at it.
-            Copied::X11 => drop(self.handle.insert_idle(move |state| state.read_from_x11(of, name, to))),
+            Copied::X11(copy) => {
+                let copy = *copy;
+                self.handle.insert_idle(move |state| state.read_from_x11(of, copy, name, to));
+            }
         }
     }
 
