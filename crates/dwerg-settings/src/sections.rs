@@ -223,6 +223,10 @@ table! {
         pub tray_max: u32 = 5 => Bar / Advanced: "Most App Icons" {
             range: Some((0., 20.)), words: "top panel tray overflow",
         },
+        /// Which keys that lock it shows while they are on.
+        pub lock_keys: BarLockKeys = BarLockKeys::CapsLock => Bar / Shown: "Caps Lock and Num Lock" {
+            words: "top panel keyboard indicator capitals",
+        },
         /// How full the battery is, as a number.
         pub battery_percentage: bool = false => Power / Shown: "Show Battery Percentage" { waits: Some(Waits::For("2M")),
             words: "bar top panel", gnome: &["org.gnome.desktop.interface show-battery-percentage"],
@@ -263,7 +267,7 @@ table! {
             words: "clock", gnome: &["org.gnome.desktop.interface clock-show-seconds"],
         },
         /// The number of the week in the calendar.
-        pub week_numbers: bool = false => Region / Shown: "Week Numbers" { waits: Some(Waits::For("2F")),
+        pub week_numbers: bool = false => Region / Shown: "Week Numbers" {
             words: "calendar", gnome: &["org.gnome.desktop.calendar show-weekdate"],
         },
     }
@@ -328,16 +332,42 @@ table! {
         },
         /// How far it scrolls, as a factor on what others do.
         pub scroll_speed: Option<f64> = None => Apps / Advanced: "Scroll Speed" { range: SCROLL, words: "wheel touchpad" },
+        /// What becomes of its notifications. Without it they have a banner, as with `banner`.
+        pub notifications: Option<AppNotices> = None => Notifications / Shown: "Notifications of an App" {
+            words: "banner silent block mute", plugin: Plugin::Read,
+        },
     }
 }
 
 choices! {
+    /// What becomes of the notifications of an app.
+    pub enum AppNotices {
+        /// They have a banner whatever the user is doing.
+        Always = "always": "Always a Banner",
+        /// They have a banner, but not over a game or with Do Not Disturb.
+        Banner = "banner": "Banner",
+        /// They are only in the list.
+        List = "list": "Only in the List",
+        /// They are nowhere.
+        Off = "off": "Off",
+    }
+
     /// Which displays have the bar.
     pub enum BarDisplays {
         /// Only the primary one.
         Primary = "primary": "Primary Display",
         /// Each one.
         All = "all": "All Displays",
+    }
+
+    /// Which keys the bar shows while they are on.
+    pub enum BarLockKeys {
+        /// Caps Lock alone, as Num Lock is on all day on most keyboards that have it.
+        CapsLock = "caps-lock": "Caps Lock",
+        /// Num Lock too.
+        Both = "both": "Both",
+        /// Neither.
+        Off = "off": "Off",
     }
 
     /// Where the icons are that apps have in the bar.

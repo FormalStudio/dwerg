@@ -177,3 +177,19 @@ pub fn ask(card: &DrmDeviceFd, wants: &[Want], plain: bool) -> io::Result<()> {
     let request = std::mem::take(&mut question.request);
     card.atomic_commit(AtomicCommitFlags::TEST_ONLY | AtomicCommitFlags::ALLOW_MODESET, request)
 }
+
+/// Switches every pipe of a card off, for a session that leaves. What was on them is not seen any more when it is back from
+/// this.
+pub fn go_dark(card: &DrmDeviceFd) -> io::Result<()> {
+    let mut request = AtomicModeReq::new();
+    for crtc in card.resource_handles()?.crtcs() {
+        if card.get_crtc(*crtc)?.mode().is_none() {
+            continue;
+        }
+        let of = names(card, *crtc)?;
+        let active =
+            of.iter().find(|(_, name)| name == "ACTIVE").ok_or_else(|| io::Error::other("no pipe goes off"))?;
+        request.add_raw_property((*crtc).into(), active.0, 0);
+    }
+    card.atomic_commit(AtomicCommitFlags::ALLOW_MODESET, request)
+}

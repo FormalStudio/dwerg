@@ -5,9 +5,11 @@ use std::time::Duration;
 use dwerg_layout::{Change, Command, Level, OutputId, View, WindowId, WorkspaceId};
 use dwerg_protocol::server::{
     dwerg_desktop_v1::{Answer, DwergDesktopV1, Error, OutputFlags, OverviewState, Request, WindowState},
+    dwerg_input_method_v1::Modifiers,
     dwerg_surface_v1::Reason,
 };
 use smithay::{
+    input::keyboard::LedState,
     reexports::wayland_server::{
         Client, DataInit, DisplayHandle, Resource, WEnum, backend::ClientId, protocol::wl_surface::WlSurface,
     },
@@ -47,6 +49,8 @@ impl State {
         }
         self.send_layouts(to);
         to.awake(self.awake_for());
+        to.lock_keys(self.shell.lock_keys);
+        to.locked(self.is_locked().into());
         to.done();
         self.send_shares(to);
         self.send_question(to);
@@ -129,6 +133,11 @@ impl State {
         }
     }
 
+    /// The user says something else of apps, which can make a game of a window or none.
+    pub(crate) fn apps_changed(&mut self) {
+        self.shell.renamed.extend(self.desktop.layout().windows().map(|window| window.id));
+    }
+
     /// Tells those that follow of new names, ten times a second at most. An app can change its title without an end, and a
     /// client that has too much to read is ended.
     pub(crate) fn tell_names(&mut self) {
@@ -168,8 +177,22 @@ impl State {
         }
     }
 
+    /// The lights of the keyboard are others.
+    pub(crate) fn tell_lock_keys(&mut self, lights: LedState) {
+        let mut on = Modifiers::empty();
+        on.set(Modifiers::CapsLock, lights.caps == Some(true));
+        on.set(Modifiers::NumLock, lights.num == Some(true));
+        if std::mem::replace(&mut self.shell.lock_keys, on) != on {
+            self.shell.desktops.iter().for_each(|to| to.lock_keys(on));
+        }
+    }
+
     pub(crate) fn tell_awake(&self) {
         self.shell.desktops.iter().for_each(|to| to.awake(self.awake_for()));
+    }
+
+    pub(crate) fn tell_locked(&self) {
+        self.shell_desktops().for_each(|to| to.locked(self.is_locked().into()));
     }
 
     pub(super) fn tell_overview(&self) {
@@ -217,6 +240,7 @@ impl State {
         state.set(WindowState::Urgent, self.asks(id));
         state.set(WindowState::Hanging, self.hangs(id));
         state.set(WindowState::Attached, self.desktop.layout().attached_to(id).is_some());
+        state.set(WindowState::Game, self.xdg.surface(id).is_some_and(|root| self.is_game(root)));
         to.window(id.raw(), window.workspace.raw(), self.listed(window.parent), info.app_id, info.title, state);
     }
 }

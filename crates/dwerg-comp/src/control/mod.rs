@@ -319,6 +319,12 @@ pub enum Command {
     Apart,
     /// That thread ends in the middle of the next one, as by a fault of a driver.
     BreakUploads,
+    /// Have it wait for this GPU for ever when it comes to it, or no longer.
+    HangUploads(Option<u32>),
+    /// Have a GPU read no buffer of a client from now on, by its number.
+    Unread(u32),
+    /// Close a GPU by its number, as when it is taken out of the machine. Its displays are to be lost before.
+    CloseGpu(u32),
     /// Have the next frame drawn from the clients' pictures alone, as if nothing had been drawn before it.
     DrawAfresh,
     /// Say what there is and what it has cost.
@@ -511,8 +517,6 @@ pub struct Report {
     pub x11: Option<String>,
     /// How many nodes and how many progresses the scene has.
     pub scene: (usize, usize),
-    /// How many pictures the GPUs hold.
-    pub pictures: usize,
     /// The frames since the last reset.
     pub frames: Vec<Frame>,
     /// Where the time of the last ones went, by the number of the output, as the report of the session has it.
@@ -530,6 +534,8 @@ pub struct Report {
     pub sent: [usize; 2],
     /// How many pictures of wallpapers are kept for the displays.
     pub wallpapers: usize,
+    /// How many pictures each GPU has that is open, by its number.
+    pub pictures: Vec<(u32, usize)>,
     /// What keys, gestures and the corner had the desktop do since the last reset.
     pub actions: Vec<String>,
 }
@@ -918,6 +924,12 @@ impl State {
             Command::BreakX11(how) => self.break_x11(how),
             Command::Apart => self.backend::<Headless>().ok_or("not a headless compositor")?.apart = true,
             Command::BreakUploads => self.surfaces.uploads.breaks = true,
+            Command::HangUploads(gpu) => self.surfaces.uploads.hang(gpu.map(DeviceId)),
+            Command::Unread(gpu) => self.surfaces.unread = Some(DeviceId(gpu)),
+            Command::CloseGpu(gpu) => {
+                self.backend::<Headless>().ok_or("not a headless compositor")?.close(DeviceId(gpu));
+                self.gpu_closed(DeviceId(gpu));
+            }
             Command::DrawAfresh => {
                 self.backend::<Headless>().ok_or("not a headless compositor")?.forget();
                 self.redraw_all();
@@ -935,7 +947,8 @@ impl State {
     fn report(&mut self) -> Report {
         let first = self.backend::<Headless>().map(|headless| headless.answers.clone()).unwrap_or_default();
         let devices = self.backend.devices().into_iter();
-        let pictures = devices.filter_map(|device| Some(self.backend.renderer(device)?.count_pictures())).sum();
+        let pictures =
+            devices.filter_map(|device| Some((device.0, self.backend.renderer(device)?.count_pictures()))).collect();
         let log = self.frames.log.as_ref();
         let surface = |s: crate::shell::SurfaceInfo| Surface {
             role: s.role,

@@ -13,7 +13,11 @@ use wayland_protocols::wp::{
     viewporter::client::{wp_viewport::WpViewport, wp_viewporter::WpViewporter},
 };
 
-use crate::windows::{BLUE, app, client::App, ms, plain, window_at};
+use crate::windows::{
+    BLUE, app,
+    client::{App, Window},
+    ms, plain, rgba, window_at,
+};
 
 /// Where a client has its pixels.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -151,6 +155,135 @@ fn a_cursor_that_blinks_in_a_large_window_is_all_that_is_read() {
     };
     budget!("core", "pixels-read-for-a-cursor", read(Memory::Ordinary) as u32);
     budget!("core", "pixels-read-for-a-cursor-by-a-thread", read(Memory::Apart) as u32);
+}
+
+/// Over the border of two displays, the second of which has a GPU that cannot read the window. The thread takes it there.
+fn over_a_border() -> (Desk, Canvas, Window) {
+    let desk = Desk::start(&["1280x800", "1280x800+gpu=1"]);
+    plain(&desk);
+    desk.control(&Command::Unread(1));
+    desk.control(&Command::Apart);
+    let mut canvas = Canvas::new(&desk, Memory::Gpu, (800, 600));
+    let window = window_at(&desk, &mut canvas.app, "app", (1000., 100.), canvas.size, BLUE);
+    desk.control(&Command::Pointer { x: 50., y: 50. });
+    canvas.commit(&window.surface, &[EVERYWHERE]);
+    rest(&desk);
+    (desk, canvas, window)
+}
+
+/// How many pixels of the window are another colour on the displays than in the buffer.
+fn wrong(desk: &Desk, canvas: &Canvas) -> [usize; 2] {
+    let (width, height) = canvas.size;
+    let all = |display: u32, columns: std::ops::Range<i32>, left: i32| {
+        let picture = desk.capture(display);
+        let of = |x: i32, y: i32| rgba(canvas.pixels[(y * width + x) as usize]);
+        let all = columns.flat_map(|x| (0..height).map(move |y| (x, y)));
+        all.filter(|(x, y)| picture.at((x + left) as u32, (y + 100) as u32) != of(*x, *y)).count()
+    };
+    [all(1, 0..280, 1000), all(2, 280..width, -280)]
+}
+
+#[test]
+fn a_window_that_a_gpu_cannot_read_is_whole_there_after_every_commit() {
+    let (desk, mut canvas, window) = over_a_border();
+    assert_eq!(wrong(&desk, &canvas), [0, 0]);
+    let part = |at: i32| [at * 97 % 700, at * 61 % 500, 90, 70];
+    for at in 0..6 {
+        canvas.change(part(at), 0xff00_4060 + at as u32);
+        canvas.commit(&window.surface, &[part(at)]);
+        rest(&desk);
+        assert_eq!(wrong(&desk, &canvas), [0, 0], "{at}");
+    }
+    // Faster than anybody takes them over.
+    for at in 6..16 {
+        canvas.change(part(at), 0xff00_4060 + at as u32);
+        canvas.commit(&window.surface, &[part(at)]);
+    }
+    rest(&desk);
+    assert_eq!(wrong(&desk, &canvas), [0, 0], "at once");
+    // In ordinary memory for once, which every GPU can read, and back.
+    for memory in [Memory::Ordinary, Memory::Gpu] {
+        canvas.memory = memory;
+        canvas.change([300, 0, 400, 600], if memory == Memory::Gpu { 0xff80_2010 } else { 0xff20_c040 });
+        canvas.commit(&window.surface, &[[300, 0, 400, 600]]);
+        rest(&desk);
+        assert_eq!(wrong(&desk, &canvas), [0, 0], "{memory:?}");
+    }
+    // The GPU closes, and the window is on the one that is left.
+    desk.control(&Command::Lose { output: 2 });
+    desk.control(&Command::CloseGpu(1));
+    desk.advance(ms(3000));
+    canvas.change(part(20), 0xff00_ff00);
+    canvas.commit(&window.surface, &[part(20)]);
+    rest(&desk);
+    assert!(desk.capture(1).bounds(rgba(0xff00_ff00)).is_some());
+}
+
+/// Looks until the window is so on the two displays. The thread is waited for by the clock on the wall.
+fn until(desk: &Desk, what: &str, is_so: impl Fn() -> bool) {
+    let begin = std::time::Instant::now();
+    while !is_so() {
+        assert!(begin.elapsed() < std::time::Duration::from_secs(20), "{what}");
+        desk.advance(ms(20));
+        std::thread::sleep(ms(20));
+    }
+}
+
+#[test]
+fn a_gpu_that_hangs_in_a_copy_holds_no_window_for_long() {
+    // The one that reads the window, and the one that gets it.
+    for hangs in [0, 1] {
+        let (desk, mut canvas, window) = over_a_border();
+        let before = desk.capture(2);
+        desk.control(&Command::HangUploads(Some(hangs)));
+        for colour in [0xff20_c040, 0xffc0_4020] {
+            canvas.change([0, 0, 800, 600], colour);
+            canvas.commit(&window.surface, &[EVERYWHERE]);
+            until(&desk, "the display of the other GPU has the picture", || wrong(&desk, &canvas)[0] == 0);
+        }
+        assert_eq!(before.at(100, 300), desk.capture(2).at(100, 300), "a picture came by a GPU that hangs, {hangs}");
+        desk.control(&Command::HangUploads(None));
+        until(&desk, "both have it when the GPU goes on", || wrong(&desk, &canvas) == [0, 0]);
+        canvas.change([50, 60, 400, 70], 0xff00_80ff);
+        canvas.commit(&window.surface, &[[50, 60, 400, 70]]);
+        until(&desk, "the next one is on both", || wrong(&desk, &canvas) == [0, 0]);
+    }
+}
+
+#[test]
+fn a_gpu_that_goes_in_the_middle_of_a_copy_holds_no_window_for_long() {
+    let (desk, mut canvas, window) = over_a_border();
+    let green = |desk: &Desk| desk.capture(1).bounds(rgba(0xff00_ff00)).is_some();
+    desk.control(&Command::HangUploads(Some(1)));
+    canvas.change([0, 0, 800, 600], 0xff00_ff00);
+    canvas.commit(&window.surface, &[EVERYWHERE]);
+    canvas.app.sync();
+    desk.control(&Command::Lose { output: 2 });
+    desk.control(&Command::CloseGpu(1));
+    until(&desk, "the GPU that is left shows it", || green(&desk));
+    desk.control(&Command::HangUploads(None));
+    canvas.change([0, 0, 800, 600], 0xff20_4060);
+    canvas.commit(&window.surface, &[EVERYWHERE]);
+    until(&desk, "and what comes after it", || desk.capture(1).bounds(rgba(0xff20_4060)).is_some() && !green(&desk));
+}
+
+/// Everything is different, and a cursor is said to be.
+#[test]
+fn only_the_damage_goes_to_a_gpu_that_cannot_read_a_window() {
+    let (desk, mut canvas, window) = over_a_border();
+    // Two textures take turns, and both are to know the first picture.
+    for _ in 0..3 {
+        canvas.commit(&window.surface, &[CURSOR]);
+        rest(&desk);
+    }
+    canvas.change([0, 0, 800, 600], 0xffff_ffff);
+    canvas.commit(&window.surface, &[CURSOR]);
+    rest(&desk);
+    desk.control(&Command::DrawAfresh);
+    rest(&desk);
+    let picture = desk.capture(2);
+    let new = (0..520).flat_map(|x| (100..700).map(move |y| (x, y))).filter(|(x, y)| picture.at(*x, *y) == [255; 4]);
+    assert_eq!(new.count(), (CURSOR[2] * CURSOR[3]) as usize);
 }
 
 /// A way to show a buffer, and the pixels that a change of [`SPOT`] may cost in it.

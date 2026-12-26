@@ -36,14 +36,26 @@ use wayland_client::{
     backend::{Backend, ObjectData, ObjectId, protocol::Message},
     delegate_noop,
     globals::{GlobalListContents, registry_queue_init},
-    protocol::{wl_display, wl_registry::WlRegistry, wl_surface::WlSurface},
-};
-use wayland_protocols::xdg::{
-    activation::v1::client::{
-        xdg_activation_token_v1::{self, XdgActivationTokenV1},
-        xdg_activation_v1::XdgActivationV1,
+    protocol::{
+        wl_callback::{self, WlCallback},
+        wl_display,
+        wl_registry::WlRegistry,
+        wl_seat::WlSeat,
+        wl_surface::WlSurface,
     },
-    shell::client::xdg_popup::XdgPopup,
+};
+use wayland_protocols::{
+    ext::idle_notify::v1::client::{
+        ext_idle_notification_v1::{self, ExtIdleNotificationV1},
+        ext_idle_notifier_v1::ExtIdleNotifierV1,
+    },
+    xdg::{
+        activation::v1::client::{
+            xdg_activation_token_v1::{self, XdgActivationTokenV1},
+            xdg_activation_v1::XdgActivationV1,
+        },
+        shell::client::xdg_popup::XdgPopup,
+    },
 };
 
 use crate::parts::{self, Part};
@@ -356,6 +368,34 @@ pub fn activation_token(app_id: &str, cx: &mut App, then: impl FnOnce(Option<Str
     }
 }
 
+/// How long the user can have done nothing and still be there, in milliseconds.
+const STILL_THERE: u32 = 1000;
+
+/// Waits for the user. It ends when this is dropped.
+pub struct Waits(ExtIdleNotificationV1, Link);
+
+impl Drop for Waits {
+    fn drop(&mut self) {
+        self.1.0.borrow_mut().waits.remove(&self.0.id());
+        self.0.destroy();
+        wayland_flush(&self.0);
+    }
+}
+
+/// Calls `then` when the user does something, or right away when they did so in the last second or nobody can tell.
+pub fn when_somebody_is_there(cx: &mut App, then: impl FnOnce(&mut App) + 'static) -> Option<Waits> {
+    let link = cx.default_global::<Link>().clone();
+    let mut shared = link.0.borrow_mut();
+    let Some(asked) = shared.wayland.as_ref().and_then(Wayland::ask_for_somebody) else {
+        drop(shared);
+        then(cx);
+        return None;
+    };
+    shared.waits.insert(asked.id(), Waiting { is_away: false, then: Box::new(then) });
+    drop(shared);
+    Some(Waits(asked, link))
+}
+
 /// Opens a popup of the shell for an app that hands over this token. Whether it opens is for the compositor to say, which
 /// knows the press that the token is of.
 pub fn open_for_app(surface: &Surface, token: String, cx: &mut App) {
@@ -378,6 +418,13 @@ pub(crate) fn wayland_flush(object: &impl Proxy) {
 type Listener<E> = Rc<dyn Fn(E, &mut App)>;
 type Then = Box<dyn FnOnce(Option<String>, &mut App)>;
 
+/// What is called when somebody is there.
+struct Waiting {
+    /// Whether the compositor has said that nobody is.
+    is_away: bool,
+    then: Box<dyn FnOnce(&mut App)>,
+}
+
 struct Known {
     window: SurfaceRoleEvents,
     /// The next size is out of date.
@@ -388,6 +435,8 @@ struct Known {
 struct Wayland {
     shell: DwergShellV1,
     activation: Option<XdgActivationV1>,
+    idle: Option<(ExtIdleNotifierV1, WlSeat)>,
+    connection: Connection,
     queue: QueueHandle<Heard>,
     /// Until the first window is there and something can read it.
     unread: Option<(Connection, EventQueue<Heard>)>,
@@ -402,6 +451,15 @@ impl Wayland {
         wayland_flush(&token);
         Some(token.id())
     }
+
+    /// The compositor says at once that nobody is there, so before it answers the second request, or it says nothing.
+    fn ask_for_somebody(&self) -> Option<ExtIdleNotificationV1> {
+        let (notifier, seat) = self.idle.as_ref()?;
+        let asked = notifier.get_input_idle_notification(STILL_THERE, seat, &self.queue, ());
+        self.connection.display().sync(&self.queue, asked.id());
+        wayland_flush(&asked);
+        Some(asked)
+    }
 }
 
 #[derive(Default)]
@@ -413,6 +471,7 @@ struct Shared {
     drags: HashMap<ObjectId, Listener<DragEvent>>,
     typing: HashMap<ObjectId, Listener<TypingEvent>>,
     tokens: HashMap<ObjectId, Then>,
+    waits: HashMap<ObjectId, Waiting>,
 }
 
 #[derive(Clone, Default)]
@@ -523,6 +582,21 @@ impl Link {
                     then(Some(token), cx);
                 }
             }
+            Event::Idle(id, idle) => {
+                let mut shared = self.0.borrow_mut();
+                let Some(waits) = shared.waits.get_mut(&id) else { return };
+                match idle {
+                    Idle::Away => waits.is_away = true,
+                    Idle::Answered if waits.is_away => {}
+                    Idle::Answered | Idle::Back => {
+                        let waits = shared.waits.remove(&id);
+                        drop(shared);
+                        if let Some(waits) = waits {
+                            (waits.then)(cx);
+                        }
+                    }
+                }
+            }
         }
     }
 }
@@ -535,8 +609,17 @@ fn connect(connection: &Connection) -> anyhow::Result<Wayland> {
         .bind(&queue, 1..=dwerg_protocol::VERSION, ())
         .context("this compositor has no dwerg_shell_v1 for this process, which Dwerg starts itself")?;
     let activation = globals.bind(&queue, 1..=1, ()).ok();
+    // The second version tells of the hands alone, also while a film plays.
+    let idle = globals.bind(&queue, 2..=2, ()).ok().zip(globals.bind(&queue, 1..=1, ()).ok());
     wake_gpui(connection)?;
-    Ok(Wayland { shell, activation, queue, unread: Some((connection.clone(), unread)) })
+    Ok(Wayland {
+        shell,
+        activation,
+        idle,
+        connection: connection.clone(),
+        queue,
+        unread: Some((connection.clone(), unread)),
+    })
 }
 
 /// Takes what is in the queue, and waits when that is nothing.
@@ -649,6 +732,16 @@ enum Event {
     Drag(ObjectId, DragEvent),
     Typing(ObjectId, TypingEvent),
     Token(ObjectId, String),
+    Idle(ObjectId, Idle),
+}
+
+enum Idle {
+    /// Nobody is there.
+    Away,
+    /// Somebody is again.
+    Back,
+    /// The compositor has read the question.
+    Answered,
 }
 
 /// What the queue has read and nobody has been told yet.
@@ -722,6 +815,37 @@ impl Dispatch<XdgActivationTokenV1, ()> for Heard {
     }
 }
 
+impl Dispatch<ExtIdleNotificationV1, ()> for Heard {
+    fn event(
+        heard: &mut Self,
+        asked: &ExtIdleNotificationV1,
+        event: ext_idle_notification_v1::Event,
+        (): &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        let idle = match event {
+            ext_idle_notification_v1::Event::Idled => Idle::Away,
+            ext_idle_notification_v1::Event::Resumed => Idle::Back,
+            _ => return,
+        };
+        heard.0.push(Event::Idle(asked.id(), idle));
+    }
+}
+
+impl Dispatch<WlCallback, ObjectId> for Heard {
+    fn event(
+        heard: &mut Self,
+        _: &WlCallback,
+        _: wl_callback::Event,
+        asked: &ObjectId,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        heard.0.push(Event::Idle(asked.clone(), Idle::Answered));
+    }
+}
+
 impl Dispatch<WlRegistry, GlobalListContents> for Heard {
     fn event(
         _: &mut Self,
@@ -736,6 +860,8 @@ impl Dispatch<WlRegistry, GlobalListContents> for Heard {
 
 delegate_noop!(Heard: DwergShellV1);
 delegate_noop!(Heard: XdgActivationV1);
+delegate_noop!(Heard: ExtIdleNotifierV1);
+delegate_noop!(Heard: ignore WlSeat);
 
 #[cfg(test)]
 mod tests {

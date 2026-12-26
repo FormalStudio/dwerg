@@ -276,7 +276,8 @@ impl State {
     fn take_face(&mut self, id: WindowId, number: u64, long: f64, mut left: Vec<Pixels>, mut have: Vec<Picture>) {
         if let Some(next) = left.pop() {
             let (width, height) = next.size;
-            return self.upload_picture(next, false, move |state, picture| {
+            let gpu = self.window_gpu(id);
+            return self.upload_kept(gpu, next, move |state, picture| {
                 have.push((picture, (width.into(), height.into())));
                 state.take_face(id, number, long, left, have);
             });

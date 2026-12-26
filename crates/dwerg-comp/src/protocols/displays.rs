@@ -2,7 +2,7 @@
 //! one of them sets is in force until the settings say something else of displays, or the session ends.
 
 use dwerg_layout::OutputId;
-use dwerg_settings::{Display, Place, Size, Use, Vary};
+use dwerg_settings::{Display, Place, Size, Turn, Use, Vary};
 use smithay::{
     reexports::{
         wayland_protocols_wlr::output_management::v1::server::{
@@ -99,15 +99,16 @@ impl Wanted {
         if !self.on {
             return Some(Display { r#use: Some(Use::Off), ..record });
         }
-        if self.turned.is_some_and(|turned| turned != Transform::Normal) {
-            return None;
-        }
         let now = offer.mode.and_then(|at| offer.modes.get(at));
         if let Some((size, rate)) = self.mode
             && now.is_none_or(|now| now.size != size || rate.is_some_and(|rate| rate != now.refresh))
         {
             record.mode = Some(Size { width: size.0.try_into().ok()?, height: size.1.try_into().ok()? });
             record.rate = rate.map(|rate| f64::from(rate) / 1000.);
+        }
+        if let Some(turned) = self.turned.filter(|turned| shown.is_none_or(|shown| shown.transform != (*turned).into()))
+        {
+            record.transform = Some(turn(turned)?);
         }
         if let Some(varies) = self.varies.filter(|varies| *varies != can_vary(offer)) {
             record.vrr = Some(if varies { Vary::Always } else { Vary::Off });
@@ -136,6 +137,21 @@ impl Wanted {
 /// Whether a display waits for a late picture at any time, as far as a program can be told.
 fn can_vary(offer: &Offer) -> bool {
     offer.vary != Vary::Off && offer.can_vary != Some(false)
+}
+
+/// What the settings call it.
+fn turn(transform: Transform) -> Option<Turn> {
+    Some(match transform {
+        Transform::Normal => Turn::Normal,
+        Transform::_90 => Turn::Quarter,
+        Transform::_180 => Turn::Half,
+        Transform::_270 => Turn::ThreeQuarters,
+        Transform::Flipped => Turn::Flipped,
+        Transform::Flipped90 => Turn::FlippedQuarter,
+        Transform::Flipped180 => Turn::FlippedHalf,
+        Transform::Flipped270 => Turn::FlippedThreeQuarters,
+        _ => return None,
+    })
 }
 
 /// As `wl_output` has it.
@@ -207,8 +223,8 @@ impl Head {
             if was.is_none_or(|was| was.rect != now.rect) {
                 self.object.position(now.rect.x as i32, now.rect.y as i32);
             }
-            if was.is_none() {
-                self.object.transform(Transform::Normal);
+            if was.is_none_or(|was| was.transform != now.transform) {
+                self.object.transform(now.transform.into());
             }
             if was.is_none_or(|was| was.scale != now.scale) {
                 self.object.scale(now.scale);
@@ -505,11 +521,11 @@ mod tests {
         };
         // As `wl_fixed` has it.
         let (exact, told) = (4. / 3., 341. / 256.);
-        let shown = Shown { scale: exact, rect: Rect::new(10., 20., 1440., 810.) };
+        let shown = Shown { scale: exact, rect: Rect::new(10., 20., 1440., 810.), transform: Transform::_180.into() };
         let told = Wanted {
             mode: Some((mode.size, Some(mode.refresh))),
             place: Some((10, 20)),
-            turned: Some(Transform::Normal),
+            turned: Some(Transform::_180),
             scale: Some(told),
             varies: Some(true),
             ..Wanted::new(id, true)
@@ -523,10 +539,12 @@ mod tests {
             mode: Some((mode.size, Some(60_000))),
             scale: Some(1.5),
             varies: Some(false),
+            turned: Some(Transform::Normal),
             ..Wanted::new(id, true)
         };
         let size = Size { width: 1920, height: 1080 };
-        let changed = Display { mode: Some(size), rate: Some(60.), scale: Some(1.5), vrr: Some(Vary::Off), ..stays };
+        let (transform, vrr) = (Some(Turn::Normal), Some(Vary::Off));
+        let changed = Display { mode: Some(size), rate: Some(60.), scale: Some(1.5), transform, vrr, ..stays };
         assert_eq!(record(&other), changed);
     }
 }

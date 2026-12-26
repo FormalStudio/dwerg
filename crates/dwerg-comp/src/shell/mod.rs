@@ -19,6 +19,7 @@ use dwerg_anim::{Curve, Motion, Style};
 use dwerg_layout::{Insets, OutputId, Point, Rect, Size, View, WindowId};
 use dwerg_protocol::server::{
     dwerg_desktop_v1::{DwergDesktopV1, WindowAction},
+    dwerg_input_method_v1::Modifiers,
     dwerg_shell_v1::{self, DwergShellV1, Error, Role},
     dwerg_surface_v1::{self, Attach, DwergSurfaceV1, Placement, Reason, Visibility},
 };
@@ -144,6 +145,8 @@ pub struct Shell {
     /// Those that call themselves something else since it was last told, and whether it is too early to tell it again.
     renamed: BTreeSet<WindowId>,
     told_names: bool,
+    /// Which of Caps Lock and Num Lock are on.
+    lock_keys: Modifiers,
     /// How far each window is pointed at, for the parts that show it.
     hovers: BTreeMap<WindowId, ProgressId>,
     /// The window whose preview is pointed at.
@@ -193,6 +196,7 @@ impl Shell {
             is_rtl: false,
             renamed: BTreeSet::new(),
             told_names: false,
+            lock_keys: Modifiers::empty(),
             hovers: BTreeMap::new(),
             hovered: None,
             dims: BTreeMap::new(),
@@ -505,7 +509,7 @@ impl State {
         let size = frame.as_ref().map_or(size, |frame| frame.first().size());
         let spot = match s.role {
             Role::BarItem => self.anchor(i).map(Spot::Under),
-            Role::Popup | Role::Switcher => s.spot.or_else(|| self.spot(i)),
+            Role::Popup | Role::Banner | Role::Switcher => s.spot.or_else(|| self.spot(i)),
             _ => None,
         };
         // Without a bar there can still be a notch.

@@ -146,6 +146,7 @@ fn a_see_through_margin_of_a_scaled_buffer_hides_nothing() {
         let opaque = Picture::regions(&opaque, Rectangle::from_size((675., 675.).into()), (450, 450).into());
         Picture {
             texture,
+            context: renderer.context(),
             size: (675, 675).into(),
             transform: Transform::Normal,
             opaque,

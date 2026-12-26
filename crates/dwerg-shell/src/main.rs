@@ -9,8 +9,10 @@ use dwerg_shell::{
     light::Light,
     lock,
     model::Desktop,
+    notifications::{Notifications, Times},
     now_playing::NowPlaying,
-    panel::{Clock, Shown, Status, Tray},
+    panel::{Clock, Drives, Shown, Status, Tray},
+    privacy::Privacy,
     settings,
     sound::Sound,
 };
@@ -48,8 +50,8 @@ fn main() -> ExitCode {
         };
     }
     // The C library asks for huge ones on ARM, and they take three times the memory.
-    if let Err(error) = dwerg_services::use_small_pages() {
-        tracing::warn!("keeps huge pages: {error}");
+    if let Err(error) = dwerg_shell::memory::keep_small() {
+        tracing::warn!("takes more memory than it needs: {error}");
     }
     if arguments.lock {
         lock::keep_private();
@@ -68,16 +70,21 @@ fn main() -> ExitCode {
             return lock::start(&settings.unwrap_or_default(), cx);
         }
         let (settings, changes) = file.as_deref().map(|file| settings::read(file, kept)).unwrap_or_default();
+        let (desktop, sound) = (cx.new(|_| Desktop::default()), Sound::start(cx));
+        let notices = cx.new(|cx| Notifications::new(desktop.clone(), Times::default(), cx));
+        Notifications::serve(&notices, None, cx);
         let shown = Shown {
-            desktop: cx.new(|_| Desktop::default()),
+            privacy: Privacy::start(&sound, &desktop, cx),
+            desktop: desktop.clone(),
             clock: Clock::start(&settings.clock, cx),
             status: cx.new(|_| Status::default()),
-            sound: Sound::start(cx),
+            sound,
             light: cx.new(|_| Light::default()),
+            notices,
             playing: NowPlaying::start(Channels::of_session(), covers, cx),
             tray: cx.new(|cx| Tray::new(true, cx)),
+            drives: cx.new(|cx| Drives::new(true, cx)),
         };
-        let desktop = shown.desktop.clone();
         let shell = Shell::start(settings, file, shown, cx);
         changes.reach(&shell, cx);
         if let Err(error) = dialogs::auth::start(desktop, Places::default(), cx) {

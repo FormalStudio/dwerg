@@ -12,6 +12,7 @@
 `up` prints one JSON line {"port": ...} when QEMU runs, then takes commands on stdin, one per line:
 `save <tag>` (snapshot), `keep` (stop, and make the copy the new image), `serial` (the console log) and
 `take <n>` (n bytes of pictures from the guest). Each is answered with a JSON line, `take` with the bytes.
+One VM runs at a time on a host, and the next waits for it: two side by side miss frames of each other's making.
 When stdin closes, which is also what happens when the ssh connection or the driver dies, QEMU is killed
 and the private copy deleted. QEMU itself exits when this process does.
 
@@ -65,10 +66,27 @@ class WhileAsked:
         self.over.set()
 
 
+def alone():
+    """Waits until no other VM of the lab runs here. The lock goes when this process does: the script that `behave` starts in
+    this one's place keeps it, and QEMU does not get it."""
+    file = LAB / "vm.lock"
+    lock = os.open(file, os.O_RDWR | os.O_CREAT, 0o666)
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        print(f"waiting for the VM of {file.read_text().strip()}", file=sys.stderr, flush=True)
+        with WhileAsked():
+            fcntl.flock(lock, fcntl.LOCK_EX)
+    os.ftruncate(lock, 0)
+    os.write(lock, f"{os.environ.get('LAB_WHO', 'someone')}, since {time.strftime('%H:%M:%S')}\n".encode())
+    os.set_inheritable(lock, True)
+
+
 def behave(timed):
     """Starts this script again below everyone else's work, and on Linux in a scope with limits."""
     if os.environ.get("LAB_SCOPE"):
         return
+    alone()
     again = [sys.executable, *sys.argv]
     if MAC:
         os.environ["LAB_SCOPE"] = "taskpolicy"

@@ -350,11 +350,11 @@ impl State {
         self.apply(Command::SetSize { window: id, size });
     }
 
-    /// The scale a tree of surfaces is drawn at, sent when it is known.
+    /// The scale a tree of surfaces is drawn at and how its display is turned, sent when it is known.
     pub(crate) fn scale_for(&self, root: &WlSurface) {
         let output = self.output_of(root).or_else(|| self.output_in_use());
         if let Some(info) = output.and_then(|output| self.outputs.info(output)) {
-            self.set_scale(root, info.scale);
+            self.set_scale(root, info.scale, info.transform);
         }
     }
 

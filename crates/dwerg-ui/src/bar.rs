@@ -2,7 +2,7 @@
 
 use nd_adwaita::{fade::Held, icon::Glyph, icon::glyph};
 use nd_gpui::gpui::{
-    AnyElement, Div, FontFeatures, Hsla, IntoElement, ParentElement, Pixels, Stateful, Styled, div, px,
+    AnyElement, Div, FontFeatures, Hsla, IntoElement, ParentElement, Pixels, Stateful, Styled, div, px, rgb,
 };
 use nd_theme::color::with_alpha;
 
@@ -10,11 +10,23 @@ use crate::style::{Style, Type};
 
 /// How much of the ink is behind a button whose surface is open.
 pub const OPEN: f32 = 0.28;
+/// The room at each side of the time, and what more there is of it with a dot.
+const ROOM: f32 = 22.;
+const MORE: f32 = 18.;
+/// The dot, and how far it is from the end of the time.
+const DOT: f32 = 8.;
+const DOT_AT: f32 = 19.;
 /// What is left free around a button's pill, which the button still takes a click on.
 pub const MARGIN: Pixels = px(3.);
 /// The icon of an app, and what is free beside it.
 const APP: f32 = 16.;
 const APP_SPACE: f32 = 6.;
+
+/// The colour of what says that somebody can see or hear the user, on a bar with this ink.
+pub fn in_use(ink: Hsla) -> Hsla {
+    let color = if ink.l > 0.5 { 0xff7800 } else { 0xe66100 };
+    Hsla { a: ink.a, ..rgb(color).into() }
+}
 
 impl Style {
     /// The height of the bar.
@@ -72,9 +84,40 @@ impl Style {
         element.flex().flex_none().items_center().h(self.bar_height()).px(MARGIN).cursor_default().child(pill)
     }
 
-    /// The time in a button of the bar. The room at its sides is GNOME's for a dot that says that there is news.
-    pub fn bar_clock(&self, text: impl IntoElement) -> Div {
-        self.bar_text(text).px(self.em(22.))
+    /// The time in the middle of the bar, with a dot of the colour `news` after it when there is some. The other side has
+    /// as much room then, so that the time stays where it is.
+    pub fn bar_clock(&self, text: impl IntoElement, news: Option<Hsla>) -> Div {
+        let room = self.em(if news.is_some() { ROOM + MORE } else { ROOM });
+        self.with_news(self.bar_text(text).px(room), news)
+    }
+
+    /// The time in another place, with this much room at its sides. Only its end moves for the dot.
+    pub fn bar_time(&self, text: impl IntoElement, room: Pixels, news: Option<Hsla>) -> Div {
+        let time = self.bar_text(text).px(room);
+        let time = if news.is_none() {
+            time
+        } else if self.is_rtl() {
+            time.pl(self.em(ROOM + MORE))
+        } else {
+            time.pr(self.em(ROOM + MORE))
+        };
+        self.with_news(time, news)
+    }
+
+    fn with_news(&self, time: Div, news: Option<Hsla>) -> Div {
+        let side = self.em(DOT);
+        time.relative().children(news.map(|ink| {
+            let dot = div().absolute().top_1_2().mt(side / -2.).size(side).rounded_full().bg(ink);
+            let beside = self.em(ROOM + MORE - DOT_AT - DOT);
+            if self.is_rtl() { dot.left(beside) } else { dot.right(beside) }
+        }))
+    }
+
+    /// The name of the workspace, after the dots.
+    pub fn bar_name(&self, name: impl IntoElement) -> Div {
+        let space = self.em(13.);
+        let name = div().child(name);
+        if self.is_rtl() { name.pl(space) } else { name.pr(space) }
     }
 
     /// Text in a button of the bar, its digits all as wide.
@@ -89,6 +132,16 @@ impl Style {
             div().px(space).child(glyph(icon, side, ink, nd_adwaita::button::STROKE)).into_any_element()
         };
         self.row().gap(space).px(self.em(9.)).children(icons.into_iter().map(icon))
+    }
+
+    /// Keys of the keyboard, each by what is on it. They take the room of icons.
+    pub fn bar_keys(&self, keys: impl IntoIterator<Item = &'static str>, ink: Hsla) -> Div {
+        let key = |key: &'static str| {
+            let line = div().border_1().border_color(ink).rounded(self.em(4.));
+            let line = line.flex().items_center().justify_center().size(self.em(16.)).text_size(self.em(10.5));
+            div().px(self.em(4.)).child(line.child(key))
+        };
+        self.row().gap(self.em(4.)).px(self.em(9.)).children(keys.into_iter().map(key))
     }
 
     /// The icon of an app in a button of its own.

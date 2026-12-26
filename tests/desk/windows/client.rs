@@ -141,6 +141,7 @@ use wayland_protocols::{
             xdg_toplevel::XdgToplevel,
             xdg_wm_base::{self, XdgWmBase},
         },
+        xdg_output::zv1::client::{zxdg_output_manager_v1::ZxdgOutputManagerV1, zxdg_output_v1::ZxdgOutputV1},
     },
 };
 use wayland_protocols_misc::{
@@ -804,6 +805,8 @@ keep! {
     ZwlrForeignToplevelHandleV1,
     ZwlrLayerShellV1,
     ZwlrLayerSurfaceV1 [zwlr_layer_surface_v1::Event::Configure],
+    ZxdgOutputManagerV1,
+    ZxdgOutputV1,
     ZwpLinuxBufferParamsV1,
     ZwpLinuxDmabufV1,
     WpPointerWarpV1,

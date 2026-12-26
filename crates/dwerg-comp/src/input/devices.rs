@@ -344,6 +344,7 @@ impl State {
         for device in self.input.devices.iter_mut().flat_map(|devices| &mut devices.all) {
             device.led_update(leds(state));
         }
+        self.tell_lock_keys(state);
     }
 
     /// Reads what they say. `all_go` when none of them stays, so that nothing that comes up now was let go of by a hand.
@@ -582,7 +583,7 @@ impl State {
         let builtin = || outputs.iter().copied().find(|id| self.outputs.info(*id).is_some_and(|info| info.builtin));
         let output = self.output_named(device).or_else(builtin).or(outputs.first().copied())?;
         let rect = self.outputs.rect(output)?;
-        let (x, y) = at(1, 1);
+        let (x, y) = self.outputs.info(output)?.on_turned(at(1, 1));
         Some(Point::new(rect.x + x * rect.width, rect.y + y * rect.height))
     }
 }

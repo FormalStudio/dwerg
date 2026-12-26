@@ -390,6 +390,45 @@ fn written(picture: &Image, (left, top, width, height): (u32, u32, u32, u32)) ->
     (0..width * height).any(|i| picture.at(left + i % width, top + i / width) != ground)
 }
 
+/// The middle of its title is on the border.
+#[test]
+fn a_title_bar_over_a_border_is_the_same_on_two_gpus_as_on_one() {
+    let [one, two] = ["640x480", "640x480+gpu=1"].map(|second| {
+        let desk = Desk::start(&["640x480", second]);
+        settings(&desk, "");
+        let mut app = app(&desk);
+        let (window, _decoration) = barred(&desk, &mut app, "A window on two", (540., 80.), SIZE, BLUE);
+        desk.control(&Command::Pointer { x: 50., y: 400. });
+        let titles = |before: Option<&Image>| {
+            desk.until("its title is there", |_| {
+                desk.advance(ms(16));
+                let now = desk.capture(1);
+                written(&now, (600, 92, 38, 22)) && before.is_none_or(|before| *before != now)
+            });
+            desk.advance(ms(500));
+            [1, 2].map(|output| desk.capture(output))
+        };
+        let first = titles(None);
+        window.toplevel.set_title("Another one, a longer one".into());
+        app.sync();
+        let second = titles(Some(&first[0]));
+        // Its display goes, and the GPU of that with all that was on it.
+        desk.advance(ms(20_000));
+        desk.control(&Command::Lose { output: 2 });
+        if desk.report().pictures.len() > 1 {
+            desk.control(&Command::CloseGpu(1));
+        }
+        desk.advance(ms(3000));
+        (first, second, desk.capture(1))
+    });
+    for (at, picture) in one.0.iter().chain(&one.1).enumerate() {
+        assert!(written(picture, if at % 2 == 0 { (600, 92, 38, 22) } else { (2, 92, 38, 22) }), "{at}");
+    }
+    assert!(one.0 == two.0, "the first title");
+    assert!(one.1 == two.1, "the second title");
+    assert!(one.2 == two.2, "on the display that is left");
+}
+
 /// The same two windows as `window-frame-*` in `docs/research/gnome/geometry.json`, the second one in use.
 #[test]
 fn a_title_bar_looks_like_one_of_gnome() {

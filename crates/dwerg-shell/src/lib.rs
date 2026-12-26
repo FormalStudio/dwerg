@@ -7,6 +7,7 @@
 #![warn(missing_docs)]
 
 pub mod apps;
+mod calendar;
 mod choices;
 pub mod dash;
 mod desktop_menu;
@@ -23,8 +24,10 @@ mod layouts;
 pub mod light;
 pub mod lock;
 pub mod look;
+pub mod memory;
 mod menu;
 pub mod model;
+pub mod notifications;
 pub mod now_playing;
 pub mod osd;
 pub mod panel;
@@ -32,6 +35,7 @@ mod parts;
 mod picture;
 mod popup;
 mod previews;
+pub mod privacy;
 mod question;
 mod search;
 pub mod settings;

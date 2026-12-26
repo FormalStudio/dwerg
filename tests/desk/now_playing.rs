@@ -8,7 +8,7 @@ use dwerg_test::{Desk, Image, Report, Role, budget, golden, probe, root};
 use zbus::{Connection, interface};
 
 use crate::{
-    costs,
+    costs, notices,
     panel::tray::{App, RED, discs},
     stage::*,
 };
@@ -20,7 +20,7 @@ use players::{
     cider::{ASK, Cider},
 };
 #[path = "../../crates/dwerg-services/tests/listening/mod.rs"]
-mod listening;
+pub mod listening;
 use listening::EAR;
 
 /// The output of the extension's pictures.
@@ -543,6 +543,56 @@ fn icons_of_apps_keep_off_the_song_around_the_notch() {
 /// The panel of a 14-inch laptop with a notch.
 const NOTCHED: &str = "3024x1964*2+notch=368x63";
 const BLACK: [u8; 4] = [0, 0, 0, 255];
+
+/// The clock is divided beside the song. The dot comes after the time, and the banner and the list are under the notch.
+#[test]
+fn news_and_the_list_have_their_places_beside_the_song_around_the_notch() {
+    let band = Band::new();
+    let mail = notices::Bus::start();
+    let environment = [&*format!("STAGE_SESSION_BUS={}", mail.address), "STAGE_BANNER=60000"];
+    let scene = Scene { outputs: &[NOTCHED], settings: DARK, machine: &STILL, ..Scene::default() };
+    let stage = band.open(Scene { environment: &environment, ..scene });
+    let app = mail.app();
+    let before = stage.bar(1, 74);
+    notices::send(&app, "Mail", "Ana Prieto", "See you there!", &[], notices::Hints::new());
+    let find = |role: Role, name: &str| {
+        let report = stage.desk.report();
+        let is_it = |surface: &&Surface| surface.role == u32::from(role) && surface.name == name;
+        report.surfaces.iter().find(is_it).cloned().unwrap()
+    };
+    stage.desk.until("the banner opens", |_| find(Role::Banner, "banner").open);
+    stage.settle();
+    let middle = |surface: Surface| {
+        let [x, _, width, _] = whole(surface.rect);
+        x + width / 2
+    };
+    assert_eq!(middle(find(Role::Banner, "banner")), 756);
+    let news = stage.bar(1, 74);
+    let [x, _, width, height] = changed(&before, &news);
+    assert_eq!((width, height), (16, 16), "only the dot is new");
+    assert!(x > 897 * 2, "it is after the song");
+    stage.desk.control(&Command::Toggle { name: "calendar".into() });
+    stage.desk.until("the calendar opens", |_| find(Role::Popup, "calendar").open);
+    stage.settle();
+    assert_eq!(middle(find(Role::Popup, "calendar")), 756);
+    golden!("2F", "clock-notch-song", Image::row(&[before, news, stage.bar(1, 74)]).part((900, 0, 7800, 74)));
+}
+
+/// By its key it opens for the display in use, which has no bar here.
+#[test]
+fn the_item_is_lit_while_the_panel_is_open_also_when_that_is_asked_for_on_another_display() {
+    let band = Band::new();
+    let stage = band.open(Scene { outputs: &[SCREEN[0]; 2], settings: DARK, machine: &STILL, ..Scene::default() });
+    stage.point(1512. + 300., 700.);
+    let before = stage.bar(1, 32);
+    stage.desk.control(&Command::Toggle { name: "now-playing".into() });
+    stage.desk.until("the panel opens", |_| is_open(&stage));
+    stage.settle();
+    assert!(stage.bar(1, 32) != before);
+    stage.key(ESCAPE);
+    stage.settle();
+    assert!(stage.bar(1, 32) == before);
+}
 
 /// Where something of the item is in the extension's picture of a scene.
 fn theirs_at(scene: &str, id: &str) -> Rect {
@@ -1096,6 +1146,9 @@ fn the_bars_move_with_the_sound_and_cost_nothing_while_they_are_still() {
         std::env::set_var(listening::PORTS.0, listening::PORTS.1);
     }
     let costs::Real { desk, shell, folder: _folder } = costs::start(&[]);
+    // With as many icons of apps as the bar has room for.
+    let _icons: Vec<_> = (1..=5).map(|app| App::join(&bus.address, &format!("App {app}"), RED, true)).collect();
+    desk.until("the bar has the icons", |_| discs(&crop(&desk.capture(1), 0, 32), 1, RED).len() == 5);
     let _server = listening::serve(desk.dir());
     let _app = listening::play(desk.dir(), "music", &["100", "400", "1200", "5000"]);
     let listens = || listening::node(desk.dir(), EAR).is_some();
@@ -1160,6 +1213,7 @@ fn the_bars_move_with_the_sound_and_cost_nothing_while_they_are_still() {
     budget!("2H", "paused-wakeups", woken.values().sum::<u64>() as u32);
     assert!(dots());
 }
+
 /// The shell that is shipped, with a title that goes round in some seconds and the panel open until the lock comes.
 #[test]
 fn a_long_title_wakes_nobody_behind_the_lock_and_goes_on_after_it() {

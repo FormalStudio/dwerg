@@ -30,7 +30,7 @@ dwerg-portal = { path = "crates/dwerg-portal" }
 dwerg-test = { path = "crates/dwerg-test" }
 
 # The one Smithay pin. Features are added here, not in a crate, so that every crate builds the same Smithay.
-smithay = { git = "https://github.com/FormalSnake/smithay.git", rev = "4f5f512d3a091d97c668464bf8e5a326991a4954", default-features = false, features = ["wayland_frontend", "renderer_gl", "use_system_lib", "desktop", "backend_drm", "backend_gbm", "backend_libinput", "backend_session_libseat", "backend_udev", "xwayland"] }
+smithay = { git = "https://github.com/FormalSnake/smithay.git", rev = "6cd7a1f1fd81e80748a20fa966981d2f7f6d3d58", default-features = false, features = ["wayland_frontend", "renderer_gl", "use_system_lib", "desktop", "backend_drm", "backend_gbm", "backend_libinput", "backend_session_libseat", "backend_udev", "xwayland"] }
 
 # The one NativeDesktop pin, which the patches of GPUI at the end of this file have to be at as well.
 nd-adwaita = { git = "https://github.com/FormalStudio/NativeDesktop", rev = "61a3275b61e530900d0da2195d40aad2261ef8e2" }
@@ -40,9 +40,10 @@ nd-icons = { git = "https://github.com/FormalStudio/NativeDesktop", rev = "61a32
 nd-theme = { git = "https://github.com/FormalStudio/NativeDesktop", rev = "61a3275b61e530900d0da2195d40aad2261ef8e2" }
 
 # The one FormalShell pin, for its service crates.
-fs-audio = { git = "https://github.com/FormalStudio/FormalShell", rev = "c5b61c21216126bcc2cdd6f9b165d6240f69f57e", features = ["pipewire"] }
-fs-kopuz = { git = "https://github.com/FormalStudio/FormalShell", rev = "c5b61c21216126bcc2cdd6f9b165d6240f69f57e" }
-fs-tray = { git = "https://github.com/FormalStudio/FormalShell", rev = "c5b61c21216126bcc2cdd6f9b165d6240f69f57e" }
+fs-audio = { git = "https://github.com/FormalStudio/FormalShell", rev = "22bb58b540d15aac8015f778110807082df95a74", features = ["pipewire"] }
+fs-kopuz = { git = "https://github.com/FormalStudio/FormalShell", rev = "22bb58b540d15aac8015f778110807082df95a74" }
+fs-notifd = { git = "https://github.com/FormalStudio/FormalShell", rev = "22bb58b540d15aac8015f778110807082df95a74" }
+fs-tray = { git = "https://github.com/FormalStudio/FormalShell", rev = "22bb58b540d15aac8015f778110807082df95a74" }
 
 anyhow = "1"
 async-channel = "2"
@@ -145,8 +146,8 @@ dwerg-shell = [
   "pam-sys2", "resvg", "rustix", "tracing", "tracing-subscriber", "uuid", "wayland-client", "wayland-protocols", "zeroize",
 ]
 dwerg-services = [
-  "async-io", "blocking", "chrono", "futures-lite", "image", "openh264", "pipewire", "re_mp4", "rustix", "zbus", "tracing",
-  "thiserror", "serde", "serde_json", "sha1_smol", "ureq", "url",
+  "async-channel", "async-io", "blocking", "chrono", "futures-lite", "image", "openh264", "pipewire", "re_mp4", "rustix",
+  "zbus", "tracing", "thiserror", "serde", "serde_json", "sha1_smol", "ureq", "url",
   "fs-audio", "fs-bluez", "fs-dbus", "fs-kopuz", "fs-media", "fs-menu", "fs-mpris", "fs-network", "fs-notifd",
   "fs-system", "fs-tray", "fs-upower",
 ]

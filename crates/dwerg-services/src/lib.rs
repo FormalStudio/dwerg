@@ -11,9 +11,13 @@ pub mod asked;
 pub mod audio;
 pub mod brightness;
 pub mod bus;
+pub mod calendar;
 pub mod clock;
+pub mod drives;
 mod keyring;
 pub mod media;
+pub mod notices;
+pub mod privacy;
 pub mod text;
 pub mod tray;
 

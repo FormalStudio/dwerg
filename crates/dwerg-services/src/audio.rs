@@ -86,6 +86,15 @@ fn whole(volume: f64) -> f64 {
     (volume * 1000.).round() / 1000.
 }
 
+/// Where the microphones or the cameras are that apps use.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Origin {
+    /// All of them are a part of the machine.
+    BuiltIn,
+    /// One was plugged in, came over the air, or can not be told.
+    Elsewhere,
+}
+
 /// The device in use for one way.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Device {
@@ -135,6 +144,30 @@ impl Sound {
         Some((Device { level, ..before }, commands))
     }
 
+    /// The microphones that apps record from, if there are any. What an app is linked to says so, as it can say anything of
+    /// itself. Only the meters of settings and mixers are believed, which look at a device all the time.
+    pub fn microphones(&self) -> Option<Origin> {
+        let is_meter = |node: &Node| node.props.get("stream.monitor").is_some_and(|value| value == "true");
+        self.origin(|from, to| is_device(from, Way::In) && !to.is_some_and(is_meter))
+    }
+
+    /// The cameras that apps have the picture of, if there are any. That of a shared screen is none.
+    pub fn cameras(&self) -> Option<Origin> {
+        self.origin(|from, _| from.props.get("media.role").is_some_and(|role| role == "Camera"))
+    }
+
+    /// Where the devices are that something is taken from, by what is at both ends of a link.
+    fn origin(&self, is_taken: impl Fn(&Node, Option<&Node>) -> bool) -> Option<Origin> {
+        let active = self.graph.links.values().filter(|link| link.state == LinkState::Active);
+        let all = active.filter_map(|link| {
+            let from = self.graph.nodes.get(&link.output_node)?;
+            is_taken(from, self.graph.nodes.get(&link.input_node)).then(|| hardware(from))
+        });
+        let all: Vec<_> = all.collect();
+        let is_built_in = all.contains(&Some(Origin::BuiltIn)) && !all.contains(&Some(Origin::Elsewhere));
+        (!all.is_empty()).then_some(if is_built_in { Origin::BuiltIn } else { Origin::Elsewhere })
+    }
+
     /// What the apps play, by the number of the stream: its node, with the app's properties, and whether sound goes from it
     /// to a device now. One that is paused can stay for as long as its app runs.
     pub fn streams(&self) -> impl Iterator<Item = (&Node, bool)> {
@@ -169,6 +202,16 @@ fn is_device(node: &Node, way: Way) -> bool {
         Way::In => node.node_type.source,
     };
     kind && node.is_device()
+}
+
+/// Where a device is, or nothing for one that is only software. A filter over the microphone is such a one, and what it
+/// takes from the microphone is a link as well.
+fn hardware(node: &Node) -> Option<Origin> {
+    let api = node.props.get("device.api")?;
+    let name = node.props.get("node.name").map_or("", String::as_str);
+    // The name has the way to the device, like `alsa_input.usb-` or `v4l2_input.pci-0000_00_14.0-usb-`.
+    let is_built_in = !api.starts_with("bluez") && !name.is_empty() && !name.contains("usb");
+    Some(if is_built_in { Origin::BuiltIn } else { Origin::Elsewhere })
 }
 
 fn loudest(volumes: &[Visual]) -> f64 {
@@ -358,6 +401,45 @@ mod tests {
         sound.hear(Event::Link(link(20, LinkState::Paused)));
         assert_eq!(streams(&sound), [(20, false), (21, false)]);
         assert_eq!(sound.streams().next().unwrap().0.app().pid, Some(400));
+    }
+
+    #[test]
+    fn a_microphone_is_built_in_only_when_no_other_one_is_used_and_none_is_unknown() {
+        let node = |id, props: &[(&str, &str)]| {
+            Event::Node(Node::from_props(
+                id,
+                props.iter().map(|(key, value)| ((*key).into(), (*value).into())).collect(),
+            ))
+        };
+        let source = |id, name, more: &[(&str, &str)]| {
+            node(id, &[&[("media.class", "Audio/Source"), ("node.name", name)], more].concat())
+        };
+        let devices = [
+            source(1, "alsa_input.platform-sound.HiFi__Mic__source", &[("device.api", "alsa")]),
+            source(2, "alsa_input.usb-Headset-00.mono-fallback", &[("device.api", "alsa")]),
+            source(3, "bluez_input.00_11", &[("device.api", "bluez5")]),
+            source(4, "filter", &[]),
+        ];
+        let used_by = |class: &str, microphones: &[u32]| {
+            let mut sound = Sound::default();
+            devices.iter().cloned().for_each(|device| sound.hear(device));
+            sound.hear(node(9, &[("media.class", class)]));
+            for id in microphones {
+                let link = Link { id: 10 + id, output_node: *id, input_node: 9, ..Link::default() };
+                sound.hear(Event::Link(Link { state: LinkState::Active, ..link }));
+            }
+            sound.microphones()
+        };
+        let used = |microphones: &[u32]| used_by("Stream/Input/Audio", microphones);
+        assert_eq!(used(&[]), None);
+        assert_eq!(used(&[1]), Some(Origin::BuiltIn));
+        assert_eq!(used(&[1, 4]), Some(Origin::BuiltIn), "a filter over it");
+        for class in ["Stream/Output/Audio", "Audio/Sink", "Other", ""] {
+            assert_eq!(used_by(class, &[1]), Some(Origin::BuiltIn), "{class:?} records all the same");
+        }
+        for others in [&[2][..], &[3], &[4], &[1, 2], &[1, 3]] {
+            assert_eq!(used(others), Some(Origin::Elsewhere), "{others:?}");
+        }
     }
 
     #[test]

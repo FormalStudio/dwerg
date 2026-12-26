@@ -135,13 +135,22 @@ fn drawable(mut picture: RgbaImage) -> Arc<RenderImage> {
     Arc::new(RenderImage::new(vec![Frame::new(picture)]))
 }
 
+/// The picture in a file that an app has named, in a square of this many pixels, or its shape in an ink. It blocks.
+pub fn of_file(path: &Path, side: u32, ink: Option<[u8; 3]>) -> Option<Arc<RenderImage>> {
+    let mut picture = read(&bytes_of(path)?, side)?;
+    if let Some(ink) = ink {
+        dye(&mut picture, ink);
+    }
+    Some(drawable(picture))
+}
+
+fn dye(picture: &mut RgbaImage, ink: [u8; 3]) {
+    picture.pixels_mut().for_each(|pixel| pixel.0[..3].copy_from_slice(&ink));
+}
+
 fn make(sources: &[Source], side: u32, ink: [u8; 3]) -> Option<RgbaImage> {
     let mut picture = sources.iter().find_map(|source| match source {
-        Source::Named { name, folder } => {
-            let mut bytes = Vec::new();
-            open(&find(name, folder, side)?)?.take(LARGEST).read_to_end(&mut bytes).ok()?;
-            read(&bytes, side)
-        }
+        Source::Named { name, folder } => read(&bytes_of(&find(name, folder, side)?)?, side),
         Source::Pixels(all) => {
             let one = closest_pixmap(all, side as i32, side as i32)?;
             Some(fit(RgbaImage::from_raw(one.width as u32, one.height as u32, one.rgba.clone())?, side))
@@ -149,7 +158,7 @@ fn make(sources: &[Source], side: u32, ink: [u8; 3]) -> Option<RgbaImage> {
         Source::File(bytes) => read(bytes, side),
     })?;
     if is_one_grey(&picture) {
-        picture.pixels_mut().for_each(|pixel| pixel.0[..3].copy_from_slice(&ink));
+        dye(&mut picture, ink);
     }
     Some(picture)
 }
@@ -162,6 +171,12 @@ fn open(path: &Path) -> Option<File> {
 
 fn dimensions(file: impl BufRead + Seek) -> Option<(u32, u32)> {
     ImageReader::new(file).with_guessed_format().ok()?.into_dimensions().ok()
+}
+
+fn bytes_of(path: &Path) -> Option<Vec<u8>> {
+    let mut bytes = Vec::new();
+    open(path)?.take(LARGEST).read_to_end(&mut bytes).ok()?;
+    Some(bytes)
 }
 
 /// The kind of a picture that is not too large to be drawn.
@@ -184,8 +199,10 @@ fn read(bytes: &[u8], side: u32) -> Option<RgbaImage> {
     };
     let image_href_resolver =
         ImageHrefResolver { resolve_data: Box::new(inside), resolve_string: Box::new(|_, _| None) };
-    // Not from the bytes, which can be a compressed text without an end.
-    let tree = Tree::from_str(str::from_utf8(bytes).ok()?, &Options { image_href_resolver, ..Options::default() });
+    // Not from the bytes, which can be a compressed text without an end. A word of its own can stand for a long text, and be
+    // written many times.
+    let text = str::from_utf8(bytes).ok().filter(|text| !text.contains("<!ENTITY"))?;
+    let tree = Tree::from_str(text, &Options { image_href_resolver, ..Options::default() });
     let tree = tree.ok()?;
     let (width, height) = (tree.size().width(), tree.size().height());
     let share = side as f32 / width.max(height);
@@ -343,6 +360,20 @@ mod tests {
             assert!(make(&[there], 16, [0; 3]).is_none(), "{name} by its path");
         }
         assert!(make(&[Source::Named { name: "/dev/zero".into(), folder: String::new() }], 16, [0; 3]).is_none());
+        assert!(of_file(Path::new("/dev/zero"), 16, None).is_none());
+    }
+
+    #[test]
+    fn a_drawing_has_no_words_of_its_own() {
+        let drawing = |words: &str, inside: &str| {
+            let begin =
+                format!("<!DOCTYPE svg [{words}]><svg xmlns=\"http://www.w3.org/2000/svg\" width=\"4\" height=\"4\">");
+            read(format!("{begin}{inside}</svg>").as_bytes(), 4)
+        };
+        assert!(drawing("", "<path d=\"M0 0h4v4z\"/>").is_some());
+        let long = format!("<!ENTITY a \"{}\">", "a".repeat(1 << 20));
+        assert!(drawing(&long, &"<desc>&a;</desc>".repeat(1 << 12)).is_none(), "4 GB of them");
+        assert!(drawing("<!ENTITY a \"a\">", "<desc>&a;</desc>").is_none());
     }
 
     #[test]

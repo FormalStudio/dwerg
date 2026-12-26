@@ -273,7 +273,7 @@ crates/
   dwerg            the binary, which picks a backend and starts the bus   comp, settings, tty, bus
   dwerg-ui         controls only a shell has: panel items, dots, tiles    nd-gpui, nd-adwaita, nd-gesture, unicode-bidi, unicode-segmentation
   dwerg-shell      panel, dash, popups, lock, greeter                     ui, protocol, services, settings, nd-icons, image, resvg
-  dwerg-services   audio, players, network, power, tray, notifications    FormalShell's fs-* crates, blocking, chrono, futures-lite, image, openh264, pipewire, re_mp4, serde_json, sha1_smol, ureq, url
+  dwerg-services   audio, players, network, power, tray, notifications    FormalShell's fs-* crates, zbus, async-io, async-channel, blocking, chrono, futures-lite, image, openh264, pipewire, re_mp4, serde_json, sha1_smol, ureq, url
   dwerg-settings   records, layers, the files, watched by both processes  serde, shlex, toml, tempfile, rustix,
                                                                    libc
   dwerg-theme      palettes from a picture or a theme, files for toolkits nd-theme, material-colors
@@ -761,6 +761,7 @@ section were measured on it ([gaming-x11.md](research/gaming-x11.md#two-gpus)), 
 4. **A texture belongs to a device,** and one renderer draws to it. A window on both screens has a texture on each, and so have the wallpaper, blur and previews.
 5. **A GPU is opened for an output or a game** and for nothing else. When the last output leaves it, its textures and its context go within a few seconds. **One that goes and comes back is opened again,** an external card or one whose driver was reset, as often as it does: with a new context, the test of the ways to copy, and its displays
    [lit like new ones](design/displays.md#two-graphics-cards). Nothing made on the old one is used again.
+   Which one is integrated is read from its place on the PCI bus. The graphics of an AMD processor are not on bus 0 and count as discrete, so there the one that the firmware chose comes first.
 6. The guess can be corrected per GPU, by PCI path, because card numbers and connector names change with the switch that moves the built-in panel (`[[gpu]]` in `settings.md`).
 
 **A buffer from the other GPU is copied once,** into a texture of the GPU that shows it: the damage only, and the copy waits on the fence of the GPU that drew it. Both drivers take each other's
@@ -773,6 +774,12 @@ fences. Without the wait, 60 of 60 frames showed old content.
 | NVIDIA to Intel, a game above all | Vulkan, into a `LINEAR` buffer of the Intel. GLES cannot do it. On the copy queue, which a game was seen to leave free in the other direction | 1.5 ms, 0.06 on the thread | read back |
 | Either, read back | on the upload thread, for that surface alone | 4.4 to 5.9 ms, most of it on that thread | the surface keeps its last picture |
 
+* **What is read back:** the first picture whole and on the main thread, so that no frame waits for a thread that has nothing of this window yet. Then only the damage, and the commit is held until it is there. A format that a GPU refused goes this way without another
+  try until the window has buffers of another one. The first three rows are not built yet, so today every such window is read back.
+* **A GPU that hangs in a copy, or goes in the middle of one,** holds a window for 1 s at most. Then that commit counts, another thread goes on with the orders that waited, and the hung GPU gets no more of them. Its display keeps the last picture until the thread is back
+  or the GPU is closed. Windows on the other displays go on.
+  * *How many threads:* one is left behind for each GPU at most, since nothing goes to a GPU that has one, and one more for all the files of clients that do not answer. A GPU that hangs again and again has its one thread each time, never two. One that was closed and opened again is a new one.
+  * *Who frees the pictures:* the thread that hangs has only the copy it is at: one texture, one pixel buffer and the client's buffer. It frees them when it is back, or they go with the process. All others are freed by the main thread, as the contexts of a GPU share one list of what is to be freed.
 * **A buffer is labelled with the GPU that made it,** by the feedback its client was given and the device it names. Smithay scans out only what carries the display's own GPU, and a label of the main one on everything keeps a game off the plane.
 * **Which pitches are right is tried, not assumed.** NVIDIA read Intel buffers of 300, 37 and 1201 pixels wide wrongly and reported no error. When a second GPU opens, a test pattern goes through each way, and the result decides per pitch.
 * **A fullscreen game on the Intel's screen** is copied into a buffer the Intel's plane takes, and that is scanned out. So nothing is composited there either. This path has not been run.
@@ -812,6 +819,7 @@ Only what is in this list. Every frame of an output is logged as scanned out or 
 | Night light, white point | through the output's matrix. Without one, that output goes without them while a game is scanned out | no |
 | A screenshot or a screen cast | copies the game's buffer | no |
 | A game that draws smaller than the screen | scaled by the plane | only if the plane cannot |
+| A display that is turned (`[[display]].transform`) | the plane turns the game, and the pointer goes on its plane as it is seen. A game that draws turned as `wl_output` and `preferred_buffer_transform` say needs no such plane | only if the plane cannot turn it that way |
 | The switcher | small enough for the overlay plane, it goes there as an overlay does | only if the plane is refused or taken |
 | Overview, authentication dialog, lock | the user asked for them, or they must be seen | yes |
 
@@ -866,6 +874,10 @@ back on for the app only. The switch covers each size the kernel has, also 2 MB 
 of M1 takes 159 MB on aarch64 instead of 45: from version 2.43 on glibc asks for huge pages there, and on x86-64 it does not. With
 pages of 16 KB the same binaries take 8 to 11 MB more, 65 to 67 MB where 4 KB pages take 56 to 57, drawn in software on four processors,
 since each mapping, thread stack and arena ends in a page that is partly empty.
+
+**What is freed goes back.** In the shell a piece of 1 MB or more has pages of its own (`memory.rs`). glibc raises that limit by itself up
+to 32 MB each time that such a one is freed, and then keeps them in the arenas of whichever threads had them: 18 notifications with a
+picture of 2 MB each left 51 MB behind, of which nobody had anything any more.
 
 **On an M4 laptop with 16 KB pages,** single runs of 25 December 2026, with the shell of the release profile on its own panel, 3024x1964 at
 120 Hz. The surfaces are those of `crates/dwerg-shell/examples/kept.rs`, and GPU memory is what the driver says in `fdinfo`:
@@ -1216,7 +1228,7 @@ The compositor has the power button from logind (`handle-power-key`), so `power.
 | Two GPUs | The rules and the life cycle in a VM with two virtual GPUs and a screen on each, `dev/lab/lab run two-gpus`. Its times mean nothing | `dev/lab` |
 | Two GPUs, for real | `dev/lab/lab run --real` on the g815, as a test account while the owner's session is locked ([LAB.md](LAB.md)): scanout or copy, missed frames, memory, power. `spikes/two-gpus/run-as-slot.sh` after each driver update | the g815 |
 | Displays that come and go | Random rows of events on a virtual clock; films of both displays from `Desk`; random changes of `vkms` connectors through configfs in the VM, which have no EDID and never disturb a staying display; a list by hand on the MacBook | `dwerg-layout`, `tests/desk`, `dev/vm`, `dev/lab` |
-| Display paths | A VM with two `vkms` outputs and recorded libinput traces through `uinput`. `vkms` lists no mode above 61 Hz, so the test sets a mode of its own at 144 Hz | `dev/vm` |
+| Display paths | A VM with two `vkms` outputs and recorded libinput traces through `uinput`. `vkms` lists no mode above 61 Hz, so the test sets a mode of its own at 144 Hz. In the lab's VM, `dev/vm/run`, and for each merge on GitHub's runners themselves, `dev/vm/runner`: their kernel has `vkms`, and the files of the container are the root directory. That script names the few tests that only the VM can run | `dev/vm` |
 | Hardware only | VRR (`vkms` has none), the overlay plane for the cursor, scanout, the colour matrix. Listed in `dwerg-session report` as seen or not seen | the owner's sessions, and `--real` on the g815 |
 | Speed and memory | The budgets above, in each of the runs above | `budgets/` |
 

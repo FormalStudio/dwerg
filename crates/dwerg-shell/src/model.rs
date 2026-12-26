@@ -5,10 +5,11 @@
 
 use std::collections::BTreeMap;
 
-use dwerg_protocol::client::dwerg_desktop_v1::{
-    Answer, Arrangement, DwergDesktopV1, OutputFlags, OverviewState, Question as About,
-};
 pub use dwerg_protocol::client::dwerg_desktop_v1::{ShareKind, SharePurpose, SwitcherMode, WindowAction, WindowState};
+use dwerg_protocol::client::{
+    dwerg_desktop_v1::{Answer, Arrangement, DwergDesktopV1, OutputFlags, OverviewState, Question as About},
+    dwerg_input_method_v1::Modifiers,
+};
 use dwerg_ui::gpui::{App, Context, DisplayId, Entity, EventEmitter, SharedString};
 use uuid::Uuid;
 use wayland_client::WEnum;
@@ -78,6 +79,8 @@ pub struct Window {
     pub hanging: bool,
     /// Whether it is a dialog that is one with its parent.
     pub attached: bool,
+    /// Whether it is taken for a game.
+    pub game: bool,
 }
 
 /// A keyboard layout.
@@ -87,6 +90,15 @@ pub struct Layout {
     pub short: SharedString,
     /// Like `English (US)`.
     pub name: SharedString,
+}
+
+/// The keys that stay on once they were pressed.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct LockKeys {
+    /// Letters are capitals.
+    pub caps: bool,
+    /// The keys at the side are digits.
+    pub num: bool,
 }
 
 /// What a surface on a display shows of the desktop.
@@ -107,6 +119,8 @@ pub struct Seen {
     pub overview: Overview,
     /// The keyboard layout, when there are several.
     pub layout: Option<Layout>,
+    /// What is on of Caps Lock and Num Lock.
+    pub lock_keys: LockKeys,
 }
 
 /// Something that only the user can allow an app.
@@ -172,6 +186,7 @@ pub struct Desktop {
     /// The keyboard layouts, in the order they are switched in.
     pub layouts: Vec<Layout>,
     layout: usize,
+    lock_keys: LockKeys,
     /// What the key that chooses a layout for windows has selected last: the workspace and the layout's name.
     pub selected: Option<(u32, String)>,
     /// What the key that chooses how the displays are used has selected last.
@@ -186,6 +201,8 @@ pub struct Desktop {
     share_question: Option<ShareQuestion>,
     /// What is shared now, each with the app it is for.
     pub shares: BTreeMap<u32, String>,
+    /// Whether the session is locked, and nobody sees what the shell shows.
+    pub locked: bool,
     /// Whether the user is asked for a password, and nothing else may ask then.
     proves: bool,
     /// Whether all of it has come once.
@@ -336,6 +353,7 @@ impl Desktop {
                     sticky: is(WindowState::Sticky),
                     hanging: is(WindowState::Hanging),
                     attached: is(WindowState::Attached),
+                    game: is(WindowState::Game),
                 };
                 if self.windows.insert(window, known).is_none() {
                     // The model comes in the order of the focus. Later, one that opens without it was never used.
@@ -365,6 +383,12 @@ impl Desktop {
             }
             DesktopEvent::ActiveLayout { index } => {
                 self.layout = index as usize;
+                return true;
+            }
+            DesktopEvent::LockKeys { on } => {
+                let on = Modifiers::from_bits_truncate(on.into());
+                self.lock_keys =
+                    LockKeys { caps: on.contains(Modifiers::CapsLock), num: on.contains(Modifiers::NumLock) };
                 return true;
             }
             DesktopEvent::LayoutSelected { workspace, layout } => {
@@ -409,6 +433,9 @@ impl Desktop {
                 return true;
             }
             DesktopEvent::ShareGone { share } => return self.shares.remove(&share).is_some(),
+            DesktopEvent::Locked { on } => {
+                return std::mem::replace(&mut self.locked, on == 1) != self.locked;
+            }
             DesktopEvent::Done => {
                 self.whole = true;
                 return true;
@@ -435,6 +462,7 @@ impl Desktop {
             at,
             overview: self.overview,
             layout: self.layout().filter(|_| self.layouts.len() > 1).cloned(),
+            lock_keys: self.lock_keys,
         }
     }
 
@@ -478,6 +506,11 @@ impl Desktop {
     /// The windows from the one used last to the one used longest ago.
     pub fn recent(&self) -> impl Iterator<Item = (u32, &Window)> {
         self.recent.iter().rev().filter_map(|id| Some((*id, self.windows.get(id)?)))
+    }
+
+    /// The game that is played: it covers a display and has the keyboard.
+    pub fn game(&self) -> Option<u32> {
+        self.focus.filter(|focus| self.windows.get(focus).is_some_and(|window| window.game && window.fullscreen))
     }
 
     /// The keyboard layout in use.

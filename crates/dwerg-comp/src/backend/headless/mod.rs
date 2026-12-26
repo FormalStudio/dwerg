@@ -1,6 +1,12 @@
 //! A backend without a display. It draws into memory with Mesa's software renderer, at the rate its outputs say.
 
-use std::{collections::BTreeMap, fs::File, os::fd::OwnedFd, str::FromStr, time::Duration};
+use std::{
+    collections::{BTreeMap, btree_map::Entry},
+    fs::File,
+    os::fd::OwnedFd,
+    str::FromStr,
+    time::Duration,
+};
 
 use dwerg_anim::Time;
 use dwerg_layout::{OutputId, Rect};
@@ -9,13 +15,14 @@ use dwerg_scene::Frame;
 use dwerg_settings::{Display, Use, Vary, of_monitors};
 use smithay::{
     backend::drm::DrmDeviceFd,
-    reexports::wayland_protocols::wp::presentation_time::server::wp_presentation_feedback::Kind, utils::DeviceFd,
+    reexports::wayland_protocols::wp::presentation_time::server::wp_presentation_feedback::Kind,
+    utils::{DeviceFd, Transform},
     wayland::presentation::Refresh,
 };
 
 use super::{
     Backend, BackendError, Begins, Gpu, Offer, OfferedMode, OutputInfo, Plane, Schedule, Submission, Submitted, Wanted,
-    Way,
+    Way, transform,
 };
 use crate::{
     ClockKind, Presented,
@@ -31,6 +38,7 @@ use crate::{
 /// `+fails=2x3` has drawing fail three times from its second frame on, as when memory runs out. `+passes=2` draws each frame
 /// twice, the second time into a picture nobody sees, as a mistake in the renderer would. `+holds=2x3` goes on showing the frame before
 /// its second one for three frames, as a display with a variable rate can. `+stays` has it stay on when it is to be switched off.
+/// `+gpu=1` hangs it on a second GPU, which is another context of the same software renderer and shares nothing with the first.
 /// `+refuses=800x600` has its driver say no to this size when it is asked, and `+drops=800x600` only when it is set.
 ///
 /// Its monitor lists what it begins with and [`OTHER_SIZES`].
@@ -66,6 +74,8 @@ pub struct HeadlessOutput {
     pub drops: Option<(i32, i32)>,
     /// Whether it cannot be switched off.
     pub stays: bool,
+    /// The number of the GPU it hangs on.
+    pub gpu: u32,
 }
 
 /// The sizes that every monitor here has beside its own, at 60 frames a second.
@@ -100,7 +110,7 @@ impl FromStr for HeadlessOutput {
         let (mut notch, mut vrr, mut takes, mut fails) = (None, false, (Duration::ZERO, Duration::ZERO), None);
         let (mut passes, mut holds, mut steps, mut late, mut hangs) = (1, None, false, None, None);
         let (mut refuses, mut drops) = (None, None);
-        let mut stays = false;
+        let (mut stays, mut gpu) = (false, 0);
         for part in parts {
             match part.split_once('=') {
                 Some(("notch", size)) => notch = Some(pair(size).ok_or_else(wrong)?),
@@ -110,6 +120,7 @@ impl FromStr for HeadlessOutput {
                 Some(("drops", size)) => drops = Some(pair(size).ok_or_else(wrong)?),
                 Some(("passes", times)) => passes = times.parse().ok().filter(|n| *n > 0).ok_or_else(wrong)?,
                 Some(("takes", costs)) => takes = cost(costs).ok_or_else(wrong)?,
+                Some(("gpu", number)) => gpu = number.parse().map_err(|_| wrong())?,
                 Some(("late", frame)) => late = Some(frame.parse().ok().filter(|n| *n > 0).ok_or_else(wrong)?),
                 Some(("hangs", frame)) => hangs = Some(frame.parse().ok().filter(|n| *n > 0).ok_or_else(wrong)?),
                 None if part == "vrr" => vrr = true,
@@ -136,6 +147,7 @@ impl FromStr for HeadlessOutput {
             refuses,
             drops,
             stays,
+            gpu,
         })
     }
 }
@@ -183,6 +195,25 @@ impl Screen {
         of_size.find(is_near).or(self.modes.first()).copied()
     }
 
+    /// The size and the rate it has.
+    fn mode(&self) -> ((i32, i32), i32) {
+        (self.info.mode(), self.info.refresh)
+    }
+
+    /// Gives it a mode, and turns it.
+    fn set(
+        &mut self,
+        renderer: &mut Renderer,
+        (size, refresh): ((i32, i32), i32),
+        transform: Transform,
+    ) -> Result<(), dwerg_render::Error> {
+        let upright = self.info.clone().turned(Transform::Normal);
+        let info = OutputInfo { size, refresh, ..upright }.turned(transform);
+        self.target = renderer.offscreen_turned(info.size, transform)?;
+        self.info = info;
+        Ok(())
+    }
+
     /// From one frame to the next, at its highest rate.
     fn period(&self) -> Duration {
         Duration::from_nanos(1_000_000_000_000 / self.info.refresh.max(1) as u64)
@@ -218,9 +249,25 @@ impl Screen {
     }
 }
 
+/// What somebody sees who looks at the panel of a turned display.
+fn upright(panel: &Image, info: &OutputInfo) -> Image {
+    let (width, height) = (info.size.0 as usize, info.size.1 as usize);
+    let mut pixels = vec![0; panel.pixels.len()];
+    let row = panel.width as usize;
+    for (i, pixel) in panel.pixels.as_chunks::<4>().0.iter().enumerate() {
+        // The middle of the pixel, so that it is on the same side of every edge.
+        let share = |at: usize, all: u32| (at as f64 + 0.5) / f64::from(all);
+        let (x, y) = info.on_turned((share(i % row, panel.width), share(i / row, panel.height)));
+        let to = (y * height as f64) as usize * width + (x * width as f64) as usize;
+        pixels[to * 4..][..4].copy_from_slice(pixel);
+    }
+    Image { width: width as u32, height: height as u32, pixels }
+}
+
 /// Outputs in memory.
 pub struct Headless {
-    renderer: Renderer,
+    /// Those of the GPUs that are open. One is opened for its first output, and the first of all is always.
+    renderers: BTreeMap<DeviceId, Renderer>,
     screens: BTreeMap<OutputId, Screen>,
     /// Those without a link.
     lost: BTreeMap<OutputId, Screen>,
@@ -247,13 +294,12 @@ pub struct Headless {
 }
 
 impl Headless {
-    /// Mesa's software renderer.
-    const DEVICE: DeviceId = DeviceId(0);
+    const FIRST: DeviceId = DeviceId(0);
 
     /// Outputs named `HEADLESS-1` and so on.
     pub fn open(outputs: &[HeadlessOutput], clock: ClockKind) -> Result<Box<dyn Backend>, BackendError> {
         let mut headless = Self {
-            renderer: Renderer::software()?,
+            renderers: BTreeMap::from([(Self::FIRST, Renderer::software()?)]),
             screens: BTreeMap::new(),
             lost: BTreeMap::new(),
             unused: BTreeMap::new(),
@@ -285,24 +331,32 @@ impl Headless {
         Ok(())
     }
 
+    fn opened(&mut self, device: DeviceId) -> Result<&mut Renderer, BackendError> {
+        Ok(match self.renderers.entry(device) {
+            Entry::Occupied(open) => open.into_mut(),
+            Entry::Vacant(new) => new.insert(Renderer::software()?),
+        })
+    }
+
     fn make(&mut self, output: &HeadlessOutput) -> Result<Screen, BackendError> {
         self.last += 1;
         let number = self.last;
         let id = OutputId::new(number).ok_or_else(|| BackendError::Unavailable("too many outputs".into()))?;
-        let name = format!("HEADLESS-{number}");
+        let (name, device) = (format!("HEADLESS-{number}"), DeviceId(output.gpu));
         let info = OutputInfo {
             id,
-            device: Self::DEVICE,
+            device,
             name: name.clone(),
             identity: Identity { model: format!("Headless {number}"), connector: name, ..Identity::default() },
             size: output.size,
+            transform: Transform::Normal,
             millimetres: (0, 0),
             scale: output.scale,
             refresh: output.refresh * 1000,
             builtin: output.notch.is_some(),
             notch: output.notch_rect(),
         };
-        let target = self.renderer.offscreen(output.size)?;
+        let target = self.opened(device)?.offscreen(output.size)?;
         let [draw_at, shown_at, flipped_at] = [Time::ZERO; 3];
         let HeadlessOutput { vrr, steps, late, hangs, takes, fails, holds, passes, refuses, drops, stays, .. } =
             *output;
@@ -336,15 +390,25 @@ impl Headless {
 
     /// Finds an output that is to be lit, for [`State::output_comes`](crate::State::output_comes).
     pub fn come(&mut self, output: &HeadlessOutput) -> Result<OutputInfo, BackendError> {
-        let screen = self.make(output)?;
+        let mut screen = self.make(output)?;
+        self.turn(&mut screen)?;
         let info = screen.info.clone();
         self.coming.insert(info.id, (screen, false));
         Ok(info)
     }
 
+    /// Turns one that is to be lit as is said of it.
+    fn turn(&mut self, screen: &mut Screen) -> Result<(), BackendError> {
+        let at = of_monitors(&self.said, &[screen.info.identity.clone().into()]).into_iter().flatten().next();
+        let turned = at.map(|at| transform(&self.said[at])).unwrap_or_default();
+        let renderer = self.renderers.get_mut(&screen.info.device).ok_or(BackendError::NoOutput(screen.info.id))?;
+        Ok(screen.set(renderer, screen.mode(), turned)?)
+    }
+
     /// The same with one that was lost.
     pub fn come_back(&mut self, output: OutputId) -> Option<OutputInfo> {
-        let screen = self.lost.remove(&output)?;
+        let mut screen = self.lost.remove(&output)?;
+        self.turn(&mut screen).ok()?;
         let info = screen.info.clone();
         self.coming.insert(output, (screen, false));
         Some(info)
@@ -352,10 +416,11 @@ impl Headless {
 
     /// One that is to be lit takes only this size, and what was drawn for it is void.
     pub fn refuse(&mut self, output: OutputId, size: (i32, i32)) -> Result<OutputInfo, BackendError> {
-        let target = self.renderer.offscreen(size)?;
         let (screen, ready) = self.coming.get_mut(&output).ok_or(BackendError::NoOutput(output))?;
+        let renderer = self.renderers.get_mut(&screen.info.device).ok_or(BackendError::NoOutput(output))?;
         screen.modes = vec![OfferedMode { size, refresh: screen.info.refresh, preferred: true }];
-        (screen.info.size, screen.target, *ready) = (size, target, false);
+        screen.set(renderer, (size, screen.info.refresh), screen.info.transform)?;
+        *ready = false;
         Ok(screen.info.clone())
     }
 
@@ -414,14 +479,14 @@ impl Headless {
         self.unused = self.screens.extract_if(.., |id, _| is_off(id) && Some(*id) != kept).collect();
         for (id, screen) in &mut self.screens {
             let Some(mode) = said.get(id).and_then(|said| screen.asked_for(said)) else { continue };
-            let is_other = (screen.info.size, screen.info.refresh) != (mode.size, mode.refresh);
-            if is_other && screen.drops != Some(mode.size) {
-                match self.renderer.offscreen(mode.size) {
-                    Ok(target) => {
-                        (screen.info.size, screen.info.refresh, screen.target) = (mode.size, mode.refresh, target)
-                    }
-                    Err(error) => tracing::error!(%error, "a display keeps its mode"),
-                }
+            let mode = if screen.drops == Some(mode.size) { screen.mode() } else { (mode.size, mode.refresh) };
+            let turned = said.get(id).map(transform).unwrap_or_default();
+            if (screen.mode(), screen.info.transform) == (mode, turned) {
+                continue;
+            }
+            let Some(renderer) = self.renderers.get_mut(&screen.info.device) else { continue };
+            if let Err(error) = screen.set(renderer, mode, turned) {
+                tracing::error!(%error, "a display keeps its mode");
             }
         }
     }
@@ -429,7 +494,8 @@ impl Headless {
     fn screen(&mut self, output: OutputId) -> Result<(&mut Renderer, &mut Screen), BackendError> {
         let coming = self.coming.get_mut(&output).map(|(screen, _)| screen);
         let screen = self.screens.get_mut(&output).or(coming).ok_or(BackendError::NoOutput(output))?;
-        Ok((&mut self.renderer, screen))
+        let renderer = self.renderers.get_mut(&screen.info.device).ok_or(BackendError::NoOutput(output))?;
+        Ok((renderer, screen))
     }
 }
 
@@ -439,9 +505,14 @@ impl Headless {
         (self.gpus, self.plane) = (gpus, plane);
     }
 
+    /// Lets go of a GPU and of all that was on it.
+    pub fn close(&mut self, device: DeviceId) {
+        self.renderers.remove(&device);
+    }
+
     /// Has the next frame of every output drawn whole, from the clients' pictures alone.
     pub fn forget(&mut self) {
-        self.renderer.forget_drawn();
+        self.renderers.values_mut().for_each(Renderer::forget_drawn);
         self.screens.values_mut().for_each(|screen| screen.target.forget());
     }
 }
@@ -472,8 +543,7 @@ impl Backend for Headless {
         let all: BTreeMap<_, _> = self.screens.iter().chain(&self.unused).collect();
         let said = self.of_each(&self.said);
         let offer = |(id, screen): (&OutputId, &Screen)| {
-            let now = (screen.info.size, screen.info.refresh);
-            let place = screen.modes.iter().position(|mode| (mode.size, mode.refresh) == now);
+            let place = screen.modes.iter().position(|mode| (mode.size, mode.refresh) == screen.mode());
             Offer {
                 id: *id,
                 name: screen.info.name.clone(),
@@ -507,17 +577,17 @@ impl Backend for Headless {
         let said = self.of_each(&self.said[..first]);
         let has = |(id, screen): (&OutputId, &Screen)| {
             let mode = said.get(id).and_then(|said| screen.asked_for(said));
-            mode.is_none_or(|mode| (mode.size, mode.refresh) == (screen.info.size, screen.info.refresh))
+            mode.is_none_or(|mode| (mode.size, mode.refresh) == screen.mode())
         };
         Some(if self.screens.iter().all(has) { Ok(()) } else { Err("a display was to refuse this".into()) })
     }
 
     fn devices(&self) -> Vec<DeviceId> {
-        vec![Self::DEVICE]
+        self.renderers.keys().copied().collect()
     }
 
     fn renderer(&mut self, device: DeviceId) -> Option<&mut Renderer> {
-        (device == Self::DEVICE).then_some(&mut self.renderer)
+        self.renderers.get_mut(&device)
     }
 
     /// Nothing is drawn on it, but only the kernel's driver of a GPU has sync points.
@@ -558,7 +628,7 @@ impl Backend for Headless {
         let (renderer, screen) = self.screen(frame.output)?;
         screen.given += 1;
         if screen.fails.is_some_and(|(first, times)| (first..first + times).contains(&screen.given)) {
-            return Err(BackendError::Unavailable("this frame was to fail".into()));
+            return Err(dwerg_render::Error::Device("this frame was to fail".into()).into());
         }
         if screen.holds.is_some_and(|(first, times)| (first..first + times).contains(&screen.given)) {
             let (submission, way) = (Submission::Held, Way::without_planes(frame));
@@ -569,7 +639,7 @@ impl Backend for Headless {
         let drawn = renderer.draw(frame, &mut screen.target)?;
         if !drawn.damage.is_empty() {
             for _ in 1..screen.passes {
-                let mut unseen = renderer.offscreen(screen.info.size)?;
+                let mut unseen = renderer.offscreen_turned(screen.info.size, screen.info.transform)?;
                 renderer.draw(frame, &mut unseen)?;
             }
         }
@@ -612,7 +682,8 @@ impl Backend for Headless {
         let Some((screen, ready)) = self.coming.get_mut(&output) else { return };
         (*ready, screen.locks) = (true, true);
         if let Some(frame) = first
-            && let Err(error) = self.renderer.draw(frame, &mut screen.target)
+            && let Some(renderer) = self.renderers.get_mut(&screen.info.device)
+            && let Err(error) = renderer.draw(frame, &mut screen.target)
         {
             tracing::error!(%error, "a first picture was not drawn");
         }
@@ -643,7 +714,8 @@ impl Backend for Headless {
 
     fn capture(&mut self, output: OutputId) -> Result<Image, BackendError> {
         let (renderer, screen) = self.screen(output)?;
-        Ok(renderer.read(&mut screen.target)?)
+        let panel = renderer.read(&mut screen.target)?;
+        Ok(upright(&panel, &screen.info))
     }
 
     fn refresh(&self, output: OutputId) -> Refresh {
@@ -680,10 +752,12 @@ mod tests {
             refuses: None,
             drops: None,
             stays: false,
+            gpu: 0,
         };
         assert_eq!(output, expected);
         let output: HeadlessOutput = "640x480@120+vrr+takes=0.5x2".parse().unwrap();
         assert_eq!((output.vrr, output.takes), (true, (Duration::from_micros(500), Duration::from_millis(2))));
+        assert_eq!("640x480+gpu=1".parse::<HeadlessOutput>().unwrap().gpu, 1);
         assert_eq!("800x600".parse::<HeadlessOutput>().unwrap().refresh, 60);
         assert_eq!("640x480+fails=2x3".parse::<HeadlessOutput>().unwrap().fails, Some((2, 3)));
         assert!("640x480+stays".parse::<HeadlessOutput>().unwrap().stays);

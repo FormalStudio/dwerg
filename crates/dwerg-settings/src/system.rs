@@ -133,6 +133,21 @@ table! {
         },
     }
 
+    /// Notifications.
+    pub struct Notifications {
+        /// Where their banners are.
+        pub position: Position = Position::Top => Notifications / Shown: "Position" { words: "banner place corner edge" },
+        /// How many seconds a banner stays, or `until-closed`.
+        pub time: Either<UntilClosed, u32> = Either::That(4) => Notifications / Shown: "Time on Screen" {
+            range: Some((1., 60.)), unit: "s", words: "banner duration seconds stay",
+        },
+        /// Whether they go into the list without a banner.
+        pub do_not_disturb: bool = false => Notifications / Shown: "Do Not Disturb" {
+            words: "banner silent quiet focus", gnome: &["org.gnome.desktop.notifications show-banners"],
+            import: Some(|said| Some((!said[0]?.as_bool()?).into())),
+        },
+    }
+
     /// Workspaces.
     pub struct Workspaces {
         /// How many there are, or `dynamic` for one more than are in use.
@@ -145,7 +160,7 @@ table! {
             }),
         },
         /// Their names, from the first one on.
-        pub names: Vec<String> = Vec::new() => Workspaces / Shown: "Names" { waits: Some(Waits::For("2M")),
+        pub names: Vec<String> = Vec::new() => Workspaces / Shown: "Names" {
             words: "virtual desktops", gnome: &["org.gnome.desktop.wm.preferences workspace-names"],
         },
         /// How windows share single workspaces, by their numbers. It counts while there is a fixed number of workspaces.
@@ -184,6 +199,28 @@ choices! {
         Lock = "lock": "Lock",
         /// Nothing.
         Nothing = "nothing": "Do Nothing",
+    }
+
+    /// Where the banners of notifications are.
+    pub enum Position {
+        /// In the upper left corner.
+        TopLeft = "top-left": "Top Left",
+        /// In the middle of the upper edge.
+        Top = "top": "Top",
+        /// In the upper right corner.
+        TopRight = "top-right": "Top Right",
+        /// In the lower left corner.
+        BottomLeft = "bottom-left": "Bottom Left",
+        /// In the middle of the lower edge.
+        Bottom = "bottom": "Bottom",
+        /// In the lower right corner.
+        BottomRight = "bottom-right": "Bottom Right",
+    }
+
+    /// A banner without an end.
+    pub enum UntilClosed {
+        /// It stays until somebody closes it.
+        UntilClosed = "until-closed": "Until Closed",
     }
 
     /// As many workspaces as are needed.
