@@ -618,6 +618,9 @@ impl State {
         if self.is_cursor(root) {
             return self.output_in_use();
         }
+        if self.is_icon(root) {
+            return self.output_of_icon();
+        }
         let base = self.xdg.base(root);
         let of_window = || self.window_output(self.xdg.window(&base)?);
         self.shell_output(&base).or_else(|| self.layers.output(&base)).or_else(of_window)
@@ -776,6 +779,7 @@ impl CompositorHandler for State {
         self.note_commit(surface);
         self.note_drawn(surface);
         self.commit_cursor(surface);
+        self.commit_icon(surface);
         if is_sync_subsurface(surface) {
             return;
         }
@@ -820,6 +824,7 @@ impl CompositorHandler for State {
         if self.is_cursor(surface) {
             self.hide_cursor();
         }
+        self.icon_lost(surface);
         self.drop_tree(surface);
         self.surfaces.note_commit(&root_of(surface));
         self.refresh_pointer();

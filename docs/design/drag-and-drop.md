@@ -238,7 +238,7 @@ past it, and never what. It can be a source like the shell. This needs one word 
 
 **Touch.** A long press of 500 ms lifts, with the same spring, so the finger feels that it has something. The object hangs 24 px above the finger and not under it. A second finger
 works on as usual: it scrolls, opens folders, presses Back, swipes to another workspace. More items join with a tap of another finger, as on the iPad: they fly to the stack.
-Smithay's touch grab drops all other fingers today. That is a patch in the fork.
+Smithay's touch grab drops all other fingers, so the compositor holds the drag itself and takes no grab.
 
 **Touchpad.** With a finger holding a clickpad down, libinput gives no gestures, except when it recognises that finger as a thumb. During
 tap and drag it gives none at all. So three fingers during a drag work with a thumb on the pad, or with a mouse in the other hand. Dwerg does not depend on it: the hot corner, Super and Super+Page Down do

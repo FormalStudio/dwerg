@@ -13,7 +13,12 @@ use std::{
 };
 
 use dwerg_bus::Places;
-use dwerg_comp::{ClockKind, Compositor, Options, backend::headless::Headless, bus::Bus, input::HandEvent};
+use dwerg_comp::{
+    ClockKind, Compositor, Options,
+    backend::headless::Headless,
+    bus::{Bus, End},
+    input::HandEvent,
+};
 use dwerg_settings::{Origin, Settings};
 use dwerg_test::{ScriptedClient, program};
 use tempfile::TempDir;
@@ -26,6 +31,8 @@ use zbus::{
 };
 
 const ENTER: u32 = 28;
+const SUPER: u32 = 125;
+const L: u32 = 38;
 /// `KEY_POWER` of `linux/input-event-codes.h`.
 const POWER: u32 = 116;
 /// What a program asks for that the machine is to stay awake for.
@@ -91,6 +98,8 @@ struct Asked {
     /// How long it is until logind answers that.
     takes: Arc<Mutex<Duration>>,
     ends: Arc<Mutex<u32>>,
+    restarts: Arc<Mutex<u32>>,
+    stops: Arc<Mutex<Vec<(String, String)>>>,
 }
 
 impl Asked {
@@ -110,6 +119,15 @@ impl Asked {
 
     fn holds_up_sleep(&self) -> bool {
         self.held("sleep", "delay") == 1
+    }
+}
+
+struct Systemd(Asked);
+
+#[interface(name = "org.freedesktop.systemd1.Manager")]
+impl Systemd {
+    fn stop_unit(&self, unit: String, mode: String) {
+        self.0.stops.lock().unwrap().push((unit, mode));
     }
 }
 
@@ -134,6 +152,12 @@ impl Manager {
             *self.0.takes.lock().unwrap()
         };
         async_io::Timer::after(takes).await;
+    }
+
+    fn reboot(&self, interactive: bool) -> fdo::Result<()> {
+        assert!(!interactive);
+        *self.0.restarts.lock().unwrap() += 1;
+        Err(fdo::Error::AccessDenied("no".into()))
     }
 
     fn power_off(&self, _interactive: bool) {
@@ -185,6 +209,8 @@ impl Logind {
         let (hints, asked) = (Hints::default(), Asked::default());
         let bus = async_io::block_on(async {
             let builder = Builder::address(&*address(dir)).unwrap().name("org.freedesktop.login1").unwrap();
+            let builder = builder.name("org.freedesktop.systemd1").unwrap();
+            let builder = builder.serve_at("/org/freedesktop/systemd1", Systemd(asked.clone())).unwrap();
             let builder = builder.serve_at(MANAGER, Manager(asked.clone())).unwrap();
             let session = Session { hints: hints.clone(), refuses };
             builder.serve_at(SESSION, session).unwrap().build().await.unwrap()
@@ -417,6 +443,7 @@ impl Bus for Slow {
     fn suspend(&mut self) {}
 
     fn power_off(&mut self) {}
+    fn end_session(&mut self, _: End) {}
 
     fn input_method_hangs(&mut self) {}
 }
@@ -642,4 +669,77 @@ fn a_window_that_fills_the_screen_behind_the_lock_does_not_keep_the_machine_awak
         }
         machine.until("it is to sleep", |_| suspends() > 0);
     }
+}
+
+#[test]
+fn logout_stops_the_graphical_session_once_and_keeps_its_display() {
+    let dir = tempfile::tempdir().unwrap();
+    let _daemon = Daemon::start(dir.path());
+    let logind = Logind::start(dir.path());
+    let mut machine = Machine::start(dir, Some("7"));
+    machine.until("the session is there", |_| logind.hints() == [false]);
+    let state = machine.compositor.state();
+    state.end_session(End::LogOut);
+    state.end_session(End::PowerOff);
+    assert!(state.is_locked());
+    machine.until("the user manager heard", |_| !logind.asked.stops.lock().unwrap().is_empty());
+    assert!(machine.compositor.state().shows_lock());
+    machine.compositor.state().end_session(End::LogOut);
+    machine.rests();
+    assert_eq!(*logind.asked.stops.lock().unwrap(), [("graphical-session.target".to_owned(), "replace".to_owned())]);
+    assert_eq!(*logind.asked.ends.lock().unwrap(), 0);
+}
+
+#[test]
+fn a_refused_restart_brings_the_desktop_back_and_it_can_leave_again() {
+    let dir = tempfile::tempdir().unwrap();
+    let _daemon = Daemon::start(dir.path());
+    let logind = Logind::start(dir.path());
+    let mut machine = Machine::start(dir, Some("7"));
+    machine.until("it holds up sleep", |_| logind.asked.holds_up_sleep());
+    machine.compositor.state().end_session(End::Restart);
+    assert!(machine.compositor.state().is_locked());
+    machine.until("the user is back in", |compositor| !compositor.state().is_locked());
+    assert_eq!(*logind.asked.restarts.lock().unwrap(), 1);
+    machine.compositor.state().end_session(End::PowerOff);
+    machine.until("logind will turn it off", |_| *logind.asked.ends.lock().unwrap() == 1);
+    assert!(machine.compositor.state().shows_lock());
+}
+
+#[test]
+fn a_refused_restart_never_unlocks_a_locked_session() {
+    let dir = tempfile::tempdir().unwrap();
+    let _daemon = Daemon::start(dir.path());
+    let logind = Logind::start(dir.path());
+    let mut machine = Machine::start(dir, Some("7"));
+    machine.compositor.state().lock();
+    machine.until("the lock is there", |compositor| compositor.state().lock_pid().is_some());
+    machine.compositor.state().end_session(End::Restart);
+    let clock = machine.compositor.state().lock_pid();
+    machine.until("a new lock asks for proof", |compositor| {
+        let state = compositor.state();
+        assert!(state.is_locked());
+        *logind.asked.restarts.lock().unwrap() == 1 && state.lock_pid().is_some() && state.lock_pid() != clock
+    });
+    machine.unlock();
+}
+
+#[test]
+fn the_lock_key_during_a_restart_still_needs_proof_when_logind_refuses() {
+    let dir = tempfile::tempdir().unwrap();
+    let _daemon = Daemon::start(dir.path());
+    let logind = Logind::start(dir.path());
+    let mut machine = Machine::start(dir, Some("7"));
+    machine.until("it holds up sleep", |_| logind.asked.holds_up_sleep());
+    machine.compositor.state().end_session(End::Restart);
+    let clock = machine.compositor.state().lock_pid().unwrap();
+    for (code, down) in [(SUPER, true), (L, true), (L, false), (SUPER, false)] {
+        key(&mut machine.compositor, code, down);
+    }
+    machine.until("a new lock asks for proof", |compositor| {
+        let state = compositor.state();
+        assert!(state.is_locked());
+        *logind.asked.restarts.lock().unwrap() == 1 && state.lock_pid().is_some_and(|pid| pid != clock)
+    });
+    machine.unlock();
 }

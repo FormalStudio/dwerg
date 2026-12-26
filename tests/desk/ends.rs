@@ -134,13 +134,12 @@ fn a_long_list_scrolls_and_fades() {
 
 #[test]
 fn it_goes_on_by_itself_when_nobody_would_lose_anything() {
-    let desk = Desk::open(Scene { machine: &["ends=2"], ..Scene::default() }, laptop());
     for (how, is) in [("restart", "end Restart"), ("log-out", "end LogOut")] {
+        let desk = Desk::open(Scene { machine: &["ends=2"], ..Scene::default() }, laptop());
         ask(&desk, how);
-        desk.stage.desk.until("it goes on", |report| report.actions.iter().any(|action| action == is));
-        closes(&desk);
+        desk.stage.desk.until("the session is on its way out", |report| report.holding_session);
+        assert_eq!(ends(&desk.stage), [is], "once");
     }
-    assert_eq!(ends(&desk.stage), ["end Restart", "end LogOut"], "each of them once");
 }
 
 #[test]

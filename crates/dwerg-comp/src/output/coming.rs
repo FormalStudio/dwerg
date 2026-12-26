@@ -163,6 +163,10 @@ impl State {
         if self.is_locked() {
             return self.shell_has(Role::Lock, output);
         }
+        // The first picture of a session has no bar. It waits for the bar in the light.
+        if self.ready.at_login() {
+            return self.has_wallpaper(output);
+        }
         let alone =
             self.outputs.entries.get(&output).and_then(|entry| entry.coming.as_ref()).is_some_and(|it| it.alone);
         let no_bar = alone || !self.has_shell() || !self.bar_belongs(output);
@@ -240,6 +244,11 @@ impl State {
     /// Wallpaper and panel, or the lock. Never a window, also of a display that is held and has some.
     /// It is for that display itself or for a mirror of it.
     pub(super) fn first_picture(&mut self, output: OutputId, onto: OutputId, panel: bool) -> Option<Frame> {
+        if self.ready.at_login() {
+            let frame = self.login_picture(output, onto, self.now());
+            frame.iter().for_each(|frame| self.bring_pictures(frame));
+            return frame;
+        }
         if let Some(nodes) = self.locked_nodes(output) {
             let frame = self.sample(onto, self.now(), Some(&nodes));
             frame.iter().for_each(|frame| self.bring_pictures(frame));
@@ -271,7 +280,7 @@ impl State {
             self.cancel(timer);
         }
         self.want_wallpaper();
-        if !coming.told || coming.whole || !self.has_shell() || !self.bar_belongs(output) {
+        if self.ready.at_login() || !coming.told || coming.whole || !self.has_shell() || !self.bar_belongs(output) {
             return;
         }
         // Another display says how high it is.

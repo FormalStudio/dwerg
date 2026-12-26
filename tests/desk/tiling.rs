@@ -37,6 +37,22 @@ struct Tiles {
     model: DwergDesktopV1,
 }
 
+/// A settled desktop for the lock, with every window drawn at the size it was given.
+pub(crate) fn arranged(layout: &str, count: usize) -> (Desk, App, Vec<Window>) {
+    let Tiles { desk, app, windows, .. } = Tiles::new(&["640x480", "640x480"], layout, count);
+    (desk, app, windows)
+}
+
+pub(crate) fn sizes(app: &App, window: &Window) -> Vec<(i32, i32)> {
+    let told = app.told(&window.toplevel);
+    let number = |told: &str, name: &str| {
+        let rest = told.split_once(name).unwrap().1;
+        rest.split([',', ' ']).next().unwrap().parse().unwrap()
+    };
+    let sizes = told.into_iter().filter(|told| told.starts_with("Configure {"));
+    sizes.map(|told| (number(told, "width: "), number(told, "height: "))).collect()
+}
+
 impl Tiles {
     fn new(outputs: &[&str], layout: &str, count: usize) -> Self {
         Self::with(outputs, &format!("tiling.layout = \"{layout}\""), count)
@@ -91,13 +107,7 @@ impl Tiles {
 
     /// Every size that a window was sent, the last one at the end.
     fn sizes(&self, window: &Window) -> Vec<(i32, i32)> {
-        let told = self.app.told(&window.toplevel);
-        let number = |told: &str, name: &str| {
-            let rest = told.split_once(name).unwrap().1;
-            rest.split([',', ' ']).next().unwrap().parse().unwrap()
-        };
-        let sizes = told.into_iter().filter(|told| told.starts_with("Configure {"));
-        sizes.map(|told| (number(told, "width: "), number(told, "height: "))).collect()
+        sizes(&self.app, window)
     }
 
     /// How often each window was sent a size, and how many sizes there were in that.

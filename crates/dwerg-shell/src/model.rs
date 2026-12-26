@@ -10,13 +10,15 @@ use std::{
 
 pub use dwerg_protocol::client::dwerg_desktop_v1::{SwitcherMode, WindowAction, WindowState};
 use dwerg_protocol::client::{
-    dwerg_desktop_v1::{Answer, Arrangement, DwergDesktopV1, Ending, OutputFlags, OverviewState, Question as About},
+    dwerg_desktop_v1::{
+        Answer, Arrangement, DwergDesktopV1, End as Leave, OutputFlags, OverviewState, Question as About,
+    },
     dwerg_input_method_v1::Modifiers,
 };
 use dwerg_services::machine::session::End;
 use dwerg_ui::gpui::{App, Context, DisplayId, Entity, EventEmitter, SharedString};
 use uuid::Uuid;
-use wayland_client::WEnum;
+use wayland_client::{Proxy, WEnum};
 
 use crate::{
     look::Look,
@@ -598,17 +600,17 @@ impl Desktop {
 
     /// Locks the session, with the motion that a user sees who asked for it.
     pub fn lock(&self) {
-        self.command(DwergDesktopV1::lock);
+        self.newer(2, DwergDesktopV1::lock);
     }
 
     /// Ends the session, which the user has said yes to.
     pub fn end_session(&self, end: End) {
         let how = match end {
-            End::LogOut => Ending::LogOut,
-            End::Restart => Ending::Restart,
-            End::PowerOff => Ending::PowerOff,
+            End::LogOut => Leave::LogOut,
+            End::Restart => Leave::Restart,
+            End::PowerOff => Leave::PowerOff,
         };
-        self.command(|desktop| desktop.end_session(how));
+        self.newer(2, |desktop| desktop.end_session(how));
     }
 
     /// Opens or closes the overview.
@@ -624,6 +626,14 @@ impl Desktop {
     /// Opens or closes the popup of this name on the output in use, as its key does.
     pub fn toggle(&self, name: &str) {
         self.command(|desktop| desktop.toggle_surface(name.to_owned()));
+    }
+
+    /// The same for what a compositor from before the last update does not know. To send it that would end the connection.
+    fn newer(&self, since: u32, send: impl FnOnce(&DwergDesktopV1)) {
+        self.command(|desktop| match desktop.version() {
+            version if version >= since => send(desktop),
+            _ => tracing::warn!("the compositor is older than the shell, until the next login"),
+        });
     }
 
     fn command(&self, send: impl FnOnce(&DwergDesktopV1)) {

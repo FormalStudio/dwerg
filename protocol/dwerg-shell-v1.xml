@@ -24,14 +24,13 @@
     entries go at the end of their list and carry "since". Nothing is removed, reordered or given another meaning;
     that takes a new protocol, dwerg_shell_v2. A shell can be newer than the compositor it talks to, from an
     update until the next login, so it binds the lower of the two versions and works without what is missing. The
-    compositor sends no event or enum entry the bound version does not have. Version 1 covers milestones M1 and M2
-    and is open until its first release.
+    compositor sends no event or enum entry the bound version does not have.
 
     Races. The model changes on its own, so a request that names a window, workspace or surface name that is gone or
     not known is ignored. A request that is wrong in itself is a protocol error.
   </description>
 
-  <interface name="dwerg_shell_v1" version="1">
+  <interface name="dwerg_shell_v1" version="2">
     <description summary="the entry point">
       Gives wl_surfaces a role in the desktop, and hands out the model of the desktop.
     </description>
@@ -110,7 +109,7 @@
     </request>
   </interface>
 
-  <interface name="dwerg_lock_v1" version="1">
+  <interface name="dwerg_lock_v1" version="2">
     <description summary="the way out of a locked session">
       Locked is a state of the compositor. It begins before this process is started and ends with unlock and with
       nothing else: when the process ends or the object is destroyed, the outputs show a plain screen, and a new
@@ -169,7 +168,7 @@
     </event>
   </interface>
 
-  <interface name="dwerg_surface_v1" version="1">
+  <interface name="dwerg_surface_v1" version="2">
     <description summary="a picture the compositor places, scales, fades and clips">
       A surface stays mapped while it is closed, so that it can open on the frame after the key.
 
@@ -547,7 +546,7 @@
     </event>
   </interface>
 
-  <interface name="dwerg_drag_v1" version="1">
+  <interface name="dwerg_drag_v1" version="2">
     <description summary="something the pointer carries over the desktop">
       Between the shell's surfaces, and to the workspaces, which the compositor draws. Drags to and from apps are
       wl_data_device's.
@@ -631,7 +630,7 @@
     </event>
   </interface>
 
-  <interface name="dwerg_input_method_v1" version="1">
+  <interface name="dwerg_input_method_v1" version="2">
     <description summary="typing without taking the focus">
       The keyboard is borrowed on the same step that opens the popup, so nothing typed after the shortcut reaches
       the app. The app sees no change of focus: its caret and its selection stay. It is given back when the popup
@@ -733,7 +732,7 @@
     </event>
   </interface>
 
-  <interface name="dwerg_desktop_v1" version="1">
+  <interface name="dwerg_desktop_v1" version="2">
     <description summary="the model of windows, workspaces and outputs, and commands to it">
       The compositor's model is the only one. Each event carries the whole record, so a repeated one replaces the
       earlier. Numbers are never 0 and are not used twice in a session. A group of events ends in done, and the
@@ -790,12 +789,6 @@
       <entry name="closed" value="0"/>
       <entry name="windows" value="1" summary="window previews, dash and search entry"/>
       <entry name="apps" value="2" summary="the app grid"/>
-    </enum>
-
-    <enum name="ending">
-      <entry name="log_out" value="0" summary="the login screen comes"/>
-      <entry name="restart" value="1" summary="the machine starts again"/>
-      <entry name="power_off" value="2" summary="the machine is turned off"/>
     </enum>
 
     <enum name="question">
@@ -957,20 +950,6 @@
       </description>
       <arg name="seconds" type="uint" summary="that are left, 0 for not at all, 4294967295 for no end"/>
     </event>
-
-    <request name="lock">
-      <description summary="lock the session">
-        For the user who asked for it in the shell, as the key binding does. Ignored while it is locked.
-      </description>
-    </request>
-
-    <request name="end_session">
-      <description summary="end the session">
-        For the user who has said so in the shell, which has asked about what is not saved before that. The desktop leaves
-        the displays first.
-      </description>
-      <arg name="how" type="uint" enum="ending"/>
-    </request>
 
     <event name="lock_keys">
       <description summary="whether Caps Lock and Num Lock are on">
@@ -1225,5 +1204,24 @@
       <arg name="number" type="uint" summary="of the workspace in the settings, from 1"/>
       <arg name="layout" type="string" allow-null="true" summary="as in the settings, or null for that of the output"/>
     </event>
+
+    <enum name="end" since="2">
+      <entry name="log_out" value="0" since="2"/>
+      <entry name="restart" value="1" since="2"/>
+      <entry name="power_off" value="2" since="2"/>
+    </enum>
+    <request name="end_session" since="2">
+      <description summary="the user has chosen to leave">
+        The shell has asked about unsaved work already. The first request takes input and the desktop leaves.
+        A second request while it leaves or holds the last frame has no effect.
+      </description>
+      <arg name="how" type="uint" enum="end"/>
+    </request>
+
+    <request name="lock" since="2">
+      <description summary="lock the session">
+        For the user who asked for it in the shell, as the key binding does. Ignored while it is locked.
+      </description>
+    </request>
   </interface>
 </protocol>

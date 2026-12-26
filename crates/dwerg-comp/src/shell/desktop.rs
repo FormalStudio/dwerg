@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use dwerg_layout::{Change, Command, Level, OutputId, View, WindowId, WorkspaceId};
 use dwerg_protocol::server::{
-    dwerg_desktop_v1::{Answer, DwergDesktopV1, Ending, Error, OutputFlags, OverviewState, Request, WindowState},
+    dwerg_desktop_v1::{Answer, DwergDesktopV1, Error, OutputFlags, OverviewState, Request, WindowState},
     dwerg_input_method_v1::Modifiers,
     dwerg_surface_v1::Reason,
 };
@@ -29,13 +29,6 @@ fn overview_state(view: View) -> OverviewState {
 }
 
 impl State {
-    /// Ends the session, which the user has said yes to.
-    fn end_session(&mut self, how: Ending) {
-        tracing::warn!("nothing ends the session yet: {how:?}");
-        #[cfg(feature = "test-control")]
-        self.input.done.push(format!("end {how:?}"));
-    }
-
     /// The whole model, for a shell that has just come.
     pub(super) fn send_model(&self, to: &DwergDesktopV1) {
         let layout = self.desktop.layout();
@@ -325,10 +318,6 @@ impl Dispatch2<DwergDesktopV1, State> for Object {
                 seconds => Some(Some(seconds)),
             }),
             Request::Lock => state.lock_slowly(),
-            Request::EndSession { how } => match how {
-                WEnum::Value(how) => state.end_session(how),
-                WEnum::Unknown(_) => object.post_error(Error::InvalidState, "not a way to end the session"),
-            },
             Request::SetLayout { index } => state.set_layout(index),
             Request::SetWorkspaceLayout { workspace, layout } => {
                 if let Some(workspace) = WorkspaceId::new(workspace) {
@@ -346,6 +335,14 @@ impl Dispatch2<DwergDesktopV1, State> for Object {
             },
             Request::SetDirection { rtl } => state.shell.is_rtl = rtl != 0,
             Request::Answer { serial, answer } => state.answered(serial, answer.into_result().unwrap_or(Answer::Deny)),
+            Request::EndSession { how } => match how {
+                WEnum::Value(how) => {
+                    #[cfg(feature = "test-control")]
+                    state.input.done.push(format!("end {how:?}"));
+                    state.end_session(how);
+                }
+                WEnum::Unknown(_) => object.post_error(Error::InvalidState, "not a way to end the session"),
+            },
             Request::ToggleSurface { name } => state.toggle_surface(&name, Reason::Request),
             _ => {}
         }

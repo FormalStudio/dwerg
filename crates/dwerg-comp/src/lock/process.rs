@@ -156,6 +156,11 @@ impl State {
             None => Command::new(program),
         };
         command.arg0(program);
+        if self.lock.ending.is_some() {
+            command.env("DWERG_LOCK_PICTURE", "1");
+        } else {
+            command.env_remove("DWERG_LOCK_PICTURE");
+        }
         let wait = self.lock_rests();
         command.env("DWERG_LOCK_WAIT", wait.as_millis().to_string());
         let (mut child, ours) = process::start_client(command.args(arguments), &lock.display)?;
@@ -319,7 +324,7 @@ impl State {
     }
 
     /// Ends the process and forgets it. Its end is heard of all the same, and means nothing then.
-    fn end_lock_process(&mut self) {
+    pub(super) fn end_lock_process(&mut self) {
         self.kill_lock();
         self.lock.process.running = None;
         self.lock.process.asked = false;

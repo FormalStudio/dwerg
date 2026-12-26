@@ -144,7 +144,7 @@ as with the pointer. Without the global the app starts without a token.
 | --- | --- |
 | Two surfaces of the shell (dash, app grid, folders) | `start_drag` with a `drag_icon`, and `add_drop_target` on both |
 | A surface of the shell and a workspace | the same; the compositor tells `over_workspace` |
-| The shell and an app, or two apps | `wl_data_device` |
+| The shell and an app, or two apps | `wl_data_device`. There is one drag at a time: one asked for while another is held is refused with `cancelled` |
 
 During a drag the shell gets no pointer events but those of `dwerg_drag_v1`. Drop targets are in the picture and move with their part.
 After `dropped` the shell has to answer with `finish`: accepted with the rectangle where the thing now lies, into which the icon flies, or refused, and then it
@@ -202,6 +202,16 @@ the process. When the app answers after all, the state goes and the shell closes
 3. The compositor holds the last picture of each output, changes what is beneath, and fades. The shell writes the files of the toolkits in that
    time. Without `recolour` within 500 ms the wallpaper changes alone, and one that comes later is treated like a change of theme.
 
+## Ending the session
+
+With version 2 the shell can send `dwerg_desktop_v1.end_session(how)` after it has asked about unsaved work.
+The choices are `log_out`, `restart` and `power_off`. Only the first request counts. The compositor takes input
+away at once and shows the clock on the wallpaper. It waits for this frame on every lit display, at most 600 ms.
+For logout it asks the user manager to stop `graphical-session.target` without waiting for the answer. For restart
+and power off it asks logind. A refusal brings back the desktop, or the lock if the session was locked.
+The last picture stays while apps end, until SIGTERM or for ten seconds. A SIGTERM on its own plays the exit first.
+A client bound at version 1 cannot send this request.
+
 ## When the shell goes away
 
 * Its connection ends, open popups disappear, and windows go on.
@@ -217,7 +227,7 @@ The compositor hands the socket to what it starts: the shell, and the lock. No o
 make `lock` surfaces and unlock, and nothing else; the shell can do all but that. `ARCHITECTURE.md`, "Who may use it", has the
 other privileged globals.
 
-The shell can lock the session too, with `lock`, for the button in the quick settings. It is the same lock that the key makes, and the shell
+The shell can lock the session too, with `lock` of version 2, for the button in the quick settings. It is the same lock that the key makes, and the shell
 cannot end it. `end_session` is for the user who has said yes to the shell's question (`ARCHITECTURE.md`, "The question comes first"): the
 compositor asks nothing more and has the desktop leave before the session ends.
 
@@ -231,8 +241,7 @@ the core owner of `ROADMAP.md`. Everyone else asks, like this:
    commit budget is often enough, and needs no change.
 3. The core owner adds it with its description, a row here and the generated code, and takes the `#[ignore]` away.
 
-* Version 1 is open until the first release, so until then messages may still change shape. After that a version only adds, as the head of the XML
-  says.
+* A version only adds, as the head of the XML says.
 * A role is new when its keyboard, its modality or its layer is new. A new popup is a name and not a role.
 * A module or a field of `State` is one line. Ask for it before you start on what needs it.
 * A plugin has no protocol of its own. The shell draws what it describes, into the same roles, also when it replaces a whole part of the shell.

@@ -211,6 +211,7 @@ impl State {
                 && self.modal_lets(&base)
                 && !self.shell_ignores_pointer(&base)
                 && !self.is_cursor(root)
+                && !self.is_icon(root)
         };
         let (now, at) = (self.now(), Point::new(at.x - origin.x, at.y - origin.y));
         // What is drawn is what takes input.
@@ -341,7 +342,6 @@ impl State {
         if !std::mem::take(&mut self.seats.moved_below) {
             return;
         }
-        self.look_below_drag();
         let Some(pointer) = self.seats.pointer_handle() else { return };
         let held = self.held_pointer();
         let at = self.seats.pointer;
@@ -375,6 +375,8 @@ impl State {
             self.set_cursor(CursorImageStatus::Named(shape(sides)));
         }
         self.look_at_hold(under.as_ref().map(|(surface, inside)| (surface, *inside)));
+        // After the pointer has left the surface that it was taken from.
+        self.look_below_drag();
     }
 
     fn send_motion(&mut self, pointer: &PointerHandle<Self>, at: Point, under: Option<(WlSurface, Point)>) {
