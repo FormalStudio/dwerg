@@ -1,0 +1,154 @@
+//! What is known of the machine, for every part of the shell that shows or changes it.
+
+use dwerg_services::machine::{
+    self as services, Ask, Known, Told,
+    network::{ConnectionState, Failure},
+    power::Profile,
+};
+use dwerg_ui::gpui::{App, AppContext, Context, Entity};
+
+type Send = Box<dyn Fn(Ask, &mut Context<Machine>)>;
+
+/// The machine: its networks, Bluetooth, battery, power profile and radios.
+pub struct Machine {
+    /// What the services have said.
+    told: Known,
+    /// The same with what is on its way.
+    known: Known,
+    /// The profile that the switch goes to from the balanced one: the last other one that was in use.
+    other: Profile,
+    /// How bright the keys were when they last were lit.
+    lit: Option<u32>,
+    /// The wireless network that was not joined, by its name, and why.
+    refused: Option<(String, Failure)>,
+    send: Send,
+}
+
+impl Machine {
+    /// Follows the services of a machine for as long as the shell runs.
+    pub fn start(services: services::Machine, cx: &mut App) -> Entity<Self> {
+        let runs = services.clone();
+        let machine = cx.new(|_| {
+            Self::new(move |ask, cx| {
+                let services = runs.clone();
+                cx.spawn(async move |machine, cx| {
+                    let done = services.run(ask.clone()).await;
+                    machine.update(cx, |machine, cx| machine.done(&ask, done, cx)).ok();
+                })
+                .detach();
+            })
+        });
+        machine.update(cx, |_, cx| {
+            cx.spawn(async move |machine, cx| {
+                let hear = |told| {
+                    machine.update(cx, |machine: &mut Self, cx| machine.hear(told, cx)).ok();
+                };
+                services.follow(hear).await;
+            })
+            .detach();
+        });
+        machine
+    }
+
+    /// One of which nothing is known until it is heard. `send` is given what is to be done.
+    pub fn new(send: impl Fn(Ask, &mut Context<Self>) + 'static) -> Self {
+        let (told, known) = Default::default();
+        Self { told, known, other: Profile::PowerSaver, lit: None, refused: None, send: Box::new(send) }
+    }
+
+    /// What is known of it.
+    pub fn known(&self) -> &Known {
+        &self.known
+    }
+
+    /// Takes in what a service says.
+    pub fn hear(&mut self, told: Told, cx: &mut Context<Self>) {
+        self.told.hear(told.clone());
+        self.known.hear(told);
+        if let Some(active) = self.known.profiles.as_ref().map(|profiles| profiles.active) {
+            self.keep_profile(active);
+        }
+        self.keep_light();
+        cx.notify();
+    }
+
+    /// Has it done. What is asked for counts from now on, unless it fails.
+    pub fn ask(&mut self, ask: Ask, cx: &mut Context<Self>) {
+        self.known.expect(&ask);
+        match &ask {
+            Ask::Join(..) => self.refused = None,
+            Ask::Profile(to) => self.keep_profile(*to),
+            _ => {}
+        }
+        self.keep_light();
+        (self.send)(ask, cx);
+        cx.notify();
+    }
+
+    /// Something that was asked is done, or is not.
+    pub fn done(&mut self, ask: &Ask, done: Result<Option<Told>, Failure>, cx: &mut Context<Self>) {
+        match done {
+            Ok(told) => told.into_iter().for_each(|told| self.hear(told, cx)),
+            Err(why) => {
+                self.known = self.told.clone();
+                if let Ask::Join(network, _) = ask {
+                    self.refused = Some((network.ssid.clone(), why));
+                }
+                cx.notify();
+            }
+        }
+    }
+
+    /// Why a wireless network was not joined, since it was last tried.
+    pub fn refused(&self, name: &str) -> Option<Failure> {
+        self.refused.as_ref().filter(|(of, _)| of == name).map(|(_, why)| *why)
+    }
+
+    /// Forgets that.
+    pub fn forget_refused(&mut self) {
+        self.refused = None;
+    }
+
+    fn keep_profile(&mut self, active: Profile) {
+        if active != Profile::Balanced {
+            self.other = active;
+        }
+    }
+
+    fn keep_light(&mut self) {
+        self.lit = self.known.keys.map(|keys| keys.now).filter(|now| *now > 0).or(self.lit);
+    }
+
+    /// Makes the keys brighter or darker, or without a way turns their light off and back on, and says how bright they are
+    /// then, from 0 to 1. Nothing without a light.
+    pub fn step_keys(&mut self, up: Option<bool>, cx: &mut Context<Self>) -> Option<f64> {
+        let keys = self.known.keys?;
+        let to = match up {
+            Some(up) => keys.step(up),
+            None if keys.now > 0 => 0,
+            None => self.lit.unwrap_or(keys.most),
+        };
+        self.set_keys(to, cx);
+        self.known.keys.map(|keys| keys.share())
+    }
+
+    /// Makes the keys this bright, in their own steps.
+    pub fn set_keys(&mut self, to: u32, cx: &mut Context<Self>) {
+        if self.known.keys.is_some_and(|keys| keys.now != to) {
+            self.ask(Ask::Keys(to), cx);
+        }
+    }
+
+    /// What the switch for the power mode asks for: the balanced one, or the last other one from there.
+    pub fn turned_profile(&self) -> Option<Profile> {
+        let profiles = self.known.profiles.as_ref()?;
+        let to = if profiles.active == Profile::Balanced { self.other } else { Profile::Balanced };
+        profiles.available.contains(&to).then_some(to)
+    }
+
+    /// Whether a wireless network is being joined.
+    pub fn joins(&self) -> bool {
+        let networks = self.known.network.iter().flat_map(|network| &network.networks);
+        networks.into_iter().any(|network| network.state == ConnectionState::Connecting)
+    }
+}

@@ -2,7 +2,7 @@
 
 use std::time::Instant;
 
-use dwerg_services::audio::{self, Audio, Command, Device, Event, Way, Wish};
+use dwerg_services::audio::{self, Audio, Command, Device, Event, Playing, Way, Wish};
 use dwerg_ui::gpui::{App, AppContext, Context, Entity};
 
 type Send = Box<dyn Fn(Command, &mut Context<Sound>)>;
@@ -63,5 +63,24 @@ impl Sound {
         commands.into_iter().for_each(|command| (self.send)(command, cx));
         cx.notify();
         Some(device)
+    }
+
+    /// The apps whose sound is played, each with how loud it is.
+    pub fn playing(&self) -> Vec<Playing> {
+        self.known.playing(Instant::now())
+    }
+
+    /// Changes how loud one of them is.
+    pub fn change_app(&mut self, app: u32, wish: Wish, cx: &mut Context<Self>) {
+        let commands = self.known.change_app(app, wish, Instant::now());
+        commands.into_iter().for_each(|command| (self.send)(command, cx));
+        cx.notify();
+    }
+
+    /// Has the sound go to this device, or come from it.
+    pub fn use_device(&mut self, way: Way, device: u32, cx: &mut Context<Self>) {
+        if let Some(command) = self.known.use_device(way, device) {
+            (self.send)(command, cx);
+        }
     }
 }

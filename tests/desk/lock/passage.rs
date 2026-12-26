@@ -8,7 +8,7 @@ use dwerg_test::{Cost, Image, budget};
 use super::{A, ENTER, RED, SUPER, is_black, key, process::Locked, tap};
 use crate::{
     overview::wallpaper,
-    windows::{click, client::App, ms, window_at},
+    windows::{click, client::App, ms, shell, window_at},
 };
 
 /// `KEY_L` of `linux/input-event-codes.h`.
@@ -65,6 +65,29 @@ fn the_desktop_leaves_and_only_then_the_lock_is_shown() {
     assert!(locked.desk.report().locked.1 && locked.is_green());
     let seen = steps.iter().filter(|step| (1..200).contains(*step)).count();
     assert!(steps.is_sorted_by(|a, b| a >= b) && seen >= 4, "{steps:?}");
+}
+
+/// The button of the quick settings, which has the motion of the key and changes nothing when it is pressed again.
+#[test]
+fn the_shell_locks_as_the_key_does() {
+    let locked = Locked::open("works");
+    let mut shell = shell(&locked.desk);
+    let desktop = shell.shell.clone().unwrap().get_desktop(&shell.handle, ());
+    desktop.lock();
+    shell.sync();
+    assert_eq!(locked.desk.report().locked, (true, false));
+    let steps: Vec<_> = (0..60)
+        .map(|step| {
+            if step == 5 {
+                desktop.lock();
+                shell.sync();
+            }
+            red(&next(&locked, 1))
+        })
+        .collect();
+    let seen = steps.iter().filter(|step| (1..200).contains(*step)).count();
+    assert!(steps.is_sorted_by(|a, b| a >= b) && seen >= 4, "{steps:?}");
+    assert!(locked.desk.report().locked.1 && locked.is_green());
 }
 
 /// What the lock shows comes while the desktop still goes, and is gone before the desktop is there.

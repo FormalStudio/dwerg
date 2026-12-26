@@ -68,6 +68,11 @@ impl Backlight {
         f64::from(at.saturating_sub(self.least)) / f64::from((self.most - self.least).max(1))
     }
 
+    /// The step for a share, the other way round from [`Self::share`].
+    pub fn at(&self, share: f64) -> u32 {
+        self.least + (share.clamp(0., 1.) * f64::from(self.most - self.least)).round() as u32
+    }
+
     /// Where a press of a key takes it from there.
     pub fn step(&self, from: u32, up: bool) -> u32 {
         let step = ((self.most - self.least) as f32 / STEPS as f32).round().max(1.) as u32;
@@ -130,6 +135,7 @@ mod tests {
         assert_eq!((fine.step(101, true), fine.step(101, false)), (121, 81));
         assert_eq!((fine.step(395, true), fine.step(8, false)), (401, 1));
         assert_eq!((fine.share(401), fine.share(1), fine.share(0)), (1., 0., 0.));
+        assert_eq!((fine.at(1.), fine.at(0.25), fine.at(0.), fine.at(-1.)), (401, 101, 1, 1));
     }
 
     #[test]

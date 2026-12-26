@@ -13,6 +13,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+use dwerg_services::audio::{Level, Way};
 use dwerg_settings::{Bar, Either, Settings};
 use dwerg_ui::{
     bar::OPEN,
@@ -26,7 +27,6 @@ use dwerg_ui::{
     style::Style,
 };
 use nd_adwaita::{Fades, Glyph, ease::OUT_QUAD, fade::Held};
-use nd_icons::Icon;
 use notch::{INSET, Notch};
 use pieces::{Is, Pieces};
 
@@ -39,10 +39,13 @@ use crate::{
     held::{follow, held},
     light::Light,
     look::Look,
+    machine::Machine,
     model::{Desktop, Overview, Seen},
     notifications::{LIST, Notifications},
     now_playing::{self, NowPlaying, Seat},
+    osd,
     parts::{self, Part},
+    quick::{self, tiles},
     sound::Sound,
     surface::{Role, Surface, SurfaceEvent, SurfaceOptions, open_surface},
     words,
@@ -53,16 +56,18 @@ const FADE: f64 = 0.15;
 /// The wheel goes one workspace further and then waits this long.
 const STEP: Duration = Duration::from_millis(150);
 
-/// The icons of the system's state, in their order, by their names in the icon theme.
+/// The icons at the end of the bar, from which the quick settings open.
+#[derive(Default)]
 pub struct Status {
-    /// Each with what draws it where the theme lacks it.
-    pub icons: Vec<Glyph>,
+    /// Those that it has whatever the machine does, for a picture of it.
+    given: Option<Vec<Glyph>>,
+    pub(crate) seats: Seats,
 }
 
-impl Default for Status {
-    /// What is there without a service that says anything.
-    fn default() -> Self {
-        Self { icons: vec![Glyph::symbolic(Icon::Settings, "system-shutdown-symbolic")] }
+impl Status {
+    /// Has these icons for ever, each with what draws it where the theme lacks it.
+    pub fn of(icons: Vec<Glyph>) -> Self {
+        Self { given: Some(icons), ..Self::default() }
     }
 }
 
@@ -73,7 +78,9 @@ pub struct Shown {
     pub desktop: Entity<Desktop>,
     /// The time.
     pub clock: Entity<Clock>,
-    /// The state of the system.
+    /// The machine: its networks, its battery and what else it has.
+    pub machine: Entity<Machine>,
+    /// The icons of all that.
     pub status: Entity<Status>,
     /// The sound devices.
     pub sound: Entity<Sound>,
@@ -85,6 +92,28 @@ pub struct Shown {
     pub playing: Entity<NowPlaying>,
 }
 
+impl Shown {
+    /// The icons of the machine's state, in their order.
+    fn icons(&self, cx: &App) -> Vec<Glyph> {
+        if let Some(given) = &self.status.read(cx).given {
+            return given.clone();
+        }
+        let look = Look::of(cx);
+        let heard = |level: Level| if level.muted { 0. } else { level.volume };
+        let speakers = self.sound.read(cx).device(Way::Out);
+        let sound = speakers.map(|device| osd::speaker(heard(device.level), look.desktop.is_rtl()));
+        tiles::status(self.machine.read(cx).known(), self.desktop.read(cx).awake.is_some(), sound)
+    }
+
+    /// Until when the user keeps the machine awake, in words.
+    pub(crate) fn awake_until(&self, cx: &App) -> Option<SharedString> {
+        let until = self.desktop.read(cx).awake?;
+        Some(until.map_or(words::UNTIL_TURNED_OFF.into(), |until| {
+            words::until(&self.clock.read(cx).after(until.saturating_duration_since(Instant::now())))
+        }))
+    }
+}
+
 /// The bar of one display.
 pub struct Panel {
     shown: Shown,
@@ -93,6 +122,8 @@ pub struct Panel {
     /// Whether the overview is on its way.
     moving: bool,
     news: News,
+    /// Of the machine, and whether what opens from them is open here.
+    icons: (Vec<Glyph>, bool),
     /// What the user has set.
     bar: Bar,
     notch: Option<Notch>,
@@ -123,6 +154,8 @@ struct Places {
     clock: Rc<Cell<Option<Bounds<Pixels>>>>,
     /// What plays.
     playing: Rc<Cell<Option<Bounds<Pixels>>>>,
+    /// The icons of the machine.
+    status: Rc<Cell<Option<Bounds<Pixels>>>>,
 }
 
 /// What of the notifications the clock shows.
@@ -192,6 +225,7 @@ pub fn open(display: DisplayId, shown: Shown, settings: &Settings, cx: &mut App)
 impl Panel {
     fn new(shown: Shown, display: DisplayId, bar: &Bar, cx: &mut Context<Self>) -> Self {
         cx.observe(&shown.desktop, |panel, desktop, cx| {
+            panel.look_at_machine(cx);
             let desktop = desktop.read(cx);
             let (seen, moving) = (desktop.seen(panel.display, cx), desktop.moving);
             let look = Look::of(cx);
@@ -211,7 +245,9 @@ impl Panel {
         })
         .detach();
         cx.observe(&shown.clock, |_, _, cx| cx.notify()).detach();
-        cx.observe(&shown.status, |_, _, cx| cx.notify()).detach();
+        cx.observe(&shown.status, |panel, _, cx| panel.look_at_machine(cx)).detach();
+        cx.observe(&shown.machine, |panel, _, cx| panel.look_at_machine(cx)).detach();
+        cx.observe(&shown.sound, |panel, _, cx| panel.look_at_machine(cx)).detach();
         cx.observe(&shown.notices, |panel, notices, cx| {
             let news = News::new(notices.read(cx), panel.display);
             if panel.news != news {
@@ -235,12 +271,14 @@ impl Panel {
         let (seen, moving) = (desktop.seen(display, cx), desktop.moving);
         let news = News::new(shown.notices.read(cx), display);
         let playing = Playing::new(shown.playing.read(cx), display);
+        let icons = (shown.icons(cx), false);
         let mut panel = Self {
             shown,
             display,
             seen: Seen::default(),
             moving: false,
             news,
+            icons,
             bar: bar.clone(),
             notch: None,
             playing,
@@ -256,6 +294,15 @@ impl Panel {
         };
         panel.see(seen, moving);
         panel
+    }
+
+    fn look_at_machine(&mut self, cx: &mut Context<Self>) {
+        let is_open = self.shown.status.read(cx).seats.open_on() == Some(self.display);
+        let icons = (self.shown.icons(cx), is_open);
+        if self.icons != icons {
+            self.icons = icons;
+            cx.notify();
+        }
     }
 
     fn see(&mut self, seen: Seen, moving: bool) {
@@ -400,6 +447,9 @@ impl Panel {
         if item == Item::NowPlaying {
             self.shown.playing.update(cx, |playing, _| playing.pressed(self.display, by_key));
         }
+        if item == Item::Status {
+            self.shown.status.update(cx, |status, _| status.seats.press(self.display));
+        }
         let desktop = self.shown.desktop.read(cx);
         match item {
             Item::Workspaces => desktop.show(match desktop.overview {
@@ -409,7 +459,7 @@ impl Panel {
             Item::Clock | Item::Date | Item::Time => desktop.toggle(LIST),
             Item::NowPlaying => desktop.toggle(now_playing::NAME),
             Item::Input => desktop.next_layout(),
-            Item::Status => desktop.toggle("quick-settings"),
+            Item::Status => desktop.toggle(quick::NAME),
         }
     }
 
@@ -492,14 +542,16 @@ impl Panel {
                 (words::keyboard(&layout.name), style.bar_text(layout.short.clone()).into_any_element())
             }
             Item::Status => {
-                let icons = &self.shown.status.read(cx).icons;
-                (words::SYSTEM.into(), style.bar_icons(icons.iter().copied(), ink).into_any_element())
+                let icons = div().relative().h_full().child(style.bar_icons(self.icons.0.iter().copied(), ink));
+                let icons = if drawn == Ink::Desktop { icons.child(place(&self.places.status)) } else { icons };
+                (words::SYSTEM.into(), icons.into_any_element())
             }
         };
         let lit = item == Item::Workspaces && self.seen.overview != Overview::Closed;
         let open = match item {
             Item::Clock | Item::Date | Item::Time => self.news.is_open,
             Item::NowPlaying => self.playing.as_ref().is_some_and(|playing| playing.is_open),
+            Item::Status => self.icons.1,
             _ => lit,
         };
         let [a, b] = [Ink::Desktop, Ink::Overview].map(|ink| held(&self.fades, (item, ink), window));
@@ -587,11 +639,19 @@ impl Panel {
         // Its surface goes over the bar, which cannot cut it off at the notch.
         let has_room = |rect: &Bounds<Pixels>| !self.notch.is_some_and(|notch| notch.is_behind(*rect));
         let playing = self.places.playing.get().filter(has_room);
+        let status = self.places.status.get();
         let (shown, display) = (self.shown.clone(), self.display);
         // Nobody hears of a change that is made while GPUI draws.
         cx.defer(move |cx| {
             if let Some(clock) = clock {
                 shown.notices.update(cx, |notices, cx| notices.sit(display, &bar, clock, cx));
+            }
+            if let Some(rect) = status {
+                shown.status.update(cx, |status, cx| {
+                    if status.seats.sit(display, &bar, rect) {
+                        cx.notify();
+                    }
+                });
             }
             let seat = playing.map(|rect| Seat { bar, rect });
             shown.playing.update(cx, |playing, cx| playing.sit(display, seat, cx));

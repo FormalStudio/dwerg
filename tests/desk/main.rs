@@ -53,6 +53,7 @@ mod overview;
 mod panel;
 mod previews;
 mod protocols;
+mod quick;
 mod roles;
 mod search;
 mod session;

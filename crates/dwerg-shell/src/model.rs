@@ -3,7 +3,10 @@
 //! Everything that shows any of it reads the one [`Desktop`] entity, which changes in whole steps: observers hear of a
 //! change once, at the compositor's `done`.
 
-use std::collections::BTreeMap;
+use std::{
+    collections::BTreeMap,
+    time::{Duration, Instant},
+};
 
 use dwerg_protocol::client::dwerg_desktop_v1::{Answer, DwergDesktopV1, OutputFlags, OverviewState, Question as About};
 pub use dwerg_protocol::client::dwerg_desktop_v1::{SwitcherMode, WindowAction, WindowState};
@@ -151,6 +154,8 @@ pub struct Desktop {
     pub question: Option<Question>,
     /// Whether the session is locked, and nobody sees what the shell shows.
     pub locked: bool,
+    /// Until when the user keeps the machine awake: nothing while not at all, and without a time for good.
+    pub awake: Option<Option<Instant>>,
     /// Whether the user is asked for a password, and nothing else may ask then.
     proves: bool,
     /// Whether all of it has come once.
@@ -356,6 +361,14 @@ impl Desktop {
             DesktopEvent::Locked { on } => {
                 return std::mem::replace(&mut self.locked, on == 1) != self.locked;
             }
+            DesktopEvent::Awake { seconds } => {
+                self.awake = match seconds {
+                    0 => None,
+                    u32::MAX => Some(None),
+                    seconds => Some(Some(Instant::now() + Duration::from_secs(seconds.into()))),
+                };
+                return true;
+            }
             DesktopEvent::Done => {
                 self.whole = true;
                 return true;
@@ -518,6 +531,21 @@ impl Desktop {
         if let Some((id, _)) = to {
             self.command(|desktop| desktop.activate_workspace(*id));
         }
+    }
+
+    /// Keeps the machine awake for so long, or for good, or no more.
+    pub fn keep_awake(&self, wanted: Option<Option<Duration>>) {
+        let seconds = match wanted {
+            None => 0,
+            Some(None) => u32::MAX,
+            Some(Some(time)) => u32::try_from(time.as_secs()).unwrap_or(u32::MAX),
+        };
+        self.command(|desktop| desktop.keep_awake(seconds));
+    }
+
+    /// Locks the session, with the motion that a user sees who asked for it.
+    pub fn lock(&self) {
+        self.command(DwergDesktopV1::lock);
     }
 
     /// Opens or closes the overview.

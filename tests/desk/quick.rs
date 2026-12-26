@@ -1,0 +1,539 @@
+//! The quick settings in the real shell, over a machine that is a table of the test's own.
+
+use dwerg_comp::control::{Command, Surface};
+use dwerg_test::{Image, Report, budget, golden};
+
+use crate::{stage::*, windows::ms};
+
+#[path = "../../crates/dwerg-services/tests/fake/mod.rs"]
+pub mod fake;
+use fake::{Fake, Joins, NO_ADDRESS, NO_SECRETS};
+
+const DARK: &str = "appearance.style = \"dark\"";
+const LIGHT: &str = "appearance.style = \"light\"";
+const NOW: &str = "STAGE_NOW=2026-12-24T10:10:00Z";
+const SPACE: u32 = 57;
+const BACKSPACE: u32 = 14;
+const END: u32 = 107;
+/// The keys of `asdfghjk`.
+const WORD: [u32; 8] = [30, 31, 32, 33, 34, 35, 36, 37];
+
+/// The shell on such a machine.
+struct Desk {
+    stage: Stage,
+    machine: Fake,
+}
+
+/// A laptop with all that there is a tile for.
+pub fn laptop() -> Fake {
+    let machine = Fake::start();
+    machine.battery(80., 2, 130);
+    machine.profiles("balanced", &["power-saver", "balanced", "performance"]);
+    machine.wifi();
+    for (name, strength, security, is_known) in
+        [("Harbour", 85, 0x100, true), ("Ferry", 60, 0, false), ("Lighthouse", 45, 0x100, false)]
+    {
+        machine.network(name, strength, security, is_known);
+    }
+    machine.tunnel("Work");
+    machine.bluetooth(true);
+    machine.device(1, "Mouse", "input-mouse", false, None);
+    machine.device(2, "Earbuds", "audio-headset", true, Some(60));
+    machine.radio(0, 1, false, false);
+    machine.radio(1, 2, false, false);
+    machine
+}
+
+/// The first row of tiles under the buttons and the two sliders.
+const TILES: f64 = 149.;
+
+impl Desk {
+    fn open(scene: Scene, machine: Fake) -> Self {
+        let bus = format!("DBUS_SYSTEM_BUS_ADDRESS={}", machine.address);
+        let user = format!("DBUS_SESSION_BUS_ADDRESS={}", machine.address);
+        let switches = format!("machine={}", machine.switches().display());
+        let folder = tempfile::tempdir().unwrap();
+        let inside = folder.path().join("inside");
+        std::fs::create_dir(&inside).unwrap();
+        for (file, text) in [("type", "raw"), ("max_brightness", "401"), ("brightness", "301")] {
+            std::fs::write(inside.join(file), text).unwrap();
+        }
+        let light = format!("light={}", folder.keep().display());
+        let environment: Vec<_> = [NOW, &bus, &user].into_iter().chain(scene.environment.iter().copied()).collect();
+        let usual = ["speakers=74", &light, &switches];
+        let machine_: Vec<_> = usual.into_iter().chain(scene.machine.iter().copied()).collect();
+        let stage = Scene { environment: &environment, machine: &machine_, ..scene }.open();
+        Self { stage, machine }
+    }
+
+    /// Opens it and waits until the machine is known.
+    fn show(&self) {
+        self.stage.desk.control(&Command::Toggle { name: "quick-settings".into() });
+        self.stage.desk.until("the quick settings open", |report| quick(report).open);
+        self.stage.settle();
+    }
+
+    /// Presses what is there in the popup, as it is laid out from the left.
+    fn click(&self, x: f64, y: f64) {
+        let [left, top, ..] = rect(&self.stage);
+        self.stage.point(left as f64 + x, top as f64 + y);
+        self.stage.click(LEFT);
+        self.stage.point(300., 700.);
+        self.stage.settle();
+    }
+
+    /// Presses the tile of this number, or what opens its menu.
+    fn tile(&self, number: u32, menu: bool) {
+        let x = 19. + f64::from(number % 2) * 188. + if menu { 157. } else { 60. };
+        self.click(x, TILES + f64::from(number / 2) * 60. + 24.);
+    }
+
+    fn part(&self, scale: u32, high: i64) -> Image {
+        let [x, y, width, _] = rect(&self.stage);
+        let [x, y, width, height] = [x - 12, y - 12, width + 18, high].map(|side| side.max(0) as u32 * scale);
+        self.stage.desk.capture(1).part((x, y, width, height))
+    }
+}
+
+fn quick(report: &Report) -> &Surface {
+    report.surfaces.iter().find(|surface| surface.name == "quick-settings").expect("quick settings")
+}
+
+fn rect(stage: &Stage) -> Rect {
+    quick(&stage.desk.report()).rect.unwrap().map(|side| side.round() as i64)
+}
+
+/// The tiles by their numbers, in the order of the settings.
+const WIFI: u32 = 0;
+const TUNNEL: u32 = 1;
+const BLUETOOTH: u32 = 2;
+const PROFILE: u32 = 3;
+const STYLE: u32 = 4;
+const QUIET: u32 = 5;
+const AWAKE: u32 = 6;
+const AIRPLANE: u32 = 7;
+
+#[test]
+fn it_looks_right_in_both_schemes_at_both_scales() {
+    for (scheme, settings) in [("dark", DARK), ("light", LIGHT)] {
+        for scale in [1, 2] {
+            let output = format!("{}x{}*{scale}", 1920 * scale, 1080 * scale);
+            let desk = Desk::open(Scene { outputs: &[&output], settings, ..Scene::default() }, laptop());
+            desk.stage.desk.advance(ms(100));
+            desk.show();
+            let theirs = gnome("quick-settings", ".popup-menu-content.quick-settings")[0];
+            near("the popup", rect(&desk.stage), [theirs[0], theirs[1], theirs[2], 396]);
+            let mut pictures = vec![desk.part(scale, 700)];
+            desk.tile(WIFI, true);
+            let [.., high] = rect(&desk.stage);
+            // Three networks, and no rule or way to all of them.
+            assert_eq!(high, 396 + 12 + 247 - 19 - 37);
+            pictures.push(desk.part(scale, 700));
+            golden!("2F", &format!("quick-{scheme}-{scale}"), Image::row(&pictures));
+        }
+    }
+}
+
+#[test]
+fn each_menu_says_what_there_is() {
+    let machine = laptop();
+    machine.ends(["yes"; 3], &[["shutdown", "Software", "installs updates", "block"]]);
+    let desk = Desk::open(Scene { machine: &["headphones=80"], ..Scene::default() }, machine);
+    desk.show();
+    let mut pictures = Vec::new();
+    for tile in [TUNNEL, BLUETOOTH, PROFILE, AWAKE] {
+        desk.tile(tile, true);
+        pictures.push(desk.part(1, 720));
+        desk.tile(tile, true);
+    }
+    // The power button, and the arrow beside the volume.
+    for (x, y) in [(364., 38.), (369., 83.)] {
+        desk.click(x, y);
+        pictures.push(desk.part(1, 720));
+        desk.click(x, y);
+    }
+    golden!("2F", "quick-menus", Image::row(&pictures));
+}
+
+#[test]
+fn each_tile_does_its_part_and_shows_what_came_of_it() {
+    let desk = Desk::open(Scene::default(), laptop());
+    desk.show();
+    let hears = |what: &str| assert_eq!(desk.machine.next(), what);
+    let mut pictures = vec![desk.part(1, 420)];
+    desk.tile(WIFI, false);
+    hears("WirelessEnabled false");
+    desk.tile(TUNNEL, false);
+    hears("join Work");
+    desk.tile(BLUETOOTH, false);
+    hears("Powered false");
+    desk.tile(PROFILE, false);
+    hears("ActiveProfile power-saver");
+    desk.tile(AWAKE, false);
+    desk.tile(AIRPLANE, false);
+    pictures.push(desk.part(1, 420));
+    // These two are in the user's settings.
+    desk.tile(QUIET, false);
+    desk.stage.desk.until("it is written", |_| desk.stage.settings().contains("do-not-disturb = true"));
+    desk.tile(STYLE, false);
+    desk.stage.desk.until("it is written", |_| desk.stage.settings().contains("style = \"light\""));
+    desk.stage.settle();
+    pictures.push(desk.part(1, 420));
+    for (tile, what) in [
+        (WIFI, "WirelessEnabled true"),
+        (TUNNEL, "leave Work"),
+        (BLUETOOTH, "Powered true"),
+        (PROFILE, "ActiveProfile balanced"),
+    ] {
+        desk.tile(tile, false);
+        hears(what);
+    }
+    golden!("2F", "quick-tiles", Image::row(&pictures));
+}
+
+/// The services say more than one thing about each of them, and take their time for it.
+#[test]
+fn what_is_on_its_way_looks_so() {
+    let machine = laptop();
+    machine.wired(50);
+    let desk = Desk::open(Scene::default(), machine);
+    desk.show();
+    desk.machine.joins(Joins::Hangs);
+    // The cable has the first place.
+    desk.tile(TUNNEL, true);
+    let first_row = TILES + 48. + 12. + 13. + 54. + 18.;
+    desk.click(80., first_row);
+    let mut pictures = vec![desk.part(1, 720)];
+    assert_eq!([desk.machine.next(), desk.machine.next()], ["scan", "join Harbour"]);
+    desk.machine.put(fake::ADAPTER, "org.bluez.Adapter1", fake::turning_off());
+    desk.machine.wired(100);
+    desk.machine.battery(30., 1, 45);
+    desk.machine.profiles("performance", &["balanced", "performance"]);
+    desk.machine.device(1, "Mouse", "input-mouse", true, Some(20));
+    desk.machine.radio(0, 1, true, false);
+    desk.machine.radio(1, 2, true, false);
+    desk.stage.settle();
+    pictures.push(desk.part(1, 720));
+    golden!("2F", "quick-on-its-way", Image::row(&pictures));
+}
+
+/// Nothing is shown of what the machine lacks, and what comes later is there then.
+#[test]
+fn a_machine_without_much_has_few_tiles() {
+    let machine = Fake::start();
+    machine.wired(100);
+    let desk = Desk::open(Scene::default(), machine);
+    desk.show();
+    let mut pictures = vec![desk.part(1, 420)];
+    let [.., high] = rect(&desk.stage);
+    assert_eq!(high, 396 - 2 * 60);
+    desk.machine.bluetooth(true);
+    desk.machine.wifi();
+    desk.stage.settle();
+    let [.., high] = rect(&desk.stage);
+    assert_eq!(high, 396 - 60);
+    pictures.push(desk.part(1, 420));
+    golden!("2F", "quick-few", Image::row(&pictures));
+}
+
+#[test]
+fn a_network_is_joined_with_the_password_that_is_written() {
+    let desk = Desk::open(Scene::default(), laptop());
+    desk.show();
+    desk.tile(WIFI, true);
+    let row = |number: f64| TILES + 48. + 12. + 13. + 54. + 37. * number + 18.;
+    assert_eq!(desk.machine.next(), "scan");
+    // Its password has to be asked for.
+    desk.click(80., row(2.));
+    let mut pictures = vec![desk.part(1, 720)];
+    desk.machine.joins(Joins::Fails(NO_SECRETS));
+    for key in WORD {
+        desk.stage.press(key);
+    }
+    desk.stage.key(BACKSPACE);
+    desk.stage.key(ENTER);
+    assert_eq!(desk.machine.asked(), Vec::<String>::new(), "it is too short to be one");
+    desk.stage.press(WORD[7]);
+    desk.stage.settle();
+    pictures.push(desk.part(1, 720));
+    desk.stage.key(ENTER);
+    assert_eq!(desk.machine.next(), "join Lighthouse asdfghjk");
+    desk.stage.settle();
+    pictures.push(desk.part(1, 720));
+    desk.machine.joins(Joins::Works);
+    for key in WORD {
+        desk.stage.press(key);
+    }
+    desk.stage.key(ENTER);
+    assert_eq!(desk.machine.next(), "join Lighthouse asdfghjk");
+    desk.stage.settle();
+    pictures.push(desk.part(1, 720));
+    golden!("2F", "quick-password", Image::row(&pictures));
+    // One that is open needs none, and one that does not answer says so.
+    desk.machine.joins(Joins::Fails(NO_ADDRESS));
+    desk.click(80., row(2.));
+    assert_eq!(desk.machine.next(), "join Ferry");
+    desk.stage.settle();
+    golden!("2F", "quick-not-joined", desk.part(1, 720));
+}
+
+#[test]
+fn a_menu_is_no_higher_than_the_display_and_fades_where_it_goes_on() {
+    let machine = laptop();
+    for number in 1..=20 {
+        machine.network(&format!("Pier {number}"), 40 - number, 0, false);
+    }
+    let scene = Scene { outputs: &["1280x720"], ..Scene::default() };
+    let desk = Desk::open(scene, machine);
+    desk.show();
+    desk.tile(WIFI, true);
+    let ends = |stage: &Stage| {
+        let [_, top, _, high] = rect(stage);
+        assert!(top + high <= 720, "it goes on under the display");
+    };
+    ends(&desk.stage);
+    // To all of them, which is the last row, and further down there.
+    for key in [TAB, UP] {
+        desk.stage.key(key);
+    }
+    let mut pictures = vec![desk.part(1, 700)];
+    desk.stage.key(END);
+    desk.stage.settle();
+    ends(&desk.stage);
+    pictures.push(desk.part(1, 700));
+    golden!("2F", "quick-high", Image::row(&pictures));
+}
+
+#[test]
+fn from_the_right_with_larger_text_it_looks_right() {
+    let settings = format!("{DARK}\nfonts.scale = 1.25");
+    let scene = Scene { settings: &settings, language: "ar_EG.UTF-8", ..Scene::default() };
+    let desk = Desk::open(scene, laptop());
+    desk.show();
+    let mut pictures = vec![desk.part(1, 900)];
+    let [left, top, ..] = rect(&desk.stage);
+    // The arrow of the first tile, which is at the right.
+    let em = |length: f64| length * 1.25;
+    desk.stage.point(left as f64 + em(402. - 19. - 157.), top as f64 + em(TILES + 24.));
+    desk.stage.click(LEFT);
+    desk.stage.settle();
+    pictures.push(desk.part(1, 900));
+    golden!("2F", "quick-rtl", Image::row(&pictures));
+}
+
+#[test]
+fn the_sliders_follow_the_pointer_the_wheel_and_the_keys() {
+    let desk = Desk::open(Scene::default(), laptop());
+    desk.show();
+    let [left, top, ..] = rect(&desk.stage).map(|side| side as f64);
+    let white = |y: f64| {
+        let picture = desk.stage.desk.capture(1);
+        let fill = picture.at(left as u32 + 61, (top + y) as u32);
+        let there = (59..377).take_while(|x| picture.at((left + f64::from(*x)) as u32, (top + y) as u32) == fill);
+        there.count()
+    };
+    let before = white(83.);
+    // Beside the handle of the volume, which jumps there and follows from then on.
+    desk.stage.point(left + 218., top + 83.);
+    desk.stage.button(true);
+    let half = white(83.);
+    assert!(half < before);
+    desk.stage.point(left + 280., top + 300.);
+    assert!(white(83.) > half, "it follows, also when the pointer is elsewhere");
+    let mut pictures = vec![desk.part(1, 420)];
+    desk.stage.button(false);
+    let there = white(83.);
+    desk.stage.point(left + 100., top + 83.);
+    assert_eq!(white(83.), there, "nobody holds it any more");
+    // The other one is the light of the display.
+    desk.stage.point(left + 377., top + 123.);
+    desk.stage.click(LEFT);
+    desk.stage.key(LEFT_KEY);
+    desk.stage.settle();
+    pictures.push(desk.part(1, 420));
+    golden!("2F", "quick-sliders", Image::row(&pictures));
+}
+
+#[test]
+fn it_is_gone_through_with_the_keyboard() {
+    let desk = Desk::open(Scene::default(), laptop());
+    desk.show();
+    // The lock, the menu of the power button and its first row.
+    for key in [TAB, RIGHT, ENTER] {
+        desk.stage.key(key);
+    }
+    desk.stage.settle();
+    let with_menu = rect(&desk.stage)[3];
+    assert!(with_menu > 396);
+    let mut pictures = vec![desk.part(1, 720)];
+    desk.stage.key(DOWN);
+    desk.stage.key(ENTER);
+    assert_eq!(desk.machine.next(), "reboot");
+    desk.stage.desk.until("it closes", |report| !quick(report).open);
+    desk.stage.settle();
+    desk.show();
+    assert_eq!(rect(&desk.stage)[3], 396, "it opens without the menu it had");
+    // Down to the tiles, and to the menu of the first one.
+    for key in [TAB, DOWN, DOWN, DOWN] {
+        desk.stage.key(key);
+    }
+    pictures.push(desk.part(1, 720));
+    desk.stage.key(RIGHT);
+    desk.stage.key(SPACE);
+    desk.stage.settle();
+    pictures.push(desk.part(1, 720));
+    golden!("2F", "quick-keyboard", Image::row(&pictures));
+    // The menu first, and then all of it.
+    desk.stage.key(ESCAPE);
+    desk.stage.settle();
+    assert!(quick(&desk.stage.desk.report()).open);
+    assert_eq!(rect(&desk.stage)[3], 396);
+    desk.stage.key(ESCAPE);
+    desk.stage.desk.until("it closes", |report| !quick(report).open);
+}
+
+#[test]
+fn a_click_on_the_icons_opens_it_there_and_the_bar_shows_the_machine() {
+    let desk = Desk::open(Scene { outputs: &["1920x1080", "1920x1080"], ..Scene::default() }, laptop());
+    let bar = |output| desk.stage.desk.capture(output).part((1600, 0, 320, 32));
+    desk.machine.joins(Joins::Works);
+    let mut pictures = vec![bar(1)];
+    desk.stage.point(1920. + 1880., 16.);
+    desk.stage.click(LEFT);
+    desk.stage.desk.until("the quick settings open", |report| quick(report).open);
+    desk.stage.point(300., 700.);
+    desk.stage.settle();
+    assert_eq!(quick(&desk.stage.desk.report()).output, 2);
+    assert!(bar(1) == pictures[0], "it is open elsewhere");
+    pictures.push(bar(2));
+    desk.stage.key(ESCAPE);
+    desk.stage.settle();
+    desk.machine.battery(9., 2, 12);
+    desk.machine.profiles("power-saver", &["power-saver", "balanced"]);
+    desk.machine.radio(0, 1, true, false);
+    desk.machine.radio(1, 2, true, false);
+    desk.stage.settle();
+    pictures.push(bar(1));
+    golden!("2F", "status", Image::row(&pictures));
+}
+
+/// The tile, its menu with a slider, and the keys with what is shown for them.
+#[test]
+fn the_keys_get_brighter_from_the_tile_the_slider_and_their_keys() {
+    let machine = laptop();
+    machine.keys(11, 22);
+    let desk = Desk::open(Scene { machine: &["osd=60"], ..Scene::default() }, machine);
+    desk.show();
+    let keys = AIRPLANE;
+    desk.tile(keys, false);
+    assert_eq!(desk.machine.next(), "keys 0");
+    desk.tile(keys, false);
+    assert_eq!(desk.machine.next(), "keys 11", "as bright as they were");
+    desk.tile(keys, true);
+    let slider = TILES + 4. * 60. + 12. + 13. + 54. + 18.;
+    // The end of it.
+    desk.click(19. + 13. + 6. + 317., slider);
+    assert_eq!(desk.machine.next(), "keys 22");
+    let mut pictures = vec![desk.part(1, 720)];
+    desk.stage.key(ESCAPE);
+    desk.stage.key(ESCAPE);
+    desk.stage.desk.until("it closes", |report| !quick(report).open);
+    // `KEY_KBDILLUMDOWN` and `KEY_KBDILLUMTOGGLE` of `linux/input-event-codes.h`.
+    desk.stage.key(229);
+    assert_eq!(desk.machine.next(), "keys 21");
+    desk.stage.key(228);
+    assert_eq!(desk.machine.next(), "keys 0");
+    desk.stage.key(228);
+    assert_eq!(desk.machine.next(), "keys 21");
+    desk.stage.settle();
+    pictures.push(desk.stage.desk.capture(1).part((750, 850, 420, 230)));
+    golden!("2F", "quick-keys", Image::row(&pictures));
+}
+
+#[test]
+fn the_menu_that_ends_the_session_has_the_picture_of_the_user() {
+    let home = tempfile::tempdir().unwrap();
+    let green = image::RgbaImage::from_pixel(8, 8, image::Rgba([0x2e, 0xc2, 0x7e, 255]));
+    green.save_with_format(home.path().join(".face"), image::ImageFormat::Png).unwrap();
+    let home = format!("HOME={}", home.path().display());
+    let desk = Desk::open(Scene { environment: &[&home], ..Scene::default() }, laptop());
+    desk.show();
+    desk.click(364., 38.);
+    let [left, top, ..] = rect(&desk.stage);
+    // The middle of the circle beside the title.
+    let middle = (left as u32 + 19 + 13 + 21, top as u32 + 57 + 12 + 13 + 21);
+    desk.stage
+        .desk
+        .until("the picture is read", |_| desk.stage.desk.capture(1).at(middle.0, middle.1) == [0x2e, 0xc2, 0x7e, 255]);
+}
+
+#[test]
+fn log_out_is_a_key_away_and_the_button_locks() {
+    let desk = Desk::open(Scene::default(), laptop());
+    let log_out = || desk.stage.desk.control(&Command::Toggle { name: "log-out".into() });
+    log_out();
+    desk.stage.desk.until("the quick settings open", |report| quick(report).open);
+    desk.stage.settle();
+    assert!(rect(&desk.stage)[3] > 396, "with the menu of the power button");
+    log_out();
+    desk.stage.desk.until("they close", |report| !quick(report).open);
+    desk.stage.settle();
+    log_out();
+    desk.stage.desk.until("the quick settings open", |report| quick(report).open);
+    desk.stage.settle();
+    // The last row, under the rule: three before it.
+    desk.click(80., 57. + 12. + 13. + 54. + 3. * 37. + 19. + 18.);
+    assert_eq!(desk.machine.next(), "stop graphical-session.target");
+}
+
+/// A menu opens, turns round halfway, and opens again.
+#[test]
+fn a_menu_moves_and_can_be_turned_round() {
+    let time = tempfile::tempdir().unwrap();
+    let hold = |milliseconds: u32| {
+        // The shell may read it at any moment.
+        let next = time.path().join("next");
+        std::fs::write(&next, (90_000. + f64::from(milliseconds) / 1000.).to_string()).unwrap();
+        std::fs::rename(&next, time.path().join("time")).unwrap();
+    };
+    let variable = format!("STAGE_TIME={}", time.path().join("time").display());
+    let desk = Desk::open(Scene { environment: &[&variable], ..Scene::default() }, laptop());
+    desk.show();
+    hold(0);
+    let [x, y, ..] = rect(&desk.stage).map(|side| side as u32);
+    // The shell draws with every frame for as long as anything moves, so there is no end to wait for.
+    let at = |milliseconds: u32| {
+        hold(milliseconds);
+        desk.stage.desk.advance(ms(60));
+        desk.stage.desk.capture(1).part((x - 12, y - 12, 420, 640))
+    };
+    let click = || {
+        let arrow = (f64::from(x) + 19. + 157., f64::from(y) + TILES + 60. + 24.);
+        desk.stage.desk.control(&Command::Pointer { x: arrow.0, y: arrow.1 });
+        desk.stage.desk.advance(ms(60));
+        for pressed in [true, false] {
+            desk.stage.desk.control(&Command::Button { code: LEFT, pressed });
+        }
+        // The spring begins at the time that there is.
+        desk.stage.desk.advance(ms(60));
+    };
+    let mut pictures = vec![at(1000)];
+    click();
+    pictures.extend([1050, 1120].map(&at));
+    click();
+    pictures.extend([1150, 1220].map(&at));
+    click();
+    pictures.push(at(3000));
+    golden!("2F", "quick-motion", Image::row(&pictures));
+}
+
+/// It opens on the next frames, with what the machine has said while it was closed.
+#[test]
+fn it_opens_at_once() {
+    let desk = Desk::open(Scene::default(), laptop());
+    let before = desk.stage.desk.capture(1);
+    let is_there = |picture: &Image| picture.at(1700, 300) != before.at(1700, 300);
+    let open = || drop(desk.stage.desk.control(&Command::Toggle { name: "quick-settings".into() }));
+    let frames = desk.stage.desk.latency(1, open, is_there);
+    budget!("2F", "quick-latency", frames);
+}

@@ -8,6 +8,7 @@ use dwerg_shell::{
     Shell, dialogs,
     light::Light,
     lock,
+    machine::Machine,
     model::Desktop,
     notifications::{Notifications, Times},
     now_playing::NowPlaying,
@@ -74,6 +75,7 @@ fn main() -> ExitCode {
         let shown = Shown {
             desktop: desktop.clone(),
             clock: Clock::start(&settings.clock, cx),
+            machine: Machine::start(Default::default(), cx),
             status: cx.new(|_| Status::default()),
             sound: Sound::start(cx),
             light: cx.new(|_| Light::default()),

@@ -100,14 +100,12 @@ pub(super) static ROWS: &[Row] = &[
         &["Super+Alt+Down"],
     )
     .gnome(Gnome::whole(shell!("shift-overview-down"))),
-    popup("quick-settings", "Quick Settings", &["Super+s"])
-        .gnome(Gnome::whole(shell!("toggle-quick-settings")))
-        .waits("2F"),
+    popup("quick-settings", "Quick Settings", &["Super+s"]).gnome(Gnome::whole(shell!("toggle-quick-settings"))),
     popup("calendar", "Calendar", &["Super+v", "Super+m"]).gnome(Gnome::whole(shell!("toggle-message-tray"))),
     popup("emoji", "Emoji Picker", &["Super+period"]),
     popup("clipboard", "Clipboard History", &[]).waits("4C"),
     popup("run", "Run a Command", &["Alt+F2"]).gnome(Gnome::whole(wm!("panel-run-dialog"))).waits("3D"),
-    popup("log-out", "Log Out", &["Ctrl+Alt+Delete"]).gnome(Gnome::whole(media!("logout"))).waits("2F"),
+    popup("log-out", "Log Out", &["Ctrl+Alt+Delete"]).gnome(Gnome::whole(media!("logout"))),
     told("focus-notification", "Go to the Notification", OverPopups, &["Super+n"])
         .gnome(Gnome::whole(shell!("focus-active-notification"))),
     row(Lock, "lock", "Lock Screen", Always, &["Super+l"]).gnome(Gnome::whole(media!("screensaver"))),

@@ -1,0 +1,437 @@
+//! What each menu of the quick settings offers.
+
+use std::hash::{DefaultHasher, Hash, Hasher};
+
+use dwerg_services::{
+    audio::{Choice, Playing, Way},
+    machine::{
+        Known,
+        bluetooth::DeviceState,
+        network::{ConnectionState, Failure, Snapshot, Tunnel, WifiNetwork},
+        power::{Keys, Profile},
+        session::{Blocker, End},
+    },
+};
+use dwerg_ui::gpui::SharedString;
+use nd_adwaita::Glyph;
+use nd_icons::Icon;
+
+use super::{
+    layout::Level,
+    tiles::{What, profile_icon, signal_icon},
+};
+use crate::words;
+
+/// How many networks there are before the user asks for all.
+const NETWORKS: usize = 8;
+
+/// The times that the machine can be kept awake for, in minutes.
+const TIMERS: [u32; 4] = [30, 60, 120, 240];
+
+/// A menu, by what it opens from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Menu {
+    /// What ends the session or the machine's day.
+    Power,
+    /// The speakers and the volume of each app.
+    Out,
+    /// The microphones.
+    In,
+    /// Of a tile.
+    Of(What),
+}
+
+/// What a row does.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum Does {
+    /// Joins a wireless network or leaves it, by its name.
+    Network(String),
+    /// Shows all networks.
+    More,
+    /// Begins to use a private network or ends that, by its path.
+    Tunnel(String),
+    /// Connects a Bluetooth device or ends that, by its path.
+    Device(String),
+    /// Has the machine run by a profile, by its name.
+    Profile(&'static str),
+    /// Keeps the machine awake for so many minutes, or for good.
+    Awake(Option<u32>),
+    /// Makes the keys this bright.
+    Keys(u32),
+    /// Has the sound go to a device or come from it.
+    Use(bool, u32),
+    /// Ends something.
+    End(End),
+}
+
+impl Does {
+    /// A number of its own, which it keeps wherever its row is.
+    pub fn number(&self) -> u64 {
+        let mut hasher = DefaultHasher::new();
+        self.hash(&mut hasher);
+        hasher.finish()
+    }
+}
+
+/// What a row says after its name.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Mark {
+    None,
+    /// It is the one in use.
+    Chosen,
+    /// It is on its way.
+    Busy,
+}
+
+/// A row that can be pressed.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Row {
+    pub does: Does,
+    pub icon: Option<Glyph>,
+    /// Whether a small lock is beside its icon.
+    pub is_locked: bool,
+    pub label: SharedString,
+    /// At its other end.
+    pub detail: Option<SharedString>,
+    pub mark: Mark,
+}
+
+impl Row {
+    fn new(does: Does, icon: Option<Glyph>, label: impl Into<SharedString>) -> Self {
+        Self { does, icon, is_locked: false, label: label.into(), detail: None, mark: Mark::None }
+    }
+
+    fn mark(self, mark: Mark) -> Self {
+        Self { mark, ..self }
+    }
+
+    fn chosen(self, is: bool) -> Self {
+        self.mark(if is { Mark::Chosen } else { Mark::None })
+    }
+}
+
+/// What a menu has under its title, one after the other.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Line {
+    Row(Row),
+    Rule,
+    /// Something to read.
+    Words(SharedString),
+    /// The volume of an app, with its name and the name of its icon.
+    App(Playing),
+    /// A slider of the menu itself.
+    Level(Level),
+    /// Where the password of a network is written.
+    Password,
+}
+
+impl Line {
+    /// How high it is, at a font of 11 pt.
+    pub fn high(&self) -> f32 {
+        match self {
+            Self::Row(_) | Self::Words(_) | Self::Level(_) => 37.,
+            Self::Rule => 19.,
+            Self::App(_) => 48.,
+            Self::Password => 45.,
+        }
+    }
+
+    /// The slider in it.
+    pub fn level(&self) -> Option<Level> {
+        match self {
+            Self::App(app) => Some(Level::App(app.id)),
+            Self::Level(level) => Some(*level),
+            _ => None,
+        }
+    }
+}
+
+/// What a menu is made from.
+pub struct From<'a> {
+    pub known: &'a Known,
+    /// The network that the user wants to join, whether its password is asked for, and why it was not joined before.
+    pub joins: Option<(&'a str, bool, Option<Failure>)>,
+    /// Whether all networks are shown.
+    pub all: bool,
+    /// Whether the machine is kept awake without an end.
+    pub is_awake: bool,
+    pub outputs: Vec<Choice>,
+    pub inputs: Vec<Choice>,
+    pub apps: Vec<Playing>,
+}
+
+impl Menu {
+    /// What stands over it.
+    pub fn title(self) -> &'static str {
+        match self {
+            Self::Power => words::POWER_OFF,
+            Self::Out => words::SOUND_OUTPUT,
+            Self::In => words::SOUND_INPUT,
+            Self::Of(What::Wifi) => words::WIFI,
+            Self::Of(What::Tunnel) => words::VPN,
+            Self::Of(What::Bluetooth) => words::BLUETOOTH,
+            Self::Of(What::Profile) => words::POWER_MODE,
+            Self::Of(What::Awake) => words::KEEP_AWAKE,
+            Self::Of(What::Keys) => words::KEYBOARD_LIGHT,
+            Self::Of(_) => "",
+        }
+    }
+
+    /// All that is in it.
+    pub fn lines(self, from: &From) -> Vec<Line> {
+        match self {
+            Self::Power => ends(&from.known.ends),
+            Self::Out => {
+                let mut lines = devices(&from.outputs, Way::Out);
+                if !lines.is_empty() && !from.apps.is_empty() {
+                    lines.push(Line::Rule);
+                }
+                lines.extend(from.apps.iter().cloned().map(Line::App));
+                lines
+            }
+            Self::In => devices(&from.inputs, Way::In),
+            Self::Of(What::Wifi) => networks(from),
+            Self::Of(What::Tunnel) => from.known.tunnels.iter().map(tunnel).collect(),
+            Self::Of(What::Bluetooth) => bluetooth(from.known),
+            Self::Of(What::Profile) => profiles(from.known),
+            Self::Of(What::Awake) => awake(from.is_awake),
+            Self::Of(What::Keys) => from.known.keys.map(keys).unwrap_or_default(),
+            Self::Of(_) => Vec::new(),
+        }
+    }
+}
+
+fn of_connection(state: ConnectionState) -> Mark {
+    match state {
+        ConnectionState::Connected => Mark::Chosen,
+        ConnectionState::Connecting | ConnectionState::Disconnecting => Mark::Busy,
+        _ => Mark::None,
+    }
+}
+
+/// The wireless networks in reach: the one in use, those that are known, and the strongest first.
+pub fn reachable(network: &Snapshot) -> Vec<&WifiNetwork> {
+    let mut all: Vec<_> = network.networks.iter().filter(|one| one.visible && !one.ssid.is_empty()).collect();
+    let strength = |one: &WifiNetwork| one.signal.to_percent().as_percent().round() as i32;
+    all.sort_by_key(|one| (of_connection(one.state) == Mark::None, !one.known, -strength(one), one.ssid.clone()));
+    all
+}
+
+fn networks(from: &From) -> Vec<Line> {
+    let Some(network) = &from.known.network else { return Vec::new() };
+    if !network.wifi_enabled {
+        return vec![Line::Words(words::WIFI_OFF.into())];
+    }
+    let all = reachable(network);
+    if all.is_empty() {
+        return vec![Line::Words(words::NO_NETWORKS.into())];
+    }
+    let mut lines = Vec::new();
+    let shown = if from.all { all.len() } else { NETWORKS };
+    for one in all.iter().take(shown) {
+        let icon = signal_icon(one.signal.to_percent().as_percent());
+        let row = Row::new(Does::Network(one.ssid.clone()), Some(icon), one.ssid.clone());
+        lines.push(Line::Row(Row { is_locked: one.security.is_secured(), ..row.mark(of_connection(one.state)) }));
+        if let Some((_, asks, refused)) = from.joins.filter(|(name, ..)| *name == one.ssid) {
+            let why = match refused {
+                Some(Failure::WrongPassword) => Some(words::WRONG_PASSWORD),
+                Some(Failure::Enterprise) => Some(words::ENTERPRISE),
+                Some(Failure::Other) => Some(words::NOT_JOINED),
+                Some(Failure::Password) | None => None,
+            };
+            lines.extend(asks.then_some(Line::Password));
+            lines.extend(why.map(|why| Line::Words(why.into())));
+        }
+    }
+    if all.len() > shown {
+        lines.extend([Line::Rule, Line::Row(Row::new(Does::More, None, words::ALL_NETWORKS))]);
+    }
+    lines
+}
+
+fn tunnel(one: &Tunnel) -> Line {
+    let icon = Glyph::symbolic(Icon::Lock, "network-vpn-symbolic");
+    let row = Row::new(Does::Tunnel(one.path.to_string()), Some(icon), one.name.clone());
+    Line::Row(row.mark(of_connection(one.state)))
+}
+
+fn bluetooth(known: &Known) -> Vec<Line> {
+    let bluetooth = &known.bluetooth;
+    if !bluetooth.is_on {
+        return vec![Line::Words(words::BLUETOOTH_OFF.into())];
+    }
+    if bluetooth.devices.is_empty() {
+        return vec![Line::Words(words::NO_DEVICES.into())];
+    }
+    let row = |device: &dwerg_services::machine::bluetooth::Device| {
+        let row =
+            Row::new(Does::Device(device.path.clone()), Some(device_icon(&device.icon)), device.label().to_owned());
+        let battery = device.battery.filter(|_| device.connected);
+        let detail = battery.map(|battery| words::percent(battery.as_percent().round() as u8));
+        let mark = match device.state {
+            DeviceState::Connected => Mark::Chosen,
+            DeviceState::Connecting | DeviceState::Disconnecting => Mark::Busy,
+            DeviceState::Disconnected => Mark::None,
+        };
+        Line::Row(Row { detail, ..row.mark(mark) })
+    };
+    bluetooth.devices.iter().map(row).collect()
+}
+
+/// BlueZ has names of the icon theme for what it knows, which are the only ones that anything is drawn from.
+fn device_icon(name: &str) -> Glyph {
+    let name = match name {
+        "audio-headphones" => "audio-headphones-symbolic",
+        "audio-headset" => "audio-headset-symbolic",
+        "audio-card" => "audio-speakers-symbolic",
+        "camera-photo" => "camera-photo-symbolic",
+        "camera-video" => "camera-video-symbolic",
+        "computer" => "computer-symbolic",
+        "input-gaming" => "input-gaming-symbolic",
+        "input-keyboard" => "input-keyboard-symbolic",
+        "input-mouse" => "input-mouse-symbolic",
+        "input-tablet" => "input-tablet-symbolic",
+        "phone" => "phone-symbolic",
+        "printer" => "printer-symbolic",
+        _ => "bluetooth-active-symbolic",
+    };
+    Glyph::symbolic(Icon::Circle, name)
+}
+
+fn profiles(known: &Known) -> Vec<Line> {
+    let Some(profiles) = &known.profiles else { return Vec::new() };
+    let all = [Profile::Performance, Profile::Balanced, Profile::PowerSaver];
+    let there = all.into_iter().filter(|profile| profiles.available.contains(profile));
+    let row = |profile: Profile| {
+        let row = Row::new(Does::Profile(profile.to_wire()), Some(profile_icon(profile)), words::profile(profile));
+        Line::Row(row.chosen(profile == profiles.active))
+    };
+    there.map(row).collect()
+}
+
+fn awake(for_good: bool) -> Vec<Line> {
+    let good = Row::new(Does::Awake(None), None, words::UNTIL_TURNED_OFF).chosen(for_good);
+    let timers = TIMERS.map(|minutes| Line::Row(Row::new(Does::Awake(Some(minutes)), None, words::minutes(minutes))));
+    [Line::Row(good), Line::Rule].into_iter().chain(timers).collect()
+}
+
+/// A row for each step where there are three, as GNOME has it, and a slider for more.
+fn keys(keys: Keys) -> Vec<Line> {
+    if keys.most != 2 {
+        return vec![Line::Level(Level::Keys)];
+    }
+    let row = |(to, label)| Line::Row(Row::new(Does::Keys(to), None, label).chosen(to == keys.now));
+    (0..).zip(words::LIGHTS).map(row).collect()
+}
+
+fn devices(all: &[Choice], way: Way) -> Vec<Line> {
+    let row = |device: &Choice| {
+        let icon = match (way, device.icon.as_str()) {
+            (_, icon) if icon.starts_with("audio-headphones") => "audio-headphones-symbolic",
+            (_, icon) if icon.starts_with("audio-headset") => "audio-headset-symbolic",
+            (_, icon) if icon.starts_with("video-display") => "video-display-symbolic",
+            (Way::Out, _) => "audio-speakers-symbolic",
+            (Way::In, _) => "audio-input-microphone-symbolic",
+        };
+        let icon = Glyph::symbolic(if way == Way::Out { Icon::Volume2 } else { Icon::MicVocal }, icon);
+        let row = Row::new(Does::Use(way == Way::Out, device.id), Some(icon), device.name.clone());
+        Line::Row(row.chosen(device.is_used))
+    };
+    all.iter().map(row).collect()
+}
+
+fn ends(able: &[(End, Vec<Blocker>)]) -> Vec<Line> {
+    let mut lines = Vec::new();
+    for (end, blockers) in able {
+        let label = match end {
+            End::Suspend => words::SUSPEND,
+            End::Restart => words::RESTART,
+            End::PowerOff => words::POWER_OFF,
+            End::LogOut => words::LOG_OUT,
+        };
+        if *end == End::LogOut && !lines.is_empty() {
+            lines.push(Line::Rule);
+        }
+        lines.push(Line::Row(Row::new(Does::End(*end), None, label)));
+        // Restart and Power Off wait for the same ones, who are named once, under the last of them.
+        let is_said =
+            able.iter().any(|(other, held)| *other == End::PowerOff && *end == End::Restart && held == blockers);
+        let named = blockers.iter().filter(|_| !is_said);
+        lines.extend(named.map(|blocker| Line::Words(words::held_up(&blocker.who, &blocker.why))));
+    }
+    lines
+}
+
+#[cfg(test)]
+mod tests {
+    use dwerg_services::machine::{Told, power::ProfilesState};
+
+    use super::*;
+
+    fn labels(lines: &[Line]) -> Vec<String> {
+        let label = |line: &Line| match line {
+            Line::Row(row) => match row.mark {
+                Mark::None => row.label.to_string(),
+                Mark::Chosen => format!("[{}]", row.label),
+                Mark::Busy => format!("{}...", row.label),
+            },
+            Line::Rule => "-".into(),
+            Line::Words(words) => format!("\"{words}\""),
+            Line::App(app) => format!("{} {}", app.name, app.level.volume),
+            Line::Password => "?".into(),
+            Line::Level(level) => format!("{level:?}"),
+        };
+        lines.iter().map(label).collect()
+    }
+
+    fn from(known: &Known) -> From<'_> {
+        let (outputs, inputs, apps) = Default::default();
+        From { known, joins: None, all: false, is_awake: false, outputs, inputs, apps }
+    }
+
+    #[test]
+    fn what_holds_the_machine_up_is_named_once() {
+        let blocker = || Blocker { who: "Files".into(), why: "copies a folder".into() };
+        let known = Known {
+            ends: vec![
+                (End::Suspend, vec![]),
+                (End::Restart, vec![blocker()]),
+                (End::PowerOff, vec![blocker()]),
+                (End::LogOut, vec![]),
+            ],
+            ..Known::default()
+        };
+        let lines = Menu::Power.lines(&from(&known));
+        let held = "\"Files: copies a folder\"";
+        assert_eq!(labels(&lines), ["Suspend", "Restart", "Power Off", held, "-", "Log Out"]);
+        let only = Known { ends: vec![(End::LogOut, vec![])], ..Known::default() };
+        assert_eq!(labels(&Menu::Power.lines(&from(&only))), ["Log Out"]);
+    }
+
+    #[test]
+    fn profiles_are_in_gnomes_order_and_only_those_there_are() {
+        let mut known = Known::default();
+        let available = vec![Profile::PowerSaver, Profile::Balanced, Profile::Performance];
+        known.hear(Told::Profiles(Some(ProfilesState { active: Profile::Balanced, available })));
+        let lines = Menu::Of(What::Profile).lines(&from(&known));
+        assert_eq!(labels(&lines), ["Performance", "[Balanced]", "Power Saver"]);
+    }
+
+    #[test]
+    fn keys_with_three_steps_have_a_row_for_each() {
+        let of = |now, most| {
+            let known = Known { keys: Some(Keys { now, most }), ..Known::default() };
+            labels(&Menu::Of(What::Keys).lines(&from(&known)))
+        };
+        assert_eq!(of(1, 2), ["Off", "[Low]", "High"]);
+        assert_eq!(of(1, 22), ["Keys"]);
+    }
+
+    #[test]
+    fn a_row_keeps_its_number_wherever_it_is() {
+        let numbers = [Does::More, Does::Awake(None), Does::Awake(Some(30)), Does::Use(true, 4), Does::Use(false, 4)];
+        let numbers = numbers.map(|does| does.number());
+        assert!(numbers.iter().enumerate().all(|(at, one)| !numbers[..at].contains(one)));
+        assert_eq!(Does::Network("Harbour".into()).number(), Does::Network("Harbour".into()).number());
+    }
+}

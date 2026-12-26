@@ -227,6 +227,17 @@ table! {
         },
     }
 
+    /// What opens from the icons at the end of the bar.
+    pub struct QuickSettings {
+        /// Its tiles in their order. One that is not in here is hidden, and so is one for something that the machine lacks.
+        pub tiles: Vec<String> = list(&[
+            "wired", "wi-fi", "vpn", "bluetooth", "power-mode", "night-light", "dark-style", "do-not-disturb",
+            "keep-awake", "keyboard-light", "airplane-mode", "window-layout",
+        ]) => Bar / Shown: "Quick Settings" {
+            words: "tiles toggles buttons system menu caffeine", plugin: Plugin::Read,
+        },
+    }
+
     /// The clock in the bar.
     pub struct Clock {
         /// Its hours, or the region's.

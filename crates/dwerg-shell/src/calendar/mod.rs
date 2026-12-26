@@ -25,9 +25,9 @@ use dwerg_ui::{
 use nd_adwaita::{Fades, Glyph, button::STROKE, glyph, scroll::page_fade};
 use nd_icons::Icon;
 
+pub(crate) use self::month::at;
 use self::{
     list::{Pile, Spot, Thing},
-    month::at,
     motion::Motion,
 };
 use crate::{

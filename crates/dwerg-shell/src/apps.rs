@@ -4,6 +4,7 @@ use std::path::{Path, PathBuf};
 
 use dwerg_services::{
     apps::{self, App as Installed, Apps as AllApps, NEW_WINDOW, Session, Start, Watch},
+    audio::Playing,
     media::Player,
 };
 use dwerg_settings::{Click, Dock, PinChange, of_pin, write_pin};
@@ -176,6 +177,14 @@ impl Apps {
     pub fn of_player(&self, player: &Player) -> Option<[SharedString; 3]> {
         let app = self.installed.as_ref()?.of_window(player.desktop_entry()?)?;
         Some([app.id.clone().into(), one_line(&app.name), app.icon.clone().into()])
+    }
+
+    /// The name of the icon of an app that plays something.
+    pub fn icon_of_stream(&self, playing: &Playing) -> SharedString {
+        let installed = self.installed.iter();
+        let of_app = installed.flat_map(|installed| playing.icons.iter().filter_map(|name| installed.of_window(name)));
+        let icon = of_app.map(|app| &app.icon).next().or(playing.icons.first());
+        icon.cloned().unwrap_or_default().into()
     }
 
     /// Goes to a player's window, or opens its app. Returns whether there is one or the other.

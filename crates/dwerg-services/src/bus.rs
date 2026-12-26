@@ -39,3 +39,25 @@ async fn kept(bus: &Kept, new: fn() -> zbus::Result<Builder<'static>>) -> zbus::
     let new = new()?.method_timeout(PATIENCE).build().await?;
     Ok(kept().get_or_insert(new).clone())
 }
+
+/// Has the bus start a service that nobody has asked for yet. Without one there is nobody to follow, which is no mistake.
+pub(crate) async fn start(bus: &Connection, name: &str) {
+    let started = async {
+        let bus = zbus::fdo::DBusProxy::new(bus).await?;
+        bus.start_service_by_name(name.try_into()?, 0).await?;
+        zbus::Result::Ok(())
+    };
+    if let Err(error) = started.await {
+        tracing::debug!("{name} is not started: {}", name_of(&error));
+    }
+}
+
+/// What may be written down of an error. The rest is somebody's text, which can have the name of a network in it.
+pub(crate) fn name_of(error: &zbus::Error) -> String {
+    match error {
+        zbus::Error::MethodError(name, ..) => name.to_string(),
+        zbus::Error::FDO(error) => zbus::DBusError::name(&**error).to_string(),
+        zbus::Error::InputOutput(error) => error.kind().to_string(),
+        _ => "it does not say what is wrong".into(),
+    }
+}

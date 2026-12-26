@@ -12,6 +12,7 @@ use tempfile::TempDir;
 use crate::{
     dash::APPS,
     notices::{Bus, Hints, send},
+    quick::laptop,
     stage::*,
 };
 
@@ -148,6 +149,22 @@ fn the_shell_sleeps_at_rest_with_notifications() {
     println!("{woken:?}");
     budget!("2F", "notices-wakeups", woken.values().sum::<u64>() as u32);
     drop(app);
+}
+
+/// The quick settings were open over a machine that has all there is a tile for.
+#[test]
+fn the_shell_sleeps_at_rest_with_the_machine() {
+    let machine = laptop();
+    let environment = [format!("DBUS_SYSTEM_BUS_ADDRESS={}", machine.address)];
+    let Real { desk, shell, folder: _folder } = start_with(&environment, &[]);
+    for _ in 0..2 {
+        desk.control(&Command::Toggle { name: "quick-settings".into() });
+        std::thread::sleep(Duration::from_millis(400));
+    }
+    begin_a_minute();
+    let woken = probe::wakeups(&[shell]);
+    println!("{woken:?}");
+    budget!("2F", "machine-wakeups", woken.values().sum::<u64>() as u32);
 }
 
 #[test]

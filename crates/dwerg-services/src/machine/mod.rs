@@ -1,0 +1,265 @@
+//! The machine that the desktop runs on: its networks, Bluetooth, battery, power profile and radios, and what ends its day.
+//!
+//! [`Machine::follow`] tells of all of it as [`Told`], of which [`Known`] is the sum, and [`Machine::run`] does what is
+//! asked. A service that is not there is a part that the machine does not have.
+
+use std::{
+    cell::RefCell,
+    path::{Path, PathBuf},
+    rc::Rc,
+};
+
+use futures_lite::future::zip;
+use zbus::Connection;
+
+pub mod bluetooth;
+pub mod network;
+pub mod power;
+pub mod radios;
+pub mod session;
+
+use self::{
+    bluetooth::{Bluetooth, Control},
+    network::{Failure, Snapshot, Tunnel, WifiNetwork},
+    power::{Battery, Keys, Profile, ProfilesState},
+    radios::Radios,
+    session::{Blocker, End},
+};
+use crate::bus;
+
+/// Something about the machine, which counts until it is told again.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Told {
+    /// The battery, or that there is none.
+    Battery(Option<Battery>),
+    /// The light behind the keys.
+    Keys(Option<Keys>),
+    /// The power profiles.
+    Profiles(Option<ProfilesState>),
+    /// The devices for networks and the wireless networks in reach.
+    Network(Option<Snapshot>),
+    /// The private networks that the user has set up.
+    Tunnels(Vec<Tunnel>),
+    /// Bluetooth and its devices.
+    Bluetooth(Bluetooth),
+    /// What airplane mode turns off.
+    Radios(Radios),
+    /// What the power menu can do, with who holds each of it up.
+    Ends(Vec<(End, Vec<Blocker>)>),
+}
+
+/// What the user can have the machine do.
+#[derive(Clone, PartialEq)]
+pub enum Ask {
+    /// Runs by this power profile.
+    Profile(Profile),
+    /// Makes the light behind the keys this bright, in its own steps.
+    Keys(u32),
+    /// Turns the wireless network on or off.
+    Wifi(bool),
+    /// Looks for wireless networks.
+    Scan,
+    /// Joins one, with a password that is not known yet.
+    Join(WifiNetwork, Option<String>),
+    /// Leaves it.
+    Leave(WifiNetwork),
+    /// Has a wired device join what it is plugged into, or leave it.
+    Wired(String, bool),
+    /// Begins to use a private network, or ends that.
+    Tunnel(Tunnel, bool),
+    /// Turns Bluetooth on or off.
+    Bluetooth(bool),
+    /// Connects a device, or ends that.
+    Device(bluetooth::Device, bool),
+    /// Turns every radio off, or back on.
+    Airplane(bool),
+    /// Looks at what the power menu can do.
+    Ends,
+    /// Does one of it.
+    End(End),
+}
+
+/// What is known of the machine.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Known {
+    /// See [`Told::Battery`].
+    pub battery: Option<Battery>,
+    /// See [`Told::Keys`].
+    pub keys: Option<Keys>,
+    /// See [`Told::Profiles`].
+    pub profiles: Option<ProfilesState>,
+    /// See [`Told::Network`].
+    pub network: Option<Snapshot>,
+    /// See [`Told::Tunnels`].
+    pub tunnels: Vec<Tunnel>,
+    /// See [`Told::Bluetooth`].
+    pub bluetooth: Bluetooth,
+    /// See [`Told::Radios`].
+    pub radios: Radios,
+    /// See [`Told::Ends`].
+    pub ends: Vec<(End, Vec<Blocker>)>,
+}
+
+impl Known {
+    /// Takes in what is told.
+    pub fn hear(&mut self, told: Told) {
+        match told {
+            Told::Battery(it) => self.battery = it,
+            Told::Keys(it) => self.keys = it,
+            Told::Profiles(it) => self.profiles = it,
+            Told::Network(it) => self.network = it,
+            Told::Tunnels(it) => self.tunnels = it,
+            Told::Bluetooth(it) => self.bluetooth = it,
+            Told::Radios(it) => self.radios = it,
+            Told::Ends(it) => self.ends = it,
+        }
+    }
+
+    /// Takes a switch for what it is about to be, since the service says so only once it is done.
+    pub fn expect(&mut self, ask: &Ask) {
+        match ask {
+            Ask::Profile(to) => self.profiles.iter_mut().for_each(|profiles| profiles.active = *to),
+            Ask::Keys(to) => self.keys.iter_mut().for_each(|keys| keys.now = *to),
+            Ask::Wifi(on) => self.network.iter_mut().for_each(|network| network.wifi_enabled = *on),
+            Ask::Bluetooth(on) => (self.bluetooth.is_on, self.bluetooth.turns) = (*on, true),
+            Ask::Airplane(on) => self.radios.expect(*on),
+            _ => {}
+        }
+    }
+}
+
+/// The way to the services. A clone is the same one.
+#[derive(Clone)]
+pub struct Machine {
+    switches: Rc<Path>,
+    bluetooth: Rc<RefCell<Option<Control>>>,
+    bus: Option<Connection>,
+}
+
+impl Default for Machine {
+    /// This one.
+    fn default() -> Self {
+        Self::new(radios::SWITCHES.into(), None)
+    }
+}
+
+impl Machine {
+    /// One whose radios have their switches there, and whose services are all on this bus in place of the machine's and the
+    /// user's.
+    pub fn new(switches: PathBuf, bus: Option<Connection>) -> Self {
+        Self { switches: switches.into(), bluetooth: Rc::default(), bus }
+    }
+
+    async fn system(&self) -> zbus::Result<Connection> {
+        match &self.bus {
+            Some(bus) => Ok(bus.clone()),
+            None => bus::system().await,
+        }
+    }
+
+    async fn session(&self) -> zbus::Result<Connection> {
+        match &self.bus {
+            Some(bus) => Ok(bus.clone()),
+            None => bus::session().await,
+        }
+    }
+
+    /// Tells `hear` of the machine now and each time that something about it changes, for as long as the bus is there.
+    pub async fn follow(&self, hear: impl FnMut(Told)) {
+        let hear = RefCell::new(hear);
+        let tell = |told| (hear.borrow_mut())(told);
+        let radios = async {
+            if let Err(error) = radios::follow(&self.switches, |radios| tell(Told::Radios(radios))).await {
+                tracing::info!("no airplane mode: {error}");
+            }
+        };
+        let services = async {
+            match self.system().await {
+                Ok(bus) => self.follow_services(&bus, tell).await,
+                Err(error) => tracing::error!("the machine says nothing of itself: {error}"),
+            }
+        };
+        zip(radios, services).await;
+    }
+
+    async fn follow_services(&self, bus: &Connection, tell: impl Fn(Told)) {
+        let battery = power::follow_battery(bus, |it| tell(Told::Battery(it)));
+        let keys = power::follow_keys(bus, |it| tell(Told::Keys(it)));
+        let profiles = power::follow_profiles(bus, |it| tell(Told::Profiles(it)));
+        let network = network::follow(bus, |it| tell(Told::Network(it)));
+        let tunnels = network::follow_tunnels(bus, |it| tell(Told::Tunnels(it)));
+        let begin = |control| drop(self.bluetooth.borrow_mut().replace(control));
+        let bluetooth = async {
+            let followed = bluetooth::follow(bus, begin, |it| tell(Told::Bluetooth(it))).await;
+            followed.map_err(|error| match error {
+                fs_bluez::Error::Bus(error) => error,
+                _ => zbus::Error::Failure("BlueZ has no adapter".into()),
+            })
+        };
+        let power = zip(until_the_end("the battery", battery), until_the_end("power profiles", profiles));
+        let power = zip(power, until_the_end("the light of the keys", keys));
+        let networks = zip(until_the_end("networks", network), until_the_end("private networks", tunnels));
+        zip(zip(power, networks), until_the_end("Bluetooth", bluetooth)).await;
+    }
+
+    /// Does what is asked, and says what there is to be told of it.
+    pub async fn run(&self, ask: Ask) -> Result<Option<Told>, Failure> {
+        let bus = self.system().await.map_err(failed)?;
+        match ask {
+            Ask::Profile(to) => power::set_profile(&bus, to).await.map_err(failed)?,
+            Ask::Keys(to) => power::set_keys(&bus, to).await.map_err(failed)?,
+            Ask::Wifi(on) => network::set_wireless(&bus, on).await.map_err(failed)?,
+            Ask::Scan => network::scan(&bus).await.map_err(failed)?,
+            Ask::Join(network, password) => network::join(&bus, &network, password.as_deref()).await?,
+            Ask::Leave(network) => network::leave(&bus, &network).await.map_err(failed)?,
+            Ask::Wired(device, on) => network::use_wired(&bus, &device, on).await.map_err(failed)?,
+            Ask::Tunnel(tunnel, on) => network::use_tunnel(&bus, &tunnel, on).await.map_err(failed)?,
+            Ask::Bluetooth(on) => self.turn_bluetooth(on).await?,
+            Ask::Device(device, on) => {
+                let control = self.bluetooth.borrow().clone().ok_or(Failure::Other)?;
+                control.connect(&device, on).await.map_err(refused)?;
+            }
+            Ask::Airplane(on) => self.switch(radios::Kind::All, on)?,
+            Ask::Ends => return session::able(&bus).await.map(|able| Some(Told::Ends(able))).map_err(failed),
+            Ask::End(End::LogOut) => {
+                let user = self.session().await.map_err(failed)?;
+                session::log_out(&user).await.map_err(failed)?;
+            }
+            Ask::End(end) => session::end(&bus, end).await.map_err(failed)?,
+        }
+        Ok(None)
+    }
+
+    async fn turn_bluetooth(&self, on: bool) -> Result<(), Failure> {
+        // BlueZ cannot turn an adapter on that the kernel holds off.
+        if on && let Err(error) = radios::set_off(&self.switches, radios::Kind::Bluetooth, false) {
+            tracing::debug!("the switch of Bluetooth stays as it is: {error}");
+        }
+        let control = self.bluetooth.borrow().clone().ok_or(Failure::Other)?;
+        control.turn(on).await.map_err(refused)
+    }
+
+    fn switch(&self, kind: radios::Kind, off: bool) -> Result<(), Failure> {
+        radios::set_off(&self.switches, kind, off).map_err(|error| {
+            tracing::warn!("airplane mode stays as it is: {error}");
+            Failure::Other
+        })
+    }
+}
+
+async fn until_the_end(of: &str, follows: impl Future<Output = zbus::Result<()>>) {
+    if let Err(error) = follows.await {
+        tracing::warn!("nothing is known of {of}: {}", bus::name_of(&error));
+    }
+}
+
+fn failed(error: zbus::Error) -> Failure {
+    tracing::warn!("a service does not do what is asked: {}", bus::name_of(&error));
+    Failure::Other
+}
+
+fn refused(error: fs_bluez::Error) -> Failure {
+    // Its text can have the address of a device.
+    tracing::warn!("BlueZ does not do what is asked: {}", error.bluez_name().unwrap_or("it says no more"));
+    Failure::Other
+}

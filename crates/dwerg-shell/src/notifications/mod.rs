@@ -335,6 +335,11 @@ impl Notifications {
         self.store.has_unread() && !self.settings.all.do_not_disturb
     }
 
+    /// Whether the user wants none now.
+    pub(crate) fn is_quiet(&self) -> bool {
+        self.settings.all.do_not_disturb
+    }
+
     /// The clock of a display is here.
     pub(crate) fn sit(&mut self, display: DisplayId, bar: &Surface, rect: Bounds<Pixels>, cx: &mut Context<Self>) {
         if self.seats.sit(display, bar, rect) {

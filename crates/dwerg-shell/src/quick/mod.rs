@@ -1,0 +1,891 @@
+//! What opens from the icons at the end of the bar: the machine's switches and sliders, and what ends its day.
+//!
+//! [`tiles`] says what there is and [`menu`] what each of them offers, [`layout`] where all of it is, and [`draw`] draws
+//! it. A menu pushes the rows under it down, so while it opens the shell says with every frame how much of its picture is
+//! the popup.
+
+mod draw;
+mod layout;
+mod menu;
+pub(crate) mod tiles;
+
+use std::{
+    cell::RefCell,
+    collections::HashMap,
+    path::PathBuf,
+    time::{Duration, Instant},
+};
+
+use dwerg_services::{
+    audio::{Way as Sounds, Wish},
+    machine::{
+        Ask,
+        network::{ConnectionState, Failure, WifiNetwork},
+        power::Profile,
+    },
+};
+use dwerg_settings::Value;
+use dwerg_ui::{
+    glide::Glide,
+    gpui::{
+        App, AppContext, Bounds, Context, Entity, FocusHandle, InteractiveElement, IntoElement, KeyDownEvent,
+        MouseButton, MouseDownEvent, ParentElement, Pixels, Render, Role as Name, ScrollHandle, SharedString, Size,
+        Styled, Task, Window, canvas, div, point, px, size,
+    },
+    style::Style,
+};
+use nd_adwaita::Glyph;
+
+use self::{
+    draw::Draw,
+    layout::{Band, Layout, Level, Way},
+    menu::{Does, Line, Mark, Menu, Row},
+    tiles::{Around, Tile, What},
+};
+use crate::{
+    apps::Apps,
+    face, focus,
+    lock::{self, Secret},
+    look::Look,
+    notifications::card::Hands,
+    panel::Shown,
+    parts::{self, Driver, Kind, Part, Stop},
+    surface::{Role, State, Surface, SurfaceEvent, SurfaceOptions, open_surface},
+    words,
+};
+
+/// What the compositor and the keys in the settings call it.
+pub(crate) const NAME: &str = "quick-settings";
+
+const RADIUS: f32 = 36.;
+/// Networks are looked for this often while they are shown, and it takes this many seconds until they are found.
+const SCANS: Duration = Duration::from_secs(15);
+const SCAN: f64 = 4.;
+/// How much one press of a key moves a slider, and a page key.
+const STEP: f64 = 0.02;
+const PAGE: f64 = 0.1;
+/// So close to full a slider that goes further stays there.
+const SNAP: f64 = 0.04;
+
+/// A part that the pointer or the keyboard can be on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+enum Key {
+    /// Locks the session.
+    Lock,
+    /// Opens the menu of the power button.
+    Power,
+    /// Mutes a device or an app.
+    Mute(Level),
+    /// A slider.
+    Level(Level),
+    /// Opens the menu of a slider.
+    More(Level),
+    /// A tile, and what opens its menu.
+    Tile(What),
+    Arrow(What),
+    /// A row of a menu, by its number.
+    Row(u64),
+    /// Where the password of a network is written.
+    Password,
+}
+
+/// A length that goes to where it belongs.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum Whole {
+    /// How far a menu is open, in percent.
+    Open(Menu),
+    /// How high it is.
+    High(Menu),
+    /// How far the rest is dimmed, in percent.
+    Dim,
+}
+
+/// A menu of which something is seen.
+struct Unfolded {
+    /// How high it will be, and is now.
+    wanted: Pixels,
+    high: Pixels,
+    /// How far it is open, from 0 to 1.
+    share: f32,
+    lines: Vec<Line>,
+}
+
+/// The wireless network that the user wants to join.
+struct Joins {
+    name: String,
+    /// Whether its password is asked for.
+    asks: bool,
+}
+
+/// The popup.
+pub(crate) struct Quick {
+    shown: Shown,
+    apps: Entity<Apps>,
+    /// The user's settings, for the switches that are in them.
+    file: Option<PathBuf>,
+    order: Vec<What>,
+    /// How loud the sound may get.
+    most: f64,
+    surface: Option<Surface>,
+    is_open: bool,
+    /// It still can be while it closes.
+    is_seen: bool,
+    /// How much of the display it can have.
+    room: Pixels,
+    menu: Option<Menu>,
+    whole: Glide<Whole>,
+    hands: Hands<Key>,
+    all: FocusHandle,
+    scrolls: RefCell<HashMap<Menu, ScrollHandle>>,
+    places: RefCell<Vec<(Key, Bounds<Pixels>)>>,
+    /// The slider that the pointer has, and where.
+    drag: Option<(Level, f64)>,
+    joins: Option<Joins>,
+    password: Secret,
+    /// Whether all networks are shown.
+    every: bool,
+    /// Looks for networks for as long as it is there, and since when it last does.
+    scans: Option<Task<()>>,
+    scanned: Option<f64>,
+    parts: Vec<Part>,
+    /// The picture and the name of the user, who has the menu that ends the session when there is one.
+    user: Option<(PathBuf, SharedString)>,
+}
+
+/// Makes it, closed.
+pub(crate) fn open(
+    shown: Shown,
+    apps: Entity<Apps>,
+    file: Option<PathBuf>,
+    tiles: &[String],
+    most: u32,
+    cx: &mut App,
+) -> anyhow::Result<Entity<Quick>> {
+    let quick = cx.new(|cx| {
+        // What nobody sees is drawn when it opens.
+        fn draws(quick: &mut Quick, cx: &mut Context<Quick>) {
+            if quick.is_seen {
+                cx.notify();
+            }
+        }
+        cx.observe(&shown.machine, |quick: &mut Quick, _, cx| {
+            quick.follow_join(cx);
+            draws(quick, cx);
+        })
+        .detach();
+        cx.observe(&shown.sound, |quick, _, cx| draws(quick, cx)).detach();
+        cx.observe(&shown.light, |quick, _, cx| draws(quick, cx)).detach();
+        cx.observe(&shown.desktop, |quick, _, cx| draws(quick, cx)).detach();
+        cx.observe(&shown.status, |quick, _, cx| quick.hang(cx)).detach();
+        Quick {
+            shown,
+            apps,
+            file,
+            order: What::of(tiles),
+            most: f64::from(most) / 100.,
+            surface: None,
+            is_open: false,
+            is_seen: false,
+            room: Pixels::MAX,
+            menu: None,
+            whole: Glide::default(),
+            hands: Hands::default(),
+            all: cx.focus_handle(),
+            scrolls: RefCell::default(),
+            places: RefCell::default(),
+            drag: None,
+            joins: None,
+            password: Secret::default(),
+            every: false,
+            scans: None,
+            scanned: None,
+            parts: Vec::new(),
+            user: None,
+        }
+    });
+    let style = &Look::of(cx).desktop;
+    let first = quick.read(cx).size(style, cx);
+    let options = SurfaceOptions { role: Role::Popup, name: NAME.into(), display: None, size: first };
+    let (view, heard) = (quick.clone(), quick.downgrade());
+    let listener = move |event, cx: &mut App| {
+        heard.update(cx, |quick, cx| quick.hear(event, cx)).ok();
+    };
+    let surface = open_surface(cx, options, listener, move |_, _| view)?;
+    quick.update(cx, |quick, cx| {
+        quick.surface = Some(surface);
+        quick.hang(cx);
+    });
+    Ok(quick)
+}
+
+impl Quick {
+    fn hear(&mut self, event: SurfaceEvent, cx: &mut Context<Self>) {
+        match event {
+            SurfaceEvent::Bounds(room) => {
+                self.room = room.height;
+                cx.notify();
+            }
+            SurfaceEvent::Opened(_) => {
+                (self.is_open, self.is_seen) = (true, true);
+                let in_use = self.shown.desktop.read(cx).in_use(cx);
+                self.shown.status.update(cx, |status, cx| {
+                    status.seats.opened(in_use);
+                    cx.notify();
+                });
+                self.shown.light.update(cx, |light, cx| light.look(cx));
+                self.focus_on(self.all.clone(), cx);
+                cx.notify();
+            }
+            SurfaceEvent::Closed(_) => {
+                self.is_open = false;
+                self.stop(cx);
+                self.shown.status.update(cx, |status, cx| {
+                    status.seats.closed();
+                    cx.notify();
+                });
+            }
+            // Until then it can be seen, and it opens with what it was drawn with last.
+            SurfaceEvent::Settled(State::Closed) if !self.is_open => {
+                self.is_seen = false;
+                (self.menu, self.every) = (None, false);
+                self.scrolls.borrow_mut().clear();
+                cx.notify();
+            }
+            _ => {}
+        }
+    }
+
+    /// Opens from the icons of every bar.
+    fn hang(&self, cx: &mut Context<Self>) {
+        let Some(surface) = &self.surface else { return };
+        self.shown.status.update(cx, |status, _| status.seats.hang(surface));
+    }
+
+    /// Shows these tiles, and lets the sound get this loud.
+    pub fn set(&mut self, tiles: &[String], most: u32, cx: &mut Context<Self>) {
+        (self.order, self.most) = (What::of(tiles), f64::from(most) / 100.);
+        cx.notify();
+    }
+
+    /// Opens with the menu of the power button, or closes that.
+    pub fn show_power(&mut self, cx: &mut Context<Self>) {
+        if self.is_open && self.menu == Some(Menu::Power) {
+            return self.close();
+        }
+        self.open_menu(Some(Menu::Power), cx);
+        if !self.is_open {
+            self.surface.iter().for_each(Surface::open);
+        }
+    }
+
+    fn close(&self) {
+        self.surface.iter().for_each(Surface::close);
+    }
+
+    /// Ends what is only done while somebody looks.
+    fn stop(&mut self, cx: &mut Context<Self>) {
+        (self.scans, self.scanned, self.drag) = (None, None, None);
+        self.forget_join(cx);
+    }
+
+    fn forget_join(&mut self, cx: &mut Context<Self>) {
+        self.password.clear();
+        self.joins = None;
+        self.shown.machine.update(cx, |machine, _| machine.forget_refused());
+    }
+
+    /// Gives the keyboard to something once the view is no longer in use.
+    fn focus_on(&self, handle: FocusHandle, cx: &mut App) {
+        let Some(surface) = self.surface.clone() else { return };
+        cx.defer(move |cx| {
+            if let Err(error) = surface.window().update(cx, |_, window, cx| window.focus(&handle, cx)) {
+                tracing::debug!("the quick settings went before they had the keyboard: {error}");
+            }
+        });
+    }
+
+    fn open_menu(&mut self, menu: Option<Menu>, cx: &mut Context<Self>) {
+        self.stop(cx);
+        self.menu = menu;
+        match menu {
+            Some(Menu::Power) => {
+                self.user = lock::user(lock::own_id())
+                    .and_then(|(login, shown)| Some((face::picture(login.to_str().ok()?, true)?, shown.into())));
+                self.ask(Ask::Ends, cx);
+            }
+            Some(Menu::Of(What::Wifi)) => self.scan(cx),
+            _ => {}
+        }
+        cx.notify();
+    }
+
+    /// Looks for networks now and again and again.
+    fn scan(&mut self, cx: &mut Context<Self>) {
+        self.scans = Some(cx.spawn(async move |quick, cx| {
+            loop {
+                let asked = quick.update(cx, |quick, cx| {
+                    if quick.shown.machine.read(cx).known().network.as_ref().is_some_and(|it| it.wifi_enabled) {
+                        quick.scanned = Look::of(cx).desktop.time();
+                        quick.ask(Ask::Scan, cx);
+                        cx.notify();
+                    }
+                });
+                if asked.is_err() {
+                    return;
+                }
+                cx.background_executor().timer(SCANS).await;
+            }
+        }));
+    }
+
+    fn ask(&self, ask: Ask, cx: &mut Context<Self>) {
+        self.shown.machine.update(cx, |machine, cx| machine.ask(ask, cx));
+    }
+
+    /// Asks for the password of a network that has refused what was known of it, and is done with one that was joined.
+    fn follow_join(&mut self, cx: &mut Context<Self>) {
+        let Some(joins) = &mut self.joins else { return };
+        let machine = self.shown.machine.read(cx);
+        let networks = machine.known().network.iter().flat_map(|network| &network.networks);
+        let is_joined = networks.into_iter().any(|one| one.ssid == joins.name && one.connected());
+        if is_joined {
+            return self.forget_join(cx);
+        }
+        let refused = machine.refused(&joins.name);
+        if matches!(refused, Some(Failure::Password | Failure::WrongPassword)) && !joins.asks {
+            joins.asks = true;
+            self.focus_on(self.hands.focus(Key::Password, cx), cx);
+        }
+    }
+
+    /// Writes one of the user's settings, which come back from the file.
+    fn write(&self, key: &'static str, value: Value, cx: &App) {
+        let Some(file) = self.file.clone() else { return };
+        cx.background_spawn(async move {
+            if let Err(error) = dwerg_settings::write(&file, key, |_| Some(value.clone())) {
+                tracing::error!("{key} stays as it is: {error}");
+            }
+        })
+        .detach();
+    }
+
+    fn press(&mut self, key: Key, by_key: bool, window: &mut Window, cx: &mut Context<Self>) {
+        match key {
+            Key::Lock => {
+                self.close();
+                self.shown.desktop.read(cx).lock();
+            }
+            Key::Power => self.turn_menu(Menu::Power, by_key, window, cx),
+            Key::More(Level::In) => self.turn_menu(Menu::In, by_key, window, cx),
+            Key::More(_) => self.turn_menu(Menu::Out, by_key, window, cx),
+            Key::Arrow(what) => self.turn_menu(Menu::Of(what), by_key, window, cx),
+            Key::Mute(level) => self.change(level, Wish::Mute, cx),
+            Key::Tile(what) => self.turn(what, cx),
+            Key::Row(number) => {
+                let lines = self.menu.map(|menu| self.lines(menu, cx)).unwrap_or_default();
+                let row = lines.into_iter().find_map(|line| match line {
+                    Line::Row(row) if row.does.number() == number => Some(row),
+                    _ => None,
+                });
+                if let Some(row) = row {
+                    self.choose(row, cx);
+                }
+            }
+            Key::Level(_) | Key::Password => {}
+        }
+        cx.notify();
+    }
+
+    fn turn_menu(&mut self, menu: Menu, by_key: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let is_open = self.menu == Some(menu);
+        self.open_menu((!is_open).then_some(menu), cx);
+        if by_key && !is_open {
+            let first = self.lines(menu, cx).into_iter().find_map(|line| match line {
+                Line::Row(row) => Some(Key::Row(row.does.number())),
+                line => line.level().map(Key::Level),
+            });
+            first.into_iter().for_each(|first| window.focus(&self.hands.focus(first, cx), cx));
+        }
+    }
+
+    /// What a press on a tile does.
+    fn turn(&mut self, what: What, cx: &mut Context<Self>) {
+        let machine = self.shown.machine.read(cx);
+        let known = machine.known();
+        let ask = match what {
+            What::Wired => known
+                .network
+                .as_ref()
+                .and_then(tiles::wired)
+                .map(|device| Ask::Wired(device.interface.clone(), device.state == ConnectionState::Disconnected)),
+            What::Wifi => known.network.as_ref().map(|network| Ask::Wifi(!network.wifi_enabled)),
+            What::Tunnel => {
+                let active = known.tunnels.iter().find(|tunnel| tunnel.state != ConnectionState::Disconnected);
+                let tunnel = active.or(known.tunnels.first());
+                tunnel.map(|tunnel| Ask::Tunnel(tunnel.clone(), active.is_none()))
+            }
+            What::Bluetooth => Some(Ask::Bluetooth(!known.bluetooth.is_on)),
+            What::Profile => machine.turned_profile().map(Ask::Profile),
+            What::Keys => {
+                self.shown.machine.update(cx, |machine, cx| machine.step_keys(None, cx));
+                return;
+            }
+            // Nothing here can undo a switch at the machine.
+            What::Airplane => (!known.radios.are_held_off()).then(|| Ask::Airplane(!known.radios.are_off())),
+            What::Dark => {
+                let to = if Look::of(cx).desktop.is_dark() { "light" } else { "dark" };
+                return self.write("appearance.style", to.into(), cx);
+            }
+            What::Quiet => {
+                let to = !self.shown.notices.read(cx).is_quiet();
+                return self.write("notifications.do-not-disturb", to.into(), cx);
+            }
+            What::Awake => {
+                let desktop = self.shown.desktop.read(cx);
+                return desktop.keep_awake(desktop.awake.is_none().then_some(None));
+            }
+        };
+        if let Some(ask) = ask {
+            self.ask(ask, cx);
+        }
+        // What is found now is there at once.
+        if self.menu == Some(Menu::Of(What::Wifi)) && what == What::Wifi {
+            self.scan(cx);
+        }
+    }
+
+    /// What a press on a row of a menu does.
+    fn choose(&mut self, row: Row, cx: &mut Context<Self>) {
+        let is_free = row.mark == Mark::None;
+        let machine = self.shown.machine.read(cx);
+        let known = machine.known();
+        let ask = match row.does {
+            Does::Network(name) => {
+                let mut networks = known.network.iter().flat_map(|network| &network.networks);
+                let Some(network) = networks.find(|one| one.ssid == name).cloned() else { return };
+                return self.choose_network(network, is_free, cx);
+            }
+            Does::More => {
+                self.every = true;
+                return;
+            }
+            Does::Tunnel(path) => {
+                let tunnel = known.tunnels.iter().find(|one| one.path.as_str() == path);
+                tunnel.map(|tunnel| Ask::Tunnel(tunnel.clone(), is_free))
+            }
+            Does::Device(path) => {
+                let device = known.bluetooth.devices.iter().find(|one| one.path == path);
+                device.map(|device| Ask::Device(device.clone(), is_free))
+            }
+            Does::Profile(name) => Profile::from_wire(name).map(Ask::Profile),
+            Does::Awake(minutes) => {
+                let time = minutes.map(|minutes| Duration::from_secs(u64::from(minutes) * 60));
+                return self.shown.desktop.read(cx).keep_awake(Some(time));
+            }
+            Does::Keys(to) => return self.shown.machine.update(cx, |machine, cx| machine.set_keys(to, cx)),
+            Does::Use(out, device) => {
+                let way = if out { Sounds::Out } else { Sounds::In };
+                return self.shown.sound.update(cx, |sound, cx| sound.use_device(way, device, cx));
+            }
+            Does::End(end) => {
+                self.close();
+                Some(Ask::End(end))
+            }
+        };
+        if let Some(ask) = ask {
+            self.ask(ask, cx);
+        }
+    }
+
+    fn choose_network(&mut self, network: WifiNetwork, joins: bool, cx: &mut Context<Self>) {
+        let was = self.joins.as_ref().is_some_and(|before| before.name == network.ssid && before.asks);
+        self.forget_join(cx);
+        if !joins {
+            return self.ask(Ask::Leave(network), cx);
+        }
+        if was {
+            return;
+        }
+        let asks = network.security.is_secured() && !network.known && !network.security.is_enterprise();
+        self.joins = Some(Joins { name: network.ssid.clone(), asks });
+        if asks {
+            self.focus_on(self.hands.focus(Key::Password, cx), cx);
+        } else {
+            self.ask(Ask::Join(network, None), cx);
+        }
+    }
+
+    /// Joins the network with what is written.
+    fn enter(&mut self, cx: &mut Context<Self>) {
+        let Some(joins) = &self.joins else { return };
+        let mut networks = self.shown.machine.read(cx).known().network.iter().flat_map(|network| &network.networks);
+        let Some(network) = networks.find(|one| one.ssid == joins.name).cloned() else { return };
+        if dwerg_services::machine::network::can_be_password(network.security, self.password.text()) {
+            let password = self.password.take();
+            self.ask(Ask::Join(network, Some(password.to_string())), cx);
+        }
+    }
+
+    /// Changes what a slider is for.
+    fn change(&mut self, level: Level, wish: Wish, cx: &mut Context<Self>) {
+        let most = self.most;
+        match level {
+            Level::Out => drop(self.shown.sound.update(cx, |sound, cx| sound.change(Sounds::Out, wish, most, cx))),
+            Level::In => drop(self.shown.sound.update(cx, |sound, cx| sound.change(Sounds::In, wish, 1., cx))),
+            Level::App(app) => self.shown.sound.update(cx, |sound, cx| sound.change_app(app, wish, cx)),
+            Level::Keys => self.shown.machine.update(cx, |machine, cx| {
+                let Some(keys) = machine.known().keys else { return };
+                let to = match wish {
+                    Wish::To(to) => (to * f64::from(keys.most)).round() as u32,
+                    // A step of the slider can be less than one of theirs.
+                    Wish::Step(by) if by.abs() < PAGE => keys.step(by > 0.),
+                    Wish::Step(by) => ((keys.share() + by).clamp(0., 1.) * f64::from(keys.most)).round() as u32,
+                    Wish::Mute => return,
+                };
+                machine.set_keys(to, cx);
+            }),
+            Level::Light => {
+                let to = match wish {
+                    Wish::To(to) => Some(to),
+                    Wish::Step(by) => self.shown.light.read(cx).level().map(|now| now + by),
+                    Wish::Mute => None,
+                };
+                if let Some(to) = to {
+                    self.shown.light.update(cx, |light, cx| light.set(to.clamp(0., 1.), cx));
+                }
+            }
+        }
+    }
+
+    /// How far a slider goes.
+    fn most(&self, level: Level) -> f64 {
+        if level == Level::Out { self.most } else { 1. }
+    }
+
+    /// The pointer has a slider at this share of it.
+    fn drag_to(&mut self, level: Level, share: f64, cx: &mut Context<Self>) {
+        let most = self.most(level);
+        let to = share * most;
+        let to = if most > 1. && (to - 1.).abs() < SNAP { 1. } else { (to * 100.).round() / 100. };
+        let before = self.drag.replace((level, to / most));
+        if before != self.drag {
+            self.change(level, Wish::To(to), cx);
+            cx.notify();
+        }
+    }
+
+    fn drop_slider(&mut self, cx: &mut Context<Self>) {
+        if self.drag.take().is_some() {
+            cx.notify();
+        }
+    }
+
+    /// Whether a key is for the slider that has the keyboard.
+    fn slide(&mut self, level: Level, key: &str, rtl: bool, cx: &mut Context<Self>) -> bool {
+        let wish = match key {
+            "left" | "right" => Wish::Step(if (key == "right") != rtl { STEP } else { -STEP }),
+            "pageup" => Wish::Step(PAGE),
+            "pagedown" => Wish::Step(-PAGE),
+            "home" => Wish::To(0.),
+            "end" => Wish::To(self.most(level)),
+            _ => return false,
+        };
+        self.change(level, wish, cx);
+        true
+    }
+
+    fn key(&mut self, event: &KeyDownEvent, rtl: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let focused = self.hands.focused(window);
+        let (key, modifiers) = (event.keystroke.key.as_str(), event.keystroke.modifiers);
+        let way = match key {
+            "up" => Some(Way::Up),
+            "down" => Some(Way::Down),
+            "left" => Some(if rtl { Way::Right } else { Way::Left }),
+            "right" => Some(if rtl { Way::Left } else { Way::Right }),
+            _ => None,
+        };
+        match (focused, key) {
+            (Some(Key::Password), "escape") => {
+                self.forget_join(cx);
+                window.focus(&self.all, cx);
+            }
+            (_, "escape") => match self.menu {
+                Some(menu) => {
+                    self.open_menu(None, cx);
+                    let from = match menu {
+                        Menu::Power => Key::Power,
+                        Menu::Out => Key::More(Level::Out),
+                        Menu::In => Key::More(Level::In),
+                        Menu::Of(what) => Key::Arrow(what),
+                    };
+                    window.focus(&self.hands.focus(from, cx), cx);
+                }
+                None => self.close(),
+            },
+            (Some(Key::Password), "enter") if !event.is_held => self.enter(cx),
+            (Some(Key::Password), "backspace") if modifiers.control => self.password.clear(),
+            (Some(Key::Password), "backspace") => self.password.erase(),
+            (Some(Key::Password), "u") if modifiers.control => self.password.clear(),
+            (Some(Key::Password), _) if way.is_none() && key != "tab" => {
+                if let Some(text) = event.keystroke.key_char.as_ref().filter(|_| !modifiers.control && !modifiers.alt) {
+                    self.password.write(text);
+                }
+            }
+            (Some(Key::Level(level)), _) if self.slide(level, key, rtl, cx) => {}
+            (Some(from), _) if let Some(way) = way => {
+                let next = layout::next(from, way, &self.places.borrow());
+                next.into_iter().for_each(|next| window.focus(&self.hands.focus(next, cx), cx));
+            }
+            (None, "up") => window.focus_prev(cx),
+            (None, "down") => window.focus_next(cx),
+            _ if focus::step(event, rtl, window, cx) => {}
+            _ => return,
+        }
+        self.reveal(window, cx);
+        cx.stop_propagation();
+        cx.notify();
+    }
+
+    /// Scrolls the menu to the row that has the keyboard.
+    fn reveal(&self, window: &Window, cx: &App) {
+        let (Some(menu), Some(key)) = (self.menu, self.hands.focused(window)) else { return };
+        let style = Look::of(cx).desktop.on(window);
+        let mut top = px(0.);
+        for line in self.lines(menu, cx) {
+            let high = style.em(line.high());
+            let is_it = match (&line, key) {
+                (Line::Row(row), Key::Row(number)) => row.does.number() == number,
+                (line, Key::Level(level) | Key::Mute(level)) => line.level() == Some(level),
+                (Line::Password, Key::Password) => true,
+                _ => false,
+            };
+            if is_it {
+                let scroll = self.scroll(menu);
+                let seen = scroll.bounds().size.height;
+                let to = (-scroll.offset().y).min(top).max(top + high - seen).max(px(0.));
+                scroll.set_offset(point(px(0.), -to));
+            }
+            top += high;
+        }
+    }
+
+    fn scroll(&self, menu: Menu) -> ScrollHandle {
+        self.scrolls.borrow_mut().entry(menu).or_default().clone()
+    }
+
+    /// A press that nothing takes closes the menu.
+    fn press_beside(&mut self, event: &MouseDownEvent, rtl: bool, cx: &mut Context<Self>) {
+        let whole = Look::of(cx).desktop.em(layout::WIDE);
+        let at = if rtl { point(whole - event.position.x, event.position.y) } else { event.position };
+        let is_on = |(_, place): &(Key, Bounds<Pixels>)| place.contains(&at);
+        if self.menu.is_some() && !self.places.borrow().iter().any(is_on) {
+            self.open_menu(None, cx);
+        }
+    }
+
+    /// What is in a menu now.
+    fn lines(&self, menu: Menu, cx: &App) -> Vec<Line> {
+        let machine = self.shown.machine.read(cx);
+        let sound = self.shown.sound.read(cx);
+        let joins = self.joins.as_ref().map(|joins| (&*joins.name, joins.asks, machine.refused(&joins.name)));
+        let is_awake = self.shown.desktop.read(cx).awake == Some(None);
+        menu.lines(&menu::From {
+            known: machine.known(),
+            joins,
+            all: self.every,
+            is_awake,
+            outputs: sound.known().devices(Sounds::Out),
+            inputs: sound.known().devices(Sounds::In),
+            apps: sound.playing(),
+        })
+    }
+
+    fn tiles(&self, cx: &App) -> Vec<Tile> {
+        let awake = self.shown.awake_until(cx);
+        Tile::all(
+            &self.order,
+            Around {
+                known: self.shown.machine.read(cx).known(),
+                is_dark: Look::of(cx).desktop.is_dark(),
+                is_quiet: self.shown.notices.read(cx).is_quiet(),
+                awake: awake.as_ref(),
+            },
+        )
+    }
+
+    fn bands(&self, tiles: &[Tile], cx: &App) -> Vec<Band> {
+        let sound = self.shown.sound.read(cx);
+        let levels = [
+            sound.device(Sounds::Out).map(|_| Level::Out),
+            sound.device(Sounds::In).filter(|_| sound.known().is_recording()).map(|_| Level::In),
+            self.shown.light.read(cx).level().map(|_| Level::Light),
+        ];
+        let tiles: Vec<_> = tiles.iter().map(|tile| tile.what).collect();
+        Band::all(levels.into_iter().flatten(), &tiles)
+    }
+
+    /// As large as it is without a menu.
+    fn size(&self, style: &Style, cx: &App) -> Size<Pixels> {
+        let bands = self.bands(&self.tiles(cx), cx);
+        size(style.em(layout::WIDE), Layout::least(&bands, |length| style.em(length)))
+    }
+
+    /// Has the compositor show this much of the picture, from the commit on that this frame ends with.
+    fn cut(&mut self, size: Size<Pixels>, high: Pixels, radius: Pixels) {
+        let Some(surface) = &self.surface else { return };
+        let all = Bounds { origin: point(px(0.), px(0.)), size };
+        let frame = Bounds { size: dwerg_ui::gpui::size(size.width, high), ..all };
+        let part =
+            |kind, rect: Bounds<Pixels>| Part::new(kind, Driver::Track, rect.size, vec![(0, Stop::picture(rect))]);
+        let parts = vec![part(Kind::Frame, frame), part(Kind::Picture, all)];
+        if self.parts != parts {
+            surface.role().set_radius(radius.into());
+            parts::set(surface.role(), &parts);
+            self.parts = parts;
+        }
+    }
+
+    /// How loud or bright what a slider is for is, from 0 to 1 of the slider, with its icon and what it is called.
+    fn level(&self, level: Level, is_rtl: bool, cx: &App) -> Option<(f64, Glyph, SharedString)> {
+        let sound = self.shown.sound.read(cx);
+        let heard = |level: dwerg_services::audio::Level| if level.muted { 0. } else { level.volume };
+        let (at, icon, name) = match level {
+            Level::Out => {
+                let device = sound.device(Sounds::Out)?;
+                (device.level.volume, crate::osd::speaker(heard(device.level), is_rtl), words::VOLUME.into())
+            }
+            Level::In => {
+                let device = sound.device(Sounds::In)?;
+                (device.level.volume, crate::osd::microphone(heard(device.level)), words::MICROPHONE.into())
+            }
+            Level::Light => (self.shown.light.read(cx).level()?, crate::osd::BRIGHTNESS, words::BRIGHTNESS.into()),
+            Level::Keys => {
+                (self.shown.machine.read(cx).known().keys?.share(), crate::osd::KEYS, words::KEYBOARD_LIGHT.into())
+            }
+            Level::App(id) => {
+                let app = sound.playing().into_iter().find(|app| app.id == id)?;
+                (app.level.volume, crate::osd::speaker(heard(app.level), is_rtl), app.name.into())
+            }
+        };
+        let share = match self.drag {
+            Some((of, share)) if of == level => share,
+            _ => at / self.most(level),
+        };
+        Some((share.clamp(0., 1.), icon, name))
+    }
+}
+
+impl Render for Quick {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let style = Look::of(cx).desktop.on(window);
+        // What nobody sees is where it belongs, for the next time.
+        let time = style.time().filter(|_| self.is_seen);
+        let em = |length| style.em(length);
+        let tiles = self.tiles(cx);
+        let bands = self.bands(&tiles, cx);
+        if self.menu.is_some_and(|menu| !self.offers(menu, &bands, &tiles, cx)) {
+            self.menu = None;
+        }
+        self.places.borrow_mut().clear();
+
+        // What there is room for under the other rows, and never so little that nothing of it can be read.
+        let room = (self.room - Layout::least(&bands, em) - em(layout::GAP)).max(em(draw::LEAST));
+        let menus = bands.iter().flat_map(Band::menus).collect::<Vec<_>>();
+        let mut cards = HashMap::new();
+        for menu in menus {
+            let is_open = self.menu == Some(menu);
+            let share = self.whole.sample(Whole::Open(menu), px(if is_open { 100. } else { 0. }), time);
+            if share <= px(0.) {
+                self.whole.keep(|thing| *thing != Whole::High(menu));
+                continue;
+            }
+            let lines = self.lines(menu, cx);
+            let wanted = draw::card_height(&lines, &style).min(room);
+            let high = self.whole.sample(Whole::High(menu), wanted, time);
+            cards.insert(menu, Unfolded { wanted, high, share: share.as_f32() / 100., lines });
+        }
+        let to = if self.menu.is_some() { 100. } else { 0. };
+        let dim = self.whole.sample(Whole::Dim, px(to), time).as_f32() / 100.;
+        let is_scanned = self.scanned.zip(time).is_none_or(|(at, now)| now - at > SCAN);
+        if time.is_some_and(|now| self.whole.moving(now)) || !is_scanned && self.is_open {
+            window.request_animation_frame();
+        }
+        let least = Layout::least(&bands, em);
+        let of = |menu| cards.get(&menu).map_or((px(0.), 0.), |card: &Unfolded| (card.high, card.share));
+        let layout = Layout::new(bands, of, em);
+
+        let now = window.viewport_size();
+        let most = self.room.max(px(1.));
+        // While a menu moves the picture is as high as the popup gets, and it is cut.
+        let open = self.menu.and_then(|menu| cards.get(&menu));
+        let wanted = open.map_or(least, |card| least + em(layout::GAP) + card.wanted).min(most);
+        let high = layout.high.min(most);
+        let picture =
+            size(em(layout::WIDE), if high == wanted { wanted } else { wanted.max(high).max(now.height.min(most)) });
+        if now != picture {
+            window.defer(cx, move |window, _| window.resize(picture));
+        }
+        let high = high.min(now.height);
+
+        let radius = em(RADIUS);
+        let quick = cx.entity();
+        let cut = canvas(
+            |_, _, _| {},
+            move |_, (), window, cx| {
+                let size = window.viewport_size();
+                quick.update(cx, |quick, _| quick.cut(size, high, radius));
+            },
+        );
+        let edge = div().absolute().top_0().left_0().w_full().h(high).rounded(radius);
+        let edge = edge.border(style.shell.look.grid.hair()).border_color(style.shell.border);
+        let draw = Draw { quick: self, style: &style, paint: style.quick(), window, cx };
+        let rows = draw.rows(&layout, &tiles);
+        let dim = (dim > 0.).then(|| div().absolute().inset_0().bg(draw.paint.dim(dim)));
+        let cards = layout.cards.iter().filter_map(|(menu, row, place)| {
+            let looks = *menu == Menu::Of(What::Wifi) && !is_scanned;
+            Some(draw.card(*menu, *row, *place, cards.get(menu)?, looks))
+        });
+        let cards: Vec<_> = cards.collect();
+        let rtl = style.is_rtl();
+        div()
+            .id("quick-settings")
+            .role(Name::Dialog)
+            .aria_label(words::SYSTEM)
+            .track_focus(&self.all)
+            .on_key_down(cx.listener(move |quick, event, window, cx| quick.key(event, rtl, window, cx)))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |quick, event, _, cx| quick.press_beside(event, rtl, cx)),
+            )
+            .relative()
+            .size_full()
+            .bg(style.shell.surface)
+            .child(edge)
+            .children(rows)
+            .children(dim)
+            .children(cards)
+            .child(cut.absolute().size_0())
+    }
+}
+
+impl Quick {
+    /// Whether what a menu opens from is still there.
+    fn offers(&self, menu: Menu, bands: &[Band], tiles: &[Tile], cx: &App) -> bool {
+        match menu {
+            Menu::Power => true,
+            Menu::Out => bands.contains(&Band::Level(Level::Out)) && self.has_more(Level::Out, cx),
+            Menu::In => bands.contains(&Band::Level(Level::In)) && self.has_more(Level::In, cx),
+            Menu::Of(what) => tiles.iter().any(|tile| tile.what == what && tile.has_menu),
+        }
+    }
+
+    /// Whether a slider has a menu.
+    fn has_more(&self, level: Level, cx: &App) -> bool {
+        let sound = self.shown.sound.read(cx);
+        match level {
+            Level::Out => sound.known().devices(Sounds::Out).len() > 1 || !sound.playing().is_empty(),
+            Level::In => sound.known().devices(Sounds::In).len() > 1,
+            _ => false,
+        }
+    }
+}

@@ -14,17 +14,15 @@ use dwerg_ui::{
     gpui::{
         App, AppContext, Context, Div, Entity, FocusHandle, InteractiveElement, IntoElement, KeyDownEvent,
         ParentElement, Pixels, Render, Role as Name, ScrollHandle, SharedString, Stateful, StatefulInteractiveElement,
-        Styled, StyledImage, Task, Window, div, img, linear_color_stop, linear_gradient, point, prelude::FluentBuilder,
-        px, size,
+        Styled, Task, Window, div, linear_color_stop, linear_gradient, point, prelude::FluentBuilder, px, size,
     },
     style::{Style, Type},
 };
-use nd_adwaita::{Glyph, glyph, scroll::PAGE_FADE};
-use nd_icons::Icon;
+use nd_adwaita::scroll::PAGE_FADE;
 
 use crate::{
     dialog::{self, PADDING, RADIUS, SPACING, WIDTH},
-    focus,
+    face, focus,
     lock::{self, Secret},
     look::Look,
     model::Desktop,
@@ -183,10 +181,7 @@ impl Who {
         let id = choose(&request.users, own)?;
         let (login, shown) = lock::user(id)?;
         let login = login.into_string().ok()?;
-        // Where AccountsService keeps the pictures, readable for everybody.
-        let kept = PathBuf::from("/var/lib/AccountsService/icons").join(&login);
-        let home = std::env::home_dir().filter(|_| id == own).map(|home| home.join(".face"));
-        let picture = [Some(kept), home].into_iter().flatten().find(|file| file.is_file());
+        let picture = face::picture(&login, id == own);
         let shown = if id == 0 { words::ADMINISTRATOR.into() } else { shown.into() };
         Some(Self { login, shown, picture })
     }
@@ -554,22 +549,6 @@ fn note_height(style: &Style, window: &Window) -> Pixels {
     style.text_height(&"A".into(), Type::Body, WIDTH, window)
 }
 
-fn avatar(who: Option<&Who>, style: &Style) -> impl IntoElement {
-    let ink = style.shell.text;
-    let nobody = move || {
-        let sign =
-            glyph(Glyph::symbolic(Icon::User, "avatar-default-symbolic"), AVATAR / 2., ink, nd_adwaita::button::STROKE);
-        div().size(AVATAR).rounded_full().bg(ink.opacity(0.1)).flex().items_center().justify_center().child(sign)
-    };
-    let place = div().flex_none().size(AVATAR);
-    match who.and_then(|who| who.picture.clone()) {
-        Some(file) => {
-            place.child(img(file).size_full().rounded_full().with_fallback(move || nobody().into_any_element()))
-        }
-        None => place.child(nobody()),
-    }
-}
-
 impl Render for Auth {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let style = Look::of(cx).desktop.on(window);
@@ -595,7 +574,7 @@ impl Render for Auth {
             .text_center()
             .child(style.text(div(), Type::Title).flex_none().child(words::AUTHENTICATION))
             .child(self.text(&style, cx))
-            .child(avatar(self.who.as_ref(), &style))
+            .child(face::draw(self.who.as_ref().and_then(|who| who.picture.clone()), AVATAR, style.shell.text))
             .child(style.text(div(), Type::Title).flex_none().max_w_full().truncate().child(name))
             .child(self.entry(&style, window, shake))
             .child(

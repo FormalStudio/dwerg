@@ -12,8 +12,12 @@ async-io.workspace = true
 blocking.workspace = true
 chrono.workspace = true
 fs-audio.workspace = true
+fs-bluez.workspace = true
+fs-dbus.workspace = true
 fs-kopuz.workspace = true
+fs-network.workspace = true
 fs-notifd.workspace = true
+fs-upower.workspace = true
 futures-lite.workspace = true
 image.workspace = true
 pipewire.workspace = true
@@ -28,6 +32,7 @@ zbus.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true
+tracing-subscriber.workspace = true
 
 [lints]
 workspace = true

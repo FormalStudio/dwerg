@@ -1,7 +1,12 @@
 //! Every text the shell shows or has read out, in one place so that it can be translated. What stands alone has header
 //! capitals, as GNOME writes its menu items, buttons and tooltips. What runs on after something else has none.
 
-use dwerg_services::calendar::Ago;
+use std::time::Duration;
+
+use dwerg_services::{
+    calendar::Ago,
+    machine::power::{Battery, Flow, Profile},
+};
 use dwerg_ui::gpui::SharedString;
 
 pub const NEW_WINDOW: &str = "New Window";
@@ -213,6 +218,101 @@ pub const AUTOMATIC: &str = "Automatic";
 /// Goes to the window of a player.
 pub fn open(player: &str) -> SharedString {
     format!("Open {player}").into()
+}
+
+/// The quick settings: what their tiles and their menus are called.
+pub const WIRED: &str = "Wired";
+pub const WIFI: &str = "Wi-Fi";
+pub const VPN: &str = "VPN";
+pub const BLUETOOTH: &str = "Bluetooth";
+pub const POWER_MODE: &str = "Power Mode";
+pub const DARK_STYLE: &str = "Dark Style";
+pub const DO_NOT_DISTURB: &str = "Do Not Disturb";
+pub const KEEP_AWAKE: &str = "Keep Awake";
+pub const KEYBOARD_LIGHT: &str = "Keyboard Light";
+pub const LIGHTS: [&str; 3] = ["Off", "Low", "High"];
+pub const AIRPLANE_MODE: &str = "Airplane Mode";
+pub const SOUND_OUTPUT: &str = "Sound Output";
+pub const SOUND_INPUT: &str = "Sound Input";
+pub const POWER_MENU: &str = "Power Off Menu";
+pub const SUSPEND: &str = "Suspend";
+pub const RESTART: &str = "Restart";
+pub const POWER_OFF: &str = "Power Off";
+pub const LOG_OUT: &str = "Log Out";
+pub const UNTIL_TURNED_OFF: &str = "Until Turned Off";
+/// What a menu says when there is nothing to choose, or it did not work.
+pub const WIFI_OFF: &str = "Wi-Fi is turned off";
+pub const NO_NETWORKS: &str = "No networks in reach";
+pub const ALL_NETWORKS: &str = "All Networks";
+pub const WRONG_PASSWORD: &str = "Wrong password. Please try again.";
+pub const ENTERPRISE: &str = "This network has to be set up first";
+pub const NOT_JOINED: &str = "The network did not answer";
+pub const BLUETOOTH_OFF: &str = "Bluetooth is turned off";
+pub const NO_DEVICES: &str = "No devices are paired";
+
+pub fn profile(profile: Profile) -> &'static str {
+    match profile {
+        Profile::PowerSaver => "Power Saver",
+        Profile::Balanced => "Balanced",
+        Profile::Performance => "Performance",
+    }
+}
+
+/// How many devices are connected.
+pub fn connected(count: usize) -> SharedString {
+    format!("{count} Connected").into()
+}
+
+pub fn percent(percent: u8) -> SharedString {
+    format!("{percent}%").into()
+}
+
+/// The time that something is wanted for.
+pub fn minutes(minutes: u32) -> SharedString {
+    match (minutes / 60, minutes % 60) {
+        (1, 0) => "1 Hour".into(),
+        (hours, 0) => format!("{hours} Hours").into(),
+        _ => format!("{minutes} Minutes").into(),
+    }
+}
+
+/// How long the machine is kept awake, by the clock.
+pub fn until(time: &str) -> SharedString {
+    format!("Until {time}").into()
+}
+
+/// The battery, for a screen reader.
+pub fn battery(Battery { charge, flow }: Battery) -> SharedString {
+    let time = |time: Option<Duration>, what: &str| {
+        let minutes = time.map(|time| time.as_secs() / 60).filter(|minutes| *minutes > 0);
+        minutes.map(|minutes| format!(", {}:{:02} {what}", minutes / 60, minutes % 60)).unwrap_or_default()
+    };
+    let flow = match flow {
+        Flow::Out(left) => time(left, "left"),
+        Flow::In(left) => format!(", charging{}", time(left, "until full")),
+        Flow::Rests => ", plugged in".into(),
+        Flow::Full => ", full".into(),
+    };
+    format!("Battery {charge}%{flow}").into()
+}
+
+/// Who does not want the machine to sleep or to end now, and why, in that program's own words.
+pub fn held_up(who: &str, why: &str) -> SharedString {
+    if why.is_empty() { who.to_owned() } else { format!("{who}: {why}") }.into()
+}
+
+/// A name with what is under it, for a screen reader.
+pub fn with(title: &str, line: &str) -> SharedString {
+    format!("{title}, {line}").into()
+}
+
+/// What opens the menu of a tile or a slider.
+pub fn menu_of(title: &str) -> SharedString {
+    format!("{title} Menu").into()
+}
+
+pub fn mute(name: &str) -> SharedString {
+    format!("Mute {name}").into()
 }
 
 pub fn source(player: &str) -> SharedString {

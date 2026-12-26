@@ -298,6 +298,7 @@ impl Dispatch2<DwergDesktopV1, State> for Object {
                 u32::MAX => Some(None),
                 seconds => Some(Some(seconds)),
             }),
+            Request::Lock => state.lock_slowly(),
             Request::SetLayout { index } => state.set_layout(index),
             Request::SetWorkspaceLayout { workspace, layout } => {
                 if let Some(workspace) = WorkspaceId::new(workspace) {

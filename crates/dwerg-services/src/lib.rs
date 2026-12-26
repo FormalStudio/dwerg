@@ -14,6 +14,7 @@ pub mod bus;
 pub mod calendar;
 pub mod clock;
 mod keyring;
+pub mod machine;
 pub mod media;
 pub mod notices;
 pub mod text;

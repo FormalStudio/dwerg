@@ -92,7 +92,10 @@ impl Scene<'_> {
         shell.push(format!("XDG_STATE_HOME={}", folder.path().join("state").display()).into());
         shell.extend(self.environment.iter().map(Into::into));
         shell.extend([program("examples/stage").into(), file.into_os_string(), self.clock.into()]);
-        shell.extend(STATUS.map(Into::into));
+        // The bar has the icons of a machine that says what it is.
+        if !self.machine.iter().any(|given| given.starts_with("machine=")) {
+            shell.extend(STATUS.map(Into::into));
+        }
         shell.extend(self.focus.map(Into::into));
         shell.extend(self.machine.iter().map(Into::into));
         let outputs = self.outputs.iter().map(ToString::to_string).collect();

@@ -20,6 +20,7 @@ use crate::{
     panel::{self, Panel, Shown},
     previews::{self, Previews},
     question::{self, Ask},
+    quick::{self, Quick},
     search::{self, Leaves, Search},
     switcher::{self, Switcher},
     window_menu::{Said, WindowMenu},
@@ -38,6 +39,7 @@ pub struct Shell {
     search: Option<Entity<Search>>,
     banner: Option<Entity<Banner>>,
     calendar: Option<Entity<Calendar>>,
+    quick: Option<Entity<Quick>>,
     layouts: Option<Entity<Layouts>>,
     window_menu: Entity<WindowMenu>,
     desktop_menu: Entity<DesktopMenu>,
@@ -77,6 +79,7 @@ impl Shell {
             search: None,
             banner: None,
             calendar: None,
+            quick: None,
             layouts: None,
             window_menu: cx.new(WindowMenu::new),
             desktop_menu: cx.new(DesktopMenu::new),
@@ -164,6 +167,9 @@ impl Shell {
                 calendar.update(cx, |calendar, cx| calendar.set_week_numbers(numbers, cx));
             });
         }
+        if let Some(quick) = &self.quick {
+            quick.update(cx, |quick, cx| quick.set(&settings.quick_settings.tiles, settings.sound.maximum, cx));
+        }
         self.shown.notices.update(cx, |notices, cx| notices.set(settings, cx));
         self.shown.playing.update(cx, |playing, cx| playing.set(&settings.now_playing, cx));
         self.apps.update(cx, |apps, cx| apps.set_dock(&settings.dock, cx));
@@ -219,6 +225,10 @@ impl Shell {
 
     /// Makes what the compositor is to open and does not find.
     fn make(&mut self, name: &str, cx: &mut App) {
+        // What ends the session is in the quick settings.
+        if name == "log-out" {
+            self.quick.iter().for_each(|quick| quick.update(cx, Quick::show_power));
+        }
         if name == layouts::NAME && self.layouts.is_none() {
             match layouts::open(self.shown.desktop.clone(), cx) {
                 Ok(layouts) => self.layouts = Some(layouts),
@@ -289,6 +299,7 @@ impl Shell {
         self.previews.retain(|display, _| displays.contains(display));
         self.osds.retain(|display, _| displays.contains(display));
         self.shown.notices.update(cx, |notices, _| notices.seats.keep(&displays));
+        self.shown.status.update(cx, |status, _| status.seats.keep(&displays));
         for display in displays {
             if self.bars.contains_key(&display) {
                 continue;
@@ -320,6 +331,15 @@ impl Shell {
             match calendar::open(notices, clock, desktop, self.settings.clock.week_numbers, cx) {
                 Ok(calendar) => self.calendar = Some(calendar),
                 Err(error) => tracing::error!("no calendar: {error:#}"),
+            }
+        }
+        if self.quick.is_none() {
+            let (shown, apps, settings) = (self.shown.clone(), self.apps.clone(), &self.settings);
+            let file = apps.read(cx).file().map(ToOwned::to_owned);
+            let tiles = &settings.quick_settings.tiles;
+            match quick::open(shown, apps, file, tiles, settings.sound.maximum, cx) {
+                Ok(quick) => self.quick = Some(quick),
+                Err(error) => tracing::error!("no quick settings: {error:#}"),
             }
         }
         if self.switcher.is_none() {

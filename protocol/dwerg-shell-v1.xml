@@ -922,6 +922,12 @@
       <arg name="seconds" type="uint" summary="that are left, 0 for not at all, 4294967295 for no end"/>
     </event>
 
+    <request name="lock">
+      <description summary="lock the session">
+        For the user who asked for it in the shell, as the key binding does. Ignored while it is locked.
+      </description>
+    </request>
+
     <event name="locked">
       <description summary="whether the session is locked">
         Sent with the model, and when it changes, without a done. Until it ends nobody sees what the shell shows, and
