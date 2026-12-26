@@ -2,6 +2,8 @@
 Description=Dwerg's login screen
 After=systemd-user-sessions.service systemd-logind.service plymouth-quit-wait.service getty@tty7.service
 Conflicts=getty@tty7.service
+# Without it nobody is remembered, and a login works as well.
+Wants=dwerg-curtain.service
 # Three starts that each saw the login screen die three times. The first may take ten seconds for each of those.
 StartLimitBurst=3
 StartLimitIntervalSec=300

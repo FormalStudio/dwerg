@@ -166,6 +166,7 @@ dwerg-settings-app = [
   "tracing-subscriber", "wayland-client", "wayland-protocols-wlr", "xcursor", "zbus",
 ]
 dwerg-theme = ["nd-theme", "material-colors", "serde", "serde_json", "thiserror", "toml"]
+dwerg-curtain = ["rustix", "serde", "serde_json", "tempfile", "tracing", "tracing-subscriber"]
 dwerg-session = ["dwerg-settings", "zbus", "async-io", "clap", "serde", "serde_json", "tracing", "tracing-subscriber"]
 dwerg-portal = [
   "dwerg-protocol", "dwerg-settings", "async-channel", "async-io", "futures-lite", "gbm", "image", "pipewire", "rustix",

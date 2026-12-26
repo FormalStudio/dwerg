@@ -1815,6 +1815,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "dwerg-curtain"
+version = "0.1.0"
+dependencies = [
+ "rustix 1.1.7",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tracing",
+ "tracing-subscriber",
+]
+
+[[package]]
 name = "dwerg-layout"
 version = "0.1.0"
 dependencies = [

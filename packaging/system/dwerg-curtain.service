@@ -1,0 +1,21 @@
+[Unit]
+Description=What Dwerg's login screen knows of the last login
+Before=dwerg-greeter.service
+
+[Service]
+ExecStart=/usr/bin/dwerg-curtain
+User=dwerg-curtain
+RuntimeDirectory=dwerg
+StateDirectory=dwerg/greeter
+StateDirectoryMode=0700
+Restart=on-failure
+RestartSec=1
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+PrivateNetwork=yes
+RestrictAddressFamilies=AF_UNIX
+MemoryMax=64M
