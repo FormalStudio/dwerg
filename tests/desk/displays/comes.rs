@@ -7,7 +7,7 @@ use dwerg_comp::{
     control::{Client, Command},
 };
 use dwerg_protocol::client::dwerg_shell_v1::Role;
-use dwerg_test::{Desk, DeskOptions};
+use dwerg_test::{Desk, DeskOptions, Image};
 
 use super::{A, BLUE, key, lose_and, ms, on, place, two};
 use wayland_protocols_wlr::layer_shell::v1::client::{zwlr_layer_shell_v1::Layer, zwlr_layer_surface_v1::Anchor};
@@ -397,6 +397,42 @@ fn the_first_display_of_the_backend_is_the_primary_one_whichever_is_lit_first() 
     desk.advance(ms(600));
     desk.control(&Command::Lit { output: 1 });
     assert_eq!((outputs(&desk).len(), first(&desk, &mut app)), (2, 2));
+}
+
+/// Every frame of a display shows this until all has come to rest.
+fn rests_at(desk: &Desk, output: u32, there: &Image, when: &str) {
+    for frame in 0..60 {
+        assert!(desk.capture(output) == *there, "{when}: frame {frame} of display {output} is another one");
+        desk.advance(ms(17));
+    }
+}
+
+/// The primary display has the workspaces, and another one has them for as long as it is alone.
+#[test]
+fn workspaces_that_go_to_another_display_as_it_comes_or_goes_slide_on_none() {
+    let paper = "appearance.wallpaper = \"#203040\"\n";
+    let desk = Desk::start(&[]);
+    desk.control(&Command::Settings { toml: paper.into() });
+    come(&desk, "1280x800");
+    come(&desk, "800x600");
+    desk.advance(ms(5100));
+    desk.control(&Command::Lit { output: 2 });
+    let second = desk.capture(2);
+    assert_eq!(second.at(400, 300), rgba(PAPER));
+    desk.advance(ms(17));
+    desk.control(&Command::Lit { output: 1 });
+    rests_at(&desk, 2, &second, "a session starts");
+
+    desk.control(&Command::Settings { toml: format!("{paper}[[display]]\nmodel = 'Headless 3'\nprimary = true") });
+    desk.advance(ms(1000));
+    let first = desk.capture(1);
+    come(&desk, "640x480");
+    pictures(&desk);
+    desk.control(&Command::Lit { output: 3 });
+    rests_at(&desk, 1, &first, "one is plugged in");
+    rests_at(&desk, 2, &second, "one is plugged in");
+    desk.control(&Command::Disconnect { output: 3 });
+    rests_at(&desk, 1, &first, "it is taken away");
 }
 
 #[test]
