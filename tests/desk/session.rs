@@ -232,28 +232,40 @@ fn a_late_wallpaper_fades_in_with_reduced_motion() {
     wallpaper_comes_late("motion.reduced = true", 1060);
 }
 
+/// While the login waits, and while the desktop comes in.
 #[test]
 fn a_wallpaper_that_cannot_be_read_leaves_its_colour_at_login() {
     use crate::{overview::wallpaper, windows::ms};
 
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("notify");
-    let _systemd = UnixDatagram::bind(&path).unwrap();
-    let desk = two_come(&path, "[appearance]\nbackground-colour = '#204060'");
-    let broken = desk.dir().join("broken.png");
-    std::fs::write(&broken, b"\x89PNG\r\n\x1a\nno more").unwrap();
-    let let_go = wallpaper::hold(&desk, broken);
-    light_two(&desk);
-    desk.advance(ms(200));
-    let_go();
-    let begin = std::time::Instant::now();
-    while !desk.log().contains("could not be read") {
-        assert!(begin.elapsed() < Duration::from_secs(30), "no word of it");
-        desk.advance(ms(16));
+    for late in [200, 1060] {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("notify");
+        let _systemd = UnixDatagram::bind(&path).unwrap();
+        let desk = two_come(&path, "[appearance]\nbackground-colour = '#204060'");
+        let broken = desk.dir().join("broken.png");
+        std::fs::write(&broken, b"\x89PNG\r\n\x1a\nno more").unwrap();
+        let let_go = wallpaper::hold(&desk, broken);
+        light_two(&desk);
+        desk.advance(ms(late));
+        let look = || [1, 2].map(|output| desk.capture(output).at(160, 100));
+        let mut last = look();
+        let_go();
+        let begin = std::time::Instant::now();
+        while !desk.log().contains("could not be read") {
+            assert!(begin.elapsed() < Duration::from_secs(30), "no word of it");
+            desk.advance(ms(0));
+        }
+        for step in 0..45 {
+            desk.advance(ms(16));
+            let now = look();
+            let steady = last.iter().zip(&now).all(|(was, is)| was[2].abs_diff(is[2]) <= 12);
+            assert!(steady, "{late}, step {step}: {last:?} to {now:?}");
+            last = now;
+        }
+        desk.advance(ms(1500));
+        let near = |colour: [u8; 4]| colour.iter().zip([32, 64, 96, 255]).all(|(is, it)| is.abs_diff(it) <= 1);
+        assert!(look().into_iter().all(near), "{late}: {:?}", look());
     }
-    desk.advance(ms(3000));
-    let near = |colour: [u8; 4]| colour.iter().zip([32, 64, 96, 255]).all(|(is, it)| is.abs_diff(it) <= 1);
-    assert!([1, 2].into_iter().all(|output| near(desk.capture(output).at(160, 100))));
 }
 
 /// A closed dialog or the labels in the overview must not make the desktop wait for its bar.

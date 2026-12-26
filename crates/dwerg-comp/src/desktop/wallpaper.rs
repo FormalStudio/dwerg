@@ -176,8 +176,15 @@ struct Source {
     picture: DynamicImage,
     way: Way,
     missing: Vec<Part>,
-    /// Where the made ones are kept, for the file as it was before it was read.
-    keep: Option<(Cache, PathBuf, Kept)>,
+    keep: Option<Arc<Keep>>,
+}
+
+/// Where the made ones are kept, for the file as it was before it was read.
+struct Keep {
+    cache: Cache,
+    path: PathBuf,
+    way: Way,
+    kept: Kept,
 }
 
 /// Those of these that are in the cache folder, and the picture that the others are made of.
@@ -195,11 +202,11 @@ fn find(picture: &Picture, way: Way, parts: &[Part], cache: Option<Cache>) -> Re
     // What is wrong with the file is told when it is read.
     let keep = cache.and_then(|cache| {
         let kept = Kept::of(&cache, path, way).ok()?;
-        Some((cache, path.clone(), kept))
+        Some(Arc::new(Keep { cache, path: path.clone(), way, kept }))
     });
     let (mut all, mut missing) = (Vec::new(), Vec::new());
     for part in parts {
-        match keep.as_ref().and_then(|(.., kept)| kept.read(part)) {
+        match keep.as_ref().and_then(|keep| keep.kept.read(part)) {
             Some(data) => all.push((*part, Pixels { size: (part.size.0 as u32, part.size.1 as u32), data })),
             None => missing.push(*part),
         }
@@ -217,15 +224,16 @@ impl Source {
         let filled = place::fill(&self.picture, self.way.fit, part, self.way.ground.0);
         Pixels { size: filled.dimensions(), data: filled.into_raw() }
     }
+}
 
+impl Keep {
     fn keep(&self, part: &Part, pixels: &Pixels) {
-        let Some((cache, path, kept)) = &self.keep else { return };
         // Another program can have written the file while it was read.
-        if Kept::of(cache, path, self.way).ok().as_ref() != Some(kept) {
+        if Kept::of(&self.cache, &self.path, self.way).ok().as_ref() != Some(&self.kept) {
             return;
         }
-        if let Err(error) = kept.keep(part, &pixels.data) {
-            tracing::warn!(%error, folder = ?cache, "a wallpaper is not kept, and is made again each time");
+        if let Err(error) = self.kept.keep(part, &pixels.data) {
+            tracing::warn!(%error, folder = ?self.cache, "a wallpaper is not kept, and is made again each time");
         }
     }
 }
@@ -348,12 +356,14 @@ impl State {
             return;
         }
         for part in source.missing.iter().copied() {
-            let (wanted, by, source) = (wanted.to_vec(), source.clone(), source.clone());
+            let (wanted, by, keep) = (wanted.to_vec(), source.clone(), source.keep.clone());
             self.work(
                 move || Arc::new(by.make(&part)),
                 move |state, pixels| {
                     state.send_papers(change, &wanted, part, &pixels);
-                    state.work(move || source.keep(&part, &pixels), |_, ()| ());
+                    if let Some(keep) = keep {
+                        state.work(move || keep.keep(&part, &pixels), |_, ()| ());
+                    }
                 },
             );
         }
@@ -540,7 +550,7 @@ mod tests {
         let Found { mut kept, source } = find(picture, way, parts, cache.cloned())?;
         if let Some(source) = source {
             let made: Vec<_> = source.missing.iter().map(|part| (*part, source.make(part))).collect();
-            made.iter().for_each(|(part, pixels)| source.keep(part, pixels));
+            source.keep.iter().for_each(|keep| made.iter().for_each(|(part, pixels)| keep.keep(part, pixels)));
             kept.extend(made);
         }
         Ok(kept)
