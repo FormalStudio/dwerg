@@ -81,6 +81,8 @@ pub(crate) struct Log {
     pub frames: Vec<FrameRecord>,
     /// Each commit of a surface of the shell: its role, its name and the output it was on.
     pub commits: Vec<(u32, String, OutputId)>,
+    #[cfg(feature = "test-control")]
+    pub first_buffers: Vec<(usize, Time)>,
     /// How many updates the shell was sent.
     pub updates: u32,
     /// Rectangles that were gone through in the regions that apps want blurred, once for each time.

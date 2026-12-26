@@ -267,3 +267,89 @@ mod session {
         end(style, "shutdown", End::PowerOff);
     }
 }
+
+mod overview {
+    use super::{ENTER, REST, Role, SUPER, Set};
+    use crate::Do;
+    use std::{fs, path::PathBuf, time::Duration};
+
+    films!(welcome, search);
+
+    /// The same launchers in the grid and the search results.
+    fn launchers(set: &Set) {
+        let apps = set.home.path().join("data/applications");
+        // Leave the test utilities of the container out of the film.
+        for id in ["fcitx5-configtool", "qv4l2", "qvidcap", "uxterm", "xterm"] {
+            fs::write(apps.join(format!("{id}.desktop")), "[Desktop Entry]\nHidden=true\n").unwrap();
+        }
+        for (name, icon) in [
+            ("Books", "ebook-reader"),
+            ("Calculator", "accessories-calculator"),
+            ("Calendar", "x-office-calendar"),
+            ("Camera", "camera-web"),
+            ("Contacts", "x-office-addressbook"),
+            ("Disks", "drive-harddisk"),
+            ("Games", "input-gaming"),
+            ("Music", "audio-x-generic"),
+            ("Photos", "image-x-generic"),
+            ("Recorder", "microphone"),
+            ("Scanner", "scanner"),
+            ("Videos", "video-x-generic"),
+        ] {
+            let entry = format!("[Desktop Entry]\nType=Application\nName={name}\nIcon={icon}\nExec=true\n");
+            fs::write(apps.join(format!("org.example.{name}.desktop")), entry).unwrap();
+        }
+    }
+
+    /// Sign in, then tap Super twice to see the apps.
+    fn welcome(style: &str) {
+        let mut set = Set::start(style == "dark", "", "Dec 25\u{2002}10:10", "1600x1000@50", &[], &[], true);
+        launchers(&set);
+        set.roll(&format!("welcome-{style}"));
+        set.step(Duration::ZERO);
+        set.hold(1260);
+        set.tap(SUPER);
+        set.hold(80);
+        set.tap(SUPER);
+        set.hold(2120);
+        assert!(set.desk.report().surfaces.iter().any(|s| s.role == Role::GridPage as u32 && s.picture.is_some()));
+        set.tap(SUPER);
+        set.hold(920);
+        set.cut();
+    }
+
+    /// Divide a strip into sixteen pictures, then find the photos.
+    fn search(style: &str) {
+        let mut set = Set::new(style == "dark", "[keyboard]\nrepeat = false\n[fonts]\nscale = 1.25");
+        launchers(&set);
+        let photos = set.harbour();
+        let trove = PathBuf::from(std::env::var_os("FILM_APPS").unwrap()).join("trove");
+        set.open(trove.to_str().unwrap(), &[photos.to_str().unwrap()], [290., 142., 700., 500.]);
+        let script = dwerg_test::root().join("tests/film/terminal.sh");
+        set.open("ghostty", &["-e", script.to_str().unwrap()], [650., 414., 560., 320.]);
+        set.desk.control(&Do::Pointer { x: REST.0, y: REST.1 });
+        set.roll(&format!("search-{style}"));
+        set.hold(500);
+        set.tap(SUPER);
+        set.hold(660);
+        // 1920/1, then the last digit changes the answer to 120.
+        for key in [2, 10, 3, 11, 53, 2] {
+            set.tap(key);
+            set.hold(40);
+        }
+        set.hold(340);
+        set.tap(7);
+        set.hold(1240);
+        set.tap(1);
+        set.hold(540);
+        for key in [20, 19, 24, 47, 18] {
+            set.tap(key);
+            set.hold(80);
+        }
+        set.hold(720);
+        set.tap(ENTER);
+        set.hold(1240);
+        assert_eq!(set.desk.report().windows.last().unwrap().1, "dev.formalsnake.trove");
+        set.cut();
+    }
+}
