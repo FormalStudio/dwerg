@@ -130,6 +130,8 @@ type Attributes = HashMap<String, String>;
 #[derive(Default)]
 pub struct Safe {
     pub is_locked: bool,
+    /// Whether the user does not give its password.
+    pub is_refused: bool,
     pub kept: Option<(Attributes, String)>,
     /// How often it has asked for its password.
     pub asked: usize,
@@ -183,12 +185,13 @@ struct Prompt(Kept);
 #[interface(name = "org.freedesktop.Secret.Prompt")]
 impl Prompt {
     async fn prompt(&self, _window: &str, #[zbus(signal_emitter)] emitter: SignalEmitter<'_>) {
-        {
+        let is_refused = {
             let mut safe = self.0.lock().unwrap();
             safe.asked += 1;
-            safe.is_locked = false;
-        }
-        Self::completed(&emitter, false, Value::from("")).await.unwrap();
+            safe.is_locked = safe.is_refused;
+            safe.is_refused
+        };
+        Self::completed(&emitter, is_refused, Value::from("")).await.unwrap();
     }
 
     #[zbus(signal)]

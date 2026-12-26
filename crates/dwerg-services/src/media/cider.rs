@@ -158,6 +158,14 @@ impl Order {
             What::Shuffle => client.tell("/toggle-shuffle", json!({})).await,
             What::Repeat => client.tell("/toggle-repeat", json!({})).await,
             What::Ask => {
+                let opened = keyring::open(&client.bus, &KEY).await;
+                // The key of another time may be in it.
+                let (answer, asked) = client.read().await;
+                if !matches!(answer, Answer::Refused) {
+                    tell(News::Asked);
+                    tell(News::Answer(answer, asked));
+                    return;
+                }
                 let key = client.ask_for_key().await;
                 tell(News::Asked);
                 let key = key.inspect_err(|error| match error {
@@ -171,8 +179,9 @@ impl Order {
                 });
                 let (answer, asked) = client.read().await;
                 tell(News::Answer(answer, asked));
-                // Last, as a keyring that is locked asks for its password first.
+                // Last, as a keyring that is locked asks for its password first. Who has refused that is not asked twice.
                 if let Ok(key) = key
+                    && !matches!(opened, Ok(false))
                     && let Err(error) = keyring::save(&client.bus, &KEY, &key).await
                 {
                     tracing::warn!("the keyring does not take Cider's key: {error}");

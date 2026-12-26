@@ -32,15 +32,10 @@ impl Entry {
 /// The session, the parameters of its cipher, the secret and what kind of text it is.
 type Secret = (OwnedObjectPath, Vec<u8>, Vec<u8>, String);
 
-/// What the keyring has. One that is locked asks the user for its password.
+/// What the keyring has, as long as that is not locked: this never asks the user for a password.
 pub(crate) async fn load(bus: &Connection, entry: &Entry) -> zbus::Result<Option<String>> {
-    let (open, locked): (Vec<OwnedObjectPath>, Vec<OwnedObjectPath>) =
-        call(bus, SERVICE, "Service", "SearchItems", &(entry.attributes(),)).await?;
-    let item = match (open.into_iter().next(), locked.into_iter().next()) {
-        (Some(item), _) => item,
-        (None, Some(item)) if unlock(bus, &item).await? => item,
-        _ => return Ok(None),
-    };
+    let (open, _) = search(bus, entry).await?;
+    let Some(item) = open.into_iter().next() else { return Ok(None) };
     let session = session(bus).await?;
     let secret = call::<_, (Secret,)>(bus, &item, "Item", "GetSecret", &(&session,)).await;
     close(bus, &session).await;
@@ -48,7 +43,16 @@ pub(crate) async fn load(bus: &Connection, entry: &Entry) -> zbus::Result<Option
     Ok(String::from_utf8(secret).ok())
 }
 
-/// Keeps a secret, in place of the one before.
+/// Has the user open the keyring when the secret is locked in it. Whether the user did not refuse.
+pub(crate) async fn open(bus: &Connection, entry: &Entry) -> zbus::Result<bool> {
+    let (open, locked) = search(bus, entry).await?;
+    match locked.first() {
+        Some(item) if open.is_empty() => unlock(bus, item).await,
+        _ => Ok(true),
+    }
+}
+
+/// Keeps a secret, in place of the one before. A keyring that is locked asks the user for its password.
 pub(crate) async fn save(bus: &Connection, entry: &Entry, secret: &str) -> zbus::Result<()> {
     let keyring = ObjectPath::from_static_str_unchecked(DEFAULT);
     if !unlock(bus, &keyring).await? {
@@ -64,6 +68,11 @@ pub(crate) async fn save(bus: &Connection, entry: &Entry, secret: &str) -> zbus:
     close(bus, &session).await;
     let (_, prompt): (OwnedObjectPath, OwnedObjectPath) = made?;
     ask(bus, &prompt).await.map(drop)
+}
+
+/// Where the secret is, and where it is locked.
+async fn search(bus: &Connection, entry: &Entry) -> zbus::Result<(Vec<OwnedObjectPath>, Vec<OwnedObjectPath>)> {
+    call(bus, SERVICE, "Service", "SearchItems", &(entry.attributes(),)).await
 }
 
 /// Whether it is open now.

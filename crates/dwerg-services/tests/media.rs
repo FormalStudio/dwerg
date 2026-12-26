@@ -6,7 +6,7 @@ use std::{
     os::unix::net::UnixListener,
     pin::pin,
     sync::{
-        Arc,
+        Arc, Mutex,
         atomic::{AtomicUsize, Ordering},
     },
     task::{Context, Poll, Wake, Waker},
@@ -272,15 +272,19 @@ fn without_its_channel_cider_has_no_order_to_choose() {
     });
 }
 
+/// A keyring that has this key for Cider.
+fn safe_with(key: &str) -> Kept {
+    let attributes = [("xdg:schema", "dev.formalsnake.NowPlaying"), ("app", "cider")];
+    let attributes = attributes.map(|(name, value)| (name.to_owned(), value.to_owned())).into();
+    Arc::new(Mutex::new(Safe { kept: Some((attributes, key.into())), ..Safe::default() }))
+}
+
 #[test]
 fn cider_is_asked_with_the_key_in_the_keyring() {
     let bus = Bus::start();
     let cider = Cider::start(PLAYING.title);
     cider.change(|cider| cider.key = Some("a key"));
-    let attributes = [("xdg:schema", "dev.formalsnake.NowPlaying"), ("app", "cider")];
-    let attributes = attributes.map(|(name, value)| (name.to_owned(), value.to_owned())).into();
-    let safe = Kept::default();
-    *safe.lock().unwrap() = Safe { is_locked: true, kept: Some((attributes, "a key".into())), asked: 0 };
+    let safe = safe_with("a key");
     follow_with(&bus, cider.1, async |own, players| {
         let _keyring = keyring(&bus.address, &safe).await;
         let (_connection, _) = bus.play("cider", PLAYING).await;
@@ -288,7 +292,55 @@ fn cider_is_asked_with_the_key_in_the_keyring() {
         assert_eq!(permission(&players.borrow()), None);
         press(own, players, Press::Like).await;
         assert!(cider.change(|cider| cider.liked));
-        assert_eq!(safe.lock().unwrap().asked, 1, "the key is known from then on");
+        assert_eq!(safe.lock().unwrap().asked, 0);
+    });
+}
+
+#[test]
+fn a_locked_keyring_asks_for_its_password_only_when_the_user_connects() {
+    let bus = Bus::start();
+    let cider = Cider::start(PLAYING.title);
+    cider.change(|cider| cider.key = Some("a key"));
+    let safe = safe_with("a key");
+    safe.lock().unwrap().is_locked = true;
+    follow_with(&bus, cider.1, async |own, players| {
+        let _keyring = keyring(&bus.address, &safe).await;
+        let (_connection, _) = bus.play("cider", PLAYING).await;
+        until(players, |players| permission(players) == Some(false)).await;
+        assert_eq!(safe.lock().unwrap().asked, 0);
+
+        press(own, players, Press::Connect).await;
+        assert_eq!((permission(&players.borrow()), liked(&players.borrow())), (None, Some(false)));
+        assert_eq!((safe.lock().unwrap().asked, cider.asked(ASK)), (1, 0), "its key is good");
+
+        // One that it does not take any more.
+        cider.change(|cider| cider.key = Some("a new key"));
+        press(own, players, Press::Like).await;
+        assert_eq!(permission(&players.borrow()), Some(false));
+        press(own, players, Press::Connect).await;
+        assert_eq!((permission(&players.borrow()), cider.asked(ASK)), (None, 1));
+        assert_eq!(safe.lock().unwrap().kept.as_ref().unwrap().1, "a new key");
+    });
+}
+
+#[test]
+fn a_keyring_that_stays_locked_is_not_asked_for_twice() {
+    let bus = Bus::start();
+    let cider = Cider::start(PLAYING.title);
+    cider.change(|cider| cider.key = Some("a new key"));
+    let safe = safe_with("a key");
+    {
+        let mut safe = safe.lock().unwrap();
+        (safe.is_locked, safe.is_refused) = (true, true);
+    }
+    follow_with(&bus, cider.1, async |own, players| {
+        let _keyring = keyring(&bus.address, &safe).await;
+        let (_connection, _) = bus.play("cider", PLAYING).await;
+        until(players, |players| permission(players) == Some(false)).await;
+        press(own, players, Press::Connect).await;
+        assert_eq!((permission(&players.borrow()), liked(&players.borrow())), (None, Some(false)));
+        assert_eq!((safe.lock().unwrap().asked, cider.asked(ASK)), (1, 1));
+        assert_eq!(safe.lock().unwrap().kept.as_ref().unwrap().1, "a key");
     });
 }
 
