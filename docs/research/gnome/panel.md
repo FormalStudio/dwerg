@@ -34,7 +34,8 @@ Shots: `topbar-notification-*`.
 
 **Clock.** Date and time, plus a dot when there are unread notifications and do not disturb is off
 (`dateMenu.js:MessagesIndicator`). The clock stays centred: an empty pad as wide as the dot sits on the other
-side (`dateMenu.js:DateMenuButton`).
+side (`dateMenu.js:DateMenuButton`). The dot is 8 wide, 19 after the text, and the button is 18 wider at each side for it
+(measured in `clock-dot`).
 
 **Hot corner** (`layout.js:HotCorner`, `PressureBarrier`).
 

@@ -68,6 +68,7 @@ async function scenes() {
     await until('all of them', () => kept().length === 4);
     await wait(700);
     await measure('clock-dot', panel, 8);
+    await shot('clock-dot');
     dateMenu.menu.open();
     await wait(900);
     await measure('calendar-groups', dateMenu.menu.actor, 24);
