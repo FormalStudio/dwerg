@@ -11,14 +11,15 @@ use std::{
 use rustix::{
     event::{PollFd, PollFlags, poll},
     io::Errno,
-    process::{Signal, WaitId, WaitIdOptions, pidfd_send_signal, waitid},
+    process::{Pid, Signal, WaitId, WaitIdOptions, pidfd_send_signal, waitid},
+    thread::gettid,
     time::{Itimerspec, TimerfdClockId, TimerfdFlags, TimerfdTimerFlags, Timespec, timerfd_create, timerfd_settime},
 };
 
 /// How long the desktop can stand still for an Xwayland that is stopped and cannot answer.
 const STOPPED: Duration = Duration::from_millis(250);
-/// How long it can for any other. An end costs the user every X11 app, and at a load of 65 the desk tests waited 0.9 s
-/// for an Xwayland in order.
+/// How long it can for one answer of any other. An end costs the user every X11 app, and at a load of 65 the desk tests
+/// waited 0.9 s for an Xwayland in order.
 const MOST: Duration = Duration::from_secs(2);
 /// Between two looks at it from then on.
 const AGAIN: Timespec = Timespec { tv_sec: 0, tv_nsec: 50_000_000 };
@@ -38,13 +39,14 @@ fn after(wait: Duration) -> Itimerspec {
 }
 
 impl Watch {
+    /// Looks after the thread that calls this.
     pub fn new(process: OwnedFd) -> io::Result<Self> {
         let timer = Arc::new(timerfd_create(TimerfdClockId::Monotonic, TimerfdFlags::CLOEXEC)?);
-        let visit = Arc::default();
+        let (main, visit) = (gettid(), Arc::default());
         let (its_timer, its_visit) = (timer.clone(), Arc::clone(&visit));
         std::thread::Builder::new()
             .name("x11-watch".into())
-            .spawn(move || look_after(&process, &its_timer, &its_visit))?;
+            .spawn(move || look_after(&process, &its_timer, main, &its_visit))?;
         Ok(Self { timer, visit })
     }
 
@@ -73,7 +75,14 @@ fn is_stopped(process: &OwnedFd) -> bool {
     waitid(WaitId::PidFd(process.as_fd()), options).is_ok_and(|status| status.is_some())
 }
 
-fn look_after(process: &OwnedFd, timer: &OwnedFd, visit: &Mutex<Option<Instant>>) {
+/// How far a thread of this process has come: how long it has run and waited to, and how often. It stays as it is while the
+/// thread sleeps, so with each answer it is another one.
+fn progress(thread: Pid) -> String {
+    std::fs::read_to_string(format!("/proc/self/task/{}/schedstat", thread.as_raw_nonzero())).unwrap_or_default()
+}
+
+fn look_after(process: &OwnedFd, timer: &OwnedFd, main: Pid, visit: &Mutex<Option<Instant>>) {
+    let mut last = (String::new(), Instant::now());
     loop {
         let mut both = [PollFd::new(process, PollFlags::IN), PollFd::new(timer, PollFlags::IN)];
         while let Err(Errno::INTR) = poll(&mut both, None) {}
@@ -82,8 +91,12 @@ fn look_after(process: &OwnedFd, timer: &OwnedFd, visit: &Mutex<Option<Instant>>
         }
         // The timer can have run out for a visit that has ended since. One that has not cannot end before the signal.
         let visit = visit.lock().unwrap_or_else(PoisonError::into_inner);
-        let waited = visit.map_or(Duration::ZERO, |begin| begin.elapsed());
-        if waited >= MOST || waited >= STOPPED && is_stopped(process) {
+        let now = progress(main);
+        if now != last.0 {
+            last = (now, Instant::now());
+        }
+        let (waited, since) = (visit.map_or(Duration::ZERO, |begin| begin.elapsed()), last.1.elapsed());
+        if waited >= MOST && since >= MOST || waited >= STOPPED && is_stopped(process) {
             tracing::error!("the desktop waited {waited:?} for Xwayland, which is ended with all X11 apps");
             // It ends by itself at times just then.
             let _ = pidfd_send_signal(process, Signal::KILL);
@@ -113,13 +126,15 @@ mod tests {
         watch.end();
         sleep(STOPPED * 2);
         assert!(child.try_wait().unwrap().is_none());
-        // One that runs has longer.
-        let begin = Instant::now();
+        // One that runs has longer, and that again with each answer.
         watch.begin();
-        sleep(STOPPED * 2);
+        for _ in 0..12 {
+            sleep(STOPPED);
+        }
         assert!(child.try_wait().unwrap().is_none());
+        let begin = Instant::now();
         assert_eq!(child.wait().unwrap().signal(), Some(Signal::KILL.as_raw()));
-        assert!(begin.elapsed() >= MOST);
+        assert!(begin.elapsed() >= MOST - STOPPED);
     }
 
     #[test]
