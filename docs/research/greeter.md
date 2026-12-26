@@ -127,11 +127,10 @@ its card from logind's `TakeDevice`. It reads the CRC of every frame of a vkms d
   as soon as the session is active, and it stays dark until the first frame (1.4 s with a debug build in the VM). The first commit has to
   take the display over instead, with every plane that is not ours switched off in it. And started in a session that is not active yet,
   `open` fails with "Failed to disable connectors", so it has to wait for the seat before it opens a card.
-* vkms has no VRR, and nothing here says what a real driver does.
-
 **Tests** (`dev/vm/session` beside GDM's): login with a right and a wrong password; a second user, whose session gets nothing of the first
 one's; each part killed before, during and after the password, each ending at a prompt; greetd killed 5 times, ending at GDM; a hanging
 module; damaged, foreign and too large records; the greeter's user reads nothing in a home; the frame log of login and logout without
 a frame that is neither picture; and Dwerg to GNOME and back through the greeter.
 
-**Not proven by the VM:** that a real driver keeps the picture (NVIDIA above all). `dwerg-session report` will say it for each machine.
+**For the first run on a real machine,** since the VM cannot show it: whether the driver keeps the picture through the change (NVIDIA above
+all), and the same with VRR left on. `dwerg-session report` will say it for each machine.
