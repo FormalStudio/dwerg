@@ -14,7 +14,7 @@ use crate::{
     model::{Action, Desktop, MenuOf, MenuOfDesktop, SaveLayout, Wanted},
     now_playing,
     osd::{self, Key, On, Osd},
-    panel::{self, Items, Panel, Shown},
+    panel::{self, Panel, Shown},
     previews::{self, Previews},
     question::{self, Ask},
     search::{self, Leaves, Search},
@@ -126,7 +126,7 @@ impl Shell {
         self.shown.playing.update(cx, |playing, cx| playing.set(&settings.now_playing, cx));
         self.apps.update(cx, |apps, cx| apps.set_dock(&settings.dock, cx));
         if is_other || before.bar != settings.bar {
-            self.bars.values().for_each(|bar| bar.update(cx, |bar, cx| bar.set_items(Items::new(&settings.bar), cx)));
+            self.bars.values().for_each(|bar| bar.update(cx, |bar, cx| bar.set_bar(&settings.bar, cx)));
         }
         if let Some(dash) = self.dash.as_ref().filter(|_| is_other || before.dock.icon_size != settings.dock.icon_size)
         {
