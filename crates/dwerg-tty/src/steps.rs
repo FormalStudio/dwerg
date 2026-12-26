@@ -20,8 +20,12 @@ const EXACT: f64 = 0.012;
 const LONG: u32 = 40;
 /// A step that was refused is tried again after so many frames.
 const KEPT: u64 = 256;
-/// The frames that say whether a program plays a video.
+/// The frames that say whether a program plays a video, and those for one that is as slow as a film. Over fewer, a single
+/// early frame makes 25 a second look like 24.
 const LOOKED_AT: usize = 8;
+const LOOKED_AT_SLOW: usize = 16;
+/// One that comes every so many refreshes is that slow.
+const SLOW: u32 = 5;
 /// By how much the time that those took can differ from the even one, in steps: when each came whole refreshes after the last,
 /// when they came at any step soon after a late one, and when they did otherwise. Then more is another rate.
 const UNEVEN: (u32, u32, u32) = (3, 2, 1);
@@ -29,8 +33,11 @@ const UNEVEN: (u32, u32, u32) = (3, 2, 1);
 const PLAYS: u32 = 12;
 /// For how many frames none of a video is wanted a refresh early after a late one, at first and at most.
 const CALM: (u32, u32) = (8, 32);
-/// Of so many frames of a video the last ones are held to nothing, and how many those are.
-const ASKED: (u32, u32) = (256, 8);
+/// Of so many frames of a video the last ones are held to nothing, and how many those are. No round number, or a client that
+/// repeats itself could be asked at its slowest each time.
+const ASKED: (u32, u32) = (251, 8);
+/// For how many frames one is held to nothing after it was faster when it was asked.
+const FREE: u32 = 4 * ASKED.0;
 
 /// What was measured on the panel of an M4 laptop, of 120 Hz, with a program that does nothing but flip. No document says it.
 ///
@@ -97,6 +104,11 @@ struct Video {
     least: u32,
     /// For how many frames it plays.
     long: u32,
+    /// The steps between two frames when it last did.
+    played: u32,
+    /// For how many frames more one that is faster says that it can be, and for how many it is held to nothing then.
+    asked: u32,
+    free: u32,
 }
 
 impl Video {
@@ -117,26 +129,48 @@ impl Video {
         } else if self.gaps.back() == Some(&gap) && gap + 2 == self.least {
             (self.calm, self.calmed) = (0, 0);
         }
-        if self.gaps.len() == LOOKED_AT {
+        if self.gaps.len() == LOOKED_AT_SLOW {
             self.gaps.pop_front();
         }
         self.gaps.push_back(counts);
-        self.long = if self.every().is_some() { self.long + 1 } else { 0 };
+        self.asked = if self.asks() { ASKED.1 } else { self.asked.saturating_sub(1) };
+        self.free = self.free.saturating_sub(1);
+        // An early frame of a video is made up for by a late one, so all of them together say it.
+        if self.asked > 0 && self.took(LOOKED_AT).is_some_and(|took| took <= self.played * (LOOKED_AT as u32 - 1)) {
+            (self.asked, self.free) = (0, FREE);
+        }
+        self.long = match self.every() {
+            Some(every) => {
+                self.played = every;
+                self.long + 1
+            }
+            None => 0,
+        };
+    }
+
+    /// Whether it is held to nothing for the moment, to see how fast it is.
+    fn asks(&self) -> bool {
+        self.long % ASKED.0 >= ASKED.0 - ASKED.1
+    }
+
+    /// The steps that the last so many frames took, once there are that many.
+    fn took(&self, frames: usize) -> Option<u32> {
+        Some(self.gaps.range(self.gaps.len().checked_sub(frames)?..).sum())
     }
 
     /// The steps from one to the next, if they took as long as with the same whole number of refreshes between all, and that
     /// is not a single one.
     fn every(&self) -> Option<u32> {
-        const WHOLE: u32 = 2 * LOOKED_AT as u32;
-        let took: u32 = self.gaps.iter().sum();
-        let refreshes = (took + WHOLE / 2) / WHOLE;
-        let uneven = match self.gaps.iter().all(|gap| gap % 2 == 0) {
+        let even = |refreshes: u32, frames: usize| 2 * refreshes * frames as u32;
+        let refreshes = (self.took(LOOKED_AT)? + even(1, LOOKED_AT) / 2) / even(1, LOOKED_AT);
+        let frames = if refreshes < SLOW { LOOKED_AT } else { LOOKED_AT_SLOW };
+        let took = self.took(frames)?;
+        let uneven = match self.gaps.range(self.gaps.len() - frames..).all(|gap| gap % 2 == 0) {
             true => UNEVEN.0,
             false if self.calm > 0 => UNEVEN.1,
             false => UNEVEN.2,
         };
-        let plays = self.gaps.len() == LOOKED_AT && refreshes >= 2 && took.abs_diff(refreshes * WHOLE) <= uneven;
-        plays.then_some(refreshes * 2)
+        (refreshes >= 2 && took.abs_diff(even(refreshes, frames)) <= uneven).then_some(refreshes * 2)
     }
 
     /// The least steps from the last frame to the next, when that has to come whole refreshes after it.
@@ -145,7 +179,7 @@ impl Video {
     /// could be faster. So now and then a few are not held, which shows it. One whose times swing as widely as 3 and
     /// 14 ms can still be held back, by two fifths at worst.
     fn holds(&self) -> Option<u32> {
-        let every = self.every().filter(|_| self.long % ASKED.0 < ASKED.0 - ASKED.1)?;
+        let every = self.every().filter(|_| self.free == 0 && !self.asks())?;
         Some(if self.calm > 0 && self.least == every { every } else { 2 })
     }
 }
@@ -530,6 +564,31 @@ mod tests {
         }
     }
 
+    /// Eight of its frames in a row look like a video, over and over.
+    #[test]
+    fn a_client_with_slow_stretches_is_not_held_again_after_each() {
+        let mut played = Played::new();
+        (0..LOOKED_AT).for_each(|_| played.see(4));
+        for n in 0..4096 {
+            let slow = (22..30).contains(&(n % 32));
+            played.frame(played.last + Duration::from_micros(if slow { 9000 } else { 8500 }), Begins::Ahead);
+        }
+        let took: u32 = played.gaps[1000..].iter().sum();
+        let rate = 240 * played.gaps[1000..].len() as u32 / took;
+        assert!(rate >= 68, "{rate} a second, and it could do 73");
+    }
+
+    #[test]
+    fn a_video_of_25_is_not_taken_for_a_film() {
+        let mut played = Played::new();
+        let begun = played.last + Duration::from_millis(7);
+        for n in 0..1000 {
+            let late = [0, 1, 1, 0, 0][n % 5];
+            played.frame(begun + Duration::from_millis(40 * n as u64 + late), Begins::Ahead);
+        }
+        assert!(played.gaps[30..].iter().all(|gap| [9, 10].contains(gap)), "{:?}", &played.gaps[30..90]);
+    }
+
     /// Seen in a browser on that panel: one refresh and three in turn, for as long as the video ran.
     #[test]
     fn a_video_does_not_stay_at_one_refresh_and_three() {
@@ -572,20 +631,22 @@ mod tests {
 
     #[test]
     fn only_what_comes_every_few_whole_refreshes_is_a_video() {
+        // What came before counts for so long, or a few frames less.
+        const SEEN: u32 = LOOKED_AT_SLOW as u32 + 4;
         let plays = |rate: u32| {
             let mut played = Played::new();
             played.client(100, VIDEO, PERIOD);
             assert!(played.steps.video.every().is_some());
             let (every, mut plays) = (Duration::from_secs(1) / rate, 0);
             let begun = played.last + every;
-            for n in 0..1012 {
+            for n in 0..1000 + SEEN {
                 played.frame(begun + every * n, Begins::Ahead);
-                plays += u32::from(n >= 12 && played.steps.video.every().is_some());
+                plays += u32::from(n >= SEEN && played.steps.video.every().is_some());
             }
             plays
         };
         assert_eq!([24, 30, 60].map(plays), [1000; 3]);
-        let others = [48, 50, 72, 90, 120].map(plays);
+        let others = [25, 48, 50, 72, 90, 120].map(plays);
         // Once, when the video ends, and never again.
         assert!(others.iter().all(|plays| *plays <= 2 * CALM.0), "{others:?} of 1000");
     }
