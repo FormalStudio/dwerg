@@ -63,12 +63,26 @@ impl Dwerg {
 }
 
 impl Drop for Dwerg {
+    /// It is stopped before its shell ends, or it would start another. Until its exec that one has the lock of the socket,
+    /// which the next compositor wants.
     fn drop(&mut self) {
-        for shell in probe::children(self.child.id()) {
-            Command::new("kill").arg(shell.to_string()).status().ok();
-        }
+        let signal = |signal: &str, pid: u32| Command::new("kill").args([signal, &pid.to_string()]).status().ok();
+        let until = |pid: u32, states: &str| {
+            let begin = Instant::now();
+            while probe::states(pid).iter().any(|state| !states.contains(*state)) && begin.elapsed() < PATIENCE {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        };
+        let pid = self.child.id();
+        signal("-STOP", pid);
+        until(pid, "TZX");
+        let shells = probe::children(pid);
         self.child.kill().ok();
         self.child.wait().ok();
+        for shell in shells {
+            signal("-KILL", shell);
+            until(shell, "ZX");
+        }
     }
 }
 
