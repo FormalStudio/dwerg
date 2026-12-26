@@ -146,6 +146,8 @@ impl State {
         let on = self.bars_wanted();
         self.draw_bars(on.clone());
         let before = std::mem::replace(&mut self.shell.bars.on, on);
+        // Which displays have a bar changes also when it hides on all of them.
+        self.outputs.ids().into_iter().for_each(|output| self.keep_signs(output));
         let changed: Vec<_> = before.symmetric_difference(&self.shell.bars.on).copied().collect();
         if changed.is_empty() {
             return;
