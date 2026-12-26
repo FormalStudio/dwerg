@@ -2,14 +2,22 @@
 
 use std::{
     os::unix::net::UnixStream,
-    path::PathBuf,
+    path::{Path, PathBuf},
     process::{Child, Command, Stdio},
     time::{Duration, Instant},
 };
 
 use dwerg_comp::ClockKind;
+use dwerg_settings::{Monitor, Trial};
 use dwerg_test::{Desk, DeskOptions, ScriptedClient, budget, probe, program};
 use tempfile::TempDir;
+use wayland_client::{
+    Connection, Dispatch, QueueHandle,
+    protocol::{
+        wl_output::{self, WlOutput},
+        wl_registry::{self, WlRegistry},
+    },
+};
 
 const PATIENCE: Duration = Duration::from_secs(30);
 
@@ -76,6 +84,76 @@ fn it_takes_no_more_memory_than_the_one_that_is_tested() {
     std::thread::sleep(Duration::from_secs(1));
     probe::settle(PATIENCE);
     budget!("core", "shipped-compositor-memory", probe::memory(dwerg.child.id()));
+}
+
+/// What the displays have when a program first hears of them.
+#[derive(Default)]
+struct Sizes(Vec<(i32, i32)>);
+
+impl Sizes {
+    fn of(socket: &Path) -> Vec<(i32, i32)> {
+        let connection = Connection::from_socket(UnixStream::connect(socket).unwrap()).unwrap();
+        let mut queue = connection.new_event_queue();
+        connection.display().get_registry(&queue.handle(), ());
+        let mut sizes = Self::default();
+        // The displays are named in the first one, and say what they are in the second.
+        for _ in 0..2 {
+            queue.roundtrip(&mut sizes).unwrap();
+        }
+        sizes.0
+    }
+}
+
+impl Dispatch<WlRegistry, ()> for Sizes {
+    fn event(
+        _: &mut Self,
+        registry: &WlRegistry,
+        event: wl_registry::Event,
+        (): &(),
+        _: &Connection,
+        handle: &QueueHandle<Self>,
+    ) {
+        if let wl_registry::Event::Global { name, interface, .. } = event
+            && interface == "wl_output"
+        {
+            registry.bind::<WlOutput, _, _>(name, 4, handle, ());
+        }
+    }
+}
+
+impl Dispatch<WlOutput, ()> for Sizes {
+    fn event(sizes: &mut Self, _: &WlOutput, event: wl_output::Event, (): &(), _: &Connection, _: &QueueHandle<Self>) {
+        if let wl_output::Event::Mode { width, height, .. } = event {
+            sizes.0.push((width, height));
+        }
+    }
+}
+
+/// Whoever could not see anything in a new mode switches the machine off, and nobody opens the Settings app in the dark.
+#[test]
+fn a_mode_that_nobody_said_can_be_seen_is_gone_at_the_next_start() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("dwerg/settings.toml");
+    let kept = file.with_file_name("last-settings.toml");
+    let mine = "# mine\n[power]\nscreen-off = 600\n";
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    std::fs::write(&file, mine).unwrap();
+    let start = |dir: TempDir| {
+        let child = Dwerg::command(&dir).spawn().unwrap();
+        let mut dwerg = Dwerg::wait(dir, child);
+        let size = Sizes::of(&dwerg.socket());
+        // The next one has the same files.
+        (std::mem::replace(&mut dwerg.dir, tempfile::tempdir().unwrap()), size)
+    };
+    let monitors = [Monitor { connector: "HEADLESS-1".into(), ..Monitor::default() }];
+    let mode = [(0, vec![("mode", Some("800x600".into()))])];
+    let trial = Trial::start(&file, Some(&kept), &monitors, &mode).unwrap();
+    let (dir, sizes) = start(dir);
+    assert_eq!(sizes, [(800, 600), (640, 480)], "somebody still asks");
+    drop(trial);
+    let (_dir, sizes) = start(dir);
+    assert_eq!(sizes, [(640, 480); 2]);
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), mine);
 }
 
 /// Its own are small, and what it starts gets them as the system has them.

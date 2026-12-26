@@ -105,6 +105,7 @@ impl Tools {
             ("second_limits", _4f),
             ("second_light", _1f),
             ("second_share", _1f),
+            ("blurred_step", _1f),
             ("which", _1f),
         ];
         // Smithay puts the kind of texture where that line is, and an extension has to come before everything else.

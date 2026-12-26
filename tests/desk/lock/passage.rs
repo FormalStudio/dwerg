@@ -313,6 +313,39 @@ fn a_window_that_goes_fullscreen_on_the_way_back_comes_with_the_others() {
     assert!([(0, 0), (639, 0), (320, 240), (639, 479)].iter().all(|(x, y)| picture.at(*x, *y) == WINDOW));
 }
 
+/// How much of the field above the folds lies in stripes of one colour, a long run across a row.
+fn in_bands(picture: &Image) -> usize {
+    let field = picture.part((picture.width / 5, picture.height / 16, picture.width * 2 / 5, picture.height / 5));
+    let (pixels, _) = field.pixels.as_chunks::<4>();
+    let rows = pixels.chunks_exact(field.width as usize);
+    let spans = rows.flat_map(|row| row.chunk_by(|a, b| a == b));
+    let flat: usize = spans.map(<[_]>::len).filter(|length| *length >= 32).sum();
+    flat * 100 / pixels.len()
+}
+
+#[test]
+fn the_sky_above_the_folds_has_no_bands_at_the_lock() {
+    for style in ["light", "dark"] {
+        let desk = Desk::start(&["1920x1200*2"]);
+        let app = app(&desk);
+        let locked = Locked::with("silent", desk, app, Vec::new());
+        let file = dwerg_test::root().join(format!("packaging/backgrounds/loom-{style}.webp"));
+        locked.desk.control(&Command::Wallpaper { path: Some(file) });
+        locked.at_once("the wallpaper is there", |report| {
+            locked.desk.advance(ms(0));
+            report.wallpapers > 0
+        });
+        locked.desk.advance(ms(1000));
+        leave(&locked);
+        locked.desk.advance(ms(500));
+        let picture = locked.desk.capture(1);
+        let bands = in_bands(&picture);
+        assert!(bands < 10, "{style}: {bands}% of the sky in bands of at least 32 pixels");
+        locked.desk.advance(ms(17));
+        assert!(picture == locked.desk.capture(1));
+    }
+}
+
 /// Another wallpaper is there from the next frame on, as is black without one.
 #[test]
 fn a_wallpaper_that_changes_on_the_way_is_the_one_behind_the_lock() {

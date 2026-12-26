@@ -37,6 +37,16 @@ impl<'a> Settings<'a> {
         Self { cx, window, model, news, file, _folder: folder }
     }
 
+    /// Asks for a page or a setting, as another start of the app does.
+    fn go_to(&mut self, wanted: &str) {
+        self.window.root().update(self.cx, |view, cx| view.open(wanted, cx));
+        self.cx.run_until_idle();
+    }
+
+    fn marked(&mut self) -> Option<String> {
+        self.window.root().read(self.cx).marked().map(ToOwned::to_owned)
+    }
+
     /// Opens a page, and "Advanced" on it.
     fn page(&mut self, page: Page) {
         let list = self.need("pages");
@@ -133,6 +143,11 @@ impl<'a> Settings<'a> {
 
     fn lock(&self) {
         fs::set_permissions(&self.file, fs::Permissions::from_mode(0o444)).unwrap();
+    }
+
+    /// Lets it be written again.
+    fn unlock(&self) {
+        fs::set_permissions(&self.file, fs::Permissions::from_mode(0o644)).unwrap();
     }
 
     fn write(&mut self, id: &str, value: &str) {
@@ -520,4 +535,65 @@ fn what_was_searched_for_is_there_again_after_a_choice(cx: &mut TestApp) {
     click(app.cx, app.window.id(), "back");
     assert!(app.node("appearance.style").is_none(), "it is no page, but what was found");
     assert!(app.said("appearance.cursor").contains("Other"));
+}
+
+#[nd::test]
+fn every_setting_can_be_asked_for_by_its_key(cx: &mut TestApp) {
+    let mut app = Settings::open(cx, "[apps.\"org.example.Notes\"]\ngame = true\n");
+    for page in PAGES.iter().flat_map(|(_, pages)| *pages) {
+        app.go_to(page.id());
+        assert!(app.text().contains(page.title()) && app.marked().is_none(), "{page:?}");
+    }
+    for record in records().iter().filter(|record| record.about.level != Level::File) {
+        app.go_to(&record.key);
+        let selected =
+            app.need("pages").iter().any(|node| node.selected == Some(true) && node.name == record.about.page.title());
+        assert!(selected, "{} is on another page", record.key);
+        if record.key.contains('*') {
+            assert_eq!(app.marked(), None, "{} has no row without an app", record.key);
+        } else {
+            assert_eq!(app.marked().as_deref(), Some(&*record.key));
+            app.need(&format!("{}-row", record.key));
+        }
+    }
+    let key = "apps.\"org.example.Notes\".game";
+    app.go_to(key);
+    app.need(&format!("{key}-row"));
+    app.go_to("no.such.setting");
+    assert_eq!(app.marked().as_deref(), Some(key), "it stays where it is");
+}
+
+#[nd::test]
+fn a_font_that_is_gone_stays_in_the_list_and_none_is_taken_while_the_file_is_broken(cx: &mut TestApp) {
+    let mut app = Settings::open(cx, "[fonts]\ninterface = \"Gone Sans 12\"\n");
+    app.choose("fonts.interface");
+    let gone = app.need("families").iter().find(|node| node.name == "Gone Sans").cloned();
+    assert_eq!(gone.and_then(|node| node.selected), Some(true));
+    app.pick_font("Other Black");
+    assert!(app.need("select-font").enabled);
+    let broken = "[fonts]\ninterface = \n";
+    app.edit(broken);
+    app.wait("it is broken", |app| app.node("broken").is_some());
+    assert!(!app.need("select-font").enabled, "what is looked at stays, and waits");
+    app.edit("[fonts]\n");
+    app.wait("it is right again", |app| app.need("select-font").enabled);
+}
+
+#[nd::test]
+fn what_has_no_common_row_says_what_is_wrong_too(cx: &mut TestApp) {
+    let mut app = Settings::open(cx, "[appearance]\nstyle = \"purple\"\n");
+    assert!(app.text().contains("Line 2 of the file"), "{}", app.text());
+    app.lock();
+    let model = app.model.clone();
+    for key in ["appearance.style", "appearance.accent", "appearance.icons"] {
+        model.update(app.cx, |model, cx| model.set(key, Some("dark".into()), cx));
+        app.wait("there is a way to try again", |app| app.node(&format!("{key}-retry")).is_some());
+    }
+    app.choose("appearance.icons");
+    app.need("appearance.icons-retry");
+    assert!(app.text().contains("Settings are locked."));
+    app.unlock();
+    model.update(app.cx, Model::look);
+    app.cx.run_until_idle();
+    assert!(!app.text().contains("Settings are locked."), "it can be written again");
 }
