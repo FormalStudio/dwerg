@@ -89,6 +89,9 @@ run = load("run", "dev/vm/run")
 lab = run.lab()
 
 
+LOCKED = "busctl --user --timeout=5 call org.gnome.ScreenSaver /org/gnome/ScreenSaver org.gnome.ScreenSaver GetActive 2>&1"
+
+
 class Machine:
     """The guest with the session installed."""
 
@@ -231,11 +234,26 @@ class Machine:
         self.until("GNOME's settings are lent", f"""[ -e {state}/dwerg/gnome-before.toml ] && [ "$({read}/font-name)" = "'Adwaita Sans 14'" ] && [ "$({read}/color-scheme)" = "'prefer-dark'" ]""")
 
     def check_nothing_is_left(self, before):
+        ours = "'dwerg*' 'graphical-session*' 'xdg-desktop-portal*' 'run-*.scope'"
+        units = "systemctl --user list-units --plain --no-legend --state="
+        self.until("its units have ended", f'left=$({units}active,activating,deactivating {ours}) && [ -z "$left" ]')
         after = self.environment()
         assert after == before, f"left behind: {after - before}, gone: {before - after}"
         assert not self.ours(), f"still there: {self.ours()}"
-        units = self.user("systemctl --user list-units --plain --no-legend --state=active,activating,deactivating,failed 'dwerg*' 'graphical-session*'")
-        assert not units, units
+        failed = self.user(f"{units}failed {ours} || echo nobody says")
+        assert not failed, failed
+        names = [line.split()[:3] for line in self.user("busctl --user list --acquired --no-legend").splitlines()]
+        owned = [one for one in names if one[0].startswith(("org.dwerg.", "org.gnome.ScreenSaver", "org.freedesktop.portal.", "org.freedesktop.impl.portal.", "org.a11y."))]
+        assert names and not owned, owned
+
+        # Without GNOME's shell this one can end before the bus knows it, which then waits for it in the next session too.
+        begun = self.guest.root("""journalctl _UID=1000 -b --no-pager -o cat | awk '/Started .*Dwerg.s login/ { seen = 1; n = 0 } /Started dbus-.*org.gnome.ScreenSaver@/ { n++ } END { print seen ? n : "no login" }'""")
+        assert begun.strip() == "0", f"starts of org.gnome.ScreenSaver: {begun}"
+
+    def check_gnome_is_answered(self):
+        """Nothing that Dwerg's session asked for keeps the next one waiting."""
+        said = self.user(LOCKED)
+        assert said == "b false", said
 
 
 def dwerg_starts(m):
@@ -679,8 +697,11 @@ def a_first_login(m):
     assert {**now, "files": None} == {**before, "files": None}, now
     m.user(say["keys.command"])
     leave_gnome()
+    m.until("GNOME's session has ended", "! systemctl --user is-active -q graphical-session.target")
+    own = m.environment()
     log_in("Dwerg")
     from_the_dash()
+    assert m.user(LOCKED) == "b false", m.user(LOCKED)
     in_a_terminal(f"{say['report']} >/tmp/report")
     m.until("there is a report", "grep -q ' frames, ' /tmp/report")
     m.user("pkill -x kgx")
@@ -688,6 +709,8 @@ def a_first_login(m):
     m.until("the terminal is gone", "! pgrep -u lab -x kgx")
     in_a_terminal(say["stop"])
     m.wait_for_login_screen()
+    m.until("its units are gone", "! systemctl --user is-active -q dwerg-leader.service graphical-session.target")
+    m.check_nothing_is_left(own)
     log_in("Dwerg", chooses=False)
     m.guest("key", keys="Ctrl+Alt+F3")
     m.until("there is another terminal", "[ $(cat /sys/class/tty/tty0/active) = tty3 ] && pgrep -t tty3 agetty")
@@ -698,7 +721,10 @@ def a_first_login(m):
         m.until(f"it has taken {begins!r}", begins)
     m.wait_for_login_screen()
     m.until("GDM is in front", "[ $(cat /sys/class/tty/tty0/active) = tty1 ]")
+    m.until("its units are gone", "! systemctl --user is-active -q dwerg-leader.service graphical-session.target")
+    m.check_nothing_is_left(own)
     log_in("GNOME")
+    m.check_gnome_is_answered()
     after = gnome()
     changed = {name for name in after["files"] | before["files"] if after["files"].get(name) != before["files"].get(name)}
     changed = {name for name in changed - its_own if not name.startswith(("./.config/dwerg/", "./.local/state/dwerg/", "./.local/share/org.gnome.TextEditor/"))}

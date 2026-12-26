@@ -177,6 +177,9 @@ impl State {
         if self.idle.all_dark.take().is_some() {
             self.power_new(true);
             self.lid_waits_anew();
+            if self.is_locked() {
+                self.tell_bus(|bus| bus.lit_at_lock());
+            }
         }
         for output in std::mem::take(&mut self.idle.dark) {
             self.power(output, true);

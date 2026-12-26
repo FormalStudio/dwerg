@@ -158,6 +158,8 @@ impl State {
         command.arg0(program);
         if self.lock.ending.is_some() {
             command.env("DWERG_LOCK_PICTURE", "1");
+            // A question about colors would start the portals again, which end with the session just now.
+            command.env("DBUS_SESSION_BUS_ADDRESS", "disabled:");
         } else {
             command.env_remove("DWERG_LOCK_PICTURE");
         }

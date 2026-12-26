@@ -6,12 +6,20 @@ use std::{
     fs,
     path::Path,
     process,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
     time::{Duration, Instant},
 };
 
 use dwerg_comp::{ClockKind, control::Command};
 use dwerg_test::{Desk, DeskOptions, Image, golden, program, root};
 use rustix::process::{Pid, Resource, Rlimit, Signal, kill_process, prlimit, test_kill_process};
+use zbus::{
+    fdo,
+    zvariant::{OwnedValue, Value},
+};
 
 use super::{BLACK, ENTER, ESCAPE, RED, button, key, point, tap};
 use crate::{
@@ -84,8 +92,15 @@ impl Lock {
     }
 
     fn with_clock(shell: &Path, wait: Option<u32>, clock: ClockKind) -> Self {
+        Self::with_settings(shell, wait, clock, "", None)
+    }
+
+    /// With the user's own settings, and with a bus in place of the one that the compositor would give it.
+    fn with_settings(shell: &Path, wait: Option<u32>, clock: ClockKind, settings: &str, bus: Option<&str>) -> Self {
         install();
         let home = tempfile::tempdir().unwrap();
+        fs::create_dir(home.path().join("dwerg")).unwrap();
+        fs::write(home.path().join("dwerg/settings.toml"), settings).unwrap();
         let outputs = vec!["1920x1080".into(), "1280x720".into()];
         let desk = Desk::with(DeskOptions { outputs, clock, shell: Vec::new() });
         // A test that is held up between the two halves of a key would write a letter twice.
@@ -95,6 +110,7 @@ impl Lock {
         let set = ["XDG_CONFIG_HOME", "XDG_DATA_HOME"].map(|name| format!("{name}={}", home.path().display()));
         let mut command = vec!["env".into(), "LANG=en_US.UTF-8".into()];
         command.extend(set);
+        command.extend(bus.map(|bus| format!("DBUS_SESSION_BUS_ADDRESS={bus}")));
         command.extend(wait.map(|wait| format!("DWERG_LOCK_WAIT={wait}")));
         command.extend([shell.display().to_string(), "--lock".into()]);
         desk.control(&Command::LockProgram(command));
@@ -508,4 +524,66 @@ fn the_last_picture_has_a_clock_and_cannot_ask_for_a_password() {
     lock.desk.advance(Duration::from_secs(2));
     assert!(lock.desk.capture(1) == picture);
     assert!(!lock.is_open());
+}
+
+/// A portal whose look is another one than that of the user's settings.
+struct OtherLook(Arc<AtomicBool>);
+
+#[zbus::interface(name = "org.freedesktop.portal.Settings")]
+impl OtherLook {
+    fn read(&self, namespace: &str, key: &str) -> fdo::Result<OwnedValue> {
+        self.read_one(namespace, key)
+    }
+
+    fn read_one(&self, _namespace: &str, key: &str) -> fdo::Result<OwnedValue> {
+        let dark = Value::from(1_u32);
+        let value = (key == "color-scheme").then_some(dark).ok_or_else(|| fdo::Error::Failed("no such key".into()))?;
+        self.0.store(true, Ordering::Release);
+        Ok(value.try_into().unwrap())
+    }
+
+    #[zbus(property, name = "version")]
+    fn version(&self) -> u32 {
+        2
+    }
+}
+
+/// Its look is that of the settings file, so it needs nobody on the bus for it.
+#[test]
+fn the_last_picture_is_the_same_without_a_bus() {
+    use crate::{notices::Bus, windows::shell};
+    use dwerg_protocol::client::dwerg_desktop_v1::End;
+
+    const SETTINGS: &str = "appearance.style = \"light\"\nclock.format = \"12h\"\nfonts.interface = \"Adwaita Mono 11\"\nfonts.scale = 1.5\n";
+    let bus = Bus::start();
+    let asked = Arc::new(AtomicBool::new(false));
+    let portal = zbus::connection::Builder::address(&*bus.address).unwrap();
+    let portal = portal.name("org.freedesktop.portal.Desktop").unwrap();
+    let portal = portal.serve_at("/org/freedesktop/portal/desktop", OtherLook(asked.clone())).unwrap();
+    let _portal = async_io::block_on(portal.build()).unwrap();
+    let picture = |settings: &str, bus: Option<&str>| {
+        let lock = Lock::with_settings(&program("dwerg-shell"), None, ClockKind::Virtual, settings, bus);
+        asked.store(false, Ordering::Release);
+        let mut bar = shell(&lock.desk);
+        bar.shell.as_ref().unwrap().get_desktop(&bar.handle, ()).end_session(End::LogOut);
+        bar.sync();
+        lock.desk.until("only the picture is left", |r| r.holding_session && r.lock != Some(lock.pid));
+        lock.shows();
+        let asks = || bus.is_some() && !asked.load(Ordering::Acquire);
+        lock.desk.until("the portal has said what it has", |_| !asks());
+        // What it said would be drawn by then.
+        std::thread::sleep(Duration::from_millis(300));
+        lock.desk.frame();
+        [lock.desk.capture(1), lock.desk.capture(2)]
+    };
+    let minute = || std::time::UNIX_EPOCH.elapsed().unwrap().as_secs() / 60;
+    let [with, without, plain] = loop {
+        let begin = minute();
+        let all = [picture(SETTINGS, Some(&bus.address)), picture(SETTINGS, None), picture("", None)];
+        if minute() == begin {
+            break all;
+        }
+    };
+    assert!(with == without);
+    assert!(plain != without, "the settings are not in it");
 }
