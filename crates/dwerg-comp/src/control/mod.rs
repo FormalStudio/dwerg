@@ -121,6 +121,8 @@ pub enum Command {
     AskLock,
     /// Hear that the machine is about to sleep, or that it is awake.
     Sleeps(bool),
+    /// Hear that logind lets nobody end the session.
+    EndRefused,
     /// Close or open the lid.
     Lid(bool),
     /// The session begins with the lid closed or open.
@@ -493,6 +495,8 @@ pub struct Report {
     pub holding_session: bool,
     /// Whether the machine is about to sleep, or sleeps.
     pub asleep: bool,
+    /// When the machine was asked to sleep last, in milliseconds.
+    pub fell_asleep: u128,
     /// Whether logind has the machine sleep when the lid is closed, and not the compositor.
     pub lid_is_loginds: bool,
     /// Where the pointer is on the desktop.
@@ -820,6 +824,7 @@ impl State {
             Command::Rest { fingers, lifted: false } => self.hands_did(HandEvent::HoldBegun(fingers)),
             Command::ShowPointer => self.show_cursor(true),
             Command::AskLock => self.lock(),
+            Command::EndRefused => self.end_refused(),
             Command::Lid(closed) => self.lid_moved(closed),
             Command::LidBegan(closed) => self.lid_began(closed),
             Command::Sleeps(true) => self.goes_to_sleep(0),
@@ -1033,6 +1038,7 @@ impl State {
             locked: (self.is_locked(), self.shows_lock()),
             holding_session: self.holding_session(),
             asleep: self.sleep.is_some(),
+            fell_asleep: self.fell_asleep(),
             lid_is_loginds: self.lid_is_loginds(),
             pointer: (self.pointer().x, self.pointer().y),
             outputs: self.outputs.ids().into_iter().filter_map(output).collect(),
