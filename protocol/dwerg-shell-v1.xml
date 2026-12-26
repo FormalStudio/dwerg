@@ -922,6 +922,14 @@
       <arg name="seconds" type="uint" summary="that are left, 0 for not at all, 4294967295 for no end"/>
     </event>
 
+    <event name="locked">
+      <description summary="whether the session is locked">
+        Sent with the model, and when it changes, without a done. Until it ends nobody sees what the shell shows, and
+        what somebody types is for the lock. The rest of the model stays as it is meanwhile, the focus too.
+      </description>
+      <arg name="on" type="uint" summary="0 or 1"/>
+    </event>
+
     <request name="answer">
       <description summary="what the user said to a question">
         Ignored for a serial that is not open, since the answer can cross question_gone. The compositor keeps it.

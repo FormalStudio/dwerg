@@ -47,6 +47,7 @@ impl State {
         }
         self.send_layouts(to);
         to.awake(self.awake_for());
+        to.locked(self.is_locked().into());
         to.done();
         self.send_question(to);
     }
@@ -169,6 +170,10 @@ impl State {
 
     pub(crate) fn tell_awake(&self) {
         self.shell.desktops.iter().for_each(|to| to.awake(self.awake_for()));
+    }
+
+    pub(crate) fn tell_locked(&self) {
+        self.shell_desktops().for_each(|to| to.locked(self.is_locked().into()));
     }
 
     pub(super) fn tell_overview(&self) {

@@ -149,6 +149,8 @@ pub struct Desktop {
     pub moving: bool,
     /// The question that waits for an answer.
     pub question: Option<Question>,
+    /// Whether the session is locked, and nobody sees what the shell shows.
+    pub locked: bool,
     /// Whether the user is asked for a password, and nothing else may ask then.
     proves: bool,
     /// Whether all of it has come once.
@@ -350,6 +352,9 @@ impl Desktop {
             }
             DesktopEvent::QuestionGone { serial } => {
                 return self.question.take_if(|open| open.serial == serial).is_some();
+            }
+            DesktopEvent::Locked { on } => {
+                return std::mem::replace(&mut self.locked, on == 1) != self.locked;
             }
             DesktopEvent::Done => {
                 self.whole = true;
