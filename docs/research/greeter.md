@@ -1,0 +1,98 @@
+# The greeter (3A): plan
+
+Read for this: greetd at `9cba565` (0.10.3 and 29 commits), logind and `pam_systemd` of systemd's main, the kernel's
+`vt_ioctl.c`, `drm_file.c` and `drm_framebuffer.c` of main and `drm_fb_helper.c` of 6.18. Nothing has been run yet.
+
+## The problem that shapes it
+
+greetd starts the session only after the greeter's process has ended, on the same terminal, so the two never overlap. In
+between the picture is lost in three ways:
+
+1. When a compositor's session ends, logind sets its terminal to text (`session_restore_vt`), and greetd does so again before each
+   session (`KD_TEXT` in `worker.rs`). On the terminal that is seen, the kernel then draws its console over everything, also when
+   another program is DRM master (`drm_fb_helper_set_par`, `FB_ACTIVATE_KD_TEXT`).
+2. A framebuffer goes with the file it was made on, and the display with it.
+3. When the last file of a card is closed, the kernel restores its console (`drm_lastclose`).
+
+So "the last frame stays" needs a third party that lives through the change. GDM has it, since its greeter stays on another terminal.
+
+## Parts
+
+| Part | Runs as | What it does |
+| --- | --- | --- |
+| greetd | root | PAM and the start of both sessions. Its own package, unchanged. `vt = "none"`, so it touches no terminal |
+| `dwerg-session greet` | `dwerg-greeter` | what greetd starts. Starts the compositor, starts it again when it dies, ends once a login is accepted |
+| `dwerg --greeter` | `dwerg-greeter` | the compositor without X11, portal, apps, control socket, settings file or plugins. One client: the greeter |
+| `dwerg-shell --greeter` | `dwerg-greeter` | the look of `--lock`, with a choice of user and session |
+| `dwerg-shell --login` | `dwerg-greeter` | the only one that speaks to greetd's socket. Not dumpable, as 2K's PAM processes. One for each try |
+| `dwerg-curtain` (new, small) | a user of its own with `CAP_SYS_TTY_CONFIG` | holds the last picture and a terminal in graphics mode, changes the terminal, keeps what the sessions leave for the greeter |
+
+**The curtain.** Greeter on terminal 7, session on 8, the curtain on 9 (logind starts a getty on the first 6 only). Who leaves
+sends it a copy of its DRM file with its last frame on the display. The curtain changes to its own terminal, where nothing is drawn. The one
+who leaves ends, unseen. The next one takes its own terminal, which is in graphics mode by then, asks to be shown, and the curtain lets go of
+the file once the first frame was seen. It holds one file for 10 s at most, draws nothing and never reads the picture. Without
+it everything works with a black moment, so its crash costs only that.
+
+**The number of the terminal** comes from `XDG_VTNR`, which `pam_systemd` reads from PAM's environment: for the greeter from its
+PAM service, for the session from the greeter through greetd's `start_session`.
+
+## Who trusts whom
+
+* **The greeter's user is the boundary.** Its processes can reach greetd's socket, so nothing inside it protects a password from
+  the rest of it. What keeps it small is that no program and no file of a user's is loaded there.
+* **Services:** `dwerg-login` for the user (the distribution's `system-local-login`, and the keyring as `gdm-password` has it) and
+  `dwerg-greeter` for the greeter, which has no password. Wrong tries count as at any login of the system, `pam_faillock` included.
+* **What the greeter knows of a user** is written by the session and sent to the curtain, which takes the uid from the socket and
+  not from the message, and keeps it in `/var/lib/dwerg/greeter/<uid>`: name, picture (256 x 256), theme, clock, and the wallpaper
+  as large as each display, 3 at most. Pictures are bare pixels with a fixed head, so the greeter decodes no file format and only compares a
+  length. A record that is too large, damaged or of another version is as if there were none.
+* **It leaves the user's home,** and others can see the wallpaper on the login screen. A setting turns that off, and the greeter then has
+  the default wallpaper. This is for the user to know on an encrypted home.
+* **The hand-over** is a record with a version: per display its connector, mode, scale and turn, the number of the
+  wallpaper with its crop, blur, shade and scale, the theme, the place and format of the clock, and the time. Numbers and enumerations
+  only, 16 KiB at most, given to the uid it is for and only once. No picture, no text that was typed.
+* **The held file** has the last frame, which is wallpaper and clock. The compositor sends it only after such a frame was seen, and
+  otherwise not at all, so a crash with windows on the display never leaves them there.
+
+## When something ends
+
+| What | What follows |
+| --- | --- |
+| the greeter's shell or `--login` | the compositor starts it again, as the lock. A try that was under way is cancelled |
+| the greeter's compositor | `dwerg-session greet` starts it again, 3 per minute free and then once a second |
+| `dwerg-session greet` or greetd | greetd ends with it, and systemd starts greetd after 1 s |
+| greetd 5 times in 30 s | systemd gives up on it. A drop-in with `OnFailure=gdm.service` then starts GDM |
+| the session before its first frame | its end starts the greeter, which says that the desktop did not start and offers the other sessions |
+| the curtain | black in place of the picture. systemd starts it again |
+
+A session begins by one way only, greetd's `start_session` after PAM's yes. No end of a process is one. GDM stays installed, and
+`systemctl enable --force gdm` is the way back.
+
+**A limit of greetd:** it holds one lock while it waits for a PAM module (`get_question`), so a module that hangs also blocks
+`cancel_session` and the end of the greeter. No fingerprint in this service for that reason, and a VM test with a module that hangs decides
+whether greetd needs a fix, which would go upstream.
+
+## What I need
+
+* **From 2E:** the package `greetd` as optional, both PAM services, the two users (`sysusers.d`), the curtain's unit, the drop-in, and
+  a yes to these in `packaging/`. In `leader.rs`: the record is read before the compositor starts, and at a logout the
+  compositor stays until the curtain has its file. `docs/LAB.md`: an image with `greetd` and a second user.
+* **From 2U:** one function that draws the picture at rest from the record, used by greeter, session and logout, and the three moments
+  that end on it: prompt accepted, logout, and after boot. B's motion starts from it.
+* **From Codex, to draw:** the choice of a user and of a session, which the lock does not have, the message after a desktop that did
+  not start, and the greeter without any known user.
+
+## Steps
+
+1. **The curtain alone,** in the VM: two bare compositors after each other under greetd with `vt = "none"`. The CRC of each vkms frame says
+   whether anything but the one picture was scanned out. If this fails, the plan changes before anything else is built.
+2. The greeter with one user: right and wrong password, a password that has expired, the crash of each part.
+3. Records of users, several users, the choice of a session.
+4. The hand-over both ways with 2U's motion.
+
+**Tests** (`dev/vm/session` beside GDM's): login with a right and a wrong password; a second user, whose session gets nothing of the first
+one's; each part killed before, during and after the password, each ending at a prompt; greetd killed 5 times, ending at GDM; a hanging
+module; damaged, foreign and too large records; the greeter's user reads nothing in a home; the frame log of login and logout without
+a frame that is neither picture; and Dwerg to GNOME and back through the greeter.
+
+**Not proven by the VM:** that a real driver keeps the picture (NVIDIA above all). `dwerg-session report` will say it for each machine.
