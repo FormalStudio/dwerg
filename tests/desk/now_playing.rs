@@ -506,7 +506,7 @@ fn the_item_is_never_behind_the_notch() {
     stage.rest(|_| ink(375, 520) == before);
 }
 
-/// The owner's panel.
+/// The panel of a 14-inch laptop with a notch.
 const NOTCHED: &str = "3024x1964*2+notch=368x63";
 const BLACK: [u8; 4] = [0, 0, 0, 255];
 

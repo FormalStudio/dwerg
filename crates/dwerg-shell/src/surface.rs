@@ -46,6 +46,8 @@ use wayland_protocols::xdg::{
     shell::client::xdg_popup::XdgPopup,
 };
 
+use crate::parts::{self, Part};
+
 pub use dwerg_protocol::client::{
     dwerg_desktop_v1::Event as DesktopEvent,
     dwerg_drag_v1::Event as DragEvent,
@@ -150,6 +152,13 @@ impl Surface {
             known.skips = skips;
         }
         self.role.set_size(0, whole(size(px(0.), height)).1);
+        self.surface.commit();
+        wayland_flush(&self.role);
+    }
+
+    /// Has it shown in these pieces from now on, without a frame of GPUI.
+    pub fn show_parts(&self, parts: &[Part]) {
+        parts::set(&self.role, parts);
         self.surface.commit();
         wayland_flush(&self.role);
     }
