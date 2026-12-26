@@ -9,7 +9,7 @@ use dwerg_anim::{Curve, Motion, Spring, Style, Time};
 use dwerg_layout::{OutputId, Point, Rect};
 use dwerg_scene::{Content, ContentId, Frame, Node, NodeId, ProgressId, Transform, Value};
 
-use crate::{State, TimerId, desktop::Layer, output::Reserver, shell::rests_at};
+use crate::{State, TimerId, desktop::Layer, shell::rests_at};
 
 /// The wallpaper at the lock: how much larger and darker it is. Without one there is black.
 const NEAR: f64 = 1.32;
@@ -119,6 +119,11 @@ impl State {
     /// Whether any does.
     pub(crate) fn is_leaving(&self) -> bool {
         self.lock.passage.as_ref().is_some_and(|passage| !passage.comes)
+    }
+
+    /// Whether the desktop is on its way, out or in.
+    pub(crate) fn is_passing(&self) -> bool {
+        self.lock.passage.is_some()
     }
 
     /// Whether anybody could see it.
@@ -231,12 +236,6 @@ impl State {
         }
     }
 
-    /// The bar and its items go through the edge reserved by the panel alone.
-    fn panel_shift(&self, output: OutputId) -> f64 {
-        let panel = self.outputs.reserved(output, Reserver::Panel);
-        panel.bottom - panel.top
-    }
-
     /// Puts everything on the outputs where it is at the lock, or on the desktop, with the numbers that it follows.
     fn set_off(&mut self, comes: bool) -> Vec<Screen> {
         let at = Motion::at(if comes { 0. } else { 1. });
@@ -267,7 +266,7 @@ impl State {
                 screens.push(screen);
                 continue;
             }
-            let shift = self.panel_shift(output);
+            let shift = self.bar_away(output);
             let panel = self.desktop.layer(output, Layer::Panel);
             if let Some(panel) = panel.and_then(|panel| self.scene.node_mut(panel)) {
                 panel.transform.y = along(bar, shift, 0.);
@@ -312,7 +311,7 @@ impl State {
     pub(crate) fn panel_changed(&mut self, output: OutputId) {
         let screens = self.lock.passage.iter().flat_map(|passage| &passage.screens);
         let Some(screen) = screens.into_iter().find(|s| s.output == output && s.over.is_none()) else { return };
-        let shift = self.panel_shift(output);
+        let shift = self.bar_away(output);
         for id in self.panel_ink(output) {
             if let Some(node) = self.scene.node_mut(id) {
                 node.transform.y = along(screen.ink, shift, 0.);

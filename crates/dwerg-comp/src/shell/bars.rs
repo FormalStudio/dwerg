@@ -3,6 +3,7 @@
 
 use std::{collections::BTreeSet, time::Duration};
 
+use dwerg_anim::Motion;
 use dwerg_layout::{Insets, OutputId};
 use dwerg_protocol::server::{
     dwerg_shell_v1::Role,
@@ -92,7 +93,34 @@ impl State {
     }
 
     fn bars_wanted(&self) -> BTreeSet<OutputId> {
-        self.outputs.with_coming().into_iter().filter(|output| self.bar_belongs(*output)).collect()
+        let is_there = |output: &OutputId| self.bar_belongs(*output) && self.bar_is_there(*output);
+        self.outputs.with_coming().into_iter().filter(is_there).collect()
+    }
+
+    /// Whether something hangs from the bar of a display, or it has the keyboard.
+    pub(crate) fn bar_is_used(&self, output: OutputId) -> bool {
+        let is_open = |s: &RoleSurface| s.role == Role::Popup && (s.open || s.opening.is_some());
+        let hangs = |s: &RoleSurface| is_open(s) && s.placement == Placement::Anchor && !s.anchors.is_empty();
+        self.shell.surfaces.iter().any(|s| s.on == output && (hangs(s) || is_bar(s) && s.keyboard))
+    }
+
+    /// The bar is at another edge now, or hides in another way.
+    pub(crate) fn bar_changed(&mut self) {
+        for i in 0..self.shell.surfaces.len() {
+            let s = &self.shell.surfaces[i];
+            if s.role == Role::Panel && s.node.is_some() {
+                let on = s.on;
+                self.configure(i);
+                self.place_again(i);
+                self.reserve_bar(on);
+            }
+        }
+        if !self.bar_hides() {
+            // One that went is still where it slid to.
+            self.outputs.ids().into_iter().for_each(|output| self.put_bar(output, Motion::at(0.)));
+        }
+        // What is not in the bar keeps clear of it as well.
+        (0..self.shell.surfaces.len()).for_each(|i| self.place_again(i));
     }
 
     /// Has the shell draw the bars of these displays and no other. While one is waited for, any other display can
@@ -140,7 +168,12 @@ impl State {
                 node.visible = self.shell.bars.on.contains(&ghost.on);
             }
         }
-        changed.into_iter().for_each(|output| self.reserve_bar(output));
+        for output in changed {
+            self.reserve_bar(output);
+            if self.has_bar(output) {
+                self.bar_comes(output);
+            }
+        }
         self.refresh_focus();
         self.refresh_pointer();
         self.redraw_all();
@@ -150,7 +183,7 @@ impl State {
     pub(super) fn reserve_bar(&mut self, on: OutputId) {
         let panel = self.shell.surfaces.iter().position(|s| s.role == Role::Panel && s.on == on && s.node.is_some());
         let height = match panel {
-            _ if !self.has_bar(on) => 0.,
+            _ if !self.has_bar(on) && !(self.bar_hides() && self.bar_belongs(on)) => 0.,
             Some(i) => {
                 let size = surface_size(&self.shell.surfaces[i].surface).unwrap_or_default();
                 self.frame_part(i).map_or(size.height, |frame| frame.first().height)
@@ -161,16 +194,18 @@ impl State {
                 node.rect.at_rest().height
             }
         };
-        self.reserve(on, Reserver::Panel, Insets { top: height, ..Insets::default() });
+        let bar = self.bar_insets(height);
+        self.cover_with_bar(on, bar);
+        self.reserve(on, Reserver::Panel, if self.bar_hides() { Insets::default() } else { bar });
     }
 
     /// Where a popup of the bar opens that was asked for on this output.
     pub(super) fn output_with_bar(&self, i: usize, output: OutputId) -> OutputId {
         let s = &self.shell.surfaces[i];
         let hangs = s.role == Role::Popup && s.placement == Placement::Anchor && !s.anchors.is_empty();
-        if !hangs || self.has_bar(output) {
+        if !hangs || self.bar_belongs(output) {
             return output;
         }
-        self.desktop.layout().primary_output().filter(|primary| self.has_bar(*primary)).unwrap_or(output)
+        self.desktop.layout().primary_output().filter(|primary| self.bar_belongs(*primary)).unwrap_or(output)
     }
 }

@@ -560,7 +560,7 @@ impl DesktopState {
         };
         let ids: Vec<_> = self.layout.workspaces(output).map(|workspace| workspace.id).collect();
         let before: Vec<_> = screen.spaces.iter().map(|space| space.id).collect();
-        let shape = (on.rect, on.work_area());
+        let shape = (on.rect, on.beside_bar());
         // Displays that come and go exchange their workspaces, which is no switch from one to the next.
         let exchanged = self.jumps && screen.front != Some(active);
         let new = exchanged || screen.shape.is_none_or(|shape| shape.0.size() != on.rect.size());
@@ -854,7 +854,7 @@ impl DesktopState {
         }
     }
 
-    /// The wallpaper of a workspace, which shows as much of itself as the work area has.
+    /// The wallpaper of a workspace, which shows as much of itself as the overview has room for.
     fn lay_back(&self, scene: &mut Scene, space: &Space, (output, area): (Rect, Rect), plans: &[Plan]) {
         let whole = Rect::new(0., 0., output.width, output.height);
         let shown = |view: usize| {

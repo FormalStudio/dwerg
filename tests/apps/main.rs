@@ -9,6 +9,7 @@
 mod compose;
 mod emoji;
 mod look;
+mod share;
 mod x11;
 
 use std::{
