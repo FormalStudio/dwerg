@@ -294,10 +294,13 @@ fn each_commit_of_a_field_is_answered_and_the_answer_leaves_what_is_being_compos
     input.commit();
     app.sync();
     assert_eq!(app.told(&input), ["Done { serial: 2 }"]);
+    app.forget();
     assert_eq!(desk.report().caret, Some([110., 120., 1., 16.]));
 
     desk.control(&Command::Compose { done: None, open: Some("ni".into()) });
     let composed = r#"PreeditString { text: Some("ni"), cursor_begin: 2, cursor_end: 2 }"#;
+    app.sync();
+    assert_eq!(app.told(&input), [composed, "Done { serial: 2 }"]);
     app.forget();
     input.commit();
     app.sync();
