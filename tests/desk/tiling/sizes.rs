@@ -218,7 +218,7 @@ fn a_tile_that_floats_goes_to_its_own_place_and_turns_on_the_way() {
 #[test]
 fn a_tile_that_goes_to_a_display_without_tiles_is_at_its_place_there_at_once() {
     let mut tiles = Tiles::new(&["1280x800@60", "1280x800@60"], "dwindle", 1);
-    let toml = "[tiling]\nlayout = \"dwindle\"\n[[display]]\nconnector = \"HEADLESS-2\"\nlayout = \"free\"";
+    let toml = "windows.round-corners = false\n[tiling]\nlayout = \"dwindle\"\n[[display]]\nconnector = \"HEADLESS-2\"\nlayout = \"free\"";
     tiles.desk.control(&Command::Settings { toml: toml.into() });
     tiles.open();
     tiles.rest();
@@ -234,7 +234,8 @@ fn a_tile_that_goes_to_a_display_without_tiles_is_at_its_place_there_at_once() {
 
 #[test]
 fn a_tile_that_never_answers_stays_stretched_for_as_long_as_its_border_is_held() {
-    let mut tiles = Tiles::new(&["1280x800@60"], "dwindle", 2);
+    let toml = "tiling.layout = \"dwindle\"\nwindows.round-corners = false";
+    let mut tiles = Tiles::with(&["1280x800@60"], toml, 2);
     tiles.answer();
     tiles.rest();
     pointer(&tiles.desk, 638., 400.);

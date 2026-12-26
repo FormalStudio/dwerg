@@ -14,6 +14,8 @@ use x11rb::{
     wrapper::ConnectionExt as _,
 };
 
+use crate::windows::plain;
+
 /// Left, top, width and height.
 pub type Place = (i16, i16, u16, u16);
 
@@ -28,8 +30,9 @@ pub fn display(desk: &Desk) -> String {
     desk.report().x11.expect("there is no X11 display")
 }
 
-/// Connects, which starts Xwayland for the first one.
+/// Connects, which starts Xwayland for the first one. Its windows are seen without what the desktop puts around them.
 pub fn x11_app(desk: &Desk) -> X11App {
+    plain(desk);
     let (connection, screen) = RustConnection::connect(Some(&display(desk))).unwrap();
     let screen = &connection.setup().roots[screen];
     let (root, visual) = (screen.root, screen.root_visual);

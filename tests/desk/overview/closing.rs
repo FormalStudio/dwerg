@@ -73,8 +73,9 @@ fn the_overview_turns_round_a_switch_follows_and_the_shell_comes_back() {
     };
     let _windows = [
         window("red", (60., 80.), (520, 360), RED),
-        window("green", (420., 200.), (440, 320), GREEN),
         window("blue", (1060., 90.), (400, 300), BLUE),
+        // The one in use is on the output that the switch is on, or it would be another one after that.
+        window("green", (420., 200.), (440, 320), GREEN),
     ];
     point(desk, 10., 590.);
     let desktop = pictures(&stage);

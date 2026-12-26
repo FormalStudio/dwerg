@@ -417,7 +417,7 @@ impl State {
     }
 
     /// Keeps the clients' buffers in a picture until the GPU has read them. The display can be done with them before.
-    fn keep_read(&mut self, device: DeviceId, picture: &Frame) {
+    pub(crate) fn keep_read(&mut self, device: DeviceId, picture: &Frame) {
         let Some(renderer) = self.backend.renderer(device) else { return };
         let buffers = picture.quads.iter().filter_map(|quad| match quad.paint {
             Paint::Picture { id, .. } => renderer.picture(id)?.buffer.clone(),
@@ -680,7 +680,7 @@ impl State {
 }
 
 /// Goes on when the GPU has come so far, without waiting for it. At once on one that cannot tell.
-fn when_reached<D>(
+pub(crate) fn when_reached<D>(
     handle: &LoopHandle<'static, D>,
     state: &mut D,
     point: &SyncPoint,

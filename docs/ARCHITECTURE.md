@@ -394,16 +394,18 @@ Chromium with its own title bar (Helium) is plain square and looks out of place 
    app's own shadow. The middle of each edge is read too, for the shadow below.
 
 **A pixel in the app's blur region counts as the window's,** opaque or not (`ext-background-effect-v1`, its region as committed, also while the effect is off). Without that, a see-through sidebar has edges that look like a shadow. It holds for
-the pixels of a surface with that region and inside the window geometry, so a region laid carelessly over an app's own shadow gives nothing: a surface larger than its geometry never gets a shadow from us. An app that rounds itself and leaves the notch out of
+a region that is all inside the window geometry, so one laid carelessly over an app's own shadow gives nothing: a surface larger than its geometry never gets a shadow from us. An app that rounds itself and leaves the notch out of
 its region, as it must for a clean blur anywhere, is read as before. One that forgets the notch has a corner of blur there on every compositor, and ours clips it.
 
 | | |
 | --- | --- |
-| A square corner | clipped to the radius of GNOME's own windows |
+| A square corner | clipped to the radius of GNOME's own windows: the inner pixel is a quarter covered or more, and the outer one at least three quarters of that |
 | A corner the app rounds or cuts | left alone. A GTK 3 window, round at the top and square at the bottom, comes out right |
-| What is clipped | the window geometry with the whole surface tree, so also the subsurface with Chromium's video. The clip is part of the shader that draws the window, so it costs no pass |
-| Shadow and hairline | given to a window whose edges are opaque and whose geometry is its whole surface. The geometry alone does not tell it: an X11 app with a shadow of its own says so only through `_GTK_FRAME_EXTENTS`, which few set. Without it the middle of the edge is transparent, and that settles it |
-| Never | fullscreen, maximised, a corner at an edge or a neighbour because of tiling (with a gap between tiles there is none), popups and menus, windows under 100 px, a window taken for [a game](#games), and X11 windows that are override-redirect or of the type notification, tooltip, menu, DND, splash or dock |
+| A corner with nothing in it | the window has a shape of its own, and gets no shadow and no hairline |
+| What is clipped | the window geometry with the whole surface tree, so also the subsurface with Chromium's video. The clip is part of the shader that draws the window, so it costs no pass. Of an app with its own shadow only the notch goes, since the shadow lies outside the geometry, and ours shows in the notch, or there would be a light speck |
+| Shadow and hairline | the hairline only where all four corners are ours; an app that rounds itself has its own. Both are given to a window whose edges are opaque and whose geometry is its whole surface. The geometry alone does not tell it: an X11 app with a shadow of its own says so only through `_GTK_FRAME_EXTENTS`, which few set. Without it the middle of the edge is transparent, and that settles it |
+| Tiled | a window with a side at an edge or a neighbour because of tiling (with a gap between tiles there is none) has four square corners, no shadow and one line around it, as GNOME's own have |
+| Never | fullscreen, maximised, popups and menus, windows under 100 px, a window taken for [a game](#games), and X11 windows that are override-redirect or of the type notification, tooltip, menu, DND, splash or dock |
 | Direct scanout | not touched: it is for fullscreen windows |
 | Sharing one window | sends the app's picture, unclipped |
 
@@ -412,7 +414,7 @@ its own pixels, and it is only on the sides that can move: none for a window wit
 
 **Reading does not wait.** An shm buffer is read in memory. For a dmabuf the pixels are drawn into a 12x1 texture and copied out, and the result is
 fetched once its fence has been reached; Smithay's `map_texture` alone would stall. One reading covers a combination of state, format, geometry
-insets and frame mode, and is kept for the window. It is made again when that changes and when a resize **ends**, not on each new size, which would
+insets and frame mode, and is kept for the window. The state is the one that the app had been told when it drew, not the one it is asked for. It is made again when that changes and when a resize **ends**, not on each new size, which would
 be a reading per frame while a window is dragged. At rest there is none.
 
 **No visible change of shape.** The opening motion starts at opacity 0 (`docs/research/gnome/windows.md`), so an answer one frame late is not seen.

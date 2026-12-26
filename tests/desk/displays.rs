@@ -20,7 +20,7 @@ use wayland_protocols::wp::pointer_constraints::zv1::client::zwp_pointer_constra
 use crate::windows::{
     app,
     client::{App, Window},
-    shell, window_at,
+    plain, shell, window_at,
 };
 
 const BLUE: u32 = 0xff35_84e4;
@@ -38,6 +38,7 @@ fn ms(milliseconds: u64) -> Duration {
 /// Two displays, and an app with a window on the second one, which has the focus. The pointer is on the first.
 fn two() -> (Desk, App, Window) {
     let desk = Desk::start(&["1280x800", "1280x800"]);
+    plain(&desk);
     let mut app = app(&desk);
     let window = window_at(&desk, &mut app, "app", (100., 300.), (300, 200), BLUE);
     // By hand, so that it belongs to that display.
