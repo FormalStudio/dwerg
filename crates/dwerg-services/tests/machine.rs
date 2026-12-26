@@ -138,12 +138,12 @@ fn a_network_is_joined_with_its_password_and_left() {
         assert_eq!(machine.run(Ask::Join(harbour.clone(), None)).await, Err(Failure::Password));
         assert_eq!(fake.asked(), Vec::<String>::new());
         fake.joins(Joins::Fails(NO_SECRETS));
-        let wrong = Ask::Join(harbour.clone(), Some("not the word".into()));
+        let wrong = Ask::Join(harbour.clone(), Some("not the word".to_owned().into()));
         assert_eq!(machine.run(wrong).await, Err(Failure::WrongPassword));
         assert_eq!(fake.next(), "join Harbour not the word");
         follows.is("Harbour", ConnectionState::Disconnected).await;
         fake.joins(Joins::Works);
-        assert_eq!(machine.run(Ask::Join(harbour, Some("lighthouse".into()))).await, Ok(None));
+        assert_eq!(machine.run(Ask::Join(harbour, Some("lighthouse".to_owned().into()))).await, Ok(None));
         assert_eq!(fake.next(), "join Harbour lighthouse");
         follows.is("Harbour", ConnectionState::Connected).await;
         let harbour = follows.network("Harbour").await;
@@ -349,7 +349,7 @@ fn a_log_says_nothing_of_where_somebody_is() {
     follow(&fake, async |machine, follows| {
         let harbour = follows.network("Harbour").await;
         fake.joins(Joins::Fails(NO_ADDRESS));
-        let ask = Ask::Join(harbour.clone(), Some("lighthouse".into()));
+        let ask = Ask::Join(harbour.clone(), Some("lighthouse".to_owned().into()));
         assert_eq!(machine.run(ask).await, Err(Failure::Other));
         let known = follows.until(|known| !known.bluetooth.devices.is_empty()).await;
         let device = known.bluetooth.devices[0].clone();

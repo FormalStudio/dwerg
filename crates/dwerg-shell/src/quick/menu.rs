@@ -1,6 +1,9 @@
 //! What each menu of the quick settings offers.
 
-use std::hash::{DefaultHasher, Hash, Hasher};
+use std::{
+    cmp::Reverse,
+    hash::{DefaultHasher, Hash, Hasher},
+};
 
 use dwerg_services::{
     audio::{Choice, Playing, Way},
@@ -18,7 +21,7 @@ use nd_icons::Icon;
 
 use super::{
     layout::Level,
-    tiles::{What, profile_icon, signal_icon},
+    tiles::{What, profile_icon, signal_icon, signal_step},
 };
 use crate::words;
 
@@ -211,11 +214,12 @@ fn of_connection(state: ConnectionState) -> Mark {
     }
 }
 
-/// The wireless networks in reach: the one in use, those that are known, and the strongest first.
+/// The wireless networks in reach: the one in use, those that are known, and the strongest first. How strong only counts
+/// in the steps of the icon: every scan moves the rest a little, and a row has to stay under the pointer.
 pub fn reachable(network: &Snapshot) -> Vec<&WifiNetwork> {
     let mut all: Vec<_> = network.networks.iter().filter(|one| one.visible && !one.ssid.is_empty()).collect();
-    let strength = |one: &WifiNetwork| one.signal.to_percent().as_percent().round() as i32;
-    all.sort_by_key(|one| (of_connection(one.state) == Mark::None, !one.known, -strength(one), one.ssid.clone()));
+    let strength = |one: &WifiNetwork| Reverse(signal_step(one.signal.to_percent().as_percent()));
+    all.sort_by_key(|one| (of_connection(one.state) == Mark::None, !one.known, strength(one), one.ssid.clone()));
     all
 }
 
@@ -361,7 +365,12 @@ fn power(able: &Able) -> Vec<Line> {
 
 #[cfg(test)]
 mod tests {
-    use dwerg_services::machine::{Told, power::ProfilesState, session::Blocker};
+    use dwerg_services::machine::{
+        Told,
+        network::{Link, Security, SignalStrength},
+        power::ProfilesState,
+        session::Blocker,
+    };
 
     use super::*;
 
@@ -394,6 +403,40 @@ mod tests {
         let held = "\"Files: copies a folder\"";
         let ends = ["Restart\u{2026}", "Power Off\u{2026}", "-", "Log Out\u{2026}"];
         assert_eq!(of(all), [&["Suspend", held], &ends[..]].concat());
+    }
+
+    /// A scan every few seconds measures a little more or less, and nobody may join another network for that.
+    #[test]
+    fn networks_only_change_places_with_their_icon() {
+        let one = |name: &str, percent, known, state| WifiNetwork {
+            device: Default::default(),
+            ssid: name.into(),
+            signal: SignalStrength::from_percent(percent),
+            security: Security::Wpa2Psk,
+            known,
+            hidden: false,
+            visible: true,
+            state,
+            bssid: String::new(),
+            frequency: None,
+            max_bitrate: None,
+            link: Link::default(),
+        };
+        let names = |ferry, harbour| {
+            let networks = vec![
+                one("Pier", 90, false, ConnectionState::Disconnected),
+                one("Harbour", harbour, false, ConnectionState::Disconnected),
+                one("Ferry", ferry, false, ConnectionState::Disconnected),
+                one("Home", 10, true, ConnectionState::Disconnected),
+                one("Boat", 30, true, ConnectionState::Connected),
+            ];
+            let all = Snapshot { wifi_enabled: true, devices: Vec::new(), networks };
+            reachable(&all).into_iter().map(|one| one.ssid.clone()).collect::<Vec<_>>()
+        };
+        let by_name = ["Boat", "Home", "Pier", "Ferry", "Harbour"];
+        assert_eq!(names(61, 64), by_name);
+        assert_eq!(names(64, 61), by_name);
+        assert_eq!(names(49, 50), ["Boat", "Home", "Pier", "Harbour", "Ferry"]);
     }
 
     #[test]

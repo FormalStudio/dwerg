@@ -158,7 +158,7 @@ dwerg-shell = [
 ]
 dwerg-services = [
   "async-channel", "async-io", "blocking", "chrono", "futures-lite", "image", "openh264", "pipewire", "re_mp4", "rustix",
-  "zbus", "tracing", "thiserror", "serde", "serde_json", "sha1_smol", "ureq", "url",
+  "zbus", "tracing", "thiserror", "serde", "serde_json", "sha1_smol", "ureq", "url", "zeroize",
   "fs-audio", "fs-bluez", "fs-dbus", "fs-kopuz", "fs-media", "fs-menu", "fs-mpris", "fs-network", "fs-notifd",
   "fs-system", "fs-tray", "fs-upower",
 ]

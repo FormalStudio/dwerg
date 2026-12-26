@@ -193,16 +193,21 @@ fn tunnel_icon(state: ConnectionState) -> Glyph {
     Glyph::symbolic(Icon::Lock, name)
 }
 
-/// The icon of a wireless network by how well it is received, in GNOME's steps.
+/// How well a wireless network is received, in GNOME's steps from 0 to 4.
+pub(super) fn signal_step(percent: f64) -> usize {
+    [20., 40., 50., 80.].into_iter().filter(|from| percent >= *from).count()
+}
+
+/// The icon of that.
 pub(crate) fn signal_icon(percent: f64) -> Glyph {
-    let name = match percent {
-        ..20. => "network-wireless-signal-none-symbolic",
-        20.0..40. => "network-wireless-signal-weak-symbolic",
-        40.0..50. => "network-wireless-signal-ok-symbolic",
-        50.0..80. => "network-wireless-signal-good-symbolic",
-        _ => "network-wireless-signal-excellent-symbolic",
-    };
-    Glyph::symbolic(Icon::Globe, name)
+    let names = [
+        "network-wireless-signal-none-symbolic",
+        "network-wireless-signal-weak-symbolic",
+        "network-wireless-signal-ok-symbolic",
+        "network-wireless-signal-good-symbolic",
+        "network-wireless-signal-excellent-symbolic",
+    ];
+    Glyph::symbolic(Icon::Globe, names[signal_step(percent)])
 }
 
 fn wifi_icon(network: &Snapshot) -> Glyph {

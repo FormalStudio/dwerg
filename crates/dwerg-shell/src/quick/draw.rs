@@ -184,12 +184,15 @@ impl Draw<'_, '_> {
             let text = self.style.text(at(text, place.size.width, self.style), Type::Title);
             all.push(pill.child(text.flex().items_center().text_color(ink).child(percent)).into_any_element());
         }
+        let settings = (Key::Settings, words::SETTINGS, Glyph::symbolic(Icon::Settings, "emblem-system-symbolic"));
         let buttons = [
             (Key::Lock, words::LOCK, Glyph::symbolic(Icon::Lock, "system-lock-screen-symbolic")),
             (Key::Power, words::POWER_MENU, Glyph::symbolic(Icon::Circle, "system-shutdown-symbolic")),
         ];
+        let buttons = self.quick.has_settings.then_some(settings).into_iter().chain(buttons).collect::<Vec<_>>();
+        let last = buttons.len() - 1;
         for (at, (key, label, icon)) in buttons.into_iter().enumerate() {
-            let from_end = self.em(AROUND) + side + (side + self.em(GAP)) * (1 - at) as f32;
+            let from_end = self.em(AROUND) + side + (side + self.em(GAP)) * (last - at) as f32;
             let place = Bounds { origin: point(self.em(WIDE) - from_end, top), size: size(side, side) };
             let fill = |held| self.paint.tile(false, held);
             let button = self.button(key, order + at, label.into(), room, place, side / 2., fill);

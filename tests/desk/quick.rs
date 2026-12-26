@@ -103,6 +103,9 @@ fn rect(stage: &Stage) -> Rect {
     quick(&stage.desk.report()).rect.unwrap().map(|side| side.round() as i64)
 }
 
+/// Without the Settings app there is no button for it.
+const SETTINGS: &[(&str, &str)] = &[("org.dwerg.Settings", "folder")];
+
 /// The tiles by their numbers, in the order of the settings.
 const WIFI: u32 = 0;
 const TUNNEL: u32 = 1;
@@ -118,7 +121,8 @@ fn it_looks_right_in_both_schemes_at_both_scales() {
     for (scheme, settings) in [("dark", DARK), ("light", LIGHT)] {
         for scale in [1, 2] {
             let output = format!("{}x{}*{scale}", 1920 * scale, 1080 * scale);
-            let desk = Desk::open(Scene { outputs: &[&output], settings, ..Scene::default() }, laptop());
+            let scene = Scene { outputs: &[&output], settings, apps: SETTINGS, ..Scene::default() };
+            let desk = Desk::open(scene, laptop());
             desk.stage.desk.advance(ms(100));
             desk.show();
             let theirs = gnome("quick-settings", ".popup-menu-content.quick-settings")[0];
@@ -524,6 +528,16 @@ fn the_power_menu_has_the_machine_sleep_and_asks_before_the_session_ends() {
     row(3. * 37. + 19.);
     let asks = |report: &Report| report.surfaces.iter().any(|surface| surface.name == "end-session" && surface.open);
     desk.stage.desk.until("it is asked", asks);
+}
+
+#[test]
+fn the_button_before_the_lock_opens_the_settings() {
+    let desk = Desk::open(Scene { apps: SETTINGS, ..Scene::default() }, laptop());
+    desk.show();
+    desk.click(264., 38.);
+    desk.stage.desk.until("they close", |report| !quick(report).open);
+    let started = desk.stage.folder().join(SETTINGS[0].0);
+    desk.stage.desk.until("the app has started", |_| started.exists());
 }
 
 #[test]

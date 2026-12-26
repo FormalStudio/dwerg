@@ -163,6 +163,7 @@ pub fn toned(name: &str, tones: &[u8]) -> SharedString {
 }
 
 pub const LOCK: &str = "Lock Screen";
+pub const SETTINGS: &str = "Settings";
 pub const LOCK_HINT: &str = "Click or press a key";
 pub const PASSWORD: &str = "Password";
 pub const CAPS_LOCK: &str = "Caps lock is on";

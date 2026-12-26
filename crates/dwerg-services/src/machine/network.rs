@@ -4,8 +4,10 @@
 use std::{collections::HashMap, time::Duration};
 
 use fs_dbus::{Watched, watch};
-use fs_network::{ConnectError, Security};
-pub use fs_network::{ConnectionState, Device, DeviceKind, NetworkManager, Snapshot, WifiNetwork};
+use fs_network::ConnectError;
+pub use fs_network::{
+    ConnectionState, Device, DeviceKind, Link, NetworkManager, Security, SignalStrength, Snapshot, WifiNetwork,
+};
 use futures_lite::StreamExt;
 use zbus::{
     Connection, MatchRule, Message,

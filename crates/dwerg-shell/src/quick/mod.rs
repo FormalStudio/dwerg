@@ -56,6 +56,9 @@ use crate::{
 /// What the compositor and the keys in the settings call it.
 pub(crate) const NAME: &str = "quick-settings";
 
+/// The id of the Settings app.
+const SETTINGS: &str = "org.dwerg.Settings";
+
 const RADIUS: f32 = 36.;
 /// Networks are looked for this often while they are shown, and it takes this many seconds until they are found.
 const SCANS: Duration = Duration::from_secs(15);
@@ -69,6 +72,8 @@ const SNAP: f64 = 0.04;
 /// A part that the pointer or the keyboard can be on.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 enum Key {
+    /// Opens the Settings app.
+    Settings,
     /// Locks the session.
     Lock,
     /// Opens the menu of the power button.
@@ -152,6 +157,8 @@ pub(crate) struct Quick {
     parts: Vec<Part>,
     /// The picture and the name of the user, who has the menu that ends the session when there is one.
     user: Option<(PathBuf, SharedString)>,
+    /// Whether the Settings app is there to be opened.
+    has_settings: bool,
 }
 
 /// Makes it, closed.
@@ -175,8 +182,17 @@ pub(crate) fn open(
         cx.observe(&shown.notices, |quick, _, cx| quick.look(cx)).detach();
         cx.observe(&shown.clock, |quick, _, cx| quick.look(cx)).detach();
         cx.observe(&shown.status, |quick, _, cx| quick.hang(cx)).detach();
+        cx.observe(&apps, |quick, apps, cx| {
+            let has_settings = has_settings(apps.read(cx));
+            if quick.has_settings != has_settings {
+                quick.has_settings = has_settings;
+                cx.notify();
+            }
+        })
+        .detach();
         Quick {
             facts: Facts::of(&shown, cx),
+            has_settings: has_settings(apps.read(cx)),
             shown,
             apps,
             file,
@@ -203,6 +219,18 @@ pub(crate) fn open(
             user: None,
         }
     });
+    // An account can come from a directory in the network, which takes its time to answer.
+    let user = cx.background_spawn(async {
+        let (login, shown) = lock::user(lock::own_id())?;
+        Some((face::picture(login.to_str().ok()?, true)?, shown.into()))
+    });
+    quick.update(cx, |_, cx| {
+        cx.spawn(async move |quick, cx| {
+            let user = user.await;
+            quick.update(cx, |quick: &mut Quick, _| quick.user = user).ok();
+        })
+        .detach();
+    });
     let style = &Look::of(cx).desktop;
     let first = quick.read(cx).size(style, cx);
     let options = SurfaceOptions { role: Role::Popup, name: NAME.into(), display: None, size: first };
@@ -216,6 +244,10 @@ pub(crate) fn open(
         quick.hang(cx);
     });
     Ok(quick)
+}
+
+fn has_settings(apps: &Apps) -> bool {
+    apps.find(Some(SETTINGS), "").is_some()
 }
 
 impl Quick {
@@ -314,8 +346,6 @@ impl Quick {
         self.menu = menu;
         match menu {
             Some(Menu::Power) => {
-                self.user = lock::user(lock::own_id())
-                    .and_then(|(login, shown)| Some((face::picture(login.to_str().ok()?, true)?, shown.into())));
                 self.ask(Ask::Able, cx);
             }
             Some(Menu::Of(What::Wifi)) => self.scan(cx),
@@ -379,6 +409,10 @@ impl Quick {
             Key::Lock => {
                 self.close();
                 self.shown.desktop.read(cx).lock();
+            }
+            Key::Settings => {
+                self.close();
+                self.apps.update(cx, |apps, cx| apps.open(SETTINGS, cx));
             }
             Key::Power => self.turn_menu(Menu::Power, by_key, window, cx),
             Key::More(Level::In) => self.turn_menu(Menu::In, by_key, window, cx),
@@ -531,7 +565,7 @@ impl Quick {
         let Some(network) = networks.find(|one| one.ssid == joins.name).cloned() else { return };
         if dwerg_services::machine::network::can_be_password(network.security, self.password.text()) {
             let password = self.password.take();
-            self.ask(Ask::Join(network, Some(password.to_string())), cx);
+            self.ask(Ask::Join(network, Some(password)), cx);
         }
     }
 

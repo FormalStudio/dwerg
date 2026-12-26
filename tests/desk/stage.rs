@@ -41,8 +41,8 @@ pub struct Scene<'a> {
     /// What the clock says for ever, or nothing for one that goes.
     pub clock: &'a str,
     pub language: &'a str,
-    /// The installed apps: name and icon. The id is `org.example.` and the name, and to start one leaves a file with its
-    /// name in the scene's folder.
+    /// The installed apps: name and icon. The id is `org.example.` and the name, or the name itself where that has dots
+    /// in it, and to start one leaves a file with its name in the scene's folder.
     pub apps: &'a [(&'a str, &'a str)],
     /// For each window the name of its app, and its title after `: ` where that matters. With one there are two workspaces.
     pub windows: &'a [&'a str],
@@ -82,10 +82,12 @@ impl Scene<'_> {
         for (name, icon) in self.apps {
             let started = folder.path().join(name);
             let text = format!(
-                "[Desktop Entry]\nType=Application\nName={name}\nIcon={icon}\nExec=touch \"{}\"\n",
+                "[Desktop Entry]\nType=Application\nName={}\nIcon={icon}\nExec=touch \"{}\"\n",
+                name.rsplit('.').next().unwrap(),
                 started.display()
             );
-            std::fs::write(installed.join(format!("org.example.{name}.desktop")), text).unwrap();
+            let id = if name.contains('.') { (*name).into() } else { format!("org.example.{name}") };
+            std::fs::write(installed.join(format!("{id}.desktop")), text).unwrap();
         }
         let mut shell = vec!["env".into(), format!("LANG={}", self.language).into()];
         shell.push(format!("XDG_DATA_HOME={}", folder.path().display()).into());

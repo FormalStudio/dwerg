@@ -11,6 +11,7 @@ use std::{
 
 use futures_lite::future::zip;
 use zbus::Connection;
+use zeroize::Zeroizing;
 
 pub mod bluetooth;
 pub mod network;
@@ -60,7 +61,7 @@ pub enum Ask {
     /// Looks for wireless networks.
     Scan,
     /// Joins one, with a password that is not known yet.
-    Join(WifiNetwork, Option<String>),
+    Join(WifiNetwork, Option<Zeroizing<String>>),
     /// Leaves it.
     Leave(WifiNetwork),
     /// Has a wired device join what it is plugged into, or leave it.
@@ -210,7 +211,9 @@ impl Machine {
             Ask::Keys(to) => power::set_keys(&bus, to).await.map_err(failed)?,
             Ask::Wifi(on) => network::set_wireless(&bus, on).await.map_err(failed)?,
             Ask::Scan => network::scan(&bus).await.map_err(failed)?,
-            Ask::Join(network, password) => network::join(&bus, &network, password.as_deref()).await?,
+            Ask::Join(network, password) => {
+                network::join(&bus, &network, password.as_ref().map(|it| it.as_str())).await?
+            }
             Ask::Leave(network) => network::leave(&bus, &network).await.map_err(failed)?,
             Ask::Wired(device, on) => network::use_wired(&bus, &device, on).await.map_err(failed)?,
             Ask::Tunnel(tunnel, on) => network::use_tunnel(&bus, &tunnel, on).await.map_err(failed)?,
