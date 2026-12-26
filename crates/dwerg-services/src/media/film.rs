@@ -290,19 +290,20 @@ fn square(picture: &DecodedYUV<'_>) -> Option<RgbaImage> {
     let ((width, height), strides) = (picture.dimensions(), picture.strides());
     let side = width.min(height);
     let (left, top) = ((width - side) / 2, (height - side) / 2);
-    let mut pixels = Vec::with_capacity(side * side * 4);
-    for y in top..top + side {
+    let mut pixels = vec![255; side * side * 4];
+    for (y, row) in (top..).zip(pixels.chunks_exact_mut(side * 4)) {
         let bright = picture.y().get(y * strides.0..)?.get(left..left + side)?;
-        let [blue, red] =
-            [(picture.u(), strides.1), (picture.v(), strides.2)].map(|(plane, stride)| plane.get(y / 2 * stride..));
-        let (blue, red) = (blue?, red?);
-        for (x, bright) in (left..).zip(bright) {
+        let [blue, red] = [(picture.u(), strides.1), (picture.v(), strides.2)]
+            .map(|(plane, stride)| plane.get(y / 2 * stride + left / 2..));
+        // Two pixels beside each other have one colour. The first one of a middle that begins between two has it alone.
+        let colours = blue?.iter().zip(red?).flat_map(|colour| [colour; 2]).skip(left % 2);
+        for ((pixel, bright), (blue, red)) in row.as_chunks_mut::<4>().0.iter_mut().zip(bright).zip(colours) {
             let bright = 298 * (i32::from(*bright) - 16) + 128;
-            let [blue, red] = [blue, red].map(|plane| plane.get(x / 2).map(|part| i32::from(*part) - 128));
-            let (blue, red) = (blue?, red?);
+            let (blue, red) = (i32::from(*blue) - 128, i32::from(*red) - 128);
             let parts = [bright + 459 * red, bright - 55 * blue - 136 * red, bright + 541 * blue];
-            pixels.extend(parts.map(|part| (part >> 8).clamp(0, 255) as u8));
-            pixels.push(255);
+            for (to, part) in pixel.iter_mut().zip(parts) {
+                *to = (part >> 8).clamp(0, 255) as u8;
+            }
         }
     }
     RgbaImage::from_raw(side as u32, side as u32, pixels)
