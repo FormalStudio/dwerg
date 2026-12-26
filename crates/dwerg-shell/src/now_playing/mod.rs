@@ -1,0 +1,415 @@
+//! Now Playing: what plays, as an item of the bar and in a panel that opens from it. A port of the Now Playing extension for
+//! GNOME. `docs/design/now-playing/spec.md` has its sizes, colours and times.
+
+mod row;
+mod sheet;
+
+use std::{
+    collections::HashMap,
+    path::PathBuf,
+    sync::Arc,
+    time::{Duration, Instant},
+};
+
+use dwerg_services::{
+    bus,
+    media::{
+        Bus, Command, Event, Player, Players, Press, carry_out,
+        cover::{self, Cover},
+        follow,
+    },
+};
+use dwerg_ui::{
+    gpui::{
+        App, AppContext, Bounds, Context, DisplayId, Div, Entity, Font, FontWeight, Hsla, ParentElement, Pixels,
+        RenderImage, Rgba, SharedString, Styled, TextRun, Window, div, font, img, px, white,
+    },
+    style::Style,
+};
+use image::Frame;
+use nd_adwaita::{Glyph, button::STROKE, glyph, ring};
+use nd_icons::Icon;
+use nd_theme::color::mix;
+
+pub(crate) use row::width;
+
+use self::{row::Row, sheet::Sheet};
+use crate::{apps::Apps, model::Desktop, surface::Surface};
+
+/// The name of the panel among the popups, which a key can open too.
+pub(crate) const NAME: &str = "now-playing";
+
+/// How far Adwaita Sans goes up and down from its base, in parts of its size.
+const ABOVE: f32 = 0.969;
+const BELOW: f32 = 0.242;
+
+const NOTE: Glyph = Glyph::symbolic(Icon::Music, "audio-x-generic-symbolic");
+
+/// Where the bar of a display has room for the item.
+#[derive(Clone)]
+pub(crate) struct Seat {
+    pub bar: Surface,
+    pub rect: Bounds<Pixels>,
+}
+
+/// What plays, for all that shows it.
+#[derive(Default)]
+pub struct NowPlaying {
+    players: Players,
+    bus: Option<Bus>,
+    cover: Option<Cover>,
+    /// How many there were, so that each has a number.
+    covers: usize,
+    /// Where the player on show has its cover, and whether one is being fetched.
+    address: String,
+    fetches: bool,
+    /// The cover as large as it is shown, by its side in pixels of a display.
+    pictures: HashMap<u32, Arc<RenderImage>>,
+    seats: HashMap<DisplayId, Seat>,
+    /// Where the panel is open, and where an item was pressed last and by which means.
+    open: Option<DisplayId>,
+    pressed: Option<(DisplayId, bool)>,
+    /// Since when no time goes by for a player that plays.
+    still: Option<Instant>,
+}
+
+impl NowPlaying {
+    /// Follows the players of the session, for as long as the shell runs.
+    pub fn start(cx: &mut App) -> Entity<Self> {
+        let playing = cx.new(|_| Self::default());
+        playing.update(cx, |_, cx| {
+            cx.spawn(async move |playing, cx| {
+                let run = async {
+                    let bus = bus::session().await?;
+                    playing.update(cx, |playing, _| playing.bus = Some(bus.clone())).ok();
+                    let runtime = std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from);
+                    let mut cx = cx.clone();
+                    let hear = |event| {
+                        playing.update(&mut cx, |playing, cx| playing.hear(event, cx)).ok();
+                    };
+                    follow(&bus, runtime.as_deref(), hear).await
+                };
+                if let Err(error) = run.await {
+                    tracing::error!("no players: {error}");
+                }
+            })
+            .detach();
+        });
+        playing
+    }
+
+    /// Has the time of a track stay where the player says it is, for a test's pictures.
+    pub fn stand_still(&mut self) {
+        self.still = Some(Instant::now());
+    }
+
+    /// How far into the track a player is.
+    fn position(&self, player: &Player) -> Duration {
+        player.position(self.still.unwrap_or_else(Instant::now))
+    }
+
+    fn hear(&mut self, event: Event, cx: &mut Context<Self>) {
+        self.players.hear(event, Instant::now());
+        self.look_for_cover(cx);
+        cx.notify();
+    }
+
+    /// The player on show.
+    pub(crate) fn current(&self) -> Option<&Player> {
+        self.players.current()
+    }
+
+    /// On which display the panel is open.
+    pub(crate) fn open_on(&self) -> Option<DisplayId> {
+        self.open
+    }
+
+    /// An item is pressed, which is about to open the panel or to close it.
+    pub(crate) fn pressed(&mut self, display: DisplayId, by_key: bool) {
+        self.pressed = Some((display, by_key));
+    }
+
+    /// The panel has opened. Returns whether that was with the keyboard, which `by_key` says when no item was pressed.
+    fn opened(&mut self, by_key: bool, desktop: &Entity<Desktop>, cx: &mut Context<Self>) -> bool {
+        let (display, by_key) = match self.pressed.take() {
+            Some((display, by_key)) => (Some(display), by_key),
+            None => (desktop.read(cx).in_use(cx), by_key),
+        };
+        self.open = display;
+        self.tell(self.players.ask_position(), cx);
+        cx.notify();
+        by_key
+    }
+
+    fn closed(&mut self, cx: &mut Context<Self>) {
+        (self.open, self.pressed) = (None, None);
+        cx.notify();
+    }
+
+    /// Has the item in another place on a display, or in none.
+    pub(crate) fn sit(&mut self, display: DisplayId, seat: Option<Seat>, cx: &mut Context<Self>) {
+        if self.seats.get(&display).map(|seat| seat.rect) == seat.as_ref().map(|seat| seat.rect) {
+            return;
+        }
+        match seat {
+            Some(seat) => drop(self.seats.insert(display, seat)),
+            None => drop(self.seats.remove(&display)),
+        }
+        cx.notify();
+    }
+
+    /// Does what a button is for.
+    fn press(&mut self, press: Press, cx: &mut Context<Self>) {
+        let command = self.players.press(press, Instant::now());
+        self.tell(command, cx);
+        cx.notify();
+    }
+
+    /// Goes to the player's window.
+    fn raise(&mut self, apps: &Entity<Apps>, cx: &mut Context<Self>) {
+        let Some(player) = self.current().cloned() else { return };
+        if !apps.update(cx, |apps, cx| apps.raise(&player, cx)) {
+            self.press(Press::Raise, cx);
+        }
+    }
+
+    fn select(&mut self, player: Option<String>, cx: &mut Context<Self>) {
+        self.players.select(player);
+        self.look_for_cover(cx);
+        cx.notify();
+    }
+
+    fn tell(&self, command: Option<Command>, cx: &mut Context<Self>) {
+        let (Some(command), Some(bus)) = (command, self.bus.clone()) else { return };
+        cx.spawn(async move |playing, cx| {
+            let events = carry_out(&bus, command).await;
+            playing.update(cx, |playing, cx| events.into_iter().for_each(|event| playing.hear(event, cx))).ok();
+        })
+        .detach();
+    }
+
+    /// Fetches the cover of what is on show. The one before stays until this one is there. One at a time, since a server
+    /// that does not answer keeps a thread.
+    fn look_for_cover(&mut self, cx: &mut Context<Self>) {
+        let address = self.current().map_or("", Player::art_url);
+        if address == self.address {
+            return;
+        }
+        self.address = address.to_owned();
+        if std::mem::replace(&mut self.fetches, true) {
+            return;
+        }
+        cx.spawn(async move |playing, cx| {
+            loop {
+                let Ok(address) = playing.read_with(cx, |playing, _| playing.address.clone()) else { return };
+                let from = address.clone();
+                let fetched = cx.background_spawn(async move { (!from.is_empty()).then(|| cover::load(&from)) }).await;
+                let cover = fetched.and_then(|cover| {
+                    cover.inspect_err(|error| tracing::warn!("a cover can not be shown: {error}")).ok()
+                });
+                let show = |playing: &mut Self, cx: &mut Context<Self>| {
+                    let is_wanted = playing.address == address;
+                    if is_wanted {
+                        playing.fetches = false;
+                        playing.show(cover, cx);
+                    }
+                    is_wanted
+                };
+                if playing.update(cx, show).unwrap_or(true) {
+                    return;
+                }
+            }
+        })
+        .detach();
+    }
+
+    fn show(&mut self, cover: Option<Cover>, cx: &mut Context<Self>) {
+        self.cover = cover;
+        self.covers += 1;
+        for (_, picture) in self.pictures.drain() {
+            cx.drop_image(picture, None);
+        }
+        cx.notify();
+    }
+
+    /// The cover for a square of this size, if there is one.
+    fn picture(&mut self, side: Pixels, scale: f32) -> Option<Arc<RenderImage>> {
+        let side = (side.as_f32() * scale).round() as u32;
+        let cover = self.cover.as_ref()?;
+        let picture = self.pictures.entry(side).or_insert_with(|| {
+            let mut pixels = cover.at(side);
+            // GPUI has them blue first.
+            pixels.pixels_mut().for_each(|pixel| pixel.0.swap(0, 2));
+            Arc::new(RenderImage::new(vec![Frame::new(pixels)]))
+        });
+        Some(picture.clone())
+    }
+
+    /// The colour of the cover, or nothing when it has none.
+    fn accent(&self) -> Option<Hsla> {
+        let accent = self.cover.as_ref().map(|cover| cover.accent).filter(|accent| *accent != cover::WHITE)?;
+        let [r, g, b] = accent.map(|part| f32::from(part) / 255.);
+        Some(Rgba { r, g, b, a: 1. }.into())
+    }
+}
+
+/// The surfaces of it. They are made when something plays for the first time, and kept then.
+pub(crate) struct Views {
+    playing: Entity<NowPlaying>,
+    desktop: Entity<Desktop>,
+    apps: Entity<Apps>,
+    rows: HashMap<DisplayId, Entity<Row>>,
+    sheet: Option<Entity<Sheet>>,
+}
+
+impl Views {
+    pub fn new(
+        playing: Entity<NowPlaying>,
+        desktop: Entity<Desktop>,
+        apps: Entity<Apps>,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        cx.observe(&playing, |views, _, cx| views.follow(cx)).detach();
+        Self { playing, desktop, apps, rows: HashMap::new(), sheet: None }
+    }
+
+    fn follow(&mut self, cx: &mut Context<Self>) {
+        let displays: Vec<_> = cx.displays().iter().map(|display| display.id()).collect();
+        self.rows.retain(|display, _| displays.contains(display));
+        if self.playing.read(cx).current().is_none() {
+            return;
+        }
+        let seats = self.playing.read(cx).seats.clone();
+        for (display, seat) in seats {
+            if self.rows.contains_key(&display) || !displays.contains(&display) {
+                continue;
+            }
+            match row::open(display, seat, self.playing.clone(), self.desktop.clone(), cx) {
+                Ok(row) => drop(self.rows.insert(display, row)),
+                Err(error) => tracing::error!("what plays is not in the bar: {error:#}"),
+            }
+        }
+        if self.sheet.is_none() {
+            match sheet::open(self.playing.clone(), self.desktop.clone(), self.apps.clone(), cx) {
+                Ok(sheet) => self.sheet = Some(sheet),
+                Err(error) => tracing::error!("no panel for what plays: {error:#}"),
+            }
+        }
+    }
+}
+
+/// How a cover is shown.
+struct Frames {
+    side: Pixels,
+    radius: Pixels,
+    /// The side of the icon in place of a cover.
+    note: Pixels,
+    behind: Hsla,
+    ink: Hsla,
+}
+
+/// The cover, or an icon in its place.
+fn framed(picture: Option<Arc<RenderImage>>, Frames { side, radius, note, behind, ink }: Frames, style: &Style) -> Div {
+    let grid = style.shell.look.grid;
+    let square = div().relative().flex_none().size(side).rounded(radius).bg(behind);
+    match picture {
+        Some(picture) => {
+            let line = px(1. / grid.scale());
+            let edge = ring::outline(grid, white().opacity(0.09), radius, -line, line);
+            square.child(img(picture).size(side).rounded(radius)).child(edge)
+        }
+        None => square.flex().items_center().justify_center().child(glyph(NOTE, note, ink, STROKE)),
+    }
+}
+
+/// Text of a size in parts of the shell's own.
+#[derive(Clone, Copy)]
+struct Text {
+    size: f32,
+    weight: FontWeight,
+}
+
+impl Text {
+    const fn new(size: f32, weight: FontWeight) -> Self {
+        Self { size, weight }
+    }
+
+    /// The height of its lines. As in GNOME what is above the base and what is below it are whole pixels of a display each.
+    fn line(self, style: &Style) -> Pixels {
+        let grid = style.shell.look.grid.scale();
+        let size = (style.shell.look.text_size * self.size).as_f32() * grid;
+        px(((ABOVE * size).ceil() + (BELOW * size).ceil()) / grid)
+    }
+
+    fn on(self, element: Div, style: &Style) -> Div {
+        element
+            .font_family(style.font())
+            .text_size(style.shell.look.text_size * self.size)
+            .line_height(self.line(style))
+            .font_weight(self.weight)
+    }
+
+    /// How many lines a text takes at this width.
+    fn lines(self, text: &SharedString, wide: Pixels, style: &Style, window: &Window) -> usize {
+        let size = style.shell.look.text_size * self.size;
+        let run = TextRun {
+            len: text.len(),
+            font: Font { weight: self.weight, ..font(style.font()) },
+            color: style.shell.text,
+            background_color: None,
+            underline: None,
+            strikethrough: None,
+        };
+        let lines = window.text_system().shape_text(text.clone(), size, &[run], Some(wide), None);
+        lines.map_or(1, |lines| lines.iter().map(|line| line.wrap_boundaries().len() + 1).sum())
+    }
+}
+
+/// Whether the text of a surface is dark, so that the surface is light.
+fn is_dark(ink: Hsla) -> bool {
+    let Rgba { r, g, b, .. } = ink.to_rgb();
+    0.2126 * r + 0.7152 * g + 0.0722 * b < 128. / 255.
+}
+
+/// The cover's colour in the text's, as much of it as reads well.
+fn tinted(accent: Option<Hsla>, ink: Hsla, share: f32) -> Hsla {
+    accent.map_or(ink, |accent| mix(ink, accent, share))
+}
+
+/// A time as a player shows it.
+fn clock(time: Duration) -> String {
+    let seconds = time.as_secs();
+    let (hours, minutes, seconds) = (seconds / 3600, seconds / 60 % 60, seconds % 60);
+    match hours {
+        0 => format!("{minutes}:{seconds:02}"),
+        _ => format!("{hours}:{minutes:02}:{seconds:02}"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use dwerg_ui::gpui::rgb;
+
+    use super::*;
+
+    #[test]
+    fn a_time_has_hours_only_when_it_needs_them() {
+        let clocks = [0, 9, 83, 600, 3599, 3600, 36_125].map(|seconds| clock(Duration::from_secs(seconds)));
+        assert_eq!(clocks, ["0:00", "0:09", "1:23", "10:00", "59:59", "1:00:00", "10:02:05"]);
+    }
+
+    /// The fills that `docs/design/now-playing/spec.md` has for the test's cover.
+    #[test]
+    fn a_covers_colour_goes_into_the_texts_as_in_the_extension() {
+        let accent = Some(rgb(0xeb663c).into());
+        let near = |ink: u32, share, wanted: [f32; 3]| {
+            let Rgba { r, g, b, .. } = tinted(accent, rgb(ink).into(), share).to_rgb();
+            for (ours, theirs) in [r, g, b].into_iter().zip(wanted) {
+                assert!((ours * 255. - theirs).abs() < 1.5, "{ours} {theirs}");
+            }
+        };
+        near(0xffffff, 0.48, [245., 182., 161.]);
+        near(0x222226, 0.27, [88., 52., 44.]);
+        assert!(is_dark(rgb(0x222226).into()) && !is_dark(white()));
+    }
+}

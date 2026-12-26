@@ -98,7 +98,7 @@ fn a_menu_grows_from_its_item_and_turns_round_where_it_is() {
         let [grows, stays] = [3 - still, still].map(|edge| clear[0][edge].abs_diff(rests[edge]));
         assert!(grows >= 2 && stays == 0, "the edge at the item stays: {seen:?}");
         assert!(rests[3] - clear[0][3] >= 6, "the item is at the left end: {seen:?}");
-        let at_rest = if up { [255, 58, 157, 379] } else { [255, 38, 137, 379] };
+        let at_rest = if up { [255, 56, 155, 379] } else { [255, 36, 135, 379] };
         assert_eq!(rests, at_rest);
 
         close(&mut shell, &menu);
@@ -115,7 +115,7 @@ fn a_menu_that_hangs_from_something_else_now_closes_towards_that_and_never_jumps
     let mut shell = shell(&desk);
     let part = parent(&desk, &mut shell);
     let size = (200, 100);
-    // Both are from 180, 38 to 380, 138: one from an item at the left end, one from an item at the right end.
+    // Both are from 180, 36 to 380, 136: one from an item at the left end, one from an item at the right end.
     let left = shell.below(size, (10, 10, 20, 20));
     let right = shell.below(size, (190, 10, 20, 20));
     right.set_anchor(Anchor::BottomRight);
@@ -137,8 +137,8 @@ fn a_menu_that_hangs_from_something_else_now_closes_towards_that_and_never_jumps
     repositioned(&mut shell, &menu, &right);
     close(&mut shell, &menu);
     let seen = looks(30);
-    assert!(seen.iter().all(|seen| seen[1] == 38 && seen[3] == 379), "the edge at its item stays: {seen:?}");
-    assert!(seen[29][2] <= 135, "{seen:?}");
+    assert!(seen.iter().all(|seen| seen[1] == 36 && seen[3] == 379), "the edge at its item stays: {seen:?}");
+    assert!(seen[29][2] <= 133, "{seen:?}");
     desk.advance(ms(300));
 
     // Half way in, and turned round twice after that.
@@ -170,7 +170,7 @@ fn with_reduced_motion_a_menu_only_fades() {
     close(&mut shell, &menu);
     seen.extend((0..20).map(|_| look(&desk, (280, 88))));
     assert!(seen[0][0] < 10 && seen[39][0] > 100 && seen[59][0] < seen[42][0], "{seen:?}");
-    assert!(seen[8..].iter().all(|seen| seen[1..] == [38, 137, 379]), "{seen:?}");
+    assert!(seen[8..].iter().all(|seen| seen[1..] == [36, 135, 379]), "{seen:?}");
 }
 
 #[test]
@@ -259,15 +259,15 @@ fn a_pointer_that_rests_does_not_move_over_a_menu_that_grows_under_it() {
         let menu = hang(&mut shell, &part, &place, (200, 100), WHITE, true);
         rest(&desk);
         shell.sync();
-        // The menu has its corner at 180, 38.
+        // The menu has its corner at 180, 36.
         let told = shell.told(&shell.pointer);
         let [enter] = told.iter().filter(|event| event.starts_with("Enter")).collect::<Vec<_>>()[..] else {
             panic!("{told:?}")
         };
-        assert!(enter.contains(&menu.surface.id().to_string()) && enter.contains("surface_x: 30.0, surface_y: 67.0"));
+        assert!(enter.contains(&menu.surface.id().to_string()) && enter.contains("surface_x: 30.0, surface_y: 69.0"));
         assert!(!told.iter().any(|event| event.starts_with("Motion")), "{told:?}");
 
-        // Another one from the middle of that, whose corner is at 190, 68.
+        // Another one from the middle of that, whose corner is at 190, 66.
         shell.forget();
         let below = shell.below((100, 60), (10, 10, 20, 20));
         let submenu = shell.bare_popup(Some(&menu.xdg), &below);
@@ -276,7 +276,7 @@ fn a_pointer_that_rests_does_not_move_over_a_menu_that_grows_under_it() {
         rest(&desk);
         shell.sync();
         let enter = shell.last(&shell.pointer, "Enter").unwrap();
-        assert!(enter.contains("surface_x: 20.0, surface_y: 37.0"), "{enter}");
+        assert!(enter.contains("surface_x: 20.0, surface_y: 39.0"), "{enter}");
         assert_eq!(shell.last(&shell.pointer, "Motion"), None);
     }
 }
@@ -307,9 +307,9 @@ fn a_pointer_that_rests_does_not_move_over_a_popup_that_opens_under_it() {
         let [enter] = told.iter().filter(|event| event.starts_with("Enter")).collect::<Vec<_>>()[..] else {
             panic!("{output}, {framed}: {told:?}")
         };
-        // The picture has its corner at 170, 8. With the frame, which is in the middle at its first stop, it is at 160.
+        // The picture has its corner at 170, 6. With the frame, which is in the middle at its first stop, it is at 160.
         let x = if framed { 50. } else { 40. };
-        assert!(enter.contains(&format!("surface_x: {x:?}, surface_y: 97.0")), "{output}, {framed}: {enter}");
+        assert!(enter.contains(&format!("surface_x: {x:?}, surface_y: 99.0")), "{output}, {framed}: {enter}");
         assert!(!told.iter().any(|event| event.starts_with("Motion")), "{output}, {framed}: {told:?}");
     }
 }

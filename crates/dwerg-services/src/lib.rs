@@ -12,6 +12,7 @@ pub mod brightness;
 pub mod bus;
 pub mod clock;
 pub mod media;
+pub mod text;
 
 /// Has the kernel give this process small pages only. An app that [`apps`] starts gets them as the system has them.
 pub fn use_small_pages() -> std::io::Result<()> {

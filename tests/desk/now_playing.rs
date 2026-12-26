@@ -1,0 +1,643 @@
+//! Now Playing in the bar and its panel, beside the pictures of the extension for GNOME in `docs/design/now-playing`.
+
+use std::{collections::BTreeMap, path::Path, sync::mpsc::Receiver, time::Duration};
+
+use async_io::block_on;
+use dwerg_comp::control::{Command, Surface};
+use dwerg_test::{Image, Report, Role, budget, golden, probe, root};
+use zbus::Connection;
+
+use crate::{costs, stage::*};
+
+#[path = "../../crates/dwerg-services/tests/players/mod.rs"]
+mod players;
+use players::{Bus, Kopuz, PLAYING, Track, change};
+
+/// The output of the extension's pictures.
+const SCREEN: [&str; 2] = ["1512x982*1", "3024x1964*2"];
+const DARK: &str = "appearance.style = \"dark\"";
+const LIGHT: &str = "appearance.style = \"light\"";
+const LONG: &str =
+    "The Long Way Home from the Lighthouse, Past the Boatyard and the Old Salt Road (Live at the Harbour Hall)";
+const SPACE: u32 = 57;
+
+/// A bus with players, and what they need.
+struct Band {
+    bus: Bus,
+    kopuz: Kopuz,
+    players: BTreeMap<&'static str, (Connection, Receiver<String>)>,
+}
+
+impl Band {
+    /// The one of the pictures, which has a Kopuz' own channel to say what is liked.
+    fn new() -> Self {
+        let bus = Bus::start();
+        let folder = bus.folder.path();
+        draw_cover(&folder.join("cover.png"));
+        for (name, color) in [("Cider", "#e01b5a"), ("Web", "#1c71d8"), ("Videos", "#613583")] {
+            let icon = format!(
+                "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"128\" height=\"128\"><rect x=\"12\" y=\"12\" \
+                 width=\"104\" height=\"104\" rx=\"24\" fill=\"{color}\"/><circle cx=\"64\" cy=\"64\" r=\"26\" \
+                 fill=\"#ffffff\"/></svg>"
+            );
+            std::fs::write(folder.join(name).with_extension("svg"), icon).unwrap();
+        }
+        let track = song(folder);
+        let kopuz = Kopuz::start(&folder.join("kopuz/kopuzd.sock"), track.title);
+        kopuz.change(|kopuz| {
+            (kopuz.shuffle, kopuz.repeat) = (true, 2);
+            kopuz.favorites.insert(format!("key of {}", track.title));
+        });
+        let mut band = Self { bus, kopuz, players: BTreeMap::new() };
+        band.play("kopuz", &track);
+        band
+    }
+
+    fn play(&mut self, name: &'static str, track: &Track) {
+        let player = block_on(self.bus.play(name, *track));
+        self.players.insert(name, player);
+    }
+
+    /// Opens a scene with two more before the one of the pictures, each after the shell knows of the last.
+    fn open_with_others(mut self, scene: Scene) -> (Self, Stage) {
+        let films = Track {
+            identity: "Videos",
+            desktop_entry: "org.example.Videos",
+            title: "Night Ferry",
+            artist: "",
+            length: 5_400_000_000,
+            ..players::PAUSED
+        };
+        let web = Track {
+            identity: "Web",
+            desktop_entry: "org.example.Web",
+            title: "Coastal Radio",
+            artist: "",
+            length: 0,
+            ..PLAYING
+        };
+        let own = self.players.remove("kopuz").unwrap();
+        block_on(own.0.close()).unwrap();
+        self.play("films", &films);
+        let stage = self.open(scene);
+        self.play("web", &web);
+        stage.settle();
+        self.play("kopuz", &song(self.folder()));
+        stage.settle();
+        // One that fits holds still in the bar.
+        block_on(change(&self.players["web"].0, Track { title: "Coastal Radio, live from the pier", ..web }));
+        stage.settle();
+        (self, stage)
+    }
+
+    fn folder(&self) -> &Path {
+        self.bus.folder.path()
+    }
+
+    /// Has the one of the pictures play something else, which its own channel says as well.
+    fn change(&self, track: &Track) {
+        self.kopuz.change(|kopuz| {
+            kopuz.title = track.title;
+            kopuz.favorites.insert(format!("key of {}", track.title));
+        });
+        let state = self.kopuz.0.lock().unwrap().state();
+        self.kopuz.tell(1, &state);
+        self.kopuz.tell(6, &players::written(|change| change.enumeration(1, 4)));
+        block_on(change(&self.players["kopuz"].0, *track));
+    }
+
+    /// What the player on show was told last.
+    #[track_caller]
+    fn told(&self) -> String {
+        self.players["kopuz"].1.recv_timeout(Duration::from_secs(20)).unwrap()
+    }
+
+    fn open(&self, scene: Scene) -> Stage {
+        let folder = self.folder();
+        let icons = ["Cider", "Web", "Videos"].map(|name| (name, folder.join(name).with_extension("svg")));
+        let apps = icons.each_ref().map(|(name, icon)| (*name, icon.to_str().unwrap()));
+        let bus = format!("DBUS_SESSION_BUS_ADDRESS={}", self.bus.address);
+        let runtime = format!("XDG_RUNTIME_DIR={}", folder.display());
+        let mut environment = vec![&*bus, &*runtime];
+        environment.extend(scene.environment);
+        let machine = if scene.machine.is_empty() { &["players=still"][..] } else { scene.machine };
+        let stage = Scene { apps: &apps, environment: &environment, machine, ..scene }.open();
+        stage.rest(|report| rows(report).iter().any(|row| row.rect.is_some()));
+        stage
+    }
+}
+
+fn song(folder: &Path) -> Track {
+    Track {
+        identity: "Cider",
+        desktop_entry: "org.example.Cider",
+        album: "Harbour Lights",
+        art: format!("file://{}", folder.join("cover.png").display()).leak(),
+        at: 90_000_000,
+        ..PLAYING
+    }
+}
+
+/// The cover of the pictures, as `dev/gnome-shots.d/session.py` draws it.
+fn draw_cover(file: &Path) {
+    let picture = image::RgbImage::from_fn(1000, 1000, |x, y| {
+        let within = |left, top, right, bottom| (left..=right).contains(&x) && (top..=bottom).contains(&y);
+        let is_sun = (f64::from(x) - 640.).hypot(f64::from(y) - 400.) <= 250.;
+        image::Rgb(if within(560, 700, 720, 720) || within(520, 770, 760, 790) || within(590, 840, 690, 860) {
+            [0xf7, 0xc0, 0x8a]
+        } else if y >= 650 {
+            [0x0d, 0x20, 0x36]
+        } else if is_sun {
+            [0xf2, 0x68, 0x3c]
+        } else {
+            [0x16, 0x32, 0x4f]
+        })
+    });
+    picture.save(file).unwrap();
+}
+
+fn rows(report: &Report) -> Vec<&Surface> {
+    report.surfaces.iter().filter(|surface| surface.role == u32::from(Role::BarItem)).collect()
+}
+
+fn panel(report: &Report) -> Option<&Surface> {
+    report.surfaces.iter().find(|surface| surface.role == u32::from(Role::Popup) && surface.name == "now-playing")
+}
+
+fn whole(rect: Option<[f64; 4]>) -> Rect {
+    rect.unwrap().map(|side| side.round() as i64)
+}
+
+/// Where the item is, all of its room.
+fn row(stage: &Stage) -> Rect {
+    whole(rows(&stage.desk.report())[0].rect)
+}
+
+fn is_open(stage: &Stage) -> bool {
+    panel(&stage.desk.report()).is_some_and(|panel| panel.open)
+}
+
+/// Where the panel is.
+fn sheet(stage: &Stage) -> Rect {
+    whole(panel(&stage.desk.report()).unwrap().rect)
+}
+
+/// Clicks on the item and waits for what comes of it.
+fn click_item(stage: &Stage) {
+    let [x, _, width, _] = row(stage);
+    stage.desk.control(&Command::Pointer { x: (x + width - 11) as f64, y: 16. });
+    stage.click(LEFT);
+    stage.settle();
+}
+
+/// The same, and the pointer goes away.
+fn open_panel(stage: &Stage) {
+    click_item(stage);
+    assert!(is_open(stage));
+    stage.point(300., 700.);
+    stage.settle();
+}
+
+/// Clicks on a place in the panel.
+fn click(stage: &Stage, x: i64, y: i64) {
+    let [left, top, ..] = sheet(stage);
+    stage.desk.control(&Command::Pointer { x: (left + x) as f64, y: (top + y) as f64 });
+    stage.click(LEFT);
+    stage.settle();
+}
+
+fn part(image: &Image, [x, y, width, height]: Rect, scale: i64) -> Image {
+    let [x, y, width, height] = [x, y, width, height].map(|side| (side * scale) as u32);
+    image.part((x, y, width, height))
+}
+
+/// The extension's rectangles of a scene by their ids, and where its item and its panel begin.
+fn theirs(scene: &str) -> Vec<(String, Rect)> {
+    let file = root().join("docs/design/now-playing/geometry.json");
+    let all: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(file).unwrap()).unwrap();
+    let nodes = all[scene].as_array().unwrap().iter();
+    let rect = |node: &serde_json::Value| ["x", "y", "w", "h"].map(|key| node[key].as_f64().unwrap() as i64);
+    nodes.map(|node| (node["id"].as_str().unwrap().to_owned(), rect(node))).collect()
+}
+
+/// One of the extension's pictures.
+fn shot(name: &str) -> Image {
+    golden::read(&root().join(format!("docs/design/now-playing/shots/{name}.png"))).unwrap()
+}
+
+/// What is drawn in a part of a picture, whose colour round it is that of its corner.
+fn drawn_in(image: &Image, rect: Rect, scale: i64) -> Rect {
+    let part = part(image, rect, scale);
+    let behind = part.at(0, 0);
+    let is_drawn = |x, y| part.at(x, y).iter().zip(behind).any(|(one, other)| one.abs_diff(other) > 10);
+    let places = (0..part.height).flat_map(|y| (0..part.width).map(move |x| (x, y)));
+    around(places.filter(|(x, y)| is_drawn(*x, *y)))
+}
+
+/// Writes both beside each other to `artifacts/now-playing`, for a person to judge, and returns ours.
+fn beside(name: &str, ours: Image, theirs: Image) -> Image {
+    let path = root().join(format!("artifacts/now-playing/{name}.png"));
+    golden::write(&path, &Image::row(&[theirs, ours.clone()])).unwrap();
+    ours
+}
+
+/// Compares what is drawn in every rectangle of the panel with the extension's picture, where both have the same.
+fn compare(name: &str, scene: &str, scale: i64, stage: &Stage) {
+    let all = theirs(scene);
+    let content = |id: &str| all.iter().find(|(known, _)| known.starts_with(id)).unwrap().1;
+    let (mut theirs_at, ours_at) = (content(".popup-menu-content"), sheet(stage));
+    assert_eq!(ours_at[2..], theirs_at[2..], "the panel of {name}");
+    assert_eq!(ours_at[1], theirs_at[1], "the panel of {name}");
+    // The rectangles are of scale 1. At scale 2 the panel of a stream is one further.
+    theirs_at[0] += i64::from(name == "live-dark-2");
+    let left = content(".popup-menu-content")[0];
+    let (ours, shot) = (stage.desk.capture(1), shot(name));
+    let kept = beside(name, part(&ours, ours_at, scale), part(&shot, theirs_at, scale));
+    let leaves = [".np-cover", ".np-title", ".np-artist", ".np-album", ".np-button", ".np-seek", ".np-source-name"];
+    // The players of the list came in another order where the extension's picture is light.
+    let is_light = name.contains("light");
+    let is_told =
+        |id: &str, high| !(id.contains(".np-choice") && high != 35 || is_light && id.contains(".np-source-name"));
+    let all = all.iter().filter(|(id, [.., high])| leaves.iter().any(|leaf| id.contains(leaf)) && is_told(id, *high));
+    for (id, [x, y, width, height]) in all {
+        let inside = [x - left, y - theirs_at[1], *width, *height];
+        let from = |[left, top, ..]: Rect| [left + inside[0], top + inside[1], inside[2], inside[3]];
+        let found = [(&ours, from(ours_at)), (&shot, from(theirs_at))].map(|(image, at)| drawn_in(image, at, scale));
+        let edges = |[x, y, width, height]: Rect| [x, y, x + width, y + height];
+        let off = edges(found[0]).into_iter().zip(edges(found[1])).map(|(a, b)| (a - b).abs());
+        // GNOME Shell takes the letters of the large design of the font sooner at scale 2, which are up to 4% narrower.
+        let has_letters = !["icon-button", "-cover", "-seek"].iter().any(|leaf| id.contains(leaf));
+        let letters = if has_letters { width * scale / 25 } else { 0 };
+        let is_near = off.zip([0, 0, letters, 0]).all(|(off, more)| off <= scale + more);
+        assert!(is_near, "{id} of {name} at {inside:?}: {:?}, the extension's {:?}", found[0], found[1]);
+    }
+    golden!("2H", name, kept);
+}
+
+/// What there is of the extension's pictures of the song in both schemes and at both scales.
+#[test]
+fn the_panel_is_the_extensions() {
+    for (name, settings, scale) in
+        [("panel-dark-1", DARK, 1), ("panel-dark-2", DARK, 2), ("panel-light-1", LIGHT, 1), ("panel-light-2", LIGHT, 2)]
+    {
+        let scene = Scene { outputs: &[SCREEN[scale - 1]], settings, ..Scene::default() };
+        let (band, stage) = Band::new().open_with_others(scene);
+        open_panel(&stage);
+        compare(name, "panel", scale as i64, &stage);
+        if name == "panel-dark-2" {
+            for (player, title) in [("web", "Coastal Radio"), ("kopuz", PLAYING.title)] {
+                let track = Track { title, status: "Paused", ..song(band.folder()) };
+                block_on(change(&band.players[player].0, track));
+                stage.settle();
+            }
+            compare("paused-dark-2", "paused", 2, &stage);
+        }
+    }
+}
+
+#[test]
+fn the_list_of_the_players_is_the_extensions() {
+    for (name, settings, scale) in [("sources-dark-2", DARK, 2), ("sources-light-1", LIGHT, 1)] {
+        let scene = Scene { outputs: &[SCREEN[scale - 1]], settings, ..Scene::default() };
+        let (_band, stage) = Band::new().open_with_others(scene);
+        open_panel(&stage);
+        click(&stage, 183, 181);
+        stage.point(300., 700.);
+        stage.settle();
+        compare(name, "sources", scale as i64, &stage);
+        // The first player of the list. It is on show from then on, and the list is folded.
+        let title = |stage: &Stage| part(&stage.desk.capture(1), row(stage), scale as i64);
+        let before = title(&stage);
+        click(&stage, 183, 253 + 35 + 26);
+        assert!(is_open(&stage) && sheet(&stage)[3] == 268 && title(&stage) != before);
+    }
+}
+
+#[test]
+fn every_state_of_the_panel_is_the_extensions() {
+    let band = Band::new();
+    let song = song(band.folder());
+    // Else the long title goes round in the bar.
+    let settings = format!("{DARK}\nmotion.reduced = true");
+    let stage = band.open(Scene { outputs: &[SCREEN[1]], settings: &settings, ..Scene::default() });
+    open_panel(&stage);
+    let states = [
+        ("no-cover-dark-2", "no-cover", Track { art: "", ..song }),
+        (
+            "live-dark-2",
+            "live",
+            Track { title: "Coastal Radio, live", artist: "Harbour FM", album: "", length: 0, ..song },
+        ),
+        ("long-title-dark-2", "long-title", Track { title: LONG, ..song }),
+    ];
+    for (name, scene, track) in states {
+        band.change(&track);
+        stage.settle();
+        compare(name, scene, 2, &stage);
+    }
+    band.change(&Track { art: "", ..song });
+    let stage = band.open(Scene { outputs: &[SCREEN[1]], settings: LIGHT, ..Scene::default() });
+    open_panel(&stage);
+    compare("no-cover-light-2", "no-cover", 2, &stage);
+}
+
+#[test]
+fn the_panel_goes_along_with_the_language_and_the_size_of_text() {
+    let settings = format!("{DARK}\nfonts.scale = 1.5");
+    let scene = Scene { outputs: &["1600x1000"], settings: &settings, language: "ar_EG.UTF-8", ..Scene::default() };
+    let (_band, stage) = Band::new().open_with_others(scene);
+    let [x, _, width, _] = row(&stage);
+    stage.desk.control(&Command::Pointer { x: (x + width / 2) as f64, y: 20. });
+    stage.click(LEFT);
+    stage.settle();
+    let at = sheet(&stage);
+    stage.point((at[0] + at[2] / 2) as f64, (at[1] + 272) as f64);
+    stage.click(LEFT);
+    stage.settle();
+    let whole = stage.desk.capture(1);
+    golden!("2H", "large-rtl-item", part(&whole, row(&stage), 1));
+    golden!("2H", "large-rtl", part(&whole, sheet(&stage), 1));
+}
+
+#[test]
+fn what_is_pointed_at_shows_it() {
+    let band = Band::new();
+    let stage = band.open(Scene { outputs: &[SCREEN[0]], ..Scene::default() });
+    open_panel(&stage);
+    let [left, top, ..] = sheet(&stage);
+    let pictures = [(77, 77), (327, 77), (241, 223), (183, 223)].map(|(x, y)| {
+        stage.point((left + x) as f64, (top + y) as f64);
+        std::thread::sleep(Duration::from_millis(300));
+        stage.settle();
+        part(&stage.desk.capture(1), sheet(&stage), 1)
+    });
+    golden!("2H", "hover", Image::row(&pictures));
+}
+
+/// The item in both schemes, with the extension's cover and title where the extension has them.
+#[test]
+fn the_item_in_the_bar_is_the_extensions() {
+    for (name, settings, scale) in [("dark", DARK, 1), ("dark", DARK, 2), ("light", LIGHT, 1), ("light", LIGHT, 2)] {
+        let band = Band::new();
+        let stage = band.open(Scene { outputs: &[SCREEN[scale - 1]], settings, ..Scene::default() });
+        let scale = scale as i64;
+        let all = theirs("panel");
+        let at = |id: &str| all.iter().find(|(known, _)| known.starts_with(id)).unwrap().1;
+        let [left, top, width, height] = row(&stage);
+        let [x, _, wide, high] = at(".np-bar");
+        assert_eq!((top, height), (0, high));
+        let item = [left + width - wide, 0, wide, high];
+        let (ours, theirs) = (stage.desk.capture(1), shot(&format!("panel-{name}-{scale}")));
+        beside(&format!("item-{name}-{scale}"), part(&ours, item, scale), part(&theirs, at(".np-bar"), scale));
+        for id in [".np-thumb", ".np-track"] {
+            let [from, y, wide, high] = at(id);
+            let found = [(&ours, item[0]), (&theirs, x)]
+                .map(|(image, left)| drawn_in(image, [left + from - x - 1, y - 1, wide + 2, high + 2], scale));
+            let off = found[0].into_iter().zip(found[1]).map(|(a, b)| (a - b).abs()).max();
+            assert!(off <= Some(scale), "{id} at {name} {scale}: {found:?}");
+        }
+        let mut pictures = vec![stage.bar(1, 32 * scale as u32)];
+        stage.overview(1);
+        stage.settle();
+        pictures.push(stage.bar(1, 32 * scale as u32));
+        stage.overview(0);
+        stage.settle();
+        click_item(&stage);
+        pictures.push(stage.bar(1, 32 * scale as u32));
+        golden!("2H", &format!("item-{name}-{scale}"), Image::row(&pictures));
+    }
+}
+
+/// What is to be seen of the title.
+fn title(stage: &Stage) -> Image {
+    let [left, _, _, height] = row(stage);
+    part(&stage.desk.capture(1), [left + 28, 0, 168, height], 1)
+}
+
+/// Waits until a title that is too long has begun its round. It rests in the time of the world and goes in that of the desk.
+fn begins(stage: &Stage, first: &Image) {
+    stage.desk.until("the title goes", |_| title(stage) != *first);
+}
+
+/// Waits longer than a title rests.
+fn holds_still(stage: &Stage, first: &Image) {
+    std::thread::sleep(Duration::from_millis(2300));
+    stage.rest(|_| true);
+    stage.desk.advance(Duration::from_millis(1000));
+    assert!(title(stage) == *first, "it goes round");
+}
+
+#[test]
+fn a_long_title_goes_round_while_something_plays() {
+    let band = Band::new();
+    let long = Track { title: LONG, ..song(band.folder()) };
+    let paused = Track { status: "Paused", ..long };
+    band.change(&paused);
+    let stage = band.open(Scene { outputs: &[SCREEN[0]], ..Scene::default() });
+    let first = title(&stage);
+    golden!("2H", "long-title", first.clone());
+    holds_still(&stage, &first);
+
+    band.change(&long);
+    begins(&stage, &first);
+    stage.desk.advance(Duration::from_millis(3000));
+    let away = title(&stage);
+    beside("long-title-away", away.clone(), first.clone());
+    let ink = |image: &Image, from: u32| {
+        let behind = image.at(0, 0);
+        let places = (0..image.height).flat_map(|y| (from..from + 12).map(move |x| (x, y)));
+        places.map(|(x, y)| image.at(x, y)[0].abs_diff(behind[0])).max().unwrap()
+    };
+    assert!(ink(&away, 0) < 150 && ink(&away, 156) < 150 && ink(&away, 60) > 200, "both ends fade");
+
+    // One that has begun goes on to its end after a pause, and then it stays.
+    band.change(&paused);
+    stage.desk.advance(Duration::from_millis(1000));
+    std::thread::sleep(Duration::from_millis(500));
+    let before = title(&stage);
+    stage.desk.advance(Duration::from_millis(1000));
+    assert!(title(&stage) != before, "the pause has stopped it");
+    for _ in 0..40 {
+        stage.desk.advance(Duration::from_millis(1000));
+    }
+    holds_still(&stage, &first);
+}
+
+#[test]
+fn a_long_title_holds_still_with_reduced_motion_and_under_a_fullscreen_window() {
+    let band = Band::new();
+    let long = Track { title: LONG, ..song(band.folder()) };
+    band.change(&long);
+    let reduced = format!("{DARK}\nmotion.reduced = true");
+    let stage = band.open(Scene { outputs: &[SCREEN[0]], settings: &reduced, ..Scene::default() });
+    let first = title(&stage);
+    holds_still(&stage, &first);
+
+    let paused = Track { status: "Paused", ..long };
+    band.change(&paused);
+    let stage = band.open(Scene { outputs: &[SCREEN[0]], ..Scene::default() });
+    band.change(&long);
+    begins(&stage, &first);
+    stage.windows[0].toplevel.set_fullscreen(None);
+    stage.app.borrow_mut().sync();
+    stage.settle();
+    // It would go on to its end if it had not been stopped.
+    band.change(&paused);
+    stage.windows[0].toplevel.unset_fullscreen();
+    stage.app.borrow_mut().sync();
+    stage.settle();
+    assert!(title(&stage) == first, "it went on where nobody saw it");
+}
+
+#[test]
+fn every_button_tells_the_player() {
+    let band = Band::new();
+    let stage = band.open(Scene { outputs: &[SCREEN[0]], ..Scene::default() });
+    open_panel(&stage);
+    click(&stage, 241, 223);
+    assert_eq!(band.told(), "next");
+    // The middle of the slider, which is the middle of the panel.
+    click(&stage, 183, 155);
+    assert_eq!(band.told(), "/track/1 113500000");
+    // It is told once, where the button is let go.
+    let [left, top, ..] = sheet(&stage);
+    let to = |x: i64, y: i64| stage.point((left + x) as f64, (top + y) as f64);
+    to(29, 155);
+    stage.button(true);
+    to(200, 155);
+    to(900, 20);
+    stage.button(false);
+    assert_eq!(band.told(), "/track/1 227000000");
+    for (x, y) in [(327, 77), (73, 223), (293, 223)] {
+        click(&stage, x, y);
+    }
+    stage.desk.until("Kopuz has it", |_| {
+        let kopuz = band.kopuz.0.lock().unwrap();
+        !kopuz.favorites.contains(&format!("key of {}", PLAYING.title)) && !kopuz.shuffle && kopuz.repeat == 3
+    });
+    stage.point(300., 700.);
+    let before = part(&stage.desk.capture(1), sheet(&stage), 1);
+    click(&stage, 183, 223);
+    stage.point(300., 700.);
+    stage.settle();
+    assert!(part(&stage.desk.capture(1), sheet(&stage), 1) != before, "the icon is that of a pause");
+    assert!(is_open(&stage));
+    click(&stage, 77, 77);
+    assert!(!is_open(&stage));
+    stage.starts("Cider");
+}
+
+/// Where the player was asked to go, in milliseconds.
+#[track_caller]
+fn asked(band: &Band) -> i64 {
+    let told = band.told();
+    (told.strip_prefix("/track/1 ").unwrap().parse::<i64>().unwrap() + 500) / 1000
+}
+
+#[test]
+fn keys_go_through_the_panel_as_in_the_extension() {
+    let band = Band::new();
+    let stage = band.open(Scene { outputs: &[SCREEN[0]], focus: Some("focus-bar"), ..Scene::default() });
+    // Past the workspaces and the clock.
+    [TAB, TAB].into_iter().for_each(|code| stage.key(code));
+    stage.key(DOWN);
+    stage.settle();
+    assert!(is_open(&stage));
+    let picture = || part(&stage.desk.capture(1), sheet(&stage), 1);
+    let mut pictures = vec![picture()];
+    for code in [TAB, TAB] {
+        stage.key(code);
+        pictures.push(picture());
+    }
+    stage.key(RIGHT);
+    assert_eq!(asked(&band), 112_700);
+    stage.key(LEFT_KEY);
+    assert_eq!(asked(&band), 89_300);
+    stage.key(DOWN);
+    stage.settle();
+    pictures.push(picture());
+    stage.key(RIGHT);
+    stage.settle();
+    pictures.push(picture());
+    golden!("2H", "keys", Image::row(&pictures));
+    stage.key(ENTER);
+    assert_eq!(band.told(), "next");
+    stage.key(ESCAPE);
+    stage.settle();
+    assert!(!is_open(&stage));
+    stage.key(SPACE);
+    stage.settle();
+    assert!(is_open(&stage), "the bar does not have the keyboard again");
+}
+
+#[test]
+fn all_of_it_goes_with_the_player() {
+    let mut band = Band::new();
+    let stage = band.open(Scene { outputs: &[SCREEN[0]], ..Scene::default() });
+    let there = stage.bar(1, 32);
+    open_panel(&stage);
+    let (player, _) = band.players.remove("kopuz").unwrap();
+    block_on(player.close()).unwrap();
+    stage.settle();
+    assert!(!is_open(&stage));
+    let without = stage.bar(1, 32);
+    let empty = Scene { outputs: &[SCREEN[0]], ..Scene::default() }.open();
+    assert!(without == empty.bar(1, 32) && without != there);
+    let song = song(band.folder());
+    band.play("kopuz", &song);
+    stage.settle();
+    assert!(stage.bar(1, 32) == there);
+}
+
+/// With the quiet before a measurement, longer than the 25 s that a call on the bus may take. The timer for that wakes a
+/// thread once more though the answer has long come.
+const ANSWERED: Duration = Duration::from_secs(16);
+
+/// The shell that is shipped, with a title that goes round in some seconds and the panel open until the lock comes.
+#[test]
+fn a_long_title_wakes_nobody_behind_the_lock_and_goes_on_after_it() {
+    let bus = Bus::start();
+    let title = "The Long Way Home from the Pier";
+    let (_player, _hears) = block_on(bus.play("music", Track { title, ..PLAYING }));
+    // SAFETY: nextest gives each test a process, and nothing in this one reads the environment at the same time.
+    unsafe { std::env::set_var("DBUS_SESSION_BUS_ADDRESS", &bus.address) };
+    let costs::Real { desk, shell, folder: _folder } = costs::start(&[]);
+    let is_there = |report: &Report| rows(report).first().is_some_and(|row| row.picture.is_some());
+    let [left, _, width, height] = whole(rows(&desk.until("the item is drawn", is_there))[0].rect);
+    let look = || part(&desk.capture(1), [left + 28, 0, width - 58, height], 1);
+    let goes = |why: &str| {
+        let first = look();
+        desk.until(why, |_| look() != first);
+    };
+    goes("the title goes round");
+    desk.control(&Command::Pointer { x: (left + width - 11) as f64, y: 16. });
+    for pressed in [true, false] {
+        desk.control(&Command::Button { code: LEFT, pressed });
+    }
+    desk.until("the panel is open", |report| panel(report).is_some_and(|panel| panel.open));
+
+    desk.control(&Command::LockProgram(vec!["true".into()]));
+    desk.control(&Command::Lock(true));
+    let report = desk.report();
+    assert!(report.locked.0 && !panel(&report).unwrap().open);
+    std::thread::sleep(ANSWERED);
+    costs::begin_a_minute();
+    let woken = probe::wakeups(&[shell]);
+    println!("{woken:?}");
+    budget!("2H", "locked-wakeups", woken.values().sum::<u64>() as u32);
+    desk.control(&Command::Lock(false));
+    goes("it goes on");
+}
+
+/// Nothing else happens after the bar has made room for it, so nothing else brings it out.
+#[test]
+fn the_item_comes_whenever_the_player_is_heard_of() {
+    let bus = Bus::start();
+    let (_player, _hears) = block_on(bus.play("music", Track { length: 0, ..PLAYING }));
+    // SAFETY: nextest gives each test a process, and nothing in this one reads the environment at the same time.
+    unsafe { std::env::set_var("DBUS_SESSION_BUS_ADDRESS", &bus.address) };
+    for _ in 0..8 {
+        let costs::Real { desk, .. } = costs::start(&[]);
+        desk.until("the item is drawn", |report| rows(report).first().is_some_and(|row| row.picture.is_some()));
+    }
+}
