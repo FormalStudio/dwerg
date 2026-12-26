@@ -7,7 +7,7 @@ use dwerg_settings::{
     keys::{Corner, Cycle, Scope, Side, Works},
 };
 
-use crate::State;
+use crate::{State, output::same_place};
 
 impl State {
     /// Does it to what is in use.
@@ -66,12 +66,12 @@ impl State {
                     self.send_to_output(window, side);
                 }
             }
-            Action::Workspace(number) => self.go_to(self.desktop.layout().numbered(number.into())),
+            Action::Workspace(number) => self.go_to_number(number.into(), Self::go_to),
             Action::WorkspaceNext => self.go_to(self.workspace_beside(1)),
             Action::WorkspacePrevious => self.go_to(self.workspace_beside(-1)),
             Action::WorkspaceFirst => self.go_to(self.workspaces_in_use().first().copied()),
             Action::WorkspaceLast => self.go_to(self.workspaces_in_use().last().copied()),
-            Action::ToWorkspace(number) => self.take_to(self.desktop.layout().numbered(number.into())),
+            Action::ToWorkspace(number) => self.go_to_number(number.into(), Self::take_to),
             Action::ToWorkspaceNext => self.take_to(self.workspace_beside(1)),
             Action::ToWorkspacePrevious => self.take_to(self.workspace_beside(-1)),
             Action::ToWorkspaceFirst => self.take_to(self.workspaces_in_use().first().copied()),
@@ -179,6 +179,21 @@ impl State {
     fn go_to(&mut self, workspace: Option<WorkspaceId>) {
         if let Some(workspace) = workspace {
             self.apply(Command::ActivateWorkspace(workspace));
+        }
+    }
+
+    /// Goes to the workspace with a number. Where each display has its own ones that can lead to another display, and the
+    /// pointer goes along unless a hand holds something: the next app opens where it is.
+    fn go_to_number(&mut self, number: usize, go: fn(&mut Self, Option<WorkspaceId>)) {
+        let before = self.output_with_keys();
+        go(self, self.desktop.layout().numbered(number));
+        let (now, at) = (self.output_with_keys(), self.output_in_use());
+        if now == before || now == at || self.hand_on().is_some() || !self.desktop.layout().has_each_number_once() {
+            return;
+        }
+        if let Some((from, to)) = at.and_then(|id| self.outputs.rect(id)).zip(now.and_then(|id| self.outputs.rect(id)))
+        {
+            self.pointer_put(same_place(self.pointer(), from, to));
         }
     }
 

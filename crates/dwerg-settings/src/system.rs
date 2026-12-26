@@ -3,7 +3,7 @@
 use toml::Value;
 
 use crate::{
-    layouts::WorkspaceLayout,
+    layouts::{WorkspaceLayout, WorkspacePin},
     record::{Either, Kind, Plugin, Setting, Waits, choices, table},
 };
 
@@ -148,6 +148,17 @@ table! {
         pub names: Vec<String> = Vec::new() => Workspaces / Shown: "Names" { waits: Some(Waits::For("2M")),
             words: "virtual desktops", gnome: &["org.gnome.desktop.wm.preferences workspace-names"],
         },
+        /// Which displays have them.
+        pub displays: Workspread = Workspread::Primary => Workspaces / Shown: "Displays" {
+            words: "monitors virtual desktops switch independent together separate per",
+            gnome: &["org.gnome.mutter workspaces-only-on-primary"],
+            import: Some(|said| Some(if said[0]?.as_bool()? { "primary" } else { "together" }.into())),
+        },
+        /// Which display has a workspace, by its number. It counts while each display has its own ones and their number is
+        /// a fixed one. The others are on the primary display.
+        pub pin: Vec<WorkspacePin> = Vec::new() => Workspaces / Shown: "Workspaces of a Display" {
+            words: "monitors pin assign",
+        },
         /// How windows share single workspaces, by their numbers. It counts while there is a fixed number of workspaces.
         pub layout: Vec<WorkspaceLayout> = Vec::new() => Workspaces / Shown: "Layouts" {
             waits: Some(Waits::For("2C")), words: "tiling", plugin: Plugin::Read,
@@ -156,6 +167,16 @@ table! {
 }
 
 choices! {
+    /// Which displays have workspaces.
+    pub enum Workspread {
+        /// The primary one. Every other one has a single workspace that stays.
+        Primary = "primary": "Primary Display Only",
+        /// All, which switch as one.
+        Together = "together": "All Displays Together",
+        /// All, and each switches by itself.
+        Separate = "separate": "Each Display by Itself",
+    }
+
     /// When the night light is on without times of the user's own.
     pub enum Night {
         /// Never.

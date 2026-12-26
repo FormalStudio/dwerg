@@ -51,7 +51,7 @@ pub use gtk::{Bridge, give_back, lent_file};
 pub use homes::{Home, write_home};
 pub use keys::{Action, Gestures, Input, Keyboard, Keys, Mouse, PointingStick, Touchpad};
 pub use layouts::{
-    Display, Monitor, Place, Said, Size, Turn, Use, Vary, WorkspaceLayout, of_monitors, write_display,
+    Display, Monitor, Place, Said, Size, Turn, Use, Vary, WorkspaceLayout, WorkspacePin, of_monitors, write_display,
     write_display_layout, write_workspace_layout,
 };
 pub use pins::{PinChange, of_pin, write_pin};
@@ -66,7 +66,7 @@ pub use sections::{
     Hours, Motion, NowPlaying, Overview, PICTURES, Picture, Privacy, Scheme, ScreenEdges, Tiling, TilingLayout,
 };
 pub use startups::{Startup, Startups};
-pub use system::{Dynamic, Lid, Lock, Night, NightLight, Power, PowerButton, Sound, Times, Workspaces};
+pub use system::{Dynamic, Lid, Lock, Night, NightLight, Power, PowerButton, Sound, Times, Workspaces, Workspread};
 pub use watch::Watch;
 pub use windows::{
     Appears, Button, ButtonSet, Focus, FocusNew, Gnome, Modifier, Raise, Reach, Rule, RuleState, Side, Switcher,
