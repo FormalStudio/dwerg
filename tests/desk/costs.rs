@@ -85,10 +85,10 @@ fn the_shell_sleeps_at_rest() {
 }
 
 /// A PipeWire of the test's own, in whose folder the shell looks for it.
-struct PipeWire(std::process::Child);
+pub struct PipeWire(std::process::Child);
 
 impl PipeWire {
-    fn start(folder: &Path) -> Self {
+    pub fn start(folder: &Path) -> Self {
         let file = folder.join("devices.conf");
         std::fs::write(&file, include_str!("../../crates/dwerg-services/tests/devices.conf")).unwrap();
         let mut program = std::process::Command::new("pipewire");

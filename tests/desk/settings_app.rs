@@ -18,8 +18,10 @@ use zbus::{
 };
 
 use crate::{
+    costs::PipeWire,
     fprintd::Fprintd,
     now_playing::players::Bus,
+    quick::{fake::Fake, laptop},
     stage::{DOWN, ENTER},
 };
 
@@ -27,6 +29,9 @@ const DESKTOP: &str = "1040x760";
 /// The left button, and the dot of "Turn Screen Off After" on that desktop.
 const LEFT: u32 = 0x110;
 const DOT: [f64; 2] = [526., 221.];
+/// The colour of a switch that is on, and the button of the network "Lighthouse" on that desktop.
+const ACCENT: [u8; 3] = [0x35, 0x84, 0xe4];
+const LIGHTHOUSE: [f64; 2] = [886., 405.];
 /// The rows of "Close Window" and of the user's own shortcut, once the list has gone to them.
 const CLOSE_WINDOW: [f64; 2] = [600., 733.];
 const TERMINAL: [f64; 2] = [600., 385.];
@@ -155,6 +160,18 @@ impl Settings {
         Self::with(Desk::start(&[desktop]), folder, fprintd, contrast, "fingerprint", style, "")
     }
 
+    /// The app on a machine with networks, Bluetooth and sound.
+    fn open_on_machine(desktop: &str, machine: &Fake, page: &str, style: &str) -> (Self, PipeWire) {
+        let folder = tempfile::tempdir().unwrap();
+        fs::create_dir(folder.path().join("dwerg")).unwrap();
+        let desk = Desk::start(&[desktop]);
+        let pipewire = PipeWire::start(desk.dir());
+        // The app has one bus of the system, which is the machine's here.
+        let mut fprintd = Fprintd::start("", 0, &[]);
+        fprintd.address.clone_from(&machine.address);
+        (Self::with(desk, folder, fprintd, 0, page, style, ""), pipewire)
+    }
+
     fn with(
         desk: Desk,
         folder: tempfile::TempDir,
@@ -182,7 +199,8 @@ impl Settings {
         );
         let portal = block_on(portal.unwrap().build()).unwrap();
         let app = start(&desk, folder.path(), &bus, &fprintd.address, page);
-        let settings = Self { desk, app, file: path("dwerg/settings.toml"), folder, _portal: portal, bus, fprintd };
+        let file = path("dwerg/settings.toml");
+        let settings = Self { desk, app, file, folder, _portal: portal, bus, fprintd };
         settings
             .desk
             .until("it has a window", |report| report.windows.iter().any(|(_, app, _)| app == "org.dwerg.Settings"));
@@ -515,6 +533,40 @@ fn a_finger_that_is_added_fills_the_drawing() {
             app.fprintd.says("enroll-data-full", true);
             std::thread::sleep(Duration::from_millis(500));
             take("full");
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+#[test]
+fn the_networks_devices_and_sound_of_the_machine_have_their_pages() {
+    let mut wrong = Vec::new();
+    for (page, desktop, style) in [
+        ("network", DESKTOP, "light"),
+        ("network", DESKTOP, "dark"),
+        ("network", "480x760", "light"),
+        ("bluetooth", DESKTOP, "light"),
+        ("bluetooth", DESKTOP, "dark"),
+        ("sound", DESKTOP, "light"),
+        ("sound", "480x760", "dark"),
+    ] {
+        let machine = laptop();
+        machine.wired(100);
+        let (app, _pipewire) = Settings::open_on_machine(desktop, &machine, page, style);
+        app.desk.until("the services have told of it", |_| {
+            // The first switch or slider of the page is on.
+            let now = app.desk.capture(1);
+            let first = &now.pixels[now.width as usize * 100 * 4..now.width as usize * 240 * 4];
+            first.chunks_exact(4).any(|pixel| pixel[..3] == ACCENT)
+        });
+        // The rest is told of right after it, which no frame waits for.
+        std::thread::sleep(Duration::from_millis(700));
+        let narrow = if desktop == DESKTOP { "" } else { "-narrow" };
+        let mut take = |name: &str, picture: &Image| wrong.extend(golden::check("3G", name, picture).err());
+        take(&format!("settings-{page}{narrow}-{style}"), &app.picture());
+        if (page, desktop, style) == ("network", DESKTOP, "light") {
+            app.press(LIGHTHOUSE);
+            take("settings-network-password", &app.picture());
         }
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
