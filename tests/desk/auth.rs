@@ -673,3 +673,11 @@ fn nobody_but_polkit_can_ask() {
     assert!(block_on(asks).is_err());
     asked.wait(false);
 }
+
+#[test]
+fn fractional_dialog_keeps_its_size() {
+    let asked = Asked::start("dark", "1920x1200*1.5");
+    let _answer = asked.ask("1");
+    asked.wait(true);
+    asked.stage.sized(&[(dwerg_test::Role::Dialog, "authentication")]);
+}

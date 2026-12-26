@@ -319,6 +319,8 @@ pub enum Command {
     Apart,
     /// That thread ends in the middle of the next one, as by a fault of a driver.
     BreakUploads,
+    /// Have it wait for this GPU for ever when it comes to it, or no longer.
+    HangUploads(Option<u32>),
     /// Have a GPU read no buffer of a client from now on, by its number.
     Unread(u32),
     /// Close a GPU by its number, as when it is taken out of the machine. Its displays are to be lost before.
@@ -583,6 +585,8 @@ pub struct Surface {
     pub open: bool,
     /// Commits since it was made.
     pub commits: u64,
+    /// Size requests since it was made, including those for the size it has.
+    pub size_requests: u64,
 }
 
 /// One frame.
@@ -919,6 +923,7 @@ impl State {
             Command::BreakX11(how) => self.break_x11(how),
             Command::Apart => self.backend::<Headless>().ok_or("not a headless compositor")?.apart = true,
             Command::BreakUploads => self.surfaces.uploads.breaks = true,
+            Command::HangUploads(gpu) => self.surfaces.uploads.hang(gpu.map(DeviceId)),
             Command::Unread(gpu) => self.surfaces.unread = Some(DeviceId(gpu)),
             Command::CloseGpu(gpu) => {
                 self.backend::<Headless>().ok_or("not a headless compositor")?.close(DeviceId(gpu));
@@ -952,6 +957,7 @@ impl State {
             rect: s.rect.map(|rect| [rect.x, rect.y, rect.width, rect.height]),
             open: s.open,
             commits: s.commits,
+            size_requests: s.size_requests,
         };
         let output = |id: OutputId| {
             let info = self.outputs.info(id)?;

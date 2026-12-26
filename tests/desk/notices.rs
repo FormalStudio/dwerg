@@ -827,3 +827,22 @@ fn the_list_opens_at_once() {
     let frames = desk.stage.desk.latency(1, open, is_there);
     budget!("2F", "calendar-latency", frames);
 }
+
+#[test]
+fn fractional_banners_open_with_one_or_more_lines() {
+    for output in ["1920x1200*1.25", "1920x1200*1.5", "1920x1200*1.75"] {
+        let desk = Desk::open(Scene { outputs: &[output], ..scene() });
+        let stage = &desk.stage;
+        for body in ["See you there!", TEXT] {
+            desk.send("Mail", "Ana Prieto", body, &[], Hints::new());
+            stage.sized(&[(Role::Banner, "banner")]);
+            let [x, y, width, _] = banner(&stage.desk.report()).rect.unwrap();
+            stage.point(x + width / 2., y + 48.);
+            stage.sized(&[(Role::Banner, "banner")]);
+            stage.desk.control(&control::Command::Toggle { name: "calendar".into() });
+            stage.sized(&[(Role::Popup, "calendar")]);
+            stage.key(ESCAPE);
+            stage.settle();
+        }
+    }
+}
