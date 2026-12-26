@@ -1,0 +1,227 @@
+//! The compositor as the login screen: locked from the start, with nothing behind it, and gone once somebody is let in.
+
+use std::{
+    fs,
+    io::{Read, Write},
+    os::unix::net::{UnixListener, UnixStream},
+    sync::{Arc, Mutex},
+    time::{Duration, Instant},
+};
+
+use dwerg_comp::{ClockKind, control::Command};
+use dwerg_test::{Desk, Image, Report, golden, program};
+use rustix::process::{Pid, Signal, kill_process};
+
+use super::{A, ENTER, ESCAPE, button, point, screen::ROWS, tap};
+use crate::windows::ms;
+
+const GREEN: [u8; 4] = [0x2e, 0xc2, 0x7e, 255];
+
+/// A login screen that does this, and where it writes of it.
+fn greeter(mode: &str) -> (tempfile::TempDir, Desk) {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("mode"), mode).unwrap();
+    let desk =
+        Desk::greeter(&["640x480"; 2], ClockKind::Virtual, vec![program("dwerg-lock").into(), dir.path().into()]);
+    (dir, desk)
+}
+
+fn comes(desk: &Desk) -> Report {
+    desk.until("the login screen is there", |report| {
+        report.lock.is_some() && [1, 2].iter().all(|output| desk.capture(*output).at(300, 200) == GREEN)
+    })
+}
+
+#[test]
+fn a_login_screen_is_locked_from_the_start_and_ends_when_somebody_is_let_in() {
+    let (_dir, mut desk) = greeter("works");
+    assert!(desk.report().locked.0, "before anything is shown");
+    comes(&desk);
+    tap(&desk, A);
+    assert!(desk.report().locked.0);
+    tap(&desk, ENTER);
+    assert!(desk.ends());
+}
+
+#[test]
+fn a_login_screen_has_no_socket_for_apps_and_none_for_x11() {
+    let (_dir, desk) = greeter("works");
+    comes(&desk);
+    let files = std::fs::read_dir(desk.dir()).unwrap().map(|file| file.unwrap().file_name().into_string().unwrap());
+    let sockets: Vec<_> = files.filter(|name| name.starts_with("wayland")).collect();
+    assert!(sockets.is_empty(), "{sockets:?}");
+    assert_eq!(desk.report().x11, None);
+}
+
+#[test]
+fn a_login_screen_that_dies_comes_again_and_lets_nobody_in() {
+    let (dir, mut desk) = greeter("works");
+    let first = comes(&desk).lock.unwrap();
+    kill_process(Pid::from_raw(first as i32).unwrap(), Signal::KILL).unwrap();
+    let begin = Instant::now();
+    while desk.report().lock == Some(first) {
+        assert!(begin.elapsed() < Duration::from_secs(60), "its end is not heard of");
+        std::thread::sleep(ms(5));
+    }
+    assert!(desk.report().locked.0);
+    comes(&desk);
+    assert_eq!(std::fs::read_to_string(dir.path().join("starts")).unwrap().lines().count(), 2);
+    assert!(desk.is_alive());
+}
+
+/// greetd as far as the login screen needs it: `right` lets anybody in.
+struct Greetd {
+    asked: Arc<Mutex<Vec<serde_json::Value>>>,
+}
+
+impl Greetd {
+    fn at(path: &std::path::Path) -> Self {
+        let listener = UnixListener::bind(path).unwrap();
+        let asked = Arc::<Mutex<Vec<_>>>::default();
+        let heard = asked.clone();
+        std::thread::spawn(move || {
+            for login in listener.incoming() {
+                let (login, heard) = (login.unwrap(), heard.clone());
+                std::thread::spawn(move || answer(login, &heard));
+            }
+        });
+        Self { asked }
+    }
+
+    fn asked(&self, what: &str) -> Vec<serde_json::Value> {
+        self.asked.lock().unwrap().iter().filter(|request| request["type"] == what).cloned().collect()
+    }
+}
+
+/// Until the login screen closes its end.
+fn answer(mut login: UnixStream, heard: &Mutex<Vec<serde_json::Value>>) {
+    let mut length = [0; 4];
+    while login.read_exact(&mut length).is_ok() {
+        let mut request = vec![0; u32::from_ne_bytes(length) as usize];
+        login.read_exact(&mut request).unwrap();
+        let request: serde_json::Value = serde_json::from_slice(&request).unwrap();
+        let reply = match request["type"].as_str().unwrap() {
+            "create_session" => r#"{"type":"auth_message","auth_message_type":"secret","auth_message":"Password: "}"#,
+            "post_auth_message_response" if request["response"] != "right" => {
+                r#"{"type":"error","error_type":"auth_error","description":"no"}"#
+            }
+            _ => r#"{"type":"success"}"#,
+        };
+        heard.lock().unwrap().push(request);
+        let length = (reply.len() as u32).to_ne_bytes();
+        if login.write_all(&[&length, reply.as_bytes()].concat()).is_err() {
+            return;
+        }
+    }
+}
+
+fn write(desk: &Desk, text: &str) {
+    for letter in text.chars() {
+        tap(desk, ROWS.iter().find_map(|(first, row)| Some(first + row.find(letter)? as u32)).unwrap());
+    }
+}
+
+/// The picture below the time, once nothing changes any more.
+fn rest(desk: &Desk) -> Image {
+    let below = || desk.capture(1).part((0, 440, 1920, 640));
+    let (mut last, mut same) = (below(), 0);
+    while same < 10 {
+        std::thread::sleep(ms(50));
+        let next = below();
+        same = if next == last { same + 1 } else { 0 };
+        last = next;
+    }
+    last
+}
+
+/// Whether there is anything below the time: behind it is black here.
+fn has_prompt(below: &Image) -> bool {
+    below.pixels.chunks(4).any(|pixel| pixel[..3] != [0; 3])
+}
+
+/// The one that is shipped. The container has no people, so whoever logs in writes their name.
+#[test]
+fn whoever_is_let_in_gets_the_session_and_nobody_else_does() {
+    let dir = tempfile::tempdir().unwrap();
+    let folder = dir.path().join("wayland-sessions");
+    fs::create_dir(&folder).unwrap();
+    let session = "[Desktop Entry]\nType=Application\nName=Dwerg\nExec=/usr/bin/dwerg-session\nDesktopNames=Dwerg\n";
+    fs::write(folder.join("dwerg.desktop"), session).unwrap();
+    let greetd = Greetd::at(&dir.path().join("greetd"));
+    let of = |name, path: std::path::PathBuf| format!("{name}={}", path.display()).into();
+    let mut desk = Desk::greeter(
+        &["1920x1080", "1280x720"],
+        ClockKind::Real,
+        vec![
+            "env".into(),
+            "LANG=en_US.UTF-8".into(),
+            of("GREETD_SOCK", dir.path().join("greetd")),
+            // The GPU's drivers are found by it too.
+            format!("XDG_DATA_DIRS={}:/usr/local/share:/usr/share", dir.path().display()).into(),
+            program("dwerg-shell").into(),
+            "--greeter".into(),
+        ],
+    );
+    // A test that is held up between the two halves of a key would write a letter twice.
+    desk.control(&Command::Settings { toml: "[keyboard]\nrepeat = false".into() });
+    desk.until("the login screen is drawn", |report| {
+        report.surfaces.iter().filter(|surface| surface.picture.is_some()).count() == 2
+    });
+    golden!("greeter", "rest", rest(&desk));
+    tap(&desk, ENTER);
+    golden!("greeter", "name", rest(&desk));
+    write(&desk, "kai");
+    rest(&desk);
+    tap(&desk, ENTER);
+    let asks = |greetd: &Greetd, tries| {
+        let begin = Instant::now();
+        while greetd.asked("create_session").len() < tries {
+            assert!(begin.elapsed() < Duration::from_secs(60), "nobody asks greetd");
+            std::thread::sleep(ms(5));
+        }
+    };
+    asks(&greetd, 1);
+    write(&desk, "wrong");
+    golden!("greeter", "password", rest(&desk));
+    tap(&desk, ENTER);
+    golden!("greeter", "refused", rest(&desk));
+    // The prompt goes where somebody presses, and stays there for what they write.
+    let press = |x| {
+        point(&desk, x, 100.);
+        button(&desk, true);
+        button(&desk, false);
+    };
+    let other = || desk.capture(2).part((0, 300, 1280, 420));
+    let prompts = || (has_prompt(&rest(&desk)), has_prompt(&other()));
+    assert_eq!(prompts(), (true, false));
+    press(1920. + 640.);
+    desk.until("the prompt is on the other display", |_| has_prompt(&other()));
+    write(&desk, "a");
+    assert_eq!(prompts(), (false, true));
+    press(960.);
+    desk.until("it is back", |_| !has_prompt(&other()));
+    assert_eq!(prompts(), (true, false));
+    tap(&desk, ESCAPE);
+    assert!(desk.report().locked.0 && greetd.asked("start_session").is_empty());
+
+    write(&desk, "alejandro");
+    tap(&desk, ENTER);
+    asks(&greetd, 2);
+    write(&desk, "wr");
+    tap(&desk, ESCAPE);
+    write(&desk, "kai");
+    tap(&desk, ENTER);
+    asks(&greetd, 3);
+    write(&desk, "right");
+    tap(&desk, ENTER);
+    assert!(desk.ends());
+    let names: Vec<_> = greetd.asked("create_session").iter().map(|asked| asked["username"].clone()).collect();
+    assert_eq!(names, ["kai", "alejandro", "kai"]);
+    let sessions = greetd.asked("start_session");
+    assert_eq!(sessions.len(), 1);
+    assert_eq!(sessions[0]["cmd"], serde_json::json!(["'/usr/bin/dwerg-session'"]));
+    let sent = serde_json::json!(["wrong", "right"]);
+    let answers: Vec<_> =
+        greetd.asked("post_auth_message_response").iter().map(|asked| asked["response"].clone()).collect();
+    assert_eq!(serde_json::json!(answers), sent);
+}

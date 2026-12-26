@@ -14,6 +14,9 @@ install -Dm644 -t "$root/usr/lib/systemd/user" "$here"/systemd/*
 # For the next login into another desktop, when the power went before the session could do it.
 install -Dm644 -t "$root/etc/xdg/autostart" "$here/autostart/dwerg-give-back.desktop"
 install -Dm644 -t "$root/etc/pam.d" "$here"/pam/*
+install -Dm644 -t "$root/usr/lib/systemd/system" "$here/system/dwerg-greeter.service"
+install -Dm644 "$here/system/sysusers.conf" "$root/usr/lib/sysusers.d/dwerg.conf"
+install -Dm644 -t "$root/etc/dwerg" "$here/system/greetd.toml"
 install -Dm644 -t "$root/usr/share/wayland-sessions" "$here/wayland-sessions/dwerg.desktop"
 install -Dm644 -t "$root/etc/nvidia/nvidia-application-profiles-rc.d" "$here"/nvidia/*
 install -Dm644 -t "$root/usr/share/xdg-desktop-portal" "$here/xdg-desktop-portal/dwerg-portals.conf"

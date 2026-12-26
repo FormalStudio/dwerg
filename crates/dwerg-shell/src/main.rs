@@ -5,7 +5,7 @@ use std::process::ExitCode;
 use clap::Parser;
 use dwerg_services::{agents::polkit::Places, media::Channels};
 use dwerg_shell::{
-    Shell, dialogs,
+    Shell, dialogs, greeter,
     light::Light,
     lock,
     model::Desktop,
@@ -28,9 +28,15 @@ struct Arguments {
     /// Show only the lock, on the connection that can end it
     #[arg(long)]
     lock: bool,
+    /// Show only the login screen, on the connection that can end it
+    #[arg(long)]
+    greeter: bool,
     /// Hold a PAM conversation for the lock at standard input
     #[arg(long, hide = true)]
     authenticate: Option<lock::Proof>,
+    /// Hold a login at greetd for the login screen at standard input
+    #[arg(long, hide = true)]
+    login: bool,
 }
 
 fn main() -> ExitCode {
@@ -39,11 +45,12 @@ fn main() -> ExitCode {
         .with_writer(std::io::stderr)
         .init();
     let arguments = Arguments::parse();
-    if let Some(proof) = arguments.authenticate {
-        return match lock::serve(proof) {
+    let conversation = arguments.authenticate.map(lock::serve).or_else(|| arguments.login.then(lock::login::serve));
+    if let Some(ended) = conversation {
+        return match ended {
             Ok(()) => ExitCode::SUCCESS,
             Err(error) => {
-                tracing::error!("the conversation with PAM ended: {error}");
+                tracing::error!("the conversation ended: {error}");
                 ExitCode::FAILURE
             }
         };
@@ -52,15 +59,19 @@ fn main() -> ExitCode {
     if let Err(error) = dwerg_shell::memory::keep_small() {
         tracing::warn!("takes more memory than it needs: {error}");
     }
-    if arguments.lock {
+    let alone = arguments.lock || arguments.greeter;
+    if alone {
         lock::keep_private();
     }
     if arguments.no_plugins {
         tracing::info!("starts without plugins");
     }
     // Without a display the lock has no window, and the next one gets its own.
-    let quits = if arguments.lock { QuitMode::Explicit } else { QuitMode::Default };
+    let quits = if alone { QuitMode::Explicit } else { QuitMode::Default };
     gpui_platform::application().with_quit_mode(quits).run(move |cx: &mut App| {
+        if arguments.greeter {
+            return greeter::start(cx);
+        }
         let file = dwerg_settings::user_file(|name| std::env::var_os(name));
         let covers = dwerg_settings::cache_folder(|name| std::env::var_os(name)).map(|folder| folder.join("covers"));
         let kept = dwerg_settings::kept_file(|name| std::env::var_os(name));

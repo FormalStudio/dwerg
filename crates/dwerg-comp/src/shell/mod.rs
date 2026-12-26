@@ -724,7 +724,9 @@ impl State {
         };
         let of = |role: Role| self.shell.surfaces.iter().filter(takes).find(|s| s.role == role);
         if self.is_locked() {
-            return of(Role::Lock).map(|s| s.surface.clone());
+            let used = self.output_of_lock();
+            let there = self.shell.surfaces.iter().filter(takes).find(|s| s.role == Role::Lock && Some(s.on) == used);
+            return there.or_else(|| of(Role::Lock)).map(|s| s.surface.clone());
         }
         // Search always wants the keyboard, so a dash behind it would never get what it asks for.
         let order =

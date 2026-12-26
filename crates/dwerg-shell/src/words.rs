@@ -162,6 +162,13 @@ pub const LOCK_WRONG: &str = "Sorry, that didn’t work. Please try again.";
 pub const FINGER_WRONG: &str = "Your fingerprint wasn’t recognized. Use your password.";
 pub const LOCK_STOPPED: &str = "Your password couldn’t be checked. Please try again.";
 
+/// The login screen.
+pub const LOGIN: &str = "Log in";
+pub const USERNAME: &str = "Username";
+pub const NO_USERNAME: &str = "Enter a username.";
+pub const LOGIN_CHECKS: &str = "Checking…";
+pub const NO_SESSION: &str = "The desktop couldn’t start.";
+
 /// Until the next password is looked at.
 pub fn lock_waits(seconds: u64) -> SharedString {
     format!("Try again in {seconds} {}", if seconds == 1 { "second" } else { "seconds" }).into()

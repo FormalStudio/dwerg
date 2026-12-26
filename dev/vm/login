@@ -1,0 +1,316 @@
+#!/usr/bin/env python3
+"""Dwerg's own login screen in place of GDM, in the lab's virtual machine: greetd starts it, and the session after it.
+
+  dev/vm/login [name...]    all of the tests below, or those whose names contain one of these
+
+greetd is built from its release with the patch of packaging/greetd. Pictures and journals go to artifacts/login."""
+import argparse
+import hashlib
+import importlib.machinery
+import importlib.util
+import json
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+REPO = Path(__file__).resolve().parent.parent.parent
+OUT = REPO / "artifacts/login"
+GREETD = "https://git.sr.ht/~kennylevinsen/greetd/archive/0.10.3.tar.gz"
+GREETD_SUM = "ee5cb70e0add4ca9c9fe57e47581ab0002d44c07743fb5492469f3b570db640b"
+SCREEN = "dwerg-shell --greeter"
+# What the login screen is made of, from the inside out. The shell starts its login process as /proc/self/exe.
+PARTS = ("exe --login", SCREEN, "dwerg --greeter", "dwerg-session greet", "/usr/bin/greetd")
+
+
+def load(name, path):
+    loader = importlib.machinery.SourceFileLoader(name, str(REPO / path))
+    module = importlib.util.module_from_spec(importlib.util.spec_from_loader(name, loader))
+    sys.dont_write_bytecode = True
+    loader.exec_module(module)
+    return module
+
+
+session = load("session", "dev/vm/session")
+run, lab = session.run, session.lab
+
+
+class Machine(session.Machine):
+    """The guest with Dwerg's login screen in place of GDM."""
+
+    def replace_gdm(self, greetd):
+        subprocess.run([*self.guest.ssh, "cat >/usr/bin/greetd.new && chmod 755 /usr/bin/greetd.new && mv /usr/bin/greetd.new /usr/bin/greetd"],
+                       input=greetd.read_bytes(), check=True)
+        self.guest.root("set -e; systemd-sysusers; id dwerg-greeter; systemctl daemon-reload; systemctl enable --force dwerg-greeter")
+        self.begin()
+
+    def begin(self):
+        """The login screen as after a start, whatever a test before has left."""
+        self.guest.root("""systemctl stop gdm dwerg-greeter; faillock --user lab --reset; loginctl terminate-user lab
+            systemctl reset-failed; systemctl start dwerg-greeter""")
+        self.keep_systemd()
+        self.prompt()
+
+    def pid(self, part):
+        """The oldest one with this command line, whatever its folder."""
+        return self.guest.root(f"pgrep -o -f '^([^ ]*/)?{part}' || true").strip()
+
+    def prompt(self, but=None, seconds=40):
+        """Waits until the login screen is there and nothing in it moves. `but` is the process of one that has ended."""
+        deadline = time.time() + seconds
+        while (pid := self.pid(SCREEN)) in ("", but):
+            assert time.time() < deadline, f"no login screen\n{self.words()}"
+            time.sleep(0.1)
+        self.wait_for_login_screen()
+        self.rest()
+        assert self.guest.root("systemctl is-active gdm || true").strip() != "active", f"GDM is there too\n{self.words()}"
+        return pid
+
+    def rest(self, quiet=1000):
+        """Waits until nothing has moved for so many milliseconds."""
+        lab.Session(self.guest, {}, self.log).settle(self.guest("clock")["t"], session.STILL | {"expect": False, "quiet": quiet})
+
+    def picture(self, name):
+        size = self.guest("shot", output=0)["size"]
+        (OUT / f"{name}.png").write_bytes(self.guest.picture(size))
+
+    def write(self, text):
+        self.guest("type", text=text, gap=30)
+
+    def enter(self):
+        self.guest("key", keys="Return")
+
+    def words(self):
+        return self.guest.root("journalctl -b --no-pager -o short-precise -n 60 _SYSTEMD_UNIT=dwerg-greeter.service + _COMM=greetd + _UID=$(id -u dwerg-greeter) + UNIT=dwerg-greeter.service")
+
+    def sessions(self):
+        """Those of the user, which a login makes."""
+        listed = json.loads(self.guest.root("loginctl list-sessions --json=short"))
+        return [one["session"] for one in listed if one["user"] == "lab" and one["class"] == "user"]
+
+    def said(self, what, since):
+        """Waits until the journal has it."""
+        deadline = time.time() + 20
+        while what not in self.guest.root(f"journalctl -b --no-pager -o cat --since @{since}"):
+            assert time.time() < deadline, f"nothing says {what!r}\n{self.words()}"
+            time.sleep(0.1)
+
+    def now(self):
+        return self.guest.root("date +%s.%N").strip()
+
+    def is_let_in(self):
+        self.guest("wait-session", timeout=30000)
+        self.wait_until_complete()
+        self.rest()
+
+    def logs_in(self, password=lab.PASSWORD):
+        self.write(password)
+        self.enter()
+        self.is_let_in()
+
+
+def the_password_decides(m):
+    m.picture("rest")
+    since = m.now()
+    m.write("wrong")
+    m.rest()
+    m.picture("written")
+    m.enter()
+    m.said("authentication failure", since)
+    # PAM keeps its answer back for up to three seconds.
+    m.rest(4000)
+    m.picture("refused")
+    assert not m.sessions(), "a wrong password was enough"
+    m.logs_in()
+    m.picture("desktop")
+    now = dict(line.split("=", 1) for line in m.environment())
+    assert (now["XDG_CURRENT_DESKTOP"], now["WAYLAND_DISPLAY"]) == ("Dwerg", "wayland-dwerg"), now
+    m.check_parts()
+    assert len(m.sessions()) == 1 and not m.pid("dwerg --greeter"), m.words()
+    session.a_logout(m)
+    m.prompt()
+    assert not m.sessions()
+
+
+def an_expired_password_is_changed(m):
+    new = "Kumquat-73-lantern"
+    m.guest.root("chage -d 0 lab")
+    try:
+        m.write(lab.PASSWORD)
+        m.enter()
+        m.rest()
+        m.picture("expired")
+        # PAM asks for the old one again, and for the new one twice.
+        for n, word in enumerate((lab.PASSWORD, new, new)):
+            assert not m.sessions(), "let in with a password that had expired"
+            m.write(word)
+            m.enter()
+            m.rest()
+            m.picture(f"expired-{n}")
+        m.is_let_in()
+        session.a_logout(m)
+        m.prompt()
+        m.logs_in(new)
+        session.a_logout(m)
+        m.prompt()
+    finally:
+        m.guest.root(f"echo lab:{lab.PASSWORD} | chpasswd")
+
+
+def each_part_that_dies_ends_at_a_prompt(m):
+    """Before the password, in the middle of it, and while it is looked at. PAM takes its time after a wrong one."""
+    for part in PARTS:
+        for when in ("before", "during", "after"):
+            m.begin()
+            before = m.pid(SCREEN)
+            # The first Enter only brings the prompt, and begins the try.
+            if when == "before":
+                m.enter()
+            else:
+                m.write("wr")
+            m.rest()
+            if when == "after":
+                m.write("ong")
+                m.enter()
+            pid = m.pid(part)
+            assert pid, f"no {part}"
+            m.guest.root(f"kill -KILL {pid}")
+            if part == PARTS[0]:
+                m.rest()
+                assert m.pid(SCREEN) == before
+            else:
+                m.prompt(but=before)
+            assert not m.sessions(), f"the end of {part} {when} the password let somebody in"
+            lab.say(f"  {part}, {when} the password: a prompt")
+        m.guest("key", keys="Escape")
+        m.logs_in()
+        session.a_logout(m)
+        m.prompt()
+
+
+def a_module_that_hangs_can_be_left(m):
+    """With Escape, and with the end of the login screen. greetd's own release waits for the module with everything it does."""
+    file = "/etc/pam.d/dwerg-login"
+    workers = "pgrep -c -f 'greetd --session-worker'"
+    m.guest.root(f"cp {file} /root/dwerg-login; sed -i '0,/^auth/s//auth optional pam_exec.so \\/usr\\/bin\\/sleep 1000\\nauth/' {file}")
+    try:
+        m.begin()
+        before = m.pid(SCREEN)
+        m.write("a")
+        m.rest()
+        assert m.pid("/usr/bin/sleep 1000"), m.words()
+        m.picture("hangs")
+        m.guest.root(f"kill -KILL {before}")
+        before = m.prompt(but=before)
+        m.write("a")
+        m.rest()
+        # The login screen's own, and the one with the module.
+        assert m.guest.root(workers).strip() == "2", m.words()
+        m.guest("key", keys="Escape")
+        m.rest()
+        assert m.guest.root(workers).strip() == "1", m.words()
+        m.guest.root(f"mv /root/dwerg-login {file}")
+        m.logs_in()
+        session.a_logout(m)
+        m.prompt()
+    finally:
+        m.guest.root(f"[ ! -e /root/dwerg-login ] || mv /root/dwerg-login {file}; pkill -x sleep || true")
+
+
+def the_login_screen_sees_nothing_of_a_user(m):
+    m.guest.root("mkdir -p /home/lab/.config/dwerg; echo x >/home/lab/.config/dwerg/settings.toml; chown -R lab: /home/lab/.config/dwerg; chmod 700 /home/lab")
+    try:
+        assert m.guest.root("runuser -u dwerg-greeter -- cat /home/lab/.config/dwerg/settings.toml 2>&1 || true").strip().endswith("Permission denied")
+        compositor = m.pid("dwerg --greeter")
+        owner = m.guest.root(f"stat -c %U /proc/{compositor}").strip()
+        assert owner == "dwerg-greeter", owner
+        files = m.guest.root("for p in $(pgrep -u dwerg-greeter); do readlink /proc/$p/fd/* /proc/$p/cwd; done; true")
+        assert "/home" not in files, files
+        sockets = m.guest.root("ss -xlpn")
+        ours = [line for line in sockets.splitlines() if '"dwerg' in line]
+        assert not ours, f"it can be reached: {ours}"
+        assert not m.guest.root("pgrep -u dwerg-greeter -x Xwayland || true")
+    finally:
+        m.guest.root("rm /home/lab/.config/dwerg/settings.toml")
+
+
+def one_that_never_works_ends_at_gdm(m):
+    """It is the last test: GDM has the display afterwards."""
+    m.guest.root("systemctl stop dwerg-greeter; mount --bind /usr/bin/false /usr/bin/dwerg; systemctl reset-failed; systemctl start dwerg-greeter")
+    try:
+        begin = time.time()
+        while m.guest.root("systemctl is-active gdm || true").strip() != "active":
+            assert time.time() - begin < 90, m.words()
+            time.sleep(0.2)
+        m.wait_for_login_screen()
+        lab.say(f"  GDM is there after {time.time() - begin:.0f} s")
+    finally:
+        m.guest.root("umount /usr/bin/dwerg")
+
+
+TESTS = [
+    the_password_decides, an_expired_password_is_changed, the_login_screen_sees_nothing_of_a_user, each_part_that_dies_ends_at_a_prompt,
+    a_module_that_hangs_can_be_left, one_that_never_works_ends_at_gdm,
+]
+
+
+def greetd():
+    """The release with our patches, for the guest."""
+    folder = run.WORK / "greetd"
+    source, patches = folder / "greetd-0.10.3", sorted((REPO / "packaging/greetd").glob("*.patch"))
+    marker = folder / hashlib.sha256(b"".join(patch.read_bytes() for patch in patches)).hexdigest()[:16]
+    if not marker.exists():
+        folder.mkdir(parents=True, exist_ok=True)
+        archive = folder / "greetd.tar.gz"
+        subprocess.run(["curl", "-sfL", "--retry", "3", "-o", archive, GREETD], check=True)
+        if hashlib.sha256(archive.read_bytes()).hexdigest() != GREETD_SUM:
+            raise SystemExit("greetd's source is not what it was")
+        subprocess.run(["tar", "-x", "--recursive-unlink", "-f", archive, "-C", folder], check=True)
+        for patch in patches:
+            subprocess.run(["patch", "-p1", "-d", source, "-i", patch], check=True)
+        marker.touch()
+    return source
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("tests", nargs="*")
+    parser.add_argument("--host", default="studio")
+    parser.add_argument("--built", action="store_true", help="take the programs of the last run")
+    args = parser.parse_args()
+    OUT.mkdir(parents=True, exist_ok=True)
+    host = lab.Host(args.host)
+    host.sync()
+    subprocess.run([REPO / "dev/lab/guest/build", "aarch64"], check=True)
+    if not (run.WORK / "sysroot/usr/lib/crt1.o").exists():
+        with lab.Guest(host, "--cold") as guest:
+            run.libraries(guest)
+    programs = run.WORK / f"build/{run.TARGET}/debug"
+    if not args.built:
+        source = greetd().relative_to(REPO)
+        session.build()
+        run.cross(f"cargo build --locked --manifest-path /src/{source}/Cargo.toml --package greetd")
+    failed = []
+    with lab.Guest(host, "--cold") as guest:
+        machine = Machine(guest, False)
+        machine.install(programs)
+        machine.replace_gdm(programs / "greetd")
+        for test in (t for t in TESTS if not args.tests or any(part in t.__name__ for part in args.tests)):
+            begin = time.time()
+            try:
+                machine.begin()
+                test(machine)
+                lab.say(f"passed: {test.__name__}, {time.time() - begin:.0f} s")
+            except Exception as error:
+                failed.append(test.__name__)
+                lab.say(f"FAILED: {test.__name__}: {error}")
+                (OUT / f"{test.__name__}.journal").write_text(guest.root("journalctl -b --no-pager -o short-precise"))
+                try:
+                    machine.picture(f"{test.__name__}-failed")
+                except Exception as error:
+                    lab.say(f"  and no picture: {error}")
+    sys.exit(bool(failed))
+
+
+if __name__ == "__main__":
+    main()

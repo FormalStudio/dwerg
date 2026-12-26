@@ -1,0 +1,6 @@
+#%PAM-1.0
+# The session that Dwerg's login screen itself runs in. Nobody logs into it: greetd opens it without asking, and only sets the
+# credentials, which pam_deny would refuse.
+auth       required  pam_permit.so
+account    required  pam_permit.so
+session    required  pam_systemd.so class=greeter type=wayland

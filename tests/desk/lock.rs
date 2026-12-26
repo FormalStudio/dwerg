@@ -1,6 +1,7 @@
 //! Nothing of the session is seen or reached while it is locked, whoever ends or stops the lock's process, and it is
 //! always there again to let the user in.
 
+mod greeter;
 mod passage;
 mod process;
 mod screen;

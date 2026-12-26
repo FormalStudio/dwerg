@@ -95,6 +95,8 @@ pub struct App {
     pub shown: bool,
     /// What else it can do.
     pub actions: Vec<Action>,
+    /// What `XDG_CURRENT_DESKTOP` is in it, when it is a session to log into.
+    pub desktops: Vec<String>,
 }
 
 impl App {
@@ -146,6 +148,7 @@ impl App {
             single_window: entry.is("SingleMainWindow") || entry.is("X-GNOME-SingleWindow"),
             shown,
             actions: actions.collect(),
+            desktops: entry.list("DesktopNames"),
             exec,
             on_bus,
             icon,
@@ -309,6 +312,15 @@ Exec=editor
 
     fn read(text: &str, session: &Session) -> Option<App> {
         App::read("org.example.Editor", Path::new("/apps/org.example.Editor.desktop"), text, session)
+    }
+
+    #[test]
+    fn a_session_to_log_into_says_which_desktop_it_is() {
+        let text = "[Desktop Entry]\nType=Application\nName=GNOME Classic\nExec=env MODE=classic gnome-session\n\
+                    DesktopNames=GNOME-Classic;GNOME;\n";
+        let session = App::read("gnome-classic", Path::new("/a"), text, &Session::default()).unwrap();
+        assert_eq!(session.desktops, ["GNOME-Classic", "GNOME"]);
+        assert_eq!(session.exec, ["env", "MODE=classic", "gnome-session"]);
     }
 
     #[test]

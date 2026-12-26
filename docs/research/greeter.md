@@ -20,7 +20,7 @@ So "the last frame stays" needs a third party that lives through the change. GDM
 
 | Part | Runs as | What it does |
 | --- | --- | --- |
-| greetd | root | PAM and the start of both sessions. Its own package, unchanged. `vt = "none"`, so it touches no terminal |
+| greetd | root | PAM and the start of both sessions. Its own release with the patches in `packaging/greetd`. `vt = "none"`, so it touches no terminal |
 | `dwerg-session greet` | `dwerg-greeter` | what greetd starts. Starts the compositor, starts it again when it dies, ends once a login is accepted |
 | `dwerg --greeter` | `dwerg-greeter` | the compositor without X11, portal, apps, control socket, settings file or plugins. One client: the greeter |
 | `dwerg-shell --greeter` | `dwerg-greeter` | the look of `--lock`, with a choice of user and session |
@@ -42,6 +42,11 @@ PAM service, for the session from the greeter through greetd's `start_session`.
   the rest of it. What keeps it small is that no program and no file of a user's is loaded there.
 * **Services:** `dwerg-login` for the user (the distribution's `system-local-login`, and the keyring as `gdm-password` has it) and
   `dwerg-greeter` for the greeter, which has no password. Wrong tries count as at any login of the system, `pam_faillock` included.
+* **Touch ID:** after a boot Apple's reader takes no finger until a password was right, and hears of it from `pam_aurora_touchid`
+  only. So that module belongs in `dwerg-login` as well as in the lock's `dwerg`, after the lines that a wrong password does not
+  get past, and may be absent. The first login then arms the reader for the first lock. For an account that has no finger yet,
+  Aurora's service (`aurora-touchid-rearm` 1-10) takes that first password only from `gdm-password`, `sddm`, `plasmalogin` and
+  `login`: after its first finger such an account writes its password at the lock once more.
 * **What the greeter knows of a user** is written by the session and sent to the curtain, which takes the uid from the socket and
   not from the message, and keeps it in `/var/lib/dwerg/greeter/<uid>`: name, picture (256 x 256), theme, clock, and the wallpaper
   as large as each display, 3 at most. Pictures are bare pixels with a fixed head, so the greeter decodes no file format and only compares a
@@ -61,9 +66,10 @@ PAM service, for the session from the greeter through greetd's `start_session`.
 | What | What follows |
 | --- | --- |
 | the greeter's shell or `--login` | the compositor starts it again, as the lock. A try that was under way is cancelled |
-| the greeter's compositor | `dwerg-session greet` starts it again, 3 per minute free and then once a second |
+| the greeter's compositor | `dwerg-session greet` starts it again, after half a second from the second time on |
+| the greeter's compositor 3 times in a row within 10 s of its start | `dwerg-session greet` gives up, so that GDM comes |
 | `dwerg-session greet` or greetd | greetd ends with it, and systemd starts greetd after 1 s |
-| greetd 5 times in 30 s | systemd gives up on it, and the unit's `OnFailure=gdm.service` starts GDM |
+| greetd 3 times in 5 min | systemd gives up on it, and the unit's `OnFailure=gdm.service` starts GDM. Three compositors can take half a minute to die, so greetd's own 30 s would never count to it |
 | the session before its first frame | its end starts the greeter, which says that the desktop did not start and offers the other sessions |
 | the curtain | black in place of the picture. systemd starts it again |
 
@@ -74,9 +80,10 @@ A session begins by one way only, greetd's `start_session` after PAM's yes. No e
 use for another greeter. Both PAM services are named there by the key `service`, which greetd 0.10.3 reads and its manual does not mention.
 A greetd that is not installed is a failure too, so GDM comes.
 
-**A limit of greetd:** it holds one lock while it waits for a PAM module (`get_question`), so a module that hangs also blocks
-`cancel_session` and the end of the greeter. No fingerprint in this service for that reason, and a VM test with a module that hangs decides
-whether greetd needs a fix, which would first be a patch in our packaging.
+**What greetd needs of us.** 0.10.3 waits for a PAM module with the lock that all else needs too, so one that hangs blocked the
+next try, the end of the login screen and a new one until somebody ended the module as root, which `dev/vm/login` showed. It also panicked when a client left just
+after PAM's no, and never let anybody change a password that had expired. `packaging/greetd` has a patch for each of the first two together
+and one for the third. Neither is upstream yet, and with greetd's own package the login screen works, without these three.
 
 ## What I need
 
@@ -134,7 +141,7 @@ its card from logind's `TakeDevice`. It reads the CRC of every frame of a vkms d
   take the display over instead, with every plane that is not ours switched off in it. And started in a session that is not active yet,
   `open` fails with "Failed to disable connectors", so it has to wait for the seat before it opens a card.
 **Tests** (`dev/vm/session` beside GDM's): login with a right and a wrong password; a second user, whose session gets nothing of the first
-one's; each part killed before, during and after the password, each ending at a prompt; greetd killed 5 times, ending at GDM; a hanging
+one's; each part killed before, during and after the password, each ending at a prompt; greetd killed 3 times, ending at GDM; a hanging
 module; damaged, foreign and too large records; the greeter's user reads nothing in a home; the frame log of login and logout without
 a frame that is neither picture; and Dwerg to GNOME and back through the greeter.
 

@@ -6,6 +6,7 @@
 
 mod autostart;
 mod environment;
+mod greet;
 mod leader;
 mod report;
 mod restore;
@@ -28,6 +29,9 @@ enum What {
     /// The session itself, once the user's login shell has read its files.
     #[command(hide = true)]
     Lead,
+    /// The login screen, for greetd to start.
+    #[command(hide = true)]
+    Greet,
     /// Tells the programs of the session which display X11 apps have.
     #[command(hide = true)]
     Display,
@@ -51,6 +55,7 @@ fn main() -> ExitCode {
     let done = match Arguments::parse().what {
         None => leader::through_login_shell(),
         Some(What::Lead) => leader::lead(),
+        Some(What::Greet) => greet::greet(),
         Some(What::Display) => restore::set_x11_display(),
         Some(What::Report) => report::report().map(|text| {
             // A reader that has seen enough closes the pipe.

@@ -15,6 +15,7 @@ use dwerg_anim::Time;
 use dwerg_layout::OutputId;
 use dwerg_protocol::server::dwerg_lock_v1::{self, DwergLockV1};
 use dwerg_scene::{Color, NodeId};
+use rustix::process::Signal;
 use smithay::{
     input::pointer::CursorImageStatus,
     reexports::wayland_server::{
@@ -27,7 +28,7 @@ use smithay::{
 };
 
 pub(crate) use self::sleep::{LidSwitch, Night};
-use crate::{State, TimerId, backend::OutputInfo, desktop::Layer};
+use crate::{Error, State, TimerId, backend::OutputInfo, desktop::Layer};
 
 /// A display that has not shown the lock by then is switched off, since the session is on it still, and is lit again after as
 /// long: a driver that takes no frame can still take a mode.
@@ -53,6 +54,10 @@ pub struct Lock {
     comes: Option<Time>,
     /// When the machine slept last.
     woke: Option<Time>,
+    /// There is no session behind it: this is the login screen.
+    greets: bool,
+    /// Where the pointer was when it began, or somebody pressed since. The keyboard is with its surface.
+    used: Option<OutputId>,
 }
 
 /// How far the lock has come to be seen.
@@ -101,6 +106,18 @@ impl State {
         }
     }
 
+    /// Begins as the login screen, which is a lock that nothing is behind.
+    pub(crate) fn greet(&mut self) -> Result<(), Error> {
+        if !self.lock.process.is_known() {
+            return Err(Error::Greeter);
+        }
+        // greetd ends the process that started this one when it does not go by itself.
+        rustix::process::set_parent_process_death_signal(Some(Signal::TERM)).map_err(std::io::Error::from)?;
+        self.lock.greets = true;
+        self.lock();
+        Ok(())
+    }
+
     fn has_lock(&self) -> bool {
         if !self.lock.process.is_known() {
             tracing::error!("there is no program for the lock, so nothing is locked");
@@ -131,6 +148,7 @@ impl State {
         self.cut_passage();
         self.lock.comes = None;
         self.lock.covers = Some(Covers::default());
+        self.lock.used = self.output_in_use();
         self.tell_locked();
         self.lock_outputs();
         self.lock_captures();
@@ -196,6 +214,19 @@ impl State {
         let layer = |layer| self.desktop.layer(output, layer);
         let nodes = || [layer(Layer::Lock), self.cursor_node(output), layer(Layer::Saver)].into_iter().flatten();
         self.is_locked().then(|| nodes().collect())
+    }
+
+    /// The output whose surface of the lock has the keyboard, if there is one.
+    pub(crate) fn output_of_lock(&self) -> Option<OutputId> {
+        self.lock.used
+    }
+
+    /// Somebody presses on the lock.
+    pub(crate) fn lock_pressed(&mut self, output: Option<OutputId>) {
+        if self.lock.used != output {
+            self.lock.used = output;
+            self.refresh_focus();
+        }
     }
 
     /// Whether an output has yet to show the lock, and may not rest before it does.
@@ -343,6 +374,8 @@ impl Dispatch2<DwergLockV1, State> for LockObject {
                 let wait = state.lock_refused();
                 object.wait(wait.as_millis() as u32);
             }
+            // The session comes also when the machine is about to sleep: whoever opens it has been told to.
+            dwerg_lock_v1::Request::Unlock if state.lock.greets => state.stop(),
             dwerg_lock_v1::Request::Unlock => {
                 if state.sleep.is_some() {
                     tracing::info!("the machine falls asleep, so the lock is asked for again when it wakes");

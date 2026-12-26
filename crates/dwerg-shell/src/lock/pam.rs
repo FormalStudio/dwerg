@@ -63,22 +63,28 @@ pub fn set_private(on: bool) {
 
 /// Answers each [`Order::Begin`] from the socket at standard input with one attempt, until its other end is closed.
 pub fn serve(proof: Proof) -> io::Result<()> {
+    let wire = wire()?;
+    let user = user(own_id()).ok_or(io::ErrorKind::NotFound)?;
+    loop {
+        match Order::read(&wire) {
+            Ok(Order::Begin) => attempt(proof, &user.0, &wire).write(&wire)?,
+            // To a question that is not asked any more, or for the login screen's.
+            Ok(_) => {}
+            Err(error) if error.kind() == io::ErrorKind::UnexpectedEof => return Ok(()),
+            Err(error) => return Err(error),
+        }
+    }
+}
+
+/// The socket at standard input, for a process that hears a password through it and ends with the one that started it.
+pub(super) fn wire() -> io::Result<UnixStream> {
     keep_private();
     rustix::process::set_parent_process_death_signal(Some(Signal::KILL))?;
     let wire = UnixStream::from(rustix::io::fcntl_dupfd_cloexec(rustix::stdio::stdin(), 3)?);
     // What a module starts gets no end of it.
     let nothing: OwnedFd = std::fs::File::open("/dev/null")?.into();
     rustix::stdio::dup2_stdin(&nothing)?;
-    let user = user(own_id()).ok_or(io::ErrorKind::NotFound)?;
-    loop {
-        match Order::read(&wire) {
-            Ok(Order::Begin) => attempt(proof, &user.0, &wire).write(&wire)?,
-            // To a question that is not asked any more.
-            Ok(Order::Answer(_)) => {}
-            Err(error) if error.kind() == io::ErrorKind::UnexpectedEof => return Ok(()),
-            Err(error) => return Err(error),
-        }
-    }
+    Ok(wire)
 }
 
 /// The number of this process' user.

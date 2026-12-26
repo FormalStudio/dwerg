@@ -207,6 +207,8 @@ Keeping a popup mapped buys the first frame and costs its buffers, 10 to 14 MB o
 | `dwerg-shell` | GPUI's main thread, its pool, one for D-Bus, one for PipeWire volume | restarted when it fails |
 | `dwerg-shell --lock` | the same binary, only the lock | while locked |
 | `dwerg-shell --authenticate` | one, a process for each of the lock's two PAM conversations | the reader's while locked, the password's from the first key |
+| `dwerg --greeter`, `dwerg-shell --greeter` | the same two binaries as the login screen, under a user of its own | until somebody is let in |
+| `dwerg-shell --login` | one, a process for each try at greetd | from the first key |
 | `dwerg-portal` | main, D-Bus, and one that sleeps until `settings.toml` changes | from the first app that asks to the end of the session, since apps ask once and are told of changes after that |
 | `Xwayland` | its own | from the first X11 client to a while after the last |
 | `dwerg-plugin-host` | one, a process per plugin in a sandbox without network, files or bus | while that plugin is on |
@@ -1158,6 +1160,10 @@ GDM starts `dwerg-session`, which is **the login for as long as it lives**, and 
 * **NVIDIA's pool of freed buffers** is off for the compositor and the shell, by a file in NVIDIA's own folder for such profiles.
 
 `dev/vm/session` runs all of this with GDM and GNOME in turns.
+
+**The login screen** is Dwerg's compositor, locked from the start and with nothing behind it (`dwerg --greeter`), for whoever chooses it over GDM. It has the lock's machinery: one connection that can end it, black until that draws, and another process when one dies. The end of the lock is the end of the compositor. No app can connect to it, it starts no Xwayland, and it reads no settings.
+greetd has PAM and starts both sessions, by a unit and settings of ours (`packaging/system/dwerg-greeter.service`, `greetd.toml`), so another use of greetd is left alone. The greeter's user, `dwerg-greeter`, is the boundary: it has no file of anybody's and no right but greetd's socket. Only greetd's `start_session` after PAM's yes begins a session, so no end of a process lets anybody in.
+`dwerg-session greet` starts the compositor again when it dies. After three short lives in a row it ends, and after the third such end systemd starts GDM instead. `dev/vm/login` runs this with a real greetd, and [greeter.md](research/greeter.md) has the plan for the rest.
 
 ## When something crashes
 

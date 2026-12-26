@@ -1,0 +1,11 @@
+# greetd as Dwerg's login screen, for dwerg-greeter.service. greetd's own settings are in /etc/greetd.
+[terminal]
+vt = 7
+
+[general]
+service = "dwerg-login"
+
+[default_session]
+service = "dwerg-greeter"
+user = "dwerg-greeter"
+command = "/usr/bin/dwerg-session greet"

@@ -25,7 +25,10 @@ optdepends=(
     'trove: a file chooser, in place of the one of GTK'
     'wireplumber: sound, with pipewire'
 )
-backup=(etc/nvidia/nvidia-application-profiles-rc.d/50-dwerg.json etc/pam.d/dwerg etc/pam.d/dwerg-fingerprint)
+backup=(
+    etc/dwerg/greetd.toml etc/nvidia/nvidia-application-profiles-rc.d/50-dwerg.json
+    etc/pam.d/dwerg etc/pam.d/dwerg-fingerprint etc/pam.d/dwerg-greeter etc/pam.d/dwerg-login
+)
 # Cargo leaves the function names in, without which a crash says nothing.
 options=(!strip !debug !lto)
 install=dwerg.install

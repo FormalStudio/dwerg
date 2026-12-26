@@ -196,13 +196,23 @@ impl Desk {
 
     /// Starts a compositor.
     pub fn with(options: DeskOptions) -> Self {
+        Self::begin(&options, "--")
+    }
+
+    /// Starts the login screen, which this program shows.
+    pub fn greeter(outputs: &[&str], clock: ClockKind, program: Vec<OsString>) -> Self {
+        let outputs = outputs.iter().map(ToString::to_string).collect();
+        Self::begin(&DeskOptions { outputs, clock, shell: program }, "--greeter")
+    }
+
+    fn begin(options: &DeskOptions, what: &str) -> Self {
         let dir = tempfile::tempdir().unwrap();
         let log = File::create(dir.path().join("log")).unwrap();
         let clock = if options.clock == ClockKind::Virtual { "virtual" } else { "real" };
         let mut command = Command::new(program("dwerg-desk"));
         command.arg(dir.path().join("control")).args([SOCKET, clock]).args(&options.outputs);
         if !options.shell.is_empty() {
-            command.arg("--").args(&options.shell);
+            command.arg(what).args(&options.shell);
         }
         // A program that a test puts there is found before the system's.
         let system = std::env::var_os("PATH").unwrap_or_default();
@@ -434,6 +444,18 @@ impl Desk {
     /// What the compositor wrote to its log so far.
     pub fn log(&self) -> String {
         std::fs::read_to_string(self.dir.path().join("log")).unwrap_or_default()
+    }
+
+    /// Waits for the end of the compositor, and says whether it ended well.
+    pub fn ends(&mut self) -> bool {
+        let begin = Instant::now();
+        loop {
+            if let Some(status) = self.child.try_wait().unwrap() {
+                return status.success();
+            }
+            assert!(begin.elapsed() < patience(), "the compositor does not end");
+            std::thread::sleep(Duration::from_millis(5));
+        }
     }
 
     /// Whether the compositor still runs.

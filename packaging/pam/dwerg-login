@@ -1,0 +1,11 @@
+#%PAM-1.0
+# A login at Dwerg's login screen, by greetd. As any login of the system, and the password opens the keyring too.
+# Touch ID takes no finger after a boot before pam_aurora_touchid has a password that was right.
+auth       include   system-local-login
+-auth      optional  pam_aurora_touchid.so
+-auth      optional  pam_gnome_keyring.so
+account    include   system-local-login
+password   include   system-local-login
+-password  optional  pam_gnome_keyring.so use_authtok
+session    include   system-local-login
+-session   optional  pam_gnome_keyring.so auto_start

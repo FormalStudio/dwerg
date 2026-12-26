@@ -35,6 +35,10 @@ struct Arguments {
     /// The program that shows the lock when it is started with `--lock`, before `--shell`.
     #[arg(long, default_value = "dwerg-shell")]
     lock: OsString,
+    /// Be the login screen, which `--lock` shows when it is started with `--greeter`. It has no session, and ends once somebody is
+    /// let in.
+    #[arg(long)]
+    greeter: bool,
 }
 
 #[derive(Clone, Copy, ValueEnum)]
@@ -53,14 +57,22 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .with_env_filter(tracing_subscriber::EnvFilter::from_default_env())
         .with_writer(std::io::stderr)
         .init();
-    let Arguments { backend, output, socket, wallpaper, shell, lock } = Arguments::parse();
+    let Arguments { backend, output, socket, wallpaper, shell, lock, greeter } = Arguments::parse();
     let pointer = !matches!(backend, Backend::Nested);
-    let settings = dwerg_settings::user_file(|name| std::env::var_os(name));
-    let kept = dwerg_settings::kept_file(|name| std::env::var_os(name));
-    let wallpapers =
-        dwerg_settings::cache_folder(|name| std::env::var_os(name)).map(|folder| folder.join("wallpapers"));
-    let lock = vec![lock, "--lock".into()];
-    let options = Options { socket, pointer, wallpaper, settings, kept, wallpapers, shell, lock, ..Default::default() };
+    // The login screen is nobody's, so there is no file with settings for it.
+    let variable = |name: &str| if greeter { None } else { std::env::var_os(name) };
+    let options = Options {
+        socket,
+        pointer,
+        wallpaper,
+        settings: dwerg_settings::user_file(variable),
+        kept: dwerg_settings::kept_file(variable),
+        wallpapers: dwerg_settings::cache_folder(variable).map(|folder| folder.join("wallpapers")),
+        shell: if greeter { Vec::new() } else { shell },
+        lock: vec![lock, if greeter { "--greeter" } else { "--lock" }.into()],
+        greeter,
+        ..Default::default()
+    };
     let mut compositor = Compositor::new(options, |handle| match backend {
         Backend::Tty => dwerg_tty::open(handle),
         Backend::Nested => nested::open(handle, &output),

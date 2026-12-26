@@ -66,6 +66,9 @@ pub enum Error {
     /// The event loop.
     #[error("the event loop: {0}")]
     Loop(String),
+    /// A login screen that no program shows would let nobody in.
+    #[error("the program of the login screen is not there")]
+    Greeter,
 }
 
 /// How the compositor starts.
@@ -79,6 +82,9 @@ pub struct Options {
     pub shell: Vec<OsString>,
     /// The program that shows the lock and can end it, with its arguments. Without one the session is never locked.
     pub lock: Vec<OsString>,
+    /// Whether this is the login screen: locked from the start, with `lock` in front of it. There is no session behind it, so no
+    /// app can connect, and the compositor ends once `lock` has let somebody in.
+    pub greeter: bool,
     /// Whether to draw the pointer. A backend in a window of another compositor has that one's.
     pub pointer: bool,
     /// The picture behind the windows while the settings name none, or none for a plain colour.
@@ -307,17 +313,22 @@ impl Compositor {
         let dh = display.handle();
         dh.set_default_max_buffer_size(MOST_UNREAD);
 
-        let socket = match &options.socket {
-            Some(name) => ListeningSocketSource::with_name(name),
-            None => ListeningSocketSource::new_auto(),
-        }
-        .map_err(|e| Error::Socket(e.to_string()))?;
-        let name = socket.socket_name().to_string_lossy().into_owned();
-        let meet = |stream, (): &mut (), state: &mut State| {
-            let program = state.access.recognise(&stream);
-            state.insert_client(stream, Kind::App(program));
+        let name = if options.greeter {
+            String::new()
+        } else {
+            let socket = match &options.socket {
+                Some(name) => ListeningSocketSource::with_name(name),
+                None => ListeningSocketSource::new_auto(),
+            }
+            .map_err(|e| Error::Socket(e.to_string()))?;
+            let name = socket.socket_name().to_string_lossy().into_owned();
+            let meet = |stream, (): &mut (), state: &mut State| {
+                let program = state.access.recognise(&stream);
+                state.insert_client(stream, Kind::App(program));
+            };
+            handle.insert_source(socket, meet).map_err(|e| failed(&e))?;
+            name
         };
-        handle.insert_source(socket, meet).map_err(|e| failed(&e))?;
         handle
             .insert_source(Generic::new(display, Interest::READ, Mode::Level), |_, display, state| {
                 // SAFETY: the display is not dropped while the source holds it.
@@ -378,16 +389,21 @@ impl Compositor {
         // The clock did not begin with the session, and every wait would be over already.
         state.touched();
         state.set_outputs(state.backend.outputs());
-        if state.settings.overview.at_login {
+        if state.settings.overview.at_login && !options.greeter {
             state.begin_in_overview();
         }
         #[cfg(feature = "test-control")]
         if let Some(path) = &options.control {
             state.open_control(path)?;
         }
-        state.open_x11();
         state.set_lock_program(options.lock);
-        state.set_lock_display(&name);
+        // GPUI draws nothing without a name, also for one that has its connection already.
+        state.set_lock_display(if options.greeter { "none" } else { &name });
+        if options.greeter {
+            state.greet()?;
+        } else {
+            state.open_x11();
+        }
         state.start_shell(&options.shell, &name)?;
         state.be_ready_soon();
         Ok(Self { event_loop, state, socket: name, _settings: watch })
@@ -398,7 +414,7 @@ impl Compositor {
         self.state.connect_bus(bus)
     }
 
-    /// The name of the Wayland socket.
+    /// The name of the Wayland socket, which the login screen does not have.
     pub fn socket(&self) -> &str {
         &self.socket
     }

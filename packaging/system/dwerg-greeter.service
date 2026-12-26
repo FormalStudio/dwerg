@@ -1,0 +1,22 @@
+[Unit]
+Description=Dwerg's login screen
+After=systemd-user-sessions.service systemd-logind.service plymouth-quit-wait.service getty@tty7.service
+Conflicts=getty@tty7.service
+# Three starts that each saw the login screen die three times. The first may take ten seconds for each of those.
+StartLimitBurst=3
+StartLimitIntervalSec=300
+OnFailure=gdm.service
+
+[Service]
+ExecStart=/usr/bin/greetd --config /etc/dwerg/greetd.toml
+IgnoreSIGPIPE=no
+SendSIGHUP=yes
+TimeoutStopSec=30s
+KeyringMode=shared
+Restart=always
+RestartSec=1
+# Without this each end would already start GDM beside the one that comes back.
+RestartMode=direct
+
+[Install]
+Alias=display-manager.service

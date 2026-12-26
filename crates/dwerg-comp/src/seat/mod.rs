@@ -403,6 +403,7 @@ impl State {
         if self.is_locked() {
             self.seats.used = None;
             self.lock_used();
+            self.lock_pressed(self.output_at(at));
             return true;
         }
         // What holds the pointer gets the press, whatever is drawn there.

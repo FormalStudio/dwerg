@@ -26,13 +26,22 @@ pub struct Talk {
 impl Talk {
     /// Starts the process, which waits for the first [`Order::Begin`].
     pub fn start(proof: Proof) -> io::Result<Self> {
-        let (ours, theirs) = UnixStream::pair()?;
         let name = match proof {
             Proof::Password => "password",
             Proof::Fingerprint => "fingerprint",
         };
+        Self::with(&["--authenticate", name])
+    }
+
+    /// Starts the one of the login screen, which waits for the first [`Order::User`].
+    pub fn login() -> io::Result<Self> {
+        Self::with(&["--login"])
+    }
+
+    fn with(arguments: &[&str]) -> io::Result<Self> {
+        let (ours, theirs) = UnixStream::pair()?;
         let mut command = Command::new(OURSELVES);
-        command.args(["--authenticate", name]).stdin(OwnedFd::from(theirs)).stdout(Stdio::null());
+        command.args(arguments).stdin(OwnedFd::from(theirs)).stdout(Stdio::null());
         let process = command.spawn()?;
         Ok(Self { process: Some(process), wire: Arc::new(Async::new(ours)?) })
     }
