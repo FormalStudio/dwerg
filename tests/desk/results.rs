@@ -144,6 +144,18 @@ fn a_result_on_the_first_frame_with_four_hundred_apps() {
     stage.starts("Notebook 000");
 }
 
+// A burst of writes can take more than one quiet period in the desktop file watcher.
+// Wait for the affected surface to draw before checking that it has settled.
+fn change_apps<T>(stage: &Stage, role: dwerg_test::Role, change: impl FnOnce() -> T) -> T {
+    let commits = |report: &dwerg_test::Report| {
+        report.surfaces.iter().filter(|s| s.role == u32::from(role)).map(|s| s.commits).sum::<u64>()
+    };
+    let before = commits(&stage.desk.report());
+    let result = change();
+    stage.rest(|report| commits(report) > before);
+    result
+}
+
 #[test]
 fn words_from_files_and_removal_while_searching() {
     let stage = Scene { apps: &[], windows: &[], ..Scene::default() }.open();
@@ -157,24 +169,21 @@ fn words_from_files_and_removal_while_searching() {
         fs::write(&file,format!("[Desktop Entry]\nType=Application\nName=رسام\nGenericName=Éditeur\nKeywords=brush;draw;\nIcon=missing-image\nExec=touch {}\nNoDisplay={}\n",target.display(),!visible)).unwrap();
         file
     };
-    add("Hidden", false);
-    let one = add("A", true);
-    let two = add("B", true);
-    stage.rest(|_| true);
+    let (one, two) = change_apps(&stage, dwerg_test::Role::Search, || {
+        add("Hidden", false);
+        (add("A", true), add("B", true))
+    });
     let both = stage.desk.capture(1);
     assert!(both != empty);
     stage.key(TAB);
-    fs::remove_file(one).unwrap();
-    stage.rest(|_| true);
+    change_apps(&stage, dwerg_test::Role::Search, || fs::remove_file(one).unwrap());
     let remaining = stage.desk.capture(1);
     assert!(remaining != both && remaining != empty);
-    fs::remove_file(two).unwrap();
-    stage.rest(|_| true);
+    change_apps(&stage, dwerg_test::Role::Search, || fs::remove_file(two).unwrap());
     assert!(stage.desk.capture(1) == empty);
     stage.key(ENTER);
     assert!(!stage.started("Hidden") && !stage.started("A") && !stage.started("B"));
-    add("Only", true);
-    stage.rest(|_| true);
+    change_apps(&stage, dwerg_test::Role::Search, || add("Only", true));
     stage.point(960., 170.);
     stage.click(LEFT);
     stage.starts("Only");

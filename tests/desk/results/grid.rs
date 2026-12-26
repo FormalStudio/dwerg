@@ -100,11 +100,11 @@ fn empty_then_an_app_then_empty_again() {
     stage.key(ENTER);
     assert!(empty == stage.desk.capture(1));
     let file = stage.folder().join("applications/Paint.desktop");
-    fs::write(&file, "[Desktop Entry]\nType=Application\nName=رسام\nIcon=missing-image\nExec=true\n").unwrap();
-    stage.rest(|_| true);
+    change_apps(&stage, dwerg_test::Role::GridPage, || {
+        fs::write(&file, "[Desktop Entry]\nType=Application\nName=رسام\nIcon=missing-image\nExec=true\n").unwrap()
+    });
     assert!(empty != stage.desk.capture(1));
-    fs::remove_file(file).unwrap();
-    stage.rest(|_| true);
+    change_apps(&stage, dwerg_test::Role::GridPage, || fs::remove_file(file).unwrap());
     assert!(empty == stage.desk.capture(1));
 }
 
