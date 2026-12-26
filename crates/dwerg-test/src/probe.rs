@@ -3,7 +3,7 @@
 use std::{
     collections::BTreeMap,
     fs,
-    time::{Duration, Instant},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
 /// What a thread has done so far.
@@ -103,10 +103,26 @@ const QUIET: u32 = 11;
 ///
 /// Waits first for [`QUIET`] seconds without any of it, for 40 at most, since what was done before ends in its own time.
 pub fn wakeups(pids: &[u32]) -> BTreeMap<String, u64> {
-    wakeups_after(pids, REST, QUIET, Duration::from_secs(40))
+    wakeups_after(pids, REST, QUIET, Duration::from_secs(40), || true)
 }
 
-fn wakeups_after(pids: &[u32], during: Duration, quiet: u32, patience: Duration) -> BTreeMap<String, u64> {
+/// The same for a shell whose clock shows the minutes and draws when one begins. The 20 seconds lie within one minute.
+pub fn wakeups_within_a_minute(pids: &[u32]) -> BTreeMap<String, u64> {
+    let has_room = || {
+        let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs() % 60;
+        now + REST.as_secs() < 58
+    };
+    // It can become quiet when there is no room any more, and does again after the clock has drawn.
+    wakeups_after(pids, REST, QUIET, Duration::from_secs(100), has_room)
+}
+
+fn wakeups_after(
+    pids: &[u32],
+    during: Duration,
+    quiet: u32,
+    patience: Duration,
+    may_begin: impl Fn() -> bool,
+) -> BTreeMap<String, u64> {
     let ran = |during| {
         let before = threads(pids);
         std::thread::sleep(during);
@@ -118,7 +134,7 @@ fn wakeups_after(pids: &[u32], during: Duration, quiet: u32, patience: Duration)
     };
     let begin = Instant::now();
     let mut seconds = 0;
-    while seconds < quiet && begin.elapsed() < patience {
+    while (seconds < quiet || !may_begin()) && begin.elapsed() < patience {
         seconds = if ran(Duration::from_secs(1)).is_empty() { seconds + 1 } else { 0 };
     }
     ran(during)
@@ -147,7 +163,7 @@ mod tests {
 
     fn ran_in(script: &str, during: Duration, patience: Duration) -> u64 {
         let mut child = Command::new("bash").args(["-c", script]).spawn().unwrap();
-        let woken = wakeups_after(&[child.id()], during, 1, patience);
+        let woken = wakeups_after(&[child.id()], during, 1, patience, || true);
         child.kill().unwrap();
         child.wait().unwrap();
         woken.values().sum()
