@@ -40,6 +40,7 @@ const MIDDLE: f32 = 0.56;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Open {
     Desktop,
+    Layout,
     Access,
     Power,
 }
@@ -56,23 +57,30 @@ fn control(
     is_open: bool,
     paper: &Paper,
 ) -> Stateful<Div> {
-    let style = paper.style;
-    let high = high(style);
+    let button = div().id(id).size(high(paper.style)).flex().items_center().justify_center();
+    let sign = glyph(sign, paper.style.em(16.), white(), nd_adwaita::button::STROKE);
+    pressed(button.child(sign), label.into(), focus, is_open, paper)
+}
+
+/// Has something in the corner look like it can be pressed.
+fn pressed(
+    button: Stateful<Div>,
+    label: SharedString,
+    focus: &FocusHandle,
+    is_open: bool,
+    paper: &Paper,
+) -> Stateful<Div> {
     let fills = if is_open { [0.28, 0.32, 0.36] } else { [0., 0.17, 0.24] };
     let [rest, hover, press] = fills.map(|share| paper.behind(white().opacity(share)));
-    let button = div().id(id).role(Name::Button).aria_label(label).aria_expanded(is_open).track_focus(focus);
+    let radius = high(paper.style) / 2.;
+    let button = button.role(Name::Button).aria_label(label).aria_expanded(is_open).track_focus(focus);
     Pointer::Own
         .style(button.bg(rest), move |s| s.bg(hover), move |s| s.bg(press))
         .relative()
         .flex_none()
-        .size(high)
-        .rounded_full()
-        .flex()
-        .items_center()
-        .justify_center()
+        .rounded(radius)
         .cursor_default()
-        .child(glyph(sign, style.em(16.), white(), nd_adwaita::button::STROKE))
-        .children(paper.ring(focus, high / 2.))
+        .children(paper.ring(focus, radius))
 }
 
 impl Screen {
@@ -97,6 +105,7 @@ impl Screen {
                 cx.notify();
                 match open {
                     Open::Desktop => screen.desktop.clone(),
+                    Open::Layout => screen.layout.clone(),
                     Open::Access => screen.access.clone(),
                     Open::Power => screen.power.clone(),
                 }
@@ -144,6 +153,16 @@ impl Screen {
             let sheet = self.access_sheet(window, cx);
             return self.show_menu(open, words::ACCESSIBILITY, sheet, window, cx);
         }
+        if open == Open::Layout {
+            let greeter = self.greeter.read(cx);
+            let rows = greeter.layouts.iter().enumerate().map(|(at, [_, name])| {
+                let greeter = self.greeter.clone();
+                Row::one_of(name.clone(), at == greeter.read(cx).layout, move |cx| greeter.read(cx).types_with(at))
+            });
+            let rows = rows.collect();
+            let sheet = Self::sheet(rows, window, cx);
+            return self.show_menu(open, words::KEYBOARD_LAYOUT, sheet, window, cx);
+        }
         let ends = self.greeter.read(cx).ends.clone();
         let rows = ends.into_iter().map(|end| {
             let (label, name) = match end {
@@ -165,7 +184,6 @@ impl Screen {
         let style = paper.style;
         let greeter = self.greeter.read(cx);
         let has_power = !greeter.ends.is_empty();
-        let layout = style.text(div(), Type::Title).px(px(8.)).child(greeter.layout.clone());
         let opens = |open| cx.listener(move |screen: &mut Self, _, window, cx| screen.open_corner(open, window, cx));
         let access = control(
             "access",
@@ -182,9 +200,26 @@ impl Screen {
             control("power", words::POWER, sign, &self.power, is_open, paper).on_click(opens(Open::Power))
         });
         let high = high(style);
+        let greeter = self.greeter.read(cx);
+        let layout = greeter.layouts.get(greeter.layout).map(|[short, name]| {
+            let tag = style.text(div(), Type::Title).px(px(8.)).min_w(LEAST).text_center().child(short.clone());
+            if greeter.layouts.len() < 2 {
+                return tag.into_any_element();
+            }
+            let is_open = self.menu_of(Open::Layout).is_some();
+            let says = words::keyboard_layout(name);
+            let tag = tag.h(high).flex().items_center().justify_center();
+            let opens = opens(Open::Layout);
+            pressed(tag.id("layout"), says, &self.layout, is_open, paper).on_click(opens).into_any_element()
+        });
         // Its end is where that of its control is.
         let menu = self.menu.as_ref().filter(|(open, _)| *open != Open::Desktop).map(|(open, menu)| {
-            let beside = if *open == Open::Access && has_power { SIDE + high + GAP } else { SIDE.max(FREE) };
+            let after = match open {
+                Open::Layout => 1 + usize::from(has_power),
+                Open::Access => usize::from(has_power),
+                Open::Power | Open::Desktop => 0,
+            };
+            let beside = (SIDE + (high + GAP) * after as f32).max(FREE);
             let place = div().absolute().top(TOP + high + BELOW).occlude();
             let place = if style.is_rtl() { place.left(beside) } else { place.right(beside) };
             deferred(place.on_key_down(|_, _, cx| cx.stop_propagation()).child(menu.clone()))
@@ -199,7 +234,7 @@ impl Screen {
             // A press here is for no prompt.
             .child(
                 row.on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                    .child(layout)
+                    .children(layout)
                     .child(access)
                     .children(power),
             )

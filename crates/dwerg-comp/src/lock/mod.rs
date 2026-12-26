@@ -372,7 +372,15 @@ impl State {
         if self.shows_lock() {
             object.covered();
         }
+        self.send_layouts_to_lock(&object);
         self.lock.objects.push(object);
+    }
+
+    /// All of the layouts, or which one is in use.
+    pub(crate) fn tell_lock_of_layouts(&self, others: bool) {
+        for object in &self.lock.objects {
+            if others { self.send_layouts_to_lock(object) } else { object.active_layout(self.layout_in_use()) }
+        }
     }
 }
 
@@ -401,6 +409,7 @@ impl Dispatch2<DwergLockV1, State> for LockObject {
                 let wait = state.lock_refused();
                 object.wait(wait.as_millis() as u32);
             }
+            dwerg_lock_v1::Request::SetLayout { index } => state.set_layout(index),
             // The session comes also when the machine is about to sleep: whoever opens it has been told to.
             dwerg_lock_v1::Request::Unlock if state.lock.greets => state.stop(),
             dwerg_lock_v1::Request::Unlock => {

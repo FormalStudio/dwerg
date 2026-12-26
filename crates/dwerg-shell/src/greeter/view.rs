@@ -51,6 +51,7 @@ pub struct Screen {
     submit: FocusHandle,
     switch: FocusHandle,
     pub(super) desktop: FocusHandle,
+    pub(super) layout: FocusHandle,
     pub(super) access: FocusHandle,
     pub(super) power: FocusHandle,
     /// Those of the question whether the machine is to end.
@@ -101,8 +102,8 @@ impl Screen {
     pub fn new(greeter: Entity<Greeter>, display: DisplayId, window: &mut Window, cx: &mut App) -> Entity<Self> {
         cx.new(|cx| {
             cx.observe_in(&greeter, window, Self::follow).detach();
-            let [focus, submit, switch, desktop, access, power, cancel, confirm] =
-                [(); 8].map(|()| cx.focus_handle().tab_stop(true));
+            let [focus, submit, switch, desktop, layout, access, power, cancel, confirm] =
+                [(); 9].map(|()| cx.focus_handle().tab_stop(true));
             window.focus(&focus, cx);
             cx.observe_window_activation(window, |screen: &mut Self, window, cx| {
                 if window.is_window_active() {
@@ -118,6 +119,7 @@ impl Screen {
                 submit,
                 switch,
                 desktop,
+                layout,
                 access,
                 power,
                 cancel,
@@ -135,7 +137,8 @@ impl Screen {
         let prompts = greeter.prompt && owns;
         let is_at = |all: &[&FocusHandle]| all.iter().any(|at| at.is_focused(window));
         let at_prompt = is_at(&[&self.submit, &self.switch, &self.desktop]);
-        let (at_corner, at_question) = (is_at(&[&self.access, &self.power]), is_at(&[&self.cancel, &self.confirm]));
+        let (at_corner, at_question) =
+            (is_at(&[&self.layout, &self.access, &self.power]), is_at(&[&self.cancel, &self.confirm]));
         let to = if greeter.asks.is_some() && owns {
             (!at_question).then_some(&self.cancel)
         } else if at_question || (at_prompt && !prompts) || (at_corner && !owns) {
@@ -585,7 +588,9 @@ impl Screen {
                 _ => {}
             };
         }
-        let corner = [(&self.access, Open::Access), (&self.power, Open::Power)].into_iter().find(|(at, _)| is_at(at));
+        let corner = [(&self.layout, Open::Layout), (&self.access, Open::Access), (&self.power, Open::Power)]
+            .into_iter()
+            .find(|(at, _)| is_at(at));
         match (event.keystroke.key.as_str(), corner) {
             ("down", Some((_, open))) => return self.open_corner(open, window, cx),
             ("f6", Some(_)) => return window.focus(&self.focus, cx),

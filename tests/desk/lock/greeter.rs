@@ -535,3 +535,23 @@ fn the_corner_has_what_is_needed_before_a_login() {
     golden!("greeter", "large", rest(&desk));
     assert_eq!(names(&greetd), ["ines"]);
 }
+
+#[test]
+fn a_name_is_written_with_the_layout_that_was_chosen() {
+    let (_dir, greetd, desk) = shipped(&["dwerg"], &[]);
+    let one = rest_of(&desk, (1520, 0, 400, 50));
+    desk.control(&Command::Settings { toml: "[keyboard]\nrepeat = false\nlayouts = [\"us\", \"fr\"]".into() });
+    desk.until("the first of two is in the corner", |_| desk.capture(1).part((1520, 0, 400, 50)) != one);
+    point(&desk, 1846., 30.);
+    button(&desk, true);
+    button(&desk, false);
+    golden!("greeter", "layouts", rest_of(&desk, (1520, 0, 400, 400)));
+    tap(&desk, DOWN);
+    tap(&desk, ENTER);
+    golden!("greeter", "french", rest_of(&desk, (1520, 0, 400, 400)));
+    // The key of a Q has an A on a French keyboard.
+    write(&desk, "q");
+    tap(&desk, ENTER);
+    asks(&greetd, 1);
+    assert_eq!(names(&greetd), ["a"]);
+}

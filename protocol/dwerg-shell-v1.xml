@@ -166,6 +166,25 @@
         begun anew.
       </description>
     </event>
+
+    <request name="set_layout" since="2">
+      <description summary="switch the keyboard layout"/>
+      <arg name="index" type="uint"/>
+    </request>
+
+    <event name="layout" since="2">
+      <description summary="one keyboard layout">
+        As that of dwerg_desktop_v1. A compositor that was started before this was in the package sends none.
+      </description>
+      <arg name="index" type="uint"/>
+      <arg name="short_name" type="string"/>
+      <arg name="name" type="string"/>
+    </event>
+
+    <event name="active_layout" since="2">
+      <description summary="the keyboard layout in use"/>
+      <arg name="index" type="uint"/>
+    </event>
   </interface>
 
   <interface name="dwerg_surface_v1" version="2">

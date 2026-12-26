@@ -199,6 +199,10 @@ pub const CHANGE_PASSWORD: &str = "Change password";
 pub const NO_SESSION: &str = "The desktop couldn’t start.";
 pub const TRY_AGAIN: &str = "Try again";
 pub const ACCESSIBILITY: &str = "Accessibility";
+pub const KEYBOARD_LAYOUT: &str = "Keyboard layout";
+pub fn keyboard_layout(name: &str) -> SharedString {
+    format!("Keyboard layout, {name}").into()
+}
 pub const LARGE_TEXT: &str = "Large text";
 pub const HIGH_CONTRAST: &str = "High contrast";
 pub const REDUCE_MOTION: &str = "Reduce motion";

@@ -175,6 +175,7 @@ impl State {
                 to.active_layout(self.layout_in_use());
             }
         }
+        self.tell_lock_of_layouts(others);
     }
 
     /// The lights of the keyboard are others.

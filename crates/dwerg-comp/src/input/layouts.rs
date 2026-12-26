@@ -1,6 +1,6 @@
 //! The layouts of the keyboard: which there are, which one is in use, and that of each window.
 
-use dwerg_protocol::server::dwerg_desktop_v1::DwergDesktopV1;
+use dwerg_protocol::server::{dwerg_desktop_v1::DwergDesktopV1, dwerg_lock_v1::DwergLockV1};
 use dwerg_settings::keys::{KeyboardLayout, KeyboardOption};
 use smithay::input::keyboard::{KeyboardHandle, Layout, ModifiersState, XkbConfig, xkb};
 
@@ -142,6 +142,14 @@ impl State {
 
     /// The list, and which one is in use.
     pub(crate) fn send_layouts(&self, to: &DwergDesktopV1) {
+        for (i, (short, name)) in self.input.layouts.iter().enumerate() {
+            to.layout(i as u32, short.clone(), name.clone());
+        }
+        to.active_layout(self.input.layout);
+    }
+
+    /// The same for whoever shows the lock.
+    pub(crate) fn send_layouts_to_lock(&self, to: &DwergLockV1) {
         for (i, (short, name)) in self.input.layouts.iter().enumerate() {
             to.layout(i as u32, short.clone(), name.clone());
         }

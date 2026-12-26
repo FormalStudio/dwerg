@@ -16,7 +16,7 @@ use std::{
 };
 
 use dwerg_curtain::{Access, Last, Login, Order as Word};
-use dwerg_protocol::client::dwerg_lock_v1::DwergLockV1;
+use dwerg_protocol::client::dwerg_lock_v1::{DwergLockV1, Event as LockEvent};
 use dwerg_services::{
     apps::App as Desktop,
     clock::{ClockFormat, Ticks, locale},
@@ -91,7 +91,9 @@ enum Stage {
 
 struct Greeter {
     format: ClockFormat,
-    layout: SharedString,
+    /// The keyboard's layouts, each with its short and its whole name, and the one in use.
+    layouts: Vec<[SharedString; 2]>,
+    layout: usize,
     screens: HashMap<DisplayId, AnyWindowHandle>,
     /// The display with the prompt. The others have the time only.
     owner: Option<DisplayId>,
@@ -143,9 +145,10 @@ pub fn start(cx: &mut App) {
     });
     Look::set(&settings(known.access), cx);
     let region = ClockFormat::of_region(locale(|name| std::env::var(name).ok()));
-    let greeter = cx.new(|cx| Greeter {
+    let greeter = cx.new(|_| Greeter {
         format: ClockFormat { date: false, weekday: false, seconds: false, ..region },
-        layout: cx.keyboard_layout().name().to_owned().into(),
+        layouts: Vec::new(),
+        layout: 0,
         screens: HashMap::new(),
         owner: None,
         people: Vec::new(),
@@ -174,15 +177,6 @@ pub fn start(cx: &mut App) {
     });
     let covered = greeter.clone();
     cx.observe_displays(move |_, cx| cover(&covered, cx)).detach();
-    let typed = greeter.clone();
-    cx.on_keyboard_layout_change(move |cx| {
-        let layout = cx.keyboard_layout().name().to_owned();
-        typed.update(cx, |greeter, cx| {
-            greeter.layout = layout.into();
-            cx.notify();
-        });
-    })
-    .detach();
     let ends = greeter.clone();
     cx.on_window_closed(move |cx, _| {
         if ends.read(cx).over.is_some() && cx.windows().is_empty() {
@@ -238,7 +232,8 @@ fn cover(greeter: &Entity<Greeter>, cx: &mut App) {
     if greeter.read(cx).way.is_some() || greeter.read(cx).screens.is_empty() {
         return;
     }
-    match surface::lock(cx, |_, _| {}) {
+    let hears = greeter.clone();
+    match surface::lock(cx, move |event, cx| hears.update(cx, |greeter, cx| greeter.told(event, cx))) {
         Ok(way) => greeter.update(cx, |greeter, _| greeter.way = Some(way)),
         Err(error) => {
             tracing::error!("nobody can be let in: {error:#}");
@@ -294,6 +289,27 @@ impl Greeter {
                 .ok();
         })
         .detach();
+    }
+
+    /// The compositor says something.
+    fn told(&mut self, event: LockEvent, cx: &mut Context<Self>) {
+        match event {
+            LockEvent::Layout { index, short_name, name } => {
+                self.layouts.truncate(index as usize);
+                self.layouts.push([short_name.into(), name.into()]);
+            }
+            LockEvent::ActiveLayout { index } => self.layout = index as usize,
+            _ => return,
+        }
+        cx.notify();
+    }
+
+    /// Types with another layout.
+    fn types_with(&self, layout: usize) {
+        if let Some(way) = &self.way {
+            way.set_layout(layout as u32);
+            surface::wayland_flush(way);
+        }
     }
 
     /// Finds out how the machine may be ended.
