@@ -117,6 +117,62 @@ recording on Windows, for the same report. None of them takes a lock: start thos
 `spikes/two-gpus/game-on-screens.sh` does. A flip says that the screen got a frame, not that the game drew it, so read its numbers
 next to the game's.
 
+## Copies between the two GPUs
+
+What virtual displays cannot say of the ways in [ARCHITECTURE.md](ARCHITECTURE.md#two-gpus), for one sitting on the g815, from the root of a checkout on the skaibox. The Intel has `DP-2` and the NVIDIA the HDMI screen.
+Each command takes the locks, waits for its turn, gives the owner his screen back and ends with its results. **None of it has run on the g815 yet:** the builds and the report were tried, the sessions were not.
+
+In the results, `imported`, `between` and `read` are the rows of that table: read by the other card, through a buffer of ours, through ordinary memory. Step 1 says which card is which.
+
+1. **Build and bring it there.**
+
+   ```
+   spikes/two-gpus/build.sh
+   ssh g815 'ls -l /dev/dri/by-path; sudo -n -u fstest1 mkdir -p /home/fstest1/dwerg-two-gpus'
+   tar -c -C target/two-gpus . | ssh g815 'sudo -n -u fstest1 tar -x -C /home/fstest1/dwerg-two-gpus'
+   ```
+
+2. **Which pitches the NVIDIA reads right.** Windows of four widths that the Intel draws, on the NVIDIA's screen:
+
+   ```
+   spikes/two-gpus/on-screens.sh APPS=no dwerg-pitches 'a 0x8086 HDMI 8 fifo 1 1 60 1280x800' 'b 0x8086 HDMI 8 fifo 1 1 60 1201x800' 'c 0x8086 HDMI 8 fifo 1 1 60 300x300' 'd 0x8086 HDMI 8 fifo 1 1 60 1000x700'
+   ```
+
+   To beat: no copy went by `read`. Which pitches are right is the result, whatever it is.
+
+3. **What a copy of the whole screen costs.** A window as large as the screen that is new in each frame, at 60 and at 120 frames a second:
+
+   ```
+   spikes/two-gpus/on-screens.sh APPS=no dwerg-cost 'a 0x8086 HDMI 20 fifo 1 1 60 2560x1440' 'b 0x8086 HDMI 20 fifo 1 1 120 2560x1440'
+   ```
+
+   To beat: 6.8 ms on average, by `imported` or `between`, which is what both halves took through EGL. Reading back took 5.9 ms and held a thread for 5.2 of them.
+   The display's own figure: at most 0.1% of its frames missed.
+
+4. **What it costs a game.** The stand-in for a game alone, and beside a window that is copied:
+
+   ```
+   spikes/two-gpus/on-screens.sh APPS=no dwerg-game 'alone 0x10de HDMI 20 mailbox 8 400 0' 'with 0x8086 HDMI 20 fifo 1 1 60 1280x800' 'beside 0x10de HDMI 20 mailbox 8 400 0'
+   ```
+
+   To beat: `beside` keeps 97% of the frames a second of `alone`, which is about how far runs of the same thing are apart. Set the 400 so that `alone` is near 120.
+
+5. **From the NVIDIA to the Intel.** The same window the other way, which is read back until the third row is built:
+
+   ```
+   spikes/two-gpus/on-screens.sh APPS=no SIDE=left dwerg-back 'a 0x10de DP-2 20 fifo 1 1 60 2560x1440'
+   ```
+
+   The number that the third row has to beat is the average of `read` here. It was 4.4 ms outside of a compositor, and Vulkan took 1.5.
+
+6. **Old pixels, and whether the cure holds.** Without a screen, so the owner can be there:
+
+   ```
+   ssh g815 'for f in FLUSH= FLUSH=1; do echo "== $f"; sudo -n -u fstest1 sh -c "cd /home/fstest1/dwerg-two-gpus; [ $f = FLUSH= ] || export $f; SOAK=1200 ./probe 0000:00:02.0 0000:02:00.0 soak"; done'
+   ```
+
+   To beat: 0 wrong frames of 30,000 with `FLUSH=1`. Without it there were 91.
+
 ## The shell's memory at two commits
 
 `dev/lab/shell-memory` builds both and measures the shell alone and with seven popups kept ready, in use and at rest: its memory, and the bytes GPUI asks

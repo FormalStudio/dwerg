@@ -1,6 +1,6 @@
 //! Which pages there are, and in what order.
 
-use dwerg_settings::Page;
+use dwerg_settings::{Level, Page, Record, records};
 use nd::prelude::*;
 
 /// Where a page is in the sidebar.
@@ -14,7 +14,7 @@ pub struct Place {
     pub icon: Icon,
 }
 
-/// The pages under the names of their groups.
+/// The pages under the names of their groups. A group of one page of the same name has a line in place of the name.
 pub const PAGES: [(&str, &[Page]); 4] = [
     ("Devices", &[Page::Displays, Page::Sound, Page::Power, Page::Pointing, Page::Keyboard]),
     ("Desktop", &[Page::Appearance, Page::Bar, Page::Windows, Page::Workspaces, Page::Notifications]),
@@ -52,4 +52,88 @@ pub fn place(page: Page) -> Place {
 /// The page with an id.
 pub(crate) fn page(id: &str) -> Option<Page> {
     PAGES.iter().flat_map(|(_, pages)| *pages).copied().find(|page| place(*page).id == id)
+}
+
+/// Settings that are together on a page.
+struct Together {
+    /// Their heading.
+    title: &'static str,
+    /// Their keys. One that ends in a dot is all of a section that no other line has.
+    keys: &'static [&'static str],
+}
+
+/// What a page shows, in its order. What is advanced comes after it, in the order of the file.
+fn groups(page: Page) -> Vec<Together> {
+    let groups: &[(&'static str, &'static [&'static str])] = match page {
+        Page::Displays => {
+            &[("Displays", &["display"]), ("Night Light", &["night-light.when", "night-light.temperature"])]
+        }
+        Page::Sound => &[("Volume", &["sound.maximum"]), ("Sounds", &["appearance.event-sounds", "appearance.sounds"])],
+        Page::Power => &[
+            ("Screen", &["power.screensaver", "power.screen-off", "power.dim"]),
+            ("Automatic Suspend", &["power.suspend-battery", "power.suspend-plugged"]),
+            ("Power Button and Lid", &["power.button", "power.lid"]),
+            ("Battery", &["power.saver-on-low-battery", "bar.battery-percentage"]),
+        ],
+        Page::Pointing => &[
+            ("Touchpad", &["touchpad."]),
+            ("Gestures", &["gestures."]),
+            ("Mouse", &["mouse."]),
+            ("Pointing Stick", &["pointing-stick."]),
+            ("Single Devices", &["input.device"]),
+        ],
+        Page::Keyboard => {
+            &[("Typing", &["keyboard."]), ("Your Own Shortcuts", &["keys.command"]), ("Shortcuts", &["keys."])]
+        }
+        Page::Appearance => &[
+            ("Style", &["appearance.style", "appearance.accent"]),
+            ("Background", &["appearance.wallpaper", "appearance.wallpaper-dark"]),
+            ("Fonts", &["fonts.interface", "fonts.document", "fonts.monospace", "fonts.scale"]),
+            ("Icons and Pointer", &["appearance.icons", "appearance.cursor", "appearance.cursor-size"]),
+            ("Effects", &["appearance.blur"]),
+        ],
+        Page::Bar => &[("Bar", &["bar."]), ("Now Playing", &["now-playing."]), ("Dock", &["dock."])],
+        Page::Windows => &[
+            ("Window Layout", &["tiling.layout", "tiling.column-width"]),
+            ("Title Bar", &["windows.buttons", "windows.buttons-side", "windows.round-corners"]),
+            ("Focus and Movement", &["windows.focus", "windows.modifier", "windows.modifier-resizes"]),
+            ("Tiling", &["tiling.edges", "tiling.together", "tiling.offer", "tiling.gap", "tiling.outer-gap"]),
+            ("Switch Between", &["switcher.alt-tab", "switcher.super-tab", "switcher.workspace"]),
+            ("Window Rules", &["windows.rule"]),
+        ],
+        Page::Workspaces => &[("Workspaces", &["workspaces."]), ("Overview", &["overview."])],
+        Page::Notifications => {
+            &[("Banners", &["notifications.do-not-disturb", "notifications.position", "notifications.time"])]
+        }
+        Page::Apps => &[],
+        Page::Privacy => &[("Screen Lock", &["lock."]), ("Permissions", &["privacy."])],
+        Page::Accessibility => &[("Motion", &["motion.reduced"])],
+        Page::Region => &[("Date and Time", &["clock."])],
+    };
+    groups.iter().map(|&(title, keys)| Together { title, keys }).collect()
+}
+
+/// The records of a page under their headings: those that are shown and are no app's own. One that no line of the page has
+/// comes last, without a heading.
+pub fn homes(page: Page) -> Vec<(&'static str, Vec<&'static Record>)> {
+    let is_here =
+        |record: &&Record| record.about.page == page && record.about.level == Level::Shown && !record.key.contains('*');
+    let mut left: Vec<&'static Record> = records().iter().filter(is_here).collect();
+    let groups = groups(page);
+    let named: Vec<&str> = groups.iter().flat_map(|group| group.keys).copied().collect();
+    let mut homes = Vec::new();
+    for group in &groups {
+        let mut here = Vec::new();
+        for key in group.keys {
+            let is_it = |record: &Record| {
+                record.key == *key
+                    || key.ends_with('.') && record.key.starts_with(key) && !named.contains(&record.key.as_str())
+            };
+            here.extend(left.extract_if(.., |record| is_it(record)));
+        }
+        homes.push((group.title, here));
+    }
+    homes.push(("", left));
+    homes.retain(|(_, records)| !records.is_empty());
+    homes
 }

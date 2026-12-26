@@ -76,7 +76,7 @@ pub use windows::{
     Appears, Button, ButtonSet, Focus, FocusNew, Gnome, Modifier, Raise, Reach, Rule, RuleState, Side, Switcher,
     Through, TitleBar, Windows,
 };
-pub use write::{NotWritten, is_read_only, write, write_app};
+pub use write::{NotWritten, is_read_only, make, write, write_app};
 
 /// The folder for what can be made again. `variable` is the environment.
 pub fn cache_folder(variable: impl Fn(&str) -> Option<OsString>) -> Option<PathBuf> {
@@ -220,16 +220,23 @@ impl Settings {
         self.layers.iter().find(|(of, _)| of == origin).map(|(_, table)| table)
     }
 
-    fn said(&self, key: &str) -> Option<(&Origin, &Value)> {
+    fn said(&self, key: &str, in_layer: impl Fn(&Origin) -> bool) -> Option<(&Origin, &Value)> {
         let path = record::path(key)?;
         // A header with nothing under it says nothing.
         let says = |value: &&Value| value.as_table().is_none_or(|table| !table.is_empty());
-        self.layers.iter().rev().find_map(|(origin, table)| Some((origin, get(table, &path).filter(says)?)))
+        let mut layers = self.layers.iter().rev().filter(|(origin, _)| in_layer(origin));
+        layers.find_map(|(origin, table)| Some((origin, get(table, &path).filter(says)?)))
+    }
+
+    /// The plugin's value that a key has once the user's file has it no more, and that plugin. Nothing where it is the
+    /// default again.
+    pub fn beneath(&self, key: &str) -> Option<(&Origin, &Value)> {
+        self.said(key, |origin| *origin != Origin::User)
     }
 
     /// Where the value of a key comes from, written as in the file: `appearance.blur`, `apps."org.example.Notes".game`.
     pub fn origin(&self, key: &str) -> &Origin {
-        self.said(key).map_or(&Origin::Default, |(origin, _)| origin)
+        self.said(key, |_| true).map_or(&Origin::Default, |(origin, _)| origin)
     }
 
     /// The value of a key, written like that too, as the file would have it. Nothing when it has none, which is so for
@@ -292,6 +299,8 @@ pub(crate) mod tests {
         assert_eq!(settings.origin("appearance.style"), &Origin::User);
         assert_eq!((settings.origin("appearance.blur"), settings.origin("clock.date")), (&calm, &calm));
         assert_eq!(settings.origin("privacy.allowed-programs"), &Origin::Default);
+        assert_eq!(settings.beneath("appearance.style"), Some((&calm, &Value::from("light"))));
+        assert_eq!(settings.beneath("windows.focus"), None);
     }
 
     #[test]

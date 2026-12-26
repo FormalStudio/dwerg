@@ -103,6 +103,20 @@ pub fn write_app(file: &Path, id: &str, key: &str, value: Option<Value>) -> Resu
     write(file, &key, |_| value.clone()).map(drop)
 }
 
+/// Makes the user's file, with nothing in it, unless it is there. It is for who opens it in an editor. This reads and
+/// writes a disk.
+pub fn make(file: &Path) -> io::Result<()> {
+    let file = target(file)?;
+    let folder = file.parent().ok_or_else(|| io::Error::other("it is in no folder"))?;
+    fs::create_dir_all(folder)?;
+    let folder = File::open(folder)?;
+    folder.lock()?;
+    match File::create_new(&file) {
+        Err(error) if error.kind() == ErrorKind::AlreadyExists => Ok(()),
+        made => made.and_then(|_| folder.sync_all()),
+    }
+}
+
 /// Whether [`write`](fn@write) would say that the file is [read-only](NotWritten::ReadOnly). This reads a disk.
 pub fn is_read_only(file: &Path) -> bool {
     target(file).and_then(|file| is_locked(&file)).unwrap_or(false)
@@ -555,6 +569,17 @@ mod tests {
                 }
             }
         });
+    }
+
+    #[test]
+    fn a_file_is_made_with_its_folder_and_never_over_another() {
+        let folder = tempfile::tempdir().unwrap();
+        let file = folder.path().join("dwerg/settings.toml");
+        make(&file).unwrap();
+        assert_eq!(fs::read_to_string(&file).unwrap(), "");
+        fs::write(&file, "[tiling]\n").unwrap();
+        make(&file).unwrap();
+        assert_eq!(fs::read_to_string(&file).unwrap(), "[tiling]\n");
     }
 
     #[test]

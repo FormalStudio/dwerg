@@ -455,7 +455,27 @@ An `nd` app (3G). It writes your file, and asks the shell for everything that is
 | | **Plugins** | next section |
 | System | Privacy and lock · Accessibility · Date, language and region · Users · About | |
 
-Everything shown can be reached in two clicks. Each page ends in "Advanced", closed, and in "Reset this page", which lists what it will change first.
+Everything shown can be reached in two clicks. The settings of a page stand in groups, in the order that the app has for that page, and each has one place. A new one without a place comes last on its page, under no heading, and
+fails a test until it has one. Settings of single apps are with the app.
+
+**A row** is the name and the control. A line under the name is there only for what the name does not say: an exception, a consequence, or why the last change was refused. The description in the reference is another text, and
+the search reads both.
+
+| State | What the row has |
+| --- | --- |
+| Set by the user or a plugin | A dot in the accent colour beside the name, 7 px in a target of 34. It opens a menu, as a secondary click on the row and Shift+F10 do: who set it, the default, and "Use Default", or "Remove My Override" where a plugin's value comes back |
+| Nothing uses it yet | "Not yet" before a control that is turned off. Where a part works, the line says what does not: "Not yet on the desktop" |
+| Without effect as things are set | Greyed out, and its value stays: dimming when the screen never turns off |
+| Refused | The reason in place of the line, and "Try Again" |
+| The file is locked or broken | One banner over the page with the reason and "Open File". Every control is off, and nothing is written |
+
+**The end of a page** is one row, "Advanced", closed until it is pressed and open for as long as the window is, and then "Reset This Page…". That lists each setting with its value now and after it, those under "Advanced" too, before
+it changes one. What a plugin set stays.
+
+**Measures.** A column of 600 at most, 24 from the sides, or 18 in a narrow window. Groups are 24 apart, with a bold heading 10 over a box with corners of 12. A row is 54 high at least, 16 from the box's sides and 12 between name and
+control, with a line of one pixel between two rows that ends 16 before each side. The sidebar is 260 wide and has the search field in its header.
+
+**A window narrower than 740** shows one thing at a time: the list of pages with the search field over it, or a page with a way back and a search button in its header.
 
 ### Plugins page
 
@@ -482,7 +502,8 @@ Everything shown can be reached in two clicks. Each page ends in "Advanced", clo
 
 One index, made from the settings' records and the manifests of installed plugins, so it needs no plugin to run and cannot miss a setting. Each entry holds the label, search words, the key, and
 **GNOME's old name**: `button-layout`, "minimize" and "title bar buttons" all find `windows.buttons`, so guides written for GNOME keep working as search terms. A result is the control itself and can be used
-from the list. The overview's search shows the same entries through 3C.
+from the list, with its dot and menu. Results stand in groups by page, the best page first, and what is for all apps comes before the same for one. One that is only in the file has "Open in File…" in place of a control. Ctrl+F goes to
+the field, and Escape ends the search on the page it began on. The overview's search shows the same entries through 3C.
 
 ### Every switch of Tweaks
 

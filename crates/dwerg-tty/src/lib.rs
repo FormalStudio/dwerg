@@ -37,6 +37,7 @@ use dwerg_comp::{
     latch::{self, Busy},
     output::NotTried,
     process,
+    surface::Linear,
 };
 use dwerg_render::{DeviceId, Frame, Image, OutputId, Renderer, Time};
 use dwerg_settings::Display;
@@ -225,7 +226,13 @@ fn driver(card: &DrmDeviceFd) -> String {
 fn tell_report(state: &mut State) {
     let scanouts: Vec<_> = state.scanouts().collect();
     let mut timings: BTreeMap<_, _> = state.timings().collect();
+    let copies = state.copies_found();
     let Some(tty) = state.backend::<Tty>() else { return };
+    let name = |place: &Place| match place.now {
+        Now::Open(device) => Some((device.0, place.path.file_name()?.to_string_lossy().into_owned())),
+        _ => None,
+    };
+    (tty.report.cards, tty.report.copies) = (tty.places.iter().filter_map(name).collect(), copies);
     tty.report.realtime = priority::is_raised();
     tty.report.displays.clear();
     for screen in tty.displays.screens() {
@@ -983,6 +990,10 @@ impl Backend for Tty {
 
     fn sync_device(&self) -> Option<DrmDeviceFd> {
         Some(self.cards.get(&MAIN)?.fd.clone())
+    }
+
+    fn linear(&self, device: DeviceId) -> Option<Linear> {
+        Some(gpus::linear(self.cards.get(&device)?.fd.clone()))
     }
 
     fn uploads_apart(&self) -> bool {

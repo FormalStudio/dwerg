@@ -1,6 +1,6 @@
 //! Finds settings by their words, and by the names that GNOME has for them.
 
-use crate::record::{Record, records};
+use crate::record::{Kind, Record, records};
 
 /// The settings that have every word of a text, the best first: in their label or their other words, then in their key or
 /// GNOME's name, and then in what they do.
@@ -25,9 +25,13 @@ pub fn search(text: &str) -> Vec<&'static Record> {
                 help.contains(&**word).then_some(2)
             }
         });
-        // The label itself, as far as it is written, comes before all.
-        let is_label = label.starts_with(&words.join(" "));
-        Some((!is_label, places.sum::<Option<u32>>()?))
+        // The label itself, as far as it is written, comes before all, and so does what can be chosen.
+        let whole = words.join(" ");
+        let is_choice =
+            matches!(&record.form.kind, Kind::Choice(all) if all.iter().any(|one| one.label.to_lowercase() == whole));
+        let is_label = label.starts_with(&whole) || is_choice;
+        // What is for every app comes before the same for one.
+        Some((!is_label, places.sum::<Option<u32>>()?, record.key.contains('*')))
     };
     let mut found: Vec<_> = records().iter().filter_map(|record| Some((rank(record)?, record))).collect();
     found.sort_by_key(|(rank, _)| *rank);

@@ -2,7 +2,7 @@
 
 use std::{fs::File, io::Write, os::fd::AsFd};
 
-use dwerg_comp::control::Command;
+use dwerg_comp::{control::Command, surface::Way};
 use dwerg_test::{Desk, Image, budget};
 use rustix::fs::MemfdFlags;
 use wayland_client::protocol::{
@@ -159,9 +159,13 @@ fn a_cursor_that_blinks_in_a_large_window_is_all_that_is_read() {
 
 /// Over the border of two displays, the second of which has a GPU that cannot read the window. The thread takes it there.
 fn over_a_border() -> (Desk, Canvas, Window) {
+    over_a_border_with(&Command::Unread(1))
+}
+
+fn over_a_border_with(fault: &Command) -> (Desk, Canvas, Window) {
     let desk = Desk::start(&["1280x800", "1280x800+gpu=1"]);
     plain(&desk);
-    desk.control(&Command::Unread(1));
+    desk.control(fault);
     desk.control(&Command::Apart);
     let mut canvas = Canvas::new(&desk, Memory::Gpu, (800, 600));
     let window = window_at(&desk, &mut canvas.app, "app", (1000., 100.), canvas.size, BLUE);
@@ -217,6 +221,73 @@ fn a_window_that_a_gpu_cannot_read_is_whole_there_after_every_commit() {
     canvas.commit(&window.surface, &[part(20)]);
     rest(&desk);
     assert!(desk.capture(1).bounds(rgba(0xff00_ff00)).is_some());
+}
+
+#[test]
+fn a_picture_counts_on_the_gpu_that_has_a_copy_of_it() {
+    let desk = Desk::start(&["1280x800", "1280x800+gpu=1"]);
+    let pictures = || desk.report().memory.iter().map(|(_, [pictures, _])| *pictures).collect::<Vec<_>>();
+    let before = pictures();
+    desk.control(&Command::Unread(1));
+    let mut canvas = Canvas::new(&desk, Memory::Gpu, (800, 600));
+    let window = window_at(&desk, &mut canvas.app, "app", (1000., 100.), canvas.size, BLUE);
+    canvas.commit(&window.surface, &[EVERYWHERE]);
+    rest(&desk);
+    let with = pictures();
+    // On the first one it is the client's own.
+    let copy = with[1] - before[1];
+    let whole = 4 * 800 * 600;
+    assert!(copy >= whole && copy < whole + whole / 2, "{before:?} and {with:?}");
+    assert!(with[0] - before[0] < whole / 2, "{before:?} and {with:?}");
+    desk.control(&Command::Lose { output: 2 });
+    desk.control(&Command::CloseGpu(1));
+    assert_eq!(pictures().len(), 1);
+}
+
+/// Says that a window of the first GPU is whole on the second one after each change, and went there by this way alone. Its
+/// rows are 3200 bytes apart.
+fn goes_there(fault: &Command, way: Way) {
+    let (desk, mut canvas, window) = over_a_border_with(fault);
+    assert_eq!(wrong(&desk, &canvas), [0, 0], "{way:?}");
+    for at in 0..12 {
+        let part = [at * 97 % 700, at * 61 % 500, 90, 70];
+        canvas.change(part, 0xff00_4060 + at as u32);
+        canvas.commit(&window.surface, &[part]);
+        if at % 3 > 0 {
+            rest(&desk);
+            assert_eq!(wrong(&desk, &canvas), [0, 0], "{way:?}, {at}");
+        }
+    }
+    // What is seen through in the new picture has nothing of the old one.
+    let red = 0xffc0_2020;
+    canvas.change([400, 200, 100, 100], red);
+    canvas.commit(&window.surface, &[[400, 200, 100, 100]]);
+    rest(&desk);
+    assert_eq!(desk.capture(2).at(150, 350), rgba(red));
+    canvas.change([400, 200, 100, 100], 0);
+    canvas.commit(&window.surface, &[[400, 200, 100, 100]]);
+    rest(&desk);
+    assert_ne!(desk.capture(2).at(150, 350), rgba(red), "{way:?}");
+    let copies = desk.report().copies;
+    assert_eq!(copies.len(), 1, "{copies:?}");
+    assert_eq!((copies[0].from, copies[0].to), (0, 1));
+    assert_eq!(copies[0].ways.keys().collect::<Vec<_>>(), [&way], "{copies:?}");
+    assert_eq!(copies[0].pitches.get(&3200), Some(&(way == Way::Imported)), "{copies:?}");
+}
+
+#[test]
+fn a_window_of_another_gpu_is_whole_there_when_that_one_reads_its_buffer() {
+    goes_there(&Command::Misread(1, 1), Way::Imported);
+}
+
+#[test]
+fn a_window_that_another_gpu_reads_wrongly_is_whole_there_through_a_buffer_of_ours() {
+    goes_there(&Command::Misread(1, 1024), Way::Between);
+}
+
+#[test]
+fn a_window_of_another_gpu_is_whole_there_when_that_one_reads_nothing_right() {
+    goes_there(&Command::Misread(1, 1 << 20), Way::Read);
 }
 
 /// Looks until the window is so on the two displays. The thread is waited for by the clock on the wall.

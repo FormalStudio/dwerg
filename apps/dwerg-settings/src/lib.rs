@@ -4,8 +4,10 @@
 mod control;
 mod model;
 mod pages;
+mod prefs;
 mod row;
 mod window;
+mod words;
 mod writer;
 
 use std::path::{Path, PathBuf};
@@ -13,8 +15,8 @@ use std::path::{Path, PathBuf};
 use dwerg_settings::Page;
 pub use model::{Model, News};
 use nd::prelude::*;
-pub use pages::{PAGES, Place, place};
-pub use window::{Shown, UseDefault, View};
+pub use pages::{PAGES, Place, homes, place};
+pub use window::{Find, Leave, Shown, UseDefault, View};
 
 /// Runs the app until its window is closed, first with the page of an id.
 pub fn run(file: &Path, kept: Option<PathBuf>, first: Option<&str>) -> nd::Result<()> {
@@ -33,8 +35,11 @@ pub fn run(file: &Path, kept: Option<PathBuf>, first: Option<&str>) -> nd::Resul
 
 /// Opens the window on a page.
 pub fn open(cx: &mut App, model: Entity<Model>, first: Page) -> WindowHandle<View> {
-    let options =
-        WindowOptions::main("main").title("Settings").size(size(px(980.), px(680.))).min_size(size(px(360.), px(400.)));
+    let options = WindowOptions::main("main")
+        .title("Settings")
+        .size(size(px(1040.), px(760.)))
+        .min_size(size(px(320.), px(400.)));
+    window::bind_keys(cx);
     cx.open_window(options, |window, cx| cx.new(|cx| View::new(model, first, window, cx)))
 }
 
