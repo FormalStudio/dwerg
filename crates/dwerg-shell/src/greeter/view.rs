@@ -107,8 +107,7 @@ impl Render for Screen {
         let small = room.height < px(860.) || room.width < px(520.);
         let owns = greeter.owner == Some(display);
         let size = if small { 72. } else { 96. };
-        let prompts = owns && greeter.prompt;
-        let (above, below) = places(room.height, size, prompts, &style);
+        let (above, below) = places(room.height, size, &style);
         let now = dwerg_services::clock::now();
         let inside = match greeter.prompt {
             true if owns => Some(prompt(greeter, &style, window.capslock().on, size).into_any_element()),

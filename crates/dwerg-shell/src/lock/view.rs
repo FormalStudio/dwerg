@@ -25,14 +25,12 @@ const PROMPT: f32 = 210.;
 /// What the time takes with its date, and what is kept free below it.
 const TIME: f32 = 192.;
 
-/// Where the time and what is under it begin. The password goes before the time where there is no room for both. `face` is how
+/// Where the time and what is under it begin. The way in goes before the time where there is no room for both. `face` is how
 /// high the picture above the name is.
-pub(crate) fn places(height: Pixels, face: f32, prompts: bool, style: &Style) -> (Option<Pixels>, Pixels) {
-    let time = style.em(TIME);
+pub(crate) fn places(height: Pixels, face: f32, style: &Style) -> (Option<Pixels>, Pixels) {
     let below = (height * BELOW).min(height - style.em(PROMPT));
-    let clock = (height * CLOCK).min(below - style.em(face) - time).max(px(0.));
-    let has_room = clock + style.em(face) + time <= below;
-    ((has_room || !prompts).then_some(clock), if prompts { below } else { below.max(clock + time) })
+    let clock = (height * CLOCK).min(below - style.em(face) - style.em(TIME));
+    ((clock >= px(0.)).then_some(clock), below)
 }
 
 /// The lock on one display.
@@ -181,7 +179,7 @@ impl Render for Screen {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let style = Look::of(cx).overview.on(window);
         let lock = self.lock.read(cx);
-        let (above, below) = places(window.viewport_size().height, 0., lock.prompt, &style);
+        let (above, below) = places(window.viewport_size().height, 0., &style);
         let at = |top| div().absolute().top(top).left_0().w_full().flex().justify_center();
         let now = lock.picture.unwrap_or_else(dwerg_services::clock::now);
         let clock = above.map(|above| at(above).child(clock(&lock.format, &now, &style)));
