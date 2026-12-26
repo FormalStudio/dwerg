@@ -101,6 +101,22 @@ fn windows_are_shown_as_they_are_with_the_icon_of_their_app() {
 }
 
 #[test]
+fn from_right_to_left_the_window_in_use_is_at_the_right() {
+    let stage = Scene { language: "ar_EG.UTF-8", ..scene() }.open();
+    hold(&stage, &[TAB]);
+    golden!("shell", "switcher-rtl", stage.desk.capture(1));
+    stage.press(TAB);
+    stage.press(TAB);
+    unfold(&stage);
+    golden!("shell", "switcher-thumbnails-rtl", stage.desk.capture(1));
+    let_go(&stage);
+    through_windows(&stage);
+    hold(&stage, &[TAB]);
+    golden!("shell", "switcher-windows-rtl", stage.desk.capture(1));
+    let_go(&stage);
+}
+
+#[test]
 fn a_list_with_no_room_shows_where_it_goes_on() {
     let windows = [WINDOWS; 12].concat();
     let stage = Scene { windows: &windows, ..scene() }.open();
@@ -212,7 +228,7 @@ fn each_time_it_opens_with_the_apps_alone() {
     unfold(&stage);
     stage.press(ESCAPE);
     let_go(&stage);
-    // The shell goes by a clock of its own, and can have been held up for the time after which they come.
+    // They come by the shell's own clock, which begins when it is open. Only this test can be so late to look.
     assert!((0..5).any(|_| opens()));
 }
 

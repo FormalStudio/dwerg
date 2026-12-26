@@ -30,6 +30,8 @@ pub struct Content {
     pub thumbnails: usize,
     /// The one of them that is selected.
     pub window: usize,
+    /// The first one is at the right.
+    pub rtl: bool,
 }
 
 /// Things beside each other, of which those at the ends can be out of view.
@@ -54,6 +56,7 @@ pub struct Shape {
     pub card: Bounds<Pixels>,
     /// Of the whole picture.
     pub size: Size<Pixels>,
+    rtl: bool,
 }
 
 /// How much room so many of this width take beside each other.
@@ -63,12 +66,15 @@ fn length(count: usize, wide: Pixels) -> Pixels {
 
 impl Row {
     /// So many of this width. The selected one is in the middle, unless that leaves room at an end.
-    fn new(count: usize, wide: Pixels, selected: usize, view: Bounds<Pixels>) -> Self {
+    fn new(count: usize, wide: Pixels, selected: usize, view: Bounds<Pixels>, rtl: bool) -> Self {
         let (seen, each) = (view.size.width, wide + APART);
         let most = (length(count, wide) - seen).max(px(0.));
         let by = (each * selected as f32 + wide / 2. - seen / 2.).clamp(px(0.), most).floor();
-        let place =
-            |i| Bounds::new(point(view.left() + each * i as f32 - by, view.top()), size(wide, view.size.height));
+        let place = |i| {
+            let before = each * i as f32 - by;
+            let left = if rtl { view.right() - before - wide } else { view.left() + before };
+            Bounds::new(point(left, view.top()), size(wide, view.size.height))
+        };
         Self { places: (0..count).map(place).collect(), view }
     }
 
@@ -83,17 +89,20 @@ impl Row {
         Bounds { origin: place.origin - self.view.origin, ..place }
     }
 
-    /// How far it goes on beyond the two ends of the view.
+    /// How far it goes on beyond the left and the right end of the view.
     pub fn hidden(&self) -> [Pixels; 2] {
         let ends = self.places.first().zip(self.places.last());
-        ends.map_or([px(0.); 2], |(first, last)| [self.view.left() - first.left(), last.right() - self.view.right()])
+        ends.map_or([px(0.); 2], |(first, last)| {
+            let (left, right) = (first.left().min(last.left()), first.right().max(last.right()));
+            [self.view.left() - left, right - self.view.right()]
+        })
     }
 }
 
 impl Shape {
     /// In a card that is at most this wide, with labels of this height.
     pub fn new(content: Content, most: Pixels, label: Pixels) -> Self {
-        let Content { tiles: count, selected, windows, thumbnails, window } = content;
+        let Content { tiles: count, selected, windows, thumbnails, window, rtl } = content;
         let label = label.ceil();
         let sizes: &[_] = if windows { &WINDOWS } else { &ICONS };
         let inner = most - AROUND * 2.;
@@ -116,17 +125,17 @@ impl Shape {
         let left = ((across - list.width) / 2.).floor();
         let list = Bounds::new(point(left, px(0.)), list);
         let view = Bounds::new(list.origin + point(AROUND, AROUND), size(wide, tile));
-        let tiles = Row::new(count, tile, selected, view);
+        let tiles = Row::new(count, tile, selected, view, rtl);
         let badge = (face * BADGE).round();
         // Each is under its tile, so that they need no more width than the card. Not at the edge of that, whose pieces can be
         // drawn a little larger.
         let under = |tile: &Bounds<Pixels>| Bounds::new(point(tile.left(), down + px(2.)), size(badge, badge));
         let badges: Vec<_> = tiles.places.iter().take(if windows { count } else { 0 }).map(under).collect();
         let under = Bounds::new(point(((across - strip) / 2.).floor(), list.bottom()), size(strip, cell.height));
-        let thumbnails = Row::new(thumbnails, cell.width, window, under);
+        let thumbnails = Row::new(thumbnails, cell.width, window, under, rtl);
         let card = Bounds::new(point(px(0.), px(0.)), size(across, down));
         let bottom = badges.last().map_or(down, Bounds::bottom);
-        Self { face, tiles, badges, thumbnails, list, card, size: size(across.ceil(), bottom.ceil()) }
+        Self { face, tiles, badges, thumbnails, list, card, size: size(across.ceil(), bottom.ceil()), rtl }
     }
 
     /// Where the icon of an app or the picture of a window is in its tile.
@@ -138,7 +147,8 @@ impl Shape {
     /// Where the icon of a window is on its picture.
     pub fn badge(&self, tile: Bounds<Pixels>) -> Bounds<Pixels> {
         let (face, side) = (self.face(tile), (self.face * BADGE).round());
-        Bounds::new(point(face.right() - side, face.bottom() - side), size(side, side))
+        let left = if self.rtl { face.left() } else { face.right() - side };
+        Bounds::new(point(left, face.bottom() - side), size(side, side))
     }
 
     /// Where the picture of a window is in its cell under the tiles.
@@ -152,7 +162,7 @@ impl Shape {
 mod tests {
     use super::*;
 
-    const APPS: Content = Content { tiles: 3, selected: 1, windows: false, thumbnails: 0, window: 0 };
+    const APPS: Content = Content { tiles: 3, selected: 1, windows: false, thumbnails: 0, window: 0, rtl: false };
     const LABEL: Pixels = px(19.);
 
     fn shape(content: Content, most: f32) -> Shape {
@@ -207,6 +217,29 @@ mod tests {
             row.hidden().map(|hidden| hidden > px(0.))
         };
         assert_eq!([0, 30, 59].map(ends), [[false, true], [true, true], [true, false]]);
+    }
+
+    #[test]
+    fn from_right_to_left_all_of_it_is_the_other_way_round() {
+        for content in [
+            Content { thumbnails: 2, ..APPS },
+            Content { tiles: 60, selected: 3, ..APPS },
+            Content { thumbnails: 60, window: 59, ..APPS },
+            Content { windows: true, ..APPS },
+        ] {
+            let [ltr, rtl] = [false, true].map(|rtl| shape(Content { rtl, ..content }, 1896.));
+            assert_eq!((rtl.size, rtl.card, rtl.list), (ltr.size, ltr.card, ltr.list));
+            for (row, before) in [(&rtl.tiles, &ltr.tiles), (&rtl.thumbnails, &ltr.thumbnails)] {
+                assert_eq!(row.view, before.view);
+                for (place, before) in row.places.iter().zip(&before.places) {
+                    assert_eq!(place.left() - row.view.left(), row.view.right() - before.right());
+                }
+                let [left, right] = before.hidden();
+                assert_eq!(row.hidden(), [right, left]);
+            }
+            let tile = rtl.tiles.places[0];
+            assert_eq!(rtl.badge(tile).bottom_left(), rtl.face(tile).bottom_left());
+        }
     }
 
     #[test]
