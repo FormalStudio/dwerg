@@ -4,6 +4,7 @@ use super::*;
 
 const ENTER: u32 = 28;
 const F: u32 = 33;
+const UP: u32 = 103;
 
 struct Opened {
     desk: Desk,
@@ -30,7 +31,7 @@ fn opened_on(outputs: &[&str], command: &[&str]) -> Opened {
     command.stdin(Stdio::null()).stdout(output.try_clone().unwrap()).stderr(output);
     let mut app = Running { child: command.spawn().unwrap(), home };
     let window = until("its window is ready", || {
-        assert!(app.ended().is_none(), "it ended");
+        assert_eq!(app.ended(), None, "it ended");
         desk.report().windows.into_iter().find(|(_, _, title)| title.contains("ready")).map(|(id, ..)| id)
     });
     still(&desk);
@@ -152,10 +153,11 @@ fn qt5() {
 impl Opened {
     /// Takes it with Super so that its corner is there.
     fn carry(&self, (x, y): (f64, f64)) {
-        let [left, top, width, height] = self.place();
-        let from = (left + width / 2., top + height / 2.);
+        let [left, top, ..] = self.place();
+        // By a point that ends up away from the edges, which would tile it.
+        let [across, down] = [x, y].map(|to| if to < 50. { 60. } else { 15. });
         key_down(&self.desk, SUPER, true);
-        drag(&self.desk, from, (from.0 + x - left, from.1 + y - top));
+        drag(&self.desk, (left + across, top + down), (x + across, y + down));
         key_down(&self.desk, SUPER, false);
         until("it is there", || {
             let [left, top, ..] = self.place();
@@ -177,37 +179,48 @@ impl Opened {
     }
 }
 
-/// A menu is where it is on a desktop with one scale, in windows at the four edges.
-#[test]
-fn menus_on_two_scales() {
-    for (name, command) in [("gtk2", &GTK2[..]), ("qt5", &QT5[..])] {
-        for outputs in [
-            ["1280x800", "1600x1000*2"],
-            ["1280x800", "1600x1000*1.25"],
-            ["1920x1200*2", "1280x800"],
-            ["1920x1200*1.25", "1280x800"],
-        ] {
-            let two = opened_on(&outputs, command);
-            let one = opened_on(&outputs[..1], command);
-            let [.., width, height] = one.place();
-            let scale = outputs[0].split_once('*').map_or(1., |(_, scale)| scale.parse::<f64>().unwrap());
-            let pixels = if outputs[0].starts_with("1280") { (1280., 800.) } else { (1920., 1200.) };
-            let (right, below) = (pixels.0 / scale - 60., pixels.1 / scale - 40.);
-            for corner in [(0., 0.), (right, 100.), (100., below), (0., (below - height).max(0.)), (right - width, 0.)]
-            {
-                let menus = [&one, &two].map(|it| {
-                    it.carry(corner);
-                    it.menu()
-                });
-                eprintln!("{name} {outputs:?} {corner:?}: {menus:?}");
-                let [is, wanted] = menus.map(|[left, top, ..]| (left, top));
-                assert!(
-                    (is.0 - wanted.0).abs() <= 1. && (is.1 - wanted.1).abs() <= 1.,
-                    "{name} {outputs:?} {corner:?}"
-                );
-            }
+/// A menu is where it is on a desktop with one scale, the larger one, which X11 has for its text. In windows at the four edges.
+fn has_its_menus(name: &str, command: &[&str]) {
+    for (outputs, alone) in [
+        (["1280x800", "1600x1000*2"], "2560x1600*2"),
+        (["1280x800", "1600x1000*1.25"], "1600x1000*1.25"),
+        (["1920x1200*2", "1280x800"], "1920x1200*2"),
+        (["1920x1200*1.25", "1280x800"], "1920x1200*1.25"),
+    ] {
+        let two = opened_on(&outputs, command);
+        let one = opened_on(&[alone], command);
+        let [.., width, height] = one.place();
+        let scale = outputs[0].split_once('*').map_or(1., |(_, scale)| scale.parse::<f64>().unwrap());
+        let pixels = if outputs[0].starts_with("1280") { (1280., 800.) } else { (1920., 1200.) };
+        let (right, below) = (pixels.0 / scale - 80., pixels.1 / scale - 80.);
+        let corners = [(0., 0.), (right, 100.), (100., below), (0., (below - height).max(0.)), (right - width, 0.)];
+        for corner in corners.map(Some).into_iter().chain([None]) {
+            let menus = [&one, &two].map(|it| {
+                match corner {
+                    Some(corner) => it.carry(corner),
+                    None => {
+                        key(&it.desk, &[SUPER, UP]);
+                        until("it is maximised", || (it.place()[2] == pixels.0 / scale).then_some(()));
+                        still(&it.desk);
+                    }
+                }
+                it.menu()
+            });
+            eprintln!("{name} {outputs:?} {corner:?}: {menus:?}");
+            let [is, wanted] = menus.map(|[left, top, ..]| (left, top));
+            assert!((is.0 - wanted.0).abs() <= 1. && (is.1 - wanted.1).abs() <= 1., "{name} {outputs:?} {corner:?}");
         }
     }
+}
+
+#[test]
+fn menus_of_gtk2_on_two_scales() {
+    has_its_menus("gtk2", &GTK2);
+}
+
+#[test]
+fn menus_of_qt5_on_two_scales() {
+    has_its_menus("qt5", &QT5);
 }
 
 /// A game has the pixels of its display and draws no more, and comes back.
@@ -250,7 +263,7 @@ fn sdl() {
 #[test]
 fn wine() {
     let build = "export WINEPREFIX=HOME/wine WINEDEBUG=-all WINEDLLOVERRIDES='mscoree,mshtml=' && \
-        winegcc -mwindows -o HOME/game APPS/wine.c && wineboot --init && exec wine HOME/game.exe";
+        winegcc -mwindows -o HOME/game APPS/wine.c && wineboot --init && exec wine HOME/game.exe.so";
     plays("wine", build);
 }
 

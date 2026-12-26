@@ -978,7 +978,7 @@ impl State {
             surfaces: self.shell_surfaces().into_iter().map(surface).collect(),
             windows: self.desktop.layout().windows().map(|w| window(w.id)).collect(),
             limits: self.desktop.layout().windows().map(limits).collect(),
-            places: self.desktop.layout().windows().map(place).collect(),
+            places: self.desktop.layout().all_windows().map(place).collect(),
             answers: self.wm.answers.iter().map(|(id, took)| (id.raw(), took.as_nanos() as u64)).collect(),
             waiting: self.sync.waiting(),
             games: those(&|surface| self.is_game(surface)),

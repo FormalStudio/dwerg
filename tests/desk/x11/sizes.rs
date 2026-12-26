@@ -54,6 +54,17 @@ fn near(is: Option<[f64; 4]>, wanted: [f64; 4], by: f64) -> bool {
     is.is_some_and(|is| is.iter().zip(wanted).all(|(is, wanted)| (is - wanted).abs() <= by))
 }
 
+/// Most toolkits read it once, when they start.
+#[test]
+fn the_first_app_finds_the_size_of_text() {
+    let desks = [0; 4].map(|_| Desk::start(&TWICE));
+    for desk in &desks {
+        let app = x11_app(desk);
+        let said = app.property_text(app.root, "RESOURCE_MANAGER");
+        assert!(said.contains("Xft.dpi:\t192\n"), "{said:?}");
+    }
+}
+
 #[test]
 fn a_display_of_a_smaller_scale_is_there_at_both_sizes() {
     let desk = Desk::start(&TWICE);

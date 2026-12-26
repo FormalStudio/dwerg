@@ -295,17 +295,17 @@ impl State {
     fn xwayland_is_ready(&mut self, socket: UnixStream) {
         let started = self.in_x11(|state| {
             let client = state.x11.server.as_ref().ok_or("it has ended")?.client.clone();
-            let manager = Manager::new(X11Wm::start_wm(state.handle(), &state.display, socket, client)?)?;
+            let manager = Manager::new(X11Wm::prepare_wm(state.handle(), &state.display, socket, client)?)?;
             if let Some(server) = &mut state.x11.server {
                 server.manager = Some(manager);
             }
-            Ok::<_, Box<dyn std::error::Error>>(())
+            // Most apps read the size of text once, as soon as they can connect.
+            state.tell_x11_screen();
+            let manager = state.x11.manager().ok_or("it has ended")?;
+            Ok::<_, Box<dyn std::error::Error>>(manager.wm.accept_clients()?)
         });
         match started {
-            Some(Ok(())) => {
-                self.listen_for_x11(true);
-                self.tell_x11_screen();
-            }
+            Some(Ok(())) => self.listen_for_x11(true),
             Some(Err(error)) => {
                 tracing::error!(%error, "Xwayland has no window manager, so it is ended");
                 self.lose_x11();

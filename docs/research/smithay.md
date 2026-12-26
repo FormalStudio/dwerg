@@ -71,6 +71,7 @@ which ShojiWM keeps using and which nothing here touches.
 | `fd3f966e` | The names of atoms are not asked for what is only logged | Each was a wait for Xwayland, and any client could end the window manager with a name that is not UTF-8 | No |
 | `6432578b` | The source of X11's focus release ends with the window manager | It held its own ping, so every start of Xwayland left a descriptor open | No |
 | `1f00160e` | The window manager's connection does not count for Xwayland's `-terminate`, and has said so before clients can come | Xwayland never ended, since it always had one client left | No |
+| `985cc70e` | `X11Wm::prepare_wm` and `accept_clients`, which `start_wm` does in one | An app that connected at once read no size of text and no list of what the window manager can do, and most read them once | No |
 
 A client that never commits the parent does not get its subsurface shown since `b9feb6dd`. wlroots (`subsurface_handle_parent_commit`) and
 Mutter (`meta_wayland_surface_apply_placement_ops`) do the same, and mpv (`flip_page`), GTK (`has_pending_subsurface_commits`), Chromium
