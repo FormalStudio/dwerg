@@ -127,7 +127,7 @@ impl State {
         !self.is_on_output(Point::new(beside, y)) && !self.is_on_output(Point::new(x, above))
     }
 
-    fn has_fullscreen(&self, output: OutputId) -> bool {
+    pub(crate) fn has_fullscreen(&self, output: OutputId) -> bool {
         let layout = self.desktop.layout();
         let active = layout.active_workspace(output);
         let mut windows = layout.all_windows();
