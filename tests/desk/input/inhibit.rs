@@ -79,7 +79,7 @@ fn close(app: &mut App, window: Window) {
 }
 
 /// Whether the app was told last that it has all keys.
-fn has_all(app: &mut App, inhibitor: &Inhibitor) -> bool {
+pub fn has_all(app: &mut App, inhibitor: &Inhibitor) -> bool {
     app.sync();
     app.told(inhibitor).last() == Some(&"Active")
 }

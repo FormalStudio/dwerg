@@ -85,6 +85,11 @@ impl State {
     /// Whether the user lets the app of a surface do this. One who has not said gets the question.
     pub(crate) fn is_allowed(&mut self, about: About, surface: &WlSurface) -> bool {
         let Some((who, client)) = self.who(surface).zip(surface.client()) else { return false };
+        // It records a shortcut while it has them, which the user has just asked it to.
+        let kind = client.get_data::<ClientState>().map(|data| &data.kind);
+        if about == About::Shortcuts && matches!(kind, Some(Kind::App(program)) if program.is_settings()) {
+            return true;
+        }
         self.said(about, &who).unwrap_or_else(|| {
             self.ask_about(about, who, &client, Some(surface));
             false
