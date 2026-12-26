@@ -12,7 +12,7 @@ const BOTH: (u32, u32) = (450, 120);
 /// No window is there, on the desktop and in the overview.
 const NOWHERE: (f64, f64) = (250., 420.);
 
-fn settings(desk: &Desk, toml: &str) {
+pub fn settings(desk: &Desk, toml: &str) {
     desk.control(&Command::Settings { toml: toml.into() });
 }
 

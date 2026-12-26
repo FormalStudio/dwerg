@@ -394,11 +394,14 @@ impl State {
     /// The hand let go. False when nobody takes it and it goes back.
     pub(super) fn drop_parcel(&mut self) -> bool {
         if !self.tows() {
-            return self.give_parcel();
+            return self.give_parcel(None);
         }
         let is_taken = self.parcel().is_some_and(|parcel| matches!(parcel.judge(), Verdict::Takes(_)));
+        let along = self.towed();
         self.set_down_tow(is_taken);
-        if !self.give_parcel() {
+        if self.give_parcel(along) {
+            self.tow_opens_over_target(along);
+        } else {
             // The window stays here, and so nothing goes back.
             if let Some(parcel) = self.parcel() {
                 parcel.source.drop_performed();
@@ -411,7 +414,7 @@ impl State {
     }
 
     /// Gives it to the target. False when there is none that takes it.
-    fn give_parcel(&mut self) -> bool {
+    fn give_parcel(&mut self, along: Option<WindowId>) -> bool {
         let Some(parcel) = self.parcel_mut() else { return false };
         let source = parcel.source.clone();
         let takes = |target: &mut Target| match &target.offer {
@@ -437,7 +440,7 @@ impl State {
             self.drag.given.push(Given { source, offer, window, load: None, timer });
         }
         self.rest_ends();
-        self.use_target(&surface);
+        self.use_target(&surface, along);
         if let Some(holder) = self.drag.held.as_ref().map(|drag| drag.holder) {
             self.sign(holder, CursorIcon::Default);
         }

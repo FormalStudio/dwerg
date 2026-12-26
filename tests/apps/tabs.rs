@@ -44,20 +44,30 @@ fn chromium_tears_a_tab_off_and_puts_it_back() {
     let from = of_window(first, SECOND);
     point(&desk, from);
     button(&desk, LEFT, true);
-    let out = (from.0 + 100., from.1 + 350.);
+    // Over the middle of the page. In the 120 pixels along its sides and its bottom Chromium makes a
+    // split view of the two.
+    let out = (from.0 - 20., from.1 + 180.);
     carry(&desk, from, out);
     let torn = until("the tab is a window", || places().iter().map(|(id, _)| *id).find(|id| *id != first));
     keep(&still(&desk), "chromium-torn");
     let before = place(torn);
-    let away = (out.0 + 60., out.1 + 40.);
+    let away = (out.0 - 40., out.1 + 20.);
     carry(&desk, out, away);
-    assert_eq!(place(torn), [before[0] + 60., before[1] + 40., before[2], before[3]], "it hangs from the hand");
+    assert_eq!(place(torn), [before[0] - 40., before[1] + 20., before[2], before[3]], "it hangs from the hand");
     button(&desk, LEFT, false);
     pause(500);
     point(&desk, (20., 20.));
-    assert_eq!(place(torn)[..2], [before[0] + 60., before[1] + 40.], "it stays where it was let go");
+    assert_eq!(place(torn)[..2], [before[0] - 40., before[1] + 20.], "it stays where it was let go");
+    keep(&desk.capture(1), "chromium-let-go");
+    let used = desk.report().windows.last().map(|(id, ..)| *id);
+    assert_eq!(
+        used,
+        Some(torn),
+        "Chromium has taken what was dropped on its page, and the tab is a window all the same"
+    );
     let said = String::from_utf8_lossy(&std::fs::read(&log).unwrap()).into_owned();
     assert!(said.lines().any(|line| line.contains("xdg_toplevel_drag_v1") && line.contains(".attach(")));
+    assert!(said.lines().any(|line| line.contains("wl_data_device") && line.contains(".drop(")), "it was not dropped");
 
     let (from, to) = (of_window(torn, ONLY), of_window(first, SECOND));
     point(&desk, from);

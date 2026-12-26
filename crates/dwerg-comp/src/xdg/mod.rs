@@ -564,8 +564,6 @@ impl State {
         // The layout gives it no focus on a workspace that nobody sees, and so it asks for attention.
         let opens = match new.workspace {
             _ if self.opens_in_hand(id) => Opens::InFront,
-            // The one that took what was carried is used.
-            _ if self.corner_in_hand(id).is_some() => Opens::Behind,
             Some(on) if self.is_out_of_sight(on) => Opens::Behind,
             _ => opens,
         };

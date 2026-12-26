@@ -8,7 +8,10 @@ use wayland_protocols::xdg::{
     },
 };
 
-use super::{rest::used, *};
+use super::{
+    rest::{settings, used},
+    *,
+};
 
 /// Where the hand has a torn off window, and its size.
 const INSIDE: (i32, i32) = (30, 10);
@@ -158,11 +161,14 @@ fn a_target_takes_it_and_the_window_goes_to_no_edge() {
     scene.drop();
     assert_eq!(scene.to.drags().last_chunk().unwrap(), &["Drop", "Leave"]);
     assert_eq!(place(&scene.desk, "torn"), [450., 190., 120., 80.]);
-    assert_eq!(used(&scene.desk), "to");
+    assert_eq!(used(&scene.desk), "torn", "it is still there");
     offer.finish();
     scene.to.app.sync();
     let told = scene.from.told_of(&torn);
     assert_eq!(told.last_chunk().unwrap(), &["DndDropPerformed", "DndFinished"], "{told:?}");
+    tab.toplevel.destroy();
+    scene.from.app.sync();
+    assert_eq!(used(&scene.desk), "to", "it went into that one");
 }
 
 /// The window that is dragged by its only tab is moved as with `xdg_toplevel.move`.
@@ -198,6 +204,7 @@ fn a_window_that_is_there_goes_along_snaps_and_goes_back() {
 fn one_that_opens_after_the_drop_is_where_that_was() {
     for is_taken in [false, true] {
         let mut scene = Scene::new();
+        settings(&scene.desk, "windows.focus-new = \"never\"");
         let torn = scene.tear();
         let tab = scene.from.tab(&torn);
         let at = if is_taken { TO } else { (450., 350.) };
@@ -211,7 +218,35 @@ fn one_that_opens_after_the_drop_is_where_that_was() {
         scene.from.draws(&tab);
         let [x, y, width, height] = below(at).unwrap();
         assert_eq!(place(&scene.desk, "torn"), [x, y, width, height]);
-        assert_eq!(used(&scene.desk), if is_taken { "to" } else { "torn" });
+        assert_eq!(used(&scene.desk), "torn");
+    }
+}
+
+/// Its place is still its own, but an app can not keep such a window and come up in front of the user with it.
+#[test]
+fn one_that_opens_long_after_the_drop_is_like_any_other() {
+    for is_taken in [false, true] {
+        let mut scene = Scene::new();
+        settings(&scene.desk, "windows.focus-new = \"never\"");
+        let torn = scene.tear();
+        let tab = scene.from.tab(&torn);
+        let at = if is_taken { TO } else { (450., 350.) };
+        point(&scene.desk, at);
+        if is_taken {
+            scene.to.takes(DndAction::Move);
+        }
+        scene.drop();
+        if is_taken {
+            scene.after(3000);
+        } else {
+            point(&scene.desk, TO);
+            button(&scene.desk, LEFT, true);
+            button(&scene.desk, LEFT, false);
+        }
+        assert_eq!(used(&scene.desk), "to");
+        scene.from.draws(&tab);
+        assert_eq!(used(&scene.desk), "to", "{is_taken}");
+        assert_eq!(place(&scene.desk, "torn"), below(at).unwrap());
     }
 }
 
