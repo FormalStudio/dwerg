@@ -135,7 +135,7 @@ impl<'a> Settings<'a> {
     }
 
     fn share(&mut self) -> f32 {
-        self.model.read(self.cx).adding().unwrap().share()
+        self.model.read(self.cx).adding().unwrap().progress.accepted()
     }
 }
 
