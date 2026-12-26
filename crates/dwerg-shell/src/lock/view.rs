@@ -58,6 +58,20 @@ impl Screen {
             .child(line(26.66, 33.).mt(style.em(29.)).child(lock.format.day(&now)))
     }
 
+    /// Tells the other displays what this one hears of Caps Lock while it has the keyboard.
+    fn share_caps(&self, window: &Window, cx: &mut Context<Self>) {
+        let caps = window.capslock().on;
+        if window.is_window_active() && self.lock.read(cx).caps != caps {
+            let lock = self.lock.clone();
+            cx.defer(move |cx| {
+                lock.update(cx, |lock, cx| {
+                    lock.caps = caps;
+                    cx.notify();
+                });
+            });
+        }
+    }
+
     /// The sign of the reader and what there is to say of it, if there is one.
     fn reader(lock: &Lock, style: &Style) -> Option<impl IntoElement + use<>> {
         let words = lock.reading.reader.words(lock.kind?)?;
@@ -73,7 +87,7 @@ impl Screen {
         line.font_weight(FontWeight::BOLD).child(words::LOCK_HINT)
     }
 
-    fn prompt(lock: &Lock, style: &Style, caps: bool) -> impl IntoElement {
+    fn prompt(lock: &Lock, style: &Style) -> impl IntoElement {
         let ink = style.shell.text;
         let faint = ink.opacity(0.7);
         let written = lock.secret.text();
@@ -115,7 +129,7 @@ impl Screen {
                     .child(caret)
             });
         let password = lock.waits_for().map(words::lock_waits).or_else(|| lock.note.clone());
-        let notes = [caps.then(|| words::CAPS_LOCK.into()), password];
+        let notes = [lock.caps.then(|| words::CAPS_LOCK.into()), password];
         let note = |text| style.text(div(), Type::Body).text_center().max_w(style.em(500.)).child(text);
         div()
             .flex()
@@ -140,6 +154,7 @@ impl Screen {
 impl Render for Screen {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let style = Look::of(cx).overview.on(window);
+        self.share_caps(window, cx);
         let lock = self.lock.read(cx);
         let height = window.viewport_size().height;
         let at = |top| div().absolute().top(top).left_0().w_full().flex().justify_center();
@@ -152,7 +167,7 @@ impl Render for Screen {
         }
         let layout = style.text(div(), Type::Title).absolute().top(style.em(7.)).right(style.em(16.));
         let inside = if lock.prompt {
-            Self::prompt(lock, &style, window.capslock().on).into_any_element()
+            Self::prompt(lock, &style).into_any_element()
         } else if let Some(reader) = Self::reader(lock, &style) {
             reader.into_any_element()
         } else {

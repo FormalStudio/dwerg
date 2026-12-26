@@ -515,9 +515,11 @@ fn a_short_display_has_room_for_every_note() {
     lock.write("wrong");
     tap(&lock.desk, ENTER);
     lock.desk.until("PAM has answered", |_| {
-        let now = lock.desk.capture(1);
-        // The line below the sign, its words and the one about Caps Lock.
-        (358..374).any(|y| (0..640).any(|x| now.at(x, y) != BLACK))
+        // The line below the sign, its words and the one about Caps Lock. Only one of the displays has the keyboard.
+        [(1, 640, 358..374), (2, 1280, 523..539)].into_iter().all(|(output, width, mut line)| {
+            let now = lock.desk.capture(output);
+            line.any(|y| (0..width).any(|x| now.at(x, y) != BLACK))
+        })
     });
     let now = lock.rest();
     let is_lit = |y| (0..640).any(|x| now.at(x, y) != BLACK);
