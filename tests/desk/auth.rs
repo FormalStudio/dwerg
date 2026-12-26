@@ -1,15 +1,15 @@
 //! The dialog that polkit asks for a password with, in the real shell. polkitd, logind and polkit's helper are stand-ins.
 
 use std::{
-    collections::HashMap,
+    collections::{HashMap, VecDeque},
     io::{BufRead, BufReader, Write},
     net::Shutdown,
     os::unix::net::{UnixListener, UnixStream},
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
     sync::{
-        Arc,
-        atomic::{AtomicU8, Ordering::Relaxed},
+        Arc, Mutex,
+        atomic::{AtomicU8, AtomicUsize, Ordering::Relaxed},
         mpsc::{Receiver, Sender, channel},
     },
     thread::JoinHandle,
@@ -117,11 +117,69 @@ const IS_DEAF: u8 = 2;
 /// It reads a finger and asks for nothing.
 const FINGER: u8 = 3;
 const ENDS: u8 = 4;
+/// It says what the test has it say, to the last one that came, and waits for an answer to each question.
+const SAYS: u8 = 5;
+
+/// What `pam_fprintd` says.
+const PLACE: &str = "PAM_TEXT_INFO Place your finger on the fingerprint reader";
+const NO_MATCH: &str = "PAM_ERROR_MSG Failed to match fingerprint";
+const LOCKED_OUT: &str = "PAM_ERROR_MSG Too many failed fingerprint attempts. Use your password.";
+const SCAN: &str = "PAM_TEXT_INFO fprintd:password-switch:";
+const PROMPT: &str = "PAM_PROMPT_ECHO_OFF Password: ";
+
+/// fprintd with one reader.
+struct Reader {
+    name: &'static str,
+    /// Whether it knows a finger of whoever asks.
+    knows: bool,
+    /// How long it takes to answer.
+    takes: Duration,
+    touched: bool,
+}
+
+struct Readers;
+
+const READER: &str = "/net/reactivated/Fprint/Device/0";
+
+#[interface(name = "net.reactivated.Fprint.Manager")]
+impl Readers {
+    fn get_default_device(&self) -> OwnedObjectPath {
+        ObjectPath::try_from(READER).unwrap().into()
+    }
+}
+
+#[derive(Debug, zbus::DBusError)]
+#[zbus(prefix = "net.reactivated.Fprint.Error")]
+enum NoFinger {
+    #[zbus(error)]
+    ZBus(zbus::Error),
+    NoEnrolledPrints(String),
+}
+
+#[interface(name = "net.reactivated.Fprint.Device")]
+impl Reader {
+    async fn list_enrolled_fingers(&self, user: &str) -> Result<Vec<String>, NoFinger> {
+        async_io::Timer::after(self.takes).await;
+        assert_eq!(user, "", "that needs a password for anybody but the caller");
+        if self.knows { Ok(vec!["right-index-finger".into()]) } else { Err(NoFinger::NoEnrolledPrints("none".into())) }
+    }
+
+    #[zbus(property, name = "name")]
+    fn name(&self) -> &str {
+        self.name
+    }
+
+    #[zbus(property, name = "finger-present")]
+    fn finger_present(&self) -> bool {
+        self.touched
+    }
+}
 
 /// Asks once for a password on each connection, and hands on who should have it, the cookie and what was answered.
 struct Helper {
     path: PathBuf,
     does: Arc<AtomicU8>,
+    lines: Arc<Mutex<VecDeque<String>>>,
     listens: Option<JoinHandle<()>>,
 }
 
@@ -129,7 +187,8 @@ impl Helper {
     fn start(path: &Path, heard: Sender<[String; 3]>) -> Self {
         let listener = UnixListener::bind(path).unwrap();
         let does = Arc::new(AtomicU8::new(ASKS));
-        let now = does.clone();
+        let lines = Arc::new(Mutex::new(VecDeque::new()));
+        let (now, says, last) = (does.clone(), lines.clone(), Arc::new(AtomicUsize::new(0)));
         let listens = std::thread::spawn(move || {
             let mut attempts = Vec::new();
             for wire in listener.incoming() {
@@ -137,15 +196,36 @@ impl Helper {
                     break;
                 }
                 let (wire, heard, now) = (wire.unwrap(), heard.clone(), now.clone());
-                attempts.push(std::thread::spawn(move || attempt(wire, &heard, &now)));
+                let (says, last, own) = (says.clone(), last.clone(), last.fetch_add(1, Relaxed) + 1);
+                attempts.push(std::thread::spawn(move || {
+                    if now.load(Relaxed) != SAYS {
+                        return attempt(wire, &heard, &now);
+                    }
+                    speak(wire, &heard, || {
+                        while now.load(Relaxed) != ENDS && last.load(Relaxed) == own {
+                            let next = says.lock().unwrap().pop_front();
+                            if next.is_some() {
+                                return next;
+                            }
+                            std::thread::sleep(Duration::from_millis(5));
+                        }
+                        None
+                    });
+                }));
             }
             attempts.into_iter().for_each(|attempt| attempt.join().unwrap());
         });
-        Self { path: path.to_owned(), does, listens: Some(listens) }
+        Self { path: path.to_owned(), does, lines, listens: Some(listens) }
     }
 
     fn does(&self, what: u8) {
         self.does.store(what, Relaxed);
+    }
+
+    /// Has it say these from now on, and nothing after them until there are more.
+    fn says(&self, lines: &[&str]) {
+        self.lines.lock().unwrap().extend(lines.iter().map(ToString::to_string));
+        self.does(SAYS);
     }
 }
 
@@ -156,6 +236,21 @@ impl Drop for Helper {
         UnixStream::connect(&self.path).unwrap();
         let ended = self.listens.take().unwrap().join();
         assert!(ended.is_ok() || std::thread::panicking());
+    }
+}
+
+fn speak(mut wire: UnixStream, heard: &Sender<[String; 3]>, next: impl Fn() -> Option<String>) {
+    let mut lines = BufReader::new(wire.try_clone().unwrap()).lines();
+    let mut line = || lines.next()?.ok();
+    let (Some(user), Some(cookie)) = (line(), line()) else { return };
+    while let Some(said) = next() {
+        if wire.write_all(format!("{said}\n").as_bytes()).is_err() || ["SUCCESS", "FAILURE"].contains(&&*said) {
+            return;
+        }
+        if said == PROMPT {
+            let Some(answer) = line() else { return };
+            heard.send([user.clone(), cookie.clone(), answer]).ok();
+        }
     }
 }
 
@@ -215,6 +310,7 @@ struct Asked {
     heard: Receiver<[String; 3]>,
     _daemon: Daemon,
     folder: tempfile::TempDir,
+    reader: Option<Connection>,
 }
 
 type Answer = Receiver<zbus::Result<()>>;
@@ -224,7 +320,16 @@ impl Asked {
         Self::start_with(Polkit::Starts, style, output)
     }
 
+    /// With a reader in the machine.
+    fn start_reading(reader: Reader, style: &str, output: &str) -> Self {
+        Self::start_all(Polkit::Starts, Some(reader), &format!("appearance.style = {style:?}"), output, &[])
+    }
+
     fn start_with(there: Polkit, style: &str, output: &str) -> Self {
+        Self::start_all(there, None, &format!("appearance.style = {style:?}"), output, &[])
+    }
+
+    fn start_all(there: Polkit, reader: Option<Reader>, settings: &str, output: &str, more: &[&str]) -> Self {
         let folder = tempfile::tempdir().unwrap();
         let address = format!("unix:path={}", folder.path().join("bus").display());
         let mut command = Command::new("dbus-daemon");
@@ -268,10 +373,18 @@ impl Asked {
         let socket = folder.path().join("helper");
         let helper = Helper::start(&socket, hears);
 
-        let environment = [format!("STAGE_SYSTEM_BUS={address}"), format!("STAGE_POLKIT_HELPER={}", socket.display())];
-        let environment: Vec<_> = environment.iter().map(|variable| &**variable).collect();
-        let settings = format!("appearance.style = {style:?}");
-        let scene = Scene { outputs: &[output], settings: &settings, environment: &environment, ..Scene::default() };
+        let reader = reader.map(|reader| {
+            let builder = Builder::address(&*address).unwrap().name("net.reactivated.Fprint").unwrap();
+            let builder = builder.serve_at("/net/reactivated/Fprint/Manager", Readers).unwrap();
+            block_on(builder.serve_at(READER, reader).unwrap().build()).unwrap()
+        });
+        let environment = [
+            format!("STAGE_SYSTEM_BUS={address}"),
+            format!("DBUS_SYSTEM_BUS_ADDRESS={address}"),
+            format!("STAGE_POLKIT_HELPER={}", socket.display()),
+        ];
+        let environment: Vec<_> = environment.iter().map(|variable| &**variable).chain(more.iter().copied()).collect();
+        let scene = Scene { outputs: &[output], settings, environment: &environment, ..Scene::default() };
         let stage = scene.open();
         if there != Polkit::Starts {
             std::thread::sleep(Duration::from_millis(1500));
@@ -292,6 +405,7 @@ impl Asked {
             heard,
             _daemon: Daemon(child),
             folder,
+            reader,
         };
         asked.registers();
         asked
@@ -366,6 +480,34 @@ impl Asked {
         }
     }
 
+    /// Puts a finger on the reader, or takes it away.
+    fn touches(&self, touched: bool) {
+        let bus = self.reader.as_ref().unwrap();
+        block_on(async {
+            let reader = bus.object_server().interface::<_, Reader>(READER).await.unwrap();
+            let mut inside = reader.get_mut().await;
+            inside.touched = touched;
+            inside.finger_present_changed(reader.signal_emitter()).await.unwrap();
+        });
+    }
+
+    /// Waits until the helper has said all it was to say, and the dialog shows that.
+    fn all_is_said(&self) {
+        let begin = Instant::now();
+        while !self.helper.lines.lock().unwrap().is_empty() {
+            assert!(begin.elapsed() < LONG, "nobody listens");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        std::thread::sleep(Duration::from_millis(100));
+        self.stage.settle();
+    }
+
+    /// Where the dialog is.
+    fn rect(&self) -> [f64; 4] {
+        let report = self.stage.desk.report();
+        report.surfaces.iter().find(|surface| surface.name == "authentication").unwrap().rect.unwrap()
+    }
+
     /// How many keys the app below has heard since the last time, each down and up.
     fn app_hears(&self) -> usize {
         let mut app = self.stage.app.borrow_mut();
@@ -420,6 +562,171 @@ fn the_dialog_in_dark_and_light() {
             golden!("auth", &format!("wrong-{style}-{scale}"), asked.picture());
         }
     }
+}
+
+/// Apple's in the power key, or any other.
+fn reader(is_apple: bool) -> Reader {
+    let name = if is_apple { "Apple Touch ID" } else { "Goodix MOC" };
+    Reader { name, knows: true, takes: Duration::ZERO, touched: false }
+}
+
+#[test]
+fn a_finger_will_do_and_the_dialog_says_what_the_reader_does() {
+    for (style, scale, output) in [
+        ("dark", "1x", "800x600"),
+        ("light", "1x", "800x600"),
+        ("dark", "2x", "1600x1200@60*2"),
+        ("light", "2x", "1600x1200@60*2"),
+        ("dark", "one-and-a-half", "1200x900@60*1.5"),
+    ] {
+        let asked = Asked::start_reading(reader(scale != "2x"), style, output);
+        asked.helper.says(&[PLACE]);
+        let _answer = asked.ask("1");
+        asked.wait(true);
+        let there = asked.rect();
+        let part = || {
+            let k = if scale == "2x" {
+                2.
+            } else if scale == "1x" {
+                1.
+            } else {
+                1.5
+            };
+            let [x, y, wide, high] = asked.rect().map(|side| (side * k) as u32);
+            asked.picture().part((x, y, wide, high))
+        };
+        asked.all_is_said();
+        let mut pictures = vec![part()];
+        asked.touches(true);
+        std::thread::sleep(Duration::from_millis(300));
+        pictures.push(part());
+        asked.touches(false);
+        asked.helper.says(&[NO_MATCH, PLACE]);
+        asked.all_is_said();
+        std::thread::sleep(Duration::from_millis(500));
+        pictures.push(part());
+        asked.helper.says(&[NO_MATCH, LOCKED_OUT, PROMPT]);
+        asked.all_is_said();
+        std::thread::sleep(Duration::from_millis(500));
+        pictures.push(part());
+        // The password is wrong too. The reader still wants one.
+        asked.helper.says(&["FAILURE", LOCKED_OUT, PROMPT]);
+        asked.write(&[30, ENTER]);
+        assert_eq!(asked.heard()[2], "a");
+        asked.all_is_said();
+        std::thread::sleep(Duration::from_millis(500));
+        pictures.push(part());
+        assert_eq!(asked.rect(), there, "nothing moves for what there is to say");
+        golden!("auth", &format!("finger-{style}-{scale}"), Image::row(&pictures));
+    }
+}
+
+#[test]
+fn a_right_finger_is_the_end() {
+    let asked = Asked::start_reading(reader(true), "dark", "800x600");
+    asked.helper.says(&[PLACE]);
+    let answer = asked.ask("1");
+    asked.wait(true);
+    asked.write(&[30]);
+    asked.helper.says(&["SUCCESS"]);
+    answer.recv_timeout(LONG).unwrap().unwrap();
+    asked.goes();
+    // It went while somebody may have been writing.
+    asked.stage.press(31);
+    assert_eq!(asked.app_hears(), 0);
+}
+
+/// Who listens where fprintd-aurora does, and the tokens that it hears.
+fn hears_switches(asked: &Asked) -> Receiver<String> {
+    let (tells, told) = channel();
+    let bus = asked.reader.clone().unwrap();
+    let rule = zbus::MatchRule::builder()
+        .msg_type(Type::Signal)
+        .interface("net.reactivated.Fprint.PasswordSwitch")
+        .unwrap()
+        .member("UsePassword")
+        .unwrap()
+        .build();
+    let name = format!("net.reactivated.Fprint.PasswordSwitch.Agent.p{}", asked.stage.desk.report().shell.unwrap());
+    let mut switches = block_on(MessageStream::for_match_rule(rule, &bus, None)).unwrap();
+    std::thread::spawn(move || {
+        while let Some(Ok(message)) = block_on(switches.next()) {
+            let header = message.header();
+            // The module takes it only from the process that has the helper's socket.
+            let owner = block_on(async {
+                DBusProxy::new(&bus).await.unwrap().get_name_owner(BusName::try_from(&*name).unwrap()).await
+            });
+            assert_eq!(owner.unwrap().as_str(), header.sender().unwrap().as_str());
+            if tells.send(header.path().unwrap().to_string()).is_err() {
+                return;
+            }
+        }
+    });
+    told
+}
+
+#[test]
+fn a_password_ends_the_scan_when_it_is_written() {
+    let asked = Asked::start_reading(reader(true), "dark", "800x600");
+    let switches = hears_switches(&asked);
+    asked.helper.says(&[PLACE, &format!("{SCAN}one7")]);
+    let answer = asked.ask("1");
+    asked.wait(true);
+    asked.all_is_said();
+    golden!("auth", "finger-dark-1x-switch", asked.picture());
+    asked.write(&RIGHT);
+    assert!(switches.recv_timeout(Duration::from_millis(500)).is_err(), "a finger still will do");
+    asked.write(&[ENTER]);
+    let path = switches.recv_timeout(LONG).unwrap();
+    assert_eq!(path, "/net/reactivated/Fprint/PasswordSwitch/one7");
+    asked.helper.says(&[PROMPT, "SUCCESS"]);
+    assert_eq!(asked.heard()[2], "asdf");
+    answer.recv_timeout(LONG).unwrap().unwrap();
+    assert!(switches.try_recv().is_err(), "once is enough");
+}
+
+/// Enter can come before the module has said that it can be switched.
+#[test]
+fn a_password_that_is_there_first_ends_the_scan_too() {
+    let asked = Asked::start_reading(reader(true), "dark", "800x600");
+    let switches = hears_switches(&asked);
+    asked.helper.says(&[PLACE]);
+    let _answer = asked.ask("1");
+    asked.wait(true);
+    asked.write(&RIGHT);
+    asked.write(&[ENTER]);
+    asked.helper.says(&[&format!("{SCAN}two")]);
+    assert_eq!(switches.recv_timeout(LONG).unwrap(), "/net/reactivated/Fprint/PasswordSwitch/two");
+}
+
+/// Any other fprintd goes on to the password when its time has run out.
+#[test]
+fn without_the_switch_the_password_is_sent_as_soon_as_it_is_asked_for() {
+    let asked = Asked::start_reading(reader(false), "dark", "800x600");
+    asked.helper.says(&[PLACE]);
+    let answer = asked.ask("1");
+    asked.wait(true);
+    asked.write(&RIGHT);
+    asked.write(&[ENTER]);
+    assert!(asked.heard.recv_timeout(Duration::from_millis(500)).is_err());
+    asked.helper.says(&["PAM_ERROR_MSG Verification timed out", PROMPT, "SUCCESS"]);
+    assert_eq!(asked.heard()[2], "asdf");
+    answer.recv_timeout(LONG).unwrap().unwrap();
+}
+
+/// Without a finger that it knows the dialog is what it is without a reader, and one that hangs keeps nobody waiting.
+#[test]
+fn there_is_a_place_for_the_sign_only_where_a_finger_will_do() {
+    let high = |reader| {
+        let asked = Asked::start_all(Polkit::Starts, reader, "appearance.style = \"dark\"", "800x600", &[]);
+        let _answer = asked.ask("1");
+        asked.wait(true);
+        asked.rect()[3]
+    };
+    let without = high(None);
+    assert_eq!(high(Some(Reader { knows: false, ..reader(true) })), without);
+    assert_eq!(high(Some(Reader { takes: Duration::from_secs(600), ..reader(true) })), without);
+    assert_eq!(high(Some(reader(true))), without + 28.);
 }
 
 #[test]
