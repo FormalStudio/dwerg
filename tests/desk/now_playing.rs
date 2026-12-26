@@ -1096,6 +1096,9 @@ fn the_bars_move_with_the_sound_and_cost_nothing_while_they_are_still() {
         std::env::set_var(listening::PORTS.0, listening::PORTS.1);
     }
     let costs::Real { desk, shell, folder: _folder } = costs::start(&[]);
+    // With as many icons of apps as the bar has room for.
+    let _icons: Vec<_> = (1..=5).map(|app| App::join(&bus.address, &format!("App {app}"), RED, true)).collect();
+    desk.until("the bar has the icons", |_| discs(&crop(&desk.capture(1), 0, 32), 1, RED).len() == 5);
     let _server = listening::serve(desk.dir());
     let _app = listening::play(desk.dir(), "music", &["100", "400", "1200", "5000"]);
     let listens = || listening::node(desk.dir(), EAR).is_some();
@@ -1160,6 +1163,7 @@ fn the_bars_move_with_the_sound_and_cost_nothing_while_they_are_still() {
     budget!("2H", "paused-wakeups", woken.values().sum::<u64>() as u32);
     assert!(dots());
 }
+
 /// The shell that is shipped, with a title that goes round in some seconds and the panel open until the lock comes.
 #[test]
 fn a_long_title_wakes_nobody_behind_the_lock_and_goes_on_after_it() {
