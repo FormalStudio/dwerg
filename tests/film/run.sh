@@ -27,12 +27,14 @@ $box --name dwerg-film-$$-list "$image" "/src/$test" --list --format terse "${1-
     xargs -I{} $box --name dwerg-film-$$-take -e DWERG_PATIENCE=90 -e LP_NUM_THREADS=2 -e RAYON_NUM_THREADS=4 -e FILM_APPS="/src/$apps" "$image" nice -n 19 "/src/$test" --nocapture --exact {}
 for film in hero-dark hero-light layouts-dark layouts-light music-dark music-light notifications-dark notifications-light; do
     [ "artifacts/film/$film.mkv" -nt "$test" ] || continue
+    quality=72
     filter=scale=1200:-1:flags=lanczos
     case "$film" in
-        music-*|notifications-*) filter="fps=25,$filter" ;;
+        music-*) filter="fps=25,$filter"; quality=92 ;;
+        notifications-*) filter="fps=25,$filter"; quality=98 ;;
     esac
     $box --name dwerg-film-$$-encode "$image" ffmpeg -y -loglevel error -i "/src/artifacts/film/$film.mkv" -vf "$filter" \
-        -c:v libwebp_anim -quality 72 -compression_level 5 -loop 0 "/src/docs/images/$film.webp"
+        -c:v libwebp_anim -quality "$quality" -compression_level 5 -loop 0 "/src/docs/images/$film.webp"
 done
 for still in emoji-dark emoji-light; do
     [ "artifacts/film/$still.png" -nt "$test" ] || continue
