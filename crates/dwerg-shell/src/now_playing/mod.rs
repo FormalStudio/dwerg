@@ -1,22 +1,32 @@
 //! Now Playing: what plays, as an item of the bar and in a panel that opens from it. A port of the Now Playing extension for
 //! GNOME. `docs/design/now-playing/spec.md` has its sizes, colours and times.
 
+mod hint;
+mod moving;
+mod piece;
 mod row;
 mod sheet;
+mod spectrum;
 
 use std::{
     collections::HashMap,
     path::PathBuf,
-    sync::Arc,
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
     time::{Duration, Instant},
 };
 
 use dwerg_services::{
     bus,
     media::{
-        Bus, Command, Event, Player, Players, Press, carry_out,
-        cover::{self, Cover},
+        Bus, Channels, Command, Event, Player, Players, Press,
+        apple::Apple,
+        carry_out,
+        cover::{self as still, Cover},
         follow,
+        spectrum::Heights,
     },
 };
 use dwerg_ui::{
@@ -26,15 +36,22 @@ use dwerg_ui::{
     },
     style::Style,
 };
-use image::Frame;
+use image::{Frame, RgbaImage};
 use nd_adwaita::{Glyph, button::STROKE, glyph, ring};
 use nd_icons::Icon;
 use nd_theme::color::mix;
 
 pub(crate) use row::width;
 
-use self::{row::Row, sheet::Sheet};
-use crate::{apps::Apps, model::Desktop, surface::Surface};
+use self::{
+    hint::Hint,
+    moving::Moving,
+    piece::{Kind, Piece, Sources},
+    row::Row,
+    sheet::Sheet,
+    spectrum::Spectrum,
+};
+use crate::{apps::Apps, look::Look, model::Desktop, sound::Sound, surface::Surface};
 
 /// The name of the panel among the popups, which a key can open too.
 pub(crate) const NAME: &str = "now-playing";
@@ -50,12 +67,46 @@ const NOTE: Glyph = Glyph::symbolic(Icon::Music, "audio-x-generic-symbolic");
 pub(crate) struct Seat {
     pub bar: Surface,
     pub rect: Bounds<Pixels>,
+    pub ground: Ground,
+    /// What the item leaves free in its middle, where it lies around a notch.
+    pub gap: Option<Bounds<Pixels>>,
+}
+
+impl Seat {
+    /// What the panel hangs from.
+    fn hook(&self) -> Bounds<Pixels> {
+        self.gap.unwrap_or(self.rect)
+    }
+
+    fn is_as(&self, other: &Self) -> bool {
+        (self.rect, self.ground, self.gap) == (other.rect, other.ground, other.gap)
+    }
+}
+
+/// The bar that something stands over.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Ground {
+    pub has_notch: bool,
+    pub height: Pixels,
+}
+
+impl Ground {
+    /// Its style of the moment.
+    fn style(self, window: &Window, cx: &App) -> Style {
+        Look::of(cx).bar(self.has_notch).clone().with_bar_height(Some(self.height)).on(window)
+    }
+}
+
+/// How far the item goes out to the sides of a notch without its button: at the start, and at the end.
+pub(crate) fn beside(style: &Style) -> [Pixels; 2] {
+    [piece::COVER, piece::BARS.0].map(|wide| style.em(wide) + style.em(row::GAP))
 }
 
 /// What plays, for all that shows it.
 #[derive(Default)]
 pub struct NowPlaying {
     players: Players,
+    pub(crate) wanted: dwerg_settings::NowPlaying,
     bus: Option<Bus>,
     cover: Option<Cover>,
     /// How many there were, so that each has a number.
@@ -63,31 +114,39 @@ pub struct NowPlaying {
     /// Where the player on show has its cover, and whether one is being fetched.
     address: String,
     fetches: bool,
-    /// The cover as large as it is shown, by its side in pixels of a display.
-    pictures: HashMap<u32, Arc<RenderImage>>,
+    pictures: Pictures,
+    /// What finds the covers that move.
+    apple: Option<Arc<Mutex<Apple>>>,
+    /// Whether it may ask for them.
+    looks_up: Arc<AtomicBool>,
     seats: HashMap<DisplayId, Seat>,
     /// Where the panel is open, and where an item was pressed last and by which means.
     open: Option<DisplayId>,
     pressed: Option<(DisplayId, bool)>,
+    /// Where the pointer is on an item.
+    hovered: Option<DisplayId>,
     /// Since when no time goes by for a player that plays.
     still: Option<Instant>,
+    /// How high the bars are whatever is heard.
+    bars: Option<Heights>,
 }
 
 impl NowPlaying {
-    /// Follows the players of the session, for as long as the shell runs.
-    pub fn start(cx: &mut App) -> Entity<Self> {
-        let playing = cx.new(|_| Self::default());
+    /// Follows the players of the session, for as long as the shell runs. Covers that move are kept in a folder.
+    pub fn start(channels: Channels, covers: Option<PathBuf>, cx: &mut App) -> Entity<Self> {
+        let looks_up = Arc::<AtomicBool>::default();
+        let apple = covers.map(|folder| Arc::new(Mutex::new(Apple::new(folder, looks_up.clone()))));
+        let playing = cx.new(|_| Self { apple, looks_up, ..Self::default() });
         playing.update(cx, |_, cx| {
             cx.spawn(async move |playing, cx| {
                 let run = async {
                     let bus = bus::session().await?;
                     playing.update(cx, |playing, _| playing.bus = Some(bus.clone())).ok();
-                    let runtime = std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from);
                     let mut cx = cx.clone();
                     let hear = |event| {
                         playing.update(&mut cx, |playing, cx| playing.hear(event, cx)).ok();
                     };
-                    follow(&bus, runtime.as_deref(), hear).await
+                    follow(&bus, &channels, hear).await
                 };
                 if let Err(error) = run.await {
                     tracing::error!("no players: {error}");
@@ -98,9 +157,9 @@ impl NowPlaying {
         playing
     }
 
-    /// Has the time of a track stay where the player says it is, for a test's pictures.
-    pub fn stand_still(&mut self) {
-        self.still = Some(Instant::now());
+    /// Has the time of a track stay where the player says it is and the bars at these heights, for a test's pictures.
+    pub fn stand_still(&mut self, bars: Heights) {
+        (self.still, self.bars) = (Some(Instant::now()), Some(bars));
     }
 
     /// How far into the track a player is.
@@ -146,10 +205,29 @@ impl NowPlaying {
         cx.notify();
     }
 
+    /// Shows it in another way.
+    pub(crate) fn set(&mut self, wanted: &dwerg_settings::NowPlaying, cx: &mut Context<Self>) {
+        self.looks_up.store(wanted.moving_covers, Ordering::Relaxed);
+        if self.wanted != *wanted {
+            self.wanted = wanted.clone();
+            cx.notify();
+        }
+    }
+
+    /// The pointer is on the item of a display, or not on that.
+    pub(crate) fn hover(&mut self, display: DisplayId, is_on: bool, cx: &mut Context<Self>) {
+        if is_on != (self.hovered == Some(display)) {
+            self.hovered = is_on.then_some(display);
+            cx.notify();
+        }
+    }
+
     /// Has the item in another place on a display, or in none.
     pub(crate) fn sit(&mut self, display: DisplayId, seat: Option<Seat>, cx: &mut Context<Self>) {
-        if self.seats.get(&display).map(|seat| seat.rect) == seat.as_ref().map(|seat| seat.rect) {
-            return;
+        match (self.seats.get(&display), &seat) {
+            (None, None) => return,
+            (Some(before), Some(seat)) if before.is_as(seat) => return,
+            _ => {}
         }
         match seat {
             Some(seat) => drop(self.seats.insert(display, seat)),
@@ -182,8 +260,10 @@ impl NowPlaying {
     fn tell(&self, command: Option<Command>, cx: &mut Context<Self>) {
         let (Some(command), Some(bus)) = (command, self.bus.clone()) else { return };
         cx.spawn(async move |playing, cx| {
-            let events = carry_out(&bus, command).await;
-            playing.update(cx, |playing, cx| events.into_iter().for_each(|event| playing.hear(event, cx))).ok();
+            let hear = |event| {
+                playing.update(cx, |playing, cx| playing.hear(event, cx)).ok();
+            };
+            carry_out(&bus, command, hear).await;
         })
         .detach();
     }
@@ -203,7 +283,7 @@ impl NowPlaying {
             loop {
                 let Ok(address) = playing.read_with(cx, |playing, _| playing.address.clone()) else { return };
                 let from = address.clone();
-                let fetched = cx.background_spawn(async move { (!from.is_empty()).then(|| cover::load(&from)) }).await;
+                let fetched = cx.background_spawn(async move { (!from.is_empty()).then(|| still::load(&from)) }).await;
                 let cover = fetched.and_then(|cover| {
                     cover.inspect_err(|error| tracing::warn!("a cover can not be shown: {error}")).ok()
                 });
@@ -226,31 +306,69 @@ impl NowPlaying {
     fn show(&mut self, cover: Option<Cover>, cx: &mut Context<Self>) {
         self.cover = cover;
         self.covers += 1;
-        for (_, picture) in self.pictures.drain() {
-            cx.drop_image(picture, None);
-        }
+        self.pictures.clear(cx);
         cx.notify();
     }
 
     /// The cover for a square of this size, if there is one.
     fn picture(&mut self, side: Pixels, scale: f32) -> Option<Arc<RenderImage>> {
-        let side = (side.as_f32() * scale).round() as u32;
         let cover = self.cover.as_ref()?;
-        let picture = self.pictures.entry(side).or_insert_with(|| {
-            let mut pixels = cover.at(side);
-            // GPUI has them blue first.
-            pixels.pixels_mut().for_each(|pixel| pixel.0.swap(0, 2));
-            Arc::new(RenderImage::new(vec![Frame::new(pixels)]))
-        });
-        Some(picture.clone())
+        Some(self.pictures.at(side, scale, |side| cover.at(side)))
     }
 
     /// The colour of the cover, or nothing when it has none.
     fn accent(&self) -> Option<Hsla> {
-        let accent = self.cover.as_ref().map(|cover| cover.accent).filter(|accent| *accent != cover::WHITE)?;
+        let accent = self.cover.as_ref().map(|cover| cover.accent).filter(|accent| *accent != still::WHITE)?;
         let [r, g, b] = accent.map(|part| f32::from(part) / 255.);
         Some(Rgba { r, g, b, a: 1. }.into())
     }
+}
+
+/// A cover as large as it is shown, by its side in pixels of a display, and whether it was asked for.
+#[derive(Default)]
+struct Pictures(HashMap<u32, (Arc<RenderImage>, bool)>);
+
+impl Pictures {
+    fn at(&mut self, side: Pixels, scale: f32, make: impl FnOnce(u32) -> RgbaImage) -> Arc<RenderImage> {
+        let side = (side.as_f32() * scale).round() as u32;
+        let (picture, is_shown) = self.0.entry(side).or_insert_with(|| (drawable(make(side)), true));
+        *is_shown = true;
+        picture.clone()
+    }
+
+    /// Has one ready before it is asked for.
+    fn keep(&mut self, side: u32, picture: RgbaImage) {
+        self.0.insert(side, (drawable(picture), false));
+    }
+
+    /// Those that were asked for.
+    fn sides(&self) -> Vec<u32> {
+        self.0.iter().filter(|(_, (_, is_shown))| *is_shown).map(|(side, _)| *side).collect()
+    }
+
+    fn clear(&mut self, cx: &mut App) {
+        for (_, (picture, _)) in self.0.drain() {
+            cx.drop_image(picture, None);
+        }
+    }
+}
+
+fn drawable(mut picture: RgbaImage) -> Arc<RenderImage> {
+    // GPUI has them blue first.
+    picture.pixels_mut().for_each(|pixel| pixel.0.swap(0, 2));
+    Arc::new(RenderImage::new(vec![Frame::new(picture)]))
+}
+
+/// What to show of the cover in a square of this size: the picture that it is at when it moves.
+fn cover(
+    playing: &Entity<NowPlaying>,
+    moving: &Entity<Moving>,
+    side: Pixels,
+    scale: f32,
+    cx: &mut App,
+) -> Option<Arc<RenderImage>> {
+    let picture = moving.update(cx, |moving, _| moving.picture(side, scale));
+    picture.or_else(|| playing.update(cx, |playing, _| playing.picture(side, scale)))
 }
 
 /// The surfaces of it. They are made when something plays for the first time, and kept then.
@@ -258,7 +376,11 @@ pub(crate) struct Views {
     playing: Entity<NowPlaying>,
     desktop: Entity<Desktop>,
     apps: Entity<Apps>,
-    rows: HashMap<DisplayId, Entity<Row>>,
+    spectrum: Entity<Spectrum>,
+    moving: Entity<Moving>,
+    rows: HashMap<DisplayId, (Entity<Row>, [Entity<Piece>; 2])>,
+    /// Only on displays with a notch.
+    hints: HashMap<DisplayId, Entity<Hint>>,
     sheet: Option<Entity<Sheet>>,
 }
 
@@ -267,30 +389,53 @@ impl Views {
         playing: Entity<NowPlaying>,
         desktop: Entity<Desktop>,
         apps: Entity<Apps>,
+        sound: Entity<Sound>,
         cx: &mut Context<Self>,
     ) -> Self {
         cx.observe(&playing, |views, _, cx| views.follow(cx)).detach();
-        Self { playing, desktop, apps, rows: HashMap::new(), sheet: None }
+        let spectrum = cx.new(|cx| Spectrum::new(playing.clone(), desktop.clone(), sound, cx));
+        let moving = cx.new(|cx| Moving::new(playing.clone(), spectrum.clone(), cx));
+        Self { playing, desktop, apps, spectrum, moving, rows: HashMap::new(), hints: HashMap::new(), sheet: None }
     }
 
     fn follow(&mut self, cx: &mut Context<Self>) {
         let displays: Vec<_> = cx.displays().iter().map(|display| display.id()).collect();
         self.rows.retain(|display, _| displays.contains(display));
+        self.hints.retain(|display, _| displays.contains(display));
         if self.playing.read(cx).current().is_none() {
             return;
         }
         let seats = self.playing.read(cx).seats.clone();
         for (display, seat) in seats {
+            if seat.gap.is_some() && !self.hints.contains_key(&display) && displays.contains(&display) {
+                match hint::open(display, &seat, self.playing.clone(), self.desktop.clone(), cx) {
+                    Ok(hint) => drop(self.hints.insert(display, hint)),
+                    Err(error) => tracing::error!("no title under the notch: {error:#}"),
+                }
+            }
             if self.rows.contains_key(&display) || !displays.contains(&display) {
                 continue;
             }
-            match row::open(display, seat, self.playing.clone(), self.desktop.clone(), cx) {
-                Ok(row) => drop(self.rows.insert(display, row)),
+            let row = row::open(display, seat.clone(), self.playing.clone(), self.desktop.clone(), cx);
+            let of =
+                Sources { playing: self.playing.clone(), moving: self.moving.clone(), spectrum: self.spectrum.clone() };
+            let mut piece = |kind| piece::open(kind, display, &seat, of.clone(), cx);
+            let all = row.and_then(|row| Ok((row, [piece(Kind::Cover)?, piece(Kind::Bars)?])));
+            match all {
+                Ok(all) => drop(self.rows.insert(display, all)),
                 Err(error) => tracing::error!("what plays is not in the bar: {error:#}"),
             }
         }
         if self.sheet.is_none() {
-            match sheet::open(self.playing.clone(), self.desktop.clone(), self.apps.clone(), cx) {
+            let sheet = sheet::open(
+                self.playing.clone(),
+                self.moving.clone(),
+                self.desktop.clone(),
+                self.apps.clone(),
+                self.spectrum.clone(),
+                cx,
+            );
+            match sheet {
                 Ok(sheet) => self.sheet = Some(sheet),
                 Err(error) => tracing::error!("no panel for what plays: {error:#}"),
             }

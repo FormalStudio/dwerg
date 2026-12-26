@@ -145,6 +145,8 @@ pub const NEXT: &str = "Next track";
 pub const REPEAT_OFF: &str = "Repeat off";
 pub const REPEAT_PLAYLIST: &str = "Repeat playlist";
 pub const REPEAT_TRACK: &str = "Repeat track";
+pub const CONNECT: &str = "Connect to Cider";
+pub const CONNECTING: &str = "Waiting for Cider…";
 /// The choice of a player, one that has no name, and the choice that is made by itself.
 pub const SOURCE: &str = "Source";
 pub const PLAYER: &str = "Player";

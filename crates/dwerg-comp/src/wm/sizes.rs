@@ -169,7 +169,8 @@ impl State {
         let before = self.desktop.stretched(id).filter(|before| *before != size);
         let Some((before, inside)) = before.zip(self.window_inside(id)) else { return };
         self.end_fade(id);
-        let Some(parted) = self.part_from_pictures(root, inside) else { return };
+        let Some(content) = self.window_content(id) else { return };
+        let Some(parted) = self.part_from_pictures(root, content) else { return };
         if let Some(node) = self.scene.node_mut(parted.left) {
             let (across, down) = (size.width / before.width, size.height / before.height);
             let at = node.rect.at_rest();

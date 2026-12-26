@@ -40,6 +40,7 @@ impl State {
             self.seats.swallowed_fingers.insert(finger);
             return;
         }
+        let border = self.border_below(at);
         let (location, focus) = self.hand_for(at, self.focus_at(at), None);
         let serial = SERIAL_COUNTER.next_serial();
         let on = focus.as_ref().map(|(surface, _)| surface.clone());
@@ -48,6 +49,9 @@ impl State {
         self.note_touch(focus.as_ref().map(|(surface, _)| surface), serial);
         touch.down(self, focus, &event);
         touch.frame(self);
+        if let Some((window, sides)) = border {
+            self.take_window(window, Some(sides), Holder::Finger(slot(finger)), at);
+        }
     }
 
     /// A finger moved on a screen. The surface it was put on hears of it, wherever it is now.

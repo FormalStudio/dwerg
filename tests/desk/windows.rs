@@ -100,6 +100,11 @@ fn a_hidden_surface_that_commits_all_the_time_gets_one_callback_for_each_wait() 
     assert_eq!(answers, [0, 10, 20, 30], "all that wait are answered at once, every 100 ms");
 }
 
+/// Windows are seen as their apps drew them, so that the color of one ends where the window does.
+pub fn plain(desk: &Desk) {
+    desk.control(&Command::Settings { toml: "windows.round-corners = false".into() });
+}
+
 /// Opens a window whose place on the desktop is known.
 pub fn window_at(desk: &Desk, app: &mut App, name: &str, place: (f64, f64), size: (i32, i32), color: u32) -> Window {
     desk.control(&Command::Wish {

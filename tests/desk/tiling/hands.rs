@@ -439,6 +439,7 @@ fn without_natural_scrolling_the_fingers_go_the_other_way() {
     assert!(is_in_front(&mut tiles));
     // An app hears what they did.
     settings(&tiles, "touchpad.natural-scroll = false\ngestures.three-horizontal = \"none\"");
+    tiles.desk.control(&Command::Pointer { x: 600., y: 400. });
     let swipes = tiles.app.bind::<ZwpPointerGesturesV1>().get_swipe_gesture(&tiles.app.pointer, &tiles.app.handle, ());
     tiles.app.sync();
     swipe(&tiles, 0.5, 160);

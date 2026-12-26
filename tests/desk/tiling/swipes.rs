@@ -35,7 +35,7 @@ pub(super) fn is_in_front(tiles: &mut Tiles) -> bool {
 }
 
 pub(super) fn strip(outputs: &[&str], count: usize, focus: u32) -> Tiles {
-    let mut tiles = Tiles::new(outputs, "scrolling", count);
+    let mut tiles = Tiles::plain(outputs, "scrolling", count);
     tiles.use_window(focus);
     tiles.desk.control(&Command::Pointer { x: 640., y: 400. });
     tiles.rest();

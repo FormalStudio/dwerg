@@ -16,7 +16,7 @@ depends=(
     libpipewire-0.3.so libseat.so libudev.so libwayland-server.so libxcb libxkbcommon.so libxkbcommon-x11.so mesa rtkit systemd util-linux
     vulkan-driver vulkan-icd-loader wayland xdg-desktop-portal xdg-desktop-portal-gtk xorg-xwayland
 )
-makedepends=(clang git pkgconf rustup wayland-protocols)
+makedepends=(clang git nasm pkgconf rustup wayland-protocols)
 optdepends=(
     'fprintd: a finger that opens the lock'
     'gcr-4: the ssh agent that GNOME uses'
@@ -47,4 +47,5 @@ build() {
 package() {
     "$_root/packaging/install" "${DWERG_PROGRAMS:-$srcdir/target/release}" "$pkgdir"
     install -Dm644 "$_root/LICENSE" "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+    install -Dm644 "$_root/crates/dwerg-services/src/media/NOTICE.md" "$pkgdir/usr/share/licenses/$pkgname/NOTICE.md"
 }

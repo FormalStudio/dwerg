@@ -11,7 +11,7 @@ use crate::style::{Style, Type};
 /// How much of the ink is behind a button whose surface is open.
 pub const OPEN: f32 = 0.28;
 /// What is left free around a button's pill, which the button still takes a click on.
-const MARGIN: Pixels = px(3.);
+pub const MARGIN: Pixels = px(3.);
 
 impl Style {
     /// The height of the bar.

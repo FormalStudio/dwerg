@@ -1,9 +1,12 @@
-/* A window of GTK 2 with a menu and a field. It writes what is chosen and what is entered. */
+/* A window of GTK 2 with a menu and a field. It writes what is chosen, what is entered, and what is in
+   the field after each change. */
 #include <gtk/gtk.h>
 
 static void chosen(GtkMenuItem *item, gpointer name) { g_print("chosen %s\n", (char *)name); }
 
 static void entered(GtkEntry *entry, gpointer unused) { g_print("entered %s\n", gtk_entry_get_text(entry)); }
+
+static void changed(GtkEntry *entry, gpointer unused) { g_print("text %s\n", gtk_entry_get_text(entry)); }
 
 static GtkWidget *item(GtkWidget *menu, const char *name) {
     GtkWidget *item = gtk_menu_item_new_with_label(name);
@@ -29,6 +32,7 @@ int main(int count, char **arguments) {
     gtk_menu_shell_append(GTK_MENU_SHELL(bar), file);
     GtkWidget *entry = gtk_entry_new();
     g_signal_connect(entry, "activate", G_CALLBACK(entered), NULL);
+    g_signal_connect(entry, "changed", G_CALLBACK(changed), NULL);
     gtk_box_pack_start(GTK_BOX(box), bar, FALSE, FALSE, 0);
     gtk_box_pack_start(GTK_BOX(box), entry, FALSE, FALSE, 0);
     gtk_container_add(GTK_CONTAINER(window), box);

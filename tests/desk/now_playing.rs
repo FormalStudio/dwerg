@@ -4,14 +4,20 @@ use std::{collections::BTreeMap, path::Path, sync::mpsc::Receiver, time::Duratio
 
 use async_io::block_on;
 use dwerg_comp::control::{Command, Surface};
-use dwerg_test::{Image, Report, Role, budget, golden, probe, root};
-use zbus::Connection;
+use dwerg_test::{Desk, Image, Report, Role, budget, golden, probe, root};
+use zbus::{Connection, interface};
 
 use crate::{costs, stage::*};
 
 #[path = "../../crates/dwerg-services/tests/players/mod.rs"]
 mod players;
-use players::{Bus, Kopuz, PLAYING, Track, change};
+use players::{
+    Bus, Kopuz, PLAYING, Track, change,
+    cider::{ASK, Cider},
+};
+#[path = "../../crates/dwerg-services/tests/listening/mod.rs"]
+mod listening;
+use listening::EAR;
 
 /// The output of the extension's pictures.
 const SCREEN: [&str; 2] = ["1512x982*1", "3024x1964*2"];
@@ -156,8 +162,14 @@ fn draw_cover(file: &Path) {
     picture.save(file).unwrap();
 }
 
+/// The surfaces of the item: the title, the cover and the bars.
+fn items(report: &Report) -> Vec<&Surface> {
+    let items = report.surfaces.iter().filter(|surface| surface.role == u32::from(Role::BarItem));
+    items.filter(|surface| surface.name.starts_with("now-playing")).collect()
+}
+
 fn rows(report: &Report) -> Vec<&Surface> {
-    report.surfaces.iter().filter(|surface| surface.role == u32::from(Role::BarItem)).collect()
+    items(report).into_iter().filter(|surface| surface.name == "now-playing").collect()
 }
 
 fn panel(report: &Report) -> Option<&Surface> {
@@ -342,6 +354,35 @@ fn every_state_of_the_panel_is_the_extensions() {
 }
 
 #[test]
+fn a_cider_that_refuses_is_asked_from_the_panel() {
+    let mut band = Band::new();
+    let (own, _) = band.players.remove("kopuz").unwrap();
+    block_on(own.close()).unwrap();
+    // Where the extension's picture was taken.
+    band.play("cider", &Track { at: 87_000_000, ..song(band.folder()) });
+    let cider = Cider::start(PLAYING.title);
+    cider.change(|cider| (cider.key, cider.thinks) = (Some("a key"), true));
+    let port = format!("cider={}", cider.1);
+    let machine = ["players=still", &port];
+    let stage = band.open(Scene { outputs: &[SCREEN[1]], settings: DARK, machine: &machine, ..Scene::default() });
+    open_panel(&stage);
+    stage.desk.until("it can be asked", |_| sheet(&stage)[3] == 313);
+    stage.settle();
+    compare("connect-dark-2", "connect", 2, &stage);
+    let button = (183, 276);
+    click(&stage, button.0, button.1);
+    assert!(!is_open(&stage), "it would take the first click on Cider's question");
+    stage.starts("Cider");
+    open_panel(&stage);
+    golden!("2H", "connecting", part(&stage.desk.capture(1), sheet(&stage), 2));
+    click(&stage, button.0, button.1);
+    assert!(is_open(&stage));
+    cider.change(|cider| cider.thinks = false);
+    stage.desk.until("Cider has given a key", |_| sheet(&stage)[3] == 268);
+    assert_eq!(cider.asked(ASK), 1);
+}
+
+#[test]
 fn the_panel_goes_along_with_the_language_and_the_size_of_text() {
     let settings = format!("{DARK}\nfonts.scale = 1.5");
     let scene = Scene { outputs: &["1600x1000"], settings: &settings, language: "ar_EG.UTF-8", ..Scene::default() };
@@ -408,6 +449,41 @@ fn the_item_in_the_bar_is_the_extensions() {
     }
 }
 
+/// The file says so while a title goes round, and it comes back with it.
+#[test]
+fn without_its_title_the_item_is_the_cover_and_the_bars() {
+    let band = Band::new();
+    let long = Track { title: LONG, ..song(band.folder()) };
+    band.change(&Track { status: "Paused", ..long });
+    let stage = band.open(Scene { outputs: &[SCREEN[0]], settings: DARK, ..Scene::default() });
+    let first = title(&stage);
+    band.change(&long);
+    begins(&stage, &first);
+    stage.follow(&format!("{DARK}\nnow-playing.show-title = false"));
+    stage.settle();
+    let all = theirs("bar-without-title");
+    let at = |id: &str| all.iter().find(|(known, _)| known.starts_with(id)).unwrap().1;
+    let [left, _, width, height] = row(&stage);
+    let [x, _, wide, _] = at(".np-bar");
+    let bar = stage.desk.capture(1);
+    for id in [".np-thumb", ".np-wave"] {
+        let [from, y, across, high] = at(id);
+        let at = [left + width - wide + from - x, y, across, high];
+        let found = drawn_in(&bar, [at[0] - 1, at[1] - 1, at[2] + 2, at[3] + 2], 1);
+        assert!(found[0] >= 1 && found[0] + found[2] <= across + 1 && found[2] > 1, "{id}: {found:?} in {at:?}");
+    }
+    let before = part(&bar, [left, 0, width - wide, height], 1);
+    assert!(before.bounds([255; 4]).is_none(), "something of the title is left");
+    golden!("2H", "item-without-title", stage.bar(1, 32));
+    click_item(&stage);
+    assert!(is_open(&stage), "its button is where it is");
+    click_item(&stage);
+    stage.desk.control(&Command::Pointer { x: 300., y: 700. });
+    std::fs::write(stage.folder().join("settings.toml"), DARK).unwrap();
+    stage.desk.until("the title is back at its start", |_| title(&stage) == first);
+    begins(&stage, &first);
+}
+
 /// The notch is from 270 to 370 here, and 5 beside it stay free. A long title needs more than is left after it.
 #[test]
 fn the_item_is_never_behind_the_notch() {
@@ -415,7 +491,8 @@ fn the_item_is_never_behind_the_notch() {
     let short = Track { title: "Dusk", ..song(band.folder()) };
     band.change(&short);
     let outputs = &["640x480*1+notch=100x32"];
-    let stage = band.open(Scene { outputs, settings: DARK, ..Scene::default() });
+    let plain = format!("{DARK}\nnow-playing.wrap-notch = false");
+    let stage = band.open(Scene { outputs, settings: &plain, ..Scene::default() });
     let ink = |from: u32, to: u32| {
         let bar = stage.bar(1, 37);
         (0..37).flat_map(|y| (from..to).map(move |x| (x, y))).filter(|(x, y)| bar.at(*x, *y) != [0, 0, 0, 255]).count()
@@ -427,6 +504,166 @@ fn the_item_is_never_behind_the_notch() {
     assert_eq!(ink(265, 375), 0, "it goes behind the notch");
     band.change(&short);
     stage.rest(|_| ink(375, 520) == before);
+}
+
+/// The owner's panel.
+const NOTCHED: &str = "3024x1964*2+notch=368x63";
+const BLACK: [u8; 4] = [0, 0, 0, 255];
+
+/// Where something of the item is in the extension's picture of a scene.
+fn theirs_at(scene: &str, id: &str) -> Rect {
+    theirs(scene).iter().find(|(known, _)| known.starts_with(id)).unwrap().1
+}
+
+fn hint(stage: &Stage) -> Image {
+    // With the end of the bar, and round it as much as it slides through.
+    part(&stage.desk.capture(1), [520, 37, 472, 46], 2)
+}
+
+fn near(ours: Rect, theirs: Rect, what: &str) {
+    let is_near = ours.iter().zip(theirs).all(|(ours, theirs)| (ours - theirs).abs() <= 1);
+    assert!(is_near, "{what} at {ours:?}, the extension's at {theirs:?}");
+}
+
+/// Where the pill under the notch is, about where the extension has it.
+fn label(image: &Image, [x, _, wide, _]: Rect) -> Rect {
+    let [left, top, across, high] = drawn_in(image, [x - 20, 39, wide + 40, 50], 2);
+    [x - 20 + left / 2, 39 + top / 2, across / 2, high / 2]
+}
+
+const STILL: [&str; 2] = ["players=still", "bars=0.6,0.9,0.4,0.2,0.1,0.5"];
+
+#[test]
+fn around_the_notch_the_item_is_the_extensions() {
+    let band = Band::new();
+    let machine = &STILL;
+    let stage = band.open(Scene { outputs: &[NOTCHED], settings: DARK, machine, ..Scene::default() });
+    let find = |name: &str| {
+        let report = stage.desk.report();
+        whole(items(&report).into_iter().find(|surface| surface.name == name).unwrap().rect)
+    };
+    let bar = stage.bar(1, 74);
+    golden!("2H", "notch-dark-2", bar.clone());
+    beside("notch-dark-2", bar, shot("notch-dark-2").part((0, 0, 3024, 74)));
+    near(find("now-playing-cover"), theirs_at("notch", ".np-thumb"), "the cover");
+    near(find("now-playing-spectrum"), theirs_at("notch", ".np-wave"), "the bars");
+
+    // Its button is all of it. The date and the time are beside that.
+    let before = stage.desk.capture(1);
+    stage.point(757., 18.);
+    stage.settle();
+    let now = stage.desk.capture(1);
+    let is_other = |x: u32| now.at(x * 2, 36) != before.at(x * 2, 36);
+    assert!(is_other(626) && is_other(757) && is_other(888) && !is_other(617) && !is_other(897));
+
+    // The letters make it as wide as it is, and those of the extension are a little wider in the scale of its numbers.
+    let theirs = theirs_at("notch-hint", ".dash-label");
+    let mut ours = label(&now, theirs);
+    assert!((ours[0] + ours[2] / 2 - 756).abs() <= 1, "{ours:?} is not in the middle");
+    ours[2] = theirs[2];
+    let hint = beside(
+        "notch-hint-dark-2",
+        part(&now, [520, 0, 472, 90], 2),
+        part(&shot("notch-hint-dark-2"), [520, 0, 472, 90], 2),
+    );
+    near(ours, theirs, "the title under the notch");
+    golden!("2H", "notch-hint-dark-2", hint);
+
+    stage.click(LEFT);
+    stage.settle();
+    assert!(is_open(&stage));
+    near(sheet(&stage), theirs_at("notch-panel", ".popup-menu-content"), "the panel");
+    stage.point(300., 700.);
+    stage.settle();
+    let open = stage.desk.capture(1);
+    beside(
+        "notch-panel-dark-2",
+        part(&open, [520, 0, 472, 320], 2),
+        part(&shot("notch-panel-dark-2"), [520, 0, 472, 320], 2),
+    );
+    golden!("2H", "notch-panel-dark-2", part(&open, [520, 0, 472, 320], 2));
+
+    // The panel does not go along to the other place of the item.
+    let plain = format!("{DARK}\nnow-playing.wrap-notch = false");
+    stage.follow(&plain);
+    stage.settle();
+    assert!(!is_open(&stage));
+    let bar = stage.bar(1, 74);
+    golden!("2H", "notch-not-wrapped", bar.clone());
+    stage.follow(DARK);
+    stage.settle();
+    near(find("now-playing-cover"), theirs_at("notch", ".np-thumb"), "the cover again");
+}
+
+/// The bar of a display with a notch is black in every scheme, and what stands over it is light. Right to left it is mirrored.
+#[test]
+fn around_the_notch_it_is_light_on_black_and_mirrored_right_to_left() {
+    let band = Band::new();
+    let machine = &STILL;
+    let right =
+        format!("{LIGHT}\nbar = {{ center = [], right = [\"now-playing\", \"input\", \"status\", \"clock\"] }}");
+    let scene = Scene { outputs: &[NOTCHED], settings: &right, machine, ..Scene::default() };
+    let stage = band.open(scene);
+    let bar = stage.bar(1, 74);
+    assert_eq!(bar.at(2 * 500, 36), BLACK);
+    golden!("2H", "notch-clock-right-light-2", bar);
+    let band = Band::new();
+    let language = "ar_EG.UTF-8";
+    let stage = band.open(Scene { outputs: &[NOTCHED], settings: DARK, machine, language, ..Scene::default() });
+    golden!("2H", "notch-rtl", stage.bar(1, 74));
+}
+
+#[test]
+fn the_title_slides_out_from_under_the_notch_and_back() {
+    let band = Band::new();
+    let stage = band.open(Scene { outputs: &[NOTCHED], settings: DARK, machine: &STILL, ..Scene::default() });
+    let without = hint(&stage);
+    let changes = |why: &str, from: &Image| stage.desk.until(why, |_| hint(&stage) != *from);
+    stage.desk.control(&Command::Pointer { x: 757., y: 18. });
+    changes("it comes", &without);
+    let first = hint(&stage);
+    stage.desk.advance(Duration::from_millis(100));
+    let later = hint(&stage);
+    assert!(later != first, "it slides");
+    stage.desk.advance(Duration::from_millis(100));
+    let out = hint(&stage);
+    assert!(out != later, "it slides for longer than 100 ms");
+    stage.desk.advance(Duration::from_millis(200));
+    assert!(hint(&stage) == out, "it is out after 200 ms");
+    stage.desk.control(&Command::Pointer { x: 300., y: 700. });
+    changes("it goes", &out);
+    stage.desk.advance(Duration::from_millis(150));
+    assert!(hint(&stage) == without, "it is gone after 150 ms");
+}
+
+/// With reduced motion it is only there, however long it is.
+#[test]
+fn a_long_title_under_the_notch_goes_round_though_the_track_is_paused() {
+    let band = Band::new();
+    band.change(&Track { title: LONG, status: "Paused", ..song(band.folder()) });
+    let reduced = format!("{DARK}\nmotion.reduced = true");
+    let stage = band.open(Scene { outputs: &[NOTCHED], settings: &reduced, ..Scene::default() });
+    let without = hint(&stage);
+    stage.point(757., 18.);
+    stage.settle();
+    let out = hint(&stage);
+    let theirs = theirs_at("notch-hint-long", ".dash-label");
+    near(label(&stage.desk.capture(1), theirs), theirs, "a long title under the notch");
+    golden!("2H", "notch-hint-long", out.clone());
+    std::thread::sleep(Duration::from_millis(2300));
+    stage.settle();
+    assert!(hint(&stage) == out, "it goes round with reduced motion");
+
+    std::fs::write(stage.folder().join("settings.toml"), DARK).unwrap();
+    stage.desk.until("it goes round", |_| hint(&stage) != out);
+    stage.desk.control(&Command::Pointer { x: 300., y: 700. });
+    stage.desk.until("it is gone", |_| hint(&stage) == without);
+    // Nothing is to be seen of it a little before it is in, and one that turns round on its way takes longer.
+    stage.desk.advance(Duration::from_millis(150));
+    stage.desk.control(&Command::Pointer { x: 757., y: 18. });
+    stage.desk.until("it comes again", |_| hint(&stage) != without);
+    stage.desk.advance(Duration::from_millis(200));
+    assert!(hint(&stage) == out, "it is not back at its start");
 }
 
 /// What is to be seen of the title.
@@ -610,10 +847,129 @@ fn all_of_it_goes_with_the_player() {
     assert!(stage.bar(1, 32) == there);
 }
 
+/// Where each bar is in a picture of the item's end, 22 wide and as high as the bar of the shell.
+fn bars(image: &Image, scale: i64) -> Vec<Rect> {
+    let high = i64::from(image.height) / scale;
+    (0..6).map(|bar| drawn_in(image, [bar * 4, 1, 2, high - 2], scale)).collect()
+}
+
+/// The end of the item.
+fn end(stage: &Stage, scale: i64) -> Image {
+    let [left, _, width, height] = row(stage);
+    part(&stage.desk.capture(1), [left + width - 22, 0, 22, height], scale)
+}
+
+const BARS: [&str; 2] = ["players=still", "bars=0,0.25,0.5,0.75,1,0.5"];
+
+#[test]
+fn the_bars_are_as_high_as_what_is_heard() {
+    let band = Band::new();
+    for (name, settings, scale) in [("dark", DARK, 1), ("dark", DARK, 2), ("light", LIGHT, 1), ("light", LIGHT, 2)] {
+        let stage = band.open(Scene { outputs: &[SCREEN[scale - 1]], settings, machine: &BARS, ..Scene::default() });
+        let picture = end(&stage, scale as i64);
+        if scale == 2 {
+            let high: Vec<_> = bars(&picture, 2).iter().map(|[.., height]| *height).collect();
+            assert_eq!(high, [4, 12, 20, 28, 36, 20], "2 for silence and 16 more for the loudest, at scale 2");
+        }
+        stage.overview(1);
+        stage.settle();
+        golden!("2H", &format!("bars-{name}-{scale}"), Image::row(&[picture, end(&stage, scale as i64)]));
+    }
+
+    // The last shell has hung up on the Kopuz of the first band.
+    let band = Band::new();
+    let stage = band.open(Scene { outputs: &[SCREEN[1]], machine: &BARS, ..Scene::default() });
+    let up = end(&stage, 2);
+    band.change(&Track { status: "Paused", ..song(band.folder()) });
+    stage.settle();
+    let dots = end(&stage, 2);
+    assert!(bars(&dots, 2).iter().all(|[.., height]| *height == 4), "dots while it is paused");
+    band.change(&song(band.folder()));
+    stage.settle();
+    assert!(end(&stage, 2) == up);
+    let reduced = format!("{DARK}\nmotion.reduced = true");
+    let stage = band.open(Scene { outputs: &[SCREEN[1]], settings: &reduced, machine: &BARS, ..Scene::default() });
+    assert!(end(&stage, 2) == dots, "dots without motion");
+}
+
 /// With the quiet before a measurement, longer than the 25 s that a call on the bus may take. The timer for that wakes a
 /// thread once more though the answer has long come.
 const ANSWERED: Duration = Duration::from_secs(16);
 
+/// The shell that is shipped, with a player on its bus and PipeWire of the test's own.
+#[test]
+fn the_bars_move_with_the_sound_and_cost_nothing_while_they_are_still() {
+    let bus = Bus::start();
+    let track = Track { title: "Harbour Lights", ..PLAYING };
+    let paused = Track { status: "Paused", ..track };
+    let (player, _hears) = block_on(bus.play("music", paused));
+    // SAFETY: nextest gives each test a process, and nothing in this one reads the environment at the same time.
+    unsafe {
+        std::env::set_var("DBUS_SESSION_BUS_ADDRESS", &bus.address);
+        std::env::set_var(listening::PORTS.0, listening::PORTS.1);
+    }
+    let costs::Real { desk, shell, folder: _folder } = costs::start(&[]);
+    let _server = listening::serve(desk.dir());
+    let _app = listening::play(desk.dir(), "music", &["100", "400", "1200", "5000"]);
+    let listens = || listening::node(desk.dir(), EAR).is_some();
+    let dots = || {
+        let report = desk.report();
+        let bars = report.surfaces.iter().find(|surface| surface.name == EAR).unwrap();
+        let [x, y, width, height] = whole(bars.rect);
+        // As one that is drawn for the first time it is there a little later than the shell's bar.
+        let drawn = drawn_in(&desk.capture(1), [x - 1, y - 1, width + 1, height + 2], 1);
+        drawn[3] == 2
+    };
+    let is_there = |report: &Report| report.surfaces.iter().any(|s| s.name == EAR && s.picture.is_some());
+    let begins = || {
+        listening::until("it listens", listens);
+        listening::link(desk.dir(), "music", &format!("{EAR}:input_MONO"));
+        listening::until("the bars move", || !dots());
+    };
+    let ends = |why: &str| {
+        listening::until(why, || !listens());
+        listening::until(why, dots);
+    };
+
+    desk.until("the bars are drawn", is_there);
+    std::thread::sleep(Duration::from_secs(1));
+    assert!(!listens() && dots(), "it is paused");
+
+    block_on(change(&player, track));
+    begins();
+    // What shows the player is drawn once for that, and the clock once a minute.
+    std::thread::sleep(Duration::from_secs(1));
+    costs::begin_a_minute();
+    desk.control(&Command::Reset);
+    std::thread::sleep(Duration::from_secs(5));
+    let mut commits = BTreeMap::new();
+    for (_, name, _) in desk.report().commits {
+        *commits.entry(name).or_insert(0) += 1;
+    }
+    println!("{commits:?}");
+    let bars = commits.remove(EAR).unwrap_or_default();
+    assert!(bars > 25, "the bars were drawn {bars} times in 5 s");
+    budget!("2H", "spectrum-commits", (bars as f64 / 5.).round() as u32);
+    budget!("2H", "commits-beside-spectrum", commits.values().sum::<u32>());
+
+    let mut app = desk.connect();
+    let window = app.window("org.example.Film", (400, 300), 0xff80_8080);
+    window.toplevel.set_fullscreen(None);
+    app.sync();
+    listening::until("nobody sees them", || !listens());
+    window.toplevel.unset_fullscreen();
+    app.sync();
+    begins();
+
+    block_on(change(&player, paused));
+    ends("a pause");
+    std::thread::sleep(ANSWERED);
+    costs::begin_a_minute();
+    let woken = probe::wakeups(&[shell]);
+    println!("{woken:?}");
+    budget!("2H", "paused-wakeups", woken.values().sum::<u64>() as u32);
+    assert!(dots());
+}
 /// The shell that is shipped, with a title that goes round in some seconds and the panel open until the lock comes.
 #[test]
 fn a_long_title_wakes_nobody_behind_the_lock_and_goes_on_after_it() {
@@ -650,6 +1006,344 @@ fn a_long_title_wakes_nobody_behind_the_lock_and_goes_on_after_it() {
     goes("it goes on");
 }
 
+/// The first frame after the lock shows the bar on its way in, so what has changed meanwhile has to be in it already.
+#[test]
+fn the_bar_comes_from_behind_a_long_lock_with_the_time_and_the_song_of_then() {
+    let band = Band::new();
+    let settings = "appearance.style = \"dark\"\nclock.seconds = true";
+    let stage = band.open(Scene { settings, clock: "", ..Scene::default() });
+    // Without the bars of the sound, which rest behind the lock and rise again after it.
+    let look = || {
+        let [left, top, width, height] = row(&stage);
+        part(&stage.desk.capture(1), [left, top, width - 30, height], 1)
+    };
+    let old = look();
+    let drawn = |role: Role| {
+        let surfaces = stage.desk.report().surfaces;
+        surfaces.iter().filter(|surface| surface.role == u32::from(role)).map(|surface| surface.commits).sum::<u64>()
+    };
+    stage.desk.control(&Command::LockProgram(vec!["true".into()]));
+    stage.desk.control(&Command::Lock(true));
+    // GPUI has a window that was hidden for 10 s wait until it is seen, unless it is told otherwise.
+    std::thread::sleep(Duration::from_secs(12));
+    let (bar, item) = (drawn(Role::Panel), drawn(Role::BarItem));
+    band.change(&Track { title: "Night Ferry", ..song(band.folder()) });
+    stage.settle();
+    std::thread::sleep(Duration::from_secs(1));
+    stage.settle();
+    assert!(drawn(Role::Panel) > bar, "the clock stood still");
+    assert!(drawn(Role::BarItem) > item, "the title stayed");
+    stage.desk.control(&Command::Lock(false));
+    stage.desk.frame();
+    let first = look();
+    assert!(first != old);
+    stage.settle();
+    let then = look();
+    beside("after-the-lock", first.clone(), then.clone());
+    assert!(first == then, "the item changed after the lock");
+}
+
+/// An album's cover that moves, of which each picture is a little lighter grey than the one before, with red above.
+const FILM: &[u8] = include_bytes!("../../crates/dwerg-services/tests/steps.mp4");
+/// The name of its file, for "Harbour Lights" by Marisol Vega.
+const FILM_NAME: &str = "693ac0baa988c449bca520a9898c179b2b6eaf66.mp4";
+
+/// Puts it where the shell finds it.
+fn keep_film(folder: &Path) {
+    std::fs::create_dir_all(folder).unwrap();
+    std::fs::write(folder.join(FILM_NAME), FILM).unwrap();
+}
+
+/// Which picture of the film is shown in a square, or none when that has something else.
+fn number(image: &Image, [x, y, side, _]: Rect, scale: i64) -> Option<i64> {
+    let middle = |from: i64| ((from + side / 2) * scale) as u32;
+    let [red, green, blue, _] = image.at(middle(x), middle(y)).map(i64::from);
+    ((red - green).abs() < 8 && (green - blue).abs() < 8 && green > 15).then_some((green - 20 + 4) / 8)
+}
+
+/// How many pixels it takes from the red to the grey below it.
+fn softness(image: &Image, [x, y, side, _]: Rect, scale: i64) -> usize {
+    let column = ((x + side / 2) * scale) as u32;
+    let greens = (y * scale + 2..(y + side / 2) * scale).map(|y| i64::from(image.at(column, y as u32)[1]));
+    let greens: Vec<_> = greens.collect();
+    let grey = greens[greens.len() - 1];
+    greens.iter().filter(|green| **green > grey / 8 && **green < grey - grey / 8).count()
+}
+
+/// Where the cover is in the bar.
+fn small_cover(stage: &Stage) -> Rect {
+    let at = row(stage);
+    let [left, ..] = drawn_in(&stage.desk.capture(1), at, 2);
+    [at[0] + (left + 1) / 2, 6, 20, 20]
+}
+
+/// And in the panel.
+fn large_cover(stage: &Stage) -> Rect {
+    let [left, top, ..] = sheet(stage);
+    [left + 21, top + 21, 112, 112]
+}
+
+/// How often the cover in the bar was drawn.
+fn cover_commits(desk: &Desk) -> u64 {
+    let surfaces = desk.report().surfaces;
+    surfaces.iter().find(|surface| surface.name == "now-playing-cover").unwrap().commits
+}
+
+/// Opens the panel or closes it while something moves, so that nothing comes to rest.
+fn toggle_panel(stage: &Stage, bar: Rect) {
+    stage.desk.control(&Command::Pointer { x: bar[0] as f64 + 10., y: 16. });
+    for pressed in [true, false] {
+        stage.desk.control(&Command::Button { code: LEFT, pressed });
+    }
+    for _ in 0..12 {
+        stage.desk.advance(Duration::from_millis(100));
+    }
+}
+
+/// With the bars at rest it wakes up by itself, and with bars that move it goes along with those.
+#[test]
+fn a_cover_moves_while_its_album_plays() {
+    for bars in ["players=still", "players=live"] {
+        let band = Band::new();
+        let folder = band.folder().join("covers");
+        keep_film(&folder);
+        let covers = format!("covers={}", folder.display());
+        let playing = Track { title: "Night Ferry", ..song(band.folder()) };
+        let paused = Track { status: "Paused", ..playing };
+        band.change(&paused);
+        let machine = [bars, &covers];
+        let stage = band.open(Scene { outputs: &[SCREEN[1]], settings: DARK, machine: &machine, ..Scene::default() });
+        let bar = small_cover(&stage);
+        let shown = || {
+            stage.desk.frame();
+            number(&stage.desk.capture(1), bar, 2)
+        };
+        let moves = |why: &str| {
+            let first = shown();
+            stage.desk.until(why, |_| shown().is_some_and(|now| Some(now) != first));
+        };
+        // The shell hears of it in its own time, and one picture may be on its way.
+        let holds = |why: &str| {
+            let mut at = None;
+            stage.desk.until(why, |_| {
+                at = shown();
+                (0..4).all(|_| {
+                    std::thread::sleep(Duration::from_millis(150));
+                    shown() == at
+                })
+            });
+            at
+        };
+        std::thread::sleep(Duration::from_millis(1700));
+        assert_eq!(holds("it is paused"), None, "the still one is there until it moves");
+
+        band.change(&playing);
+        moves("it moves");
+        let mut seen = Vec::new();
+        stage.desk.until("it begins again after its end", |_| {
+            let now = shown().unwrap();
+            if seen.last() != Some(&now) {
+                seen.push(now);
+            }
+            seen.len() > 4 && seen.windows(2).any(|two| two[1] < two[0])
+        });
+
+        // Opened while it is paused, the panel has one from the large video.
+        band.change(&paused);
+        let at = holds("it is paused");
+        toggle_panel(&stage, bar);
+        let large = large_cover(&stage);
+        let sharp = |image: &Image| softness(image, large, 2) <= 4;
+        stage.desk.until("the panel has the large one", |_| sharp(&stage.desk.capture(1)));
+        let image = stage.desk.capture(1);
+        assert_eq!((number(&image, large, 2), number(&image, bar, 2)), (at, at), "the same picture in both");
+        band.change(&playing);
+        moves("it goes on with the panel open");
+        stage.desk.until("both show the same", |_| {
+            let image = stage.desk.capture(1);
+            let now = number(&image, large, 2);
+            now.is_some() && now == number(&image, bar, 2)
+        });
+        toggle_panel(&stage, bar);
+        assert!(!is_open(&stage));
+        moves("it goes on in the bar");
+
+        // The next track of the album does not interrupt it. One of another album does.
+        band.change(&Track { title: "Moving Tide", ..playing });
+        let begin = std::time::Instant::now();
+        while begin.elapsed() < Duration::from_secs(2) {
+            assert!(shown().is_some(), "it is the same album");
+        }
+        band.change(&Track { album: "Salt Road", ..playing });
+        stage.desk.until("the still cover is back", |_| shown().is_none());
+        let begin = std::time::Instant::now();
+        band.change(&playing);
+        stage.desk.until("it moves again", |_| shown().is_some());
+        assert!(begin.elapsed() >= Duration::from_millis(1500), "a track that is skipped asks for nothing");
+
+        std::fs::write(stage.folder().join("settings.toml"), format!("{DARK}\nmotion.reduced = true")).unwrap();
+        assert!(holds("motion is reduced").is_some());
+        std::fs::write(stage.folder().join("settings.toml"), DARK).unwrap();
+        moves("it goes on with motion");
+        stage.windows[0].toplevel.set_fullscreen(None);
+        stage.app.borrow_mut().sync();
+        let drawn = || cover_commits(&stage.desk);
+        stage.desk.until("nobody sees it under a fullscreen window", |_| {
+            let before = drawn();
+            std::thread::sleep(Duration::from_millis(600));
+            stage.desk.frame();
+            drawn() == before
+        });
+        stage.windows[0].toplevel.unset_fullscreen();
+        stage.app.borrow_mut().sync();
+        moves("it goes on when it is seen again");
+    }
+}
+
+/// The lookup is what finds a film that is kept as well, so one that is not shown was not looked for.
+#[test]
+fn a_cover_moves_only_while_that_is_turned_on() {
+    let band = Band::new();
+    let folder = band.folder().join("covers");
+    keep_film(&folder);
+    let covers = format!("covers={}", folder.display());
+    band.change(&Track { title: "Night Ferry", ..song(band.folder()) });
+    let off = format!("{DARK}\nnow-playing.moving-covers = false");
+    let machine = ["players=still", &covers];
+    let stage = band.open(Scene { outputs: &[SCREEN[1]], settings: &off, machine: &machine, ..Scene::default() });
+    let bar = small_cover(&stage);
+    let shown = || {
+        stage.desk.frame();
+        number(&stage.desk.capture(1), bar, 2)
+    };
+    let turn = |to: &str| std::fs::write(stage.folder().join("settings.toml"), to).unwrap();
+    let stays_still = || {
+        let begin = std::time::Instant::now();
+        while begin.elapsed() < Duration::from_millis(2500) {
+            assert_eq!(shown(), None, "it is off");
+        }
+    };
+    stays_still();
+
+    // It is turned off again while the lookup still waits.
+    turn(DARK);
+    std::thread::sleep(Duration::from_millis(700));
+    turn(&off);
+    stays_still();
+
+    for _ in 0..2 {
+        turn(DARK);
+        stage.desk.until("it moves for the track that plays", |_| shown().is_some());
+        turn(&off);
+        stage.desk.until("the still cover is back", |_| shown().is_none());
+        stays_still();
+    }
+}
+
+/// The shell that is shipped, whose covers are in the user's folder for what can be made again.
+#[test]
+fn a_moving_cover_costs_nothing_while_it_holds_still() {
+    let bus = Bus::start();
+    keep_film(&bus.folder.path().join("dwerg/covers"));
+    let track = Track { title: "Night Ferry", album: "Harbour Lights", ..PLAYING };
+    let paused = Track { status: "Paused", ..track };
+    let (player, _hears) = block_on(bus.play("music", track));
+    // SAFETY: nextest gives each test a process, and nothing in this one reads the environment at the same time.
+    unsafe {
+        std::env::set_var("DBUS_SESSION_BUS_ADDRESS", &bus.address);
+        std::env::set_var("XDG_CACHE_HOME", bus.folder.path());
+    }
+    let costs::Real { desk, shell, folder: _folder } = costs::start(&[]);
+    desk.until("the item is drawn", |report| rows(report).first().is_some_and(|row| row.picture.is_some()));
+    let commits = || cover_commits(&desk);
+    let first = commits();
+    desk.until("the cover moves", |_| commits() > first + 10);
+    costs::begin_a_minute();
+    let before = commits();
+    std::thread::sleep(Duration::from_secs(5));
+    let drawn = commits() - before;
+    assert!(drawn > 20, "the cover was drawn {drawn} times in 5 s");
+    budget!("2H", "moving-cover-commits", (drawn as f64 / 5.).round() as u32);
+
+    block_on(change(&player, paused));
+    std::thread::sleep(ANSWERED);
+    costs::begin_a_minute();
+    let woken = probe::wakeups(&[shell]);
+    println!("{woken:?}");
+    budget!("2H", "moving-cover-paused-wakeups", woken.values().sum::<u64>() as u32);
+}
+
+/// What the machine says of its power, in the names of the two services.
+struct Upower(bool);
+
+#[interface(name = "org.freedesktop.UPower")]
+impl Upower {
+    #[zbus(property)]
+    fn on_battery(&self) -> bool {
+        self.0
+    }
+}
+
+struct Profiles(&'static str);
+
+#[interface(name = "org.freedesktop.UPower.PowerProfiles")]
+impl Profiles {
+    #[zbus(property)]
+    fn active_profile(&self) -> String {
+        self.0.into()
+    }
+}
+
+#[test]
+fn a_cover_holds_still_on_battery_with_the_power_saver_on() {
+    let bus = Bus::start();
+    keep_film(&bus.folder.path().join("dwerg/covers"));
+    let track = Track { title: "Night Ferry", album: "Harbour Lights", ..PLAYING };
+    let (_player, _hears) = block_on(bus.play("music", track));
+    let of_battery = "/org/freedesktop/UPower";
+    let of_profiles = "/org/freedesktop/UPower/PowerProfiles";
+    let machine = zbus::connection::Builder::address(&*bus.address).unwrap();
+    let machine =
+        machine.serve_at(of_battery, Upower(true)).unwrap().serve_at(of_profiles, Profiles("balanced")).unwrap();
+    let machine = machine.name("org.freedesktop.UPower").unwrap().name("org.freedesktop.UPower.PowerProfiles").unwrap();
+    let machine = block_on(machine.build()).unwrap();
+    let battery = |is_used| {
+        let upower = block_on(machine.object_server().interface::<_, Upower>(of_battery)).unwrap();
+        block_on(upower.get_mut()).0 = is_used;
+    };
+    let profile = |name| {
+        block_on(async {
+            let profiles = machine.object_server().interface::<_, Profiles>(of_profiles).await.unwrap();
+            profiles.get_mut().await.0 = name;
+            profiles.get().await.active_profile_changed(profiles.signal_emitter()).await.unwrap();
+        });
+    };
+    // SAFETY: nextest gives each test a process, and nothing in this one reads the environment at the same time.
+    unsafe {
+        std::env::set_var("DBUS_SESSION_BUS_ADDRESS", &bus.address);
+        std::env::set_var("DBUS_SYSTEM_BUS_ADDRESS", &bus.address);
+        std::env::set_var("XDG_CACHE_HOME", bus.folder.path());
+    }
+    let costs::Real { desk, folder: _folder, .. } = costs::start(&[]);
+    desk.until("the item is drawn", |report| rows(report).first().is_some_and(|row| row.picture.is_some()));
+    let in_a_second = || {
+        let before = cover_commits(&desk);
+        std::thread::sleep(Duration::from_secs(1));
+        cover_commits(&desk) - before
+    };
+    let moves = |why: &str| desk.until(why, |_| in_a_second() > 5);
+    let rests = |why: &str| desk.until(why, |_| in_a_second() == 0);
+    moves("it moves on battery");
+    profile("power-saver");
+    rests("it holds still with the power saver on");
+    battery(false);
+    moves("it moves again when the machine is plugged in");
+    battery(true);
+    rests("it holds still when it is unplugged");
+    profile("balanced");
+    moves("it moves again without the power saver");
+}
+
 /// Nothing else happens after the bar has made room for it, so nothing else brings it out.
 #[test]
 fn the_item_comes_whenever_the_player_is_heard_of() {
@@ -659,6 +1353,8 @@ fn the_item_comes_whenever_the_player_is_heard_of() {
     unsafe { std::env::set_var("DBUS_SESSION_BUS_ADDRESS", &bus.address) };
     for _ in 0..8 {
         let costs::Real { desk, .. } = costs::start(&[]);
-        desk.until("the item is drawn", |report| rows(report).first().is_some_and(|row| row.picture.is_some()));
+        // Every surface begins with a pixel.
+        let is_there = |item: &&&Surface| item.picture.is_some_and(|(width, _)| width > 1);
+        desk.until("the item is drawn", |report| items(report).iter().filter(is_there).count() == 3);
     }
 }

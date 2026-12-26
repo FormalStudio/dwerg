@@ -49,16 +49,17 @@ fn a_preview_has_its_icon_and_under_the_pointer_a_title_and_a_button() {
     // It has grown, and what it wears went along.
     let [x, y, width, height] = moved(hovered.bounds([0x80, 0x80, 0x80, 255]).unwrap().map(|side| side as i64));
     let ground = hovered.at(0, 0);
-    let on_ground = |x: std::ops::Range<u32>, y: std::ops::Range<u32>| {
+    let on_ground = |x: std::ops::Range<u32>, y: std::ops::Range<u32>, off: u8| {
+        let is_off = |pixel: [u8; 4]| pixel.iter().zip(ground).any(|(is, ground)| is.abs_diff(ground) > off);
         let all = y.flat_map(move |y| x.clone().map(move |x| (x, y)));
-        moved(around(all.filter(|(x, y)| hovered.at(*x, *y) != ground)))
+        moved(around(all.filter(|(x, y)| is_off(hovered.at(*x, *y)))))
     };
-    // Half of it is over the edge.
+    // Half of it is over the edge, where the shadow of the window is.
     let edge = (x + width - ROUND[0]) as u32;
-    let [_, top, wide, high] = on_ground(edge + 1..480, 0..60);
+    let [_, top, wide, high] = on_ground(edge + 1..480, 0..60, 12);
     near("the button", [x + width - 16, top, wide + 17, high], [x + width - 16, y - 16, 32, 32]);
     let icon = (y + height + 45 - ROUND[1]) as u32;
-    let [title, from, wide, high] = on_ground(0..480, icon + 1..420);
+    let [title, from, wide, high] = on_ground(0..480, icon + 1..420, 0);
     assert!((title + wide / 2 - (x + width / 2)).abs() <= 1, "in the middle");
     assert!((from - (y + height + 45 + 6)).abs() <= 1 && high == 33, "{from} {high}");
 }

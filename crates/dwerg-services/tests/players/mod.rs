@@ -14,6 +14,8 @@ use std::{
     thread,
 };
 
+pub mod cider;
+
 use fs_kopuz::pb::Writer;
 use zbus::{
     Connection,

@@ -1,7 +1,6 @@
 //! The compositor's side of the role protocol. `docs/PROTOCOL.md` says how each role behaves.
 //!
-//! A drag to a workspace waits for WP 1F, text for an app without a text field for WP 2I, and `wallpaper` and `recolour`
-//! for WP 2P.
+//! A drag to a workspace waits for WP 1F, and `wallpaper` and `recolour` for WP 2P.
 
 mod desktop;
 mod dialogs;
@@ -447,6 +446,9 @@ impl State {
             self.shell.surfaces[i].object.settled(dwerg_surface_v1::State::Closed);
         }
         if role == Role::Dialog {
+            if was_open {
+                self.still_writes();
+            }
             self.dim();
         }
         self.dismiss_popups_of(&root);

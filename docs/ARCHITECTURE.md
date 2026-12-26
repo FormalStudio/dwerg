@@ -139,6 +139,10 @@ list, borrow keys and type. So:
   * **An input method hears nothing of a password,** in any app: not that there is a field, not the text around the caret, no key and no modifier. A field is one for a password with the purpose `Password` or `Pin`, or the hint `HiddenText`. `SensitiveData` alone asks only that nothing is stored, as an app can of a private window, so its field works like any other and the input method is told of the hint; in a field of the shell's it means a password too. A password manager can still type into it.
   * **An input method that does not answer loses the keyboard** (`seat/silent.rs`), since it has the user's keys before the app does. Two signs count: something lies unread in its socket for 1 s after a key, or five letters over at least 3 s brought no request of any kind. A key alone that brings none is no sign, as it can be used without a word. The app gets the keys that were kept, in order and with their modifiers: 64 at most, for that app only, and in no log. One notification says so. The input method has the keyboard again half a second after its last request, once it has read everything.
   * An app is given the program's layout before its keys, and that of the user back before a real key. The real keyboard's own state is never touched, so a program that ends with Ctrl held leaves nothing stuck.
+* **Programs that arrange the displays** (`crates/dwerg-comp/src/protocols/displays.rs`), as `wlr-randr` and `kanshi` do, get `wlr-output-management-v1` without being asked about.
+  Any program outside a sandbox can write the same into the user's settings, so a question would protect nothing. A sandboxed app does not see it.
+  * What one sets is in force until the settings say something else of displays or the session ends, and is written nowhere. Which display is the primary one, the layout of its windows and what else the protocol has no word for stays as the settings have it.
+  * Two displays in one place show the same: the one that is not the primary one mirrors it. A set that the monitors or the driver refuse changes nothing.
 * **`fifo-v1` and `commit-timing-v1` are open to everybody,** sandboxed or not. They say nothing of anyone else, Discord's overlay asks for the first, and drivers pace a game with it.
 * **Hotkeys are open, within a rule.** `xx-hotkey-v1` lets a program hear a key while another has the focus, pressed and released, which push to talk
   needs. Who else gets the key depends on what it is:
@@ -264,7 +268,7 @@ crates/
   dwerg            the binary, which picks a backend and starts the bus   comp, settings, tty, bus
   dwerg-ui         controls only a shell has: panel items, dots, tiles    nd-gpui, nd-adwaita, nd-gesture, unicode-bidi, unicode-segmentation
   dwerg-shell      panel, dash, popups, lock, greeter                     ui, protocol, services, settings, nd-icons, image
-  dwerg-services   audio, players, network, power, tray, notifications    FormalShell's fs-* crates, chrono, futures-lite, image, ureq, url
+  dwerg-services   audio, players, network, power, tray, notifications    FormalShell's fs-* crates, blocking, chrono, futures-lite, image, openh264, pipewire, re_mp4, serde_json, sha1_smol, ureq, url
   dwerg-settings   records, layers, the files, watched by both processes  serde, shlex, toml, tempfile, rustix,
                                                                    libc
   dwerg-theme      palettes from a picture or a theme, files for toolkits nd-theme, material-colors
@@ -394,25 +398,27 @@ Chromium with its own title bar (Helium) is plain square and looks out of place 
    app's own shadow. The middle of each edge is read too, for the shadow below.
 
 **A pixel in the app's blur region counts as the window's,** opaque or not (`ext-background-effect-v1`, its region as committed, also while the effect is off). Without that, a see-through sidebar has edges that look like a shadow. It holds for
-the pixels of a surface with that region and inside the window geometry, so a region laid carelessly over an app's own shadow gives nothing: a surface larger than its geometry never gets a shadow from us. An app that rounds itself and leaves the notch out of
+a region that is all inside the window geometry, so one laid carelessly over an app's own shadow gives nothing: a surface larger than its geometry never gets a shadow from us. An app that rounds itself and leaves the notch out of
 its region, as it must for a clean blur anywhere, is read as before. One that forgets the notch has a corner of blur there on every compositor, and ours clips it.
 
 | | |
 | --- | --- |
-| A square corner | clipped to the radius of GNOME's own windows |
+| A square corner | clipped to the radius of GNOME's own windows: the inner pixel is a quarter covered or more, and the outer one at least three quarters of that |
 | A corner the app rounds or cuts | left alone. A GTK 3 window, round at the top and square at the bottom, comes out right |
-| What is clipped | the window geometry with the whole surface tree, so also the subsurface with Chromium's video. The clip is part of the shader that draws the window, so it costs no pass |
-| Shadow and hairline | given to a window whose edges are opaque and whose geometry is its whole surface. The geometry alone does not tell it: an X11 app with a shadow of its own says so only through `_GTK_FRAME_EXTENTS`, which few set. Without it the middle of the edge is transparent, and that settles it |
-| Never | fullscreen, maximised, a corner at an edge or a neighbour because of tiling (with a gap between tiles there is none), popups and menus, windows under 100 px, a window taken for [a game](#games), and X11 windows that are override-redirect or of the type notification, tooltip, menu, DND, splash or dock |
+| A corner with nothing in it | the window has a shape of its own, and gets no shadow and no hairline |
+| What is clipped | the window geometry with the whole surface tree, so also the subsurface with Chromium's video. The clip is part of the shader that draws the window, so it costs no pass. Of an app with its own shadow only the notch goes, since the shadow lies outside the geometry, and ours shows in the notch, or there would be a light speck |
+| Shadow and hairline | the hairline only where all four corners are ours; an app that rounds itself has its own. Both are given to a window whose edges are opaque and whose geometry is its whole surface. The geometry alone does not tell it: an X11 app with a shadow of its own says so only through `_GTK_FRAME_EXTENTS`, which few set. Without it the middle of the edge is transparent, and that settles it |
+| Tiled | a window with a side at an edge or a neighbour because of tiling (with a gap between tiles there is none) has four square corners, no shadow and one line around it, as GNOME's own have |
+| Never | fullscreen, maximised, popups and menus, windows under 100 px, a window taken for [a game](#games), and X11 windows that are override-redirect or of the type notification, tooltip, menu, DND, splash or dock |
 | Direct scanout | not touched: it is for fullscreen windows |
 | Sharing one window | sends the app's picture, unclipped |
 
 **The border to resize by** is 10 px around every window whose shadow Dwerg draws, not only around those with its title bar. An app that draws no margin has nothing outside its window to grab. It lies at the height of its window, so a window in front keeps
-its own pixels, and it is only on the sides that can move: none for a window with one size (smallest and largest the same, or no resizing in its Motif hints), at a maximised edge or a tiled one that touches the edge of the work area, or for a fullscreen window. A border between two tiles moves both. What the app grabs inside its edge goes on working.
+its own pixels, and it is only on the sides that can move: none for a window with one size (smallest and largest the same, or no resizing in its Motif hints), at a maximised edge or a tiled one that touches the edge of the work area, or for a fullscreen window. A border between two tiles moves both, and goes only 4 px into the other one, which can have its scrollbar there. What the app grabs inside its edge goes on working.
 
 **Reading does not wait.** An shm buffer is read in memory. For a dmabuf the pixels are drawn into a 12x1 texture and copied out, and the result is
 fetched once its fence has been reached; Smithay's `map_texture` alone would stall. One reading covers a combination of state, format, geometry
-insets and frame mode, and is kept for the window. It is made again when that changes and when a resize **ends**, not on each new size, which would
+insets and frame mode, and is kept for the window. The state is the one that the app had been told when it drew, not the one it is asked for. It is made again when that changes and when a resize **ends**, not on each new size, which would
 be a reading per frame while a window is dragged. At rest there is none.
 
 **No visible change of shape.** The opening motion starts at opacity 0 (`docs/research/gnome/windows.md`), so an answer one frame late is not seen.
@@ -587,8 +593,9 @@ reduced motion. It does **not** change anything on the power-saver profile, and 
   the large one is decoded instead, and bar and panel show that same picture, as in the extension.
 * **It stops completely.** In each case above where the extension holds still, there is no timer and no capture left.
 
-**The slot.** One `bar-item` surface cut into a left and a right part. The compositor knows the notch from the output's safe area and
-places one part at each side of it; without a notch the parts meet. The hint that slides out under the notch on hover is a further part.
+**The slot.** The bar leaves room for the item and draws none of it. What moves is a surface of its own at that place: the title, the
+cover and the bars, so a frame of the bars costs their few pixels. On an output with a notch the cover comes before it and the bars after
+it, and the title is a hint that is attached to `notch_bottom` and slides out from behind the bar while the pointer is on the item.
 
 ### The emoji picker
 

@@ -50,7 +50,7 @@ here=$(nproc)
 # docker run keeps the file descriptor with the lock, so its end frees the slot, a kill included. Only the first in the queue
 # looks for a slot, or one that came later could go on taking them.
 slots=${DWERG_SLOTS:-4}
-[ "$1 ${2-}" != "cargo fmt" ] || slots=0
+case "$1 ${2-}" in "cargo fmt" | "grep "*) slots=0 ;; esac
 if [ "$slots" -gt 0 ] && command -v flock >/dev/null; then
     held=${XDG_CACHE_HOME:-$HOME/.cache}/dwerg-box
     mkdir -p -m 700 "$held"
