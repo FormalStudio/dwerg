@@ -2,12 +2,11 @@
 
 use std::{collections::HashMap, future};
 
+use async_io::Async;
+use rustix::fd::OwnedFd;
 use zbus::{Connection, connection::Builder, proxy, zvariant::Value};
 
-use crate::{Facts, beside, connect, woken};
-
-const METHOD_HANGS: [&str; 2] =
-    ["Input Method Not Responding", "You can type without it. It comes back when it responds again."];
+use crate::{Facts, beside, connect, first, woken, words};
 
 #[proxy(
     interface = "org.freedesktop.Notifications",
@@ -30,22 +29,28 @@ trait Notifications {
     ) -> zbus::Result<u32>;
 }
 
-/// Says so whenever the input method does not answer. Never ends.
+/// A service that stops answering must not keep the compositor from trying to end the session again.
 pub async fn serve<'a>(place: impl Fn() -> zbus::Result<Builder<'a>>, facts: &Facts) {
-    while woken(&facts.method_hangs).await.is_ok() {
-        if let Err(error) = say(place(), METHOD_HANGS).await {
-            tracing::warn!("the user could not be told that the input method does not answer: {error}");
+    let tell = async |when: &Async<OwnedFd>, icon: &str, message: [&str; 2]| {
+        while woken(when).await.is_ok() {
+            if let Err(error) = say(place(), icon, message).await {
+                tracing::warn!("the user could not be told: {error}");
+            }
         }
-    }
-    future::pending().await
+        future::pending().await
+    };
+    let typing = tell(&facts.method_hangs, "input-keyboard-symbolic", words::METHOD_HANGS);
+    let restart = tell(&facts.restart_refused, "system-reboot-symbolic", words::RESTART_REFUSED);
+    let power = tell(&facts.power_off_refused, "system-shutdown-symbolic", words::POWER_OFF_REFUSED);
+    first(typing, first(restart, power)).await
 }
 
-async fn say(place: zbus::Result<Builder<'_>>, [title, text]: [&str; 2]) -> zbus::Result<()> {
+async fn say(place: zbus::Result<Builder<'_>>, icon: &str, [title, text]: [&str; 2]) -> zbus::Result<()> {
     let bus = connect(place).await?;
-    beside(&bus, notify(&bus, title, text)).await
+    beside(&bus, notify(&bus, icon, title, text)).await
 }
 
-async fn notify(bus: &Connection, title: &str, text: &str) -> zbus::Result<()> {
+async fn notify(bus: &Connection, icon: &str, title: &str, text: &str) -> zbus::Result<()> {
     let to = NotificationsProxy::new(bus).await?;
-    to.notify("Dwerg", 0, "input-keyboard-symbolic", title, text, &[], HashMap::new(), -1).await.map(drop)
+    to.notify("Dwerg", 0, icon, title, text, &[], HashMap::new(), -1).await.map(drop)
 }
