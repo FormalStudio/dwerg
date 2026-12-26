@@ -152,6 +152,33 @@ fn pins_are_soft() {
 }
 
 #[test]
+fn of_several_pins_the_first_whose_output_is_there_counts() {
+    let pins = [3, 2].map(|output| Pin { workspace: 2, output: o(output) }).to_vec();
+    let mut desktop = desktop(3, Rules { pins, ..rules(Count::Fixed(2), Displays::Separate) });
+    let second = desktop.numbered(2).unwrap();
+    for (outputs, on) in [(&[1, 2, 3][..], 3), (&[1, 2], 2), (&[1], 1), (&[1, 3], 3)] {
+        connect(&mut desktop, outputs);
+        assert!(row(&desktop, on).contains(&second), "{outputs:?}");
+    }
+}
+
+#[test]
+fn a_rule_calls_a_workspace_by_its_key_where_each_number_is_there_once() {
+    let mut desktop = desktop(2, pinned(1, 2));
+    let called =
+        |desktop: &Desktop, output| row(desktop, output).iter().map(|id| desktop.called(*id)).collect::<Vec<_>>();
+    assert_eq!(called(&desktop, 1), [Some(4), Some(8)]);
+    // One that is only there for an output without any has no number, and says so when it had one.
+    let changes = desktop.apply(Command::SetRules(rules(Count::Fixed(3), Displays::Primary)));
+    let on = row(&desktop, 2)[0];
+    assert!(changes.contains(&Change::Workspace(on)));
+    assert_eq!((called(&desktop, 1), called(&desktop, 2)), (vec![Some(1), Some(2), Some(3)], vec![Some(1)]));
+    let changes = desktop.apply(Command::SetRules(rules(Count::Fixed(3), Displays::Separate)));
+    assert_eq!((called(&desktop, 1), called(&desktop, 2)), (vec![Some(1), Some(2), Some(3)], vec![None]));
+    assert!(changes.contains(&Change::Workspace(on)));
+}
+
+#[test]
 fn an_output_without_a_numbered_workspace_has_one_more() {
     let mut desktop = desktop(2, rules(Count::Fixed(3), Displays::Separate));
     assert_eq!((shape(&desktop, 1), shape(&desktop, 2)), ("[]||".into(), "[]".into()));

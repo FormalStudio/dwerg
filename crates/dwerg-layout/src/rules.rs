@@ -12,7 +12,7 @@ pub struct Rules {
     pub primary: Option<OutputId>,
     /// `workspaces.pin`. They count with [`Displays::Separate`] and a fixed count, since only then a workspace has a
     /// number that stays. A pin is soft: while its output is not connected, the workspace is on the primary one, and it
-    /// goes back when the output does.
+    /// goes back when the output does. Of several for one workspace the first whose output is connected counts.
     pub pins: Vec<Pin>,
     /// How windows are laid out.
     pub tiling: Tiling,

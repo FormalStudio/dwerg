@@ -126,6 +126,7 @@ org.gnome.mutter attach-modal-dialogs false
 org.gnome.mutter center-new-windows true
 org.gnome.mutter dynamic-workspaces false
 org.gnome.mutter overlay-key 'Super'
+org.gnome.mutter workspaces-only-on-primary false
 org.gnome.mutter.keybindings cancel-input-capture ['<Super><Shift>Escape']
 org.gnome.mutter.keybindings switch-monitor ['<Super>p', 'XF86Display']
 org.gnome.mutter.keybindings toggle-tiled-left ['<Super>Left']

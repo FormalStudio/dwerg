@@ -63,6 +63,15 @@ table! {
         /// How windows share it.
         pub layout: Option<TilingLayout> = None => Workspaces / Shown: "Layout",
     }
+
+    /// The display of one workspace: `[[workspaces.pin]]`. It does nothing without either. Of several for one workspace the
+    /// first whose display is connected counts.
+    pub struct WorkspacePin {
+        /// The number of the workspace, from 1 on.
+        pub workspace: Option<u32> = None => Workspaces / Shown: "Workspace" { range: Some((1., 36.)) },
+        /// Its display, by the connector or by maker and model.
+        pub output: Option<String> = None => Workspaces / Shown: "Display",
+    }
 }
 
 choices! {
@@ -160,6 +169,14 @@ pub struct Monitor {
     pub serial: String,
     /// Its connector.
     pub connector: String,
+}
+
+impl Monitor {
+    /// Whether that is its connector, or its maker and model.
+    pub fn is_called(&self, name: &str) -> bool {
+        let words = [&*self.make, &*self.model].into_iter().filter(|word| !word.is_empty());
+        !name.is_empty() && (self.connector == name || words.collect::<Vec<_>>().join(" ") == name)
+    }
 }
 
 impl Display {
@@ -324,6 +341,19 @@ mod tests {
         fs::write(&file, text).unwrap();
         change(&file).unwrap();
         fs::read_to_string(&file).unwrap()
+    }
+
+    #[test]
+    fn a_monitor_is_called_by_its_connector_or_by_maker_and_model() {
+        let monitor = |make: &str, model: &str| Monitor {
+            make: make.into(),
+            model: model.into(),
+            connector: "DP-1".into(),
+            ..Monitor::default()
+        };
+        assert!(["DP-1", "Dell U2723"].iter().all(|name| monitor("Dell", "U2723").is_called(name)));
+        assert!(!["", "Dell", "U2723", "DP-2"].iter().any(|name| monitor("Dell", "U2723").is_called(name)));
+        assert!(monitor("", "U2723").is_called("U2723") && !monitor("", "").is_called(""));
     }
 
     #[test]

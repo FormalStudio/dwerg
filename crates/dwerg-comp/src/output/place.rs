@@ -1,12 +1,19 @@
 //! What the settings say of each display, as far as no mode is set for it: its scale, its place and which one is primary.
 
-use dwerg_layout::{OutputId, Rect};
+use dwerg_layout::{OutputId, Point, Rect};
 use dwerg_settings::{Display, Place, Use, of_monitors};
 
 use crate::{State, backend::OutputInfo};
 
 /// The scales that `wp_fractional_scale` can tell of: so many to one.
 const STEPS: f64 = 120.;
+
+/// The point of a display that is where `at` is on another one.
+pub(crate) fn same_place(at: Point, from: Rect, to: Rect) -> Point {
+    let share = |at: f64, start: f64, length: f64| ((at - start) / length).clamp(0., 1.);
+    let (x, y) = (share(at.x, from.x, from.width), share(at.y, from.y, from.height));
+    Point::new(to.x + (x * to.width).min(to.width - 1.), to.y + (y * to.height).min(to.height - 1.))
+}
 
 impl State {
     /// What the settings say of a display.
