@@ -10,7 +10,7 @@ use dwerg_shell::{
     lock,
     model::Desktop,
     now_playing::NowPlaying,
-    panel::{Clock, Shown, Status},
+    panel::{Clock, Shown, Status, Tray},
     settings,
     sound::Sound,
 };
@@ -75,6 +75,7 @@ fn main() -> ExitCode {
             sound: Sound::start(cx),
             light: cx.new(|_| Light::default()),
             playing: NowPlaying::start(Channels::of_session(), covers, cx),
+            tray: cx.new(|cx| Tray::new(true, cx)),
         };
         let desktop = shown.desktop.clone();
         let shell = Shell::start(settings, file, shown, cx);

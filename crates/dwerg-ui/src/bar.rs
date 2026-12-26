@@ -12,6 +12,9 @@ use crate::style::{Style, Type};
 pub const OPEN: f32 = 0.28;
 /// What is left free around a button's pill, which the button still takes a click on.
 const MARGIN: Pixels = px(3.);
+/// The icon of an app, and what is free beside it.
+const APP: f32 = 16.;
+const APP_SPACE: f32 = 6.;
 
 impl Style {
     /// The height of the bar.
@@ -86,6 +89,21 @@ impl Style {
             div().px(space).child(glyph(icon, side, ink, nd_adwaita::button::STROKE)).into_any_element()
         };
         self.row().gap(space).px(self.em(9.)).children(icons.into_iter().map(icon))
+    }
+
+    /// The icon of an app in a button of its own.
+    pub fn bar_app(&self, picture: impl IntoElement) -> Div {
+        div().px(self.em(APP_SPACE)).child(picture)
+    }
+
+    /// How wide such a button is.
+    pub fn bar_app_width(&self) -> Pixels {
+        self.em(APP) + self.em(APP_SPACE) * 2. + MARGIN * 2.
+    }
+
+    /// How large the icon in it is.
+    pub fn bar_app_side(&self) -> Pixels {
+        self.em(APP)
     }
 
     /// The room for the dots of the workspaces, which are drawn over the bar.

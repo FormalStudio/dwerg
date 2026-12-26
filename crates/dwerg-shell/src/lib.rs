@@ -27,6 +27,7 @@ pub mod now_playing;
 pub mod osd;
 pub mod panel;
 mod parts;
+mod picture;
 mod popup;
 mod previews;
 mod question;

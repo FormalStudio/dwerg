@@ -1638,6 +1638,7 @@ dependencies = [
  "chrono",
  "fs-audio",
  "fs-kopuz",
+ "fs-tray",
  "futures-lite",
  "image",
  "openh264",
@@ -2167,12 +2168,35 @@ dependencies = [
 ]
 
 [[package]]
+name = "fs-dbus"
+version = "0.2.0"
+source = "git+https://github.com/FormalStudio/FormalShell?rev=c5b61c21216126bcc2cdd6f9b165d6240f69f57e#c5b61c21216126bcc2cdd6f9b165d6240f69f57e"
+dependencies = [
+ "async-io",
+ "fs-types",
+ "futures-lite",
+ "zbus 5.19.0",
+]
+
+[[package]]
 name = "fs-kopuz"
 version = "0.2.0"
 source = "git+https://github.com/FormalStudio/FormalShell?rev=c5b61c21216126bcc2cdd6f9b165d6240f69f57e#c5b61c21216126bcc2cdd6f9b165d6240f69f57e"
 dependencies = [
  "async-io",
  "futures-lite",
+]
+
+[[package]]
+name = "fs-tray"
+version = "0.2.0"
+source = "git+https://github.com/FormalStudio/FormalShell?rev=c5b61c21216126bcc2cdd6f9b165d6240f69f57e#c5b61c21216126bcc2cdd6f9b165d6240f69f57e"
+dependencies = [
+ "async-channel",
+ "fs-dbus",
+ "futures-util",
+ "serde",
+ "zbus 5.19.0",
 ]
 
 [[package]]

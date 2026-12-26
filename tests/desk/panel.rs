@@ -2,6 +2,7 @@
 
 mod displays;
 mod reader;
+mod tray;
 
 use std::time::Duration;
 
