@@ -154,6 +154,12 @@ After `dropped` the shell has to answer with `finish`: accepted with the rectang
 flies back: to where it was pressed, or to where `set_home` said last that this place is now, since a list can scroll during a drag. When it is there `landed` says so, and the picture that the surface commits next has the thing itself: the icon goes with that very frame. Its shadow comes from the compositor when the shell gives the `drag_icon` its corners with `set_radius`; one without a radius has none, since its
 outline is not known. How a carried thing looks and moves is in [`design/drag-and-drop.md`](design/drag-and-drop.md), the same for the shell and for apps.
 
+Between apps `wl_data_device` has one picture and says nothing of where that lay or where it lands. `dwerg_drag_items_v1` (`protocol/dwerg-drag-items-v1.xml`) adds
+that, for every app and without a permission. The source gives each thing a surface and the rectangle that it covers, before `start_drag`. The target marks the thing
+that takes it with `set_target`, and after the drop names a place for each with `add_place`, or asks for time with `hold`. A place counts as soon as it is there for
+each of the pictures; otherwise the compositor waits for 200 ms or for `wl_data_offer.finish`. `returned` and `landed` say that a picture lies where it belongs, and it
+goes with the next commit of that surface, or after 100 ms. The middle of every rectangle is brought into the window that names it.
+
 ## Typing into an app
 
 Only a `popup` can, after `get_input_method`, and that is for the emoji picker. It opens at the caret, or in the middle of the focused

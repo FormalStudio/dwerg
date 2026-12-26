@@ -643,7 +643,7 @@ impl State {
             state,
             focus: said.as_ref().is_none_or(|said| said.focus),
             standing,
-            floats: in_hand.is_some().then_some(true),
+            floats: None,
             modal: said.map_or_else(|| entry.toplevel.xdg().is_some_and(is_modal), |said| said.modal),
         };
         if in_hand.is_none() {

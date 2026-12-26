@@ -17,6 +17,10 @@ use dwerg_protocol::client::{
     dwerg_surface_v1::{self, DwergSurfaceV1},
 };
 use dwerg_protocol::hotkey::client::{xx_hotkey_manager_v1::XxHotkeyManagerV1, xx_hotkey_v1::XxHotkeyV1};
+use dwerg_protocol::items::client::{
+    dwerg_drag_item_offer_v1::DwergDragItemOfferV1, dwerg_drag_item_source_v1::DwergDragItemSourceV1,
+    dwerg_drag_items_manager_v1::DwergDragItemsManagerV1,
+};
 use dwerg_protocol::share::client::{dwerg_share_manager_v1::DwergShareManagerV1, dwerg_share_v1::DwergShareV1};
 use rustix::fs::MemfdFlags;
 use wayland_client::{
@@ -851,6 +855,9 @@ keep! {
     ExtDataControlOfferV1,
     ExtForeignToplevelHandleV1,
     DwergShellV1,
+    DwergDragItemOfferV1,
+    DwergDragItemSourceV1,
+    DwergDragItemsManagerV1,
     DwergDragV1,
     DwergLockV1,
     DwergInputMethodV1,

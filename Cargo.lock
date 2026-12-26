@@ -7459,7 +7459,7 @@ dependencies = [
 [[package]]
 name = "smithay"
 version = "0.7.0"
-source = "git+https://github.com/FormalSnake/smithay.git?rev=1377875986a6f268e38ff042d185a78cd576dee4#1377875986a6f268e38ff042d185a78cd576dee4"
+source = "git+https://github.com/FormalSnake/smithay.git?rev=188f2c621740909a9428f45b519dc71382685965#188f2c621740909a9428f45b519dc71382685965"
 dependencies = [
  "appendlist",
  "bitflags 2.13.2",

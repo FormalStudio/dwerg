@@ -16,13 +16,11 @@ use smithay::{
     wayland::Dispatch2,
 };
 
-use super::{Drag, Home, Party, Phase};
+use super::{Drag, HANDOVER, Home, Party, Phase, middle};
 use crate::{State, desktop::Layer, shell::rests_at, surface::surface_size};
 
 /// How long the shell can take to say where a dropped thing goes.
 const ANSWER: Duration = Duration::from_secs(1);
-/// How long a thing that has arrived waits for the picture that has it in its place.
-const HANDOVER: Duration = Duration::from_millis(100);
 
 /// A target, and the point of the picture it is in.
 struct Hover {
@@ -68,10 +66,6 @@ impl Drag {
             Party::App(_) => None,
         }
     }
-}
-
-fn middle(rect: Rect) -> (f64, f64) {
-    (rect.x + rect.width / 2., rect.y + rect.height / 2.)
 }
 
 impl State {

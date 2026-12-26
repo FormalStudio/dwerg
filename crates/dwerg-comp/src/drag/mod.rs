@@ -6,18 +6,24 @@
 
 mod app;
 mod icon;
+mod items;
 mod rest;
 mod shell;
 mod source;
 mod tow;
 
+use std::time::Duration;
+
 use dwerg_anim::{Carry, Curve, Hand, Motion, Pace, Spring, Style, Time, Way};
-use dwerg_layout::Point;
+use dwerg_layout::{Point, Rect};
 use smithay::reexports::wayland_server::{DisplayHandle, Resource, protocol::wl_data_source::WlDataSource};
 
 pub(crate) use self::shell::Object;
 use self::{app::Parcel, shell::Thing};
 use crate::{State, TimerId, seat::Holder, shell::rests_at};
+
+/// How long a thing that has arrived waits for the picture that has it in its place.
+const HANDOVER: Duration = Duration::from_millis(100);
 
 /// All that is carried or was given and is not taken yet.
 pub(crate) struct Drags {
@@ -28,18 +34,22 @@ pub(crate) struct Drags {
     begun: Vec<WlDataSource>,
     rests: rest::Rests,
     tows: tow::Tows,
+    items: items::Items,
 }
 
 impl Drags {
     pub fn new(display: &DisplayHandle) -> Self {
         let (given, begun, rests) = Default::default();
-        Self { held: None, given, begun, rests, tows: tow::Tows::new(display) }
+        let (tows, items) = (tow::Tows::new(display), items::Items::new(display));
+        Self { held: None, given, begun, rests, tows, items }
     }
 
-    fn begin(&mut self, source: &WlDataSource) {
+    /// A drag begins with a source, which can have said what is carried.
+    fn begin(&mut self, source: &WlDataSource) -> Option<items::Load> {
         self.begun.retain(Resource::is_alive);
         self.begun.push(source.clone());
         self.tows.begin(source);
+        self.items.begin(source)
     }
 }
 
@@ -53,9 +63,33 @@ enum Phase {
     Held,
     /// Let go over a target, and the shell has not said where it goes.
     Dropped(TimerId),
+    /// Let go over an app, which can say for a while where it goes, or as long as the user stays with it.
+    Waits(Air),
     Flying(TimerId),
     /// In its place, until the picture there has it.
     Landed(TimerId),
+}
+
+/// How long what was dropped hangs in the air.
+enum Air {
+    Until(TimerId),
+    /// Until somebody says something, or the user goes somewhere else.
+    Open,
+}
+
+impl Phase {
+    fn timer(self) -> Option<TimerId> {
+        match self {
+            Self::Held => None,
+            Self::Waits(Air::Until(timer)) => Some(timer),
+            Self::Waits(Air::Open) => None,
+            Self::Dropped(timer) | Self::Flying(timer) | Self::Landed(timer) => Some(timer),
+        }
+    }
+}
+
+fn middle(rect: Rect) -> (f64, f64) {
+    (rect.x + rect.width / 2., rect.y + rect.height / 2.)
 }
 
 /// Where a thing goes back to.
@@ -90,6 +124,12 @@ impl Drag {
     fn hand(&self) -> Point {
         let (x, y) = self.carry.hand().position();
         Point::new(x, y)
+    }
+
+    /// Has it get whole again. It can have begun to go into the place it was dropped on.
+    fn regain(&mut self, now: Time) {
+        self.opacity.pull(now, 1., Spring::MOVE);
+        self.fit.pull(now, 1., Spring::MOVE);
     }
 
     /// Has it go into nothing, and says when it has.
@@ -185,6 +225,9 @@ impl State {
 
     /// Lets it go to where it came from.
     fn fly_home(&mut self) {
+        if self.items_go_home() {
+            return;
+        }
         let (home, then): (_, fn(&mut Self)) = match self.drag.held.as_ref().map(|drag| &drag.party) {
             Some(Party::Shell(thing)) => (self.home_of_thing(thing), Self::land),
             // No app says when it has drawn the original again, so nothing waits for that.
@@ -207,9 +250,8 @@ impl State {
             drag.carry.release(now, Way::Home, &[to]);
         }
         if let Home::At(_) = home {
-            // It can have begun to go into the place it was dropped on.
-            drag.opacity.pull(now, 1., Spring::MOVE);
-            drag.fit.pull(now, 1., Spring::MOVE);
+            drag.regain(now);
+            drag.pictures_mut().iter_mut().for_each(|picture| picture.is_itself(now));
             let carry = drag.carry;
             self.fly(rests_at(now, |time| carry.has_landed(0, time)), then);
         } else {
@@ -221,13 +263,16 @@ impl State {
     /// Lets it go. `then` is done at `until`.
     fn fly(&mut self, until: Time, then: impl FnOnce(&mut Self) + 'static) {
         let timer = self.at(until, then);
-        let Some(drag) = &mut self.drag.held else { return };
-        let before = std::mem::replace(&mut drag.phase, Phase::Flying(timer));
-        if let Phase::Dropped(timer) | Phase::Flying(timer) = before {
-            self.cancel(timer);
-        }
+        self.enter_phase(Phase::Flying(timer));
         self.refresh_pointer();
         self.redraw_all();
+    }
+
+    fn enter_phase(&mut self, phase: Phase) {
+        let Some(drag) = &mut self.drag.held else { return };
+        if let Some(timer) = std::mem::replace(&mut drag.phase, phase).timer() {
+            self.cancel(timer);
+        }
     }
 
     /// The way without motion: it goes out where it is, and comes in at its place and in the size it has there.
@@ -256,12 +301,13 @@ impl State {
     /// Whatever is carried is gone at once.
     pub(crate) fn end_drag(&mut self) {
         let Some(drag) = self.drag.held.take() else { return };
-        if let Phase::Dropped(timer) | Phase::Flying(timer) | Phase::Landed(timer) = drag.phase {
+        let has_landed = matches!(drag.phase, Phase::Landed(_));
+        if let Some(timer) = drag.phase.timer() {
             self.cancel(timer);
         }
         match drag.party {
-            Party::Shell(thing) => self.thing_ends(thing, matches!(drag.phase, Phase::Landed(_))),
-            Party::App(parcel) => self.parcel_ends(parcel),
+            Party::Shell(thing) => self.thing_ends(thing, has_landed),
+            Party::App(parcel) => self.parcel_ends(parcel, has_landed),
         }
         self.refresh_pointer();
         self.redraw_all();
@@ -271,14 +317,16 @@ impl State {
     /// the next frame has it somewhere else.
     pub(crate) fn pose_drag(&mut self, time: Time) -> bool {
         let Some(drag) = &self.drag.held else { return false };
-        let sheet = drag.carry.sheet(0, time);
         let (fit, opacity) = (drag.fit.sample(time).value, drag.opacity.sample(time).value * drag.carry.opacity(time));
         let still = drag.carry.is_settled(time) && drag.fit.is_settled(time) && drag.opacity.is_settled(time);
-        let Some(on) = self.output_at(Point::new(sheet.x, sheet.y)) else { return false };
         match drag.party {
-            Party::Shell(_) => self.pose_thing(on, sheet, fit, opacity),
-            Party::App(_) => self.pose_icon(on, Point::new(sheet.x, sheet.y), sheet.scale * fit, opacity),
+            Party::Shell(_) => {
+                let sheet = drag.carry.sheet(0, time);
+                let Some(on) = self.output_at(Point::new(sheet.x, sheet.y)) else { return false };
+                self.pose_thing(on, sheet, fit, opacity);
+                !still
+            }
+            Party::App(_) => !(self.pose_pictures(time, fit, opacity) && still),
         }
-        !still
     }
 }

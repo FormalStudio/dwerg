@@ -594,6 +594,7 @@ impl State {
 
     /// A wheel turned, or two fingers moved.
     pub(crate) fn pointer_axis(&mut self, frame: AxisFrame) {
+        self.drag_scrolls(frame.axis);
         let Some(pointer) = self.seats.pointer_handle() else { return };
         self.send_scroll(&pointer, frame);
     }

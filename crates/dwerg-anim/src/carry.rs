@@ -176,10 +176,10 @@ impl Carry {
     }
 
     /// The hand let go: each sheet flies to its place in `to`, with the hand's speed. One without a place goes to the
-    /// last one. Changes nothing in flight, or without any place.
+    /// last one. In flight they go there from where they are, with the speed they have. Changes nothing without any place.
     pub fn release(&mut self, now: Time, way: Way, to: &[(f64, f64)]) {
-        let (None, Some(last)) = (self.flight, to.last()) else { return };
-        let hand = self.hand.speed(now);
+        let Some(last) = to.last() else { return };
+        let hand = if self.flight.is_some() { (0., 0.) } else { self.hand.speed(now) };
         let mut flight = [Flight::default(); 3];
         for (i, flight) in flight.iter_mut().enumerate().take(self.count) {
             let at = self.sheet(i, now);
@@ -193,8 +193,10 @@ impl Carry {
             let way = (at.x - to.0).hypot(at.y - to.1).clamp(1., 110.);
             *flight = Flight { way, scale: at.scale, height: at.height };
         }
-        self.flight = Some(flight);
         self.opacity.pull(now, 1., Spring::MOVE.at(self.pace));
+        if self.flight.replace(flight).is_some() {
+            return;
+        }
         self.badge = *self.count_at(now);
         self.gathered = None;
         self.badge.pull(now, 0., Spring::QUICK.at(self.pace));
