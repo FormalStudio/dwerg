@@ -233,6 +233,15 @@ impl Model {
         })
     }
 
+    /// Looks whether the file can be written now.
+    pub fn look(&mut self, cx: &mut Context<Self>) {
+        let read_only = is_read_only(&self.file);
+        if read_only != self.read_only {
+            self.read_only = read_only;
+            cx.notify();
+        }
+    }
+
     /// The user's file.
     pub fn file(&self) -> &Path {
         &self.file

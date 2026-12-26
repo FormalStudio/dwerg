@@ -223,7 +223,7 @@ impl Row {
         if let Some(press) = self.press {
             words = words.on_tap(move |_, window, cx| press(window, cx));
         }
-        let mark = div().absolute().inset(px(4.)).rounded(px(8.)).bg(theme.accent.opacity(0.2));
+        let mark = mark(cx).inset(px(4.));
         let mut row = h_flex()
             .id(self.id)
             .relative()
@@ -243,6 +243,11 @@ impl Row {
         }
         row.into_any_element()
     }
+}
+
+/// What is behind the setting that was asked for. It goes in something that is `relative`.
+pub fn mark(cx: &App) -> Div {
+    div().absolute().rounded(px(8.)).bg(cx.theme().accent.opacity(0.2))
 }
 
 /// A small dot of the accent colour, with a menu. It takes the room that a finger needs, and moves nothing for it.

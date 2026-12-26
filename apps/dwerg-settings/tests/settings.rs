@@ -541,11 +541,13 @@ fn every_setting_can_be_asked_for_by_its_key(cx: &mut TestApp) {
     }
     for record in records().iter().filter(|record| record.about.level != Level::File) {
         app.go_to(&record.key);
-        assert_eq!(app.marked().as_deref(), Some(&*record.key));
         let selected =
             app.need("pages").iter().any(|node| node.selected == Some(true) && node.name == record.about.page.title());
         assert!(selected, "{} is on another page", record.key);
-        if record.about.level == Level::Advanced && !record.key.contains('*') {
+        if record.key.contains('*') {
+            assert_eq!(app.marked(), None, "{} has no row without an app", record.key);
+        } else {
+            assert_eq!(app.marked().as_deref(), Some(&*record.key));
             app.need(&format!("{}-row", record.key));
         }
     }
@@ -582,4 +584,11 @@ fn what_has_no_common_row_says_what_is_wrong_too(cx: &mut TestApp) {
         model.update(app.cx, |model, cx| model.set(key, Some("dark".into()), cx));
         app.wait("there is a way to try again", |app| app.node(&format!("{key}-retry")).is_some());
     }
+    app.choose("appearance.icons");
+    app.need("appearance.icons-retry");
+    assert!(app.text().contains("Settings are locked."));
+    fs::set_permissions(&app.file, fs::Permissions::from_mode(0o644)).unwrap();
+    model.update(app.cx, Model::look);
+    app.cx.run_until_idle();
+    assert!(!app.text().contains("Settings are locked."), "it can be written again");
 }
