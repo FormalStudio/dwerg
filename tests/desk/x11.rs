@@ -1,7 +1,8 @@
 //! X11 apps.
 
-mod client;
+pub mod client;
 mod faults;
+mod sizes;
 mod typing;
 
 use client::{Place, X11App, x11_app};

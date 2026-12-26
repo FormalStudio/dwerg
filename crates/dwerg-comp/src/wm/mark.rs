@@ -179,7 +179,7 @@ impl State {
     }
 
     /// The hand is empty.
-    pub(super) fn end_mark(&mut self) {
+    pub(crate) fn end_mark(&mut self) {
         let Some(mark) = self.wm.mark.take() else { return };
         if let Some(timer) = mark.timer {
             self.cancel(timer);

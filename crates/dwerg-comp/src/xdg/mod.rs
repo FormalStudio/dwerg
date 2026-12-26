@@ -19,7 +19,10 @@ use smithay::{
     reexports::{
         wayland_protocols::xdg::{
             decoration::zv1::server::zxdg_toplevel_decoration_v1::Mode,
-            shell::server::{xdg_surface, xdg_toplevel},
+            shell::server::{
+                xdg_surface,
+                xdg_toplevel::{self, XdgToplevel},
+            },
         },
         wayland_server::{
             DisplayHandle, Resource,
@@ -40,7 +43,7 @@ use smithay::{
 use crate::{
     State, TimerId,
     shell_process::hang::xdg_shell,
-    surface::geometry,
+    surface::{geometry, limits_of, of_x11},
     wm::{asked::Opens, rules::Video},
     x11::Said,
 };
@@ -57,7 +60,8 @@ struct X11Window {
     /// Its number in X11.
     number: u32,
     said: Said,
-    limits: Limits,
+    turns: Option<x11::Turns>,
+    given: Option<x11::Given>,
     /// Where it has gone and with which size, until its picture has that.
     next: Option<Rect>,
 }
@@ -223,6 +227,11 @@ impl Xdg {
         self.windows.iter().find(|(_, entry)| entry.toplevel.wl_surface() == surface).map(|(id, _)| *id)
     }
 
+    /// The window of a toplevel.
+    pub(crate) fn of_toplevel(&self, toplevel: &XdgToplevel) -> Option<WindowId> {
+        self.window(self.state.get_toplevel(toplevel)?.wl_surface())
+    }
+
     /// What a window has as a video.
     pub(crate) fn video(&self, window: WindowId) -> Option<Video> {
         self.windows.get(&window)?.video
@@ -295,7 +304,7 @@ impl Xdg {
             return false;
         };
         if let Some(window) = entry.toplevel.x11() {
-            return window.commits_size(whole(entry.inner(entry.size)));
+            return window.commits_size();
         }
         with_states(entry.toplevel.wl_surface(), |states| {
             let data = states.data_map.get::<XdgToplevelSurfaceData>().and_then(|data| data.lock().ok());
@@ -357,6 +366,8 @@ impl Entry {
         let resized = whole(size) != whole(self.size) || bar != self.bar;
         self.bar = bar;
         let Toplevel::Xdg(toplevel) = &self.toplevel else {
+            // Its points can be smaller than those of the desktop.
+            let resized = resized || size != self.size;
             if resized {
                 (self.size, self.resize) = (size, Some(SERIAL_COUNTER.next_serial()));
             }
@@ -395,8 +406,7 @@ impl Entry {
             Toplevel::Xdg(toplevel) => toplevel,
             // Xwayland draws a window with the size that it was given.
             Toplevel::X11(window) => {
-                let is = geometry(&window.surface).is_some_and(|is| whole(is.size()) == whole(self.inner(self.size)));
-                return self.resize.is_none() || is;
+                return self.resize.is_none() || window.has_size();
             }
         };
         let answered = toplevel.with_cached_state(|state| state.last_acked.as_ref().map(|acked| acked.serial));
@@ -406,11 +416,15 @@ impl Entry {
 
 /// The smallest and the largest size a window takes. A side without a limit is 0 in the protocol.
 fn limits(root: &WlSurface) -> (Size, Option<Size>) {
-    let SurfaceCachedState { min_size, max_size, .. } =
-        with_states(root, |states| *states.cached_state.get::<SurfaceCachedState>().current());
-    let most = |side: i32| if side > 0 { f64::from(side) } else { f64::INFINITY };
-    let max = (max_size.w > 0 || max_size.h > 0).then(|| Size::new(most(max_size.w), most(max_size.h)));
-    (Size::new(min_size.w.into(), min_size.h.into()), max)
+    let (min, max) = of_x11(root).map(limits_of).unwrap_or_else(|| {
+        let SurfaceCachedState { min_size, max_size, .. } =
+            with_states(root, |states| *states.cached_state.get::<SurfaceCachedState>().current());
+        let side = |size: smithay::utils::Size<i32, _>| (f64::from(size.w), f64::from(size.h));
+        (side(min_size), side(max_size))
+    });
+    let most = |side: f64| if side > 0. { side } else { f64::INFINITY };
+    let max = (max.0 > 0. || max.1 > 0.).then(|| Size::new(most(max.0), most(max.1)));
+    (Size::new(min.0, min.1), max)
 }
 
 impl State {
@@ -548,7 +562,13 @@ impl State {
         let token = self.token_of_opening(id);
         let opens = self.may_open_in_front(&new, token.as_ref());
         // The layout gives it no focus on a workspace that nobody sees, and so it asks for attention.
-        let opens = if new.workspace.is_some_and(|on| self.is_out_of_sight(on)) { Opens::Behind } else { opens };
+        let opens = match new.workspace {
+            _ if self.opens_in_hand(id) => Opens::InFront,
+            // The one that took what was carried is used.
+            _ if self.corner_in_hand(id).is_some() => Opens::Behind,
+            Some(on) if self.is_out_of_sight(on) => Opens::Behind,
+            _ => opens,
+        };
         new.focus &= opens == Opens::InFront;
         // A dialog is seen on its window, if that is.
         let is_seen = |parent| self.xdg.surface(parent).is_some_and(|root| !self.shown_on(root).is_empty());
@@ -568,11 +588,12 @@ impl State {
             self.xdg.still.insert(id);
         }
         // Its app has chosen where it is.
-        if self.xdg.x11_window(id).is_some() && (new.place.is_some() || !new.standing.takes_focus()) {
+        if new.place.is_some() || self.xdg.x11_window(id).is_some() && !new.standing.takes_focus() {
             self.xdg.still.insert(id);
         }
         self.apply(Command::AddWindow(new));
         self.window_opens(id);
+        self.tow_opened(id);
         match opens {
             Opens::Later(by) if allowed => self.waits_for_front(id, by),
             _ if asks => self.ask_for_attention(id),
@@ -583,13 +604,16 @@ impl State {
     /// What the layout is told of a window that opens.
     fn new_window(&mut self, id: WindowId, size: Size) -> Option<NewWindow> {
         let entry = self.xdg.windows.get(&id)?;
-        let (state, output) = entry.wanted;
+        // It is moved with what its app gives, so no state and no rule says where it opens.
+        let in_hand = self.corner_in_hand(id);
+        let (state, output) = if in_hand.is_some() { Default::default() } else { entry.wanted };
         let said = entry.toplevel.x11().map(|window| window.said.clone());
         let place = said.as_ref().and_then(|said| {
             let own = Rect::new(said.place?.x, said.place?.y, size.width, size.height);
             let rect = self.place_for_x11(own, said.standing.takes_focus());
             Some(Point::new(rect.x, rect.y))
         });
+        let place = place.or(in_hand);
         let parent = match (&said, &entry.toplevel) {
             (Some(said), _) => said.parent.and_then(|parent| self.xdg.of_x11_window(parent)),
             (_, toplevel) => {
@@ -619,10 +643,12 @@ impl State {
             state,
             focus: said.as_ref().is_none_or(|said| said.focus),
             standing,
-            floats: None,
+            floats: in_hand.is_some().then_some(true),
             modal: said.map_or_else(|| entry.toplevel.xdg().is_some_and(is_modal), |said| said.modal),
         };
-        self.rule_window(&mut new);
+        if in_hand.is_none() {
+            self.rule_window(&mut new);
+        }
         #[cfg(feature = "test-control")]
         if let Some(wish) = self.xdg.wishes.get(&self.xdg.info(id).app_id) {
             (new.place, new.focus) = (wish.place, wish.focus);
@@ -709,6 +735,14 @@ impl State {
         let root = entry.toplevel.wl_surface().clone();
         entry.configure(&new.state, Told { tiled: Edges::default(), active: false, pulled: false, size, bar }, bounds);
         self.scale_for(&root);
+    }
+
+    /// The same for one that has heard of a first configure, when that is not right any more.
+    pub(crate) fn configure_again(&mut self, id: WindowId) {
+        let entry = self.xdg.windows.get(&id);
+        if entry.and_then(|entry| entry.toplevel.xdg()).is_some_and(ToplevelSurface::is_initial_configure_sent) {
+            self.configure_unmapped(id);
+        }
     }
 
     /// What a window can cover on an output, on the desktop.
@@ -855,6 +889,7 @@ impl XdgShellHandler for State {
         let Some(id) = self.xdg.window(toplevel.wl_surface()) else { return };
         self.stop_asking(id);
         self.bar_switched(id);
+        self.tow_lost(id);
         if self.xdg.windows.remove(&id).is_some_and(|entry| entry.mapped) {
             self.unmap_window(id, toplevel.wl_surface());
         }

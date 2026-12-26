@@ -4,14 +4,22 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     path::{Path, PathBuf},
     sync::Arc,
+    time::Duration,
 };
 
 use async_channel::Receiver;
-use dwerg_settings::{Mistake, Origin, Record, Settings, Watch, is_read_only, records, value_in};
+use dwerg_settings::{
+    Display, Mistake, Monitor, Origin, Record, SaidOf, Settings, Watch, is_read_only, of_monitors, records, value_in,
+};
 use nd::prelude::*;
 use toml::{Table, Value};
 
-use crate::{appearance::is_wallpaper, writer::Writer};
+use crate::{
+    Output,
+    appearance::is_wallpaper,
+    outputs,
+    writer::{Arranged, Asked, TIME, Writer},
+};
 
 /// What the threads beside the one that draws have to say.
 #[derive(Debug)]
@@ -36,6 +44,12 @@ pub enum News {
         /// Whether that is because nothing can be written.
         read_only: bool,
     },
+    /// These are the displays that are connected.
+    Outputs(Vec<Output>),
+    /// What displays are to have of their own is in the file, or is not for this reason.
+    Arranged(Option<String>),
+    /// Displays wait for somebody to say that they can be seen, or have gone back.
+    Asks(Option<Asked>),
 }
 
 /// A change made here that the settings do not have yet.
@@ -63,9 +77,18 @@ pub struct Model {
     read_only: bool,
     changes: BTreeMap<String, Change>,
     refused: BTreeMap<String, Refused>,
+    pub(crate) wallpapers: BTreeMap<&'static str, PathBuf>,
     /// Pictures that can not be shown.
     unseen: BTreeSet<PathBuf>,
     last: u64,
+    outputs: Vec<Output>,
+    /// What displays are to have, until that is read.
+    arranged: SaidOf,
+    /// Why the last of that is not written.
+    not_arranged: Option<String>,
+    asks: Option<Asked>,
+    /// The last question that was answered.
+    answered: u64,
     writer: Arc<Writer>,
     _watch: Option<Watch>,
 }
@@ -73,8 +96,14 @@ pub struct Model {
 impl Model {
     /// Reads the file and follows it. What the receiver gets is for [`Model::hear`].
     pub fn open(file: &Path, kept: Option<PathBuf>) -> (Self, Receiver<News>) {
+        Self::open_for(file, kept, TIME)
+    }
+
+    /// The same, where displays wait so long for an answer.
+    pub fn open_for(file: &Path, kept: Option<PathBuf>, time: Duration) -> (Self, Receiver<News>) {
         let (sender, news) = async_channel::unbounded();
-        let (to, of) = (sender.clone(), file.to_owned());
+        let writer = Arc::new(Writer::start(file, kept.clone(), sender.clone(), time));
+        let (to, of) = (sender, file.to_owned());
         let changed = move |settings, mistakes| {
             let read_only = is_read_only(&of);
             to.send_blocking(News::Read { settings: Box::new(settings), mistakes, read_only }).ok();
@@ -89,9 +118,15 @@ impl Model {
             read_only: is_read_only(file),
             changes: BTreeMap::new(),
             refused: BTreeMap::new(),
+            wallpapers: BTreeMap::new(),
             unseen: BTreeSet::new(),
             last: 0,
-            writer: Arc::new(Writer::start(file, sender)),
+            outputs: Vec::new(),
+            arranged: SaidOf::new(),
+            not_arranged: None,
+            asks: None,
+            answered: 0,
+            writer,
             _watch: watch,
         };
         (model, news)
@@ -111,6 +146,7 @@ impl Model {
                     self.refused.clear();
                 }
                 self.changes.retain(|_, change| !change.written);
+                self.arranged.clear();
                 self.table = settings.table();
                 (self.settings, self.mistakes, self.read_only) = (*settings, mistakes, read_only);
             }
@@ -129,7 +165,77 @@ impl Model {
                     }
                 }
             }
+            News::Outputs(outputs) => {
+                // The places in this are those of the displays before.
+                self.arranged.clear();
+                self.outputs = outputs;
+            }
+            News::Arranged(error) => {
+                if error.is_some() {
+                    self.arranged.clear();
+                }
+                self.not_arranged = error;
+            }
+            News::Asks(asked) => {
+                if asked.is_none() {
+                    // The file can be as it was before anybody has read it.
+                    self.arranged.clear();
+                }
+                self.asks = asked.filter(|asked| asked.id > self.answered);
+            }
         }
+        cx.notify();
+    }
+
+    /// Hears of the displays from now on.
+    pub(crate) fn follow_outputs(&self) {
+        outputs::follow(self.writer.news());
+    }
+
+    /// The displays that are connected.
+    pub fn outputs(&self) -> &[Output] {
+        &self.outputs
+    }
+
+    fn monitors(&self) -> Vec<Monitor> {
+        self.outputs.iter().map(|output| output.monitor.clone()).collect()
+    }
+
+    /// What each of them has of its own, with what is on its way into the file.
+    pub fn displays(&self) -> Vec<Display> {
+        let of = of_monitors(&self.settings.display, &self.monitors());
+        let all = of.into_iter().map(|one| one.map(|one| self.settings.display[one].clone()).unwrap_or_default());
+        let with = |(at, display): (usize, Display)| {
+            let new = self.arranged.iter().filter(|(of, _)| *of == at).flat_map(|(_, values)| values);
+            crate::displays::with(&display, new)
+        };
+        all.enumerate().map(with).collect()
+    }
+
+    /// Gives displays something of their own, or takes it away. With `asks` they go back to what they had when nobody says
+    /// in time that they can be seen.
+    pub fn arrange(&mut self, values: SaidOf, asks: bool, cx: &mut Context<Self>) {
+        self.not_arranged = None;
+        self.writer.arrange(Arranged { monitors: self.monitors(), values: values.clone(), asks });
+        self.arranged.extend(values);
+        cx.notify();
+    }
+
+    /// Why the last of that is not in the file.
+    pub fn not_arranged(&self) -> Option<&str> {
+        self.not_arranged.as_deref()
+    }
+
+    /// How displays wait for an answer, if they do.
+    pub fn asks(&self) -> Option<&Asked> {
+        self.asks.as_ref()
+    }
+
+    /// Says that they can be seen, or takes them back at once.
+    pub fn answer(&mut self, keeps: bool, cx: &mut Context<Self>) {
+        let Some(asked) = self.asks.take() else { return };
+        self.answered = asked.id;
+        self.writer.answer(asked.id, keeps);
         cx.notify();
     }
 
@@ -233,6 +339,15 @@ impl Model {
         })
     }
 
+    /// Looks whether the file can be written now.
+    pub fn look(&mut self, cx: &mut Context<Self>) {
+        let read_only = is_read_only(&self.file);
+        if read_only != self.read_only {
+            self.read_only = read_only;
+            cx.notify();
+        }
+    }
+
     /// The user's file.
     pub fn file(&self) -> &Path {
         &self.file
@@ -272,5 +387,12 @@ impl Model {
     /// Whether every change is in the file, and read again.
     pub fn is_settled(&self) -> bool {
         self.changes.is_empty()
+    }
+}
+
+impl Drop for Model {
+    fn drop(&mut self) {
+        // The thread that reads has it as well, and lets go of it later.
+        self.writer.finish();
     }
 }
