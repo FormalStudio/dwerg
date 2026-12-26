@@ -114,3 +114,9 @@ macro_rules! films {
 }
 
 films!(hero, layouts, switcher, lock);
+
+mod close_up {
+    use crate::close_up::{emoji, music, notifications};
+
+    films!(music, notifications, emoji);
+}
