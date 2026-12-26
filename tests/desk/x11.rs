@@ -92,6 +92,18 @@ fn a_window_opens_where_there_is_room_or_where_its_app_wants_it() {
     app.numbers(hints, AtomEnum::WM_NORMAL_HINTS.into(), AtomEnum::WM_SIZE_HINTS, &[&[1][..], &[0; 17]].concat());
     assert_eq!(open(&desk, &app, hints, "hints"), (500, 57, 120, 80));
     assert_eq!((seen(&desk, RED), app.place(hints)), (Some([500., 57., 120., 80.]), (500, 57, 120, 80)));
+
+    let sized = app.window("sized", (0, 0, 1, 1), GREEN);
+    app.configure(sized, &at(0, 0).width(120).height(80));
+    let is = open(&desk, &app, sized, "sized");
+    assert_ne!((is.0, is.1), (0, 0), "it has named the place that it had");
+    assert_eq!((is.2, is.3), (120, 80));
+    let high = app.window("high", (0, 0, 120, 80), GREEN);
+    app.configure(high, &at(300, -60));
+    assert_eq!(open(&desk, &app, high, "high"), (300, 0, 120, 80), "a hand has to reach its top");
+    let covers = app.window("covers", (0, 0, 800, 601), GREEN);
+    app.configure(covers, &at(0, -1));
+    assert_eq!(open(&desk, &app, covers, "covers"), (0, -1, 800, 601));
 }
 
 /// A commit of Xwayland is held back like that of any app: a large picture is read by a thread, and one that a GPU draws is

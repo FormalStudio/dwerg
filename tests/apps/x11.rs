@@ -131,6 +131,7 @@ fn gtk2() {
 fn gtk4_with_x11() {
     let it = opened(&["env", "-u", "WAYLAND_DISPLAY", "GDK_BACKEND=x11", "python3", "APPS/gtk.py", "4.0"]);
     keep(&still(&it.desk), "gtk4-x11");
+    assert_ne!(it.place()[..2], [0., 0.], "it has said nothing of a place");
 }
 
 #[test]
