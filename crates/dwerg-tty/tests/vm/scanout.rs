@@ -228,12 +228,18 @@ fn turned(card: Card, row: impl Fn(&str) -> Scanout) -> Vec<String> {
 
 #[test]
 #[ignore = "runs in the virtual machine, by dev/vm/run"]
-fn a_plane_turns_a_game_as_it_is_drawn_when_no_plane_can() {
-    let planes = [Plane::Cursor];
-    let shown = turned(Card::new(1, &planes), |_| Scanout::Shown);
+fn a_plane_turns_a_game() {
+    let shown = turned(Card::new(1, &[Plane::Cursor]), |_| Scanout::Shown);
     for one in 1..TURNS.len() {
         assert!(!shown[..one].contains(&shown[one]), "{}: {shown:?}", TURNS[one]);
     }
+}
+
+#[test]
+#[ignore = "runs in the virtual machine, by dev/vm/run"]
+fn a_game_that_no_plane_can_turn_is_drawn_as_a_plane_turns_it() {
+    let planes = [Plane::Cursor];
+    let shown = turned(Card::new(1, &planes), |_| Scanout::Shown);
     // The planes have no property for it, or one that has nothing but the way they are.
     for turns in [0, 1] {
         let row = |how: &str| if how == "normal" { Scanout::Shown } else { Scanout::Buffer };

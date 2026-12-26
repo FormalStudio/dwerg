@@ -48,6 +48,8 @@ pub struct Workspace {
     pub output: u32,
     /// Its place among those of the output, from 0.
     pub index: u32,
+    /// What a rule of the settings calls it. None for one that no rule can name.
+    pub number: Option<u32>,
     /// Whether the output shows it.
     pub active: bool,
 }
@@ -327,8 +329,9 @@ impl Desktop {
                 self.outputs.insert(output, Output { name, description, size: (width, height), primary, built_in });
             }
             DesktopEvent::OutputRemoved { output } => drop(self.outputs.remove(&output)),
-            DesktopEvent::Workspace { workspace, output, index, active } => {
-                self.workspaces.insert(workspace, Workspace { output, index, active: active != 0 });
+            DesktopEvent::Workspace { workspace, output, index, number, active } => {
+                let number = Some(number).filter(|number| *number != 0);
+                self.workspaces.insert(workspace, Workspace { output, index, number, active: active != 0 });
             }
             DesktopEvent::WorkspaceRemoved { workspace } => {
                 self.workspaces.remove(&workspace);
@@ -710,11 +713,18 @@ pub(crate) mod tests {
     #[test]
     fn a_change_is_seen_when_it_is_whole() {
         let mut desktop = Desktop::default();
-        let workspace = |workspace, index, active| DesktopEvent::Workspace { workspace, output: 7, index, active };
+        let on = |output, workspace, index, active| {
+            let number = index + 1;
+            DesktopEvent::Workspace { workspace, output, index, number, active }
+        };
+        let workspace = |workspace, index, active| on(7, workspace, index, active);
         assert!(!desktop.apply(workspace(1, 0, 0)));
         assert!(!desktop.apply(workspace(2, 1, 1)));
-        assert!(!desktop.apply(DesktopEvent::Workspace { workspace: 3, output: 8, index: 0, active: 1 }));
+        assert!(!desktop.apply(on(8, 3, 0, 1)));
         assert!(desktop.apply(DesktopEvent::Done));
         assert_eq!((desktop.view(7), desktop.view(8), desktop.view(9)), ((2, 1), (1, 0), (0, 0)));
+        desktop.apply(DesktopEvent::Workspace { workspace: 4, output: 9, index: 0, number: 0, active: 1 });
+        desktop.apply(DesktopEvent::Done);
+        assert_eq!([2, 4].map(|id| desktop.workspaces[&id].number), [Some(2), None]);
     }
 }

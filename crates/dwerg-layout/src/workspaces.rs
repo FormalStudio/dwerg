@@ -308,8 +308,9 @@ impl Desktop {
         }
         let numbered: Vec<_> = self.workspaces[..count].iter().map(|w| w.id).collect();
         for (i, workspace) in numbered.iter().enumerate() {
-            let pin = self.rules.pins.iter().find(|pin| pin.workspace as usize == i + 1).map(|pin| pin.output);
-            self.send(*workspace, pin.filter(|output| self.screens.contains_key(output)).unwrap_or(primary));
+            let own = self.rules.pins.iter().filter(|pin| pin.workspace as usize == i + 1).map(|pin| pin.output);
+            let pin = own.into_iter().find(|output| self.screens.contains_key(output));
+            self.send(*workspace, pin.unwrap_or(primary));
         }
         for output in outputs {
             self.fill(*output, 1);

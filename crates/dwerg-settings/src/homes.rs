@@ -13,7 +13,7 @@ use crate::{
 /// Where the windows of an app open.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Home {
-    /// The number of the workspace on the display, or none for whichever is in front.
+    /// The number of the workspace as for a [rule](crate::Rule::workspace), or none for whichever is in front.
     pub workspace: Option<u32>,
     /// The display, by its connector.
     pub output: String,

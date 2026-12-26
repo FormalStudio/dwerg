@@ -141,8 +141,16 @@ impl Stage {
             if changes(report) != last || !so(report) {
                 (last, since, frame) = (changes(report), Instant::now(), report.now);
             }
-            // What can not be seen yet is told of a frame ten times a second of the desk's time only.
-            since.elapsed() > Duration::from_millis(400) && report.now - frame > 250_000_000
+            if since.elapsed() <= Duration::from_millis(400) {
+                return false;
+            }
+            // What can not be seen yet is told of a frame ten times a second of the desk's time only. That time goes on at once
+            // here: frame by frame a busy machine would need longer for it than a clock with seconds stands still.
+            let left = (frame + 250_000_000).saturating_sub(report.now);
+            if left > 0 {
+                self.desk.advance(Duration::from_nanos(left));
+            }
+            left == 0
         });
         self.desk.frame();
     }

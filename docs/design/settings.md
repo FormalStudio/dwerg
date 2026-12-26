@@ -227,7 +227,7 @@ started from it.
 | `workspaces.count` | `"dynamic"`, or 1 to 36 | `"dynamic"` | s | S O | |
 | `workspaces.names` | list | none | s | O | |
 | `workspaces.displays` | `"primary"`, `"together"`, `"separate"` | `"primary"` | s | S I O | |
-| `[[workspaces.pin]]` | workspace, output | none | s, under each display | O | |
+| `[[workspaces.pin]]` | workspace number, display by its connector or by maker and model. It counts with `"separate"` and a fixed count, and of several for one number the first whose display is there | none | s, under each display | O | |
 | `overview.at-login` | switch | false **new** | s | I X | |
 | `overview.hot-corner` | `"off"`, or a corner | `"top-left"` | s | S | |
 | `overview.middle-click-closes` | switch | false | a | I | |
@@ -283,7 +283,7 @@ The bar has the name of the workspace in view after its dots. One without a name
   buttons; Settings says so once.
 * `windows.focus-new = "asked"`: a window that opens because of a click or a key gets the focus, proven by its activation token. Any other marks its icon.
 * Every `[[windows.rule]]` that fits counts, a later one over an earlier one. Of workspace and output the last rule that names one of them decides both, and one that names both means that
-  workspace of that display. Rules count once for each window, at its first picture. A dialog takes no size and no place from them: it is with its window.
+  workspace of that display. Where each number is there once, with `"separate"` and a fixed count, the number decides. Rules count once for each window, at its first picture. A dialog takes no size and no place from them: it is with its window.
 * An app chooses its own id and title, so any app can be the one a rule is for. The most it gains is what the rule gives: a place on top or on every workspace, and no permission.
 * A window with the title that Firefox or Chromium give a video in a window of its own, in any language, is on top and on every workspace without a rule. Any app can say that title, so it is
   a window like the others while it covers more than half of a display or has a dialog. The window menu and a rule decide over it. `dev/video-titles.py` collects the titles.

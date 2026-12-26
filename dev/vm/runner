@@ -57,6 +57,8 @@ left_out=(
     session::two_displays_keep_their_rates_together
     # It measures time too: 3 of 30 changes may be late, and there it is 4 to 6.
     driver::what_is_drawn_after_the_pointer_alone_is_in_time
+    # The parameter that says how the planes turn a picture is in the module that dev/vm/vkms.sh builds.
+    scanout::a_game_that_no_plane_can_turn_is_drawn_as_a_plane_turns_it
 )
 skips=()
 if [ $# = 0 ]; then

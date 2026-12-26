@@ -211,7 +211,10 @@ fn each_row_is_what_it_says() {
 
 #[test]
 fn a_new_window_opens_where_the_menu_has_its_app() {
-    for count in ["", "workspaces.count = 3\n"] {
+    let separate = "workspaces.count = 3\nworkspaces.displays = \"separate\"\n\
+                    workspaces.pin = [{ workspace = 3, output = \"HEADLESS-2\" }]\n";
+    // The last one says what the only workspace of the other display is called.
+    for (count, there) in [("", 1), ("workspaces.count = 3\n", 1), (separate, 3)] {
         let settings = format!("{count}appearance.style = \"dark\"");
         // The first workspace stays for the other window.
         let windows = &["Files", "Notes"];
@@ -246,7 +249,7 @@ fn a_new_window_opens_where_the_menu_has_its_app() {
         open_by_key(&stage);
         [UP, UP, ENTER].into_iter().for_each(|code| stage.key(code));
         stage.settle();
-        let _third = opens("output = \"HEADLESS-2\"\nworkspace = 1", ["light", "dark"]);
+        let _third = opens(&format!("output = \"HEADLESS-2\"\nworkspace = {there}"), ["light", "dark"]);
         let places = stage.desk.report().places;
         assert!(places.last().unwrap().1[0] >= 960., "{count} {places:?}");
     }
