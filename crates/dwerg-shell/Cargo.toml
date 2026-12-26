@@ -15,6 +15,7 @@ dwerg-services.workspace = true
 dwerg-settings.workspace = true
 dwerg-ui.workspace = true
 icu_normalizer.workspace = true
+fast_image_resize.workspace = true
 image.workspace = true
 libc.workspace = true
 nd-adwaita.workspace = true

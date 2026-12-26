@@ -1698,6 +1698,7 @@ dependencies = [
  "dwerg-services",
  "dwerg-settings",
  "dwerg-ui",
+ "fast_image_resize",
  "icu_normalizer",
  "image",
  "libc",
@@ -1985,6 +1986,18 @@ dependencies = [
  "rayon-core",
  "smallvec",
  "zune-inflate",
+]
+
+[[package]]
+name = "fast_image_resize"
+version = "6.2.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f056f6b866ac980e0ebf973c6579170fa03285cb79d448435bd4d8fa2a74b511"
+dependencies = [
+ "cfg-if",
+ "document-features",
+ "num-traits",
+ "thiserror 2.0.24",
 ]
 
 [[package]]
