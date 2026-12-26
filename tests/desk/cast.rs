@@ -190,6 +190,23 @@ fn a_display_that_is_cast_is_what_it_shows() {
     assert_eq!(reader.rest().len(), 0);
 }
 
+#[test]
+fn a_reader_that_gets_nothing_takes_nothing_from_another() {
+    let desk = Desk::start(&["320x240@60"]);
+    let _pipewire = PipeWire::start(desk.dir());
+    let mut app = app(&desk);
+    let window = window_at(&desk, &mut app, "app", (100., 50.), (120, 80), RED);
+    let casting = Casting::start(&desk, Choice::Display(1), Pointer::Hidden);
+    let reader = casting.reader();
+    reader.until(frames(&desk), has(RED));
+    let _other = Reader::of_nothing(casting.nodes[0].id);
+    // Nobody but PipeWire knows when it has failed.
+    let said = casting.events.recv_timeout(Duration::from_secs(1));
+    assert!(said.is_err(), "{said:?}");
+    paint(&mut app, &window, (120, 80), GREEN);
+    reader.until(frames(&desk), has(GREEN));
+}
+
 /// With a DRM device only, which `dev/vm` has. A reader that takes no memory of a GPU gets the other kind beside it.
 #[test]
 fn a_reader_that_takes_the_memory_of_the_gpu_gets_it() {
