@@ -264,9 +264,18 @@ fn sdl() {
 
 #[test]
 fn wine() {
-    let build = "export WINEPREFIX=HOME/wine WINEDEBUG=-all WINEDLLOVERRIDES='mscoree,mshtml=' && \
-        winegcc -mwindows -o HOME/game APPS/wine.c && wineboot --init && exec wine HOME/game.exe.so";
-    plays("wine", build);
+    // Its folder takes longer to make than a window may take to open.
+    let made = tempfile::tempdir().unwrap();
+    let made = made.path().display();
+    let of_wine = format!("export WINEPREFIX={made}/wine WINEDEBUG=-all WINEDLLOVERRIDES='mscoree,mshtml='");
+    let source = root().join("tests/apps/wine.c");
+    let build = format!(
+        "{of_wine} && winegcc -mwindows -o {made}/game {} && wineboot --init && wineserver -w",
+        source.display()
+    );
+    assert!(Command::new("sh").args(["-c", &build]).status().unwrap().success());
+    // Its server outlives a desktop, and would have the displays of that one for the next.
+    plays("wine", &format!("{of_wine}; wineserver -k; exec wine {made}/game.exe.so"));
 }
 
 #[test]
