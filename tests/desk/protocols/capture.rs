@@ -41,10 +41,13 @@ use wayland_protocols_wlr::screencopy::v1::client::{
 };
 
 use super::cursor::{once, point, with_pointer};
-use crate::windows::{
-    BLUE, GREEN, RED, app,
-    client::{App, Made},
-    ms, rgba, shell, window_at,
+use crate::{
+    title_bars::barred,
+    windows::{
+        BLUE, GREEN, RED, app,
+        client::{App, Made},
+        ms, rgba, shell, window_at,
+    },
 };
 
 const GLOBALS: [&str; 4] = [
@@ -334,6 +337,41 @@ fn a_window_is_shown_by_itself_and_goes_on_where_nobody_sees_it() {
     other.sync();
     stream.app.sync();
     assert!(stream.app.last(&stream.session, "Stopped").is_some());
+}
+
+#[test]
+fn a_window_is_shown_with_its_title_bar_and_the_pointer_on_that() {
+    const FILL: u32 = 0xff22_2226;
+    let desk = with_pointer(&["1280x960*2"]);
+    let theme = desk.dir().join("theme");
+    desk.control(&Command::Settings { toml: format!("appearance = {{ cursor = {theme:?}, style = \"dark\" }}") });
+    let mut other = app(&desk);
+    let _barred = barred(&desk, &mut other, "app", (100., 80.), (200, 104), BLUE);
+    // Over its button.
+    window_at(&desk, &mut other, "above", (250., 60.), (100, 100), GREEN);
+    point(&desk, 120., 90.);
+    once(&desk, 1, |image| image.bounds(rgba(RED)).is_some());
+    let mut stream = Stream::window(&desk, Options::PaintCursors);
+    let image = opaque(stream.next(&desk));
+    assert_eq!((image.width, image.height), (400, 300));
+    assert_eq!(image.bounds(rgba(FILL)), Some([0., 0., 400., 92.]));
+    assert_eq!(image.bounds(rgba(BLUE)), Some([0., 92., 400., 208.]));
+    assert_eq!((image.bounds(rgba(GREEN)), image.bounds(rgba(RED))), (None, Some([38., 17., 8., 8.])));
+    // The circle of its button, beside the icon.
+    assert_ne!(image.at(336, 46), rgba(FILL));
+    point(&desk, 110., 140.);
+    assert_eq!(opaque(stream.next(&desk)).bounds(rgba(RED)), Some([18., 117., 8., 8.]));
+
+    // In the overview the bar is over the part of the app too, and as much smaller as that is.
+    desk.control(&Command::Overview { view: 1 });
+    desk.advance(ms(1000));
+    let report = desk.report();
+    let frame = report.frames.iter().rfind(|frame| !frame.places.is_empty()).unwrap();
+    let [left, top, width, _] = frame.places.iter().find(|(id, _)| *id == 1).unwrap().1;
+    let scale = width / 200.;
+    point(&desk, left + 20. * scale, top - 26. * scale);
+    let [x, y, ..] = opaque(stream.next(&desk)).bounds(rgba(RED)).unwrap();
+    assert!((x - 38.).abs() <= 2. && (y - 37.).abs() <= 2., "{x}, {y}");
 }
 
 #[test]

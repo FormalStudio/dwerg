@@ -1,10 +1,10 @@
 //! The title bar over a window whose app asks for one.
 
-use std::os::unix::fs::PermissionsExt;
+use std::{cell::RefCell, os::unix::fs::PermissionsExt};
 
 use dwerg_comp::{
     ClockKind,
-    control::{Command, Report},
+    control::{Command, Report, Touch},
 };
 use dwerg_test::{Desk, DeskOptions, Image, golden, program};
 use wayland_protocols::xdg::decoration::zv1::client::{
@@ -38,7 +38,7 @@ const THEIRS: [Option<[f64; 4]>; 3] = [Some([100., 80., 200., 46.]), None, Some(
 const NONE: [Option<[f64; 4]>; 3] = [None, None, Some([100., 80., 200., 150.])];
 
 /// A window that asks for a title bar before it is there.
-fn barred(
+pub fn barred(
     desk: &Desk,
     app: &mut App,
     name: &str,
@@ -259,6 +259,56 @@ fn the_buttons_do_what_they_are_for_when_they_are_let_go_there() {
     assert_eq!(seen(&desk.capture(1)), [None; 3]);
 }
 
+/// By how much of the ink is over the bar, as in libadwaita's `_buttons.scss`.
+#[test]
+fn a_button_is_darker_while_it_is_held_and_the_hand_is_on_it() {
+    const CLOSE: (f64, f64) = (AT.0 + 177., AT.1 + 23.);
+    for (style, fill, ink, [rest, over, held]) in [
+        ("dark", [0x22, 0x22, 0x26], [255, 255, 255], [0.1, 0.15, 0.3]),
+        ("light", [0xfa, 0xfa, 0xfb], [0, 0, 6], [0.08, 0.12, 0.24]),
+    ] {
+        let desk = Desk::start(&["640x480"]);
+        let toml = format!("appearance.style = {style:?}\nwindows.round-corners = false\nwindows.buttons = \"all\"");
+        desk.control(&Command::Settings { toml });
+        let mut app = app(&desk);
+        let (window, _) = barred(&desk, &mut app, "app", AT, SIZE, BLUE);
+        // Beside the icon, in the circle of a button that is so far to the left of the last one.
+        let looks = |left: u32, share: f64, when: &str| {
+            desk.advance(ms(300));
+            let is = desk.capture(1).at(CLOSE.0 as u32 - 9 - left, CLOSE.1 as u32);
+            for ((is, fill), ink) in is.into_iter().zip(fill).zip(ink) {
+                let to = f64::from(fill) + (f64::from(ink) - f64::from(fill)) * share;
+                assert!((f64::from(is) - to).abs() <= 1., "{style}, {when}: {is} for {to}");
+            }
+        };
+        point(&desk, 20., 20.);
+        looks(0, rest, "at rest");
+        point(&desk, CLOSE.0, CLOSE.1);
+        looks(0, over, "under the pointer");
+        button(&desk, true);
+        looks(0, held, "held");
+        // The next one.
+        point(&desk, CLOSE.0 - 37., CLOSE.1);
+        looks(0, rest, "held from beside it");
+        looks(37, rest, "with another one held");
+        point(&desk, CLOSE.0, CLOSE.1);
+        looks(0, held, "held again");
+        point(&desk, CLOSE.0 - 37., CLOSE.1);
+        button(&desk, false);
+        looks(0, rest, "let go");
+        looks(37, over, "under the pointer that let go of another one");
+
+        desk.control(&Command::Touch(Touch::Down { finger: 1, x: CLOSE.0, y: CLOSE.1 }));
+        looks(0, held, "under a finger");
+        desk.control(&Command::Touch(Touch::Move { finger: 1, x: 20., y: 20. }));
+        looks(0, rest, "under a finger that went on");
+        desk.control(&Command::Touch(Touch::Up { finger: 1 }));
+        looks(0, rest, "without the finger");
+        app.sync();
+        assert_eq!(app.last(&window.toplevel, "Close"), None);
+    }
+}
+
 #[test]
 fn a_window_of_one_size_is_not_maximised_by_its_bar() {
     let desk = Desk::start(&["640x480"]);
@@ -375,17 +425,33 @@ fn a_window_has_its_bar_where_its_picture_is_shown() {
         stage.desk.advance(ms(16));
         written(&stage.desk.capture(1), (600, 214, 80, 18))
     });
+    // On a slow machine many seconds of the desk pass until the shell rests, and the window of an app that does not answer
+    // so long goes dark.
+    let app = RefCell::new(app);
+    let rest = |so: fn(&Report) -> bool| {
+        stage.rest(|report| {
+            app.borrow_mut().sync();
+            so(report)
+        });
+    };
+    let settle = || {
+        (0..12).for_each(|_| {
+            stage.desk.advance(ms(100));
+            app.borrow_mut().sync();
+        });
+        rest(|_| true);
+    };
     stage.desk.advance(ms(500));
     stage.desk.control(&Command::Key { code: ALT, pressed: true });
     stage.press(TAB);
-    let is_open = |report: &Report| report.surfaces.iter().any(|surface| surface.name == "switcher" && surface.open);
-    stage.rest(is_open);
-    stage.settle();
+    rest(|report| report.surfaces.iter().any(|surface| surface.name == "switcher" && surface.open));
+    settle();
     golden!("frames", "bar-switcher", stage.desk.capture(1).part((440, 200, 400, 300)));
     stage.press(ESCAPE);
     stage.desk.control(&Command::Key { code: ALT, pressed: false });
-    stage.settle();
-    stage.overview(1);
+    settle();
+    stage.desk.control(&Command::Overview { view: 1 });
+    rest(|_| true);
     let picture = stage.desk.capture(1);
     let [left, top, width, _] = stage.previews()[1].map(|side| side as u32);
     // That is the part of the app, and the bar is above it.

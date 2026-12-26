@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use dwerg_anim::{Curve, Style, Time};
 use dwerg_layout::{Point, Rect, View, WindowId};
-use dwerg_scene::{Color, Content, ContentId, Node, NodeId, Value};
+use dwerg_scene::{Color, Content, ContentId, Frame, Node, NodeId, Value};
 use dwerg_settings::{Button, Side, TitleBar};
 
 use self::draw::{Face, Sign};
@@ -58,12 +58,30 @@ type Picture = (ContentId, (f64, f64));
 pub(super) struct Hands {
     /// The button under the pointer.
     over: Option<(WindowId, Button)>,
-    /// The button that is held, by what, and where that is now.
-    down: Option<(WindowId, Button, Hand, Point)>,
+    down: Option<Held>,
     /// The last press on a bar.
     clicked: Option<(WindowId, Time, Point)>,
     /// Of the last pictures that were asked for.
     number: u64,
+}
+
+/// A button of a title bar that is held.
+struct Held {
+    button: (WindowId, Button),
+    hand: Hand,
+    /// Where the hand is now, and whether that is on the button.
+    at: Point,
+    on: bool,
+}
+
+impl Hands {
+    /// The button that a hand is on, and whether that holds it. While one is held no other one shows the pointer.
+    fn on(&self) -> Option<((WindowId, Button), bool)> {
+        match &self.down {
+            Some(held) => held.on.then_some((held.button, true)),
+            None => self.over.map(|button| (button, false)),
+        }
+    }
 }
 
 /// The middle of each button, from the left edge of a bar of this width.
@@ -129,7 +147,7 @@ impl State {
             }
         }
         let Some(bar) = self.framing.windows.get(&id).and_then(|framed| framed.bar.as_ref()) else { return };
-        let (over, line) = (self.framing.hands.over, line(&look));
+        let line = line(&look);
         let [circle, ..] = TitleBar::BUTTON;
         let middle = look.height / 2.;
         if let Some(node) = self.scene.node_mut(bar.node) {
@@ -145,10 +163,10 @@ impl State {
         }
         for ((button, at), (_, round, icon)) in middles(&look, &buttons, width).into_iter().zip(&bar.buttons) {
             let square = |side: f64| Rect::new(at - side / 2., middle - side / 2., side, side);
-            let opacity = self.round_opacity(over == Some((id, button)));
+            let opacity = self.round_opacity((id, button));
             if let Some(node) = self.scene.node_mut(*round) {
                 node.rect = square(circle).into();
-                node.content = Content::Color(color(rgb(&look.ink), look.button_opacity[1]).into());
+                node.content = Content::Color(color(rgb(&look.ink), look.button_opacity[2]).into());
                 // One that is on its way goes on.
                 if node.opacity.at_rest() != opacity {
                     node.opacity = opacity.into();
@@ -199,8 +217,14 @@ impl State {
     pub(crate) fn leave_bar(&mut self, id: WindowId) -> Vec<ContentId> {
         let bar = self.framing.windows.get_mut(&id).and_then(|framed| framed.bar.take());
         self.framing.hands.over.take_if(|(window, _)| *window == id);
-        self.framing.hands.down.take_if(|(window, ..)| *window == id);
+        self.framing.hands.down.take_if(|held| held.button.0 == id);
         bar.map(|bar| bar.pictures).unwrap_or_default()
+    }
+
+    /// The title bar of a window as it is seen, in a picture of this size with its corner at zero.
+    pub(crate) fn bar_frame(&self, id: WindowId, frame: Frame) -> Option<Frame> {
+        let bar = self.framing.windows.get(&id)?.bar.as_ref()?;
+        Some(self.scene.sample_into(frame, &[bar.node]))
     }
 
     /// The title bar as another picture of its window shows it: each piece with its place in the window, from the back.
@@ -285,7 +309,8 @@ impl State {
         let (id, bar) = bars.find(|(_, bar)| bar.node == node)?;
         let root = self.xdg.surface(id).filter(|root| self.desktop.layout().is_shown(id) && self.modal_lets(root))?;
         if self.desktop.view() != View::Desktop {
-            return Some(Below::Surface(root.clone(), at));
+            let own = self.window_geometry(id)?;
+            return Some(Below::Surface(root.clone(), Point::new(own.x + at.x, own.y + at.y)));
         }
         let near = TitleBar::BUTTON[1] / 2.;
         let on = bar.buttons.iter().find(|(_, round, _)| {
@@ -297,13 +322,25 @@ impl State {
 
     /// The pointer is on a button of a title bar, or on none any more.
     pub(crate) fn over_button(&mut self, on: Option<(WindowId, Button)>) {
-        let before = std::mem::replace(&mut self.framing.hands.over, on);
-        if before == on {
+        self.change_hands(|hands| {
+            hands.over = on;
+            if let Some(held) = hands.down.as_mut().filter(|held| matches!(held.hand, Hand::Button(_))) {
+                held.on = on == Some(held.button);
+            }
+        });
+    }
+
+    /// Changes what the hands do, and has the buttons look like that.
+    fn change_hands(&mut self, change: impl FnOnce(&mut Hands)) {
+        let before = self.framing.hands.on();
+        change(&mut self.framing.hands);
+        let after = self.framing.hands.on();
+        if before == after {
             return;
         }
         let now = self.moment();
-        for (id, button) in before.into_iter().chain(on) {
-            let to = self.round_opacity(on == Some((id, button)));
+        for ((id, button), _) in before.into_iter().chain(after) {
+            let to = self.round_opacity((id, button));
             let bar = self.framing.windows.get(&id).and_then(|framed| framed.bar.as_ref());
             let round =
                 bar.and_then(|bar| bar.buttons.iter().find(|(of, ..)| *of == button)).map(|(_, round, _)| *round);
@@ -316,10 +353,11 @@ impl State {
         self.redraw_all();
     }
 
-    /// How much shows of the circle behind a button, whose colour is the one under the pointer.
-    fn round_opacity(&self, over: bool) -> f64 {
-        let [rest, hover] = self.settings.title_bar().button_opacity;
-        if over { 1. } else { f64::from(rest / hover) }
+    /// How much shows of the circle behind a button, whose colour is that of one that is held.
+    fn round_opacity(&self, button: (WindowId, Button)) -> f64 {
+        let [rest, over, held] = self.settings.title_bar().button_opacity;
+        let on = self.framing.hands.on().filter(|(on, _)| *on == button);
+        f64::from(on.map_or(rest, |(_, holds)| if holds { held } else { over }) / held)
     }
 
     /// A button or a finger went down on a title bar.
@@ -332,8 +370,7 @@ impl State {
             _ => return,
         };
         if let Some(button) = on {
-            self.framing.hands.down = Some((id, button, hand, at));
-            return;
+            return self.change_hands(|hands| hands.down = Some(Held { button: (id, button), hand, at, on: true }));
         }
         let (now, within) = (self.now(), Duration::from_millis(self.settings.mouse.double_click.into()));
         let again = |(before, then, there): (WindowId, Time, Point)| {
@@ -346,26 +383,39 @@ impl State {
         self.take_window(id, None, holder, at);
     }
 
-    /// The hand that went down on a button is somewhere else.
-    pub(crate) fn bar_moved(&mut self, hand: Hand, to: Point) {
-        if let Some((.., at)) = self.framing.hands.down.as_mut().filter(|(_, _, held, _)| *held == hand) {
-            *at = to;
+    /// The button of a title bar at a point.
+    fn button_at(&self, at: Point) -> Option<(WindowId, Button)> {
+        match self.found_at(at)? {
+            Below::Bar(id, button) => Some((id, button?)),
+            _ => None,
         }
+    }
+
+    /// The finger that went down on a button is somewhere else.
+    pub(crate) fn bar_moved(&mut self, hand: Hand, to: Point) {
+        if self.framing.hands.down.as_ref().is_none_or(|held| held.hand != hand) {
+            return;
+        }
+        let on = self.button_at(to);
+        self.change_hands(|hands| {
+            if let Some(held) = &mut hands.down {
+                (held.at, held.on) = (to, on == Some(held.button));
+            }
+        });
     }
 
     /// That hand is up again. The button does what it is for when the hand is still on it.
     pub(crate) fn bar_released(&mut self, hand: Hand, at: Option<Point>) {
-        let Some((id, button, _, last)) = self.framing.hands.down.take_if(|(_, _, held, _)| *held == hand) else {
-            return;
-        };
-        let at = at.unwrap_or(last);
-        if matches!(self.found_at(at), Some(Below::Bar(window, Some(on))) if (window, on) == (id, button)) {
+        let mut up = None;
+        self.change_hands(|hands| up = hands.down.take_if(|held| held.hand == hand));
+        let Some(Held { button: (id, button), at: last, .. }) = up else { return };
+        if self.button_at(at.unwrap_or(last)) == Some((id, button)) {
             self.use_button(id, button);
         }
     }
 
     pub(crate) fn bar_press_cancelled(&mut self) {
-        self.framing.hands.down = None;
+        self.change_hands(|hands| hands.down = None);
     }
 
     fn use_button(&mut self, id: WindowId, button: Button) {
