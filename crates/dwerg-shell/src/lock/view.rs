@@ -21,6 +21,8 @@ const CLOCK: f32 = 0.14;
 const BELOW: f32 = 0.52;
 /// What the prompt takes with all of its notes. It begins higher where there is less room, so that it never moves for one.
 const PROMPT: f32 = 210.;
+/// What the time takes with its date, and what is kept free below it.
+const TIME: f32 = 192.;
 
 /// The lock on one display.
 pub struct Screen {
@@ -141,7 +143,10 @@ impl Render for Screen {
         let lock = self.lock.read(cx);
         let height = window.viewport_size().height;
         let at = |top| div().absolute().top(top).left_0().w_full().flex().justify_center();
-        let clock = at(height * CLOCK).child(Self::picture_at_rest(lock, &style));
+        let below = (height * BELOW).min(height - style.em(PROMPT));
+        let above = (height * CLOCK).min(below - style.em(TIME)).max(px(0.));
+        let has_room = above + style.em(TIME) <= below;
+        let clock = at(above).child(Self::picture_at_rest(lock, &style));
         if lock.picture.is_some() {
             return div().relative().size_full().text_color(white()).child(clock).into_any_element();
         }
@@ -168,8 +173,9 @@ impl Render for Screen {
             .relative()
             .text_color(white())
             .child(layout.child(lock.layout.clone()))
-            .child(clock)
-            .child(at((height * BELOW).min(height - style.em(PROMPT))).child(inside))
+            // The password goes before the time where there is no room for both.
+            .children((has_room || !lock.prompt).then_some(clock))
+            .child(at(if lock.prompt { below } else { below.max(above + style.em(TIME)) }).child(inside))
             .into_any_element()
     }
 }
