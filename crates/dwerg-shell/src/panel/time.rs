@@ -1,6 +1,6 @@
 //! The clock of all bars.
 
-use dwerg_services::clock::{ClockFormat, Ticks, locale};
+use dwerg_services::clock::{ClockFormat, Moment, Ticks, locale};
 use dwerg_settings::{Clock as Wanted, Hours};
 use dwerg_ui::gpui::{App, AppContext, Context, Entity, SharedString, Task};
 
@@ -10,6 +10,8 @@ pub struct Clock {
     pub text: SharedString,
     /// For a screen reader.
     pub spoken: SharedString,
+    /// The time that it is for ever, for one that stands still.
+    stands: Option<Moment>,
     /// Keeps it going. One that stands still has none.
     goes: Option<Task<()>>,
 }
@@ -26,7 +28,17 @@ impl Clock {
 
     /// A clock that shows this text for ever.
     pub fn still(text: SharedString) -> Self {
-        Self { spoken: text.clone(), text, goes: None }
+        Self { spoken: text.clone(), text, stands: None, goes: None }
+    }
+
+    /// The same with the time that everything else goes by.
+    pub fn still_at(text: SharedString, time: Moment) -> Self {
+        Self { stands: Some(time), ..Self::still(text) }
+    }
+
+    /// The time that it is.
+    pub(crate) fn now(&self) -> Moment {
+        self.stands.unwrap_or_else(dwerg_services::clock::now)
     }
 
     /// Shows the time in another way, unless it stands still.

@@ -61,6 +61,8 @@ pub struct Window {
     pub urgent: bool,
     /// Whether it is as large as its output has room for.
     pub maximized: bool,
+    /// Whether it covers its display.
+    pub fullscreen: bool,
     /// Whether it stays over other windows.
     pub above: bool,
     /// Whether it is on every workspace of its output.
@@ -69,6 +71,8 @@ pub struct Window {
     pub hanging: bool,
     /// Whether it is a dialog that is one with its parent.
     pub attached: bool,
+    /// Whether it is taken for a game.
+    pub game: bool,
 }
 
 /// A keyboard layout.
@@ -288,10 +292,12 @@ impl Desktop {
                     minimized: is(WindowState::Minimized),
                     urgent: is(WindowState::Urgent),
                     maximized: is(WindowState::Maximized),
+                    fullscreen: is(WindowState::Fullscreen),
                     above: is(WindowState::Above),
                     sticky: is(WindowState::Sticky),
                     hanging: is(WindowState::Hanging),
                     attached: is(WindowState::Attached),
+                    game: is(WindowState::Game),
                 };
                 if self.windows.insert(window, known).is_none() {
                     // The model comes in the order of the focus. Later, one that opens without it was never used.
@@ -402,9 +408,23 @@ impl Desktop {
         (of().count(), of().find(|workspace| workspace.active).map_or(0, |workspace| workspace.index as usize))
     }
 
+    /// Whether a window covers the whole display.
+    pub fn is_covered(&self, display: DisplayId, cx: &App) -> bool {
+        let Some((output, _)) = self.output(display, cx) else { return false };
+        self.windows
+            .values()
+            .filter(|window| window.fullscreen && !window.minimized)
+            .any(|window| self.workspaces.get(&window.workspace).is_some_and(|on| on.output == output && on.active))
+    }
+
     /// The windows from the one used last to the one used longest ago.
     pub fn recent(&self) -> impl Iterator<Item = (u32, &Window)> {
         self.recent.iter().rev().filter_map(|id| Some((*id, self.windows.get(id)?)))
+    }
+
+    /// The game that is played: it covers a display and has the keyboard.
+    pub fn game(&self) -> Option<u32> {
+        self.focus.filter(|focus| self.windows.get(focus).is_some_and(|window| window.game && window.fullscreen))
     }
 
     /// The keyboard layout in use.

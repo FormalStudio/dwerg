@@ -119,6 +119,7 @@ What is held back, and what comes through, is settled ([Games](../ARCHITECTURE.m
 
 * **Afterwards means:** the game has ended, or has not been in front for 10 s. A short look at another window does not count.
 * **One banner for all:** "4 notifications while you played", with the names of the apps. A press opens the message list. If it was one, it comes as itself. None is played again one after another.
+* **The user who looks at the message list meanwhile has seen them,** and there is no banner for those.
 * What was withdrawn or answered elsewhere meanwhile is not counted.
 * The panel shows how many wait. A press on that opens the message list over the game.
 * Sounds are held back with their banners.

@@ -10,6 +10,12 @@ use crate::style::{Style, Type};
 
 /// How much of the ink is behind a button whose surface is open.
 pub const OPEN: f32 = 0.28;
+/// The room at each side of the time, and what more there is of it with a dot.
+const ROOM: f32 = 22.;
+const MORE: f32 = 18.;
+/// The dot, and how far it is from the end of the time.
+const DOT: f32 = 8.;
+const DOT_AT: f32 = 19.;
 /// What is left free around a button's pill, which the button still takes a click on.
 const MARGIN: Pixels = px(3.);
 
@@ -63,9 +69,17 @@ impl Style {
         element.flex().flex_none().items_center().h(self.bar_height()).px(MARGIN).cursor_default().child(pill)
     }
 
-    /// The time in a button of the bar. The room at its sides is GNOME's for a dot that says that there is news.
-    pub fn bar_clock(&self, text: impl IntoElement) -> Div {
-        self.bar_text(text).px(self.em(22.))
+    /// The time in a button of the bar, with a dot of the colour `news` after it when there is some. The other side has as
+    /// much room then, so that the time stays where it is.
+    pub fn bar_clock(&self, text: impl IntoElement, news: Option<Hsla>) -> Div {
+        let side = self.em(DOT);
+        let room = if news.is_some() { ROOM + MORE } else { ROOM };
+        let dot = news.map(|ink| {
+            let dot = div().absolute().top_1_2().mt(side / -2.).size(side).rounded_full().bg(ink);
+            let beside = self.em(room - DOT_AT - DOT);
+            if self.is_rtl() { dot.left(beside) } else { dot.right(beside) }
+        });
+        self.bar_text(text).relative().px(self.em(room)).children(dot)
     }
 
     /// Text in a button of the bar, its digits all as wide.

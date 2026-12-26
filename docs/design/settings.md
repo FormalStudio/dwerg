@@ -324,7 +324,7 @@ screen sharing are shown while they are in use, whatever the lists say. Around a
 | `notifications.do-not-disturb` | switch | false | s | S | |
 | `notifications.lock-screen` | `"all"`, `"names"`, `"none"` | `"names"` | s | S | never |
 | `notifications.wake-screen` | switch | true | s | I | never |
-| `apps."<id>".notifications` | on, sound, banner, lock screen | GNOME's | s | S | read |
+| `apps."<id>".notifications` | `"always"`, `"banner"`, `"list"`, `"off"` | `"banner"` | s | S | read |
 | `live.lock-screen` | `"all"`, `"names"`, `"none"`: what is under way, on the lock | `"names"` | s | O | never |
 | `apps."<id>".live` | switch: [live activities](activities.md) of this app | true | s, also in the activity's menu | O | read |
 | `sound.volume-step`, `sound.maximum` | 1 to 20%, 100 or 150% | 6, 100 | a, s | G S | |
@@ -336,6 +336,15 @@ screen sharing are shown while they are in use, whatever the lists say. Around a
 | `private.mirrored` | switch: a mirrored display gets the shared picture | true | s, on Privacy and Displays | O | never |
 | `apps."<id>".private` | `"auto"`: password managers and apps that say so, switch | `"auto"` | s, also in the window menu | O | never |
 | `clipboard.history` | 0 to 500 entries | 50 **new** | s | X I O | never |
+
+**`apps."<id>".notifications` is one choice** and not GNOME's five switches: `"banner"` shows them as GNOME does, `"list"` puts them in the message list only, `"off"` ends them unseen,
+and `"always"` gives the app its banner over a game and with Do Not Disturb. Critical notifications have that by themselves, and calls have it over a game.
+
+**When an app leaves the bus,** GNOME takes back all that it sent if it knows the app, also what the user has not read ([measured](../research/gnome/panel.md#notification-banner)). Dwerg takes back only
+those that can be pressed, since nobody would hear of it. The rest stays in the message list: "the backup is done" is as true after the program has ended. One that asked not to be kept goes with its banner.
+
+**A banner stays while the pointer is on it.** Once the pointer has left, it goes when its time is over, and 200 ms after at the earliest. GNOME also counts 20 px beside the banner as part of it.
+Dwerg does not: a pointer that passes near is no reason to stay. A critical one stays until it is closed.
 
 **The volume keys** do what GNOME's do. A step up from muted only lets the sound be heard again, the last step down mutes, and what was silent and
 muted comes back at 25%. With Shift a step is 2%. `sound.maximum` is for the keys: what something else made louder stays, and the keys only go down

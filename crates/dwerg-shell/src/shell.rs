@@ -5,12 +5,14 @@ use dwerg_ui::gpui::{App, AppContext, Context, DisplayId, Entity};
 
 use crate::{
     apps::Apps,
+    calendar::{self, Calendar},
     dash::{self, Dash, Typed},
     desktop_menu::DesktopMenu,
     hanging::Hanging,
     layouts::{self, Layouts, Saves},
     look::Look,
     model::{Action, Desktop, MenuOf, MenuOfDesktop, SaveLayout, Wanted},
+    notifications::{self, Banner},
     osd::{self, Key, On, Osd},
     panel::{self, Items, Panel, Shown},
     previews::{self, Previews},
@@ -31,6 +33,8 @@ pub struct Shell {
     /// Of the primary display.
     dash: Option<Entity<Dash>>,
     search: Option<Entity<Search>>,
+    banner: Option<Entity<Banner>>,
+    calendar: Option<Entity<Calendar>>,
     layouts: Option<Entity<Layouts>>,
     window_menu: Entity<WindowMenu>,
     desktop_menu: Entity<DesktopMenu>,
@@ -50,6 +54,10 @@ impl Shell {
         cx.subscribe(&desktop, move |_, layout: &SaveLayout, cx| saves.update(cx, |saves, cx| saves.save(layout, cx)))
             .detach();
         let apps = Apps::start(&settings.dock, file, desktop.clone(), cx);
+        shown.notices.update(cx, |notices, cx| {
+            notices.know(apps.clone(), cx);
+            notices.set(&settings, cx);
+        });
         let hanging = cx.new(|cx| Hanging::new(desktop.clone(), apps.clone(), cx));
         let shell = cx.new(|cx| Self {
             settings,
@@ -59,6 +67,8 @@ impl Shell {
             previews: HashMap::new(),
             dash: None,
             search: None,
+            banner: None,
+            calendar: None,
             layouts: None,
             window_menu: cx.new(WindowMenu::new),
             desktop_menu: cx.new(DesktopMenu::new),
@@ -111,7 +121,12 @@ impl Shell {
         let is_other = Look::set(settings, cx);
         if before.clock != settings.clock {
             self.shown.clock.update(cx, |clock, cx| clock.set(&settings.clock, cx));
+            let numbers = settings.clock.week_numbers;
+            self.calendar.iter().for_each(|calendar| {
+                calendar.update(cx, |calendar, cx| calendar.set_week_numbers(numbers, cx));
+            });
         }
+        self.shown.notices.update(cx, |notices, cx| notices.set(settings, cx));
         self.apps.update(cx, |apps, cx| apps.set_dock(&settings.dock, cx));
         if is_other || before.bar != settings.bar {
             self.bars.values().for_each(|bar| bar.update(cx, |bar, cx| bar.set_items(Items::new(&settings.bar), cx)));
@@ -126,6 +141,9 @@ impl Shell {
             if let Some(search) = &self.search {
                 search.update(cx, |search, cx| search.measure(cx));
             }
+            if let Some(banner) = &self.banner {
+                banner.update(cx, Banner::measure);
+            }
             if let Some(switcher) = &self.switcher {
                 switcher.update(cx, |switcher, cx| switcher.measure(cx));
             }
@@ -137,6 +155,11 @@ impl Shell {
         match action {
             "focus-bar" => self.focus_bar(cx),
             "focus-dash" => self.focus_dash(cx),
+            "focus-notification" => {
+                if let Some(banner) = &self.banner {
+                    banner.update(cx, Banner::take_keyboard);
+                }
+            }
             _ => {
                 if let Some(key) = Key::of(action) {
                     self.press(key, cx);
@@ -177,7 +200,7 @@ impl Shell {
         }
     }
 
-    /// Has the dash and the search entry on the primary display.
+    /// Has the dash, the search entry and the banner on the primary display.
     fn cover_primary(&mut self, cx: &mut Context<Self>) {
         let Some(primary) = self.shown.desktop.read(cx).primary(cx) else { return };
         if self.dash.as_ref().is_some_and(|dash| dash.read(cx).display() == primary) {
@@ -188,6 +211,13 @@ impl Shell {
         }
         if let Some(search) = self.search.take() {
             search.update(cx, |search, cx| search.remove(cx));
+        }
+        if let Some(banner) = self.banner.take() {
+            banner.update(cx, |banner, cx| banner.remove(cx));
+        }
+        match notifications::open(primary, self.shown.notices.clone(), self.shown.clock.clone(), cx) {
+            Ok(banner) => self.banner = Some(banner),
+            Err(error) => tracing::error!("no banner for notifications: {error:#}"),
         }
         let (desktop, apps) = (self.shown.desktop.clone(), self.apps.clone());
         match dash::open(primary, desktop, apps, self.settings.dock.icon_size, cx) {
@@ -216,6 +246,7 @@ impl Shell {
         self.bars.retain(|display, _| displays.contains(display));
         self.previews.retain(|display, _| displays.contains(display));
         self.osds.retain(|display, _| displays.contains(display));
+        self.shown.notices.update(cx, |notices, _| notices.seats.keep(&displays));
         for display in displays {
             if self.bars.contains_key(&display) {
                 continue;
@@ -240,6 +271,13 @@ impl Shell {
             match question::open(self.shown.desktop.clone(), self.apps.clone(), cx) {
                 Ok(question) => self.question = Some(question),
                 Err(error) => tracing::error!("no dialog for questions: {error:#}"),
+            }
+        }
+        if self.calendar.is_none() {
+            let Shown { notices, clock, desktop, .. } = self.shown.clone();
+            match calendar::open(notices, clock, desktop, self.settings.clock.week_numbers, cx) {
+                Ok(calendar) => self.calendar = Some(calendar),
+                Err(error) => tracing::error!("no calendar: {error:#}"),
             }
         }
         if self.switcher.is_none() {

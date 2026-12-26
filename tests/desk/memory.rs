@@ -7,6 +7,8 @@ use dwerg_comp::{ClockKind, control::Command};
 use dwerg_test::{Desk, DeskOptions, Report, Role, budget, probe, program};
 
 const POPUPS: [&str; 4] = ["quick-settings", "calendar", "emoji", "now-playing"];
+/// The one that is the shell's own already, whose picture has no colour of the example.
+const OWN: &str = "calendar";
 const GREEN: [u8; 4] = [0x2e, 0xc2, 0x7e, 255];
 
 /// The owner's displays, or one that is small.
@@ -86,7 +88,8 @@ fn a_popup_that_is_kept_ready_opens_on_the_next_frame_with_what_is_new() {
         assert!(desk.capture(1) != empty, "{name} can not be seen");
         rest();
         let [x, y, ..] = desk.report().surfaces.iter().find(|s| s.name == name).unwrap().rect.unwrap();
-        assert_eq!(desk.capture(1).at(x as u32 + 6, y as u32 + 100), GREEN, "{name} shows what is old");
+        let shown = desk.capture(1).at(x as u32 + 6, y as u32 + 100);
+        assert!(name == OWN || shown == GREEN, "{name} shows what is old: {shown:?}");
         toggle(&desk, name);
     }
 }

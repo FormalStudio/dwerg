@@ -9,6 +9,7 @@ use dwerg_shell::{
     light::Light,
     lock,
     model::Desktop,
+    notifications::{Notifications, Times},
     panel::{Clock, Shown, Status},
     settings,
     sound::Sound,
@@ -66,14 +67,17 @@ fn main() -> ExitCode {
             return lock::start(&settings.unwrap_or_default(), cx);
         }
         let (settings, changes) = file.as_deref().map(|file| settings::read(file, kept)).unwrap_or_default();
+        let desktop = cx.new(|_| Desktop::default());
+        let notices = cx.new(|cx| Notifications::new(desktop.clone(), Times::default(), cx));
+        Notifications::serve(&notices, None, cx);
         let shown = Shown {
-            desktop: cx.new(|_| Desktop::default()),
+            desktop: desktop.clone(),
             clock: Clock::start(&settings.clock, cx),
             status: cx.new(|_| Status::default()),
             sound: Sound::start(cx),
             light: cx.new(|_| Light::default()),
+            notices,
         };
-        let desktop = shown.desktop.clone();
         let shell = Shell::start(settings, file, shown, cx);
         changes.reach(&shell, cx);
         if let Err(error) = dialogs::auth::start(desktop, Places::default(), cx) {

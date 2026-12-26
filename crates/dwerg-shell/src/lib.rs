@@ -7,6 +7,7 @@
 #![warn(missing_docs)]
 
 pub mod apps;
+mod calendar;
 pub mod dash;
 mod desktop_menu;
 mod dialog;
@@ -22,6 +23,7 @@ pub mod lock;
 pub mod look;
 mod menu;
 pub mod model;
+pub mod notifications;
 pub mod osd;
 pub mod panel;
 mod parts;

@@ -1,0 +1,559 @@
+//! Notifications in the real shell, sent as an app does over a bus of the test's own: the banner, the list beside the
+//! calendar, and what the sender hears.
+
+use std::{
+    collections::HashMap,
+    io::{BufRead, BufReader},
+    process::{Child, Command, Stdio},
+    sync::mpsc::{Receiver, channel},
+    time::{Duration, Instant},
+};
+
+use async_io::block_on;
+use dwerg_comp::control;
+use dwerg_test::{Image, Report, Role, budget, golden};
+use futures_lite::StreamExt;
+use zbus::{Connection, MatchRule, MessageStream, connection::Builder, message::Type, zvariant::Value};
+
+use crate::{stage::*, windows::ms};
+
+const DARK: &str = "appearance.style = \"dark\"";
+const LIGHT: &str = "appearance.style = \"light\"";
+const LONG: Duration = Duration::from_secs(30);
+const NAME: &str = "org.freedesktop.Notifications";
+const DELETE: u32 = 111;
+const PAGE_DOWN: u32 = 109;
+/// The time of the scenes, which is over. So everything has just come.
+const NOW: &str = "STAGE_NOW=2026-12-24T10:10:00Z";
+const APPS: [(&str, &str); 2] = [("Mail", "org.gnome.Geary"), ("Files", "org.gnome.Nautilus")];
+const TEXT: &str = "The harbour photos are ready, and so are the two of the lighthouse at night. Shall we send them \
+     to Lena today, or wait for the last ones from the boat?";
+
+pub type Hints<'a> = HashMap<&'a str, Value<'a>>;
+
+/// The shell with a bus that apps send on.
+struct Desk {
+    stage: Stage,
+    app: Connection,
+    heard: Receiver<(String, u32, String)>,
+    _bus: Bus,
+}
+
+/// A bus with nobody on it.
+pub struct Bus {
+    daemon: Child,
+    pub address: String,
+    _folder: tempfile::TempDir,
+}
+
+impl Bus {
+    pub fn start() -> Self {
+        let folder = tempfile::tempdir().unwrap();
+        let address = format!("unix:path={}", folder.path().join("bus").display());
+        let mut command = Command::new("dbus-daemon");
+        command.args(["--session", "--nofork", "--print-address", "--address", &address]);
+        #[allow(clippy::disallowed_methods, reason = "this process has nothing to protect what it starts from")]
+        let mut daemon = command.stdout(Stdio::piped()).spawn().unwrap();
+        // It listens once it has said where.
+        BufReader::new(daemon.stdout.take().unwrap()).read_line(&mut String::new()).unwrap();
+        Self { daemon, address, _folder: folder }
+    }
+
+    /// An app, once the shell takes notifications.
+    pub fn app(&self) -> Connection {
+        let app = block_on(Builder::address(&*self.address).unwrap().build()).unwrap();
+        let begin = Instant::now();
+        let names = block_on(zbus::fdo::DBusProxy::new(&app)).unwrap();
+        while !block_on(names.name_has_owner(NAME.try_into().unwrap())).unwrap() {
+            assert!(begin.elapsed() < LONG, "the shell takes no notifications");
+            std::thread::sleep(ms(5));
+        }
+        app
+    }
+}
+
+impl Drop for Bus {
+    fn drop(&mut self) {
+        self.daemon.kill().unwrap();
+        self.daemon.wait().unwrap();
+    }
+}
+
+/// Sends one of an app, whose number is returned.
+pub fn send(from: &Connection, app: &str, title: &str, body: &str, actions: &[&str], mut hints: Hints) -> u32 {
+    let id = format!("org.example.{app}");
+    hints.entry("desktop-entry").or_insert_with(|| id.into());
+    let said = (app, 0_u32, "", title, body, actions, hints, -1_i32);
+    let answer = from.call_method(Some(NAME), "/org/freedesktop/Notifications", Some(NAME), "Notify", &said);
+    block_on(answer).unwrap().body().deserialize().unwrap()
+}
+
+fn scene<'a>() -> Scene<'a> {
+    Scene { settings: DARK, apps: &APPS, environment: &[NOW], ..Scene::default() }
+}
+
+impl Desk {
+    fn open(scene: Scene) -> Self {
+        let there = Bus::start();
+        let bus = format!("STAGE_SESSION_BUS={}", there.address);
+        // A slow machine needs longer to look at a banner than one is there for.
+        let environment: Vec<_> =
+            ["STAGE_BANNER=60000", &*bus].into_iter().chain(scene.environment.iter().copied()).collect();
+        let stage = Scene { environment: &environment, ..scene }.open();
+        let app = there.app();
+        let (tells, heard) = channel();
+        let rule = MatchRule::builder().msg_type(Type::Signal).interface(NAME).unwrap().build();
+        let mut signals = block_on(MessageStream::for_match_rule(rule, &app, None)).unwrap();
+        std::thread::spawn(move || {
+            while let Some(Ok(message)) = block_on(signals.next()) {
+                let body = message.body();
+                let (of, what) = body.deserialize::<(u32, String)>().unwrap_or_else(|_| {
+                    let (of, why) = body.deserialize::<(u32, u32)>().unwrap();
+                    (of, why.to_string())
+                });
+                let member = message.header().member().unwrap().to_string();
+                if tells.send((member, of, what)).is_err() {
+                    return;
+                }
+            }
+        });
+        Self { stage, app, heard, _bus: there }
+    }
+
+    fn send(&self, app: &str, title: &str, body: &str, actions: &[&str], hints: Hints) -> u32 {
+        send(&self.app, app, title, body, actions, hints)
+    }
+
+    /// Sends one and waits until its banner has come to rest.
+    fn show(&self, title: &str, body: &str, actions: &[&str], hints: Hints) -> u32 {
+        let number = self.send("Mail", title, body, actions, hints);
+        self.stage.desk.until("the banner opens", |report| banner(report).open);
+        self.stage.settle();
+        number
+    }
+
+    /// What the sender hears next.
+    fn hears(&self) -> (String, u32, String) {
+        self.heard.recv_timeout(LONG).unwrap()
+    }
+
+    /// Three of one app and one of another, whose banners are over.
+    fn fill(&self) {
+        for (title, body) in [("Copied 3 files", "To Harbour"), ("Copied 12 files", "To Lighthouse")] {
+            self.send("Files", title, body, &[], Hints::new());
+        }
+        self.send("Files", "Copied 48 files", "To Regatta", &[], Hints::new());
+        self.send("Mail", "Ana Prieto", TEXT, &["reply", "Reply"], picture());
+        self.stage.rest(|_| true);
+    }
+
+    fn open_list(&self) {
+        self.stage.desk.control(&control::Command::Toggle { name: "calendar".into() });
+        self.stage.desk.until("the calendar opens", |report| list(report).open);
+        self.stage.settle();
+    }
+
+    /// A picture of the popup and what is round it, with room for it to grow.
+    fn list_part(&self, scale: u32) -> Image {
+        self.shown(list, 600, scale)
+    }
+
+    fn banner_part(&self, scale: u32) -> Image {
+        self.shown(banner, 178, scale)
+    }
+
+    fn shown(&self, of: fn(&Report) -> &control::Surface, high: i64, scale: u32) -> Image {
+        let [x, y, width, _] = rect(&self.stage, of);
+        self.stage.desk.capture(1).part(part([x, y, width, high], scale))
+    }
+
+    /// Where the banner is seen in the dark scheme. The desk tells only where one is that has not expanded.
+    fn banner_now(&self) -> Rect {
+        let [x, y, width, _] = rect(&self.stage, banner);
+        let picture = self.stage.desk.capture(1);
+        let high = (y..500).take_while(|y| picture.at(x as u32 + 5, *y as u32 + 16)[0] > 60).count() as i64;
+        // The corners are round there.
+        [x, y, width, 16 + high + 4]
+    }
+}
+
+/// Hints with a picture of a person.
+fn picture<'a>() -> Hints<'a> {
+    Hints::from([("image-path", "avatar-default".into())])
+}
+
+fn banner(report: &Report) -> &control::Surface {
+    report.surfaces.iter().find(|surface| surface.role == u32::from(Role::Banner)).expect("a banner")
+}
+
+fn list(report: &Report) -> &control::Surface {
+    report.surfaces.iter().find(|surface| surface.name == "calendar").expect("a calendar")
+}
+
+fn rect(stage: &Stage, of: fn(&Report) -> &control::Surface) -> Rect {
+    of(&stage.desk.report()).rect.unwrap().map(|side| side.round() as i64)
+}
+
+fn part([x, y, width, height]: Rect, scale: u32) -> (u32, u32, u32, u32) {
+    let round = 12;
+    let [x, y, width, height] = [x - round, y - round, width + 2 * round, height + 2 * round];
+    let [x, y, width, height] = [x.max(0), y.max(0), width, height].map(|side| side as u32 * scale);
+    (x, y, width, height)
+}
+
+/// Looks the same in both schemes and at both scales as far as the display allows.
+fn each_look(mut look: impl FnMut(&str, u32, Scene)) {
+    for (scheme, settings) in [("dark", DARK), ("light", LIGHT)] {
+        for scale in [1, 2] {
+            let output = format!("{}x{}*{scale}", 1920 * scale, 1080 * scale);
+            look(scheme, scale, Scene { outputs: &[&output], settings, ..scene() });
+        }
+    }
+}
+
+#[test]
+fn a_banner_looks_right_in_both_schemes_at_both_scales() {
+    each_look(|scheme, scale, scene| {
+        let desk = Desk::open(scene);
+        desk.show("Ana Prieto", TEXT, &["reply", "Reply", "read", "Mark as Read"], Hints::new());
+        let mut pictures = vec![desk.banner_part(scale)];
+        if scale == 1 {
+            near("the banner", rect(&desk.stage, banner), gnome("banner", ".message.notification-banner")[0]);
+        }
+        desk.stage.point(960., 80.);
+        desk.stage.settle();
+        if (scheme, scale) == ("dark", 1) {
+            near("all of it", desk.banner_now(), gnome("banner-expanded", ".message.notification-banner")[0]);
+        }
+        pictures.push(desk.banner_part(scale));
+        golden!("2F", &format!("banner-{scheme}-{scale}"), Image::row(&pictures));
+    });
+}
+
+#[test]
+fn a_banner_with_a_picture_is_as_high_as_gnomes() {
+    let desk = Desk::open(scene());
+    desk.show("Ana Prieto", "See you there!", &[], picture());
+    near("the banner", rect(&desk.stage, banner), gnome("banner-picture", ".message.notification-banner")[0]);
+    golden!("2F", "banner-picture", desk.banner_part(1));
+}
+
+#[test]
+fn the_list_looks_right_in_both_schemes_at_both_scales() {
+    each_look(|scheme, scale, scene| {
+        let desk = Desk::open(Scene { settings: &format!("{}\n{QUIET}", scene.settings), ..scene });
+        desk.open_list();
+        let popup = gnome("calendar-empty", ".popup-menu-content.datemenu-popover")[0];
+        // GNOME's is higher for the clocks of the world.
+        let [x, _, width, _] = rect(&desk.stage, list);
+        near("the popup", [x, 0, width, 0], [popup[0], 0, popup[2], 0]);
+        let mut pictures = vec![desk.list_part(scale)];
+        desk.fill();
+        desk.stage.settle();
+        pictures.push(desk.list_part(scale));
+        let [_, top, ..] =
+            gnome("calendar-groups", ".message-notification-group").into_iter().max_by_key(|r| r[1]).unwrap();
+        desk.stage.point(700., top as f64 + 60.);
+        desk.stage.click(LEFT);
+        desk.stage.settle();
+        pictures.push(desk.list_part(scale));
+        golden!("2F", &format!("calendar-{scheme}-{scale}"), Image::row(&pictures));
+    });
+}
+
+/// No banners.
+const QUIET: &str = "notifications.do-not-disturb = true";
+
+#[test]
+fn from_the_right_with_week_numbers_and_larger_text_it_looks_right() {
+    let settings = format!("{DARK}\n{QUIET}\nclock.week-numbers = true\nfonts.scale = 1.25");
+    let desk = Desk::open(Scene { settings: &settings, language: "ar_EG.UTF-8", ..scene() });
+    desk.fill();
+    desk.open_list();
+    golden!("2F", "calendar-rtl", desk.list_part(1));
+    let desk = Desk::open(Scene { language: "ar_EG.UTF-8", ..scene() });
+    desk.show("Ana Prieto", TEXT, &["reply", "Reply"], picture());
+    golden!("2F", "banner-rtl", desk.banner_part(1));
+}
+
+/// The seconds that what moves in the shell goes by, once they are held.
+struct Held(tempfile::TempDir);
+
+impl Held {
+    fn new() -> Self {
+        Self(tempfile::tempdir().unwrap())
+    }
+
+    fn variable(&self) -> String {
+        format!("STAGE_TIME={}", self.0.path().join("time").display())
+    }
+
+    fn hold(&self, milliseconds: u32) {
+        // The shell may read it at any moment.
+        let next = self.0.path().join("next");
+        std::fs::write(&next, (90_000. + f64::from(milliseconds) / 1000.).to_string()).unwrap();
+        std::fs::rename(&next, self.0.path().join("time")).unwrap();
+    }
+}
+
+/// A banner comes in, expands under the pointer, folds halfway for one of its replaced text, and goes.
+#[test]
+fn its_motion_is_smooth_and_can_be_turned_round() {
+    let held = Held::new();
+    let desk = Desk::open(Scene { environment: &[NOW, &held.variable()], ..scene() });
+    let stage = &desk.stage;
+    let place = Some((694, 28, 533, 200));
+    held.hold(0);
+    stage.after_a_refresh();
+    desk.send("Mail", "Ana Prieto", TEXT, &["reply", "Reply"], Hints::new());
+    // The desk's time stands still meanwhile, or the film would begin at another moment in every run.
+    let asked = Instant::now();
+    while !banner(&stage.desk.report()).open {
+        assert!(asked.elapsed() < LONG, "the banner never opens");
+        std::thread::sleep(ms(5));
+    }
+    let comes = stage.desk.strip(1, place, &[20, 70, 120, 400]);
+    stage.desk.control(&control::Command::Pointer { x: 960., y: 80. });
+    let opens = stage.desk.strip(1, place, &[20, 60, 120, 300]);
+    golden!("2F", "banner-comes", comes);
+    golden!("2F", "banner-motion", opens);
+}
+
+/// The dot after the time says that there is something new, and a press on the clock shows the list on its display.
+#[test]
+fn the_clock_tells_of_what_is_new_and_opens_the_list() {
+    let outputs = ["1920x1080", "1920x1080"];
+    let desk = Desk::open(Scene { outputs: &outputs, ..scene() });
+    let stage = &desk.stage;
+    let clock = |output| stage.desk.capture(output).part((780, 0, 360, 32));
+    let before = clock(1);
+    desk.show("Ana Prieto", "See you there!", &[], Hints::new());
+    let news = clock(1);
+    // The button of the time in `gnome("notification")` ends at 1036.
+    near("the dot", changed(&before, &news), [1030 - 780, 12, 8, 8]);
+    assert!(clock(2).pixels == news.pixels);
+    stage.point(1920. + 960., 16.);
+    stage.click(LEFT);
+    stage.desk.until("the calendar opens", |report| list(report).open);
+    stage.point(1920. + 300., 700.);
+    stage.settle();
+    let report = stage.desk.report();
+    assert_eq!((list(&report).output, rect(stage, list)[0]), (2, 583));
+    assert!(clock(1).pixels == before.pixels, "all has been seen, and it is open elsewhere");
+    golden!("2F", "clock", Image::row(&[before.clone(), news, clock(2)]));
+    stage.key(ESCAPE);
+    stage.settle();
+    assert!(clock(2).pixels == before.pixels);
+    // By its key it opens where the user works, also when a clock elsewhere was the last to open it.
+    desk.open_list();
+    assert_eq!(list(&stage.desk.report()).output, 1);
+}
+
+/// A stack opens, folds halfway and opens again, and then one of its cards goes.
+#[test]
+fn the_list_moves_and_can_be_turned_round() {
+    let held = Held::new();
+    let settings = format!("{DARK}\n{QUIET}");
+    let desk = Desk::open(Scene { settings: &settings, environment: &[NOW, &held.variable()], ..scene() });
+    desk.fill();
+    desk.open_list();
+    held.hold(0);
+    let [x, y, width, _] = rect(&desk.stage, list).map(|side| side as u32);
+    // The shell draws with every frame for as long as anything moves, so there is no end to wait for.
+    let at = |milliseconds: u32| {
+        held.hold(milliseconds);
+        desk.stage.desk.advance(ms(60));
+        desk.stage.desk.capture(1).part((x - 10, y - 6, width / 2 + 80, 620))
+    };
+    let click = |x: u32, y: u32| {
+        desk.stage.desk.control(&control::Command::Pointer { x: f64::from(x), y: f64::from(y) });
+        desk.stage.desk.advance(ms(60));
+        for pressed in [true, false] {
+            desk.stage.desk.control(&control::Command::Button { code: LEFT, pressed });
+        }
+        // The spring begins at the time that there is.
+        desk.stage.desk.advance(ms(60));
+    };
+    let mut pictures = vec![at(1000)];
+    click(x + 100, y + 190);
+    pictures.extend([1050, 1120].map(&at));
+    // The button of the heading is on its way there too.
+    click(x + 402, y + 153);
+    pictures.extend([1150, 1220].map(&at));
+    pictures.push(at(3000));
+    golden!("2F", "calendar-motion", Image::row(&pictures));
+    click(x + 100, y + 190);
+    at(5000);
+    click(x + 400, y + 199);
+    golden!("2F", "calendar-card-goes", Image::row(&[5040, 5100, 7000].map(&at)));
+}
+
+#[test]
+fn a_click_tells_the_sender_and_lets_its_window_come_up() {
+    let desk = Desk::open(scene());
+    let number = desk.show("Ana Prieto", TEXT, &["default", "Open", "reply", "Reply"], Hints::new());
+    desk.stage.point(960., 80.);
+    desk.stage.settle();
+    // On the one button that there is.
+    let [x, y, width, height] = desk.banner_now();
+    desk.stage.point((x + width / 2) as f64, (y + height - 25) as f64);
+    desk.stage.click(LEFT);
+    let (member, of, token) = desk.hears();
+    assert_eq!((&*member, of), ("ActivationToken", number));
+    assert!(!token.is_empty());
+    assert_eq!(desk.hears(), ("ActionInvoked".into(), number, "reply".into()));
+    assert_eq!(desk.hears(), ("NotificationClosed".into(), number, "2".into()));
+    desk.stage.desk.until("the banner closes", |report| !banner(report).open);
+
+    desk.stage.point(300., 600.);
+    let number = desk.show("Ana Prieto", TEXT, &["default", "Open"], Hints::new());
+    desk.stage.point(960., 80.);
+    desk.stage.click(LEFT);
+    assert_eq!(desk.hears().0, "ActivationToken");
+    assert_eq!(desk.hears(), ("ActionInvoked".into(), number, "default".into()));
+}
+
+/// The token is one that the compositor takes: the app that has it comes to the front.
+#[test]
+fn a_click_on_one_without_an_action_goes_to_its_app() {
+    let desk = Desk::open(Scene { windows: &["Mail", "Notes"], ..scene() });
+    let in_front = |report: &Report| report.windows.last().unwrap().0;
+    let before = in_front(&desk.stage.desk.report());
+    desk.show("Ana Prieto", "See you there!", &[], Hints::new());
+    desk.stage.point(960., 80.);
+    desk.stage.click(LEFT);
+    desk.stage.desk.until("another window is in front", |report| in_front(report) != before);
+}
+
+#[test]
+fn a_banner_goes_after_its_time_and_stays_under_the_pointer() {
+    let desk = Desk::open(Scene { environment: &[NOW, "STAGE_BANNER=1500"], ..scene() });
+    let is_open = || banner(&desk.stage.desk.report()).open;
+    let begin = Instant::now();
+    desk.send("Mail", "One", "It goes by itself", &[], Hints::new());
+    desk.stage.desk.until("the banner opens", |report| banner(report).open);
+    desk.stage.desk.until("it closes", |report| !banner(report).open);
+    assert!(begin.elapsed() >= ms(1500));
+    desk.stage.settle();
+    desk.send("Mail", "Two", "It stays", &[], Hints::new());
+    desk.stage.desk.until("the banner opens", |report| banner(report).open);
+    desk.stage.settle();
+    desk.stage.point(960., 80.);
+    std::thread::sleep(ms(2500));
+    assert!(is_open(), "the pointer is on it");
+    desk.stage.point(300., 600.);
+    desk.stage.desk.until("it closes", |report| !banner(report).open);
+    // One that says something is wrong does not go.
+    desk.stage.settle();
+    desk.send("Mail", "Three", "It is critical", &[], Hints::from([("urgency", 2_u8.into())]));
+    desk.stage.desk.until("the banner opens", |report| banner(report).open);
+    std::thread::sleep(ms(2500));
+    assert!(is_open());
+}
+
+#[test]
+fn what_is_not_to_disturb_is_only_in_the_list() {
+    let settings = format!("{DARK}\n{QUIET}\n[apps.\"org.example.Files\"]\nnotifications = \"off\"");
+    let desk = Desk::open(Scene { settings: &settings, ..scene() });
+    let files = desk.send("Files", "Copied 3 files", "To Harbour", &[], Hints::new());
+    assert_eq!(desk.hears(), ("NotificationClosed".into(), files, "1".into()), "the app is to say nothing");
+    desk.send("Mail", "Ana Prieto", TEXT, &[], Hints::new());
+    desk.stage.settle();
+    assert!(!banner(&desk.stage.desk.report()).open);
+    desk.open_list();
+    let [x, y, ..] = rect(&desk.stage, list);
+    let shown = desk.stage.desk.capture(1);
+    let card = shown.at(x as u32 + 200, y as u32 + 20);
+    assert_ne!(card, shown.at(x as u32 + 200, y as u32 + 200), "there is one card and nothing under it");
+    // A critical one is heard all the same.
+    desk.stage.key(ESCAPE);
+    desk.stage.settle();
+    desk.show("The battery is empty", "", &[], Hints::from([("urgency", 2_u8.into())]));
+}
+
+#[test]
+fn the_list_is_gone_through_with_the_keyboard() {
+    let desk = Desk::open(Scene { settings: &format!("{DARK}\n{QUIET}"), ..scene() });
+    let first = desk.send("Mail", "One", "", &[], Hints::new());
+    let second = desk.send("Mail", "Two", "", &[], Hints::new());
+    desk.open_list();
+    let high = rect(&desk.stage, list)[3];
+    // The front card of the stack, which opens it, then its button, and then the older one.
+    for key in [TAB, ENTER, TAB, TAB, DELETE] {
+        desk.stage.key(key);
+    }
+    assert_eq!(desk.hears(), ("NotificationClosed".into(), first, "2".into()));
+    desk.stage.settle();
+    desk.stage.key(DELETE);
+    assert_eq!(desk.hears(), ("NotificationClosed".into(), second, "2".into()), "the other one has the keyboard");
+    let month = |desk: &Desk| {
+        let [x, y, ..] = rect(&desk.stage, list);
+        desk.stage.desk.capture(1).part((x as u32 + 460, y as u32 + 90, 280, 300))
+    };
+    desk.stage.settle();
+    let now = month(&desk);
+    desk.stage.key(PAGE_DOWN);
+    assert!(month(&desk).pixels != now.pixels, "another month");
+    desk.stage.key(ESCAPE);
+    desk.stage.desk.until("it closes", |report| !list(report).open);
+    desk.stage.settle();
+    desk.open_list();
+    assert!(month(&desk).pixels == now.pixels, "it opens on today");
+    assert_eq!(rect(&desk.stage, list)[3], high);
+}
+
+#[test]
+fn clear_puts_all_of_them_away() {
+    let desk = Desk::open(Scene { settings: &format!("{DARK}\n{QUIET}"), ..scene() });
+    desk.open_list();
+    let empty = desk.list_part(1);
+    desk.fill();
+    desk.stage.settle();
+    let [x, y, _, height] = rect(&desk.stage, list);
+    desk.stage.point((x + 60) as f64, (y + height - 34) as f64);
+    desk.stage.click(LEFT);
+    let mut gone: Vec<_> = (0..4).map(|_| desk.hears()).map(|(member, of, why)| (member, why, of)).collect();
+    gone.sort();
+    assert!(gone.iter().all(|(member, why, _)| (&**member, &**why) == ("NotificationClosed", "2")), "{gone:?}");
+    desk.stage.point(300., 700.);
+    desk.stage.settle();
+    assert!(desk.list_part(1).pixels == empty.pixels, "it is as it was before");
+}
+
+/// What comes over a game waits, and is told as one when the game is no longer there.
+#[test]
+fn a_game_is_not_disturbed() {
+    let game = "apps.\"org.example.Game\".game = true";
+    let desk = Desk::open(Scene {
+        settings: &format!("{DARK}\n{game}"),
+        windows: &["Game"],
+        environment: &[NOW, "STAGE_AWAY=100"],
+        ..scene()
+    });
+    desk.stage.desk.control(&control::Command::Settings { toml: game.into() });
+    desk.stage.windows[0].toplevel.set_fullscreen(None);
+    desk.stage.app.borrow_mut().sync();
+    desk.stage.desk.until("the game has the display", |report| !report.fullscreen.is_empty());
+    desk.stage.settle();
+    desk.fill();
+    std::thread::sleep(ms(300));
+    assert!(!banner(&desk.stage.desk.report()).open);
+    desk.stage.windows[0].toplevel.unset_fullscreen();
+    desk.stage.windows[0].toplevel.set_minimized();
+    desk.stage.app.borrow_mut().sync();
+    desk.stage.desk.until("one banner for all of them", |report| banner(report).open);
+    desk.stage.settle();
+    golden!("2F", "banner-played", desk.banner_part(1));
+}
+
+/// The list opens on the next frames, with what came last.
+#[test]
+fn the_list_opens_at_once() {
+    let desk = Desk::open(Scene { settings: &format!("{DARK}\n{QUIET}"), ..scene() });
+    desk.fill();
+    let before = desk.stage.desk.capture(1);
+    let is_there = |picture: &Image| picture.at(700, 300) != before.at(700, 300);
+    let open = || drop(desk.stage.desk.control(&control::Command::Toggle { name: "calendar".into() }));
+    let frames = desk.stage.desk.latency(1, open, is_there);
+    budget!("2F", "calendar-latency", frames);
+}

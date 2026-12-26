@@ -2,6 +2,7 @@
 
 mod items;
 mod pieces;
+mod seat;
 mod time;
 
 use std::{
@@ -27,6 +28,7 @@ use nd_icons::Icon;
 use pieces::{Is, Pieces};
 
 pub use items::{Item, Items};
+pub(crate) use seat::Seats;
 pub use time::Clock;
 
 use crate::{
@@ -35,6 +37,7 @@ use crate::{
     light::Light,
     look::Look,
     model::{Desktop, Overview, Seen},
+    notifications::{LIST, Notifications},
     parts::{self, Part},
     sound::Sound,
     surface::{Role, Surface, SurfaceOptions, open_surface},
@@ -72,6 +75,8 @@ pub struct Shown {
     pub sound: Entity<Sound>,
     /// The light of the built-in display.
     pub light: Entity<Light>,
+    /// The notifications.
+    pub notices: Entity<Notifications>,
 }
 
 /// The bar of one display.
@@ -81,6 +86,7 @@ pub struct Panel {
     seen: Seen,
     /// Whether the overview is on its way.
     moving: bool,
+    news: News,
     items: Items,
     /// Of each item in each ink.
     fades: Fades<(Item, Ink)>,
@@ -103,6 +109,23 @@ struct Places {
     lit: Rc<Cell<Option<Bounds<Pixels>>>>,
     /// The row of dots in it.
     dots: Rc<Cell<Option<Bounds<Pixels>>>>,
+    /// The clock.
+    clock: Rc<Cell<Option<Bounds<Pixels>>>>,
+}
+
+/// What of the notifications the clock shows.
+#[derive(Clone, Copy, Default, PartialEq)]
+struct News {
+    /// There is one that the user has not seen.
+    has_some: bool,
+    /// The list is open here.
+    is_open: bool,
+}
+
+impl News {
+    fn new(notices: &Notifications, display: DisplayId) -> Self {
+        Self { has_some: notices.has_news(), is_open: notices.seats.open_on() == Some(display) }
+    }
 }
 
 /// Tells where an element's room is.
@@ -162,14 +185,24 @@ impl Panel {
         .detach();
         cx.observe(&shown.clock, |_, _, cx| cx.notify()).detach();
         cx.observe(&shown.status, |_, _, cx| cx.notify()).detach();
+        cx.observe(&shown.notices, |panel, notices, cx| {
+            let news = News::new(notices.read(cx), panel.display);
+            if panel.news != news {
+                panel.news = news;
+                cx.notify();
+            }
+        })
+        .detach();
         let focus = items.all().map(|item| (item, cx.focus_handle().tab_stop(true))).collect();
         let desktop = shown.desktop.read(cx);
         let (seen, moving) = (desktop.seen(display, cx), desktop.moving);
+        let news = News::new(shown.notices.read(cx), display);
         let mut panel = Self {
             shown,
             display,
             seen: Seen::default(),
             moving: false,
+            news,
             items,
             fades: Fades::default(),
             focus,
@@ -274,14 +307,17 @@ impl Panel {
     }
 
     /// Does what a click on the item does.
-    fn press(&self, item: Item, cx: &App) {
+    fn press(&self, item: Item, cx: &mut App) {
+        if item == Item::Clock {
+            self.shown.notices.update(cx, |notices, _| notices.seats.press(self.display));
+        }
         let desktop = self.shown.desktop.read(cx);
         match item {
             Item::Workspaces => desktop.show(match desktop.overview {
                 Overview::Closed => Overview::Windows,
                 _ => Overview::Closed,
             }),
-            Item::Clock => desktop.toggle("calendar"),
+            Item::Clock => desktop.toggle(LIST),
             Item::Input => desktop.next_layout(),
             Item::Status => desktop.toggle("quick-settings"),
         }
@@ -329,7 +365,11 @@ impl Panel {
             }
             Item::Clock => {
                 let clock = self.shown.clock.read(cx);
-                (clock.spoken.clone(), style.bar_clock(clock.text.clone()).into_any_element())
+                let has_news = self.news.has_some;
+                let spoken = if has_news { words::with_news(&clock.spoken) } else { clock.spoken.clone() };
+                let text = style.bar_clock(clock.text.clone(), has_news.then_some(ink));
+                let text = if drawn == Ink::Desktop { text.child(place(&self.places.clock)) } else { text };
+                (spoken, text.into_any_element())
             }
             Item::Input => {
                 let layout = self.seen.layout.as_ref()?;
@@ -340,11 +380,12 @@ impl Panel {
                 (words::SYSTEM.into(), style.bar_icons(icons.iter().copied(), ink).into_any_element())
             }
         };
-        let open = item == Item::Workspaces && self.seen.overview != Overview::Closed;
+        let lit = item == Item::Workspaces && self.seen.overview != Overview::Closed;
+        let open = lit || item == Item::Clock && self.news.is_open;
         let [a, b] = [Ink::Desktop, Ink::Overview].map(|ink| held(&self.fades, (item, ink), window));
         let held = Held { hovered: a.hovered || b.hovered, pressed: a.pressed || b.pressed };
         let time = style.time();
-        let to = style.bar_fill_over(ink, open, held);
+        let to = if lit { style.bar_fill_over(ink, true, held) } else { style.bar_fill(ink, open, held) };
         let (fill, moving) =
             self.fades.sample((item, drawn), to, time.unwrap_or(0.), time.map_or(0., |_| FADE), OUT_QUAD);
         if moving {
@@ -407,6 +448,13 @@ impl Panel {
         }
     }
 
+    /// Tells the popups from where they open.
+    fn seat(&self, cx: &mut App) {
+        if let (Some(bar), Some(clock)) = (&self.surface, self.places.clock.get()) {
+            self.shown.notices.update(cx, |notices, cx| notices.sit(self.display, bar, clock, cx));
+        }
+    }
+
     /// Has the compositor draw it in these pieces, from the commit on that this frame ends with.
     fn cut(&mut self, parts: Vec<Part>) {
         if let Some(surface) = self.surface.as_ref().filter(|_| self.parts != parts) {
@@ -439,7 +487,10 @@ impl Render for Panel {
                     move |bounds, (), _, cx| {
                         let size = size(bounds.size.width, style.bar_height());
                         let parts = panel.read(cx).pieces(&style, cx).parts(size);
-                        panel.update(cx, |panel, _| panel.cut(parts));
+                        panel.update(cx, |panel, cx| {
+                            panel.cut(parts);
+                            panel.seat(cx);
+                        });
                     },
                 )
                 .absolute()
