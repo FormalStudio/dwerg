@@ -37,6 +37,7 @@ mod popup;
 mod previews;
 pub mod privacy;
 mod question;
+mod results;
 mod search;
 pub mod settings;
 mod sharing;

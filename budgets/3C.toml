@@ -1,0 +1,8 @@
+[search-memory]
+limit = 100
+slack = 5
+unit = "MB, anonymous, while searching 400 apps"
+
+[search-frames]
+limit = 1
+unit = "refreshes until the first result is drawn after typing"

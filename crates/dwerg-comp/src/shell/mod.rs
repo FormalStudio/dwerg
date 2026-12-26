@@ -452,10 +452,8 @@ impl State {
             self.shell.surfaces[i].node = Some(node);
             self.show_tree(&root, node);
             self.remove_ghosts(i);
-            match role {
-                Role::Panel => self.raise(Role::BarItem, on),
-                Role::Dash | Role::Search | Role::GridPage => self.raise(Role::Labels, on),
-                _ => {}
+            if role == Role::Panel {
+                self.raise(Role::BarItem, on);
             }
         } else {
             self.update_tree(&root);
@@ -475,6 +473,23 @@ impl State {
         if cut {
             self.lay_parts(i);
             self.place_hanging(i);
+        }
+        if matches!(role, Role::Search | Role::GridPage | Role::Labels | Role::Dash) && (cut || first) {
+            let searching = self.shell.surfaces.iter().any(|s| {
+                s.on == on && s.role == Role::Search && s.parts.iter().any(|p| p.kind == dwerg_surface_v1::Kind::Solid)
+            });
+            // The results have a backdrop that reaches the edges of the output.
+            if role == Role::Search
+                && let Some(node) = self.shell.surfaces[i].node.and_then(|id| self.scene.node_mut(id))
+            {
+                node.clip = !searching;
+            }
+            if searching {
+                self.raise(Role::Search, on);
+                self.raise(Role::Dash, on);
+            } else {
+                self.raise(Role::Labels, on);
+            }
         }
         if role == Role::Panel {
             self.reserve_bar(on);
