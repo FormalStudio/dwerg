@@ -14,7 +14,7 @@ use smithay::{
     utils::{Logical, SERIAL_COUNTER, Serial},
 };
 
-use super::Holder;
+use super::{Below, Holder};
 use crate::{
     State,
     desktop::{Hand, Swiped},
@@ -40,7 +40,7 @@ impl State {
             self.seats.swallowed_fingers.insert(finger);
             return;
         }
-        let border = self.border_below(at);
+        let frame = self.frame_below(at);
         let (location, focus) = self.hand_for(at, self.focus_at(at), None);
         let serial = SERIAL_COUNTER.next_serial();
         let on = focus.as_ref().map(|(surface, _)| surface.clone());
@@ -49,8 +49,12 @@ impl State {
         self.note_touch(focus.as_ref().map(|(surface, _)| surface), serial);
         touch.down(self, focus, &event);
         touch.frame(self);
-        if let Some((window, sides)) = border {
-            self.take_window(window, Some(sides), Holder::Finger(slot(finger)), at);
+        match frame {
+            Some(Below::Border(window, sides)) => {
+                self.take_window(window, Some(sides), Holder::Finger(slot(finger)), at);
+            }
+            Some(Below::Bar(window, button)) => self.bar_pressed(window, button, Hand::Finger(finger), at),
+            _ => {}
         }
     }
 
@@ -65,6 +69,7 @@ impl State {
         if self.seats.swallowed_fingers.contains(&finger) {
             return self.overview_dragged(Hand::Finger(finger), to);
         }
+        self.bar_moved(Hand::Finger(finger), to);
         let on = self.seats.fingers.get(&finger).and_then(|down| down.on.clone());
         let (location, _) = self.hand_for(to, None, on.as_ref());
         let event = MotionEvent { slot: slot(finger), location, time: self.input_time() };
@@ -86,6 +91,7 @@ impl State {
         if self.holds_window(Holder::Finger(slot(finger))) {
             self.drop_window();
         }
+        self.bar_released(Hand::Finger(finger), None);
         let event = UpEvent { slot: slot(finger), serial: SERIAL_COUNTER.next_serial(), time: self.input_time() };
         touch.up(self, &event);
         touch.frame(self);
@@ -96,6 +102,7 @@ impl State {
         self.hand_rests();
         self.empty_hands();
         self.seats.swallowed_fingers.clear();
+        self.bar_press_cancelled();
         self.overview_press_cancelled(|hand| matches!(hand, Hand::Finger(_)));
         self.lose_fingers();
     }
@@ -242,6 +249,6 @@ impl TouchGrab<State> for EachItsOwn {
     fn unset(&mut self, _: &mut State) {}
 }
 
-fn slot(finger: u32) -> TouchSlot {
+pub(crate) fn slot(finger: u32) -> TouchSlot {
     Some(finger).into()
 }

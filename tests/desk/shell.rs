@@ -16,11 +16,13 @@ const LEFT: u32 = 0x110;
 const OPENING: Duration = Duration::from_millis(500);
 
 fn start(clock: ClockKind) -> Desk {
-    Desk::with(DeskOptions {
+    let desk = Desk::with(DeskOptions {
         outputs: vec!["640x480@60".into(), "1280x960@60*2+notch=200x64".into()],
         clock,
         shell: vec![program("examples/fixture").into()],
-    })
+    });
+    desk.control(&Command::Settings { toml: "bar.displays = \"all\"".into() });
+    desk
 }
 
 /// Both panels and the popup have a picture, and each panel's is as sharp as its output.

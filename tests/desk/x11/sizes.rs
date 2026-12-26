@@ -8,7 +8,7 @@ use x11rb::{
     protocol::{
         Event,
         randr::ConnectionExt as _,
-        xproto::{ConnectionExt as _, CreateGCAux, ImageFormat},
+        xproto::{ConfigureWindowAux, ConnectionExt as _, CreateGCAux, ImageFormat},
     },
 };
 
@@ -230,6 +230,39 @@ fn a_window_has_a_frame_at_every_scale() {
         let window = app.window("it", (0, 0, 300, 200), BLUE);
         open(&desk, &app, window, "it");
         assert_eq!(is_framed(&desk, app.place(window)), (true, true), "{outputs:?}");
+    }
+}
+
+/// What an app asks for is the size of its own part, and the place of the whole.
+#[test]
+fn a_title_bar_is_as_high_as_on_other_windows() {
+    for (outputs, scale) in [(TWICE, 2.), (QUARTER, 1.25)] {
+        let bar = 46. * scale;
+        let desk = Desk::start(&outputs);
+        let app = x11_app(&desk);
+        let window = app.titled("it", (0, 0, 300, 200), BLUE);
+        app.configure(window, &at(100, 60));
+        open(&desk, &app, window, "it");
+        let is = |x: i16, y: f64, (width, height): (u16, u16)| {
+            desk.advance(ms(500));
+            app.sync();
+            let place = app.place(window);
+            assert_eq!((place.0, place.2, place.3), (x, width, height), "{outputs:?}");
+            assert!((f64::from(place.1) - y - bar).abs() <= 1., "{place:?} for {outputs:?}");
+            assert_eq!(app.property(window, "_NET_FRAME_EXTENTS"), [0, 0, bar.round() as u32, 0]);
+            // There is a line inside its edge.
+            let wanted = [f64::from(x), y + bar, width.into(), height.into()];
+            assert!(near(on(&desk, 1, BLUE), wanted, 2. * scale + 1.), "{:?} for {outputs:?}", on(&desk, 1, BLUE));
+            place
+        };
+        is(100, 60., (300, 200));
+        app.configure(window, &at(120, 80).width(320).height(180));
+        let place = is(120, 80., (320, 180));
+        for width in [330, 340, 351, 320] {
+            app.configure(window, &ConfigureWindowAux::new().width(width));
+            desk.advance(ms(100));
+        }
+        assert_eq!(is(120, 80., (320, 180)), place, "it has moved");
     }
 }
 

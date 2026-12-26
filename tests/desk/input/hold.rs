@@ -566,6 +566,7 @@ fn a_press_while_the_pointer_is_locked_is_for_the_game_and_not_for_what_is_drawn
 #[test]
 fn what_is_carried_over_the_screen_of_a_game_is_not_kept_there() {
     let desk = Desk::start(&["640x480", "640x480"]);
+    desk.control(&Command::Settings { toml: "bar.displays = \"all\"".into() });
     let mut game = app(&desk);
     let mut shell = crate::windows::shell(&desk);
     let dock = shell.part(Role::Panel, "bar", Some(1), (0, 32));

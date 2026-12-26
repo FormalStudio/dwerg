@@ -79,7 +79,7 @@ impl State {
             _ if held.super_ || held.ctrl || held.alt => None,
             ESCAPE => Some(Step::Cancel),
             TAB => Some(Step::Next { back: held.shift }),
-            LEFT | RIGHT => Some(Step::Beside { back: key == LEFT }),
+            LEFT | RIGHT => Some(self.beside(key)),
             SPACE | ENTER | KEYPAD_ENTER => Some(Step::Go),
             _ => None,
         };

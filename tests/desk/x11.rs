@@ -166,6 +166,35 @@ fn a_window_whose_picture_takes_time_is_seen_once_that_is_there() {
     desk.until("it is seen", |_| seen(&desk, GREEN) == Some([650., 500., 120., 80.]));
 }
 
+#[test]
+fn a_window_has_a_title_bar_unless_its_hints_refuse_it() {
+    let desk = Desk::start(&["800x600"]);
+    let app = x11_app(&desk);
+    let window = app.titled("it", (0, 0, 200, 100), BLUE);
+    app.configure(window, &at(100, 60));
+    open(&desk, &app, window, "it");
+    desk.advance(ms(500));
+    let is = |all: Place, own: Place, bar: u32| {
+        let [x, y, width, height] = floats(own);
+        // With a bar there is a line inside its edge.
+        let inside = if bar > 0 { [x + 1., y, width - 2., height - 1.] } else { [x, y, width, height] };
+        desk.until("it is seen", |_| {
+            desk.advance(ms(16));
+            seen(&desk, BLUE) == Some(inside)
+        });
+        assert_eq!((place(&desk, "it"), app.place(window)), (all, own));
+        assert_eq!(app.property(window, "_NET_FRAME_EXTENTS"), [0, 0, bar, 0]);
+    };
+    is((100, 60, 200, 146), (100, 106, 200, 100), 46);
+    // What it asks for is the size of its own part, and the place of the whole.
+    app.configure(window, &at(200, 80).width(300).height(150));
+    is((200, 80, 300, 196), (200, 126, 300, 150), 46);
+    app.decorated(window, false);
+    is((200, 80, 300, 196), (200, 80, 300, 196), 0);
+    app.decorated(window, true);
+    is((200, 80, 300, 196), (200, 126, 300, 150), 46);
+}
+
 /// Types a letter, and says which windows heard of what key.
 fn typed(desk: &Desk, app: &X11App) -> Vec<(u32, u8)> {
     app.events();

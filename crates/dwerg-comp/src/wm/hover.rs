@@ -30,7 +30,7 @@ impl State {
     fn window_under(&self, at: Point) -> Option<Option<WindowId>> {
         Some(match self.found_at(at)? {
             Below::Surface(surface, _) => self.xdg.window(&self.xdg.base(&root_of(&surface))),
-            Below::Border(window, _) => Some(window),
+            Below::Border(window, _) | Below::Bar(window, _) => Some(window),
         })
     }
 

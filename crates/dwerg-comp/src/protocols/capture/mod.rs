@@ -36,7 +36,7 @@ use smithay::{
     },
 };
 
-use crate::{State, access::Access, surface::geometry};
+use crate::{State, access::Access, seat::Below};
 
 /// How many streams there can be. Each has a picture of its own.
 const MOST: usize = 64;
@@ -272,7 +272,7 @@ impl State {
         match of {
             Of::Output(output) => self.outputs.info(output).map(|info| info.size.into()),
             Of::Window(window) => {
-                let part = geometry(self.xdg.surface(window)?)?;
+                let part = self.window_geometry(window)?;
                 let scale = self.outputs.info(self.window_output(window)?)?.scale;
                 Some((pixels(part.width * scale), pixels(part.height * scale)).into())
             }
@@ -593,7 +593,11 @@ impl State {
         let root = self.xdg.surface(window)?;
         let size = self.captured_size(Of::Window(window))?;
         let scale = self.outputs.info(self.window_output(window)?)?.scale;
-        let corner = self.geometry_corner(root)?;
+        let corner = self.captured_corner(window)?;
+        let (size, background) = ((size.w, size.h), Color::default());
+        let alone =
+            Frame { size, scale, background, quads: Vec::new(), groups: Vec::new(), fullscreen: None, ..*frame };
+        let bar = self.bar_frame(window, alone.clone());
         let mut quads = Vec::new();
         let trees = self.surfaces.trees().map(|(tree, _)| tree);
         for tree in trees.filter(|tree| !self.is_cursor(tree) && self.xdg.base(tree) == *root) {
@@ -618,10 +622,19 @@ impl State {
                     paint: Paint::Picture { id: laid.content, source: laid.source },
                 });
             }
+            // Over what the app draws and under its menus.
+            if tree == root {
+                quads.extend(bar.iter().flat_map(|bar| bar.quads.iter().rev().cloned()));
+            }
         }
         quads.reverse();
-        let (size, background) = ((size.w, size.h), Color::default());
-        Some(Frame { size, scale, background, quads, groups: Vec::new(), fullscreen: None, ..frame.clone() })
+        Some(Frame { quads, groups: bar.map(|bar| bar.groups).unwrap_or_default(), ..alone })
+    }
+
+    /// The upper left corner of a window with its title bar, on the desktop at rest.
+    fn captured_corner(&self, window: WindowId) -> Option<Point> {
+        let own = self.geometry_corner(self.xdg.surface(window)?)?;
+        Some(Point::new(own.x, own.y - self.bar_height(window)))
     }
 
     /// Where the pointer is in what is captured, in its pixels, or none while it is somewhere else.
@@ -635,13 +648,18 @@ impl State {
             }
             Of::Window(window) => {
                 let root = self.xdg.surface(window)?;
-                let (surface, point) = self.under(at)?;
+                let corner = self.captured_corner(window)?;
+                let scale = self.outputs.info(self.window_output(window)?)?.scale;
+                let (surface, point) = match self.found_at(at)? {
+                    Below::Bar(id, _) if id == window => return Some(scaled(at.x - corner.x, at.y - corner.y, scale)),
+                    Below::Surface(surface, point) => (surface, point),
+                    _ => return None,
+                };
                 let (tree, point) = self.surfaces.in_root(&surface, point)?;
                 if self.xdg.base(&tree) != *root {
                     return None;
                 }
-                let (origin, corner) = (self.tree_origin(&tree)?, self.geometry_corner(root)?);
-                let scale = self.outputs.info(self.window_output(window)?)?.scale;
+                let origin = self.tree_origin(&tree)?;
                 Some(scaled(origin.x + point.x - corner.x, origin.y + point.y - corner.y, scale))
             }
         }

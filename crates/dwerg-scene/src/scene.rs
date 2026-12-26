@@ -296,6 +296,12 @@ impl Scene {
         Some(frame)
     }
 
+    /// Fills a frame of any size with these nodes, which are where they would be as children of an output's own node.
+    pub fn sample_into(&self, frame: Frame, nodes: &[NodeId]) -> Frame {
+        let whole = Rect::new(0., 0., frame.size.0.into(), frame.size.1.into());
+        self.sample_at(frame, nodes, whole)
+    }
+
     /// Fills a frame with these nodes, at a place in it that nothing of them leaves.
     fn sample_at(&self, mut frame: Frame, nodes: &[NodeId], place: Rect) -> Frame {
         let (time, scale) = (frame.time, frame.scale);

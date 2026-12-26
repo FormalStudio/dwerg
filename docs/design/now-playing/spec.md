@@ -497,7 +497,7 @@ Where a crate of FormalShell differs from the extension, the extension wins. The
 | Moving cover on battery with the power saver on | moves | holds still on its frame. The bars go on. It costs the shell as much processor time as the bars |
 | Still cover | glycin and GdkPixbuf | `media/cover.rs` with `image`, on one of the shell's workers, with the same limits. PNG, JPEG and WebP |
 | Accent | `artwork.js:accentOf` | written new, step for step; test with the generated cover: `#eb663c` |
-| Name and icon of an app | `Shell.AppSystem`, `WindowTracker` | `dwerg-services`' desktop files; window class and process from the compositor |
+| Name and icon of an app | `Shell.AppSystem`, `WindowTracker` | `dwerg-services`' desktop files; window class from the compositor, and the systemd unit of its process |
 | Bring forward | `Main.activateWindow` | the compositor's request to activate a window |
 | Fullscreen, animations, reduced motion | `global.display`, `St.Settings` | the output's state from the compositor, `dwerg-settings` |
 | Settings | GSettings, libadwaita | `dwerg-settings`, a page in the settings app with the same labels |
