@@ -72,6 +72,8 @@ pub struct Found {
     pub pitches: BTreeMap<u32, bool>,
     /// What copies by Vulkan, once it was needed and could be used.
     pub vulkan: Option<ByVulkan>,
+    /// How many buffers of ours were made for it, without those of patterns.
+    pub buffers: u32,
     /// The ways that pictures went.
     pub ways: BTreeMap<Way, Took>,
 }
@@ -81,7 +83,9 @@ pub struct Found {
 pub struct ByVulkan {
     /// They go by a queue that does nothing else.
     pub copies_only: bool,
-    /// What was tried with a pattern.
+    /// How many buffers it has the memory of, clients' and ours.
+    pub buffers: usize,
+    /// What was tried with a pattern. Each was tried once, also when Vulkan has been opened again since.
     pub layouts: Vec<Tried>,
 }
 
@@ -180,7 +184,12 @@ impl Ways {
 
     /// Lets go of what clients have let go of.
     pub(super) fn rest(&mut self) {
-        self.vulkan.values_mut().flatten().for_each(Vulkan::forget_gone);
+        for (device, vulkan) in self.vulkan.iter_mut().filter_map(|(device, it)| Some((device, it.as_mut()?))) {
+            vulkan.forget_gone();
+            let mut all = self.found.lock().unwrap_or_else(PoisonError::into_inner);
+            let of = all.iter_mut().filter(|((from, _), _)| from == device);
+            of.filter_map(|(_, found)| found.vulkan.as_mut()).for_each(|found| found.buffers = vulkan.buffers());
+        }
     }
 
     fn all<T>(&self, look: impl FnOnce(&mut BTreeMap<(DeviceId, DeviceId), Found>) -> T) -> T {
@@ -189,7 +198,7 @@ impl Ways {
 
     fn note(&self, pair: Pair, note: impl FnOnce(&mut Found)) {
         let (from, to) = (pair.0.0, pair.1.0);
-        let new = || Found { from, to, pitches: BTreeMap::new(), vulkan: None, ways: BTreeMap::new() };
+        let new = || Found { from, to, pitches: BTreeMap::new(), vulkan: None, buffers: 0, ways: BTreeMap::new() };
         self.all(|all| note(all.entry(pair).or_insert_with(new)));
     }
 
@@ -313,10 +322,11 @@ impl Ways {
         size: Size<i32, Pixels>,
     ) -> Result<Option<Dmabuf>, Failure> {
         let pair = (take.from, take.to);
-        let fits = |own: &&Dmabuf| own.size().w >= size.w && own.size().h >= size.h;
-        if let Some(own) = self.between.get(&pair).filter(fits) {
+        let had = self.between.get(&pair);
+        if let Some(own) = had.filter(|own| has_room(own, size)) {
             return Ok(Some(own.clone()));
         }
+        let size = grown(size, had);
         for aligned in ALIGNED {
             let own = match self.linear(take.from, (up_to(size.w, aligned), size.h)) {
                 Ok(own) => own,
@@ -328,6 +338,7 @@ impl Ways {
             let pitch = own.strides().next().unwrap_or(0);
             if self.is_right(renderers, worker, take, pitch) {
                 self.between.insert(pair, own.clone());
+                self.note(pair, |found| found.buffers += 1);
                 return Ok(Some(own));
             }
         }
@@ -370,8 +381,8 @@ impl Ways {
         }
         let Some(Some(vulkan)) = self.vulkan.get(&from) else { return Ok(false) };
         let copies_only = vulkan.copies_only;
-        let new = || ByVulkan { copies_only, layouts: Vec::new() };
-        self.note((from, to), |found| _ = found.vulkan.get_or_insert_with(new));
+        let new = || ByVulkan { copies_only, buffers: 0, layouts: Vec::new() };
+        self.note((from, to), |found| found.vulkan.get_or_insert_with(new).copies_only = copies_only);
         Ok(true)
     }
 
@@ -384,22 +395,25 @@ impl Ways {
         size: Size<i32, Pixels>,
     ) -> Result<Option<(Dmabuf, Dmabuf)>, Failure> {
         let (pair, code) = ((take.from, take.to), take.dmabuf.format().code);
-        let fits = |own: &&(Dmabuf, Dmabuf)| own.0.size().w >= size.w && own.0.size().h >= size.h;
-        let had = self.into.get(&pair).filter(fits).cloned();
+        let had = self.into.get(&pair);
+        let larger = grown(size, had.map(|(own, _)| own));
+        let had = had.filter(|(own, _)| has_room(own, size)).cloned();
         for own in std::iter::once(None).chain(ALIGNED.map(Some)) {
             let own = match (own, &had) {
                 (None, Some((own, _))) => own.clone(),
                 (None, None) => continue,
-                (Some(aligned), _) => self.linear(take.to, (up_to(size.w, aligned), size.h))?,
+                (Some(aligned), _) => self.linear(take.to, (up_to(larger.w, aligned), larger.h))?,
             };
             let pitch = own.strides().next().unwrap_or(0);
             if !self.comes_right(renderers, worker, take, pitch) {
                 continue;
             }
+            let is_new = had.as_ref().is_none_or(|had| had.0 != own);
             let both = match &had {
-                Some(both) if both.0 == own && both.1.format().code == code => both.clone(),
+                Some(both) if !is_new && both.1.format().code == code => both.clone(),
                 _ => (own.clone(), seen_as(&own, own.size(), code, pitch)?),
             };
+            self.note(pair, |found| found.buffers += u32::from(is_new));
             self.into.insert(pair, both.clone());
             return Ok(Some(both));
         }
@@ -558,6 +572,16 @@ fn point(x: i32, y: i32) -> [u8; 4] {
 
 fn pattern(size: Size<i32, Pixels>) -> Vec<u8> {
     (0..size.h).flat_map(|y| (0..size.w).flat_map(move |x| point(x, y))).collect()
+}
+
+fn has_room(own: &Dmabuf, size: Size<i32, Pixels>) -> bool {
+    own.size().w >= size.w && own.size().h >= size.h
+}
+
+/// Large enough for this and for what the last buffer was made for. Two windows, one wide and one high, would else have a
+/// new one made for each copy.
+fn grown(size: Size<i32, Pixels>, had: Option<&Dmabuf>) -> Size<i32, Pixels> {
+    had.map_or(size, |had| (size.w.max(had.size().w), size.h.max(had.size().h)).into())
 }
 
 fn up_to(length: i32, aligned: i32) -> i32 {

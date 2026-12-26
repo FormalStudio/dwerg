@@ -151,6 +151,8 @@ pub(super) enum Order {
     Close(DeviceId),
     Read(Job),
     Copy(Copying),
+    /// To let go of what clients have let go of, which it does after each order.
+    Rest,
     /// Textures were let go of, which their context has to do on its own thread.
     Clean,
 }
@@ -663,6 +665,7 @@ fn read_all(worker: &Worker, tell: &Sender<Told>, found: All) {
                 copying.run(&mut renderers, worker, &mut ways);
                 Some(Told { number, short: false })
             }
+            Order::Rest => None,
             Order::Clean => {
                 ways.clean();
                 None

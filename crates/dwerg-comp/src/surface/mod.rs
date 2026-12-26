@@ -42,6 +42,7 @@ use smithay::{
             CompositorClientState, CompositorHandler, CompositorState, SurfaceAttributes, SurfaceData, TraversalAction,
             get_children, get_parent, is_sync_subsurface, send_surface_state, with_states, with_surface_tree_upward,
         },
+        dmabuf::get_dmabuf,
         fractional_scale::{FractionalScaleHandler, FractionalScaleManagerState, with_fractional_scale},
         presentation::PresentationState,
         shell::xdg::SurfaceCachedState,
@@ -808,6 +809,7 @@ impl CompositorHandler for State {
     }
 
     fn destroyed(&mut self, surface: &WlSurface) {
+        self.buffers_go();
         self.forget_unseen(surface);
         self.forget_waits(surface);
         self.forget_turns(surface);
@@ -860,7 +862,11 @@ impl State {
 }
 
 impl BufferHandler for State {
-    fn buffer_destroyed(&mut self, _: &WlBuffer) {}
+    fn buffer_destroyed(&mut self, buffer: &WlBuffer) {
+        if get_dmabuf(buffer).is_ok() {
+            self.buffers_go();
+        }
+    }
 }
 
 impl ShmHandler for State {

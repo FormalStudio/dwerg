@@ -260,8 +260,18 @@ impl Vulkan {
         let Some(semaphore) = self.semaphore else { return Ok(None) };
         let info = vk::SemaphoreGetFdInfoKHR::default().semaphore(semaphore).handle_type(SYNC_FILE);
         // SAFETY: the copy that signals it was handed over. What comes back is ours, and -1 says that it is done already.
-        let file = unsafe { self.gpu.semaphores.get_semaphore_fd(&info)? };
-        Ok((file >= 0).then(|| unsafe { OwnedFd::from_raw_fd(file) }))
+        match unsafe { self.gpu.semaphores.get_semaphore_fd(&info) } {
+            Ok(file) => Ok((file >= 0).then(|| unsafe { OwnedFd::from_raw_fd(file) })),
+            // It stays signalled when nobody takes that away, and may not be signalled again.
+            Err(error) => {
+                tracing::warn!(%error, "copies by Vulkan are waited for here from now on");
+                self.wait()?;
+                self.semaphore = None;
+                // SAFETY: the copy that signalled it is done.
+                unsafe { self.gpu.device.destroy_semaphore(semaphore, None) };
+                Ok(None)
+            }
+        }
     }
 
     /// Until the last copy is done.
@@ -286,6 +296,10 @@ impl Vulkan {
         }
     }
 
+    pub(super) fn buffers(&self) -> usize {
+        self.seen.len()
+    }
+
     /// The piece as large as the queue wants it.
     fn whole_steps(&self, source: Seen, piece: Piece, size: Size<i32, Pixels>) -> Option<Piece> {
         let all = Rectangle::from_size(size);
@@ -306,9 +320,12 @@ impl Vulkan {
             return Ok(*seen);
         }
         let mut seen = Seen::default();
+        // How much memory a picture needs is told without where it begins, so one that begins later goes as bytes, which only
+        // rows one after the other can.
+        let begins = first_plane(dmabuf)?.0 == 0;
         // SAFETY: what is made on the way goes again if a later step fails, and nothing was done with it by then.
         let done = unsafe {
-            if self.gpu.has_modifiers && !is_target {
+            if self.gpu.has_modifiers && !is_target && begins {
                 self.gpu.see_image(dmabuf, &mut seen)
             } else {
                 self.gpu.see_buffer(dmabuf, &mut seen)
@@ -523,8 +540,13 @@ unsafe fn find(vulkan: &ash::Instance, node: Option<(i64, i64)>) -> Result<Optio
     // SAFETY: the caller's.
     unsafe {
         for physical in vulkan.enumerate_physical_devices()? {
+            let properties = vulkan.get_physical_device_properties(physical);
+            // What is asked of it here came with that version, whatever the loader has.
+            if properties.api_version < vk::API_VERSION_1_1 {
+                continue;
+            }
             let is_it = match node {
-                None => vulkan.get_physical_device_properties(physical).device_type == vk::PhysicalDeviceType::CPU,
+                None => properties.device_type == vk::PhysicalDeviceType::CPU,
                 Some(node)
                     if extensions(vulkan, physical)?.iter().any(|it| **it == *ext::physical_device_drm::NAME) =>
                 {
