@@ -100,6 +100,8 @@ struct Asked {
     takes: Arc<Mutex<Duration>>,
     ends: Arc<Mutex<u32>>,
     restarts: Arc<Mutex<u32>>,
+    /// logind thinks about that one until this is false.
+    thinks: Arc<Mutex<bool>>,
     stops: Arc<Mutex<Vec<(String, String)>>>,
 }
 
@@ -155,9 +157,12 @@ impl Manager {
         async_io::Timer::after(takes).await;
     }
 
-    fn reboot(&self, interactive: bool) -> fdo::Result<()> {
+    async fn reboot(&self, interactive: bool) -> fdo::Result<()> {
         assert!(!interactive);
         *self.0.restarts.lock().unwrap() += 1;
+        while *self.0.thinks.lock().unwrap() {
+            async_io::Timer::after(Duration::from_millis(5)).await;
+        }
         Err(fdo::Error::AccessDenied("no".into()))
     }
 
@@ -726,7 +731,7 @@ fn a_shell_that_went_in_a_refused_restart_is_back_once_and_one_that_stayed_is_th
         let _daemon = Daemon::start(dir.path());
         let logind = Logind::start(dir.path());
         let starts = dir.path().join("shells");
-        let script = format!("echo $$ >>'{}'; exec sleep 1000", starts.display());
+        let script = format!("echo $$ >>'{}'; exec sleep 60", starts.display());
         let shell = ["sh", "-c", &script].map(Into::into).into();
         let mut machine = Machine::with_shell(dir, &["640x480"], Some("7"), |bus| bus, shell);
         let shells = || std::fs::read_to_string(&starts).unwrap_or_default().lines().map(str::to_owned).collect();
@@ -735,10 +740,17 @@ fn a_shell_that_went_in_a_refused_restart_is_back_once_and_one_that_stayed_is_th
             first = shells();
             first.len() == 1 && logind.asked.holds_up_sleep()
         });
+        *logind.asked.thinks.lock().unwrap() = true;
         machine.compositor.state().end_session(End::Restart);
+        machine.until("logind has heard", |_| *logind.asked.restarts.lock().unwrap() == 1);
         if goes {
             assert!(Command::new("kill").args(["-9", &first[0]]).status().unwrap().success());
+            let process = Path::new("/proc").join(&first[0]);
+            machine.until("the shell has gone", |_| !process.exists());
+            machine.rests();
+            assert_eq!(shells(), first, "none starts while the session ends");
         }
+        *logind.asked.thinks.lock().unwrap() = false;
         machine.until("the user is back in", |compositor| !compositor.state().is_locked());
         assert_eq!(*logind.asked.restarts.lock().unwrap(), 1);
         let count = 1 + usize::from(goes);
@@ -912,6 +924,19 @@ fn owner(bus: &Connection, name: &str) -> Option<String> {
     async_io::block_on(names.get_name_owner(name.try_into().unwrap())).ok().map(|owner| owner.to_string())
 }
 
+/// The compositor's thread for the bus ends with its process, and in a test when it has something to say to nobody.
+fn ends(machine: Machine, bus: &Connection) {
+    drop(machine);
+    let name = "org.freedesktop.ScreenSaver";
+    let call = bus.call_method(Some(name), "/ScreenSaver", Some(name), "Inhibit", &("a film", "it plays"));
+    async_io::block_on(call).unwrap();
+    let begin = Instant::now();
+    while owner(bus, name).is_some() {
+        assert!(begin.elapsed() < Duration::from_secs(20), "it leaves the bus");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
 fn request(bus: &Connection, name: &str, flags: &[fdo::RequestNameFlags]) -> zbus::Result<fdo::RequestNameReply> {
     async_io::block_on(bus.request_name_with_flags(name, flags.iter().copied().collect()))
 }
@@ -934,12 +959,8 @@ fn only_the_logins_hold_of_the_locks_name_is_replaced_and_only_by_us() {
         assert!(request(&other, Locks::NAME, flags).is_err());
     }
     assert_eq!(owner(&other, Locks::NAME), ours);
-    drop(machine);
-    let begin = Instant::now();
-    while owner(&other, Locks::NAME) != is(&login) {
-        assert!(begin.elapsed() < Duration::from_secs(20), "the login has it again");
-        std::thread::sleep(Duration::from_millis(5));
-    }
+    ends(machine, &other);
+    assert_eq!(owner(&other, Locks::NAME), is(&login));
 }
 
 /// On another terminal of the same user. Its service lets anybody replace it, and may not have been started yet.
@@ -960,8 +981,7 @@ fn gnome_keeps_the_locks_name_while_it_is_there() {
         machine.rests();
         assert_eq!(owner(&gnome, Locks::NAME), before);
         machine.works_alone();
-        drop(machine);
-        std::thread::sleep(Duration::from_millis(300));
+        ends(machine, &gnome);
         assert_eq!(owner(&gnome, Locks::NAME), before);
     }
 }

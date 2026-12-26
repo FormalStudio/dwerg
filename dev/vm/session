@@ -234,18 +234,21 @@ class Machine:
         self.until("GNOME's settings are lent", f"""[ -e {state}/dwerg/gnome-before.toml ] && [ "$({read}/font-name)" = "'Adwaita Sans 14'" ] && [ "$({read}/color-scheme)" = "'prefer-dark'" ]""")
 
     def check_nothing_is_left(self, before):
+        ours = "'dwerg*' 'graphical-session*' 'xdg-desktop-portal*' 'run-*.scope'"
+        units = "systemctl --user list-units --plain --no-legend --state="
+        self.until("its units have ended", f'left=$({units}active,activating,deactivating {ours}) && [ -z "$left" ]')
         after = self.environment()
         assert after == before, f"left behind: {after - before}, gone: {before - after}"
         assert not self.ours(), f"still there: {self.ours()}"
-        units = self.user("systemctl --user list-units --plain --no-legend --state=active,activating,deactivating,failed 'dwerg*' 'graphical-session*' 'xdg-desktop-portal*' 'run-*.scope'")
-        assert not units, units
+        failed = self.user(f"{units}failed {ours} || echo nobody says")
+        assert not failed, failed
         names = [line.split()[:3] for line in self.user("busctl --user list --acquired --no-legend").splitlines()]
         owned = [one for one in names if one[0].startswith(("org.dwerg.", "org.gnome.ScreenSaver", "org.freedesktop.portal.", "org.freedesktop.impl.portal.", "org.a11y."))]
-        assert not owned, owned
+        assert names and not owned, owned
 
         # Without GNOME's shell this one can end before the bus knows it, which then waits for it in the next session too.
-        begun = self.guest.root("""journalctl _UID=1000 -b --no-pager -o cat | awk '/Started Dwerg.s login/ { n = 0 } /Started dbus-.*org.gnome.ScreenSaver@/ { n++ } END { print n + 0 }'""")
-        assert int(begun) == 0, f"org.gnome.ScreenSaver was started {begun.strip()} times"
+        begun = self.guest.root("""journalctl _UID=1000 -b --no-pager -o cat | awk '/Started .*Dwerg.s login/ { seen = 1; n = 0 } /Started dbus-.*org.gnome.ScreenSaver@/ { n++ } END { print seen ? n : "no login" }'""")
+        assert begun.strip() == "0", f"starts of org.gnome.ScreenSaver: {begun}"
 
     def check_gnome_is_answered(self):
         """Nothing that Dwerg's session asked for keeps the next one waiting."""

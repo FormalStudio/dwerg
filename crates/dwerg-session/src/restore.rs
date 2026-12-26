@@ -34,7 +34,9 @@ const LOGIN: &str = "org.dwerg.Login";
 /// GNOME on another terminal of the same user starts its own service, so then the name is not even waited for. The compositor
 /// says so in the log.
 pub async fn keep_screen_saver(bus: &Connection) -> zbus::Result<()> {
-    bus.request_name_with_flags(LOGIN, Default::default()).await?;
+    // Without it a call to the name is left without an answer.
+    bus.object_server();
+    bus.request_name_with_flags(LOGIN, [].into_iter().collect()).await?;
     if DBusProxy::new(bus).await?.name_has_owner("org.gnome.Shell".try_into()?).await? {
         return Ok(());
     }
