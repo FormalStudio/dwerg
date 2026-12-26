@@ -5,7 +5,10 @@
 # screens.sh <name> <test...>; run from a folder with the
 # binaries, and results.txt is written there.
 #   sway-intel, sway-nvidia: wlroots draws both screens on the named GPU
+#   dwerg: Dwerg's own, from dwerg-tty-desk. New windows open on the display furthest to the right, or to the left with
+#     SIDE=left. What it says of the copies between the GPUs is left in <name>.json
 #   anvil: Smithay, each screen on its own GPU. PROBE* in the environment goes to it
+# A test named with* goes on beside the one after it.
 # A test named click* answers clicks (on-screens.sh makes them) and takes twice as long.
 name=$1; shift
 cd "$(dirname "$0")" || exit 1
@@ -30,8 +33,10 @@ while read -r label args; do
   p=$!
   case $label in click*) export CLICKS=$PWD/answers-$label ;; *) unset CLICKS ;; esac
   # shellcheck disable=SC2086
+  case $label in with*) SDL_VIDEODRIVER=wayland timeout 30 ./window $args & beside=$!; continue ;; esac
+  # shellcheck disable=SC2086
   case $label in x11*) SDL_VIDEODRIVER=x11 timeout 30 ./window $args ;; *) SDL_VIDEODRIVER=wayland timeout 30 ./window $args ;; esac
-  wait $p
+  wait $p ${beside-}; beside=
 done < tests
 echo "  done $(date +%T)"
 echo done > finished
@@ -51,6 +56,35 @@ seat * hide_cursor 1000
 exec $here/client.sh
 S
     sway --unsupported-gpu -c "$here/sway.conf" > "$here/$name.log" 2>&1 & ;;
+  dwerg*)
+    export DWERG_GPU=$I,$N
+    "$here/dwerg-tty-desk" "$XDG_RUNTIME_DIR/control" wayland-dwerg > "$here/$name.log" 2>&1 &
+    desk=$!
+    for _ in $(seq 50); do [ -S "$XDG_RUNTIME_DIR/control" ] && break; sleep 0.2; done
+    sleep 3
+    python3 - "$XDG_RUNTIME_DIR/control" "${SIDE:-right}" <<'P'
+import json, socket, sys
+with socket.socket(socket.AF_UNIX) as control:
+    control.connect(sys.argv[1])
+    control.sendall(json.dumps({"pointer": {"x": 1e6 if sys.argv[2] == "right" else 1, "y": 300}}).encode() + b"\n")
+    print("  the pointer is put there:", control.recv(1000).decode().strip())
+P
+    export WAYLAND_DISPLAY=wayland-dwerg
+    ./client.sh
+    kill -USR1 $desk; sleep 1; cp "$XDG_RUNTIME_DIR/dwerg-displays.json" "$here/$name.json"
+    python3 - "$here/$name.json" <<'P'
+import json, sys
+said = json.load(open(sys.argv[1]))
+for pair in said["copies"]:
+    name = lambda card: said["cards"].get(str(card), "closed")
+    print(f"  copies {name(pair['from'])} to {name(pair['to'])}")
+    for way, took in pair["ways"].items():
+        print(f"    {way}: {took['copies']}, {took['milliseconds'] / took['copies']:.2f} ms on average, {took['longest']:.2f} the longest")
+    print("    pitches read right:", *[p for p, right in pair["pitches"].items() if right], "/ wrongly:", *[p for p, right in pair["pitches"].items() if not right])
+for name, display in said["displays"].items():
+    print(f"  {name} {display['mode']}: {display['missed']} of {display['frames']} frames missed")
+P
+    kill $desk ;;
   anvil*)
     export ANVIL_DRM_DEVICE=${ANVIL_DRM_DEVICE:-$(readlink -f /dev/dri/by-path/pci-0000:00:02.0-render)}
     RUST_LOG=${RUST_LOG:-warn} LD_LIBRARY_PATH=$here/${ANVIL:-anvil-777b} PROBE_FAST=1 "$here/${ANVIL:-anvil-777b}/anvil" --tty-udev > "$here/$name.log" 2>&1 &

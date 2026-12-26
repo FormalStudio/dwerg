@@ -23,6 +23,7 @@ use dwerg_services::{
     audio::{AudioState, Command, Defaults, Event, Node, Visual},
     media::{Channels, spectrum::BANDS},
 };
+use dwerg_settings::{Origin, Settings};
 use dwerg_shell::{
     Shell, dialogs,
     light::Light,
@@ -180,8 +181,22 @@ fn main() {
             tray: cx.new(|cx| Tray::new(has_tray, cx)),
             drives: cx.new(|cx| Drives::new(has_drives, cx)),
         };
+        let twice = variable("STAGE_RESIZE_TWICE").map(|_| settings.clone());
         let shell = Shell::start(settings, Some(file), shown, cx);
         changes.reach(&shell, cx);
+        if let Some(original) = twice {
+            let change = shell.clone();
+            cx.subscribe(&desktop, move |_, _: &dwerg_shell::model::Wanted, cx| {
+                // Both measurements have to precede the first configure that answers them.
+                let change_font = [(Origin::User, "fonts.scale = 1.5".into())];
+                let (larger, _) = Settings::from_layers(change_font, &original);
+                change.update(cx, |shell, cx| {
+                    shell.set_settings(larger, cx);
+                    shell.set_settings(original.clone(), cx);
+                });
+            })
+            .detach();
+        }
         if let Some(helper) = std::env::var_os("STAGE_POLKIT_HELPER") {
             let places = Places { bus: std::env::var("STAGE_SYSTEM_BUS").ok(), helper: helper.into() };
             dialogs::auth::start(desktop.clone(), places, cx).expect("a dialog");

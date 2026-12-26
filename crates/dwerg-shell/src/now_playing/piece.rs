@@ -211,8 +211,8 @@ impl Piece {
             Kind::Cover => parts::in_inks(room, &style, cx),
             Kind::Bars => room,
         };
-        if window.viewport_size() != picture {
-            window.resize(picture);
+        if let Some(surface) = &self.surface {
+            surface.fit(window, picture);
         }
         let is_new = (self.seen, self.ground) != (seen, ground);
         (self.seen, self.ground) = (seen, ground);

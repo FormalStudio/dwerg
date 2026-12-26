@@ -1,0 +1,59 @@
+//! What is said of a setting on its page, where that depends on what is set.
+
+use dwerg_settings::{Applies, Record, Waits};
+use toml::Value;
+
+use crate::Model;
+
+/// What a setting is called under a heading that says the rest of its label.
+pub fn short(record: &Record) -> &'static str {
+    match &*record.key {
+        "power.suspend-battery" => "On Battery",
+        "power.suspend-plugged" => "When Plugged In",
+        "switcher.alt-tab" => "Alt+Tab",
+        "switcher.super-tab" => "Super+Tab",
+        _ => record.about.label,
+    }
+}
+
+/// The lines under a label: what is wrong, or else what the label does not say.
+pub fn under(record: &Record, trouble: Option<String>, model: &Model) -> Vec<String> {
+    if let Some(trouble) = trouble {
+        return vec![trouble];
+    }
+    let more = &record.about.more;
+    if let Some(Waits::Partly(_, place)) = more.waits {
+        return vec![format!("Not yet {place}")];
+    }
+    let is = |value: Option<&str>| model.now(&record.key).and_then(Value::as_str) == value;
+    let has_modifier = || model.now("windows.modifier").and_then(Value::as_str) != Some("none");
+    let note = match &*record.key {
+        "power.screensaver" | "switcher.workspace" if model.now(&record.key).is_some() => "",
+        "power.game-idle" if model.now(&record.key).is_none() => {
+            "On OLED displays, games can keep the screen awake for 10 minutes after you stop playing."
+        }
+        "windows.focus" if !is(Some("mouse")) => "",
+        "windows.modifier" | "windows.modifier-resizes" if !has_modifier() => "",
+        _ => more.note,
+    };
+    let is_later = more.applies == Applies::NextLogin && !record.about.label.ends_with("at Login");
+    let later = is_later.then_some("Takes effect the next time you sign in.");
+    [note].into_iter().filter(|note| !note.is_empty()).chain(later).map(ToOwned::to_owned).collect()
+}
+
+/// Whether a page has it now. A search finds it always.
+pub fn is_shown(record: &Record, model: &Model) -> bool {
+    match &*record.key {
+        "tiling.column-width" => model.now("tiling.layout").and_then(Value::as_str) == Some("scrolling"),
+        _ => true,
+    }
+}
+
+/// Whether it does something with what else is set.
+pub fn has_effect(key: &str, model: &Model) -> bool {
+    match key {
+        "power.dim" => model.now("power.screen-off").and_then(Value::as_integer) != Some(0),
+        "windows.modifier-resizes" => model.now("windows.modifier").and_then(Value::as_str) != Some("none"),
+        _ => true,
+    }
+}

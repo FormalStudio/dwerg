@@ -128,7 +128,7 @@ impl Osd {
         let Some(surface) = self.surface.clone() else { return };
         cx.defer(move |cx| {
             let whole = whole(&Look::of(cx).desktop);
-            surface.window().update(cx, |_, window, _| window.resize(whole)).ok();
+            surface.window().update(cx, |_, window, _| surface.fit(window, whole)).ok();
         });
     }
 

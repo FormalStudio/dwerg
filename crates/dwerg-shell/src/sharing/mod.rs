@@ -136,7 +136,7 @@ impl Sharing {
                     window.resize(wanted);
                     return anyhow::Ok(());
                 }
-                dialog::open_as(wanted, &all, window, cx, move |cx| {
+                dialog::open_as(surface, wanted, &all, window, cx, move |surface, cx| {
                     let opens = |sharing: &mut Self, cx: &mut Context<Self>| {
                         if sharing.desktop.read(cx).asks_to_share().is_some_and(|open| open.serial == serial) {
                             sharing.read.begin();

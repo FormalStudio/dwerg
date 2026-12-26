@@ -27,9 +27,13 @@ fn set_region(app: &App, effect: &ExtBackgroundEffectSurfaceV1, parts: &[Part]) 
 
 /// A see-through window of 200 by 100 over the edge between dark and white, which is in its middle.
 fn sidebar(desk: &Desk, app: &mut App, parts: &[Part]) -> (Window, ExtBackgroundEffectSurfaceV1) {
+    sidebar_of(desk, app, (200, 100), parts)
+}
+
+fn sidebar_of(desk: &Desk, app: &mut App, size: (i32, i32), parts: &[Part]) -> (Window, ExtBackgroundEffectSurfaceV1) {
     window_at(desk, app, "behind", (200., 0.), (200, 200), WHITE);
     let effects: ExtBackgroundEffectManagerV1 = app.bind();
-    let window = window_at(desk, app, "app", (100., 50.), (200, 100), SEE_THROUGH);
+    let window = window_at(desk, app, "app", (100., 50.), size, SEE_THROUGH);
     let effect = effects.get_background_effect(&window.surface, &app.handle, ());
     set_region(app, &effect, parts);
     window.surface.commit();
@@ -204,4 +208,70 @@ fn a_region_without_measure_harms_nobody() {
     desk.frame();
     let image = desk.capture(1);
     assert_eq!([10, 40, 80].map(|row| is_blurred(&image, row)), [false, true, false]);
+}
+
+/// How many bytes a GPU has given for what can be made again.
+fn caches(desk: &Desk, gpu: u32) -> u64 {
+    desk.report().memory.iter().find(|(of, _)| *of == gpu).unwrap().1[1]
+}
+
+const HIGH: (i32, i32) = (200, 300);
+const ALL_OF_IT: Part = (0, 0, 200, 300);
+
+#[test]
+fn what_was_blurred_before_goes_when_the_gpu_has_no_memory_for_the_next_one() {
+    let needs = {
+        let desk = Desk::start(&["640x480"]);
+        let mut app = app(&desk);
+        sidebar_of(&desk, &mut app, HIGH, &[ALL_OF_IT]);
+        caches(&desk, 0)
+    };
+    let desk = Desk::start(&["640x480"]);
+    let mut app = app(&desk);
+    let (window, effect) = sidebar(&desk, &mut app, &[(0, 0, 200, 100)]);
+    effect.destroy();
+    window.toplevel.destroy();
+    window.xdg.destroy();
+    window.surface.destroy();
+    app.sync();
+    desk.advance(ms(500));
+    assert!(caches(&desk, 0) > 0, "it is kept for the next one");
+    desk.control(&Command::LimitBlurs(0, needs));
+    sidebar_of(&desk, &mut app, HIGH, &[ALL_OF_IT]);
+    assert!(is_blurred(&desk.capture(1), 50));
+    assert!(caches(&desk, 0) <= needs);
+    assert!(desk.log().contains("a frame was not shown"), "there was memory for both");
+}
+
+#[test]
+fn a_gpu_without_memory_keeps_its_picture_and_the_other_one_goes_on() {
+    let desk = Desk::start(&["640x480", "640x480+gpu=1"]);
+    let mut app = app(&desk);
+    let behind = window_at(&desk, &mut app, "behind", (200., 0.), (200, 200), GREEN);
+    let window = window_at(&desk, &mut app, "app", (100., 50.), HIGH, SEE_THROUGH);
+    app.sync();
+    desk.advance(ms(1000));
+    desk.control(&Command::LimitBlurs(0, 0));
+    desk.control(&Command::Reset);
+    let effects: ExtBackgroundEffectManagerV1 = app.bind();
+    let effect = effects.get_background_effect(&window.surface, &app.handle, ());
+    set_region(&app, &effect, &[ALL_OF_IT]);
+    window.surface.commit();
+    app.paint(&behind.surface, (200, 200), WHITE);
+    behind.surface.commit();
+    window_at(&desk, &mut app, "other", (740., 100.), (100, 100), GREEN);
+    desk.advance(ms(1000));
+    assert!(desk.log().contains("a frame was not shown"));
+    assert_eq!(caches(&desk, 0), 0);
+    // The picture of a headless display is drawn into again and again, so what was shown is in the list alone.
+    let shown = |output| desk.report().frames.iter().filter(|frame| frame.output == output).count();
+    assert_eq!(shown(1), 0, "a frame without its blur was shown");
+    assert!(shown(2) > 0, "the other display waits");
+    assert!(desk.capture(2).bounds(rgba(GREEN)).is_some());
+
+    desk.control(&Command::LimitBlurs(0, u64::MAX));
+    desk.advance(ms(6000));
+    assert!(shown(1) > 0);
+    assert!(is_blurred(&desk.capture(1), 50));
+    assert!(caches(&desk, 0) > 0);
 }

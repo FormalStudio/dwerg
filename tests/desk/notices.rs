@@ -581,6 +581,8 @@ fn a_banner_goes_after_its_time_and_stays_under_the_pointer() {
     let begin = Instant::now();
     desk.send("Mail", "One", "It goes by itself", &[], Hints::new());
     desk.stage.desk.until("the banner opens", |report| banner(report).open);
+    // Its time begins when somebody is there, and a fast machine takes the desk past a second before it opens.
+    desk.stage.point(300., 600.);
     desk.stage.desk.until("it closes", |report| !banner(report).open);
     assert!(begin.elapsed() >= ms(1500));
     desk.stage.settle();
@@ -598,6 +600,22 @@ fn a_banner_goes_after_its_time_and_stays_under_the_pointer() {
     desk.stage.desk.until("the banner opens", |report| banner(report).open);
     std::thread::sleep(ms(2500));
     assert!(is_open());
+}
+
+/// As in GNOME, where one that comes a second after the last input has its time from the next one on.
+#[test]
+fn a_banner_waits_for_somebody_to_be_there() {
+    let desk = Desk::open(Scene { environment: &[NOW, "STAGE_BANNER=1500"], ..scene() });
+    desk.stage.desk.advance(ms(2000));
+    desk.send("Mail", "One", "It is not missed", &[], Hints::new());
+    desk.stage.desk.until("the banner opens", |report| banner(report).open);
+    std::thread::sleep(ms(3000));
+    desk.stage.desk.advance(ms(1000));
+    assert!(banner(&desk.stage.desk.report()).open, "nobody has seen it");
+    let begin = Instant::now();
+    desk.stage.point(300., 600.);
+    desk.stage.desk.until("it closes", |report| !banner(report).open);
+    assert!(begin.elapsed() >= ms(1500));
 }
 
 #[test]
@@ -706,6 +724,8 @@ fn what_comes_behind_the_lock_is_told_after_it() {
         desk.stage.desk.control(&control::Command::Lock(on));
         // Nobody unlocks a session without the keyboard, and a banner waits for somebody.
         desk.stage.press(SHIFT);
+        // A notification takes another way than the lock, and one that is there first has a banner of its own.
+        desk.stage.desk.settle();
     };
     let is_open = || banner(&desk.stage.desk.report()).open;
     let comes = || {
@@ -826,4 +846,23 @@ fn the_list_opens_at_once() {
     let open = || drop(desk.stage.desk.control(&control::Command::Toggle { name: "calendar".into() }));
     let frames = desk.stage.desk.latency(1, open, is_there);
     budget!("2F", "calendar-latency", frames);
+}
+
+#[test]
+fn fractional_banners_open_with_one_or_more_lines() {
+    for output in ["1920x1200*1.25", "1920x1200*1.5", "1920x1200*1.75"] {
+        let desk = Desk::open(Scene { outputs: &[output], ..scene() });
+        let stage = &desk.stage;
+        for body in ["See you there!", TEXT] {
+            desk.send("Mail", "Ana Prieto", body, &[], Hints::new());
+            stage.sized(&[(Role::Banner, "banner")]);
+            let [x, y, width, _] = banner(&stage.desk.report()).rect.unwrap();
+            stage.point(x + width / 2., y + 48.);
+            stage.sized(&[(Role::Banner, "banner")]);
+            stage.desk.control(&control::Command::Toggle { name: "calendar".into() });
+            stage.sized(&[(Role::Popup, "calendar")]);
+            stage.key(ESCAPE);
+            stage.settle();
+        }
+    }
 }

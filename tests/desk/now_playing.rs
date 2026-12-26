@@ -14,7 +14,7 @@ use crate::{
 };
 
 #[path = "../../crates/dwerg-services/tests/players/mod.rs"]
-mod players;
+pub(crate) mod players;
 use players::{
     Bus, Kopuz, PLAYING, Track, change,
     cider::{ASK, Cider},
@@ -1606,4 +1606,31 @@ fn the_item_comes_whenever_the_player_is_heard_of() {
         let is_there = |item: &&&Surface| item.picture.is_some_and(|(width, _)| width > 1);
         desk.until("the item is drawn", |report| items(report).iter().filter(is_there).count() == 3);
     }
+}
+
+#[test]
+fn fractional_song_pictures_keep_their_size() {
+    let band = Band::new();
+    let stage = band.open(Scene { outputs: &["1920x1200*1.5+notch=276x48"], ..Scene::default() });
+    let [x, _, width, _] = row(&stage);
+    stage.point((x + width - 11) as f64, 16.);
+    stage.sized(&[
+        (Role::BarItem, "now-playing"),
+        (Role::BarItem, "now-playing-cover"),
+        (Role::BarItem, "now-playing-spectrum"),
+        (Role::BarItem, "now-playing-hint"),
+    ]);
+    open_panel(&stage);
+    stage.sized(&[(Role::Popup, "now-playing")]);
+}
+
+#[test]
+fn fractional_panel_ends_at_the_last_pixel_of_its_border() {
+    let band = Band::new();
+    let stage = band.open(Scene { outputs: &["1600x1000*1.25"], ..Scene::default() });
+    open_panel(&stage);
+    let [_, _, width, _] = panel(&stage.desk.report()).unwrap().rect.unwrap();
+    // At 1.25 the panel's 366 points snap down to 457 pixels.
+    assert!((width * 1.25 - 457.).abs() < 0.01, "{width}");
+    stage.sized(&[(Role::Popup, "now-playing")]);
 }

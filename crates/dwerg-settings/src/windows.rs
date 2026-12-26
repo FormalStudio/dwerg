@@ -12,17 +12,17 @@ table! {
     pub struct Windows {
         /// The buttons of a title bar, by the name of a set, or a list in the order they are drawn in.
         pub buttons: Either<ButtonSet, Vec<Button>> = Either::This(ButtonSet::Close) => Windows / Shown: "Title Bar Buttons" {
-            words: "minimize maximize close titlebar", gnome: &["org.gnome.desktop.wm.preferences button-layout"],
+            note: "Some apps use their own buttons.", words: "minimize maximize close titlebar", gnome: &["org.gnome.desktop.wm.preferences button-layout"],
             import: Some(|said| Some(layout(said[0]?.as_str()?)?.0)),
         },
         /// The side of the title bar they are on.
-        pub buttons_side: Side = Side::Right => Windows / Shown: "Button Placement" {
-            words: "titlebar left right minimize maximize close",
+        pub buttons_side: Side = Side::Right => Windows / Shown: "Button Position" {
+            words: "titlebar left right minimize maximize close placement",
             gnome: &["org.gnome.desktop.wm.preferences button-layout"],
             import: Some(|said| Some(layout(said[0]?.as_str()?)?.1)),
         },
         /// Whether windows that draw square corners get round ones, and a shadow.
-        pub round_corners: bool = true => Windows / Shown: "Round Corners" { words: "shadow frame border" },
+        pub round_corners: bool = true => Windows / Shown: "Round Window Corners" { note: "Applies to windows with square corners.", words: "shadow frame border" },
         /// How round those are in logical pixels, or as GNOME's own windows.
         pub corner_radius: Either<Gnome, f64> = Either::This(Gnome::Gnome) => Windows / Advanced: "Corner Radius" {
             range: Some((0., 24.)), unit: "px", words: "round shadow frame",
@@ -30,12 +30,12 @@ table! {
         /// Whether a window gets the focus by a click, or as soon as the pointer is on it. With `mouse` it also loses it
         /// on the bare desktop.
         pub focus: Focus = Focus::Click => Windows / Shown: "Window Focus" {
-            words: "follows mouse hover pointer sloppy", gnome: &["org.gnome.desktop.wm.preferences focus-mode"],
+            note: "Moving the pointer onto the desktop clears focus.", words: "follows mouse hover pointer sloppy", gnome: &["org.gnome.desktop.wm.preferences focus-mode"],
         },
         /// Whether a click brings a window to the front, or also the focus that came with the pointer, so many
         /// milliseconds later.
-        pub raise: Either<Raise, u32> = Either::This(Raise::Click) => Windows / Advanced: "Raise Windows" {
-            range: Some((0., 10_000.)), unit: "ms", words: "front hover auto-raise delay",
+        pub raise: Either<Raise, u32> = Either::This(Raise::Click) => Windows / Advanced: "Bring Windows to Front" {
+            range: Some((0., 10_000.)), unit: "ms", words: "front hover auto-raise delay raise",
             gnome: &[
                 "org.gnome.desktop.wm.preferences raise-on-click",
                 "org.gnome.desktop.wm.preferences auto-raise",
@@ -56,12 +56,12 @@ table! {
             words: "placement middle position", gnome: &["org.gnome.mutter center-new-windows"], applies: Applies::NewWindows,
         },
         /// Whether a dialog that has to be answered first stays in the middle of its window, which gets darker.
-        pub attach_dialogs: bool = true => Windows / Advanced: "Attach Modal Dialogs" {
-            words: "parent move", gnome: &["org.gnome.mutter attach-modal-dialogs"],
+        pub attach_dialogs: bool = true => Windows / Advanced: "Keep Dialogs with Their Windows" {
+            words: "parent move attach modal", gnome: &["org.gnome.mutter attach-modal-dialogs"],
         },
         /// The key that is held to move a window from anywhere in it, to resize it or to open its menu.
         pub modifier: Modifier = Modifier::Super => Windows / Shown: "Window Action Key" {
-            words: "drag move resize super alt", gnome: &["org.gnome.desktop.wm.preferences mouse-button-modifier"],
+            note: "Hold this key to drag a window from anywhere inside it.", words: "drag move resize super alt", gnome: &["org.gnome.desktop.wm.preferences mouse-button-modifier"],
             import: Some(|said| match said[0]?.as_str()? {
                 "<Super>" | "<Mod4>" => Some("super".into()),
                 "<Alt>" | "<Mod1>" => Some("alt".into()),
@@ -71,12 +71,12 @@ table! {
         },
         /// Whether the right button resizes a window with that key, and the middle one opens the menu. Else it is the
         /// other way round.
-        pub modifier_resizes: bool = false => Windows / Shown: "Resize with Secondary-Click" {
-            words: "right button middle drag", gnome: &["org.gnome.desktop.wm.preferences resize-with-right-button"],
+        pub modifier_resizes: bool = false => Windows / Shown: "Resize with Right Button" {
+            note: "Hold the window action key while you drag.", words: "right button middle drag secondary click", gnome: &["org.gnome.desktop.wm.preferences resize-with-right-button"],
         },
         /// How the windows of some apps open. Each rule that fits counts, a later one over an earlier one.
         pub rule: Vec<Rule> = Vec::new() => Windows / Shown: "Window Rules" {
-            words: "app title workspace display size maximized fullscreen floating always on top open", applies: Applies::NewWindows,
+            note: "Rules apply when a window opens.", words: "app title workspace display size maximized fullscreen floating always on top open", applies: Applies::NewWindows,
         },
     }
 
@@ -85,7 +85,7 @@ table! {
         /// The id of the app. A `*` in it is any text.
         pub app: Option<String> = None => Windows / Shown: "App",
         /// The title that the window has when it opens, with `*` as in the id.
-        pub title: Option<String> = None => Windows / Shown: "Title",
+        pub title: Option<String> = None => Windows / Shown: "Window Title",
         /// The number of its workspace as for the keys, or the last one where there are fewer. Where the same number can
         /// be on several displays it counts on the one that is named. A dialog goes with its window.
         pub workspace: Option<u32> = None => Windows / Shown: "Workspace" { range: Some((1., 36.)) },
@@ -96,31 +96,31 @@ table! {
         /// How high it is asked to be.
         pub height: Option<u32> = None => Windows / Shown: "Height" { range: SIDE, unit: "px" },
         /// The state it opens in.
-        pub state: Option<RuleState> = None => Windows / Shown: "Opens",
+        pub state: Option<RuleState> = None => Windows / Shown: "Window State" { words: "opens" },
         /// Whether it floats where windows are laid out, or gets a tile.
-        pub floating: Option<bool> = None => Windows / Shown: "Floating",
+        pub floating: Option<bool> = None => Windows / Shown: "Window Placement" { words: "floating" },
         /// Whether it is over other windows.
         pub on_top: Option<bool> = None => Windows / Shown: "Always on Top",
         /// Whether it is on every workspace.
-        pub every_workspace: Option<bool> = None => Windows / Shown: "Always on Visible Workspace",
+        pub every_workspace: Option<bool> = None => Windows / Shown: "Show on All Workspaces" { words: "always visible workspace" },
     }
 
     /// The switcher of apps and windows.
     pub struct Switcher {
         /// What Alt+Tab goes through.
-        pub alt_tab: Through = Through::Apps => Windows / Shown: "Alt+Tab" { words: "switcher applications windows group" },
+        pub alt_tab: Through = Through::Apps => Windows / Shown: "Switch with Alt+Tab" { words: "switcher applications windows group" },
         /// What Super+Tab goes through.
-        pub super_tab: Through = Through::Apps => Windows / Shown: "Super+Tab" {
+        pub super_tab: Through = Through::Apps => Windows / Shown: "Switch with Super+Tab" {
             words: "switcher applications windows group",
         },
         /// The workspaces whose windows are in it, or all of them for apps and the ones in view for windows.
         pub workspace: Option<Reach> = None => Windows / Shown: "Workspaces in the Switcher" {
-            words: "alt tab super current all", gnome: &["org.gnome.shell.app-switcher current-workspace-only"],
+            note: "Apps appear across all workspaces. Windows appear on the current workspace.", words: "alt tab super current all", gnome: &["org.gnome.shell.app-switcher current-workspace-only"],
             import: Some(|said| Some(if said[0]?.as_bool()? { "current" } else { "all" }.into())),
         },
         /// The display it opens on.
-        pub display: Appears = Appears::Primary => Windows / Advanced: "Display of the Switcher" {
-            words: "alt tab super monitor screen",
+        pub display: Appears = Appears::Primary => Windows / Advanced: "Show Switcher On" {
+            words: "alt tab super monitor screen display",
         },
     }
 }
@@ -133,7 +133,7 @@ choices! {
         /// When the pointer is on it.
         Sloppy = "sloppy": "Focus on Hover",
         /// The same, and on the bare desktop none has it.
-        Mouse = "mouse": "Focus Follows Mouse",
+        Mouse = "mouse": "Follow Pointer",
     }
 
     /// When a window comes to the front.
@@ -147,7 +147,7 @@ choices! {
     /// Which new windows get the focus.
     pub enum FocusNew {
         /// Those the user asked for.
-        Asked = "asked": "When Asked For",
+        Asked = "asked": "When I Open Them",
         /// All.
         Always = "always": "Always",
         /// None, but for a dialog of the window in use, or where no window has the focus.
@@ -177,7 +177,7 @@ choices! {
     /// GNOME's own value.
     pub enum Gnome {
         /// As GNOME has it.
-        Gnome = "gnome": "Like GNOME",
+        Gnome = "gnome": "System Default",
     }
 
     /// What the switcher goes through.
