@@ -1,5 +1,6 @@
 //! Displays that come and go while somebody works.
 
+mod by_key;
 mod comes;
 mod hands;
 mod lid;
@@ -7,6 +8,7 @@ mod managed;
 mod mirror;
 mod random;
 mod said;
+mod shown;
 mod tried;
 
 use std::time::Duration;
