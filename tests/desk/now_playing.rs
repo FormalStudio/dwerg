@@ -1171,7 +1171,7 @@ fn zz_starts() {
     std::thread::scope(|scope| {
         for _ in 0..8 {
             scope.spawn(|| {
-                while begin.elapsed() < Duration::from_secs(60) {
+                while begin.elapsed() < Duration::from_secs(420) {
                     let costs::Real { desk, shell, folder } = costs::start(&[]);
                     starts.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                     let from = std::time::Instant::now();
@@ -1186,7 +1186,8 @@ fn zz_starts() {
                     if !is_right() {
                         bad.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                         let report = desk.report();
-                        let surfaces: Vec<_> = report.surfaces.iter().map(|s| (&s.name, s.role, s.picture, s.commits)).collect();
+                        let surfaces: Vec<_> =
+                            report.surfaces.iter().map(|s| (&s.name, s.role, s.picture, s.commits)).collect();
                         let log = std::fs::read_to_string(folder.path().join("log")).unwrap();
                         let first = bad.load(std::sync::atomic::Ordering::Relaxed) == 1;
                         println!("BAD {surfaces:?}\n{}", threads(shell).lines().next().unwrap_or_default());
