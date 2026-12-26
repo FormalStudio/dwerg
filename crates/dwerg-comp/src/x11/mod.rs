@@ -232,6 +232,8 @@ impl State {
     fn start_xwayland(&mut self) -> io::Result<()> {
         let display = self.x11.display.as_ref().ok_or_else(|| io::Error::other("there is no display"))?;
         let none: [(&str, &str); 0] = [];
+        // Smithay starts it, so what a thread has opened until now is all that can be kept from it.
+        process::keep_files_from_programs();
         let (xwayland, client) = process::as_the_system_has_it(|| {
             XWayland::spawn_with_sockets(
                 &self.display,

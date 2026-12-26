@@ -36,6 +36,7 @@ use dwerg_comp::{
     backend::{Backend, BackendError, Gpu, Offer, OutputInfo, Plane, Schedule, Submission, Submitted, Wanted},
     latch::{self, Busy},
     output::NotTried,
+    process,
 };
 use dwerg_render::{DeviceId, Frame, Image, OutputId, Renderer, Time};
 use dwerg_settings::Display;
@@ -178,41 +179,8 @@ pub fn open(handle: &LoopHandle<'static, State>) -> Result<Box<dyn Backend>, Bac
     tty.open_cards();
     // Nothing is lit yet, so there is nothing to tell of it.
     tty.begin(&mut News::default());
-    keep_files_from_programs();
+    process::keep_files_from_programs();
     Ok(Box::new(tty))
-}
-
-/// Mesa opens the render node a second time and leaves that file to every program that is started here, the shell and all apps,
-/// with the compositor's own pictures in it.
-fn keep_files_from_programs() {
-    if let Err(error) = keep_files() {
-        tracing::warn!(%error, "programs that are started get files of the GPU");
-    }
-}
-
-/// No program that is started from now on has a file that is open here, but for those it is given.
-fn keep_files() -> std::io::Result<()> {
-    // SAFETY: it closes nothing.
-    if unsafe { libc::close_range(3, libc::c_uint::MAX, libc::CLOSE_RANGE_CLOEXEC as libc::c_int) } == 0 {
-        return Ok(());
-    }
-    each_file_is_kept()
-}
-
-/// The same where the kernel or a filter of its calls refuses to do it at once.
-fn each_file_is_kept() -> std::io::Result<()> {
-    for entry in std::fs::read_dir("/proc/self/fd")? {
-        let file = entry?.file_name().to_str().and_then(|name| name.parse().ok()).filter(|file| *file > 2);
-        // SAFETY: it closes nothing.
-        if file.is_some_and(|file: libc::c_int| unsafe { libc::fcntl(file, libc::F_SETFD, libc::FD_CLOEXEC) } != 0) {
-            let error = std::io::Error::last_os_error();
-            // Another thread can have closed it since the list was read.
-            if error.raw_os_error() != Some(libc::EBADF) {
-                return Err(error);
-            }
-        }
-    }
-    Ok(())
 }
 
 fn open_file(session: &mut LibSeatSession, path: &Path) -> Result<DeviceFd, <LibSeatSession as Session>::Error> {
@@ -536,6 +504,7 @@ impl Tty {
                 Ok(fd) => {
                     self.opened.0 += 1;
                     place.now = Now::Away(self.opened);
+                    process::gpu_opens();
                     Work::Open { fd }.start(self.opened, self.tell.clone());
                 }
                 Err(error) => tracing::error!(path = %place.path.display(), %error, "a GPU cannot be opened"),
@@ -653,7 +622,7 @@ impl Tty {
         news.displays |= !matches!(done, Done::Flipped { .. });
         match done {
             Done::Opened(opened) => {
-                keep_files_from_programs();
+                process::gpu_is_open();
                 self.opened(on, opened, news);
             }
             Done::Closed { fd } => {
@@ -1218,21 +1187,5 @@ impl Backend for Tty {
             if screen.varies() { Refresh::variable(period) } else { Refresh::fixed(period) }
         };
         screen.map_or(Refresh::Unknown, |screen| refresh(screen))
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use std::{fs::File, os::fd::AsRawFd};
-
-    #[test]
-    fn programs_get_no_file_where_the_kernel_does_not_do_it_at_once() {
-        let file = File::open("/dev/null").unwrap();
-        // SAFETY: both only read or write the flags of a file that is open.
-        let flags = || unsafe { libc::fcntl(file.as_raw_fd(), libc::F_GETFD) };
-        assert_eq!(unsafe { libc::fcntl(file.as_raw_fd(), libc::F_SETFD, 0) }, 0);
-        assert_eq!(flags(), 0);
-        super::each_file_is_kept().unwrap();
-        assert_eq!(flags(), libc::FD_CLOEXEC);
     }
 }
