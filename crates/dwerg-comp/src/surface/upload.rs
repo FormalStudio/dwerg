@@ -44,7 +44,7 @@ use smithay::{
 
 use super::{
     across::{self, Copying},
-    ways::{All, Linear, Ways},
+    ways::{All, Buffers, Ways},
 };
 use crate::State;
 
@@ -146,11 +146,13 @@ pub(super) fn few(pieces: Vec<Piece>) -> Vec<Piece> {
 
 pub(super) enum Order {
     /// To work on a GPU as well, with this context.
-    Open(DeviceId, EGLContext, Option<Linear>),
+    Open(DeviceId, EGLContext, Option<Buffers>),
     /// To let go of it, for it is closed.
     Close(DeviceId),
     Read(Job),
     Copy(Copying),
+    /// To let go of what clients have let go of, which it does after each order.
+    Rest,
     /// Textures were let go of, which their context has to do on its own thread.
     Clean,
 }
@@ -223,8 +225,8 @@ impl Queue {
     }
 
     /// Before all else, which may need it.
-    fn open(&self, device: DeviceId, context: EGLContext, linear: Option<Linear>) {
-        self.state().orders.push_front(Order::Open(device, context, linear));
+    fn open(&self, device: DeviceId, context: EGLContext, buffers: Option<Buffers>) {
+        self.state().orders.push_front(Order::Open(device, context, buffers));
         self.more.notify_all();
     }
 
@@ -553,8 +555,8 @@ impl State {
         let context = EGLContext::new_shared(main.display(), main);
         let context =
             context.inspect_err(|error| tracing::warn!(%error, ?device, "the main thread reads all pictures"));
-        let linear = self.backend.linear(device);
-        let lent = context.map(|context| thread.open(device, context, linear)).is_ok();
+        let buffers = self.backend.buffers(device);
+        let lent = context.map(|context| thread.open(device, context, buffers)).is_ok();
         self.surfaces.uploads.contexts.insert(device, lent);
         lent
     }
@@ -639,13 +641,13 @@ fn read_all(worker: &Worker, tell: &Sender<Told>, found: All) {
     let (mut renderers, mut ways) = (BTreeMap::new(), Ways::new(found));
     while let Some(order) = worker.queue.next(worker.thread) {
         let told = match order {
-            Order::Open(device, context, linear) => {
+            Order::Open(device, context, buffers) => {
                 worker.reach(device, false);
                 // SAFETY: the context was made for this thread and moved into it, so it is current on no other one.
                 match unsafe { GlesRenderer::new(context) } {
                     Ok(gles) => {
                         renderers.insert(device, gles);
-                        ways.open(device, linear);
+                        ways.open(device, buffers);
                     }
                     Err(error) => tracing::warn!(%error, ?device, "the main thread reads all pictures"),
                 }
@@ -663,11 +665,13 @@ fn read_all(worker: &Worker, tell: &Sender<Told>, found: All) {
                 copying.run(&mut renderers, worker, &mut ways);
                 Some(Told { number, short: false })
             }
+            Order::Rest => None,
             Order::Clean => {
                 ways.clean();
                 None
             }
         };
+        ways.rest();
         // The main thread looks whether anybody else has a texture, so nothing of the job is here any more.
         if told.is_some_and(|told| tell.send(told).is_err()) {
             return;

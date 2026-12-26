@@ -80,6 +80,7 @@ struct Notes {
 
 /// The lock, which the screens of all displays show.
 struct Lock {
+    picture: Option<dwerg_services::clock::Moment>,
     format: ClockFormat,
     /// Who has to prove that it is them.
     user: SharedString,
@@ -125,7 +126,9 @@ pub fn start(settings: &Settings, cx: &mut App) {
     Look::set(settings, cx);
     let region = ClockFormat::of_region(locale(|name| std::env::var(name).ok()));
     let hours_24 = settings.clock.format.map_or(region.hours_24, |hours| hours == Hours::Day);
+    let picture = std::env::var_os("DWERG_LOCK_PICTURE").is_some().then(dwerg_services::clock::now);
     let lock = cx.new(|cx| Lock {
+        picture,
         format: ClockFormat { hours_24, date: false, weekday: false, seconds: false, ..region },
         user: user(own_id()).map_or_else(SharedString::default, |(_, shown)| shown.into()),
         layout: cx.keyboard_layout().name().to_owned().into(),
@@ -152,6 +155,18 @@ pub fn start(settings: &Settings, cx: &mut App) {
     });
     let covered = lock.clone();
     cx.observe_displays(move |_, cx| cover(&covered, cx)).detach();
+    let ends = lock.clone();
+    cx.on_window_closed(move |cx, _| {
+        // They are the compositor's to end, and it has heard of the unlock then.
+        if (picture.is_some() || ends.read(cx).over.is_some()) && cx.windows().is_empty() {
+            cx.quit();
+        }
+    })
+    .detach();
+    if picture.is_some() {
+        cover(&lock, cx);
+        return;
+    }
     let typed = lock.clone();
     cx.on_keyboard_layout_change(move |cx| {
         let layout = cx.keyboard_layout().name().to_owned();
@@ -159,14 +174,6 @@ pub fn start(settings: &Settings, cx: &mut App) {
             lock.layout = layout.into();
             cx.notify();
         });
-    })
-    .detach();
-    let ends = lock.clone();
-    cx.on_window_closed(move |cx, _| {
-        // They are the compositor's to end, and it has heard of the unlock then.
-        if ends.read(cx).over.is_some() && cx.windows().is_empty() {
-            cx.quit();
-        }
     })
     .detach();
     cover(&lock, cx);
@@ -200,7 +207,7 @@ fn cover(lock: &Entity<Lock>, cx: &mut App) {
             }
         }
     }
-    if lock.read(cx).way.is_some() || lock.read(cx).screens.is_empty() {
+    if lock.read(cx).picture.is_some() || lock.read(cx).way.is_some() || lock.read(cx).screens.is_empty() {
         return;
     }
     let hears = lock.clone();

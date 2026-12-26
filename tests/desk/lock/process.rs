@@ -36,7 +36,6 @@ impl Locked {
     }
 
     pub(super) fn open_on(mode: &str, outputs: [&str; 2]) -> Self {
-        let dir = tempfile::tempdir().unwrap();
         let desk = Desk::with(DeskOptions {
             outputs: outputs.map(Into::into).into(),
             clock: ClockKind::Virtual,
@@ -45,6 +44,11 @@ impl Locked {
         let mut app = app(&desk);
         let windows = [0., 640.].map(|x| window_at(&desk, &mut app, "secret", (x, 0.), (640, 480), RED)).into();
         desk.frame();
+        Self::with(mode, desk, app, windows)
+    }
+
+    pub(super) fn with(mode: &str, desk: Desk, app: App, windows: Vec<Window>) -> Self {
+        let dir = tempfile::tempdir().unwrap();
         let locked = Self { dir, desk, app, windows };
         locked.set(mode);
         let program = program("dwerg-lock").display().to_string();

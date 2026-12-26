@@ -1,0 +1,127 @@
+//! At the end of a session the lock keeps the desktop out of sight while its apps finish.
+
+use std::{collections::BTreeSet, time::Duration};
+
+use dwerg_layout::OutputId;
+use dwerg_protocol::server::dwerg_desktop_v1::End;
+
+use crate::{State, TimerId};
+
+/// No display or clock process may keep the session from ending.
+const LAST_FRAME: Duration = Duration::from_millis(600);
+/// Even when the manager cannot be reached.
+const HOLD: Duration = Duration::from_secs(10);
+
+type Then = Box<dyn FnOnce(&mut State)>;
+
+pub(super) struct Ending {
+    then: Option<Then>,
+    timer: TimerId,
+    pub(super) shown: BTreeSet<OutputId>,
+    /// A refusal must never open a session that was locked or asked to lock meanwhile.
+    pub(super) locked: bool,
+}
+
+impl State {
+    pub(crate) fn is_ending(&self) -> bool {
+        self.lock.ending.is_some()
+    }
+
+    pub(crate) fn holding_session(&self) -> bool {
+        self.lock.ending.as_ref().is_some_and(|end| end.then.is_none())
+    }
+
+    /// Gives up input now, and acts once the last picture has reached every lit display.
+    pub fn leave_session(&mut self, then: impl FnOnce(&mut Self) + 'static) {
+        if self.lock.ending.is_some() {
+            return;
+        }
+        let locked = self.is_locked();
+        let timer = self.after(LAST_FRAME, Self::hold_session);
+        self.lock.ending = Some(Ending { then: Some(Box::new(then)), timer, shown: BTreeSet::new(), locked });
+        if locked {
+            self.cut_passage();
+            self.lock.comes = None;
+            self.finish_lock_surfaces();
+        } else {
+            self.begin_leaving();
+        }
+        self.start_lock();
+        self.restart_frames();
+        self.check_last_picture();
+    }
+
+    /// Ends the session in the way the shell asked for.
+    pub fn end_session(&mut self, how: End) {
+        self.leave_session(move |state| state.tell_bus(|bus| bus.end_session(how)));
+    }
+
+    /// SIGTERM either begins the exit or ends the hold after systemd has stopped the apps.
+    pub fn terminate(&mut self) {
+        if let Some(ending) = &mut self.lock.ending {
+            if ending.then.is_some() {
+                ending.then = Some(Box::new(Self::finish_session));
+            } else {
+                self.finish_session();
+            }
+        } else {
+            self.leave_session(Self::finish_session);
+        }
+    }
+
+    /// The clock may still be opening its display if the wait for it ran out.
+    fn finish_session(&mut self) {
+        self.end_lock_process();
+        self.stop();
+    }
+
+    /// A picture queued before the exit, even one of an earlier lock, cannot count.
+    pub(crate) fn last_picture(&self, output: OutputId) -> bool {
+        self.lock.ending.as_ref().is_some_and(|end| end.then.is_some())
+            && !self.is_leaving()
+            && self.has_lock_picture(output)
+    }
+
+    pub(crate) fn last_picture_seen(&mut self, output: OutputId) {
+        if let Some(end) = &mut self.lock.ending {
+            end.shown.insert(output);
+            self.check_last_picture();
+        }
+    }
+
+    pub(super) fn check_last_picture(&mut self) {
+        let Some(end) = self.lock.ending.as_ref().filter(|end| end.then.is_some()) else { return };
+        let lit = self.outputs.lit();
+        if lit.iter().all(|id| self.is_off(*id) || end.shown.contains(id)) {
+            self.hold_session();
+        }
+    }
+
+    fn hold_session(&mut self) {
+        let Some(end) = &mut self.lock.ending else { return };
+        let Some(then) = end.then.take() else { return };
+        let timer = end.timer;
+        self.cancel(timer);
+        let timer = self.after(HOLD, Self::finish_session);
+        if let Some(end) = &mut self.lock.ending {
+            end.timer = timer;
+        }
+        then(self);
+    }
+
+    /// logind refused the request. The clock alone can never authorize an unlock.
+    pub(crate) fn end_refused(&mut self) {
+        if !self.holding_session() {
+            return;
+        }
+        let Some(end) = self.lock.ending.take() else { return };
+        self.cancel(end.timer);
+        if end.locked || self.sleep.is_some() {
+            self.start_lock();
+        } else {
+            self.enter_session();
+            self.end_lock();
+            self.lock_ends();
+        }
+    }
+}

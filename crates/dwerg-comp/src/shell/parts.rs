@@ -15,6 +15,13 @@ use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
 use super::{motion::rests_at, place};
 use crate::{State, TimerId, frames::Cut, surface::Laid};
 
+/// Where a drag can be let go, in the picture of a surface.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Target {
+    pub id: u32,
+    pub rect: Rect,
+}
+
 /// A piece of a surface that the compositor places.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Part {
@@ -349,6 +356,28 @@ impl State {
         (s.pieces, s.laid) = (pieces, Some(own));
         self.show_pieces(&root, nodes);
         self.tell_previews();
+        if matches!(role, Role::Panel | Role::BarItem) {
+            self.panel_changed(on);
+        }
+    }
+
+    /// The ink travels inside the bar, whose fill already moves with the layer.
+    pub(crate) fn panel_ink(&self, on: OutputId) -> Vec<NodeId> {
+        let mut ink = Vec::new();
+        for surface in self.shell.surfaces.iter().filter(|s| s.on == on) {
+            if surface.role == Role::Panel {
+                for piece in &surface.pieces {
+                    let line = piece.part.kind == Kind::Solid
+                        && piece.part.stops.first().is_some_and(|stop| stop.radius == 0.);
+                    if !line {
+                        ink.push(piece.node);
+                    }
+                }
+            } else if surface.role == Role::BarItem {
+                ink.extend(surface.node);
+            }
+        }
+        ink
     }
 
     /// Takes the parts away, and lays the subsurfaces back into the surface.

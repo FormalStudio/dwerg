@@ -51,6 +51,11 @@ impl State {
         self.expect_answer(window, false);
     }
 
+    /// It was given something, and has to take it.
+    pub(crate) fn app_owes_answer(&mut self, window: WindowId) {
+        self.expect_answer(window, true);
+    }
+
     /// Asks the app of a window, or does so when it was left alone long enough.
     fn expect_answer(&mut self, window: WindowId, at_once: bool) {
         let client = self.xdg.surface(window).and_then(Resource::client).map(|client| client.id());

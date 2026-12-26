@@ -145,6 +145,7 @@ struct Progress {
     count: Option<(Time, u64)>,
     /// The last frame shows the lock, and the display did not keep an older one instead.
     under_lock: bool,
+    last_picture: bool,
     /// The time that the last frame shows.
     shown_at: Time,
     /// The nodes that something is seen of in the last frame.
@@ -306,6 +307,7 @@ impl State {
         self.pull_with_frame();
         let drifts = self.drift_with_frame(output, shown_at);
         self.lay_committed();
+        self.look_for_desktop();
         let Some(progress) = self.frames.outputs.get_mut(&output) else { return };
         progress.stage = Stage::None;
         progress.dirty = false;
@@ -314,8 +316,15 @@ impl State {
         let carried = self.pose_drag(shown_at);
         let shows = self.outputs.shown_by(output);
         let locked = self.locked_nodes(shows).filter(|_| !self.leaves(shows));
-        let Some(mut frame) = self.sample(output, shown_at, locked.as_deref()) else { return };
-        frame.cursor = self.cursor_node(shows);
+        let frame = if self.ready.at_login() {
+            self.login_picture(shows, output, shown_at)
+        } else {
+            self.sample(output, shown_at, locked.as_deref())
+        };
+        let Some(mut frame) = frame else { return };
+        if !self.ready.at_login() && !self.is_ending() {
+            frame.cursor = self.cursor_node(shows);
+        }
         let (fullscreen, window) =
             if locked.is_some() { (None, None) } else { self.fullscreen_in(output, &frame).unzip() };
         frame.fullscreen = fullscreen;
@@ -323,6 +332,7 @@ impl State {
         self.bring_pictures(&frame);
         let since_input = self.input.waiting.since(drawn_at);
         let owes_lock = self.owes_lock(output);
+        let last_picture = self.last_picture(shows);
         let Some(progress) = self.frames.outputs.get_mut(&output) else { return };
         let Submitted { submission, counters, way } = match self.backend.submit(&frame) {
             Ok(done) => done,
@@ -340,6 +350,7 @@ impl State {
         progress.stage = Stage::Drawn;
         // The first one after the lock always looks different. What is not shown now is held back behind an older one.
         let changed = matches!(submission, Submission::Timed(_) | Submission::Queued);
+        progress.last_picture = last_picture && submission != Submission::Held;
         progress.under_lock = locked.is_some() && (changed || !owes_lock);
         progress.shown_at = shown_at;
         let moves = std::mem::replace(&mut progress.moving, frame.moving || carried || drifts) || progress.moving;
@@ -725,6 +736,7 @@ impl State {
         let on = self.outputs.output(output);
         let Some(progress) = self.frames.outputs.get_mut(&output) else { return };
         progress.stage = Stage::None;
+        let last = std::mem::take(&mut progress.last_picture);
         let locked = presented.seen && std::mem::take(&mut progress.under_lock);
         let record = progress.record.take();
         if presented.seen {
@@ -753,6 +765,9 @@ impl State {
         }
         if presented.seen {
             self.is_ready();
+            if last {
+                self.last_picture_seen(output);
+            }
         }
         // Another output may have waited for this one, when the GPU had no room for both.
         self.replan();
@@ -763,6 +778,7 @@ impl State {
         for output in self.outputs.lit() {
             let progress = self.frames.outputs.entry(output).or_default();
             (progress.dirty, progress.failed, progress.under_lock) = (true, 0, false);
+            progress.last_picture = false;
             if let Stage::Failed(again) = progress.stage {
                 progress.stage = Stage::None;
                 self.cancel(again);

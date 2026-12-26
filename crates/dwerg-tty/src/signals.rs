@@ -12,6 +12,7 @@ use smithay::reexports::calloop::{Interest, LoopHandle, Mode, PostAction, generi
 
 /// What wakes the event loop to end it, and to write the report. A signal handler can only do so much, and writing to a
 /// descriptor is among it.
+static INTERRUPT: AtomicI32 = AtomicI32::new(-1);
 static END: AtomicI32 = AtomicI32::new(-1);
 static TELL: AtomicI32 = AtomicI32::new(-1);
 
@@ -22,6 +23,8 @@ extern "C" fn wake(signal: libc::c_int) {
     if signal == REPORT {
         ASKED.store(true, Ordering::SeqCst);
         write(&TELL);
+    } else if signal == libc::SIGINT {
+        write(&INTERRUPT);
     } else {
         write(&END);
     }
@@ -43,9 +46,15 @@ pub fn hold() -> io::Result<()> {
     handle_with_wake(REPORT)
 }
 
-/// Ends the event loop on SIGTERM and SIGINT, and calls this on SIGUSR1, also on one that came since [`hold`].
+/// Leaves the session on SIGTERM, stops on SIGINT.
+pub fn listen_for_exit(handle: &LoopHandle<'static, State>) -> io::Result<()> {
+    on(handle, &[libc::SIGTERM], &END, State::terminate)?;
+    on(handle, &[libc::SIGINT], &INTERRUPT, |state| state.stop())
+}
+
+/// Answers SIGUSR1 even from before the event loop.
 pub fn listen(handle: &LoopHandle<'static, State>, tell: fn(&mut State)) -> io::Result<()> {
-    on(handle, &[libc::SIGTERM, libc::SIGINT], &END, |state| state.stop())?;
+    listen_for_exit(handle)?;
     on(handle, &[REPORT], &TELL, tell)?;
     if ASKED.load(Ordering::SeqCst) {
         write(&TELL);

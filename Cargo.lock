@@ -1787,6 +1787,7 @@ dependencies = [
 name = "dwerg-comp"
 version = "0.1.0"
 dependencies = [
+ "ash",
  "calloop-wayland-source",
  "cosmic-text",
  "dwerg-anim",
@@ -7436,7 +7437,7 @@ dependencies = [
 [[package]]
 name = "smithay"
 version = "0.7.0"
-source = "git+https://github.com/FormalSnake/smithay.git?rev=c8870f626fd90142dd67d47f9a9c842989a1f3ce#c8870f626fd90142dd67d47f9a9c842989a1f3ce"
+source = "git+https://github.com/FormalSnake/smithay.git?rev=1377875986a6f268e38ff042d185a78cd576dee4#1377875986a6f268e38ff042d185a78cd576dee4"
 dependencies = [
  "appendlist",
  "bitflags 2.13.2",

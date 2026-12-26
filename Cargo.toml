@@ -29,7 +29,7 @@ dwerg-plugin-api = { path = "crates/dwerg-plugin-api" }
 dwerg-test = { path = "crates/dwerg-test" }
 
 # The one Smithay pin. Features are added here, not in a crate, so that every crate builds the same Smithay.
-smithay = { git = "https://github.com/FormalSnake/smithay.git", rev = "c8870f626fd90142dd67d47f9a9c842989a1f3ce", default-features = false, features = ["wayland_frontend", "renderer_gl", "use_system_lib", "desktop", "backend_drm", "backend_gbm", "backend_libinput", "backend_session_libseat", "backend_udev", "xwayland"] }
+smithay = { git = "https://github.com/FormalSnake/smithay.git", rev = "1377875986a6f268e38ff042d185a78cd576dee4", default-features = false, features = ["wayland_frontend", "renderer_gl", "use_system_lib", "desktop", "backend_drm", "backend_gbm", "backend_libinput", "backend_session_libseat", "backend_udev", "xwayland"] }
 
 # The one NativeDesktop pin, which the patches of GPUI at the end of this file have to be at as well.
 nd = { git = "https://github.com/FormalStudio/NativeDesktop", rev = "61a3275b61e530900d0da2195d40aad2261ef8e2", default-features = false }
@@ -48,6 +48,8 @@ fs-tray = { git = "https://github.com/FormalStudio/FormalShell", rev = "22bb58b5
 anyhow = "1"
 async-channel = "2"
 async-io = "2"
+# The version that wgpu has. The library is loaded when it is needed.
+ash = { version = "=0.38.0", default-features = false, features = ["loaded", "std"] }
 bitflags = "2"
 blocking = "1"
 calloop-wayland-source = "0.4"
@@ -131,7 +133,7 @@ dwerg-render = ["dwerg-scene", "smithay", "thiserror", "tracing"]
 dwerg-protocol = ["bitflags", "wayland-backend", "wayland-client", "wayland-protocols", "wayland-scanner", "wayland-server"]
 dwerg-comp = [
   "dwerg-anim", "dwerg-layout", "dwerg-scene", "dwerg-render", "dwerg-protocol", "dwerg-settings",
-  "smithay", "calloop-wayland-source", "cosmic-text", "image", "input", "jxl-oxide", "libc", "nd-icons",
+  "smithay", "ash", "calloop-wayland-source", "cosmic-text", "image", "input", "jxl-oxide", "libc", "nd-icons",
   "resvg", "rustix", "serde", "serde_json", "tempfile", "thiserror", "tracing", "wayland-client", "wayland-protocols", "xcursor",
 ]
 dwerg-tty = [
