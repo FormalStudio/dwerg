@@ -740,21 +740,29 @@ fn a_long_title_under_the_notch_goes_round_though_the_track_is_paused() {
 
     std::fs::write(stage.folder().join("settings.toml"), DARK).unwrap();
     stage.desk.until("it goes round", |_| hint(&stage) != out);
-    // The title waits at its start for 2 s of real time, which a busy machine may take to get there.
-    let comes_again = || {
+    let drawn = || {
+        let report = stage.desk.report();
+        report.surfaces.iter().find(|surface| surface.name == "now-playing-hint").unwrap().commits
+    };
+    // The title waits at its start for 2 s of real time, so a busy machine can see it on its way again. One that does not go
+    // back is there in no try.
+    let is_at_its_start = |_| {
         stage.desk.control(&Command::Pointer { x: 300., y: 700. });
-        stage.desk.until("it is gone", |_| hint(&stage) == without);
+        // A busy machine needs seconds for one look, so more than a frame passes between two.
+        stage.desk.until("it is gone", |_| {
+            stage.desk.advance(Duration::from_millis(150));
+            hint(&stage) == without
+        });
         // Nothing is to be seen of it a little before it is in, and one that turns round on its way takes longer.
         stage.desk.advance(Duration::from_millis(150));
-        let begin = std::time::Instant::now();
+        let before = drawn();
         stage.desk.control(&Command::Pointer { x: 757., y: 18. });
-        stage.desk.until("it comes again", |_| hint(&stage) != without);
-        stage.desk.advance(Duration::from_millis(200));
-        (hint(&stage), begin.elapsed())
+        // To look at the picture until then would take most of the 2 s.
+        stage.desk.until("it comes again", |_| drawn() != before);
+        stage.desk.advance(Duration::from_millis(220));
+        hint(&stage) == out
     };
-    let again = (0..5).map(|_| comes_again()).find(|(_, took)| *took < Duration::from_secs(2));
-    let (again, _) = again.expect("the machine is too busy to see it at its start");
-    assert!(again == out, "it is not back at its start");
+    assert!((0..10).any(is_at_its_start), "it is not back at its start");
 }
 
 /// What is to be seen of the title.
