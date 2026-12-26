@@ -331,8 +331,14 @@ fn windows_that_go_to_another_gpu_in_turn_share_a_buffer() {
                         desk.report().copies.first().map_or(0, |found| found.ways.get(&way).map_or(0, |it| it.copies))
                     };
                     let before = copies();
-                    canvas.commit(&window.surface, &[EVERYWHERE]);
-                    until(&desk, "it is copied", || copies() > before);
+                    // The first picture of a window goes there on the main thread, and is none of these.
+                    for _ in 0..20 {
+                        if copies() == before {
+                            canvas.commit(&window.surface, &[EVERYWHERE]);
+                            rest(&desk);
+                        }
+                    }
+                    assert!(copies() > before, "{way:?}");
                 }
             }
             desk.report().copies.remove(0)
