@@ -325,9 +325,12 @@ impl Watcher {
                 self.wake.ping();
             }
             let used = Duration::from_nanos(nanoseconds(self.clock).saturating_sub(since));
+            if used >= most {
+                return false;
+            }
             // It lends it for moments all the time, of which one that has just begun is no reason.
             lends = if Self::lends() { lends.or_else(|| Some(Instant::now())) } else { None };
-            if used >= most || lends.is_some_and(|since| since.elapsed() >= MOST_AT_FIRST) {
+            if lends.is_some_and(|since| since.elapsed() >= MOST_AT_FIRST) {
                 return false;
             }
             thread::sleep((most - used).clamp(Duration::from_millis(1), STEP));
@@ -360,10 +363,15 @@ impl Watcher {
         }
     }
 
-    /// Whether an ordinary thread of the process has the main one's priority, because that waits for a lock of it.
+    /// Whether an ordinary thread of the process has the main one's priority, because that waits for a lock of it. Yes
+    /// when nobody can tell, as without a file descriptor left.
     fn lends() -> bool {
-        let mut threads = std::fs::read_dir("/proc/self/task").into_iter().flatten().flatten();
-        threads.any(|thread| is_lent(&std::fs::read_to_string(thread.path().join("stat")).unwrap_or_default()))
+        let Ok(mut threads) = std::fs::read_dir("/proc/self/task") else { return true };
+        threads.any(|thread| match thread.and_then(|thread| std::fs::read(thread.path().join("stat"))) {
+            Ok(stat) => is_lent(&String::from_utf8_lossy(&stat)),
+            // It has ended meanwhile.
+            Err(error) => error.kind() != io::ErrorKind::NotFound && error.raw_os_error() != Some(libc::ESRCH),
+        })
     }
 
     /// Whether the main thread, which waits for events, uses no time.

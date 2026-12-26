@@ -10,9 +10,11 @@
 use std::{
     cell::UnsafeCell,
     io::Write,
+    mem::MaybeUninit,
     os::fd::IntoRawFd,
     ptr::null_mut,
-    sync::Barrier,
+    sync::{Barrier, LazyLock},
+    thread::JoinHandle,
     time::{Duration, Instant},
 };
 
@@ -126,36 +128,55 @@ fn spin() {
     while begin.elapsed() < STALL * 2 {}
 }
 
-/// As NVIDIA's driver does when a thread of its own or of ours is busy in it.
-fn lend() {
-    struct Lock(UnsafeCell<libc::pthread_mutex_t>);
-    // SAFETY: a mutex is there for more than one thread.
-    unsafe impl Sync for Lock {}
-    let lock = Lock(UnsafeCell::new(libc::PTHREAD_MUTEX_INITIALIZER));
-    // SAFETY: the values outlive the calls, and nobody else has the mutex yet.
-    unsafe {
-        let mut kind = std::mem::zeroed();
-        assert_eq!(libc::pthread_mutexattr_init(&mut kind), 0);
-        assert_eq!(libc::pthread_mutexattr_setprotocol(&mut kind, libc::PTHREAD_PRIO_INHERIT), 0);
-        assert_eq!(libc::pthread_mutex_init(lock.0.get(), &kind), 0);
-    }
-    let (lock, has_it) = (&lock, &Barrier::new(2));
-    let locked = |during: &dyn Fn()| {
-        // SAFETY: the mutex is there until both threads are done with it, and each gives it back itself.
+/// A lock whose owner gets the priority of whoever waits for it.
+struct Lock(Box<UnsafeCell<MaybeUninit<libc::pthread_mutex_t>>>);
+
+// SAFETY: a mutex is there for more than one thread.
+unsafe impl Sync for Lock {}
+// SAFETY: it is not locked when it moves, and stays at its place in memory.
+unsafe impl Send for Lock {}
+
+impl Lock {
+    fn new() -> Self {
+        let lock = Box::new(UnsafeCell::new(MaybeUninit::uninit()));
+        let mut kind = MaybeUninit::uninit();
+        // SAFETY: the values outlive the calls, and nobody else has the mutex yet.
         unsafe {
-            assert_eq!(libc::pthread_mutex_lock(lock.0.get()), 0);
-            during();
-            assert_eq!(libc::pthread_mutex_unlock(lock.0.get()), 0);
+            assert_eq!(libc::pthread_mutexattr_init(kind.as_mut_ptr()), 0);
+            assert_eq!(libc::pthread_mutexattr_setprotocol(kind.as_mut_ptr(), libc::PTHREAD_PRIO_INHERIT), 0);
+            assert_eq!(libc::pthread_mutex_init(lock.get().cast(), kind.as_ptr()), 0);
+            assert_eq!(libc::pthread_mutexattr_destroy(kind.as_mut_ptr()), 0);
         }
-    };
-    std::thread::scope(|scope| {
-        scope.spawn(|| {
-            locked(&|| {
-                has_it.wait();
-                spin();
-            });
-        });
-        has_it.wait();
-        locked(&|| {});
+        Self(lock)
+    }
+
+    fn during(&self, held: impl FnOnce()) {
+        // SAFETY: the mutex was made, and the thread that locks it gives it back.
+        unsafe {
+            assert_eq!(libc::pthread_mutex_lock(self.0.get().cast()), 0);
+            held();
+            assert_eq!(libc::pthread_mutex_unlock(self.0.get().cast()), 0);
+        }
+    }
+}
+
+/// As NVIDIA's driver does when another thread is busy in it. It is the same thread each time.
+fn lend() {
+    static LOCK: LazyLock<Lock> = LazyLock::new(Lock::new);
+    static BOTH: Barrier = Barrier::new(2);
+    static WORKER: LazyLock<JoinHandle<()>> = LazyLock::new(|| {
+        std::thread::spawn(|| {
+            loop {
+                BOTH.wait();
+                LOCK.during(|| {
+                    BOTH.wait();
+                    spin();
+                });
+            }
+        })
     });
+    assert!(!WORKER.is_finished());
+    BOTH.wait();
+    BOTH.wait();
+    LOCK.during(|| {});
 }
