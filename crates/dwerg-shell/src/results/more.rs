@@ -1,0 +1,85 @@
+//! Rows under the apps. Each carries its own destination, including when two labels are alike.
+
+use dwerg_ui::{
+    gpui::{
+        App, ClipboardItem, Context, Div, InteractiveElement, ParentElement, Pixels, Role, SharedString,
+        StatefulInteractiveElement, Styled, div, prelude::FluentBuilder, px,
+    },
+    style::{Style, Type},
+};
+use nd_adwaita::{Glyph, glyph};
+use nd_icons::Icon;
+
+use super::{Results, calc, turns};
+use crate::{model::Overview, search::Search, words};
+
+pub(super) struct Row {
+    label: SharedString,
+    detail: SharedString,
+    action: Action,
+}
+
+enum Action {
+    Copy,
+}
+
+pub(super) fn find(text: &str) -> Vec<Row> {
+    if let Some(value) = calc::calculate(text) {
+        return vec![Row { label: value.into(), detail: words::COPY_RESULT.into(), action: Action::Copy }];
+    }
+    Vec::new()
+}
+
+impl Results {
+    pub(super) fn take(&self, index: usize, cx: &mut App) {
+        let Some(row) = self.more.get(index) else { return };
+        match row.action {
+            Action::Copy => {
+                cx.write_to_clipboard(ClipboardItem::new_string(row.label.to_string()));
+                self.desktop.read(cx).show(Overview::Closed);
+            }
+        }
+    }
+
+    pub(super) fn rows(&self, wide: Pixels, high: Pixels, style: &Style, cx: &Context<Search>) -> Div {
+        let ink = style.shell.text;
+        let width = (wide - px(24.)).min(style.em(620.)).max(px(1.));
+        let height = style.em(52.);
+        let count = (((high - px(36.)) / height).floor() as usize).clamp(1, 4);
+        let start = self.selected.saturating_sub(self.found.len()) / count * count;
+        let mut section = div().absolute().bottom(px(0.)).h(high).w(width).left((wide - width) / 2.);
+        for (i, row) in self.more.iter().enumerate().skip(start).take(count) {
+            let selected = self.selected == self.found.len() + i;
+            let symbol = match row.action {
+                Action::Copy => Glyph::symbolic(Icon::Copy, "edit-copy-symbolic"),
+            };
+            let line = style
+                .row()
+                .id(("result", i))
+                .role(Role::Button)
+                .aria_label(row.label.clone())
+                .aria_selected(selected)
+                .w_full()
+                .h(height)
+                .px(style.em(16.))
+                .gap(style.em(12.))
+                .rounded(style.em(14.))
+                .border_2()
+                .border_color(ink.opacity(0.))
+                .when(selected, |d| d.bg(ink.opacity(0.13)).border_color(style.shell.focus))
+                .when(!selected, |d| d.hover(|h| h.bg(ink.opacity(0.09))))
+                .active(|d| d.bg(ink.opacity(0.22)))
+                .child(glyph(symbol, style.em(20.), ink, nd_adwaita::button::STROKE))
+                .child(style.text(div(), Type::Title).child(row.label.clone()))
+                .child(div().flex_1())
+                .child(style.text(div(), Type::Caption).text_color(ink.opacity(0.7)).child(row.detail.clone()))
+                .on_click(cx.listener(move |view, _, _, cx| view.results.take(i, cx)));
+            section = section.child(line);
+        }
+        if self.more.len() > count {
+            section = section
+                .child(turns(self.found.len(), start, count, self.more.len(), style, cx).top(height * count as f32));
+        }
+        section
+    }
+}

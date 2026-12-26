@@ -71,6 +71,7 @@ pub fn range(start: usize, end: usize, total: usize) -> SharedString {
     format!("{start}–{end} of {total}").into()
 }
 
+pub const COPY_RESULT: &str = "Copy Result";
 pub const NO_RESULTS: &str = "No Results";
 pub const CLEAR: &str = "Clear";
 /// An app that says neither its name nor its id.
