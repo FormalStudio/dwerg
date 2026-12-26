@@ -480,6 +480,13 @@ are discs, with the picture's, the theme's and any colour in a menu behind them.
 A font is only looked at until "Select" is pressed, for every window would take each one on the way. The lists have what is installed, and what is set stays in them when it is not. A font keeps the parts that the page does not show, such as
 its variations, until another family is chosen.
 
+**Displays** reads the monitors, their modes and what is on now over `wlr-output-management`, and writes to the file as every other page does. The displays stand in a picture of the desktop, where they are dragged: one ends beside another
+and never over it. Below are the settings of the one that is picked. What cannot make a screen dark is written at once: place, scale, orientation and which one is primary. Turning a display off, mirroring, the resolution and the
+refresh rate wait for "Apply" in the header.
+
+After "Apply" a dialog asks "Keep Display Changes?" and counts from 15 seconds. The old values come back when they are over, on "Revert", when the window closes, and before another such change. A thread of its own counts, so a window on a
+display that went dark does not hold it up. If the file is changed by somebody else meanwhile, theirs stays and the question goes. An app that is killed while it asks leaves the new values in the file.
+
 ### Plugins page
 
 | Function | GNOME has it in | Here |

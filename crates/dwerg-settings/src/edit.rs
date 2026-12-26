@@ -213,10 +213,14 @@ fn without(text: &str, parts: &[Part], path: &[Step]) -> String {
     while let Some(last) = parts[..to].iter().rposition(|part| part.path.starts_with(path)) {
         let first = parts[..last].iter().rposition(|part| !part.path.starts_with(path)).map_or(0, |other| other + 1);
         let mut lines = lines(&text, parts[first].at.start..parts[last].at.end);
-        // One empty line between two tables is enough.
+        // One empty line between two tables is enough, and none after the last.
         let end = line_end(&text);
-        if text[..lines.start].ends_with(&[end, end].concat()) && text[lines.end..].starts_with(end) {
-            lines.end += end.len();
+        if text[..lines.start].ends_with(&[end, end].concat()) {
+            if text[lines.end..].starts_with(end) {
+                lines.end += end.len();
+            } else if lines.end == text.len() {
+                lines.start -= end.len();
+            }
         }
         text.replace_range(lines, "");
         to = first;

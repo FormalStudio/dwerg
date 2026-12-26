@@ -3,9 +3,10 @@
 use std::{
     collections::HashMap,
     fs,
+    os::unix::fs::symlink,
     path::{Path, PathBuf},
     process::{Child, Command},
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use async_io::block_on;
@@ -16,12 +17,18 @@ use zbus::{
     zvariant::{OwnedValue, Value},
 };
 
-use crate::now_playing::players::Bus;
+use crate::{
+    now_playing::players::Bus,
+    stage::{DOWN, ENTER},
+};
 
 const DESKTOP: &str = "1040x760";
 /// The left button, and the dot of "Turn Screen Off After" on that desktop.
 const LEFT: u32 = 0x110;
 const DOT: [f64; 2] = [526., 221.];
+/// "Apply" in the header, and the button that closes the window.
+const APPLY: [f64; 2] = [994., 69.];
+const CLOSE: [f64; 2] = [1017., 23.];
 const WALLPAPERS: &str = "[appearance]\nwallpaper = \"Hills.png\"\nwallpaper-dark = \"Hills at Night.png\"\n";
 /// The middle of the small wallpaper before its name.
 const THUMBNAIL: [usize; 2] = [405, 480];
@@ -108,8 +115,20 @@ impl Settings {
 
     fn open_at(desktop: &str, page: &str, style: &str, text: &str) -> Self {
         let folder = tempfile::tempdir().unwrap();
+        fs::create_dir(folder.path().join("dwerg")).unwrap();
+        Self::with(Desk::start(&[desktop]), folder, page, style, text)
+    }
+
+    /// The same on a compositor that follows the file, as in a session.
+    fn open_on(desktops: &[&str], page: &str, style: &str, text: &str) -> Self {
+        let folder = tempfile::tempdir().unwrap();
+        let desk = Desk::start(desktops);
+        symlink(desk.dir(), folder.path().join("dwerg")).unwrap();
+        Self::with(desk, folder, page, style, text)
+    }
+
+    fn with(desk: Desk, folder: tempfile::TempDir, page: &str, style: &str, text: &str) -> Self {
         let path = |name: &str| folder.path().join(name);
-        fs::create_dir(path("dwerg")).unwrap();
         let text = ["Hills.png", "Hills at Night.png"].iter().fold(text.to_owned(), |text, name| {
             if !text.contains(name) {
                 return text;
@@ -123,7 +142,6 @@ impl Settings {
         let portal = portal.name("org.freedesktop.portal.Desktop").unwrap();
         let portal = portal.serve_at("/org/freedesktop/portal/desktop", Portal(if style == "dark" { 1 } else { 2 }));
         let portal = block_on(portal.unwrap().build()).unwrap();
-        let desk = Desk::start(&[desktop]);
         let app = start(&desk, folder.path(), &bus, page);
         let settings = Self { desk, app, file: path("dwerg/settings.toml"), folder, _portal: portal, bus };
         settings
@@ -264,4 +282,77 @@ fn a_change_by_an_editor_is_seen_in_the_window() {
     let before = app.picture();
     fs::write(&app.file, "[windows]\nround-corners = false\n").unwrap();
     app.desk.until("the switch has moved", |_| app.desk.capture(1).pixels != before.pixels);
+}
+
+/// A mode, and a display that does not take it.
+const MODE: &str = "1024x768";
+const REFUSES: &str = "1040x760+drops=1024x768";
+
+/// Has another mode on the page of the displays, up to the button that applies it.
+fn with_another_mode(app: &Settings) {
+    app.picture();
+    app.press([870., 166.]);
+    app.picture();
+    for code in [DOWN, ENTER] {
+        for pressed in [true, false] {
+            app.desk.control(&control::Command::Key { code, pressed });
+        }
+    }
+}
+
+/// Waits by the real clock and asks nothing of the desktop, whose display may be dark.
+fn until_the_file(app: &Settings, what: &str, is: impl Fn(&str) -> bool) {
+    let start = Instant::now();
+    while !is(&fs::read_to_string(&app.file).unwrap()) {
+        assert!(start.elapsed() < Duration::from_secs(40), "never: {what}");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+#[test]
+fn the_displays_are_shown_as_they_stand() {
+    let text = "[appearance]\nwallpaper = \"Hills.png\"\n[[display]]\nconnector = \"HEADLESS-2\"\nscale = 1.25\n";
+    let mut wrong = Vec::new();
+    for (size, name, style) in [
+        ("1040x760", "", "light"),
+        ("1040x760", "", "dark"),
+        ("480x760", "-narrow", "light"),
+        ("480x760", "-narrow", "dark"),
+    ] {
+        let app = Settings::open_on(&[size, "1280x800"], "displays", style, text);
+        wrong.extend(golden::check("3G", &format!("settings-displays{name}-{style}"), &app.picture()).err());
+    }
+    let app = Settings::open("displays", "light", "");
+    with_another_mode(&app);
+    wrong.extend(golden::check("3G", "settings-displays-apply", &app.picture()).err());
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+#[test]
+fn a_mode_that_the_display_refuses_goes_back_by_itself() {
+    let mine = "# mine\n[power]\nscreen-off = 600\n";
+    let app = Settings::open_on(&[REFUSES], "displays", "light", mine);
+    with_another_mode(&app);
+    let plain = app.picture().at(300, 700);
+    app.press(APPLY);
+    until_the_file(&app, "the mode is written", |text| text.contains(MODE));
+    let start = Instant::now();
+    app.desk.until("it asks over the dimmed window", |_| app.desk.capture(1).at(300, 700) != plain);
+    until_the_file(&app, "it goes back", |text| text == mine);
+    assert!(start.elapsed() > Duration::from_secs(12), "it goes back after {:?}", start.elapsed());
+}
+
+#[test]
+fn a_window_that_closes_takes_the_displays_back() {
+    let app = Settings::open_on(&[REFUSES], "displays", "light", "");
+    with_another_mode(&app);
+    app.picture();
+    app.press(APPLY);
+    until_the_file(&app, "the mode is written", |text| text.contains(MODE));
+    let start = Instant::now();
+    app.desk.until("the window is asked to close", |_| {
+        app.press(CLOSE);
+        !fs::read_to_string(&app.file).unwrap().contains(MODE)
+    });
+    assert!(start.elapsed() < Duration::from_secs(12), "it waited for its time");
 }
