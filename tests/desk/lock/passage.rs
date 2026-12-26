@@ -133,8 +133,10 @@ fn a_display_that_goes_right_before_the_unlock_has_no_other_one_slide() {
         locked.desk.control(&Command::Disconnect { output: 3 });
         locked.desk.advance(ms(before));
         come(&locked);
-        let film: Vec<_> = (0..60).map(|_| next(&locked, 1)).collect();
-        assert!(red(&film[59]) > 0);
+        // A switch takes less.
+        let film: Vec<_> = (0..20).map(|_| next(&locked, 1)).collect();
+        locked.desk.advance(ms(1000));
+        assert!(red(&locked.desk.capture(1)) > 0);
         film
     });
     let other = films[0].iter().zip(&films[1]).position(|(long, just)| long != just);

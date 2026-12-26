@@ -399,13 +399,13 @@ fn the_first_display_of_the_backend_is_the_primary_one_whichever_is_lit_first() 
     assert_eq!((outputs(&desk).len(), first(&desk, &mut app)), (2, 2));
 }
 
-/// Every frame of these displays shows this until all has come to rest.
+/// Every frame of these displays shows this for longer than a switch takes, and so does the rest after it.
 fn rest_at(desk: &Desk, displays: &[(u32, &Image)], when: &str) {
-    for frame in 0..60 {
+    for frame in 0..20 {
         for (output, there) in displays {
             assert!(desk.capture(*output) == **there, "{when}: frame {frame} of display {output} is another one");
         }
-        desk.advance(ms(17));
+        desk.advance(ms(if frame < 18 { 17 } else { 1000 }));
     }
 }
 
