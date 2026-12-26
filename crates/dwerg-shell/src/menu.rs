@@ -246,9 +246,14 @@ fn with_margin(menu: Size<Pixels>, margin: Pixels) -> Size<Pixels> {
 
 /// Where each line ends, from the top of the first.
 fn heights(lines: &[Option<Row>], style: &Style) -> Vec<Pixels> {
-    let [row, line] = [style.shell.look.line_height, style.shell.look.grid.hair()].map(|high| high + ROW.height * 2.);
+    let look = &style.shell.look;
     let ends = lines.iter().scan(px(0.), |end, one| {
-        *end += if one.is_some() { row } else { line };
+        let high = match one.as_ref().map(|row| &row.kind) {
+            Some(Kind::Switch) => look.line_height.max(look.switch_height),
+            Some(_) => look.line_height,
+            None => look.grid.hair(),
+        };
+        *end += high + ROW.height * 2.;
         Some(*end)
     });
     ends.collect()
