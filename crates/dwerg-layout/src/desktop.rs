@@ -292,8 +292,13 @@ impl Desktop {
     /// Without outputs or windows.
     pub fn new() -> Self {
         let unseen = OutputId::UNSEEN;
-        let output =
-            Output { id: unseen, rect: Rect::new(0., 0., 1920., 1080.), reserved: Default::default(), notch: None };
+        let output = Output {
+            id: unseen,
+            rect: Rect::new(0., 0., 1920., 1080.),
+            reserved: Default::default(),
+            bar: Default::default(),
+            notch: None,
+        };
         let first = NonZeroU32::MIN;
         let active = WorkspaceId::nth(first);
         let mut desktop = Self {
@@ -967,6 +972,7 @@ mod tests {
             id: OutputId::new(1).unwrap(),
             rect: Rect::new(0., 0., 1920., 1080.),
             reserved: Insets { top: 32., ..Default::default() },
+            bar: Default::default(),
             notch: None,
         }]));
         (desktop, WindowId::new(1).unwrap())

@@ -419,7 +419,8 @@ impl State {
         };
         let before = s.sent.as_ref();
         if s.role == Role::Panel {
-            let n = info.notch.unwrap_or_default();
+            // One at the bottom has nothing to go around.
+            let n = info.notch.filter(|_| !self.bar_is_at_bottom()).unwrap_or_default();
             let scale = info.scale;
             s.object.notch(n.x / scale, n.y / scale, n.width / scale, n.height / scale);
         }
@@ -529,6 +530,7 @@ impl State {
         self.scene.remove(node);
         if role == Role::Panel {
             self.reserve(on, Reserver::Panel, Insets::default());
+            self.cover_with_bar(on, Insets::default());
         }
         if role == Role::Lock {
             self.watch_lock();
@@ -550,8 +552,12 @@ impl State {
             _ => None,
         };
         // Without a bar there can still be a notch.
-        let reserved = self.desktop.layout().output(s.on).map_or(0., |o| o.work_area().y - o.rect.y);
-        let rect = place::rect(s.role, size, output.size(), reserved, spot);
+        let top = self.desktop.layout().output(s.on).map_or(0., |o| o.beside_bar().y - o.rect.y);
+        let bottom = self.desktop.layout().output(s.on).map_or(0., |o| o.bar.bottom);
+        let info = self.outputs.info(s.on).filter(|_| self.bar_is_at_bottom());
+        let low_bar = info.map(|info| f64::from(info.size.1) / info.scale);
+        let taken = place::Taken { top, bottom, low_bar };
+        let rect = place::rect(s.role, size, output.size(), taken, spot);
         let (rect, picture) = match &frame {
             Some(frame) => frame.laid(Point::new(rect.x, rect.y)),
             None => (rect.into(), RectValue::from(Rect::default())),

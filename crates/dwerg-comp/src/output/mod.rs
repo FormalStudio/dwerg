@@ -70,6 +70,8 @@ struct Entry {
     /// Logical.
     rect: Rect,
     reserved: Reserved,
+    /// What the bar covers, whether or not windows are kept out of there.
+    bar: Insets,
     output: Output,
     globals: Globals,
     /// It is not lit yet, or again if it is held.
@@ -83,7 +85,7 @@ impl Entry {
     fn as_laid_out(&self) -> LayoutOutput {
         let scale = self.info.scale;
         let notch = self.info.notch.map(|n| Rect::new(n.x / scale, n.y / scale, n.width / scale, n.height / scale));
-        LayoutOutput { id: self.info.id, rect: self.rect, reserved: self.reserved.sum(), notch }
+        LayoutOutput { id: self.info.id, rect: self.rect, reserved: self.reserved.sum(), bar: self.bar, notch }
     }
 }
 
@@ -449,7 +451,16 @@ impl State {
         let own = output.create_global_with_filter::<Self, _>(&self.display, is_own);
         self.add_output_nodes(id, size, scale);
         let globals = Globals { own, others: None };
-        let entry = Entry { info, rect, reserved: Reserved::default(), output, globals, coming: None, apart: false };
+        let entry = Entry {
+            info,
+            rect,
+            reserved: Reserved::default(),
+            bar: Insets::default(),
+            output,
+            globals,
+            coming: None,
+            apart: false,
+        };
         self.outputs.entries.insert(id, entry);
         self.measure_renderers();
         self.offer_sync();
@@ -468,6 +479,14 @@ impl State {
                 self.arrange_layers(id);
             }
         }
+    }
+
+    /// Says what the bar of an output covers, for all that keeps clear of one that windows go under.
+    pub(crate) fn cover_with_bar(&mut self, id: OutputId, bar: Insets) {
+        let Some(entry) = self.outputs.entries.get_mut(&id) else { return };
+        entry.bar = bar;
+        let Some(output) = self.desktop.layout().output(id).filter(|output| output.bar != bar) else { return };
+        self.apply(Command::SetOutput(LayoutOutput { bar, ..output.clone() }));
     }
 
     /// Has the last output go some time after the next has come.

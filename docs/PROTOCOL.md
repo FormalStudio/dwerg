@@ -53,6 +53,9 @@ item of the panel closes the popup and opens that item's. All others let the res
   nothing. When it is to come, because another output is the primary one or may soon be, it hears shown and `update`. Its items hear `update`
   once it has answered, since it says where they are. The bar comes when all have answered with the commit that `ready` announces, in the
   frame in which the other one goes, and after 100 ms with its last picture.
+* **A bar that hides** (`bar.hide`) is hidden in the same way, and so it is drawn for nobody. It slides in for a pointer that is pushed
+  against its edge, for the overview, for a popup that hangs from it, and while it has the keyboard. No window is kept out of its place.
+* **At the bottom** (`bar.edge`) the panel hears of no `notch`, and what is anchored to it opens over it. The shell does nothing else for it.
 * **A dialog that goes without an answer** goes with `withdraw`. The user may be in the middle of a password, so the next keys go to nobody
   until none came for half a second, and for two seconds at most. A dialog whose process ends does the same.
 
