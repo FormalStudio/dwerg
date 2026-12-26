@@ -90,7 +90,12 @@ fn groups(page: Page) -> Vec<Together> {
             ("Icons and Pointer", &["appearance.icons", "appearance.cursor", "appearance.cursor-size"]),
             ("Effects", &["appearance.blur"]),
         ],
-        Page::Bar => &[("Bar", &["bar."]), ("Now Playing", &["now-playing."]), ("Dock", &["dock."])],
+        Page::Bar => &[
+            ("Bar", &["bar."]),
+            ("Now Playing", &["now-playing."]),
+            ("Quick Settings", &["quick-settings."]),
+            ("Dock", &["dock."]),
+        ],
         Page::Windows => &[
             ("Window Layout", &["tiling.layout", "tiling.column-width"]),
             ("Title Bar", &["windows.buttons", "windows.buttons-side", "windows.round-corners"]),

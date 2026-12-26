@@ -257,6 +257,10 @@ make `lock` surfaces and unlock, and nothing else; the shell can do all but that
 the shell included. `ARCHITECTURE.md`, "Who may use it", has the
 other privileged globals.
 
+The shell can lock the session too, with `lock` of version 3, for the button in the quick settings. It is the same lock that the key makes, and the shell
+cannot end it. `end_session` is for the user who has said yes to the shell's question (`ARCHITECTURE.md`, "The question comes first"): the
+compositor asks nothing more and has the desktop leave before the session ends.
+
 ## Asking for a change
 
 The protocol, this file, `crates/dwerg-comp/src/state.rs` and `frame.rs`, and the patch queues of the Smithay fork and of GPUI's roles have one owner,

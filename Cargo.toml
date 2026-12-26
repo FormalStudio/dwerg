@@ -42,9 +42,13 @@ nd-theme = { git = "https://github.com/FormalStudio/NativeDesktop", rev = "61a32
 
 # The one FormalShell pin, for its service crates.
 fs-audio = { git = "https://github.com/FormalStudio/FormalShell", rev = "7fdfc1d4bd8b41e08c216265a27105aece065306", features = ["pipewire"] }
+fs-bluez = { git = "https://github.com/FormalStudio/FormalShell", rev = "7fdfc1d4bd8b41e08c216265a27105aece065306" }
+fs-dbus = { git = "https://github.com/FormalStudio/FormalShell", rev = "7fdfc1d4bd8b41e08c216265a27105aece065306" }
 fs-kopuz = { git = "https://github.com/FormalStudio/FormalShell", rev = "7fdfc1d4bd8b41e08c216265a27105aece065306" }
+fs-network = { git = "https://github.com/FormalStudio/FormalShell", rev = "7fdfc1d4bd8b41e08c216265a27105aece065306" }
 fs-notifd = { git = "https://github.com/FormalStudio/FormalShell", rev = "7fdfc1d4bd8b41e08c216265a27105aece065306" }
 fs-tray = { git = "https://github.com/FormalStudio/FormalShell", rev = "7fdfc1d4bd8b41e08c216265a27105aece065306" }
+fs-upower = { git = "https://github.com/FormalStudio/FormalShell", rev = "7fdfc1d4bd8b41e08c216265a27105aece065306" }
 
 anyhow = "1"
 async-channel = "2"
@@ -156,7 +160,7 @@ dwerg-shell = [
 ]
 dwerg-services = [
   "async-channel", "async-io", "blocking", "chrono", "futures-lite", "image", "openh264", "pipewire", "pure-rust-locales", "re_mp4", "rustix",
-  "zbus", "tracing", "thiserror", "serde", "serde_json", "sha1_smol", "ureq", "url",
+  "zbus", "tracing", "thiserror", "serde", "serde_json", "sha1_smol", "ureq", "url", "zeroize",
   "fs-audio", "fs-bluez", "fs-dbus", "fs-kopuz", "fs-media", "fs-menu", "fs-mpris", "fs-network", "fs-notifd",
   "fs-system", "fs-tray", "fs-upower",
 ]

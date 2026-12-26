@@ -9,6 +9,7 @@ use std::{
     os::{fd::OwnedFd, unix::net::UnixStream},
     path::Path,
     ptr,
+    sync::atomic::{AtomicUsize, Ordering},
     time::Duration,
 };
 
@@ -52,9 +53,33 @@ pub fn keep_private() {
     set_private(true);
 }
 
-/// The same for as long as it knows one. The shell is not always private, since it would then leave no core dump when it
-/// crashes. Yama keeps the user's other programs from attaching to it before (`ptrace_scope` is 1 in Arch).
-pub fn set_private(on: bool) {
+/// The same for as long as one of these is there. The shell is not always private, since it would then leave no core dump
+/// when it crashes. Yama keeps the user's other programs from attaching to it before (`ptrace_scope` is 1 in Arch).
+#[derive(Debug)]
+pub struct Private(());
+
+/// How many of them there are.
+static PRIVATE: AtomicUsize = AtomicUsize::new(0);
+
+impl Private {
+    /// The process learns a password.
+    pub fn begin() -> Self {
+        if PRIVATE.fetch_add(1, Ordering::SeqCst) == 0 {
+            set_private(true);
+        }
+        Self(())
+    }
+}
+
+impl Drop for Private {
+    fn drop(&mut self) {
+        if PRIVATE.fetch_sub(1, Ordering::SeqCst) == 1 {
+            set_private(false);
+        }
+    }
+}
+
+fn set_private(on: bool) {
     let behavior = if on { DumpableBehavior::NotDumpable } else { DumpableBehavior::Dumpable };
     if let Err(error) = rustix::process::set_dumpable_behavior(behavior) {
         tracing::warn!("other programs can read this one's memory: {error}");
