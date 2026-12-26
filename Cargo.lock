@@ -1591,11 +1591,19 @@ version = "0.1.0"
 name = "dwerg-portal"
 version = "0.1.0"
 dependencies = [
+ "async-channel",
  "async-io",
+ "dwerg-protocol",
  "dwerg-settings",
+ "futures-lite",
+ "image",
+ "pipewire",
+ "rustix 1.1.7",
  "tempfile",
  "tracing",
  "tracing-subscriber",
+ "wayland-client",
+ "wayland-protocols",
  "zbus 5.19.0",
 ]
 
@@ -1726,12 +1734,14 @@ dependencies = [
  "async-io",
  "drm",
  "dwerg-comp",
+ "dwerg-portal",
  "dwerg-protocol",
  "dwerg-render",
  "dwerg-settings",
  "fs-kopuz",
  "image",
  "libc",
+ "pipewire",
  "png 0.18.1",
  "rustix 1.1.7",
  "serde",

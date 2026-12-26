@@ -48,7 +48,9 @@ async-io.workspace = true
 fs-kopuz.workspace = true
 image.workspace = true
 libc.workspace = true
+dwerg-portal.workspace = true
 dwerg-settings.workspace = true
+pipewire.workspace = true
 x11rb.workspace = true
 zbus.workspace = true
 

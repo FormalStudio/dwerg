@@ -17,7 +17,7 @@ use smithay::{
     utils::SERIAL_COUNTER,
 };
 
-use super::{RoleSurface, opens, place::Spot};
+use super::{RoleSurface, marks, opens, place::Spot};
 use crate::{State, TimerId, desktop::Layer, strip::choice, wm::displays};
 
 /// How long the OSD of a key waits for the picture that answers it.
@@ -293,7 +293,8 @@ impl State {
 
     /// Darkens every output behind an open dialog.
     pub(crate) fn dim(&mut self) {
-        let dialogs = self.shell.surfaces.iter().filter(|s| s.role == Role::Dialog && s.open);
+        let dialogs =
+            self.shell.surfaces.iter().filter(|s| s.role == Role::Dialog && s.open && !marks(s, &self.outputs));
         let to = if dialogs.count() > 0 { 0.5 } else { 0. };
         let (now, style) = (self.now(), Style::new(100, Curve::EaseOutQuad));
         for output in self.outputs.ids() {

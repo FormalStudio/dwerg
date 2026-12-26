@@ -21,6 +21,7 @@ use crate::{
     previews::{self, Previews},
     question::{self, Ask},
     search::{self, Leaves, Search},
+    sharing::{self, Sharing},
     switcher::{self, Switcher},
     window_menu::{Said, WindowMenu},
 };
@@ -41,6 +42,7 @@ pub struct Shell {
     window_menu: Entity<WindowMenu>,
     desktop_menu: Entity<DesktopMenu>,
     question: Option<Entity<Ask>>,
+    sharing: Option<Entity<Sharing>>,
     switcher: Option<Entity<Switcher>>,
     emoji: Option<Entity<Picker>>,
     osds: HashMap<DisplayId, Entity<Osd>>,
@@ -76,6 +78,7 @@ impl Shell {
             window_menu: cx.new(WindowMenu::new),
             desktop_menu: cx.new(DesktopMenu::new),
             question: None,
+            sharing: None,
             switcher: None,
             emoji: None,
             osds: HashMap::new(),
@@ -294,6 +297,12 @@ impl Shell {
             match question::open(self.shown.desktop.clone(), self.apps.clone(), cx) {
                 Ok(question) => self.question = Some(question),
                 Err(error) => tracing::error!("no dialog for questions: {error:#}"),
+            }
+        }
+        if self.sharing.is_none() {
+            match sharing::open(self.shown.desktop.clone(), self.apps.clone(), cx) {
+                Ok(sharing) => self.sharing = Some(sharing),
+                Err(error) => tracing::error!("no dialog for what to share: {error:#}"),
             }
         }
         if self.switcher.is_none() {

@@ -121,6 +121,20 @@ pub const ALL_KEYS: &str = "Allow Use of All Keys?";
 pub const ALLOW: &str = "Allow";
 pub const DENY: &str = "Deny";
 
+/// The dialog that asks what an app may see.
+pub const SHARE: &str = "Share Your Screen?";
+pub const SHARE_ONE: &str = "Choose a display or a window that this app can see until you stop it.";
+pub const SHARE_SEVERAL: &str = "Choose the displays and windows that this app can see until you stop it.";
+pub const SHARE_YES: &str = "Share";
+/// The same for one picture and for a colour, over the whole display.
+pub const MARK_AREA: &str = "Drag over a piece of the screen, or click for all of it";
+pub const PICK_COLOUR: &str = "Click on a color";
+
+/// How large a display is.
+pub fn display((width, height): (i32, i32)) -> SharedString {
+    format!("{width} \u{d7} {height}").into()
+}
+
 /// The dialog over a window whose app does not answer.
 pub const NOT_RESPONDING: &str = "App Is Not Responding";
 pub const WAIT_OR_END: &str =

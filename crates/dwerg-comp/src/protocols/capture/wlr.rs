@@ -194,7 +194,7 @@ impl Dispatch2<ZwlrScreencopyFrameV1, State> for Piece {
         };
         if !state.protocols.captures.streams.iter().any(is) {
             let Some(size) = state.captured_size(of).filter(|_| state.has_room()) else { return frame.failed() };
-            state.add_stream(of, self.shows, size, Owner::Manager(self.manager.clone()));
+            state.add_stream(of, self.shows, size, Owner::Manager(self.manager.clone()), None);
         }
         let (client, answer) = (client.id(), Answer::Wlr(Asked(frame.clone(), waits)));
         state.want(is, Wanted { client, answer, buffer, part: Some(self.part), old: None, waits });

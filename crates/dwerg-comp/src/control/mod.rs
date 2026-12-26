@@ -432,6 +432,8 @@ pub enum Client {
     Lock,
     /// A sandboxed app.
     Sandboxed,
+    /// The portal.
+    Portal,
 }
 
 /// The answer to a command.
@@ -700,6 +702,7 @@ impl State {
             Command::Listen { path, client } => {
                 let kind = match client {
                     Client::Shell => Kind::Shell,
+                    Client::Portal => Kind::portal(),
                     Client::Lock => Kind::Lock,
                     Client::Sandboxed => Kind::Sandboxed {
                         engine: None,

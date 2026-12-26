@@ -458,7 +458,8 @@
 
     <event name="bounds">
       <description summary="the largest size the surface can have">
-        Sent before the first configure and when it changes, each time followed by a configure.
+        Sent before the first configure and when it changes, each time followed by a configure. A dialog can also ask for
+        the size of its whole output, for something to be marked on that. It has no material then.
       </description>
       <arg name="width" type="int"/>
       <arg name="height" type="int"/>
@@ -1188,5 +1189,77 @@
       <arg name="number" type="uint" summary="of the workspace in the settings, from 1"/>
       <arg name="layout" type="string" allow-null="true" summary="as in the settings, or null for that of the output"/>
     </event>
+
+    <enum name="share_purpose">
+      <entry name="cast" value="0" summary="an app wants to follow displays or windows"/>
+      <entry name="area" value="1" summary="one picture of a display or of a piece of it"/>
+      <entry name="colour" value="2" summary="the colour of one pixel"/>
+    </enum>
+
+    <enum name="share_kind" bitfield="true">
+      <entry name="display" value="1"/>
+      <entry name="window" value="2"/>
+    </enum>
+
+    <event name="share_question">
+      <description summary="an app wants to see something of the session">
+        A question like the others: one is open at a time, until answer or question_gone, and all that question says of its
+        dialog holds. The user chooses with choose_display, choose_window or choose_area before the answer, which is
+        allow only with something chosen; without that it counts as deny. Nothing is shown to the app before it.
+      </description>
+      <arg name="serial" type="uint" summary="from the same row as that of question"/>
+      <arg name="app_id" type="string" summary="as the portal says it, which can be nothing"/>
+      <arg name="purpose" type="uint" enum="share_purpose"/>
+      <arg name="kinds" type="uint" enum="share_kind" summary="what the app takes, for a cast"/>
+      <arg name="several" type="uint" summary="1 when it takes more than one"/>
+    </event>
+
+    <request name="choose_display">
+      <description summary="a display to share">
+        Takes the place of what was chosen before unless the question takes several.
+      </description>
+      <arg name="serial" type="uint" summary="of the open share_question"/>
+      <arg name="output" type="uint"/>
+    </request>
+
+    <request name="choose_window">
+      <description summary="a window to share">
+        The same for a window.
+      </description>
+      <arg name="serial" type="uint"/>
+      <arg name="window" type="uint"/>
+    </request>
+
+    <request name="choose_area">
+      <description summary="the piece of a display that the user has marked, for area and colour">
+        In logical pixels from the display's upper left corner. Cut off at its edges, and at least one pixel.
+      </description>
+      <arg name="serial" type="uint"/>
+      <arg name="output" type="uint"/>
+      <arg name="x" type="fixed"/>
+      <arg name="y" type="fixed"/>
+      <arg name="width" type="fixed"/>
+      <arg name="height" type="fixed"/>
+    </request>
+
+    <event name="share">
+      <description summary="something is shared from now on">
+        For the sign in the bar. A new shell gets one for each after its first done.
+      </description>
+      <arg name="share" type="uint"/>
+      <arg name="app_id" type="string" summary="which can be nothing"/>
+    </event>
+
+    <event name="share_gone">
+      <description summary="that is over"/>
+      <arg name="share" type="uint"/>
+    </event>
+
+    <request name="end_share">
+      <description summary="end it, as the user wishes">
+        No picture of it goes out after this, whatever the app or the portal does.
+      </description>
+      <arg name="share" type="uint"/>
+    </request>
   </interface>
 </protocol>

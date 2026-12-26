@@ -1,9 +1,11 @@
 //! What dialogs look like: a title, the name of an app in a line of its own, a text and two buttons.
 
+use std::time::{Duration, Instant};
+
 use dwerg_services::text::one_line;
 use dwerg_ui::{
     gpui::{
-        App, ClickEvent, Div, FocusHandle, InteractiveElement, ParentElement, Pixels, Role as Name, SharedString,
+        App, ClickEvent, Div, FocusHandle, InteractiveElement, ParentElement, Pixels, Role as Name, SharedString, Size,
         Stateful, StatefulInteractiveElement, Styled, Window, div, px, size,
     },
     style::{Style, Type},
@@ -23,6 +25,37 @@ pub const BUTTON_GAP: Pixels = px(12.);
 
 /// The longest name that is looked at. More than this many letters do not fit in the line anyway.
 const LONGEST: usize = 200;
+
+/// How long nothing has to be pressed before a dialog takes anything. An app can ask at the moment when the user types or
+/// clicks for something else, and goes on with that without looking.
+const READ: Duration = Duration::from_millis(500);
+
+/// Whether the user has seen a dialog that opened by itself.
+#[derive(Default)]
+pub struct Read {
+    /// When it began to show its question or something was pressed after that, and whether it took what was pressed last.
+    since: Option<Instant>,
+    taken: bool,
+}
+
+impl Read {
+    /// The dialog opens.
+    pub fn begin(&mut self) {
+        self.since = Some(Instant::now());
+    }
+
+    /// Something is pressed. Whether the user can only have meant it for the dialog.
+    pub fn pressed(&mut self) -> bool {
+        self.taken = self.since.is_some_and(|since| since.elapsed() >= READ);
+        self.since = self.since.map(|_| Instant::now());
+        self.taken
+    }
+
+    /// Whether what was pressed last was.
+    pub fn is_taken(&self) -> bool {
+        self.taken
+    }
+}
 
 /// The title, the app's name and the text.
 pub type Texts = [SharedString; 3];
@@ -58,7 +91,18 @@ pub fn open(
     cx: &mut App,
     opens: impl FnOnce(&mut App) + 'static,
 ) {
-    window.resize(size(WIDTH, height));
+    open_as(size(WIDTH, height), all, window, cx, opens);
+}
+
+/// The same for one of another width.
+pub fn open_as(
+    whole: Size<Pixels>,
+    all: &FocusHandle,
+    window: &mut Window,
+    cx: &mut App,
+    opens: impl FnOnce(&mut App) + 'static,
+) {
+    window.resize(whole);
     all.focus(window, cx);
     window.on_next_frame(move |_, cx| opens(cx));
 }

@@ -28,6 +28,7 @@ use super::{Answer, Dmabufs, ORDERS, Of, Owner, Shows, Stream, Wanted, pixels};
 use crate::{
     State,
     access::{Access, Restricted},
+    protocols::share::From,
 };
 
 pub(super) struct Globals {
@@ -38,15 +39,17 @@ pub(super) struct Globals {
 
 impl Globals {
     pub fn new(display: &DisplayHandle, access: &Access) -> Self {
-        let may = Arc::new(access.filter(Restricted::ScreenCapture));
-        let filter = || {
-            let may = may.clone();
+        let filter = |global| {
+            let may = Arc::new(access.filter(global));
             move |client: &Client| may(client)
         };
         Self {
-            outputs: OutputCaptureSourceState::new_with_filter::<State, _>(display, filter()),
-            windows: ToplevelCaptureSourceState::new_with_filter::<State, _>(display, filter()),
-            copies: ImageCopyCaptureState::new_with_filter::<State, _>(display, filter()),
+            outputs: OutputCaptureSourceState::new_with_filter::<State, _>(display, filter(Restricted::ScreenCapture)),
+            windows: ToplevelCaptureSourceState::new_with_filter::<State, _>(
+                display,
+                filter(Restricted::ScreenCapture),
+            ),
+            copies: ImageCopyCaptureState::new_with_filter::<State, _>(display, filter(Restricted::Copies)),
         }
     }
 }
@@ -91,12 +94,15 @@ fn wanted(frame: Frame, size: Size<i32, Pixels>) -> Option<Wanted> {
 
 impl State {
     fn is_of(&self, source: &ImageCaptureSource) -> Option<Of> {
+        if source.user_data().get::<From>().is_some() {
+            return self.shared(source);
+        }
         source.user_data().get::<Of>().copied()
     }
 
     fn new_stream(&mut self, source: &ImageCaptureSource, shows: Shows, size: Size<i32, Pixels>, owner: Owner) {
         if let Some(of) = self.is_of(source) {
-            self.add_stream(of, shows, size, owner);
+            self.add_stream(of, shows, size, owner, source.user_data().get::<From>().copied());
         }
     }
 }

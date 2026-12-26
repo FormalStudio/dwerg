@@ -452,6 +452,7 @@ impl State {
         self.outputs.entries.insert(id, entry);
         self.measure_renderers();
         self.offer_sync();
+        self.share_found(id);
     }
 
     /// Keeps windows this far from the edges of an output, in place of what the same one asked for before.

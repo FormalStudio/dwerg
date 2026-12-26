@@ -179,7 +179,13 @@ mod tests {
     #[test]
     fn a_rule_can_be_for_the_own_windows_of_an_app_that_has_an_id() {
         let mut desktop = with_windows(&["org.example.Notes"]);
-        let output = Output { name: "DP-1".into(), size: (1920, 1080), primary: true, built_in: false };
+        let output = Output {
+            name: "DP-1".into(),
+            description: String::new(),
+            size: (1920, 1080),
+            primary: true,
+            built_in: false,
+        };
         desktop.outputs.insert(7, output);
         desktop.workspaces.insert(1, Workspace { output: 7, index: 2, active: true });
         let is = |change: fn(&mut model::Window)| {

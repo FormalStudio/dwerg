@@ -14,7 +14,7 @@ use smithay::{
     wayland::Dispatch2,
 };
 
-use crate::State;
+use crate::{State, protocols::Of};
 
 pub struct Object;
 
@@ -48,6 +48,7 @@ impl State {
         self.send_layouts(to);
         to.awake(self.awake_for());
         to.done();
+        self.send_shares(to);
         self.send_question(to);
     }
 
@@ -309,6 +310,18 @@ impl Dispatch2<DwergDesktopV1, State> for Object {
             },
             Request::SetDirection { rtl } => state.shell.is_rtl = rtl != 0,
             Request::Answer { serial, answer } => state.answered(serial, answer.into_result().unwrap_or(Answer::Deny)),
+            Request::ChooseDisplay { serial, output } => {
+                OutputId::new(output).into_iter().for_each(|id| state.choose_to_share(serial, Of::Output(id)));
+            }
+            Request::ChooseWindow { serial, window } => {
+                WindowId::new(window).into_iter().for_each(|id| state.choose_to_share(serial, Of::Window(id)));
+            }
+            Request::ChooseArea { serial, output, x, y, width, height } => {
+                if let Some(output) = OutputId::new(output) {
+                    state.choose_area(serial, output, [x, y, width, height]);
+                }
+            }
+            Request::EndShare { share } => state.end_share(share),
             Request::ToggleSurface { name } => state.toggle_surface(&name, Reason::Request),
             _ => {}
         }
@@ -316,5 +329,6 @@ impl Dispatch2<DwergDesktopV1, State> for Object {
 
     fn destroyed(&self, state: &mut State, _: ClientId, object: &DwergDesktopV1) {
         state.shell.desktops.retain(|desktop| desktop != object);
+        state.forget_chosen();
     }
 }

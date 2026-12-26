@@ -22,6 +22,8 @@ pub(crate) enum About {
     Shortcuts,
     /// To draw over others, and to see which game runs.
     Overlays,
+    /// To see what the user chooses, for a share of this number.
+    Share(u32),
 }
 
 /// Who asks: an app by its id, or the client of one that says none. Any program can call itself what it likes, so an answer
@@ -106,6 +108,7 @@ impl State {
         let set = who.id().and_then(|id| self.settings.apps.get(id)).and_then(|app| match about {
             About::Shortcuts => app.all_keys,
             About::Overlays => app.overlays,
+            About::Share(_) => None,
         });
         let mut answers = self.access.questions.answers.iter();
         let answer = answers.find(|(of, by, _)| (*of, by) == (about, who)).map(|(.., said)| said);
@@ -137,6 +140,26 @@ impl State {
             tracing::warn!(?about, ?who, ?program, "the user is not asked, since this program has asked too often");
             *refused = Some(who);
         }
+    }
+
+    /// Asks what an app may be shown. Its portal asks for all of them, so how often that did says nothing.
+    pub(crate) fn ask_about_share(&mut self, number: u32, app_id: String, client: &Client) {
+        let program = client.get_data::<ClientState>().and_then(|data| data.kind.program()).cloned();
+        self.access.questions.all.push_back(Question {
+            serial: 0,
+            about: About::Share(number),
+            who: if app_id.is_empty() { Who::Client(client.id()) } else { Who::Vouched(app_id) },
+            program: program.unwrap_or_default(),
+            client: client.id(),
+            surface: None,
+        });
+        self.ask_next();
+    }
+
+    /// The share that the open question is about, when it has this serial.
+    pub(crate) fn question_of_share(&self, serial: u32) -> Option<u32> {
+        let open = self.access.questions.all.front().filter(|first| first.serial == serial && serial != 0)?;
+        if let About::Share(number) = open.about { Some(number) } else { None }
     }
 
     /// Nothing for what no app is.
@@ -176,6 +199,7 @@ impl State {
         let open = self.access.questions.all.front().filter(|first| first.serial != 0);
         if let Some(Question { serial, about, who, .. }) = open {
             let about = match about {
+                About::Share(number) => return self.send_share_question(to, *serial, *number),
                 About::Shortcuts => Wire::Shortcuts,
                 About::Overlays => Wire::Overlays,
             };
@@ -186,10 +210,8 @@ impl State {
         }
     }
 
-    fn withdraw_where(&mut self, is: impl Fn(&Question) -> bool) {
-        let all = &mut self.access.questions.all;
-        let Some(at) = all.iter().position(is) else { return };
-        if let Some(gone) = all.remove(at).filter(|gone| gone.serial != 0) {
+    fn withdraw(&mut self, at: usize) {
+        if let Some(gone) = self.access.questions.all.remove(at).filter(|gone| gone.serial != 0) {
             self.shell_desktops().for_each(|to| to.question_gone(gone.serial));
             self.ask_next();
         }
@@ -199,12 +221,13 @@ impl State {
     /// loop.
     pub(crate) fn look_at_questions(&mut self) {
         let clients = self.display.backend_handle();
-        let is_gone = |one: &Question| match &one.surface {
-            Some(surface) => !surface.is_alive(),
-            None => clients.get_client_data(one.client.clone()).is_err(),
+        let is_gone = |state: &Self, one: &Question| match (one.about, &one.surface) {
+            (About::Share(number), _) => !state.has_share(number),
+            (_, Some(surface)) => !surface.is_alive(),
+            _ => clients.get_client_data(one.client.clone()).is_err(),
         };
-        while self.access.questions.all.iter().any(is_gone) {
-            self.withdraw_where(is_gone);
+        while let Some(at) = self.access.questions.all.iter().position(|one| is_gone(self, one)) {
+            self.withdraw(at);
         }
         self.ask_next();
     }
@@ -217,6 +240,10 @@ impl State {
         else {
             return;
         };
+        if let About::Share(number) = about {
+            self.share_answered(number, answer);
+            return self.ask_next();
+        }
         let asked = &mut self.access.questions.asked;
         if answer == Answer::Allow
             && let Some(at) = asked.iter().position(|(of, _)| *of == program)

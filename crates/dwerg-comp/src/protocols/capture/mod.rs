@@ -36,6 +36,7 @@ use smithay::{
     },
 };
 
+use super::share::From;
 use crate::{State, access::Access, seat::Below};
 
 /// How many streams there can be. Each has a picture of its own.
@@ -92,6 +93,8 @@ struct Stream {
     /// What the renderer knows it by, which is no output's number.
     number: OutputId,
     of: Of,
+    /// Whose share it is a part of. It ends with that.
+    share: Option<From>,
     shows: Shows,
     owner: Owner,
     size: Size<i32, Pixels>,
@@ -305,13 +308,13 @@ impl State {
         self.protocols.captures.streams.len() < MOST
     }
 
-    fn add_stream(&mut self, of: Of, shows: Shows, size: Size<i32, Pixels>, owner: Owner) {
+    fn add_stream(&mut self, of: Of, shows: Shows, size: Size<i32, Pixels>, owner: Owner, share: Option<From>) {
         let captures = &mut self.protocols.captures;
         let Some(number) = OutputId::new(captures.next) else { return };
         captures.next -= 1;
         let changes = Changes { new: Some(Rectangle::from_size(size)), ..Changes::default() };
         let (wanted, copies) = (Vec::new(), Vec::new());
-        captures.streams.push(Stream { number, of, shows, owner, size, picture: None, changes, wanted, copies });
+        captures.streams.push(Stream { number, of, share, shows, owner, size, picture: None, changes, wanted, copies });
         // A pointer has a place to tell before anybody asks for its picture.
         if let Some(output) = self.captured_with(of) {
             self.redraw(output);
@@ -347,6 +350,12 @@ impl State {
     /// Ends the streams of something that is gone.
     pub(crate) fn end_captures(&mut self, of: Of) {
         self.end_streams(|stream| stream.of == of);
+        self.share_lost(of);
+    }
+
+    /// Ends the streams of a share.
+    pub(super) fn end_shared(&mut self, share: From) {
+        self.end_streams(|stream| stream.share == Some(share));
     }
 
     fn end_streams(&mut self, ends: impl Fn(&Stream) -> bool) {

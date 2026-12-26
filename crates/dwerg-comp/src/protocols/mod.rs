@@ -7,6 +7,7 @@ mod capture;
 mod displays;
 mod feedback;
 mod selection;
+mod share;
 mod windows;
 
 pub(crate) use blur::blurred_parts;
@@ -29,6 +30,7 @@ pub struct Protocols {
     captures: capture::Captures,
     effects: blur::Effects,
     displays: displays::Displays,
+    shares: share::Shares,
     /// Windows that an app names for another one, as for the portal, whose dialog then belongs to it.
     foreign: XdgForeignState,
 }
@@ -43,6 +45,7 @@ impl Protocols {
             captures: capture::Captures::new(display, access),
             effects: blur::Effects::new(display, &settings.appearance),
             displays: displays::Displays::new(display, access),
+            shares: share::Shares::new(display, access),
             foreign: XdgForeignState::new::<State>(display),
         }
     }
