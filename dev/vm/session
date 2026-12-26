@@ -89,6 +89,9 @@ run = load("run", "dev/vm/run")
 lab = run.lab()
 
 
+LOCKED = "busctl --user --timeout=5 call org.gnome.ScreenSaver /org/gnome/ScreenSaver org.gnome.ScreenSaver GetActive 2>&1"
+
+
 class Machine:
     """The guest with the session installed."""
 
@@ -240,9 +243,13 @@ class Machine:
         owned = [one for one in names if one[0].startswith(("org.dwerg.", "org.gnome.ScreenSaver", "org.freedesktop.portal.", "org.freedesktop.impl.portal.", "org.a11y."))]
         assert not owned, owned
 
+        # Without GNOME's shell this one can end before the bus knows it, which then waits for it in the next session too.
+        begun = self.guest.root("""journalctl _UID=1000 -b --no-pager -o cat | awk '/Started Dwerg.s login/ { n = 0 } /Started dbus-.*org.gnome.ScreenSaver@/ { n++ } END { print n + 0 }'""")
+        assert int(begun) == 0, f"org.gnome.ScreenSaver was started {begun.strip()} times"
+
     def check_gnome_is_answered(self):
-        """A service that a session before this one asked for and that never came would keep the next one waiting."""
-        said = self.user("busctl --user --timeout=5 call org.gnome.ScreenSaver /org/gnome/ScreenSaver org.gnome.ScreenSaver GetActive 2>&1")
+        """Nothing that Dwerg's session asked for keeps the next one waiting."""
+        said = self.user(LOCKED)
         assert said == "b false", said
 
 
@@ -675,6 +682,7 @@ def a_first_login(m):
     m.until("GNOME's session has ended", "! systemctl --user is-active -q graphical-session.target")
     own = m.environment()
     log_in("Dwerg")
+    assert m.user(LOCKED) == "b false", m.user(LOCKED)
     in_a_terminal(f"{say['report']} >/tmp/report")
     m.until("there is a report", "grep -q ' frames, ' /tmp/report")
     m.user("pkill -x kgx")

@@ -57,7 +57,9 @@ fn no_shell_starts_while_the_session_ends() {
         let dir = tempfile::tempdir().unwrap();
         let mut desk = start(dir.path());
         // The next one after these is not started at once.
-        (0..3).for_each(|_| drop(kill(&desk)));
+        for _ in 0..3 {
+            kill(&desk);
+        }
         let last = desk.until("there is a shell", drawn).shell.unwrap();
         if !ended_before {
             end(&desk);

@@ -300,7 +300,7 @@ From [`design/nativedesktop-apps.md`](design/nativedesktop-apps.md). Nothing her
 | `org.gnome.NautilusPreviewer` | Trove answers it, 3L brings it into the session |
 | `org.kde.StatusNotifierWatcher` | 2M |
 | `org.freedesktop.ScreenSaver`, `gsd-screensaver-proxy` | 2K |
-| `org.gnome.ScreenSaver` | **no**. `loginctl lock-session` and `LockedHint` do the same, 2K |
+| `org.gnome.ScreenSaver` | yes, by the lock. GTK's portal asks for it, and GNOME's own service, which ends without GNOME's shell, would leave a start pending on the user's bus that hangs the next GNOME session, 2E |
 | `org.gnome.keyring.SystemPrompter` | 3D, `gcr-prompter` until then |
 | polkit agent | 2L |
 | `org.freedesktop.a11y.Manager` | 4D |

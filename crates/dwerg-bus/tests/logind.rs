@@ -456,6 +456,8 @@ impl Bus for Slow {
     fn power_off(&mut self) {}
     fn end_session(&mut self, _: End) {}
 
+    fn lit_at_lock(&mut self) {}
+
     fn input_method_hangs(&mut self) {}
 }
 
@@ -801,4 +803,105 @@ fn the_lock_key_during_a_restart_still_needs_proof_when_logind_refuses() {
         *logind.asked.restarts.lock().unwrap() == 1 && state.lock_pid().is_some_and(|pid| pid != clock)
     });
     machine.unlock();
+}
+
+/// What a program finds by GNOME's name for the lock.
+struct Locks(Connection, Arc<Mutex<Vec<(String, Option<bool>)>>>);
+
+impl Locks {
+    const NAME: &str = "org.gnome.ScreenSaver";
+    const PATH: &str = "/org/gnome/ScreenSaver";
+
+    fn start(machine: &mut Machine) -> Self {
+        let bus = async_io::block_on(Builder::address(&*address(machine.dir.path())).unwrap().build()).unwrap();
+        let names = async_io::block_on(fdo::DBusProxy::new(&bus)).unwrap();
+        machine.until("the name is there", |_| {
+            async_io::block_on(names.name_has_owner(Self::NAME.try_into().unwrap())).unwrap()
+        });
+        let heard = Arc::new(Mutex::new(Vec::new()));
+        let rule = zbus::MatchRule::builder().msg_type(zbus::message::Type::Signal).interface(Self::NAME).unwrap();
+        let signals = zbus::MessageStream::for_match_rule(rule.build(), &bus, None);
+        let mut signals = zbus::blocking::MessageIterator::from(async_io::block_on(signals).unwrap());
+        let tells = heard.clone();
+        std::thread::spawn(move || {
+            while let Some(Ok(signal)) = signals.next() {
+                let name = signal.header().member().unwrap().to_string();
+                tells.lock().unwrap().push((name, signal.body().deserialize().ok()));
+            }
+        });
+        Self(bus, heard)
+    }
+
+    fn call<B: zbus::export::serde::Serialize + zbus::zvariant::DynamicType>(
+        &self,
+        method: &str,
+        body: &B,
+    ) -> zbus::Result<zbus::Message> {
+        async_io::block_on(self.0.call_method(Some(Self::NAME), Self::PATH, Some(Self::NAME), method, body))
+    }
+
+    fn state(&self) -> (bool, u32) {
+        let active = self.call("GetActive", &()).unwrap().body().deserialize().unwrap();
+        (active, self.call("GetActiveTime", &()).unwrap().body().deserialize().unwrap())
+    }
+
+    fn heard(&self) -> Vec<(String, Option<bool>)> {
+        std::mem::take(&mut self.1.lock().unwrap())
+    }
+}
+
+#[test]
+fn a_program_locks_by_gnomes_name_and_nothing_on_the_bus_ends_that() {
+    let dir = tempfile::tempdir().unwrap();
+    let _daemon = Daemon::start(dir.path());
+    let mut machine = Machine::start(dir, None);
+    let toml = "[power]\nscreen-off = 1\n[lock]\non-screen-off = false\n".to_owned();
+    machine.compositor.state().set_settings(Settings::from_layers([(Origin::User, toml)], &Settings::default()).0);
+    let locks = Locks::start(&mut machine);
+    let changed = |active| ("ActiveChanged".to_owned(), Some(active));
+
+    let xml = async_io::block_on(
+        fdo::IntrospectableProxy::builder(&locks.0)
+            .destination(Locks::NAME)
+            .unwrap()
+            .path(Locks::PATH)
+            .unwrap()
+            .build(),
+    )
+    .unwrap();
+    let xml = async_io::block_on(xml.introspect()).unwrap();
+    let own = xml.split("<interface name=\"").find(|part| part.starts_with(Locks::NAME)).unwrap();
+    let methods: Vec<_> = own.split("<method name=\"").skip(1).map(|part| part.split('"').next().unwrap()).collect();
+    assert_eq!(
+        methods.into_iter().collect::<std::collections::BTreeSet<_>>(),
+        ["GetActive", "GetActiveTime", "Lock", "SetActive"].into()
+    );
+
+    assert_eq!(locks.state(), (false, 0));
+    locks.call("SetActive", &(false,)).unwrap();
+    machine.rests();
+    assert!(!machine.compositor.state().is_locked());
+    for method in ["Lock", "SetActive"] {
+        if method == "Lock" { locks.call(method, &()) } else { locks.call(method, &(true,)) }.unwrap();
+        machine.until("it is locked", |compositor| compositor.state().shows_lock());
+        machine.until("the program hears of it", |_| locks.state().0);
+        machine.until("the displays are dark", |compositor| compositor.state().are_all_dark());
+        locks.call("SetActive", &(false,)).unwrap();
+        assert!(locks.call("SimulateUserActivity", &()).is_err());
+        locks.call("Lock", &()).unwrap();
+        locks.call("SetActive", &(true,)).unwrap();
+        machine.rests();
+        let state = machine.compositor.state();
+        assert!(state.is_locked() && state.shows_lock() && state.are_all_dark(), "{method}");
+        machine.until("it counts", |_| locks.state().1 >= 1);
+        assert_eq!(locks.heard(), [changed(true)], "{method}");
+        machine.unlock();
+        machine.until("the program hears of that", |_| locks.state() == (false, 0));
+        let mut heard = Vec::new();
+        machine.until("both were said", |_| {
+            heard.extend(locks.heard());
+            heard.len() >= 2
+        });
+        assert_eq!(heard, [("WakeUpScreen".to_owned(), None), changed(false)], "{method}");
+    }
 }
