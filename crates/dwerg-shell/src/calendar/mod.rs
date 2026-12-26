@@ -370,10 +370,10 @@ impl Calendar {
     }
 
     /// Has the compositor show this much of the picture, from the commit on that this frame ends with.
-    fn cut(&mut self, size: Size<Pixels>, high: Pixels, radius: Pixels) {
+    fn cut(&mut self, size: Size<Pixels>, visible: Size<Pixels>, radius: Pixels) {
         let Some(surface) = &self.surface else { return };
         let all = Bounds { origin: point(px(0.), px(0.)), size };
-        let frame = Bounds { size: dwerg_ui::gpui::size(size.width, high), ..all };
+        let frame = Bounds { size: visible, ..all };
         let part =
             |kind, rect: Bounds<Pixels>| Part::new(kind, Driver::Track, rect.size, vec![(0, Stop::picture(rect))]);
         let parts = vec![part(Kind::Frame, frame), part(Kind::Picture, all)];
@@ -599,13 +599,14 @@ impl Render for Calendar {
             .role(Name::Grid)
             .aria_label(words::CALENDAR)
             .on_scroll(cx.listener(|calendar, event, window, cx| calendar.turn(event, window, cx)));
-        let edge = div().absolute().top_0().left_0().w_full().h(high).rounded(radius).border(hair);
+        let visible = size(whole.min(now.width), high);
+        let edge = div().absolute().top_0().left_0().w(visible.width).h(high).rounded(radius).border(hair);
         let calendar = cx.entity();
         let cut = canvas(
             |_, _, _| {},
             move |_, (), window, cx| {
                 let size = window.viewport_size();
-                calendar.update(cx, |calendar, _| calendar.cut(size, high, radius));
+                calendar.update(cx, |calendar, _| calendar.cut(size, visible, radius));
             },
         );
         let rtl = style.is_rtl();
