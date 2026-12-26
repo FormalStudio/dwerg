@@ -10,7 +10,7 @@ use dwerg_ui::{
     style::Style,
 };
 
-use super::{Frames, NowPlaying, Seat, cover, framed, is_dark, moving::Moving, spectrum::Spectrum, tinted};
+use super::{Frames, Ground, NowPlaying, Seat, cover, framed, is_dark, moving::Moving, spectrum::Spectrum, tinted};
 use crate::{
     look::Look,
     parts::{self, Part},
@@ -60,6 +60,7 @@ pub(super) struct Piece {
     display: DisplayId,
     surface: Option<Surface>,
     seen: Seen,
+    ground: Ground,
     seat: Bounds<Pixels>,
     parts: Vec<Part>,
 }
@@ -78,6 +79,7 @@ pub(super) fn open(
         display,
         surface: None,
         seen: Seen::Nothing,
+        ground: seat.ground,
         seat: Bounds::default(),
         parts: Vec::new(),
     });
@@ -140,9 +142,10 @@ impl Piece {
 
     /// Shows what there is now.
     fn follow(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let style = Look::of(cx).desktop.on(window);
         let playing = self.of.playing.read(cx);
         let seat = playing.seats.get(&self.display).filter(|_| playing.current().is_some()).cloned();
+        let ground = seat.as_ref().map_or(self.ground, |seat| seat.ground);
+        let style = ground.style(window, cx);
         let seen = match self.kind {
             _ if seat.is_none() => Seen::Nothing,
             Kind::Cover => Seen::Cover(playing.covers, self.of.moving.read(cx).number()),
@@ -162,12 +165,12 @@ impl Piece {
                 self.seat = place;
             }
         }
-        let picture = parts::in_inks(room, cx);
+        let picture = parts::in_inks(room, &style, cx);
         if window.viewport_size() != picture {
             window.resize(picture);
         }
-        if self.seen != seen {
-            self.seen = seen;
+        if (self.seen, self.ground) != (seen, ground) {
+            (self.seen, self.ground) = (seen, ground);
             cx.notify();
         }
     }
@@ -209,11 +212,10 @@ fn bars(heights: Heights, color: Hsla, style: &Style) -> Div {
 
 impl Render for Piece {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let look = Look::of(cx);
-        let style = look.desktop.on(window);
-        let inks = [look.desktop.bar.ink, look.overview.bar.ink];
+        let style = self.ground.style(window, cx);
+        let inks = [style.bar.ink, Look::of(cx).overview.bar.ink];
         let room = self.room(&style);
-        let pieces = parts::inks(room, cx);
+        let pieces = parts::inks(room, &style, cx);
         let all = div().relative().size_full();
         let Some(first) = self.content(inks[0], &style, window, cx) else { return all };
         let second = if pieces.is_empty() { None } else { self.content(inks[1], &style, window, cx) };
