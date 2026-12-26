@@ -600,8 +600,11 @@ fn the_rest_of_a_password_is_for_no_app_when_the_dialog_goes_by_itself() {
 
     let _answer = asked.ask("2");
     asked.wait(true);
-    asked.stage.press(ESCAPE);
+    let escape = |pressed| asked.stage.desk.control(&control::Command::Key { code: ESCAPE, pressed });
+    escape(true);
     asked.goes();
+    escape(false);
+    assert_eq!(asked.app_hears(), 1, "it has the keys before that one is up");
     asked.stage.press(30);
     assert_eq!(asked.app_hears(), 2, "the user has closed it");
 }
