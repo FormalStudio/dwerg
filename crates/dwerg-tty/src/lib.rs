@@ -62,7 +62,7 @@ use smithay::{
         },
         wayland_protocols::wp::presentation_time::server::wp_presentation_feedback::Kind,
     },
-    utils::DeviceFd,
+    utils::{DeviceFd, Transform},
     wayland::presentation::Refresh,
 };
 
@@ -333,6 +333,7 @@ fn describe(device: DeviceId, monitor: &Monitor, id: OutputId, mode: &Mode) -> O
         name: monitor.name.clone(),
         identity: monitor.identity.clone(),
         size: (width.into(), height.into()),
+        transform: Transform::Normal,
         millimetres: monitor.millimetres,
         scale: monitor.scale(mode),
         refresh: monitor::rate(mode) as i32,
@@ -766,12 +767,15 @@ impl Tty {
             Ok((Box::new(screen), place))
         });
         self.displays.prepared(on, what.connector, result);
-        self.vary();
+        self.as_said();
     }
 
-    /// Tells each display when its rate varies.
-    fn vary(&mut self) {
-        self.displays.varying().for_each(|(screen, when)| screen.vrr.set(when));
+    /// Tells each display when its rate varies, and turns it.
+    fn as_said(&mut self) {
+        for (screen, when, transform) in self.displays.as_said() {
+            screen.vrr.set(when);
+            screen.turn(transform);
+        }
     }
 
     /// The compositor of a display is back from the thread that handed its frame over.
@@ -1101,8 +1105,8 @@ impl Backend for Tty {
         // seen, and the compositor's buffers have what was there before the display went.
         (screen.first, screen.locks) = (None, true);
         if let (Some(frame), Some(compositor)) = (frame, &screen.compositor) {
-            let draw = |target: &mut Dmabuf| renderer.draw_whole(frame, target);
-            match work::Drawn::new(compositor, fd, gbm, &self.lock, frame.size, draw) {
+            let draw = |target: &mut Dmabuf| renderer.draw_whole(frame, target, screen.info.transform);
+            match work::Drawn::new(compositor, fd, gbm, &self.lock, screen.info.mode(), draw) {
                 Ok(drawn) => {
                     let until = now() + screen.costs.expected(latch::Kind::Rested).gpu;
                     let reached = move |_: Readiness, fence: &mut NoIoDrop<OwnedFd>, state: &mut State| {
@@ -1147,7 +1151,7 @@ impl Backend for Tty {
 
     fn set_displays(&mut self, said: &[Display]) {
         if self.displays.set_said(said) {
-            self.vary();
+            self.as_said();
             self.handle.insert_idle(|state| with(state, |tty, news| tty.begin(news)));
         }
     }

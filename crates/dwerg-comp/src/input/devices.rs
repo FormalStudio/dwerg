@@ -582,7 +582,7 @@ impl State {
         let builtin = || outputs.iter().copied().find(|id| self.outputs.info(*id).is_some_and(|info| info.builtin));
         let output = self.output_named(device).or_else(builtin).or(outputs.first().copied())?;
         let rect = self.outputs.rect(output)?;
-        let (x, y) = at(1, 1);
+        let (x, y) = self.outputs.info(output)?.on_turned(at(1, 1));
         Some(Point::new(rect.x + x * rect.width, rect.y + y * rect.height))
     }
 }

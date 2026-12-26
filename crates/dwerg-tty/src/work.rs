@@ -45,7 +45,7 @@ use smithay::{
             control::{Device as _, Mode, connector, crtc, dumbbuffer::DumbBuffer, framebuffer},
         },
     },
-    utils::{Clock, DeviceFd, Monotonic, Rectangle, Size, Transform},
+    utils::{Clock, DeviceFd, Monotonic, Rectangle, Transform},
 };
 
 use crate::{
@@ -578,6 +578,11 @@ fn prepare(from: &mut Preparation) -> Result<Box<Ready>, Refusal> {
     Err(refused)
 }
 
+/// What a display's compositor has to know of it: the size of its mode, and how it is turned.
+pub fn mode_source(size: (i32, i32), transform: Transform) -> OutputModeSource {
+    OutputModeSource::Static { size: size.into(), scale: 1.0.into(), transform }
+}
+
 fn compositor(
     device: &mut DrmDevice,
     gbm: &GbmDevice<DrmDeviceFd>,
@@ -588,13 +593,8 @@ fn compositor(
 ) -> Result<Compositor, String> {
     let surface = device.create_surface(crtc, mode, &[connector]).map_err(|error| error.to_string())?;
     let (width, height) = mode.size();
-    let source = OutputModeSource::Static {
-        size: Size::from((i32::from(width), i32::from(height))),
-        scale: 1.0.into(),
-        transform: Transform::Normal,
-    };
     DrmCompositor::new(
-        source,
+        mode_source((width.into(), height.into()), Transform::Normal),
         surface,
         None,
         GbmAllocator::new(gbm.clone(), GbmBufferFlags::RENDERING | GbmBufferFlags::SCANOUT),

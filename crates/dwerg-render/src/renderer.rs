@@ -21,7 +21,7 @@ use smithay::{
             utils::{CommitCounter, DamageBag},
         },
     },
-    utils::{Buffer as Pixels, Physical, Point, Rectangle, Transform},
+    utils::{Buffer as Pixels, Physical, Point, Rectangle, Size, Transform},
 };
 
 use crate::{
@@ -459,8 +459,14 @@ impl Renderer {
 
     /// A picture in memory to draw into.
     pub fn offscreen(&mut self, size: (i32, i32)) -> Result<Offscreen, Error> {
-        let texture = self.gles.create_buffer(Fourcc::Abgr8888, size.into())?;
-        Ok(Offscreen { texture, tracker: OutputDamageTracker::new(size, 1.0, Transform::Normal), shows: None })
+        self.offscreen_turned(size, Transform::Normal)
+    }
+
+    /// The same as the pixels of a display that is turned. The size is that of the frames.
+    pub fn offscreen_turned(&mut self, size: (i32, i32), transform: Transform) -> Result<Offscreen, Error> {
+        let mode = transform.transform_size(Size::<i32, Physical>::from(size));
+        let texture = self.gles.create_buffer(Fourcc::Abgr8888, (mode.w, mode.h).into())?;
+        Ok(Offscreen { texture, tracker: OutputDamageTracker::new(mode, 1.0, transform), shows: None })
     }
 
     /// Draws what is different from the last frame into the target. A frame that shows the same costs nothing.
@@ -490,10 +496,12 @@ impl Renderer {
         Ok(Drawn { damage, counters: self.counters() - before })
     }
 
-    /// Draws a whole frame into a buffer of the backend's. It can be shown once the point is reached.
-    pub fn draw_whole(&mut self, frame: &Frame, target: &mut Dmabuf) -> Result<SyncPoint, Error> {
+    /// Draws a whole frame into a buffer of the backend's, for a display that is turned like this. It can be shown once the
+    /// point is reached.
+    pub fn draw_whole(&mut self, frame: &Frame, target: &mut Dmabuf, transform: Transform) -> Result<SyncPoint, Error> {
         let elements = self.elements(frame)?;
-        let mut tracker = OutputDamageTracker::new(frame.size, 1.0, Transform::Normal);
+        let mode = transform.transform_size(Size::<i32, Physical>::from(frame.size));
+        let mut tracker = OutputDamageTracker::new(mode, 1.0, transform);
         let mut framebuffer = self.gles.bind(target)?;
         #[expect(clippy::disallowed_methods, reason = "counted on the next line")]
         let result = tracker

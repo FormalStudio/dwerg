@@ -260,6 +260,8 @@ pub enum Buffers {
     Small,
     /// They are in ordinary memory.
     Memory,
+    /// The same as the first, but all have one picture, of which no two corners are the same.
+    Corners,
 }
 
 impl Game {
@@ -275,7 +277,16 @@ impl Game {
             .map(|color| match buffers {
                 Buffers::Memory => client.buffer(own, color),
                 _ => {
-                    let (memory, stride) = device.picture(own, color);
+                    let corner = |x, y| match (x < own.0 / 3, y < own.1 / 4) {
+                        (true, true) => 0xffff_0000,
+                        (false, true) => 0xff00_ff00,
+                        (true, false) => 0xff00_00ff,
+                        (false, false) => 0xffff_ffff,
+                    };
+                    let (memory, stride) = device.picture(own, |x, y| match buffers {
+                        Buffers::Corners => corner(x, y),
+                        _ => color,
+                    });
                     client.gpu_buffer(memory.as_fd(), own, stride)
                 }
             })

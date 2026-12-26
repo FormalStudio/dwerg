@@ -691,14 +691,14 @@ impl State {
         }
     }
 
-    /// Tells a tree of surfaces the scale to draw at.
-    pub(crate) fn set_scale(&self, root: &WlSurface, scale: f64) {
+    /// Tells a tree of surfaces the scale to draw at, and how a plane would have to turn what is drawn upright.
+    pub(crate) fn set_scale(&self, root: &WlSurface, scale: f64, transform: Transform) {
         with_surface_tree_upward(
             root,
             (),
             |_, _, ()| TraversalAction::DoChildren(()),
             |surface, states, ()| {
-                send_surface_state(surface, states, scale.ceil() as i32, Transform::Normal);
+                send_surface_state(surface, states, scale.ceil() as i32, transform);
                 with_fractional_scale(states, |fractional| fractional.set_preferred_scale(scale));
             },
             |_, _, ()| true,

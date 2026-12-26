@@ -15,6 +15,7 @@ use smithay::{
     reexports::{
         calloop::LoopHandle, wayland_protocols::wp::presentation_time::server::wp_presentation_feedback::Kind,
     },
+    utils::Transform,
     wayland::presentation::Refresh,
 };
 use wayland_client::Connection;
@@ -61,6 +62,7 @@ pub fn open(handle: &LoopHandle<'static, State>, outputs: &[HeadlessOutput]) -> 
             name,
             identity,
             size: output.size,
+            transform: Transform::Normal,
             millimetres: (0, 0),
             scale: output.scale,
             refresh: output.refresh * 1000,

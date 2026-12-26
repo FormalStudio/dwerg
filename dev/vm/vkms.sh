@@ -17,6 +17,14 @@ if [ ! -f linux/.complete ]; then
     touch linux/.complete
 fi
 cd linux
+# A parameter for how the planes of the cards that are made from then on can turn a picture, as DRM_MODE_ROTATE_* and
+# DRM_MODE_REFLECT_* have it. With none they have no such property.
+if ! grep -q turns drivers/gpu/drm/vkms/vkms_plane.c; then
+    sed -i -e '/^\tdrm_plane_create_rotation_property(/{N;s/.*/\tif (turns)\n\t\tdrm_plane_create_rotation_property(\&plane->base, DRM_MODE_ROTATE_0, turns);/}' \
+        -e '0,/^static /s//static uint turns = 63;\nmodule_param(turns, uint, 0644);\n\n&/' \
+        -e '1a #include <linux/moduleparam.h>' drivers/gpu/drm/vkms/vkms_plane.c
+    grep -q 'ROTATE_0, turns);' drivers/gpu/drm/vkms/vkms_plane.c
+fi
 cp ../config .config
 scripts/config --module DRM_VKMS --disable DEBUG_INFO_BTF
 build() { make -s -j4 ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- KERNELRELEASE="$release" "$@"; }
