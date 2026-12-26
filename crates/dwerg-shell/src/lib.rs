@@ -7,10 +7,12 @@
 #![warn(missing_docs)]
 
 pub mod apps;
+mod choices;
 pub mod dash;
 mod desktop_menu;
 mod dialog;
 pub mod dialogs;
+mod displays;
 mod emoji;
 mod focus;
 mod hanging;

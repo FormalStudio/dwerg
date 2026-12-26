@@ -66,7 +66,7 @@ fn window_moves(desk: &Desk, x: f64) {
 #[test]
 fn a_gpu_that_opens_later_has_the_wallpaper_the_panel_and_the_windows_it_shows() {
     let (desk, mut shell) = stage();
-    say(&desk, "appearance.wallpaper = \"#203040\"\nwindows.round-corners = false");
+    say(&desk, "appearance.wallpaper = \"#203040\"\nbar.displays = \"all\"\nwindows.round-corners = false");
     let mut app = app(&desk);
     window_at(&desk, &mut app, "app", (1130., 300.), (300, 200), BLUE);
     assert_eq!(desk.report().pictures.len(), 1);

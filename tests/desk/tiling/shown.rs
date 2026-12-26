@@ -26,6 +26,15 @@ fn the_layouts_in_dark() {
 }
 
 #[test]
+fn the_layouts_from_the_right() {
+    let stage = Scene { outputs: &["960x640"], language: "ar_EG.UTF-8", ..Scene::default() }.open();
+    stage.desk.control(&Command::Key { code: SUPER, pressed: true });
+    stage.key(T);
+    stage.settle();
+    golden!("2S", "layouts-rtl", stage.desk.capture(1));
+}
+
+#[test]
 fn a_click_on_a_layout_chooses_it_and_the_next_time_it_goes_on_from_there() {
     let stage = held("light");
     let is_open = || stage.desk.report().surfaces.iter().any(|s| s.name == "window-layout" && s.open);

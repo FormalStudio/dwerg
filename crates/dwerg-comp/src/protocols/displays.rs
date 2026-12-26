@@ -347,7 +347,6 @@ impl Dispatch2<ZwlrOutputManagerV1, State> for Managing {
             }
             Request::Stop => {
                 manager.finished();
-                state.protocols.displays.managers.retain(|known| known.object != *manager);
             }
             _ => {}
         }
@@ -478,5 +477,56 @@ impl Dispatch2<ZwlrOutputConfigurationHeadV1, State> for OfSet {
             }
             _ => {}
         }
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, reason = "a test ends at the first thing that is wrong")]
+mod tests {
+    use dwerg_layout::Rect;
+
+    use super::*;
+    use crate::output::Identity;
+
+    #[test]
+    fn what_a_program_says_as_it_was_told_is_not_written() {
+        let mode = OfferedMode { size: (1920, 1080), refresh: 59_940, preferred: true };
+        let id = OutputId::new(1).unwrap();
+        let offer = Offer {
+            id,
+            name: "DP-1".into(),
+            identity: Identity::default(),
+            builtin: false,
+            millimetres: (0, 0),
+            modes: vec![mode, OfferedMode { refresh: 60_000, ..mode }],
+            mode: Some(0),
+            can_vary: None,
+            vary: Vary::Games,
+        };
+        // As `wl_fixed` has it.
+        let (exact, told) = (4. / 3., 341. / 256.);
+        let shown = Shown { scale: exact, rect: Rect::new(10., 20., 1440., 810.) };
+        let told = Wanted {
+            mode: Some((mode.size, Some(mode.refresh))),
+            place: Some((10, 20)),
+            turned: Some(Transform::Normal),
+            scale: Some(told),
+            varies: Some(true),
+            ..Wanted::new(id, true)
+        };
+        let record = |wanted: &Wanted| wanted.onto(Display::default(), &offer, Some(&shown), false).unwrap();
+        let stays = Display { r#use: Some(Use::Extend), place: Some(Place(10, 20)), ..Display::default() };
+        assert_eq!(record(&told), stays);
+        // The mode without a rate is the one it has.
+        assert_eq!(record(&Wanted { mode: Some((mode.size, None)), ..told }), stays);
+        let other = Wanted {
+            mode: Some((mode.size, Some(60_000))),
+            scale: Some(1.5),
+            varies: Some(false),
+            ..Wanted::new(id, true)
+        };
+        let size = Size { width: 1920, height: 1080 };
+        let changed = Display { mode: Some(size), rate: Some(60.), scale: Some(1.5), vrr: Some(Vary::Off), ..stays };
+        assert_eq!(record(&other), changed);
     }
 }

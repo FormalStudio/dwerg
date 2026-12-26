@@ -87,6 +87,8 @@ pub struct Offer {
     pub name: String,
     /// Which monitor it is.
     pub identity: Identity,
+    /// Whether it is the laptop's own.
+    pub builtin: bool,
     /// Width and height in millimetres, or zero.
     pub millimetres: (i32, i32),
     /// Its modes, as it lists them.
@@ -296,6 +298,7 @@ pub trait Backend: std::any::Any {
             id: info.id,
             name: info.name,
             identity: info.identity,
+            builtin: info.builtin,
             millimetres: info.millimetres,
             can_vary: None,
             vary: Vary::Off,

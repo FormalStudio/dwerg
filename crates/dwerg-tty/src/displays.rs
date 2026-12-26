@@ -586,6 +586,7 @@ impl<S: Pipe> Displays<S> {
                 millimetres: entry.monitor.millimetres,
                 mode: now.and_then(|now| listed.iter().position(|mode| mode == now)),
                 modes: listed.iter().map(mode).collect(),
+                builtin: entry.monitor.builtin,
                 can_vary: entry.monitor.can_vary,
                 vary: entry.vary(),
             })
