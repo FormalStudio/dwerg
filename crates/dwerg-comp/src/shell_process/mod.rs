@@ -236,7 +236,12 @@ impl State {
         self.at(now + wait, State::start_shell_again);
     }
 
-    fn start_shell_again(&mut self) {
+    /// Not while the session ends, which would leave a scope behind that never ran. When that is refused, this is asked for once
+    /// more, and the time that was set before then comes to nothing.
+    pub(crate) fn start_shell_again(&mut self) {
+        if self.is_ending() || self.shell_process.child.is_some() {
+            return;
+        }
         if let Err(error) = self.spawn_shell() {
             tracing::error!(%error, "the shell could not be started again");
             self.at(self.now() + WAIT, State::start_shell_again);

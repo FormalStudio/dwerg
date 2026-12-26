@@ -28,7 +28,7 @@ const WINDOW: u32 = 2;
 
 /// Who wrote what is to be restored, and how.
 const VENDOR: &str = "dwerg";
-const FORMAT: u32 = 1;
+const FORMAT: u32 = 2;
 
 /// What an app asked for so far, and what it has.
 struct Session {
@@ -255,7 +255,7 @@ fn to_restore(app_id: &str, nodes: &[Node]) -> Value<'static> {
         .iter()
         .map(|node| match node.known.clone() {
             Known::Display { make, model, serial, connector } => ("display".into(), make, model, serial, connector),
-            Known::Window { identifier, app_id, title } => ("window".into(), identifier, app_id, title, String::new()),
+            Known::Window { identifier, app_id } => ("window".into(), identifier, app_id, String::new(), String::new()),
         })
         .collect();
     (app_id.to_owned(), all).into()
@@ -277,7 +277,7 @@ fn restored(data: &OwnedValue, app_id: &str) -> Option<Vec<Known>> {
     let (whose, all) = <(String, Vec<(String, String, String, String, String)>)>::try_from(what).ok()?;
     let known = |(kind, first, second, third, fourth): (String, String, String, String, String)| match kind.as_str() {
         "display" => Some(Known::Display { make: first, model: second, serial: third, connector: fourth }),
-        "window" => Some(Known::Window { identifier: first, app_id: second, title: third }),
+        "window" => Some(Known::Window { identifier: first, app_id: second }),
         _ => None,
     };
     if whose != app_id { None } else { all.into_iter().map(known).collect() }
@@ -292,14 +292,15 @@ mod tests {
     fn what_was_allowed_is_restored_for_that_app_alone() {
         let display =
             Known::Display { make: "Dell".into(), model: "U2723".into(), serial: "a".into(), connector: "DP-1".into() };
-        let title = "A \u{202e}title".into();
-        let window = Known::Window { identifier: "x1".into(), app_id: "org.app".into(), title };
+        let window = Known::Window { identifier: "x1".into(), app_id: "org.app".into() };
         let node = |known: &Known| Node { id: 1, size: (1, 1), logical: (1, 1), at: None, known: known.clone() };
         let nodes = [node(&display), node(&window)];
-        let written = |vendor: &str| Value::from((vendor.to_owned(), FORMAT, to_restore("org.obs", &nodes)));
-        let read = |vendor, app| restored(&written(vendor).try_to_owned().unwrap(), app);
-        assert_eq!(read(VENDOR, "org.obs"), Some(vec![display, window]));
-        assert_eq!(read(VENDOR, "org.other"), None);
-        assert_eq!(read("GNOME", "org.obs"), None);
+        let written =
+            |vendor: &str, format: u32| Value::from((vendor.to_owned(), format, to_restore("org.obs", &nodes)));
+        let read = |vendor, format, app| restored(&written(vendor, format).try_to_owned().unwrap(), app);
+        assert_eq!(read(VENDOR, FORMAT, "org.obs"), Some(vec![display, window]));
+        assert_eq!(read(VENDOR, FORMAT, "org.other"), None);
+        assert_eq!(read("GNOME", FORMAT, "org.obs"), None);
+        assert_eq!(read(VENDOR, FORMAT - 1, "org.obs"), None);
     }
 }

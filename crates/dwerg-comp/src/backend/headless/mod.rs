@@ -48,6 +48,8 @@ use crate::{
 /// `+gpu=1` hangs it on a second GPU, which is another context of the same software renderer and shares nothing with the first.
 /// `+refuses=800x600` has its driver say no to this size when it is asked, and `+drops=800x600` only when it is set.
 ///
+/// With `+twin` its monitor and connector say the same as those of every other one that has it.
+///
 /// Its monitor lists what it begins with and [`OTHER_SIZES`].
 #[derive(Clone, Debug, PartialEq)]
 pub struct HeadlessOutput {
@@ -79,6 +81,8 @@ pub struct HeadlessOutput {
     pub refuses: Option<(i32, i32)>,
     /// The size that its driver says yes to, and does not set.
     pub drops: Option<(i32, i32)>,
+    /// Whether nothing tells it from another one like it.
+    pub twin: bool,
     /// Whether it cannot be switched off.
     pub stays: bool,
     /// The number of the GPU it hangs on.
@@ -117,7 +121,7 @@ impl FromStr for HeadlessOutput {
         let (mut notch, mut vrr, mut takes, mut fails) = (None, false, (Duration::ZERO, Duration::ZERO), None);
         let (mut passes, mut holds, mut steps, mut late, mut hangs) = (1, None, false, None, None);
         let (mut refuses, mut drops) = (None, None);
-        let (mut stays, mut gpu) = (false, 0);
+        let (mut stays, mut twin, mut gpu) = (false, false, 0);
         for part in parts {
             match part.split_once('=') {
                 Some(("notch", size)) => notch = Some(pair(size).ok_or_else(wrong)?),
@@ -132,6 +136,7 @@ impl FromStr for HeadlessOutput {
                 Some(("hangs", frame)) => hangs = Some(frame.parse().ok().filter(|n| *n > 0).ok_or_else(wrong)?),
                 None if part == "vrr" => vrr = true,
                 None if part == "stays" => stays = true,
+                None if part == "twin" => twin = true,
                 None if part == "steps" && vrr => steps = true,
                 _ => return Err(wrong()),
             }
@@ -153,6 +158,7 @@ impl FromStr for HeadlessOutput {
             passes,
             refuses,
             drops,
+            twin,
             stays,
             gpu,
         })
@@ -350,11 +356,15 @@ impl Headless {
         let number = self.last;
         let id = OutputId::new(number).ok_or_else(|| BackendError::Unavailable("too many outputs".into()))?;
         let (name, device) = (format!("HEADLESS-{number}"), DeviceId(output.gpu));
+        let (model, connector) = match output.twin {
+            true => ("Twin".into(), "TWIN".into()),
+            false => (format!("Headless {number}"), name.clone()),
+        };
         let info = OutputInfo {
             id,
             device,
-            name: name.clone(),
-            identity: Identity { model: format!("Headless {number}"), connector: name, ..Identity::default() },
+            name,
+            identity: Identity { model, connector, ..Identity::default() },
             size: output.size,
             transform: Transform::Normal,
             millimetres: (0, 0),
@@ -777,6 +787,7 @@ mod tests {
             passes,
             refuses: None,
             drops: None,
+            twin: false,
             stays: false,
             gpu: 0,
         };

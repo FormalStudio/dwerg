@@ -33,14 +33,6 @@ impl Identity {
         (&self.maker, &self.model, &self.serial) == (&other.maker, &other.model, &other.serial)
     }
 
-    /// The one display of these that is this monitor, as [`recognise`] tells them apart. None when two could be.
-    pub(crate) fn among(&self, all: &[(OutputId, Self)]) -> Option<OutputId> {
-        let mut alike = all.iter().filter(|(_, other)| self.is_like(other));
-        let in_place = alike.clone().find(|(_, other)| self.connector == other.connector);
-        let only = alike.next().filter(|_| self.has_edid() && alike.next().is_none());
-        in_place.or(only).map(|(id, _)| *id)
-    }
-
     fn has_edid(&self) -> bool {
         !(self.maker.is_empty() && self.model.is_empty() && self.serial.is_empty())
     }
@@ -87,19 +79,6 @@ mod tests {
         let known = [monitor("a", "DP-1"), monitor("b", "DP-2")];
         assert_eq!(numbers(&known, &[monitor("b", "DP-1"), monitor("a", "HDMI-A-1")]), [2, 1]);
         assert_eq!(numbers(&known, &[monitor("c", "DP-1")]), [0]);
-    }
-
-    #[test]
-    fn a_monitor_is_found_again_only_when_no_other_could_be_meant() {
-        let all = |all: &[Identity]| (1..).filter_map(OutputId::new).zip(all.iter().cloned()).collect::<Vec<_>>();
-        let found = |own: Identity, others: &[Identity]| own.among(&all(others)).map_or(0, OutputId::raw);
-        let there = [monitor("a", "DP-1"), monitor("", "DP-2"), monitor("", "DP-3"), bare("DP-4")];
-        assert_eq!(found(monitor("a", "HDMI-A-1"), &there), 1);
-        assert_eq!(found(monitor("b", "DP-1"), &there), 0);
-        assert_eq!(found(monitor("", "DP-3"), &there), 3);
-        assert_eq!(found(monitor("", "DP-1"), &there), 0);
-        assert_eq!(found(bare("DP-4"), &there), 4);
-        assert_eq!(found(bare("DP-5"), &there), 0);
     }
 
     #[test]
