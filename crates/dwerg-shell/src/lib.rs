@@ -15,6 +15,7 @@ mod dialog;
 pub mod dialogs;
 mod displays;
 mod emoji;
+mod face;
 mod focus;
 mod grid;
 mod hanging;

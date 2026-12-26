@@ -26,7 +26,7 @@ use dwerg_ui::gpui::{
 
 pub use self::pam::{Proof, keep_private, serve};
 pub(crate) use self::{
-    pam::{own_id, set_private, user},
+    pam::{Private, own_id, user},
     secret::Secret,
 };
 use self::{
