@@ -311,10 +311,12 @@ impl State {
                 s.object.post_error(dwerg_surface_v1::Error::InvalidPart, "a part without a stop");
                 return true;
             }
-            if s.parts != parts {
-                (s.parts, s.laid) = (parts, None);
+            if s.parts != parts && !self.change_solids(i, &parts) {
+                self.shell.surfaces[i].laid = None;
             }
+            self.shell.surfaces[i].parts = parts;
         }
+        let s = &mut self.shell.surfaces[i];
         s.radius = pending.radius.or(s.radius);
         if let Some(targets) = pending.targets {
             s.targets = targets;
