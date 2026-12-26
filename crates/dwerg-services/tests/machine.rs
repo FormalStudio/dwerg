@@ -40,8 +40,8 @@ impl Follows<'_> {
 
     /// Until this wireless network is in this state.
     async fn is(&self, name: &str, state: ConnectionState) {
-        let networks = |known: &Known| known.network.clone().unwrap_or_default().networks;
-        self.until(|known| networks(known).iter().any(|it| it.ssid == name && it.state == state)).await;
+        let is = |it: &WifiNetwork| it.ssid == name && it.state == state;
+        self.until(|known| known.network.iter().flat_map(|it| &it.networks).any(is)).await;
     }
 }
 

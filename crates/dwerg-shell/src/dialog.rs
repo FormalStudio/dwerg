@@ -4,7 +4,7 @@ use dwerg_services::text::one_line;
 use dwerg_ui::{
     gpui::{
         App, ClickEvent, Div, FocusHandle, InteractiveElement, IntoElement, ParentElement, Pixels, Role as Name,
-        ScrollHandle, ScrollWheelEvent, SharedString, Stateful, StatefulInteractiveElement, Styled, Window, div,
+        ScrollEvent, ScrollHandle, SharedString, Stateful, StatefulInteractiveElement, Styled, Window, div,
         linear_color_stop, linear_gradient, px, size,
     },
     style::{Style, Type},
@@ -55,7 +55,7 @@ pub fn scrolled(
     scroll: &ScrollHandle,
     hidden: Pixels,
     style: &Style,
-    moved: impl Fn(&ScrollWheelEvent, &mut Window, &mut App) + 'static,
+    moved: impl Fn(&ScrollEvent, &mut Window, &mut App) + 'static,
 ) -> Div {
     let past = -scroll.offset().y;
     let surface = style.shell.surface;

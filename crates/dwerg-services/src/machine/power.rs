@@ -42,7 +42,7 @@ fn battery(of: &Snapshot) -> Option<Battery> {
         _ if of.on_battery => Flow::Out(minutes(display.time_to_empty)),
         _ => Flow::Rests,
     };
-    Some(Battery { charge: display.percentage.rounded().clamp(0, 100) as u8, flow })
+    Some(Battery { charge: display.percentage.rounded().clamp(0, 100), flow })
 }
 
 /// Tells of the battery now and each time that it is another one, until the bus ends. Nothing is what a machine without one

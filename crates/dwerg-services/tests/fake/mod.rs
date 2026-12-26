@@ -206,8 +206,7 @@ impl Fake {
 
     /// Can run by these profiles, the first of which is in use.
     pub fn profiles(&self, active: &str, all: &[&str]) {
-        let profile = |name: &&str| HashMap::from([("Profile", Value::from(*name))]);
-        let all: Vec<_> = all.iter().map(profile).collect();
+        let all: Vec<_> = all.iter().map(|name| HashMap::from([("Profile", Value::from(*name))])).collect();
         self.put(PROFILES, NAMES[1], props([("ActiveProfile", value(active)), ("Profiles", value(all))]));
     }
 
@@ -521,7 +520,7 @@ async fn answer(bus: &Connection, state: &Mutex<State>, message: &Message) {
             let of = {
                 let state = state.lock().unwrap();
                 let of = &state.table[active.as_str()][ACTIVATED]["Connection"];
-                ObjectPath::try_from(of).unwrap().to_string()
+                <&ObjectPath>::try_from(of).unwrap().to_string()
             };
             ask(format!("leave {}", name_of(state, &of).unwrap_or_default()));
             reply!(&());
@@ -630,7 +629,7 @@ async fn end(bus: &Connection, state: &Mutex<State>, active: &str) {
         state.table.remove(active);
         let is_on = |object: &BTreeMap<String, Props>| {
             let it = object.get(DEVICE).and_then(|of| of.get("ActiveConnection"));
-            it.is_some_and(|it| ObjectPath::try_from(it).is_ok_and(|it| it.as_str() == active))
+            it.is_some_and(|it| <&ObjectPath>::try_from(it).is_ok_and(|it| it.as_str() == active))
         };
         state.table.iter().find(|(_, object)| is_on(object)).map(|(at, _)| at.clone())
     };

@@ -402,7 +402,7 @@ mod tests {
 
     #[test]
     fn the_time_is_told_in_tens_until_the_last_ten_seconds() {
-        let after = |milliseconds| Duration::from_millis(60_000 - milliseconds);
+        let after = |milliseconds| Duration::from_millis(60_000_u64 - milliseconds);
         assert_eq!([0, 1, 9_999, 10_000].map(|at| said(after(at))), [60, 60, 60, 50]);
         assert_eq!([49_999, 50_000, 50_001, 51_000, 59_001].map(|at| said(after(at))), [20, 10, 10, 9, 1]);
         // It looks again exactly when that changes.

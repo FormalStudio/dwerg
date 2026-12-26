@@ -10,12 +10,7 @@ mod layout;
 mod menu;
 pub(crate) mod tiles;
 
-use std::{
-    cell::RefCell,
-    collections::HashMap,
-    path::PathBuf,
-    time::{Duration, Instant},
-};
+use std::{cell::RefCell, collections::HashMap, path::PathBuf, time::Duration};
 
 use dwerg_services::{
     audio::{Way as Sounds, Wish},
@@ -779,7 +774,8 @@ impl Quick {
 impl Render for Quick {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let style = Look::of(cx).desktop.on(window);
-        let style = style.fitted(style.em(layout::WIDE), self.room.width);
+        let wide = style.em(layout::WIDE);
+        let style = style.fitted(wide, self.room.width);
         // What nobody sees is where it belongs, for the next time.
         let time = style.time().filter(|_| self.is_seen);
         let em = |length| style.em(length);
