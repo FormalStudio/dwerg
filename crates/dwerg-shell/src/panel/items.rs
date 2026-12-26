@@ -13,6 +13,8 @@ pub enum Item {
     Date,
     /// The time alone, after it.
     Time,
+    /// What plays, while something does. It opens the panel of Now Playing.
+    NowPlaying,
     /// The keyboard layout, when there are several.
     Input,
     /// The state of the system, which opens the quick settings.
@@ -43,6 +45,7 @@ impl Items {
                 let item = match name.as_str() {
                     "workspaces" => Item::Workspaces,
                     "clock" => Item::Clock,
+                    "now-playing" => Item::NowPlaying,
                     "input" => Item::Input,
                     "status" => Item::Status,
                     // Parts of the shell that put their own items there.

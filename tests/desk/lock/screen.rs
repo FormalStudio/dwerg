@@ -15,13 +15,21 @@ use rustix::process::{Pid, Resource, Rlimit, Signal, kill_process, prlimit, test
 
 use super::{BLACK, ENTER, ESCAPE, RED, button, key, point, tap};
 use crate::{
-    stage::{around, gnome},
+    stage::around,
     windows::{app, client::App, window_at},
 };
 
 const BACKSPACE: u32 = 14;
 /// The keys of `linux/input-event-codes.h`, by row and from the first one.
 const ROWS: [(u32, &str); 3] = [(16, "qwertyuiop"), (30, "asdfghjkl"), (44, "zxcvbnm")];
+
+/// Near the end of the entry on the first display, where nothing is written.
+const ENTRY: (u32, u32) = (1130, 611);
+
+/// The lower part of the first display. Above it is the time, which goes on.
+fn prompt(picture: &Image) -> Image {
+    picture.part((0, 540, 1920, 540))
+}
 
 struct Lock {
     desk: Desk,
@@ -125,7 +133,7 @@ impl Lock {
         tap(&self.desk, ENTER);
         self.desk.until("PAM has answered", |_| {
             let now = self.desk.capture(1);
-            now != written && now.at(1130, 519) == written.at(1130, 519)
+            now != written && now.at(ENTRY.0, ENTRY.1) == written.at(ENTRY.0, ENTRY.1)
         });
     }
 
@@ -171,13 +179,13 @@ fn a_wrong_password_a_pam_that_hangs_and_one_that_crashes_leave_the_way_in_open(
     lock.waits_for_finger();
     let clock = lock.rest();
     lock.write("wrong");
-    golden!("lock", "prompt", lock.rest());
+    golden!("lock", "prompt", prompt(&lock.rest()));
     let wrong = lock.answer();
-    golden!("lock", "wrong", wrong);
+    golden!("lock", "wrong", prompt(&wrong));
     lock.write("noon");
-    golden!("lock", "told", lock.answer());
+    golden!("lock", "told", prompt(&lock.answer()));
     lock.write("crash");
-    golden!("lock", "crashed", lock.answer());
+    golden!("lock", "crashed", prompt(&lock.answer()));
     lock.write("hang");
     tap(&lock.desk, ENTER);
     lock.rest();
@@ -263,8 +271,8 @@ fn the_prompt_counts_a_wait_down() {
     // What the reader says comes below the number, which is one more picture.
     lock.desk.until("the number has changed", |_| {
         let now = lock.desk.capture(1);
-        let says = now.part((775, 545, 370, 60));
-        if now.at(1130, 519) != BLACK && !seen.contains(&says) {
+        let says = now.part((775, 637, 370, 60));
+        if now.at(ENTRY.0, ENTRY.1) != BLACK && !seen.contains(&says) {
             seen.push(says);
         }
         seen.len() >= 5
@@ -345,8 +353,7 @@ fn a_prompt_that_was_left_alone_is_the_time_again() {
     let clock = lock.rest();
     lock.write("wrong");
     let begin = Instant::now();
-    // Where the entry is.
-    let is_clock = || lock.desk.capture(1).at(1130, 519) == clock.at(1130, 519);
+    let is_clock = || lock.desk.capture(1).at(ENTRY.0, ENTRY.1) == clock.at(ENTRY.0, ENTRY.1);
     lock.rest();
     assert!(!is_clock());
     std::thread::sleep(Duration::from_secs(105));
@@ -398,7 +405,7 @@ fn what_was_written_is_gone_after_escape_and_an_empty_entry_is_no_try() {
     for _ in 0..3 {
         tap(&lock.desk, ENTER);
     }
-    golden!("lock", "empty", lock.rest());
+    golden!("lock", "empty", prompt(&lock.rest()));
     lock.write("right");
     tap(&lock.desk, ENTER);
     lock.opens();
@@ -408,10 +415,10 @@ fn what_was_written_is_gone_after_escape_and_an_empty_entry_is_no_try() {
 fn a_click_on_any_display_brings_the_prompt() {
     let lock = Lock::start();
     let clock = lock.rest();
-    // The time, the date and the hint are where GNOME's are, and there is nothing but them and the layout.
-    let lines = ["time", "date", "hint"].map(|part| gnome("lock", &format!(".unlock-dialog-clock-{part}"))[0]);
+    // The time, the date and the hint are at their shares of the height, and there is nothing but them and the layout.
+    let lines = [[151, 118], [298, 33], [561, 32]];
     let lit = |y: u32| (0..1920).any(|x| clock.at(x, y) != BLACK);
-    let of = |y: u32| lines.iter().position(|[_, top, _, height]| (*top..top + height).contains(&i64::from(y)));
+    let of = |y: u32| lines.iter().position(|[top, height]| (*top..top + height).contains(&y));
     assert_eq!((40..1080).filter(|y| lit(*y)).map(of).collect::<BTreeSet<_>>(), [Some(0), Some(1), Some(2)].into());
     let [left, _, width, _] =
         around((40..1080).flat_map(|y| (0..1920).map(move |x| (x, y))).filter(|(x, y)| clock.at(*x, *y) != BLACK));
@@ -450,7 +457,7 @@ fn a_finger_opens_it_and_a_wrong_one_does_not() {
     lock.finger("wrong");
     lock.write("a");
     tap(&lock.desk, BACKSPACE);
-    golden!("lock", "finger", lock.rest());
+    golden!("lock", "finger", prompt(&lock.rest()));
     assert!(!lock.is_open());
     lock.write("right");
     tap(&lock.desk, ENTER);

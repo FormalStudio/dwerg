@@ -9,6 +9,7 @@ use dwerg_shell::{
     Shell,
     light::Light,
     model::Desktop,
+    now_playing::NowPlaying,
     panel::{Clock, Shown, Status},
     sound::Sound,
     surface::{Role, State, Surface, SurfaceEvent, SurfaceOptions, open_surface},
@@ -73,6 +74,7 @@ fn open(cx: &mut App) -> anyhow::Result<()> {
         status: cx.new(|_| Status::default()),
         sound: cx.new(|_| Sound::new(|_, _| {})),
         light: cx.new(|_| Light::new(PathBuf::new(), |_, _| Box::pin(async { Ok(()) }))),
+        playing: cx.new(|_| NowPlaying::default()),
     };
     Shell::start(Settings::default(), None, shown, cx);
     for (role, name, width, height) in KEPT {

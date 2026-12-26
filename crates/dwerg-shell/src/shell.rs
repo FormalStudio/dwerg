@@ -11,6 +11,7 @@ use crate::{
     layouts::{self, Layouts, Saves},
     look::Look,
     model::{Action, Desktop, MenuOf, MenuOfDesktop, SaveLayout, Wanted},
+    now_playing,
     osd::{self, Key, On, Osd},
     panel::{self, Panel, Shown},
     previews::{self, Previews},
@@ -37,6 +38,7 @@ pub struct Shell {
     question: Option<Entity<Ask>>,
     switcher: Option<Entity<Switcher>>,
     osds: HashMap<DisplayId, Entity<Osd>>,
+    _playing: Entity<now_playing::Views>,
     _hanging: Entity<Hanging>,
 }
 
@@ -51,6 +53,8 @@ impl Shell {
             .detach();
         let apps = Apps::start(&settings.dock, file, desktop.clone(), cx);
         let hanging = cx.new(|cx| Hanging::new(desktop.clone(), apps.clone(), cx));
+        let playing = shown.playing.clone();
+        let playing = cx.new(|cx| now_playing::Views::new(playing, desktop.clone(), apps.clone(), cx));
         let shell = cx.new(|cx| Self {
             settings,
             shown,
@@ -65,6 +69,7 @@ impl Shell {
             question: None,
             switcher: None,
             osds: HashMap::new(),
+            _playing: playing,
             _hanging: hanging,
         });
         shell.update(cx, |shell, cx| shell.cover(cx));

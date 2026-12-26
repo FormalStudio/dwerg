@@ -300,6 +300,19 @@ impl State {
         );
     }
 
+    /// The wallpaper of an output, blurred by this much of what the overview has.
+    pub(crate) fn blurred_paper(&self, output: OutputId, blurred: Value) -> Option<Content> {
+        let part = self.part_of(output)?;
+        let id = *self.desktop.wallpaper.papers.get(&part)?;
+        let source = Rect::new(0., 0., f64::from(part.size.0), f64::from(part.size.1));
+        Some(Content::Wallpaper { id, source, blur: Blur { radius: RADIUS, brightness: 1. }, blurred })
+    }
+
+    /// The colour where there is no wallpaper.
+    pub(crate) fn ground(&self) -> Color {
+        self.desktop.wallpaper.ground.color()
+    }
+
     /// Has the plain colour of now where no picture is, after one that could not be read.
     fn show_ground(&mut self, change: u64) {
         let wallpaper = &mut self.desktop.wallpaper;
@@ -384,6 +397,7 @@ impl State {
             self.scene.insert(holder, node);
         }
         self.at(now + FADE.duration, State::take_down);
+        self.lock_paper_changed(output, paper);
         self.redraw(output);
     }
 
