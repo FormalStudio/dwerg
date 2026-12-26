@@ -161,7 +161,7 @@ table! {
         },
         /// How windows share single workspaces, by their numbers. It counts while there is a fixed number of workspaces.
         pub layout: Vec<WorkspaceLayout> = Vec::new() => Workspaces / Shown: "Layouts" {
-            waits: Some(Waits::For("2C")), words: "tiling", plugin: Plugin::Read,
+            words: "tiling", plugin: Plugin::Read,
         },
     }
 }
