@@ -237,8 +237,13 @@ impl State {
         let used = said_by(window, Point::default(), false, false).standing.takes_focus();
         let (own, scale) = self.place_of_x11(window, rect, used);
         let mut said = said_by(window, Point::new(own.x, own.y), asked, silent);
-        let covers = used && window.is_decorated() && self.x11.screens.is_covered(rect);
-        said.state.fullscreen |= covers;
+        let covered = self.x11.screens.covered_by(rect).filter(|_| used && window.is_decorated());
+        let covers = covered.is_some() && !said.state.fullscreen;
+        if covers {
+            said.state.fullscreen = true;
+            // That is on the display it covers.
+            said.place = Some(Point::new(own.x, own.y));
+        }
         if let Some(known) = self.x11_window(window) {
             known.covers = covers;
             known.own = (!used).then_some((own, rect));
@@ -331,13 +336,13 @@ impl State {
         }
     }
 
-    fn x11_window_wants(&mut self, window: &X11Surface, to: impl Fn(&mut WindowState)) {
+    fn x11_window_wants(&mut self, window: &X11Surface, on: Option<OutputId>, to: impl Fn(&mut WindowState)) {
         let Some(id) = self.x11_window(window).and_then(|known| known.id) else { return };
         // It may believe that it is that already.
         if let Some(known) = self.x11_window(window) {
             known.told = None;
         }
-        self.window_wants(id, None, to);
+        self.window_wants(id, on, to);
     }
 
     /// A window that has answered to a press asks for the hand.
@@ -446,25 +451,22 @@ impl XwmHandler for State {
             }
             return note(Some(window.configure(rect)));
         };
-        if self.x11_window(&window).is_some_and(|known| known.covers) && !self.x11.screens.is_covered(rect) {
+        let covered = self.x11.screens.covered_by(rect).filter(|_| window.is_decorated());
+        let covers = self.x11_window(&window).is_some_and(|known| known.covers);
+        let laid = self.desktop.layout().window(id).map(|window| (window.standing.takes_focus(), window.state.fullscreen));
+        if covers && covered.is_none() {
             // It was fullscreen for its size alone.
             if let Some(known) = self.x11_window(&window) {
                 known.covers = false;
             }
-            self.x11_window_wants(&window, |state| state.fullscreen = false);
-        } else if window.is_decorated()
-            && (w, h) != (None, None)
-            && self.x11.screens.is_covered(rect)
-            && self
-                .desktop
-                .layout()
-                .window(id)
-                .is_some_and(|window| window.standing.takes_focus() && !window.state.fullscreen)
+            self.x11_window_wants(&window, None, |state| state.fullscreen = false);
+        } else if covered.is_some()
+            && (covers && covered != self.window_output(id) || (w, h) != (None, None) && laid == Some((true, false)))
         {
             if let Some(known) = self.x11_window(&window) {
                 known.covers = true;
             }
-            return self.x11_window_wants(&window, |state| state.fullscreen = true);
+            return self.x11_window_wants(&window, covered, |state| state.fullscreen = true);
         }
         let layout = self.desktop.layout();
         if (x, y, w, h) != (None, None, None, None) && !layout.is_placed(id) && !self.is_in_hand(id) {
@@ -532,43 +534,49 @@ impl XwmHandler for State {
     }
 
     fn maximize_request(&mut self, _: XwmId, window: X11Surface) {
-        self.x11_window_wants(&window, |state| state.maximized = true);
+        self.x11_window_wants(&window, None, |state| state.maximized = true);
     }
 
     fn unmaximize_request(&mut self, _: XwmId, window: X11Surface) {
-        self.x11_window_wants(&window, |state| state.maximized = false);
+        self.x11_window_wants(&window, None, |state| state.maximized = false);
     }
 
     fn fullscreen_request(&mut self, _: XwmId, window: X11Surface) {
-        self.x11_window_wants(&window, |state| state.fullscreen = true);
+        if let Some(known) = self.x11_window(&window) {
+            known.covers = false;
+        }
+        self.x11_window_wants(&window, None, |state| state.fullscreen = true);
     }
 
     fn unfullscreen_request(&mut self, _: XwmId, window: X11Surface) {
-        self.x11_window_wants(&window, |state| state.fullscreen = false);
+        if let Some(known) = self.x11_window(&window) {
+            known.covers = false;
+        }
+        self.x11_window_wants(&window, None, |state| state.fullscreen = false);
     }
 
     fn minimize_request(&mut self, _: XwmId, window: X11Surface) {
-        self.x11_window_wants(&window, |state| state.minimized = true);
+        self.x11_window_wants(&window, None, |state| state.minimized = true);
     }
 
     fn unminimize_request(&mut self, _: XwmId, window: X11Surface) {
-        self.x11_window_wants(&window, |state| state.minimized = false);
+        self.x11_window_wants(&window, None, |state| state.minimized = false);
     }
 
     fn above_request(&mut self, _: XwmId, window: X11Surface) {
-        self.x11_window_wants(&window, |state| state.level = state.level.max(Level::Above));
+        self.x11_window_wants(&window, None, |state| state.level = state.level.max(Level::Above));
     }
 
     fn unabove_request(&mut self, _: XwmId, window: X11Surface) {
-        self.x11_window_wants(&window, |state| state.level = Level::Normal);
+        self.x11_window_wants(&window, None, |state| state.level = Level::Normal);
     }
 
     fn stick_request(&mut self, _: XwmId, window: X11Surface) {
-        self.x11_window_wants(&window, |state| state.sticky = true);
+        self.x11_window_wants(&window, None, |state| state.sticky = true);
     }
 
     fn unstick_request(&mut self, _: XwmId, window: X11Surface) {
-        self.x11_window_wants(&window, |state| state.sticky = false);
+        self.x11_window_wants(&window, None, |state| state.sticky = false);
     }
 
     fn modal_request(&mut self, _: XwmId, window: X11Surface) {

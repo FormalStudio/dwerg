@@ -17,6 +17,8 @@ pub(super) struct Display {
     /// In its own pixels.
     pub size: (i32, i32),
     pub scale: f64,
+    /// In thousandths of a hertz.
+    pub refresh: i32,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -134,13 +136,14 @@ impl Screens {
         Some((display.id, self.screen(display.id, Holds::Games)?.rect, display.scale))
     }
 
-    /// Whether a window is as large as one of them and lies on it. Some games have a row or a column more.
-    pub fn is_covered(&self, rect: Rectangle<i32, Logical>) -> bool {
-        self.all.iter().any(|Screen { rect: screen, .. }| {
+    /// The display that a window is as large as and lies on. Some games have a row or a column more.
+    pub fn covered_by(&self, rect: Rectangle<i32, Logical>) -> Option<OutputId> {
+        let covers = |Screen { rect: screen, .. }: &&Screen| {
             // Sizes of Smithay that are subtracted from each other end at zero.
             let (wider, higher) = (rect.size.w - screen.size.w, rect.size.h - screen.size.h);
             rect.loc == screen.loc && (0..=1).contains(&wider) && (0..=1).contains(&higher)
-        })
+        };
+        self.all.iter().find(covers).map(|screen| screen.of)
     }
 
     /// A part of a display, where windows are and where games are. The first one is that of the output that X11 has for it.
@@ -235,6 +238,7 @@ mod tests {
             rect: Rect::new(x, 0., logical(size.0), logical(size.1)),
             size,
             scale,
+            refresh: 60_000,
         }
     }
 
@@ -287,7 +291,7 @@ mod tests {
     fn a_window_covers_a_display_with_its_size_alone() {
         let screens = arranged(vec![display(1, 0., (800, 600), 1.)]);
         let covers = [(0, 800, 600), (0, 801, 601), (0, 802, 600), (0, 200, 100), (0, 799, 600), (1, 800, 600)]
-            .map(|(x, width, height)| screens.is_covered(rect(x, 0, width, height)));
+            .map(|(x, width, height)| screens.covered_by(rect(x, 0, width, height)).is_some());
         assert_eq!(covers, [true, true, false, false, false, false]);
     }
 

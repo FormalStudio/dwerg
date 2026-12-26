@@ -308,6 +308,40 @@ fn a_fullscreen_window_has_the_pixels_of_its_display() {
     }
 }
 
+/// Many a game without decorations asks for no more than the size and the place of a display.
+#[test]
+fn a_window_that_covers_a_display_by_its_size_is_fullscreen_there() {
+    const FULL: &str = "_NET_WM_STATE_FULLSCREEN";
+    let desk = Desk::start(&TWICE);
+    let app = x11_app(&desk);
+    desk.until("X11 knows both", |_| monitors(&app).len() == 3);
+    let there = monitors(&app).into_iter().find(|(_, place, _)| (place.2, place.3) == (640, 480)).unwrap().1;
+    let all = Some([0., 0., 640., 480.]);
+    let covering = at(there.0.into(), there.1.into()).width(640).height(480);
+
+    let window = app.window("covers", there, BLUE);
+    open(&desk, &app, window, "covers");
+    assert_eq!((app.place(window), on(&desk, 2, BLUE), app.is(window, FULL)), (there, all, true));
+    app.connection.destroy_window(window).unwrap();
+    app.sync();
+
+    let window = app.window("small", (0, 0, 200, 100), GREEN);
+    open(&desk, &app, window, "small");
+    assert!(on(&desk, 1, GREEN).is_some() && !app.is(window, FULL));
+    app.configure(window, &covering);
+    desk.advance(ms(1000));
+    assert_eq!((app.place(window), on(&desk, 2, GREEN), app.is(window, FULL)), (there, all, true));
+    app.configure(window, &at(100, 100).width(200).height(100));
+    desk.advance(ms(1000));
+    assert!(!app.is(window, FULL), "it covers none any more");
+
+    app.configure(window, &covering);
+    app.ask_state(window, true, [FULL, ""]);
+    app.configure(window, &at(100, 100).width(200).height(100));
+    desk.advance(ms(1000));
+    assert_eq!((app.place(window), app.is(window, FULL)), (there, true), "it has asked for it");
+}
+
 /// The primary display is the one for games, and what puts itself there has the size and the corner that it has elsewhere.
 #[test]
 fn a_toast_in_the_corner_for_games_is_in_the_corner() {
@@ -325,7 +359,7 @@ fn a_toast_in_the_corner_for_games_is_in_the_corner() {
     open(&desk, &app, window, "it");
     assert_eq!(on(&desk, 1, BLUE), Some([10., 10., 100., 50.]));
     let (x, y, ..) = app.place(window);
-    assert_eq!((x, y), (20 + 400 * 2 * i16::from(false), 480 + 20));
+    assert_eq!((x, y), (20, 480 + 20));
 }
 
 /// The scale stays while a window is open, since its app has read it, and nothing moves for a link that only drops.

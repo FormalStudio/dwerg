@@ -21,6 +21,9 @@ const STOPPED: Duration = Duration::from_millis(250);
 /// How long it can for one answer of any other. An end costs the user every X11 app, and at a load of 65 the desk tests
 /// waited 0.9 s for an Xwayland in order.
 const MOST: Duration = Duration::from_secs(2);
+/// How long it can for all answers together. A client that takes the X server for itself again and again has each of them
+/// come late.
+const LONGEST: Duration = Duration::from_secs(5);
 /// Between two looks at it from then on.
 const AGAIN: Timespec = Timespec { tv_sec: 0, tv_nsec: 50_000_000 };
 
@@ -91,12 +94,14 @@ fn look_after(process: &OwnedFd, timer: &OwnedFd, main: Pid, visit: &Mutex<Optio
         }
         // The timer can have run out for a visit that has ended since. One that has not cannot end before the signal.
         let visit = visit.lock().unwrap_or_else(PoisonError::into_inner);
-        let now = progress(main);
+        // Before the look, so that a pause of this thread, in which the main one cannot end the visit, does not count.
+        let (at, now) = (Instant::now(), progress(main));
         if now != last.0 {
-            last = (now, Instant::now());
+            last = (now, at);
         }
-        let (waited, since) = (visit.map_or(Duration::ZERO, |begin| begin.elapsed()), last.1.elapsed());
-        if waited >= MOST && since >= MOST || waited >= STOPPED && is_stopped(process) {
+        let waited = visit.map_or(Duration::ZERO, |begin| at.saturating_duration_since(begin));
+        let is_late = waited >= MOST && at - last.1 >= MOST || waited >= LONGEST;
+        if is_late || waited >= STOPPED && is_stopped(process) {
             tracing::error!("the desktop waited {waited:?} for Xwayland, which is ended with all X11 apps");
             // It ends by itself at times just then.
             let _ = pidfd_send_signal(process, Signal::KILL);
@@ -132,9 +137,24 @@ mod tests {
             sleep(STOPPED);
         }
         assert!(child.try_wait().unwrap().is_none());
+        // Though not for ever.
         let begin = Instant::now();
+        while child.try_wait().unwrap().is_none() {
+            assert!(begin.elapsed() < LONGEST);
+            sleep(STOPPED);
+        }
+    }
+
+    #[test]
+    fn one_that_gives_no_answer_is_ended_before_that() {
+        #[allow(clippy::disallowed_methods, reason = "it is no program of the desktop's")]
+        let mut child = Command::new("sleep").arg("60").spawn().unwrap();
+        let process = pidfd_open(Pid::from_child(&child), PidfdFlags::empty()).unwrap();
+        let watch = Watch::new(process).unwrap();
+        let begin = Instant::now();
+        watch.begin();
         assert_eq!(child.wait().unwrap().signal(), Some(Signal::KILL.as_raw()));
-        assert!(begin.elapsed() >= MOST - STOPPED);
+        assert!((MOST..LONGEST).contains(&begin.elapsed()));
     }
 
     #[test]

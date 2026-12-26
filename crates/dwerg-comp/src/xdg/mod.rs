@@ -58,6 +58,7 @@ struct X11Window {
     number: u32,
     said: Said,
     turns: Option<x11::Turns>,
+    given: Option<x11::Given>,
     /// Where it has gone and with which size, until its picture has that.
     next: Option<Rect>,
 }
@@ -295,7 +296,7 @@ impl Xdg {
             return false;
         };
         if let Some(window) = entry.toplevel.x11() {
-            return window.commits_size(entry.inner(entry.size));
+            return window.commits_size();
         }
         with_states(entry.toplevel.wl_surface(), |states| {
             let data = states.data_map.get::<XdgToplevelSurfaceData>().and_then(|data| data.lock().ok());
@@ -397,7 +398,7 @@ impl Entry {
             Toplevel::Xdg(toplevel) => toplevel,
             // Xwayland draws a window with the size that it was given.
             Toplevel::X11(window) => {
-                return self.resize.is_none() || window.has_size(self.inner(self.size));
+                return self.resize.is_none() || window.has_size();
             }
         };
         let answered = toplevel.with_cached_state(|state| state.last_acked.as_ref().map(|acked| acked.serial));

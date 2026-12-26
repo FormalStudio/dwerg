@@ -186,7 +186,7 @@ impl State {
         all.sort_by_key(|id| Some(*id) != primary);
         let display = |id: OutputId| {
             let (rect, info) = (self.outputs.rect(id)?, self.outputs.info(id)?);
-            Some(Display { id, rect, size: info.size, scale: info.scale })
+            Some(Display { id, rect, size: info.size, scale: info.scale, refresh: info.refresh })
         };
         let displays: Vec<_> = all.into_iter().filter_map(display).collect();
         // With no display left everything stays where it was.

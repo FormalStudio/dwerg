@@ -1,7 +1,7 @@
 //! Windows of X11 as the layout and the scene have them. What they say of themselves comes from the
 //! [`x11`](crate::x11) module, and this one has no handle into that.
 
-use dwerg_layout::{Command, Rect, Size, WindowId};
+use dwerg_layout::{Command, Rect, WindowId};
 use smithay::{
     backend::renderer::buffer_dimensions,
     reexports::wayland_server::protocol::wl_surface::WlSurface,
@@ -33,34 +33,39 @@ impl Turns {
     }
 }
 
-/// Whether a picture has the size that a window was given, which is rounded in X11.
-fn is_as_large(size: (i32, i32), given: Size, scale: f64) -> bool {
-    let near = |is: i32, given: f64| (f64::from(is) - given * scale).abs() <= 1.;
-    near(size.0, given.width) && near(size.1, given.height)
+/// The size that a window was given in X11, and how much more it may have. A picture of the size before can be as near as one
+/// pixel, but some games have a row or a column more than the display.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Given {
+    size: (i32, i32),
+    more: i32,
+}
+
+impl Given {
+    fn is(&self, size: (i32, i32)) -> bool {
+        let more = 0..=self.more;
+        more.contains(&(size.0 - self.size.0)) && more.contains(&(size.1 - self.size.1))
+    }
 }
 
 impl X11Window {
-    /// Whether the commit that is about to be made has a picture of this size without its shadow.
-    pub(super) fn commits_size(&self, given: Size) -> bool {
-        let Some(OfX11 { scale, limits }) = of_x11(&self.surface) else { return false };
+    /// Whether the commit that is about to be made has a picture of the size it was given, without its shadow.
+    pub(super) fn commits_size(&self) -> bool {
+        let Some((OfX11 { limits, .. }, given)) = of_x11(&self.surface).zip(self.given) else { return false };
         let [left, top, right, below] = limits.shadow;
         with_states(&self.surface, |states| {
             let mut attributes = states.cached_state.get::<SurfaceAttributes>();
             let attributes = attributes.pending();
             let Some(BufferAssignment::NewBuffer(buffer)) = &attributes.buffer else { return false };
             let is = buffer_dimensions(buffer).map(|is| is.to_logical(attributes.buffer_scale, Transform::Normal));
-            is.is_some_and(|is| {
-                let size = (is.w - left - right, is.h - top - below);
-                let scale = self.turns.filter(|turns| turns.is_for(size)).map_or(scale, |turns| turns.scale);
-                is_as_large(size, given, scale)
-            })
+            is.is_some_and(|is| given.is((is.w - left - right, is.h - top - below)))
         })
     }
 
-    /// Whether it has a picture of this size.
-    pub(super) fn has_size(&self, given: Size) -> bool {
-        let of = of_x11(&self.surface);
-        of.is_some_and(|of| size_in_x11(&self.surface, of).is_some_and(|size| is_as_large(size, given, of.scale)))
+    /// Whether it has a picture of the size it was given.
+    pub(super) fn has_size(&self) -> bool {
+        let size = of_x11(&self.surface).and_then(|of| size_in_x11(&self.surface, of));
+        size.zip(self.given).is_some_and(|(size, given)| given.is(size))
     }
 }
 
@@ -74,7 +79,7 @@ impl Xdg {
     ) -> Option<WindowId> {
         set_of_x11(&surface, of);
         let (state, barred) = (said.state, said.barred);
-        let id = self.add(Toplevel::X11(X11Window { surface, number, said, turns: None, next: None }), state)?;
+        let id = self.add(Toplevel::X11(X11Window { surface, number, said, turns: None, given: None, next: None }), state)?;
         self.windows.entry(id).and_modify(|entry| entry.wants_bar = barred);
         Some(id)
     }
@@ -145,6 +150,7 @@ impl State {
         let surface = window.surface.clone();
         let Some(of) = of_x11(&surface) else { return };
         window.turns = None;
+        window.given = Some(Given { size: given, more: i32::from(within == given) });
         if of.scale == scale {
             return;
         }
@@ -196,5 +202,17 @@ impl State {
         if let Some(id) = self.xdg.window(surface).filter(|id| self.xdg.x11_window(*id).is_some()) {
             self.remove_x11_window(id);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_picture_that_is_a_pixel_off_is_the_one_before_and_that_of_a_game_is_not() {
+        let is = |more, size| Given { size: (640, 480), more }.is(size);
+        assert_eq!([(640, 480), (641, 480), (639, 480)].map(|size| is(0, size)), [true, false, false]);
+        assert_eq!([(640, 480), (641, 481), (639, 480), (642, 480)].map(|size| is(1, size)), [true, true, false, false]);
     }
 }
