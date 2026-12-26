@@ -249,11 +249,12 @@ fn it_fades_and_can_be_turned_round() {
         desk.stage.desk.advance(ms(milliseconds));
         desk.stage.desk.capture(1).part((730, 400, 460, 280))
     };
+    desk.stage.after_a_refresh();
     toggle();
-    desk.stage.desk.until("the dialog opens", is_open);
-    let mut pictures: Vec<_> = [0, 32, 32].map(look).into();
+    desk.stage.frame_by_frame_until("the dialog opens", is_open);
+    let mut pictures: Vec<_> = [20, 32, 32].map(look).into();
     toggle();
-    desk.stage.desk.until("the dialog closes", |report| !is_open(report));
-    pictures.extend([0, 16, 32].map(look));
+    desk.stage.frame_by_frame_until("the dialog closes", |report| !is_open(report));
+    pictures.extend([4, 16, 32].map(look));
     golden!("2F", "end-motion", Image::row(&pictures));
 }

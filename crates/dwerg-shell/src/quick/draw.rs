@@ -4,7 +4,7 @@ use std::f32::consts::PI;
 
 use dwerg_ui::{
     gpui::{
-        AnyElement, Bounds, ClickEvent, Context, Div, Hsla, InteractiveElement, IntoElement, MouseButton,
+        AnyElement, App, Bounds, ClickEvent, Context, Div, Entity, Hsla, InteractiveElement, IntoElement, MouseButton,
         MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Role as Name, ScrollDelta, ScrollEvent,
         SharedString, Stateful, StatefulInteractiveElement, Styled, Window, canvas, div, point, prelude::FluentBuilder,
         px, size,
@@ -354,7 +354,6 @@ impl Draw<'_, '_> {
             f64::from(((from - knob / 2.) / (room.size.width - knob)).clamp(0., 1.))
         };
         let quick = self.cx.entity();
-        let is_dragged = self.quick.drag.is_some_and(|(of, _)| of == level);
         let pointer = canvas(
             |bounds, _, _| bounds,
             move |bounds, _, window, _| {
@@ -366,19 +365,24 @@ impl Draw<'_, '_> {
                         });
                     }
                 });
-                if !is_dragged {
-                    return;
-                }
+                // These are there before it is held: a quick press has gone before anything is drawn again.
+                let is_held =
+                    move |quick: &Entity<Quick>, cx: &App| quick.read(cx).drag.is_some_and(|it| it.0 == level);
                 let moved = quick.clone();
-                window.on_mouse_event(move |event: &MouseMoveEvent, _, _, cx| {
+                window.on_mouse_event(move |event: &MouseMoveEvent, phase, _, cx| {
+                    if !phase.capture() || !is_held(&moved, cx) {
+                        return;
+                    }
                     // The button can have gone up over somebody else's window.
                     moved.update(cx, |quick, cx| match event.pressed_button {
                         Some(MouseButton::Left) => quick.drag_to(level, share_at(bounds, event.position.x), cx),
                         _ => quick.drop_slider(cx),
                     });
                 });
-                window.on_mouse_event(move |_: &MouseUpEvent, _, _, cx| {
-                    quick.update(cx, |quick, cx| quick.drop_slider(cx));
+                window.on_mouse_event(move |_: &MouseUpEvent, phase, _, cx| {
+                    if phase.capture() && is_held(&quick, cx) {
+                        quick.update(cx, |quick, cx| quick.drop_slider(cx));
+                    }
                 });
             },
         );

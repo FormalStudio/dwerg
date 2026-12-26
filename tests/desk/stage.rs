@@ -225,6 +225,23 @@ impl Stage {
         self.desk.advance(Duration::from_nanos(next + 10_000 - report.now));
     }
 
+    /// Goes on by whole frames, each only when the shell has done what it does in the one before, until something is so. The
+    /// moments of a film count from there.
+    pub fn frame_by_frame_until(&self, what: &str, so: impl Fn(&Report) -> bool) {
+        let frame = Duration::from_nanos(self.desk.report().outputs[0].period);
+        let is_so = || {
+            (0..60).any(|_| {
+                std::thread::sleep(Duration::from_millis(5));
+                so(&self.desk.report())
+            })
+        };
+        let begin = Instant::now();
+        while !is_so() {
+            assert!(begin.elapsed() < Duration::from_secs(60), "never so: {what}");
+            self.desk.advance(frame);
+        }
+    }
+
     pub fn press(&self, code: u32) {
         for pressed in [true, false] {
             self.desk.control(&Command::Key { code, pressed });
