@@ -320,16 +320,46 @@ impl Apps {
         });
     }
 
+    /// One Settings window takes every request. Bring an old one forward as it cannot use a new token.
+    pub(crate) fn setting(&self, key: &str, file: bool, cx: &mut App) {
+        const ID: &str = "org.dwerg.Settings";
+        let desktop = self.desktop.read(cx);
+        let old = desktop.recent().find(|(_, window)| window.app_id == ID).map(|(number, _)| number).filter(|_| !file);
+        let app = Installed {
+            id: ID.into(),
+            name: words::SETTINGS.into(),
+            exec: vec!["dwerg-settings".into(), key.into()],
+            ..Installed::default()
+        };
+        self.launch_then_raise(app, Start::Open, old, cx);
+    }
+
     fn launch(&self, app: Installed, what: Start, cx: &mut App) {
+        self.launch_then_raise(app, what, None, cx);
+    }
+
+    fn launch_then_raise(&self, app: Installed, what: Start, old: Option<u32>, cx: &mut App) {
         self.desktop.read(cx).show(Overview::Closed);
         let id = app.id.clone();
+        let desktop = self.desktop.clone();
         activation_token(&id, cx, move |token, cx| {
-            cx.background_spawn(async move {
-                if let Err(error) = apps::start(&app, &what, token.as_deref()).await {
+            let start = cx.background_spawn(async move {
+                let started = apps::start(&app, &what, token.as_deref()).await;
+                if let Err(error) = &started {
                     tracing::error!("{} did not start: {error}", app.id);
                 }
-            })
-            .detach();
+                started.is_ok()
+            });
+            if let Some(window) = old {
+                cx.spawn(async move |cx| {
+                    if start.await {
+                        cx.update(|cx| desktop.read(cx).activate(window));
+                    }
+                })
+                .detach();
+            } else {
+                start.detach();
+            }
         });
     }
 }

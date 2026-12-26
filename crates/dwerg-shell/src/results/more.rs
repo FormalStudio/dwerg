@@ -10,7 +10,11 @@ use dwerg_ui::{
 use nd_adwaita::{Glyph, glyph};
 use nd_icons::Icon;
 
-use super::{Results, calc, turns};
+use super::{
+    Results, calc,
+    index::{Words, fold},
+    turns,
+};
 use crate::{model::Overview, search::Search, words};
 
 pub(super) struct Row {
@@ -21,25 +25,100 @@ pub(super) struct Row {
 
 enum Action {
     Copy,
+    Setting { key: &'static str, file: bool },
 }
 
 impl Row {
+    pub(super) fn exact(&self, query: &str) -> bool {
+        fold(&self.label) == query
+    }
+
     pub(super) fn answer(&self) -> bool {
         matches!(self.action, Action::Copy)
     }
 }
 
-pub(super) fn find(text: &str) -> Vec<Row> {
+struct Setting {
+    label: &'static str,
+    detail: &'static str,
+    key: &'static str,
+    file: bool,
+    words: Words,
+}
+
+fn settings() -> &'static [Setting] {
+    use std::sync::OnceLock;
+    static SETTINGS: OnceLock<Vec<Setting>> = OnceLock::new();
+    SETTINGS.get_or_init(|| {
+        let mut settings = Vec::new();
+        let mut pages = Vec::new();
+        for record in dwerg_settings::records() {
+            let about = record.about;
+            let page = about.page;
+            if !pages.contains(&page) {
+                pages.push(page);
+                settings.push(Setting {
+                    file: false,
+                    label: page.title(),
+                    detail: words::SETTINGS,
+                    key: page.id(),
+                    words: Words::new(page.title(), page.id()),
+                });
+            }
+            let more = about.more;
+            let other = format!(
+                "{} {} {} {} {} {}",
+                record.key,
+                more.words,
+                more.note,
+                record.help,
+                more.gnome.join(" "),
+                page.title()
+            );
+            let file = about.level == dwerg_settings::Level::File;
+            let detail = if file { words::OPEN_SETTINGS_FILE } else { page.title() };
+            settings.push(Setting {
+                label: about.label,
+                file,
+                detail,
+                key: &record.key,
+                words: Words::new(about.label, &other),
+            });
+        }
+        settings
+    })
+}
+
+pub(super) fn find(text: &str, query: &str) -> Vec<Row> {
     if let Some(value) = calc::calculate(text) {
         return vec![Row { label: value.into(), detail: words::COPY_RESULT.into(), action: Action::Copy }];
     }
-    Vec::new()
+    if query.is_empty() {
+        return Vec::new();
+    }
+    let mut matched: Vec<_> = settings()
+        .iter()
+        .filter_map(|s| {
+            let score = if text.eq_ignore_ascii_case(s.key) { 110 } else { s.words.score(query)? };
+            Some((-score, s))
+        })
+        .collect();
+    matched.sort_by_key(|(score, _)| *score);
+    matched
+        .into_iter()
+        .map(|(_, setting)| Row {
+            label: setting.label.into(),
+            detail: setting.detail.into(),
+            action: Action::Setting { key: setting.key, file: setting.file },
+        })
+        .collect()
 }
 
 impl Results {
     pub(super) fn take(&self, index: usize, cx: &mut App) {
         let Some(row) = self.more.get(index) else { return };
         match row.action {
+            Action::Setting { key, file } => self.apps.update(cx, |apps, cx| apps.setting(key, file, cx)),
             Action::Copy => {
                 cx.write_to_clipboard(ClipboardItem::new_string(row.label.to_string()));
                 self.desktop.read(cx).show(Overview::Closed);
@@ -57,6 +136,7 @@ impl Results {
         for (i, row) in self.more.iter().enumerate().skip(start).take(count) {
             let selected = self.selected == self.found.len() + i;
             let symbol = match row.action {
+                Action::Setting { .. } => Glyph::symbolic(Icon::Settings, "preferences-system-symbolic"),
                 Action::Copy => Glyph::symbolic(Icon::Copy, "edit-copy-symbolic"),
             };
             let line = style

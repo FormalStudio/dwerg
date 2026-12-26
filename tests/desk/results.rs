@@ -1,5 +1,6 @@
 //! Starting an app from the overview.
 mod grid;
+mod settings;
 
 use std::{fs, time::Duration};
 

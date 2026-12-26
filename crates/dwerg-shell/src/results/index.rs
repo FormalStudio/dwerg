@@ -44,11 +44,15 @@ impl Words {
         Self { name: fold(name), other: fold(other) }
     }
 
+    pub fn exact(&self, query: &str) -> bool {
+        self.name == query
+    }
+
     pub fn score(&self, query: &str) -> Option<i32> {
         if query.is_empty() {
             return None;
         }
-        if query == self.name {
+        if self.exact(query) {
             return Some(100);
         }
         let mut rank = 80;

@@ -67,8 +67,8 @@ impl Results {
         self.selected = 0;
         self.navigating = false;
         self.found.clear();
-        self.more = more::find(text);
         let query = fold(text);
+        self.more = more::find(text, &query);
         if query.is_empty() || self.more.first().is_some_and(more::Row::answer) {
             return;
         }
@@ -83,7 +83,11 @@ impl Results {
             })
             .collect();
         matches.sort_unstable();
+        let exact_app = matches.first().is_some_and(|(_, i)| self.items[*i].words.exact(&query));
         self.found.extend(matches.into_iter().map(|(_, i)| i));
+        if !exact_app && self.more.first().is_some_and(|row| row.exact(&query)) {
+            self.selected = self.found.len();
+        }
     }
 
     fn at(&self, index: usize) -> Option<&Item> {
@@ -175,31 +179,37 @@ impl Results {
         let tile = style.em(145.).min(wide);
         let pitch = tile + px(30.);
         let columns = (((wide + px(6.)) / pitch).floor() as usize).max(1);
-        let start = self.selected.min(self.found.len() - 1) / columns * columns;
+        let start = if self.selected < self.found.len() { self.selected / columns * columns } else { 0 };
         let count = columns.min(self.found.len() - start);
         let inset = (wide - pitch * count as f32 + px(30.)) / 2.;
-        // Reserve two lines even on a page of short names. The next arrow stays under the pointer.
+        let paging = self.found.len() > columns;
+        let space = if paging { apps_high - px(46.) } else { apps_high - px(12.) };
+        let height = tile.min(space).max(px(1.));
+        // Keep the arrows still across pages of one and two line names.
         let mut lines = style.em(38.);
+        if paging || self.has_both_sections() {
+            let width = (tile - px(16.)).max(px(1.));
+            for &i in &self.found[start..start + count] {
+                lines = lines.max(style.text_height(&self.items[i].name, Type::Body, width, window));
+            }
+        }
+        let icon = (space - lines - px(30.)).clamp(px(1.), px(96.));
         for pos in 0..count {
             let i = start + pos;
             let col = if style.is_rtl() { count - pos - 1 } else { pos };
             let left = (inset + pitch * col as f32).round();
             let origin = point(left, top);
-            let area = Bounds::new(origin, size(tile, tile));
+            let area = Bounds::new(origin, size(tile, height));
             let app = &self.items[self.found[i]];
-            if self.found.len() > columns {
-                let width = (tile - px(16.)).max(px(1.));
-                lines = lines.max(style.text_height(&app.name, Type::Body, width, window));
-            }
             row = row.child(
-                button(app, area, px(96.), i == self.selected, style, window, (cx.weak_entity(), cx))
+                button(app, area, icon, i == self.selected, style, window, (cx.weak_entity(), cx))
                     .absolute()
                     .left(left),
             );
         }
-        if self.found.len() > columns {
+        if paging {
             let turn = turns(0, start, columns, self.found.len(), style, cx);
-            let below = tile.max(px(126.) + lines) + px(12.);
+            let below = height.max(icon + px(30.) + lines) + px(12.);
             row = row.child(turn.top(below.min(apps_high - px(34.))));
         }
         row
