@@ -8,7 +8,7 @@ use dwerg_protocol::{
     server::dwerg_desktop_v1::{Answer, DwergDesktopV1, ShareKind, SharePurpose},
     share::server::{
         dwerg_share_manager_v1::{self, DwergShareManagerV1},
-        dwerg_share_v1::{self, DwergShareV1, Error, Kind, Purpose, Refusal},
+        dwerg_share_v1::{self, DwergShareV1, Error, Kind, Purpose, Refusal, Yes},
     },
 };
 use smithay::{
@@ -76,6 +76,9 @@ struct Share {
     of: Vec<Part>,
     /// The piece of the one display, in its pixels.
     area: Option<[i32; 4]>,
+    /// Whether the app wants to be remembered after its end, and the user wants that too.
+    can_be_remembered: bool,
+    is_remembered: bool,
     is_granted: bool,
 }
 
@@ -151,7 +154,8 @@ impl State {
         let mut kinds = ShareKind::empty();
         kinds.set(ShareKind::Display, share.kinds.contains(Kind::Display));
         kinds.set(ShareKind::Window, share.kinds.contains(Kind::Window));
-        to.share_question(serial, share.app_id.clone(), purpose, kinds, share.several.into());
+        let (several, can_be_remembered) = (share.several.into(), share.offers_to_remember().into());
+        to.share_question(serial, share.app_id.clone(), purpose, kinds, several, can_be_remembered);
     }
 
     /// Tells a shell that has just come what is shared.
@@ -167,7 +171,7 @@ impl State {
     /// What the shell chose is not chosen any more: it has gone before the answer, and the next one asks anew.
     pub(crate) fn forget_chosen(&mut self) {
         for share in self.protocols.shares.all.iter_mut().filter(|share| !share.is_granted) {
-            (share.of, share.area) = (Vec::new(), None);
+            (share.of, share.area, share.is_remembered) = (Vec::new(), None, false);
         }
     }
 
@@ -206,10 +210,16 @@ impl State {
         share.area = Some(area);
     }
 
+    /// The user wants the app of the open question to be remembered.
+    pub(crate) fn remember_share(&mut self, serial: u32) {
+        let share = self.question_of_share(serial).and_then(|number| self.protocols.shares.get(number));
+        share.into_iter().for_each(|share| share.is_remembered = share.offers_to_remember());
+    }
+
     /// The user has answered the question of a share.
     pub(crate) fn share_answered(&mut self, number: u32, answer: Answer) {
         match answer {
-            Answer::Allow => self.grant_share(number),
+            Answer::Allow => self.grant_share(number, false),
             _ => self.refuse_share(number, Refusal::User),
         }
     }
@@ -220,7 +230,7 @@ impl State {
     }
 
     /// Something can have gone while the question was open. Then all of it is asked for again by the app.
-    fn grant_share(&mut self, number: u32) {
+    fn grant_share(&mut self, number: u32, unasked: bool) {
         let Some(at) = self.protocols.shares.all.iter().position(|share| share.number == number) else { return };
         let share = &self.protocols.shares.all[at];
         let is_there = |part: &Part| match part.of {
@@ -252,7 +262,11 @@ impl State {
         if let Some([x, y, width, height]) = share.area {
             share.object.area(x, y, width, height);
         }
-        share.object.granted();
+        share.object.granted(match share.is_remembered {
+            _ if unasked => Yes::Unasked,
+            true => Yes::Remembered,
+            false => Yes::Once,
+        });
         let app_id = share.app_id.clone();
         let share = &mut self.protocols.shares.all[at];
         share.is_granted = true;
@@ -373,7 +387,7 @@ impl State {
         match known {
             Some(all) => {
                 share.of = all.into_iter().map(|of| Part { of, is: Is::There }).collect();
-                self.grant_share(number);
+                self.grant_share(number, true);
             }
             None => {
                 let app_id = share.app_id.clone();
@@ -386,6 +400,10 @@ impl State {
 }
 
 impl Share {
+    fn offers_to_remember(&self) -> bool {
+        self.can_be_remembered && self.purpose == Some(Purpose::Cast)
+    }
+
     /// Whether the bar shows it.
     fn is_cast(&self) -> bool {
         self.is_granted && self.purpose == Some(Purpose::Cast)
@@ -436,6 +454,8 @@ impl Dispatch2<DwergShareManagerV1, State> for Object {
                 restores: Vec::new(),
                 of: Vec::new(),
                 area: None,
+                can_be_remembered: false,
+                is_remembered: false,
                 is_granted: false,
             });
         }
@@ -471,6 +491,7 @@ impl Dispatch2<DwergShareV1, State> for Object {
                     share.restore(Restore::Window { identifier, app_id });
                 }
             }
+            Request::OfferToRemember => share.into_iter().for_each(|share| share.can_be_remembered = true),
             Request::Ask { purpose: WEnum::Value(purpose) } => state.ask_to_share(object, purpose, client),
             Request::Ask { .. } => object.post_error(Error::InvalidValue, "not a purpose"),
             Request::GetSource { id, index } => state.source_of(object, id, index as usize, init),

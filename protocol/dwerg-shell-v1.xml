@@ -1228,7 +1228,16 @@
       <arg name="purpose" type="uint" enum="share_purpose"/>
       <arg name="kinds" type="uint" enum="share_kind" summary="what the app takes, for a cast"/>
       <arg name="several" type="uint" summary="1 when it takes more than one"/>
+      <arg name="can_be_remembered" type="uint" summary="1 when the user can say so with remember"/>
     </event>
+
+    <request name="remember">
+      <description summary="the user wants the app to be remembered">
+        Before an answer that is allow. The app is not asked about again while what is chosen now is there, after its end
+        too. Ignored for a question that does not offer it.
+      </description>
+      <arg name="serial" type="uint" summary="of the open share_question"/>
+    </request>
 
     <request name="choose_display">
       <description summary="a display to share">
