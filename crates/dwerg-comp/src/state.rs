@@ -83,7 +83,9 @@ pub struct Options {
     pub lock: Vec<OsString>,
     /// Whether to draw the pointer. A backend in a window of another compositor has that one's.
     pub pointer: bool,
-    /// The picture behind the windows while the settings name none, or none for a plain colour.
+    /// Where the installed wallpapers are. None for a plain background.
+    pub backgrounds: Option<PathBuf>,
+    /// A picture to use in their place while the settings name none.
     pub wallpaper: Option<PathBuf>,
     /// The user's settings file, which is followed, or none for the defaults.
     pub settings: Option<PathBuf>,
@@ -382,7 +384,7 @@ impl Compositor {
         state.grant();
         state.window_rules_changed();
         state.input_changed(None);
-        state.keep_wallpapers(options.wallpapers);
+        state.keep_wallpapers(options.wallpapers, options.backgrounds);
         state.set_wallpaper(options.wallpaper);
         // The clock did not begin with the session, and every wait would be over already.
         state.touched();
