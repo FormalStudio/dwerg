@@ -118,6 +118,7 @@ table! {
         },
         /// Whether a finger unlocks it, where there is a reader.
         pub fingerprint: bool = true => Fingerprint / Shown: "Unlock with Fingerprint" {
+            note: "Applies to the lock screen, not to password dialogs.",
             words: "touch id finger biometric", plugin: Plugin::Never,
         },
     }
