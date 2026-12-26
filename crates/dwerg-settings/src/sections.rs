@@ -226,7 +226,7 @@ table! {
             words: "music media player now playing island",
         },
         /// Whether the cover moves, for an album that has such a cover at Apple Music. For that, the artist and the album of
-        /// what plays are looked up there, whichever player it is.
+        /// what plays are looked up there, whichever player it is. On battery it holds still while the power saver is on.
         pub moving_covers: bool = true => Bar / Shown: "Moving Covers" {
             words: "music media player now playing animated artwork album apple privacy",
         },

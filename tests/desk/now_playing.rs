@@ -5,7 +5,7 @@ use std::{collections::BTreeMap, path::Path, sync::mpsc::Receiver, time::Duratio
 use async_io::block_on;
 use dwerg_comp::control::{Command, Surface};
 use dwerg_test::{Desk, Image, Report, Role, budget, golden, probe, root};
-use zbus::Connection;
+use zbus::{Connection, interface};
 
 use crate::{costs, stage::*};
 
@@ -1110,6 +1110,77 @@ fn a_moving_cover_costs_nothing_while_it_holds_still() {
     let woken = probe::wakeups(&[shell]);
     println!("{woken:?}");
     budget!("2H", "moving-cover-paused-wakeups", woken.values().sum::<u64>() as u32);
+}
+
+/// What the machine says of its power, in the names of the two services.
+struct Upower(bool);
+
+#[interface(name = "org.freedesktop.UPower")]
+impl Upower {
+    #[zbus(property)]
+    fn on_battery(&self) -> bool {
+        self.0
+    }
+}
+
+struct Profiles(&'static str);
+
+#[interface(name = "org.freedesktop.UPower.PowerProfiles")]
+impl Profiles {
+    #[zbus(property)]
+    fn active_profile(&self) -> String {
+        self.0.into()
+    }
+}
+
+#[test]
+fn a_cover_holds_still_on_battery_with_the_power_saver_on() {
+    let bus = Bus::start();
+    keep_film(&bus.folder.path().join("dwerg/covers"));
+    let track = Track { title: "Night Ferry", album: "Harbour Lights", ..PLAYING };
+    let (_player, _hears) = block_on(bus.play("music", track));
+    let of_battery = "/org/freedesktop/UPower";
+    let of_profiles = "/org/freedesktop/UPower/PowerProfiles";
+    let machine = zbus::connection::Builder::address(&*bus.address).unwrap();
+    let machine =
+        machine.serve_at(of_battery, Upower(true)).unwrap().serve_at(of_profiles, Profiles("balanced")).unwrap();
+    let machine = machine.name("org.freedesktop.UPower").unwrap().name("org.freedesktop.UPower.PowerProfiles").unwrap();
+    let machine = block_on(machine.build()).unwrap();
+    let battery = |is_used| {
+        let upower = block_on(machine.object_server().interface::<_, Upower>(of_battery)).unwrap();
+        block_on(upower.get_mut()).0 = is_used;
+    };
+    let profile = |name| {
+        block_on(async {
+            let profiles = machine.object_server().interface::<_, Profiles>(of_profiles).await.unwrap();
+            profiles.get_mut().await.0 = name;
+            profiles.get().await.active_profile_changed(profiles.signal_emitter()).await.unwrap();
+        });
+    };
+    // SAFETY: nextest gives each test a process, and nothing in this one reads the environment at the same time.
+    unsafe {
+        std::env::set_var("DBUS_SESSION_BUS_ADDRESS", &bus.address);
+        std::env::set_var("DBUS_SYSTEM_BUS_ADDRESS", &bus.address);
+        std::env::set_var("XDG_CACHE_HOME", bus.folder.path());
+    }
+    let costs::Real { desk, folder: _folder, .. } = costs::start(&[]);
+    desk.until("the item is drawn", |report| rows(report).first().is_some_and(|row| row.picture.is_some()));
+    let in_a_second = || {
+        let before = cover_commits(&desk);
+        std::thread::sleep(Duration::from_secs(1));
+        cover_commits(&desk) - before
+    };
+    let moves = |why: &str| desk.until(why, |_| in_a_second() > 5);
+    let rests = |why: &str| desk.until(why, |_| in_a_second() == 0);
+    moves("it moves on battery");
+    profile("power-saver");
+    rests("it holds still with the power saver on");
+    battery(false);
+    moves("it moves again when the machine is plugged in");
+    battery(true);
+    rests("it holds still when it is unplugged");
+    profile("balanced");
+    moves("it moves again without the power saver");
 }
 
 /// Nothing else happens after the bar has made room for it, so nothing else brings it out.

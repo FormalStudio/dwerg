@@ -8,9 +8,10 @@ use std::{
 use dwerg_services::media::{
     Player,
     apple::{self, Album},
+    battery,
     film::Film,
 };
-use dwerg_ui::gpui::{AppContext, Context, Entity, Pixels, RenderImage, Task};
+use dwerg_ui::gpui::{AppContext, Context, Entity, Pixels, PowerMode, RenderImage, Task};
 use image::{
     RgbaImage,
     imageops::{self, FilterType},
@@ -23,6 +24,8 @@ use super::{
 
 /// How long a track plays before its album is looked for, so that nothing is asked for one that is skipped.
 const DELAY: Duration = Duration::from_millis(1500);
+/// How long it is known whether the machine runs on battery.
+const KNOWN: Duration = Duration::from_secs(5);
 
 /// A film, and whether it is the one for the panel.
 type Open = (bool, Film);
@@ -44,6 +47,10 @@ pub(super) struct Moving {
     /// When its next picture is, and what wakes up for it while the bars do not move.
     due: Option<Instant>,
     ticks: Option<Task<()>>,
+    /// Whether it holds still to save power, since when that is known, and what asks for it.
+    saves: bool,
+    asked: Option<Instant>,
+    asks: Option<Task<()>>,
     /// The picture on show, and whether it is as large as the panel needs.
     picture: Option<(bool, RgbaImage)>,
     pictures: Pictures,
@@ -68,6 +75,9 @@ impl Moving {
             next: Duration::ZERO,
             due: None,
             ticks: None,
+            saves: false,
+            asked: None,
+            asks: None,
             picture: None,
             pictures: Pictures::default(),
             count: 0,
@@ -118,10 +128,36 @@ impl Moving {
         }));
     }
 
+    fn moves(&self, cx: &Context<Self>) -> bool {
+        self.spectrum.read(cx).moves && !self.saves
+    }
+
+    /// Has it hold still on battery with the power saver on, for it costs as much as all else that moves in the bar. This is
+    /// called while something plays only, so nothing wakes up to ask.
+    fn save(&mut self, cx: &mut Context<Self>) {
+        if cx.power_mode() != PowerMode::LowPower {
+            (self.saves, self.asked, self.asks) = (false, None, None);
+            return;
+        }
+        let is_known = self.asked.is_some_and(|asked| asked.elapsed() < KNOWN);
+        if is_known || self.asks.is_some() || self.file.is_none() || !self.spectrum.read(cx).moves {
+            return;
+        }
+        self.asks = Some(cx.spawn(async move |moving, cx| {
+            let saves = cx.background_spawn(battery::is_used()).await;
+            let set = |moving: &mut Self, cx: &mut Context<Self>| {
+                ended(&mut moving.asks);
+                (moving.saves, moving.asked) = (saves, Some(Instant::now()));
+                moving.go(cx);
+            };
+            moving.update(cx, set).ok();
+        }));
+    }
+
     /// Whether a picture of it is needed: while it moves, or once when the panel opens and has only the small one of the bar.
     fn needs(&self, cx: &Context<Self>) -> bool {
         let is_small = self.picture.as_ref().is_some_and(|(is_large, _)| !is_large);
-        self.file.is_some() && (self.spectrum.read(cx).moves || self.is_large(cx) && is_small)
+        self.file.is_some() && (self.moves(cx) || self.is_large(cx) && is_small)
     }
 
     fn is_large(&self, cx: &Context<Self>) -> bool {
@@ -130,6 +166,7 @@ impl Moving {
 
     /// Sees to it that the next picture comes when it is time for it, or that nothing wakes up.
     fn go(&mut self, cx: &mut Context<Self>) {
+        self.save(cx);
         if !self.needs(cx) {
             (self.due, self.ticks) = (None, None);
             if !self.is_large(cx) {
@@ -164,7 +201,7 @@ impl Moving {
         match beat {
             // The nearest of their steps does for it.
             Beat::Step if self.due.is_some_and(|due| due <= Instant::now() + STEP / 2) => self.pass(cx),
-            Beat::Step if self.ticks.is_none() => {}
+            Beat::Step if self.ticks.is_none() && !self.saves => {}
             Beat::Step | Beat::Rest => self.go(cx),
         }
     }
@@ -193,7 +230,7 @@ impl Moving {
         }
         let Some((is_large, mut film)) = self.film.take() else { return };
         let step = film.step;
-        if self.spectrum.read(cx).moves {
+        if self.moves(cx) {
             (self.shown, self.next) = (self.next, after(self.next, step, film.length));
         }
         let time = self.shown;
