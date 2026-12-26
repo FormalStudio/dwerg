@@ -4,6 +4,7 @@
 use std::{
     cell::RefCell,
     io::Write,
+    os::unix::fs::FileExt,
     sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
@@ -270,6 +271,13 @@ fn the_kernel_is_asked_for_all_radios_at_once() {
         assert_eq!(std::fs::read(file.path()).unwrap(), [0, 0, 0, 0, 0, 3, 1, 0]);
         machine.run(Ask::Airplane(false)).await.unwrap();
         assert_eq!(std::fs::read(file.path()).unwrap(), [0, 0, 0, 0, 0, 3, 0, 0]);
+        // An adapter that the kernel holds off does not come on by itself. There is none here to ask after that.
+        machine.run(Ask::Bluetooth(true)).await.ok();
+        let released = [0, 0, 0, 0, 2, 3, 0, 0];
+        assert_eq!(std::fs::read(file.path()).unwrap(), released);
+        file.as_file().write_all_at(&[9; 8], 0).unwrap();
+        machine.run(Ask::Bluetooth(false)).await.ok();
+        assert_eq!(std::fs::read(file.path()).unwrap(), [9; 8]);
     });
 }
 

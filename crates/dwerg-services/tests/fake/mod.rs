@@ -88,6 +88,8 @@ struct State {
     keys: Option<(i32, i32)>,
     /// Whether what is asked for is not done.
     is_deaf: bool,
+    /// Whether it lets nobody change a property.
+    refuses: bool,
     can: [&'static str; 3],
     holds: Vec<Hold>,
     /// The apps that ask for something of the session: their id, why, and the flags. Without a list nobody answers.
@@ -143,6 +145,7 @@ impl Fake {
             joins: Joins::Works,
             keys: None,
             is_deaf: false,
+            refuses: false,
             can: ["yes"; 3],
             holds: Vec::new(),
             busy: Some(Vec::new()),
@@ -285,6 +288,11 @@ impl Fake {
     /// Does nothing of what it is asked for from now on.
     pub fn go_deaf(&self) {
         self.state.lock().unwrap().is_deaf = true;
+    }
+
+    /// Lets nobody change a property from now on.
+    pub fn refuse(&self) {
+        self.state.lock().unwrap().refuses = true;
     }
 
     /// Has Bluetooth.
@@ -437,6 +445,10 @@ async fn answer(bus: &Connection, state: &Mutex<State>, message: &Message) {
                 other => format!("{other:?}"),
             };
             ask(format!("{name} {said}"));
+            if state.lock().unwrap().refuses {
+                let error = "org.freedesktop.DBus.Error.AccessDenied";
+                return bus.reply_error(&header, error, &"not allowed").await.unwrap();
+            }
             reply!(&());
             if !is_deaf {
                 if name == "Powered" {
