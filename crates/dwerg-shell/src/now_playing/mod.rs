@@ -125,8 +125,8 @@ pub struct NowPlaying {
     pressed: Option<(DisplayId, bool)>,
     /// Where the pointer is on an item.
     hovered: Option<DisplayId>,
-    /// Since when no time goes by for a player that plays.
-    still: Option<Instant>,
+    /// When real time stopped, and how much has passed on the test clock since.
+    still: Option<(Instant, Duration)>,
     /// How high the bars are whatever is heard.
     bars: Option<Heights>,
 }
@@ -159,12 +159,28 @@ impl NowPlaying {
 
     /// Has the time of a track stay where the player says it is and the bars at these heights, for a test's pictures.
     pub fn stand_still(&mut self, bars: Heights) {
-        (self.still, self.bars) = (Some(Instant::now()), Some(bars));
+        (self.still, self.bars) = (Some((Instant::now(), Duration::ZERO)), Some(bars));
+    }
+
+    /// One step from a test's clock, with the sound and the moving cover at that time.
+    pub fn step(&mut self, elapsed: Duration, bars: Heights, picture: RgbaImage, cx: &mut Context<Self>) {
+        self.still = self.still.map(|(at, _)| (at, elapsed));
+        self.bars = Some(bars);
+        if let Some(cover) = self.cover.as_mut() {
+            cover.picture = picture;
+            self.covers += 1;
+            self.pictures.clear(cx);
+        }
+        cx.notify();
     }
 
     /// How far into the track a player is.
     fn position(&self, player: &Player) -> Duration {
-        player.position(self.still.unwrap_or_else(Instant::now))
+        // The player can answer a fresh request for its position while the film clock stands still.
+        match self.still {
+            Some((at, elapsed)) => player.position(at) + elapsed,
+            None => player.position(Instant::now()),
+        }
     }
 
     fn hear(&mut self, event: Event, cx: &mut Context<Self>) {

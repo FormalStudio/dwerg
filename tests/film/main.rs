@@ -23,7 +23,11 @@ use tempfile::TempDir;
 #[path = "../../docs/design/drag-and-drop/prototype/src/photo.rs"]
 mod photo;
 
+mod close_up;
+mod cover;
 mod films;
+#[path = "../../crates/dwerg-services/tests/players/mod.rs"]
+mod players;
 
 const LEFT: u32 = 0x110;
 const TAB: u32 = 15;
@@ -58,6 +62,8 @@ struct Set {
     home: TempDir,
     film: Option<Child>,
     hand: (f64, f64),
+    time: Option<u64>,
+    beat: Option<std::os::unix::net::UnixDatagram>,
 }
 
 impl Drop for Set {
@@ -77,6 +83,10 @@ impl Set {
 
     /// With this in the bar for the time, or the real one without a text.
     fn at(dark: bool, settings: &str, clock: &str) -> Self {
+        Self::screen(dark, settings, clock, OUTPUT, &[], &[])
+    }
+
+    fn screen(dark: bool, settings: &str, clock: &str, output: &str, environment: &[String], machine: &[&str]) -> Self {
         let home = tempfile::tempdir().unwrap();
         let path = home.path();
         let wallpaper = path.join("wallpaper.png");
@@ -102,30 +112,38 @@ impl Set {
             format!("theme = {theme}\nfont-family = Adwaita Mono\nfont-size = 11\nwindow-padding-x = 12\nwindow-padding-y = 8\ncursor-style-blink = false\nconfirm-close-surface = false\ntitle = ~/harbour\nwindow-theme = {style}\n"),
         )
         .unwrap();
+        std::os::unix::fs::symlink(root().join("tests/fonts"), path.join("data/fonts")).unwrap();
         let trove = root().join("tests/film/trove.png");
-        for (name, icon) in [("Trove", trove.to_str().unwrap()), ("Notes", "accessories-text-editor")] {
+        for (name, icon) in
+            [("Trove", trove.to_str().unwrap()), ("Notes", "accessories-text-editor"), ("Mail", "mail-unread-symbolic")]
+        {
             let entry = format!("[Desktop Entry]\nType=Application\nName={name}\nIcon={icon}\nExec=true\n");
             let file = format!("data/applications/dev.formalsnake.{}.desktop", name.to_lowercase());
             fs::write(path.join(file), entry).unwrap();
         }
         let of = |name: &str, folder: &str| format!("{name}={}", path.join(folder).display()).into();
-        let shell = vec![
+        let mut shell = vec![
             "env".into(),
             of("XDG_CONFIG_HOME", "config"),
             of("XDG_DATA_HOME", "data"),
             of("XDG_STATE_HOME", "state"),
+            of("STAGE_TIME", "time"),
+        ];
+        shell.extend(environment.iter().map(Into::into));
+        shell.extend([
             program("examples/stage").into(),
-            path.join("config/dwerg/settings.toml").into(),
+            path.join("config/dwerg/settings.toml").into_os_string(),
             clock.into(),
             "network-wired-symbolic".into(),
             "audio-volume-high-symbolic".into(),
             "system-shutdown-symbolic".into(),
-        ];
-        let desk = Desk::with(DeskOptions { outputs: vec![OUTPUT.into()], clock: ClockKind::Virtual, shell });
+        ]);
+        shell.extend(machine.iter().map(Into::into));
+        let desk = Desk::with(DeskOptions { outputs: vec![output.into()], clock: ClockKind::Virtual, shell });
         desk.control(&Do::Settings { toml: settings });
         desk.until("the bar is there", |report| report.surfaces.iter().any(|surface| surface.picture.is_some()));
         desk.control(&Do::Wallpaper { path: Some(wallpaper) });
-        let set = Self { apps: Vec::new(), desk, home, film: None, hand: REST };
+        let set = Self { apps: Vec::new(), desk, home, film: None, hand: REST, time: None, beat: None };
         set.wait(500);
         set
     }
@@ -192,17 +210,31 @@ impl Set {
 
     /// The film goes to a file without loss until the set is left.
     fn roll(&mut self, name: &str) {
+        self.record(name, "50", "null");
+    }
+
+    fn record(&mut self, name: &str, hz: &str, filter: &str) {
         let folder = root().join("artifacts/film");
         fs::create_dir_all(&folder).unwrap();
-        let sound = ["-y", "-loglevel", "error", "-f", "rawvideo", "-pixel_format", "rgba", "-video_size", "1600x1000"];
+        let image = self.desk.capture(1);
+        let size = format!("{}x{}", image.width, image.height);
+        let sound = ["-y", "-loglevel", "error", "-f", "rawvideo", "-pixel_format", "rgba", "-video_size", &size];
         let mut ffmpeg = Command::new("ffmpeg");
         ffmpeg.args(sound).args([
             "-framerate",
-            "50",
+            hz,
+            "-threads",
+            "2",
+            "-filter_threads",
+            "1",
             "-i",
             "-",
+            "-vf",
+            filter,
             "-c:v",
             "libx264rgb",
+            "-threads",
+            "2",
             "-qp",
             "0",
             "-preset",
@@ -218,7 +250,14 @@ impl Set {
     }
 
     fn frame(&mut self) {
-        self.desk.advance(FRAME);
+        if let Some(time) = self.time {
+            self.tick(time + 20);
+        }
+        self.step(FRAME);
+    }
+
+    fn step(&mut self, by: Duration) {
+        self.desk.advance(by);
         let picture = self.desk.capture(1);
         if let Some(film) = &mut self.film {
             film.stdin.as_mut().unwrap().write_all(&picture.pixels).unwrap();

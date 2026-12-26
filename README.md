@@ -28,6 +28,18 @@ can catch one, turn it around or throw it on, at whatever refresh rate your scre
 It's written in Rust and drawn on the GPU, down to the clock. When nothing moves, the desktop sleeps and leaves your
 battery and memory to your apps.
 
+## Everything comes back to its place
+
+Unlock, and your windows glide in from the edges to exactly where you left them, while the bar opens above them. Lock it, and
+they slip away again.
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: light)" srcset="docs/images/unlock-light.webp">
+    <img src="docs/images/unlock-dark.webp" width="860" alt="Three windows slip away to the edges as the screen locks, and glide back to their places when it unlocks">
+  </picture>
+</p>
+
 ## Let your windows sort themselves
 
 Hold <kbd>Super</kbd> and tap <kbd>T</kbd>. Your windows tile themselves, or line up on a strip that you scroll with three

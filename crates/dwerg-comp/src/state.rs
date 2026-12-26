@@ -27,6 +27,7 @@ use crate::{
     backend::{Backend, BackendError},
     bus::{Bus, Buses, Teller},
     desktop::DesktopState,
+    drag::Drags,
     fifo::Fifo,
     frame::{Frames, Log},
     frames::Framing,
@@ -156,6 +157,7 @@ pub struct State {
     pub(crate) seats: Seats,
     pub(crate) input: Input,
     pub(crate) desktop: DesktopState,
+    pub(crate) drag: Drags,
     pub(crate) wm: Wm,
     pub(crate) strips: Strips,
     pub(crate) protocols: Protocols,
@@ -358,6 +360,7 @@ impl Compositor {
             seats: Seats::new(&dh, options.pointer, &access),
             input: Input::new(&dh, &access),
             desktop,
+            drag: Drags::default(),
             wm: Wm::default(),
             strips: Strips::default(),
             protocols: Protocols::new(&dh, &access, &settings),
@@ -429,6 +432,7 @@ impl State {
     fn flush(&mut self) {
         self.frames.log.iter_mut().for_each(Log::turn_ends);
         self.look_at_hands();
+        self.look_at_drag();
         self.look_below_pointer();
         self.look_at_questions();
         self.look_at_inhibitors();

@@ -16,6 +16,7 @@
 //! | `input` | 2B |
 //! | `overview` | 1F |
 //! | `displays` | 2T |
+//! | `drag` | 2Q |
 //! | `costs`, `dash`, `panel`, `previews`, `search`, `stage` | 1D |
 //! | `protocols` | 2D |
 //! | `settings` | 2G |
@@ -37,6 +38,7 @@ mod costs;
 mod damage;
 mod dash;
 mod displays;
+mod drag;
 mod emoji;
 #[allow(dead_code, reason = "the app's own tests use the rest")]
 #[path = "../../apps/dwerg-settings/tests/fprintd/mod.rs"]
