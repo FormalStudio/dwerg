@@ -261,8 +261,8 @@ impl Screen {
         self.kind = if wanted.kind == Kind::Follows && rested { Kind::Rested } else { wanted.kind };
         let pending = self.flight.as_ref().map(|last| if last.drawing { Pending::Drawing } else { Pending::Drawn });
         let period = self.clock.period();
-        let plays = !self.vrr.playing() && now <= self.flipped_at + period * PLAYS;
-        let (steps, ahead) = self.steps.next(period, wanted.begins == Begins::Ahead && plays);
+        let plays = wanted.video && now <= self.flipped_at + period * PLAYS;
+        let (steps, ahead) = self.steps.next(period, plays);
         let pace = |free: Time| {
             if self.tore {
                 return Some(Pace::Variable { from: free, steps: None });

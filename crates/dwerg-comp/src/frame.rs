@@ -126,6 +126,8 @@ struct Progress {
     /// The last one had a window that hands may play in with a gamepad, of which nothing is known here: one that fills the
     /// output, a game, or one that tears.
     played: bool,
+    /// It was one of the last two.
+    game: bool,
     /// The display is switched off.
     off: bool,
     /// Something of it is captured then all the same.
@@ -199,6 +201,17 @@ impl Progress {
     fn wants(&self) -> bool {
         (self.dirty || self.moving) && !matches!(self.stage, Stage::Failed(_))
     }
+
+    /// The next one for the backend. `waits` says that a hand waits for it.
+    fn wanted(&self, output: OutputId, waits: bool) -> Wanted {
+        let moves = self.moving || matches!(self.kind, Cost::Opens | Cost::Starts);
+        let begins = match () {
+            () if waits || self.played => Begins::Late,
+            () if moves => Begins::AtOnce,
+            () => Begins::Ahead,
+        };
+        Wanted { output, begins, video: !waits && !moves && !self.game, kind: self.kind }
+    }
 }
 
 impl State {
@@ -258,15 +271,7 @@ impl State {
         let now = self.now();
         let wants = self.frames.outputs.iter().filter(|(_, progress)| progress.wants());
         let waits = self.input.waiting.waits(now);
-        let begins = |progress: &Progress| match progress.kind {
-            _ if waits || progress.played => Begins::Late,
-            Cost::Opens | Cost::Starts => Begins::AtOnce,
-            _ if progress.moving => Begins::AtOnce,
-            _ => Begins::Ahead,
-        };
-        let wanted: Vec<_> = wants
-            .map(|(output, progress)| Wanted { output: *output, begins: begins(progress), kind: progress.kind })
-            .collect();
+        let wanted: Vec<_> = wants.map(|(output, progress)| progress.wanted(*output, waits)).collect();
         let plans = self.backend.plan(&wanted, now);
         for Wanted { output, .. } in wanted {
             let stage = self.frames.outputs.get(&output).map(|progress| progress.stage).unwrap_or_default();
@@ -292,10 +297,10 @@ impl State {
         self.frames.outputs.values().any(|progress| matches!(progress.stage, Stage::Planned(..)))
     }
 
-    /// Whether an output shows a window that hands may play in without a word to the compositor.
-    fn is_played(&self, output: OutputId, frame: &Frame) -> bool {
+    /// Whether an output shows a game, or a window that tears.
+    fn shows_game(&self, output: OutputId) -> bool {
         let plays = |root: &WlSurface| self.xdg.window(root).is_some() && (self.is_game(root) || may_tear(root));
-        frame.fullscreen.is_some() || self.shown(output).any(plays)
+        self.shown(output).any(plays)
     }
 
     fn draw(&mut self, Schedule { output, shown_at, .. }: Schedule) {
@@ -358,9 +363,9 @@ impl State {
         // The clients draw for the output, and no more often for one that mirrors it.
         let renderer = device.filter(|_| shows == output).and_then(|device| self.backend.renderer(device));
         progress.shown = renderer.map(|renderer| renderer.shown(output).clone()).unwrap_or_default();
-        let played = self.is_played(output, &frame);
+        let game = self.shows_game(output);
         if let Some(progress) = self.frames.outputs.get_mut(&output) {
-            progress.played = played;
+            (progress.played, progress.game) = (game || frame.fullscreen.is_some(), game);
         }
         let presented = match submission {
             Submission::Timed(presented) => presented,
@@ -831,5 +836,25 @@ impl State {
         if let Some((_, timer)) = self.frames.unseen.remove(root) {
             self.cancel(timer);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_film_that_fills_the_output_is_a_video_and_a_game_is_none() {
+        let wanted = |progress: Progress, waits| {
+            let wanted = progress.wanted(OutputId::new(1).unwrap(), waits);
+            (wanted.begins, wanted.video)
+        };
+        let film = || Progress { played: true, ..Progress::default() };
+        assert_eq!(wanted(Progress::default(), false), (Begins::Ahead, true));
+        assert_eq!(wanted(film(), false), (Begins::Late, true));
+        assert_eq!(wanted(film(), true), (Begins::Late, false));
+        assert_eq!(wanted(Progress { game: true, ..film() }, false), (Begins::Late, false));
+        assert_eq!(wanted(Progress { moving: true, ..film() }, false), (Begins::Late, false));
+        assert_eq!(wanted(Progress { kind: Cost::Starts, ..Progress::default() }, false), (Begins::AtOnce, false));
     }
 }
