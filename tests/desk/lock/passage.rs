@@ -193,7 +193,7 @@ fn fullscreen(locked: &mut Locked, display: usize) {
 fn still(reduced: bool) -> Locked {
     let mut locked = Locked::open("works");
     if reduced {
-        locked.desk.control(&Command::Settings { toml: "[motion]\nreduced = true".into() });
+        locked.desk.control(&Command::Settings { toml: "windows.round-corners = false\nmotion.reduced = true".into() });
     } else {
         (0..2).for_each(|display| fullscreen(&mut locked, display));
     }
@@ -331,7 +331,7 @@ fn a_wallpaper_that_changes_on_the_way_is_the_one_behind_the_lock() {
 #[test]
 fn a_display_with_another_scale_ends_the_motion() {
     let scaled = |locked: &Locked, scale: f64| {
-        let toml = format!("[[display]]\nmodel = 'Headless 1'\nscale = {scale:?}");
+        let toml = format!("windows.round-corners = false\n[[display]]\nmodel = 'Headless 1'\nscale = {scale:?}");
         locked.desk.control(&Command::Settings { toml });
     };
     let locked = Locked::open("works");

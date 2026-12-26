@@ -2,7 +2,7 @@
 //! after a new mode. It stands before the settings until those say something else, or the session ends.
 
 use dwerg_layout::Rect;
-use dwerg_settings::{Display, Use, of_monitors};
+use dwerg_settings::{Display, Monitor, Use, of_monitors};
 
 use crate::{
     State,
@@ -160,6 +160,19 @@ impl State {
     /// [`offers`](Self::offers) says something else than before.
     fn offers_changed(&mut self) {
         tracing::debug!(offers = ?self.outputs.offers, "the displays offer something else");
+        self.tell_managers();
+    }
+
+    /// What is said of each of these monitors now, as a record for that one alone.
+    pub(crate) fn records_for(&self, offers: &[(Offer, Option<Shown>)]) -> Vec<Display> {
+        let monitors: Vec<_> = offers.iter().map(|(offer, _)| Monitor::from(offer.identity.clone())).collect();
+        let of = of_monitors(&self.outputs.records, &monitors);
+        let text = |text: String| Some(text).filter(|text| !text.is_empty());
+        let record = |(Monitor { make, model, serial, connector }, at): (Monitor, Option<usize>)| {
+            let said = at.and_then(|at| self.outputs.records.get(at)).cloned().unwrap_or_default();
+            Display { make: text(make), model: text(model), serial: text(serial), connector: text(connector), ..said }
+        };
+        monitors.into_iter().zip(of).map(record).collect()
     }
 }
 

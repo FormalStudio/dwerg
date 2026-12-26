@@ -28,6 +28,8 @@ pub(crate) struct Said {
     pub focus: bool,
     /// What it is when it opens.
     pub state: WindowState,
+    /// Whether it is a window as those of other apps, which gets a shadow and round corners when it has none.
+    pub framed: bool,
 }
 
 /// Whether it is something that is shown for a while beside the windows, and never used with the keyboard.
@@ -72,6 +74,7 @@ pub(super) fn said_by(window: &X11Surface, asked: bool, silent: bool) -> Said {
             _ => Standing::Drawn,
         },
         focus: !bare && !aside && types && !silent,
+        framed: !bare && !aside,
         state: WindowState {
             minimized: !bare && window.is_hidden(),
             maximized: !bare && window.is_maximized(),

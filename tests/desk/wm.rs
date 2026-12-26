@@ -24,7 +24,7 @@ use wayland_protocols::xdg::shell::client::xdg_toplevel::ResizeEdge;
 use crate::windows::{
     BLUE, GREEN, LEFT, app,
     client::{App, Window},
-    ms, shell, window_at,
+    ms, plain, shell, window_at,
 };
 
 pub const ESCAPE: u32 = 1;
@@ -256,6 +256,7 @@ fn marked(desk: &Desk) -> [u32; 4] {
 #[test]
 fn a_mark_grows_where_the_window_goes_and_goes_with_the_hand() {
     let desk = Desk::start(&["1280x800"]);
+    plain(&desk);
     let mut app = app(&desk);
     let window = window_at(&desk, &mut app, "app", (400., 300.), (300, 200), GREEN);
     grab(&desk, &mut app, &window, 450., 320.);
@@ -303,6 +304,7 @@ fn with_reduced_motion_a_mark_is_there_in_its_whole_size() {
 #[test]
 fn the_upper_edge_makes_the_whole_and_after_a_while_the_upper_half() {
     let desk = Desk::start(&["1280x800"]);
+    plain(&desk);
     let mut app = app(&desk);
     let window = window_at(&desk, &mut app, "app", (400., 300.), (300, 200), GREEN);
     grab(&desk, &mut app, &window, 450., 320.);
@@ -360,6 +362,7 @@ fn pair(desk: &Desk) -> [(App, Window); 2] {
 #[test]
 fn two_apps_at_a_border_are_always_seen_with_it_at_one_place() {
     let desk = Desk::start(&["1280x800"]);
+    plain(&desk);
     let [(mut one, left), (mut two, right)] = pair(&desk);
     assert_eq!((place(&desk, 1), place(&desk, 2)), ([0., 0., 640., 800.], [640., 0., 640., 800.]));
     /// Where the left one ends and where the right one begins.
@@ -449,6 +452,7 @@ fn paced(desk: &Desk, app: &mut App, window: &Window) -> u32 {
 #[test]
 fn a_window_across_two_displays_is_seen_and_used_on_both() {
     let desk = Desk::start(&["1280x800@60", "1280x800@144"]);
+    plain(&desk);
     let mut app = app(&desk);
     let window = window_at(&desk, &mut app, "app", (400., 300.), (300, 200), BLUE);
     let alone = paced(&desk, &mut app, &window);
@@ -500,6 +504,7 @@ fn a_window_across_two_displays_is_seen_and_used_on_both() {
 #[test]
 fn a_window_that_grows_over_the_edge_by_itself_hears_of_its_own_display_only() {
     let desk = Desk::start(&["1280x800", "1280x800"]);
+    plain(&desk);
     let mut app = app(&desk);
     let window = window_at(&desk, &mut app, "app", (900., 300.), (300, 200), BLUE);
     app.paint(&window.surface, (600, 200), BLUE);
