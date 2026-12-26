@@ -464,7 +464,7 @@ impl State {
         let size = frame.as_ref().map_or(size, |frame| frame.first().size());
         let spot = match s.role {
             Role::BarItem => self.anchor(i).map(Spot::Under),
-            Role::Popup => s.spot.or_else(|| self.spot(i)),
+            Role::Popup | Role::Banner => s.spot.or_else(|| self.spot(i)),
             _ => None,
         };
         let reserved = self.desktop.layout().output(s.on).map_or(0., |o| o.reserved.top);

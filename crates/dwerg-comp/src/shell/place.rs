@@ -3,6 +3,7 @@
 use dwerg_layout::{Point, Rect, Size};
 use dwerg_protocol::server::dwerg_shell_v1::Role;
 use dwerg_scene::{Color, Shadow};
+use dwerg_settings::Position;
 
 use crate::desktop::Layer;
 
@@ -17,7 +18,12 @@ pub enum Spot {
     At(Point),
     /// The middle of this.
     Middle(Rect),
+    /// An edge or a corner of the output, over what is reserved below.
+    Edge { at: Position, below: f64 },
 }
+
+/// Between a banner and the bar, and what it leaves free at the other edges.
+const BANNER: (f64, f64) = (4., 12.);
 
 impl Spot {
     /// Beside a caret: under it, or above it when there is no room for this height.
@@ -46,7 +52,7 @@ pub fn radius(role: Role) -> f64 {
         Role::Popup => 36.,
         Role::Dash | Role::Dialog | Role::WindowDialog | Role::Switcher => 28.,
         Role::Osd => 999.,
-        Role::Banner => 24.,
+        Role::Banner => 16.,
         _ => 0.,
     }
 }
@@ -88,7 +94,19 @@ pub fn rect(role: Role, size: Size, output: Size, reserved: f64, spot: Option<Sp
             _ => (0., 0.),
         },
         Role::Dash => (across, output.height - size.height - 12.),
-        Role::Banner => (across, reserved + 12.),
+        Role::Banner => {
+            let (at, below) = match spot {
+                Some(Spot::Edge { at, below }) => (at, below),
+                _ => (Position::Top, 0.),
+            };
+            let x = match at {
+                Position::TopLeft | Position::BottomLeft => BANNER.1,
+                Position::Top | Position::Bottom => across,
+                Position::TopRight | Position::BottomRight => output.width - size.width - BANNER.1,
+            };
+            let y = if is_low(at) { output.height - size.height - below - BANNER.1 } else { reserved + BANNER.0 };
+            (x, y)
+        }
         Role::Search => (across, reserved + 12.),
         Role::GridPage => (across, reserved + 100.),
         Role::Osd => (across, output.height - size.height - 59.),
@@ -96,6 +114,19 @@ pub fn rect(role: Role, size: Size, output: Size, reserved: f64, spot: Option<Sp
         _ => popup(size, output, reserved, spot),
     };
     Rect::new(x.round(), y.round(), size.width, size.height)
+}
+
+/// Whether a banner is at the lower edge.
+fn is_low(at: Position) -> bool {
+    matches!(at, Position::BottomLeft | Position::Bottom | Position::BottomRight)
+}
+
+/// How far up a banner of this rectangle is out of sight, which is down for one at the lower edge.
+pub fn out_of_sight(rect: Rect, spot: Option<Spot>) -> f64 {
+    match spot {
+        Some(Spot::Edge { at, below }) if is_low(at) => -(rect.height + below + BANNER.1),
+        _ => rect.y + rect.height,
+    }
 }
 
 /// The corner of a popup, which is all on the output and under the bar.
@@ -106,7 +137,7 @@ fn popup(size: Size, output: Size, reserved: f64, spot: Option<Spot>) -> (f64, f
         (x.clamp(margin, right), y.clamp(top, (output.height - size.height - 8.).max(top)))
     };
     match spot {
-        None => within((output.width - size.width) / 2., 0., 12.),
+        None | Some(Spot::Edge { .. }) => within((output.width - size.width) / 2., 0., 12.),
         Some(Spot::Under(anchor)) => within(anchor.x + (anchor.width - size.width) / 2., 0., 12.),
         Some(Spot::At(point)) => within(point.x, point.y, 8.),
         Some(Spot::Middle(of)) => {
@@ -128,6 +159,21 @@ mod tests {
     fn an_osd_is_where_gnomes_is() {
         let at = rect(Role::Osd, Size::new(248., 63.), Size::new(1920., 1080.), 32., None);
         assert_eq!(at, Rect::new(836., 958., 248., 63.));
+    }
+
+    /// The banner of `docs/research/gnome/geometry.json`, and the five other places.
+    #[test]
+    fn a_banner_is_where_gnomes_is_or_where_the_user_wants_it() {
+        let (size, output) = (Size::new(513., 102.), Size::new(1920., 1080.));
+        let at = |at| rect(Role::Banner, size, output, 32., Some(Spot::Edge { at, below: 40. }));
+        let corner = |at: Rect| (at.x, at.y);
+        assert_eq!(corner(at(Position::Top)), (704., 36.));
+        assert_eq!([Position::TopLeft, Position::TopRight].map(|to| corner(at(to))), [(12., 36.), (1395., 36.)]);
+        let low = [Position::BottomLeft, Position::Bottom, Position::BottomRight].map(at);
+        assert_eq!(low.map(corner), [(12., 926.), (704., 926.), (1395., 926.)]);
+        // It goes the short way.
+        let up = |to, below| out_of_sight(at(to), Some(Spot::Edge { at: to, below }));
+        assert_eq!((up(Position::Top, 0.), up(Position::Bottom, 40.)), (138., -154.));
     }
 
     #[test]
