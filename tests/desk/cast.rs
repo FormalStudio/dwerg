@@ -25,7 +25,7 @@ use crate::windows::{
     cost::used,
     rgba, shell, window_at,
 };
-use reader::{Picture, PipeWire, Reader};
+use reader::{Picture, PipeWire, Reader, say_that_a_link_failed};
 
 /// The shell, and the user before it.
 struct User {
@@ -191,7 +191,7 @@ fn a_display_that_is_cast_is_what_it_shows() {
 }
 
 #[test]
-fn a_reader_that_gets_nothing_takes_nothing_from_another() {
+fn a_reader_whose_link_fails_takes_nothing_from_another() {
     let desk = Desk::start(&["320x240@60"]);
     let _pipewire = PipeWire::start(desk.dir());
     let mut app = app(&desk);
@@ -199,8 +199,7 @@ fn a_reader_that_gets_nothing_takes_nothing_from_another() {
     let casting = Casting::start(&desk, Choice::Display(1), Pointer::Hidden);
     let reader = casting.reader();
     reader.until(frames(&desk), has(RED));
-    let _other = Reader::of_nothing(casting.nodes[0].id);
-    // Nobody but PipeWire knows when it has failed.
+    say_that_a_link_failed(casting.nodes[0].id);
     let said = casting.events.recv_timeout(Duration::from_secs(1));
     assert!(said.is_err(), "{said:?}");
     paint(&mut app, &window, (120, 80), GREEN);

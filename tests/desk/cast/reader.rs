@@ -20,6 +20,7 @@ use std::{
 use dwerg_test::Image;
 use pipewire::{
     channel::{Sender, channel},
+    client::Client,
     context::ContextRc,
     link::Link,
     main_loop::MainLoopRc,
@@ -35,6 +36,7 @@ use pipewire::{
         utils::{Choice, ChoiceEnum, ChoiceFlags, Direction, Fraction, Id, Rectangle, SpaTypes},
     },
     stream::{StreamFlags, StreamRc, StreamState},
+    types::ObjectType,
 };
 use rustix::mm::{MapFlags, ProtFlags, mmap, munmap};
 
@@ -71,6 +73,43 @@ impl Drop for PipeWire {
     }
 }
 
+/// Tells the program that has a node what WirePlumber does when the link to a reader of it fails.
+pub fn say_that_a_link_failed(node: u32) {
+    let main = MainLoopRc::new(None).unwrap();
+    let core = ContextRc::new(&main, None).unwrap().connect_rc(None).unwrap();
+    let registry = core.get_registry_rc().unwrap();
+    let (clients, owner) = (Rc::new(RefCell::new(Vec::new())), Rc::new(Cell::new(None)));
+    let (finds, owns) = (clients.clone(), owner.clone());
+    let _registry = registry
+        .add_listener_local()
+        .global(move |global| match global.type_ {
+            ObjectType::Client => finds.borrow_mut().push(global.to_owned()),
+            ObjectType::Node if global.id == node => {
+                owns.set(global.props.and_then(|about| about.get("client.id")?.parse::<u32>().ok()));
+            }
+            _ => {}
+        })
+        .register();
+    let round = || {
+        let (own, quits) = (core.sync(0).unwrap(), main.clone());
+        let _core = core
+            .add_listener_local()
+            .done(move |_, seq| {
+                if seq == own {
+                    quits.quit()
+                }
+            })
+            .register();
+        main.run();
+    };
+    round();
+    let clients = clients.borrow();
+    let client = clients.iter().find(|client| Some(client.id) == owner.get()).unwrap();
+    let client: Client = registry.bind(client).unwrap();
+    client.error(node, -32, "Format negotiation failed");
+    round();
+}
+
 /// What came with one buffer.
 #[derive(Debug)]
 pub struct Picture {
@@ -102,27 +141,21 @@ impl Drop for Reader {
 impl Reader {
     /// Reads a node, at most so many pictures a second when it says a number.
     pub fn start(node: u32, rate: Option<u32>) -> Self {
-        Self::with(node, rate, None)
+        Self::with(node, rate, false)
     }
 
     /// The same with buffers in memory of a GPU, and nothing when there are none.
     pub fn of_gpu(node: u32) -> Self {
-        // The plain layout, which can be read without a GPU.
-        Self::with(node, None, Some(0))
+        Self::with(node, None, true)
     }
 
-    /// One that takes nothing that there is.
-    pub fn of_nothing(node: u32) -> Self {
-        Self::with(node, None, Some(i64::MAX))
-    }
-
-    fn with(node: u32, rate: Option<u32>, layout: Option<i64>) -> Self {
+    fn with(node: u32, rate: Option<u32>, gpu: bool) -> Self {
         let (gives, pictures) = mpsc::channel();
         let (says, said) = channel();
         let agreed = Arc::new(AtomicUsize::new(0));
         let counts = agreed.clone();
         let thread =
-            std::thread::spawn(move || read(node, [rate, Some(59)].map(|r| format(r, layout)), gives, said, counts));
+            std::thread::spawn(move || read(node, [rate, Some(59)].map(|r| format(r, gpu)), gives, said, counts));
         Self { pictures, says, agreed, thread: Some(thread) }
     }
 
@@ -324,7 +357,7 @@ fn meta(kind: u32, bytes: usize) -> Vec<u8> {
     })
 }
 
-fn format(rate: Option<u32>, layout: Option<i64>) -> Vec<u8> {
+fn format(rate: Option<u32>, gpu: bool) -> Vec<u8> {
     let of = |key: FormatProperties, value| Property::new(key.as_raw(), value);
     let side = |side| Rectangle { width: side, height: side };
     let sizes = ChoiceEnum::Range { default: side(320), min: side(1), max: side(8192) };
@@ -337,9 +370,10 @@ fn format(rate: Option<u32>, layout: Option<i64>) -> Vec<u8> {
     if let Some(num) = rate {
         properties.push(of(FormatProperties::VideoMaxFramerate, Value::Fraction(Fraction { num, denom: 1 })));
     }
-    if let Some(layout) = layout {
+    if gpu {
+        // The plain layout, which can be read without a GPU.
         let key = FormatProperties::VideoModifier.as_raw();
-        properties.push(Property { key, flags: PropertyFlags::MANDATORY, value: Value::Long(layout) });
+        properties.push(Property { key, flags: PropertyFlags::MANDATORY, value: Value::Long(0) });
     }
     write(Object { type_: SpaTypes::ObjectParamFormat.as_raw(), id: ParamType::EnumFormat.as_raw(), properties })
 }
