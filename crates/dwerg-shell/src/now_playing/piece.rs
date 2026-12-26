@@ -2,6 +2,7 @@
 //! surface as large as itself on every display, so that nothing else is drawn again with it. The bars are parts of theirs
 //! and the picture under them stays empty, since a frame of GPUI costs far more than six rectangles.
 
+use dwerg_services::media::spectrum::Heights;
 use dwerg_ui::{
     gpui::{
         App, AppContext, Bounds, Context, DisplayId, Div, Entity, Hsla, IntoElement, ParentElement, Pixels, Render,
@@ -49,6 +50,8 @@ enum Seen {
     Nothing,
     /// The number of the cover, and of its picture when it moves.
     Cover(usize, Option<usize>),
+    /// The heights, and the colour of the cover.
+    Bars(Heights, Option<Hsla>),
 }
 
 /// The surface on one display.
@@ -147,7 +150,7 @@ impl Piece {
         let seen = match self.kind {
             _ if seat.is_none() => Seen::Nothing,
             Kind::Cover => Seen::Cover(playing.covers, self.of.moving.read(cx).number()),
-            Kind::Bars => Seen::Nothing,
+            Kind::Bars => Seen::Bars(self.of.spectrum.read(cx).bars, playing.accent()),
         };
         let room = self.room(&style);
         if let (Some(seat), Some(surface)) = (seat, &self.surface) {
@@ -170,49 +173,32 @@ impl Piece {
         if window.viewport_size() != picture {
             window.resize(picture);
         }
-        if (self.seen, self.ground) != (seen, ground) {
-            (self.seen, self.ground) = (seen, ground);
-            cx.notify();
+        let is_new = (self.seen, self.ground) != (seen, ground);
+        (self.seen, self.ground) = (seen, ground);
+        match self.kind {
+            Kind::Cover if is_new => cx.notify(),
+            Kind::Cover => {}
+            Kind::Bars => self.show_bars(&style, window, cx),
         }
-        self.show_bars(&style, window, cx);
     }
 
+    /// From what it has seen: GPUI draws a window again for whatever changes that was read while it was drawn.
     fn show_bars(&mut self, style: &Style, window: &Window, cx: &App) {
-        if self.kind == Kind::Cover {
-            return;
-        }
-        let playing = self.of.playing.read(cx);
-        let has_any = playing.seats.contains_key(&self.display) && playing.current().is_some();
-        let parts = if has_any { self.bars(style, window, cx) } else { Vec::new() };
+        let parts = match self.seen {
+            Seen::Bars(heights, accent) => bars(heights, accent, style, window, cx),
+            _ => Vec::new(),
+        };
         if let Some(surface) = self.surface.as_ref().filter(|_| self.parts != parts) {
             surface.show_parts(&parts);
             self.parts = parts;
         }
     }
 
-    /// The bars, on whole pixels, so that a step too small to be seen is none.
-    fn bars(&self, style: &Style, window: &Window, cx: &App) -> Vec<Part> {
-        let [apart, thick, high] = [APART, THICK, BARS.1].map(|length| style.em(length));
-        let accent = self.of.playing.read(cx).accent();
-        let colors = [style.bar.ink, Look::of(cx).overview.bar.ink]
-            .map(|ink| tinted(accent, ink, if is_dark(ink) { 0.27 } else { 1. }));
-        let bar = |(bar, height): (usize, f32)| {
-            let long = thick + (high - thick) * height;
-            let [left, top] = [apart * bar as f32, (high - long) / 2.];
-            let [left, top, right, bottom] = [left, top, left + thick, top + long].map(|edge| window.pixel_snap(edge));
-            let rect = Bounds::from_corners(point(left, top), point(right, bottom));
-            let stop = |color| Stop::solid(rect, thick / 2., color);
-            let stops = vec![(0, stop(colors[0])), (1, stop(colors[1]))];
-            Part::new(Shows::Solid, Driver::Overview, Size::default(), stops)
-        };
-        self.of.spectrum.read(cx).bars.into_iter().enumerate().map(bar).collect()
-    }
-
     /// It in one ink.
     fn content(&self, ink: Hsla, style: &Style, window: &Window, cx: &mut App) -> Option<Div> {
         let at = div().absolute().left_0();
         match self.seen {
-            Seen::Nothing => None,
+            Seen::Nothing | Seen::Bars(..) => None,
             Seen::Cover(..) => {
                 let side = style.em(COVER);
                 let picture = cover(&self.of.playing, &self.of.moving, side, window.scale_factor(), cx);
@@ -223,11 +209,31 @@ impl Piece {
     }
 }
 
+/// The bars, on whole pixels, so that a step too small to be seen is none.
+fn bars(heights: Heights, accent: Option<Hsla>, style: &Style, window: &Window, cx: &App) -> Vec<Part> {
+    let [apart, thick, high] = [APART, THICK, BARS.1].map(|length| style.em(length));
+    let colors = [style.bar.ink, Look::of(cx).overview.bar.ink]
+        .map(|ink| tinted(accent, ink, if is_dark(ink) { 0.27 } else { 1. }));
+    let bar = |(bar, height): (usize, f32)| {
+        let long = thick + (high - thick) * height;
+        let [left, top] = [apart * bar as f32, (high - long) / 2.];
+        let [left, top, right, bottom] = [left, top, left + thick, top + long].map(|edge| window.pixel_snap(edge));
+        let rect = Bounds::from_corners(point(left, top), point(right, bottom));
+        let stop = |color| Stop::solid(rect, thick / 2., color);
+        let stops = vec![(0, stop(colors[0])), (1, stop(colors[1]))];
+        Part::new(Shows::Solid, Driver::Overview, Size::default(), stops)
+    };
+    heights.into_iter().enumerate().map(bar).collect()
+}
+
 impl Render for Piece {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let style = self.ground.style(window, cx);
-        // The pixels are others at another scale.
-        self.show_bars(&style, window, cx);
+        if self.kind == Kind::Bars {
+            // The pixels are others at another scale.
+            self.show_bars(&style, window, cx);
+            return div();
+        }
         let inks = [style.bar.ink, Look::of(cx).overview.bar.ink];
         let room = self.room(&style);
         let pieces = parts::inks(room, &style, cx);
