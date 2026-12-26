@@ -641,12 +641,12 @@ def commands():
 
 def a_first_login(m):
     """What docs/FIRST-LOGIN.md says, by keyboard, on a machine that has GNOME alone."""
-    say, view = commands(), None
+    say, view, empty = commands(), None, None
     still = lambda after, **more: view.settle(after, STILL | more)
 
     def log_in(session, chooses=True):
         """GDM has a gear only where there is something to choose."""
-        nonlocal view
+        nonlocal view, empty
         m.wait_for_login_screen()
         view = lab.Session(m.guest, {}, m.log)
         m.choose_name()
@@ -666,6 +666,7 @@ def a_first_login(m):
         now = dict(line.split("=", 1) for line in m.environment())
         assert now["XDG_CURRENT_DESKTOP"] == session, now
         view.shot(f"first-{session}")
+        empty = m.middle()
 
     def leave_gnome():
         m.user("gnome-session-quit --logout --no-prompt")
@@ -679,6 +680,16 @@ def a_first_login(m):
         return {"settings": m.user("dconf dump /"), "environment": sorted(re.sub(r"(Xwaylandauth)\..*", r"\1", line) for line in m.environment()), "files": files, "enabled": links.splitlines(),
                 "apps": m.user("cat ~/.config/mimeapps.list; for kind in text/plain inode/directory text/html; do xdg-mime query default $kind; done")}
 
+    def shows_a_window(is_there=True):
+        """Waits until the desktop is still, with a window in its middle or as it was at the login."""
+        end = time.time() + 40
+        while True:
+            still(m.guest("clock")["t"], expect=False)
+            if (m.middle() != empty) == is_there:
+                return
+            assert time.time() < end, "no window" if is_there else "still a window"
+            time.sleep(.2)
+
     def by_name(name):
         """In a session of Dwerg, the app that its search finds first."""
         still(m.guest("key", keys="Super")["t"])
@@ -689,10 +700,7 @@ def a_first_login(m):
     def in_a_terminal(command):
         by_name("console")
         m.until("there is a terminal", "pgrep -u lab -t pts/0 bash")
-        # Until its window is there, the desktop has nothing in the middle.
-        while not m.middle():
-            time.sleep(.2)
-        still(m.guest("clock")["t"], expect=False)
+        shows_a_window()
         still(m.guest("type", text=command, gap=20)["t"])
         view.shot("first-terminal")
         m.guest("key", keys="Return")
@@ -705,12 +713,11 @@ def a_first_login(m):
         still(m.guest("point", x=1551 / 4389, y=1901 / 1964)["t"], expect=False)
         m.guest("click")
         m.until("the dash has started an app", "pgrep -u lab -f [g]nome-text-editor")
-        while not m.middle():
-            time.sleep(.2)
-        still(m.guest("clock")["t"], expect=False)
+        shows_a_window()
         view.shot("first-app")
         # It keeps the size of its window in GNOME's settings when it is closed.
         m.user("pkill -KILL -f [g]nome-text-editor")
+        shows_a_window(False)
 
     m.guest.root("rm /usr/local/share/wayland-sessions/dwerg.desktop; busctl call org.freedesktop.Accounts /org/freedesktop/Accounts/User1000 org.freedesktop.Accounts.User SetSession s gnome")
     # The lab keeps its journal in memory, where a user has none. Arch has it on the disk.
@@ -739,9 +746,9 @@ def a_first_login(m):
     from_the_dash()
     by_name("settings")
     m.until("Dwerg's settings are open", "pgrep -u lab -x dwerg-settings")
-    while not m.middle():
-        time.sleep(.2)
+    shows_a_window()
     m.user("pkill -x dwerg-settings")
+    shows_a_window(False)
     assert m.user(LOCKED) == "b false", m.user(LOCKED)
     in_a_terminal(f"{say['report']} >/tmp/report")
     m.until("there is a report", "grep -q ' frames, ' /tmp/report")
