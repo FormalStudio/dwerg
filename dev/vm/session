@@ -194,12 +194,12 @@ class Machine:
         self.until("GDM has been told and its login screen is gone", "! loginctl list-sessions | grep -q ' greeter '", 60)
 
     def film(self, after):
-        """The pictures that each display has shown since then."""
+        """The pictures that each display has shown since then, each with its time in seconds."""
         films = {}
         for frame in self.guest("recorded")["frames"]:
             picture = Image.open(io.BytesIO(self.guest.picture(frame["size"]))).convert("RGB")
             if frame["t"] > after:
-                films.setdefault(frame["output"], []).append(picture)
+                films.setdefault(frame["output"], []).append(((frame["t"] - after) / 1e9, picture))
         return films
 
     def until(self, what, script, seconds=20):
@@ -247,7 +247,8 @@ class Machine:
         after = self.environment()
         assert after == before, f"left behind: {after - before}, gone: {before - after}"
         assert not self.ours(), f"still there: {self.ours()}"
-        failed = self.user(f"{units}failed {ours} || echo nobody says")
+        # A portal that lost the compositor has failed, and starts again for the next one who asks.
+        failed = self.user(f"{units}failed 'dwerg*' 'graphical-session*' || echo nobody says")
         assert not failed, failed
         names = [line.split()[:3] for line in self.user("busctl --user list --acquired --no-legend").splitlines()]
         owned = [one for one in names if one[0].startswith(("org.dwerg.", "org.gnome.ScreenSaver", "org.freedesktop.portal.", "org.freedesktop.impl.portal.", "org.a11y."))]
@@ -263,19 +264,28 @@ class Machine:
         assert said == "b false", said
 
 
-def dwerg_starts(m):
-    """GDM starts it, and what a program of the session needs is there."""
-    own = m.log_in("dwerg")
+def comes_in(m, own, name):
+    """The motion of each display from its first picture to the one that stays, as the times and pictures of its frames."""
     films = m.film(own)
     assert len(films) == 2, films
+    motions = {}
     for output, film in films.items():
-        for n, picture in enumerate(film):
-            picture.save(OUT / f"start-{output}-{n:02}.png")
-        # A display is black while it gets its mode. After that there is what will stay, below the panel.
-        first = next(n for n, picture in enumerate(film) if picture.getbbox())
-        for n, picture in enumerate(film[first:], first):
-            below = [p.crop((0, p.height // 10, *p.size)) for p in (picture, film[-1])]
-            assert not ImageChops.difference(*below).getbbox(), f"start-{output}-{n:02}.png is not the desktop"
+        for n, (_, picture) in enumerate(film):
+            picture.save(OUT / f"{name}-{output}-{n:02}.png")
+        lab.say(f"{name}, display {output}: {', '.join(f'{t:.2f}' for t, _ in film)} s")
+        # A display is black while it gets its mode. What the bar tells changes at any time.
+        lit = next(n for n, (_, picture) in enumerate(film) if picture.getbbox())
+        below = [(t, p.crop((0, p.height // 10, *p.size))) for t, p in film[lit:]]
+        rests = next(n for n, (_, p) in enumerate(below) if not ImageChops.difference(p, below[-1][1]).getbbox())
+        for n, (_, picture) in enumerate(below[rests:], lit + rests):
+            assert not ImageChops.difference(picture, below[-1][1]).getbbox(), f"{name}-{output}-{n:02}.png is not the desktop"
+        motions[output] = below[:rests + 1]
+    return motions
+
+
+def dwerg_starts(m):
+    """GDM starts it, and what a program of the session needs is there."""
+    comes_in(m, m.log_in("dwerg"), "start")
     lab.Session(m.guest, {}, m.log).shot("dwerg")
     now = dict(line.split("=", 1) for line in m.environment())
     assert (now["XDG_CURRENT_DESKTOP"], now["WAYLAND_DISPLAY"]) == ("Dwerg", "wayland-dwerg"), now
@@ -286,6 +296,16 @@ def dwerg_starts(m):
     m.user("mkdir -p ~/.config/dwerg; echo 'appearance.style = \"dark\"' >~/.config/dwerg/settings.toml")
     m.until("the portal says that it is dark", f"{PARTS['portal']} | grep -x 'v u 1'")
     m.user("rm ~/.config/dwerg/settings.toml")
+    a_logout(m)
+
+
+def dwerg_starts_with_less_motion(m):
+    """Nothing moves, one picture goes over into the other."""
+    m.user("mkdir -p ~/.config/dwerg; echo 'motion.reduced = true' >~/.config/dwerg/settings.toml")
+    try:
+        comes_in(m, m.log_in("dwerg"), "less")
+    finally:
+        m.user("rm ~/.config/dwerg/settings.toml")
     a_logout(m)
 
 
@@ -311,6 +331,8 @@ def every_end_leaves_nothing(m):
         m.log_in("dwerg")
         m.lend()
         m.user(f"for i in $(seq {JOBS}); do systemd-run --user --quiet --collect true; done")
+        # A service of the session that is just starting.
+        m.user("systemd-run --user --quiet --collect --no-block --unit=dwerg-slow --property=Type=oneshot --property=PartOf=graphical-session.target sleep 600")
         begin = time.time()
         end(m)
         m.wait_for_login_screen()
@@ -1084,7 +1106,7 @@ def polkit_asks_who_the_user_is(m):
     a_logout(m)
 
 
-TESTS = [dwerg_starts, without_a_display_it_waits, it_goes_before_other_programs, programs_start_with_it, a_report_says_nothing_of_the_user,
+TESTS = [dwerg_starts, dwerg_starts_with_less_motion, without_a_display_it_waits, it_goes_before_other_programs, programs_start_with_it, a_report_says_nothing_of_the_user,
          a_report_ends_no_session_that_starts, every_end_leaves_nothing, a_state_folder_of_the_users_own,
          gnome_gets_its_settings_back_after_a_power_cut, gnome_starts_afterwards, gnome_has_its_settings_back, what_the_user_started_stays,
          x11_apps_have_a_display, what_cannot_be_read_keeps_nobody_in, the_lock_asks_the_pam_of_the_system,

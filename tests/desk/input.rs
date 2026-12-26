@@ -7,7 +7,7 @@ mod devices;
 mod gestures;
 mod hold;
 pub mod hotkeys;
-mod inhibit;
+pub mod inhibit;
 pub mod keys;
 mod layouts;
 mod overlays;
