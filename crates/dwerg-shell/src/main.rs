@@ -11,7 +11,8 @@ use dwerg_shell::{
     model::Desktop,
     notifications::{Notifications, Times},
     now_playing::NowPlaying,
-    panel::{Clock, Shown, Status, Tray},
+    panel::{Clock, Drives, Shown, Status, Tray},
+    privacy::Privacy,
     settings,
     sound::Sound,
 };
@@ -69,18 +70,20 @@ fn main() -> ExitCode {
             return lock::start(&settings.unwrap_or_default(), cx);
         }
         let (settings, changes) = file.as_deref().map(|file| settings::read(file, kept)).unwrap_or_default();
-        let desktop = cx.new(|_| Desktop::default());
+        let (desktop, sound) = (cx.new(|_| Desktop::default()), Sound::start(cx));
         let notices = cx.new(|cx| Notifications::new(desktop.clone(), Times::default(), cx));
         Notifications::serve(&notices, None, cx);
         let shown = Shown {
+            privacy: Privacy::start(&sound, &desktop, cx),
             desktop: desktop.clone(),
             clock: Clock::start(&settings.clock, cx),
             status: cx.new(|_| Status::default()),
-            sound: Sound::start(cx),
+            sound,
             light: cx.new(|_| Light::default()),
             notices,
             playing: NowPlaying::start(Channels::of_session(), covers, cx),
             tray: cx.new(|cx| Tray::new(true, cx)),
+            drives: cx.new(|cx| Drives::new(true, cx)),
         };
         let shell = Shell::start(settings, file, shown, cx);
         changes.reach(&shell, cx);

@@ -174,7 +174,7 @@ are shown on both rows, and the second stays unbound. An action can be for free 
 | `bar.tray` | `"shown"`, `"menu"`, `"off"` | `"shown"` **new** | s | X I | |
 | `bar.tray-max` | 0 to 20 before the menu | 5 | a | O | |
 | `bar.battery-percentage` | switch | false | s | S | |
-| `bar.lock-keys` | switch | true **new** | s | X I | |
+| `bar.lock-keys` | `"caps-lock"`, `"both"`, `"off"` | `"caps-lock"` **new** | s | X I | |
 | `now-playing.show-title` | switch: the song's title beside its cover | true | s | X | |
 | `now-playing.wrap-notch` | switch: the song lies around the notch. Off, it looks the same on every display | true | s | X | |
 | `now-playing.moving-covers` | switch: the cover moves, for an album that has such a cover. Looks up the artist and the album of what plays at Apple Music. Off, nothing is asked there. It holds still on battery with the power saver on | true | s | X | |
@@ -195,6 +195,14 @@ screen sharing are shown while they are in use, whatever the lists say. Around a
 notch or the clock, are behind an arrow. An icon in one shade of grey takes the colour of the bar, and any other keeps its own. A click does what the app says, or opens its
 menu when the app knows no click; the right button and the menu key always open the menu. With `"off"`, or with `tray` in no list, apps are told that there is no place for icons,
 so that none hides its last window behind one.
+
+`input` has an A before it while Caps Lock is on, and with `bar.lock-keys = "both"` a 1 while Num Lock is. That is on all day on most keyboards with a number pad, so it is not
+the default. They are no button.
+
+`drives` has the USB sticks, memory cards and discs that are mounted, and is seen only while there is one. Its menu opens the folder of each and
+ejects a drive once everything is written. The icon goes when it is safe to take it out, and the menu says so when an app still uses it. Only
+what is mounted below `/run/media`, `/media`, `/mnt` or the user's home is in the menu, and a drive of which anything else is mounted can not be ejected: the system may have been
+started from it.
 
 ### Dock and dash
 
@@ -225,6 +233,8 @@ so that none hides its last window behind one.
 | `overview.middle-click-closes` | switch | false | a | I | |
 | `overview.grid-order` | `"manual"`, `"alphabetical"` | `"manual"` | s, with a reset button | X I | |
 | `overview.providers` | ordered list | all | s | S | read |
+
+The bar has the name of the workspace in view after its dots. One without a name has the dots alone.
 
 ### Windows
 

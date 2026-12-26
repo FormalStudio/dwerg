@@ -1,6 +1,6 @@
 //! What can be in the bar.
 
-use dwerg_settings::Bar;
+use dwerg_settings::{Bar, BarLockKeys};
 
 /// An item of the bar.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -21,8 +21,14 @@ pub enum Item {
     App(u32),
     /// What opens the menu of the icons that are not in the bar.
     Others,
+    /// The drives that can be taken out, while there is one. It opens their menu.
+    Drives,
+    /// Caps Lock and Num Lock, while they are on. It is no button.
+    LockKeys,
     /// The keyboard layout, when there are several.
     Input,
+    /// The camera, the microphone and the location, while an app uses them. It is no button.
+    Privacy,
     /// The state of the system, which opens the quick settings.
     Status,
 }
@@ -55,8 +61,10 @@ impl Items {
                     "input" => Item::Input,
                     "status" => Item::Status,
                     "tray" => Item::Tray,
-                    // Parts of the shell that put their own items there.
-                    "plugins" | "indicators" => continue,
+                    "drives" => Item::Drives,
+                    "indicators" => Item::Privacy,
+                    // Plugins put their own items there.
+                    "plugins" => continue,
                     other => {
                         tracing::warn!("the bar has no item {other:?}");
                         continue;
@@ -79,6 +87,21 @@ impl Items {
                 items.after[0] = Item::Time;
             }
         }
+        for items in [&mut items.start, &mut items.middle, &mut items.after, &mut items.end] {
+            if let Some(input) = items.iter().position(|item| *item == Item::Input && bar.lock_keys != BarLockKeys::Off)
+            {
+                items.insert(input, Item::LockKeys);
+            }
+        }
+        // That somebody can see or hear the user is said whatever the lists have.
+        if !seen.contains(&Item::Privacy) {
+            let status = |items: &Vec<Item>| items.iter().position(|item| *item == Item::Status);
+            let others = [&mut items.start, &mut items.middle, &mut items.after];
+            match others.into_iter().find_map(|items| status(items).map(|at| (items, at))) {
+                Some((items, at)) => items.insert(at, Item::Privacy),
+                None => items.end.insert(status(&items.end).unwrap_or(items.end.len()), Item::Privacy),
+            }
+        }
         items
     }
 
@@ -98,8 +121,11 @@ mod tests {
         let (left, center, right) = (list(&["clock", "weather"]), list(&["clock"]), list(&["status", "tray"]));
         let bar = Bar { left, center, right, ..Bar::default() };
         let items = Items::new(&bar, false);
-        assert_eq!(items, Items { start: vec![Item::Clock], end: vec![Item::Status, Item::Tray], ..Items::default() });
-        assert_eq!(items.all().collect::<Vec<_>>(), [Item::Clock, Item::Status, Item::Tray]);
+        let end = vec![Item::Privacy, Item::Status, Item::Tray];
+        assert_eq!(items, Items { start: vec![Item::Clock], end, ..Items::default() });
+        assert_eq!(items.all().collect::<Vec<_>>(), [Item::Clock, Item::Privacy, Item::Status, Item::Tray]);
+        let bar = Bar { left: list(&["indicators", "clock"]), ..bar };
+        assert_eq!(Items::new(&bar, false).start, [Item::Privacy, Item::Clock]);
     }
 
     #[test]
@@ -107,13 +133,16 @@ mod tests {
         let around = |names: &[&str]| {
             let center = names.iter().map(|name| (*name).to_owned()).collect();
             let items = Items::new(&Bar { center, left: vec![], right: vec![], ..Bar::default() }, true);
-            assert_eq!(items.all().count(), items.middle.len() + items.after.len());
+            assert!(items.start.is_empty() && items.end.iter().all(|item| *item == Item::Privacy));
             (items.middle, items.after)
         };
-        use Item::{Date, Input, Status, Time, Workspaces};
+        use Item::{Date, Input, LockKeys, Privacy, Status, Time, Workspaces};
         assert_eq!(around(&["clock"]), (vec![Date], vec![Time]));
-        assert_eq!(around(&["input", "clock", "status"]), (vec![Input, Date], vec![Time, Status]));
-        assert_eq!(around(&["input", "status", "workspaces"]), (vec![Input, Status], vec![Workspaces]));
+        assert_eq!(around(&["input", "clock", "status"]), (vec![LockKeys, Input, Date], vec![Time, Privacy, Status]));
+        assert_eq!(
+            around(&["input", "status", "workspaces"]),
+            (vec![LockKeys, Input, Privacy, Status], vec![Workspaces])
+        );
         assert_eq!(around(&[]), (vec![], vec![]));
     }
 }

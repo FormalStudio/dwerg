@@ -35,6 +35,7 @@ mod parts;
 mod picture;
 mod popup;
 mod previews;
+pub mod privacy;
 mod question;
 mod search;
 pub mod settings;

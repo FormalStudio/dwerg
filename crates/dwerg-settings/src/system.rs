@@ -160,7 +160,7 @@ table! {
             }),
         },
         /// Their names, from the first one on.
-        pub names: Vec<String> = Vec::new() => Workspaces / Shown: "Names" { waits: Some(Waits::For("2M")),
+        pub names: Vec<String> = Vec::new() => Workspaces / Shown: "Names" {
             words: "virtual desktops", gnome: &["org.gnome.desktop.wm.preferences workspace-names"],
         },
         /// Which displays have them.
