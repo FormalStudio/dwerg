@@ -310,6 +310,8 @@ pub(super) fn open(
             cx.subscribe(&spectrum, |sheet, _, beat, cx| sheet.beat(beat, cx)).detach();
             cx.observe_in(&apps, window, |sheet, _, window, cx| sheet.follow(window, cx)).detach();
             cx.observe_global_in::<Look>(window, |sheet, window, cx| sheet.follow(window, cx)).detach();
+            // A configure takes back what was asked for before it.
+            cx.observe_window_bounds(window, |sheet, window, cx| sheet.fit(window, cx)).detach();
             cx.observe_window_visibility(window, |sheet, visibility, _, cx| {
                 sheet.is_seen = visibility.is_visible();
                 sheet.tick(cx);
