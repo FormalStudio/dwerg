@@ -112,5 +112,5 @@ where
 {
     let interface = format!("org.freedesktop.Secret.{interface}");
     let answer = bus.call_method(Some(NAME), at, Some(&*interface), method, body).await?;
-    Ok(answer.body().deserialize()?)
+    answer.body().deserialize()
 }

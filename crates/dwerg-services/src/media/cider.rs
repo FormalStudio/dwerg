@@ -418,7 +418,7 @@ mod tests {
         let is_ours = |lines: &[String]| is_only(&(head.to_owned() + &lines.concat()), PORT, 1000);
         let ours = line("0100007F:2A0F", "0A", 1000);
         assert!(!is_ours(&[]));
-        assert!(is_ours(&[ours.clone()]));
+        assert!(is_ours(std::slice::from_ref(&ours)));
         assert!(!is_ours(&[line("0100007F:2A0F", "0A", 1001)]));
         assert!(!is_ours(&[ours.clone(), line("00000000000000000000000000000000:2A0F", "0A", 1001)]));
         assert!(!is_ours(&[line("0100007F:2A0F", "01", 1000)]), "somebody who is connected does not listen");
