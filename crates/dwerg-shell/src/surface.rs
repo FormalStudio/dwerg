@@ -40,7 +40,7 @@ use wayland_protocols::xdg::{
 pub use dwerg_protocol::client::{
     dwerg_desktop_v1::Event as DesktopEvent,
     dwerg_drag_v1::Event as DragEvent,
-    dwerg_input_method_v1::{Event as TypingEvent, KeyState, Modifiers, Purpose},
+    dwerg_input_method_v1::{Event as TypingEvent, KeyState, Modifiers, Purpose, Way},
     dwerg_shell_v1::Role,
     dwerg_surface_v1::{Placement, Reason, State},
 };
@@ -328,6 +328,17 @@ pub fn activation_token(app_id: &str, cx: &mut App, then: impl FnOnce(Option<Str
             drop(shared);
             then(None, cx);
         }
+    }
+}
+
+/// Opens a popup of the shell for an app that hands over this token. Whether it opens is for the compositor to say, which
+/// knows the press that the token is of.
+pub fn open_for_app(surface: &Surface, token: String, cx: &mut App) {
+    let link = cx.default_global::<Link>().clone();
+    let shared = link.0.borrow();
+    if let Some(activation) = shared.wayland.as_ref().and_then(|wayland| wayland.activation.as_ref()) {
+        activation.activate(token, &surface.surface);
+        wayland_flush(activation);
     }
 }
 

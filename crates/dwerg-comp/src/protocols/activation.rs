@@ -125,7 +125,10 @@ impl XdgActivationHandler for State {
     }
 
     fn request_activation(&mut self, token: XdgActivationToken, data: XdgActivationTokenData, surface: WlSurface) {
-        let Some(window) = self.xdg.window(&surface) else { return };
+        let Some(window) = self.xdg.window(&surface) else {
+            self.protocols.activation.state.remove_token(&token);
+            return self.open_for_app(&surface, &data);
+        };
         if self.desktop.layout().window(window).is_none() {
             self.protocols.activation.state.remove_token(&token);
             self.protocols.activation.opening.insert(window, data);

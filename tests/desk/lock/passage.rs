@@ -1,10 +1,15 @@
 //! The desktop on its way behind the lock and back: what is seen of it, who has the keys, and what ends it.
 
+use std::time::Duration;
+
 use dwerg_comp::control::Command;
-use dwerg_test::{Image, budget};
+use dwerg_test::{Cost, Image, budget};
 
 use super::{A, ENTER, RED, SUPER, is_black, key, process::Locked, tap};
-use crate::windows::{client::App, ms};
+use crate::{
+    overview::wallpaper,
+    windows::{click, client::App, ms, window_at},
+};
 
 /// `KEY_L` of `linux/input-event-codes.h`.
 const L: u32 = 38;
@@ -172,22 +177,34 @@ fn a_display_that_comes_while_the_desktop_leaves_never_shows_it() {
     locked.until("it is locked", |report| report.locked.1);
 }
 
+/// The window of a display goes fullscreen there. Without the display it would be that of the workspace it was opened on, the
+/// first one's for both.
+fn fullscreen(locked: &mut Locked, display: usize) {
+    let window = locked.windows[display].clone();
+    window.toplevel.set_fullscreen(Some(&locked.app.outputs[display]));
+    locked.app.sync();
+    locked.app.ack(&window.xdg);
+    locked.app.paint(&window.surface, (640, 480), RED);
+    window.surface.commit();
+    locked.app.sync();
+}
+
+/// A session in which nothing moves: with reduced motion, or with a fullscreen window on each display.
+fn still(reduced: bool) -> Locked {
+    let mut locked = Locked::open("works");
+    if reduced {
+        locked.desk.control(&Command::Settings { toml: "[motion]\nreduced = true".into() });
+    } else {
+        (0..2).for_each(|display| fullscreen(&mut locked, display));
+    }
+    locked.desk.advance(ms(1000));
+    locked
+}
+
 #[test]
 fn nothing_moves_in_front_of_a_fullscreen_window_or_with_reduced_motion() {
     for reduced in [false, true] {
-        let mut locked = Locked::open("works");
-        if reduced {
-            locked.desk.control(&Command::Settings { toml: "[motion]\nreduced = true".into() });
-        } else {
-            let window = locked.windows[0].clone();
-            window.toplevel.set_fullscreen(None);
-            locked.app.sync();
-            locked.app.ack(&window.xdg);
-            locked.app.paint(&window.surface, (640, 480), RED);
-            window.surface.commit();
-            locked.app.sync();
-        }
-        locked.desk.advance(ms(1000));
+        let locked = still(reduced);
         leave(&locked);
         for way in ["leaves", "comes"] {
             let mut steps = 0;
@@ -226,5 +243,207 @@ fn a_frame_of_it_costs_one_pass_more_than_the_overview() {
             let frames = leaves.frames.iter().chain(&comes.frames);
             budget!("arrival", "passes-in-a-frame", frames.map(|frame| frame.passes).max().unwrap() as u32);
         }
+    }
+}
+
+/// No picture of a window is left behind the clock, whatever its app does on the way.
+#[test]
+fn a_window_that_does_something_leaves_with_the_others() {
+    for what in ["goes fullscreen", "opens", "minimizes", "closes"] {
+        let mut locked = Locked::open("silent");
+        // Only the one used last is over the bar when it goes fullscreen.
+        click(&locked.desk, 100., 100.);
+        leave(&locked);
+        locked.desk.advance(ms(40));
+        let mut steps = vec![red(&locked.desk.capture(1))];
+        let window = locked.windows[0].clone();
+        match what {
+            "goes fullscreen" => fullscreen(&mut locked, 0),
+            "opens" => drop(window_at(&locked.desk, &mut locked.app, "new", (0., 0.), (640, 480), RED)),
+            "minimizes" => window.toplevel.set_minimized(),
+            _ => {
+                window.toplevel.destroy();
+                window.xdg.destroy();
+                window.surface.destroy();
+            }
+        }
+        locked.app.sync();
+        steps.extend((0..14).map(|_| red(&next(&locked, 1))));
+        assert!(steps.is_sorted_by(|a, b| a >= b), "{what}: {steps:?}");
+        assert_eq!(steps[14], 0, "{what}: {steps:?}");
+    }
+}
+
+#[test]
+fn a_window_that_goes_fullscreen_on_the_way_back_comes_with_the_others() {
+    let mut locked = Locked::open("works");
+    click(&locked.desk, 100., 100.);
+    leave(&locked);
+    locked.desk.advance(ms(1000));
+    come(&locked);
+    locked.desk.advance(ms(34));
+    let mut before = red(&locked.desk.capture(1));
+    fullscreen(&mut locked, 0);
+    for frame in 0..40 {
+        let now = red(&next(&locked, 1));
+        assert!(before.abs_diff(now) < 90, "frame {frame}: from {before} to {now}");
+        before = now;
+    }
+    locked.desk.advance(ms(1000));
+    let picture = locked.desk.capture(1);
+    assert!([(0, 0), (639, 0), (320, 240), (639, 479)].iter().all(|(x, y)| picture.at(*x, *y) == WINDOW));
+}
+
+/// Another wallpaper is there from the next frame on, as is black without one.
+#[test]
+fn a_wallpaper_that_changes_on_the_way_is_the_one_behind_the_lock() {
+    for comes in [true, false] {
+        let locked = Locked::open("silent");
+        let hang = || {
+            wallpaper::hang(&locked.desk, "blue.png", (640, 480), |_, _| [0, 0, 200, 255]);
+            // It comes in several steps, for which the clock has to be asked but need not go on.
+            locked.at_once("it is there", |report| {
+                locked.desk.advance(ms(0));
+                report.wallpapers > 0
+            });
+        };
+        if !comes {
+            hang();
+            locked.desk.advance(ms(1000));
+        }
+        leave(&locked);
+        locked.desk.advance(ms(60));
+        if comes {
+            hang();
+        } else {
+            locked.desk.control(&Command::Wallpaper { path: None });
+        }
+        for way in ["on the way", "at the lock"] {
+            locked.desk.advance(ms(230));
+            for output in [1, 2] {
+                let blue = locked.desk.capture(output).at(320, 240)[2];
+                assert!(if comes { (90..170).contains(&blue) } else { blue < 10 }, "{way}, {comes}: {blue}");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_display_with_another_scale_ends_the_motion() {
+    let scaled = |locked: &Locked, scale: f64| {
+        let toml = format!("[[display]]\nmodel = 'Headless 1'\nscale = {scale:?}");
+        locked.desk.control(&Command::Settings { toml });
+    };
+    let locked = Locked::open("works");
+    leave(&locked);
+    locked.desk.advance(ms(60));
+    scaled(&locked, 2.);
+    for output in [1, 2] {
+        assert_eq!(red(&next(&locked, output)), 0);
+    }
+    locked.desk.advance(ms(1000));
+    come(&locked);
+    locked.desk.advance(ms(60));
+    scaled(&locked, 1.);
+    let picture = next(&locked, 1);
+    assert!([(1, 1), (320, 240), (638, 478)].iter().all(|(x, y)| picture.at(*x, *y) == WINDOW));
+}
+
+#[test]
+fn several_turns_without_a_rest_leave_nothing_behind() {
+    let locked = Locked::open("works");
+    let there = || {
+        let report = locked.desk.report();
+        (report.scene, report.pictures)
+    };
+    let pictures = || [1, 2].map(|output| locked.desk.capture(output));
+    let before = (there(), pictures());
+    let mut turns = Vec::new();
+    for _ in 0..4 {
+        leave(&locked);
+        let shows = |report: &dwerg_test::Report| report.surfaces.iter().filter(|s| s.picture.is_some()).count() == 2;
+        locked.at_once("its process shows something", shows);
+        locked.desk.advance(ms(200));
+        come(&locked);
+        // What that lock showed is gone, and the windows are still on their way.
+        locked.desk.advance(ms(160));
+        turns.push(there());
+    }
+    assert!(turns.iter().all(|turn| *turn == turns[0] && *turn != before.0), "{turns:?}");
+    locked.desk.advance(ms(2000));
+    assert_eq!(there(), before.0);
+    assert!(pictures() == before.1);
+}
+
+#[test]
+fn where_nothing_moves_it_is_over_with_the_pictures() {
+    for (reduced, lasts) in [(false, 150), (true, 200)] {
+        let locked = still(reduced);
+        let before = locked.desk.report().scene.1;
+        leave(&locked);
+        locked.desk.advance(ms(lasts - 20));
+        assert!(!locked.desk.report().locked.1);
+        // It begins with the next frame, and the first one of the lock has to be shown.
+        locked.desk.advance(ms(80));
+        assert!(locked.desk.report().locked.1, "{reduced}");
+        locked.desk.advance(ms(1000));
+        come(&locked);
+        locked.desk.advance(ms(lasts - 20));
+        assert!(locked.desk.report().scene.1 > before);
+        locked.desk.advance(ms(80));
+        assert_eq!(locked.desk.report().scene.1, before, "{reduced}");
+    }
+}
+
+/// Each display has a step in every refresh of its own.
+#[test]
+fn displays_of_60_and_120_hertz_miss_no_step() {
+    let locked = Locked::open_on("works", ["640x480@60", "640x480@120"]);
+    let misses = |cost: &Cost, moving: Duration| {
+        [(1, 60), (2, 120)].map(|(output, rate)| {
+            let steps = cost.frames.iter().filter(|frame| frame.output == output && frame.changed);
+            let shown: Vec<_> = steps.map(|frame| Duration::from_nanos(frame.shown_at)).collect();
+            let steps = shown.iter().filter(|at| **at - shown[0] < moving).count();
+            ((moving.as_secs_f64() * f64::from(rate)).round() as usize).saturating_sub(steps)
+        })
+    };
+    let leaves = locked.desk.cost(|| {
+        leave(&locked);
+        locked.desk.advance(ms(320));
+    });
+    assert_eq!(misses(&leaves, ms(250)), [0, 0]);
+    locked.desk.advance(ms(1000));
+    let comes = locked.desk.cost(|| {
+        come(&locked);
+        locked.desk.advance(ms(700));
+    });
+    assert_eq!(misses(&comes, ms(350)), [0, 0]);
+}
+
+/// The kernel can take its time with the first picture of a display, as with the first of two on a dock.
+#[test]
+fn a_display_that_is_lit_only_after_the_motion_has_a_picture_of_the_lock() {
+    for mirrors in [false, true] {
+        let locked = Locked::open("works");
+        if mirrors {
+            let toml = "[[display]]\nmodel = 'Headless 3'\nuse = 'mirror'".into();
+            locked.desk.control(&Command::Settings { toml });
+        }
+        let told = || locked.desk.report().first_pictures;
+        locked.desk.control(&Command::Come { output: "640x480".into() });
+        locked.desk.advance(ms(600));
+        let before = told().len();
+        assert!(before > 0, "{mirrors}");
+        leave(&locked);
+        locked.desk.advance(ms(100));
+        let on_the_way = told().len();
+        assert!(on_the_way > before, "{mirrors}: the first one was of the session");
+        locked.desk.advance(ms(1000));
+        assert!(told().len() > on_the_way && told().iter().all(|told| *told == (3, true)), "{mirrors}: {:?}", told());
+        locked.desk.control(&Command::Lit { output: 3 });
+        assert_eq!(locked.desk.capture(3).bounds(WINDOW), None, "{mirrors}");
+        come(&locked);
+        locked.desk.advance(ms(1000));
+        assert_eq!(locked.desk.capture(3).at(320, 240) == WINDOW, mirrors);
     }
 }

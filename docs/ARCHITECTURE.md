@@ -628,8 +628,8 @@ history, and later the on-screen keyboard. One case differs: an entry of the his
 
 A chat has a button for emoji, and the picker of the desktop should open from it. **No protocol of our own is needed.** `text-input-v3` has `show_input_panel`, but by its own text that asks for an input panel such as an on-screen keyboard, which 4D will have to answer with one. What exists does it in two steps:
 
-1. The app gets a token from `xdg_activation_v1` with the serial of the press, and calls the action `emoji-picker` or `clipboard-history` of the shell's `org.freedesktop.Application` with it.
-2. The shell activates the popup's own surface with that token. The compositor opens it at the caret if the token's serial is the last press or key on the surface that has the focus. Any other token does nothing.
+1. The app gets a token from `xdg_activation_v1` with the serial of the press, and calls the action `emoji-picker` or `clipboard-history` of the shell with it: `ActivateAction` of `org.freedesktop.Application` at `org.dwerg.Shell`, `/org/dwerg/Shell`, with the token as `activation-token`. An action that this Dwerg does not have is an error, after which an app opens a picker of its own.
+2. The shell activates the popup's own surface with that token. The compositor opens it at the caret if the token's serial is the last press or key on the surface that has the focus. Each press opens one popup. Any other token does nothing.
 
 So an app can only answer its user, as with a private protocol, and nothing comes back: the text arrives as if typed. A sandbox keeps apps from the shell's bus name, so those draw a picker of their own. The key works for them all the same.
 

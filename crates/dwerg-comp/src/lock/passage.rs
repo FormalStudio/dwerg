@@ -142,19 +142,24 @@ impl State {
     }
 
     /// An output has another wallpaper, or none, and the picture of the one before is about to be let go of.
-    pub(crate) fn lock_paper_changed(&mut self, output: OutputId, paper: Option<ContentId>) {
+    pub(crate) fn lock_paper_changed(&mut self, output: OutputId) {
         if let Some(before) = self.lock.papers.remove(&output) {
             self.scene.remove(before);
             self.hang_lock_papers();
         }
-        let screens = self.lock.passage.iter().flat_map(|passage| &passage.screens);
-        let Some(node) = screens.into_iter().find(|screen| screen.output == output).map(|screen| screen.paper) else {
-            return;
-        };
-        if let Some(Content::Wallpaper { id, .. }) = self.scene.node_mut(node).map(|node| &mut node.content)
-            && let Some(paper) = paper
-        {
-            *id = paper;
+        let mut screens = self.lock.passage.iter().flat_map(|passage| &passage.screens);
+        let Some(&Screen { over, paper, focus, .. }) = screens.find(|screen| screen.output == output) else { return };
+        let new = self.passage_paper(output, over, focus);
+        if let Some((node, new)) = self.scene.node_mut(paper).zip(new) {
+            *node = new;
+        }
+    }
+
+    /// The wallpaper on its way: as it is at the lock over everything, or going there behind the windows.
+    fn passage_paper(&self, output: OutputId, over: Option<Style>, focus: ProgressId) -> Option<Node> {
+        match over {
+            Some(_) => self.lock_paper(output, None).map(|node| Node { opacity: along(focus, 1., 0.), ..node }),
+            None => self.lock_paper(output, Some(focus)),
         }
     }
 
@@ -174,10 +179,15 @@ impl State {
         self.fade_lock_surface(output, opacity);
     }
 
-    /// What holds the windows of an output, and not one that is fullscreen.
-    fn window_stack(&mut self, output: OutputId) -> Option<&mut Node> {
-        let layer = self.desktop.layer(output, Layer::Windows)?;
-        self.scene.node_mut(layer)
+    /// Has the windows of an output seen this well, also those that open or go fullscreen on the way.
+    fn show_windows(&mut self, output: OutputId, opacity: &Value) {
+        for layer in [Layer::Windows, Layer::Fullscreen, Layer::OverFullscreen] {
+            let layer = self.desktop.layer(output, layer);
+            if let Some(node) = layer.and_then(|layer| self.scene.node_mut(layer)) {
+                node.group = matches!(opacity, Value::Shared { .. });
+                node.opacity = opacity.clone();
+            }
+        }
     }
 
     /// Puts everything on the outputs where it is at the lock, or on the desktop, with the numbers that it follows.
@@ -192,11 +202,7 @@ impl State {
             }
             let [focus, bar, stack] = [(); 3].map(|()| self.scene.add_progress(at));
             let layer = if over.is_some() { Layer::Lock } else { Layer::Background };
-            let paper = match over {
-                Some(_) => self.lock_paper(output, None).map(|node| Node { opacity: along(focus, 1., 0.), ..node }),
-                None => self.lock_paper(output, Some(focus)),
-            };
-            let paper = self.desktop.layer(output, layer).zip(paper);
+            let paper = self.desktop.layer(output, layer).zip(self.passage_paper(output, over, focus));
             let paper = paper.and_then(|(layer, paper)| {
                 let first = self.scene.children(layer).first().copied();
                 let node = self.scene.insert(layer, paper)?;
@@ -219,11 +225,8 @@ impl State {
             if let Some(panel) = panel.and_then(|panel| self.scene.node_mut(panel)) {
                 panel.transform.y = along(bar, -height, 0.);
             }
-            if let Some(node) = self.window_stack(output) {
-                node.group = true;
-                node.opacity =
-                    Value::Shared { progress: stack, stops: STACK.map(|(at, seen)| (at, Motion::at(seen))).into() };
-            }
+            let stops = STACK.map(|(at, seen)| (at, Motion::at(seen))).into();
+            self.show_windows(output, &Value::Shared { progress: stack, stops });
             let mut windows = Vec::new();
             for (node, place) in self.desktop.in_view(&self.scene, output) {
                 let progress = self.scene.add_progress(at);
@@ -265,9 +268,14 @@ impl State {
             }
         }
         let Some(passage) = &mut self.lock.passage else { return };
+        let gone: Vec<_> = left.iter().map(|(node, _)| *node).collect();
         passage.left.extend(left);
-        let mut all = Vec::new();
+        let (mut all, mut over) = (Vec::new(), Vec::new());
         for screen in &passage.screens {
+            if let Some(style) = screen.over {
+                over.push((screen.focus, style));
+                continue;
+            }
             all.push((screen.focus, Duration::ZERO, response(0.55)));
             all.push((screen.stack, Duration::ZERO, response(0.45)));
             all.push((screen.bar, BAR_WAITS, response(0.42)));
@@ -276,9 +284,6 @@ impl State {
                 all.push((*progress, next * i as u32, response(0.45)));
             }
         }
-        // They come in the time of the others at the latest.
-        let over: Vec<_> = passage.screens.iter().filter_map(|on| Some((on.focus, on.over?))).collect();
-        all.retain(|(progress, ..)| !over.iter().any(|(focus, _)| focus == progress));
         for (progress, style) in &over {
             if let Some(motion) = self.scene.progress_mut(*progress) {
                 motion.to(now, 1., *style);
@@ -299,6 +304,16 @@ impl State {
         };
         let there = rests_at(now, rest);
         self.passage_ends_at(there);
+        self.at(now + LOCK_GOES.duration, move |state| state.drop_left(|node| gone.contains(node)));
+    }
+
+    /// Takes away what a lock showed. Its fade can be over long before the windows rest.
+    fn drop_left(&mut self, gone: impl Fn(&NodeId) -> bool) {
+        let Some(passage) = &mut self.lock.passage else { return };
+        for (node, pictures) in passage.left.extract_if(.., |(node, _)| gone(node)).collect::<Vec<_>>() {
+            self.scene.remove(node);
+            pictures.into_iter().for_each(|picture| self.remove_picture(picture));
+        }
     }
 
     /// The session is locked, and the desktop leaves.
@@ -334,8 +349,8 @@ impl State {
                 }
             }
         }
-        let still = passage.screens.iter().all(|screen| screen.over.is_some());
-        self.passage_ends_at(now + if still { OVER.duration } else { LEAVES });
+        let lasts = passage.screens.iter().map(|screen| screen.over.map_or(LEAVES, |over| over.duration)).max();
+        self.passage_ends_at(now + lasts.unwrap_or_default());
     }
 
     fn passage_ends_at(&mut self, time: Time) {
@@ -353,23 +368,15 @@ impl State {
     }
 
     /// Ends a motion where it was going, at once.
-    pub(super) fn cut_passage(&mut self) {
+    pub(crate) fn cut_passage(&mut self) {
         self.passage_ends(false);
     }
 
     fn passage_ends(&mut self, slowly: bool) {
+        self.drop_left(|_| true);
         let Some(passage) = self.lock.passage.take() else { return };
-        if !passage.comes {
-            // The frames until now show the session. None of them may be seen after this, and the next one is seen in any case.
-            self.backend.lock();
-            self.restart_frames();
-        }
         if let Some(ends) = passage.ends {
             self.cancel(ends);
-        }
-        for (node, pictures) in passage.left {
-            self.scene.remove(node);
-            pictures.into_iter().for_each(|picture| self.remove_picture(picture));
         }
         for screen in passage.screens {
             self.scene.remove(screen.paper);
@@ -385,9 +392,7 @@ impl State {
                 }
                 self.scene.remove_progress(*progress);
             }
-            if let Some(node) = self.window_stack(screen.output) {
-                (node.group, node.opacity) = (false, 1.0.into());
-            }
+            self.show_windows(screen.output, &1.0.into());
             [screen.focus, screen.bar, screen.stack].into_iter().for_each(|it| self.scene.remove_progress(it));
         }
         if !passage.comes {
@@ -401,6 +406,10 @@ impl State {
                 let outputs = self.outputs.ids();
                 outputs.into_iter().for_each(|output| self.fade_lock_surface(output, Motion::at(1.)));
             }
+            // The frames until now show the session. None of them may be seen after this, and the next one is seen in any case.
+            // A display that has yet to be lit loses its first picture as well, and gets one of what is there now.
+            self.lock_outputs();
+            self.restart_frames();
         }
         self.redraw_all();
     }
