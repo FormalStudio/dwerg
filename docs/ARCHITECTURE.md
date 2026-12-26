@@ -769,14 +769,16 @@ fences. Without the wait, 60 of 60 frames showed old content.
 | NVIDIA to Intel, a game above all | Vulkan, into a `LINEAR` buffer of the Intel. GLES cannot do it. On the copy queue, which a game was seen to leave free in the other direction | 1.5 ms, 0.06 on the thread | read back |
 | Either, read back | on the upload thread, for that surface alone | 4.4 to 5.9 ms, most of it on that thread | the surface keeps its last picture |
 
-* **What is read back:** the first picture whole and on the main thread, so that no frame waits for a thread that has nothing of this window yet. Then only the damage, and the commit is held until it is there. A format that a GPU refused goes this way without another
-  try until the window has buffers of another one. The first three rows are not built yet, so today every such window is read back.
+* **Where it stands:** the first two rows and the last one are built (`surface/ways.rs` of `dwerg-comp`), all three on the upload thread, and each copy takes the first way that works. The third row is not, so a game's buffer in the NVIDIA's own layout is read back.
+  No time of the first two has been measured on the g815 yet: the run is in [LAB.md](LAB.md#copies-between-the-two-gpus).
+* **What is always read back:** the first picture whole and on the main thread, so that no frame waits for a thread that has nothing of this window yet. Then only the damage goes over, and the commit is held until it is there.
+* **A buffer of another GPU is never drawn from as it is,** also when its import reports no error, for it may be read wrongly.
 * **A GPU that hangs in a copy, or goes in the middle of one,** holds a window for 1 s at most. Then that commit counts, another thread goes on with the orders that waited, and the hung GPU gets no more of them. Its display keeps the last picture until the thread is back
   or the GPU is closed. Windows on the other displays go on.
   * *How many threads:* one is left behind for each GPU at most, since nothing goes to a GPU that has one, and one more for all the files of clients that do not answer. A GPU that hangs again and again has its one thread each time, never two. One that was closed and opened again is a new one.
   * *Who frees the pictures:* the thread that hangs has only the copy it is at: one texture, one pixel buffer and the client's buffer. It frees them when it is back, or they go with the process. All others are freed by the main thread, as the contexts of a GPU share one list of what is to be freed.
 * **A buffer is labelled with the GPU that made it,** by the feedback its client was given and the device it names. Smithay scans out only what carries the display's own GPU, and a label of the main one on everything keeps a game off the plane.
-* **Which pitches are right is tried, not assumed.** NVIDIA read Intel buffers of 300, 37 and 1201 pixels wide wrongly and reported no error. When a second GPU opens, a test pattern goes through each way, and the result decides per pitch.
+* **Which pitches are right is tried, not assumed.** NVIDIA read Intel buffers of 300, 37 and 1201 pixels wide wrongly and reported no error. So the first buffer with a pitch has a test pattern go over with the same one, and the result alone decides for that pitch, never the name of a driver. `dwerg-session report` says what was found.
 * **A fullscreen game on the Intel's screen** is copied into a buffer the Intel's plane takes, and that is scanned out. So nothing is composited there either. This path has not been run.
 * **Another GPU's buffer goes on a plane** only where a run on the real screens has shown that it works.
 

@@ -7,7 +7,10 @@ use std::{
     time::{Duration, Instant},
 };
 
-use dwerg_comp::control::{Command, Level};
+use dwerg_comp::{
+    control::{Command, Level},
+    surface::Way,
+};
 use dwerg_test::{Client, budget};
 use wayland_client::protocol::wl_pointer;
 
@@ -115,15 +118,15 @@ fn columns(cards: &[Card; 2], y: u32, color: u32) -> Option<Vec<u32>> {
 }
 
 /// Moves a window from the second display to the first and back, and looks whether all of it is there wherever it stops.
-fn goes_over_both(from_gpu: bool, is_read: bool) {
+fn goes_over_both(from_gpu: bool, fault: Option<fn(u32) -> Command>, way: Option<Way>) {
     const LEFT: u32 = 0x110;
     const SIZE: (i32, i32) = (600, 400);
     let cards = cards();
     let seat = start(&cards);
     seat.lit(2);
-    if !is_read {
+    if let Some(fault) = fault {
         // The numbers are given in the order in which the cards were opened.
-        seat.act(&Command::Unread(gpus(&seat)[1]));
+        seat.act(&fault(gpus(&seat)[1]));
     }
     let mut app = seat.connect_as(Client::Sandboxed);
     seat.act(&Command::Pointer { x: 1024. + 500., y: 700. });
@@ -178,24 +181,39 @@ fn goes_over_both(from_gpu: bool, is_read: bool) {
         whole(at, next);
     }
     seat.act(&Command::Button { code: LEFT, pressed: false });
+    let copies = seat.report().copies;
+    let went: Vec<_> = copies.iter().flat_map(|found| found.ways.keys().copied()).collect();
+    assert_eq!(went, Vec::from_iter(way), "{copies:?}");
+    // The report names the cards, for whoever reads it knows no numbers.
+    let said = seat.displays();
+    let names: Vec<_> = said["cards"].as_object().unwrap().values().filter_map(|name| name.as_str()).collect();
+    assert_eq!(names, [0, 1].map(|n| format!("card{}", cards[n].number)));
+    assert_eq!(said["copies"].as_array().unwrap().len(), copies.len());
 }
 
 #[test]
 #[ignore = "runs in the virtual machine, by dev/vm/run"]
 fn a_window_is_whole_while_it_goes_from_one_card_to_the_other() {
-    goes_over_both(false, true);
+    goes_over_both(false, None, None);
 }
 
 #[test]
 #[ignore = "runs in the virtual machine, by dev/vm/run"]
 fn a_window_drawn_by_one_card_is_whole_while_it_goes_to_the_other() {
-    goes_over_both(true, true);
+    goes_over_both(true, None, Some(Way::Imported));
 }
 
 #[test]
 #[ignore = "runs in the virtual machine, by dev/vm/run"]
 fn a_window_that_the_other_card_cannot_read_is_whole_while_it_goes_there() {
-    goes_over_both(true, false);
+    goes_over_both(true, Some(Command::Unread), Some(Way::Read));
+}
+
+#[test]
+#[ignore = "runs in the virtual machine, by dev/vm/run"]
+fn a_window_that_the_other_card_reads_wrongly_goes_there_through_a_buffer_of_ours() {
+    // The rows of the window are 2400 bytes apart.
+    goes_over_both(true, Some(|gpu| Command::Misread(gpu, 1024)), Some(Way::Between));
 }
 
 #[test]

@@ -37,6 +37,7 @@ use crate::{
     frame::Log,
     input::{HandEvent, Scroll, ToolDid, ToolEvent},
     scanout::Scanout,
+    surface::Found,
     xdg::Wish,
 };
 
@@ -325,6 +326,8 @@ pub enum Command {
     Unread(u32),
     /// Have a GPU have no more memory than so many bytes for what is blurred, by its number.
     LimitBlurs(u32, u64),
+    /// Have a GPU read buffers wrongly whose pitch is no multiple of so many bytes, by its number.
+    Misread(u32, u32),
     /// Close a GPU by its number, as when it is taken out of the machine. Its displays are to be lost before.
     CloseGpu(u32),
     /// Have the next frame drawn from the clients' pictures alone, as if nothing had been drawn before it.
@@ -538,6 +541,8 @@ pub struct Report {
     pub pictures: Vec<(u32, usize)>,
     /// How many bytes of its memory each of them has given for pictures and for what can be made again.
     pub memory: Vec<(u32, [u64; 2])>,
+    /// How pictures went from one GPU to another.
+    pub copies: Vec<Found>,
     /// What keys, gestures and the corner had the desktop do since the last reset.
     pub actions: Vec<String>,
 }
@@ -929,7 +934,8 @@ impl State {
             Command::LimitBlurs(gpu, bytes) => {
                 self.backend.renderer(DeviceId(gpu)).ok_or("there is no such GPU")?.limit_blurs(bytes);
             }
-            Command::Unread(gpu) => self.surfaces.unread = Some(DeviceId(gpu)),
+            Command::Unread(gpu) => self.surfaces.faults.unread = Some(DeviceId(gpu)),
+            Command::Misread(gpu, right) => self.surfaces.faults.misread = Some((DeviceId(gpu), right)),
             Command::CloseGpu(gpu) => {
                 self.backend::<Headless>().ok_or("not a headless compositor")?.close(DeviceId(gpu));
                 self.gpu_closed(DeviceId(gpu));
@@ -1029,6 +1035,7 @@ impl State {
             scene: self.scene.size(),
             pictures,
             memory,
+            copies: self.copies_found(),
             frames: log.iter().flat_map(|log| &log.frames).map(Frame::from).collect(),
             commits: log.iter().flat_map(|log| &log.commits).map(|c| (c.0, c.1.clone(), c.2.raw())).collect(),
             updates: log.map_or(0, |log| log.updates),
