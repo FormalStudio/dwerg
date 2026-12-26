@@ -8,6 +8,7 @@ use dwerg_ui::{
         Styled, Window, div, point, prelude::FluentBuilder, px, size,
     },
 };
+use icu_normalizer::DecomposingNormalizerBorrowed;
 use nd_adwaita::{Glyph, glyph};
 use nd_icons::Icon;
 
@@ -21,6 +22,12 @@ use crate::{
     surface::{Role, Surface, SurfaceOptions, open_surface},
     words,
 };
+
+/// A text without capitals and accents.
+pub fn folded(text: &str) -> String {
+    let plain = DecomposingNormalizerBorrowed::new_nfd().normalize(&text.to_lowercase()).into_owned();
+    plain.replace(|c| matches!(c, '\u{300}'..='\u{36f}'), "")
+}
 
 /// The keyboard goes on to what is after the entry.
 pub struct Leaves;

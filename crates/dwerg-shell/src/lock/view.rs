@@ -6,7 +6,7 @@ use dwerg_ui::{
     fingerprint::Ink,
     gpui::{
         App, AppContext, Context, Div, Entity, FocusHandle, FontFeatures, FontWeight, InteractiveElement, IntoElement,
-        KeyDownEvent, MouseButton, ParentElement, Pixels, Render, Role as Name, SharedString,
+        KeyDownEvent, MouseButton, ParentElement, Pixels, Render, Role as Name, SharedString, Stateful,
         StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder, px, white,
     },
     style::{Style, Type},
@@ -99,7 +99,7 @@ pub(crate) fn dots(count: usize) -> String {
 }
 
 impl Entry {
-    pub fn show(self, style: &Style) -> impl IntoElement + use<> {
+    pub fn show(self, style: &Style) -> Stateful<Div> {
         let ink = style.shell.text;
         let faint = ink.opacity(0.7);
         let empty = self.shown.is_empty();

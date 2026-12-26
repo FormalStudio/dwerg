@@ -182,9 +182,21 @@ pub const LOCK_STOPPED: &str = "Your password couldn’t be checked. Please try 
 /// The login screen.
 pub const LOGIN: &str = "Log in";
 pub const USERNAME: &str = "Username";
+pub const USERS: &str = "Users";
+pub const SWITCH_USER: &str = "Switch user";
+pub const OTHER_USER: &str = "Other user";
+pub const NOT_LISTED: &str = "Not listed?";
+pub const BACK: &str = "Back";
+pub const GO_ON: &str = "Next";
+pub const DESKTOP: &str = "Desktop";
 pub const NO_USERNAME: &str = "Enter a username.";
 pub const LOGIN_CHECKS: &str = "Checking…";
 pub const NO_SESSION: &str = "The desktop couldn’t start.";
+
+/// The desktop that a login opens.
+pub fn desktop(name: &str) -> SharedString {
+    format!("{DESKTOP}, {name}").into()
+}
 
 /// Until the next password is looked at.
 pub fn lock_waits(seconds: u64) -> SharedString {

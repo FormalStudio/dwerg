@@ -4,11 +4,15 @@
 //! A login is a conversation with greetd in a process of its own ([`crate::lock::login`]), one for each try. greetd starts the
 //! session after this program and the compositor have gone.
 
+mod list;
 mod people;
 mod sessions;
 mod view;
 
-use std::{collections::HashMap, time::Duration};
+use std::{
+    collections::HashMap,
+    time::{Duration, Instant},
+};
 
 use dwerg_protocol::client::dwerg_lock_v1::DwergLockV1;
 use dwerg_services::{
@@ -20,7 +24,7 @@ use dwerg_ui::gpui::{
     AnyWindowHandle, App, AppContext, Context, DisplayId, Entity, KeyDownEvent, SharedString, Task, px, size,
 };
 
-use self::{people::Person, view::Screen};
+use self::{list::List, people::Person, view::Screen};
 use crate::{
     lock::{
         Secret,
@@ -43,6 +47,8 @@ const GOES: Duration = Duration::from_secs(10);
 /// Who logs in.
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Who {
+    /// One of several, who is not chosen yet.
+    Choosing(List),
     Listed(Person),
     /// Somebody who writes their name first.
     Unlisted,
@@ -73,6 +79,8 @@ struct Greeter {
     owner: Option<DisplayId>,
     people: Vec<Person>,
     desktops: Vec<Desktop>,
+    /// Which of the desktops is opened. A choice is for one login.
+    desktop: usize,
     who: Who,
     /// Whether the prompt is there and not only the time.
     prompt: bool,
@@ -109,6 +117,7 @@ pub fn start(cx: &mut App) {
         owner: None,
         people: Vec::new(),
         desktops: Vec::new(),
+        desktop: 0,
         who: Who::Unlisted,
         prompt: false,
         question: words::USERNAME.into(),
@@ -231,26 +240,140 @@ impl Greeter {
     }
 
     fn choose_first(&mut self) {
-        self.who = self.people.first().cloned().map_or(Who::Unlisted, Who::Listed);
-        self.question = if self.who == Who::Unlisted { words::USERNAME } else { words::PASSWORD }.into();
+        let first = match &self.people[..] {
+            [] => Who::Unlisted,
+            [only] => Who::Listed(only.clone()),
+            all => Who::Choosing(List::new(None, all)),
+        };
+        self.is_now(first);
+    }
+
+    fn is_now(&mut self, who: Who) {
+        self.question = if who == Who::Unlisted { words::USERNAME } else { words::PASSWORD }.into();
+        (self.who, self.desktop) = (who, 0);
+    }
+
+    /// A try that was under way is over, and nothing is left of what was written.
+    fn stop(&mut self) {
+        self.secret.clear();
+        (self.talk, self.slow, self.note) = (None, None, None);
+        (self.entered, self.stage) = (false, Stage::Rest);
+    }
+
+    /// Whether the user can still go to something else.
+    fn can_leave(&self) -> bool {
+        self.stage != Stage::Opens
+    }
+
+    /// Shows who else there is, or asks for a name where that is nobody.
+    fn switch(&mut self, cx: &mut Context<Self>) {
+        if !self.can_leave() {
+            return;
+        }
+        self.stop();
+        let from = if let Who::Listed(person) = &self.who { Some(person.clone()) } else { None };
+        self.is_now(if self.people.len() > 1 { Who::Choosing(List::new(from, &self.people)) } else { Who::Unlisted });
+        cx.notify();
+    }
+
+    /// Asks for the name of somebody who is not listed.
+    fn unlisted(&mut self, cx: &mut Context<Self>) {
+        self.stop();
+        self.is_now(Who::Unlisted);
+        cx.notify();
+    }
+
+    fn choose(&mut self, at: usize, cx: &mut Context<Self>) {
+        let Some(person) = self.people.get(at).cloned() else { return };
+        self.stop();
+        self.is_now(Who::Listed(person));
+        self.begin(cx);
+        cx.notify();
+    }
+
+    /// One step back: to the name that was written, to the people, and to the time.
+    fn back(&mut self, cx: &mut Context<Self>) {
+        if !self.can_leave() {
+            return;
+        }
+        match self.who.clone() {
+            Who::Named(name) => {
+                self.unlisted(cx);
+                self.secret.write(&name);
+            }
+            Who::Unlisted if !self.people.is_empty() => {
+                self.stop();
+                self.choose_first();
+                if self.stage == Stage::Rest {
+                    self.begin(cx);
+                }
+            }
+            Who::Choosing(List { from: Some(person), .. }) => {
+                self.is_now(Who::Listed(person));
+                self.begin(cx);
+            }
+            Who::Choosing(_) | Who::Listed(_) | Who::Unlisted => self.leave(cx),
+        }
+        cx.notify();
+    }
+
+    /// The desktops, and which of them is opened, where there is a choice.
+    fn choice(&self) -> Option<(&[Desktop], usize)> {
+        let is_open = matches!(self.stage, Stage::Rest | Stage::Begins | Stage::Asks { .. });
+        let asks = !matches!(self.who, Who::Choosing(_));
+        (is_open && asks && self.desktops.len() > 1).then_some((&self.desktops, self.desktop))
+    }
+
+    /// Shows other people, for a wheel. One notch is three rows.
+    fn scroll(&mut self, by: isize, rows: usize, cx: &mut Context<Self>) {
+        if let Who::Choosing(list) = &mut self.who {
+            list.scroll(by, self.people.len(), rows);
+            cx.notify();
+        }
+    }
+
+    fn open_into(&mut self, desktop: usize, cx: &mut Context<Self>) {
+        self.desktop = desktop;
+        cx.notify();
     }
 
     /// What stands above the entry.
     fn title(&self) -> SharedString {
         match &self.who {
             Who::Listed(person) => person.name.clone().into(),
-            Who::Unlisted => words::LOGIN.into(),
+            Who::Unlisted | Who::Choosing(_) => words::LOGIN.into(),
             Who::Named(name) => name.clone().into(),
         }
     }
 
-    fn key(&mut self, event: &KeyDownEvent, on: DisplayId, cx: &mut Context<Self>) {
+    /// `rows` of the people are shown on the display.
+    fn key(&mut self, event: &KeyDownEvent, on: DisplayId, rows: usize, cx: &mut Context<Self>) {
         let (key, modifiers) = (event.keystroke.key.as_str(), event.keystroke.modifiers);
         let woken = !self.prompt;
         self.touched(on, cx);
         self.entered &= key == "enter";
+        if key == "escape" {
+            return if woken { self.leave(cx) } else { self.back(cx) };
+        }
+        if let Who::Choosing(list) = &mut self.who {
+            let count = self.people.len();
+            match key {
+                "enter" | "space" if !woken && !event.is_held => {
+                    let at = list.at.min(count - 1);
+                    return self.choose(at, cx);
+                }
+                "enter" | "space" => {}
+                _ if list.step(key, count, rows) => {}
+                _ if modifiers.control || modifiers.alt || modifiers.platform => {}
+                _ => {
+                    if let Some(text) = &event.keystroke.key_char {
+                        list.find(text, Instant::now(), &self.people, rows);
+                    }
+                }
+            }
+            return cx.notify();
+        }
         match key {
-            "escape" => return self.leave(cx),
             // One that lies on the key would use up the tries.
             "enter" if !woken && !event.is_held => self.enter(cx),
             "enter" => {}
@@ -281,7 +404,7 @@ impl Greeter {
             cx.background_executor().timer(LEFT_ALONE).await;
             greeter.update(cx, Self::leave).ok();
         }));
-        if self.stage == Stage::Rest && self.who != Who::Unlisted {
+        if self.stage == Stage::Rest {
             self.begin(cx);
         }
         cx.notify();
@@ -289,12 +412,11 @@ impl Greeter {
 
     /// Back to the time, and whatever was under way is over. One whose session begins can not be called back.
     fn leave(&mut self, cx: &mut Context<Self>) {
-        if self.stage == Stage::Opens {
+        if !self.can_leave() {
             return;
         }
-        self.secret.clear();
-        (self.talk, self.slow, self.alone, self.note) = (None, None, None, None);
-        (self.prompt, self.entered, self.stage) = (false, false, Stage::Rest);
+        self.stop();
+        (self.prompt, self.alone) = (false, None);
         self.choose_first();
         cx.notify();
     }
@@ -304,7 +426,7 @@ impl Greeter {
         let login = match &self.who {
             Who::Listed(person) => person.login.clone(),
             Who::Named(name) => name.clone(),
-            Who::Unlisted => return,
+            Who::Unlisted | Who::Choosing(_) => return,
         };
         let talk = match Talk::login().and_then(|talk| talk.send(&Order::User(login)).map(|()| talk)) {
             Ok(talk) => talk,
@@ -358,6 +480,7 @@ impl Greeter {
                 return;
             }
             self.secret.clear();
+            // The desktop is chosen beside the name already.
             (self.who, self.question) = (Who::Named(name), words::PASSWORD.into());
             return self.begin(cx);
         }
@@ -442,7 +565,7 @@ impl Greeter {
         self.secret.clear();
         self.answered();
         self.stage = Stage::Opens;
-        let order = self.desktops.first().map(|desktop| sessions::start(desktop).order());
+        let order = self.desktops.get(self.desktop).map(|desktop| sessions::start(desktop).order());
         match order {
             Some(Ok(order)) => self.send(&order, cx),
             Some(Err(error)) => {

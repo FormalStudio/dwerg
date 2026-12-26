@@ -66,7 +66,7 @@ impl Popup {
             let close: menu::Close = Rc::new(move |_: &mut Window, cx: &mut App| {
                 closes.update(cx, |popup, _| popup.close()).ok();
             });
-            made.insert(cx.new(|cx| Menu::new(sheet, label, px(0.), close, by_key, window, cx))).clone()
+            made.insert(cx.new(|cx| Menu::new(sheet, label, Some(px(0.)), close, by_key, window, cx))).clone()
         })?;
         surface.role().set_radius(MENU_RADIUS.into());
         match under {

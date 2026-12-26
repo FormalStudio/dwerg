@@ -2,7 +2,7 @@
 
 use std::sync::LazyLock;
 
-use icu_normalizer::DecomposingNormalizerBorrowed;
+use crate::search::folded;
 
 /// How many languages there are names in. All of them are searched, whatever the desktop's is.
 pub const LANGUAGES: usize = 3;
@@ -99,9 +99,11 @@ impl Found {
 
 /// The words of a text without capitals and accents.
 fn fold(text: &str) -> Vec<String> {
-    let plain = DecomposingNormalizerBorrowed::new_nfd().normalize(&text.to_lowercase()).into_owned();
-    let plain = plain.replace(|c| matches!(c, '\u{300}'..='\u{36f}'), "");
-    plain.split(|c: char| !c.is_alphanumeric() && c != '+').filter(|word| !word.is_empty()).map(Into::into).collect()
+    folded(text)
+        .split(|c: char| !c.is_alphanumeric() && c != '+')
+        .filter(|word| !word.is_empty())
+        .map(Into::into)
+        .collect()
 }
 
 /// How well these words fit, or nothing when one of them does not. A whole word is better than a beginning, and one of

@@ -4,16 +4,21 @@ use std::{
     fs,
     io::{Read, Write},
     os::unix::net::{UnixListener, UnixStream},
+    process,
     sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
 
 use dwerg_comp::{ClockKind, control::Command};
-use dwerg_test::{Desk, Image, Report, golden, program};
+use dwerg_test::{Desk, Image, Report, golden, program, root};
 use rustix::process::{Pid, Signal, kill_process};
 
 use super::{A, ENTER, ESCAPE, button, point, screen::ROWS, tap};
 use crate::windows::ms;
+
+const BACKSPACE: u32 = 14;
+const TAB: u32 = 15;
+const DOWN: u32 = 108;
 
 const GREEN: [u8; 4] = [0x2e, 0xc2, 0x7e, 255];
 
@@ -139,47 +144,67 @@ fn has_prompt(below: &Image) -> bool {
     below.pixels.chunks(4).any(|pixel| pixel[..3] != [0; 3])
 }
 
-/// The one that is shipped. The container has no people, so whoever logs in writes their name.
-#[test]
-fn whoever_is_let_in_gets_the_session_and_nobody_else_does() {
+/// The login screen that is shipped, with these sessions and these people.
+fn shipped(sessions: &[&str], people: &[&str]) -> (tempfile::TempDir, Greetd, Desk) {
     let dir = tempfile::tempdir().unwrap();
     let folder = dir.path().join("wayland-sessions");
     fs::create_dir(&folder).unwrap();
-    let session = "[Desktop Entry]\nType=Application\nName=Dwerg\nExec=/usr/bin/dwerg-session\nDesktopNames=Dwerg\n";
-    fs::write(folder.join("dwerg.desktop"), session).unwrap();
+    for id in sessions {
+        let name = if *id == "dwerg" { "Dwerg" } else { "GNOME" };
+        let session = format!(
+            "[Desktop Entry]\nType=Application\nName={name}\nExec=/usr/bin/{id}-session\nDesktopNames={name}\n"
+        );
+        fs::write(folder.join(format!("{id}.desktop")), session).unwrap();
+    }
     let greetd = Greetd::at(&dir.path().join("greetd"));
     let of = |name, path: std::path::PathBuf| format!("{name}={}", path.display()).into();
-    let mut desk = Desk::greeter(
-        &["1920x1080", "1280x720"],
-        ClockKind::Real,
-        vec![
-            "env".into(),
-            "LANG=en_US.UTF-8".into(),
-            of("GREETD_SOCK", dir.path().join("greetd")),
-            // The GPU's drivers are found by it too.
-            format!("XDG_DATA_DIRS={}:/usr/local/share:/usr/share", dir.path().display()).into(),
-            program("dwerg-shell").into(),
-            "--greeter".into(),
-        ],
-    );
+    let mut program_of_it = vec![
+        "env".into(),
+        "LANG=en_US.UTF-8".into(),
+        of("GREETD_SOCK", dir.path().join("greetd")),
+        // The GPU's drivers are found by it too.
+        format!("XDG_DATA_DIRS={}:/usr/local/share:/usr/share", dir.path().display()).into(),
+    ];
+    // The container can have people of its own.
+    let module = dir.path().join("people.so");
+    let mut compiler = process::Command::new("cc");
+    compiler.args(["-shared", "-fPIC", "-o"]).arg(&module).arg(root().join("tests/desk/lock/people.c"));
+    assert!(compiler.status().unwrap().success());
+    fs::write(dir.path().join("passwd"), people.iter().map(|line| format!("{line}\n")).collect::<String>()).unwrap();
+    program_of_it.extend([of("LD_PRELOAD", module), of("DWERG_TEST_PEOPLE", dir.path().join("passwd"))]);
+    program_of_it.extend([program("dwerg-shell").into(), "--greeter".into()]);
+    let desk = Desk::greeter(&["1920x1080", "1280x720"], ClockKind::Real, program_of_it);
     // A test that is held up between the two halves of a key would write a letter twice.
     desk.control(&Command::Settings { toml: "[keyboard]\nrepeat = false".into() });
     desk.until("the login screen is drawn", |report| {
         report.surfaces.iter().filter(|surface| surface.picture.is_some()).count() == 2
     });
+    (dir, greetd, desk)
+}
+
+/// Waits until greetd was asked for so many logins.
+fn asks(greetd: &Greetd, tries: usize) {
+    let begin = Instant::now();
+    while greetd.asked("create_session").len() < tries {
+        assert!(begin.elapsed() < Duration::from_secs(60), "nobody asks greetd");
+        std::thread::sleep(ms(5));
+    }
+}
+
+fn names(greetd: &Greetd) -> Vec<serde_json::Value> {
+    greetd.asked("create_session").iter().map(|asked| asked["username"].clone()).collect()
+}
+
+/// The one that is shipped. Nobody is listed here, so whoever logs in writes their name.
+#[test]
+fn whoever_is_let_in_gets_the_session_and_nobody_else_does() {
+    let (_dir, greetd, mut desk) = shipped(&["dwerg"], &[]);
     golden!("greeter", "rest", rest(&desk));
     tap(&desk, ENTER);
     golden!("greeter", "name", rest(&desk));
     write(&desk, "kai");
     rest(&desk);
     tap(&desk, ENTER);
-    let asks = |greetd: &Greetd, tries| {
-        let begin = Instant::now();
-        while greetd.asked("create_session").len() < tries {
-            assert!(begin.elapsed() < Duration::from_secs(60), "nobody asks greetd");
-            std::thread::sleep(ms(5));
-        }
-    };
     asks(&greetd, 1);
     write(&desk, "wrong");
     golden!("greeter", "password", rest(&desk));
@@ -208,6 +233,8 @@ fn whoever_is_let_in_gets_the_session_and_nobody_else_does() {
     tap(&desk, ENTER);
     asks(&greetd, 2);
     write(&desk, "wr");
+    // Back to the name, and from there to the time.
+    tap(&desk, ESCAPE);
     tap(&desk, ESCAPE);
     write(&desk, "kai");
     tap(&desk, ENTER);
@@ -215,8 +242,7 @@ fn whoever_is_let_in_gets_the_session_and_nobody_else_does() {
     write(&desk, "right");
     tap(&desk, ENTER);
     assert!(desk.ends());
-    let names: Vec<_> = greetd.asked("create_session").iter().map(|asked| asked["username"].clone()).collect();
-    assert_eq!(names, ["kai", "alejandro", "kai"]);
+    assert_eq!(names(&greetd), ["kai", "alejandro", "kai"]);
     let sessions = greetd.asked("start_session");
     assert_eq!(sessions.len(), 1);
     assert_eq!(sessions[0]["cmd"], serde_json::json!(["'/usr/bin/dwerg-session'"]));
@@ -224,4 +250,72 @@ fn whoever_is_let_in_gets_the_session_and_nobody_else_does() {
     let answers: Vec<_> =
         greetd.asked("post_auth_message_response").iter().map(|asked| asked["response"].clone()).collect();
     assert_eq!(serde_json::json!(answers), sent);
+}
+
+const PEOPLE: [&str; 5] = [
+    "root:x:0:0::/root:/bin/sh",
+    "leo:x:1003:1003:Leo Costa:/home/leo:/bin/sh",
+    "alba:x:1001:1001:Alba Mart\u{ed}n:/home/alba:/bin/sh",
+    "ines:x:1002:1002:In\u{e9}s de la Cruz \u{c1}lvarez de Toledo y Villanueva:/home/ines:/bin/sh",
+    "web:x:1004:1004::/srv:/usr/bin/nologin",
+];
+
+#[test]
+fn one_of_several_is_chosen_and_a_name_that_is_not_there_can_be_written() {
+    let (_dir, greetd, mut desk) = shipped(&["dwerg"], &PEOPLE);
+    tap(&desk, ENTER);
+    golden!("greeter", "people", rest(&desk));
+    assert!(names(&greetd).is_empty(), "nobody is chosen yet");
+    write(&desk, "i");
+    tap(&desk, ENTER);
+    asks(&greetd, 1);
+    write(&desk, "wr");
+    golden!("greeter", "chosen", rest(&desk));
+    // Another one instead, whose prompt has nothing of the first one's. The first button after the entry is the arrow.
+    tap(&desk, TAB);
+    tap(&desk, TAB);
+    tap(&desk, ENTER);
+    tap(&desk, DOWN);
+    golden!("greeter", "other", rest(&desk));
+    tap(&desk, ENTER);
+    asks(&greetd, 2);
+    // Escape goes to the time, and from the list back to whoever it was opened from.
+    tap(&desk, ESCAPE);
+    tap(&desk, ENTER);
+    tap(&desk, TAB);
+    tap(&desk, ENTER);
+    write(&desk, "kai");
+    tap(&desk, ENTER);
+    asks(&greetd, 3);
+    write(&desk, "right");
+    tap(&desk, ENTER);
+    assert!(desk.ends());
+    assert_eq!(names(&greetd), ["ines", "leo", "kai"]);
+    let answers = greetd.asked("post_auth_message_response");
+    assert_eq!(answers.len(), 1, "nothing that was written for somebody else was sent");
+}
+
+#[test]
+fn another_desktop_is_opened_for_the_one_login_it_was_chosen_for() {
+    let (_dir, greetd, mut desk) = shipped(&["dwerg", "gnome"], &PEOPLE[1..2]);
+    tap(&desk, ENTER);
+    asks(&greetd, 1);
+    write(&desk, "wrong");
+    // The arrow, somebody else, and the desktop.
+    (0..3).for_each(|_| tap(&desk, TAB));
+    tap(&desk, ENTER);
+    golden!("greeter", "desktops", rest(&desk));
+    tap(&desk, DOWN);
+    tap(&desk, ENTER);
+    // The keyboard is with the entry again, which has what was written.
+    golden!("greeter", "gnome", rest(&desk));
+    tap(&desk, ENTER);
+    rest(&desk);
+    write(&desk, "a");
+    asks(&greetd, 2);
+    tap(&desk, BACKSPACE);
+    write(&desk, "right");
+    tap(&desk, ENTER);
+    assert!(desk.ends());
+    assert_eq!(greetd.asked("start_session")[0]["cmd"], serde_json::json!(["'/usr/bin/gnome-session'"]));
 }

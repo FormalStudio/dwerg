@@ -1,20 +1,27 @@
 //! What a display shows of the login screen: the time everywhere, and the prompt on one of them.
 
+use std::rc::Rc;
+
 use dwerg_ui::{
     gpui::{
-        App, AppContext, Context, DisplayId, Entity, FocusHandle, FontWeight, Hsla, InteractiveElement, IntoElement,
-        KeyDownEvent, MouseButton, ParentElement, Render, Role as Name, StatefulInteractiveElement, Styled, Window,
-        div, prelude::FluentBuilder, px, relative, rgb, white,
+        App, AppContext, Context, DisplayId, Div, Entity, FocusHandle, FontWeight, Hsla, InteractiveElement,
+        IntoElement, KeyDownEvent, MouseButton, ParentElement, Pixels, Render, Role as Name, ScrollDelta, ScrollEvent,
+        SharedString, Size, Stateful, StatefulInteractiveElement, Styled, Window, black, deferred, div,
+        prelude::FluentBuilder, px, relative, rgb, white,
     },
     style::{Style, Type},
 };
-use nd_adwaita::{Glyph, glyph};
+use nd_adwaita::{Glyph, Pointer, glyph};
 use nd_icons::Icon;
 
-use super::{Greeter, Person, Stage, Who};
+use super::{
+    Greeter, Person, Stage, Who,
+    list::{List, ROWS},
+};
 use crate::{
     lock::view::{Entry, clock, dots, hint, notes, places},
     look::Look,
+    menu::{Close, Menu, Row, Sheet},
     words,
 };
 
@@ -22,18 +29,51 @@ use crate::{
 const SWATCHES: [u32; 4] = [0x613583, 0x1a5f9e, 0x814112, 0x24604e];
 const NOBODY: u32 = 0x414148;
 
+/// Between two rows of the list, and between its last one and what is below it.
+const GAP: Pixels = px(4.);
+const FOOTER: Pixels = px(12.);
+/// The middle of the list, as a share of the display's height.
+const MIDDLE: f32 = 0.56;
+/// What stays free at the ends of the display and below the time.
+const EDGE: Pixels = px(24.);
+const ROW_RADIUS: Pixels = px(20.);
+
 /// The login screen on one display.
 pub struct Screen {
     greeter: Entity<Greeter>,
     display: DisplayId,
+    /// What is written in, or the list.
     focus: FocusHandle,
+    submit: FocusHandle,
+    switch: FocusHandle,
+    desktop: FocusHandle,
+    /// The choice of desktop, while it is open, and which one was chosen when it came.
+    menu: Option<Entity<Menu>>,
+    /// Lines that a wheel has turned and that are no whole row yet.
+    turned: f32,
+}
+
+/// Where the list is, and how much of it.
+struct Room {
+    top: Pixels,
+    row: Pixels,
+    rows: usize,
+    wide: Pixels,
 }
 
 impl Screen {
     pub fn new(greeter: Entity<Greeter>, display: DisplayId, window: &mut Window, cx: &mut App) -> Entity<Self> {
         cx.new(|cx| {
-            cx.observe(&greeter, |_, _, cx| cx.notify()).detach();
-            let focus = cx.focus_handle();
+            cx.observe_in(&greeter, window, |screen: &mut Self, _, window, cx| {
+                // A button that is gone takes no more keys.
+                let gone = [&screen.submit, &screen.switch, &screen.desktop].iter().any(|at| at.is_focused(window));
+                if gone && !screen.greeter.read(cx).prompt {
+                    window.focus(&screen.focus, cx);
+                }
+                cx.notify();
+            })
+            .detach();
+            let [focus, submit, switch, desktop] = [(); 4].map(|()| cx.focus_handle().tab_stop(true));
             window.focus(&focus, cx);
             cx.observe_window_activation(window, |screen: &mut Self, window, cx| {
                 if window.is_window_active() {
@@ -42,7 +82,7 @@ impl Screen {
                 }
             })
             .detach();
-            Self { greeter, display, focus }
+            Self { greeter, display, focus, submit, switch, desktop, menu: None, turned: 0. }
         })
     }
 }
@@ -70,65 +110,367 @@ fn portrait(person: Option<&Person>, size: f32, style: &Style) -> impl IntoEleme
     }
 }
 
-fn prompt(greeter: &Greeter, style: &Style, caps: bool, size: f32) -> impl IntoElement + use<> {
-    let written = greeter.secret.text();
-    let names = greeter.who == Who::Unlisted;
-    let is_secret = !names && greeter.stage != Stage::Asks { echo: true };
-    let is_busy = matches!(greeter.stage, Stage::Looks | Stage::Opens);
-    let shown = match greeter.stage {
-        _ if !is_secret => written.to_owned(),
-        // What was sent stays there until it is known to be wrong.
-        Stage::Looks | Stage::Opens if written.is_empty() => dots(greeter.sent),
-        _ => dots(written.chars().count()),
+/// The sign of what goes on from here.
+fn onward(style: &Style) -> impl IntoElement + use<> {
+    let sign = if style.is_rtl() {
+        Glyph::symbolic(Icon::ChevronLeft, "go-previous-symbolic")
+    } else {
+        Glyph::symbolic(Icon::ChevronRight, "go-next-symbolic")
     };
-    let icon =
-        if names { (Icon::User, "avatar-default-symbolic") } else { (Icon::Lock, "system-lock-screen-symbolic") };
-    let entry = Entry { question: greeter.question.clone(), shown, is_secret, is_busy, icon };
-    let person = if let Who::Listed(person) = &greeter.who { Some(person) } else { None };
-    let title = div().relative().child(style.text(div(), Type::Title).child(greeter.title()));
-    // It hangs from the name, which stays where the lock has it.
-    let face = div().absolute().bottom(relative(1.)).left_0().w_full().pb(style.em(12.)).flex().justify_center();
-    div()
-        .flex()
-        .flex_col()
+    glyph(sign, style.em(16.), white(), nd_adwaita::button::STROKE)
+}
+
+/// How large the picture of whoever logs in is.
+fn face(window: &Window) -> f32 {
+    let room = window.viewport_size();
+    if room.height < px(860.) || room.width < px(520.) { 72. } else { 96. }
+}
+
+/// Something that can be pressed, over the wallpaper.
+fn pill(
+    id: &'static str,
+    label: SharedString,
+    icons: [Option<Glyph>; 2],
+    focus: &FocusHandle,
+    style: &Style,
+    window: &Window,
+) -> Stateful<Div> {
+    let high = style.em(38.);
+    let rest = black().opacity(0.32);
+    let [hover, press] = [0.07, 0.11].map(|share| rest.blend(white().opacity(share)));
+    let icon = |icon| glyph(icon, style.em(16.), white(), nd_adwaita::button::STROKE);
+    let [first, last] = icons.map(|of| of.map(icon));
+    let end = style.em(if last.is_some() { 12. } else { 16. });
+    let ring = focus.is_focused(window).then(|| style.shell.focus_ring(false, high / 2.));
+    let button = style.text(div().id(id), Type::Title).role(Name::Button).track_focus(focus);
+    let row = Pointer::Own.style(button.bg(rest), move |s| s.bg(hover), move |s| s.bg(press)).relative().flex();
+    let row =
+        if style.is_rtl() { row.flex_row_reverse().pr(style.em(16.)).pl(end) } else { row.pl(style.em(16.)).pr(end) };
+    row.flex_none()
         .items_center()
-        .gap(style.em(12.))
-        .child(title.child(face.child(portrait(person, size, style))))
-        .child(entry.show(style))
-        .child(notes([(caps && is_secret).then(|| words::CAPS_LOCK.into()), greeter.note.clone()], style))
+        .gap(style.em(8.))
+        .h(high)
+        .rounded(high / 2.)
+        .children(first)
+        .child(label)
+        .children(last)
+        .children(ring)
+}
+
+/// Room for as many whole rows as there can be, in the middle of what is below the time.
+fn room(size: Size<Pixels>, clock: Option<Pixels>, count: usize, style: &Style) -> Room {
+    let row = (style.em(19.) * 2. + px(12.)).ceil().max(px(72.));
+    let footer = FOOTER + style.em(38.);
+    let above = clock.map_or(px(0.), |clock| clock + style.em(180.)) + EDGE;
+    let below = size.height - EDGE;
+    let fits = ((below - above - footer + GAP) / (row + GAP)).floor().max(1.) as usize;
+    let rows = count.min(fits).min(ROWS);
+    let all = row * rows as f32 + GAP * rows.saturating_sub(1) as f32 + footer;
+    let top = (size.height * MIDDLE - all / 2.).min(below - all).max(above);
+    Room { top, row, rows, wide: style.em(370.).min(size.width - px(32.)) }
+}
+
+impl Screen {
+    fn room(&self, window: &Window, cx: &App) -> Room {
+        let style = Look::of(cx).overview.on(window);
+        let (clock, _) = places(window.viewport_size().height, face(window), &style);
+        room(window.viewport_size(), clock, self.greeter.read(cx).people.len(), &style)
+    }
+
+    fn person(&self, at: usize, list: &List, room: &Room, style: &Style, cx: &mut Context<Self>) -> Stateful<Div> {
+        let people = &self.greeter.read(cx).people;
+        let person = &people[at];
+        let is_at = at == list.at;
+        let twins = people.iter().filter(|other| other.name == person.name).count() > 1;
+        let arrow = is_at.then(|| onward(style));
+        let name = style.text(div(), Type::Title).line_clamp(if twins { 1 } else { 2 }).child(person.name.clone());
+        let login = twins.then(|| style.text(div(), Type::Caption).truncate().child(person.login.clone()));
+        let names = div().flex_1().min_w_0().flex().flex_col().child(name).children(login);
+        let row = style
+            .row()
+            .id(("person", at))
+            .role(Name::ListBoxOption)
+            .aria_label(if twins { format!("{}, {}", person.name, person.login) } else { person.name.clone() })
+            .aria_selected(is_at)
+            .relative()
+            .flex_none()
+            .w(room.wide)
+            .h(room.row)
+            .px(style.em(12.))
+            .gap(style.em(14.))
+            .rounded(ROW_RADIUS)
+            .cursor_default()
+            .child(portrait(Some(person), 48., style))
+            .child(if style.is_rtl() { names.text_right() } else { names })
+            .child(div().flex_none().size(style.em(16.)).children(arrow))
+            .on_click(cx.listener(move |screen, _, _, cx| {
+                screen.greeter.update(cx, |greeter, cx| greeter.choose(at, cx));
+            }));
+        if is_at {
+            row.bg(black().opacity(0.44)).child(style.shell.focus_ring(false, ROW_RADIUS))
+        } else {
+            row.hover(|row| row.bg(black().opacity(0.2))).active(|row| row.bg(black().opacity(0.5)))
+        }
+    }
+
+    fn people(&self, list: &List, style: &Style, window: &Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let count = self.greeter.read(cx).people.len();
+        let room = self.room(window, cx);
+        let mut list = list.clone();
+        list.first = list.first.min(count.saturating_sub(room.rows));
+        let shown = list.first..count.min(list.first + room.rows);
+        let rows: Vec<_> = shown.map(|at| self.person(at, &list, &room, style, cx)).collect();
+        let high = room.row * room.rows as f32 + GAP * room.rows.saturating_sub(1) as f32;
+        // How much there is, beside the rows.
+        let thumb = (count > room.rows).then(|| {
+            let track = high - px(8.);
+            let thumb = (track * (room.rows as f32 / count as f32)).max(px(24.));
+            let at = (track - thumb) * (list.first as f32 / (count - room.rows) as f32);
+            let bar = |color: Hsla| div().absolute().w(px(4.)).rounded(px(2.)).bg(color);
+            let track = bar(black().opacity(0.13)).top(px(4.)).h(track);
+            let place = track.child(bar(white().opacity(0.6)).top(at).h(thumb));
+            if style.is_rtl() { place.left(px(-9.)) } else { place.right(px(-9.)) }
+        });
+        let list = div()
+            .id("people")
+            .role(Name::ListBox)
+            .aria_label(words::USERS)
+            .relative()
+            .h(high)
+            .flex()
+            .flex_col()
+            .gap(GAP)
+            .children(rows)
+            .children(thumb)
+            .on_scroll(cx.listener(|screen, event: &ScrollEvent, window, cx| {
+                let room = screen.room(window, cx);
+                let lines = match event.delta {
+                    ScrollDelta::Lines(lines) => lines.y * 3.,
+                    ScrollDelta::Pixels(pixels) => pixels.y / (room.row + GAP),
+                };
+                screen.turned -= lines;
+                let whole = screen.turned.trunc();
+                screen.turned -= whole;
+                screen.greeter.update(cx, |greeter, cx| greeter.scroll(whole as isize, room.rows, cx));
+            }));
+        let other = pill("unlisted", words::NOT_LISTED.into(), [None, None], &self.switch, style, window);
+        let other = other.on_click(cx.listener(|screen, _, window, cx| {
+            window.focus(&screen.focus, cx);
+            screen.greeter.update(cx, Greeter::unlisted);
+        }));
+        div()
+            .absolute()
+            .top(room.top)
+            .left_0()
+            .w_full()
+            .flex()
+            .flex_col()
+            .items_center()
+            .gap(FOOTER)
+            .child(list)
+            .child(other)
+    }
+
+    /// The desktop that is opened, and the others when it is pressed.
+    fn desktop(&self, below: Pixels, style: &Style, window: &Window, cx: &mut Context<Self>) -> Option<Div> {
+        let (desktops, at) = self.greeter.read(cx).choice()?;
+        let label: SharedString = desktops[at].name.clone().into();
+        let icons = [None, Some(Glyph::symbolic(Icon::ChevronDown, "pan-down-symbolic"))];
+        let says = words::desktop(&label);
+        let pill = pill("desktop", label, icons, &self.desktop, style, window)
+            .aria_label(says)
+            .aria_expanded(self.menu.is_some())
+            .on_click(cx.listener(move |screen, _, window, cx| screen.choose_desktop(below, window, cx)));
+        let menu = self.menu.as_ref().map(|menu| {
+            let size = menu.read(cx).size();
+            let high = style.em(38.) + px(6.);
+            // Where there is more room.
+            let is_above = window.viewport_size().height - below - high < size.height + px(12.);
+            let place = div().absolute().left(relative(0.5)).ml(size.width / -2.).occlude();
+            let place = if is_above { place.bottom(high) } else { place.top(high) };
+            // A press beside it closes it, and one on it is not beside it.
+            let place = place.on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
+            deferred(place.on_key_down(|_, _, cx| cx.stop_propagation()).child(menu.clone()))
+        });
+        Some(div().relative().child(pill).children(menu))
+    }
+
+    /// Opens the choice of desktop, or closes it. `below` is where the button is.
+    fn choose_desktop(&mut self, below: Pixels, window: &mut Window, cx: &mut Context<Self>) {
+        if self.menu.take().is_some() {
+            return cx.notify();
+        }
+        let Some((desktops, at)) = self.greeter.read(cx).choice() else { return };
+        // The one that is opened comes first.
+        let order = std::iter::once(at).chain((0..desktops.len()).filter(|other| *other != at));
+        let rows = order.map(|desktop| {
+            let (greeter, focus, window) = (self.greeter.clone(), self.focus.clone(), window.window_handle());
+            Row::one_of(desktops[desktop].name.clone(), desktop == at, move |cx| {
+                greeter.update(cx, |greeter, cx| greeter.open_into(desktop, cx));
+                let focus = focus.clone();
+                cx.defer(move |cx| {
+                    window.update(cx, |_, window, cx| window.focus(&focus, cx)).ok();
+                });
+            })
+        });
+        let high = window.viewport_size().height;
+        let room = Box::new(move |style: &Style| {
+            let below = high - below - style.em(38.) - px(18.);
+            below.max(high - below - style.em(38.)).min(style.em(44.) * 5.5)
+        });
+        let sheet = Sheet::new(vec![rows.collect()], |look| &look.overview, room, window, cx);
+        let screen = cx.weak_entity();
+        let close: Close = Rc::new(move |window, cx| {
+            let closed = |screen: &mut Self, cx: &mut Context<Self>| {
+                screen.menu = None;
+                cx.notify();
+                screen.desktop.clone()
+            };
+            if let Ok(button) = screen.update(cx, closed) {
+                window.focus(&button, cx);
+            }
+        });
+        self.menu = Some(cx.new(|cx| Menu::new(sheet, words::DESKTOP.into(), None, close, true, window, cx)));
+        cx.notify();
+    }
+}
+impl Screen {
+    fn prompt(
+        &self,
+        below: Pixels,
+        style: &Style,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let greeter = self.greeter.read(cx);
+        let written = greeter.secret.text();
+        let names = greeter.who == Who::Unlisted;
+        let is_secret = !names && greeter.stage != Stage::Asks { echo: true };
+        let is_busy = matches!(greeter.stage, Stage::Looks | Stage::Opens);
+        let shown = match greeter.stage {
+            _ if !is_secret => written.to_owned(),
+            // What was sent stays there until it is known to be wrong.
+            Stage::Looks | Stage::Opens if written.is_empty() => dots(greeter.sent),
+            _ => dots(written.chars().count()),
+        };
+        let icon =
+            if names { (Icon::User, "avatar-default-symbolic") } else { (Icon::Lock, "system-lock-screen-symbolic") };
+        let entry = Entry { question: greeter.question.clone(), shown, is_secret, is_busy, icon };
+        let person = if let Who::Listed(person) = &greeter.who { Some(person) } else { None };
+        let title = div().relative().child(style.text(div(), Type::Title).child(greeter.title()));
+        // It hangs from the name, which stays where the lock has it.
+        let face_of = portrait(person, face(window), style);
+        let above = div().absolute().bottom(relative(1.)).left_0().w_full().pb(style.em(12.)).flex().justify_center();
+        let caps = (window.capslock().on && is_secret).then(|| words::CAPS_LOCK.into());
+        let notes = notes([caps, greeter.note.clone()], style).min_h(style.em(60.));
+        let several = greeter.people.len() > 1;
+        let back = |label| (label, Glyph::symbolic(Icon::ArrowLeft, "go-previous-symbolic"));
+        let other = |label| (label, Glyph::symbolic(Icon::User, "system-switch-user-symbolic"));
+        let switch = match &greeter.who {
+            _ if is_busy => None,
+            Who::Listed(_) => Some(other(if several { words::SWITCH_USER } else { words::OTHER_USER })),
+            Who::Unlisted if greeter.people.is_empty() => None,
+            Who::Unlisted | Who::Named(_) => Some(back(words::BACK)),
+            Who::Choosing(_) => None,
+        };
+        let is_back = !matches!(greeter.who, Who::Listed(_));
+        let submit = div()
+            .id("submit")
+            .role(Name::Button)
+            .aria_label(if names { words::GO_ON } else { words::LOGIN })
+            .track_focus(&self.submit)
+            .flex()
+            .flex_none()
+            .items_center()
+            .justify_center()
+            .w(style.em(37.).max(px(40.)))
+            .h_full()
+            .relative()
+            .cursor_default()
+            .child(onward(style))
+            .children(self.submit.is_focused(window).then(|| style.shell.focus_ring(false, style.em(37.) / 2.)))
+            .on_click(cx.listener(|screen, _, window, cx| {
+                window.focus(&screen.focus, cx);
+                screen.greeter.update(cx, Greeter::enter);
+            }));
+        // It goes to the end of the entry, which leaves room there.
+        let submit = if style.is_rtl() { submit.ml(px(-9.)) } else { submit.mr(px(-9.)) };
+        let switch = switch.map(|(label, icon)| {
+            let pill = pill("switch", label.into(), [Some(icon), None], &self.switch, style, window);
+            pill.on_click(cx.listener(move |screen, _, window, cx| {
+                window.focus(&screen.focus, cx);
+                let does = if is_back { Greeter::back } else { Greeter::switch };
+                screen.greeter.update(cx, does);
+            }))
+        });
+        let desktop = self.desktop(below + style.em(140.), style, window, cx);
+        let actions = style.row().justify_center().gap(px(12.)).children(switch).children(desktop);
+        div()
+            .flex()
+            .flex_col()
+            .items_center()
+            .gap(style.em(12.))
+            .child(title.child(above.child(face_of)))
+            .child(entry.show(style).child(submit))
+            .child(div().flex().flex_col().items_center().child(notes).child(actions))
+    }
+
+    fn key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let is_at = |button: &FocusHandle| button.is_focused(window);
+        let on_button = [&self.submit, &self.switch, &self.desktop].into_iter().any(is_at);
+        let prompts = self.greeter.read(cx).prompt;
+        match event.keystroke.key.as_str() {
+            "tab" if prompts && event.keystroke.modifiers.shift => return window.focus_prev(cx),
+            "tab" if prompts => return window.focus_next(cx),
+            // The button hears it as a press.
+            "enter" | "space" if on_button => return,
+            "down" if is_at(&self.desktop) => {
+                let style = Look::of(cx).overview.on(window);
+                let (_, below) = places(window.viewport_size().height, face(window), &style);
+                return self.choose_desktop(below + style.em(140.), window, cx);
+            }
+            _ => {}
+        }
+        if on_button {
+            window.focus(&self.focus, cx);
+        }
+        let (display, rows) = (self.display, self.room(window, cx).rows);
+        self.greeter.update(cx, |greeter, cx| greeter.key(event, display, rows, cx));
+    }
 }
 
 impl Render for Screen {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let style = Look::of(cx).overview.on(window);
         let display = self.display;
+        let (above, below) = places(window.viewport_size().height, face(window), &style);
+        let at = |top| div().absolute().top(top).left_0().w_full().flex().justify_center();
         let greeter = self.greeter.read(cx);
-        let room = window.viewport_size();
-        let small = room.height < px(860.) || room.width < px(520.);
         let owns = greeter.owner == Some(display);
-        let size = if small { 72. } else { 96. };
-        let (above, below) = places(room.height, size, &style);
-        let now = dwerg_services::clock::now();
-        let inside = match greeter.prompt {
-            true if owns => Some(prompt(greeter, &style, window.capslock().on, size).into_any_element()),
+        let list = if let Who::Choosing(list) = &greeter.who { Some(list.clone()) } else { None };
+        let inside = match (greeter.prompt, list) {
+            (true, Some(list)) if owns => Some(self.people(&list, &style, window, cx).into_any_element()),
+            (true, None) if owns => Some(at(below).child(self.prompt(below, &style, window, cx)).into_any_element()),
             // The last frame is the time alone, which the session begins with.
-            false if owns && greeter.over.is_none() => Some(hint(&style).into_any_element()),
+            (false, _) if owns && greeter.over.is_none() => Some(at(below).child(hint(&style)).into_any_element()),
             _ => None,
         };
+        let greeter = self.greeter.read(cx);
         let layout = style.text(div(), Type::Title).absolute().top(style.em(7.)).right(style.em(16.));
-        let at = |top| div().absolute().top(top).left_0().w_full().flex().justify_center();
+        let now = dwerg_services::clock::now();
         div()
             .id("login")
             .role(Name::Group)
             .aria_label(words::LOGIN)
             .track_focus(&self.focus)
-            .on_key_down(cx.listener(move |screen, event: &KeyDownEvent, _, cx| {
-                screen.greeter.update(cx, |greeter, cx| greeter.key(event, display, cx));
-            }))
+            .on_key_down(cx.listener(|screen, event, window, cx| screen.key(event, window, cx)))
             .on_modifiers_changed(cx.listener(|_, _, _, cx| cx.notify()))
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |screen, _, _, cx| {
+                    if screen.menu.take().is_some() {
+                        cx.notify();
+                    }
                     screen.greeter.update(cx, |greeter, cx| greeter.touched(display, cx));
                 }),
             )
@@ -137,6 +479,28 @@ impl Render for Screen {
             .text_color(white())
             .when(greeter.over.is_none(), |all| all.child(layout.child(greeter.layout.clone())))
             .children(above.map(|above| at(above).child(clock(&greeter.format, &now, &style))))
-            .children(inside.map(|inside| at(below).child(inside)))
+            .children(inside)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use dwerg_ui::gpui::size;
+
+    use super::*;
+
+    #[test]
+    fn the_list_is_in_the_middle_and_shows_whole_rows() {
+        let style = Style::new(&dwerg_ui::style::StyleOptions::default());
+        let of = |high: f32, count| {
+            let room = room(size(px(1920.), px(high)), Some(px(high * 0.14)), count, &style);
+            (f32::from(room.top), room.rows)
+        };
+        assert_eq!(of(1200., 2), (573., 2));
+        assert_eq!(of(1200., 5), (459., 5));
+        assert_eq!(of(1200., 12), (421., 6));
+        let (top, rows) = of(800., 12);
+        assert!(rows == 5 && top >= 800. * 0.14 + 180. + 24., "{top} {rows}");
+        assert_eq!(of(300., 12).1, 1);
     }
 }

@@ -165,8 +165,8 @@ pub struct Menu {
     of: fn(&Look) -> &Style,
     style: Style,
     size: Size<Pixels>,
-    /// What is round it in its window, for a shadow of its own.
-    margin: Pixels,
+    /// What is round it in a window of its own, for a shadow. None in the window of something else.
+    margin: Option<Pixels>,
     close: Close,
     focus: Vec<FocusHandle>,
     /// The menu's own, while no row has it.
@@ -205,7 +205,7 @@ pub fn open(
         WindowOptions { focus: true, ..surface::window(kind, surface::viewport(with_margin(sheet.size, SHADOW))) };
     cx.open_window(options, |window, cx| {
         let close: Close = Rc::new(|window, _| window.remove_window());
-        cx.new(|cx| Menu::new(sheet, name, SHADOW, close, by_key, window, cx))
+        cx.new(|cx| Menu::new(sheet, name, Some(SHADOW), close, by_key, window, cx))
     })
 }
 
@@ -256,12 +256,12 @@ fn around(style: &Style) -> Pixels {
 }
 
 impl Menu {
-    /// With this much free round it in the window. When it is opened as if by a key its first row is the one in use, else
-    /// none is. The menu of a window always is, as that of GNOME.
+    /// With this much free round it in its window, or in the window of something else. When it is opened as if by a key its
+    /// first row is the one in use, else none is. The menu of a window always is, as that of GNOME.
     pub fn new(
         sheet: Sheet,
         name: SharedString,
-        margin: Pixels,
+        margin: Option<Pixels>,
         close: Close,
         by_key: bool,
         window: &mut Window,
@@ -314,12 +314,18 @@ impl Menu {
         self.resize(before, window, cx);
     }
 
+    pub fn size(&self) -> Size<Pixels> {
+        self.size
+    }
+
     fn resize(&mut self, before: Size<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
         self.jumps = true;
-        // An anchored menu uses an XDG positioner instead of a shell role.
-        let room = |size| surface::viewport(with_margin(size, self.margin));
-        if room(before) != room(self.size) {
-            window.resize(room(self.size));
+        if let Some(margin) = self.margin {
+            // An anchored menu uses an XDG positioner instead of a shell role.
+            let room = |size| surface::viewport(with_margin(size, margin));
+            if room(before) != room(self.size) {
+                window.resize(room(self.size));
+            }
         }
         self.reveal();
         cx.notify();
@@ -503,7 +509,9 @@ impl Menu {
 
 impl Render for Menu {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        window.set_input_region(Some(&[Bounds { origin: point(self.margin, self.margin), size: self.size }]));
+        if let Some(margin) = self.margin {
+            window.set_input_region(Some(&[Bounds { origin: point(margin, margin), size: self.size }]));
+        }
         let style = &self.style;
         let row = |(line, row): (usize, &Option<Row>)| match row {
             Some(row) => self.row(line, row, window, cx).into_any_element(),
@@ -533,7 +541,7 @@ impl Render for Menu {
             .aria_label(self.name.clone())
             .track_focus(&self.all)
             .on_key_down(cx.listener(|menu, event, window, cx| menu.key(event, window, cx)))
-            .p(self.margin)
+            .p(self.margin.unwrap_or_default())
             .child(menu.child(scrolled).children(self.shade(true)).children(self.shade(false)))
     }
 }
