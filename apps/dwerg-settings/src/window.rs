@@ -4,17 +4,19 @@ use std::{collections::BTreeSet, rc::Rc, time::Duration};
 
 use dwerg_settings::{Font, Level, Page, Record, Waits, records, search};
 use nd::prelude::*;
-use toml::Value;
+use toml::{Table, Value};
 
 use crate::{
     Family, Installed, Model, PAGES, appearance,
     control::{Now, open, said},
     displays::{self, Displays},
     fingers::{self, AddFinger, Shares},
+    keyboard::{self, LAYOUTS, MoveLayout, OPTIONS, RemoveLayout},
     pages::{homes, page, place},
     prefs,
-    row::{Said, dot, row, set, trouble},
+    row::{Said, dot, has_page, row, set, trouble},
     shortcuts::{self, COMMANDS, Draft, EditCommand, TakeAway},
+    windows::{self, BUTTONS, EditRule, LAYOUT, MoveRule, RULES, RemoveRule, RuleDraft, UseDefaultLayout},
     words,
 };
 
@@ -73,6 +75,8 @@ pub enum Shown {
     Shortcuts,
     /// One of the user's own shortcuts, by its number.
     Command(usize),
+    /// One of the rules for windows, by its number.
+    Rule(usize),
 }
 
 impl Shown {
@@ -84,6 +88,8 @@ impl Shown {
             Self::Shortcuts => "Keyboard Shortcuts".into(),
             Self::Command(at) if *at < model.bindings().commands.len() => "Your Own Shortcut".into(),
             Self::Command(_) => "New Shortcut".into(),
+            Self::Rule(at) if *at < model.entries(RULES).len() => "Window Rule".into(),
+            Self::Rule(_) => "New Rule".into(),
             Self::Choice(key) => record(key).map_or("Settings", |record| record.about.label).into(),
         }
     }
@@ -95,7 +101,7 @@ impl Shown {
             Self::Shortcuts => is_shortcut(record),
             Self::App(_) => record.key.contains('*'),
             Self::Choice(key) => record.key == *key,
-            Self::Finger | Self::Command(_) => false,
+            Self::Finger | Self::Command(_) | Self::Rule(_) => false,
         }
     }
 
@@ -110,6 +116,7 @@ impl Shown {
             Self::Finger => page(Page::Fingerprint),
             Self::Shortcuts => page(Page::Keyboard),
             Self::Command(_) => Some(Self::Shortcuts),
+            Self::Rule(_) => page(Page::Windows),
         }
     }
 
@@ -120,6 +127,10 @@ impl Shown {
             shown => shown.above()?.page(),
         }
     }
+}
+
+fn nothing_found(wanted: &str) -> AnyElement {
+    status_page(format!("No Results for “{wanted}”")).icon(Icon::Search).into_any_element()
 }
 
 /// How the keys of all shortcuts begin.
@@ -161,10 +172,15 @@ pub struct View {
     /// The font that is looked at, before it is chosen.
     font: Option<Font>,
     families: Entity<TextFieldState>,
+    /// What is searched for among the layouts, or among the options.
+    names: Entity<TextFieldState>,
+    /// The layout that is to be added.
+    layout: Option<String>,
     /// What is searched for among the shortcuts.
     keys: Entity<TextFieldState>,
     /// What is typed of a shortcut.
     draft: Draft,
+    rule: RuleDraft,
     displays: Entity<Displays>,
     shares: Entity<Shares>,
     /// A page or a setting that is to be shown.
@@ -183,8 +199,16 @@ impl View {
         let searched = cx.new(|cx| TextFieldState::new(window, cx).placeholder("Search Settings"));
         let seen = |this: &mut Self, model: Entity<Model>, cx: &mut Context<Self>| {
             // Somebody else may have changed the list of which one entry is open.
-            if let Shown::Command(at) = this.shown {
-                this.shown = this.draft.place(at, model.read(cx)).map_or(Shown::Shortcuts, Shown::Command);
+            let place = |key: &str, was: &Option<Value>, at: usize| model.read(cx).place(key, was.as_ref(), at);
+            match this.shown {
+                Shown::Command(at) => {
+                    this.shown = place(COMMANDS, &this.draft.was, at).map_or(Shown::Shortcuts, Shown::Command);
+                }
+                Shown::Rule(at) => {
+                    let page = Shown::Page(Page::Windows.id());
+                    this.shown = place(RULES, &this.rule.was, at).map_or(page, Shown::Rule);
+                }
+                _ => {}
             }
             cx.notify();
         };
@@ -201,9 +225,13 @@ impl View {
             cx.observe(&field, |_, _, cx| cx.notify()).detach();
             field
         };
-        let (families, keys) = (field("Search Fonts"), field("Search Shortcuts"));
+        let (families, keys, names) = (field("Search Fonts"), field("Search Shortcuts"), field("Search"));
         let (name, command) = (field("Terminal"), field("foot --maximized"));
         let draft = Draft { name, command, shortcut: field("Super+Shift+A"), was: None };
+        let rule =
+            RuleDraft { app: field("org.gnome.Nautilus"), title: field("Any Title"), does: Table::new(), was: None };
+        // One that is chosen may be in the list no longer.
+        cx.observe(&names, |this, _, _| this.layout = None).detach();
         let displays = cx.new(|cx| Displays::new(model.clone(), cx));
         cx.observe(&displays, |_, _, cx| cx.notify()).detach();
         let shares = cx.new(|_| Shares::new());
@@ -230,8 +258,11 @@ impl View {
             reads: 0,
             font: None,
             families,
+            names,
+            layout: None,
             keys,
             draft,
+            rule,
             displays,
             shares,
             wanted: None,
@@ -309,6 +340,7 @@ impl View {
         self.part = Part::Page;
         self.left.clear();
         self.font = None;
+        self.layout = None;
         self.asked = None;
         self.marked.0 = None;
         self.clear(window, cx);
@@ -316,14 +348,14 @@ impl View {
 
     /// Opens the page on which a setting is chosen.
     fn choose(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) {
-        let has_page = |record: &&Record| appearance::has_page(record) || shortcuts::has_page(record);
-        let Some(record) = record(key).filter(has_page) else { return };
+        let Some(record) = record(key).filter(|record| has_page(record)) else { return };
         let left = self.searched.read(cx).text().to_string();
         self.show(Shown::Choice(&record.key), window, cx);
         self.left = left;
         self.families.update(cx, |families, cx| families.set_text("", window, cx));
         self.draft.shortcut.update(cx, |typed, cx| typed.set_text("", window, cx));
-        if !appearance::is_wallpaper(key) && !is_shortcut(record) {
+        self.names.update(cx, |names, cx| names.set_text("", window, cx));
+        if appearance::has_page(record) && !appearance::is_wallpaper(key) {
             // Something may have been installed since the last time. What was there is shown until this is read.
             self.reads += 1;
             let read = self.reads;
@@ -460,6 +492,7 @@ impl View {
             Shown::Choice(key) => return self.choice(key, is_narrow, cx),
             Shown::Finger => return self.finger(cx),
             Shown::Command(at) => return self.command(*at, is_narrow, cx),
+            Shown::Rule(at) => return self.rule(*at, is_narrow, cx),
             Shown::Shortcuts => {
                 groups.push(prefs::group(None).above(self.keys_field(cx)));
                 groups.extend(self.shortcuts(is_narrow, cx));
@@ -491,13 +524,27 @@ impl View {
                     let is_here = |record: &&Record| is_asked(record) || words::is_shown(record, self.model.read(cx));
                     let here = records.into_iter().filter(is_here);
                     let here = here.filter(|record| !has_displays || record.key != DISPLAYS);
-                    let (pictures, here): (Vec<_>, Vec<_>) = here.partition(|record| record.key == appearance::STYLE);
-                    let rows: Vec<_> =
-                        here.into_iter().map(|record| self.row(record, &record.key, is_narrow, cx)).collect();
+                    let has_pictures = |record: &&Record| [appearance::STYLE, LAYOUT].contains(&&*record.key);
+                    let (pictures, here): (Vec<_>, Vec<_>) = here.partition(has_pictures);
+                    if here.iter().any(|record| record.key == RULES) {
+                        let is_marked = self.marked() == Some(RULES);
+                        groups.push(windows::rules(is_marked, self.is_locked(cx), &self.model, cx));
+                        continue;
+                    }
+                    let mut rows = Vec::new();
+                    if pictures.iter().any(|record| record.key == LAYOUT) {
+                        rows.extend(windows::layouts_of_displays(self.is_locked(cx), &self.model, cx));
+                    }
+                    for record in here {
+                        rows.push(self.row(record, &record.key, is_narrow, cx));
+                        if record.key == BUTTONS {
+                            rows.extend(windows::own_buttons(self.is_locked(cx), &self.model, cx));
+                        }
+                    }
                     let mut group = prefs::group((!title.is_empty()).then(|| title.into())).rows(rows);
                     for record in pictures {
-                        let pictures =
-                            self.with(record, cx, |now, set| appearance::styles(now, is_narrow, set, &self.model, cx));
+                        let draw = if record.key == LAYOUT { windows::layouts } else { appearance::styles };
+                        let pictures = self.with(record, cx, |now, set| draw(now, is_narrow, set, &self.model, cx));
                         let trouble = trouble(&record.key, &self.model, cx);
                         let mark = (self.marked() == Some(&*record.key)).then(|| prefs::mark(cx).inset(px(-8.)));
                         let pictures = v_flex()
@@ -619,8 +666,7 @@ impl View {
             }
         }
         if groups.is_empty() {
-            let none = status_page(format!("No Results for “{wanted}”")).icon(Icon::Search);
-            groups.push(prefs::group(None).above(none.into_any_element()));
+            groups.push(prefs::group(None).above(nothing_found(&wanted)));
         }
         groups
     }
@@ -630,6 +676,24 @@ impl View {
         let this = cx.weak_entity();
         let leave = move |window: &mut Window, cx: &mut App| _ = this.update(cx, |this, cx| this.back(window, cx));
         let parts = self.draft.page(at, is_narrow, self.is_locked(cx), leave, &self.model, cx);
+        prefs::page(format!("{:?}", self.shown), is_narrow, parts)
+    }
+
+    /// One of the rules for windows.
+    fn rule(&self, at: usize, is_narrow: bool, cx: &mut Context<Self>) -> AnyElement {
+        let this = cx.weak_entity();
+        let leave = move |window: &mut Window, cx: &mut App| _ = this.update(cx, |this, cx| this.back(window, cx));
+        let this = cx.weak_entity();
+        let put: windows::PutPart = Rc::new(move |name, value, cx| {
+            let _ = this.update(cx, |this, cx| {
+                match value {
+                    Some(value) => drop(this.rule.does.insert(name.into(), value)),
+                    None => drop(this.rule.does.remove(name)),
+                }
+                cx.notify();
+            });
+        });
+        let parts = self.rule.page(at, is_narrow, &put, leave, &self.model, cx);
         prefs::page(format!("{:?}", self.shown), is_narrow, parts)
     }
 
@@ -647,6 +711,22 @@ impl View {
         let id = format!("{:?}", self.shown);
         if appearance::is_font(key) {
             return self.font_choice(record, &installed, id, is_narrow, cx);
+        }
+        if key == LAYOUTS {
+            return self.layouts(record, id, is_narrow, cx);
+        }
+        if key == OPTIONS {
+            let wanted = self.names.read(cx).text().trim().to_owned();
+            let mut parts: Vec<_> = trouble(key, &self.model, cx).into_iter().collect();
+            let field = div().flex_1().min_w_0().child(self.names_field("Search Options", cx));
+            let dot = dot(record, self.model.read(cx), cx);
+            parts.push(h_flex().w_full().items_center().gap(px(8.)).child(field).children(dot).into_any_element());
+            let groups = keyboard::options(&wanted, self.is_locked(cx), &self.model, cx);
+            if groups.is_empty() {
+                parts.push(nothing_found(&wanted));
+            }
+            parts.extend(groups.into_iter().map(|group| group.build(cx)));
+            return prefs::page(id, is_narrow, parts);
         }
         if is_shortcut(record) {
             let parts = shortcuts::page(record, &self.draft.shortcut, self.is_locked(cx), &self.model, cx);
@@ -728,6 +808,32 @@ impl View {
         prefs::still_page(id, is_narrow, parts)
     }
 
+    fn names_field(&self, label: &'static str, cx: &App) -> AnyElement {
+        let length = self.names.read(cx).text().chars().count();
+        search_field("search-names", &self.names).label(label).select_on_focus(0..length).into_any_element()
+    }
+
+    /// The layouts in use, and a list to add another from.
+    fn layouts(&self, record: &'static Record, id: String, is_narrow: bool, cx: &mut Context<Self>) -> AnyElement {
+        let wanted = self.names.read(cx).text().trim().to_owned();
+        let (mut parts, others) = keyboard::layouts(record, &wanted, self.is_locked(cx), &self.model, cx);
+        let Some(others) = others else { return prefs::page(id, is_narrow, parts) };
+        parts.push(self.names_field("Search Layouts", cx));
+        if others.is_empty() {
+            parts.push(nothing_found(&wanted));
+            return prefs::page(id, is_narrow, parts);
+        }
+        let nodes = others.into_iter().map(|(name, label)| source_node(name, label));
+        let list = source_list("layouts").nodes(nodes).selected_opt(self.layout.clone().map(Into::into)).on_select(
+            cx.listener(|this, to: &SourceSelected, _, cx| {
+                this.layout = Some(to.id.to_string());
+                cx.notify();
+            }),
+        );
+        parts.push(div().flex_1().min_h_0().w_full().child(list).into_any_element());
+        prefs::still_page(id, is_narrow, parts)
+    }
+
     /// Sets the font that is looked at, and goes back.
     fn take_font(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let (Shown::Choice(key), Some(font)) = (&self.shown, self.font.take()) {
@@ -789,8 +895,11 @@ impl View {
 
     /// What a reset changes of the displays.
     fn changed_displays(&self, cx: &App) -> Vec<String> {
-        let is_here = self.shown == Shown::Page(place(Page::Displays).id);
-        if is_here { self.displays.read(cx).lines(cx) } else { Vec::new() }
+        match self.shown {
+            Shown::Page(id) if id == Page::Displays.id() => self.displays.read(cx).lines(cx),
+            Shown::Page(id) if id == Page::Windows.id() => windows::lines(self.model.read(cx)),
+            _ => Vec::new(),
+        }
     }
 
     /// Says what a reset changes, and does it after a yes.
@@ -805,11 +914,17 @@ impl View {
         };
         let displays = self.changed_displays(cx);
         let lines: Vec<_> = changed.iter().map(line).chain(displays.iter().cloned()).collect();
-        let displays = (!displays.is_empty()).then(|| self.displays.clone());
+        let has_layouts = self.shown == Shown::Page(Page::Windows.id());
+        let displays = (!displays.is_empty() && !has_layouts).then(|| self.displays.clone());
         let title = format!("Reset {}?", self.shown.title(self.model.read(cx)));
         window.confirm(cx, title, Some(lines.join("\n").into()), "Reset", move |yes, cx| {
             if yes {
-                model.update(cx, |model, cx| changed.iter().for_each(|(_, key)| model.set(key, None, cx)));
+                model.update(cx, |model, cx| {
+                    changed.iter().for_each(|(_, key)| model.set(key, None, cx));
+                    if has_layouts {
+                        windows::reset(model, cx);
+                    }
+                });
                 if let Some(displays) = displays {
                     displays.update(cx, |displays, cx| displays.reset(cx));
                 }
@@ -859,6 +974,13 @@ impl View {
             });
             return vec![prefs::row(format!("{COMMANDS}-row"), label).control(open).build(cx)];
         }
+        if record.key == RULES {
+            let this = cx.weak_entity();
+            let open = button(record.key.clone(), "Open Window Rules").on_click(move |_: &ClickEvent, _, cx| {
+                let _ = this.update(cx, |this, cx| this.open(RULES, cx));
+            });
+            return vec![prefs::row(format!("{RULES}-row"), label).control(open).build(cx)];
+        }
         if !record.key.contains('*') {
             return vec![row(
                 Said { label, is_found: true, is_narrow, ..Said::default() },
@@ -906,12 +1028,34 @@ impl View {
                 .on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.take_font(window, cx)));
             return vec![select];
         }
+        if self.shown == Shown::Choice(LAYOUTS) {
+            let add = button("add-layout", "Add")
+                .variant(ButtonVariant::Accent)
+                .disabled(self.layout.is_none() || self.is_locked(cx))
+                .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                    if let Some(name) = this.layout.take() {
+                        this.model.update(cx, |model, cx| keyboard::add(name, model, cx));
+                        this.names.update(cx, |names, cx| names.set_text("", window, cx));
+                    }
+                }));
+            return vec![add];
+        }
         if let Shown::Command(at) = self.shown {
             let keep = button("keep-command", if self.draft.was.is_none() { "Add" } else { "Save" })
                 .variant(ButtonVariant::Accent)
                 .disabled(self.is_locked(cx) || !self.draft.is_right(cx))
                 .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                     this.draft.keep(at, &this.model, cx);
+                    this.back(window, cx);
+                }));
+            return vec![keep];
+        }
+        if let Shown::Rule(at) = self.shown {
+            let keep = button("keep-rule", if self.rule.was.is_none() { "Add" } else { "Save" })
+                .variant(ButtonVariant::Accent)
+                .disabled(self.is_locked(cx) || !self.rule.is_right(cx))
+                .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                    this.rule.keep(at, &this.model, cx);
                     this.back(window, cx);
                 }));
             return vec![keep];
@@ -1021,10 +1165,30 @@ impl Render for View {
                 this.displays.update(cx, |displays, cx| displays.use_default(name, cx));
             }))
             .on_action(cx.listener(|this, Choose(key): &Choose, window, cx| this.choose(key, window, cx)))
+            .on_action(cx.listener(|this, to: &MoveLayout, _, cx| {
+                this.model.update(cx, |model, cx| keyboard::move_layout(to, model, cx));
+            }))
+            .on_action(cx.listener(|this, one: &RemoveLayout, _, cx| {
+                this.model.update(cx, |model, cx| keyboard::remove_layout(one, model, cx));
+            }))
             .on_action(cx.listener(|this, EditCommand(at): &EditCommand, window, cx| {
                 this.show(Shown::Command(*at), window, cx);
                 let model = this.model.clone();
                 this.draft.fill(*at, &model, window, cx);
+            }))
+            .on_action(cx.listener(|this, EditRule(at): &EditRule, window, cx| {
+                this.show(Shown::Rule(*at), window, cx);
+                let model = this.model.clone();
+                this.rule.fill(*at, &model, window, cx);
+            }))
+            .on_action(cx.listener(|this, to: &MoveRule, _, cx| {
+                this.model.update(cx, |model, cx| windows::move_rule(to, model, cx));
+            }))
+            .on_action(cx.listener(|this, RemoveRule(at): &RemoveRule, _, cx| {
+                this.model.update(cx, |model, cx| windows::remove_rule(*at, model, cx));
+            }))
+            .on_action(cx.listener(|this, UseDefaultLayout(at): &UseDefaultLayout, _, cx| {
+                this.model.update(cx, |model, cx| model.arrange(vec![(*at, vec![("layout", None)])], false, cx));
             }))
             .on_action(cx.listener(|this, TakeAway(shortcut): &TakeAway, _, cx| {
                 if let Shown::Choice(key) = this.shown {
@@ -1040,7 +1204,7 @@ impl Render for View {
                 if this.leave(window, cx) {
                     return;
                 }
-                if matches!(this.shown, Shown::Choice(_) | Shown::Finger | Shown::Command(_)) {
+                if matches!(this.shown, Shown::Choice(_) | Shown::Finger | Shown::Command(_) | Shown::Rule(_)) {
                     this.back(window, cx);
                 } else {
                     cx.propagate();

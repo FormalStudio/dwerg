@@ -3,6 +3,7 @@
 
 mod devices;
 mod gnome;
+mod localed;
 mod table;
 
 use std::{collections::BTreeMap, fmt, iter, str::FromStr};
@@ -20,6 +21,7 @@ use crate::record::{
 
 pub use devices::*;
 pub(crate) use gnome::{command, layouts};
+pub use localed::SystemKeyboard;
 
 /// Something that a key, a gesture or a click can have the desktop do.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]

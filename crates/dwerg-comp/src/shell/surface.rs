@@ -232,6 +232,7 @@ fn attaches(role: Role, attach: Attach) -> bool {
     match attach {
         Attach::Surface => role != Role::Labels,
         Attach::NotchLeft | Attach::NotchRight | Attach::NotchBottom => role == Role::BarItem,
+        Attach::Bar => role == Role::Panel,
         _ => role == Role::Labels,
     }
 }
