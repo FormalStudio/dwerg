@@ -1,10 +1,11 @@
-//! What a display shows of the lock. GNOME's has the same things at the same places, without the motion between them.
+//! What a display shows of the lock: the time, and under it a hint or the prompt. Behind it is the wallpaper, which is the
+//! compositor's.
 
 use dwerg_ui::{
     gpui::{
-        App, AppContext, Context, Entity, FocusHandle, FontWeight, InteractiveElement, IntoElement, KeyDownEvent,
-        MouseButton, ParentElement, Render, Role as Name, StatefulInteractiveElement, Styled, Window, black, div,
-        prelude::FluentBuilder, px, white,
+        App, AppContext, Context, Entity, FocusHandle, FontFeatures, FontWeight, InteractiveElement, IntoElement,
+        KeyDownEvent, MouseButton, ParentElement, Render, Role as Name, StatefulInteractiveElement, Styled, Window,
+        div, prelude::FluentBuilder, px, relative, white,
     },
     style::{Style, Type},
 };
@@ -13,6 +14,10 @@ use nd_icons::Icon;
 
 use super::{Lock, Stage};
 use crate::{look::Look, words};
+
+/// How far down the time and what is under it begin, as shares of the display.
+const CLOCK: f32 = 0.14;
+const BELOW: f32 = 0.52;
 
 /// The lock on one display.
 pub struct Screen {
@@ -30,7 +35,7 @@ impl Screen {
         })
     }
 
-    fn clock(lock: &Lock, style: &Style) -> impl IntoElement {
+    fn clock(lock: &Lock, style: &Style) -> impl IntoElement + use<> {
         let now = dwerg_services::clock::now();
         let line = |size: f32, high: f32| {
             div().font_family(style.font()).text_size(style.em(size)).line_height(style.em(high))
@@ -39,21 +44,33 @@ impl Screen {
             .flex()
             .flex_col()
             .items_center()
-            .child(line(96., 118.).font_weight(FontWeight::EXTRA_BOLD).child(lock.format.text(&now)))
+            .child(
+                line(96., 118.)
+                    .font_weight(FontWeight::BOLD)
+                    .font_features(FontFeatures(vec![("tnum".to_owned(), 1)].into()))
+                    .child(lock.format.text(&now)),
+            )
             .child(line(26.66, 33.).mt(style.em(29.)).child(lock.format.day(&now)))
-            .child(line(14.66, 31.).mt(style.em(58.)).font_weight(FontWeight::BOLD).child(words::LOCK_HINT))
+    }
+
+    fn hint(style: &Style) -> impl IntoElement + use<> {
+        let line = div().font_family(style.font()).text_size(style.em(14.66)).line_height(style.em(31.));
+        line.font_weight(FontWeight::BOLD).child(words::LOCK_HINT)
     }
 
     fn prompt(lock: &Lock, style: &Style, caps: bool) -> impl IntoElement {
         let ink = style.shell.text;
         let faint = ink.opacity(0.7);
         let written = lock.secret.text();
+        let dots = |count| "\u{25cf}".repeat(count);
         // Not the letters, and how many there are only as well as anybody can see that writes them.
         let shown = match lock.stage {
             Stage::Asks { echo: true } => written.to_owned(),
-            _ => "\u{25cf}".repeat(written.chars().count()),
+            // What was sent stays there until it is known to be wrong.
+            Stage::Looks if written.is_empty() => dots(lock.sent),
+            _ => dots(written.chars().count()),
         };
-        let empty = written.is_empty();
+        let empty = shown.is_empty();
         let line = style.text(div(), Type::Body).flex().flex_1().min_w_0().overflow_hidden().whitespace_nowrap();
         // The end is what somebody who writes looks at.
         let line = if empty { line.text_color(faint).child(lock.question.clone()) } else { line.justify_end() };
@@ -107,8 +124,10 @@ impl Render for Screen {
         let inside = if lock.prompt {
             Self::prompt(lock, &style, window.capslock().on).into_any_element()
         } else {
-            Self::clock(lock, &style).into_any_element()
+            Self::hint(&style).into_any_element()
         };
+        let at = |top| div().absolute().top(relative(top)).left_0().w_full().flex().justify_center();
+        let clock = Self::clock(lock, &style);
         let pressed = |screen: &mut Self, cx: &mut Context<Self>| screen.lock.update(cx, Lock::touched);
         div()
             .id("lock")
@@ -122,12 +141,9 @@ impl Render for Screen {
             .on_mouse_down(MouseButton::Left, cx.listener(move |screen, _, _, cx| pressed(screen, cx)))
             .size_full()
             .relative()
-            .flex()
-            .items_center()
-            .justify_center()
-            .bg(black())
             .text_color(white())
             .child(layout.child(lock.layout.clone()))
-            .child(inside)
+            .child(at(CLOCK).child(clock))
+            .child(at(BELOW).child(inside))
     }
 }

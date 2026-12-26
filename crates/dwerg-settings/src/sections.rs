@@ -131,6 +131,10 @@ table! {
         pub together: bool = true => Windows / Shown: "Resize Neighbours Together" {
             words: "tiling group snap border pair",
         },
+        /// Whether the other windows are offered for the space beside one that was just tiled.
+        pub offer: bool = true => Windows / Shown: "Offer Windows for the Space Left" {
+            words: "tiling popup assistant suggest half",
+        },
         /// Between two windows side by side.
         pub gap: f64 = 0. => Windows / Shown: "Gap" {
             range: Some((0., 64.)), unit: "px", words: "tiling space between windows",
@@ -199,8 +203,13 @@ table! {
             words: "top panel items centre", plugin: Plugin::Read,
         },
         /// Its items up to the edge where a line of text ends.
-        pub right: Vec<String> = list(&["plugins", "tray", "indicators", "input", "status"]) => Bar / Shown: "End" {
+        pub right: Vec<String> = list(&["now-playing", "plugins", "tray", "indicators", "input", "status"]) => Bar / Shown: "End" {
             words: "top panel items right", plugin: Plugin::Read,
+        },
+        /// How high it is, in logical pixels, and never too low for its text. As the notch it is as high as that on a
+        /// display that has one, and as GNOME's elsewhere.
+        pub height: Either<Notch, u32> = Either::This(Notch::Notch) => Bar / Advanced: "Height" {
+            range: Some((24., 48.)), unit: "px", words: "top panel size notch",
         },
         /// How full the battery is, as a number.
         pub battery_percentage: bool = false => Power / Shown: "Show Battery Percentage" { waits: Some(Waits::For("2M")),
@@ -296,6 +305,12 @@ table! {
 }
 
 choices! {
+    /// The part of a display that is not there.
+    pub enum Notch {
+        /// As high as that is, where there is one.
+        Notch = "notch": "Like the Notch",
+    }
+
     /// Light or dark.
     pub enum Scheme {
         /// Dark text on light.

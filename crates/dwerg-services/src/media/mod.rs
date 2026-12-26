@@ -1,8 +1,8 @@
 //! What plays: the players on the bus, which of them counts, and what it can be told.
 //!
 //! [`follow`] tells what happens on the bus, [`Players`] is what is known from it, and [`carry_out`] does what
-//! [`Players::press`] asks for. Behaviour, limits and times are those of the owner's extension
-//! (`docs/design/now-playing/spec.md`).
+//! [`Players::press`] asks for. Behaviour, limits and times are those of the Now Playing extension for
+//! GNOME (`docs/design/now-playing/spec.md`).
 
 pub mod cover;
 mod kopuz;
@@ -16,15 +16,18 @@ use zbus::{
 };
 
 pub use mpris::follow;
+pub use zbus::Connection as Bus;
+
+use crate::text::one_line;
 
 /// The part of a player's bus name that all have.
 const PREFIX: &str = "org.mpris.MediaPlayer2.";
 
-/// A web page can put anything of any length in a title.
 const LONGEST: usize = 512;
 
+/// What a player says of itself, as it is shown. A web page can put anything of any length in a title.
 fn label(text: &str) -> String {
-    text.chars().take(LONGEST).collect()
+    one_line(text).chars().take(LONGEST).collect()
 }
 
 /// What comes after the last track.
@@ -325,6 +328,7 @@ enum What {
     SetPosition(OwnedObjectPath, i64),
     Set(&'static str, Value<'static>),
     Raise,
+    SayPosition,
     Kopuz(kopuz::Order),
 }
 
@@ -339,6 +343,10 @@ pub async fn carry_out(bus: &Connection, Command { player, what }: Command) -> V
         What::Raise => mpris::call(bus, &player, mpris::ROOT, "Raise", &()).await,
         What::SetPosition(track, to) => {
             mpris::call(bus, &player, mpris::PLAYER, "SetPosition", &(ObjectPath::from(track), to)).await
+        }
+        What::SayPosition => {
+            let news = mpris::position(bus, &player).await.map(News::Position);
+            return news.map(|news| Event { player, news }).into_iter().collect();
         }
         What::Set(property, value) => mpris::set(bus, &player, property, value).await,
     };
@@ -399,6 +407,11 @@ impl Players {
         let current = self.current.clone()?;
         let player = self.all.iter_mut().find(|player| player.bus_name == current)?;
         Some(Command { what: player.press(press, now)?, player: current })
+    }
+
+    /// What asks the player on show where it is. It is known already, but a player can move without a word.
+    pub fn ask_position(&self) -> Option<Command> {
+        Some(Command { player: self.current.clone()?, what: What::SayPosition })
     }
 
     /// The one the user has chosen, else the last that began among those that play, else the one before, else the first.

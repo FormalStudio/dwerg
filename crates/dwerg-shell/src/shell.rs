@@ -1,5 +1,6 @@
 use std::{collections::HashMap, path::PathBuf, rc::Rc};
 
+use dwerg_services::asked::Asks;
 use dwerg_settings::Settings;
 use dwerg_ui::gpui::{App, AppContext, Context, DisplayId, Entity};
 
@@ -7,12 +8,14 @@ use crate::{
     apps::Apps,
     dash::{self, Dash, Typed},
     desktop_menu::DesktopMenu,
+    emoji::{self, Picker},
     hanging::Hanging,
     layouts::{self, Layouts, Saves},
     look::Look,
     model::{Action, Desktop, MenuOf, MenuOfDesktop, SaveLayout, Wanted},
+    now_playing,
     osd::{self, Key, On, Osd},
-    panel::{self, Items, Panel, Shown},
+    panel::{self, Panel, Shown},
     previews::{self, Previews},
     question::{self, Ask},
     search::{self, Leaves, Search},
@@ -36,7 +39,9 @@ pub struct Shell {
     desktop_menu: Entity<DesktopMenu>,
     question: Option<Entity<Ask>>,
     switcher: Option<Entity<Switcher>>,
+    emoji: Option<Entity<Picker>>,
     osds: HashMap<DisplayId, Entity<Osd>>,
+    _playing: Entity<now_playing::Views>,
     _hanging: Entity<Hanging>,
 }
 
@@ -51,6 +56,8 @@ impl Shell {
             .detach();
         let apps = Apps::start(&settings.dock, file, desktop.clone(), cx);
         let hanging = cx.new(|cx| Hanging::new(desktop.clone(), apps.clone(), cx));
+        let playing = shown.playing.clone();
+        let playing = cx.new(|cx| now_playing::Views::new(playing, desktop.clone(), apps.clone(), cx));
         let shell = cx.new(|cx| Self {
             settings,
             shown,
@@ -64,7 +71,9 @@ impl Shell {
             desktop_menu: cx.new(DesktopMenu::new),
             question: None,
             switcher: None,
+            emoji: None,
             osds: HashMap::new(),
+            _playing: playing,
             _hanging: hanging,
         });
         shell.update(cx, |shell, cx| shell.cover(cx));
@@ -84,7 +93,33 @@ impl Shell {
             asked.update(cx, |shell, cx| shell.open_desktop_menu(*of, cx));
         })
         .detach();
+        Self::hear_apps(&shell, cx);
         shell
+    }
+
+    /// Does what apps ask for on the bus.
+    fn hear_apps(shell: &Entity<Self>, cx: &mut App) {
+        let shell = shell.downgrade();
+        cx.spawn(async move |cx| {
+            let heard = async {
+                let mut asks = Asks::start().await?;
+                while let Some(token) = asks.next().await? {
+                    let open = |shell: &mut Self, cx: &mut Context<Self>| {
+                        if let Some(emoji) = &shell.emoji {
+                            emoji.update(cx, |emoji, cx| emoji.open_for_app(token, cx));
+                        }
+                    };
+                    if shell.update(cx, open).is_err() {
+                        break;
+                    }
+                }
+                anyhow::Ok(())
+            };
+            if let Err(error) = heard.await {
+                tracing::warn!("no app can open the emoji picker: {error}");
+            }
+        })
+        .detach();
     }
 
     fn open_desktop_menu(&self, MenuOfDesktop(of): MenuOfDesktop, cx: &mut App) {
@@ -116,7 +151,7 @@ impl Shell {
         }
         self.apps.update(cx, |apps, cx| apps.set_dock(&settings.dock, cx));
         if is_other || before.bar != settings.bar {
-            self.bars.values().for_each(|bar| bar.update(cx, |bar, cx| bar.set_items(Items::new(&settings.bar), cx)));
+            self.bars.values().for_each(|bar| bar.update(cx, |bar, cx| bar.set_bar(&settings.bar, cx)));
         }
         if let Some(dash) = self.dash.as_ref().filter(|_| is_other || before.dock.icon_size != settings.dock.icon_size)
         {
@@ -130,6 +165,9 @@ impl Shell {
             }
             if let Some(switcher) = &self.switcher {
                 switcher.update(cx, |switcher, cx| switcher.measure(cx));
+            }
+            if let Some(emoji) = &self.emoji {
+                emoji.update(cx, |emoji, cx| emoji.measure(cx));
             }
         }
     }
@@ -248,6 +286,13 @@ impl Shell {
             match switcher::open(self.shown.desktop.clone(), self.apps.clone(), cx) {
                 Ok(switcher) => self.switcher = Some(switcher),
                 Err(error) => tracing::error!("no switcher: {error:#}"),
+            }
+        }
+        if self.emoji.is_none() {
+            let kept = dwerg_settings::kept_file(|name| std::env::var_os(name));
+            match emoji::open(self.shown.desktop.clone(), kept.map(|kept| kept.with_file_name("emoji")), cx) {
+                Ok(emoji) => self.emoji = Some(emoji),
+                Err(error) => tracing::error!("no emoji picker: {error:#}"),
             }
         }
     }

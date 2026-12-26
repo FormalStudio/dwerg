@@ -3,7 +3,7 @@
 
 use std::time::Duration;
 
-use dwerg_layout::{Command, Rect, WindowId};
+use dwerg_layout::{Command, Rect, Spot, WindowId};
 use dwerg_protocol::server::{dwerg_desktop_v1::SwitcherMode, dwerg_surface_v1::Reason};
 use dwerg_scene::{Content, Node, NodeId};
 use dwerg_settings::{
@@ -12,23 +12,23 @@ use dwerg_settings::{
 };
 use smithay::reexports::wayland_server::{Resource, backend::ClientId};
 
-use super::held::Held;
+use super::{held::Held, offer::Room};
 use crate::{State, TimerId, accent::ACCENT};
 
 /// The surface of the shell that shows the windows.
 pub(super) const NAME: &str = "switcher";
 
 /// Codes of `linux/input-event-codes.h`.
-const ESCAPE: u32 = 1;
-const TAB: u32 = 15;
-const ENTER: u32 = 28;
+pub(super) const ESCAPE: u32 = 1;
+pub(super) const TAB: u32 = 15;
+pub(super) const ENTER: u32 = 28;
 const ABOVE_TAB: u32 = 41;
-const SPACE: u32 = 57;
+pub(super) const SPACE: u32 = 57;
 const F4: u32 = 62;
-const KEYPAD_ENTER: u32 = 96;
+pub(super) const KEYPAD_ENTER: u32 = 96;
 const UP: u32 = 103;
-const LEFT: u32 = 105;
-const RIGHT: u32 = 106;
+pub(super) const LEFT: u32 = 105;
+pub(super) const RIGHT: u32 = 106;
 const DOWN: u32 = 108;
 
 /// How long after its last key one that nothing is held for goes to its window.
@@ -44,11 +44,13 @@ pub(super) struct Switch {
     pub held: Held,
     timer: Option<TimerId>,
     frame: Option<NodeId>,
+    /// The selected window goes there, and it stays open until then.
+    pub room: Option<Room>,
 }
 
 /// What a switch goes through and where it is.
 #[derive(Debug, PartialEq)]
-struct Choice {
+pub(super) struct Choice {
     through: Through,
     /// Those of an app together, or each by itself. The one used last is the first, of the groups as well as in each, and
     /// none is empty.
@@ -69,7 +71,7 @@ enum Of {
 
 /// What a key does to a switch.
 #[derive(Clone, Copy, Debug, PartialEq)]
-enum Step {
+pub(super) enum Step {
     Next {
         back: bool,
     },
@@ -89,6 +91,13 @@ enum Step {
     Quit,
 }
 
+impl Switch {
+    pub fn for_room(choice: Choice, room: Room) -> Self {
+        let held = Held::by_nothing(room.output, room.on);
+        Self { choice, popup: true, held, timer: None, frame: None, room: Some(room) }
+    }
+}
+
 impl Step {
     fn of(which: Cycle, back: bool) -> Self {
         if which == Cycle::OfApp { Self::Window { back } } else { Self::Next { back } }
@@ -105,7 +114,7 @@ fn turn(at: usize, count: usize, back: bool) -> usize {
 
 impl Choice {
     /// At the first group, which has the window in use if there is one.
-    fn new(through: Through, groups: Vec<Vec<WindowId>>) -> Option<Self> {
+    pub fn new(through: Through, groups: Vec<Vec<WindowId>>) -> Option<Self> {
         (!groups.is_empty()).then_some(Self { through, groups, group: 0, window: 0, inside: false })
     }
 
@@ -203,14 +212,14 @@ impl State {
         if which == Cycle::OfApp || back || Some(choice.selected()) == focus {
             choice.go(step);
         }
-        self.wm.switch = Some(Switch { choice, popup, held, timer: None, frame: None });
+        self.wm.switch = Some(Switch { choice, popup, held, timer: None, frame: None, room: None });
         // An app that hears nothing but the modifier would open its menu with it.
         self.refresh_focus();
         self.show_switch();
     }
 
     /// The windows to switch between. A dialog is one with the window it belongs to.
-    fn groups(&self, through: Through, takes: impl Fn(WindowId) -> bool) -> Vec<Vec<WindowId>> {
+    pub(super) fn groups(&self, through: Through, takes: impl Fn(WindowId) -> bool) -> Vec<Vec<WindowId>> {
         let mut groups: Vec<(Of, Vec<WindowId>)> = Vec::new();
         let all: Vec<_> = self.desktop.layout().windows().map(|window| self.head(window.id)).collect();
         for id in all.into_iter().rev() {
@@ -239,7 +248,7 @@ impl State {
     fn head(&self, mut id: WindowId) -> WindowId {
         let layout = self.desktop.layout();
         while let Some(parent) = layout.window(id).and_then(|window| layout.window(window.parent?)) {
-            if !parent.listed {
+            if !parent.standing.is_listed() {
                 break;
             }
             id = parent.id;
@@ -261,6 +270,9 @@ impl State {
     /// A key goes down. False when there is no switch it could be for.
     pub(super) fn key_switches(&mut self, key: u32) -> bool {
         let Some(switch) = &self.wm.switch else { return false };
+        if switch.room.is_some() {
+            return self.key_offers(key);
+        }
         let kin: &[_] = if switch.popup {
             &[Cycle::AltTab, Cycle::SuperTab, Cycle::OfApp]
         } else {
@@ -295,11 +307,15 @@ impl State {
             }
             return true;
         };
+        self.do_step(key, step);
+        true
+    }
+
+    pub(super) fn do_step(&mut self, key: u32, step: Step) {
         self.step_switch(step);
         if step.repeats() {
             self.repeat_key(key, move |state| state.step_switch(step));
         }
-        true
     }
 
     fn step_switch(&mut self, step: Step) {
@@ -325,9 +341,9 @@ impl State {
     }
 
     /// Shows where a switch is now.
-    fn show_switch(&mut self) {
+    pub(super) fn show_switch(&mut self) {
         let Some(switch) = &mut self.wm.switch else { return };
-        let (before, wait) = (switch.timer.take(), !switch.held.is_by_keys());
+        let (before, wait) = (switch.timer.take(), !switch.held.is_by_keys() && switch.room.is_none());
         if let Some(timer) = before {
             self.cancel(timer);
         }
@@ -374,6 +390,7 @@ impl State {
 
     /// The windows were stacked again, or have other places.
     pub(crate) fn follow_switch(&mut self) {
+        self.follow_offer();
         if self.wm.switch.as_ref().is_some_and(|switch| switch.frame.is_some()) {
             self.frame_switch();
         }
@@ -394,10 +411,16 @@ impl State {
     pub(super) fn finish_switch(&mut self) {
         let Some(switch) = self.take_switch() else { return };
         let selected = switch.choice.selected();
+        if let Some(Room { on, tile, .. }) = switch.room {
+            self.apply(Command::Put { window: selected, on, spot: Spot::Edge(tile) });
+        }
         let family = self.desktop.layout().windows().filter(|window| self.head(window.id) == selected);
         let last = family.last().map_or(selected, |window| window.id);
         self.apply(Command::ActivateWindow(last));
         self.hide_switcher(NAME, Reason::Key);
+        if switch.room.is_some() {
+            self.offer_room(selected);
+        }
     }
 
     /// Ends a switch where it began. False when there is none.

@@ -666,7 +666,7 @@
 
     <enum name="way">
       <description summary="what became of committed text"/>
-      <entry name="typed" value="0" summary="through the field's text input"/>
+      <entry name="typed" value="0" summary="through the field's text input, or with keys into an X11 app or one that owns the clipboard"/>
       <entry name="pasted" value="1" summary="through the clipboard, which holds its old content again"/>
       <entry name="copied" value="2" summary="nothing had the focus, so it is on the clipboard now"/>
       <entry name="not_delivered" value="3" summary="nothing took it, and it is not on the clipboard"/>
@@ -704,7 +704,8 @@
 
     <event name="field">
       <description summary="what the focused text field is">
-        Sent before opened and when it changes while the popup is open, never while it is closed.
+        Sent before opened and when it changes while the popup is open, never while it is closed. A field whose hint
+        says that its text is hidden or sensitive has the purpose password.
       </description>
       <arg name="active" type="uint" summary="1 when a text field listens, 0 when text will be pasted or copied"/>
       <arg name="purpose" type="uint" enum="purpose"/>

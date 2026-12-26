@@ -313,7 +313,7 @@ impl State {
         progress.overview = self.desktop.overview_moves();
         let carried = self.pose_drag(shown_at);
         let shows = self.outputs.shown_by(output);
-        let locked = self.locked_nodes(shows);
+        let locked = self.locked_nodes(shows).filter(|_| !self.leaves(shows));
         let Some(mut frame) = self.sample(output, shown_at, locked.as_deref()) else { return };
         frame.cursor = self.cursor_node(shows);
         let (fullscreen, window) =
@@ -597,10 +597,12 @@ impl State {
         (progress.changed, progress.record, progress.count) = (None, None, None);
         if on {
             progress.dirty = true;
+            self.sight_changed();
             return self.replan();
         }
         progress.shown.clear();
         progress.feedback = None;
+        self.sight_changed();
         self.lock_dark(output);
         self.shows_nothing(output);
         self.capture_soon(output);

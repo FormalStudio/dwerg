@@ -13,7 +13,7 @@ use common::{
 };
 use dwerg_layout::{
     Arrangement, Ask, Change, Command, Count, Desktop, Displays, Edges, Event, Field, Follow, Free, Layout, Level,
-    NewWindow, Output, Place, Point, Rect, Rules, Side, Size, Spot, Tile, Tiling, WindowState,
+    NewWindow, Output, Place, Point, Rect, Rules, Side, Size, Spot, Standing, Tile, Tiling, WindowState,
 };
 
 #[test]
@@ -72,6 +72,36 @@ fn two_halves_that_do_not_belong_together_keep_their_places() {
     put(&mut desktop, 2, Spot::Edge(Tile::Right));
     assert_eq!(halves(&desktop), ((0., 1000.), (1000., 1920.)));
     assert_eq!(pulled(&desktop, 2, LEFT), [2]);
+}
+
+#[test]
+fn the_room_beside_a_tile_is_the_nearest_that_nobody_has() {
+    let mut desktop = laid(&Free, 5);
+    let (all, half) = (Rect::new(0., 0., 1920., 1080.), Rect::new(960., 0., 960., 1080.));
+    desktop.apply(Command::SetOutput(Output { rect: all, reserved: Default::default(), ..output(1) }));
+    let room = |desktop: &Desktop, raw| desktop.room_beside(w(raw));
+    assert_eq!(room(&desktop, 1), None, "it is no tile");
+    put(&mut desktop, 1, Spot::Edge(Tile::Left));
+    assert_eq!(room(&desktop, 1), Some((Tile::Right, half)));
+    let on = desktop.window(w(1)).unwrap().workspace;
+    desktop.apply(Command::MoveToNewWorkspace { window: w(5), before: on });
+    put(&mut desktop, 5, Spot::Edge(Tile::Right));
+    assert_eq!(room(&desktop, 1), Some((Tile::Right, half)), "that one is on another workspace");
+    put(&mut desktop, 1, Spot::Edge(Tile::TopLeft));
+    let below = Rect::new(0., 540., 960., 540.);
+    assert_eq!(room(&desktop, 1), Some((Tile::BottomLeft, below)), "first what is in the same half");
+    put(&mut desktop, 2, Spot::Edge(Tile::BottomLeft));
+    assert_eq!(room(&desktop, 2), Some((Tile::Right, half)));
+    pull(&mut desktop, 2, RIGHT, 1200., 0.);
+    assert_eq!(room(&desktop, 1), Some((Tile::Right, Rect::new(1200., 0., 720., 1080.))));
+    put(&mut desktop, 3, Spot::Edge(Tile::TopRight));
+    assert_eq!(room(&desktop, 1), Some((Tile::BottomRight, Rect::new(1200., 540., 720., 540.))));
+    put(&mut desktop, 4, Spot::Edge(Tile::BottomRight));
+    assert_eq!([1, 2, 3, 4].map(|raw| room(&desktop, raw)), [None; 4]);
+    // Where each is by itself the others are in the way as well.
+    let tiling = Tiling { together: false, ..Tiling::default() };
+    desktop.apply(Command::SetRules(Rules { tiling, ..Rules::default() }));
+    assert_eq!(room(&desktop, 1), None);
 }
 
 #[test]
@@ -283,7 +313,7 @@ fn what_floats_is_decided_when_a_window_opens_or_becomes_a_dialog() {
         (NewWindow { min_size: size, max_size: Some(Size::new(400., 900.)), ..window(2) }, true),
         (NewWindow { min_size: size, max_size: Some(Size::new(900., 900.)), ..window(2) }, false),
         (NewWindow { place: Some(Point::new(5., 50.)), ..window(2) }, true),
-        (NewWindow { listed: false, ..window(2) }, true),
+        (NewWindow { standing: Standing::Drawn, ..window(2) }, true),
         (NewWindow { state: above, ..window(2) }, true),
         (NewWindow { state: sticky, ..window(2) }, true),
         // A rule wins both ways, but nothing is in the arrangements of all workspaces.

@@ -523,6 +523,21 @@ impl DesktopState {
         self.spread_all(scene);
     }
 
+    /// What moves of each window that an output shows on the desktop, and where the window is on it, the furthest first.
+    pub(crate) fn in_view(&self, scene: &Scene, output: OutputId) -> Vec<(NodeId, Point)> {
+        let active = self.layout.active_workspace(output);
+        let on = self.layout.output(output).map(|output| output.rect).unwrap_or_default();
+        let screen = self.screens.get(&output);
+        let space = screen.and_then(|screen| screen.spaces.iter().find(|space| Some(space.id) == active));
+        let nodes = space.into_iter().flat_map(|space| &space.nodes).flat_map(|layer| scene.children(*layer));
+        let window = |node: &NodeId| {
+            let (id, shown) = self.windows.iter().find(|(_, shown)| shown.node == *node)?;
+            let rect = self.seen(*id).filter(|_| !shown.minimized)?.rect;
+            Some((shown.inside, Point::new(rect.x - on.x, rect.y - on.y)))
+        };
+        nodes.filter_map(window).collect()
+    }
+
     /// Whether a switch of an output is on its way, or under a finger.
     fn slides(&self, scene: &Scene, screen: &Screen, now: Time) -> bool {
         screen.held || scene.progress(screen.slide).is_some_and(|slide| !slide.is_settled(now))
@@ -760,7 +775,7 @@ impl DesktopState {
                     (node, inside, !self.layout.is_shown(id), false)
                 }
             };
-            let listed = window.listed;
+            let listed = window.standing.is_listed();
             let goes_on = was_here.filter(|_| part == Part::None);
             let by = goes_on.map_or((Motion::at(0.), Motion::at(0.)), |shown| shown.by);
             let shape = shape_of(&self.layout, id);

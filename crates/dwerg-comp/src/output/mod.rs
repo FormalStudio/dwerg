@@ -420,6 +420,8 @@ impl State {
             entry.output.delete_mode(Mode { size: before.size.into(), refresh: before.refresh });
             entry.output.change_current_state(Some(mode), None, Some(by), None);
             entry.output.set_preferred(mode);
+            // What moves behind the lock or back is on its way over the old size.
+            self.cut_passage();
             self.resize_output_nodes(id, size, scale);
             self.want_wallpaper();
             self.surfaces_resized(id);

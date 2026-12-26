@@ -84,7 +84,7 @@ impl State {
             Action::NextSize => self.ask_layout(Ask::NextSize),
             Action::PreviousSize => self.ask_layout(Ask::Turn),
             Action::ChooseLayout => self.choose_layout(),
-            Action::Lock => self.lock(),
+            Action::Lock => self.lock_slowly(),
             Action::RestoreShortcuts => self.restore_shortcuts(),
             // The record of each says which package it waits for.
             Action::Switch { which: Cycle::Regions | Cycle::RegionsAtOnce, .. }
@@ -117,9 +117,12 @@ impl State {
 
     /// The user changes the state of a window.
     pub(crate) fn change_state(&mut self, window: WindowId, change: impl FnOnce(&mut WindowState)) {
-        let Some(was) = self.desktop.layout().window(window).map(|window| window.state) else { return };
+        let Some(now) = self.desktop.layout().window(window) else { return };
+        let (was, listed) = (now.state, now.standing.is_listed());
         let mut state = was;
         change(&mut state);
+        // Nothing would bring back one that is in no list.
+        state.minimized &= listed || was.minimized;
         self.note_user(window, was, state);
         self.apply(Command::SetState { window, state });
     }
@@ -135,6 +138,7 @@ impl State {
         let Some(window) = self.window_in_use() else { return };
         let is_there = self.desktop.layout().tile(window) == Some(to);
         self.put(window, if is_there { Spot::Own } else { Spot::Edge(to) });
+        self.offer_room(window);
     }
 
     fn restore(&mut self) {

@@ -7,36 +7,49 @@ use dwerg_test::{Desk, DeskOptions, Report, golden, program};
 use rustix::process::{Pid, Signal, kill_process};
 
 use super::{A, ENTER, RED, is_black, tap};
-use crate::windows::{app, ms, window_at};
+use crate::windows::{
+    app,
+    client::{App, Window},
+    ms, window_at,
+};
 
 const GREEN: [u8; 4] = [0x2e, 0xc2, 0x7e, 255];
 
-struct Locked {
+pub(super) struct Locked {
     dir: tempfile::TempDir,
-    desk: Desk,
-    _app: crate::windows::client::App,
+    pub(super) desk: Desk,
+    pub(super) app: App,
+    pub(super) windows: Vec<Window>,
 }
 
 impl Locked {
-    /// Locks a desk with a red window, whose lock does this.
+    /// Locks a desk with a red window on each display, whose lock does this.
     fn start(mode: &str) -> Self {
+        let locked = Self::open(mode);
+        locked.desk.control(&Command::AskLock);
+        locked
+    }
+
+    /// The same before it is locked.
+    pub(super) fn open(mode: &str) -> Self {
+        Self::open_on(mode, ["640x480"; 2])
+    }
+
+    pub(super) fn open_on(mode: &str, outputs: [&str; 2]) -> Self {
         let dir = tempfile::tempdir().unwrap();
         let desk = Desk::with(DeskOptions {
-            outputs: vec!["640x480".into(), "640x480".into()],
+            outputs: outputs.map(Into::into).into(),
             clock: ClockKind::Virtual,
             shell: Vec::new(),
         });
         let mut app = app(&desk);
-        for x in [0., 640.] {
-            window_at(&desk, &mut app, "secret", (x, 0.), (640, 480), RED);
-        }
+        let windows = [0., 640.].map(|x| window_at(&desk, &mut app, "secret", (x, 0.), (640, 480), RED)).into();
         desk.frame();
-        let locked = Self { dir, desk, _app: app };
+        let locked = Self { dir, desk, app, windows };
         locked.set(mode);
         let program = program("dwerg-lock").display().to_string();
         let dir = locked.dir.path().display().to_string();
         locked.desk.control(&Command::LockProgram(vec![program, dir]));
-        locked.desk.control(&Command::AskLock);
         locked
     }
 
@@ -53,7 +66,7 @@ impl Locked {
     }
 
     /// Waits for what its process does now, at a time that stands still: it has only so long.
-    fn at_once(&self, what: &str, so: impl Fn(&Report) -> bool) -> Report {
+    pub(super) fn at_once(&self, what: &str, so: impl Fn(&Report) -> bool) -> Report {
         let begin = Instant::now();
         loop {
             let report = self.desk.report();
@@ -66,7 +79,7 @@ impl Locked {
     }
 
     /// Lets time pass until something is so, and sees to it that no frame on the way shows the window.
-    fn until(&self, what: &str, so: impl Fn(&Report) -> bool) -> Report {
+    pub(super) fn until(&self, what: &str, so: impl Fn(&Report) -> bool) -> Report {
         self.desk.until(what, |report| {
             if report.locked.1 {
                 assert!(
@@ -77,7 +90,7 @@ impl Locked {
         })
     }
 
-    fn is_green(&self) -> bool {
+    pub(super) fn is_green(&self) -> bool {
         [1, 2].iter().all(|output| self.desk.capture(*output).at(300, 200) == GREEN)
     }
 
@@ -86,7 +99,7 @@ impl Locked {
         self.until("the lock is there", |report| report.lock.is_some() && self.is_green());
         tap(&self.desk, ENTER);
         self.at_once("it is unlocked", |report| !report.locked.0);
-        self.desk.frame();
+        self.desk.advance(ms(1000));
         assert_eq!(self.desk.capture(1).at(300, 200), [0xe0, 0x1b, 0x24, 255]);
     }
 }

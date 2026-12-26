@@ -217,14 +217,14 @@ impl Renderer {
         self.copies.retain(|copy| copy.of != id);
     }
 
+    /// How many contents have pixels here.
+    pub fn count_pictures(&self) -> usize {
+        self.pictures.len()
+    }
+
     /// The pixels of a content.
     pub fn picture(&self, id: ContentId) -> Option<&Picture> {
         self.pictures.get(&id).map(|kept| &kept.picture)
-    }
-
-    /// How many contents have pixels here.
-    pub fn pictures(&self) -> usize {
-        self.pictures.len()
     }
 
     /// Which version of its pixels a content has, to tell when they are different.

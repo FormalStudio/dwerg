@@ -12,6 +12,7 @@ use anyhow::{Context as _, anyhow};
 use dwerg_protocol::client::{
     dwerg_desktop_v1::DwergDesktopV1,
     dwerg_drag_v1::DwergDragV1,
+    dwerg_input_method_v1::DwergInputMethodV1,
     dwerg_lock_v1::{DwergLockV1, Event as LockEvent},
     dwerg_shell_v1::DwergShellV1,
     dwerg_surface_v1::{self, DwergSurfaceV1, Visibility},
@@ -39,6 +40,7 @@ use wayland_protocols::xdg::{
 pub use dwerg_protocol::client::{
     dwerg_desktop_v1::Event as DesktopEvent,
     dwerg_drag_v1::Event as DragEvent,
+    dwerg_input_method_v1::{Event as TypingEvent, KeyState, Modifiers, Purpose, Way},
     dwerg_shell_v1::Role,
     dwerg_surface_v1::{Placement, Reason, State},
 };
@@ -125,12 +127,38 @@ impl Surface {
         wayland_flush(&self.role);
     }
 
+    /// Asks for another height, and for all the width there is. With `skips` the size that comes next is still for the
+    /// height before, and nothing is drawn for it.
+    pub fn ask_height(&self, height: Pixels, skips: bool, cx: &App) {
+        if let Some(known) = cx.global::<Link>().0.borrow_mut().surfaces.get_mut(&self.role.id()) {
+            known.skips = skips;
+        }
+        self.role.set_size(0, whole(size(px(0.), height)).1);
+        self.surface.commit();
+        wayland_flush(&self.role);
+    }
+
     /// Says from which rectangle of a panel or a bar item it opens. For a surface that goes with the output in use,
     /// once for the panel of each.
     pub fn set_anchor(&self, parent: &Surface, rect: Bounds<Pixels>) {
         let [x, y] = [rect.origin.x, rect.origin.y].map(f64::from);
         let [width, height] = [rect.size.width, rect.size.height].map(f64::from);
         self.role.set_anchor(&parent.role, x, y, width, height);
+    }
+
+    /// Has a popup get the keys and type into the app that has the focus, which keeps it. The listener hears the keys.
+    pub fn input_method(
+        &self,
+        cx: &mut App,
+        listener: impl Fn(TypingEvent, &mut App) + 'static,
+    ) -> Option<InputMethod> {
+        let link = cx.default_global::<Link>().clone();
+        let mut shared = link.0.borrow_mut();
+        let object = self.role.get_input_method(&shared.wayland.as_ref()?.queue, ());
+        shared.typing.insert(object.id(), Rc::new(listener));
+        wayland_flush(&object);
+        drop(shared);
+        Some(InputMethod { object, link })
     }
 
     /// Has the pointer carry the picture of `icon`, a surface with that role, from the last press on this one. The press
@@ -151,6 +179,34 @@ impl Surface {
         wayland_flush(&object);
         drop(shared);
         Some(Drag { object, link })
+    }
+}
+
+/// The way from a popup into the app that has the focus. The popup takes the focus itself when this is dropped.
+pub struct InputMethod {
+    object: DwergInputMethodV1,
+    link: Link,
+}
+
+impl InputMethod {
+    /// Puts text at the caret of the app. The listener hears what became of it.
+    pub fn commit(&self, text: String) {
+        self.object.commit(text);
+        wayland_flush(&self.object);
+    }
+
+    /// Removes the last text from there again, back to when the popup opened.
+    pub fn take_back(&self) {
+        self.object.take_back();
+        wayland_flush(&self.object);
+    }
+}
+
+impl Drop for InputMethod {
+    fn drop(&mut self) {
+        self.link.0.borrow_mut().typing.remove(&self.object.id());
+        self.object.destroy();
+        wayland_flush(&self.object);
     }
 }
 
@@ -274,6 +330,17 @@ pub fn activation_token(app_id: &str, cx: &mut App, then: impl FnOnce(Option<Str
     }
 }
 
+/// Opens a popup of the shell for an app that hands over this token. Whether it opens is for the compositor to say, which
+/// knows the press that the token is of.
+pub fn open_for_app(surface: &Surface, token: String, cx: &mut App) {
+    let link = cx.default_global::<Link>().clone();
+    let shared = link.0.borrow();
+    if let Some(activation) = shared.wayland.as_ref().and_then(|wayland| wayland.activation.as_ref()) {
+        activation.activate(token, &surface.surface);
+        wayland_flush(activation);
+    }
+}
+
 /// GPUI flushes what its own windows send. A request made outside of one waits for the next time without this.
 pub(crate) fn wayland_flush(object: &impl Proxy) {
     if let Some(backend) = object.backend().upgrade() {
@@ -287,6 +354,8 @@ type Then = Box<dyn FnOnce(Option<String>, &mut App)>;
 
 struct Known {
     window: SurfaceRoleEvents,
+    /// The next size is out of date.
+    skips: bool,
     listener: Listener<SurfaceEvent>,
 }
 
@@ -316,6 +385,7 @@ struct Shared {
     desktops: HashMap<ObjectId, Listener<DesktopEvent>>,
     locks: HashMap<ObjectId, Listener<LockEvent>>,
     drags: HashMap<ObjectId, Listener<DragEvent>>,
+    typing: HashMap<ObjectId, Listener<TypingEvent>>,
     tokens: HashMap<ObjectId, Then>,
 }
 
@@ -348,7 +418,7 @@ impl Link {
         );
         let (width, height) = whole(options.size);
         role.set_size(width, height);
-        shared.surfaces.insert(role.id(), Known { window: context.events, listener });
+        shared.surfaces.insert(role.id(), Known { window: context.events, skips: false, listener });
         Ok(RoleObject { role, surface: context.surface, link: self.clone() })
     }
 
@@ -401,9 +471,20 @@ impl Link {
                     listener(event, cx);
                 }
             }
+            Event::Typing(id, event) => {
+                let listener = self.0.borrow().typing.get(&id).cloned();
+                if let Some(listener) = listener {
+                    listener(event, cx);
+                }
+            }
             Event::Surface(id, event) => {
-                let known = self.0.borrow().surfaces.get(&id).map(|k| (k.window.clone(), k.listener.clone()));
-                let Some((window, listener)) = known else { return };
+                let mut shared = self.0.borrow_mut();
+                let Some(known) = shared.surfaces.get_mut(&id) else { return };
+                if matches!(event, dwerg_surface_v1::Event::Configure { .. }) && std::mem::take(&mut known.skips) {
+                    return;
+                }
+                let (window, listener) = (known.window.clone(), known.listener.clone());
+                drop(shared);
                 if let Some(event) = translate(event, &window) {
                     listener(event, cx);
                 }
@@ -501,6 +582,7 @@ enum Event {
     Desktop(ObjectId, DesktopEvent),
     Lock(ObjectId, LockEvent),
     Drag(ObjectId, DragEvent),
+    Typing(ObjectId, TypingEvent),
     Token(ObjectId, String),
 }
 
@@ -543,6 +625,19 @@ impl Dispatch<DwergLockV1, ()> for Heard {
 impl Dispatch<DwergDragV1, ()> for Heard {
     fn event(heard: &mut Self, drag: &DwergDragV1, event: DragEvent, (): &(), _: &Connection, _: &QueueHandle<Self>) {
         heard.0.push(Event::Drag(drag.id(), event));
+    }
+}
+
+impl Dispatch<DwergInputMethodV1, ()> for Heard {
+    fn event(
+        heard: &mut Self,
+        method: &DwergInputMethodV1,
+        event: TypingEvent,
+        (): &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        heard.0.push(Event::Typing(method.id(), event));
     }
 }
 

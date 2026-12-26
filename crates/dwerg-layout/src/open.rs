@@ -53,7 +53,7 @@ impl Desktop {
             over: None,
             min_size: new.min_size,
             max_size: new.max_size,
-            listed: new.listed,
+            standing: new.standing,
             floats: new.floats,
             modal: new.modal,
             loose: is_loose(&new) || parent.is_some(),
@@ -61,11 +61,11 @@ impl Desktop {
         };
         self.opened += 1;
         self.windows.insert(new.id, window);
-        let focus = new.focus && new.listed && self.is_visible(new.id);
+        let focus = new.focus && new.standing.takes_focus() && self.is_visible(new.id);
         // On a workspace that is not shown nothing is in use that it could cover or come after.
         let is_hidden = self.screens.values().all(|screen| screen.active != workspace);
-        self.insert_raised(new.id, focus || !new.listed || is_hidden);
-        if new.listed {
+        self.insert_raised(new.id, focus || !new.standing.takes_focus() || is_hidden);
+        if new.standing.takes_focus() {
             // The next one to switch to, after the one in use, also where only that one's workspace is looked at.
             let last =
                 self.history.iter().rposition(|id| self.windows[id].workspace == workspace && self.is_shown(*id));
@@ -110,7 +110,9 @@ impl Desktop {
 
     /// The windows that a new one on this workspace would lie beside or over.
     fn lying_on(&self, workspace: WorkspaceId) -> impl Iterator<Item = Rect> {
-        let there = move |window: &&Window| window.workspace == workspace && window.listed && self.is_shown(window.id);
+        let there = move |window: &&Window| {
+            window.workspace == workspace && window.standing.is_listed() && self.is_shown(window.id)
+        };
         self.windows.values().filter(there).map(|window| window.rect)
     }
 
@@ -149,7 +151,7 @@ fn wanted(new: &NewWindow) -> Option<Rect> {
 /// Whether a new window floats by what it is: it cannot take another size, or it knows where it belongs.
 fn is_loose(new: &NewWindow) -> bool {
     let one_size = new.max_size.is_some_and(|max| max.width <= new.min_size.width || max.height <= new.min_size.height);
-    one_size || new.place.is_some() || !new.listed
+    one_size || new.place.is_some() || !new.standing.is_listed()
 }
 
 /// Whether a new window is as good as maximized.
