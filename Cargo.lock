@@ -1634,10 +1634,12 @@ dependencies = [
 name = "dwerg-services"
 version = "0.1.0"
 dependencies = [
+ "async-channel",
  "async-io",
  "chrono",
  "fs-audio",
  "fs-kopuz",
+ "fs-notifd",
  "futures-lite",
  "image",
  "rustix 1.1.7",
@@ -1690,6 +1692,7 @@ dependencies = [
  "dwerg-services",
  "dwerg-settings",
  "dwerg-ui",
+ "image",
  "libc",
  "nd-adwaita",
  "nd-gpui",
@@ -1716,6 +1719,7 @@ dependencies = [
  "dwerg-protocol",
  "dwerg-render",
  "dwerg-settings",
+ "futures-lite",
  "image",
  "libc",
  "png 0.18.1",
@@ -2147,7 +2151,7 @@ dependencies = [
 [[package]]
 name = "fs-audio"
 version = "0.2.0"
-source = "git+https://github.com/FormalStudio/FormalShell?rev=c5b61c21216126bcc2cdd6f9b165d6240f69f57e#c5b61c21216126bcc2cdd6f9b165d6240f69f57e"
+source = "git+https://github.com/FormalStudio/FormalShell?rev=83bfde8c5a9394787a113ebd86ec34860d199d07#83bfde8c5a9394787a113ebd86ec34860d199d07"
 dependencies = [
  "async-channel",
  "fs-types",
@@ -2158,16 +2162,27 @@ dependencies = [
 [[package]]
 name = "fs-kopuz"
 version = "0.2.0"
-source = "git+https://github.com/FormalStudio/FormalShell?rev=c5b61c21216126bcc2cdd6f9b165d6240f69f57e#c5b61c21216126bcc2cdd6f9b165d6240f69f57e"
+source = "git+https://github.com/FormalStudio/FormalShell?rev=83bfde8c5a9394787a113ebd86ec34860d199d07#83bfde8c5a9394787a113ebd86ec34860d199d07"
 dependencies = [
  "async-io",
  "futures-lite",
 ]
 
 [[package]]
+name = "fs-notifd"
+version = "0.2.0"
+source = "git+https://github.com/FormalStudio/FormalShell?rev=83bfde8c5a9394787a113ebd86ec34860d199d07#83bfde8c5a9394787a113ebd86ec34860d199d07"
+dependencies = [
+ "async-channel",
+ "enumflags2",
+ "fs-types",
+ "zbus 5.19.0",
+]
+
+[[package]]
 name = "fs-types"
 version = "0.2.0"
-source = "git+https://github.com/FormalStudio/FormalShell?rev=c5b61c21216126bcc2cdd6f9b165d6240f69f57e#c5b61c21216126bcc2cdd6f9b165d6240f69f57e"
+source = "git+https://github.com/FormalStudio/FormalShell?rev=83bfde8c5a9394787a113ebd86ec34860d199d07#83bfde8c5a9394787a113ebd86ec34860d199d07"
 dependencies = [
  "serde",
 ]
