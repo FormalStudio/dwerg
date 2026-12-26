@@ -1,0 +1,32 @@
+name: laptop
+on:
+  push:
+    branches: [2a-laptop-build]
+permissions:
+  contents: read
+  packages: read
+env:
+  DWERG_CACHE: /home/runner/dwerg-cache
+  CARGO_INCREMENTAL: 0
+  RUSTC_WRAPPER: ""
+jobs:
+  build:
+    name: ${{ matrix.name }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: desk, what: --package dwerg-tty --features test-control --example dwerg-tty-desk }
+          - { name: shell, what: --package dwerg-shell --package dwerg-portal --package dwerg-session }
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+      - run: |
+          echo "${{ github.token }}" | docker login ghcr.io --username "${{ github.actor }}" --password-stdin
+          dev/box
+      - run: |
+          dev/box env CARGO_PROFILE_RELEASE_DEBUG_ASSERTIONS=true CARGO_PROFILE_RELEASE_LTO=false cargo build --release --locked ${{ matrix.what }}
+          mkdir out; for f in examples/dwerg-tty-desk dwerg-shell dwerg-portal dwerg-session; do [ ! -f target/release/$f ] || cp target/release/$f out/; done
+      - uses: actions/upload-artifact@v7
+        with: { name: "${{ matrix.name }}", path: out, retention-days: 1 }
