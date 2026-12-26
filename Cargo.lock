@@ -1690,6 +1690,7 @@ dependencies = [
  "dwerg-services",
  "dwerg-settings",
  "dwerg-ui",
+ "icu_normalizer",
  "image",
  "libc",
  "nd-adwaita",
