@@ -743,6 +743,7 @@
              summary="its app has not answered for 5 s after the user did something with the window. Cannot be set either"/>
       <entry name="attached" value="128"
              summary="a dialog that is one with its parent: they move together and are one preview. Cannot be set either"/>
+      <entry name="game" value="256" summary="taken for a game. Cannot be set either"/>
     </enum>
 
     <enum name="window_action" bitfield="true">

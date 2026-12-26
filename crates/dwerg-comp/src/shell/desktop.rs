@@ -123,6 +123,11 @@ impl State {
         self.shell.renamed.extend(self.xdg.window(surface));
     }
 
+    /// The user says something else of apps, which can make a game of a window or none.
+    pub(crate) fn apps_changed(&mut self) {
+        self.shell.renamed.extend(self.desktop.layout().windows().map(|window| window.id));
+    }
+
     /// Tells those that follow of new names, ten times a second at most. An app can change its title without an end, and a
     /// client that has too much to read is ended.
     pub(crate) fn tell_names(&mut self) {
@@ -209,6 +214,7 @@ impl State {
         state.set(WindowState::Urgent, self.asks(id));
         state.set(WindowState::Hanging, self.hangs(id));
         state.set(WindowState::Attached, self.desktop.layout().attached_to(id).is_some());
+        state.set(WindowState::Game, self.xdg.surface(id).is_some_and(|root| self.is_game(root)));
         to.window(id.raw(), window.workspace.raw(), self.listed(window.parent), info.app_id, info.title, state);
     }
 }

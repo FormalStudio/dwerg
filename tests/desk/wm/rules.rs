@@ -813,7 +813,7 @@ fn the_last_rule_that_names_a_place_has_it() {
 }
 
 /// The shell's model of the desktop.
-fn model(desk: &Desk) -> (App, DwergDesktopV1) {
+pub(super) fn model(desk: &Desk) -> (App, DwergDesktopV1) {
     let mut shell = shell(desk);
     let model = shell.shell.as_ref().unwrap().get_desktop(&shell.handle, ());
     shell.sync();

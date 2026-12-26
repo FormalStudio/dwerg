@@ -209,6 +209,9 @@ impl State {
         self.look_at_idle();
         self.show_backdrops();
         self.rules_changed();
+        if before.apps != self.settings.apps {
+            self.apps_changed();
+        }
         if before.motion.reduced != self.settings.motion.reduced {
             // What is on its way or under a hand is at its place then.
             self.arrange();
