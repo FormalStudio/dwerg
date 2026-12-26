@@ -3,7 +3,7 @@
 
 use std::{
     io,
-    os::fd::OwnedFd,
+    os::fd::{AsFd, OwnedFd},
     sync::{Arc, Mutex, PoisonError},
     time::{Duration, Instant},
 };
@@ -11,13 +11,17 @@ use std::{
 use rustix::{
     event::{PollFd, PollFlags, poll},
     io::Errno,
-    process::{Signal, pidfd_send_signal},
+    process::{Signal, WaitId, WaitIdOptions, pidfd_send_signal, waitid},
     time::{Itimerspec, TimerfdClockId, TimerfdFlags, TimerfdTimerFlags, Timespec, timerfd_create, timerfd_settime},
 };
 
-/// How long the desktop can stand still for X11. An end costs the user every X11 app, and at a load of 65 the desk tests
-/// waited 0.9 s for an Xwayland in order.
+/// How long the desktop can stand still for an Xwayland that is stopped and cannot answer.
+const STOPPED: Duration = Duration::from_millis(250);
+/// How long it can for any other. An end costs the user every X11 app, and at a load of 65 the desk tests waited 0.9 s
+/// for an Xwayland in order.
 const MOST: Duration = Duration::from_secs(2);
+/// Between two looks at it from then on.
+const AGAIN: Timespec = Timespec { tv_sec: 0, tv_nsec: 50_000_000 };
 
 /// The clock of a thread that lives as long as the process it looks after.
 #[derive(Debug)]
@@ -47,7 +51,7 @@ impl Watch {
     /// The main thread goes into the module.
     pub fn begin(&self) {
         *self.visit.lock().unwrap_or_else(PoisonError::into_inner) = Some(Instant::now());
-        self.set(MOST);
+        self.set(STOPPED);
     }
 
     /// It is out again.
@@ -63,6 +67,12 @@ impl Watch {
     }
 }
 
+/// Whether a child of this process is stopped. That it is stays there for others to ask.
+fn is_stopped(process: &OwnedFd) -> bool {
+    let options = WaitIdOptions::STOPPED | WaitIdOptions::NOHANG | WaitIdOptions::NOWAIT;
+    waitid(WaitId::PidFd(process.as_fd()), options).is_ok_and(|status| status.is_some())
+}
+
 fn look_after(process: &OwnedFd, timer: &OwnedFd, visit: &Mutex<Option<Instant>>) {
     loop {
         let mut both = [PollFd::new(process, PollFlags::IN), PollFd::new(timer, PollFlags::IN)];
@@ -72,12 +82,16 @@ fn look_after(process: &OwnedFd, timer: &OwnedFd, visit: &Mutex<Option<Instant>>
         }
         // The timer can have run out for a visit that has ended since. One that has not cannot end before the signal.
         let visit = visit.lock().unwrap_or_else(PoisonError::into_inner);
-        if visit.is_some_and(|begin| begin.elapsed() >= MOST) {
-            tracing::error!("the desktop waited {MOST:?} for Xwayland, which is ended with all X11 apps");
+        let waited = visit.map_or(Duration::ZERO, |begin| begin.elapsed());
+        if waited >= MOST || waited >= STOPPED && is_stopped(process) {
+            tracing::error!("the desktop waited {waited:?} for Xwayland, which is ended with all X11 apps");
             // It ends by itself at times just then.
             let _ = pidfd_send_signal(process, Signal::KILL);
             return;
         }
+        drop(visit);
+        // The timer stays as it is until the main thread sets it.
+        let _ = poll(&mut both[..1], Some(&AGAIN));
     }
 }
 
@@ -97,10 +111,27 @@ mod tests {
         let watch = Watch::new(process.try_clone().unwrap()).unwrap();
         watch.begin();
         watch.end();
-        sleep(MOST + MOST / 4);
+        sleep(STOPPED * 2);
         assert!(child.try_wait().unwrap().is_none());
+        // One that runs has longer.
+        let begin = Instant::now();
+        watch.begin();
+        sleep(STOPPED * 2);
+        assert!(child.try_wait().unwrap().is_none());
+        assert_eq!(child.wait().unwrap().signal(), Some(Signal::KILL.as_raw()));
+        assert!(begin.elapsed() >= MOST);
+    }
+
+    #[test]
+    fn a_stopped_process_is_ended_sooner() {
+        #[allow(clippy::disallowed_methods, reason = "it is no program of the desktop's")]
+        let mut child = Command::new("sleep").arg("60").spawn().unwrap();
+        let process = pidfd_open(Pid::from_child(&child), PidfdFlags::empty()).unwrap();
+        let watch = Watch::new(process.try_clone().unwrap()).unwrap();
         pidfd_send_signal(&process, Signal::STOP).unwrap();
+        let begin = Instant::now();
         watch.begin();
         assert_eq!(child.wait().unwrap().signal(), Some(Signal::KILL.as_raw()));
+        assert!((STOPPED..MOST).contains(&begin.elapsed()));
     }
 }

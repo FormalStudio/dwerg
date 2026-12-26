@@ -1019,7 +1019,7 @@ and never gave a toast the keyboard. xwayland-satellite had 0 of 8 and gave it t
   keeps a handle to an X11 window: the scene and the layout know a window by its number. At the first panic the module counts as lost, nothing in it is used any more, and Xwayland is killed. Its handles are dropped at the end of the turn. What Xwayland had sent by then still comes, and until
   its client is gone these requests are known as its own and caught in the same way. The next X11 client starts both anew.
 * **A hang is not a panic.** For a new window the module asks Xwayland for its attributes and place and waits for the reply on the main thread (`xwm/mod.rs`). An Xwayland that stands still would stop the desktop. A thread of its own watches: when one visit of the main thread to
-  the X11 module lasts 2 s it kills Xwayland, the wait ends with an error, and the rest is as after a panic. With 500 ms a loaded computer lost its X11 apps: over 630 desk tests at a load of 65 the longest wait for an Xwayland in order was 0.9 s. Fewer such waits is work for the fork.
+  the X11 module lasts 250 ms and Xwayland is stopped, or lasts 2 s, it kills Xwayland, the wait ends with an error, and the rest is as after a panic. With 500 ms for all a loaded computer lost its X11 apps: over 630 desk tests at a load of 65 the longest wait for an Xwayland in order was 0.9 s. Fewer such waits is work for the fork.
 * The hostile X11 client of 2O runs in CI, with a panic planted under a held lock and with Xwayland stopped by `SIGSTOP`. Every panic it finds is fixed upstream.
 * **What is left:** a panic in a place outside these entrances, or memory damaged by `unsafe` code, ends the session like any other fault of the compositor.
 
