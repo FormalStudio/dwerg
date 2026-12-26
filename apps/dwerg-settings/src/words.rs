@@ -29,6 +29,10 @@ pub fn under(record: &Record, trouble: Option<String>, model: &Model) -> Vec<Str
     if let Some(trouble) = trouble {
         return vec![trouble];
     }
+    let lost: Vec<_> = model.bindings().lost(&record.key).map(|(_, line)| line.clone()).collect();
+    if !lost.is_empty() {
+        return lost;
+    }
     let more = &record.about.more;
     if let Some(Waits::Partly(_, place)) = more.waits {
         return vec![format!("Not yet {place}")];

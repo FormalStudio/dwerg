@@ -87,6 +87,17 @@ const fn cycle(
 
 use Works::{Always, InOverview, OnWindows, OverPopups};
 
+/// The name of the first action of each section, and its heading. A section goes on until the next one begins.
+pub(super) const SECTIONS: [(&str, &str); 7] = [
+    ("overview", "Desktop"),
+    ("alt-tab", "Windows"),
+    ("choose-layout", "Window Layouts"),
+    ("workspace-1", "Workspaces"),
+    ("input-next", "Typing and Apps"),
+    ("zoom", "Seeing"),
+    ("volume-up", "Sound, Media and Brightness"),
+];
+
 pub(super) static ROWS: &[Row] = &[
     row(Overview, "overview", "Overview", OverPopups, &[]).gnome(Gnome::whole(shell!("toggle-overview"))),
     row(Apps, "apps", "App Grid", OverPopups, &["Super+a"]).gnome(Gnome::whole(shell!("toggle-application-view"))),
@@ -124,7 +135,6 @@ pub(super) static ROWS: &[Row] = &[
         .gnome(Gnome::whole(shell!("show-screen-recording-ui")))
         .waits("3F"),
     told("help", "Help", InOverview, &["Super+F1"]).gnome(Gnome::whole(media!("help"))).waits("2F"),
-    // Windows
     cycle(Cycle::AltTab, false, "alt-tab", "Switch with Alt+Tab", &["Alt+Tab"])
         .gnome(Gnome::apart(wm!("switch-applications", "switch-windows"))),
     cycle(Cycle::AltTab, true, "alt-tab-back", "Switch with Alt+Tab, Backwards", &["Alt+Shift+Tab"])
@@ -219,7 +229,6 @@ pub(super) static ROWS: &[Row] = &[
     free(TileCorner(Corner::TopRight), "tile-top-right", "Tile Window at the Top Right", &["Super+KP_9"]),
     free(TileCorner(Corner::BottomLeft), "tile-bottom-left", "Tile Window at the Bottom Left", &["Super+KP_1"]),
     free(TileCorner(Corner::BottomRight), "tile-bottom-right", "Tile Window at the Bottom Right", &["Super+KP_3"]),
-    // Tiling layouts
     row(ChooseLayout, "choose-layout", "Choose a Layout", InOverview, &["Super+t"]),
     row(Float, "float", "Take Window out of the Tiles", OnWindows, &["Super+Shift+t"]),
     tiled(Focus(Side::Left), "focus-left", "Focus Window at the Left", &["Super+Left"]),
@@ -266,7 +275,6 @@ pub(super) static ROWS: &[Row] = &[
     row(Displays, "displays", "Switch Displays", OverPopups, &["Super+p", "XF86Display"])
         .gnome(Gnome::whole(mutter!("switch-monitor")))
         .waits("2C"),
-    // Workspaces
     row(Workspace(1), "workspace-1", "Workspace 1", InOverview, &["Super+1"])
         .gnome(Gnome::whole(wm!("switch-to-workspace-1"))),
     row(Workspace(2), "workspace-2", "Workspace 2", InOverview, &["Super+2"])
@@ -347,7 +355,6 @@ pub(super) static ROWS: &[Row] = &[
     ),
     row(ToWorkspaceLast, "to-workspace-last", "Move Window to the Last Workspace", InOverview, &["Super+Shift+End"])
         .gnome(Gnome::whole(wm!("move-to-workspace-last"))),
-    // Typing
     row(InputNext, "input-next", "Next Keyboard Layout", Always, &["Super+space", "XF86Keyboard"])
         .gnome(Gnome::whole(wm!("switch-input-source"))),
     row(
@@ -363,7 +370,6 @@ pub(super) static ROWS: &[Row] = &[
     row(StopInputCapture, "stop-input-capture", "Stop Input Capture", Always, &["Super+Shift+Escape"])
         .gnome(Gnome::whole(mutter!("cancel-input-capture")))
         .waits("3B"),
-    // Seeing
     row(Zoom, "zoom", "Zoom", Always, &["Super+Alt+8"]).gnome(Gnome::whole(media!("magnifier"))).waits("4D"),
     row(ZoomIn, "zoom-in", "Zoom In", Always, &["Super+Alt+equal"])
         .gnome(Gnome::whole(media!("magnifier-zoom-in")))
@@ -374,7 +380,6 @@ pub(super) static ROWS: &[Row] = &[
     told("screen-reader", "Screen Reader", Always, &["Super+Alt+s"])
         .gnome(Gnome::whole(media!("screenreader")))
         .waits("4D"),
-    // Sound, films and light
     told("volume-up", "Volume Up", Always, &["XF86AudioRaiseVolume"])
         .gnome(Gnome::fixed(media!("volume-up", "volume-up-static"))),
     told("volume-down", "Volume Down", Always, &["XF86AudioLowerVolume"])
