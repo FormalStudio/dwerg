@@ -35,6 +35,8 @@ pub type Set = std::rc::Rc<dyn Fn(Result<Option<Value>, String>, &mut App)>;
 /// What there is to say of one setting now.
 pub struct Now<'a> {
     pub record: &'a Record,
+    /// What the control is called for who does not see where it stands.
+    pub name: String,
     pub key: &'a str,
     pub value: Option<&'a Value>,
     pub disabled: bool,
@@ -97,10 +99,24 @@ pub fn control(now: &Now<'_>, file: &std::path::Path, set: &Set) -> AnyElement {
     }
 }
 
+/// What a press on the row does, for a control that is on or off.
+pub fn press(now: &Now<'_>, set: &Set) -> Option<impl Fn(&mut App) + use<>> {
+    let to = match shape(now.record) {
+        Shape::Switch => Value::Boolean(now.value != Some(&Value::Boolean(true))),
+        Shape::OnOrOff if now.value == Some(&Value::Integer(0)) => {
+            now.record.default.clone().unwrap_or(Value::Integer(1))
+        }
+        Shape::OnOrOff => Value::Integer(0),
+        _ => return None,
+    };
+    let set = set.clone();
+    (!now.disabled).then_some(move |cx: &mut App| set(Ok(Some(to.clone())), cx))
+}
+
 fn toggle(now: &Now<'_>, on: bool, value: impl Fn(bool) -> Value + 'static, set: &Set) -> AnyElement {
     let set = set.clone();
     switch(now.key.to_owned())
-        .label(now.record.about.label)
+        .label(now.name.clone())
         .checked(on)
         .disabled(now.disabled)
         .on_toggle(move |to: &Toggled, _, cx| set(Ok(Some(value(to.checked))), cx))
@@ -123,16 +139,17 @@ fn choose(now: &Now<'_>, mut entries: Vec<Entry>, others: &[&Kind], file: &std::
         entries.iter().map(|entry| entry.label.clone()).chain(others.iter().map(|kind| name(kind))).collect();
     let starts: Vec<_> = others.iter().map(|kind| start(kind, now.record)).collect();
     let (to, title) = (set.clone(), now.record.about.label);
-    let list = select(now.key.to_owned(), labels).selected(selected).label(title).disabled(now.disabled).on_change(
-        move |to_: &SelectChanged, window, cx| match entries.get(to_.index) {
-            Some(entry) => to(Ok(entry.value.clone()), cx),
-            None => match starts.get(to_.index - entries.len()) {
-                Some(Some(value)) => to(Ok(Some(value.clone())), cx),
-                Some(None) => pick(title, window, cx, to.clone()),
-                None => {}
+    let list =
+        select(now.key.to_owned(), labels).selected(selected).label(now.name.clone()).disabled(now.disabled).on_change(
+            move |to_: &SelectChanged, window, cx| match entries.get(to_.index) {
+                Some(entry) => to(Ok(entry.value.clone()), cx),
+                None => match starts.get(to_.index - entries.len()) {
+                    Some(Some(value)) => to(Ok(Some(value.clone())), cx),
+                    Some(None) => pick(title, window, cx, to.clone()),
+                    None => {}
+                },
             },
-        },
-    );
+        );
     match other {
         Some(at) => h_flex()
             .gap_2()
@@ -146,11 +163,12 @@ fn choose(now: &Now<'_>, mut entries: Vec<Entry>, others: &[&Kind], file: &std::
 
 /// The control of a value that is not one of a few.
 fn one(now: &Now<'_>, kind: &Kind, id: String, file: &std::path::Path, set: &Set) -> AnyElement {
-    let (label, more, disabled) = (now.record.about.label, &now.record.about.more, now.disabled);
+    let (title, label) = (now.record.about.label, now.name.clone());
+    let (more, disabled) = (&now.record.about.more, now.disabled);
     let set = set.clone();
     let number = now.value.and_then(|value| value.as_float().or_else(|| Some(value.as_integer()? as f64)));
     match (kind, more.range) {
-        (Kind::Number, Some((least, most))) => {
+        (Kind::Number, Some((least, most))) if now.record.key != "fonts.scale" => {
             let step = step(least, most);
             let number = number.unwrap_or(least);
             let control = slider(id, number as f32)
@@ -167,21 +185,30 @@ fn one(now: &Now<'_>, kind: &Kind, id: String, file: &std::path::Path, set: &Set
         (Kind::Number | Kind::Whole, range) => {
             let is_whole = matches!(kind, Kind::Whole);
             let (least, most) = range.unwrap_or((0., f64::from(u32::MAX)));
-            let control = stepper(id, number.unwrap_or(least))
-                .range(least..=most)
-                .step(if more.unit == "ms" { 50. } else { 1. })
-                .with_field(if is_whole { 0 } else { 2 })
+            // Percent of a number that is a share.
+            let times = if is_share(now.record) { 100. } else { 1. };
+            let control = stepper(id, number.unwrap_or(least) * times)
+                .range(least * times..=most * times)
+                .step(if more.unit == "ms" {
+                    50.
+                } else if times > 1. {
+                    5.
+                } else {
+                    1.
+                })
+                .with_field(if is_whole || times > 1. { 0 } else { 2 })
                 .label(label)
                 .disabled(disabled)
                 .on_change(move |to: &StepperChanged, _, cx| {
-                    let value = if is_whole { Value::Integer(to.value.round() as i64) } else { Value::Float(to.value) };
+                    let value =
+                        if is_whole { Value::Integer(to.value.round() as i64) } else { Value::Float(to.value / times) };
                     set(Ok(Some(value)), cx);
                 });
             h_flex()
                 .gap_2()
                 .items_center()
                 .child(control)
-                .child(text(more.unit).text_color_secondary())
+                .child(text(if times > 1. { "%" } else { more.unit }).text_color_secondary())
                 .into_any_element()
         }
         (Kind::Colour, _) => color_well(id, now.value.and_then(Value::as_str).and_then(colour).unwrap_or_default())
@@ -195,7 +222,7 @@ fn one(now: &Now<'_>, kind: &Kind, id: String, file: &std::path::Path, set: &Set
             button(id, if name.is_empty() { "Choose…".into() } else { name })
                 .tooltip(path.to_owned())
                 .disabled(disabled)
-                .on_click(move |_: &ClickEvent, window, cx| pick(label, window, cx, set.clone()))
+                .on_click(move |_: &ClickEvent, window, cx| pick(title, window, cx, set.clone()))
                 .into_any_element()
         }
         (kind, _) => match written(kind, now.value) {
@@ -225,11 +252,16 @@ fn one(now: &Now<'_>, kind: &Kind, id: String, file: &std::path::Path, set: &Set
     }
 }
 
-/// Opens the file in the user's editor.
+/// Opens the file in the user's editor. It is made when nothing was changed yet.
 pub fn open(file: &std::path::Path) {
-    if let Err(error) = nd::system::open_path(file) {
-        tracing::error!("{} is not opened: {error}", file.display());
-    }
+    let (file, makes) = (file.to_owned(), file.to_owned());
+    nd::system::spawn(async move { dwerg_settings::make(&makes) }, move |made, _| {
+        if let Err(error) = made {
+            tracing::error!("{} is not made: {error}", file.display());
+        } else if let Err(error) = nd::system::open_path(&file) {
+            tracing::error!("{} is not opened: {error}", file.display());
+        }
+    });
 }
 
 fn pick(title: &'static str, window: &mut Window, cx: &mut App, set: Set) {
@@ -316,6 +348,11 @@ fn read(kind: &Kind, line: &str) -> Result<Option<Value>, String> {
     parts.map(one).collect::<Result<Vec<_>, _>>().map(|values| Some(Value::Array(values)))
 }
 
+/// Whether a number is a part of a whole, which is said in percent.
+fn is_share(record: &Record) -> bool {
+    matches!(&*record.key, "appearance.blur" | "fonts.scale" | "tiling.column-width")
+}
+
 /// A value in words, as the control says it.
 pub fn said(record: &Record, value: Option<&Value>) -> String {
     let more = &record.about.more;
@@ -335,6 +372,7 @@ pub fn said(record: &Record, value: Option<&Value>) -> String {
         Value::Integer(0) if !more.zero.is_empty() => more.zero.into(),
         Value::Integer(seconds) if more.unit == "s" => duration(*seconds),
         Value::Integer(number) => with_unit(number.to_string()),
+        Value::Float(number) if is_share(record) => format!("{}%", (number * 100.).round()),
         Value::Float(number) => with_unit(((number * 100.).round() / 100.).to_string()),
         Value::Array(values) if values.is_empty() => "None".into(),
         Value::Array(values) if values.iter().any(Value::is_table) => match values.len() {
@@ -352,10 +390,10 @@ pub fn said(record: &Record, value: Option<&Value>) -> String {
 fn duration(seconds: i64) -> String {
     let of = |number: i64, one: &str| if number == 1 { format!("1 {one}") } else { format!("{number} {one}s") };
     let (hours, minutes, rest) = (seconds / 3600, seconds / 60 % 60, seconds % 60);
-    let parts = [(hours, "Hour"), (minutes, "Minute"), (rest, "Second")];
+    let parts = [(hours, "hour"), (minutes, "minute"), (rest, "second")];
     let parts: Vec<_> =
         parts.into_iter().filter(|(number, _)| *number > 0).map(|(number, one)| of(number, one)).collect();
-    if parts.is_empty() { of(0, "Second") } else { parts.join(" ") }
+    if parts.is_empty() { of(0, "second") } else { parts.join(" ") }
 }
 
 /// A step that is a round number, with about a hundred of them or fewer on the way.
@@ -407,12 +445,14 @@ mod tests {
     fn numbers_are_round_and_said_with_what_they_count() {
         assert_eq!(round(0.350_000_01, 0.05), 0.35);
         assert_eq!(round(0.1 + 0.2, 0.05), 0.3);
-        assert_eq!(duration(5400), "1 Hour 30 Minutes");
+        assert_eq!(duration(5400), "1 hour 30 minutes");
         for (key, value, wanted) in [
             ("power.screen-off", Value::Integer(0), "Never"),
-            ("power.screen-off", Value::Integer(301), "5 Minutes 1 Second"),
+            ("power.screen-off", Value::Integer(301), "5 minutes 1 second"),
             ("lock.delay", Value::Integer(0), "At Once"),
             ("tiling.gap", Value::Float(8.), "8 px"),
+            ("appearance.blur", Value::Float(0.35), "35%"),
+            ("fonts.scale", Value::Float(1.), "100%"),
             ("sound.maximum", Value::Integer(150), "150%"),
             ("windows.buttons", Value::from("close"), "Close"),
         ] {

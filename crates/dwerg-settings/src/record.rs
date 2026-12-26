@@ -161,7 +161,7 @@ fn in_range(value: &Value, range: Option<(f64, f64)>) -> bool {
 pub struct Field {
     /// The name, as in the file.
     pub name: String,
-    /// What it does. The reference has it, and the Settings app under the label.
+    /// What it does, for the reference.
     pub help: &'static str,
     /// What can be written.
     pub form: Form,
@@ -216,7 +216,7 @@ pub struct More {
 pub enum Waits {
     /// Until then it does nothing.
     For(&'static str),
-    /// Until then it does nothing for this.
+    /// Until then it does nothing there: `on the desktop`.
     Partly(&'static str, &'static str),
 }
 
@@ -224,7 +224,7 @@ impl std::fmt::Display for Waits {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::For(package) => write!(f, "not yet: {package}"),
-            Self::Partly(package, what) => write!(f, "not yet for {what}: {package}"),
+            Self::Partly(package, what) => write!(f, "not yet {what}: {package}"),
         }
     }
 }

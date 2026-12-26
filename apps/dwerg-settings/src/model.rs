@@ -46,6 +46,14 @@ struct Change {
     written: bool,
 }
 
+/// A change that is not in the file.
+#[derive(Debug)]
+struct Refused {
+    error: String,
+    /// What it was to be, unless it was nothing that can be tried again.
+    value: Option<Option<Value>>,
+}
+
 /// The settings and what the pages need to change them.
 pub struct Model {
     file: PathBuf,
@@ -54,7 +62,7 @@ pub struct Model {
     mistakes: Vec<Mistake>,
     read_only: bool,
     changes: BTreeMap<String, Change>,
-    refused: BTreeMap<String, String>,
+    refused: BTreeMap<String, Refused>,
     last: u64,
     writer: Arc<Writer>,
     _watch: Option<Watch>,
@@ -112,10 +120,10 @@ impl Model {
                 };
                 change.written = true;
                 if is_read || error.is_some() {
-                    self.changes.remove(&key);
-                }
-                if let Some(error) = error {
-                    self.refused.insert(key, error);
+                    let change = self.changes.remove(&key);
+                    if let Some(error) = error {
+                        self.refused.insert(key, Refused { error, value: change.map(|change| change.value) });
+                    }
                 }
             }
         }
@@ -133,15 +141,40 @@ impl Model {
 
     /// Says beside a control why it did not take something.
     pub fn refuse(&mut self, key: &str, error: String, cx: &mut Context<Self>) {
-        self.refused.insert(key.to_owned(), error);
+        self.refused.insert(key.to_owned(), Refused { error, value: None });
         cx.notify();
+    }
+
+    /// Whether a change that was refused can be tried again.
+    pub fn can_retry(&self, key: &str) -> bool {
+        self.refused.get(key).is_some_and(|refused| refused.value.is_some())
+    }
+
+    /// Tries that.
+    pub fn retry(&mut self, key: &str, cx: &mut Context<Self>) {
+        if let Some(Refused { value: Some(value), .. }) = self.refused.remove(key) {
+            self.set(key, value, cx);
+        }
     }
 
     /// The value of a key of a record.
     pub fn value<'a>(&'a self, record: &'a Record, key: &str) -> Option<&'a Value> {
         match self.changes.get(key) {
-            Some(change) => change.value.as_ref().or(record.default.as_ref()),
+            Some(change) => change.value.as_ref().or_else(|| self.beneath(record, key).1),
             None => value_in(&self.table, key),
+        }
+    }
+
+    /// The value of a setting by its key alone.
+    pub fn now(&self, key: &str) -> Option<&Value> {
+        self.value(records().iter().find(|record| record.key == key)?, key)
+    }
+
+    /// What a key has when the user does not set it, and where that is from.
+    pub fn beneath<'a>(&'a self, record: &'a Record, key: &str) -> (&'a Origin, Option<&'a Value>) {
+        match self.settings.beneath(key) {
+            Some((origin, value)) => (origin, Some(value)),
+            None => (&Origin::Default, record.default.as_ref()),
         }
     }
 
@@ -149,7 +182,7 @@ impl Model {
     pub fn origin(&self, key: &str) -> &Origin {
         match self.changes.get(key) {
             Some(Change { value: Some(_), .. }) => &Origin::User,
-            Some(_) => &Origin::Default,
+            Some(_) => self.settings.beneath(key).map_or(&Origin::Default, |(origin, _)| origin),
             None => self.settings.origin(key),
         }
     }
@@ -163,15 +196,15 @@ impl Model {
                 None => format!("In the file: {}.", mistake.error),
             })
         };
-        self.refused.get(key).map(|error| format!("Not changed: {error}.")).or_else(mistake)
+        self.refused.get(key).map(|refused| format!("Couldn’t save this change: {}.", refused.error)).or_else(mistake)
     }
 
     /// What is wrong with the whole file, and whether nothing can be written because of it.
     pub fn broken(&self) -> Option<(String, bool)> {
-        let name = self.file.file_name().unwrap_or_default().to_string_lossy();
         if self.read_only {
-            return Some((format!("{name} is read-only, so another program may make it. Change it there."), true));
+            return Some(("Settings are locked.".into(), true));
         }
+        let name = self.file.file_name().unwrap_or_default().to_string_lossy();
         let mistake = self.mistakes.iter().find(|mistake| mistake.origin == Origin::User && mistake.key.is_empty())?;
         Some(match mistake.line {
             Some(line) => {
