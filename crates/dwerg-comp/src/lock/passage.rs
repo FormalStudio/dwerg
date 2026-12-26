@@ -9,19 +9,49 @@ use dwerg_anim::{Curve, Motion, Spring, Style, Time};
 use dwerg_layout::{OutputId, Point, Rect};
 use dwerg_scene::{Content, ContentId, Node, NodeId, ProgressId, Transform, Value};
 
-use crate::{State, TimerId, desktop::Layer, shell::rests_at};
+use crate::{State, TimerId, desktop::Layer, output::Reserver, shell::rests_at};
 
 /// The wallpaper at the lock: how much larger and darker it is. Without one there is black.
 const NEAR: f64 = 1.32;
 const SHADE: f64 = 0.35;
 
-const LEAVES: Duration = Duration::from_millis(320);
+/// How long each waits in milliseconds, and the spring it comes in on.
+const PAPER: (u64, Spring) = (0, response(0.47));
+const WINDOWS: (u64, Spring) = (36, response(0.32));
+const WINDOW: (u64, Spring) = (56, response(0.36));
+const BAR: (u64, Spring) = (60, response(0.22));
+const INK: (u64, Spring) = (106, response(0.24));
+const BAR_WIDTH: f64 = 0.46;
+const WINDOW_SCALE: f64 = 0.54;
+
+/// The gap between windows and the most between the first and the last.
+const COMING: (u64, u64) = (55, 155);
+const GOING: (u64, u64) = (31, 80);
+
 const LEAVE: Style = Style::new(320, Curve::EaseOutQuad);
+const WINDOWS_LEAVE: Style = Style::new(320, Curve::EaseOutSine);
 const WINDOW_LEAVES: Spring = Spring::with_omega(17.);
+const BAR_LEAVES: (u64, Style) = (55, Style::new(192, Curve::EaseOutQuad));
+const INK_LEAVES: (u64, Style) = (28, Style::new(162, Curve::EaseOutQuad));
+
+/// Where nothing moves: the picture of the one goes over into that of the other. A film or a game has it sooner.
+const OVER: Style = Style::new(200, Curve::EaseOutQuad);
+const OVER_FULLSCREEN: Style = Style::new(150, Curve::EaseOutQuad);
+
+/// What the lock shows goes this way: the time, and the prompt of an accepted password.
+const LOCK_GOES: Style = Style::new(115, Curve::EaseOutQuad);
+/// It comes this way, and so much later than the bar goes that there are never two clear clocks.
+const LOCK_COMES: Style = Style::new(220, Curve::EaseOutQuad);
+const LOCK_WAITS: Duration = Duration::from_millis(100);
+
+/// A spring by the time of one swing it would have without damping.
+const fn response(seconds: f64) -> Spring {
+    Spring::with_omega(std::f64::consts::TAU / seconds)
+}
 
 /// The bottom edge takes a window nearest it, and one in the middle of the display.
 fn from_edge(progress: ProgressId, place: Rect, on: Rect) -> Transform {
-    let scale = 0.54;
+    let scale = WINDOW_SCALE;
     let x = place.center().x / on.width - 0.5;
     let bottom = place.center().y / on.height - 0.5;
     let (left, top) = if bottom > x.abs() || x.abs() < 0.10 {
@@ -40,24 +70,8 @@ fn from_edge(progress: ProgressId, place: Rect, on: Rect) -> Transform {
     }
 }
 
-fn spacing(count: usize, comes: bool) -> Duration {
-    let (gap, total) = if comes { (55, 155) } else { (31, 80) };
+fn spacing(count: usize, (gap, total): (u64, u64)) -> Duration {
     Duration::from_millis(gap.min(total / count.saturating_sub(1).max(1) as u64))
-}
-
-/// Where nothing moves: the picture of the one goes over into that of the other. A film or a game has it sooner.
-const OVER: Style = Style::new(200, Curve::EaseOutQuad);
-const OVER_FULLSCREEN: Style = Style::new(150, Curve::EaseOutQuad);
-
-/// What the lock shows goes this way: the time, and the prompt of an accepted password.
-const LOCK_GOES: Style = Style::new(115, Curve::EaseOutQuad);
-/// It comes this way, and so much later than the bar goes that there are never two clear clocks.
-const LOCK_COMES: Style = Style::new(220, Curve::EaseOutQuad);
-const LOCK_WAITS: Duration = Duration::from_millis(100);
-
-/// A spring by the time of one swing it would have without damping.
-fn response(seconds: f64) -> Spring {
-    Spring::with_omega(std::f64::consts::TAU / seconds)
 }
 
 /// Between a value at the lock and one on the desktop.
@@ -207,6 +221,12 @@ impl State {
         }
     }
 
+    /// The bar and its items go through the edge reserved by the panel alone.
+    fn panel_shift(&self, output: OutputId) -> f64 {
+        let panel = self.outputs.reserved(output, Reserver::Panel);
+        panel.bottom - panel.top
+    }
+
     /// Puts everything on the outputs where it is at the lock, or on the desktop, with the numbers that it follows.
     fn set_off(&mut self, comes: bool) -> Vec<Screen> {
         let at = Motion::at(if comes { 0. } else { 1. });
@@ -237,13 +257,13 @@ impl State {
                 screens.push(screen);
                 continue;
             }
-            let height = self.desktop.layout().output(output).map_or(0., |output| output.reserved.top);
+            let shift = self.panel_shift(output);
             let panel = self.desktop.layer(output, Layer::Panel);
             if let Some(panel) = panel.and_then(|panel| self.scene.node_mut(panel)) {
-                panel.transform.y = along(bar, -height, 0.);
+                panel.transform.y = along(bar, shift, 0.);
                 panel.transform.origin = Point::default();
-                panel.transform.stretch.0 = along(bar, 0.46, 1.);
-                panel.transform.x = along(bar, on.width * 0.27, 0.);
+                panel.transform.stretch.0 = along(bar, BAR_WIDTH, 1.);
+                panel.transform.x = along(bar, on.width * (1. - BAR_WIDTH) / 2., 0.);
             }
             let stops = STACK.map(|(at, seen)| (at, Motion::at(seen))).into();
             self.show_windows(output, &Value::Shared { progress: stack, stops });
@@ -282,10 +302,10 @@ impl State {
     pub(crate) fn panel_changed(&mut self, output: OutputId) {
         let screens = self.lock.passage.iter().flat_map(|passage| &passage.screens);
         let Some(screen) = screens.into_iter().find(|s| s.output == output && s.over.is_none()) else { return };
-        let height = self.desktop.layout().output(output).map_or(0., |o| o.reserved.top);
+        let shift = self.panel_shift(output);
         for id in self.panel_ink(output) {
             if let Some(node) = self.scene.node_mut(id) {
-                node.transform.y = along(screen.ink, -height, 0.);
+                node.transform.y = along(screen.ink, shift, 0.);
             }
         }
     }
@@ -319,14 +339,15 @@ impl State {
                 over.push((screen.focus, style));
                 continue;
             }
-            let ms = Duration::from_millis;
-            all.push((screen.focus, Duration::ZERO, response(0.47)));
-            all.push((screen.stack, ms(36), response(0.32)));
-            all.push((screen.bar, ms(60), response(0.22)));
-            all.push((screen.ink, ms(106), response(0.24)));
-            let next = spacing(screen.windows.len(), true);
+            for (progress, (wait, spring)) in
+                [(screen.focus, PAPER), (screen.stack, WINDOWS), (screen.bar, BAR), (screen.ink, INK)]
+            {
+                all.push((progress, Duration::from_millis(wait), spring));
+            }
+            let next = spacing(screen.windows.len(), COMING);
+            let (wait, spring) = WINDOW;
             for (i, (_, progress)) in screen.windows.iter().enumerate() {
-                all.push((*progress, ms(56) + next * i as u32, response(0.36)));
+                all.push((*progress, Duration::from_millis(wait) + next * i as u32, spring));
             }
         }
         for (progress, style) in &over {
@@ -381,7 +402,7 @@ impl State {
         self.lock.comes = Some(now + LOCK_WAITS);
         let Some(passage) = &self.lock.passage else { return };
         for screen in &passage.screens {
-            let next = spacing(screen.windows.len(), false);
+            let next = spacing(screen.windows.len(), GOING);
             // The one in use goes first.
             for (i, (_, progress)) in screen.windows.iter().rev().enumerate() {
                 if let Some(motion) = self.scene.progress_mut(*progress) {
@@ -390,19 +411,19 @@ impl State {
                 }
             }
             let rest = [
-                (screen.focus, Duration::ZERO, screen.over.unwrap_or(LEAVE)),
-                (screen.stack, Duration::ZERO, Style::new(320, Curve::EaseOutSine)),
-                (screen.bar, Duration::from_millis(55), Style::new(192, Curve::EaseOutQuad)),
-                (screen.ink, Duration::from_millis(28), Style::new(162, Curve::EaseOutQuad)),
+                (screen.focus, (0, screen.over.unwrap_or(LEAVE))),
+                (screen.stack, (0, WINDOWS_LEAVE)),
+                (screen.bar, BAR_LEAVES),
+                (screen.ink, INK_LEAVES),
             ];
-            for (progress, wait, style) in rest {
+            for (progress, (wait, style)) in rest {
                 if let Some(motion) = self.scene.progress_mut(progress) {
-                    let wait = if motion.is_settled(now) { wait } else { Duration::ZERO };
+                    let wait = if motion.is_settled(now) { Duration::from_millis(wait) } else { Duration::ZERO };
                     motion.to(now + wait, 0., style);
                 }
             }
         }
-        let lasts = passage.screens.iter().map(|screen| screen.over.map_or(LEAVES, |over| over.duration)).max();
+        let lasts = passage.screens.iter().map(|screen| screen.over.map_or(LEAVE.duration, |over| over.duration)).max();
         self.passage_ends_at(now + lasts.unwrap_or_default());
     }
 

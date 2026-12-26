@@ -12,8 +12,8 @@ unlock, and the lock gets it on the first frame of a lock.
 
 ## Coming in
 
-The first instant is the acceptance of the password or fingerprint. The lock fades in place in
-115 ms. The bar drops from just above the top edge at 60 ms. Its text, dots and icons follow
+The first instant is the acceptance of the password or fingerprint. The lock fades out in place in
+115 ms. The bar comes in from its own edge at 60 ms. Its text, dots and icons follow
 46 ms later, as does a dock at its own edge.
 
 Each window comes in from the left, right or bottom edge, starting at 54 percent of its size.
