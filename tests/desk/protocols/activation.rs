@@ -931,3 +931,18 @@ fn no_app_opens_the_picker_over_another_or_after_the_user_went_on() {
     click(&two.desk, 350., 150.);
     assert!(!picker.opens_with(&two.desk, &kept), "another app has the focus");
 }
+
+#[test]
+fn no_app_opens_the_picker_over_a_popup_that_the_user_asked_for() {
+    let mut two = two();
+    let mut picker = Picker::new(&two.desk);
+    click(&two.desk, 50., 150.);
+    two.first.sync();
+    let serial = Two::press_serial(&two.first);
+    let [early, late] = [(); 2].map(|()| token(&mut two.first, Some(serial)));
+    // The shell has yet to make this one.
+    two.desk.control(&Command::Toggle { name: "calendar".into() });
+    assert!(!picker.opens_with(&two.desk, &early));
+    two.desk.advance(ms(1100));
+    assert!(picker.opens_with(&two.desk, &late), "the press has had no popup");
+}

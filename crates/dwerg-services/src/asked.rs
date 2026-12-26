@@ -49,14 +49,16 @@ impl Asks {
                 continue;
             }
             let header = message.header();
-            match asked(&message) {
-                Ok(token) => {
-                    self.bus.reply(&header, &()).await?;
-                    if token.is_some() {
-                        return Ok(token);
-                    }
-                }
-                Err((error, why)) => self.bus.reply_error(&header, error, &why).await?,
+            let (token, answered) = match asked(&message) {
+                Ok(token) => (token, self.bus.reply(&header, &()).await),
+                Err((error, why)) => (None, self.bus.reply_error(&header, error, &why).await),
+            };
+            // One caller that can not be answered ends nothing for the others.
+            if let Err(error) = answered {
+                tracing::debug!(%error, "an app has no answer");
+            }
+            if token.is_some() {
+                return Ok(token);
             }
         }
         Ok(None)
@@ -77,7 +79,8 @@ fn asked(call: &Message) -> Result<Option<String>, (&'static str, String)> {
     let invalid = |why: String| ("org.freedesktop.DBus.Error.InvalidArgs", why);
     let (action, _, platform) = said.map_err(|error| invalid(error.to_string()))?;
     if action != EMOJI_PICKER {
-        return Err(invalid(format!("there is no action {action:?}")));
+        // Without its name, which can be as long as a message.
+        return Err(invalid(format!("the only action is {EMOJI_PICKER}")));
     }
     // GTK has the second one from when tokens were of X11.
     let token = ["activation-token", "desktop-startup-id"].iter().find_map(|name| match platform.get(name) {
@@ -118,7 +121,8 @@ mod tests {
 
     #[test]
     fn another_action_or_place_is_an_error_that_an_app_can_tell() {
-        assert!(asked(&call(PATH, "clipboard-history", Platform::new())).is_err());
+        let (_, why) = asked(&call(PATH, &"\n".repeat(1 << 20), Platform::new())).unwrap_err();
+        assert!(why.len() < 100, "as long as what was asked");
         assert!(asked(&call("/org/dwerg/Other", EMOJI_PICKER, Platform::new())).is_err());
         let other = Message::method_call(PATH, "Activate").unwrap().interface(APPLICATION).unwrap();
         assert!(asked(&other.build(&()).unwrap()).is_err());

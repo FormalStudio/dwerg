@@ -204,11 +204,14 @@ impl State {
     }
 
     /// A button of the focused app asks for a popup that types into it. Only the user's last press or key opens one, and one
-    /// time, so that an app can only answer them.
+    /// time, so that an app can only answer them. It does not come over what the user has open.
     pub(crate) fn open_for_app(&mut self, surface: &WlSurface, token: &XdgActivationTokenData) {
         let of = |s: &super::RoleSurface| s.surface == *surface && s.typing.is_some() && !s.open;
         let Some(i) = self.shell.surfaces.iter().position(of) else { return };
         let Some((client, (serial, _))) = token.client_id.as_ref().zip(token.serial.as_ref()) else { return };
+        if self.has_popup_of_user() {
+            return;
+        }
         let focus = self.keyboard_focus().and_then(|focus| focus.client());
         if focus.is_some_and(|focus| focus.id() == *client) && self.take_press_for_menu(client, *serial) {
             self.shell_was_used();
