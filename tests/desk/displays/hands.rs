@@ -180,5 +180,7 @@ fn a_lock_ends_what_a_hand_holds_up() {
     let shown = desk.capture(2);
     let ground = shown.at(400, 300);
     assert_ne!(ground, rgba(GREEN));
-    assert_eq!(shown.bounds(ground), Some([0., 0., 800., 600.]));
+    // Dimmed, that colour lies between two of the display, which take turns.
+    let is_ground = |(x, y)| shown.at(x, y).iter().zip(ground).all(|(is, ground)| is.abs_diff(ground) <= 1);
+    assert!([(0, 0), (799, 0), (0, 599), (799, 599)].into_iter().all(is_ground));
 }
