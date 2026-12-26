@@ -15,13 +15,13 @@ use std::{
 
 use dwerg_settings::{Bar, BarDisplays, Either, Settings};
 use dwerg_ui::{
-    bar::OPEN,
+    bar::{MARGIN, OPEN},
     dots::Dots,
     gpui::{
         AnyElement, App, AppContext, Bounds, ClickEvent, Context, DisplayId, Div, Entity, FocusHandle,
         InteractiveElement, IntoElement, KeyDownEvent, ParentElement, Pixels, Render, Role as Name, ScrollDelta,
-        ScrollEvent, SharedString, StatefulInteractiveElement, Styled, Window, canvas, div, prelude::FluentBuilder, px,
-        size,
+        ScrollEvent, SharedString, StatefulInteractiveElement, Styled, Window, canvas, div, point,
+        prelude::FluentBuilder, px, size,
     },
     style::Style,
 };
@@ -42,7 +42,7 @@ use crate::{
     light::Light,
     look::Look,
     model::{Desktop, Overview, Seen},
-    now_playing::{self, NowPlaying, Seat},
+    now_playing::{self, Ground, NowPlaying, Seat},
     parts::{self, Part},
     picture,
     sound::Sound,
@@ -52,6 +52,8 @@ use crate::{
 
 /// How long a button takes to its new colour.
 const FADE: f64 = 0.15;
+/// Between what plays and the ends of its button.
+const BESIDE: f32 = 9.;
 /// The wheel goes one workspace further and then waits this long.
 const STEP: Duration = Duration::from_millis(150);
 
@@ -139,6 +141,8 @@ struct Places {
     tray: Rc<RefCell<HashMap<Item, Bounds<Pixels>>>>,
     /// How wide what is in each of the bar's lists is.
     wide: Rc<Cell<[Pixels; 4]>>,
+    /// Whether the pointer is on that.
+    pointed: Rc<Cell<bool>>,
 }
 
 /// What of the players the bar shows itself.
@@ -147,6 +151,8 @@ struct Playing {
     title: SharedString,
     artist: SharedString,
     shows_title: bool,
+    /// Whether it goes around a notch.
+    wraps: bool,
     is_open: bool,
 }
 
@@ -154,8 +160,8 @@ impl Playing {
     fn new(playing: &NowPlaying, display: DisplayId) -> Option<Self> {
         let player = playing.current()?;
         let [title, artist] = [player.title(), player.artist()].map(|text| text.to_owned().into());
-        let shows_title = playing.wanted.show_title;
-        Some(Self { title, artist, shows_title, is_open: playing.open_on() == Some(display) })
+        let dwerg_settings::NowPlaying { show_title: shows_title, wrap_notch: wraps, .. } = playing.wanted;
+        Some(Self { title, artist, shows_title, wraps, is_open: playing.open_on() == Some(display) })
     }
 }
 
@@ -379,6 +385,12 @@ impl Panel {
         Pieces::two_inks(look.bar(self.notch.is_some()).bar.ink, look.overview.bar.ink)
     }
 
+    /// The notch that what plays lies around, if it does.
+    fn wrapped(&self) -> Option<Notch> {
+        let wraps = self.playing.as_ref().is_some_and(|playing| playing.wraps);
+        self.notch.filter(|_| wraps && self.items.all().any(|item| item == Item::NowPlaying))
+    }
+
     /// The height of the picture, which has the bar once in each ink.
     fn height(&self, cx: &App) -> Pixels {
         let look = Look::of(cx);
@@ -594,9 +606,15 @@ impl Panel {
             }
             Item::NowPlaying => {
                 let Playing { title, artist, shows_title, .. } = self.playing.as_ref()?;
-                let wide = now_playing::width(if *shows_title { title } else { "" }, style, window);
+                let wide = match self.wrapped() {
+                    Some(notch) => {
+                        let ((from, to), [start, end]) = (notch.gap(), now_playing::beside(style));
+                        start + (to - from) + end
+                    }
+                    None => now_playing::width(if *shows_title { title } else { "" }, style, window),
+                };
                 // It has a surface of its own over this.
-                let room = div().relative().mx(style.em(9.)).w(wide).h_full();
+                let room = div().relative().mx(style.em(BESIDE)).w(wide).h_full();
                 let room = if drawn == Ink::Desktop { room.child(place(&self.places.playing)) } else { room };
                 (words::playing(title, artist), room.into_any_element())
             }
@@ -628,6 +646,9 @@ impl Panel {
         let is_tray = matches!(item, Item::App(_) | Item::Others);
         let [a, b] = [Ink::Desktop, Ink::Overview].map(|ink| held(&self.fades, (item, ink), window));
         let held = Held { hovered: a.hovered || b.hovered, pressed: a.pressed || b.pressed };
+        if item == Item::NowPlaying && drawn == Ink::Desktop {
+            self.places.pointed.set(held.hovered);
+        }
         let time = style.time();
         let to = if lit { style.bar_fill_over(ink, true, held) } else { style.bar_fill(ink, open, held) };
         let (fill, moving) =
@@ -678,8 +699,10 @@ impl Panel {
 
     /// The bar in one of its inks.
     fn row(&self, ink: Ink, style: &Style, window: &Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let wrapped = self.wrapped();
         let mut list = |items: &[Item]| -> Vec<AnyElement> {
-            self.list(items).into_iter().filter_map(|item| self.item(item, ink, style, window, cx)).collect()
+            let items = self.list(items).into_iter().filter(|item| wrapped.is_none() || *item != Item::NowPlaying);
+            items.filter_map(|item| self.item(item, ink, style, window, cx)).collect()
         };
         let wide = |list: usize, div: Div| {
             let all = self.places.wide.clone();
@@ -700,13 +723,27 @@ impl Panel {
         let row = style.row().w_full().h(style.bar_height());
         let Some(notch) = self.notch else { return row.child(start).child(middle).child(end) };
         // What has no room ends at the notch and never goes on behind it.
-        let (from, to) = notch.gap();
+        let (from, to) = self.gap(notch, style);
+        let around = wrapped.and_then(|_| self.item(Item::NowPlaying, ink, style, window, cx));
         let left = |side: Div| side.flex_none().w(from - INSET).overflow_hidden();
         let right = |side: Div| side.flex_1().min_w_0().overflow_hidden();
         let start = style.row().child(start.overflow_hidden()).child(middle);
         let end = style.row().child(after).child(end.overflow_hidden());
         let (start, end) = if style.is_rtl() { (right(start), left(end)) } else { (left(start), right(end)) };
-        row.px(INSET).child(start).child(div().flex_none().w(to - from)).child(end)
+        row.px(INSET).child(start).child(div().flex_none().w(to - from).children(around)).child(end)
+    }
+
+    /// From where to where the notch takes the bar, with what plays when that lies around it.
+    fn gap(&self, notch: Notch, style: &Style) -> (Pixels, Pixels) {
+        let (from, to) = notch.gap();
+        if self.wrapped().is_none() {
+            return (from, to);
+        }
+        let [mut left, mut right] = now_playing::beside(style).map(|side| side + style.em(BESIDE) + MARGIN);
+        if style.is_rtl() {
+            std::mem::swap(&mut left, &mut right);
+        }
+        (from - left, to + right)
     }
 
     /// How many icons of apps have room beside what else is on their side, in a bar of this width. In the middle they take
@@ -715,7 +752,7 @@ impl Panel {
         let Items { start, middle, after, end } = &self.items;
         let list = [start, middle, after, end].into_iter().position(|items| items.contains(&Item::Tray))?;
         let wide = self.places.wide.get();
-        let (whole, taken) = match self.notch.map(|notch| notch.gap()) {
+        let (whole, taken) = match self.notch.map(|notch| self.gap(notch, style)) {
             Some((from, to)) => {
                 let is_left = (list < 2) != style.is_rtl();
                 let whole = if is_left { from } else { width - to } - INSET;
@@ -768,11 +805,24 @@ impl Panel {
     fn seat(&self, cx: &mut App) {
         let Some(bar) = &self.surface else { return };
         // Its surface goes over the bar, which cannot cut it off at the notch.
-        let has_room = |rect: &Bounds<Pixels>| !self.notch.is_some_and(|notch| notch.is_behind(*rect));
-        let seat = self.places.playing.get().filter(has_room).map(|rect| Seat { bar: bar.clone(), rect });
+        let height = self.style(Look::of(cx)).bar_height();
+        let gap = self.wrapped().map(|notch| {
+            let (from, to) = notch.gap();
+            Bounds { origin: point(from, px(0.)), size: size(to - from, height) }
+        });
+        let has_room = |rect: &Bounds<Pixels>| gap.is_some() || !self.notch.is_some_and(|notch| notch.is_behind(*rect));
+        let ground = Ground { has_notch: self.notch.is_some(), height };
+        let seat = self.places.playing.get().filter(has_room);
+        let seat = seat.map(|rect| Seat { bar: bar.clone(), rect, ground, gap });
+        let is_pointed = seat.is_some() && self.places.pointed.get();
         let (playing, display) = (self.shown.playing.clone(), self.display);
         // Nobody hears of a change that is made while GPUI draws.
-        cx.defer(move |cx| playing.update(cx, |playing, cx| playing.sit(display, seat, cx)));
+        cx.defer(move |cx| {
+            playing.update(cx, |playing, cx| {
+                playing.sit(display, seat, cx);
+                playing.hover(display, is_pointed, cx);
+            });
+        });
     }
 
     /// Has the compositor draw it in these pieces, from the commit on that this frame ends with.

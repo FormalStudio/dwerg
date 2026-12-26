@@ -120,7 +120,12 @@ impl State {
 
     /// A window calls itself something else.
     pub(crate) fn window_changed(&mut self, surface: &WlSurface) {
-        self.shell.renamed.extend(self.xdg.window(surface));
+        let window = self.xdg.window(surface);
+        self.shell.renamed.extend(window);
+        // Its title bar has the title.
+        if let Some(id) = window.filter(|id| self.bar_height(*id) > 0.) {
+            self.frame_window(id);
+        }
     }
 
     /// Tells those that follow of new names, ten times a second at most. An app can change its title without an end, and a
@@ -298,6 +303,11 @@ impl Dispatch2<DwergDesktopV1, State> for Object {
                     state.set_output_layout(output, layout.as_deref());
                 }
             }
+            Request::SetDisplays { arrangement } => match arrangement {
+                WEnum::Value(way) => state.set_displays(way),
+                WEnum::Unknown(_) => object.post_error(Error::InvalidState, "not a way to use the displays"),
+            },
+            Request::SetDirection { rtl } => state.shell.is_rtl = rtl != 0,
             Request::Answer { serial, answer } => state.answered(serial, answer.into_result().unwrap_or(Answer::Deny)),
             Request::ToggleSurface { name } => state.toggle_surface(&name, Reason::Request),
             _ => {}

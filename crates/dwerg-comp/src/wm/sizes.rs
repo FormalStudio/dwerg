@@ -133,7 +133,7 @@ impl State {
         if self.wm.sizes.waits.get(&id).is_some_and(|(asked, _)| *asked == size) {
             return;
         }
-        let Some(picture) = self.xdg.surface(id).and_then(crate::surface::geometry).map(Rect::size) else { return };
+        let Some(picture) = self.window_geometry(id).map(Rect::size) else { return };
         self.desktop.stretch(id, Some(picture));
         self.desktop.fit_picture(&mut self.scene, id, now);
         self.cut_off(id, false);

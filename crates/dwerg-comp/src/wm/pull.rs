@@ -9,7 +9,7 @@ use smithay::{
     wayland::compositor::{Barrier, add_blocker},
 };
 
-use crate::{State, TimerId, desktop::Seen, surface::geometry};
+use crate::{State, TimerId, desktop::Seen};
 
 /// No side of a window is made shorter than this, whatever it says it can be.
 const LEAST: f64 = 32.;
@@ -339,7 +339,7 @@ impl State {
     fn show_pull(&mut self) {
         let Some(pull) = &self.wm.pull else { return };
         let seen = |(window, rect): (&WindowId, &Rect)| {
-            let picture = geometry(self.xdg.surface(*window)?)?.size();
+            let picture = self.window_geometry(*window)?.size();
             let fits = pull.together.fits(*window);
             // An app may take another size than it was asked for: a terminal has whole rows.
             let rect = if fits && pull.alone.is_some() { sized(*rect, pull.sides, picture) } else { *rect };
@@ -357,12 +357,12 @@ impl State {
         }
         self.let_count(pull.held);
         for window in pull.told.keys() {
-            let picture = self.xdg.surface(*window).and_then(geometry).map(Rect::size);
+            let picture = self.window_geometry(*window).map(Rect::size);
             self.desktop.stretch(*window, picture.filter(|_| self.xdg.owes_size(*window)));
         }
         self.show_windows_at(BTreeMap::new());
         if let (Some(_), Some(rect)) = (pull.alone, pull.asked.1.get(&pull.window)) {
-            let picture = self.xdg.surface(pull.window).and_then(geometry).map(Rect::size);
+            let picture = self.window_geometry(pull.window).map(Rect::size);
             if self.xdg.owes_size(pull.window) {
                 self.wm.late.insert(pull.window, pull.sides);
             } else if let Some(picture) = picture {

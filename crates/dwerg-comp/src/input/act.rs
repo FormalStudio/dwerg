@@ -14,7 +14,8 @@ impl State {
     pub(crate) fn act(&mut self, action: Action) {
         #[cfg(feature = "test-control")]
         self.input.done.push(action.name().to_owned());
-        if !matches!(action, Action::Switch { .. } | Action::ChooseLayout) && action.works() != Works::Always {
+        let goes_on = matches!(action, Action::Switch { .. } | Action::ChooseLayout | Action::Displays);
+        if !goes_on && action.works() != Works::Always {
             self.end_held(Reason::Key);
         }
         match action {
@@ -84,11 +85,11 @@ impl State {
             Action::NextSize => self.ask_layout(Ask::NextSize),
             Action::PreviousSize => self.ask_layout(Ask::Turn),
             Action::ChooseLayout => self.choose_layout(),
+            Action::Displays => self.choose_displays(),
             Action::Lock => self.lock_slowly(),
             Action::RestoreShortcuts => self.restore_shortcuts(),
             // The record of each says which package it waits for.
             Action::Switch { which: Cycle::Regions | Cycle::RegionsAtOnce, .. }
-            | Action::Displays
             | Action::RotationLock
             | Action::StopInputCapture
             | Action::Zoom

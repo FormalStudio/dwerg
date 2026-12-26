@@ -491,7 +491,8 @@ fn the_item_is_never_behind_the_notch() {
     let short = Track { title: "Dusk", ..song(band.folder()) };
     band.change(&short);
     let outputs = &["640x480*1+notch=100x32"];
-    let stage = band.open(Scene { outputs, settings: DARK, ..Scene::default() });
+    let plain = format!("{DARK}\nnow-playing.wrap-notch = false");
+    let stage = band.open(Scene { outputs, settings: &plain, ..Scene::default() });
     let ink = |from: u32, to: u32| {
         let bar = stage.bar(1, 37);
         (0..37).flat_map(|y| (from..to).map(move |x| (x, y))).filter(|(x, y)| bar.at(*x, *y) != [0, 0, 0, 255]).count()
@@ -503,6 +504,173 @@ fn the_item_is_never_behind_the_notch() {
     assert_eq!(ink(265, 375), 0, "it goes behind the notch");
     band.change(&short);
     stage.rest(|_| ink(375, 520) == before);
+}
+
+/// The panel of a 14-inch laptop with a notch.
+const NOTCHED: &str = "3024x1964*2+notch=368x63";
+const BLACK: [u8; 4] = [0, 0, 0, 255];
+
+/// Where something of the item is in the extension's picture of a scene.
+fn theirs_at(scene: &str, id: &str) -> Rect {
+    theirs(scene).iter().find(|(known, _)| known.starts_with(id)).unwrap().1
+}
+
+fn hint(stage: &Stage) -> Image {
+    // With the end of the bar, and round it as much as it slides through.
+    part(&stage.desk.capture(1), [520, 37, 472, 46], 2)
+}
+
+fn near(ours: Rect, theirs: Rect, what: &str) {
+    let is_near = ours.iter().zip(theirs).all(|(ours, theirs)| (ours - theirs).abs() <= 1);
+    assert!(is_near, "{what} at {ours:?}, the extension's at {theirs:?}");
+}
+
+/// Where the pill under the notch is, about where the extension has it.
+fn label(image: &Image, [x, _, wide, _]: Rect) -> Rect {
+    let [left, top, across, high] = drawn_in(image, [x - 20, 39, wide + 40, 50], 2);
+    [x - 20 + left / 2, 39 + top / 2, across / 2, high / 2]
+}
+
+const STILL: [&str; 2] = ["players=still", "bars=0.6,0.9,0.4,0.2,0.1,0.5"];
+
+#[test]
+fn around_the_notch_the_item_is_the_extensions() {
+    let band = Band::new();
+    let machine = &STILL;
+    let stage = band.open(Scene { outputs: &[NOTCHED], settings: DARK, machine, ..Scene::default() });
+    let find = |name: &str| {
+        let report = stage.desk.report();
+        whole(items(&report).into_iter().find(|surface| surface.name == name).unwrap().rect)
+    };
+    let bar = stage.bar(1, 74);
+    golden!("2H", "notch-dark-2", bar.clone());
+    beside("notch-dark-2", bar, shot("notch-dark-2").part((0, 0, 3024, 74)));
+    near(find("now-playing-cover"), theirs_at("notch", ".np-thumb"), "the cover");
+    near(find("now-playing-spectrum"), theirs_at("notch", ".np-wave"), "the bars");
+
+    // Its button is all of it. The date and the time are beside that.
+    let before = stage.desk.capture(1);
+    stage.point(757., 18.);
+    stage.settle();
+    let now = stage.desk.capture(1);
+    let is_other = |x: u32| now.at(x * 2, 36) != before.at(x * 2, 36);
+    assert!(is_other(626) && is_other(757) && is_other(888) && !is_other(617) && !is_other(897));
+
+    // The letters make it as wide as it is, and those of the extension are a little wider in the scale of its numbers.
+    let theirs = theirs_at("notch-hint", ".dash-label");
+    let mut ours = label(&now, theirs);
+    assert!((ours[0] + ours[2] / 2 - 756).abs() <= 1, "{ours:?} is not in the middle");
+    ours[2] = theirs[2];
+    let hint = beside(
+        "notch-hint-dark-2",
+        part(&now, [520, 0, 472, 90], 2),
+        part(&shot("notch-hint-dark-2"), [520, 0, 472, 90], 2),
+    );
+    near(ours, theirs, "the title under the notch");
+    golden!("2H", "notch-hint-dark-2", hint);
+
+    stage.click(LEFT);
+    stage.settle();
+    assert!(is_open(&stage));
+    near(sheet(&stage), theirs_at("notch-panel", ".popup-menu-content"), "the panel");
+    stage.point(300., 700.);
+    stage.settle();
+    let open = stage.desk.capture(1);
+    beside(
+        "notch-panel-dark-2",
+        part(&open, [520, 0, 472, 320], 2),
+        part(&shot("notch-panel-dark-2"), [520, 0, 472, 320], 2),
+    );
+    golden!("2H", "notch-panel-dark-2", part(&open, [520, 0, 472, 320], 2));
+
+    // The panel does not go along to the other place of the item.
+    let plain = format!("{DARK}\nnow-playing.wrap-notch = false");
+    stage.follow(&plain);
+    stage.settle();
+    assert!(!is_open(&stage));
+    let bar = stage.bar(1, 74);
+    golden!("2H", "notch-not-wrapped", bar.clone());
+    stage.follow(DARK);
+    stage.settle();
+    near(find("now-playing-cover"), theirs_at("notch", ".np-thumb"), "the cover again");
+}
+
+/// The bar of a display with a notch is black in every scheme, and what stands over it is light. Right to left it is mirrored.
+#[test]
+fn around_the_notch_it_is_light_on_black_and_mirrored_right_to_left() {
+    let band = Band::new();
+    let machine = &STILL;
+    let right =
+        format!("{LIGHT}\nbar = {{ center = [], right = [\"now-playing\", \"input\", \"status\", \"clock\"] }}");
+    let scene = Scene { outputs: &[NOTCHED], settings: &right, machine, ..Scene::default() };
+    let stage = band.open(scene);
+    let bar = stage.bar(1, 74);
+    assert_eq!(bar.at(2 * 500, 36), BLACK);
+    golden!("2H", "notch-clock-right-light-2", bar);
+    let band = Band::new();
+    let language = "ar_EG.UTF-8";
+    let stage = band.open(Scene { outputs: &[NOTCHED], settings: DARK, machine, language, ..Scene::default() });
+    golden!("2H", "notch-rtl", stage.bar(1, 74));
+}
+
+#[test]
+fn the_title_slides_out_from_under_the_notch_and_back() {
+    let band = Band::new();
+    let stage = band.open(Scene { outputs: &[NOTCHED], settings: DARK, machine: &STILL, ..Scene::default() });
+    let without = hint(&stage);
+    let changes = |why: &str, from: &Image| stage.desk.until(why, |_| hint(&stage) != *from);
+    stage.desk.control(&Command::Pointer { x: 757., y: 18. });
+    changes("it comes", &without);
+    let first = hint(&stage);
+    stage.desk.advance(Duration::from_millis(100));
+    let later = hint(&stage);
+    assert!(later != first, "it slides");
+    stage.desk.advance(Duration::from_millis(100));
+    let out = hint(&stage);
+    assert!(out != later, "it slides for longer than 100 ms");
+    stage.desk.advance(Duration::from_millis(200));
+    assert!(hint(&stage) == out, "it is out after 200 ms");
+    stage.desk.control(&Command::Pointer { x: 300., y: 700. });
+    changes("it goes", &out);
+    stage.desk.advance(Duration::from_millis(150));
+    assert!(hint(&stage) == without, "it is gone after 150 ms");
+}
+
+/// With reduced motion it is only there, however long it is.
+#[test]
+fn a_long_title_under_the_notch_goes_round_though_the_track_is_paused() {
+    let band = Band::new();
+    band.change(&Track { title: LONG, status: "Paused", ..song(band.folder()) });
+    let reduced = format!("{DARK}\nmotion.reduced = true");
+    let stage = band.open(Scene { outputs: &[NOTCHED], settings: &reduced, ..Scene::default() });
+    let without = hint(&stage);
+    stage.point(757., 18.);
+    stage.settle();
+    let out = hint(&stage);
+    let theirs = theirs_at("notch-hint-long", ".dash-label");
+    near(label(&stage.desk.capture(1), theirs), theirs, "a long title under the notch");
+    golden!("2H", "notch-hint-long", out.clone());
+    std::thread::sleep(Duration::from_millis(2300));
+    stage.settle();
+    assert!(hint(&stage) == out, "it goes round with reduced motion");
+
+    std::fs::write(stage.folder().join("settings.toml"), DARK).unwrap();
+    stage.desk.until("it goes round", |_| hint(&stage) != out);
+    // The title waits at its start for 2 s of real time, which a busy machine may take to get there.
+    let comes_again = || {
+        stage.desk.control(&Command::Pointer { x: 300., y: 700. });
+        stage.desk.until("it is gone", |_| hint(&stage) == without);
+        // Nothing is to be seen of it a little before it is in, and one that turns round on its way takes longer.
+        stage.desk.advance(Duration::from_millis(150));
+        let begin = std::time::Instant::now();
+        stage.desk.control(&Command::Pointer { x: 757., y: 18. });
+        stage.desk.until("it comes again", |_| hint(&stage) != without);
+        stage.desk.advance(Duration::from_millis(200));
+        (hint(&stage), begin.elapsed())
+    };
+    let again = (0..5).map(|_| comes_again()).find(|(_, took)| *took < Duration::from_secs(2));
+    let (again, _) = again.expect("the machine is too busy to see it at its start");
+    assert!(again == out, "it is not back at its start");
 }
 
 /// What is to be seen of the title.
@@ -735,6 +903,12 @@ fn the_bars_are_as_high_as_what_is_heard() {
 /// thread once more though the answer has long come.
 const ANSWERED: Duration = Duration::from_secs(16);
 
+/// How long the main thread of a process has run.
+fn processor(process: u32) -> Duration {
+    let times = std::fs::read_to_string(format!("/proc/{process}/task/{process}/schedstat")).unwrap();
+    Duration::from_nanos(times.split(' ').next().unwrap().parse().unwrap())
+}
+
 /// The shell that is shipped, with a player on its bus and PipeWire of the test's own.
 #[test]
 fn the_bars_move_with_the_sound_and_cost_nothing_while_they_are_still() {
@@ -780,7 +954,9 @@ fn the_bars_move_with_the_sound_and_cost_nothing_while_they_are_still() {
     std::thread::sleep(Duration::from_secs(1));
     costs::begin_a_minute();
     desk.control(&Command::Reset);
+    let before = processor(shell);
     std::thread::sleep(Duration::from_secs(5));
+    let busy = processor(shell) - before;
     let mut commits = BTreeMap::new();
     for (_, name, _) in desk.report().commits {
         *commits.entry(name).or_insert(0) += 1;
@@ -790,6 +966,7 @@ fn the_bars_move_with_the_sound_and_cost_nothing_while_they_are_still() {
     assert!(bars > 25, "the bars were drawn {bars} times in 5 s");
     budget!("2H", "spectrum-commits", (bars as f64 / 5.).round() as u32);
     budget!("2H", "commits-beside-spectrum", commits.values().sum::<u32>());
+    budget!("2H", "spectrum-processor", busy.as_secs_f64() * 1000. / 5.);
 
     let mut app = desk.connect();
     let window = app.window("org.example.Film", (400, 300), 0xff80_8080);

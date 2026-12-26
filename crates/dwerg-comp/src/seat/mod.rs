@@ -18,6 +18,7 @@ mod typed;
 use std::collections::{BTreeMap, BTreeSet};
 
 use dwerg_layout::{Edges, OutputId, Point, View, WindowId};
+use dwerg_settings::Button;
 use smithay::{
     backend::input::{ButtonState, InputTime, KeyState},
     input::{
@@ -42,6 +43,7 @@ use crate::{
 };
 use typed::Hears;
 
+pub(crate) use fingers::slot;
 pub(crate) use holder::Holder;
 
 /// `KEY_ESC` of `linux/input-event-codes.h`.
@@ -55,6 +57,8 @@ pub(crate) enum Below {
     Surface(WlSurface, Point),
     /// The border of a window, which pulls these sides.
     Border(WindowId, Edges),
+    /// The title bar of a window, and the button there.
+    Bar(WindowId, Option<Button>),
 }
 
 /// Presses, keys and fingers that all went to one client.
@@ -188,7 +192,7 @@ impl State {
     pub(crate) fn under(&self, at: Point) -> Option<(WlSurface, Point)> {
         match self.found_at(at)? {
             Below::Surface(surface, point) => Some((surface, point)),
-            Below::Border(..) => None,
+            Below::Border(..) | Below::Bar(..) => None,
         }
     }
 
@@ -198,7 +202,7 @@ impl State {
         let origin = self.outputs.rect(output)?;
         let surfaces = self.surfaces.by_node();
         let takes = |node, point| {
-            let Some((root, shown)) = surfaces.get(&node) else { return self.border_at(node, point).is_some() };
+            let Some((root, shown)) = surfaces.get(&node) else { return self.framed_at(node, point).is_some() };
             let base = self.xdg.base(root);
             // One that is minimized is still seen on its way.
             let is_there = self.xdg.window(&base).is_none_or(|id| self.desktop.layout().is_shown(id));
@@ -216,7 +220,7 @@ impl State {
         };
         let (node, point) = self.scene.hit_in(&frame?, at, takes)?;
         let Some((root, shown)) = surfaces.get(&node) else {
-            return self.border_at(node, point).map(|(window, sides)| Below::Border(window, sides));
+            return self.framed_at(node, point);
         };
         let point = match self.unfolded_corner(root) {
             Some(corner) => Point::new(at.x - corner.x - shown.corner().x, at.y - corner.y - shown.corner().y),
@@ -225,11 +229,11 @@ impl State {
         Some(Below::Surface(shown.surface.clone(), point))
     }
 
-    /// The border of a window at a point, for a hand that nothing else has.
-    pub(crate) fn border_below(&self, at: Point) -> Option<(WindowId, Edges)> {
-        let Some(Below::Border(window, sides)) = self.found_at(at) else { return None };
+    /// The border or the title bar of a window at a point, for a hand that nothing else has.
+    pub(crate) fn frame_below(&self, at: Point) -> Option<Below> {
+        let found = self.found_at(at).filter(|found| !matches!(found, Below::Surface(..)))?;
         let menu = self.typists_menu().is_some() || self.menu().is_some() || self.shell_popup().is_some();
-        (!menu && self.pointer_holder().is_none()).then_some((window, sides))
+        (!menu && self.pointer_holder().is_none()).then_some(found)
     }
 
     /// The same, for input that an open menu or popup keeps to its own client.
@@ -344,7 +348,12 @@ impl State {
         // No surface hears of the pointer while something is carried.
         let carries = self.drags() || self.has_window() || self.has_preview();
         let under = held.or_else(|| self.focus_at(at).filter(|_| !carries));
-        let border = if under.is_none() && !carries { self.border_below(at).map(|(_, sides)| sides) } else { None };
+        let (border, button) = match if under.is_none() && !carries { self.frame_below(at) } else { None } {
+            Some(Below::Border(_, sides)) => (Some(sides), None),
+            Some(Below::Bar(window, button)) => (None, button.map(|button| (window, button))),
+            _ => (None, None),
+        };
+        self.over_button(button);
         if std::mem::replace(&mut self.seats.border, border).is_some() && border.is_none() && !carries {
             self.set_cursor(CursorImageStatus::default_named());
         }
@@ -401,7 +410,7 @@ impl State {
         let (under, border) = match (held, self.found_at(at)) {
             (Some(held), _) => (Some(held), None),
             (None, Some(Below::Surface(surface, _))) => (Some(surface), None),
-            (None, Some(Below::Border(window, _))) => (None, self.xdg.surface(window).cloned()),
+            (None, Some(Below::Border(window, _) | Below::Bar(window, _))) => (None, self.xdg.surface(window).cloned()),
             (None, None) => (None, None),
         };
         let root = under.as_ref().map(|surface| self.xdg.base(&root_of(surface))).or(border);
@@ -469,6 +478,7 @@ impl State {
             return;
         }
         if !pressed && self.seats.swallowed_buttons.remove(&button) {
+            self.bar_released(Hand::Button(button), Some(self.seats.pointer));
             self.overview_released(Hand::Button(button));
             return;
         }
@@ -547,6 +557,7 @@ impl State {
             self.empty_hands();
         }
         self.overview_press_cancelled(|hand| hand == Hand::Button(button));
+        self.bar_press_cancelled();
         self.pointer_button(button, false);
     }
 

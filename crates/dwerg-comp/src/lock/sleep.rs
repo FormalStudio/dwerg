@@ -54,6 +54,12 @@ pub(crate) struct LidSwitch {
     waits: Option<(TimerId, Time)>,
 }
 
+impl LidSwitch {
+    pub(crate) fn is_closed(&self) -> bool {
+        self.closed
+    }
+}
+
 impl State {
     /// The machine is about to sleep, and waits a few seconds at most for us to say that it may. Said again when logind was
     /// asked whether it still is.

@@ -9,6 +9,10 @@ unit = "of the bars a second, while something plays"
 limit = 0
 unit = "of any other surface in 5 s in which something plays and only the bars move"
 
+[spectrum-processor]
+limit = 40
+unit = "ms of the shell's main thread a second, while something plays and only the bars move"
+
 [paused-wakeups]
 limit = 0
 unit = "of any thread of the shell in 20 s with a track that is paused"

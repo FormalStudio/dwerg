@@ -20,7 +20,9 @@ use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
 
 pub(crate) use grip::Hand;
 pub(crate) use hands::{FLING, Swiped};
+pub(crate) use message::{Text, write};
 pub(crate) use nodes::Seen;
+pub(crate) use upload::Pixels;
 
 use self::wallpaper::Ground;
 use crate::{State, TimerId};
