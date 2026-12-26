@@ -397,7 +397,7 @@ impl State {
             self.scene.insert(holder, node);
         }
         self.at(now + FADE.duration, State::take_down);
-        self.lock_paper_changed(output, paper);
+        self.lock_paper_changed(output);
         self.redraw(output);
     }
 

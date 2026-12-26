@@ -56,6 +56,11 @@ impl Look {
         true
     }
 
+    /// The style of the bar. That of a display with a notch is black in every scheme, as the notch is.
+    pub fn bar(&self, has_notch: bool) -> &Style {
+        if has_notch { &self.overview } else { &self.desktop }
+    }
+
     /// The styles of now.
     pub fn of(cx: &App) -> &Self {
         cx.global()
