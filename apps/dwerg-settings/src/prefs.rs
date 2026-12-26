@@ -1,0 +1,211 @@
+//! Pages of preferences as Adwaita has them: a column of boxed lists, with what a row of NativeDesktop's form can not have.
+//! It goes when that can: a width for the column, a line between rows, and something beside a label.
+
+use nd::{
+    components::{ContextMenu, services::show_context_menu},
+    native::Role,
+    prelude::*,
+};
+
+/// How wide the column is at most.
+const COLUMN: Pixels = px(600.);
+
+type Handler = Box<dyn Fn(&mut Window, &mut App)>;
+type Build = Box<dyn Fn(ContextMenu) -> ContextMenu>;
+
+/// The groups of a page under each other, which scroll. The id is that of the page, so that another one starts at its top.
+pub fn page(id: String, is_narrow: bool, groups: Vec<AnyElement>) -> AnyElement {
+    let side = if is_narrow { px(18.) } else { px(24.) };
+    let column = v_flex().w_full().max_w(COLUMN).mx_auto().gap(px(24.)).children(groups);
+    let inside = v_flex().w_full().flex_none().px(side).pt(px(18.)).pb(px(32.)).child(column);
+    div().id(id).flex_1().min_h_0().w_full().overflow_y_scroll().child(inside).into_any_element()
+}
+
+/// Rows in a box, under a heading.
+pub struct Group {
+    title: Option<SharedString>,
+    icon: Option<Icon>,
+    rows: Vec<AnyElement>,
+}
+
+/// A group of rows.
+pub fn group(title: Option<SharedString>) -> Group {
+    Group { title, icon: None, rows: Vec::new() }
+}
+
+impl Group {
+    /// A picture before the heading.
+    pub fn icon(mut self, icon: Icon) -> Self {
+        self.icon = Some(icon);
+        self
+    }
+
+    /// Adds rows.
+    pub fn rows(mut self, rows: impl IntoIterator<Item = AnyElement>) -> Self {
+        self.rows.extend(rows);
+        self
+    }
+
+    /// Whether nothing is in it.
+    pub fn is_empty(&self) -> bool {
+        self.rows.is_empty()
+    }
+
+    /// The heading and the box.
+    pub fn build(self, cx: &App) -> AnyElement {
+        let theme = cx.theme();
+        let title = self.title.map(|title| {
+            let picture = self.icon.map(|picture| icon(picture, 16.).text_color(theme.text.primary));
+            let title = text(title).font_weight(FontWeight::BOLD);
+            h_flex().gap(px(10.)).items_center().mb(px(10.)).children(picture).child(title)
+        });
+        let shade = |share: f32, y: f32, blur: f32, spread: f32| BoxShadow {
+            color: theme.widget.shadow.opacity(share),
+            offset: point(px(0.), px(y)),
+            blur_radius: px(blur),
+            spread_radius: px(spread),
+            inset: false,
+        };
+        let line = || div().h(px(1.)).mx(px(16.)).flex_none().bg(theme.separator).into_any_element();
+        let mut rows = Vec::new();
+        for row in self.rows {
+            if !rows.is_empty() {
+                rows.push(line());
+            }
+            rows.push(row);
+        }
+        let list = v_flex()
+            .w_full()
+            .rounded(px(12.))
+            .bg(theme.surface.raised)
+            .shadow(vec![shade(0.03, 0., 0., 1.), shade(0.07, 1., 3., 1.), shade(0.03, 2., 6., 2.)])
+            .children(rows);
+        v_flex().w_full().flex_none().children(title).child(list).into_any_element()
+    }
+}
+
+/// A row: its label at one side, its control at the other.
+pub struct Row {
+    id: String,
+    label: SharedString,
+    beside: Option<AnyElement>,
+    help: Vec<SharedString>,
+    is_dimmed: bool,
+    note: Option<SharedString>,
+    control: Option<AnyElement>,
+    press: Option<Handler>,
+    menu: Option<Build>,
+}
+
+/// A row with a label.
+pub fn row(id: String, label: impl Into<SharedString>) -> Row {
+    let label = label.into();
+    Row {
+        id,
+        label,
+        beside: None,
+        help: Vec::new(),
+        is_dimmed: false,
+        note: None,
+        control: None,
+        press: None,
+        menu: None,
+    }
+}
+
+impl Row {
+    /// Puts something right after the label.
+    pub fn beside(mut self, beside: Option<AnyElement>) -> Self {
+        self.beside = beside;
+        self
+    }
+
+    /// Lines under the label.
+    pub fn help(mut self, lines: impl IntoIterator<Item = String>) -> Self {
+        self.help.extend(lines.into_iter().map(Into::into));
+        self
+    }
+
+    /// Shows that nothing can be done with it.
+    pub fn dimmed(mut self, is_dimmed: bool) -> Self {
+        self.is_dimmed = is_dimmed;
+        self
+    }
+
+    /// Words before the control.
+    pub fn note(mut self, note: Option<impl Into<SharedString>>) -> Self {
+        self.note = note.map(Into::into);
+        self
+    }
+
+    /// The control at the end.
+    pub fn control(mut self, control: impl IntoElement) -> Self {
+        self.control = Some(control.into_any_element());
+        self
+    }
+
+    /// Does this when the row is pressed beside its control.
+    pub fn on_press(mut self, press: impl Fn(&mut Window, &mut App) + 'static) -> Self {
+        self.press = Some(Box::new(press));
+        self
+    }
+
+    /// Opens this menu for a secondary click, and for the menu key.
+    pub fn menu(mut self, menu: Option<impl Fn(ContextMenu) -> ContextMenu + 'static>) -> Self {
+        self.menu = menu.map(|menu| Box::new(menu) as Build);
+        self
+    }
+
+    /// The row as it is shown.
+    pub fn build(self, cx: &App) -> AnyElement {
+        let theme = cx.theme();
+        let ink = if self.is_dimmed { theme.text.secondary } else { theme.text.primary };
+        let small = |line: SharedString| text(line).text_size(px(13.)).text_color(theme.text.secondary);
+        let label = text(self.label.clone()).text_color(ink);
+        // The room for a press on what is beside the label does not move the label.
+        let first = h_flex().items_center().child(div().min_w_0().child(label)).children(self.beside);
+        let mut words = v_flex()
+            .flex_1()
+            .min_w_0()
+            .min_h(px(54.))
+            .py(px(6.))
+            .justify_center()
+            .gap(px(2.))
+            .child(first)
+            .children(self.help.into_iter().map(small));
+        if let Some(press) = self.press {
+            words = words.on_tap(move |_, window, cx| press(window, cx));
+        }
+        let mut row = h_flex()
+            .id(self.id)
+            .role(Role::Group, self.label)
+            .w_full()
+            .flex_none()
+            .items_center()
+            .gap(px(12.))
+            .px(px(16.))
+            .child(words)
+            .children(self.note.map(small))
+            .children(self.control);
+        if let Some(menu) = self.menu {
+            row = row.context_menu(move |new, _, _| menu(new));
+        }
+        row.into_any_element()
+    }
+}
+
+/// A small dot of the accent colour, with a menu. It takes the room that a finger needs, and moves nothing for it.
+pub fn dot(id: String, name: String, menu: impl Fn(ContextMenu) -> ContextMenu + 'static, cx: &App) -> AnyElement {
+    let accent = cx.theme().accent;
+    let mark = div().absolute().top(px(13.5)).left(px(13.5)).size(px(7.)).rounded_full().bg(accent);
+    let at = id.clone();
+    // A button without an icon writes its tooltip, and one with an icon has no other colour. So its icon is under the mark.
+    let button = icon_button(id, Icon::Circle).tooltip(name).text_size(px(1.)).size(px(34.)).on_click(
+        move |_: &ClickEvent, window, cx| {
+            let Some((node, frame)) = cx.node_with_id(window.id(), &at) else { return };
+            let y = frame.map_or(0., |frame| frame.size.height);
+            show_context_menu(cx, window.id(), node, 0., y, menu(ContextMenu::default()));
+        },
+    );
+    div().relative().flex_none().size(px(34.)).my(px(-7.)).ml(px(-5.)).child(button).child(mark).into_any_element()
+}

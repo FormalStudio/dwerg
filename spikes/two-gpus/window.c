@@ -1,6 +1,6 @@
 // A game's window on a real screen: fullscreen on one display, drawn on one
 // GPU, and what the compositor says became of each frame (wp_presentation).
-// window <0x10de|0x8086> <part of the display's name, e.g. HDMI-A-1> <seconds> <fifo|mailbox|immediate> <passes> <loops> <fps cap, 0 none> [windowed]
+// window <0x10de|0x8086> <part of the display's name, e.g. HDMI-A-1> <seconds> <fifo|mailbox|immediate> <passes> <loops> <fps cap, 0 none> [windowed|<width>x<height>]
 #include "gpu.h"
 #include "vk.h"
 #include "presentation-time.h"
@@ -78,8 +78,9 @@ int main(int c, char **a) {
     if (strstr(SDL_GetDisplayName(ds[i]), a[2])) which = i;
   if (which < 0) return fprintf(stderr, "no display named %s\n", a[2]), 1;
   const SDL_DisplayMode *dm = SDL_GetDesktopDisplayMode(ds[which]);
-  int full = c < 9;
-  SDL_Window *w = SDL_CreateWindow("dwerg game", full ? dm->w : 1280, full ? dm->h : 800, SDL_WINDOW_VULKAN | SDL_WINDOW_HIGH_PIXEL_DENSITY);
+  int full = c < 9, own_w = 1280, own_h = 800;
+  if (!full) sscanf(a[8], "%dx%d", &own_w, &own_h);
+  SDL_Window *w = SDL_CreateWindow("dwerg game", full ? dm->w : own_w, full ? dm->h : own_h, SDL_WINDOW_VULKAN | SDL_WINDOW_HIGH_PIXEL_DENSITY);
   SDL_SetWindowPosition(w, SDL_WINDOWPOS_CENTERED_DISPLAY(ds[which]), SDL_WINDOWPOS_CENTERED_DISPLAY(ds[which]));
   if (full) SDL_SetWindowFullscreen(w, true);
   SDL_SyncWindow(w);

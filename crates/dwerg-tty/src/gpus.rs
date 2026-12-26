@@ -9,13 +9,13 @@ use std::{
     time::{Duration, Instant},
 };
 
-use dwerg_comp::backend::BackendError;
+use dwerg_comp::{backend::BackendError, surface::Linear};
 use dwerg_render::{DeviceId, REHEARSAL, Renderer};
 use rustix::fs::Dev;
 use smithay::{
     backend::{
         allocator::{
-            Allocator as _, Format,
+            Allocator as _, Format, Fourcc, Modifier,
             dmabuf::AsDmabuf as _,
             format::FormatSet,
             gbm::{GbmAllocator, GbmBufferFlags, GbmDevice},
@@ -207,6 +207,24 @@ fn rehearse(
     let mut buffers = GbmAllocator::new(gbm.clone(), GbmBufferFlags::RENDERING);
     let buffer = buffers.create_buffer(REHEARSAL as u32, REHEARSAL as u32, code, &modifiers)?;
     Ok(renderer.rehearse(&mut buffer.export()?)?)
+}
+
+/// Makes buffers that another card can read. It has a device of GBM's of its own, since it is used on another thread.
+pub fn linear(fd: DrmDeviceFd) -> Linear {
+    let mut own = None;
+    Box::new(move |(width, height)| {
+        let device = match own.take() {
+            Some(device) => device,
+            None => GbmDevice::new(fd.clone()).map_err(|error| error.to_string())?,
+        };
+        let device = own.insert(device);
+        let usage = GbmBufferFlags::RENDERING | GbmBufferFlags::LINEAR;
+        let (width, height) = (width.unsigned_abs(), height.unsigned_abs());
+        let buffer = GbmAllocator::new(device.clone(), usage)
+            .create_buffer(width, height, Fourcc::Argb8888, &[Modifier::Linear])
+            .map_err(|error| error.to_string())?;
+        buffer.export().map_err(|error| error.to_string())
+    })
 }
 
 /// How long a card that is closed waits for the other thread that draws with it.

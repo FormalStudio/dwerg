@@ -174,7 +174,7 @@ are shown on both rows, and the second stays unbound. An action can be for free 
 | `bar.tray` | `"shown"`, `"menu"`, `"off"` | `"shown"` **new** | s | X I | |
 | `bar.tray-max` | 0 to 20 before the menu | 5 | a | O | |
 | `bar.battery-percentage` | switch | false | s | S | |
-| `bar.lock-keys` | switch | true **new** | s | X I | |
+| `bar.lock-keys` | `"caps-lock"`, `"both"`, `"off"` | `"caps-lock"` **new** | s | X I | |
 | `now-playing.show-title` | switch: the song's title beside its cover | true | s | X | |
 | `now-playing.wrap-notch` | switch: the song lies around the notch. Off, it looks the same on every display | true | s | X | |
 | `now-playing.moving-covers` | switch: the cover moves, for an album that has such a cover. Looks up the artist and the album of what plays at Apple Music. Off, nothing is asked there. It holds still on battery with the power saver on | true | s | X | |
@@ -195,6 +195,14 @@ screen sharing are shown while they are in use, whatever the lists say. Around a
 notch or the clock, are behind an arrow. An icon in one shade of grey takes the colour of the bar, and any other keeps its own. A click does what the app says, or opens its
 menu when the app knows no click; the right button and the menu key always open the menu. With `"off"`, or with `tray` in no list, apps are told that there is no place for icons,
 so that none hides its last window behind one.
+
+`input` has an A before it while Caps Lock is on, and with `bar.lock-keys = "both"` a 1 while Num Lock is. That is on all day on most keyboards with a number pad, so it is not
+the default. They are no button.
+
+`drives` has the USB sticks, memory cards and discs that are mounted, and is seen only while there is one. Its menu opens the folder of each and
+ejects a drive once everything is written. The icon goes when it is safe to take it out, and the menu says so when an app still uses it. Only
+what is mounted below `/run/media`, `/media`, `/mnt` or the user's home is in the menu, and a drive of which anything else is mounted can not be ejected: the system may have been
+started from it.
 
 ### Dock and dash
 
@@ -225,6 +233,8 @@ so that none hides its last window behind one.
 | `overview.middle-click-closes` | switch | false | a | I | |
 | `overview.grid-order` | `"manual"`, `"alphabetical"` | `"manual"` | s, with a reset button | X I | |
 | `overview.providers` | ordered list | all | s | S | read |
+
+The bar has the name of the workspace in view after its dots. One without a name has the dots alone.
 
 ### Windows
 
@@ -441,7 +451,27 @@ An `nd` app (3G). It writes your file, and asks the shell for everything that is
 | | **Plugins** | next section |
 | System | Privacy and lock · Accessibility · Date, language and region · Users · About | |
 
-Everything shown can be reached in two clicks. Each page ends in "Advanced", closed, and in "Reset this page", which lists what it will change first.
+Everything shown can be reached in two clicks. The settings of a page stand in groups, in the order that the app has for that page, and each has one place. A new one without a place comes last on its page, under no heading, and
+fails a test until it has one. Settings of single apps are with the app.
+
+**A row** is the name and the control. A line under the name is there only for what the name does not say: an exception, a consequence, or why the last change was refused. The description in the reference is another text, and
+the search reads both.
+
+| State | What the row has |
+| --- | --- |
+| Set by the user or a plugin | A dot in the accent colour beside the name, 7 px in a target of 34. It opens a menu, as a secondary click on the row and Shift+F10 do: who set it, the default, and "Use Default", or "Remove My Override" where a plugin's value comes back |
+| Nothing uses it yet | "Not yet" before a control that is turned off. Where a part works, the line says what does not: "Not yet on the desktop" |
+| Without effect as things are set | Greyed out, and its value stays: dimming when the screen never turns off |
+| Refused | The reason in place of the line, and "Try Again" |
+| The file is locked or broken | One banner over the page with the reason and "Open File". Every control is off, and nothing is written |
+
+**The end of a page** is one row, "Advanced", closed until it is pressed and open for as long as the window is, and then "Reset This Page…". That lists each setting with its value now and after it, those under "Advanced" too, before
+it changes one. What a plugin set stays.
+
+**Measures.** A column of 600 at most, 24 from the sides, or 18 in a narrow window. Groups are 24 apart, with a bold heading 10 over a box with corners of 12. A row is 54 high at least, 16 from the box's sides and 12 between name and
+control, with a line of one pixel between two rows that ends 16 before each side. The sidebar is 260 wide and has the search field in its header.
+
+**A window narrower than 740** shows one thing at a time: the list of pages with the search field over it, or a page with a way back and a search button in its header.
 
 ### Plugins page
 
@@ -468,7 +498,8 @@ Everything shown can be reached in two clicks. Each page ends in "Advanced", clo
 
 One index, made from the settings' records and the manifests of installed plugins, so it needs no plugin to run and cannot miss a setting. Each entry holds the label, search words, the key, and
 **GNOME's old name**: `button-layout`, "minimize" and "title bar buttons" all find `windows.buttons`, so guides written for GNOME keep working as search terms. A result is the control itself and can be used
-from the list. The overview's search shows the same entries through 3C.
+from the list, with its dot and menu. Results stand in groups by page, the best page first, and what is for all apps comes before the same for one. One that is only in the file has "Open in File…" in place of a control. Ctrl+F goes to
+the field, and Escape ends the search on the page it began on. The overview's search shows the same entries through 3C.
 
 ### Every switch of Tweaks
 

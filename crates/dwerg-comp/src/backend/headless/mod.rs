@@ -14,7 +14,13 @@ use dwerg_render::{Counters, DeviceId, Image, Offscreen, Renderer};
 use dwerg_scene::Frame;
 use dwerg_settings::{Display, Use, Vary, of_monitors};
 use smithay::{
-    backend::drm::DrmDeviceFd,
+    backend::{
+        allocator::{
+            Fourcc, Modifier,
+            dmabuf::{Dmabuf, DmabufFlags},
+        },
+        drm::DrmDeviceFd,
+    },
     reexports::wayland_protocols::wp::presentation_time::server::wp_presentation_feedback::Kind,
     utils::{DeviceFd, Transform},
     wayland::presentation::Refresh,
@@ -28,6 +34,7 @@ use crate::{
     ClockKind, Presented,
     latch::{self, Busy, Job, Pace, Steps},
     output::{Identity, NotTried},
+    surface::Linear,
 };
 
 /// An output that is not there: `1920x1080@120`, with `*2` for a scale and `+notch=200x32` for a notch in the middle
@@ -588,6 +595,20 @@ impl Backend for Headless {
 
     fn renderer(&mut self, device: DeviceId) -> Option<&mut Renderer> {
         self.renderers.get_mut(&device)
+    }
+
+    /// Mesa's software renderer takes ordinary memory for a buffer of a GPU.
+    fn linear(&self, _: DeviceId) -> Option<Linear> {
+        let make = |(width, height): (i32, i32)| -> std::io::Result<Option<Dmabuf>> {
+            let row = width.unsigned_abs() * 4;
+            let memory = rustix::fs::memfd_create("dwerg-linear", rustix::fs::MemfdFlags::CLOEXEC)?;
+            rustix::fs::ftruncate(&memory, u64::from(row) * u64::from(height.unsigned_abs()))?;
+            let (code, flags) = (Fourcc::Argb8888, DmabufFlags::empty());
+            let mut buffer = Dmabuf::builder((width, height), code, Modifier::Linear, flags);
+            buffer.add_plane(memory, 0, row);
+            Ok(buffer.build())
+        };
+        Some(Box::new(move |size| make(size).map_err(|error| error.to_string())?.ok_or_else(|| "no memory".into())))
     }
 
     /// Nothing is drawn on it, but only the kernel's driver of a GPU has sync points.

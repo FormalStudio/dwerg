@@ -5,10 +5,11 @@
 
 use std::collections::BTreeMap;
 
-use dwerg_protocol::client::dwerg_desktop_v1::{
-    Answer, Arrangement, DwergDesktopV1, OutputFlags, OverviewState, Question as About,
-};
 pub use dwerg_protocol::client::dwerg_desktop_v1::{SwitcherMode, WindowAction, WindowState};
+use dwerg_protocol::client::{
+    dwerg_desktop_v1::{Answer, Arrangement, DwergDesktopV1, OutputFlags, OverviewState, Question as About},
+    dwerg_input_method_v1::Modifiers,
+};
 use dwerg_ui::gpui::{App, Context, DisplayId, Entity, EventEmitter, SharedString};
 use uuid::Uuid;
 use wayland_client::WEnum;
@@ -91,6 +92,15 @@ pub struct Layout {
     pub name: SharedString,
 }
 
+/// The keys that stay on once they were pressed.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct LockKeys {
+    /// Letters are capitals.
+    pub caps: bool,
+    /// The keys at the side are digits.
+    pub num: bool,
+}
+
 /// What a surface on a display shows of the desktop.
 ///
 /// A view keeps one and is drawn again when it has become another. One that reads the [`Desktop`] while it draws is drawn
@@ -109,6 +119,8 @@ pub struct Seen {
     pub overview: Overview,
     /// The keyboard layout, when there are several.
     pub layout: Option<Layout>,
+    /// What is on of Caps Lock and Num Lock.
+    pub lock_keys: LockKeys,
 }
 
 /// Something that only the user can allow an app.
@@ -159,6 +171,7 @@ pub struct Desktop {
     /// The keyboard layouts, in the order they are switched in.
     pub layouts: Vec<Layout>,
     layout: usize,
+    lock_keys: LockKeys,
     /// What the key that chooses a layout for windows has selected last: the workspace and the layout's name.
     pub selected: Option<(u32, String)>,
     /// What the key that chooses how the displays are used has selected last.
@@ -354,6 +367,12 @@ impl Desktop {
                 self.layout = index as usize;
                 return true;
             }
+            DesktopEvent::LockKeys { on } => {
+                let on = Modifiers::from_bits_truncate(on.into());
+                self.lock_keys =
+                    LockKeys { caps: on.contains(Modifiers::CapsLock), num: on.contains(Modifiers::NumLock) };
+                return true;
+            }
             DesktopEvent::LayoutSelected { workspace, layout } => {
                 self.selected = Some((workspace, layout));
                 return true;
@@ -409,6 +428,7 @@ impl Desktop {
             at,
             overview: self.overview,
             layout: self.layout().filter(|_| self.layouts.len() > 1).cloned(),
+            lock_keys: self.lock_keys,
         }
     }
 

@@ -1,6 +1,6 @@
 //! The layouts of the keyboard.
 
-use dwerg_protocol::client::dwerg_desktop_v1::DwergDesktopV1;
+use dwerg_protocol::client::{dwerg_desktop_v1::DwergDesktopV1, dwerg_input_method_v1::Modifiers};
 
 use super::*;
 use crate::windows::{GREEN, RED, app, client::App, shell, window_at};
@@ -159,4 +159,38 @@ fn each_window_has_its_own_layout_when_the_settings_say_so() {
     click(50., 50.);
     click(250., 250.);
     assert_eq!(group(&mut app), 1);
+}
+
+/// Caps Lock and Num Lock are all that the shell hears of the keys.
+#[test]
+fn the_shell_hears_of_caps_lock_and_num_lock_and_of_no_other_key() {
+    const CAPS_LOCK: u32 = 58;
+    const NUM_LOCK: u32 = 69;
+    let desk = Desk::start(&["640x480"]);
+    let (mut shell, model) = follower(&desk);
+    let mut told = || {
+        shell.sync();
+        let told: Vec<_> = shell.told(&model).into_iter().map(ToString::to_string).collect();
+        shell.forget();
+        told
+    };
+    let on = |modifiers: Modifiers| format!("LockKeys {{ on: Value({modifiers:?}) }}");
+    let (caps, num) = (Modifiers::CapsLock, Modifiers::NumLock);
+    let begins: Vec<_> = told().into_iter().filter(|event| event.starts_with("LockKeys")).collect();
+    assert_eq!(begins, [on(Modifiers::empty())]);
+    press(&desk, &[A]);
+    press(&desk, &[SHIFT, A]);
+    assert_eq!(told(), [""; 0]);
+    press(&desk, &[CAPS_LOCK]);
+    press(&desk, &[A]);
+    press(&desk, &[NUM_LOCK]);
+    press(&desk, &[CAPS_LOCK]);
+    assert_eq!(told(), [on(caps), on(caps | num), on(num)]);
+    desk.control(&Command::Lock(true));
+    told();
+    press(&desk, &[A]);
+    press(&desk, &[SHIFT, A]);
+    assert_eq!(told(), [""; 0], "nothing of a password");
+    press(&desk, &[NUM_LOCK]);
+    assert_eq!(told(), [on(Modifiers::empty())]);
 }

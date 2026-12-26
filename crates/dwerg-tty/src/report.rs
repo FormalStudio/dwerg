@@ -8,7 +8,7 @@ use std::{
     time::Duration,
 };
 
-use dwerg_comp::Timings;
+use dwerg_comp::{Timings, surface::Found};
 use dwerg_render::{DeviceId, Time};
 use serde::Serialize;
 
@@ -24,6 +24,10 @@ pub struct Report {
     pub displays: BTreeMap<String, Display>,
     pub steps: VecDeque<Step>,
     pub gaps: VecDeque<Gap>,
+    /// The name of each open card, by its number in `copies`.
+    pub cards: BTreeMap<u32, String>,
+    /// How pictures went from one card to another, and which pitches were read right.
+    pub copies: Vec<Found>,
     /// The mode that is set at the moment on each card, or was last: of which display, from when, and until when.
     #[serde(skip)]
     setting: BTreeMap<DeviceId, (String, Time, Option<Time>)>,

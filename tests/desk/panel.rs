@@ -1,6 +1,8 @@
 //! The top bar.
 
 mod displays;
+mod drives;
+mod privacy;
 mod reader;
 pub mod tray;
 
@@ -284,4 +286,50 @@ fn the_bar_is_as_high_as_the_notch_in_its_first_picture() {
     };
     let first = format!("{}, 1512, 37", of("ack_configure")[0]);
     assert!(of("configure").contains(&first), "{first} of {:?}", of("configure"));
+}
+
+#[test]
+fn caps_lock_and_num_lock_are_in_the_bar_while_they_are_on() {
+    const CAPS_LOCK: u32 = 58;
+    const NUM_LOCK: u32 = 69;
+    let settings = "appearance.style = \"dark\"\nbar.lock-keys = \"both\"";
+    let stage = Scene { outputs: &["1280x720*2"], settings, ..Scene::default() }.open();
+    let none = stage.bar(1, 64);
+    stage.key(CAPS_LOCK);
+    let caps = stage.bar(1, 64);
+    stage.key(NUM_LOCK);
+    let both = stage.bar(1, 64);
+    let end = |bar: &Image| bar.part((bar.width - 320, 0, 320, 64));
+    golden!("shell", "bar-lock-keys", Image::row(&[end(&caps), end(&both)]));
+    let with = |settings: &str| {
+        stage.follow(&format!("appearance.style = \"dark\"\n{settings}"));
+        stage.settle();
+        stage.bar(1, 64)
+    };
+    assert!(with("bar.lock-keys = \"off\"") == none);
+    assert!(with("") == caps, "Num Lock is not in it by default");
+    assert!(with("bar.lock-keys = \"both\"") == both);
+    stage.key(CAPS_LOCK);
+    stage.key(NUM_LOCK);
+    assert!(stage.bar(1, 64) == none);
+}
+
+#[test]
+fn a_workspace_with_a_name_has_it_after_the_dots() {
+    const SUPER: u32 = 125;
+    const PAGE_DOWN: u32 = 109;
+    let settings = "appearance.style = \"dark\"\nworkspaces.names = [\"Mail\", \"\"]";
+    let stage = Scene { outputs: &["1280x720*2"], settings, ..Scene::default() }.open();
+    let begin = || stage.bar(1, 64).part((0, 0, 320, 64));
+    let named = begin();
+    for (code, pressed) in [(SUPER, true), (PAGE_DOWN, true), (PAGE_DOWN, false), (SUPER, false)] {
+        stage.desk.control(&Command::Key { code, pressed });
+    }
+    stage.settle();
+    let plain = begin();
+    golden!("shell", "bar-workspace-names", Image::row(&[named, plain.clone()]));
+    stage.follow("appearance.style = \"dark\"\nworkspaces.names = [\"Mail\", \"Work\"]");
+    assert!(begin() != plain);
+    stage.follow("appearance.style = \"dark\"");
+    assert!(begin() == plain);
 }
