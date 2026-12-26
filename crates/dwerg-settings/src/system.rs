@@ -46,15 +46,15 @@ table! {
         /// The time without input until the screensaver. By itself only a display that is marked as OLED has one, after three
         /// minutes.
         pub screensaver: Option<u32> = None => Power / Shown: "Screensaver" {
-            range: DAY, zero: "Never", unit: "s", words: "oled burn-in idle", plugin: Plugin::Never,
+            note: "Starts after 3 minutes on OLED displays only.", range: DAY, zero: "Never", unit: "s", words: "oled burn-in idle", plugin: Plugin::Never,
         },
         /// The time without input, gamepads included, until a game no longer keeps a display on that is marked as OLED. By
         /// itself that is ten minutes.
         pub game_idle: Option<u32> = None => Power / Advanced: "Screensaver During Games" {
-            range: DAY, zero: "Never", unit: "s", words: "oled burn-in paused gamepad", plugin: Plugin::Never,
+            note: "Gamepad input counts as activity.", range: DAY, zero: "Never", unit: "s", words: "oled burn-in paused gamepad", plugin: Plugin::Never,
         },
         /// The time without input until the screen goes off.
-        pub screen_off: u32 = 300 => Power / Shown: "Turn Off the Screen" {
+        pub screen_off: u32 = 300 => Power / Shown: "Turn Screen Off After" {
             range: DAY, zero: "Never", unit: "s", words: "blank idle delay sleep", gnome: &["org.gnome.desktop.session idle-delay"], plugin: Plugin::Never,
         },
         /// The time without input until the machine sleeps while it is plugged in.
@@ -76,7 +76,7 @@ table! {
             import: Some(until_sleep),
         },
         /// Whether the screen is darker for a while before it goes off.
-        pub dim: bool = true => Power / Shown: "Dim the Screen" {
+        pub dim: bool = true => Power / Shown: "Dim Screen Before It Turns Off" {
             words: "idle brightness", gnome: &["org.gnome.settings-daemon.plugins.power idle-dim"], plugin: Plugin::Never,
         },
         /// What the power button does.
@@ -91,16 +91,16 @@ table! {
             }.into())),
         },
         /// What closing the lid does, without another display.
-        pub lid: Lid = Lid::Suspend => Power / Shown: "When the Lid Is Closed" {
-            words: "laptop sleep suspend lock", plugin: Plugin::Never,
+        pub lid: Lid = Lid::Suspend => Power / Shown: "When the Lid Closes" {
+            note: "Applies when there’s no external display.", words: "laptop sleep suspend lock closed", plugin: Plugin::Never,
         },
         /// The same while there is another display.
-        pub lid_docked: Lid = Lid::Nothing => Power / Advanced: "When the Lid Is Closed With Another Display" {
-            words: "laptop sleep suspend lock dock monitor", plugin: Plugin::Never,
+        pub lid_docked: Lid = Lid::Nothing => Power / Advanced: "When the Lid Closes with an External Display" {
+            words: "laptop sleep suspend lock dock monitor closed another", plugin: Plugin::Never,
         },
         /// Whether a battery that is low turns on the power saver.
-        pub saver_on_low_battery: bool = true => Power / Shown: "Automatic Power Saver" { waits: Some(Waits::For("3E")),
-            words: "battery low profile", plugin: Plugin::Never,
+        pub saver_on_low_battery: bool = true => Power / Shown: "Power Saver on Low Battery" { waits: Some(Waits::For("3E")),
+            words: "battery low profile automatic", plugin: Plugin::Never,
             gnome: &["org.gnome.settings-daemon.plugins.power power-saver-profile-on-low-battery"],
         },
     }
@@ -205,11 +205,11 @@ choices! {
         /// Has the machine sleep.
         Suspend = "suspend": "Suspend",
         /// Asks.
-        Ask = "ask": "Ask",
+        Ask = "ask": "Ask What to Do",
         /// Turns it off.
         PowerOff = "power-off": "Power Off",
         /// Nothing.
-        Nothing = "nothing": "Nothing",
+        Nothing = "nothing": "Do Nothing",
     }
 
     /// What happens when the lid is closed.
