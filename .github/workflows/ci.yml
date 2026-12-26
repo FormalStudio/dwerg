@@ -162,5 +162,5 @@ jobs:
       - name: Keep the last ten
         run: |
           gh release list --limit 100 --json tagName,isPrerelease,createdAt \
-            --jq 'map(select(.isPrerelease)) | sort_by(.createdAt) | reverse | .[10:][].tagName' |
+            --jq 'map(select(.isPrerelease and .tagName != "clearstem")) | sort_by(.createdAt) | reverse | .[10:][].tagName' |
             while read -r tag; do gh release delete "$tag" --yes --cleanup-tag; done

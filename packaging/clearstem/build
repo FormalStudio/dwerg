@@ -1,0 +1,12 @@
+#!/bin/sh
+# Builds dwerg-clearstem in a container of this kind of machine, tests it in a fresh one, and leaves it in target/clearstem.
+#
+#   packaging/clearstem/build
+#   packaging/clearstem/build --check   only says whether the last release has the versions of today
+set -eu
+cd "$(dirname "$0")/../.."
+if [ "${1-}" = --check ]; then
+    exec dev/box packaging/clearstem/check
+fi
+dev/box packaging/clearstem/make
+dev/box packaging/clearstem/test/run

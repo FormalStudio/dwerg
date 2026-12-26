@@ -1,0 +1,74 @@
+#!/bin/bash
+# In a container: builds the package from Arch's recipes for the versions of today, and leaves it in target/clearstem.
+set -euo pipefail
+here=$(cd "$(dirname "$0")" && pwd)
+work=/tmp/clearstem
+read -ra packages <<<"${CLEARSTEM_ONLY:-freetype2 cairo gtk4}"
+
+"$here/current" base-devel git "${packages[@]}"
+install -d -o nobody $work $work/home $work/parts $work/out
+# Arch Linux ARM's configuration names another kind of archive than Arch's.
+sed "s/^#\?CARCH=.*/CARCH=$(uname -m)/; s/^CHOST=.*/CHOST=$(uname -m)-unknown-linux-gnu/" /etc/makepkg.conf >$work/conf
+
+# makepkg refuses to run as root, and Arch's recipes name no ARM: make_package <where to> [<variable>...]
+make_package() {
+    setpriv --reuid nobody --clear-groups env HOME=$work/home PKGDEST="$1" PKGEXT=.pkg.tar.zst PACKAGER="Dwerg <dwerg@localhost>" "${@:2}" \
+        makepkg --config $work/conf --ignorearch --nodeps --nocheck --skippgpcheck --force
+}
+
+for name in "${packages[@]}"; do
+    version=$(pacman -Q "$name" | cut -d ' ' -f 2)
+    release=${version##*-}
+    # Arch's tag has another sign for the epoch, and the number of a rebuild for ARM is not Arch's.
+    tag=${version%-*}-${release%%.*}
+    tag=${tag/:/-}
+    git clone --quiet --depth 1 --branch "$tag" "https://gitlab.archlinux.org/archlinux/packaging/packages/$name.git" "$work/$name"
+    cd "$work/$name"
+    case $name in
+    freetype2) source='freetype-$pkgver' licences=(LICENSE.TXT docs/FTL.TXT docs/GPLv2.TXT) ;;
+    gtk4) source=gtk licences=(COPYING) ;;
+    cairo) source=cairo licences=(COPYING COPYING-LGPL-2.1 COPYING-MPL-1.1) ;;
+    esac
+    cat >>PKGBUILD <<END
+eval "archs_\$(declare -f prepare)"
+prepare() {
+    archs_prepare
+    cd "\$srcdir/$source"
+    patch -Np1 -i "$here/patches/$name.patch"
+}
+END
+    if [ "$name" = gtk4 ]; then
+        # The library alone, without the hundreds of programs that test it, each of which takes as long to link.
+        sed -i 's/meson compile -C build$/& gtk-4:shared_library/' PKGBUILD
+        cat >>PKGBUILD <<'END'
+pkgname=(gtk4)
+package_gtk4() {
+    install -Dm755 -t "$pkgdir/usr/lib" build/gtk/libgtk-4.so.1
+}
+END
+    fi
+    mapfile -t needs < <(CARCH=$(uname -m) bash -c 'source ./PKGBUILD; printf "%s\n" "${depends[@]}" "${makedepends[@]}"')
+    "$here/current" "${needs[@]}"
+    chown -R nobody .
+    make_package $work/parts
+
+    install -d "$work/libraries/$name" "$work/built/$name"
+    tar --zstd -xf $work/parts/"$name"-[0-9]*.pkg.tar.zst -C "$work/built/$name"
+    for library in "$work/built/$name"/usr/lib/lib{freetype,cairo,gtk-4}.so.[0-9]; do
+        [ ! -e "$library" ] || cp -L "$library" "$work/libraries/$name/"
+    done
+    [ "$(ls "$work/libraries/$name" | wc -l)" = 1 ] || { echo "$name has not one library" >&2; exit 1; }
+    echo "$version" >"$work/libraries/$name/version"
+
+    # The licences ask for their text beside the library, and for the source beside the package.
+    folder=src/${source/'$pkgver'/${version%-*}}
+    install -Dm644 -t "$work/licences/$name" "${licences[@]/#/$folder/}"
+    tar --zstd -cf "$work/out/$name-$tag-source.tar.zst" --exclude-vcs PKGBUILD "$folder" -C "$here" "patches/$name.patch"
+done
+
+cp -r "$here" $work/package && chown -R nobody $work/package && cd $work/package
+make_package $work/out CLEARSTEM_VERSION="$(date -u +%Y%m%d)" CLEARSTEM_LIBRARIES=$work/libraries CLEARSTEM_LICENCES=$work/licences
+rm -rf /src/target/clearstem
+install -d /src/target/clearstem
+cp $work/out/*.tar.zst /src/target/clearstem/
+for name in "${packages[@]}"; do echo "$name $(cat "$work/libraries/$name/version")"; done >"/src/target/clearstem/versions-$(uname -m)"

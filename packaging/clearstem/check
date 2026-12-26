@@ -1,0 +1,10 @@
+#!/bin/bash
+# In a container: fails when Arch has another version of a library than the last release.
+set -euo pipefail
+"$(dirname "$0")/current" freetype2 cairo gtk4 >/dev/null
+theirs=$(pacman -Q freetype2 cairo gtk4)
+ours=$(curl -fsSL --retry 3 "https://github.com/FormalStudio/dwerg/releases/download/clearstem/versions-$(uname -m)")
+if [ "$(sort <<<"$ours")" != "$(sort <<<"$theirs")" ]; then
+    printf '%s\n' "dwerg-clearstem is for" "$ours" "and Arch has" "$theirs" "Run the workflow clearstem again." >&2
+    exit 1
+fi

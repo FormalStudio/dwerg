@@ -1,0 +1,17 @@
+#!/bin/sh
+# Has programs load each of the patched libraries only while it is of the version that is installed: an app may need something of a newer
+# one. With `none` they load Arch's.
+set -eu
+conf=/etc/ld.so.conf.d/00-dwerg-clearstem.conf
+lines=
+for folder in /usr/lib/dwerg-clearstem/*/; do
+    [ "${1-}" != none ] || break
+    folder=${folder%/}
+    name=${folder##*/}
+    if [ "$(pacman -Q "$name" 2>/dev/null)" = "$name $(cat "$folder/version")" ]; then
+        lines="$lines$folder
+"
+    fi
+done
+printf %s "$lines" >"$conf"
+ldconfig

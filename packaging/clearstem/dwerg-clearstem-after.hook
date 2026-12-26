@@ -1,0 +1,14 @@
+[Trigger]
+Type = Package
+Operation = Install
+Operation = Upgrade
+Operation = Remove
+Target = freetype2
+Target = cairo
+Target = gtk4
+Target = dwerg-clearstem
+
+[Action]
+Description = Choosing the libraries that draw text...
+When = PostTransaction
+Exec = /usr/share/libalpm/scripts/dwerg-clearstem

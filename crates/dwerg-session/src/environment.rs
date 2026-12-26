@@ -29,7 +29,7 @@ const KEPT: [&str; 13] = [
 /// What the compositor's unit gets beside the environment of everybody, from a file.
 const LOGIN: [&str; 3] = ["XDG_SESSION_ID", "XDG_SEAT", "XDG_VTNR"];
 
-const OURS: [(&str, &str); 5] = [
+const OURS: [(&str, &str); 7] = [
     ("WAYLAND_DISPLAY", DISPLAY),
     ("XDG_CURRENT_DESKTOP", "Dwerg"),
     ("XDG_SESSION_DESKTOP", "dwerg"),
@@ -37,6 +37,9 @@ const OURS: [(&str, &str); 5] = [
     // Chromium and Electron keep passwords in the keyring only on a desktop they know. For this they look at the old name
     // of GNOME's session when they do not know the desktop.
     ("GNOME_DESKTOP_SESSION_ID", "this-is-deprecated"),
+    // Read only by the libraries of the package dwerg-clearstem.
+    ("CLEARSTEM_MODE", "oled"),
+    ("CLEARSTEM_DARKEN", "1"),
 ];
 
 pub type Variables = BTreeMap<String, String>;

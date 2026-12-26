@@ -1,0 +1,96 @@
+#!/bin/bash
+# In a fresh container: what README.md says of the package in target/clearstem, with updates and the removal by pacman.
+set -euo pipefail
+here=$(cd "$(dirname "$0")" && pwd)
+package=$(ls /src/target/clearstem/dwerg-clearstem-*.pkg.tar.zst)
+mapfile -t names < <(cut -d ' ' -f 1 /src/target/clearstem/versions-*)
+shots=/src/target/clearstem-shots
+declare -A soname=([freetype2]=libfreetype.so.6 [cairo]=libcairo.so.2 [gtk4]=libgtk-4.so.1)
+
+fail() {
+    echo "$*" >&2
+    exit 1
+}
+
+# The file that a program gets which asks for the library of a package.
+loads() {
+    python -c 'import ctypes, sys
+ctypes.CDLL(sys.argv[1])
+print(next(line.split()[-1] for line in open("/proc/self/maps") if sys.argv[1] in line))' "${soname[$1]}"
+}
+is_ours() { [[ $(loads "$1") == /usr/lib/dwerg-clearstem/$1/* ]] || fail "$2: programs load Arch's $1"; }
+is_archs() { [[ $(loads "$1") == /usr/lib/lib* ]] || fail "$2: programs load our $1"; }
+
+draw() {
+    mkdir -p "$shots/$1"
+    env "${@:2}" xvfb-run -a -s '-screen 0 800x600x24' python "$here/draw.py" "$shots/$1"
+}
+
+# A package as an update would bring it: repack <package> <version> <new package> [<file in it> <its new text>]
+repack() {
+    local folder
+    folder=$(mktemp -d)
+    tar --zstd -xf "$1" -C "$folder" --exclude .MTREE
+    sed -i "s/^pkgver = .*/pkgver = $2/" "$folder/.PKGINFO"
+    [ $# -lt 5 ] || echo "$5" >"$folder/$4"
+    (cd "$folder" && shopt -s dotglob && tar --zstd -cf "$3" -- *)
+}
+
+"$here/../current" "${names[@]}" gtk4 python-gobject python-cairo mesa vulkan-swrast xorg-server-xvfb xorg-xauth adwaita-fonts
+draw archs
+pacman -U --noconfirm "$package"
+for name in "${names[@]}"; do is_ours "$name" "after the installation"; done
+
+draw without
+for picture in "$shots"/archs/*; do
+    cmp "$picture" "$shots/without/${picture##*/}" || fail "without a mode ${picture##*/} is not as Arch draws it"
+done
+draw with CLEARSTEM_MODE=oled CLEARSTEM_DARKEN=1
+for picture in "$shots"/archs/*; do
+    ! cmp -s "$picture" "$shots/with/${picture##*/}" || fail "the mode does nothing to ${picture##*/}"
+done
+
+# Arch updates each of them, and later this package has that version too. Hooks go by their names, so this one sees what a program would load
+# before ours has its turn.
+install -d /etc/pacman.d/hooks
+cat >/etc/pacman.d/hooks/00-probe.hook <<END
+[Trigger]
+Type = Package
+Operation = Upgrade
+Target = *
+[Action]
+When = PostTransaction
+Exec = /bin/sh -c "ldconfig -p >/tmp/probe"
+END
+mkdir /tmp/cache && pacman -Sw --noconfirm --cachedir /tmp/cache "${names[@]}"
+for name in "${names[@]}"; do
+    version=$(pacman -Q "$name" | cut -d ' ' -f 2)
+    theirs=$(ls /tmp/cache/"$name"-[0-9]*.pkg.tar.* | grep -v '\.sig$')
+    repack "$theirs" "$version.99" /tmp/newer.pkg.tar.zst
+    pacman -U --noconfirm /tmp/newer.pkg.tar.zst
+    [[ $(grep "${soname[$name]} " /tmp/probe) != *clearstem* ]] || fail "programs load our $name while pacman runs"
+    for other in "${names[@]}"; do
+        if [ "$other" = "$name" ]; then is_archs "$name" "after its update"; else is_ours "$other" "after an update of $name"; fi
+    done
+    repack "$package" 99999999-1 /tmp/ours.pkg.tar.zst "usr/lib/dwerg-clearstem/$name/version" "$version.99"
+    pacman -U --noconfirm /tmp/ours.pkg.tar.zst
+    is_ours "$name" "after our own update"
+    pacman -U --noconfirm "$theirs"
+    is_archs "$name" "after a downgrade"
+    pacman -U --noconfirm "$package"
+    is_ours "$name" "with the first version of both"
+done
+
+# One of them alone goes, and comes back.
+last=${names[-1]}
+pacman -Rdd --noconfirm "$last"
+! grep -q "$last" /etc/ld.so.conf.d/00-dwerg-clearstem.conf || fail "ours is still used without Arch's $last"
+pacman -U --noconfirm "$theirs"
+is_ours "$last" "after it came back"
+
+pacman -R --noconfirm dwerg-clearstem
+[ ! -e /etc/ld.so.conf.d/00-dwerg-clearstem.conf ] && [ ! -e /usr/lib/dwerg-clearstem ] || fail "the removal leaves something"
+list=$(ldconfig -p)
+[[ $list == *"/usr/lib/${soname[$last]}"* && $list != *clearstem* ]] || fail "the list of libraries is not Arch's: $list"
+for name in "${names[@]}"; do is_archs "$name" "after the removal"; done
+echo "dwerg-clearstem does what its README says"

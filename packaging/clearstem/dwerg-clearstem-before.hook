@@ -1,0 +1,14 @@
+# From here until the end of the transaction programs load Arch's libraries, also when it is interrupted.
+[Trigger]
+Type = Package
+Operation = Upgrade
+Operation = Remove
+Target = freetype2
+Target = cairo
+Target = gtk4
+Target = dwerg-clearstem
+
+[Action]
+Description = Going back to Arch's libraries that draw text...
+When = PreTransaction
+Exec = /usr/share/libalpm/scripts/dwerg-clearstem none
