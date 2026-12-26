@@ -10,13 +10,16 @@ use std::{
 };
 
 use async_channel::Sender;
-use dwerg_settings::{Display, Monitor, NotWritten, SaidOf, Settings, of_monitors, write, write_displays};
-use toml::{Table, Value};
+use dwerg_settings::{Monitor, NotWritten, SaidOf, Trial, take_back, write, write_displays};
+use toml::Value;
 
 use crate::News;
 
 /// How long displays that nobody says can be seen stay as they are.
 pub const TIME: Duration = Duration::from_secs(15);
+
+/// How long it is until they are taken back once more when that has failed.
+const AGAIN: Duration = Duration::from_secs(2);
 
 /// A change that is not in the file yet. Without a value the key goes from it.
 struct Change {
@@ -33,28 +36,25 @@ pub struct Arranged {
     pub asks: bool,
 }
 
-/// Displays that go back to what they had at a time.
-struct Question {
-    arranged: Arranged,
-    /// What the file said before. Nothing while it is about to be written.
-    back: SaidOf,
-    until: Option<Instant>,
-    /// Whether the settings have been read since, with what was written.
-    is_read: bool,
-    /// How many seconds were left when that was last told.
-    told: u64,
+/// Displays that wait for somebody to say that they can be seen.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Asked {
+    /// Which question it is, for the answer.
+    pub id: u64,
+    /// How many seconds they still wait.
+    pub seconds: u64,
+    /// Why they could not go back when those were over. That is tried again and again.
+    pub trouble: Option<String>,
 }
 
-impl Question {
-    /// Whether the settings still have what was written.
-    fn is_in(&self, settings: &Settings) -> bool {
-        let said = of_monitors(&settings.display, &self.arranged.monitors);
-        self.arranged.values.iter().all(|(at, values)| {
-            let display = said[*at].map(|one| &settings.display[one]);
-            let table = display.and_then(|display: &Display| Table::try_from(display).ok()).unwrap_or_default();
-            values.iter().all(|(name, value)| table.get(*name) == value.as_ref())
-        })
-    }
+/// Displays that go back to what they had at a time.
+struct Question {
+    trial: Arc<Trial>,
+    until: Instant,
+    /// Whether it is time to look for what somebody else has changed.
+    looks: bool,
+    /// What was last told of it.
+    asked: Asked,
 }
 
 #[derive(Default)]
@@ -62,6 +62,9 @@ struct Queue {
     changes: Vec<Change>,
     arranged: Vec<Arranged>,
     question: Option<Question>,
+    /// What somebody has said can be seen.
+    kept: Option<Arc<Trial>>,
+    last: u64,
     done: bool,
 }
 
@@ -69,15 +72,17 @@ struct Queue {
 enum Next {
     Write(Change),
     Arrange(Arranged),
-    /// So many seconds are left.
-    Tell(u64),
-    /// They are over.
+    Keep(Arc<Trial>),
+    /// Somebody may have changed the file while a question with this number waits.
+    Look(u64, Arc<Trial>),
+    /// The time is over.
     Back(Question),
 }
 
 struct Shared {
     queue: Mutex<Queue>,
     wake: Condvar,
+    news: Sender<News>,
 }
 
 impl Shared {
@@ -85,16 +90,34 @@ impl Shared {
         self.queue.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
+    /// Says how a question stands. Whoever says so has the lock, so that nothing comes after the end of it.
+    fn tell(&self, asked: Option<Asked>) {
+        self.news.try_send(News::Asks(asked)).ok();
+    }
+
+    /// Begins to wait for an answer.
+    fn ask(&self, queue: &mut Queue, trial: Arc<Trial>, wait: Duration, trouble: Option<String>) {
+        queue.last += 1;
+        let asked = Asked { id: queue.last, seconds: seconds(wait), trouble };
+        self.tell(Some(asked.clone()));
+        queue.question = Some(Question { trial, until: Instant::now() + wait, looks: false, asked });
+    }
+
     /// What is next, or nothing at the end.
     fn next(&self) -> Option<Next> {
         let mut queue = self.lock();
         loop {
-            let left =
-                |question: &Question| question.until.map(|until| until.saturating_duration_since(Instant::now()));
-            let left = queue.question.as_ref().and_then(left);
-            let is_over = queue.done || !queue.arranged.is_empty() || left == Some(Duration::ZERO);
-            if let Some(question) = queue.question.take_if(|_| is_over) {
+            if let Some(trial) = queue.kept.take() {
+                return Some(Next::Keep(trial));
+            }
+            let is_over = queue.done || !queue.arranged.is_empty();
+            let is_over = |question: &mut Question| is_over || question.until <= Instant::now();
+            if let Some(question) = queue.question.take_if(is_over) {
                 return Some(Next::Back(question));
+            }
+            if let Some(question) = queue.question.as_mut().filter(|question| question.looks) {
+                question.looks = false;
+                return Some(Next::Look(question.asked.id, question.trial.clone()));
             }
             if !queue.changes.is_empty() {
                 return Some(Next::Write(queue.changes.remove(0)));
@@ -105,19 +128,27 @@ impl Shared {
             if queue.done {
                 return None;
             }
-            let Some(left) = left else {
+            let Some(Question { until, looks, asked, .. }) = &mut queue.question else {
                 queue = self.wake.wait(queue).unwrap_or_else(PoisonError::into_inner);
                 continue;
             };
-            let seconds = left.as_millis().div_ceil(1000) as u64;
-            if let Some(question) = queue.question.as_mut().filter(|question| question.told != seconds) {
-                question.told = seconds;
-                return Some(Next::Tell(seconds));
+            let left = until.saturating_duration_since(Instant::now());
+            let seconds = seconds(left);
+            if seconds != asked.seconds && seconds > 0 {
+                asked.seconds = seconds;
+                *looks = true;
+                self.tell(Some(asked.clone()));
+                continue;
             }
-            let to_the_next = left.saturating_sub(Duration::from_secs(seconds - 1));
+            let to_the_next = left.saturating_sub(Duration::from_secs(seconds.saturating_sub(1)));
             queue = self.wake.wait_timeout(queue, to_the_next).unwrap_or_else(PoisonError::into_inner).0;
         }
     }
+}
+
+/// How many seconds that is, where one that has begun counts.
+fn seconds(left: Duration) -> u64 {
+    left.as_secs() + u64::from(left.subsec_nanos() > 0)
 }
 
 /// The thread, for whoever has something to write.
@@ -128,11 +159,15 @@ pub struct Writer {
 }
 
 impl Writer {
-    /// Starts it. `time` is how long displays wait for an answer.
-    pub fn start(file: &Path, news: Sender<News>, time: Duration) -> Self {
-        let shared = Arc::new(Shared { queue: Mutex::default(), wake: Condvar::new() });
+    /// Starts it. `time` is how long displays wait for an answer, and `kept` is the file of
+    /// [`kept_file`](dwerg_settings::kept_file).
+    pub fn start(file: &Path, kept: Option<PathBuf>, news: Sender<News>, time: Duration) -> Self {
+        let shared = Arc::new(Shared { queue: Mutex::default(), wake: Condvar::new(), news: news.clone() });
         let (file, of, to) = (PathBuf::from(file), shared.clone(), news.clone());
         let run = move || {
+            if let Err(error) = take_back(&file, kept.as_deref()) {
+                tracing::error!("the displays do not go back: {error}");
+            }
             let tell = |news| _ = to.send_blocking(news);
             while let Some(next) = of.next() {
                 match next {
@@ -145,16 +180,23 @@ impl Writer {
                         let error = result.err().map(|error| error.to_string());
                         tell(News::Written { key, number, error, read_only });
                     }
-                    Next::Arrange(arranged) => tell(News::Arranged(arrange(&file, arranged, &of, time))),
-                    Next::Tell(seconds) => tell(News::Asks(Some(seconds))),
-                    Next::Back(Question { arranged, back, .. }) => {
-                        let result = write_displays(&file, &arranged.monitors, &back);
-                        tell(News::Asks(None));
-                        if let Err(error) = result {
-                            tracing::error!("the displays do not go back: {error}");
-                            tell(News::Arranged(Some(error.to_string())));
+                    Next::Arrange(arranged) => {
+                        let result = arrange(&file, kept.as_deref(), &arranged, &of, time);
+                        let result =
+                            result.inspect_err(|error| tracing::warn!("the displays are not written: {error}"));
+                        tell(News::Arranged(result.err().map(|error| error.to_string())));
+                    }
+                    Next::Keep(trial) => trial.end(),
+                    Next::Look(id, trial) => {
+                        // Where somebody has changed it, theirs stays and there is nothing to wait for.
+                        if is_changed(&trial)
+                            && let Some(question) =
+                                of.lock().question.as_mut().filter(|question| question.asked.id == id)
+                        {
+                            question.until = Instant::now();
                         }
                     }
+                    Next::Back(question) => back(question, &of),
                 }
             }
         };
@@ -184,30 +226,17 @@ impl Writer {
         self.shared.wake.notify_one();
     }
 
-    /// Keeps the displays that wait for an answer, or takes them back now.
-    pub fn answer(&self, keeps: bool) {
+    /// Keeps the displays that wait for an answer, or takes them back now. An answer to a question that is over is none.
+    pub fn answer(&self, id: u64, keeps: bool) {
         let mut queue = self.shared.lock();
+        let Some(mut question) = queue.question.take_if(|question| question.asked.id == id) else { return };
         if keeps {
-            queue.question = None;
-            self.news.try_send(News::Asks(None)).ok();
-        } else if let Some(question) = &mut queue.question {
-            question.until = Some(Instant::now());
+            queue.kept = Some(question.trial);
+        } else {
+            question.until = Instant::now();
+            queue.question = Some(question);
         }
         self.shared.wake.notify_one();
-    }
-
-    /// Hears what the file says now. Where somebody has changed what waits for an answer, theirs stays.
-    pub fn read(&self, settings: &Settings) {
-        let mut queue = self.shared.lock();
-        let Some(question) = &mut queue.question else { return };
-        let is_in = question.is_in(settings);
-        if !is_in && question.is_read {
-            queue.question = None;
-            self.news.try_send(News::Asks(None)).ok();
-            self.shared.wake.notify_one();
-        } else {
-            question.is_read |= is_in;
-        }
     }
 
     /// Waits until all is written, and takes no more. Displays that wait for an answer go back.
@@ -221,30 +250,58 @@ impl Writer {
     }
 }
 
-/// Writes what displays have of their own, and begins to wait for an answer. Says why it is not written.
-fn arrange(file: &Path, arranged: Arranged, of: &Shared, time: Duration) -> Option<String> {
-    let (monitors, values, asks) = (arranged.monitors.clone(), arranged.values.clone(), arranged.asks);
-    if asks {
-        // It is there before the file is changed, so that whoever reads the file in between finds it.
-        of.lock().question = Some(Question { arranged, back: Vec::new(), until: None, is_read: false, told: 0 });
+/// Writes what displays have of their own, and begins to wait for an answer.
+fn arrange(
+    file: &Path,
+    kept: Option<&Path>,
+    Arranged { monitors, values, asks }: &Arranged,
+    of: &Shared,
+    time: Duration,
+) -> Result<(), NotWritten> {
+    if !asks {
+        return write_displays(file, monitors, values).map(drop);
     }
-    let result = write_displays(file, &monitors, &values);
+    let trial = Arc::new(Trial::start(file, kept, monitors, values)?);
+    of.ask(&mut of.lock(), trial, time, None);
+    Ok(())
+}
+
+/// Whether somebody has changed what is tried. A file that is being written says less for a moment.
+fn is_changed(trial: &Trial) -> bool {
+    !trial.is_in() && {
+        thread::sleep(Duration::from_millis(100));
+        !trial.is_in()
+    }
+}
+
+/// Takes displays back. Where that can not be done they wait on, and nothing else is done with them meanwhile.
+fn back(question: Question, of: &Shared) {
+    let mut result = question.trial.undo();
+    if of.lock().done {
+        for _ in 0..3 {
+            if result.is_ok() {
+                break;
+            }
+            thread::sleep(Duration::from_millis(100));
+            result = question.trial.undo();
+        }
+    }
+    let Err(error) = result else {
+        question.trial.end();
+        return of.tell(None);
+    };
+    tracing::error!("the displays do not go back: {error}");
     let mut queue = of.lock();
-    match result {
-        Ok(back) => {
-            if let Some(question) = queue.question.as_mut().filter(|_| asks) {
-                (question.back, question.until) = (back, Some(Instant::now() + time));
-            }
-            None
-        }
-        Err(error) => {
-            if asks {
-                queue.question = None;
-            }
-            tracing::warn!("the displays are not written: {error}");
-            Some(error.to_string())
-        }
+    if queue.done {
+        // The note of it stays for the next start.
+        return;
     }
+    let trouble = error.to_string();
+    if !queue.arranged.is_empty() {
+        queue.arranged.clear();
+        of.news.try_send(News::Arranged(Some(trouble.clone()))).ok();
+    }
+    of.ask(&mut queue, question.trial, AGAIN, Some(trouble));
 }
 
 impl Drop for Writer {

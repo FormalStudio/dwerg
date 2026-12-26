@@ -485,7 +485,12 @@ and never over it. Below are the settings of the one that is picked. What cannot
 refresh rate wait for "Apply" in the header.
 
 After "Apply" a dialog asks "Keep Display Changes?" and counts from 15 seconds. The old values come back when they are over, on "Revert", when the window closes, and before another such change. A thread of its own counts, so a window on a
-display that went dark does not hold it up. If the file is changed by somebody else meanwhile, theirs stays and the question goes. An app that is killed while it asks leaves the new values in the file.
+display that went dark does not hold it up. What somebody else changes in the file meanwhile stays, the rest goes back within about a second, and the question goes. If the file cannot be written then, the dialog says so and tries again every two seconds.
+
+Before the file is changed, what was there goes into `displays-before.toml` beside `last-settings.toml`, and the answer removes it. When the app is killed or the machine goes off before that, the next start of the compositor or of the app takes the
+old values back. The app holds a lock on this note while it asks, so nobody takes them back under it. A note that cannot be read is renamed to `displays-before.wrong`.
+
+The scales on offer leave at least 800 × 480 on the display, or the window that changes them back would not fit. One that is in the file is offered as well.
 
 ### Plugins page
 

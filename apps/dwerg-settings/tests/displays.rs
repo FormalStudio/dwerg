@@ -10,8 +10,8 @@ use std::{
 };
 
 use async_channel::Receiver;
-use dwerg_settings::{Kind, Level, Monitor, Page, Place, Size, Turn, records};
-use dwerg_settings_app::{Mode, Model, News, Output, Showing, UseDisplayDefault, View};
+use dwerg_settings::{Kind, Level, Monitor, Page, Place, Size, Trial, Turn, records};
+use dwerg_settings_app::{Asked, Mode, Model, News, Output, Showing, UseDisplayDefault, View};
 use nd::{
     components::{
         Alert, AlertResponse, ContextMenu, Menu, OpenDialog, SaveDialog,
@@ -67,7 +67,8 @@ impl<'a> Settings<'a> {
         let folder = tempfile::tempdir().unwrap();
         let file = folder.path().join("settings.toml");
         fs::write(&file, text).unwrap();
-        let (model, news) = Model::open_for(&file, None, time);
+        let kept = folder.path().join("state/last-settings.toml");
+        let (model, news) = Model::open_for(&file, Some(kept), time);
         let model = cx.new(|_| model);
         let window = dwerg_settings_app::open(cx, model.clone(), Page::Displays);
         model.update(cx, |model, cx| model.hear(News::Outputs(outputs), cx));
@@ -198,6 +199,112 @@ fn what_somebody_else_writes_meanwhile_stays(cx: &mut TestApp) {
     std::thread::sleep(Duration::from_millis(2200));
     app.wait("nothing is left to say", |_| true);
     assert_eq!(app.file(), theirs);
+}
+
+#[nd::test]
+fn a_file_that_is_as_before_again_needs_no_answer(cx: &mut TestApp) {
+    let mut app = Settings::open(cx, MINE, two(), LONG);
+    app.ask();
+    fs::write(&app.file, MINE).unwrap();
+    app.wait("the question is gone", |app| app.node("display-keep").is_none());
+    assert_eq!(app.file(), MINE);
+    assert_eq!(app.value("display-mode"), "1920 × 1080");
+}
+
+#[nd::test]
+fn what_somebody_else_leaves_alone_goes_back(cx: &mut TestApp) {
+    let mut app = Settings::open(cx, MINE, two(), LONG);
+    let mode = || vec![("mode", Some("1280x720".into()))];
+    app.model.update(app.cx, |model, cx| model.arrange(vec![(0, mode()), (1, mode())], true, cx));
+    app.wait("it asks", |app| app.node("display-keep").is_some());
+    let file = app.file();
+    let (mine, theirs) = file.split_at(file.rfind("[[display]]").unwrap());
+    fs::write(&app.file, format!("{mine}{}", theirs.replace("1280x720", "1920x1080"))).unwrap();
+    app.wait("the first one goes back", |app| !app.file().contains("1280x720"));
+    app.wait("the question is gone", |app| app.node("display-keep").is_none());
+    assert!(app.file().contains("mode = \"1920x1080\"") && app.file().starts_with(MINE), "{}", app.file());
+}
+
+#[nd::test]
+fn displays_that_can_not_go_back_wait_for_it(cx: &mut TestApp) {
+    let mut app = Settings::open(cx, MINE, two(), LONG);
+    app.ask();
+    let locked = |app: &Settings<'_>, is_locked| {
+        let mut may = fs::metadata(&app.file).unwrap().permissions();
+        may.set_readonly(is_locked);
+        fs::set_permissions(&app.file, may).unwrap();
+    };
+    locked(&app, true);
+    app.press("display-revert");
+    app.wait("it says why", |app| app.text().contains("couldn’t be restored yet: "));
+    assert!(app.file().contains("1280x720"));
+    locked(&app, false);
+    app.wait("it goes back", |app| app.file() == MINE);
+    app.wait("the question is gone", |app| app.node("display-keep").is_none());
+}
+
+#[nd::test]
+fn an_answer_is_for_its_own_question(cx: &mut TestApp) {
+    let mut app = Settings::open(cx, MINE, two(), LONG);
+    app.ask();
+    let id = app.model.update(app.cx, |model, _| model.asks().unwrap().id);
+    app.press("display-keep");
+    let late = Asked { id, seconds: 3, trouble: None };
+    app.model.update(app.cx, |model, cx| model.hear(News::Asks(Some(late)), cx));
+    assert!(app.node("display-keep").is_none(), "it was answered");
+}
+
+#[nd::test]
+fn what_nobody_answered_before_the_end_goes_back_at_the_next_start(cx: &mut TestApp) {
+    let folder = tempfile::tempdir().unwrap();
+    let [file, kept] = ["settings.toml", "last-settings.toml"].map(|name| folder.path().join(name));
+    fs::write(&file, MINE).unwrap();
+    let monitors: Vec<_> = two().into_iter().map(|output| output.monitor).collect();
+    let mode = [(0, vec![("mode", Some("1280x720".into()))])];
+    drop(Trial::start(&file, Some(&kept), &monitors, &mode).unwrap());
+    assert_ne!(fs::read_to_string(&file).unwrap(), MINE);
+    let (model, _news) = Model::open_for(&file, Some(kept), LONG);
+    let _model = cx.new(|_| model);
+    let start = Instant::now();
+    while fs::read_to_string(&file).unwrap() != MINE {
+        assert!(start.elapsed() < Duration::from_secs(5), "it does not go back");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+#[nd::test]
+fn the_only_display_that_is_on_has_its_settings_whatever_the_file_says(cx: &mut TestApp) {
+    let off = format!("{MINE}use = \"off\"\n");
+    let mut dark = display("Two", "DP-2", 0);
+    dark.showing = None;
+    for outputs in [vec![display("One", "DP-1", 0)], vec![display("One", "DP-1", 0), dark]] {
+        let mut app = Settings::open(cx, &off, outputs, LONG);
+        for id in ["display-mode", "display-scale", "display-rate"] {
+            assert!(app.node(id).is_some(), "there is no {id}\n{}", app.text());
+        }
+        cx.run_until_idle();
+    }
+}
+
+#[nd::test]
+fn a_change_of_the_only_display_that_is_refused_says_why(cx: &mut TestApp) {
+    let mut app = Settings::open(cx, MINE, vec![display("One", "DP-1", 0)], LONG);
+    app.model.update(app.cx, |model, cx| model.hear(News::Arranged(Some("the disk is full".into())), cx));
+    app.cx.run_until_idle();
+    assert!(app.text().contains("Couldn’t save this change: the disk is full."), "{}", app.text());
+}
+
+#[nd::test]
+fn the_displays_are_found_by_their_name(cx: &mut TestApp) {
+    let mut app = Settings::open(cx, MINE, two(), LONG);
+    assert!(app.node("display-row").is_some(), "there is nothing to go to");
+    let window = app.window.clone();
+    window.root().update(app.cx, |view, cx| view.open("display", cx));
+    app.cx.run_until_idle();
+    assert_eq!(
+        window.root().update(app.cx, |view, _| view.marked().map(ToOwned::to_owned)).as_deref(),
+        Some("display")
+    );
 }
 
 #[nd::test]

@@ -1,6 +1,6 @@
 //! What is said of single displays and single workspaces, each a table in a list, and which one is for which monitor.
 
-use std::{cell::RefCell, path::Path};
+use std::path::Path;
 
 use toml::{Table, Value};
 
@@ -159,7 +159,7 @@ impl Setting for Place {
 }
 
 /// What a monitor says it is, and where it is connected. A text is empty where there is nothing to say.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Monitor {
     /// Its maker.
     pub make: String,
@@ -237,37 +237,92 @@ pub fn write_display(file: &Path, monitors: &[Monitor], at: usize, values: &[Sai
 
 /// The same for several displays, in one change of the file.
 pub fn write_displays(file: &Path, monitors: &[Monitor], all: &[(usize, Vec<Said>)]) -> Result<SaidOf, NotWritten> {
-    if all.iter().any(|(at, _)| *at >= monitors.len()) {
-        return Err(NotWritten::Wrong("there is no such display".into()));
-    }
-    let before = RefCell::new(Vec::new());
-    change(file, "display", |tables| {
-        before.borrow_mut().clear();
-        for (at, values) in all {
-            let said: Vec<_> = tables.iter().map(who).collect();
-            let one = of_monitors(&said, monitors)[*at];
-            let was = |name: &str| one.and_then(|one| tables[one].get(name).cloned());
-            before.borrow_mut().push((*at, values.iter().map(|(name, _)| (*name, was(name))).collect()));
-            if one.is_none() && values.iter().all(|(_, value)| value.is_none()) {
-                continue;
-            }
-            let one = one.unwrap_or_else(|| {
-                tables.push(table_of(&monitors[*at]));
-                tables.len() - 1
-            });
-            for (name, value) in values {
+    are_there(monitors, all)?;
+    let mut before = Vec::new();
+    write(file, DISPLAYS, |said| {
+        let (new, was) = arranged(said, monitors, all);
+        before = was;
+        new
+    })?;
+    Ok(before)
+}
+
+/// The list of all displays in the file.
+pub(crate) const DISPLAYS: &str = "display";
+
+/// Whether each is one of the monitors.
+pub(crate) fn are_there(monitors: &[Monitor], all: &[(usize, Vec<Said>)]) -> Result<(), NotWritten> {
+    let is_there = all.iter().all(|(at, _)| *at < monitors.len());
+    if is_there { Ok(()) } else { Err(NotWritten::Wrong("there is no such display".into())) }
+}
+
+/// What some displays have of their own, by names that need not last.
+pub(crate) type SomeOf<'a> = Vec<OneOf<'a>>;
+type OneOf<'a> = (usize, Vec<(&'a str, Option<Value>)>);
+
+/// The list with what some displays have of their own, and what it said of that before.
+pub(crate) fn arranged<'a>(
+    said: Option<Value>,
+    monitors: &[Monitor],
+    all: &[OneOf<'a>],
+) -> (Option<Value>, SomeOf<'a>) {
+    let mut tables = tables(said);
+    let of = matches(&tables, monitors);
+    let own = |at: usize| of[at].map(|one| tables[one].clone()).unwrap_or_default();
+    let before = |(at, values): &OneOf<'a>| {
+        let own = own(*at);
+        (*at, values.iter().map(|(name, _)| (*name, own.get(*name).cloned())).collect())
+    };
+    let before = all.iter().map(before).collect();
+    let after: Vec<_> = (0..monitors.len())
+        .map(|at| {
+            let mut own = own(at);
+            for (name, value) in all.iter().filter(|(one, _)| *one == at).flat_map(|(_, values)| values) {
                 match value {
-                    Some(value) => drop(tables[one].insert((*name).into(), value.clone())),
-                    None => drop(tables[one].remove(*name)),
+                    Some(value) => drop(own.insert((*name).into(), value.clone())),
+                    None => drop(own.remove(*name)),
                 }
             }
-            // One that only says which monitor it is for, as it is written here, says nothing.
-            if tables[one] == table_of(&monitors[*at]) {
-                tables.remove(one);
+            own
+        })
+        .collect();
+    for (at, monitor) in monitors.iter().enumerate() {
+        if of[at].map_or(after[at].is_empty(), |one| after[at] == tables[one]) {
+            continue;
+        }
+        let are_alike = (0..monitors.len()).filter(|other| of[*other] == of[at]).all(|other| after[other] == after[at]);
+        match of[at] {
+            Some(one) if are_alike => tables[one] = after[at].clone(),
+            // One that is said of several goes on for the others.
+            _ => {
+                let mut own = after[at].clone();
+                ["make", "model", "serial", "connector"].iter().for_each(|name| drop(own.remove(*name)));
+                own.extend(table_of(monitor));
+                tables.push(own);
             }
         }
-    })?;
-    Ok(before.into_inner())
+    }
+    // One that only says which monitor it is for, as it is written here, says nothing, unless another one would do then.
+    for (at, _) in all {
+        let empty = table_of(&monitors[*at]);
+        if let Some(one) = tables.iter().position(|table| *table == empty) {
+            let table = tables.remove(one);
+            if matches(&tables, monitors)[*at].is_some() {
+                tables.insert(one, table);
+            }
+        }
+    }
+    ((!tables.is_empty()).then(|| tables.into()), before)
+}
+
+/// The tables of a list. What is none counts as nothing.
+pub(crate) fn tables(said: Option<Value>) -> Vec<Table> {
+    said.and_then(|said| said.try_into().ok()).unwrap_or_default()
+}
+
+/// For each monitor the table that is for it.
+pub(crate) fn matches(tables: &[Table], monitors: &[Monitor]) -> Vec<Option<usize>> {
+    of_monitors(&tables.iter().map(who).collect::<Vec<_>>(), monitors)
 }
 
 /// Which monitor a table is for. Whatever else is in it may be wrong, and costs only itself when the file is read.
@@ -336,7 +391,7 @@ fn change(file: &Path, key: &str, with: impl Fn(&mut Vec<Table>)) -> Result<(), 
 
 #[cfg(test)]
 mod tests {
-    use std::fs;
+    use std::{cell::RefCell, fs};
 
     use super::*;
     use crate::{Origin, Settings};
@@ -440,6 +495,52 @@ mod tests {
         assert!(with.contains("mode = \"2560x1440\" # it is old") && with.contains("rate = 144"), "{with}");
         assert_eq!(*back.borrow(), [("mode", Some("1920x1080".into())), ("rate", None)]);
         assert_eq!(after(&with, |file| write_display(file, &monitors, 0, &back.borrow()).map(drop)), mine);
+    }
+
+    #[test]
+    fn of_two_that_share_what_is_said_only_one_gets_something_else() {
+        let monitors = ["DP-1", "DP-2"].map(|to| monitor("", to));
+        let mine = "[[display]]\nmodel = \"U2723\" # both\nscale = 1.5\nmode = \"1920x1080\"\n";
+        let set = |text: &str, all: &[(usize, Vec<Said>)]| {
+            let back = RefCell::new(Vec::new());
+            let to = after(text, |file| write_displays(file, &monitors, all).map(|before| drop(back.replace(before))));
+            (to, back.into_inner())
+        };
+        let of = |text: &str| {
+            let said = said(text);
+            let of = of_monitors(&said, &monitors);
+            of.into_iter().map(|one| one.map(|one| (said[one].scale, said[one].mode.is_some()))).collect::<Vec<_>>()
+        };
+        let (one, _) = set(mine, &[(0, vec![("scale", Some(2.0.into()))])]);
+        assert!(one.starts_with(mine), "{one}");
+        assert_eq!(of(&one), [Some((Some(2.), true)), Some((Some(1.5), true))]);
+
+        let both = |scale: f64, other: f64| {
+            [(0, vec![("scale", Some(scale.into()))]), (1, vec![("scale", Some(other.into()))])]
+        };
+        let (two, back) = set(mine, &both(2., 3.));
+        assert_eq!(of(&two), [Some((Some(2.), true)), Some((Some(3.), true))]);
+        assert_eq!(back, both(1.5, 1.5), "each had what was said of both");
+        assert_eq!(set(mine, &both(2., 2.)).0, mine.replace("1.5", "2.0"));
+
+        let none = |at| (at, vec![("scale", None), ("mode", None)]);
+        assert_eq!(of(&set(mine, &[none(0)]).0), [Some((None, false)), Some((Some(1.5), true))]);
+        assert_eq!(set(mine, &[none(0), none(1)]).0, "[[display]]\nmodel = \"U2723\" # both\n");
+    }
+
+    #[test]
+    fn a_table_that_goes_takes_only_its_own_comments() {
+        let monitors = [monitor("a", "DP-1"), monitor("b", "DP-2"), monitor("c", "DP-3")];
+        let which =
+            |serial, at| format!("connector = \"DP-{at}\"\nmake = \"Dell\"\nmodel = \"U2723\"\nserial = \"{serial}\"");
+        let table = |serial, at, rest| {
+            format!("# {serial}\n[[display]]\n{}\nscale = 2 # of {serial}\n{rest}", which(serial, at))
+        };
+        let mine = [table("a", 1, "oled = true\n"), table("b", 2, ""), table("c", 3, "")].join("\n");
+        let gone = |at| (at, vec![("scale", None)]);
+        let new = after(&mine, |file| write_displays(file, &monitors, &[gone(0), gone(1)]).map(drop));
+        assert!(!new.contains("serial = \"b\"") && new.contains("oled") && !new.contains("of a"), "{new}");
+        assert!(new.contains("# a\n") && new.contains("scale = 2 # of c"), "{new}");
     }
 
     #[test]

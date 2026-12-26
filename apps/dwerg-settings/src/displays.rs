@@ -10,7 +10,7 @@ use nd::{components::ContextMenu, native::Role, prelude::*};
 use toml::{Table, Value};
 
 use crate::{
-    Model, Output, UseDisplayDefault,
+    Asked, Model, Output, UseDisplayDefault,
     appearance::{Backdrop, WALLPAPER},
     outputs::Mode,
     prefs::{self, faced},
@@ -65,6 +65,11 @@ fn value(of: impl serde::Serialize) -> Option<Value> {
     Value::try_from(of).ok()
 }
 
+/// Whether width and height change places.
+fn is_upright(turn: Turn) -> bool {
+    matches!(turn, Turn::Quarter | Turn::ThreeQuarters | Turn::FlippedQuarter | Turn::FlippedThreeQuarters)
+}
+
 /// Where a display is on the desktop, and how large.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Area {
@@ -78,11 +83,7 @@ impl Area {
     fn of(output: &Output) -> Option<Self> {
         let showing = output.showing?;
         let Size { width, height } = showing.mode?.size;
-        let is_turned = matches!(
-            showing.turn,
-            Turn::Quarter | Turn::ThreeQuarters | Turn::FlippedQuarter | Turn::FlippedThreeQuarters
-        );
-        let (width, height) = if is_turned { (height, width) } else { (width, height) };
+        let (width, height) = if is_upright(showing.turn) { (height, width) } else { (width, height) };
         let [width, height] = [width, height].map(|side| (f64::from(side) / showing.scale).round() as i32);
         Some(Self { x: showing.place.0, y: showing.place.1, width, height })
     }
@@ -308,7 +309,7 @@ impl Displays {
         let model = self.model.read(cx);
         let displays = model.displays();
         let all = model.outputs().iter().enumerate();
-        let own = |at: usize| displays.get(at).is_none_or(|display| display.r#use.is_none_or(|is| is == Use::Extend));
+        let own = |at: usize| displays.get(at).is_none_or(|display| used(display, at, model.outputs()) == Use::Extend);
         all.filter(|(at, _)| own(*at)).filter_map(|(at, output)| Some((at, Area::of(output)?))).collect()
     }
 
@@ -363,6 +364,21 @@ impl Displays {
     }
 }
 
+/// What a display is for. The only one that is on stays on, whatever is said of it.
+fn used(display: &Display, at: usize, outputs: &[Output]) -> Use {
+    let is_last = outputs.iter().enumerate().all(|(other, output)| (other == at) == output.showing.is_some());
+    display.r#use.filter(|_| !is_last && outputs.len() > 1).unwrap_or(Use::Extend)
+}
+
+/// Whether the window that takes a scale back is all to be seen with it, in each of these sizes as it is turned.
+fn has_room(scale: f64, all: &[(Size, Turn)]) -> bool {
+    let has_room = |(Size { width, height }, turn): &(Size, Turn)| {
+        let (width, height) = if is_upright(*turn) { (height, width) } else { (width, height) };
+        f64::from(*width) / scale >= 800. && f64::from(*height) / scale >= 480.
+    };
+    scale <= 1. || all.iter().all(has_room)
+}
+
 /// A value as a reset names it.
 fn said(name: &str, value: &Value) -> String {
     match (name, value) {
@@ -389,7 +405,7 @@ const USES: [(&str, &str); 3] = [("extend", "Extended Display"), ("mirror", "Mir
 const VARIES: [(&str, &str); 3] = [("always", "Always"), ("games", "In Games"), ("off", "Off")];
 
 /// The groups of the page.
-pub fn groups(displays: &Entity<Displays>, is_narrow: bool, cx: &App) -> Vec<prefs::Group> {
+pub fn groups(displays: &Entity<Displays>, is_narrow: bool, is_marked: bool, cx: &App) -> Vec<prefs::Group> {
     let this = displays.read(cx);
     let model = this.model.read(cx);
     let (outputs, at) = (model.outputs(), this.picked);
@@ -413,6 +429,9 @@ pub fn groups(displays: &Entity<Displays>, is_narrow: bool, cx: &App) -> Vec<pre
         group = group.number(at + 1);
     }
     groups.push(group);
+    // All of them are one setting, which is where they begin.
+    let first = groups.remove(0).target("display-row".into(), is_marked);
+    groups.insert(0, first);
     groups
 }
 
@@ -444,20 +463,21 @@ impl Rows<'_> {
         let model = self.displays.read(self.cx).model.read(self.cx);
         let is_on = |output: &&Output| output.showing.is_some();
         let (is_one, on) = (model.outputs().len() == 1, model.outputs().iter().filter(is_on).count());
+        let used = used(&self.display, self.at, model.outputs());
         let mut rows = Vec::new();
         if !is_one {
             let is_last = on == 1 && self.output.showing.is_some();
-            rows.push(self.r#use(is_last, model.not_arranged()));
+            rows.push(self.r#use(used, is_last, model.not_arranged()));
         }
-        if self.display.r#use == Some(Use::Off) || self.output.modes.is_empty() {
+        if used == Use::Off || self.output.modes.is_empty() {
             return rows;
         }
-        if self.display.r#use != Some(Use::Mirror) && !is_one {
+        if used != Use::Mirror && !is_one {
             rows.push(self.primary(&model.displays(), model.outputs()));
             rows.extend(self.position(areas));
         }
-        rows.push(self.mode());
-        if self.display.r#use != Some(Use::Mirror) {
+        rows.push(self.mode(model.not_arranged().filter(|_| is_one)));
+        if used != Use::Mirror {
             rows.push(self.scale());
         }
         rows.extend([self.rate(), self.turn()]);
@@ -519,11 +539,11 @@ impl Rows<'_> {
         self.row(name).control(control).build(self.cx)
     }
 
-    fn r#use(&self, is_last: bool, trouble: Option<&str>) -> AnyElement {
+    fn r#use(&self, used: Use, is_last: bool, trouble: Option<&str>) -> AnyElement {
         let offered = USES.map(|(is, label)| (label.to_owned(), Some(is.into()))).to_vec();
-        let now = value(self.display.r#use.unwrap_or(Use::Extend));
-        let help = trouble.map(|trouble| format!("Couldn’t save this change: {trouble}."));
-        let help = help.or_else(|| is_last.then(|| "The only display that is on stays on.".to_owned()));
+        let now = value(used);
+        let help =
+            trouble.map(not_saved).or_else(|| is_last.then(|| "The only display that is on stays on.".to_owned()));
         let list = self.select("use", offered, now, self.is_locked || is_last);
         self.row("use").help(help).control(list).build(self.cx)
     }
@@ -585,13 +605,14 @@ impl Rows<'_> {
         self.display.rate.and_then(near).or(shown).or(highest)
     }
 
-    fn mode(&self) -> AnyElement {
+    fn mode(&self, trouble: Option<&str>) -> AnyElement {
         let mut sizes: Vec<_> = self.output.modes.iter().map(|mode| mode.size).collect();
         sizes.sort_by_key(|size| std::cmp::Reverse((u32::from(size.width) * u32::from(size.height), size.width)));
         sizes.dedup();
         let offered = sizes.into_iter().map(|size| (size_said(size), value(size)));
         let offered = [("Automatic".to_owned(), None)].into_iter().chain(offered).collect();
-        self.list("mode", offered, self.now().and_then(|mode| value(mode.size)))
+        let list = self.select("mode", offered, self.now().and_then(|mode| value(mode.size)), self.is_locked);
+        self.row("mode").help(trouble.map(not_saved)).control(list).build(self.cx)
     }
 
     fn rate(&self) -> AnyElement {
@@ -609,7 +630,11 @@ impl Rows<'_> {
     fn scale(&self) -> AnyElement {
         let shown = self.output.showing.map(|showing| showing.scale);
         let now = self.display.scale.or(shown).unwrap_or(1.);
-        let mut scales = SCALES.to_vec();
+        // It is written at once, and another size only after "Apply".
+        let live = self.output.showing.and_then(|showing| Some((showing.mode?.size, showing.turn)));
+        let next = self.now().map(|mode| (mode.size, self.display.transform.unwrap_or(Turn::Normal)));
+        let both: Vec<_> = [live, next].into_iter().flatten().collect();
+        let mut scales: Vec<_> = SCALES.into_iter().filter(|scale| has_room(*scale, &both)).collect();
         if scales.iter().all(|scale| (scale - now).abs() > 0.004) {
             scales.push(now);
             scales.sort_by(f64::total_cmp);
@@ -625,6 +650,10 @@ impl Rows<'_> {
         let offered = TURNS.iter().map(|(turn, label)| ((*label).to_owned(), of(*turn))).collect();
         self.list("transform", offered, of(self.display.transform.unwrap_or(Turn::Normal)))
     }
+}
+
+fn not_saved(trouble: &str) -> String {
+    format!("Couldn’t save this change: {trouble}.")
 }
 
 /// The displays as they stand, to pick one and to drag it.
@@ -730,16 +759,18 @@ fn arrangement(displays: &Entity<Displays>, is_narrow: bool, is_locked: bool, cx
 
 /// Asks whether the displays can be seen.
 pub fn question(model: &Entity<Model>, cx: &App) -> Option<AnyElement> {
-    let seconds = model.read(cx).asks()?;
+    let Asked { seconds, trouble, .. } = model.read(cx).asks()?;
     let answer = |keeps: bool| {
         let model = model.clone();
         move |cx: &mut App| model.update(cx, |model, cx| model.answer(keeps, cx))
     };
     let (keep, revert, leave) = (answer(true), answer(false), answer(false));
-    let left = if seconds == 1 { "1 second".to_owned() } else { format!("{seconds} seconds") };
-    let body = text(format!("Your previous settings will return in {left}."))
-        .text_color(cx.theme().text.secondary)
-        .text_center();
+    let left = if *seconds == 1 { "1 second".to_owned() } else { format!("{seconds} seconds") };
+    let body = match trouble {
+        Some(trouble) => format!("Your previous settings couldn’t be restored yet: {trouble}."),
+        None => format!("Your previous settings will return in {left}."),
+    };
+    let body = text(body).text_color(cx.theme().text.secondary).text_center();
     let buttons = h_flex()
         .w_full()
         .gap(px(12.))
@@ -782,6 +813,19 @@ mod tests {
         let right = Area { x: 1920, ..LEFT };
         let between = Area { x: 1500, y: 700, ..small };
         assert_eq!(settled(between, &[LEFT, right], 0), Area { y: 1080, ..between }, "there is no room between them");
+    }
+
+    #[test]
+    fn a_scale_leaves_room_for_the_window_that_changes_it() {
+        let size = |width, height, turn| (Size { width, height }, turn);
+        let last = |all: &[_]| SCALES.into_iter().rfind(|scale| has_room(*scale, all)).unwrap();
+        let large = size(3840, 2160, Turn::Normal);
+        assert_eq!(last(&[large]), 4.);
+        assert_eq!(last(&[size(1920, 1080, Turn::Normal)]), 2.25);
+        assert_eq!(last(&[size(1920, 1080, Turn::Quarter)]), 1.25, "it is as narrow as it was low");
+        assert_eq!(last(&[size(1280, 800, Turn::Normal)]), 1.5);
+        assert_eq!(last(&[size(1280, 800, Turn::Normal), large]), 1.5, "the large one is not applied");
+        assert_eq!(last(&[size(640, 480, Turn::Normal)]), 1., "without a scale it is always to be had");
     }
 
     #[test]

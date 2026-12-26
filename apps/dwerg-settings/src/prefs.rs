@@ -36,11 +36,12 @@ pub struct Group {
     beside: Option<AnyElement>,
     above: Option<AnyElement>,
     rows: Vec<AnyElement>,
+    target: Option<(String, bool)>,
 }
 
 /// A group of rows.
 pub fn group(title: Option<SharedString>) -> Group {
-    Group { title, icon: None, number: None, beside: None, above: None, rows: Vec::new() }
+    Group { title, icon: None, number: None, beside: None, above: None, rows: Vec::new(), target: None }
 }
 
 impl Group {
@@ -71,6 +72,12 @@ impl Group {
     /// Adds rows.
     pub fn rows(mut self, rows: impl IntoIterator<Item = AnyElement>) -> Self {
         self.rows.extend(rows);
+        self
+    }
+
+    /// Has it found like a row, by this id, with a mark if it is what was looked for.
+    pub fn target(mut self, id: String, is_marked: bool) -> Self {
+        self.target = Some((id, is_marked));
         self
     }
 
@@ -123,13 +130,13 @@ impl Group {
             .shadow(vec![shade(0.03, 0., 0., 1.), shade(0.07, 1., 3., 1.), shade(0.03, 2., 6., 2.)])
             .children(rows);
         let above = self.above.map(|above| div().w_full().mb(px(if has_rows { 24. } else { 0. })).child(above));
-        v_flex()
-            .w_full()
-            .flex_none()
-            .children(title)
-            .children(above)
-            .children(has_rows.then_some(list))
-            .into_any_element()
+        let group = v_flex().w_full().flex_none();
+        let Some((id, is_marked)) = self.target else {
+            return group.children(title).children(above).children(has_rows.then_some(list)).into_any_element();
+        };
+        let mark = is_marked.then(|| mark(cx).inset(px(-8.)));
+        let group = group.id(id).relative().children(mark).children(title).children(above);
+        group.children(has_rows.then_some(list)).into_any_element()
     }
 }
 

@@ -358,7 +358,7 @@ impl View {
                     groups.push(self.apps(cx));
                 }
                 let displays = if *id == place(Page::Displays).id {
-                    displays::groups(&self.displays, is_narrow, cx)
+                    displays::groups(&self.displays, is_narrow, self.marked() == Some(DISPLAYS), cx)
                 } else {
                     Vec::new()
                 };

@@ -24,6 +24,7 @@ use nd::prelude::*;
 pub use outputs::{Mode, Output, Showing};
 pub use pages::{PAGES, Place, homes, place};
 pub use window::{Choose, Find, Leave, Put, Shown, UseDefault, UseDisplayDefault, View};
+pub use writer::Asked;
 
 /// Runs the app until its window is closed, first with a page by its id or at a setting by its key. A window that is open
 /// already shows that instead, and what is only in the file opens the file.

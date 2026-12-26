@@ -37,6 +37,7 @@ mod search;
 mod sections;
 mod startups;
 mod system;
+mod trial;
 mod watch;
 mod windows;
 mod write;
@@ -72,6 +73,7 @@ pub use system::{
     Dynamic, Lid, Lock, Night, NightLight, Notifications, Position, Power, PowerButton, Sound, Times, UntilClosed,
     Workspaces, Workspread,
 };
+pub use trial::{Trial, take_back};
 pub use watch::Watch;
 pub use windows::{
     Appears, Button, ButtonSet, Focus, FocusNew, Gnome, Modifier, Raise, Reach, Rule, RuleState, Side, Switcher,
