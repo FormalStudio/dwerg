@@ -9,7 +9,7 @@ use std::{
 use pipewire::{core::CoreRc, stream::StreamState};
 use rustix::time::{Itimerspec, TimerfdTimerFlags, Timespec, timerfd_settime};
 use wayland_client::{
-    Connection, Dispatch, EventQueue, Proxy, QueueHandle, WEnum, delegate_noop, event_created_child,
+    Connection, Dispatch, EventQueue, Proxy, QueueHandle, WEnum, delegate_noop,
     globals::{BindError, GlobalList, GlobalListContents, registry_queue_init},
     protocol::{
         wl_buffer::WlBuffer,
@@ -30,8 +30,7 @@ use wayland_protocols::ext::{
     },
 };
 use wayland_protocols::wp::linux_dmabuf::zv1::client::{
-    zwp_linux_buffer_params_v1::{self, ZwpLinuxBufferParamsV1},
-    zwp_linux_dmabuf_v1::ZwpLinuxDmabufV1,
+    zwp_linux_buffer_params_v1::ZwpLinuxBufferParamsV1, zwp_linux_dmabuf_v1::ZwpLinuxDmabufV1,
 };
 
 use dwerg_protocol::share::client::{
@@ -63,13 +62,6 @@ pub(super) enum Of {
     Pointer(usize),
 }
 
-/// A buffer that is made to see whether the compositor takes it: for which stream, and which of its trials it is.
-#[derive(Clone, Copy, Debug)]
-pub(super) struct Trial {
-    pub stream: usize,
-    pub number: u32,
-}
-
 /// Something that the user has chosen.
 struct Chosen {
     known: Known,
@@ -82,7 +74,7 @@ pub(super) struct Share {
     globals: GlobalList,
     handle: QueueHandle<State>,
     shm: WlShm,
-    dmabuf: Option<ZwpLinuxDmabufV1>,
+    dmabuf: Option<(Connection, ZwpLinuxDmabufV1)>,
     share: DwergShareV1,
 }
 
@@ -106,7 +98,7 @@ impl State {
         let (globals, queue) = registry_queue_init::<Self>(connection)?;
         let handle = queue.handle();
         let shm = globals.bind(&handle, 1..=1, ())?;
-        let dmabuf = globals.bind(&handle, 3..=3, ()).ok();
+        let dmabuf = globals.bind(&handle, 3..=3, ()).ok().map(|dmabuf| (connection.clone(), dmabuf));
         let shares: DwergShareManagerV1 = globals.bind(&handle, 1..=1, ())?;
         let share = shares.create_share(&handle, ());
         shares.destroy();
@@ -252,6 +244,7 @@ delegate_noop!(State: DwergShareManagerV1);
 delegate_noop!(State: ExtImageCaptureSourceV1);
 delegate_noop!(State: ExtImageCopyCaptureManagerV1);
 delegate_noop!(State: WlShmPool);
+delegate_noop!(State: ignore ZwpLinuxBufferParamsV1);
 delegate_noop!(State: ignore ZwpLinuxDmabufV1);
 delegate_noop!(State: ignore WlBuffer);
 delegate_noop!(State: ignore WlPointer);
@@ -268,35 +261,6 @@ impl Dispatch<WlRegistry, GlobalListContents> for State {
         _: &QueueHandle<Self>,
     ) {
     }
-}
-
-impl Dispatch<ZwpLinuxBufferParamsV1, Option<Trial>> for State {
-    fn event(
-        state: &mut Self,
-        params: &ZwpLinuxBufferParamsV1,
-        event: zwp_linux_buffer_params_v1::Event,
-        trial: &Option<Trial>,
-        _: &Connection,
-        _: &QueueHandle<Self>,
-    ) {
-        let can = match event {
-            zwp_linux_buffer_params_v1::Event::Created { buffer } => {
-                buffer.destroy();
-                true
-            }
-            _ => false,
-        };
-        if let Some(Trial { stream: number, number: trial }) = *trial {
-            params.destroy();
-            if let Some(done) = state.get(number).map(|stream| stream.was_tried(trial, can)) {
-                state.keep(number, done);
-            }
-        }
-    }
-
-    event_created_child!(Self, ZwpLinuxBufferParamsV1, [
-        zwp_linux_buffer_params_v1::EVT_CREATED_OPCODE => (WlBuffer, ()),
-    ]);
 }
 
 impl Dispatch<DwergShareV1, ()> for State {

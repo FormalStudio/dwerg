@@ -28,7 +28,7 @@ use pipewire::{
     spa::support::system::IoFlags,
 };
 use rustix::time::{TimerfdClockId, TimerfdFlags, timerfd_create};
-use wayland_client::{Connection, EventQueue};
+use wayland_client::{Connection, EventQueue, backend::WaylandError};
 
 use state::{Heard, State};
 
@@ -148,15 +148,17 @@ impl Turn {
         let Ok(mut state) = self.state.try_borrow_mut() else { return };
         let mut queue = self.queue.borrow_mut();
         loop {
-            if let Err(error) = queue.dispatch_pending(&mut state) {
+            let told = queue.dispatch_pending(&mut state).unwrap_or_else(|error| {
                 tracing::error!("the compositor is gone: {error}");
                 state.is_over = true;
-            }
+                0
+            });
             while let Some(heard) = self.next() {
                 state.hear(heard);
             }
             state.go_on();
-            if self.heard.borrow().is_empty() {
+            // A buffer that was tried meanwhile can have brought more from the compositor.
+            if told == 0 && self.heard.borrow().is_empty() {
                 break;
             }
         }
@@ -174,8 +176,8 @@ impl Turn {
     fn read(&self) {
         if let Ok(queue) = self.queue.try_borrow()
             && let Some(guard) = queue.prepare_read()
-            && let Err(wayland_client::backend::WaylandError::Io(error)) = guard.read()
-            && error.kind() != io::ErrorKind::WouldBlock
+            && let Err(error) = guard.read()
+            && !matches!(&error, WaylandError::Io(error) if error.kind() == io::ErrorKind::WouldBlock)
         {
             tracing::error!("the compositor is gone: {error}");
             self.main.quit();

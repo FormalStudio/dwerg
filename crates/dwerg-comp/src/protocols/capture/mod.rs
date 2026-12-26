@@ -37,7 +37,7 @@ use smithay::{
 };
 
 use super::share::From;
-use crate::{State, access::Access, seat::Below};
+use crate::{State, access::Access, backend::Gpu, seat::Below};
 
 /// How many streams there can be. Each has a picture of its own.
 const MOST: usize = 64;
@@ -314,10 +314,18 @@ impl State {
         }
         let output = self.captured_with(of)?;
         let device = self.outputs.info(output)?.device;
-        let node = self.backend.gpus().into_iter().find(|gpu| gpu.device == device)?.node;
+        // A client can hand over only what it may show with as well, or it is ended for a kind of pixels nobody named.
+        let Gpu { node, formats: read, .. } = self.backend.gpus().into_iter().find(|gpu| gpu.device == device)?;
         let drawn = self.backend.renderer(device)?.gles().egl_context().dmabuf_render_formats().clone();
         let layouts = |code: Fourcc| {
-            (code, drawn.iter().filter(|format| format.code == code).map(|format| format.modifier).collect::<Vec<_>>())
+            (
+                code,
+                drawn
+                    .iter()
+                    .filter(|format| format.code == code && read.contains(format))
+                    .map(|format| format.modifier)
+                    .collect::<Vec<_>>(),
+            )
         };
         let formats = [Fourcc::Xrgb8888, Fourcc::Argb8888].map(layouts);
         Some((node, formats.into_iter().filter(|(_, modifiers)| !modifiers.is_empty()).collect()))

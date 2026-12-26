@@ -25,7 +25,7 @@ use super::{
     gpu::{Gpu, Layouts},
     pointer::Pointer,
     pool::{About, Part, Pool, Raw},
-    state::{Heard, Of, State, Trial},
+    state::{Heard, Of, State},
 };
 
 /// Where the callbacks of a stream put what they hear.
@@ -54,14 +54,6 @@ struct Asked {
     at: i64,
 }
 
-struct Tried {
-    trial: u32,
-    /// What it was tried for.
-    format: Format,
-    modifier: u64,
-    planes: u32,
-}
-
 /// Where the pictures of a stream come from, and those of the pointer where the reader wants it told.
 pub(super) type Sessions = (ExtImageCopyCaptureSessionV1, Option<Pointer>);
 
@@ -77,11 +69,6 @@ pub(super) struct Stream {
     pub layouts: Layouts,
     /// The same once it had said all of it.
     can_be_on: Layouts,
-    /// A layout in memory of the GPU that is tried, and the last one that both the driver and the compositor took.
-    tried: Option<Tried>,
-    taken: Option<Tried>,
-    trials: u32,
-    number: usize,
     asked: Option<Asked>,
     /// No picture is asked for before.
     due: Instant,
@@ -143,10 +130,6 @@ impl Stream {
             told: None,
             layouts: Layouts::default(),
             can_be_on: Layouts::default(),
-            tried: None,
-            taken: None,
-            trials: 0,
-            number,
             asked: None,
             due: Instant::now(),
             sequence: 0,
@@ -203,49 +186,23 @@ impl Stream {
     /// It was agreed on a format, or on none any more.
     pub fn has(&mut self, format: Option<Format>) -> Result<(), pipewire::Error> {
         self.pool.borrow_mut().format = None;
-        self.tried = None;
         let Some(format) = format else { return Ok(()) };
         if format.modifiers.is_empty() {
             return self.agrees(format, 1);
         }
-        let is_known = |taken: &&Tried| {
-            (taken.format.size, taken.format.alpha) == (format.size, format.alpha)
-                && format.modifiers == [taken.modifier]
-                && !format.is_open
-        };
-        if let Some(planes) = self.taken.as_ref().filter(is_known).map(|taken| taken.planes) {
-            return self.agrees(format, planes);
-        }
-        self.trials += 1;
-        let trial = Trial { stream: self.number, number: self.trials };
-        let made = self.pool.borrow().tries(&format, trial);
-        match made {
-            Ok(made) => {
-                let planes = made.planes.len() as u32;
-                self.tried = Some(Tried { trial: self.trials, format, modifier: made.modifier, planes });
-                Ok(())
+        // Only the driver knows which of the layouts it has for this, and in how many parts. So one is made to see.
+        let tried = self.pool.borrow().tries(&format);
+        match tried {
+            Ok(made) if format.is_open => {
+                let offers = self.offers(Some((format.alpha, made.modifier)));
+                format::with_pods(&offers, |formats| self.pipewire.update_params(formats))
             }
+            Ok(made) => self.agrees(format, made.planes.len() as u32),
             Err(error) => {
                 tracing::warn!("a cast has no buffers of the GPU: {error}");
                 self.shares_memory()
             }
         }
-    }
-
-    /// The compositor can draw into the buffer that was tried, or not.
-    pub fn was_tried(&mut self, trial: u32, can: bool) -> Result<(), pipewire::Error> {
-        let Some(tried) = self.tried.take_if(|tried| tried.trial == trial) else { return Ok(()) };
-        if !can {
-            tracing::warn!("the compositor takes no buffers of the GPU with the layout {:#x}", tried.modifier);
-            return self.shares_memory();
-        }
-        let (format, chosen) = (tried.format.clone(), (tried.format.alpha, tried.modifier));
-        let planes = tried.planes;
-        self.taken = Some(tried);
-        if format.is_open {
-            return format::with_pods(&self.offers(Some(chosen)), |formats| self.pipewire.update_params(formats));
-        }
-        self.agrees(format, planes)
     }
 
     /// Goes on without the GPU.

@@ -10,11 +10,11 @@ use std::{
 use pipewire::{spa::sys, sys::pw_buffer};
 use rustix::fs::{MemfdFlags, SealFlags, fcntl_add_seals, memfd_create};
 use wayland_client::{
-    QueueHandle,
+    Connection, Dispatch, QueueHandle, delegate_noop, event_created_child,
     protocol::{wl_buffer::WlBuffer, wl_shm::Format as Order, wl_shm::WlShm},
 };
 use wayland_protocols::wp::linux_dmabuf::zv1::client::{
-    zwp_linux_buffer_params_v1::{Flags, ZwpLinuxBufferParamsV1},
+    zwp_linux_buffer_params_v1::{self, Flags, ZwpLinuxBufferParamsV1},
     zwp_linux_dmabuf_v1::ZwpLinuxDmabufV1,
 };
 
@@ -22,7 +22,7 @@ use super::{
     format::{BYTES, Format, POINTER, RECTANGLES},
     gpu::{Gpu, Made, Plane, code},
     pointer::Seen,
-    state::{State, Trial},
+    state::State,
 };
 
 /// A rectangle of a picture: left, top, right and bottom.
@@ -80,7 +80,7 @@ pub(super) struct About<'a> {
 
 pub(super) struct Pool {
     shm: WlShm,
-    dmabuf: Option<ZwpLinuxDmabufV1>,
+    dmabuf: Option<(Connection, ZwpLinuxDmabufV1)>,
     handle: QueueHandle<State>,
     /// Where the buffers come from that are the GPU's, if the compositor has one and this can make them.
     pub gpu: Option<Gpu>,
@@ -90,7 +90,7 @@ pub(super) struct Pool {
 }
 
 impl Pool {
-    pub fn new(shm: WlShm, dmabuf: Option<ZwpLinuxDmabufV1>, handle: QueueHandle<State>) -> Self {
+    pub fn new(shm: WlShm, dmabuf: Option<(Connection, ZwpLinuxDmabufV1)>, handle: QueueHandle<State>) -> Self {
         Self { shm, dmabuf, handle, gpu: None, format: None, buffers: Vec::new(), last: 0 }
     }
 
@@ -149,11 +149,11 @@ impl Pool {
 
     /// Memory of the GPU, which nobody has to copy.
     fn drawn(&self, format: &Format) -> io::Result<(WlBuffer, Vec<Plane>)> {
-        let Some((gpu, dmabuf)) = self.gpu.as_ref().zip(self.dmabuf.as_ref()) else {
+        let Some((gpu, (_, dmabuf))) = self.gpu.as_ref().zip(self.dmabuf.as_ref()) else {
             return Err(io::ErrorKind::Unsupported.into());
         };
         let made = gpu.make(format.size, format.alpha, &format.modifiers)?;
-        let params = dmabuf.create_params(&self.handle, None);
+        let params = dmabuf.create_params(&self.handle, ());
         add(&params, &made);
         let [width, height] = [format.size.0, format.size.1].map(u32::cast_signed);
         let code = code(format.alpha) as u32;
@@ -162,17 +162,28 @@ impl Pool {
         Ok((wayland, made.planes))
     }
 
-    /// Makes a buffer to see which layout the driver takes, and whether the compositor takes that. It says so to this trial.
-    pub fn tries(&self, format: &Format, trial: Trial) -> io::Result<Made> {
-        let Some((gpu, dmabuf)) = self.gpu.as_ref().zip(self.dmabuf.as_ref()) else {
+    /// Makes a buffer to see which layout the driver takes, and has the compositor say whether it takes that. A buffer that it
+    /// can not read would end the whole cast later.
+    pub fn tries(&self, format: &Format) -> io::Result<Made> {
+        let Some((gpu, (connection, dmabuf))) = self.gpu.as_ref().zip(self.dmabuf.as_ref()) else {
             return Err(io::ErrorKind::Unsupported.into());
         };
         let made = gpu.make(format.size, format.alpha, &format.modifiers)?;
-        let params = dmabuf.create_params(&self.handle, Some(trial));
+        // In a queue of its own. PipeWire goes on as soon as this returns, so the answer has to be there by then.
+        let mut queue = connection.new_event_queue::<Trial>();
+        let params = dmabuf.create_params(&queue.handle(), ());
         add(&params, &made);
         let [width, height] = [format.size.0, format.size.1].map(u32::cast_signed);
         params.create(width, height, code(format.alpha) as u32, Flags::empty());
-        Ok(made)
+        let mut trial = Trial::default();
+        while trial.can.is_none() {
+            queue.blocking_dispatch(&mut trial).map_err(io::Error::other)?;
+        }
+        params.destroy();
+        match trial.can {
+            Some(true) => Ok(made),
+            _ => Err(io::Error::other(format!("the compositor does not take the layout {:#x}", made.modifier))),
+        }
     }
 
     pub fn remove(&mut self, raw: *mut pw_buffer) {
@@ -260,6 +271,35 @@ impl Pool {
             }
         }
     }
+}
+
+/// What the compositor says to a buffer that is tried.
+#[derive(Default)]
+struct Trial {
+    can: Option<bool>,
+}
+
+delegate_noop!(Trial: ignore WlBuffer);
+
+impl Dispatch<ZwpLinuxBufferParamsV1, ()> for Trial {
+    fn event(
+        trial: &mut Self,
+        _: &ZwpLinuxBufferParamsV1,
+        event: zwp_linux_buffer_params_v1::Event,
+        (): &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        trial.can = Some(false);
+        if let zwp_linux_buffer_params_v1::Event::Created { buffer } = event {
+            buffer.destroy();
+            trial.can = Some(true);
+        }
+    }
+
+    event_created_child!(Self, ZwpLinuxBufferParamsV1, [
+        zwp_linux_buffer_params_v1::EVT_CREATED_OPCODE => (WlBuffer, ()),
+    ]);
 }
 
 fn add(params: &ZwpLinuxBufferParamsV1, made: &Made) {
