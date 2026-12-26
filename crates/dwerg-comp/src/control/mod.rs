@@ -328,10 +328,15 @@ pub enum Command {
     LimitBlurs(u32, u64),
     /// Have a GPU read buffers wrongly whose pitch is no multiple of so many bytes, by its number.
     Misread(u32, u32),
+    /// Have a GPU draw nothing into a buffer for another one, by its number.
+    Undrawn(u32),
     /// Close a GPU by its number, as when it is taken out of the machine. Its displays are to be lost before.
     CloseGpu(u32),
     /// Have the next frame drawn from the clients' pictures alone, as if nothing had been drawn before it.
     DrawAfresh,
+    /// Say how many outputs there are. For somebody who waits for one: a [`Report`](Self::Report) keeps the thread that draws
+    /// from its work for milliseconds.
+    Outputs,
     /// Say what there is and what it has cost.
     Report,
     /// Forget the frames so far, so that the next report has only what follows.
@@ -463,6 +468,8 @@ pub enum Reply {
         /// Rows.
         height: u32,
     },
+    /// The answer to [`Command::Outputs`].
+    Outputs(usize),
     /// The answer to [`Command::Report`].
     Report(Box<Report>),
     /// It could not be done, and why.
@@ -939,6 +946,7 @@ impl State {
                 self.backend.renderer(DeviceId(gpu)).ok_or("there is no such GPU")?.limit_blurs(bytes);
             }
             Command::Unread(gpu) => self.surfaces.faults.unread = Some(DeviceId(gpu)),
+            Command::Undrawn(gpu) => self.surfaces.faults.undrawn = Some(DeviceId(gpu)),
             Command::Misread(gpu, right) => self.surfaces.faults.misread = Some((DeviceId(gpu), right)),
             Command::CloseGpu(gpu) => {
                 self.backend::<Headless>().ok_or("not a headless compositor")?.close(DeviceId(gpu));
@@ -948,6 +956,7 @@ impl State {
                 self.backend::<Headless>().ok_or("not a headless compositor")?.forget();
                 self.redraw_all();
             }
+            Command::Outputs => return Ok(Reply::Outputs(self.outputs.ids().len())),
             Command::Report => return Ok(Reply::Report(Box::new(self.report()))),
             Command::Reset => {
                 self.frames.log = Some(Log::default());

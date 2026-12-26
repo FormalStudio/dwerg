@@ -48,6 +48,8 @@ fs-tray = { git = "https://github.com/FormalStudio/FormalShell", rev = "22bb58b5
 anyhow = "1"
 async-channel = "2"
 async-io = "2"
+# The version that wgpu has. The library is loaded when it is needed.
+ash = { version = "=0.38.0", default-features = false, features = ["loaded", "std"] }
 bitflags = "2"
 blocking = "1"
 calloop-wayland-source = "0.4"
@@ -131,7 +133,7 @@ dwerg-render = ["dwerg-scene", "smithay", "thiserror", "tracing"]
 dwerg-protocol = ["bitflags", "wayland-backend", "wayland-client", "wayland-protocols", "wayland-scanner", "wayland-server"]
 dwerg-comp = [
   "dwerg-anim", "dwerg-layout", "dwerg-scene", "dwerg-render", "dwerg-protocol", "dwerg-settings",
-  "smithay", "calloop-wayland-source", "cosmic-text", "image", "input", "jxl-oxide", "libc", "nd-icons",
+  "smithay", "ash", "calloop-wayland-source", "cosmic-text", "image", "input", "jxl-oxide", "libc", "nd-icons",
   "resvg", "rustix", "serde", "serde_json", "tempfile", "thiserror", "tracing", "wayland-client", "wayland-protocols", "xcursor",
 ]
 dwerg-tty = [
