@@ -4,8 +4,8 @@ use std::{collections::BTreeMap, path::Path, sync::mpsc::Receiver, time::Duratio
 
 use async_io::block_on;
 use dwerg_comp::control::{Command, Surface};
-use dwerg_test::{Image, Report, Role, budget, golden, probe, root};
-use zbus::Connection;
+use dwerg_test::{Desk, Image, Report, Role, budget, golden, probe, root};
+use zbus::{Connection, interface};
 
 use crate::{costs, stage::*};
 
@@ -162,7 +162,7 @@ fn draw_cover(file: &Path) {
     picture.save(file).unwrap();
 }
 
-/// The surfaces of the item: the cover with the title, and the bars.
+/// The surfaces of the item: the title, the cover and the bars.
 fn items(report: &Report) -> Vec<&Surface> {
     let items = report.surfaces.iter().filter(|surface| surface.role == u32::from(Role::BarItem));
     items.filter(|surface| surface.name.starts_with("now-playing")).collect()
@@ -882,6 +882,307 @@ fn the_bar_comes_from_behind_a_long_lock_with_the_time_and_the_song_of_then() {
     assert!(first == then, "the item changed after the lock");
 }
 
+/// An album's cover that moves, of which each picture is a little lighter grey than the one before, with red above.
+const FILM: &[u8] = include_bytes!("../../crates/dwerg-services/tests/steps.mp4");
+/// The name of its file, for "Harbour Lights" by Marisol Vega.
+const FILM_NAME: &str = "693ac0baa988c449bca520a9898c179b2b6eaf66.mp4";
+
+/// Puts it where the shell finds it.
+fn keep_film(folder: &Path) {
+    std::fs::create_dir_all(folder).unwrap();
+    std::fs::write(folder.join(FILM_NAME), FILM).unwrap();
+}
+
+/// Which picture of the film is shown in a square, or none when that has something else.
+fn number(image: &Image, [x, y, side, _]: Rect, scale: i64) -> Option<i64> {
+    let middle = |from: i64| ((from + side / 2) * scale) as u32;
+    let [red, green, blue, _] = image.at(middle(x), middle(y)).map(i64::from);
+    ((red - green).abs() < 8 && (green - blue).abs() < 8 && green > 15).then_some((green - 20 + 4) / 8)
+}
+
+/// How many pixels it takes from the red to the grey below it.
+fn softness(image: &Image, [x, y, side, _]: Rect, scale: i64) -> usize {
+    let column = ((x + side / 2) * scale) as u32;
+    let greens = (y * scale + 2..(y + side / 2) * scale).map(|y| i64::from(image.at(column, y as u32)[1]));
+    let greens: Vec<_> = greens.collect();
+    let grey = greens[greens.len() - 1];
+    greens.iter().filter(|green| **green > grey / 8 && **green < grey - grey / 8).count()
+}
+
+/// Where the cover is in the bar.
+fn small_cover(stage: &Stage) -> Rect {
+    let at = row(stage);
+    let [left, ..] = drawn_in(&stage.desk.capture(1), at, 2);
+    [at[0] + (left + 1) / 2, 6, 20, 20]
+}
+
+/// And in the panel.
+fn large_cover(stage: &Stage) -> Rect {
+    let [left, top, ..] = sheet(stage);
+    [left + 21, top + 21, 112, 112]
+}
+
+/// How often the cover in the bar was drawn.
+fn cover_commits(desk: &Desk) -> u64 {
+    let surfaces = desk.report().surfaces;
+    surfaces.iter().find(|surface| surface.name == "now-playing-cover").unwrap().commits
+}
+
+/// Opens the panel or closes it while something moves, so that nothing comes to rest.
+fn toggle_panel(stage: &Stage, bar: Rect) {
+    stage.desk.control(&Command::Pointer { x: bar[0] as f64 + 10., y: 16. });
+    for pressed in [true, false] {
+        stage.desk.control(&Command::Button { code: LEFT, pressed });
+    }
+    for _ in 0..12 {
+        stage.desk.advance(Duration::from_millis(100));
+    }
+}
+
+/// With the bars at rest it wakes up by itself, and with bars that move it goes along with those.
+#[test]
+fn a_cover_moves_while_its_album_plays() {
+    for bars in ["players=still", "players=live"] {
+        let band = Band::new();
+        let folder = band.folder().join("covers");
+        keep_film(&folder);
+        let covers = format!("covers={}", folder.display());
+        let playing = Track { title: "Night Ferry", ..song(band.folder()) };
+        let paused = Track { status: "Paused", ..playing };
+        band.change(&paused);
+        let machine = [bars, &covers];
+        let stage = band.open(Scene { outputs: &[SCREEN[1]], settings: DARK, machine: &machine, ..Scene::default() });
+        let bar = small_cover(&stage);
+        let shown = || {
+            stage.desk.frame();
+            number(&stage.desk.capture(1), bar, 2)
+        };
+        let moves = |why: &str| {
+            let first = shown();
+            stage.desk.until(why, |_| shown().is_some_and(|now| Some(now) != first));
+        };
+        // The shell hears of it in its own time, and one picture may be on its way.
+        let holds = |why: &str| {
+            let mut at = None;
+            stage.desk.until(why, |_| {
+                at = shown();
+                (0..4).all(|_| {
+                    std::thread::sleep(Duration::from_millis(150));
+                    shown() == at
+                })
+            });
+            at
+        };
+        std::thread::sleep(Duration::from_millis(1700));
+        assert_eq!(holds("it is paused"), None, "the still one is there until it moves");
+
+        band.change(&playing);
+        moves("it moves");
+        let mut seen = Vec::new();
+        stage.desk.until("it begins again after its end", |_| {
+            let now = shown().unwrap();
+            if seen.last() != Some(&now) {
+                seen.push(now);
+            }
+            seen.len() > 4 && seen.windows(2).any(|two| two[1] < two[0])
+        });
+
+        // Opened while it is paused, the panel has one from the large video.
+        band.change(&paused);
+        let at = holds("it is paused");
+        toggle_panel(&stage, bar);
+        let large = large_cover(&stage);
+        let sharp = |image: &Image| softness(image, large, 2) <= 4;
+        stage.desk.until("the panel has the large one", |_| sharp(&stage.desk.capture(1)));
+        let image = stage.desk.capture(1);
+        assert_eq!((number(&image, large, 2), number(&image, bar, 2)), (at, at), "the same picture in both");
+        band.change(&playing);
+        moves("it goes on with the panel open");
+        stage.desk.until("both show the same", |_| {
+            let image = stage.desk.capture(1);
+            let now = number(&image, large, 2);
+            now.is_some() && now == number(&image, bar, 2)
+        });
+        toggle_panel(&stage, bar);
+        assert!(!is_open(&stage));
+        moves("it goes on in the bar");
+
+        // The next track of the album does not interrupt it. One of another album does.
+        band.change(&Track { title: "Moving Tide", ..playing });
+        let begin = std::time::Instant::now();
+        while begin.elapsed() < Duration::from_secs(2) {
+            assert!(shown().is_some(), "it is the same album");
+        }
+        band.change(&Track { album: "Salt Road", ..playing });
+        stage.desk.until("the still cover is back", |_| shown().is_none());
+        let begin = std::time::Instant::now();
+        band.change(&playing);
+        stage.desk.until("it moves again", |_| shown().is_some());
+        assert!(begin.elapsed() >= Duration::from_millis(1500), "a track that is skipped asks for nothing");
+
+        std::fs::write(stage.folder().join("settings.toml"), format!("{DARK}\nmotion.reduced = true")).unwrap();
+        assert!(holds("motion is reduced").is_some());
+        std::fs::write(stage.folder().join("settings.toml"), DARK).unwrap();
+        moves("it goes on with motion");
+        stage.windows[0].toplevel.set_fullscreen(None);
+        stage.app.borrow_mut().sync();
+        let drawn = || cover_commits(&stage.desk);
+        stage.desk.until("nobody sees it under a fullscreen window", |_| {
+            let before = drawn();
+            std::thread::sleep(Duration::from_millis(600));
+            stage.desk.frame();
+            drawn() == before
+        });
+        stage.windows[0].toplevel.unset_fullscreen();
+        stage.app.borrow_mut().sync();
+        moves("it goes on when it is seen again");
+    }
+}
+
+/// The lookup is what finds a film that is kept as well, so one that is not shown was not looked for.
+#[test]
+fn a_cover_moves_only_while_that_is_turned_on() {
+    let band = Band::new();
+    let folder = band.folder().join("covers");
+    keep_film(&folder);
+    let covers = format!("covers={}", folder.display());
+    band.change(&Track { title: "Night Ferry", ..song(band.folder()) });
+    let off = format!("{DARK}\nnow-playing.moving-covers = false");
+    let machine = ["players=still", &covers];
+    let stage = band.open(Scene { outputs: &[SCREEN[1]], settings: &off, machine: &machine, ..Scene::default() });
+    let bar = small_cover(&stage);
+    let shown = || {
+        stage.desk.frame();
+        number(&stage.desk.capture(1), bar, 2)
+    };
+    let turn = |to: &str| std::fs::write(stage.folder().join("settings.toml"), to).unwrap();
+    let stays_still = || {
+        let begin = std::time::Instant::now();
+        while begin.elapsed() < Duration::from_millis(2500) {
+            assert_eq!(shown(), None, "it is off");
+        }
+    };
+    stays_still();
+
+    // It is turned off again while the lookup still waits.
+    turn(DARK);
+    std::thread::sleep(Duration::from_millis(700));
+    turn(&off);
+    stays_still();
+
+    for _ in 0..2 {
+        turn(DARK);
+        stage.desk.until("it moves for the track that plays", |_| shown().is_some());
+        turn(&off);
+        stage.desk.until("the still cover is back", |_| shown().is_none());
+        stays_still();
+    }
+}
+
+/// The shell that is shipped, whose covers are in the user's folder for what can be made again.
+#[test]
+fn a_moving_cover_costs_nothing_while_it_holds_still() {
+    let bus = Bus::start();
+    keep_film(&bus.folder.path().join("dwerg/covers"));
+    let track = Track { title: "Night Ferry", album: "Harbour Lights", ..PLAYING };
+    let paused = Track { status: "Paused", ..track };
+    let (player, _hears) = block_on(bus.play("music", track));
+    // SAFETY: nextest gives each test a process, and nothing in this one reads the environment at the same time.
+    unsafe {
+        std::env::set_var("DBUS_SESSION_BUS_ADDRESS", &bus.address);
+        std::env::set_var("XDG_CACHE_HOME", bus.folder.path());
+    }
+    let costs::Real { desk, shell, folder: _folder } = costs::start(&[]);
+    desk.until("the item is drawn", |report| rows(report).first().is_some_and(|row| row.picture.is_some()));
+    let commits = || cover_commits(&desk);
+    let first = commits();
+    desk.until("the cover moves", |_| commits() > first + 10);
+    costs::begin_a_minute();
+    let before = commits();
+    std::thread::sleep(Duration::from_secs(5));
+    let drawn = commits() - before;
+    assert!(drawn > 20, "the cover was drawn {drawn} times in 5 s");
+    budget!("2H", "moving-cover-commits", (drawn as f64 / 5.).round() as u32);
+
+    block_on(change(&player, paused));
+    std::thread::sleep(ANSWERED);
+    costs::begin_a_minute();
+    let woken = probe::wakeups(&[shell]);
+    println!("{woken:?}");
+    budget!("2H", "moving-cover-paused-wakeups", woken.values().sum::<u64>() as u32);
+}
+
+/// What the machine says of its power, in the names of the two services.
+struct Upower(bool);
+
+#[interface(name = "org.freedesktop.UPower")]
+impl Upower {
+    #[zbus(property)]
+    fn on_battery(&self) -> bool {
+        self.0
+    }
+}
+
+struct Profiles(&'static str);
+
+#[interface(name = "org.freedesktop.UPower.PowerProfiles")]
+impl Profiles {
+    #[zbus(property)]
+    fn active_profile(&self) -> String {
+        self.0.into()
+    }
+}
+
+#[test]
+fn a_cover_holds_still_on_battery_with_the_power_saver_on() {
+    let bus = Bus::start();
+    keep_film(&bus.folder.path().join("dwerg/covers"));
+    let track = Track { title: "Night Ferry", album: "Harbour Lights", ..PLAYING };
+    let (_player, _hears) = block_on(bus.play("music", track));
+    let of_battery = "/org/freedesktop/UPower";
+    let of_profiles = "/org/freedesktop/UPower/PowerProfiles";
+    let machine = zbus::connection::Builder::address(&*bus.address).unwrap();
+    let machine =
+        machine.serve_at(of_battery, Upower(true)).unwrap().serve_at(of_profiles, Profiles("balanced")).unwrap();
+    let machine = machine.name("org.freedesktop.UPower").unwrap().name("org.freedesktop.UPower.PowerProfiles").unwrap();
+    let machine = block_on(machine.build()).unwrap();
+    let battery = |is_used| {
+        let upower = block_on(machine.object_server().interface::<_, Upower>(of_battery)).unwrap();
+        block_on(upower.get_mut()).0 = is_used;
+    };
+    let profile = |name| {
+        block_on(async {
+            let profiles = machine.object_server().interface::<_, Profiles>(of_profiles).await.unwrap();
+            profiles.get_mut().await.0 = name;
+            profiles.get().await.active_profile_changed(profiles.signal_emitter()).await.unwrap();
+        });
+    };
+    // SAFETY: nextest gives each test a process, and nothing in this one reads the environment at the same time.
+    unsafe {
+        std::env::set_var("DBUS_SESSION_BUS_ADDRESS", &bus.address);
+        std::env::set_var("DBUS_SYSTEM_BUS_ADDRESS", &bus.address);
+        std::env::set_var("XDG_CACHE_HOME", bus.folder.path());
+    }
+    let costs::Real { desk, folder: _folder, .. } = costs::start(&[]);
+    desk.until("the item is drawn", |report| rows(report).first().is_some_and(|row| row.picture.is_some()));
+    let in_a_second = || {
+        let before = cover_commits(&desk);
+        std::thread::sleep(Duration::from_secs(1));
+        cover_commits(&desk) - before
+    };
+    let moves = |why: &str| desk.until(why, |_| in_a_second() > 5);
+    let rests = |why: &str| desk.until(why, |_| in_a_second() == 0);
+    moves("it moves on battery");
+    profile("power-saver");
+    rests("it holds still with the power saver on");
+    battery(false);
+    moves("it moves again when the machine is plugged in");
+    battery(true);
+    rests("it holds still when it is unplugged");
+    profile("balanced");
+    moves("it moves again without the power saver");
+}
+
 /// Nothing else happens after the bar has made room for it, so nothing else brings it out.
 #[test]
 fn the_item_comes_whenever_the_player_is_heard_of() {
@@ -893,6 +1194,6 @@ fn the_item_comes_whenever_the_player_is_heard_of() {
         let costs::Real { desk, .. } = costs::start(&[]);
         // Every surface begins with a pixel.
         let is_there = |item: &&&Surface| item.picture.is_some_and(|(width, _)| width > 1);
-        desk.until("the item is drawn", |report| items(report).iter().filter(is_there).count() == 2);
+        desk.until("the item is drawn", |report| items(report).iter().filter(is_there).count() == 3);
     }
 }

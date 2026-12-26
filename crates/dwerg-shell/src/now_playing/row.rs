@@ -1,5 +1,5 @@
-//! What stands in the bar: the cover and the title, on a surface of their own, so that what moves there does not have the bar
-//! drawn again. The button under it is the bar's, and the bars of the sound beside it are in `spectrum.rs`.
+//! The title in the bar, on a surface of its own, so that the bar is not drawn again when it goes round. The button under it is the
+//! bar's, and the cover and the bars of the sound beside it are in `piece.rs`.
 
 use std::time::Duration;
 
@@ -7,12 +7,15 @@ use dwerg_protocol::client::dwerg_surface_v1::Curve;
 use dwerg_ui::{
     gpui::{
         App, AppContext, Bounds, Context, DisplayId, Div, Entity, Hsla, IntoElement, ParentElement, Pixels, Render,
-        SharedString, Size, Styled, Task, Window, canvas, div, point, px, size, white,
+        SharedString, Size, Styled, Task, Window, canvas, div, point, px, size,
     },
     style::{Style, Type},
 };
 
-use super::{Frames, NowPlaying, Seat, framed, spectrum};
+use super::{
+    NowPlaying, Seat,
+    piece::{BARS, COVER},
+};
 use crate::{
     look::Look,
     model::{Desktop, Overview},
@@ -21,7 +24,6 @@ use crate::{
 };
 
 // Lengths of the extension at a font of 11 pt.
-const COVER: f32 = 20.;
 const GAP: f32 = 8.;
 /// The widest title.
 const TITLE: f32 = 168.;
@@ -51,7 +53,7 @@ struct Shape {
 impl Shape {
     fn new(title: &str, style: &Style, window: &Window) -> Self {
         let text = style.text_width(&SharedString::from(title.to_owned()), Type::Title, window).ceil();
-        let [cover, gap, most, bars] = [COVER, GAP, TITLE, spectrum::ROOM.0].map(|length| style.em(length));
+        let [cover, gap, most, bars] = [COVER, GAP, TITLE, BARS.0].map(|length| style.em(length));
         // Without a title there is one thing less to keep apart.
         let around = cover + gap + bars + if title.is_empty() { px(0.) } else { gap };
         let round = (text > most).then(|| (text + style.em(BETWEEN)).ceil().min(LONGEST));
@@ -92,8 +94,6 @@ struct Seen {
     is_covered: bool,
     /// Whether the overview is open or opens, which counts where that has another ink.
     overview: bool,
-    /// The number of the cover.
-    cover: usize,
 }
 
 /// What a title that is too long does.
@@ -186,7 +186,6 @@ impl Row {
                 is_playing: player.is_playing(),
                 is_covered,
                 overview,
-                cover: playing.covers,
             },
             None => Seen { is_covered, overview, ..Seen::default() },
         };
@@ -277,29 +276,14 @@ impl Row {
         }
     }
 
-    /// The row in one ink, without a title that goes round.
-    fn row(&self, shape: &Shape, ink: Hsla, style: &Style, window: &Window, cx: &mut App) -> Div {
-        let grid = style.shell.look.grid;
-        let side = style.em(COVER);
-        let at = |from, wide: Pixels, high: Pixels| {
-            let top = grid.round((shape.whole.height - high) / 2.);
-            div().absolute().left(shape.at(from, wide)).top(top).w(wide).h(high)
-        };
-        let scale = window.scale_factor();
-        let picture = self.playing.update(cx, |playing, _| playing.picture(side, scale));
-        let frames = Frames { side, radius: style.em(4.), note: style.em(13.), behind: white().opacity(0.1), ink };
-        let title = (shape.round.is_none()).then(|| {
+    /// The title in one ink, or nothing where it goes round.
+    fn row(&self, shape: &Shape, ink: Hsla, style: &Style) -> Div {
+        let title = shape.round.is_none().then(|| {
             let title = shape.title(style);
             let line = div().absolute().left(title.left()).top_0().w(title.size.width).h_full().flex().items_center();
             style.text(line, Type::Title).text_color(ink).whitespace_nowrap().child(self.seen.title.clone())
         });
-        div()
-            .absolute()
-            .left_0()
-            .w(shape.whole.width)
-            .h(shape.whole.height)
-            .child(at(px(0.), side, side).child(framed(picture, frames, style)))
-            .children(title)
+        div().absolute().left_0().w(shape.whole.width).h(shape.whole.height).children(title)
     }
 
     /// A title twice, one after the other, so that its end is followed by its start.
@@ -361,12 +345,12 @@ impl Render for Row {
             Some(round) => {
                 // The strip has the room of the second ink.
                 let ink = inks[usize::from(self.seen.overview)];
-                all.child(self.row(&shape, ink, &style, window, cx)).child(self.strip(round, ink, &style).top(high))
+                all.child(self.row(&shape, ink, &style)).child(self.strip(round, ink, &style).top(high))
             }
             None => {
                 let [first, second] = inks;
-                all.child(self.row(&shape, first, &style, window, cx))
-                    .children(parts::has_two_inks(cx).then(|| self.row(&shape, second, &style, window, cx).top(high)))
+                all.child(self.row(&shape, first, &style))
+                    .children(parts::has_two_inks(cx).then(|| self.row(&shape, second, &style).top(high)))
             }
         };
         let (row, pieces) = (cx.entity(), pieces(&shape, &style, cx));

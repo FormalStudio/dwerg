@@ -28,7 +28,8 @@ use nd_adwaita::{
 use nd_icons::Icon;
 
 use super::{
-    Frames, NAME, NOTE, NowPlaying, Text, clock, framed, is_dark,
+    Frames, NAME, NOTE, NowPlaying, Text, clock, cover, framed, is_dark,
+    moving::Moving,
     spectrum::{Beat, STEP, Spectrum},
     tinted,
 };
@@ -241,6 +242,7 @@ type Places = Vec<(Key, Bounds<Pixels>)>;
 /// The panel.
 pub(super) struct Sheet {
     playing: Entity<NowPlaying>,
+    moving: Entity<Moving>,
     desktop: Entity<Desktop>,
     apps: Entity<Apps>,
     spectrum: Entity<Spectrum>,
@@ -275,6 +277,7 @@ pub(super) struct Sheet {
 /// Makes it, closed.
 pub(super) fn open(
     playing: Entity<NowPlaying>,
+    moving: Entity<Moving>,
     desktop: Entity<Desktop>,
     apps: Entity<Apps>,
     spectrum: Entity<Spectrum>,
@@ -282,6 +285,7 @@ pub(super) fn open(
 ) -> anyhow::Result<Entity<Sheet>> {
     let sheet = cx.new(|cx| Sheet {
         playing: playing.clone(),
+        moving: moving.clone(),
         desktop,
         apps: apps.clone(),
         spectrum: spectrum.clone(),
@@ -314,6 +318,12 @@ pub(super) fn open(
     let surface = open_surface(cx, options, listener, move |window, cx| {
         view.update(cx, |_, cx| {
             cx.observe_in(&playing, window, |sheet, _, window, cx| sheet.follow(window, cx)).detach();
+            cx.observe(&moving, |sheet, _, cx| {
+                if sheet.is_open {
+                    cx.notify();
+                }
+            })
+            .detach();
             cx.subscribe(&spectrum, |sheet, _, beat, cx| sheet.beat(beat, cx)).detach();
             cx.observe_in(&apps, window, |sheet, _, window, cx| sheet.follow(window, cx)).detach();
             cx.observe_global_in::<Look>(window, |sheet, window, cx| sheet.follow(window, cx)).detach();
@@ -797,7 +807,7 @@ impl Sheet {
     fn header(&self, shown: &Shown, paint: &Paint<'_>, cx: &mut Context<Self>) -> Div {
         let style = paint.style;
         let (side, scale) = (paint.em(COVER), paint.window.scale_factor());
-        let picture = self.playing.update(cx, |playing, _| playing.picture(side, scale));
+        let picture = cover(&self.playing, &self.moving, side, scale, cx);
         let frames = Frames {
             side,
             radius: paint.em(12.),
