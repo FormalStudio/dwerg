@@ -1212,7 +1212,7 @@ The compositor has the power button from logind (`handle-power-key`), so `power.
 | Two GPUs | The rules and the life cycle in a VM with two virtual GPUs and a screen on each, `dev/lab/lab run two-gpus`. Its times mean nothing | `dev/lab` |
 | Two GPUs, for real | `dev/lab/lab run --real` on the g815, as a test account while the owner's session is locked ([LAB.md](LAB.md)): scanout or copy, missed frames, memory, power. `spikes/two-gpus/run-as-slot.sh` after each driver update | the g815 |
 | Displays that come and go | Random rows of events on a virtual clock; films of both displays from `Desk`; random changes of `vkms` connectors through configfs in the VM, which have no EDID and never disturb a staying display; a list by hand on the MacBook | `dwerg-layout`, `tests/desk`, `dev/vm`, `dev/lab` |
-| Display paths | A VM with two `vkms` outputs and recorded libinput traces through `uinput`. `vkms` lists no mode above 61 Hz, so the test sets a mode of its own at 144 Hz | `dev/vm` |
+| Display paths | A VM with two `vkms` outputs and recorded libinput traces through `uinput`. `vkms` lists no mode above 61 Hz, so the test sets a mode of its own at 144 Hz. In the lab's VM, `dev/vm/run`, and for each merge on GitHub's runners themselves, `dev/vm/runner`: their kernel has `vkms`, and the files of the container are the root directory. That script names the few tests that only the VM can run | `dev/vm` |
 | Hardware only | VRR (`vkms` has none), the overlay plane for the cursor, scanout, the colour matrix. Listed in `dwerg-session report` as seen or not seen | the owner's sessions, and `--real` on the g815 |
 | Speed and memory | The budgets above, in each of the runs above | `budgets/` |
 
