@@ -14,14 +14,15 @@ use wayland_client::{
     protocol::{wl_buffer::WlBuffer, wl_shm::Format as Order, wl_shm::WlShm},
 };
 use wayland_protocols::wp::linux_dmabuf::zv1::client::{
-    zwp_linux_buffer_params_v1::Flags, zwp_linux_dmabuf_v1::ZwpLinuxDmabufV1,
+    zwp_linux_buffer_params_v1::{Flags, ZwpLinuxBufferParamsV1},
+    zwp_linux_dmabuf_v1::ZwpLinuxDmabufV1,
 };
 
 use super::{
     format::{BYTES, Format, POINTER, RECTANGLES},
     gpu::{Gpu, Made, Plane, code},
     pointer::Seen,
-    state::State,
+    state::{State, Trial},
 };
 
 /// A rectangle of a picture: left, top, right and bottom.
@@ -48,11 +49,13 @@ impl Part {
     }
 }
 
-/// A buffer of PipeWire's by its address, which is its name for as long as it is in the pool.
+/// A buffer of PipeWire's by its address. The next one can have the same, so it is no name for what waits.
 pub(super) type Raw = NonNull<pw_buffer>;
 
 struct Buffer {
     raw: Raw,
+    /// Counts all that there ever were.
+    number: u64,
     wayland: WlBuffer,
     planes: Vec<Plane>,
     /// What changed since a picture was written into it.
@@ -83,11 +86,12 @@ pub(super) struct Pool {
     pub gpu: Option<Gpu>,
     pub format: Option<Format>,
     buffers: Vec<Buffer>,
+    last: u64,
 }
 
 impl Pool {
     pub fn new(shm: WlShm, dmabuf: Option<ZwpLinuxDmabufV1>, handle: QueueHandle<State>) -> Self {
-        Self { shm, dmabuf, handle, gpu: None, format: None, buffers: Vec::new() }
+        Self { shm, dmabuf, handle, gpu: None, format: None, buffers: Vec::new(), last: 0 }
     }
 
     /// PipeWire wants memory behind a buffer.
@@ -105,7 +109,8 @@ impl Pool {
         };
         let (wayland, planes) = if kind == sys::SPA_DATA_MemFd { self.shared(format)? } else { self.drawn(format)? };
         let old = Some(Part::whole(format.size));
-        let buffer = Buffer { raw, wayland, planes, old };
+        self.last += 1;
+        let buffer = Buffer { raw, number: self.last, wayland, planes, old };
         // SAFETY: PipeWire calls this with a buffer of its own that nobody else has until this returns, and with as many
         // blocks as it says.
         let blocks = unsafe {
@@ -147,17 +152,27 @@ impl Pool {
         let Some((gpu, dmabuf)) = self.gpu.as_ref().zip(self.dmabuf.as_ref()) else {
             return Err(io::ErrorKind::Unsupported.into());
         };
-        let Made { modifier, planes } = gpu.make(format.size, format.alpha, &format.modifiers)?;
-        let params = dmabuf.create_params(&self.handle, ());
-        for (number, plane) in (0..).zip(&planes) {
-            let (high, low) = ((modifier >> 32) as u32, modifier as u32);
-            params.add(plane.memory.as_fd(), number, plane.offset, plane.stride, high, low);
-        }
+        let made = gpu.make(format.size, format.alpha, &format.modifiers)?;
+        let params = dmabuf.create_params(&self.handle, None);
+        add(&params, &made);
         let [width, height] = [format.size.0, format.size.1].map(u32::cast_signed);
         let code = code(format.alpha) as u32;
         let wayland = params.create_immed(width, height, code, Flags::empty(), &self.handle, ());
         params.destroy();
-        Ok((wayland, planes))
+        Ok((wayland, made.planes))
+    }
+
+    /// Makes a buffer to see which layout the driver takes, and whether the compositor takes that. It says so to this trial.
+    pub fn tries(&self, format: &Format, trial: Trial) -> io::Result<Made> {
+        let Some((gpu, dmabuf)) = self.gpu.as_ref().zip(self.dmabuf.as_ref()) else {
+            return Err(io::ErrorKind::Unsupported.into());
+        };
+        let made = gpu.make(format.size, format.alpha, &format.modifiers)?;
+        let params = dmabuf.create_params(&self.handle, Some(trial));
+        add(&params, &made);
+        let [width, height] = [format.size.0, format.size.1].map(u32::cast_signed);
+        params.create(width, height, code(format.alpha) as u32, Flags::empty());
+        Ok(made)
     }
 
     pub fn remove(&mut self, raw: *mut pw_buffer) {
@@ -168,13 +183,14 @@ impl Pool {
         self.buffers.iter().find(|buffer| buffer.raw == raw)
     }
 
-    pub fn has(&self, raw: Raw) -> bool {
-        self.get(raw).is_some()
+    /// Whether a buffer is still the one with this number.
+    pub fn has(&self, raw: Raw, number: u64) -> bool {
+        self.get(raw).is_some_and(|buffer| buffer.number == number)
     }
 
-    /// The buffer as the compositor knows it, and what is old in it.
-    pub fn wayland(&self, raw: Raw) -> Option<(WlBuffer, Option<Part>)> {
-        self.get(raw).map(|buffer| (buffer.wayland.clone(), buffer.old))
+    /// The buffer as the compositor knows it, its number, and what is old in it.
+    pub fn wayland(&self, raw: Raw) -> Option<(WlBuffer, u64, Option<Part>)> {
+        self.get(raw).map(|buffer| (buffer.wayland.clone(), buffer.number, buffer.old))
     }
 
     /// A buffer has the newest picture, in which these parts are different from the one before.
@@ -246,6 +262,13 @@ impl Pool {
     }
 }
 
+fn add(params: &ZwpLinuxBufferParamsV1, made: &Made) {
+    let (high, low) = ((made.modifier >> 32) as u32, made.modifier as u32);
+    for (number, plane) in (0..).zip(&made.planes) {
+        params.add(plane.memory.as_fd(), number, plane.offset, plane.stride, high, low);
+    }
+}
+
 /// Writes what is different, as one rectangle when there is no room for all. One of no size ends the list.
 fn damage(regions: &mut [sys::spa_meta_region], changed: &[Part]) {
     let one = changed.iter().copied().reduce(Part::with);
@@ -262,7 +285,7 @@ fn damage(regions: &mut [sys::spa_meta_region], changed: &[Part]) {
     }
 }
 
-/// Writes where the pointer is and what it looks like. Without one it is there and has no picture.
+/// Writes where the pointer is and what it looks like. The number 0 says that there is none.
 fn point(bytes: &mut [u8], pointer: Option<&Seen>) {
     const HEAD: usize = size_of::<sys::spa_meta_cursor>();
     const PICTURE: usize = HEAD + size_of::<sys::spa_meta_bitmap>();
@@ -275,7 +298,7 @@ fn point(bytes: &mut [u8], pointer: Option<&Seen>) {
     });
     let at = |(x, y): (i32, i32)| sys::spa_point { x, y };
     let cursor = sys::spa_meta_cursor {
-        id: 1,
+        id: seen.is_some().into(),
         flags: 0,
         position: at(seen.map(|seen| seen.at).unwrap_or_default()),
         hotspot: at(seen.map(|seen| seen.hotspot).unwrap_or_default()),
@@ -333,5 +356,6 @@ mod tests {
         let mut bytes = vec![0; head + 15];
         point(&mut bytes, Some(&seen));
         assert_eq!(bytes[offset..], [0; 19]);
+        assert_eq!(bytes[..4], [0; 4], "it says that it is there");
     }
 }

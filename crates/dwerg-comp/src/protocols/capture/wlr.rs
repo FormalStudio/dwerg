@@ -95,7 +95,7 @@ impl State {
         let frame = init.init(frame, Piece { manager: manager.clone(), output, shows, part, used });
         frame.buffer(Format::Xrgb8888, width, height, width * 4);
         if frame.version() >= zwlr_screencopy_frame_v1::EVT_BUFFER_DONE_SINCE {
-            let into = self.captured_into(Of::Output(output));
+            let into = self.captured_into(Of::Output(output), None);
             if into.is_some_and(|(_, formats)| formats.iter().any(|(code, _)| *code == Fourcc::Xrgb8888)) {
                 frame.linux_dmabuf(Fourcc::Xrgb8888 as u32, width, height);
             }

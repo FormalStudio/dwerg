@@ -9,7 +9,8 @@
     The portal asks for an app, the shell puts the question to the user, and the compositor gives out what was chosen as
     sources for ext_image_copy_capture_v1. The portal has no other way to a picture of a display or a window. The
     compositor keeps the list of what is shared and ends it: when the user presses stop, all pictures end before the portal
-    is told, so one that hangs shows nothing more.
+    is told, so one that hangs shows nothing more. Only a cast can be followed, and that is in the bar. Every other purpose
+    gives one picture.
 
     Access. The global is there for the portal, by its file and its unit, and no other client sees it.
 
@@ -35,6 +36,12 @@
     <description summary="something of the session that an app is shown">
       Set up, then asked for once. The answer is granted, after display and window for each thing chosen, or refused.
       From granted on it lasts until the object is destroyed, its connection ends, or ended.
+
+      A cast that is restored is granted while the session is locked too. No picture of it goes out before the unlock.
+
+      For any purpose but cast there is one picture of each source. Its sessions stop once one of them has given it, and a
+      new one is stopped at once. After a frame that failed another can be asked for. The pictures go into shared memory
+      only, and ended comes ten seconds after granted.
     </description>
 
     <enum name="purpose">
@@ -166,7 +173,7 @@
 
     <event name="ended">
       <description summary="it is over">
-        The user has ended it, or all of it is gone. Its sessions have stopped before.
+        The user has ended it, all of it is gone, or the time for its pictures is over. Its sessions have stopped before.
       </description>
     </event>
   </interface>

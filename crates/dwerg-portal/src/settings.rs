@@ -188,6 +188,7 @@ pub async fn serve() -> zbus::Result<()> {
         tracing::error!("the settings are not followed: {error}");
     }
 
+    crate::screenshot::clean_up();
     let bus = connection::Builder::session()?.build().await?;
     let gtk = GtkProxy::builder(&bus).cache_properties(CacheProperties::No).build().await?;
     let mut others = gtk.receive_setting_changed().await?;

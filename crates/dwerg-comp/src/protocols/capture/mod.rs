@@ -308,7 +308,10 @@ impl State {
     }
 
     /// The formats and layouts of a dmabuf that something can be copied into, and the GPU to make it on.
-    fn captured_into(&mut self, of: Of) -> Option<Dmabufs> {
+    fn captured_into(&mut self, of: Of, share: Option<From>) -> Option<Dmabufs> {
+        if self.must_be_read(share) {
+            return None;
+        }
         let output = self.captured_with(of)?;
         let device = self.outputs.info(output)?.device;
         let node = self.backend.gpus().into_iter().find(|gpu| gpu.device == device)?.node;
@@ -318,6 +321,12 @@ impl State {
         };
         let formats = [Fourcc::Xrgb8888, Fourcc::Argb8888].map(layouts);
         Some((node, formats.into_iter().filter(|(_, modifiers)| !modifiers.is_empty()).collect()))
+    }
+
+    /// Whether a picture goes through shared memory only. What the GPU writes is with the client before anybody knows, and of
+    /// a share that gives one picture there must be no second.
+    fn must_be_read(&self, share: Option<From>) -> bool {
+        share.is_some_and(|share| self.gives_one(share))
     }
 
     /// Whether there is room for another one.
@@ -480,7 +489,7 @@ impl State {
         let whole = Rectangle::from_size(size);
         if (stream.transform, stream.size) != (transform, size) {
             (stream.transform, stream.size, stream.picture) = (transform, size, None);
-            let into = self.captured_into(stream.of);
+            let into = self.captured_into(stream.of, stream.share);
             stream.owner.resize(size, into);
         }
         if stream.wanted.is_empty() {
@@ -513,6 +522,10 @@ impl State {
             !wanted.waits || changed.is_some_and(|changed| changed.overlaps(wanted.part.unwrap_or(whole)))
         };
         for wanted in stream.wanted.extract_if(.., due).collect::<Vec<_>>() {
+            if self.must_be_read(stream.share) && get_dmabuf(&wanted.buffer).is_ok() {
+                wanted.answer.refuse();
+                continue;
+            }
             let waits = wanted.waits;
             let Some((copy, ready, reads)) = self.copy(device, target, whole, changed, wanted, picture.time) else {
                 continue;
@@ -577,12 +590,17 @@ impl State {
         let copies = &mut self.protocols.captures.streams[i].copies;
         let Some(at) = copies.iter().position(|copy| copy.number == number) else { return };
         let copy = copies.swap_remove(at);
-        let given = reads.is_none_or(|reads| self.finish(&reads));
+        let Stream { of, share, .. } = self.protocols.captures.streams[i];
+        let given = share.is_none_or(|share| self.may_give(share, of)) && reads.is_none_or(|reads| self.finish(&reads));
         self.protocols.captures.streams[i].changes.end(number, given);
         if given {
             copy.answer.give(copy.changed, copy.at);
         } else {
             copy.answer.fail();
+        }
+        if let Some(share) = share.filter(|share| given && self.gives_one(*share)) {
+            self.given(share, of);
+            self.end_streams(|stream| stream.share == Some(share) && stream.of == of);
         }
         self.end_streams(Stream::is_over);
     }

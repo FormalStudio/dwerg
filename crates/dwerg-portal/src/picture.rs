@@ -63,6 +63,8 @@ struct State {
     /// How the last picture went.
     came: Option<bool>,
     is_stopped: bool,
+    /// The session that a picture is waited for from. One before it stops once it has given its own.
+    session: Option<ExtImageCopyCaptureSessionV1>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -123,7 +125,7 @@ fn shoot(
     session: &ExtImageCopyCaptureSessionV1,
     shm: &WlShm,
 ) -> Result<RgbaImage, Failed> {
-    (state.size, state.is_told) = (None, false);
+    (state.size, state.is_told, state.session) = (None, false, Some(session.clone()));
     for _ in 0..TRIES {
         while !state.is_told && !state.is_stopped {
             queue.blocking_dispatch(state)?;
@@ -145,6 +147,8 @@ fn shoot(
         while state.came.is_none() && !state.is_stopped {
             queue.blocking_dispatch(state)?;
         }
+        // Its own stop can come in one go with the picture, and is none for the next display.
+        state.is_stopped &= state.came != Some(true);
         frame.destroy();
         buffer.destroy();
         if state.came == Some(true) {
@@ -239,7 +243,7 @@ impl Dispatch<DwergShareV1, ()> for State {
 impl Dispatch<ExtImageCopyCaptureSessionV1, ()> for State {
     fn event(
         state: &mut Self,
-        _: &ExtImageCopyCaptureSessionV1,
+        session: &ExtImageCopyCaptureSessionV1,
         event: ext_image_copy_capture_session_v1::Event,
         (): &(),
         _: &Connection,
@@ -249,7 +253,7 @@ impl Dispatch<ExtImageCopyCaptureSessionV1, ()> for State {
         match event {
             BufferSize { width, height } => state.size = Some((width, height)),
             Done => state.is_told = true,
-            Stopped => state.is_stopped = true,
+            Stopped => state.is_stopped |= state.session.as_ref() == Some(session),
             _ => {}
         }
     }

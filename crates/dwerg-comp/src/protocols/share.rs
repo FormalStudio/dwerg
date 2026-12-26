@@ -32,6 +32,9 @@ use crate::{
 /// How long a display can be away. One that is switched to another computer and back, or changes its cable, is.
 const AWAY: Duration = Duration::from_secs(10);
 
+/// How long the portal has for a picture that was granted, with what it asks for again when there was none.
+const TAKING: Duration = Duration::from_secs(10);
+
 /// How many things one share can be of.
 const MOST: usize = 16;
 
@@ -93,6 +96,8 @@ enum Is {
     /// The number tells one time from another.
     Away(u32),
     Gone,
+    /// The one picture there was of it has been given.
+    Taken,
 }
 
 impl Share {
@@ -114,6 +119,25 @@ impl State {
         let of = *source.user_data().get::<Of>()?;
         let share = self.protocols.shares.all.iter().find(|share| share.number == number && share.is_granted)?;
         share.of.iter().any(|part| part.of == of && part.is == Is::There).then_some(of)
+    }
+
+    /// Whether a share gives one picture of each thing and no more.
+    pub(super) fn gives_one(&self, From(number): From) -> bool {
+        self.protocols.shares.all.iter().any(|share| share.number == number && share.purpose != Some(Purpose::Cast))
+    }
+
+    /// Whether a picture of this may go to the portal still. Its streams end with it, but there can be more than one.
+    pub(super) fn may_give(&self, From(number): From, of: Of) -> bool {
+        let share = self.protocols.shares.all.iter().find(|share| share.number == number);
+        share.is_some_and(|share| share.of.iter().any(|part| part.of == of && part.is == Is::There))
+    }
+
+    /// The portal has the one picture of this.
+    pub(super) fn given(&mut self, From(number): From, of: Of) {
+        let share = self.protocols.shares.get(number);
+        for part in share.into_iter().flat_map(|share| &mut share.of).filter(|part| part.of == of) {
+            part.is = Is::Taken;
+        }
     }
 
     /// Tells the shell what the user is asked.
@@ -168,8 +192,10 @@ impl State {
         let Some(share) = share.filter(|share| matches!(share.purpose, Some(Purpose::Area | Purpose::Colour))) else {
             return;
         };
-        let (left, top) = ((x * scale).floor() as i32, (y * scale).floor() as i32);
-        let (right, bottom) = (((x + width) * scale).ceil() as i32, ((y + height) * scale).ceil() as i32);
+        // A pixel of which a hundredth is marked is only there by the numbers of the protocol, which count 256ths.
+        let first = |at: f64| (at * scale + 0.01).floor() as i32;
+        let last = |at: f64| (at * scale - 0.01).ceil() as i32;
+        let (left, top, right, bottom) = (first(x), first(y), last(x + width), last(y + height));
         let (left, top) = (left.clamp(0, wide - 1), top.clamp(0, high - 1));
         let area = if share.purpose == Some(Purpose::Colour) {
             [left, top, 1, 1]
@@ -230,6 +256,8 @@ impl State {
         share.is_granted = true;
         if share.is_cast() {
             self.shell_desktops().for_each(|to| to.share(number, app_id.clone()));
+        } else {
+            self.after(TAKING, move |state| state.end_share(number));
         }
     }
 

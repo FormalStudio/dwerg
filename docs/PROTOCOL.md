@@ -207,6 +207,9 @@ different:
 * `end_share` is done by the compositor: it stops the pictures and then tells the portal, so one that hangs shows nothing more. The same happens when a
   window closes and nothing else is shared with it. A display that goes has ten seconds to come back.
 * A screenshot of everything is no question here, because the frontend of the portal has asked by then. It is refused while the session is locked.
+* A screenshot, an area and a colour give one picture of each display, in shared memory, and are over after ten seconds. So a portal that goes on
+  asking follows nothing, and what can be followed is always in the bar.
+* A cast that is restored is granted while the session is locked. Its first picture comes after the unlock.
 
 ## An app that does not answer
 

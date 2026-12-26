@@ -209,6 +209,53 @@ fn a_reader_that_takes_the_memory_of_the_gpu_gets_it() {
             assert_eq!(picture.is_of_gpu, is_of_gpu);
         }
     }
+
+    // It has them in another size as well.
+    let casting = Casting::start(&desk, Choice::Window(1), Pointer::Hidden);
+    let reader = Reader::of_gpu(casting.nodes[0].id);
+    for size in [(120, 80), (162, 100)] {
+        paint(&mut app, &window, size, GREEN);
+        let is_it = |picture: &Picture| {
+            picture.image.as_ref().is_some_and(|image| {
+                image.width == casting.nodes[0].size.0 + size.0 as u32 - 120
+                    && image.at(image.width / 2, image.height / 2) == rgba(GREEN)
+            })
+        };
+        assert!(reader.until(frames(&desk), is_it).is_of_gpu);
+    }
+}
+
+/// PipeWire makes the buffers again while a picture is on its way into one of them, and the new ones are where the old ones
+/// were.
+#[test]
+fn a_picture_that_was_under_way_says_nothing_of_the_buffers_after_it() {
+    let desk = Desk::start(&["320x240@60"]);
+    let _pipewire = PipeWire::start(desk.dir());
+    let mut app = app(&desk);
+    let window = window_at(&desk, &mut app, "app", (100., 50.), (120, 80), RED);
+    let casting = Casting::start(&desk, Choice::Display(1), Pointer::Hidden);
+    let reader = casting.reader();
+    reader.next(frames(&desk));
+
+    desk.control(&Command::HoldCopies(true));
+    paint(&mut app, &window, (120, 80), GREEN);
+    // Until it was asked for and is held.
+    for _ in 0..20 {
+        desk.frame();
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    reader.rest();
+    reader.agree_again();
+    desk.control(&Command::HoldCopies(false));
+    for color in [BLUE, RED, GREEN, BLUE, RED, GREEN, BLUE, RED, GREEN, BLUE] {
+        paint(&mut app, &window, (120, 80), color);
+        desk.frame();
+        let all = opaque(desk.capture(1));
+        let has_color =
+            |picture: &Picture| picture.image.as_ref().is_some_and(|image| image.at(160, 90) == rgba(color));
+        let picture = reader.until(frames(&desk), has_color);
+        assert!(picture.image.as_ref() == Some(&all), "a part of it is missing");
+    }
 }
 
 /// Two seconds of a game that draws for each refresh of a display of 240 Hz, and an app in a call that says no rate.
@@ -318,7 +365,7 @@ fn a_window_of_another_size_goes_on_in_that() {
 
 #[test]
 fn a_pointer_that_is_told_is_beside_the_picture() {
-    let desk = with_pointer(&["320x240@60"]);
+    let desk = with_pointer(&["320x240@60", "320x240@60"]);
     let _pipewire = PipeWire::start(desk.dir());
     let mut app = app(&desk);
     window_at(&desk, &mut app, "app", (60., 50.), (120, 80), BLUE);
@@ -338,6 +385,10 @@ fn a_pointer_that_is_told_is_beside_the_picture() {
     let moved = reader.next(frames(&desk));
     assert_eq!(moved.pointer.map(|(at, _)| at), Some((130, 95)));
     assert_eq!(moved.image, None);
+
+    desk.control(&Command::Pointer { x: 500., y: 95. });
+    let left = reader.next(frames(&desk));
+    assert!(left.pointer.is_none(), "it is on the other display: {left:?}");
 }
 
 #[test]

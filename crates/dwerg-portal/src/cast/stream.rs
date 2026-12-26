@@ -2,7 +2,6 @@
 
 use std::{
     cell::RefCell,
-    io,
     rc::{Rc, Weak},
     time::{Duration, Instant},
 };
@@ -26,7 +25,7 @@ use super::{
     gpu::{Gpu, Layouts},
     pointer::Pointer,
     pool::{About, Part, Pool, Raw},
-    state::{Heard, Of, State},
+    state::{Heard, Of, State, Trial},
 };
 
 /// Where the callbacks of a stream put what they hear.
@@ -49,8 +48,18 @@ impl Hears {
 struct Asked {
     frame: ExtImageCopyCaptureFrameV1,
     into: Raw,
+    /// The buffer's own, since another one can be where it was.
+    number: u64,
     changed: Vec<Part>,
     at: i64,
+}
+
+struct Tried {
+    trial: u32,
+    /// What it was tried for.
+    format: Format,
+    modifier: u64,
+    planes: u32,
 }
 
 /// Where the pictures of a stream come from, and those of the pointer where the reader wants it told.
@@ -68,6 +77,11 @@ pub(super) struct Stream {
     pub layouts: Layouts,
     /// The same once it had said all of it.
     can_be_on: Layouts,
+    /// A layout in memory of the GPU that is tried, and the last one that both the driver and the compositor took.
+    tried: Option<Tried>,
+    taken: Option<Tried>,
+    trials: u32,
+    number: usize,
     asked: Option<Asked>,
     /// No picture is asked for before.
     due: Instant,
@@ -129,6 +143,10 @@ impl Stream {
             told: None,
             layouts: Layouts::default(),
             can_be_on: Layouts::default(),
+            tried: None,
+            taken: None,
+            trials: 0,
+            number,
             asked: None,
             due: Instant::now(),
             sequence: 0,
@@ -184,30 +202,62 @@ impl Stream {
 
     /// It was agreed on a format, or on none any more.
     pub fn has(&mut self, format: Option<Format>) -> Result<(), pipewire::Error> {
-        self.pool.borrow_mut().format = format.clone();
+        self.pool.borrow_mut().format = None;
+        self.tried = None;
         let Some(format) = format else { return Ok(()) };
-        let planes = if format.modifiers.is_empty() {
-            1
-        } else {
-            // Only the driver knows which of the layouts it has for this, and in how many parts. So one is made to see.
-            let made = match &self.pool.borrow().gpu {
-                Some(gpu) => gpu.make(format.size, format.alpha, &format.modifiers),
-                None => Err(io::ErrorKind::Unsupported.into()),
-            };
-            match made {
-                Ok(made) if format.is_open => {
-                    let offers = self.offers(Some((format.alpha, made.modifier)));
-                    return format::with_pods(&offers, |formats| self.pipewire.update_params(formats));
-                }
-                Ok(made) => made.planes.len() as u32,
-                Err(error) => {
-                    tracing::warn!("a cast has no buffers of the GPU: {error}");
-                    self.pool.borrow_mut().gpu = None;
-                    return format::with_pods(&self.offers(None), |formats| self.pipewire.update_params(formats));
-                }
-            }
+        if format.modifiers.is_empty() {
+            return self.agrees(format, 1);
+        }
+        let is_known = |taken: &&Tried| {
+            (taken.format.size, taken.format.alpha) == (format.size, format.alpha)
+                && format.modifiers == [taken.modifier]
+                && !format.is_open
         };
+        if let Some(planes) = self.taken.as_ref().filter(is_known).map(|taken| taken.planes) {
+            return self.agrees(format, planes);
+        }
+        self.trials += 1;
+        let trial = Trial { stream: self.number, number: self.trials };
+        let made = self.pool.borrow().tries(&format, trial);
+        match made {
+            Ok(made) => {
+                let planes = made.planes.len() as u32;
+                self.tried = Some(Tried { trial: self.trials, format, modifier: made.modifier, planes });
+                Ok(())
+            }
+            Err(error) => {
+                tracing::warn!("a cast has no buffers of the GPU: {error}");
+                self.shares_memory()
+            }
+        }
+    }
+
+    /// The compositor can draw into the buffer that was tried, or not.
+    pub fn was_tried(&mut self, trial: u32, can: bool) -> Result<(), pipewire::Error> {
+        let Some(tried) = self.tried.take_if(|tried| tried.trial == trial) else { return Ok(()) };
+        if !can {
+            tracing::warn!("the compositor takes no buffers of the GPU with the layout {:#x}", tried.modifier);
+            return self.shares_memory();
+        }
+        let (format, chosen) = (tried.format.clone(), (tried.format.alpha, tried.modifier));
+        let planes = tried.planes;
+        self.taken = Some(tried);
+        if format.is_open {
+            return format::with_pods(&self.offers(Some(chosen)), |formats| self.pipewire.update_params(formats));
+        }
+        self.agrees(format, planes)
+    }
+
+    /// Goes on without the GPU.
+    fn shares_memory(&self) -> Result<(), pipewire::Error> {
+        self.pool.borrow_mut().gpu = None;
+        format::with_pods(&self.offers(None), |formats| self.pipewire.update_params(formats))
+    }
+
+    /// Has PipeWire ask for the buffers of a format, in so many parts each.
+    fn agrees(&self, format: Format, planes: u32) -> Result<(), pipewire::Error> {
         let params = format::buffers(&format, planes, self.pointer.is_some());
+        self.pool.borrow_mut().format = Some(format);
         format::with_pods(&params, |params| self.pipewire.update_params(params))
     }
 
@@ -252,7 +302,7 @@ impl Stream {
             return None;
         }
         let into = self.pool.borrow().wayland(raw);
-        let Some((buffer, old)) = into else {
+        let Some((buffer, own, old)) = into else {
             tracing::error!("a cast got a buffer without memory");
             self.give_back(raw);
             return Some(now + every);
@@ -263,7 +313,7 @@ impl Stream {
         let old = old.unwrap_or(Part { left: 0, top: 0, right: 1, bottom: 1 });
         frame.damage_buffer(old.left, old.top, old.right - old.left, old.bottom - old.top);
         frame.capture();
-        self.asked = Some(Asked { frame, into: raw, changed: Vec::new(), at: 0 });
+        self.asked = Some(Asked { frame, into: raw, number: own, changed: Vec::new(), at: 0 });
         // In step with the last ones, so that there are never more in a second than agreed on.
         self.due = (self.due + every).max(now);
         None
@@ -301,10 +351,10 @@ impl Stream {
 
     /// The picture is in its buffer.
     pub fn is_ready(&mut self) {
-        let Some(Asked { frame, into, changed, at }) = self.asked.take() else { return };
+        let Some(Asked { frame, into, number, changed, at }) = self.asked.take() else { return };
         frame.destroy();
         // PipeWire can have taken the buffers away meanwhile, for a picture of another size.
-        if !self.pool.borrow().has(into) {
+        if !self.pool.borrow().has(into, number) {
             return;
         }
         self.at = at;
@@ -322,7 +372,7 @@ impl Stream {
         let Some(asked) = self.asked.take() else { return };
         asked.frame.destroy();
         self.due = Instant::now() + self.every().unwrap_or_default();
-        if self.pool.borrow().has(asked.into) {
+        if self.pool.borrow().has(asked.into, asked.number) {
             // PipeWire has no way to put one back that has not been filled.
             self.pool.borrow_mut().is_unknown(asked.into);
             self.send(asked.into, None);

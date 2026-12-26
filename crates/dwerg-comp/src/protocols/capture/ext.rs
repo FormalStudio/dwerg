@@ -141,7 +141,7 @@ impl ImageCopyCaptureHandler for State {
 
     fn capture_constraints(&mut self, source: &ImageCaptureSource) -> Option<BufferConstraints> {
         let of = self.is_of(source).filter(|_| self.has_room())?;
-        Some(constraints(self.captured_size(of)?, self.captured_into(of)))
+        Some(constraints(self.captured_size(of)?, self.captured_into(of, source.user_data().get::<From>().copied())))
     }
 
     /// The size that a shape of the theme has. What the pointer looks like is told with its first frame.
@@ -149,7 +149,7 @@ impl ImageCopyCaptureHandler for State {
         let of = self.is_of(source).filter(|of| self.has_room() && self.captured_size(*of).is_some())?;
         let scale = self.outputs.info(self.captured_with(of)?)?.scale;
         let side = pixels(self.cursor_size() * scale);
-        Some(constraints((side, side).into(), self.captured_into(of)))
+        Some(constraints((side, side).into(), self.captured_into(of, source.user_data().get::<From>().copied())))
     }
 
     fn new_session(&mut self, session: Session) {

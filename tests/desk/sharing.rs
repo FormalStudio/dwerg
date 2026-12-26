@@ -166,10 +166,70 @@ fn picture(desk: &Desk, want: Want, user: impl FnOnce()) -> Result<Option<Image>
     while !takes.is_finished() {
         assert!(Instant::now() < deadline, "no picture comes");
         desk.frame();
-        thread::sleep(Duration::from_millis(5));
+        // The time by the desk's clock is limited, and goes slower than this one.
+        thread::sleep(Duration::from_millis(20));
     }
     let picture = takes.join().unwrap()?;
     Ok(picture.map(|picture| Image { width: picture.width(), height: picture.height(), pixels: picture.into_raw() }))
+}
+
+/// One that was taken over asks for the picture of all displays, which is no question, and goes on asking.
+#[test]
+fn a_share_for_a_picture_gives_one_and_is_over_soon() {
+    let desk = Desk::start(&["320x240@60"]);
+    let mut portal = App::new(desk.connect_as(Client::Portal).connection.clone());
+    let handle = portal.handle.clone();
+    let share = portal.bind::<DwergShareManagerV1>().create_share(&handle, ());
+    share.ask(Purpose::Picture);
+    let copies: ExtImageCopyCaptureManagerV1 = portal.bind();
+    let source = share.get_source(0, &handle, ());
+    let session = || copies.create_session(&source, Options::empty(), &handle, ());
+    let sessions = [session(), session()];
+    portal.sync();
+    // Both ask before either has it.
+    let buffer = portal.buffer((320, 240), |_, _| 0);
+    let other = portal.buffer((320, 240), |_, _| 0);
+    let frames = [(&sessions[0], &buffer), (&sessions[1], &other)].map(|(session, buffer)| {
+        let frame = session.create_frame(&handle, ());
+        frame.attach_buffer(buffer);
+        frame.capture();
+        frame
+    });
+    portal.sync();
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while sessions.iter().any(|session| portal.last(session, "Stopped").is_none()) {
+        assert!(Instant::now() < deadline, "it goes on");
+        desk.frame();
+        portal.sync();
+    }
+    let ready = frames.iter().filter(|frame| portal.last(*frame, "Ready").is_some()).count();
+    assert_eq!(ready, 1);
+    let late = [session(), copies.create_session(&share.get_source(0, &handle, ()), Options::empty(), &handle, ())];
+    portal.sync();
+    late.iter().for_each(|late| assert_eq!(portal.told(late), ["Stopped"]));
+
+    assert!(portal.last(&share, "Ended").is_none());
+    desk.advance(Duration::from_secs(10));
+    portal.sync();
+    assert!(portal.last(&share, "Ended").is_some());
+}
+
+/// Of one that was not taken there is none either.
+#[test]
+fn a_share_for_a_picture_that_is_not_taken_ends_by_itself() {
+    let desk = Desk::start(&["320x240@60"]);
+    let mut portal = App::new(desk.connect_as(Client::Portal).connection.clone());
+    let handle = portal.handle.clone();
+    let share = portal.bind::<DwergShareManagerV1>().create_share(&handle, ());
+    share.ask(Purpose::Picture);
+    let copies: ExtImageCopyCaptureManagerV1 = portal.bind();
+    let source = share.get_source(0, &handle, ());
+    let session = copies.create_session(&source, Options::empty(), &handle, ());
+    portal.sync();
+    portal.forget();
+    desk.advance(Duration::from_secs(11));
+    portal.sync();
+    assert_eq!(portal.order(&[session.id(), share.id()]), ["Stopped", "Ended"]);
 }
 
 /// Holds the button from here to there, with something done before it is let go.
@@ -206,6 +266,35 @@ fn a_piece_that_is_marked_is_what_the_app_gets() {
     assert!(picture(&stage.desk, Want::Area, refuses).unwrap().is_none());
 }
 
+/// The same on a display that is turned, and on one whose pixels are not those that the pointer counts.
+#[test]
+fn a_piece_of_a_turned_and_of_a_scaled_display_is_the_one_that_was_marked() {
+    let turned = "[[display]]\nmodel = 'Headless 1'\ntransform = '90'";
+    for (output, settings, piece) in
+        [("1000x800@60", turned, (201, 301, 300, 400)), ("1250x1000@60*1.25", "", (251, 376, 376, 501))]
+    {
+        let stage = Scene { outputs: &[output], ..scene() }.open();
+        if !settings.is_empty() {
+            stage.desk.control(&Command::Settings { toml: settings.into() });
+            stage.settle();
+        }
+        let before = stage.desk.capture(1);
+        if !settings.is_empty() {
+            assert_eq!((before.width, before.height), (800, 1000));
+        }
+        let marks = || drag(&stage, (201., 301.), (501., 701.), || {});
+        let taken = picture(&stage.desk, Want::Area, marks).unwrap().unwrap();
+        let (x, y, width, height) = piece;
+        assert_eq!((taken.width, taken.height), (width, height), "{output}");
+        for (right, down) in [(0, 0), (width - 1, 0), (0, height - 1), (width - 1, height - 1)] {
+            assert_eq!(taken.at(right, down), before.at(x + right, y + down), "{output} at {right},{down}");
+        }
+        assert!(taken == before.part(piece), "{output}: it is another picture");
+        // It would not be the same one pixel beside it, or this said nothing.
+        assert!(taken != before.part((x + 1, y, width, height)) && taken != before.part((x, y + 1, width, height)));
+    }
+}
+
 #[test]
 fn all_displays_are_one_picture_and_none_under_the_lock() {
     let desk = Desk::start(&["320x240@60", "200x100@60"]);
@@ -231,6 +320,7 @@ fn the_bar_says_that_the_screen_is_shared_and_ends_it() {
     };
     let sign = orange(&there);
     let middle = f64::from(sign[0] + sign[sign.len() - 1]) / 2.;
+    asked.told();
     asked.portal.forget();
     asked.stage.point(middle, 16.);
     asked.stage.click(LEFT);

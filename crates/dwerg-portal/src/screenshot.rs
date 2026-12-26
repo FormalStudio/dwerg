@@ -71,14 +71,23 @@ fn is_old(file: &fs::DirEntry) -> io::Result<bool> {
     Ok(file.metadata()?.modified()?.elapsed().is_ok_and(|age| age > KEPT))
 }
 
-/// Writes one into this folder and removes those that nobody can want any more.
-fn write(folder: &Path, picture: &RgbaImage) -> Result<PathBuf, Box<dyn std::error::Error>> {
-    fs::DirBuilder::new().recursive(true).mode(0o700).create(folder)?;
-    for file in fs::read_dir(folder)?.flatten() {
+/// Removes those that nobody can want any more, for whoever takes no other.
+pub(crate) fn clean_up() {
+    folder().iter().for_each(|folder| remove_old(folder));
+}
+
+fn remove_old(folder: &Path) {
+    for file in fs::read_dir(folder).into_iter().flatten().flatten() {
         if is_old(&file).unwrap_or(false) {
             fs::remove_file(file.path()).ok();
         }
     }
+}
+
+/// Writes one into this folder and removes the old ones.
+fn write(folder: &Path, picture: &RgbaImage) -> Result<PathBuf, Box<dyn std::error::Error>> {
+    fs::DirBuilder::new().recursive(true).mode(0o700).create(folder)?;
+    remove_old(folder);
     let path = folder.join(format!("{}.png", SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos()));
     picture.save_with_format(&path, image::ImageFormat::Png)?;
     Ok(path)
@@ -177,5 +186,8 @@ mod tests {
         fs::File::options().write(true).open(&first).unwrap().set_modified(old).unwrap();
         let second = write(&folder, &picture).unwrap();
         assert!(!first.exists() && second.exists());
+        fs::File::options().write(true).open(&second).unwrap().set_modified(old).unwrap();
+        remove_old(&folder);
+        assert!(!second.exists(), "it waits for another one");
     }
 }

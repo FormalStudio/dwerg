@@ -8,7 +8,11 @@ use std::{
     process::{Child, Command},
     ptr::null_mut,
     rc::Rc,
-    sync::mpsc::{self, Receiver, RecvTimeoutError},
+    sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+        mpsc::{self, Receiver, RecvTimeoutError},
+    },
     thread::JoinHandle,
     time::{Duration, Instant},
 };
@@ -82,13 +86,15 @@ pub struct Picture {
 /// It reads until it is dropped.
 pub struct Reader {
     pictures: Receiver<Picture>,
-    end: Sender<()>,
+    /// `false` ends it, `true` has it agree on the same format again.
+    says: Sender<bool>,
+    agreed: Arc<AtomicUsize>,
     thread: Option<JoinHandle<()>>,
 }
 
 impl Drop for Reader {
     fn drop(&mut self) {
-        self.end.send(()).ok();
+        self.says.send(false).ok();
         self.thread.take().unwrap().join().ok();
     }
 }
@@ -106,9 +112,23 @@ impl Reader {
 
     fn with(node: u32, rate: Option<u32>, gpu: bool) -> Self {
         let (gives, pictures) = mpsc::channel();
-        let (end, ends) = channel();
-        let thread = std::thread::spawn(move || read(node, format(rate, gpu), gives, ends));
-        Self { pictures, end, thread: Some(thread) }
+        let (says, said) = channel();
+        let agreed = Arc::new(AtomicUsize::new(0));
+        let counts = agreed.clone();
+        let thread =
+            std::thread::spawn(move || read(node, [rate, Some(59)].map(|r| format(r, gpu)), gives, said, counts));
+        Self { pictures, says, agreed, thread: Some(thread) }
+    }
+
+    /// Has PipeWire make all buffers again, for pictures of the same size at another rate.
+    pub fn agree_again(&self) {
+        let before = self.agreed.load(Ordering::SeqCst);
+        self.says.send(true).ok();
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while self.agreed.load(Ordering::SeqCst) == before {
+            assert!(Instant::now() < deadline, "no buffers come");
+            std::thread::sleep(Duration::from_millis(5));
+        }
     }
 
     /// The next buffer that comes while something is done again and again.
@@ -142,13 +162,23 @@ impl Reader {
     }
 }
 
-fn read(node: u32, format: Vec<u8>, gives: mpsc::Sender<Picture>, ends: pipewire::channel::Receiver<()>) {
+fn read(
+    node: u32,
+    [first, again]: [Vec<u8>; 2],
+    gives: mpsc::Sender<Picture>,
+    said: pipewire::channel::Receiver<bool>,
+    agreed: Arc<AtomicUsize>,
+) {
     let main = MainLoopRc::new(None).unwrap();
     let core = ContextRc::new(&main, None).unwrap().connect_rc(None).unwrap();
     let quits = main.downgrade();
-    let _ends = ends.attach(main.loop_(), move |()| quits.upgrade().iter().for_each(|main| main.quit()));
     let about = properties! { "node.name" => "reader", "media.class" => "Stream/Input/Video" };
     let stream = StreamRc::new(core.clone(), "reader", about).unwrap();
+    let agrees = stream.clone();
+    let _said = said.attach(main.loop_(), move |goes_on| match goes_on {
+        true => agrees.update_params(&mut [Pod::from_bytes(&again).unwrap()]).unwrap(),
+        false => quits.upgrade().iter().for_each(|main| main.quit()),
+    });
     let quits = main.downgrade();
     // The node takes a link once PipeWire has heard that it is active, which it is told right after this state.
     let (own, waits) = (Rc::new(Cell::new(None)), Rc::new(Cell::new(None)));
@@ -191,6 +221,7 @@ fn read(node: u32, format: Vec<u8>, gives: mpsc::Sender<Picture>, ends: pipewire
             let mut wants: Vec<_> = wants.iter().map(|bytes| Pod::from_bytes(bytes).unwrap()).collect();
             stream.update_params(&mut wants).unwrap();
         })
+        .add_buffer(move |_, (), _| _ = agreed.fetch_add(1, Ordering::SeqCst))
         .process(move |stream, ()| {
             loop {
                 // SAFETY: what is taken goes back below, and nobody else has it until then.
@@ -205,7 +236,7 @@ fn read(node: u32, format: Vec<u8>, gives: mpsc::Sender<Picture>, ends: pipewire
         })
         .register()
         .unwrap();
-    let mut formats = [Pod::from_bytes(&format).unwrap()];
+    let mut formats = [Pod::from_bytes(&first).unwrap()];
     stream.connect(Direction::Input, None, StreamFlags::empty(), &mut formats).unwrap();
     main.run();
 }
@@ -249,7 +280,7 @@ unsafe fn picture(buffer: &sys::spa_buffer, (width, height): (u32, u32)) -> Pict
                     let pixels = bitmap.byte_add(about.offset as usize).cast();
                     let size = (about.size.width, about.size.height);
                     let own = (about.offset > 0).then(|| image(pixels, size, false));
-                    picture.pointer = Some(((cursor.position.x, cursor.position.y), own));
+                    picture.pointer = (cursor.id != 0).then_some(((cursor.position.x, cursor.position.y), own));
                 }
                 _ => {}
             }
