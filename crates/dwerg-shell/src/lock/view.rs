@@ -173,9 +173,9 @@ impl Render for Screen {
             .relative()
             .text_color(white())
             .child(layout.child(lock.layout.clone()))
-            // The password goes before the time where there is no room for both.
-            .children((has_room || !lock.prompt).then_some(clock))
-            .child(at(if lock.prompt { below } else { below.max(above + style.em(TIME)) }).child(inside))
+            // The way in goes before the time where there is no room for both.
+            .children(has_room.then_some(clock))
+            .child(at(below).child(inside))
             .into_any_element()
     }
 }
