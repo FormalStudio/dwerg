@@ -101,7 +101,13 @@ wish counts, unless mixing three costs nothing.
 1. **The curtain alone.** Done, see below.
 2. The greeter with one user: right and wrong password, a password that has expired, the crash of each part.
 3. Records of users, several users, the choice of a session.
-4. The hand-over both ways with 2U's motion.
+4. The hand-over both ways with 2U's motion. In `dwerg-tty`, agreed with 2A, who reads it:
+   * a lit display is taken over in the first commit when its mode and format fit. That commit also sets what the one before may have left:
+     another CRTC, gamma, colour matrix, rotation, VRR, and planes that are not ours. If the kernel refuses it, the display is cleared as today;
+   * a display that gets no first frame is still cleared, and so is a card that comes back in the middle of a session;
+   * the curtain keeps its file until every display has had its first commit, since the old framebuffer goes with it;
+   * a start in a session that is not active yet waits for the activation, and lists the cards after it.
+     `dev/vm/run two:: hotplug:: session::` has to stay green.
 
 ## What step 1 showed
 
