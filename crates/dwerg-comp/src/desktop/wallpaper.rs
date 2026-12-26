@@ -339,6 +339,13 @@ impl State {
         wallpaper.papers.len() + wallpaper.old.len()
     }
 
+    /// Those that were on a GPU that is closed, or on their way there.
+    pub(crate) fn forget_papers_on(&mut self, device: DeviceId) {
+        let wallpaper = &mut self.desktop.wallpaper;
+        wallpaper.papers.retain(|(on, _), _| *on != device);
+        wallpaper.wanted.retain(|(on, _)| *on != device);
+    }
+
     fn send_paper(&mut self, change: u64, place: (DeviceId, Part), pixels: Arc<Pixels>) {
         if change != self.desktop.wallpaper.change {
             return;

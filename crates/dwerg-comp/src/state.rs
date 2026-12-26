@@ -410,7 +410,9 @@ impl Compositor {
     /// Runs until [`State::stop`].
     pub fn run(mut self) -> Result<(), Error> {
         self.state.flush();
-        self.event_loop.run(None, &mut self.state, State::flush).map_err(|e| Error::Loop(e.to_string()))
+        let ended = self.event_loop.run(None, &mut self.state, State::flush);
+        self.state.backend.end();
+        ended.map_err(|e| Error::Loop(e.to_string()))
     }
 }
 

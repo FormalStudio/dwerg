@@ -12,7 +12,7 @@ use dwerg_render::{DeviceId, Error, Picture};
 use dwerg_scene::{ContentId, Frame, Paint};
 use smithay::{
     backend::{
-        allocator::Fourcc,
+        allocator::{Fourcc, format::has_alpha},
         renderer::{ExportMem as _, ImportMem as _, Renderer as _, Texture as _},
     },
     reexports::wayland_server::protocol::wl_surface::WlSurface,
@@ -26,7 +26,11 @@ const KEEP: Duration = Duration::from_secs(10);
 
 /// Pictures on GPUs that are not their own.
 #[derive(Default)]
-pub(crate) struct Guests(BTreeMap<(DeviceId, ContentId), Guest>);
+pub(crate) struct Guests {
+    all: BTreeMap<(DeviceId, ContentId), Guest>,
+    /// Whether there was a second GPU. The windows of one that is closed get to the last one later than that.
+    several: bool,
+}
 
 struct Guest {
     /// The displays whose last frame had it.
@@ -37,13 +41,13 @@ struct Guest {
 
 impl Guests {
     pub(super) fn forget(&mut self, content: ContentId) {
-        self.0.retain(|(_, guest), _| *guest != content);
+        self.all.retain(|(_, guest), _| *guest != content);
     }
 
     /// Says whether one of them is on no display any more.
     fn note(&mut self, output: OutputId, device: Option<DeviceId>, shown: &BTreeSet<ContentId>, now: Time) -> bool {
         let mut left = false;
-        for ((on, content), guest) in &mut self.0 {
+        for ((on, content), guest) in &mut self.all {
             if Some(*on) == device && shown.contains(content) {
                 guest.on.insert(output);
             } else if guest.on.remove(&output) && guest.on.is_empty() {
@@ -75,7 +79,8 @@ impl State {
 
     /// Has everything that a frame shows on the GPU that draws it. Called before that.
     pub(crate) fn bring_pictures(&mut self, frame: &Frame) {
-        if self.backend.devices().len() < 2 {
+        self.surfaces.guests.several |= self.backend.devices().len() > 1;
+        if !self.surfaces.guests.several {
             return;
         }
         let Some(device) = self.outputs.info(frame.output).map(|info| info.device) else { return };
@@ -98,7 +103,7 @@ impl State {
             renderer.set_picture(*content, picture);
             if of_tree.is_none_or(|(root, _)| self.home_gpu(&root) != Some(device)) {
                 let guest = Guest { on: BTreeSet::new(), since: self.now() };
-                self.surfaces.guests.0.insert((device, *content), guest);
+                self.surfaces.guests.all.insert((device, *content), guest);
             }
         }
         self.note_guests(frame.output, Some(device), &shown);
@@ -128,11 +133,11 @@ impl State {
         for (device, content) in devices.into_iter().flat_map(|device| contents.iter().map(move |it| (device, *it))) {
             let renderer = self.backend.renderer(device);
             if Some(device) == home {
-                self.surfaces.guests.0.remove(&(device, content));
+                self.surfaces.guests.all.remove(&(device, content));
             } else if renderer.is_some_and(|renderer| renderer.picture(content).is_some()) {
                 stays = true;
                 let guest = || Guest { on: BTreeSet::new(), since: now };
-                self.surfaces.guests.0.entry((device, content)).or_insert_with(guest);
+                self.surfaces.guests.all.entry((device, content)).or_insert_with(guest);
             }
         }
         if stays {
@@ -143,7 +148,7 @@ impl State {
     fn send_guests_off(&mut self) {
         let now = self.now();
         let is_over = |_: &_, guest: &mut Guest| guest.on.is_empty() && now >= guest.since + KEEP;
-        let over: Vec<_> = self.surfaces.guests.0.extract_if(.., is_over).map(|(key, _)| key).collect();
+        let over: Vec<_> = self.surfaces.guests.all.extract_if(.., is_over).map(|(key, _)| key).collect();
         for (device, content) in over {
             if let Some(renderer) = self.backend.renderer(device) {
                 renderer.remove_picture(content);
@@ -151,20 +156,43 @@ impl State {
         }
     }
 
-    /// A picture that no client has any more, or never had, from the GPU that has it. That one is waited for.
+    /// A GPU is closed, or gone from the machine, and all pictures that were on it. For the backend.
+    pub fn gpu_closed(&mut self, device: DeviceId) {
+        self.surfaces.guests.all.retain(|(on, _), _| *on != device);
+        self.forget_papers_on(device);
+    }
+
+    /// What a surface shows, on a GPU. One that cannot read the buffer gets the picture from another one that can.
+    pub(super) fn picture_on(&mut self, device: DeviceId, surface: &WlSurface) -> Option<Picture> {
+        self.read_on(device, surface).or_else(|| {
+            let others = self.backend.devices().into_iter().filter(|other| *other != device);
+            let (other, picture) = others.into_iter().find_map(|other| Some((other, self.read_on(other, surface)?)))?;
+            self.copy_across(other, device, picture)
+        })
+    }
+
+    /// A picture that no client has any more, or never had, from the GPU that has it.
     fn read_over(&mut self, to: DeviceId, content: ContentId) -> Option<Picture> {
         let from = self.backend.devices().into_iter().find_map(|device| {
             let picture = self.backend.renderer(device)?.picture(content)?.clone();
             Some((device, picture))
         });
         let (from, picture) = from?;
+        self.copy_across(from, to, picture)
+    }
+
+    /// Takes a picture from one GPU to another through ordinary memory. The first one is waited for.
+    fn copy_across(&mut self, from: DeviceId, to: DeviceId, picture: Picture) -> Option<Picture> {
         let size = picture.texture.size();
         let gles = self.backend.renderer(from)?.gles();
         let read = gles.copy_texture(&picture.texture, Rectangle::from_size(size), Fourcc::Abgr8888);
         let read = read.and_then(|mapping| gles.map_texture(&mapping).map(<[u8]>::to_vec));
         let there = read.map_err(Error::from).and_then(|pixels| {
             let gles = self.backend.renderer(to).ok_or_else(|| Error::Device("it is gone".into()))?.gles();
-            let texture = gles.import_memory(&pixels, Fourcc::Abgr8888, size, picture.texture.is_y_inverted())?;
+            // What a client leaves in the fourth byte of such a buffer is not to be seen through.
+            let is_opaque = picture.texture.format().is_some_and(|format| !has_alpha(format));
+            let format = if is_opaque { Fourcc::Xbgr8888 } else { Fourcc::Abgr8888 };
+            let texture = gles.import_memory(&pixels, format, size, picture.texture.is_y_inverted())?;
             Ok(Picture { texture, context: gles.context_id(), ..picture })
         });
         there.inspect_err(|error| tracing::warn!(%error, ?from, ?to, "a picture could not be taken over")).ok()

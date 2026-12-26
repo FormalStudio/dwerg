@@ -22,7 +22,7 @@ use smithay::{
 
 use crate::{
     State, TimerId,
-    backend::{Begins, Schedule, Submission, Submitted, Wanted},
+    backend::{BackendError, Begins, Schedule, Submission, Submitted, Wanted},
     fifo::may_tear,
     latch::Kind as Cost,
     ring::{Record, Ring, Timings, nanos},
@@ -326,7 +326,12 @@ impl State {
         let Some(progress) = self.frames.outputs.get_mut(&output) else { return };
         let Submitted { submission, counters, way } = match self.backend.submit(&frame) {
             Ok(done) => done,
-            Err(error) => return self.refused(output, &error),
+            Err(error) => {
+                if let BackendError::Render(_) = error {
+                    self.free_caches(output, drawn_at);
+                }
+                return self.refused(output, &error);
+            }
         };
         // One that is queued can still be refused.
         if submission != Submission::Queued {
@@ -519,6 +524,16 @@ impl State {
         }
         // Another output may have waited for this one.
         self.replan();
+    }
+
+    /// Memory may have run out, so what can be made again goes from the GPU of an output before its next frame.
+    fn free_caches(&mut self, output: OutputId, now: Time) {
+        let device = self.outputs.info(output).map(|info| info.device);
+        if let Some(renderer) = device.and_then(|device| self.backend.renderer(device))
+            && let Err(error) = renderer.trim(now, Duration::ZERO)
+        {
+            tracing::warn!(%error, "no memory of the GPU could be freed");
+        }
     }
 
     fn try_again(&mut self, output: OutputId) {

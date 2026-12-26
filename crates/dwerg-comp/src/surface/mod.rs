@@ -146,6 +146,9 @@ pub struct Surfaces {
     largest: i32,
     pub(crate) uploads: upload::Uploads,
     guests: gpus::Guests,
+    /// A test has this GPU read no buffer of a client.
+    #[cfg(feature = "test-control")]
+    pub(crate) unread: Option<DeviceId>,
     _viewporter: ViewporterState,
     _fractional_scale: FractionalScaleManagerState,
     _presentation: PresentationState,
@@ -161,6 +164,8 @@ impl Surfaces {
             largest: i32::MAX,
             uploads: upload::Uploads::default(),
             guests: gpus::Guests::default(),
+            #[cfg(feature = "test-control")]
+            unread: None,
             _viewporter: ViewporterState::new::<State>(display),
             _fractional_scale: FractionalScaleManagerState::new::<State>(display),
             _presentation: PresentationState::new::<State>(display, rustix::time::ClockId::Monotonic as u32),
@@ -617,8 +622,12 @@ impl State {
         Some(Imported { pictures, commit: whole.then_some(commit), damage, source, size })
     }
 
-    /// What a surface shows, on a GPU. None when that could not read the buffer.
-    fn picture_on(&mut self, device: DeviceId, surface: &WlSurface) -> Option<Picture> {
+    /// What a surface shows, on a GPU that can read its buffer. None when that cannot.
+    fn read_on(&mut self, device: DeviceId, surface: &WlSurface) -> Option<Picture> {
+        #[cfg(feature = "test-control")]
+        if self.surfaces.unread == Some(device) {
+            return None;
+        }
         // The thread works for the first one.
         let is_first = self.backend.devices().first() == Some(&device);
         let uploaded = is_first.then(|| self.uploaded(surface)).flatten();
@@ -626,7 +635,7 @@ impl State {
         if uploaded.is_none()
             && let Err(error) = with_states(surface, |states| import_surface(gles, states))
         {
-            tracing::warn!(%error, ?device, "a buffer could not be read");
+            tracing::debug!(%error, ?device, "a buffer could not be read");
         }
         let context = gles.context_id();
         with_renderer_surface_state(surface, |state| {

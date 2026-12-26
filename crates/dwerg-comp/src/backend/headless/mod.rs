@@ -459,6 +459,11 @@ impl Headless {
         (self.gpus, self.plane) = (gpus, plane);
     }
 
+    /// Lets go of a GPU and of all that was on it.
+    pub fn close(&mut self, device: DeviceId) {
+        self.renderers.remove(&device);
+    }
+
     /// Has the next frame of every output drawn whole, from the clients' pictures alone.
     pub fn forget(&mut self) {
         self.renderers.values_mut().for_each(Renderer::forget_drawn);
@@ -572,7 +577,7 @@ impl Backend for Headless {
         let (renderer, screen) = self.screen(frame.output)?;
         screen.given += 1;
         if screen.fails.is_some_and(|(first, times)| (first..first + times).contains(&screen.given)) {
-            return Err(BackendError::Unavailable("this frame was to fail".into()));
+            return Err(dwerg_render::Error::Device("this frame was to fail".into()).into());
         }
         if screen.holds.is_some_and(|(first, times)| (first..first + times).contains(&screen.given)) {
             let (submission, way) = (Submission::Held, Way::without_planes(frame));

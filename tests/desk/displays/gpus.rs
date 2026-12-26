@@ -98,6 +98,18 @@ fn a_window_that_nobody_draws_any_more_goes_to_the_other_gpu_and_comes_back() {
 }
 
 #[test]
+fn a_window_of_a_gpu_that_is_gone_is_seen_on_the_one_that_is_left() {
+    let (desk, _app, _window) = two();
+    // Longer than its picture stays on the first one.
+    desk.advance(ms(20_000));
+    desk.control(&Command::Lose { output: 2 });
+    desk.control(&Command::CloseGpu(1));
+    desk.advance(ms(3000));
+    assert_eq!(on(&desk), 1);
+    assert!(desk.capture(1).bounds(rgba(BLUE)).is_some());
+}
+
+#[test]
 fn a_mirror_on_another_gpu_shows_all_that_the_primary_display_does() {
     let desk = Desk::start(&["1280x800", "1280x800+gpu=1"]);
     say(&desk, "appearance.wallpaper = \"#203040\"\n[[display]]\nmodel = 'Headless 2'\nuse = 'mirror'\n");
@@ -107,4 +119,22 @@ fn a_mirror_on_another_gpu_shows_all_that_the_primary_display_does() {
     let [one, two] = [1, 2].map(|output| desk.capture(output));
     assert_eq!([two.at(700, 700), two.at(250, 400)], [PAPER, BLUE].map(rgba));
     assert!(one.pixels == two.pixels);
+}
+
+#[test]
+fn a_gpu_that_cannot_read_a_window_gets_its_picture_from_the_other() {
+    let desk = Desk::start(&["1280x800", "1280x800+gpu=1"]);
+    desk.control(&Command::Unread(1));
+    let mut app = app(&desk);
+    // Its own display is the one of that GPU.
+    let window = window_at(&desk, &mut app, "app", (1230., 300.), (300, 200), BLUE);
+    desk.control(&Command::Pointer { x: 50., y: 50. });
+    desk.advance(ms(1000));
+    let widths = |color| [1, 2].map(|output| desk.capture(output).bounds(rgba(color)).map(|[.., width, _]| width));
+    assert_eq!(widths(BLUE), [Some(50.), Some(250.)]);
+    app.paint(&window.surface, (300, 200), RED);
+    window.surface.commit();
+    app.sync();
+    desk.advance(ms(100));
+    assert_eq!(widths(RED), [Some(50.), Some(250.)]);
 }

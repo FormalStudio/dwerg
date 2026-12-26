@@ -314,6 +314,10 @@ pub enum Command {
     Apart,
     /// That thread ends in the middle of the next one, as by a fault of a driver.
     BreakUploads,
+    /// Have a GPU read no buffer of a client from now on, by its number.
+    Unread(u32),
+    /// Close a GPU by its number, as when it is taken out of the machine. Its displays are to be lost before.
+    CloseGpu(u32),
     /// Have the next frame drawn from the clients' pictures alone, as if nothing had been drawn before it.
     DrawAfresh,
     /// Say what there is and what it has cost.
@@ -907,6 +911,11 @@ impl State {
             Command::BreakX11(how) => self.break_x11(how),
             Command::Apart => self.backend::<Headless>().ok_or("not a headless compositor")?.apart = true,
             Command::BreakUploads => self.surfaces.uploads.breaks = true,
+            Command::Unread(gpu) => self.surfaces.unread = Some(DeviceId(gpu)),
+            Command::CloseGpu(gpu) => {
+                self.backend::<Headless>().ok_or("not a headless compositor")?.close(DeviceId(gpu));
+                self.gpu_closed(DeviceId(gpu));
+            }
             Command::DrawAfresh => {
                 self.backend::<Headless>().ok_or("not a headless compositor")?.forget();
                 self.redraw_all();
