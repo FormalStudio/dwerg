@@ -61,6 +61,7 @@ mod stage;
 mod switcher;
 mod tiling;
 mod uploads;
+mod window_border;
 mod window_frames;
 mod window_menu;
 mod windows;

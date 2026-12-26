@@ -41,6 +41,7 @@ impl State {
             return;
         }
         // Smithay subtracts the second value from the finger's place, which has to give the point in the surface.
+        let border = self.border_below(at);
         let focus = self.focus_at(at).map(|(surface, inside)| (surface, (at.x - inside.x, at.y - inside.y).into()));
         let serial = SERIAL_COUNTER.next_serial();
         let on = focus.as_ref().map(|(surface, _)| surface.clone());
@@ -50,6 +51,9 @@ impl State {
         self.note_touch(focus.as_ref().map(|(surface, _)| surface), serial);
         touch.down(self, focus, &event);
         touch.frame(self);
+        if let Some((window, sides)) = border {
+            self.take_window(window, Some(sides), Holder::Finger(slot(finger)), at);
+        }
     }
 
     /// A finger moved on a screen. The surface it was put on hears of it, wherever it is now.

@@ -1,6 +1,7 @@
 //! Every window is a rounded shape with a shadow and a hairline, whoever drew it (`docs/ARCHITECTURE.md`, "Window frames").
 //! What an app has drawn itself is left as it is, which [`read`] finds out. The app never notices.
 
+mod border;
 mod read;
 
 use std::{collections::BTreeMap, time::Duration};
@@ -10,7 +11,10 @@ use dwerg_scene::{Color, Content, Corners, Node, NodeId, Shadow, Value};
 use dwerg_settings::Scheme;
 use smithay::reexports::wayland_protocols::xdg::shell::server::xdg_toplevel;
 
-use self::read::{Corner, Drawn, Key};
+use self::{
+    border::REACH,
+    read::{Corner, Drawn, Key},
+};
 use crate::{State, TimerId, surface::geometry};
 
 /// A window with a side under this has no frame.
@@ -190,6 +194,7 @@ impl State {
         if let Some(node) = self.scene.node_mut(framed.shadow) {
             (node.rect, node.confined) = (own.into(), cut.open);
             node.radius = rounded(look.around);
+            node.reach = if look.shadows.is_empty() || cut.open { 0. } else { REACH };
             node.shadows = look.shadows.into_iter().map(Into::into).collect();
         }
         if let Some(node) = self.scene.node_mut(framed.content) {
