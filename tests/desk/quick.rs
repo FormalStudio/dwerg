@@ -393,7 +393,7 @@ fn the_sliders_follow_the_pointer_the_wheel_and_the_keys() {
     desk.stage.point(left + 100., top + 83.);
     assert_eq!(white(83.), there, "nobody holds it any more");
     // The other one is the light of the display.
-    desk.stage.point(left + 377., top + 123.);
+    desk.stage.point(left + 370., top + 123.);
     desk.stage.click(LEFT);
     desk.stage.key(LEFT_KEY);
     desk.stage.settle();
@@ -428,7 +428,6 @@ fn it_is_gone_through_with_the_keyboard() {
         desk.stage.key(key);
     }
     pictures.push(desk.part(1, 720));
-    desk.stage.key(RIGHT);
     desk.stage.key(SPACE);
     desk.stage.settle();
     pictures.push(desk.part(1, 720));

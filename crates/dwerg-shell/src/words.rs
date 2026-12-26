@@ -259,6 +259,8 @@ pub const DARK_STYLE: &str = "Dark Style";
 pub const DO_NOT_DISTURB: &str = "Do Not Disturb";
 pub const KEEP_AWAKE: &str = "Keep Awake";
 pub const KEYBOARD_LIGHT: &str = "Keyboard Light";
+/// The same on a tile, which has less room.
+pub const KEYBOARD: &str = "Keyboard";
 pub const LIGHTS: [&str; 3] = ["Off", "Low", "High"];
 pub const AIRPLANE_MODE: &str = "Airplane Mode";
 pub const SOUND_OUTPUT: &str = "Sound Output";

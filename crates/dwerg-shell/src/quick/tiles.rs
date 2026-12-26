@@ -139,7 +139,7 @@ impl Tile {
             What::Awake => tile(AWAKE, words::KEEP_AWAKE, awake.cloned(), awake.is_some(), true),
             What::Keys => {
                 let keys = known.keys?;
-                tile(crate::osd::KEYS, words::KEYBOARD_LIGHT, None, keys.now > 0, keys.most > 1)
+                tile(crate::osd::KEYS, words::KEYBOARD, None, keys.now > 0, keys.most > 1)
             }
             What::Airplane => {
                 let radios = Some(&known.radios).filter(|radios| radios.any())?;
