@@ -106,6 +106,8 @@ struct Lock {
     waits: Option<Task<()>>,
     /// Until when the user is told to wait, and what counts that down.
     told: Option<(Instant, Task<()>)>,
+    /// Whether the user lets a finger unlock it.
+    takes_fingers: bool,
     finger: Option<Talk>,
     reading: Reading,
     /// What it is called, once that is known. Nothing is said of it before.
@@ -146,11 +148,12 @@ pub fn start(settings: &Settings, cx: &mut App) {
         left: None,
         waits: None,
         told: None,
+        takes_fingers: settings.lock.fingerprint,
         finger: None,
         reading: Reading::default(),
         kind: None,
         sign: Fingerprint::default(),
-        due: true,
+        due: settings.lock.fingerprint,
         way: None,
         over: None,
         alone: None,
@@ -183,7 +186,9 @@ pub fn start(settings: &Settings, cx: &mut App) {
         std::env::var(WAIT).ok().and_then(|wait| wait.parse().ok()).map_or(Duration::ZERO, Duration::from_millis);
     lock.update(cx, |lock, cx| {
         lock.tick(cx);
-        lock.follow_reader(cx);
+        if lock.takes_fingers {
+            lock.follow_reader(cx);
+        }
         lock.wait(wait, cx);
     });
 }
@@ -597,7 +602,7 @@ impl Lock {
     /// The machine has slept. A reader hears nothing of that, and its process may wait for ever for one that lost its power.
     /// A sleep is no way to more tries: what was wrong before it counts, and has the next one wait as any other.
     fn read_finger_anew(&mut self, cx: &mut Context<Self>) {
-        self.due = true;
+        self.due = self.takes_fingers;
         let said = self.reading.reader.clone();
         self.finger_breaks_off(cx);
         // The next conversation begins at once, unless a try has to wait.

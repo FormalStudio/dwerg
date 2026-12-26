@@ -117,7 +117,7 @@ table! {
             plugin: Plugin::Never, opens: true,
         },
         /// Whether a finger unlocks it, where there is a reader.
-        pub fingerprint: bool = true => Fingerprint / Shown: "Unlock with Fingerprint" { waits: Some(Waits::For("3A")),
+        pub fingerprint: bool = true => Fingerprint / Shown: "Unlock with Fingerprint" {
             words: "touch id finger biometric", plugin: Plugin::Never,
         },
     }

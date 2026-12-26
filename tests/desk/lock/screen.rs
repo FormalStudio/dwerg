@@ -35,7 +35,7 @@ struct Lock {
     desk: Desk,
     pid: u32,
     _app: App,
-    _home: tempfile::TempDir,
+    home: tempfile::TempDir,
 }
 
 fn install() {
@@ -100,7 +100,7 @@ impl Lock {
         command.extend([shell.display().to_string(), "--lock".into()]);
         desk.control(&Command::LockProgram(command));
         desk.control(&Command::AskLock);
-        let mut lock = Self { desk, pid: 0, _app: app, _home: home };
+        let mut lock = Self { desk, pid: 0, _app: app, home };
         lock.pid = lock.shows();
         lock
     }
@@ -419,9 +419,10 @@ fn what_was_written_is_gone_after_escape_and_an_empty_entry_is_no_try() {
 #[test]
 fn a_click_on_any_display_brings_the_prompt() {
     let lock = Lock::start();
+    lock.waits_for_finger();
     let clock = lock.rest();
-    // The time, the date and the hint are at their shares of the height, and there is nothing but them and the layout.
-    let lines = [[151, 118], [298, 33], [561, 32]];
+    // The time, the date and the sign of the reader with its line are at their shares of the height, and there is nothing but them and the layout.
+    let lines = [[151, 118], [298, 33], [561, 47]];
     let lit = |y: u32| (0..1920).any(|x| clock.at(x, y) != BLACK);
     let of = |y: u32| lines.iter().position(|[top, height]| (*top..top + height).contains(&y));
     assert_eq!((40..1080).filter(|y| lit(*y)).map(of).collect::<BTreeSet<_>>(), [Some(0), Some(1), Some(2)].into());
@@ -492,6 +493,30 @@ fn why_a_reader_wants_the_password_stays_there_and_is_no_try() {
         assert!(prompt(&lock.desk.capture(1)) == first, "nobody has to wait after three");
     }
     golden!("lock", "wants-password", wants);
+    lock.write("right");
+    tap(&lock.desk, ENTER);
+    lock.opens();
+}
+
+/// Each lock reads the settings as they are then.
+#[test]
+fn no_finger_unlocks_it_when_the_user_wants_none() {
+    let mut lock = Lock::start();
+    lock.waits_for_finger();
+    let settings = lock.home.path().join("dwerg");
+    fs::create_dir(&settings).unwrap();
+    fs::write(settings.join("settings.toml"), "[lock]\nfingerprint = false").unwrap();
+    let old = lock.pid;
+    kill_process(Pid::from_raw(old as i32).unwrap(), Signal::KILL).unwrap();
+    lock.desk.until("another one is there", |report| report.lock.is_some_and(|pid| pid != old));
+    lock.pid = lock.shows();
+    lock.finger("right");
+    let clock = lock.rest();
+    assert!((593..1080).all(|y| (0..1920).all(|x| clock.at(x, y) == BLACK)), "the hint is there and no reader");
+    lock.desk.control(&Command::Sleeps(true));
+    lock.desk.control(&Command::Sleeps(false));
+    lock.rest();
+    assert!(lock.readers().is_empty() && !lock.is_open());
     lock.write("right");
     tap(&lock.desk, ENTER);
     lock.opens();
