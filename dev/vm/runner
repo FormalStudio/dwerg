@@ -55,6 +55,8 @@ left_out=(
     away::the_displays_are_lit_after_a_sleep
     # It measures time: 2 of 100 refreshes may be missed at 144 Hz, and with the four processors of a runner it is 2 to 4.
     session::two_displays_keep_their_rates_together
+    # It measures time too: 3 of 30 changes may be late, and there it is 4 to 6.
+    driver::what_is_drawn_after_the_pointer_alone_is_in_time
 )
 skips=()
 if [ $# = 0 ]; then
