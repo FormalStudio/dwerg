@@ -8,6 +8,7 @@ use rustix::process::{Pid, Signal, kill_process};
 use x11rb::{
     connection::Connection as _,
     protocol::xproto::{AtomEnum, ConnectionExt as _, PropMode},
+    rust_connection::RustConnection,
     wrapper::ConnectionExt as _,
 };
 
@@ -67,10 +68,14 @@ fn xwayland_ends_some_time_after_its_last_app() {
     let next = with_a_window(&desk);
     let second = xwayland(&desk).unwrap();
     assert_ne!(second, first);
-    // One that comes while it is just ending is the first of the one after.
+    // One that comes while it ends, and that it takes no more, is the first of the one after.
     drop(next);
-    signal(second, Signal::TERM);
-    let _last = with_a_window(&desk);
+    signal(second, Signal::STOP);
+    let name = display(&desk);
+    let comes = std::thread::spawn(move || RustConnection::connect(Some(&name)));
+    std::thread::sleep(ms(200));
+    signal(second, Signal::KILL);
+    let _last = comes.join().unwrap().unwrap();
     assert_ne!(xwayland(&desk), Some(second));
 }
 
@@ -92,8 +97,8 @@ fn desktops_beside_each_other_have_a_display_each() {
 }
 
 /// Breaks X11 in some way with three windows open, and looks how much longer than without that it is until the desktop
-/// answers and draws.
-fn costs_only_x11(breaks: impl Fn(&Desk, &X11App, [u32; 2])) {
+/// answers and draws: `most` seconds.
+fn costs_only_x11(most: f64, breaks: impl Fn(&Desk, &X11App, [u32; 2])) {
     let mut desk = Desk::start(&["800x600"]);
     let mut wayland = app(&desk);
     let window = window_at(&desk, &mut wayland, "wayland", (400., 300.), (200, 100), GREEN);
@@ -128,12 +133,12 @@ fn costs_only_x11(breaks: impl Fn(&Desk, &X11App, [u32; 2])) {
         desk.advance(ms(1000));
     }
     // The machine may have had something else to do in one of them.
-    assert!(took.iter().any(|took| *took < 1.), "the desktop stood still for {took:?} seconds");
+    assert!(took.iter().any(|took| *took < most), "the desktop stood still for {took:?} seconds");
 }
 
 #[test]
 fn a_panic_of_the_window_manager_costs_the_x11_apps_only() {
-    costs_only_x11(|desk, _, _| {
+    costs_only_x11(1., |desk, _, _| {
         desk.control(&Command::BreakX11(X11Fault::Panic));
         assert_eq!(number(desk, "x11"), None);
     });
@@ -142,7 +147,7 @@ fn a_panic_of_the_window_manager_costs_the_x11_apps_only() {
 /// What Xwayland has sent by then is still read.
 #[test]
 fn a_panic_with_more_requests_behind_it_costs_the_x11_apps_only() {
-    costs_only_x11(|desk, app, more| {
+    costs_only_x11(1., |desk, app, more| {
         desk.control(&Command::BreakX11(X11Fault::NextRequest));
         for window in more {
             app.connection.clear_area(false, window, 0, 0, 0, 0).unwrap();
@@ -155,7 +160,7 @@ fn a_panic_with_more_requests_behind_it_costs_the_x11_apps_only() {
 
 #[test]
 fn an_xwayland_that_does_not_answer_costs_the_x11_apps_only() {
-    costs_only_x11(|desk, _, _| {
+    costs_only_x11(3., |desk, _, _| {
         signal(xwayland(desk).unwrap(), Signal::STOP);
         desk.control(&Command::BreakX11(X11Fault::Hang));
         desk.until("it is ended", |report| report.windows.len() == 1);
@@ -165,7 +170,7 @@ fn an_xwayland_that_does_not_answer_costs_the_x11_apps_only() {
 /// The desktop asks nothing of it, so nobody waits.
 #[test]
 fn an_xwayland_that_stands_still_is_replaced_for_the_next_app() {
-    costs_only_x11(|desk, _, _| signal(xwayland(desk).unwrap(), Signal::STOP));
+    costs_only_x11(1., |desk, _, _| signal(xwayland(desk).unwrap(), Signal::STOP));
 }
 
 /// What a client writes about its windows can be anything.

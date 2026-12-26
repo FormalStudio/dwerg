@@ -1,7 +1,12 @@
 //! Ends an Xwayland that the main thread has waited for too long. The window manager asks it things and waits for the
 //! answer, and one that stands still would stop the desktop.
 
-use std::{io, os::fd::OwnedFd, sync::Arc, time::Duration};
+use std::{
+    io,
+    os::fd::OwnedFd,
+    sync::{Arc, Mutex, PoisonError},
+    time::{Duration, Instant},
+};
 
 use rustix::{
     event::{PollFd, PollFlags, poll},
@@ -10,13 +15,16 @@ use rustix::{
     time::{Itimerspec, TimerfdClockId, TimerfdFlags, TimerfdTimerFlags, Timespec, timerfd_create, timerfd_settime},
 };
 
-/// How long the desktop can stand still for X11.
-const MOST: Duration = Duration::from_millis(500);
+/// How long the desktop can stand still for X11. An end costs the user every X11 app, and at a load of 65 the desk tests
+/// waited 0.9 s for an Xwayland in order.
+const MOST: Duration = Duration::from_secs(2);
 
 /// The clock of a thread that lives as long as the process it looks after.
 #[derive(Debug)]
 pub(super) struct Watch {
     timer: Arc<OwnedFd>,
+    /// When the main thread went into the module.
+    visit: Arc<Mutex<Option<Instant>>>,
 }
 
 fn after(wait: Duration) -> Itimerspec {
@@ -28,19 +36,24 @@ fn after(wait: Duration) -> Itimerspec {
 impl Watch {
     pub fn new(process: OwnedFd) -> io::Result<Self> {
         let timer = Arc::new(timerfd_create(TimerfdClockId::Monotonic, TimerfdFlags::CLOEXEC)?);
-        let own = timer.clone();
-        std::thread::Builder::new().name("x11-watch".into()).spawn(move || look_after(&process, &own))?;
-        Ok(Self { timer })
+        let visit = Arc::default();
+        let (its_timer, its_visit) = (timer.clone(), Arc::clone(&visit));
+        std::thread::Builder::new()
+            .name("x11-watch".into())
+            .spawn(move || look_after(&process, &its_timer, &its_visit))?;
+        Ok(Self { timer, visit })
     }
 
     /// The main thread goes into the module.
     pub fn begin(&self) {
+        *self.visit.lock().unwrap_or_else(PoisonError::into_inner) = Some(Instant::now());
         self.set(MOST);
     }
 
     /// It is out again.
     pub fn end(&self) {
         self.set(Duration::ZERO);
+        *self.visit.lock().unwrap_or_else(PoisonError::into_inner) = None;
     }
 
     fn set(&self, wait: Duration) {
@@ -50,13 +63,21 @@ impl Watch {
     }
 }
 
-fn look_after(process: &OwnedFd, timer: &OwnedFd) {
-    let mut both = [PollFd::new(process, PollFlags::IN), PollFd::new(timer, PollFlags::IN)];
-    while let Err(Errno::INTR) = poll(&mut both, None) {}
-    if both[0].revents().is_empty() {
-        tracing::error!("the desktop waited {MOST:?} for Xwayland, which is ended with all X11 apps");
-        // It ends by itself at times just then.
-        let _ = pidfd_send_signal(process, Signal::KILL);
+fn look_after(process: &OwnedFd, timer: &OwnedFd, visit: &Mutex<Option<Instant>>) {
+    loop {
+        let mut both = [PollFd::new(process, PollFlags::IN), PollFd::new(timer, PollFlags::IN)];
+        while let Err(Errno::INTR) = poll(&mut both, None) {}
+        if !both[0].revents().is_empty() {
+            return;
+        }
+        // The timer can have run out for a visit that has ended since. One that has not cannot end before the signal.
+        let visit = visit.lock().unwrap_or_else(PoisonError::into_inner);
+        if visit.is_some_and(|begin| begin.elapsed() >= MOST) {
+            tracing::error!("the desktop waited {MOST:?} for Xwayland, which is ended with all X11 apps");
+            // It ends by itself at times just then.
+            let _ = pidfd_send_signal(process, Signal::KILL);
+            return;
+        }
     }
 }
 
@@ -76,7 +97,7 @@ mod tests {
         let watch = Watch::new(process.try_clone().unwrap()).unwrap();
         watch.begin();
         watch.end();
-        sleep(MOST + MOST / 2);
+        sleep(MOST + MOST / 4);
         assert!(child.try_wait().unwrap().is_none());
         pidfd_send_signal(&process, Signal::STOP).unwrap();
         watch.begin();
