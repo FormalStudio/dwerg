@@ -17,8 +17,11 @@ use zbus::{
     zvariant::{ObjectPath, OwnedValue, Value},
 };
 
-use super::reader::Daemon;
-use crate::stage::{DOWN, ENTER, ESCAPE, LEFT, LEFT_KEY, MENU, MIDDLE, RIGHT, RIGHT_BUTTON, Scene, Stage, UP, changed};
+use super::{displays::say, reader::Daemon};
+use crate::{
+    now_playing::listening::{MICROPHONE, record, serve},
+    stage::{DOWN, ENTER, ESCAPE, LEFT, LEFT_KEY, MENU, MIDDLE, RIGHT, RIGHT_BUTTON, Scene, Stage, UP, changed},
+};
 
 const ITEM: &str = "/StatusNotifierItem";
 const LIST: &str = "/MenuBar";
@@ -218,10 +221,14 @@ struct Bar {
 
 impl Bar {
     fn open(output: &str, settings: &str) -> Self {
+        Self::with(output, settings, &[], &["tray=goes"])
+    }
+
+    fn with(output: &str, settings: &str, environment: &[&str], machine: &[&str]) -> Self {
         let (bus, address) = Daemon::start();
-        let environment = format!("DBUS_SESSION_BUS_ADDRESS={address}");
-        let scene = Scene { outputs: &[output], settings, environment: &[&environment], ..Scene::default() };
-        let stage = Scene { machine: &["tray=goes"], ..scene }.open();
+        let address_is = format!("DBUS_SESSION_BUS_ADDRESS={address}");
+        let environment = &[environment, &[&address_is]].concat();
+        let stage = Scene { outputs: &[output], settings, environment, machine, ..Scene::default() }.open();
         Self { stage, address, _bus: bus }
     }
 
@@ -411,6 +418,35 @@ fn icons_that_have_no_room_go_into_the_menu_and_come_back() {
         bar.stage.settle();
     }
     assert_eq!(icons().len(), 2);
+}
+
+/// The sign of a hidden bar comes where there is no room for it beside the icons, so some of them go into the menu first.
+#[test]
+fn icons_make_room_for_the_sign_of_a_bar_that_hides() {
+    let folder = tempfile::tempdir().unwrap();
+    let folder = folder.path();
+    let _server = serve(folder);
+    let lists = "bar.tray-max = 7\nbar.left = [\"tray\", \"indicators\"]\nbar.center = []\nbar.right = []\n";
+    let settings = format!("{DARK}{lists}");
+    let runtime = format!("XDG_RUNTIME_DIR={}", folder.display());
+    let bar = Bar::with("1280x720*2+notch=280x64", &settings, &[&runtime], &["tray=goes", "sound=goes"]);
+    let _apps: Vec<_> = (0..7).map(|name| bar.join(&format!("App {name}"), RED, true)).collect();
+    let hides = format!("{settings}bar.hide = \"always\"");
+    say(&bar.stage, &hides);
+    bar.follow(&hides);
+    let look = || {
+        for view in [1, 0] {
+            bar.stage.overview(view);
+            bar.stage.settle();
+        }
+        bar.stage.bar(1, 64)
+    };
+    let none = look();
+    let _records = record(folder, "call", MICROPHONE, "");
+    bar.stage.desk.until("the sign is there", |_| bar.stage.bar(1, 64) != none);
+    bar.stage.settle();
+    let sign = bar.stage.bar(1, 64);
+    assert!(sign == look(), "it is another one once the bar was there");
 }
 
 #[test]

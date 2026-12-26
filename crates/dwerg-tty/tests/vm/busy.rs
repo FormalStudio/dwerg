@@ -81,6 +81,12 @@ fn a_main_thread_that_does_not_rest_is_an_ordinary_one_for_a_while() {
 
 #[test]
 #[ignore = "runs in the virtual machine, by dev/vm/run"]
+fn a_main_thread_that_waits_for_a_busy_one_does_not_lend_it_its_priority_for_long() {
+    does_not_rest("lock");
+}
+
+#[test]
+#[ignore = "runs in the virtual machine, by dev/vm/run"]
 fn what_it_used_before_does_not_end_it_when_it_gets_its_priority_back() {
     let card = Card::new(1, &[]);
     let seat = Seat::start_with(&card, "", &["DWERG_TTY_TEST=again"], &[]);

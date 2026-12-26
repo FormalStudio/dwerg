@@ -38,6 +38,9 @@ use pipewire::{
 };
 use rustix::mm::{MapFlags, ProtFlags, mmap, munmap};
 
+/// The layout that a driver chooses and does not say, `DRM_FORMAT_MOD_INVALID`.
+pub const UNNAMED: i64 = 0x00ff_ffff_ffff_ffff;
+
 /// A PipeWire of the test's own.
 pub struct PipeWire(Child);
 
@@ -102,27 +105,31 @@ impl Drop for Reader {
 impl Reader {
     /// Reads a node, at most so many pictures a second when it says a number.
     pub fn start(node: u32, rate: Option<u32>) -> Self {
-        Self::with(node, rate, None)
+        Self::with(node, vec![format(rate, None)])
     }
 
     /// The same with buffers in memory of a GPU, and nothing when there are none.
     pub fn of_gpu(node: u32) -> Self {
         // The plain layout, which can be read without a GPU.
-        Self::with(node, None, Some(0))
+        Self::with(node, vec![format(None, Some(0))])
+    }
+
+    /// One on another GPU, which has only the layout without a name in common with the first, or memory that is shared.
+    pub fn of_another_gpu(node: u32) -> Self {
+        Self::with(node, vec![format(None, Some(UNNAMED)), format(None, None)])
     }
 
     /// One that takes nothing that there is.
     pub fn of_nothing(node: u32) -> Self {
-        Self::with(node, None, Some(i64::MAX))
+        Self::with(node, vec![format(None, Some(i64::MAX))])
     }
 
-    fn with(node: u32, rate: Option<u32>, layout: Option<i64>) -> Self {
+    fn with(node: u32, formats: Vec<Vec<u8>>) -> Self {
         let (gives, pictures) = mpsc::channel();
         let (says, said) = channel();
         let agreed = Arc::new(AtomicUsize::new(0));
         let counts = agreed.clone();
-        let thread =
-            std::thread::spawn(move || read(node, [rate, Some(59)].map(|r| format(r, layout)), gives, said, counts));
+        let thread = std::thread::spawn(move || read(node, formats, gives, said, counts));
         Self { pictures, says, agreed, thread: Some(thread) }
     }
 
@@ -170,7 +177,7 @@ impl Reader {
 
 fn read(
     node: u32,
-    [first, again]: [Vec<u8>; 2],
+    formats: Vec<Vec<u8>>,
     gives: mpsc::Sender<Picture>,
     said: pipewire::channel::Receiver<bool>,
     agreed: Arc<AtomicUsize>,
@@ -182,7 +189,7 @@ fn read(
     let stream = StreamRc::new(core.clone(), "reader", about).unwrap();
     let agrees = stream.clone();
     let _said = said.attach(main.loop_(), move |goes_on| match goes_on {
-        true => agrees.update_params(&mut [Pod::from_bytes(&again).unwrap()]).unwrap(),
+        true => agrees.update_params(&mut [Pod::from_bytes(&format(Some(59), None)).unwrap()]).unwrap(),
         false => quits.upgrade().iter().for_each(|main| main.quit()),
     });
     let quits = main.downgrade();
@@ -242,7 +249,7 @@ fn read(
         })
         .register()
         .unwrap();
-    let mut formats = [Pod::from_bytes(&first).unwrap()];
+    let mut formats: Vec<_> = formats.iter().map(|format| Pod::from_bytes(format).unwrap()).collect();
     stream.connect(Direction::Input, None, StreamFlags::empty(), &mut formats).unwrap();
     main.run();
 }
