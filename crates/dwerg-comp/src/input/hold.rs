@@ -340,7 +340,9 @@ impl State {
         let to = Point::new(from.x + by.x, from.y + by.y);
         if self.goes_freely(to) {
             let at = self.pointer();
-            self.push_corner(at, by, Point::new(to.x - at.x, to.y - at.y));
+            let stopped = Point::new(to.x - at.x, to.y - at.y);
+            self.push_corner(at, by, stopped);
+            self.push_bar(at, by, stopped);
         }
     }
 

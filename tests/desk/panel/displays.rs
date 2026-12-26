@@ -10,28 +10,28 @@ use crate::{
     windows::{ms, rgba, shell},
 };
 
-const DARK: &str = "appearance.style = \"dark\"\nappearance.wallpaper = \"#203040\"\n";
+pub const DARK: &str = "appearance.style = \"dark\"\nappearance.wallpaper = \"#203040\"\n";
 const PAPER: [u8; 4] = [0x20, 0x30, 0x40, 0xff];
 const SECOND_IS_PRIMARY: &str = "[[display]]\nmodel = 'Headless 2'\nprimary = true\n";
-const STILL: &str = "Dec 24\u{2002}10:10";
+pub const STILL: &str = "Dec 24\u{2002}10:10";
 /// A clock whose picture is another one every second.
-const SECONDS: &str = "clock.seconds = true\n";
+pub const SECONDS: &str = "clock.seconds = true\n";
 
 /// How often the panels of these two outputs were drawn since the last reset.
-fn drawn(report: &Report) -> [usize; 2] {
+pub fn drawn(report: &Report) -> [usize; 2] {
     [1, 2].map(|on| report.commits.iter().filter(|(role, _, output)| *role == 0 && *output == on).count())
 }
 
-fn say(stage: &Stage, settings: &str) {
+pub fn say(stage: &Stage, settings: &str) {
     stage.desk.control(&Command::Settings { toml: settings.into() });
 }
 
-fn is_empty(bar: &Image) -> bool {
+pub fn is_empty(bar: &Image) -> bool {
     (0..bar.height).all(|y| (0..bar.width).all(|x| bar.at(x, y) == PAPER))
 }
 
 /// Two displays and the settings in both programs, of which the shell has its own from a file.
-fn open(settings: &str, second: &str, clock: &str) -> Stage {
+pub fn open(settings: &str, second: &str, clock: &str) -> Stage {
     let outputs = &["1280x720", second];
     let stage = Scene { outputs, settings, clock, windows: &[], ..Scene::default() }.open();
     say(&stage, settings);
@@ -40,7 +40,7 @@ fn open(settings: &str, second: &str, clock: &str) -> Stage {
 }
 
 /// A maximized window on each display.
-fn maximized(stage: &Stage) -> [Window; 2] {
+pub fn maximized(stage: &Stage) -> [Window; 2] {
     let windows = [("Notes", 320.), ("Mail", 1600.)].map(|(name, x)| {
         stage.desk.control(&Command::Pointer { x, y: 300. });
         let mut app = stage.app.borrow_mut();
@@ -58,7 +58,7 @@ fn maximized(stage: &Stage) -> [Window; 2] {
 }
 
 /// The top and the height of each window at rest.
-fn places(stage: &Stage) -> Vec<[f64; 2]> {
+pub fn places(stage: &Stage) -> Vec<[f64; 2]> {
     stage.desk.report().places.iter().map(|(_, [_, y, _, height])| [*y, *height]).collect()
 }
 

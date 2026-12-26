@@ -25,6 +25,7 @@ use smithay::{
 use crate::{
     access::{self, Access, Kind},
     backend::{Backend, BackendError},
+    bar::Hiding,
     bus::{Bus, Buses, Teller},
     desktop::DesktopState,
     fifo::Fifo,
@@ -146,6 +147,7 @@ pub struct State {
     pub(crate) x11: X11,
     pub(crate) framing: Framing,
     pub(crate) shell: Shell,
+    pub(crate) bar: Hiding,
     pub(crate) shell_process: ShellProcess,
     pub(crate) lock: Lock,
     /// The sleep that has begun and is not over.
@@ -221,6 +223,9 @@ impl State {
         if before.motion.reduced != self.settings.motion.reduced {
             // What is on its way or under a hand is at its place then.
             self.arrange();
+        }
+        if before.bar.edge != self.settings.bar.edge || before.bar.hide != self.settings.bar.hide {
+            self.bar_changed();
         }
         self.follow_bars();
         self.redraw_all();
@@ -349,6 +354,7 @@ impl Compositor {
             x11: X11::new(&dh),
             framing: Framing::default(),
             shell: Shell::new(&dh, &access),
+            bar: Hiding::default(),
             shell_process: ShellProcess::default(),
             lock: Lock::default(),
             sleep: None,
@@ -429,6 +435,7 @@ impl State {
     fn flush(&mut self) {
         self.frames.log.iter_mut().for_each(Log::turn_ends);
         self.look_at_hands();
+        self.follow_hiding();
         self.look_below_pointer();
         self.look_at_questions();
         self.look_at_inhibitors();

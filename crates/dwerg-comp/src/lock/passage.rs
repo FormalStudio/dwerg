@@ -220,10 +220,10 @@ impl State {
                 screens.push(screen);
                 continue;
             }
-            let height = self.desktop.layout().output(output).map_or(0., |output| output.reserved.top);
+            let away = self.bar_away(output);
             let panel = self.desktop.layer(output, Layer::Panel);
             if let Some(panel) = panel.and_then(|panel| self.scene.node_mut(panel)) {
-                panel.transform.y = along(bar, -height, 0.);
+                panel.transform.y = along(bar, away, 0.);
             }
             let stops = STACK.map(|(at, seen)| (at, Motion::at(seen))).into();
             self.show_windows(output, &Value::Shared { progress: stack, stops });

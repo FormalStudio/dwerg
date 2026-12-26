@@ -71,7 +71,9 @@ impl Entrance {
         match (s.role, s.spot) {
             (Role::Popup, _) if s.placement == Placement::Caret => plain(0),
             (Role::Popup, Some(Spot::Under(anchor))) => {
-                Self { scale: 0.96, up: 6., origin: Point::new(share(anchor.x + anchor.width / 2.), 0.), ..plain(150) }
+                // Over a bar at the bottom it comes up out of that.
+                let (up, y) = if anchor.y > rect.y { (-6., 1.) } else { (6., 0.) };
+                Self { scale: 0.96, up, origin: Point::new(share(anchor.x + anchor.width / 2.), y), ..plain(150) }
             }
             // A key opens it as well, and under a still pointer its rows may not move.
             (Role::Popup, Some(Spot::At(_))) => plain(150),
@@ -530,7 +532,11 @@ impl State {
         let all = Rect::new(0., 0., output.width, output.height);
         match s.placement {
             _ if s.role == Role::Banner => {
-                let below = self.desktop.layout().output(s.on).map_or(0., |output| output.reserved.bottom);
+                let below = self
+                    .desktop
+                    .layout()
+                    .output(s.on)
+                    .map_or(0., |output| output.reserved.bottom.max(output.bar.bottom));
                 Some(Spot::Edge { at: self.settings.notifications.position, below })
             }
             _ if s.role == Role::Switcher => self.offered_room().map(|room| Spot::Middle(local(room))),
@@ -545,7 +551,8 @@ impl State {
                 let window = self.desktop.layout().focus().and_then(|id| self.desktop.layout().window(id));
                 let window = || Some(Spot::Middle(window.map_or(all, |window| local(window.rect))));
                 let height = crate::surface::surface_size(&s.surface).unwrap_or_default().height;
-                let beside = |caret| Spot::beside(caret, height, output.size());
+                let bar = self.desktop.layout().output(s.on).map_or(0., |output| output.bar.bottom);
+                let beside = |caret| Spot::beside(caret, height, output.height - bar);
                 caret.filter(|caret| all.contains(Point::new(caret.x, caret.y))).map(beside).or_else(window)
             }
             _ => self.anchor(i).map(Spot::Under),

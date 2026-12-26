@@ -15,7 +15,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use dwerg_settings::{Bar, BarDisplays, BarLockKeys, Either, Settings};
+use dwerg_settings::{Bar, BarDisplays, BarHide, BarLockKeys, Either, Settings};
 use dwerg_ui::{
     bar::{MARGIN, OPEN},
     dots::Dots,
@@ -409,13 +409,13 @@ impl Panel {
         }
     }
 
-    /// Draws a change, unless it rests. Behind the lock it goes on.
+    /// Draws a change, unless it rests. Behind the lock it goes on, but for a bar that hides, which is drawn when it comes.
     fn draw(&mut self, cx: &mut Context<Self>) {
         let belongs = || {
             let primary = self.shown.desktop.read(cx).primary(cx);
             self.bar.displays == BarDisplays::All || primary.is_none_or(|primary| primary == self.display)
         };
-        let rests = !self.is_seen && !belongs();
+        let rests = !self.is_seen && (self.bar.hide != BarHide::Never || !belongs());
         let rested = std::mem::replace(&mut self.rests, rests);
         if rested && rests {
             return;
