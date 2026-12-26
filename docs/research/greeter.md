@@ -1,7 +1,7 @@
 # The greeter (3A): plan
 
 Read for this: greetd at `9cba565` (0.10.3 and 29 commits), logind and `pam_systemd` of systemd's main, the kernel's
-`vt_ioctl.c`, `drm_file.c` and `drm_framebuffer.c` of main and `drm_fb_helper.c` of 6.18. Nothing has been run yet.
+`vt_ioctl.c`, `drm_file.c` and `drm_framebuffer.c` of main and `drm_fb_helper.c` of 6.18. Step 1 has been run, the rest has not.
 
 ## The problem that shapes it
 
@@ -25,7 +25,7 @@ So "the last frame stays" needs a third party that lives through the change. GDM
 | `dwerg --greeter` | `dwerg-greeter` | the compositor without X11, portal, apps, control socket, settings file or plugins. One client: the greeter |
 | `dwerg-shell --greeter` | `dwerg-greeter` | the look of `--lock`, with a choice of user and session |
 | `dwerg-shell --login` | `dwerg-greeter` | the only one that speaks to greetd's socket. Not dumpable, as 2K's PAM processes. One for each try |
-| `dwerg-curtain` (new, small) | a user of its own with `CAP_SYS_TTY_CONFIG` | holds the last picture and a terminal in graphics mode, changes the terminal, keeps what the sessions leave for the greeter |
+| `dwerg-curtain` (new, small) | a user of its own without any capability | holds the last picture and a terminal in graphics mode, changes the terminal, keeps what the sessions leave for the greeter |
 
 **The curtain.** Greeter on terminal 7, session on 8, the curtain on 9 (logind starts a getty on the first 6 only). Who leaves
 sends it a copy of its DRM file with its last frame on the display. The curtain changes to its own terminal, where nothing is drawn. The one
@@ -98,16 +98,36 @@ wish counts, unless mixing three costs nothing.
 
 ## Steps
 
-1. **The curtain alone,** in the VM: two bare compositors after each other under greetd with `vt = "none"`. The CRC of each vkms frame says
-   whether anything but the one picture was scanned out. If this fails, the plan changes before anything else is built. Also:
-   * the first compositor has its card from logind's `TakeDevice`, and its session ends;
-   * what the held file does to the next one's becoming master and to its first atomic commit: planes, a cursor plane and VRR left on;
-   * a login without the curtain, to see what the black moment is;
-   * whether the fd store of a systemd service can hold the file with no program of ours that has a capability. Fewer parts win if the
-     picture stays.
+1. **The curtain alone.** Done, see below.
 2. The greeter with one user: right and wrong password, a password that has expired, the crash of each part.
 3. Records of users, several users, the choice of a session.
 4. The hand-over both ways with 2U's motion.
+
+## What step 1 showed
+
+`dev/vm/curtain/run` has two bare compositors change over under greetd 0.10.3 with `vt = "none"`, each in a session of its own and with
+its card from logind's `TakeDevice`. It reads the CRC of every frame of a vkms display.
+
+| Case | What was on the display |
+| --- | --- |
+| with the curtain, six changes | one picture, 589 frames in a row |
+| the same with a cursor plane left on | one picture with its cursor. The next one replaces the cursor |
+| without the curtain | the kernel's console for 7 to 10 frames at each change, longer with a real shell |
+| without it, with the framebuffer kept by `DRM_IOCTL_MODE_CLOSEFB` | the same: the console is drawn over it |
+
+* The held file is in nobody's way. The next one becomes master when logind makes its session the active one, and sets its mode 5 to 20 ms
+  later.
+* **No capability.** `TTYPath=` with `StandardInput=tty` makes the terminal the curtain's controlling one, which is all the kernel asks for
+  `VT_ACTIVATE` and `KDSETMODE`.
+* **The fd store of an existing service is not enough.** It would keep the picture's file, but what loses the picture first is the console, and
+  against that a process has to keep a terminal in graphics mode and change to it. The curtain can use the store for itself, so that its own
+  crash does not cost the picture.
+* Dwerg's own compositor (case `dwerg`) leaves its last frame there until the greeter's first one.
+* **When it comes it spoils it so far,** in two places that step 4 needs changed. `DrmDevice::new(fd, true)` and `activate(true)` switch every display off
+  as soon as the session is active, and it stays dark until the first frame (1.4 s with a debug build in the VM). The first commit has to
+  take the display over instead, with every plane that is not ours switched off in it. And started in a session that is not active yet,
+  `open` fails with "Failed to disable connectors", so it has to wait for the seat before it opens a card.
+* vkms has no VRR, and nothing here says what a real driver does.
 
 **Tests** (`dev/vm/session` beside GDM's): login with a right and a wrong password; a second user, whose session gets nothing of the first
 one's; each part killed before, during and after the password, each ending at a prompt; greetd killed 5 times, ending at GDM; a hanging
