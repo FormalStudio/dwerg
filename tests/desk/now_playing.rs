@@ -162,9 +162,14 @@ fn draw_cover(file: &Path) {
     picture.save(file).unwrap();
 }
 
-fn rows(report: &Report) -> Vec<&Surface> {
+/// The surfaces of the item: the cover with the title, and the bars.
+fn items(report: &Report) -> Vec<&Surface> {
     let items = report.surfaces.iter().filter(|surface| surface.role == u32::from(Role::BarItem));
-    items.filter(|surface| surface.name == "now-playing").collect()
+    items.filter(|surface| surface.name.starts_with("now-playing")).collect()
+}
+
+fn rows(report: &Report) -> Vec<&Surface> {
+    items(report).into_iter().filter(|surface| surface.name == "now-playing").collect()
 }
 
 fn panel(report: &Report) -> Option<&Surface> {
@@ -863,6 +868,8 @@ fn the_item_comes_whenever_the_player_is_heard_of() {
     unsafe { std::env::set_var("DBUS_SESSION_BUS_ADDRESS", &bus.address) };
     for _ in 0..8 {
         let costs::Real { desk, .. } = costs::start(&[]);
-        desk.until("the item is drawn", |report| rows(report).first().is_some_and(|row| row.picture.is_some()));
+        // Every surface begins with a pixel.
+        let is_there = |item: &&&Surface| item.picture.is_some_and(|(width, _)| width > 1);
+        desk.until("the item is drawn", |report| items(report).iter().filter(is_there).count() == 2);
     }
 }
