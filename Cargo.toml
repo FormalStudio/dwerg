@@ -47,6 +47,7 @@ anyhow = "1"
 async-channel = "2"
 async-io = "2"
 bitflags = "2"
+blocking = "1"
 calloop-wayland-source = "0.4"
 chrono = { version = "0.4", default-features = false, features = ["clock", "unstable-locales"] }
 clap = { version = "4", features = ["derive"] }
@@ -63,6 +64,7 @@ libc = "0.2"
 libdisplay-info = "0.4"
 material-colors = "0.5"
 pam-sys2 = "1"
+pipewire = "0.10.1"
 png = "0.18"
 rustix = { version = "1", features = ["event", "fs", "mm", "net", "param", "process", "stdio", "thread", "time"] }
 serde = { version = "1", features = ["derive"] }
@@ -139,8 +141,8 @@ dwerg-shell = [
   "pam-sys2", "rustix", "tracing", "tracing-subscriber", "uuid", "wayland-client", "wayland-protocols", "zeroize",
 ]
 dwerg-services = [
-  "async-channel", "async-io", "chrono", "futures-lite", "image", "rustix", "zbus", "tracing", "thiserror", "serde",
-  "ureq", "url",
+  "async-channel", "async-io", "blocking", "chrono", "futures-lite", "image", "pipewire", "rustix", "zbus", "tracing",
+  "thiserror", "serde", "serde_json", "ureq", "url",
   "fs-audio", "fs-bluez", "fs-dbus", "fs-kopuz", "fs-media", "fs-menu", "fs-mpris", "fs-network", "fs-notifd",
   "fs-system", "fs-tray", "fs-upower",
 ]

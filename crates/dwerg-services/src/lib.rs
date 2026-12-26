@@ -13,6 +13,7 @@ pub mod brightness;
 pub mod bus;
 pub mod calendar;
 pub mod clock;
+mod keyring;
 pub mod media;
 pub mod notices;
 pub mod text;

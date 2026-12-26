@@ -1636,14 +1636,17 @@ version = "0.1.0"
 dependencies = [
  "async-channel",
  "async-io",
+ "blocking",
  "chrono",
  "fs-audio",
  "fs-kopuz",
  "fs-notifd",
  "futures-lite",
  "image",
+ "pipewire",
  "rustix 1.1.7",
  "serde",
+ "serde_json",
  "tempfile",
  "thiserror 2.0.24",
  "tracing",
@@ -1708,6 +1711,7 @@ dependencies = [
  "wayland-client",
  "wayland-protocols",
  "wayland-server",
+ "wayland-sys",
  "zeroize",
 ]
 

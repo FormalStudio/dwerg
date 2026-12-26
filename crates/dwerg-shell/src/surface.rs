@@ -6,7 +6,16 @@
 //!
 //! The model of the desktop comes from [`desktop`].
 
-use std::{cell::RefCell, collections::HashMap, fmt, future::poll_fn, rc::Rc, task::Poll};
+use std::{
+    cell::RefCell,
+    collections::HashMap,
+    fmt,
+    future::poll_fn,
+    os::fd::OwnedFd,
+    rc::Rc,
+    sync::Arc,
+    task::{Context, Poll},
+};
 
 use anyhow::{Context as _, anyhow};
 use dwerg_protocol::client::{
@@ -24,11 +33,12 @@ use dwerg_ui::gpui::{
 use nd_gpui::gpui_linux::{SurfaceRoleContext, SurfaceRoleEvents, SurfaceRoleObject, surface_role};
 use wayland_client::{
     Connection, Dispatch, EventQueue, Proxy, QueueHandle, WEnum,
-    backend::ObjectId,
+    backend::{Backend, ObjectData, ObjectId, protocol::Message},
     delegate_noop,
     globals::{GlobalListContents, registry_queue_init},
     protocol::{
         wl_callback::{self, WlCallback},
+        wl_display,
         wl_registry::WlRegistry,
         wl_seat::WlSeat,
         wl_surface::WlSurface,
@@ -293,10 +303,11 @@ pub fn open_surface<V: Render>(
     // GPUI sets a viewport of this size when it learns the scale, which is before the first configure, and a viewport
     // of 0 is an error.
     let asked = WindowOptions { display_id: display, ..window(kind, first) };
-    // The next opening shows what a closed surface has, so GPUI may not stop drawing it.
-    let closes = !matches!(role, Role::Panel | Role::BarItem | Role::Lock);
+    // The next opening shows what a closed surface has, and the first frame after a lock the bar as it was behind it, so
+    // GPUI may not stop drawing them.
+    let is_seen_again = role != Role::Lock;
     let window = cx.open_window(asked, |window, cx| {
-        window.set_prewarmed(closes);
+        window.set_prewarmed(is_seen_again);
         build(window, cx)
     })?;
     link.listen(cx);
@@ -412,7 +423,7 @@ struct Wayland {
     connection: Connection,
     queue: QueueHandle<Heard>,
     /// Until the first window is there and something can read it.
-    unread: Option<EventQueue<Heard>>,
+    unread: Option<(Connection, EventQueue<Heard>)>,
 }
 
 impl Wayland {
@@ -483,25 +494,27 @@ impl Link {
     /// Reads the events in a task of its own, once.
     fn listen(&self, cx: &mut App) {
         let mut shared = self.0.borrow_mut();
-        let Some(queue) = shared.wayland.as_mut().and_then(|wayland| wayland.unread.take()) else { return };
+        let Some((connection, queue)) = shared.wayland.as_mut().and_then(|wayland| wayland.unread.take()) else {
+            return;
+        };
         let link = self.clone();
         cx.spawn(async move |cx| {
-            if let Err(error) = link.read(queue, cx).await {
+            if let Err(error) = link.read(connection, queue, cx).await {
                 tracing::error!("the connection to the compositor ended: {error}");
             }
         })
         .detach();
     }
 
-    async fn read(&self, mut queue: EventQueue<Heard>, cx: &mut AsyncApp) -> anyhow::Result<()> {
+    async fn read(
+        &self,
+        connection: Connection,
+        mut queue: EventQueue<Heard>,
+        cx: &mut AsyncApp,
+    ) -> anyhow::Result<()> {
         let mut heard = Heard::default();
         loop {
-            poll_fn(|context| match queue.poll_dispatch_pending(context, &mut heard) {
-                Poll::Ready(Err(error)) => Poll::Ready(Err(anyhow!(error))),
-                _ if !heard.0.is_empty() => Poll::Ready(Ok(())),
-                _ => Poll::Pending,
-            })
-            .await?;
+            poll_fn(|context| hear(&connection, &mut queue, context, &mut heard)).await?;
             for event in heard.0.drain(..) {
                 cx.update(|cx| self.deliver(event, cx));
             }
@@ -582,7 +595,51 @@ fn connect(connection: &Connection) -> anyhow::Result<Wayland> {
     let activation = globals.bind(&queue, 1..=1, ()).ok();
     // The second version tells of the hands alone, also while a film plays.
     let idle = globals.bind(&queue, 2..=2, ()).ok().zip(globals.bind(&queue, 1..=1, ()).ok());
-    Ok(Wayland { shell, activation, idle, connection: connection.clone(), queue, unread: Some(unread) })
+    wake_gpui(connection)?;
+    Ok(Wayland {
+        shell,
+        activation,
+        idle,
+        connection: connection.clone(),
+        queue,
+        unread: Some((connection.clone(), unread)),
+    })
+}
+
+/// Takes what is in the queue, and waits when that is nothing.
+fn hear(
+    connection: &Connection,
+    queue: &mut EventQueue<Heard>,
+    context: &mut Context<'_>,
+    heard: &mut Heard,
+) -> Poll<anyhow::Result<()>> {
+    if connection.backend().dispatch_inner_queue()? > 0 {
+        wake_gpui(connection)?;
+    }
+    match queue.poll_dispatch_pending(context, heard) {
+        Poll::Ready(Err(error)) => Poll::Ready(Err(anyhow!(error))),
+        _ if !heard.0.is_empty() => Poll::Ready(Ok(())),
+        _ => Poll::Pending,
+    }
+}
+
+/// Has the compositor answer, which GPUI wakes for. What Mesa read from the socket while it made a swapchain is sorted into
+/// every queue of the connection by whoever looks at one first. When that is not GPUI, it does not know of its events and
+/// sleeps until the next one, and no window is drawn before that.
+fn wake_gpui(connection: &Connection) -> anyhow::Result<()> {
+    connection.send_request(&connection.display(), wl_display::Request::Sync {}, Some(Arc::new(Answer)))?;
+    Ok(connection.flush()?)
+}
+
+/// An answer that nobody reads.
+struct Answer;
+
+impl ObjectData for Answer {
+    fn event(self: Arc<Self>, _: &Backend, _: Message<ObjectId, OwnedFd>) -> Option<Arc<dyn ObjectData>> {
+        None
+    }
+
+    fn destroyed(&self, _: ObjectId) {}
 }
 
 /// Does what every surface needs, and returns what only its owner can answer.
@@ -792,14 +849,21 @@ delegate_noop!(Heard: ignore WlSeat);
 
 #[cfg(test)]
 mod tests {
-    use std::{os::unix::net::UnixStream, sync::Arc, thread, time::Duration};
+    use std::{
+        os::unix::net::UnixStream,
+        task::Waker,
+        thread,
+        time::{Duration, Instant},
+    };
 
     use dwerg_protocol::server::dwerg_shell_v1::{self, DwergShellV1 as Shell};
+    use wayland_client::protocol::wl_callback::{self, WlCallback};
     use wayland_protocols::xdg::activation::v1::server::{
         xdg_activation_token_v1::{self, XdgActivationTokenV1 as Token},
         xdg_activation_v1::{self, XdgActivationV1 as Activation},
     };
     use wayland_server::{self as server, DataInit, Display, DisplayHandle, GlobalDispatch, New, Resource};
+    use wayland_sys::{client::*, ffi_dispatch};
 
     use super::*;
 
@@ -892,7 +956,7 @@ mod tests {
     #[test]
     fn a_token_for_an_app_and_none_where_there_are_none() {
         let mut wayland = connect(&serve(true)).unwrap();
-        let mut queue = wayland.unread.take().unwrap();
+        let (_, mut queue) = wayland.unread.take().unwrap();
         let mut heard = Heard::default();
         let asked = ["org.example.Notes", "org.example.Files"].map(|app| (wayland.ask_token(app).unwrap(), app));
         queue.roundtrip(&mut heard).unwrap();
@@ -903,5 +967,61 @@ mod tests {
         assert_eq!(answers.collect::<Vec<_>>(), asked.map(|(id, app)| (id, format!("for {app}"))));
 
         assert!(connect(&serve(false)).unwrap().ask_token("org.example.Notes").is_none());
+    }
+
+    /// GPUI's queue, with what has been answered in it.
+    #[derive(Default)]
+    struct Frames(usize);
+
+    impl Dispatch<WlCallback, ()> for Frames {
+        fn event(
+            frames: &mut Self,
+            _: &WlCallback,
+            _: wl_callback::Event,
+            (): &(),
+            _: &Connection,
+            _: &QueueHandle<Self>,
+        ) {
+            frames.0 += 1;
+        }
+    }
+
+    /// Reads the socket and leaves the events where they are, as a call of Mesa does that waits for its own.
+    fn read_as_mesa(connection: &Connection) {
+        let display = connection.backend().display_ptr();
+        thread::sleep(Duration::from_millis(50));
+        unsafe {
+            assert_eq!(ffi_dispatch!(wayland_client_handle(), wl_display_prepare_read, display), 0);
+            assert_eq!(ffi_dispatch!(wayland_client_handle(), wl_display_read_events, display), 0);
+        }
+    }
+
+    #[test]
+    fn gpui_wakes_for_a_frame_that_something_else_has_read() {
+        let connection = serve(true);
+        let mut wayland = connect(&connection).unwrap();
+        let (_, mut queue) = wayland.unread.take().unwrap();
+        connection.roundtrip().unwrap();
+        let mut gpui = connection.new_event_queue::<Frames>();
+        connection.display().sync(&gpui.handle(), ());
+        connection.flush().unwrap();
+        read_as_mesa(&connection);
+        let mut context = Context::from_waker(Waker::noop());
+        assert!(hear(&connection, &mut queue, &mut context, &mut Heard::default()).is_pending());
+
+        // The loop of GPUI: it sleeps when nothing is left to sort, and looks at its queue when the socket has something.
+        let begin = Instant::now();
+        while gpui.prepare_read().is_some_and(|guard| guard.read().unwrap_or_default() == 0) {
+            assert!(begin.elapsed() < Duration::from_secs(5), "GPUI sleeps on");
+            thread::sleep(Duration::from_millis(1));
+        }
+        let mut frames = Frames::default();
+        gpui.dispatch_pending(&mut frames).unwrap();
+        assert_eq!(frames.0, 1);
+
+        // Nothing goes back and forth after that.
+        assert!(hear(&connection, &mut queue, &mut context, &mut Heard::default()).is_pending());
+        thread::sleep(Duration::from_millis(50));
+        assert_eq!(gpui.prepare_read().unwrap().read().unwrap_or_default(), 0);
     }
 }

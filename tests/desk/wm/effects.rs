@@ -8,7 +8,7 @@ use wayland_protocols_wlr::foreign_toplevel::v1::client::zwlr_foreign_toplevel_m
 use crate::windows::{
     BLUE, RED, app, click,
     client::{App, Window},
-    ms, rgba, shell, window_at,
+    ms, plain, rgba, shell, window_at,
 };
 
 /// Opens a window as an app does, in the middle of the display.
@@ -34,6 +34,7 @@ fn blue(image: &Image) -> Option<[f64; 4]> {
 #[test]
 fn a_window_grows_from_its_lower_edge_and_shrinks_as_it_goes() {
     let desk = Desk::start(&["1280x800"]);
+    plain(&desk);
     let mut app = app(&desk);
     let window = open(&mut app, (400, 200), BLUE, None);
     let rest = [440., 300., 400., 200.];
@@ -89,6 +90,7 @@ fn a_window_that_goes_stays_under_the_one_in_front_of_it() {
 #[test]
 fn a_dialog_unfolds_from_its_middle() {
     let desk = Desk::start(&["1280x800"]);
+    plain(&desk);
     let mut app = app(&desk);
     let parent = window_at(&desk, &mut app, "app", (240., 100.), (800, 600), RED);
     let dialog = open(&mut app, (400, 200), BLUE, Some(&parent));
@@ -104,6 +106,7 @@ fn a_dialog_unfolds_from_its_middle() {
 #[test]
 fn a_minimized_window_goes_to_the_corner_and_comes_back_from_there() {
     let desk = Desk::start(&["1280x800"]);
+    plain(&desk);
     let mut app = app(&desk);
     let window = open(&mut app, (400, 200), BLUE, None);
     desk.advance(ms(200));

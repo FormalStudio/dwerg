@@ -1,4 +1,17 @@
-# WP 2H. The limits come from docs/design/now-playing/spec.md: nothing where nobody sees it.
+# WP 2H. The limits come from docs/design/now-playing/spec.md: a step every 33 ms, and nothing where the bars are still
+# or nobody sees them.
+
+[spectrum-commits]
+limit = 30
+unit = "of the bars a second, while something plays"
+
+[commits-beside-spectrum]
+limit = 0
+unit = "of any other surface in 5 s in which something plays and only the bars move"
+
+[paused-wakeups]
+limit = 0
+unit = "of any thread of the shell in 20 s with a track that is paused"
 
 [locked-wakeups]
 limit = 0

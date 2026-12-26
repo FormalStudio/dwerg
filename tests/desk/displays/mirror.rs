@@ -54,7 +54,7 @@ fn a_display_mirrors_the_primary_one_and_its_windows_go_there_and_back() {
 #[test]
 fn a_mirror_of_another_size_is_black_beside_the_picture() {
     let (desk, _shell) = stage();
-    say(&desk, &format!("appearance.wallpaper = \"#203040\"\n{MIRROR}"));
+    say(&desk, &format!("windows.round-corners = false\nappearance.wallpaper = \"#203040\"\n{MIRROR}"));
     let mut app = app(&desk);
     window_at(&desk, &mut app, "app", (1080., 700.), (300, 200), BLUE);
     desk.control(&Command::Pointer { x: 100., y: 100. });

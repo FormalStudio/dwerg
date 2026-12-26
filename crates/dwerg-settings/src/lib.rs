@@ -63,7 +63,7 @@ pub use record::{
 pub use search::search;
 pub use sections::{
     Accent, Antialiasing, App, AppNotices, Appearance, Bar, Click, Clock, Dock, Fit, Follow, Fonts, Hinting, Hours,
-    Motion, Overview, PICTURES, Picture, Privacy, Scheme, ScreenEdges, Tiling, TilingLayout,
+    Motion, NowPlaying, Overview, PICTURES, Picture, Privacy, Scheme, ScreenEdges, Tiling, TilingLayout,
 };
 pub use startups::{Startup, Startups};
 pub use system::{
@@ -130,6 +130,8 @@ record::table! {
         pub fonts: Fonts,
         /// The top bar.
         pub bar: Bar,
+        /// The song in the bar.
+        pub now_playing: NowPlaying,
         /// The clock in the bar.
         pub clock: Clock,
         /// The dash and the dock.

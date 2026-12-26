@@ -39,8 +39,17 @@ struct Tiles {
 
 impl Tiles {
     fn new(outputs: &[&str], layout: &str, count: usize) -> Self {
+        Self::with(outputs, &format!("tiling.layout = \"{layout}\""), count)
+    }
+
+    /// Nothing is seen but what the apps drew.
+    fn plain(outputs: &[&str], layout: &str, count: usize) -> Self {
+        Self::with(outputs, &format!("tiling.layout = \"{layout}\"\nwindows.round-corners = false"), count)
+    }
+
+    fn with(outputs: &[&str], toml: &str, count: usize) -> Self {
         let desk = Desk::start(outputs);
-        desk.control(&Command::Settings { toml: format!("tiling.layout = \"{layout}\"") });
+        desk.control(&Command::Settings { toml: toml.into() });
         let mut shell = shell(&desk);
         let model = shell.shell.as_ref().unwrap().get_desktop(&shell.handle, ());
         shell.sync();
@@ -133,7 +142,7 @@ fn across(frame: &Frame, number: u32) -> Option<(f64, f64)> {
 
 #[test]
 fn a_strip_moves_as_one_and_stays_on_its_output() {
-    let mut tiles = Tiles::new(&["640x400@60", "640x400@60"], "scrolling", 8);
+    let mut tiles = Tiles::plain(&["640x400@60", "640x400@60"], "scrolling", 8);
     let other = tiles.desk.capture(2);
     let picture = tiles.desk.capture(1);
     assert_eq!([(100, 200), (400, 200)].map(|(x, y)| picture.at(x, y)), [6, 7].map(|at| rgba(COLORS[at % 3])));

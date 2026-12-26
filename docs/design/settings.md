@@ -175,6 +175,8 @@ are shown on both rows, and the second stays unbound. An action can be for free 
 | `bar.tray-max` | 0 to 20 before the menu | 5 | a | O | |
 | `bar.battery-percentage` | switch | false | s | S | |
 | `bar.lock-keys` | switch | true **new** | s | X I | |
+| `now-playing.show-title` | switch: the song's title beside its cover | true | s | X | |
+| `now-playing.wrap-notch` | switch: the song lies around the notch. Off, it looks the same on every display | true | s | X | |
 | `quick-settings.tiles` | ordered list of tiles; what is not in it is hidden | GNOME's | s, with an edit button in the popup | I | read |
 | `clock.format` | `"24h"`, `"12h"` | the region's | s | S | |
 | `clock.date`, `clock.weekday`, `clock.seconds` | switch | true, false, false | s | S | |
@@ -259,7 +261,7 @@ screen sharing are shown while they are in use, whatever the lists say. Around a
 | `apps."<id>".overlay-plane` | `"auto"`, `"off"` | `"auto"` | a, and in the game panel | O | never |
 | `apps."<id>".x11-scale` | `"auto"`: the same size on every screen, and one to one when fullscreen, `"same-size"`: also when fullscreen, `"own-pixels"`: always one to one, for an app that does not follow the size of text | `"auto"` | a, for X11 apps | O | |
 | `apps."<id>".x11-global-keys` | switch: hears key combinations while another app has the focus | false | s, for X11 apps, and offered once when an app known to use them runs | O | never |
-| `[[windows.rule]]` | app and title, with `*` for any text; workspace, output, width, height, state, floating or a tile, on top, on every workspace; no shadow (2N), private (3N) | none | s, "always open here" in the window menu | X O | |
+| `[[windows.rule]]` | app and title, with `*` for any text; workspace, output, width, height, state, floating or a tile, on top, on every workspace; private (3N) | none | s, "always open here" in the window menu | X O | |
 
 * `windows.buttons` applies to title bars Dwerg draws and, through the settings portal and XSETTINGS, to GTK's. An app that draws its own bar and asks nobody keeps its
   buttons; Settings says so once.
@@ -567,6 +569,7 @@ As proposed, package by package. They are in `ARCHITECTURE.md`, `ROADMAP.md` and
 | 2S | `tiling.layout` and its values per display and workspace, `tiling.widths`, `tiling.column-width`, `tiling.follow`, `gestures.three-horizontal = "sideways"` |
 | 2T | Of `[[display]]`: `scale`, `mode` (`"2560x1440"`), `rate` in hertz, `vrr`, `primary` (the first one that is there counts), `use`, `place` (`[1920, 0]`) closing up when one is missing. `write_display` gives back what the file said before, and writing that is the way back from a mode in which nothing can be seen, for the question of 3G. The record, its matching by monitor and `connector` come from 2S, `transform` from 2C with output management |
 | 2E | `overview.at-login`; `session.autostart` as a view of the standard folder |
+| 2H | `now-playing.*` |
 | 2F | Banner place and time; `notifications.wake-screen`; Log Out always shown; `quick-settings.tiles` |
 | 2G | The record per setting, GNOME's names for import and search |
 | 2Q | `drag.spring-delay`, `drag.raise-delay` |

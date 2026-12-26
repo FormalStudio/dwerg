@@ -55,7 +55,7 @@ const THREE: [[f64; 4]; 3] = [[0., 0., 640., 800.], [640., 0., 640., 400.], [640
 
 #[test]
 fn a_tile_comes_loose_and_its_room_stays_open_until_it_lands_beside_another() {
-    let mut tiles = Tiles::new(&["1280x800@60"], "dwindle", 3);
+    let mut tiles = Tiles::plain(&["1280x800@60"], "dwindle", 3);
     redden(&mut tiles);
     assert_eq!(places(&tiles), THREE);
     carry(&mut tiles, 3, (900., 410.), (853., 400.));
@@ -87,7 +87,7 @@ fn in_the_middle_of_a_tile_the_two_change_places() {
 
 #[test]
 fn over_its_own_room_and_with_escape_everything_is_as_it_was() {
-    let mut tiles = Tiles::new(&["1280x800@60"], "dwindle", 3);
+    let mut tiles = Tiles::plain(&["1280x800@60"], "dwindle", 3);
     carry(&mut tiles, 3, (900., 410.), (1000., 600.));
     lets_go(&mut tiles);
     assert_eq!(places(&tiles), THREE);
@@ -109,7 +109,7 @@ fn over_its_own_room_and_with_escape_everything_is_as_it_was() {
 
 #[test]
 fn ctrl_has_a_tile_float_and_a_floating_window_become_a_tile() {
-    let mut tiles = Tiles::new(&["1280x800@60"], "dwindle", 3);
+    let mut tiles = Tiles::plain(&["1280x800@60"], "dwindle", 3);
     redden(&mut tiles);
     carry(&mut tiles, 3, (900., 410.), (100., 400.));
     let bare = pixel(&tiles, 300, 780);
@@ -248,7 +248,7 @@ fn a_strip_stays_under_a_window_that_goes_beside_it() {
 
 #[test]
 fn there_is_no_mark_while_the_strip_goes_on_and_it_stays_with_a_hand_that_trembles_at_the_end() {
-    let mut tiles = Tiles::new(&["1280x800@60"], "scrolling", 6);
+    let mut tiles = Tiles::plain(&["1280x800@60"], "scrolling", 6);
     redden(&mut tiles);
     carry(&mut tiles, 6, (900., 10.), (24., 400.));
     // The room it left is out of the picture after a second.

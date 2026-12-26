@@ -9,14 +9,17 @@ publish.workspace = true
 [dependencies]
 async-channel.workspace = true
 async-io.workspace = true
+blocking.workspace = true
 chrono.workspace = true
 fs-audio.workspace = true
 fs-kopuz.workspace = true
 fs-notifd.workspace = true
 futures-lite.workspace = true
 image.workspace = true
+pipewire.workspace = true
 rustix.workspace = true
 serde.workspace = true
+serde_json.workspace = true
 thiserror.workspace = true
 tracing.workspace = true
 ureq.workspace = true

@@ -29,6 +29,7 @@ use crate::{
     desktop::DesktopState,
     fifo::Fifo,
     frame::{Frames, Log},
+    frames::Framing,
     idle::Idle,
     input::Input,
     layers::Layers,
@@ -143,6 +144,7 @@ pub struct State {
     pub(crate) outputs: Outputs,
     pub(crate) xdg: Xdg,
     pub(crate) x11: X11,
+    pub(crate) framing: Framing,
     pub(crate) shell: Shell,
     pub(crate) shell_process: ShellProcess,
     pub(crate) lock: Lock,
@@ -215,6 +217,7 @@ impl State {
         if before.display != self.settings.display {
             self.settings_said_displays(&before.display);
         }
+        self.frames_changed();
         if before.motion.reduced != self.settings.motion.reduced {
             // What is on its way or under a hand is at its place then.
             self.arrange();
@@ -343,6 +346,7 @@ impl Compositor {
             outputs: Outputs::new(&dh),
             xdg: Xdg::new(&dh),
             x11: X11::new(&dh),
+            framing: Framing::default(),
             shell: Shell::new(&dh, &access),
             shell_process: ShellProcess::default(),
             lock: Lock::default(),
