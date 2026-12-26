@@ -72,7 +72,7 @@ A session begins by one way only, greetd's `start_session` after PAM's yes. No e
 
 **A limit of greetd:** it holds one lock while it waits for a PAM module (`get_question`), so a module that hangs also blocks
 `cancel_session` and the end of the greeter. No fingerprint in this service for that reason, and a VM test with a module that hangs decides
-whether greetd needs a fix, which would go upstream.
+whether greetd needs a fix, which would first be a patch in our packaging.
 
 ## What I need
 
