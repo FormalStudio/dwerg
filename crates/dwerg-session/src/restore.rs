@@ -3,7 +3,11 @@
 
 use std::{collections::BTreeSet, io::ErrorKind, path::Path, time::Duration};
 
-use zbus::{Connection, fdo::DBusProxy, zvariant::OwnedObjectPath};
+use zbus::{
+    Connection,
+    fdo::{DBusProxy, RequestNameFlags},
+    zvariant::OwnedObjectPath,
+};
 
 use crate::{
     Failure, autostart,
@@ -17,6 +21,18 @@ pub const CHANGES: &str = "environment.json";
 /// The services that ran before it, in the same place.
 const SERVICES: &str = "services.json";
 const RUNNING: [&str; 2] = ["active", "activating"];
+
+/// GNOME's service for this name ends at once without GNOME's shell, and dbus-broker can wait for it for as long as the bus is
+/// there, with everybody who asks in the next session. So nobody may start it in this one.
+const SCREEN_SAVER: &str = "org.gnome.ScreenSaver";
+
+/// Has the name for as long as the connection is there. The compositor takes it over and answers, and the bus gives it back in
+/// the moment in which that ends. Whoever asks then is told that there is nothing.
+pub async fn keep_screen_saver(bus: &Connection) {
+    if let Err(error) = bus.request_name_with_flags(SCREEN_SAVER, RequestNameFlags::AllowReplacement.into()).await {
+        tracing::warn!("{SCREEN_SAVER} can be started in this session: {error}");
+    }
+}
 
 /// The step after the compositor's start. It leaves its X11 display in a file, and nothing when it has none.
 pub fn set_x11_display() -> Result<(), Failure> {
@@ -45,6 +61,8 @@ pub fn restore() -> Result<(), Failure> {
     let folder = folder()?;
     async_io::block_on(async {
         let bus = Connection::session().await?;
+        // The program of the login may have been killed.
+        keep_screen_saver(&bus).await;
         let manager = ManagerProxy::new(&bus).await?;
         // The services come after the environment, which those that start again get.
         let environment = environment(&manager, &folder).await;
@@ -167,7 +185,51 @@ async fn fate_of(
 
 #[cfg(test)]
 mod tests {
+    use std::io::{BufRead, BufReader};
+
+    use zbus::export::ordered_stream::OrderedStreamExt;
+
     use super::*;
+
+    /// As the compositor takes it, and ends in whatever way.
+    #[test]
+    fn the_screen_savers_name_is_never_free_between_the_login_and_its_end() {
+        let dir = tempfile::tempdir().unwrap();
+        let address = format!("unix:path={}", dir.path().join("bus").display());
+        let mut daemon = std::process::Command::new("dbus-daemon");
+        daemon.args(["--session", "--nofork", "--print-address", "--address", &address]);
+        let mut daemon = daemon.stdout(std::process::Stdio::piped()).spawn().unwrap();
+        // It listens once it has said where.
+        BufReader::new(daemon.stdout.take().unwrap()).read_line(&mut String::new()).unwrap();
+        async_io::block_on(async {
+            let connect = || async { zbus::connection::Builder::address(&*address).unwrap().build().await.unwrap() };
+            let (login, compositor, end, other) = (connect().await, connect().await, connect().await, connect().await);
+            let names = DBusProxy::new(&other).await.unwrap();
+            let mut changes = names.receive_name_owner_changed_with_args(&[(0, SCREEN_SAVER)]).await.unwrap();
+            keep_screen_saver(&login).await;
+            let takes = RequestNameFlags::ReplaceExisting | RequestNameFlags::DoNotQueue;
+            compositor.request_name_with_flags(SCREEN_SAVER, takes).await.unwrap();
+            keep_screen_saver(&end).await;
+            let owners = [&login, &compositor, &login, &end].map(|bus| bus.unique_name().unwrap().to_string());
+            compositor.close().await.unwrap();
+            // Whoever asks between the two is told so at once.
+            let asked =
+                other.call_method(Some(SCREEN_SAVER), "/org/gnome/ScreenSaver", Some(SCREEN_SAVER), "GetActive", &());
+            assert!(matches!(asked.await, Err(zbus::Error::MethodError(..))));
+            login.close().await.unwrap();
+            let mut before = String::new();
+            for owner in owners {
+                let change = changes.next().await.unwrap();
+                let change = change.args().unwrap();
+                let name = |owner: &Option<zbus::names::UniqueName<'_>>| owner.as_ref().map(ToString::to_string);
+                assert_eq!(name(change.old_owner()).unwrap_or_default(), before);
+                assert_eq!(name(change.new_owner()).as_deref(), Some(&*owner));
+                before = owner;
+            }
+        });
+        daemon.kill().unwrap();
+        daemon.wait().unwrap();
+    }
 
     #[test]
     fn only_what_starts_by_itself_when_somebody_asks_is_stopped() {
