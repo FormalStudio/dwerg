@@ -11,7 +11,7 @@ use crate::{
     control::{Now, open, said},
     pages::{homes, page, place},
     prefs,
-    row::{Said, dot, row, set},
+    row::{Said, dot, row, set, trouble},
     words,
 };
 
@@ -122,6 +122,8 @@ pub struct View {
     wanted: Option<String>,
     /// The setting that is marked, and how often one was.
     marked: (Option<String>, u64),
+    /// The setting that was asked for, which its page has until another one is shown.
+    asked: Option<String>,
 }
 
 impl View {
@@ -132,6 +134,9 @@ impl View {
         cx.observe(&searched, |_, _, cx| cx.notify()).detach();
         let families = cx.new(|cx| TextFieldState::new(window, cx).placeholder("Search Fonts"));
         cx.observe(&families, |_, _, cx| cx.notify()).detach();
+        // Whether the file can be written changes without a word of it in the file.
+        let looks = model.clone();
+        window.on_activate(move |_, cx| looks.update(cx, Model::look));
         Self {
             model,
             shown: Shown::Page(place(first).id),
@@ -146,6 +151,7 @@ impl View {
             families,
             wanted: None,
             marked: (None, 0),
+            asked: None,
         }
     }
 
@@ -176,7 +182,15 @@ impl View {
         let Some((record, shown)) = found else {
             return tracing::warn!("there is no page and no setting {wanted}");
         };
+        if record.about.level == Level::File {
+            return open(self.model.read(cx).file());
+        }
         self.show(shown, window, cx);
+        // What can be set for each app has its place on the page of an app.
+        if record.key.contains('*') && self.shown.above().is_none() {
+            return;
+        }
+        self.asked = Some(wanted.to_owned());
         if record.about.level == Level::Advanced {
             self.open.insert(self.shown.clone());
         }
@@ -200,6 +214,8 @@ impl View {
         self.part = Part::Page;
         self.left.clear();
         self.font = None;
+        self.asked = None;
+        self.marked.0 = None;
         self.clear(window, cx);
     }
 
@@ -329,7 +345,9 @@ impl View {
                     groups.push(self.apps(cx));
                 }
                 for (title, records) in page(id).map(homes).unwrap_or_default() {
-                    let here = records.into_iter().filter(|record| words::is_shown(record, self.model.read(cx)));
+                    let is_asked = |record: &Record| self.asked.as_ref() == Some(&record.key);
+                    let is_here = |record: &&Record| is_asked(record) || words::is_shown(record, self.model.read(cx));
+                    let here = records.into_iter().filter(is_here);
                     let (pictures, here): (Vec<_>, Vec<_>) = here.partition(|record| record.key == appearance::STYLE);
                     let rows: Vec<_> =
                         here.into_iter().map(|record| self.row(record, &record.key, is_narrow, cx)).collect();
@@ -337,7 +355,17 @@ impl View {
                     for record in pictures {
                         let pictures =
                             self.with(record, cx, |now, set| appearance::styles(now, is_narrow, set, &self.model, cx));
-                        group = group.beside(dot(record, self.model.read(cx), cx)).above(pictures);
+                        let trouble = trouble(&record.key, &self.model, cx);
+                        let mark = (self.marked() == Some(&*record.key)).then(|| prefs::mark(cx).inset(px(-8.)));
+                        let pictures = v_flex()
+                            .id(format!("{}-row", record.key))
+                            .relative()
+                            .w_full()
+                            .gap(px(8.))
+                            .children(mark)
+                            .child(pictures)
+                            .children(trouble);
+                        group = group.beside(dot(record, self.model.read(cx), cx)).above(pictures.into_any_element());
                     }
                     groups.push(group);
                 }
@@ -400,7 +428,7 @@ impl View {
             name: record.about.label.to_owned(),
             key: &record.key,
             value: state.value(record, &record.key),
-            disabled: state.broken().is_some_and(|(_, is_locked)| is_locked),
+            disabled: self.is_locked(cx),
         };
         make(&now, &set(&record.key, &self.model))
     }
@@ -419,10 +447,19 @@ impl View {
                 appearance::wallpaper_page(now, row(said, record, key, &self.model, cx), is_narrow, &self.model, cx)
             } else {
                 let themes = if key == "appearance.icons" { &installed.icons } else { &installed.cursors };
-                appearance::themes_page(now, themes, set, cx)
+                let mut groups = appearance::themes_page(now, themes, set, cx);
+                if let Some(trouble) = trouble(key, &self.model, cx) {
+                    groups.insert(0, trouble);
+                }
+                groups
             }
         });
         prefs::page(id, is_narrow, groups)
+    }
+
+    /// Whether nothing can be written now.
+    fn is_locked(&self, cx: &App) -> bool {
+        self.model.read(cx).broken().is_some_and(|(_, is_locked)| is_locked)
     }
 
     /// The font that is looked at, or that is set.
@@ -444,11 +481,20 @@ impl View {
         let wanted = self.families.read(cx).text().trim().to_lowercase();
         let is_it =
             |family: &&Family| (family.is_monospaced || !is_code) && family.name.to_lowercase().contains(&wanted);
-        let nodes =
-            installed.fonts.iter().filter(is_it).map(|family| source_node(family.name.clone(), family.name.clone()));
+        // The one that is set stays in the list when it is not installed, or not made for this.
+        let set = Font::read(self.model.read(cx).now(&record.key).and_then(Value::as_str).unwrap_or_default());
+        let set = Some(set.family()).filter(|set| {
+            let is_there = |family: &Family| family.name == *set && (family.is_monospaced || !is_code);
+            !set.is_empty() && set.to_lowercase().contains(&wanted) && !installed.fonts.iter().any(is_there)
+        });
+        let names = set.into_iter().chain(installed.fonts.iter().filter(is_it).map(|family| &*family.name));
+        let nodes = names.map(|name| source_node(name.to_owned(), name.to_owned()));
         let list = source_list("families").nodes(nodes).selected(font.family().to_owned()).on_select(cx.listener(
             |this, to: &SourceSelected, _, cx| {
                 let Shown::Choice(key) = this.shown else { return };
+                if this.is_locked(cx) {
+                    return;
+                }
                 let font = this.looked_at(key, cx);
                 if font.family() != &*to.id {
                     this.font = Some(Font { families: to.id.to_string(), size: font.size, ..Font::default() });
@@ -522,9 +568,8 @@ impl View {
     }
 
     fn reset(&self, cx: &mut Context<Self>) -> AnyElement {
-        let is_locked = self.model.read(cx).broken().is_some_and(|(_, is_locked)| is_locked);
         let button = button("reset", "Reset This Page…")
-            .disabled(is_locked || self.changed(cx).is_empty())
+            .disabled(self.is_locked(cx) || self.changed(cx).is_empty())
             .on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.ask_to_reset(window, cx)));
         h_flex().justify_center().child(button).into_any_element()
     }
@@ -610,7 +655,7 @@ impl View {
         let select = is_font.then(|| {
             button("select-font", "Select")
                 .variant(ButtonVariant::Accent)
-                .disabled(self.font.is_none())
+                .disabled(self.font.is_none() || self.is_locked(cx))
                 .on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.take_font(window, cx)))
         });
         let back = |cx: &mut Context<Self>| {

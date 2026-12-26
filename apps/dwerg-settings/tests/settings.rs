@@ -541,11 +541,13 @@ fn every_setting_can_be_asked_for_by_its_key(cx: &mut TestApp) {
     }
     for record in records().iter().filter(|record| record.about.level != Level::File) {
         app.go_to(&record.key);
-        assert_eq!(app.marked().as_deref(), Some(&*record.key));
         let selected =
             app.need("pages").iter().any(|node| node.selected == Some(true) && node.name == record.about.page.title());
         assert!(selected, "{} is on another page", record.key);
-        if record.about.level == Level::Advanced && !record.key.contains('*') {
+        if record.key.contains('*') {
+            assert_eq!(app.marked(), None, "{} has no row without an app", record.key);
+        } else {
+            assert_eq!(app.marked().as_deref(), Some(&*record.key));
             app.need(&format!("{}-row", record.key));
         }
     }
@@ -554,4 +556,39 @@ fn every_setting_can_be_asked_for_by_its_key(cx: &mut TestApp) {
     app.need(&format!("{key}-row"));
     app.go_to("no.such.setting");
     assert_eq!(app.marked().as_deref(), Some(key), "it stays where it is");
+}
+
+#[nd::test]
+fn a_font_that_is_gone_stays_in_the_list_and_none_is_taken_while_the_file_is_broken(cx: &mut TestApp) {
+    let mut app = Settings::open(cx, "[fonts]\ninterface = \"Gone Sans 12\"\n");
+    app.choose("fonts.interface");
+    let gone = app.need("families").iter().find(|node| node.name == "Gone Sans").cloned();
+    assert_eq!(gone.and_then(|node| node.selected), Some(true));
+    app.pick_font("Other Black");
+    assert!(app.need("select-font").enabled);
+    let broken = "[fonts]\ninterface = \n";
+    app.edit(broken);
+    app.wait("it is broken", |app| app.node("broken").is_some());
+    assert!(!app.need("select-font").enabled, "what is looked at stays, and waits");
+    app.edit("[fonts]\n");
+    app.wait("it is right again", |app| app.need("select-font").enabled);
+}
+
+#[nd::test]
+fn what_has_no_common_row_says_what_is_wrong_too(cx: &mut TestApp) {
+    let mut app = Settings::open(cx, "[appearance]\nstyle = \"purple\"\n");
+    assert!(app.text().contains("Line 2 of the file"), "{}", app.text());
+    app.lock();
+    let model = app.model.clone();
+    for key in ["appearance.style", "appearance.accent", "appearance.icons"] {
+        model.update(app.cx, |model, cx| model.set(key, Some("dark".into()), cx));
+        app.wait("there is a way to try again", |app| app.node(&format!("{key}-retry")).is_some());
+    }
+    app.choose("appearance.icons");
+    app.need("appearance.icons-retry");
+    assert!(app.text().contains("Settings are locked."));
+    fs::set_permissions(&app.file, fs::Permissions::from_mode(0o644)).unwrap();
+    model.update(app.cx, Model::look);
+    app.cx.run_until_idle();
+    assert!(!app.text().contains("Settings are locked."), "it can be written again");
 }
