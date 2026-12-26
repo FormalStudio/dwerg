@@ -117,6 +117,32 @@ fn the_desktop_comes_back_as_it_was() {
     assert!([1, 2].map(|output| locked.desk.capture(output)) == before);
 }
 
+/// A window whose workspace went to another display behind the lock comes in by the way of the unlock alone.
+#[test]
+fn a_display_that_goes_right_before_the_unlock_has_no_other_one_slide() {
+    let films = [1000, 0].map(|before| {
+        let locked = Locked::open("works");
+        let toml = "appearance.wallpaper = \"#203040\"\n[[display]]\nmodel = 'Headless 3'\nprimary = true";
+        locked.desk.control(&Command::Settings { toml: toml.into() });
+        locked.desk.control(&Command::Connect { output: "640x480".into() });
+        locked.desk.advance(ms(1000));
+        assert_eq!([1, 3].map(|output| red(&locked.desk.capture(output)) > 0), [false, true]);
+        leave(&locked);
+        locked.at_once("its process is there", |report| !report.surfaces.is_empty());
+        locked.desk.advance(ms(2000 - before));
+        locked.desk.control(&Command::Disconnect { output: 3 });
+        locked.desk.advance(ms(before));
+        come(&locked);
+        // A switch takes less.
+        let film: Vec<_> = (0..20).map(|_| next(&locked, 1)).collect();
+        locked.desk.advance(ms(1000));
+        assert!(red(&locked.desk.capture(1)) > 0);
+        film
+    });
+    let other = films[0].iter().zip(&films[1]).position(|(long, just)| long != just);
+    assert_eq!(other, None, "the first frame that is another one");
+}
+
 /// A moving edge can clear the middle in one frame. Follow all the red that is still in view.
 fn coverage(picture: &Image) -> u8 {
     let pixels = picture.pixels.as_chunks::<4>().0;

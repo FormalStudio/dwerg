@@ -35,6 +35,11 @@ impl State {
         listed.find(|(_, own)| own.identifier() == handle.identifier()).map(|(id, _)| *id)
     }
 
+    /// What no other window is ever called, for one that is in the list.
+    pub(super) fn identifier(&self, window: WindowId) -> Option<String> {
+        self.protocols.windows.handles.get(&window).map(ForeignToplevelHandle::identifier)
+    }
+
     /// Brings the list up to what changed in the layout.
     pub(crate) fn list_windows(&mut self, changes: &[Change]) {
         for change in changes {

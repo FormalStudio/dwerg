@@ -1,15 +1,30 @@
 <!doctype html>
 <meta charset="utf-8">
-<title>ready</title>
+<title>starting</title>
 <style>
-  body { margin: 0; height: 100vh; background: #0000ff }
+  body { margin: 0; min-height: 100vh; background: #0000ff; color: #ffffff; font: 16px sans-serif }
+  main { padding: 16px }
+  video { width: 25vw; margin-top: 16px }
 </style>
+<main>
+  <select></select>
+  <button value="monitor">Share a screen</button>
+  <button value="window">Share a window</button>
+  <button value="">Stop</button>
+  <p></p>
+  <video autoplay></video>
+</main>
 <script>
-  // At a press it shares a screen, turns green once it sees itself in blue, and says in its title what it sees.
-  const video = document.createElement("video");
+  // A call with itself: the chosen microphone and what is shared go through WebRTC, and the title says what comes out at the
+  // other end. The page is blue and turns green once it sees itself in blue, so what comes out is not an old picture.
+  // By hand: python -m http.server, http://localhost:8000/share.html. In a test #<name of the microphone> chooses it.
+  const [microphones, says, video] = ["select", "p", "video"].map((name) => document.querySelector(name));
   const canvas = document.createElement("canvas");
   const pen = canvas.getContext("2d", { willReadFrequently: true });
-  const sees = () => {
+  const wait = (time) => new Promise((then) => setTimeout(then, time));
+  let end = () => {};
+
+  const colour = () => {
     [canvas.width, canvas.height] = [video.videoWidth, video.videoHeight];
     if (!canvas.width) return;
     pen.drawImage(video, 0, 0);
@@ -21,17 +36,70 @@
       if (r < 60 && g < 60 && b > 200) blue++;
     }
     const most = data.length / 40;
-    if (blue > most) document.body.style.background = "#00ff00";
-    if (green > most) document.title = `sees green in ${canvas.width}x${canvas.height}`;
+    return green > most ? "green" : blue > most ? "blue" : undefined;
   };
-  addEventListener("click", async () => {
-    try {
-      video.srcObject = await navigator.mediaDevices.getDisplayMedia({ video: true });
-      video.srcObject.getVideoTracks()[0].addEventListener("ended", () => (document.title = "it is over"));
-      await video.play();
-      setInterval(sees, 200);
-    } catch (error) {
-      document.title = `failed: ${error}`;
+
+  const share = async (surface) => {
+    end();
+    document.body.style.background = "#0000ff";
+    const off = { echoCancellation: false, noiseSuppression: false, autoGainControl: false };
+    const voice = await navigator.mediaDevices.getUserMedia({ audio: { deviceId: { exact: microphones.value }, ...off } });
+    const screen = await navigator.mediaDevices.getDisplayMedia({ video: { displaySurface: surface } });
+    const [here, there] = [new RTCPeerConnection(), new RTCPeerConnection()];
+    here.onicecandidate = ({ candidate }) => there.addIceCandidate(candidate);
+    there.onicecandidate = ({ candidate }) => here.addIceCandidate(candidate);
+    there.ontrack = ({ streams }) => (video.srcObject = streams[0]);
+    // Hardly to be heard, or a loudspeaker would feed the microphone. At 0 the loudness below is 0 as well.
+    video.volume = 0.1;
+    const [picture] = screen.getVideoTracks();
+    picture.contentHint = "detail";
+    for (const track of [picture, ...voice.getAudioTracks()]) here.addTrack(track, screen);
+    await here.setLocalDescription();
+    await there.setRemoteDescription(here.localDescription);
+    await there.setLocalDescription();
+    await here.setRemoteDescription(there.localDescription);
+
+    let on = true;
+    end = () => {
+      on = false;
+      for (const track of [picture, ...voice.getAudioTracks()]) track.stop();
+      here.close();
+      there.close();
+      document.title = "it is over";
+    };
+    picture.onended = () => end();
+    while (on) {
+      const seen = colour();
+      if (seen === "blue") document.body.style.background = "#00ff00";
+      const { width, height } = picture.getSettings();
+      let [loud, rate] = [0, 0];
+      for (const said of (await there.getStats()).values()) {
+        if (said.type !== "inbound-rtp") continue;
+        if (said.kind === "audio") loud = (said.audioLevel ?? 0) / video.volume;
+        else rate = said.framesPerSecond ?? 0;
+      }
+      if (!on) break;
+      document.title = `${loud > 0.01 ? "hears" : "silent"}, sees ${seen} in ${width}x${height}`;
+      says.textContent = `${document.title}, arrives as ${canvas.width}x${canvas.height}, ${rate} a second, loudness ${loud.toFixed(3)}`;
+      await wait(200);
     }
+  };
+
+  const guard = (what) => what.catch((error) => (says.textContent = document.title = `failed: ${error}`));
+  document.querySelector("main").addEventListener("click", ({ target }) => {
+    if (target.tagName === "BUTTON") target.value ? guard(share(target.value)) : end();
   });
+  guard((async () => {
+    // Without a permission the microphones have no names.
+    const any = await navigator.mediaDevices.getUserMedia({ audio: true });
+    for (const { kind, label, deviceId } of await navigator.mediaDevices.enumerateDevices()) {
+      if (kind === "audioinput") microphones.add(new Option(label, deviceId));
+    }
+    for (const track of any.getTracks()) track.stop();
+    const name = decodeURIComponent(location.hash.slice(1));
+    const named = [...microphones.options].find(({ label }) => label === name);
+    if (name && !named) throw new Error(`no ${name} in ${[...microphones.options].map(({ label }) => label)}`);
+    if (named) named.selected = true;
+    document.title = "ready";
+  })());
 </script>
