@@ -1,5 +1,6 @@
 //! The names by which programs ask that the displays stay on or the machine awake: `org.freedesktop.ScreenSaver` and the
-//! four calls of `org.gnome.SessionManager`. What a program asked for goes when its connection does.
+//! four calls of `org.gnome.SessionManager`. What a program asked for goes when its connection does. Until then it has an
+//! object that says what it is, which the shell reads before a session ends.
 
 use std::{
     collections::HashMap,
@@ -15,7 +16,7 @@ use dwerg_comp::{
 };
 use rustix::fd::OwnedFd;
 use zbus::{
-    Connection,
+    Connection, ObjectServer,
     export::ordered_stream::OrderedStreamExt,
     fdo::{self, DBusProxy, RequestNameFlags, RequestNameReply},
     interface,
@@ -39,9 +40,46 @@ const IDLE: u32 = 8;
 
 const MANAGER: &str = "/org/gnome/SessionManager";
 
+/// How many letters of what a program says are kept.
+const LETTERS: usize = 400;
+
 struct Hold {
     cookie: u32,
     flags: u32,
+}
+
+/// Where what somebody holds with this number is.
+fn path(cookie: u32) -> String {
+    format!("{MANAGER}/Inhibitor{cookie}")
+}
+
+/// One that is held, in the words of who does.
+struct Inhibitor {
+    app_id: String,
+    reason: String,
+    flags: u32,
+}
+
+impl Inhibitor {
+    fn new(app_id: &str, reason: &str, flags: u32) -> Self {
+        let [app_id, reason] = [app_id, reason].map(|text| text.chars().take(LETTERS).collect());
+        Self { app_id, reason, flags }
+    }
+}
+
+#[interface(name = "org.gnome.SessionManager.Inhibitor")]
+impl Inhibitor {
+    fn get_app_id(&self) -> &str {
+        &self.app_id
+    }
+
+    fn get_reason(&self) -> &str {
+        &self.reason
+    }
+
+    fn get_flags(&self) -> u32 {
+        self.flags
+    }
 }
 
 #[derive(Default)]
@@ -68,8 +106,8 @@ impl List {
         self.askers.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    async fn add(&self, bus: &Connection, header: &Header<'_>, flags: u32) -> fdo::Result<u32> {
-        let name = sender(header)?;
+    async fn add(&self, bus: &Connection, header: &Header<'_>, held: Inhibitor) -> fdo::Result<u32> {
+        let (name, flags) = (sender(header)?, held.flags);
         let (cookie, is_new) = {
             let mut askers = self.askers();
             let count = askers.by.len();
@@ -99,20 +137,35 @@ impl List {
                 None => drop(self.askers().by.remove(&name)),
             }
         }
+        let server = bus.object_server();
+        server.at(path(cookie), held).await?;
+        // Its end can have come before the object.
+        let is_there =
+            self.askers().by.get(&name).is_some_and(|asker| asker.holds.iter().any(|hold| hold.cookie == cookie));
+        if !is_there {
+            remove(server, &path(cookie)).await;
+        }
         wake(&self.changed);
         Ok(cookie)
     }
 
     /// Nothing happens for a number that is not the caller's own.
-    fn drop_one(&self, header: &Header<'_>, cookie: u32) -> fdo::Result<()> {
+    async fn drop_one(&self, server: &ObjectServer, header: &Header<'_>, cookie: u32) -> fdo::Result<()> {
         let name = sender(header)?;
-        let mut askers = self.askers();
-        if let Some(asker) = askers.by.get_mut(&name) {
+        let was_there = {
+            let mut askers = self.askers();
+            let Some(asker) = askers.by.get_mut(&name) else { return Ok(()) };
+            let before = asker.holds.len();
             asker.holds.retain(|hold| hold.cookie != cookie);
+            let was_there = asker.holds.len() < before;
             if asker.holds.is_empty() {
                 askers.by.remove(&name);
             }
+            was_there
+        };
+        if was_there {
             wake(&self.changed);
+            remove(server, &path(cookie)).await;
         }
         Ok(())
     }
@@ -123,6 +176,12 @@ impl List {
             Asked { displays: has(IDLE), machine: has(SUSPEND), program: asker.program.clone() }
         };
         self.askers().by.values().map(ask).collect()
+    }
+}
+
+async fn remove(server: &ObjectServer, path: &str) {
+    if let Err(error) = server.remove::<Inhibitor, _>(path).await {
+        tracing::warn!("an inhibitor stays on the bus: {error}");
     }
 }
 
@@ -142,12 +201,17 @@ impl ScreenSaver {
         #[zbus(header)] header: Header<'_>,
     ) -> fdo::Result<u32> {
         tracing::debug!(application_name, reason_for_inhibit, "the displays are to stay on");
-        self.0.add(bus, &header, IDLE).await
+        self.0.add(bus, &header, Inhibitor::new(application_name, reason_for_inhibit, IDLE)).await
     }
 
     #[zbus(name = "UnInhibit")]
-    fn uninhibit(&self, cookie: u32, #[zbus(header)] header: Header<'_>) -> fdo::Result<()> {
-        self.0.drop_one(&header, cookie)
+    async fn uninhibit(
+        &self,
+        cookie: u32,
+        #[zbus(object_server)] server: &ObjectServer,
+        #[zbus(header)] header: Header<'_>,
+    ) -> fdo::Result<()> {
+        self.0.drop_one(server, &header, cookie).await
     }
 }
 
@@ -165,11 +229,16 @@ impl SessionManager {
         #[zbus(header)] header: Header<'_>,
     ) -> fdo::Result<u32> {
         tracing::debug!(app_id, reason, flags, "something is not to happen");
-        self.0.add(bus, &header, flags).await
+        self.0.add(bus, &header, Inhibitor::new(app_id, reason, flags)).await
     }
 
-    fn uninhibit(&self, inhibit_cookie: u32, #[zbus(header)] header: Header<'_>) -> fdo::Result<()> {
-        self.0.drop_one(&header, inhibit_cookie)
+    async fn uninhibit(
+        &self,
+        inhibit_cookie: u32,
+        #[zbus(object_server)] server: &ObjectServer,
+        #[zbus(header)] header: Header<'_>,
+    ) -> fdo::Result<()> {
+        self.0.drop_one(server, &header, inhibit_cookie).await
     }
 
     /// Whether anybody holds one of these off.
@@ -179,8 +248,8 @@ impl SessionManager {
 
     fn get_inhibitors(&self) -> Vec<OwnedObjectPath> {
         let askers = self.0.askers();
-        let paths = askers.by.values().flat_map(|asker| &asker.holds);
-        paths.filter_map(|hold| format!("{MANAGER}/Inhibitor{}", hold.cookie).try_into().ok()).collect()
+        let holds = askers.by.values().flat_map(|asker| &asker.holds);
+        holds.filter_map(|hold| path(hold.cookie).try_into().ok()).collect()
     }
 }
 
@@ -213,8 +282,12 @@ pub async fn serve(
     let leaves = async {
         while let Some(end) = ends.next().await {
             let BusName::Unique(name) = end.args()?.name().to_owned() else { continue };
-            if list.askers().by.remove(&name).is_some() {
+            let gone = list.askers().by.remove(&name);
+            if let Some(gone) = gone {
                 wake(&list.changed);
+                for hold in gone.holds {
+                    remove(server, &path(hold.cookie)).await;
+                }
             }
         }
         Err(zbus::Error::InputOutput(Arc::new(std::io::ErrorKind::BrokenPipe.into())))

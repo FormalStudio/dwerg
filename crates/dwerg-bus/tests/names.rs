@@ -13,7 +13,7 @@ use dwerg_bus::Places;
 use dwerg_comp::{ClockKind, Compositor, Options, backend::headless::Headless, input::HandEvent};
 use dwerg_settings::Settings;
 use tempfile::TempDir;
-use zbus::{Connection, Message, connection::Builder};
+use zbus::{Connection, Message, connection::Builder, zvariant::OwnedObjectPath};
 
 const SCREENSAVER: [&str; 3] =
     ["org.freedesktop.ScreenSaver", "/org/freedesktop/ScreenSaver", "org.freedesktop.ScreenSaver"];
@@ -174,6 +174,55 @@ fn a_program_holds_the_displays_by_each_name_until_it_lets_go_or_leaves() {
         said.unwrap().body().deserialize::<bool>().unwrap()
     };
     assert!(has(SUSPEND) && !has(IDLE));
+}
+
+/// Where all that is held is.
+fn inhibitors(bus: &Connection) -> Vec<OwnedObjectPath> {
+    call(bus, SESSION, "GetInhibitors", &()).unwrap().body().deserialize().unwrap()
+}
+
+/// What everybody holds, as `(app, reason, flags)`.
+fn held(bus: &Connection) -> Vec<(String, String, u32)> {
+    let of = |path: &OwnedObjectPath| {
+        let one = [SESSION[0], path.as_str(), "org.gnome.SessionManager.Inhibitor"];
+        let text = |method| call(bus, one, method, &()).unwrap().body().deserialize::<String>().unwrap();
+        let flags = call(bus, one, "GetFlags", &()).unwrap().body().deserialize().unwrap();
+        (text("GetAppId"), text("GetReason"), flags)
+    };
+    let mut held: Vec<_> = inhibitors(bus).iter().map(of).collect();
+    held.sort();
+    held
+}
+
+#[test]
+fn whoever_holds_something_up_says_who_it_is_and_why_until_it_lets_go_or_leaves() {
+    const LOGOUT: u32 = 1;
+    let mut machine = Machine::start("");
+    let (bus, editor, player) = (machine.program(), machine.program(), machine.program());
+    assert_eq!(held(&bus), []);
+    let own = |id: &str, why: &str, flags| (id.to_owned(), why.to_owned(), flags);
+    let long = "a".repeat(100_000);
+    let cookie = ask(&editor, SESSION, &("editor", 0u32, "a letter is not saved", LOGOUT)).unwrap();
+    ask(&editor, SESSION, &("editor", 0u32, &long, LOGOUT | SUSPEND)).unwrap();
+    ask(&player, SCREENSAVER, &("player", "a film")).unwrap();
+    let [cut, letter] = [&long[..400], "a letter is not saved"].map(|why| why.to_owned());
+    let (cut, letter) = (own("editor", &cut, LOGOUT | SUSPEND), own("editor", &letter, LOGOUT));
+    let film = own("player", "a film", IDLE);
+    assert_eq!(held(&bus), [letter.clone(), cut.clone(), film.clone()]);
+    // It is not that one's to end.
+    call(&player, SESSION, "Uninhibit", &(cookie,)).unwrap();
+    assert_eq!(held(&bus).len(), 3);
+    call(&editor, SESSION, "Uninhibit", &(cookie,)).unwrap();
+    assert_eq!(held(&bus), [cut, film.clone()]);
+    let path = format!("{}/Inhibitor{cookie}", SESSION[1]);
+    let gone = [SESSION[0], &path, "org.gnome.SessionManager.Inhibitor"];
+    let is_there = |of| call(&bus, of, "GetFlags", &()).is_ok();
+    assert!(!is_there(gone), "its object goes too");
+    drop(editor);
+    machine.until("it has left", |_| inhibitors(&bus).len() == 1);
+    assert_eq!(held(&bus), [film]);
+    let second = format!("{}/Inhibitor{}", SESSION[1], cookie + 1);
+    machine.until("its object goes too", |_| !is_there([SESSION[0], &second, gone[2]]));
 }
 
 /// The game is this program once more, from a file in a library of Steam's.
