@@ -26,6 +26,7 @@ dwerg-settings = { path = "crates/dwerg-settings" }
 dwerg-theme = { path = "crates/dwerg-theme" }
 dwerg-plugin-api = { path = "crates/dwerg-plugin-api" }
 # For the tests of other crates only.
+dwerg-portal = { path = "crates/dwerg-portal" }
 dwerg-test = { path = "crates/dwerg-test" }
 
 # The one Smithay pin. Features are added here, not in a crate, so that every crate builds the same Smithay.
@@ -44,6 +45,7 @@ fs-kopuz = { git = "https://github.com/FormalStudio/FormalShell", rev = "c5b61c2
 fs-tray = { git = "https://github.com/FormalStudio/FormalShell", rev = "c5b61c21216126bcc2cdd6f9b165d6240f69f57e" }
 
 anyhow = "1"
+async-channel = "2"
 async-io = "2"
 bitflags = "2"
 blocking = "1"
@@ -151,7 +153,10 @@ dwerg-services = [
 dwerg-settings = ["libc", "rustix", "serde", "shlex", "tempfile", "thiserror", "toml", "tracing"]
 dwerg-theme = ["nd-theme", "material-colors", "serde", "serde_json", "thiserror", "toml"]
 dwerg-session = ["dwerg-settings", "zbus", "async-io", "clap", "serde", "serde_json", "tracing", "tracing-subscriber"]
-dwerg-portal = ["dwerg-protocol", "dwerg-settings", "zbus", "async-io", "tracing", "tracing-subscriber"]
+dwerg-portal = [
+  "dwerg-protocol", "dwerg-settings", "async-channel", "async-io", "futures-lite", "image", "pipewire", "rustix", "tracing",
+  "tracing-subscriber", "wayland-client", "wayland-protocols", "zbus",
+]
 dwerg-plugin-api = ["serde"]
 dwerg-plugin-host = ["dwerg-plugin-api"]
 dwerg-wlcs = ["dwerg-comp", "dwerg-layout", "dwerg-settings", "smithay", "tracing-subscriber", "wayland-sys", "wlcs"]
