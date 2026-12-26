@@ -399,10 +399,12 @@ fn the_first_display_of_the_backend_is_the_primary_one_whichever_is_lit_first() 
     assert_eq!((outputs(&desk).len(), first(&desk, &mut app)), (2, 2));
 }
 
-/// Every frame of a display shows this until all has come to rest.
-fn rests_at(desk: &Desk, output: u32, there: &Image, when: &str) {
+/// Every frame of these displays shows this until all has come to rest.
+fn rest_at(desk: &Desk, displays: &[(u32, &Image)], when: &str) {
     for frame in 0..60 {
-        assert!(desk.capture(output) == *there, "{when}: frame {frame} of display {output} is another one");
+        for (output, there) in displays {
+            assert!(desk.capture(*output) == **there, "{when}: frame {frame} of display {output} is another one");
+        }
         desk.advance(ms(17));
     }
 }
@@ -421,7 +423,7 @@ fn workspaces_that_go_to_another_display_as_it_comes_or_goes_slide_on_none() {
     assert_eq!(second.at(400, 300), rgba(PAPER));
     desk.advance(ms(17));
     desk.control(&Command::Lit { output: 1 });
-    rests_at(&desk, 2, &second, "a session starts");
+    rest_at(&desk, &[(2, &second)], "a session starts");
 
     desk.control(&Command::Settings { toml: format!("{paper}[[display]]\nmodel = 'Headless 3'\nprimary = true") });
     desk.advance(ms(1000));
@@ -429,10 +431,9 @@ fn workspaces_that_go_to_another_display_as_it_comes_or_goes_slide_on_none() {
     come(&desk, "640x480");
     pictures(&desk);
     desk.control(&Command::Lit { output: 3 });
-    rests_at(&desk, 1, &first, "one is plugged in");
-    rests_at(&desk, 2, &second, "one is plugged in");
+    rest_at(&desk, &[(1, &first), (2, &second)], "one is plugged in");
     desk.control(&Command::Disconnect { output: 3 });
-    rests_at(&desk, 1, &first, "it is taken away");
+    rest_at(&desk, &[(1, &first), (2, &second)], "it is taken away");
 }
 
 #[test]
