@@ -141,21 +141,27 @@ impl Drop for Reader {
 impl Reader {
     /// Reads a node, at most so many pictures a second when it says a number.
     pub fn start(node: u32, rate: Option<u32>) -> Self {
-        Self::with(node, rate, false)
+        Self::with(node, rate, false, false)
+    }
+
+    /// One that gets buffers and gives none of them back before it ends. It says of each that it has one.
+    pub fn that_hangs(node: u32) -> Self {
+        Self::with(node, None, false, true)
     }
 
     /// The same with buffers in memory of a GPU, and nothing when there are none.
     pub fn of_gpu(node: u32) -> Self {
-        Self::with(node, None, true)
+        Self::with(node, None, true, false)
     }
 
-    fn with(node: u32, rate: Option<u32>, gpu: bool) -> Self {
+    fn with(node: u32, rate: Option<u32>, gpu: bool, hangs: bool) -> Self {
         let (gives, pictures) = mpsc::channel();
         let (says, said) = channel();
         let agreed = Arc::new(AtomicUsize::new(0));
         let counts = agreed.clone();
-        let thread =
-            std::thread::spawn(move || read(node, [rate, Some(59)].map(|r| format(r, gpu)), gives, said, counts));
+        let thread = std::thread::spawn(move || {
+            read(node, [rate, Some(59)].map(|r| format(r, gpu)), hangs, gives, said, counts)
+        });
         Self { pictures, says, agreed, thread: Some(thread) }
     }
 
@@ -204,6 +210,7 @@ impl Reader {
 fn read(
     node: u32,
     [first, again]: [Vec<u8>; 2],
+    hangs: bool,
     gives: mpsc::Sender<Picture>,
     said: pipewire::channel::Receiver<bool>,
     agreed: Arc<AtomicUsize>,
@@ -223,11 +230,27 @@ fn read(
     let (own, waits) = (Rc::new(Cell::new(None)), Rc::new(Cell::new(None)));
     let (reads, waited) = (own.clone(), waits.clone());
     let (links, link) = (core.clone(), RefCell::new(None::<Link>));
+    // Named, since PipeWire looks for one that has no reader yet when it is only told the node.
+    let (port, finds) = (Rc::new(Cell::new(None)), core.get_registry_rc().unwrap());
+    let found = port.clone();
+    let _finds = finds
+        .add_listener_local()
+        .global(move |global| {
+            let is = |key, value: &str| global.props.is_some_and(|about| about.get(key) == Some(value));
+            if global.type_ == ObjectType::Port && is("node.id", &node.to_string()) && is("port.direction", "out") {
+                found.set(Some(global.id));
+            }
+        })
+        .register();
     let done = move |_, seq| {
         if waited.get() == Some(seq)
             && let Some(own) = reads.take()
         {
-            let ends = properties! { "link.output.node" => node.to_string(), "link.input.node" => own };
+            let ends = properties! {
+                "link.output.node" => node.to_string(),
+                "link.output.port" => port.get().unwrap().to_string(),
+                "link.input.node" => own,
+            };
             *link.borrow_mut() = Some(links.create_object("link-factory", &ends).unwrap());
         }
     };
@@ -262,6 +285,10 @@ fn read(
         })
         .add_buffer(move |_, (), _| _ = agreed.fetch_add(1, Ordering::SeqCst))
         .process(move |stream, ()| {
+            if hangs {
+                gives.send(Picture { image: None, is_of_gpu: false, changed: Vec::new(), pointer: None }).ok();
+                return;
+            }
             loop {
                 // SAFETY: what is taken goes back below, and nobody else has it until then.
                 let raw = unsafe { stream.dequeue_raw_buffer() };

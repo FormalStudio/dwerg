@@ -206,6 +206,37 @@ fn a_reader_whose_link_fails_takes_nothing_from_another() {
     reader.until(frames(&desk), has(GREEN));
 }
 
+/// Whether the other one reads as well, or takes all buffers and hangs.
+#[test]
+fn a_second_reader_takes_nothing_from_the_first() {
+    for hangs in [false, true] {
+        let desk = Desk::start(&["320x240@60"]);
+        let _pipewire = PipeWire::start(desk.dir());
+        let mut app = app(&desk);
+        let window = window_at(&desk, &mut app, "app", (100., 50.), (120, 80), RED);
+        let casting = Casting::start(&desk, Choice::Display(1), Pointer::Hidden);
+        let node = casting.nodes[0].id;
+        let reader = casting.reader();
+        reader.until(frames(&desk), has(RED));
+        let second = if hangs { Reader::that_hangs(node) } else { casting.reader() };
+        second.next(|| {
+            paint(&mut app, &window, (120, 80), RED);
+            desk.frame();
+        });
+        // More of them than there are buffers.
+        let mut goes_on = || {
+            for color in [GREEN, BLUE, RED].into_iter().cycle().take(9) {
+                paint(&mut app, &window, (120, 80), color);
+                reader.until(frames(&desk), has(color));
+            }
+        };
+        goes_on();
+        // What it had goes back late.
+        drop(second);
+        goes_on();
+    }
+}
+
 /// With a DRM device only, which `dev/vm` has. A reader that takes no memory of a GPU gets the other kind beside it.
 #[test]
 fn a_reader_that_takes_the_memory_of_the_gpu_gets_it() {

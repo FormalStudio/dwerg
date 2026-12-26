@@ -5,6 +5,7 @@ use std::{
     os::fd::{AsFd, AsRawFd},
     ptr::NonNull,
     slice,
+    sync::atomic::{AtomicU32, Ordering},
 };
 
 use pipewire::{spa::sys, sys::pw_buffer};
@@ -222,6 +223,22 @@ impl Pool {
         self.buffers.iter_mut().filter(|buffer| buffer.raw == raw).for_each(|buffer| buffer.old = whole);
     }
 
+    pub fn count(&self) -> usize {
+        self.buffers.len()
+    }
+
+    /// No reader has any of them any more, whatever they said, but the one that is being written stays ours.
+    pub fn is_free(&self, but: Option<Raw>) {
+        self.buffers.iter().filter(|buffer| Some(buffer.raw) != but).for_each(|buffer| had_by(buffer.raw, 0));
+    }
+
+    /// Only this side has it. A reader that gives back later what was taken from it would leave the number too low.
+    pub fn is_ours(&self, raw: Raw) {
+        if self.get(raw).is_some() {
+            had_by(raw, 1);
+        }
+    }
+
     /// Writes beside the pixels what the reader is told of them.
     pub fn tell(&self, raw: Raw, about: &About<'_>) {
         let Some(own) = self.get(raw) else { return };
@@ -271,6 +288,24 @@ impl Pool {
                 }
             }
         }
+    }
+}
+
+/// Says how many have a buffer, which every stream of PipeWire counts beside its pixels.
+fn had_by(raw: Raw, count: u32) {
+    // SAFETY: the buffer is in the pool, so PipeWire still has it with its metadata, and the number is as long as `size`
+    // says. The readers count in it at any time, all of them atomically.
+    unsafe {
+        let Some(buffer) = raw.as_ref().buffer.as_ref().filter(|buffer| !buffer.metas.is_null()) else { return };
+        let metas = slice::from_raw_parts(buffer.metas, buffer.n_metas as usize);
+        let is_it = |meta: &&sys::spa_meta| {
+            meta.type_ == sys::SPA_META_Busy && meta.size as usize >= size_of::<sys::spa_meta_busy>()
+        };
+        let Some(busy) = metas.iter().find(is_it).and_then(|meta| NonNull::new(meta.data.cast::<sys::spa_meta_busy>()))
+        else {
+            return;
+        };
+        AtomicU32::from_ptr(&raw mut (*busy.as_ptr()).count).store(count, Ordering::SeqCst);
     }
 }
 

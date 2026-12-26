@@ -2,6 +2,8 @@
 
 use std::{
     cell::RefCell,
+    ffi::{c_int, c_void},
+    ptr::null,
     rc::{Rc, Weak},
     time::{Duration, Instant},
 };
@@ -10,8 +12,14 @@ use pipewire::{
     core::CoreRc,
     keys,
     properties::properties,
-    spa::{param::ParamType, pod::Pod, utils::Direction},
+    spa::{
+        param::ParamType,
+        pod::Pod,
+        sys::{spa_loop, spa_loop_invoke},
+        utils::Direction,
+    },
     stream::{StreamFlags, StreamListener, StreamRc, StreamState},
+    sys::{pw_stream, pw_stream_dequeue_buffer, pw_stream_get_data_loop},
 };
 use wayland_client::{QueueHandle, protocol::wl_shm::WlShm};
 use wayland_protocols::ext::image_copy_capture::v1::client::{
@@ -27,6 +35,10 @@ use super::{
     pool::{About, Part, Pool, Raw},
     state::{Heard, Of, State},
 };
+
+/// PipeWire hands out no buffer that some reader still has, and one reader that hangs can have all of them. After this long
+/// without any they are taken back, or it would stop the pictures of all others too.
+const PATIENCE: Duration = Duration::from_millis(500);
 
 /// Where the callbacks of a stream put what they hear.
 #[derive(Clone)]
@@ -72,6 +84,8 @@ pub(super) struct Stream {
     asked: Option<Asked>,
     /// No picture is asked for before.
     due: Instant,
+    /// Since when there is no buffer, although one is needed.
+    waits: Option<Instant>,
     sequence: u64,
     /// The time of the last picture, for what is told without one.
     at: i64,
@@ -132,6 +146,7 @@ impl Stream {
             can_be_on: Layouts::default(),
             asked: None,
             due: Instant::now(),
+            waits: None,
             sequence: 0,
             at: 0,
             is_read: false,
@@ -236,6 +251,7 @@ impl Stream {
         // Whoever reads next begins with a whole picture.
         if self.is_read {
             self.due = Instant::now();
+            self.waits = None;
         }
         !matches!(state, StreamState::Error(_)) && (self.node.is_none() || !matches!(state, StreamState::Unconnected))
     }
@@ -258,8 +274,8 @@ impl Stream {
         if now < self.due {
             return Some(self.due);
         }
-        // Without a buffer the reader is behind. It is asked again when one comes back.
-        let raw = self.take()?;
+        // Without a buffer the reader is behind. Nothing says when one is free again.
+        let Some(raw) = self.take(now) else { return Some(now + every) };
         if self.asked.is_some() {
             self.due = now + every;
             self.send(raw, None);
@@ -284,9 +300,30 @@ impl Stream {
         points.then_some(self.due)
     }
 
-    fn take(&self) -> Option<Raw> {
-        // SAFETY: what is taken goes back with `give_back`, or PipeWire takes it away and the pool knows.
-        Raw::new(unsafe { self.pipewire.dequeue_raw_buffer() })
+    fn take(&mut self, now: Instant) -> Option<Raw> {
+        let mut free = self.free();
+        if free.is_none() && now.duration_since(*self.waits.get_or_insert(now)) >= PATIENCE {
+            tracing::warn!("a reader of a cast gives no buffer back");
+            self.pool.borrow().is_free(self.asked.as_ref().map(|asked| asked.into));
+            free = self.free();
+            self.waits = Some(now);
+        }
+        let raw = free?;
+        self.waits = None;
+        self.pool.borrow().is_ours(raw);
+        Some(raw)
+    }
+
+    /// What is taken goes back with `give_back`, or PipeWire takes it away and the pool knows.
+    fn free(&self) -> Option<Raw> {
+        let mut search = Search { stream: self.pipewire.as_raw_ptr(), count: self.pool.borrow().count(), found: None };
+        // SAFETY: the stream is connected, so it has this loop for as long as it lives. The call returns once the search is
+        // done, so nothing uses that later.
+        unsafe {
+            let data = pw_stream_get_data_loop(search.stream).as_ref()?;
+            spa_loop_invoke(data.loop_, Some(look), 0, null(), 0, true, (&raw mut search).cast());
+        }
+        search.found
     }
 
     fn give_back(&self, raw: Raw) {
@@ -343,4 +380,22 @@ impl Stream {
             self.send(asked.into, None);
         }
     }
+}
+
+/// A search for a buffer that no reader has.
+struct Search {
+    stream: *mut pw_stream,
+    count: usize,
+    found: Option<Raw>,
+}
+
+/// PipeWire looks at one buffer each time, and puts it back at the end when a reader has it. Its own thread puts others there
+/// at any time and the queue takes them from one thread only, so this runs in that one.
+unsafe extern "C" fn look(_: *mut spa_loop, _: bool, _: u32, _: *const c_void, _: usize, search: *mut c_void) -> c_int {
+    // SAFETY: `Stream::free` waits for this with its search and does nothing with that or the stream meanwhile.
+    unsafe {
+        let search = &mut *search.cast::<Search>();
+        search.found = (0..search.count).find_map(|_| Raw::new(pw_stream_dequeue_buffer(search.stream)));
+    }
+    0
 }
