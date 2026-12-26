@@ -212,8 +212,13 @@ fn emoji_gtk2() {
         it.has(&text);
         it.closes();
     }
+    // With Ctrl still held, which the app must take for neither a shortcut nor for held afterwards.
+    it.look_for("fire");
+    key(&it.desk, &[CONTROL, ENTER]);
+    it.has(&format!("ab{FIRE}{HEART}{FIRE}"));
+    it.closes();
     write(&it.desk, "c");
-    it.has(&format!("ab{FIRE}{HEART}c"));
+    it.has(&format!("ab{FIRE}{HEART}{FIRE}c"));
 }
 
 #[test]
