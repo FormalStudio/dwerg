@@ -13,6 +13,7 @@ path = "src/main.rs"
 
 [dependencies]
 async-channel.workspace = true
+async-io.workspace = true
 dwerg-settings.workspace = true
 fontdb.workspace = true
 image.workspace = true
@@ -21,6 +22,7 @@ toml.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
 xcursor.workspace = true
+zbus.workspace = true
 
 [build-dependencies]
 nd = { workspace = true, features = ["build"] }

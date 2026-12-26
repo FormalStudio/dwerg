@@ -27,6 +27,8 @@ pub struct Said {
     pub is_chosen: bool,
     /// Whether a wide control goes under the label.
     pub is_narrow: bool,
+    /// Whether it is the one that was asked for.
+    pub is_marked: bool,
 }
 
 /// The row of a key. Its control has the key for an id, so a test and a screen reader find it.
@@ -42,6 +44,7 @@ pub fn row(said: Said, record: &'static Record, key: &str, model: &Entity<Model>
     let mut row = prefs::row(format!("{key}-row"), said.label)
         .help(words::under(record, state.trouble(key), state))
         .dimmed(is_idle)
+        .marked(said.is_marked)
         .note(
             said.of
                 .into_iter()

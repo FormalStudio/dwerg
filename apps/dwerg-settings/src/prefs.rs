@@ -114,6 +114,7 @@ pub struct Row {
     beside: Option<AnyElement>,
     help: Vec<SharedString>,
     is_dimmed: bool,
+    is_marked: bool,
     note: Option<SharedString>,
     control: Option<AnyElement>,
     below: Option<AnyElement>,
@@ -131,6 +132,7 @@ pub fn row(id: String, label: impl Into<SharedString>) -> Row {
         beside: None,
         help: Vec::new(),
         is_dimmed: false,
+        is_marked: false,
         note: None,
         control: None,
         below: None,
@@ -161,6 +163,12 @@ impl Row {
     /// Shows that nothing can be done with it.
     pub fn dimmed(mut self, is_dimmed: bool) -> Self {
         self.is_dimmed = is_dimmed;
+        self
+    }
+
+    /// Shows that it is the one that was asked for.
+    pub fn marked(mut self, is_marked: bool) -> Self {
+        self.is_marked = is_marked;
         self
     }
 
@@ -215,14 +223,17 @@ impl Row {
         if let Some(press) = self.press {
             words = words.on_tap(move |_, window, cx| press(window, cx));
         }
+        let mark = div().absolute().inset(px(4.)).rounded(px(8.)).bg(theme.accent.opacity(0.2));
         let mut row = h_flex()
             .id(self.id)
+            .relative()
             .role(Role::Group, self.label)
             .w_full()
             .flex_none()
             .items_center()
             .gap(px(12.))
             .px(px(16.))
+            .children(self.is_marked.then_some(mark))
             .children(self.before)
             .child(words)
             .children(self.note.map(|note| div().max_w(relative(0.5)).child(small(note).truncate())))

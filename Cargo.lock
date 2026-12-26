@@ -1936,6 +1936,7 @@ name = "dwerg-settings-app"
 version = "0.1.0"
 dependencies = [
  "async-channel",
+ "async-io",
  "dwerg-settings",
  "fontdb",
  "image",
@@ -1945,6 +1946,7 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "xcursor",
+ "zbus 5.19.0",
 ]
 
 [[package]]

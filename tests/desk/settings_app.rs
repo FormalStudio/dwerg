@@ -74,13 +74,30 @@ fn hills(file: &Path, is_night: bool) {
     golden::write(file, &Image { width: SIZE.0, height: SIZE.1, pixels }).unwrap();
 }
 
+/// Starts the app at a page or a setting.
+fn start(desk: &Desk, folder: &Path, bus: &Bus, wanted: &str) -> Child {
+    Command::new(program("dwerg-settings"))
+        .arg(wanted)
+        .env("XDG_RUNTIME_DIR", desk.dir())
+        .env("WAYLAND_DISPLAY", desk.socket())
+        .env("XDG_CONFIG_HOME", folder)
+        .env("XDG_STATE_HOME", folder.join("state"))
+        .env("ND_APP_DATA_DIR", folder.join("data"))
+        .env("DBUS_SESSION_BUS_ADDRESS", &bus.address)
+        .env("LANG", "en_US.UTF-8")
+        .env("LP_NATIVE_VECTOR_WIDTH", "128")
+        .env_remove("DISPLAY")
+        .spawn()
+        .unwrap()
+}
+
 struct Settings {
     desk: Desk,
     app: Child,
     file: PathBuf,
-    _folder: tempfile::TempDir,
+    folder: tempfile::TempDir,
     _portal: Connection,
-    _bus: Bus,
+    bus: Bus,
 }
 
 impl Settings {
@@ -107,21 +124,8 @@ impl Settings {
         let portal = portal.serve_at("/org/freedesktop/portal/desktop", Portal(if style == "dark" { 1 } else { 2 }));
         let portal = block_on(portal.unwrap().build()).unwrap();
         let desk = Desk::start(&[desktop]);
-        let app = Command::new(program("dwerg-settings"))
-            .arg(page)
-            .env("XDG_RUNTIME_DIR", desk.dir())
-            .env("WAYLAND_DISPLAY", desk.socket())
-            .env("XDG_CONFIG_HOME", folder.path())
-            .env("XDG_STATE_HOME", path("state"))
-            .env("ND_APP_DATA_DIR", path("data"))
-            .env("DBUS_SESSION_BUS_ADDRESS", &bus.address)
-            .env("LANG", "en_US.UTF-8")
-            .env("LP_NATIVE_VECTOR_WIDTH", "128")
-            .env_remove("DISPLAY")
-            .spawn()
-            .unwrap();
-        let settings =
-            Self { desk, app, file: path("dwerg/settings.toml"), _folder: folder, _portal: portal, _bus: bus };
+        let app = start(&desk, folder.path(), &bus, page);
+        let settings = Self { desk, app, file: path("dwerg/settings.toml"), folder, _portal: portal, bus };
         settings
             .desk
             .until("it has a window", |report| report.windows.iter().any(|(_, app, _)| app == "org.dwerg.Settings"));
@@ -135,6 +139,20 @@ impl Settings {
             self.desk.control(&control::Command::Button { code: LEFT, pressed });
         }
         self.desk.control(&control::Command::Pointer { x: 1., y: 1. });
+    }
+
+    /// Another start of the app.
+    fn start(&self, wanted: &str) -> Child {
+        start(&self.desk, self.folder.path(), &self.bus, wanted)
+    }
+
+    /// The same without the page's scroll bar, which fades by the real clock, some time after the page or the pointer has moved.
+    fn without_its_scroll_bar(&self) -> Image {
+        self.desk.until("the scroll bar is gone", |_| {
+            let now = self.desk.capture(1);
+            (110..now.height).step_by(20).all(|y| now.at(1034, y) == now.at(1020, y))
+        });
+        self.picture()
     }
 
     /// The desktop once nothing on it moves.
@@ -218,12 +236,26 @@ fn the_dot_beside_a_label_has_a_menu_with_the_way_back() {
     app.picture();
     app.press(DOT);
     app.picture();
-    // It fades by the real clock, some time after the pointer has moved.
-    app.desk.until("the scroll bar is gone", |_| {
-        let now = app.desk.capture(1);
-        now.at(1034, 300) == now.at(1020, 300)
-    });
-    golden::check("3G", "settings-dot-menu", &app.picture()).unwrap();
+    golden::check("3G", "settings-dot-menu", &app.without_its_scroll_bar()).unwrap();
+}
+
+#[test]
+fn a_second_start_shows_its_setting_in_the_window_that_is_open() {
+    let app = Settings::open("appearance", "light", "");
+    let before = app.picture();
+    let of = |key: &str| {
+        let mut second = app.start(key);
+        app.desk.until("the second one has ended", |_| second.try_wait().unwrap().is_some());
+        assert!(second.wait().unwrap().success());
+    };
+    of("windows.raise");
+    app.desk.until("it shows something else", |_| app.desk.capture(1).pixels != before.pixels);
+    // The mark goes by the real clock.
+    std::thread::sleep(Duration::from_secs(2));
+    app.picture();
+    golden::check("3G", "settings-asked-for", &app.without_its_scroll_bar()).unwrap();
+    let report = app.desk.until("it is still one window", |report| !report.windows.is_empty());
+    assert_eq!(report.windows.len(), 1);
 }
 
 #[test]
