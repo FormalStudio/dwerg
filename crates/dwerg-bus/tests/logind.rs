@@ -723,7 +723,7 @@ fn a_shell_that_went_in_a_refused_restart_is_back_once_and_one_that_stayed_is_th
         let dir = tempfile::tempdir().unwrap();
         let _daemon = Daemon::start(dir.path());
         let logind = Logind::start(dir.path());
-        let starts = dir.path().join("starts");
+        let starts = dir.path().join("shells");
         let script = format!("echo $$ >>'{}'; exec sleep 1000", starts.display());
         let shell = ["sh", "-c", &script].map(Into::into).into();
         let mut machine = Machine::with_shell(dir, &["640x480"], Some("7"), |bus| bus, shell);
