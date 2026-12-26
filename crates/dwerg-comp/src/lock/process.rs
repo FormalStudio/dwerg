@@ -158,6 +158,8 @@ impl State {
         command.arg0(program);
         if self.lock.ending.is_some() {
             command.env("DWERG_LOCK_PICTURE", "1");
+            // A question about colors would start the portals again, which end with the session just now.
+            command.env("DBUS_SESSION_BUS_ADDRESS", "disabled:");
         } else {
             command.env_remove("DWERG_LOCK_PICTURE");
         }
@@ -224,6 +226,7 @@ impl State {
     /// The session is there again. Without a try under way it was a finger that did it.
     pub(super) fn still_types(&mut self) {
         if self.lock.process.tries.is_none() {
+            self.comes_back();
             self.still_writes();
         }
     }

@@ -10,6 +10,7 @@ publish.workspace = true
 anyhow.workspace = true
 async-io.workspace = true
 clap.workspace = true
+dwerg-anim.workspace = true
 dwerg-protocol = { workspace = true, features = ["client"] }
 dwerg-services.workspace = true
 dwerg-settings.workspace = true

@@ -74,6 +74,9 @@ async fn session(folder: &Path) -> Result<(), Failure> {
         // It counts how often each has failed, and starts none that did so too often. Those it does not know did not.
         manager.reset_failed_unit(unit).await.ok();
     }
+    if let Err(error) = restore::keep_screen_saver(&bus).await {
+        tracing::warn!("org.gnome.ScreenSaver can be started in this session: {error}");
+    }
     // A machine that lost its power or its systemd in a session has never done this.
     restore::environment(&manager, folder).await?;
     restore::note_services(&manager, folder).await?;

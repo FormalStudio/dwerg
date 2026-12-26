@@ -219,6 +219,19 @@ impl State {
         }
     }
 
+    /// The same for a hand that carries something, which has this window go along from now on. One that did not lie under
+    /// the hand is `loose` at once. False when it can not have it.
+    pub(crate) fn take_along(&mut self, window: WindowId, holder: Holder, from: Point, loose: bool) -> bool {
+        self.take_window(window, None, holder, from);
+        let Some(whole) = self.wm.hold.as_ref().filter(|hold| hold.holder == holder).map(|hold| hold.window) else {
+            return false;
+        };
+        if loose {
+            self.loosen(whole, from);
+        }
+        true
+    }
+
     /// Whether a window or its border is in the hand, so that no surface hears of the pointer.
     pub(crate) fn has_window(&self) -> bool {
         self.wm.hold.is_some()
@@ -612,6 +625,7 @@ impl State {
             self.desktop.forget_lifted(window);
             self.set_preview_down(false);
         }
+        self.tow_lost(window);
         self.wm.late.remove(&window);
         self.wm.dropped.remove(&window);
         self.waits_no_more(window);

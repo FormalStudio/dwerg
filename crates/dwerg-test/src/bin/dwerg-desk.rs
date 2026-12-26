@@ -25,8 +25,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
     }
     let settings = Some(control.with_file_name("settings.toml"));
-    let options =
-        Options { socket: Some(socket), clock, shell, settings, control: Some(control), ..Default::default() };
+    let backgrounds = Some(control.with_file_name("backgrounds"));
+    let options = Options {
+        socket: Some(socket),
+        clock,
+        shell,
+        settings,
+        backgrounds,
+        control: Some(control),
+        ..Default::default()
+    };
     Compositor::new(options, |_| Headless::open(&outputs, clock))?.run()?;
     Ok(())
 }

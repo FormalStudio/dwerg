@@ -36,7 +36,8 @@ use smithay::{
     },
 };
 
-use crate::{State, access::Access, seat::Below};
+use super::share::From;
+use crate::{State, access::Access, backend::Gpu, seat::Below};
 
 /// How many streams there can be. Each has a picture of its own.
 const MOST: usize = 64;
@@ -92,6 +93,8 @@ struct Stream {
     /// What the renderer knows it by, which is no output's number.
     number: OutputId,
     of: Of,
+    /// Whose share it is a part of. It ends with that.
+    share: Option<From>,
     shows: Shows,
     owner: Owner,
     /// How its picture is turned, and the size of that.
@@ -305,16 +308,33 @@ impl State {
     }
 
     /// The formats and layouts of a dmabuf that something can be copied into, and the GPU to make it on.
-    fn captured_into(&mut self, of: Of) -> Option<Dmabufs> {
+    fn captured_into(&mut self, of: Of, share: Option<From>) -> Option<Dmabufs> {
+        if self.must_be_read(share) {
+            return None;
+        }
         let output = self.captured_with(of)?;
         let device = self.outputs.info(output)?.device;
-        let node = self.backend.gpus().into_iter().find(|gpu| gpu.device == device)?.node;
+        // A client can hand over only what it may show with as well, or it is ended for a kind of pixels nobody named.
+        let Gpu { node, formats: read, .. } = self.backend.gpus().into_iter().find(|gpu| gpu.device == device)?;
         let drawn = self.backend.renderer(device)?.gles().egl_context().dmabuf_render_formats().clone();
         let layouts = |code: Fourcc| {
-            (code, drawn.iter().filter(|format| format.code == code).map(|format| format.modifier).collect::<Vec<_>>())
+            (
+                code,
+                drawn
+                    .iter()
+                    .filter(|format| format.code == code && read.contains(format))
+                    .map(|format| format.modifier)
+                    .collect::<Vec<_>>(),
+            )
         };
         let formats = [Fourcc::Xrgb8888, Fourcc::Argb8888].map(layouts);
         Some((node, formats.into_iter().filter(|(_, modifiers)| !modifiers.is_empty()).collect()))
+    }
+
+    /// Whether a picture goes through shared memory only. What the GPU writes is with the client before anybody knows, and of
+    /// a share that gives one picture there must be no second.
+    fn must_be_read(&self, share: Option<From>) -> bool {
+        share.is_some_and(|share| self.gives_one(share))
     }
 
     /// Whether there is room for another one.
@@ -322,14 +342,26 @@ impl State {
         self.protocols.captures.streams.len() < MOST
     }
 
-    fn add_stream(&mut self, of: Of, shows: Shows, size: Size<i32, Pixels>, owner: Owner) {
+    fn add_stream(&mut self, of: Of, shows: Shows, size: Size<i32, Pixels>, owner: Owner, share: Option<From>) {
         let captures = &mut self.protocols.captures;
         let Some(number) = OutputId::new(captures.next) else { return };
         captures.next -= 1;
         let changes = Changes { new: Some(Rectangle::from_size(size)), ..Changes::default() };
         let (wanted, copies) = (Vec::new(), Vec::new());
         let (transform, picture) = (Transform::Normal, None);
-        captures.streams.push(Stream { number, of, shows, owner, transform, size, picture, changes, wanted, copies });
+        captures.streams.push(Stream {
+            number,
+            of,
+            share,
+            shows,
+            owner,
+            transform,
+            size,
+            picture,
+            changes,
+            wanted,
+            copies,
+        });
         // A pointer has a place to tell before anybody asks for its picture.
         if let Some(output) = self.captured_with(of) {
             self.redraw(output);
@@ -365,6 +397,12 @@ impl State {
     /// Ends the streams of something that is gone.
     pub(crate) fn end_captures(&mut self, of: Of) {
         self.end_streams(|stream| stream.of == of);
+        self.share_lost(of);
+    }
+
+    /// Ends the streams of a share.
+    pub(super) fn end_shared(&mut self, share: From) {
+        self.end_streams(|stream| stream.share == Some(share));
     }
 
     fn end_streams(&mut self, ends: impl Fn(&Stream) -> bool) {
@@ -459,7 +497,7 @@ impl State {
         let whole = Rectangle::from_size(size);
         if (stream.transform, stream.size) != (transform, size) {
             (stream.transform, stream.size, stream.picture) = (transform, size, None);
-            let into = self.captured_into(stream.of);
+            let into = self.captured_into(stream.of, stream.share);
             stream.owner.resize(size, into);
         }
         if stream.wanted.is_empty() {
@@ -492,6 +530,10 @@ impl State {
             !wanted.waits || changed.is_some_and(|changed| changed.overlaps(wanted.part.unwrap_or(whole)))
         };
         for wanted in stream.wanted.extract_if(.., due).collect::<Vec<_>>() {
+            if self.must_be_read(stream.share) && get_dmabuf(&wanted.buffer).is_ok() {
+                wanted.answer.refuse();
+                continue;
+            }
             let waits = wanted.waits;
             let Some((copy, ready, reads)) = self.copy(device, target, whole, changed, wanted, picture.time) else {
                 continue;
@@ -556,12 +598,17 @@ impl State {
         let copies = &mut self.protocols.captures.streams[i].copies;
         let Some(at) = copies.iter().position(|copy| copy.number == number) else { return };
         let copy = copies.swap_remove(at);
-        let given = reads.is_none_or(|reads| self.finish(&reads));
+        let Stream { of, share, .. } = self.protocols.captures.streams[i];
+        let given = share.is_none_or(|share| self.may_give(share, of)) && reads.is_none_or(|reads| self.finish(&reads));
         self.protocols.captures.streams[i].changes.end(number, given);
         if given {
             copy.answer.give(copy.changed, copy.at);
         } else {
             copy.answer.fail();
+        }
+        if let Some(share) = share.filter(|share| given && self.gives_one(*share)) {
+            self.given(share, of);
+            self.end_streams(|stream| stream.share == Some(share) && stream.of == of);
         }
         self.end_streams(Stream::is_over);
     }

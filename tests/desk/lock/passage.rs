@@ -313,6 +313,39 @@ fn a_window_that_goes_fullscreen_on_the_way_back_comes_with_the_others() {
     assert!([(0, 0), (639, 0), (320, 240), (639, 479)].iter().all(|(x, y)| picture.at(*x, *y) == WINDOW));
 }
 
+/// How much of the field above the folds lies in stripes of one colour, a long run across a row.
+fn in_bands(picture: &Image) -> usize {
+    let field = picture.part((picture.width / 5, picture.height / 16, picture.width * 2 / 5, picture.height / 5));
+    let (pixels, _) = field.pixels.as_chunks::<4>();
+    let rows = pixels.chunks_exact(field.width as usize);
+    let spans = rows.flat_map(|row| row.chunk_by(|a, b| a == b));
+    let flat: usize = spans.map(<[_]>::len).filter(|length| *length >= 32).sum();
+    flat * 100 / pixels.len()
+}
+
+#[test]
+fn the_sky_above_the_folds_has_no_bands_at_the_lock() {
+    for style in ["light", "dark"] {
+        let desk = Desk::start(&["1920x1200*2"]);
+        let app = app(&desk);
+        let locked = Locked::with("silent", desk, app, Vec::new());
+        let file = dwerg_test::root().join(format!("packaging/backgrounds/loom-{style}.webp"));
+        locked.desk.control(&Command::Wallpaper { path: Some(file) });
+        locked.at_once("the wallpaper is there", |report| {
+            locked.desk.advance(ms(0));
+            report.wallpapers > 0
+        });
+        locked.desk.advance(ms(1000));
+        leave(&locked);
+        locked.desk.advance(ms(500));
+        let picture = locked.desk.capture(1);
+        let bands = in_bands(&picture);
+        assert!(bands < 10, "{style}: {bands}% of the sky in bands of at least 32 pixels");
+        locked.desk.advance(ms(17));
+        assert!(picture == locked.desk.capture(1));
+    }
+}
+
 /// Another wallpaper is there from the next frame on, as is black without one.
 #[test]
 fn a_wallpaper_that_changes_on_the_way_is_the_one_behind_the_lock() {
@@ -586,5 +619,69 @@ fn logout_waits_at_most_six_hundred_milliseconds_even_when_asked_twice() {
     while locked.desk.is_alive() {
         assert!(start.elapsed() < Duration::from_secs(30));
         std::thread::sleep(ms(10));
+    }
+}
+
+#[test]
+fn displays_that_go_off_before_a_log_out_is_refused_leave_the_session_locked() {
+    for (waits, stays) in [(100, false), (2000, true)] {
+        let locked = Locked::open("works");
+        locked.desk.control(&Command::Settings { toml: "[power]\nscreen-off = 10".into() });
+        tap(&locked.desk, A);
+        locked.desk.advance(ms(8500));
+        let _bar = log_out(&locked.desk);
+        locked.desk.advance(ms(700));
+        assert!(locked.desk.report().holding_session);
+        locked.desk.advance(ms(waits));
+        assert_eq!(locked.desk.report().outputs[0].on, !stays);
+        locked.desk.control(&Command::EndRefused);
+        assert_eq!(locked.desk.report().locked.0, stays);
+    }
+}
+
+/// Also on its way it is at its own edge, with nothing between the two.
+#[test]
+fn a_bar_that_hides_goes_and_comes_with_the_desktop_only_while_it_is_seen() {
+    const BAR: [u8; 4] = [0x19, 0x1b, 0x23, 255];
+    for (edge, last) in [("top", 0), ("bottom", 479)] {
+        let desk = Desk::start(&["640x480", "640x480"]);
+        let mut bar = shell(&desk);
+        let panel = bar.part(Role::Panel, "", Some(0), (0, 32));
+        bar.fill(&panel, (640, 32), 0xff19_1b23);
+        let mut app = app(&desk);
+        let windows = vec![window_at(&desk, &mut app, "secret", (0., 0.), (640, 480), RED)];
+        let locked = Locked::with("works", desk, app, windows);
+        let toml = format!("bar.hide = \"always\"\nbar.edge = \"{edge}\"");
+        locked.desk.control(&Command::Settings { toml });
+        locked.desk.advance(ms(1000));
+        let rows = |picture: &Image| {
+            let rows = (0..480).filter(|y| picture.at(320, *y) == BAR).count();
+            assert!(rows == 0 || picture.at(320, last) == BAR, "{edge}: {rows} rows away from it");
+            rows
+        };
+        let way = |there: usize| {
+            leave(&locked);
+            let mut goes = Vec::new();
+            while !locked.desk.report().locked.1 {
+                goes.push(rows(&next(&locked, 1)));
+            }
+            locked.until("only the lock", |report| report.locked.1 && locked.is_green());
+            come(&locked);
+            let comes: Vec<_> = (0..90).map(|_| rows(&next(&locked, 1))).collect();
+            assert_eq!((goes[0], comes[89]), (there, there), "{edge}: {goes:?} {comes:?}");
+            [goes, comes]
+        };
+        assert_eq!(way(0).concat().into_iter().max(), Some(0), "{edge}: it was hidden");
+
+        locked.desk.control(&Command::Pointer { x: 320., y: f64::from(last) });
+        for _ in 0..12 {
+            let y = if last == 0 { -10. } else { 10. };
+            locked.desk.control(&Command::PointerBy { x: 0., y });
+            locked.desk.advance(ms(8));
+        }
+        locked.desk.advance(ms(500));
+        for steps in way(32) {
+            assert!(steps.iter().any(|rows| (1..32).contains(rows)), "{edge}: {steps:?}");
+        }
     }
 }

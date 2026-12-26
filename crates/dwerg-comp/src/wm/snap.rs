@@ -55,7 +55,7 @@ mod tests {
     fn the_edges_of_the_work_area_are_48_wide_and_the_panel_maximizes() {
         let reserved = Insets { top: 32., ..Insets::default() };
         let rect = Rect::new(1000., 0., 1920., 1080.);
-        let output = Output { id: OutputId::new(1).unwrap(), rect, reserved, notch: None };
+        let output = Output { id: OutputId::new(1).unwrap(), rect, reserved, bar: reserved, notch: None };
         let at = |x: f64, y: f64| snap(&output, Point::new(1000. + x, y), ScreenEdges::Quarters);
         assert_eq!((at(47., 500.), at(48., 500.)), (Some(Snap::Tile(Tile::Left)), None));
         assert_eq!((at(1872., 500.), at(1871., 500.)), (Some(Snap::Tile(Tile::Right)), None));

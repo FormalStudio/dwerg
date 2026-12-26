@@ -302,6 +302,48 @@ pub enum Page {
     Region,
 }
 
+impl Page {
+    /// Its id, with which `dwerg-settings` opens it.
+    pub fn id(self) -> &'static str {
+        match self {
+            Self::Displays => "displays",
+            Self::Sound => "sound",
+            Self::Power => "power",
+            Self::Pointing => "pointing",
+            Self::Keyboard => "keyboard",
+            Self::Appearance => "appearance",
+            Self::Bar => "bar",
+            Self::Windows => "windows",
+            Self::Workspaces => "workspaces",
+            Self::Notifications => "notifications",
+            Self::Apps => "apps",
+            Self::Privacy => "privacy",
+            Self::Accessibility => "accessibility",
+            Self::Region => "region",
+        }
+    }
+
+    /// What it is called.
+    pub fn title(self) -> &'static str {
+        match self {
+            Self::Displays => "Displays",
+            Self::Sound => "Sound",
+            Self::Power => "Power",
+            Self::Pointing => "Touchpad and Mouse",
+            Self::Keyboard => "Keyboard and Shortcuts",
+            Self::Appearance => "Appearance",
+            Self::Bar => "Bar and Dock",
+            Self::Windows => "Windows and Tiling",
+            Self::Workspaces => "Workspaces and Overview",
+            Self::Notifications => "Notifications",
+            Self::Apps => "Apps",
+            Self::Privacy => "Privacy and Lock",
+            Self::Accessibility => "Accessibility",
+            Self::Region => "Date, Language and Region",
+        }
+    }
+}
+
 /// A setting with everything that is known of it.
 #[derive(Clone, Debug)]
 pub struct Record {

@@ -6,12 +6,20 @@ use std::{
     fs,
     path::Path,
     process,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
     time::{Duration, Instant},
 };
 
 use dwerg_comp::{ClockKind, control::Command};
 use dwerg_test::{Desk, DeskOptions, Image, golden, program, root};
 use rustix::process::{Pid, Resource, Rlimit, Signal, kill_process, prlimit, test_kill_process};
+use zbus::{
+    fdo,
+    zvariant::{OwnedValue, Value},
+};
 
 use super::{BLACK, ENTER, ESCAPE, RED, button, key, point, tap};
 use crate::{
@@ -52,19 +60,20 @@ fn install() {
     );
     let waits = away + &waits;
     // Every service asks it first, so where it finds one nobody comes in in any test.
-    let module = Path::new("/tmp").join(format!("dwerg-socket-{}.so", std::process::id()));
-    let mut compiler = process::Command::new("cc");
-    compiler.args(["-shared", "-fPIC", "-o"]).arg(&module).arg(root().join("tests/desk/lock/socket.c"));
-    assert!(compiler.status().unwrap().success());
-    let service = |options: &str, proof: &str, waits: &str| {
-        let asks = format!("auth [success=done default=ignore] pam_exec.so quiet stdout {options}");
-        // The account is one that may not log in any more, and its user is still let in again.
-        let first = format!("auth requisite {}", module.display());
-        format!("{first}\n{asks} {proves} {proof}\n{waits}auth required pam_deny.so\naccount required pam_deny.so\n")
-    };
-    for (name, text) in
-        [("dwerg", service("expose_authtok", "password", &waits)), ("dwerg-fingerprint", service("", "finger", ""))]
-    {
+    let [module, reader] = ["socket", "reader"].map(|name| {
+        let module = Path::new("/tmp").join(format!("dwerg-{name}-{}.so", std::process::id()));
+        let mut compiler = process::Command::new("cc");
+        compiler.args(["-shared", "-fPIC", "-o"]).arg(&module).arg(root().join(format!("tests/desk/lock/{name}.c")));
+        assert!(compiler.status().unwrap().success());
+        module
+    });
+    let first = format!("auth requisite {}", module.display());
+    // The account is one that may not log in any more, and its user is still let in again.
+    let last = "account required pam_deny.so\n";
+    let asks = format!("auth [success=done default=ignore] pam_exec.so quiet stdout expose_authtok {proves} password");
+    let password = format!("{first}\n{asks}\n{waits}auth required pam_deny.so\n{last}");
+    let finger = format!("{first}\nauth required {}\n{last}", reader.display());
+    for (name, text) in [("dwerg", password), ("dwerg-fingerprint", finger)] {
         let file = Path::new("/etc/pam.d").join(name);
         // Other tests read it at the same time.
         let new = file.with_extension(std::process::id().to_string());
@@ -84,8 +93,15 @@ impl Lock {
     }
 
     fn with_clock(shell: &Path, wait: Option<u32>, clock: ClockKind) -> Self {
+        Self::with_settings(shell, wait, clock, "", None)
+    }
+
+    /// With the user's own settings, and with a bus in place of the one that the compositor would give it.
+    fn with_settings(shell: &Path, wait: Option<u32>, clock: ClockKind, settings: &str, bus: Option<&str>) -> Self {
         install();
         let home = tempfile::tempdir().unwrap();
+        fs::create_dir(home.path().join("dwerg")).unwrap();
+        fs::write(home.path().join("dwerg/settings.toml"), settings).unwrap();
         let outputs = vec!["1920x1080".into(), "1280x720".into()];
         let desk = Desk::with(DeskOptions { outputs, clock, shell: Vec::new() });
         // A test that is held up between the two halves of a key would write a letter twice.
@@ -95,6 +111,7 @@ impl Lock {
         let set = ["XDG_CONFIG_HOME", "XDG_DATA_HOME"].map(|name| format!("{name}={}", home.path().display()));
         let mut command = vec!["env".into(), "LANG=en_US.UTF-8".into()];
         command.extend(set);
+        command.extend(bus.map(|bus| format!("DBUS_SESSION_BUS_ADDRESS={bus}")));
         command.extend(wait.map(|wait| format!("DWERG_LOCK_WAIT={wait}")));
         command.extend([shell.display().to_string(), "--lock".into()]);
         desk.control(&Command::LockProgram(command));
@@ -468,6 +485,45 @@ fn a_finger_opens_it_and_a_wrong_one_does_not() {
     lock.opens();
 }
 
+/// After a boot and after too many wrong fingers a reader takes none before a password was right.
+#[test]
+fn why_a_reader_wants_the_password_stays_there_and_is_no_try() {
+    let lock = Lock::start();
+    lock.waits_for_finger();
+    lock.finger("after-boot");
+    lock.desk.control(&Command::Sleeps(true));
+    lock.desk.control(&Command::Sleeps(false));
+    lock.desk.until("another one begins", |_| lock.readers().len() == 2);
+    lock.write("wrong");
+    let wants = prompt(&lock.rest());
+    let first = prompt(&lock.answer());
+    lock.write("wrong");
+    lock.answer();
+    lock.write("wrong");
+    lock.answered();
+    // The countdown of a wait is gone again by the time that nothing changes any more.
+    let begin = Instant::now();
+    while begin.elapsed() < Duration::from_secs(2) {
+        assert!(prompt(&lock.desk.capture(1)) == first, "nobody has to wait after three");
+    }
+    golden!("lock", "wants-password", wants);
+    lock.write("right");
+    tap(&lock.desk, ENTER);
+    lock.opens();
+}
+
+#[test]
+fn a_finger_that_is_wrong_is_told_while_the_reader_waits_for_the_next() {
+    let lock = Lock::start();
+    lock.waits_for_finger();
+    lock.finger("no-match");
+    lock.write("a");
+    lock.desk.until("it asks for another one", |_| !Path::new(&format!("/tmp/dwerg-finger-{}", lock.pid)).exists());
+    golden!("lock", "no-match", prompt(&lock.rest()));
+    lock.finger("right");
+    lock.opens();
+}
+
 #[test]
 fn one_that_is_killed_leaves_no_conversation_behind() {
     let mut lock = Lock::start();
@@ -508,4 +564,66 @@ fn the_last_picture_has_a_clock_and_cannot_ask_for_a_password() {
     lock.desk.advance(Duration::from_secs(2));
     assert!(lock.desk.capture(1) == picture);
     assert!(!lock.is_open());
+}
+
+/// A portal whose look is another one than that of the user's settings.
+struct OtherLook(Arc<AtomicBool>);
+
+#[zbus::interface(name = "org.freedesktop.portal.Settings")]
+impl OtherLook {
+    fn read(&self, namespace: &str, key: &str) -> fdo::Result<OwnedValue> {
+        self.read_one(namespace, key)
+    }
+
+    fn read_one(&self, _namespace: &str, key: &str) -> fdo::Result<OwnedValue> {
+        let dark = Value::from(1_u32);
+        let value = (key == "color-scheme").then_some(dark).ok_or_else(|| fdo::Error::Failed("no such key".into()))?;
+        self.0.store(true, Ordering::Release);
+        Ok(value.try_into().unwrap())
+    }
+
+    #[zbus(property, name = "version")]
+    fn version(&self) -> u32 {
+        2
+    }
+}
+
+/// Its look is that of the settings file, so it needs nobody on the bus for it.
+#[test]
+fn the_last_picture_is_the_same_without_a_bus() {
+    use crate::{notices::Bus, windows::shell};
+    use dwerg_protocol::client::dwerg_desktop_v1::End;
+
+    const SETTINGS: &str = "appearance.style = \"light\"\nclock.format = \"12h\"\nfonts.interface = \"Adwaita Mono 11\"\nfonts.scale = 1.5\n";
+    let bus = Bus::start();
+    let asked = Arc::new(AtomicBool::new(false));
+    let portal = zbus::connection::Builder::address(&*bus.address).unwrap();
+    let portal = portal.name("org.freedesktop.portal.Desktop").unwrap();
+    let portal = portal.serve_at("/org/freedesktop/portal/desktop", OtherLook(asked.clone())).unwrap();
+    let _portal = async_io::block_on(portal.build()).unwrap();
+    let picture = |settings: &str, bus: Option<&str>| {
+        let lock = Lock::with_settings(&program("dwerg-shell"), None, ClockKind::Virtual, settings, bus);
+        asked.store(false, Ordering::Release);
+        let mut bar = shell(&lock.desk);
+        bar.shell.as_ref().unwrap().get_desktop(&bar.handle, ()).end_session(End::LogOut);
+        bar.sync();
+        lock.desk.until("only the picture is left", |r| r.holding_session && r.lock != Some(lock.pid));
+        lock.shows();
+        let asks = || bus.is_some() && !asked.load(Ordering::Acquire);
+        lock.desk.until("the portal has said what it has", |_| !asks());
+        // What it said would be drawn by then.
+        std::thread::sleep(Duration::from_millis(300));
+        lock.desk.frame();
+        [lock.desk.capture(1), lock.desk.capture(2)]
+    };
+    let minute = || std::time::UNIX_EPOCH.elapsed().unwrap().as_secs() / 60;
+    let [with, without, plain] = loop {
+        let begin = minute();
+        let all = [picture(SETTINGS, Some(&bus.address)), picture(SETTINGS, None), picture("", None)];
+        if minute() == begin {
+            break all;
+        }
+    };
+    assert!(with == without);
+    assert!(plain != without, "the settings are not in it");
 }

@@ -1,0 +1,180 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<protocol name="dwerg_share_v1">
+  <copyright>
+    SPDX-License-Identifier: MIT
+    Copyright (c) 2026 the Dwerg authors
+  </copyright>
+
+  <description summary="what the portal may show of the session, after the user has said so">
+    The portal asks for an app, the shell puts the question to the user, and the compositor gives out what was chosen as
+    sources for ext_image_copy_capture_v1. The portal has no other way to a picture of a display or a window. The
+    compositor keeps the list of what is shared and ends it: when the user presses stop, all pictures end before the portal
+    is told, so one that hangs shows nothing more. Only a cast can be followed, and that is in the bar. Every other purpose
+    gives one picture.
+
+    Access. The global is there for the portal, by its file and its unit, and no other client sees it.
+
+    Races. What is said about a share that is over is ignored.
+  </description>
+
+  <interface name="dwerg_share_manager_v1" version="1">
+    <description summary="makes shares"/>
+
+    <request name="destroy" type="destructor">
+      <description summary="let go of the global">
+        Shares made from it stay.
+      </description>
+    </request>
+
+    <request name="create_share">
+      <description summary="begin with one for an app"/>
+      <arg name="id" type="new_id" interface="dwerg_share_v1"/>
+    </request>
+  </interface>
+
+  <interface name="dwerg_share_v1" version="1">
+    <description summary="something of the session that an app is shown">
+      Set up, then asked for once. The answer is granted, after display and window for each thing chosen, or refused.
+      From granted on it lasts until the object is destroyed, its connection ends, or ended.
+
+      A cast that is restored is granted while the session is locked too. No picture of it goes out before the unlock.
+
+      For any purpose but cast there is one picture of each source. Its sessions stop once one of them has given it, and a
+      new one is stopped at once. After a frame that failed another can be asked for. The pictures go into shared memory
+      only, and ended comes ten seconds after granted.
+    </description>
+
+    <enum name="purpose">
+      <entry name="cast" value="0" summary="to follow. It is in the bar for as long as it lasts"/>
+      <entry name="picture" value="1"
+             summary="one picture of all displays. Not a question: the frontend of the portal has asked the user already"/>
+      <entry name="area" value="2" summary="one picture of a display or of a piece of it, which the user marks"/>
+      <entry name="colour" value="3" summary="the colour of one pixel, which the user presses"/>
+    </enum>
+
+    <enum name="kind" bitfield="true">
+      <entry name="display" value="1"/>
+      <entry name="window" value="2"/>
+    </enum>
+
+    <enum name="refusal">
+      <entry name="user" value="0" summary="the user said no, or closed the question"/>
+      <entry name="impossible" value="1" summary="it is not there, or the session is locked"/>
+    </enum>
+
+    <enum name="error">
+      <entry name="already_asked" value="0" summary="it was asked for before"/>
+      <entry name="invalid_value" value="1" summary="not one of the entries"/>
+    </enum>
+
+    <request name="destroy" type="destructor">
+      <description summary="end it">
+        Its pictures end, and a question that is open for it is withdrawn.
+      </description>
+    </request>
+
+    <request name="set_app">
+      <description summary="which app it is for"/>
+      <arg name="app_id" type="string" summary="as the frontend of the portal says it, which can be nothing"/>
+    </request>
+
+    <request name="set_kinds">
+      <description summary="what the user can choose from, for a cast">
+        One display or window when it is not said.
+      </description>
+      <arg name="kinds" type="uint" enum="kind"/>
+      <arg name="several" type="uint" summary="1 when the app takes more than one"/>
+    </request>
+
+    <request name="restore_display">
+      <description summary="a display that the user has allowed this app before">
+        For a cast. When all that is named to be restored is there, it is granted without a question. A display is the same
+        one when its monitor is: with another one on its connector the user is asked.
+      </description>
+      <arg name="make" type="string"/>
+      <arg name="model" type="string"/>
+      <arg name="serial" type="string"/>
+      <arg name="connector" type="string" summary="decides between monitors that are alike, and for one that says nothing"/>
+    </request>
+
+    <request name="restore_window">
+      <description summary="a window that the user has allowed this app before">
+        It is there when exactly one window has this app id and this title.
+      </description>
+      <arg name="app_id" type="string"/>
+      <arg name="title" type="string"/>
+    </request>
+
+    <request name="ask">
+      <description summary="ask for it, with what was set before"/>
+      <arg name="purpose" type="uint" enum="purpose"/>
+    </request>
+
+    <request name="get_source">
+      <description summary="the source of something that was chosen">
+        For ext_image_copy_capture_manager_v1. A session of one that is not there, or that is over, is stopped at once.
+      </description>
+      <arg name="id" type="new_id" interface="ext_image_capture_source_v1"/>
+      <arg name="index" type="uint"/>
+    </request>
+
+    <event name="display">
+      <description summary="a display is part of it"/>
+      <arg name="index" type="uint" summary="counts what was chosen, from 0"/>
+      <arg name="make" type="string"/>
+      <arg name="model" type="string"/>
+      <arg name="serial" type="string"/>
+      <arg name="connector" type="string"/>
+      <arg name="x" type="int" summary="place and size are logical"/>
+      <arg name="y" type="int"/>
+      <arg name="width" type="int"/>
+      <arg name="height" type="int"/>
+    </event>
+
+    <event name="window">
+      <description summary="a window is part of it"/>
+      <arg name="index" type="uint"/>
+      <arg name="app_id" type="string"/>
+      <arg name="title" type="string"/>
+      <arg name="width" type="int" summary="logical"/>
+      <arg name="height" type="int"/>
+    </event>
+
+    <event name="area">
+      <description summary="the piece of the first display that was marked, or the pixel">
+        In pixels of its picture. Only for area and colour, before granted.
+      </description>
+      <arg name="x" type="int"/>
+      <arg name="y" type="int"/>
+      <arg name="width" type="int"/>
+      <arg name="height" type="int"/>
+    </event>
+
+    <event name="granted">
+      <description summary="it can begin"/>
+    </event>
+
+    <event name="refused">
+      <description summary="it can not"/>
+      <arg name="why" type="uint" enum="refusal"/>
+    </event>
+
+    <event name="back">
+      <description summary="a display is there again">
+        One that goes stops its sessions. For ten seconds it can come back, and then get_source gives a new source of it.
+      </description>
+      <arg name="index" type="uint"/>
+    </event>
+
+    <event name="gone">
+      <description summary="a window was closed, or a display did not come back"/>
+      <arg name="index" type="uint"/>
+    </event>
+
+    <event name="ended">
+      <description summary="it is over">
+        The user has ended it, all of it is gone, or the time for its pictures is over. Its sessions have stopped before.
+      </description>
+    </event>
+  </interface>
+</protocol>

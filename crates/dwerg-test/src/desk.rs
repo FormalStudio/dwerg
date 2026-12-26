@@ -427,7 +427,7 @@ impl Desk {
     }
 
     /// The path of a socket for one client of this kind.
-    fn listen(&self, client: Client) -> PathBuf {
+    pub fn listen(&self, client: Client) -> PathBuf {
         let number = {
             let mut control = self.control.borrow_mut();
             control.1 += 1;

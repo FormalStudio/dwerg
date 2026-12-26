@@ -24,34 +24,28 @@ pub const PAGES: [(&str, &[Page]); 4] = [
 
 /// Where a page is. A new one does not build before it has a line here.
 pub fn place(page: Page) -> Place {
-    let (id, title, symbol, icon) = match page {
-        Page::Displays => ("displays", "Displays", "video-display-symbolic", Icon::Maximize),
-        Page::Sound => ("sound", "Sound", "audio-speakers-symbolic", Icon::Volume),
-        Page::Power => ("power", "Power", "battery-symbolic", Icon::Settings),
-        Page::Pointing => ("pointing", "Touchpad and Mouse", "input-mouse-symbolic", Icon::Hand),
-        Page::Keyboard => ("keyboard", "Keyboard and Shortcuts", "input-keyboard-symbolic", Icon::Code),
-        Page::Appearance => ("appearance", "Appearance", "preferences-desktop-appearance-symbolic", Icon::Image),
-        Page::Bar => ("bar", "Bar and Dock", "preferences-desktop-apps-symbolic", Icon::PanelBottom),
-        Page::Windows => ("windows", "Windows and Tiling", "focus-windows-symbolic", Icon::AppWindow),
-        Page::Workspaces => {
-            ("workspaces", "Workspaces and Overview", "preferences-desktop-multitasking-symbolic", Icon::Copy)
-        }
-        Page::Notifications => {
-            ("notifications", "Notifications", "preferences-system-notifications-symbolic", Icon::BellOff)
-        }
-        Page::Apps => ("apps", "Apps", "view-app-grid-symbolic", Icon::Inbox),
-        Page::Privacy => ("privacy", "Privacy and Lock", "preferences-system-privacy-symbolic", Icon::Lock),
-        Page::Accessibility => {
-            ("accessibility", "Accessibility", "preferences-desktop-accessibility-symbolic", Icon::User)
-        }
-        Page::Region => ("region", "Date, Language and Region", "preferences-desktop-locale-symbolic", Icon::Globe),
+    let (symbol, icon) = match page {
+        Page::Displays => ("video-display-symbolic", Icon::Maximize),
+        Page::Sound => ("audio-speakers-symbolic", Icon::Volume),
+        Page::Power => ("battery-symbolic", Icon::Settings),
+        Page::Pointing => ("input-mouse-symbolic", Icon::Hand),
+        Page::Keyboard => ("input-keyboard-symbolic", Icon::Code),
+        Page::Appearance => ("preferences-desktop-appearance-symbolic", Icon::Image),
+        Page::Bar => ("preferences-desktop-apps-symbolic", Icon::PanelBottom),
+        Page::Windows => ("focus-windows-symbolic", Icon::AppWindow),
+        Page::Workspaces => ("preferences-desktop-multitasking-symbolic", Icon::Copy),
+        Page::Notifications => ("preferences-system-notifications-symbolic", Icon::BellOff),
+        Page::Apps => ("view-app-grid-symbolic", Icon::Inbox),
+        Page::Privacy => ("preferences-system-privacy-symbolic", Icon::Lock),
+        Page::Accessibility => ("preferences-desktop-accessibility-symbolic", Icon::User),
+        Page::Region => ("preferences-desktop-locale-symbolic", Icon::Globe),
     };
-    Place { id, title, icon: Icon::symbolic(symbol, icon) }
+    Place { id: page.id(), title: page.title(), icon: Icon::symbolic(symbol, icon) }
 }
 
 /// The page with an id.
 pub(crate) fn page(id: &str) -> Option<Page> {
-    PAGES.iter().flat_map(|(_, pages)| *pages).copied().find(|page| place(*page).id == id)
+    PAGES.iter().flat_map(|(_, pages)| *pages).copied().find(|page| page.id() == id)
 }
 
 /// Settings that are together on a page.
@@ -80,6 +74,7 @@ fn groups(page: Page) -> Vec<Together> {
             ("Gestures", &["gestures."]),
             ("Mouse", &["mouse."]),
             ("Pointing Stick", &["pointing-stick."]),
+            ("Drag and Drop", &["drag.spring-delay"]),
             ("Single Devices", &["input.device"]),
         ],
         Page::Keyboard => {

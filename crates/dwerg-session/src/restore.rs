@@ -3,7 +3,11 @@
 
 use std::{collections::BTreeSet, io::ErrorKind, path::Path, time::Duration};
 
-use zbus::{Connection, fdo::DBusProxy, zvariant::OwnedObjectPath};
+use zbus::{
+    Connection,
+    fdo::{DBusProxy, RequestNameFlags},
+    zvariant::OwnedObjectPath,
+};
 
 use crate::{
     Failure, autostart,
@@ -17,6 +21,29 @@ pub const CHANGES: &str = "environment.json";
 /// The services that ran before it, in the same place.
 const SERVICES: &str = "services.json";
 const RUNNING: [&str; 2] = ["active", "activating"];
+
+/// GNOME's service for this name ends at once without GNOME's shell, and dbus-broker can wait for it for as long as the bus is
+/// there, with everybody who asks in the next session. So nobody may start it in this one.
+const SCREEN_SAVER: &str = "org.gnome.ScreenSaver";
+/// By this one the compositor knows from whom it may take the other.
+const LOGIN: &str = "org.dwerg.Login";
+
+/// Has the name for as long as the connection is there. The compositor takes it over and answers, and the bus gives it back in
+/// the moment in which that ends. Whoever asks then is told that there is nothing. Nobody else loses it by this.
+///
+/// GNOME on another terminal of the same user starts its own service, so then the name is not even waited for. The compositor
+/// says so in the log.
+pub async fn keep_screen_saver(bus: &Connection) -> zbus::Result<()> {
+    // Without it a call to the name is left without an answer.
+    bus.object_server();
+    let none: [RequestNameFlags; 0] = [];
+    bus.request_name_with_flags(LOGIN, none.into_iter().collect()).await?;
+    if DBusProxy::new(bus).await?.name_has_owner("org.gnome.Shell".try_into()?).await? {
+        return Ok(());
+    }
+    bus.request_name_with_flags(SCREEN_SAVER, RequestNameFlags::AllowReplacement.into()).await?;
+    Ok(())
+}
 
 /// The step after the compositor's start. It leaves its X11 display in a file, and nothing when it has none.
 pub fn set_x11_display() -> Result<(), Failure> {
@@ -45,6 +72,10 @@ pub fn restore() -> Result<(), Failure> {
     let folder = folder()?;
     async_io::block_on(async {
         let bus = Connection::session().await?;
+        // The program of the login has it, unless it was killed.
+        if let Err(error) = keep_screen_saver(&bus).await {
+            tracing::warn!("{SCREEN_SAVER} is not kept to the end: {error}");
+        }
         let manager = ManagerProxy::new(&bus).await?;
         // The services come after the environment, which those that start again get.
         let environment = environment(&manager, &folder).await;
@@ -167,7 +198,91 @@ async fn fate_of(
 
 #[cfg(test)]
 mod tests {
+    use std::{
+        future::Future,
+        io::{BufRead, BufReader},
+        pin::Pin,
+    };
+
+    use zbus::export::ordered_stream::OrderedStreamExt;
+
     use super::*;
+
+    fn with_a_bus(does: impl AsyncFnOnce(&dyn Fn() -> Pin<Box<dyn Future<Output = Connection>>>)) {
+        let dir = tempfile::tempdir().unwrap();
+        let address = format!("unix:path={}", dir.path().join("bus").display());
+        let mut daemon = std::process::Command::new("dbus-daemon");
+        daemon.args(["--session", "--nofork", "--print-address", "--address", &address]);
+        let mut daemon = daemon.stdout(std::process::Stdio::piped()).spawn().unwrap();
+        // It listens once it has said where.
+        BufReader::new(daemon.stdout.take().unwrap()).read_line(&mut String::new()).unwrap();
+        async_io::block_on(does(&|| {
+            let address = address.clone();
+            Box::pin(async move { zbus::connection::Builder::address(&*address).unwrap().build().await.unwrap() })
+        }));
+        daemon.kill().unwrap();
+        daemon.wait().unwrap();
+    }
+
+    /// As the compositor takes it, and ends in whatever way.
+    #[test]
+    fn the_screen_savers_name_is_never_free_between_the_login_and_its_end() {
+        with_a_bus(async |connect| {
+            let (login, compositor, end, other) = (connect().await, connect().await, connect().await, connect().await);
+            let names = DBusProxy::new(&other).await.unwrap();
+            let mut changes = names.receive_name_owner_changed_with_args(&[(0, SCREEN_SAVER)]).await.unwrap();
+            keep_screen_saver(&login).await.unwrap();
+            let takes = RequestNameFlags::ReplaceExisting | RequestNameFlags::DoNotQueue;
+            compositor.request_name_with_flags(SCREEN_SAVER, takes).await.unwrap();
+            keep_screen_saver(&end).await.unwrap();
+            let owners = [&login, &compositor, &login, &end].map(|bus| bus.unique_name().unwrap().to_string());
+            compositor.close().await.unwrap();
+            // Whoever asks between the two is told so at once.
+            let asked =
+                other.call_method(Some(SCREEN_SAVER), "/org/gnome/ScreenSaver", Some(SCREEN_SAVER), "GetActive", &());
+            assert!(matches!(asked.await, Err(zbus::Error::MethodError(..))));
+            login.close().await.unwrap();
+            let mut before = String::new();
+            for owner in owners {
+                let change = changes.next().await.unwrap();
+                let change = change.args().unwrap();
+                let name = |owner: &Option<zbus::names::UniqueName<'_>>| owner.as_ref().map(ToString::to_string);
+                assert_eq!(name(change.old_owner()).unwrap_or_default(), before);
+                assert_eq!(name(change.new_owner()).as_deref(), Some(&*owner));
+                before = owner;
+            }
+        });
+    }
+
+    /// GNOME's service is not there before somebody asks, and lets anybody replace it.
+    #[test]
+    fn gnome_keeps_the_name_and_nobody_waits_for_it() {
+        with_a_bus(async |connect| {
+            let (gnome, login) = (connect().await, connect().await);
+            let names = DBusProxy::new(&gnome).await.unwrap();
+            gnome.request_name("org.gnome.Shell").await.unwrap();
+            keep_screen_saver(&login).await.unwrap();
+            assert!(!names.name_has_owner(SCREEN_SAVER.try_into().unwrap()).await.unwrap());
+            gnome.request_name_with_flags(SCREEN_SAVER, RequestNameFlags::AllowReplacement.into()).await.unwrap();
+            keep_screen_saver(&login).await.unwrap();
+            let queue = names.list_queued_owners(SCREEN_SAVER.try_into().unwrap()).await.unwrap();
+            assert_eq!(queue, [gnome.unique_name().unwrap().clone()]);
+        });
+    }
+
+    /// Another program than GNOME's.
+    #[test]
+    fn the_queue_for_the_name_is_left_at_the_end() {
+        with_a_bus(async |connect| {
+            let (other, login) = (connect().await, connect().await);
+            let names = DBusProxy::new(&other).await.unwrap();
+            other.request_name_with_flags(SCREEN_SAVER, RequestNameFlags::AllowReplacement.into()).await.unwrap();
+            keep_screen_saver(&login).await.unwrap();
+            login.close().await.unwrap();
+            let queue = names.list_queued_owners(SCREEN_SAVER.try_into().unwrap()).await.unwrap();
+            assert_eq!(queue, [other.unique_name().unwrap().clone()]);
+        });
+    }
 
     #[test]
     fn only_what_starts_by_itself_when_somebody_asks_is_stopped() {

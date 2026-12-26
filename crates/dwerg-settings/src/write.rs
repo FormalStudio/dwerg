@@ -69,6 +69,16 @@ pub fn write(
     mut change: impl FnMut(Option<Value>) -> Option<Value>,
 ) -> Result<Option<Value>, NotWritten> {
     let path = record::path(key).ok_or_else(|| NotWritten::Wrong(format!("{key} is no key")))?;
+    rewrite(file, |text| with(text, &path, &mut change), |_| Ok(()))
+}
+
+/// The same for the whole text. `change` returns the answer and the new text. `about` gets the answer right before that
+/// takes the place of the old one, and may say no. That can still fail, and then both are asked again.
+pub(crate) fn rewrite<T>(
+    file: &Path,
+    mut change: impl FnMut(&str) -> Result<(T, String), NotWritten>,
+    mut about: impl FnMut(&T) -> io::Result<()>,
+) -> Result<T, NotWritten> {
     let file = target(file)?;
     let folder = file.parent().ok_or_else(|| io::Error::other("it is in no folder"))?;
     fs::create_dir_all(folder)?;
@@ -80,7 +90,7 @@ pub fn write(
         let before = settled(&file, was)?;
         was |= before.is_some();
         let text = before.as_deref().unwrap_or_default();
-        let (value, new) = with(text, &path, &mut change)?;
+        let (value, new) = change(text)?;
         if new == text {
             return Ok(value);
         }
@@ -90,8 +100,12 @@ pub fn write(
         if before.is_some() && is_locked(&file)? {
             return Err(NotWritten::ReadOnly(file));
         }
+        about(&value)?;
         if replace(&file, &new, before.as_deref())? {
-            folder.sync_all()?;
+            // It has the new text, whatever becomes of that in a power cut.
+            if let Err(error) = folder.sync_all() {
+                tracing::warn!("{} may be lost in a power cut: {error}", file.display());
+            }
             return Ok(value);
         }
     }
@@ -154,7 +168,7 @@ fn settled(file: &Path, was: bool) -> Result<Option<String>, Unread> {
 }
 
 /// The value and the text of the file after a change.
-fn with(
+pub(crate) fn with(
     text: &str,
     path: &[String],
     change: impl FnOnce(Option<Value>) -> Option<Value>,
@@ -207,7 +221,7 @@ fn take(table: &mut Table, path: &[String]) -> Option<Value> {
 }
 
 /// Whether two values are one, where a table with nothing in it is as good as none.
-fn same(a: &Value, b: &Value) -> bool {
+pub(crate) fn same(a: &Value, b: &Value) -> bool {
     match (a, b) {
         (Value::Table(a), Value::Table(b)) => {
             let none = Value::Table(Table::new());

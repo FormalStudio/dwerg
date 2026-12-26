@@ -121,6 +121,8 @@ pub enum Command {
     AskLock,
     /// Hear that the machine is about to sleep, or that it is awake.
     Sleeps(bool),
+    /// Hear that logind lets nobody end the session.
+    EndRefused,
     /// Close or open the lid.
     Lid(bool),
     /// The session begins with the lid closed or open.
@@ -448,6 +450,8 @@ pub enum Client {
     Lock,
     /// A sandboxed app.
     Sandboxed,
+    /// The portal.
+    Portal,
 }
 
 /// The answer to a command.
@@ -491,6 +495,8 @@ pub struct Report {
     pub holding_session: bool,
     /// Whether the machine is about to sleep, or sleeps.
     pub asleep: bool,
+    /// When the machine was asked to sleep last, in milliseconds.
+    pub fell_asleep: u128,
     /// Whether logind has the machine sleep when the lid is closed, and not the compositor.
     pub lid_is_loginds: bool,
     /// Where the pointer is on the desktop.
@@ -726,6 +732,7 @@ impl State {
             Command::Listen { path, client } => {
                 let kind = match client {
                     Client::Shell => Kind::Shell,
+                    Client::Portal => Kind::portal(),
                     Client::Lock => Kind::Lock,
                     Client::Sandboxed => Kind::Sandboxed {
                         engine: None,
@@ -817,6 +824,7 @@ impl State {
             Command::Rest { fingers, lifted: false } => self.hands_did(HandEvent::HoldBegun(fingers)),
             Command::ShowPointer => self.show_cursor(true),
             Command::AskLock => self.lock(),
+            Command::EndRefused => self.end_refused(),
             Command::Lid(closed) => self.lid_moved(closed),
             Command::LidBegan(closed) => self.lid_began(closed),
             Command::Sleeps(true) => self.goes_to_sleep(0),
@@ -1030,6 +1038,7 @@ impl State {
             locked: (self.is_locked(), self.shows_lock()),
             holding_session: self.holding_session(),
             asleep: self.sleep.is_some(),
+            fell_asleep: self.fell_asleep(),
             lid_is_loginds: self.lid_is_loginds(),
             pointer: (self.pointer().x, self.pointer().y),
             outputs: self.outputs.ids().into_iter().filter_map(output).collect(),
@@ -1037,7 +1046,7 @@ impl State {
             surfaces: self.shell_surfaces().into_iter().map(surface).collect(),
             windows: self.desktop.layout().windows().map(|w| window(w.id)).collect(),
             limits: self.desktop.layout().windows().map(limits).collect(),
-            places: self.desktop.layout().windows().map(place).collect(),
+            places: self.desktop.layout().all_windows().map(place).collect(),
             answers: self.wm.answers.iter().map(|(id, took)| (id.raw(), took.as_nanos() as u64)).collect(),
             waiting: self.sync.waiting(),
             games: those(&|surface| self.is_game(surface)),

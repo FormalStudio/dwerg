@@ -37,6 +37,7 @@ mod search;
 mod sections;
 mod startups;
 mod system;
+mod trial;
 mod watch;
 mod windows;
 mod write;
@@ -46,13 +47,14 @@ use std::{collections::BTreeMap, ffi::OsString, ops::Deref, path::PathBuf};
 use toml::Value;
 
 pub use check::Mistake;
+pub use font::Font;
 pub use gnome::FromGnome;
-pub use gtk::{Bridge, give_back, lent_file};
+pub use gtk::{Bridge, give_back, lent_file, theme_folders};
 pub use homes::{Home, write_home};
 pub use keys::{Action, Gestures, Input, Keyboard, Keys, Mouse, PointingStick, Touchpad};
 pub use layouts::{
-    Display, Monitor, Place, Said, Size, Turn, Use, Vary, WorkspaceLayout, WorkspacePin, of_monitors, write_display,
-    write_display_layout, write_workspace_layout,
+    Display, Monitor, Place, Said, SaidOf, Size, Turn, Use, Vary, WorkspaceLayout, WorkspacePin, of_monitors,
+    write_display, write_display_layout, write_displays, write_workspace_layout,
 };
 pub use pins::{PinChange, of_pin, write_pin};
 pub use read::read_settings;
@@ -62,15 +64,16 @@ pub use record::{
 };
 pub use search::search;
 pub use sections::{
-    Accent, Antialiasing, App, AppNotices, Appearance, Bar, BarDisplays, BarLockKeys, BarTray, Click, Clock, Dock, Fit,
-    Follow, Fonts, Hinting, Hours, Motion, NowPlaying, Overview, PICTURES, Picture, Privacy, Scheme, ScreenEdges,
-    Tiling, TilingLayout,
+    Accent, Antialiasing, App, AppNotices, Appearance, BACKGROUNDS, Bar, BarDisplays, BarEdge, BarHide, BarLockKeys,
+    BarTray, Click, Clock, Dock, Drag, Fit, Follow, Fonts, Hinting, Hours, Motion, Never, NowPlaying, Overview,
+    PICTURES, Picture, Privacy, Scheme, ScreenEdges, Tiling, TilingLayout,
 };
 pub use startups::{Startup, Startups};
 pub use system::{
     Dynamic, Lid, Lock, Night, NightLight, Notifications, Position, Power, PowerButton, Sound, Times, UntilClosed,
     Workspaces, Workspread,
 };
+pub use trial::{Trial, take_back};
 pub use watch::Watch;
 pub use windows::{
     Appears, Button, ButtonSet, Focus, FocusNew, Gnome, Modifier, Raise, Reach, Rule, RuleState, Side, Switcher,
@@ -161,6 +164,8 @@ record::table! {
         pub keyboard: Keyboard,
         /// Gestures on a touchpad.
         pub gestures: Gestures,
+        /// Drag and drop.
+        pub drag: Drag,
         /// Touchpads.
         pub touchpad: Touchpad,
         /// Mice.

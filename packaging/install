@@ -9,6 +9,7 @@ for program in dwerg dwerg-shell dwerg-session dwerg-give-back dwerg-import dwer
     install -Dm755 "$from/$program" "$root/usr/bin/$program"
 done
 install -Dm755 "$from/dwerg-portal" "$root/usr/lib/xdg-desktop-portal-dwerg"
+install -Dm644 -t "$root/usr/share/backgrounds/dwerg" "$here"/backgrounds/*.webp
 install -Dm644 -t "$root/usr/share/dbus-1/services" "$here"/dbus/*
 install -Dm644 -t "$root/usr/lib/systemd/user" "$here"/systemd/*
 install -Dm644 -t "$root/usr/share/applications" "$here"/applications/*
