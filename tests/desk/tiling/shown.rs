@@ -141,6 +141,39 @@ fn the_menu_of_the_desktop_has_the_layouts_and_that_of_the_display() {
     assert_eq!((is_open(), layout().as_str()), (false, "free"));
 }
 
+/// In the overview it is that of the workspace under the pointer, also when another one is in front.
+#[test]
+fn a_workspace_in_the_overview_has_the_menu_of_the_desktop() {
+    const RIGHT: u32 = 0x111;
+    let scene = Scene { outputs: &["960x640"], windows: &["Notes"], ..Scene::default() };
+    let stage = scene.open();
+    let is_open = || stage.desk.report().surfaces.iter().any(|s| s.name == "desktop-menu" && s.open);
+    let layouts = || stage.desk.report().layouts.into_iter().map(|(_, layout)| layout).collect::<Vec<_>>();
+    assert_eq!(layouts(), ["free", "free"]);
+    stage.overview(1);
+    // The second one looks in at the right.
+    stage.point(950., 300.);
+    stage.click(RIGHT);
+    stage.settle();
+    assert!(is_open());
+    golden!("2S", "desktop-menu-overview", stage.desk.capture(1));
+    stage.key(DOWN);
+    stage.key(DOWN);
+    stage.key(ENTER);
+    stage.settle();
+    assert!(!is_open());
+    assert_eq!(layouts(), ["free", "scrolling"]);
+    // It is still the overview, with the first in front.
+    stage.point(200., 300.);
+    stage.click(RIGHT);
+    stage.settle();
+    assert!(is_open());
+    stage.key(DOWN);
+    stage.key(ENTER);
+    stage.settle();
+    assert_eq!(layouts(), ["dwindle", "scrolling"]);
+}
+
 #[test]
 fn the_menu_of_the_desktop_in_light() {
     let scene = Scene { outputs: &["960x640"], settings: "appearance.style = \"light\"", ..Scene::default() };
