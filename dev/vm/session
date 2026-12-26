@@ -961,11 +961,12 @@ def a_finger_opens_the_lock_once_a_password_was_right(m):
         m.user("mkdir -p ~/.config/dwerg; echo 'power.screen-off = 10' >~/.config/dwerg/settings.toml")
         m.until("the displays are off, and it is locked", f"[ {screen.hint} = yes ] && ! {lit}", 60)
         happened("reads")
+        # Later than a second after the finger, the press would have the machine sleep.
         finger("verify-match")
-        screen.opens("a finger opens it in the dark")
-        assert m.user(f"{lit} && echo yes") == "yes", "nothing is seen of the session"
         m.guest("key", keys="Power")
+        screen.opens("a finger opens it in the dark")
         time.sleep(3)
+        assert m.user(f"{lit} && echo yes") == "yes", "nothing is seen of the session"
         assert m.user(f"echo {screen.hint}") == "no", "the press that goes with the finger locked it again"
     finally:
         m.user("rm -f ~/.config/dwerg/settings.toml")
