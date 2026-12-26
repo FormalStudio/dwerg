@@ -1,5 +1,9 @@
 //! Rows under the apps. Each carries its own destination, including when two labels are alike.
 
+use dwerg_services::machine::{
+    Ask,
+    session::{Able, End},
+};
 use dwerg_ui::{
     gpui::{
         App, ClipboardItem, Context, Div, InteractiveElement, ParentElement, Pixels, Role, SharedString,
@@ -13,9 +17,15 @@ use nd_icons::Icon;
 use super::{
     Results, calc,
     index::{Words, fold},
+    system::System,
     turns,
 };
-use crate::{model::Overview, search::Search, words};
+use crate::{
+    dialogs::end,
+    model::{Overview, Wanted},
+    search::Search,
+    words,
+};
 
 pub(super) struct Row {
     label: SharedString,
@@ -23,14 +33,26 @@ pub(super) struct Row {
     action: Action,
 }
 
+#[derive(Clone, Copy)]
 enum Action {
+    System(System),
     Copy,
     Setting { key: &'static str, file: bool },
 }
 
 impl Row {
     pub(super) fn exact(&self, query: &str) -> bool {
-        fold(&self.label) == query
+        match self.action {
+            Action::System(action) => action.names().contains(&query),
+            _ => fold(&self.label) == query,
+        }
+    }
+
+    pub(super) fn system(&self) -> Option<System> {
+        match self.action {
+            Action::System(action) => Some(action),
+            _ => None,
+        }
     }
 
     pub(super) fn answer(&self) -> bool {
@@ -84,7 +106,18 @@ fn settings() -> &'static [Setting] {
     })
 }
 
-pub(super) fn find(text: &str, query: &str) -> Vec<Row> {
+fn system_row(action: System) -> Row {
+    let label = match action {
+        System::Lock => words::LOCK,
+        System::End(End::LogOut) => words::LOG_OUT_ASKS,
+        System::End(End::Restart) => words::RESTART_ASKS,
+        System::End(End::PowerOff) => words::POWER_OFF_ASKS,
+        System::Suspend => words::SUSPEND,
+    };
+    Row { label: label.into(), detail: words::SYSTEM.into(), action: Action::System(action) }
+}
+
+pub(super) fn find(text: &str, query: &str, able: Option<&Able>) -> Vec<Row> {
     if let Some(value) = calc::calculate(text) {
         return vec![Row { label: value.into(), detail: words::COPY_RESULT.into(), action: Action::Copy }];
     }
@@ -99,20 +132,36 @@ pub(super) fn find(text: &str, query: &str) -> Vec<Row> {
         })
         .collect();
     matched.sort_by_key(|(score, _)| *score);
-    matched
-        .into_iter()
-        .map(|(_, setting)| Row {
-            label: setting.label.into(),
-            detail: setting.detail.into(),
-            action: Action::Setting { key: setting.key, file: setting.file },
-        })
-        .collect()
+    let settings = matched.into_iter().map(|(_, setting)| Row {
+        label: setting.label.into(),
+        detail: setting.detail.into(),
+        action: Action::Setting { key: setting.key, file: setting.file },
+    });
+    let mut rows: Vec<_> = System::matching(query, able).map(system_row).collect();
+    let first = rows.len();
+    rows.extend(settings);
+    // For "power" the page is a better match than the action "Power Off".
+    if first > 0
+        && rows.get(first).is_some_and(|row| row.exact(query))
+        && !rows[..first].iter().any(|row| row.exact(query))
+    {
+        rows[..=first].rotate_right(1);
+    }
+    rows
 }
 
 impl Results {
     pub(super) fn take(&self, index: usize, cx: &mut App) {
         let Some(row) = self.more.get(index) else { return };
         match row.action {
+            Action::System(action) => {
+                self.desktop.read(cx).show(Overview::Closed);
+                match action {
+                    System::Lock => self.desktop.read(cx).lock(),
+                    System::Suspend => self.machine.update(cx, |machine, cx| machine.ask(Ask::Suspend, cx)),
+                    System::End(which) => self.desktop.update(cx, |_, cx| cx.emit(Wanted(end::name(which).into()))),
+                }
+            }
             Action::Setting { key, file } => self.apps.update(cx, |apps, cx| apps.setting(key, file, cx)),
             Action::Copy => {
                 cx.write_to_clipboard(ClipboardItem::new_string(row.label.to_string()));
@@ -131,6 +180,11 @@ impl Results {
         for (i, row) in self.more.iter().enumerate().skip(start).take(count) {
             let selected = self.selected == self.found.len() + i;
             let symbol = match row.action {
+                Action::System(System::Lock) => Glyph::symbolic(Icon::Lock, "system-lock-screen-symbolic"),
+                Action::System(System::Suspend) => Glyph::symbolic(Icon::Moon, "weather-clear-night-symbolic"),
+                Action::System(System::End(End::LogOut)) => Glyph::symbolic(Icon::Circle, "system-log-out-symbolic"),
+                Action::System(System::End(End::PowerOff)) => Glyph::symbolic(Icon::Circle, "system-shutdown-symbolic"),
+                Action::System(System::End(End::Restart)) => Glyph::symbolic(Icon::Circle, "system-reboot-symbolic"),
                 Action::Setting { .. } => Glyph::symbolic(Icon::Settings, "preferences-system-symbolic"),
                 Action::Copy => Glyph::symbolic(Icon::Copy, "edit-copy-symbolic"),
             };
@@ -168,6 +222,55 @@ impl Results {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn all() -> Able {
+        Able { power_off: true, restart: true, suspend: Some(Vec::new()) }
+    }
+
+    #[test]
+    fn only_what_the_machine_can_do_is_offered() {
+        for word in ["restart", "sleep", "power off"] {
+            let rows = find(word, word, Some(&Able::default()));
+            assert!(!rows.iter().any(|row| matches!(row.action, Action::System(_))));
+        }
+    }
+
+    #[test]
+    fn system_words_select_their_row_only_when_offered() {
+        for (word, action) in [
+            ("lock screen", System::Lock),
+            ("lock", System::Lock),
+            ("sign out", System::End(End::LogOut)),
+            ("logout", System::End(End::LogOut)),
+            ("log out", System::End(End::LogOut)),
+            ("reboot", System::End(End::Restart)),
+            ("restart", System::End(End::Restart)),
+            ("shutdown", System::End(End::PowerOff)),
+            ("shut down", System::End(End::PowerOff)),
+            ("switch off", System::End(End::PowerOff)),
+            ("power off", System::End(End::PowerOff)),
+            ("sleep", System::Suspend),
+            ("suspend", System::Suspend),
+        ] {
+            let hidden = find(word, word, None);
+            assert!(!hidden.iter().any(|row| matches!(row.action, Action::System(_))));
+            let rows = find(word, word, Some(&all()));
+            assert!(matches!(rows[0].action, Action::System(a) if a == action), "{word}");
+            assert!(rows[0].exact(word));
+            assert_eq!(rows[0].label.ends_with('…'), matches!(action, System::End(_)));
+        }
+    }
+
+    #[test]
+    fn short_prefixes_leave_apps_and_exact_settings_first() {
+        assert_eq!(System::matching("l", Some(&all())).count(), 0);
+        let rows = find("lo", "lo", Some(&all()));
+        assert!(matches!(rows[0].action, Action::System(System::Lock)));
+        assert!(!rows[0].exact("lo"));
+        let rows = find("power", "power", Some(&all()));
+        assert!(matches!(rows[0].action, Action::Setting { key: "power", .. }));
+        assert!(matches!(rows[1].action, Action::System(System::End(End::PowerOff))));
+    }
 
     #[test]
     fn only_long_word_prefixes_find_settings_by_help() {

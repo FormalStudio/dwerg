@@ -184,6 +184,10 @@ are shown on both rows, and the second stays unbound. An action can be for free 
 | `clock.week-numbers` | switch | false | s | S | |
 | `clock.first-day` | a day, or `"region"` | `"region"` | s | S | |
 
+A tile is a name: `wired`, `wi-fi`, `vpn`, `bluetooth`, `power-mode`, `night-light`, `dark-style`, `do-not-disturb`, `keep-awake`,
+`keyboard-light`, `airplane-mode`, `window-layout`. That is the order without the setting. One for something that the machine lacks is not
+shown, so the same list fits a laptop and a desk. The sliders and the row above them are no tiles and stay where they are.
+
 The tiles can be arranged because GNOME's own designers
 [plan the same](https://discourse.gnome.org/t/gnome-shell-and-mutter-development-gnome-shell-design-dreams/37690) for the reason people give: not everyone needs the same ones.
 
@@ -501,6 +505,10 @@ The scales on offer leave at least 800 × 480 on the display, or the window that
 **Touch ID & Password** is in the list while there is a reader, and is called "Fingerprint & Password" when that is not Apple's. It talks to fprintd directly. The fingers of this account are listed by name, and one is added in a step of its own: a
 drawing of a fingerprint fills from the middle outwards with each touch the reader takes, and fprintd's results are said in words. fprintd asks for the password or for an administrator itself, through the dialog of the desktop. Apple's reader has room for
 three fingers of all accounts together, and an administrator has to allow an account its second one. The page says either only when it stops somebody. The reader is let go of when the step is left.
+
+**Shortcuts** has every binding in one list, in groups, with a search field that finds an action by its name or by its keys. A row opens the page of the action, where shortcuts are removed one by one and a new one is typed, as in
+"Super+Shift+Page Down". The key can have XKB's name or the one that is shown. One that would keep a key from typing is refused: it needs Super, Ctrl or Alt. If somebody else has the shortcut, the page says who before "Add" takes it from there. Of two
+that the file gives to both, the one that lost says so under its row. A program with a shortcut has a page with its name, command and shortcut, and is written once "Add" or "Save" is pressed.
 
 ### Plugins page
 

@@ -8,6 +8,7 @@ use dwerg_settings::Settings;
 use dwerg_shell::{
     Shell,
     light::Light,
+    machine::Machine,
     model::Desktop,
     notifications::{Notifications, Times},
     now_playing::NowPlaying,
@@ -17,13 +18,12 @@ use dwerg_shell::{
     surface::{Role, State, Surface, SurfaceEvent, SurfaceOptions, open_surface},
 };
 use dwerg_ui::gpui::{
-    App, AppContext, Context, IntoElement, ParentElement, Render, Styled, Window, div, px, rgb, size, white,
+    App, AppContext, Context, IntoElement, ParentElement, Render, Styled, Task, Window, div, px, rgb, size, white,
 };
 use nd_gpui::gpui_platform;
 
 /// As large as those of GNOME.
-const KEPT: [(Role, &str, f32, f32); 2] =
-    [(Role::Popup, "quick-settings", 380., 480.), (Role::Popup, "now-playing", 640., 420.)];
+const KEPT: [(Role, &str, f32, f32); 1] = [(Role::Popup, "now-playing", 640., 420.)];
 
 struct Kept {
     color: u32,
@@ -72,6 +72,7 @@ fn open(cx: &mut App) -> anyhow::Result<()> {
         notices: cx.new(|cx| Notifications::new(desktop.clone(), Times::default(), cx)),
         desktop,
         clock: Clock::start(&Settings::default().clock, cx),
+        machine: cx.new(|_| Machine::new(|_, _| Task::ready(Ok(None)))),
         status: cx.new(|_| Status::default()),
         sound,
         light: cx.new(|_| Light::new(PathBuf::new(), |_, _| Box::pin(async { Ok(()) }))),

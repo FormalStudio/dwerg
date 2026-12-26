@@ -318,6 +318,7 @@ impl Dispatch2<DwergDesktopV1, State> for Object {
                 u32::MAX => Some(None),
                 seconds => Some(Some(seconds)),
             }),
+            Request::Lock => state.lock_slowly(),
             Request::SetLayout { index } => state.set_layout(index),
             Request::SetWorkspaceLayout { workspace, layout } => {
                 if let Some(workspace) = WorkspaceId::new(workspace) {
@@ -336,7 +337,11 @@ impl Dispatch2<DwergDesktopV1, State> for Object {
             Request::SetDirection { rtl } => state.shell.is_rtl = rtl != 0,
             Request::Answer { serial, answer } => state.answered(serial, answer.into_result().unwrap_or(Answer::Deny)),
             Request::EndSession { how } => match how {
-                WEnum::Value(how) => state.end_session(how),
+                WEnum::Value(how) => {
+                    #[cfg(feature = "test-control")]
+                    state.input.done.push(format!("end {how:?}"));
+                    state.end_session(how);
+                }
                 WEnum::Unknown(_) => object.post_error(Error::InvalidState, "not a way to end the session"),
             },
             Request::ChooseDisplay { serial, output } => {
