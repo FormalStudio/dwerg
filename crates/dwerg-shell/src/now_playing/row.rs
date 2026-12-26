@@ -52,10 +52,17 @@ impl Shape {
     fn new(title: &str, style: &Style, window: &Window) -> Self {
         let text = style.text_width(&SharedString::from(title.to_owned()), Type::Title, window).ceil();
         let [cover, gap, most, bars] = [COVER, GAP, TITLE, spectrum::ROOM.0].map(|length| style.em(length));
-        let around = cover + gap * 2. + bars;
+        // Without a title there is one thing less to keep apart.
+        let around = cover + gap + bars + if title.is_empty() { px(0.) } else { gap };
         let round = (text > most).then(|| (text + style.em(BETWEEN)).ceil().min(LONGEST));
         let title = text.min(most);
-        Self { whole: size(around + most, style.bar_height()), row: around + title, title, round, rtl: style.is_rtl() }
+        Self {
+            whole: size(cover + gap * 2. + bars + most, style.bar_height()),
+            row: around + title,
+            title,
+            round,
+            rtl: style.is_rtl(),
+        }
     }
 
     /// Something of the row, by where it begins there.
@@ -69,7 +76,7 @@ impl Shape {
     }
 }
 
-/// How much room it needs in the bar.
+/// How much room it needs in the bar, with an empty title where none is shown.
 pub(crate) fn width(title: &str, style: &Style, window: &Window) -> Pixels {
     Shape::new(title, style, window).row
 }
@@ -77,6 +84,8 @@ pub(crate) fn width(title: &str, style: &Style, window: &Window) -> Pixels {
 /// What of the players there is to see here.
 #[derive(Clone, Default, PartialEq)]
 struct Seen {
+    is_there: bool,
+    /// Empty where it is not shown.
     title: SharedString,
     is_playing: bool,
     /// By a window, by the lock, or as its display is off.
@@ -168,10 +177,11 @@ impl Row {
         let seat = playing.seats.get(&self.display).cloned();
         let seen = match playing.current().filter(|_| seat.is_some()) {
             Some(player) => Seen {
-                title: if self.seen.title == player.title() {
-                    self.seen.title.clone()
-                } else {
-                    player.title().to_owned().into()
+                is_there: true,
+                title: match playing.wanted.show_title {
+                    true if self.seen.title == player.title() => self.seen.title.clone(),
+                    true => player.title().to_owned().into(),
+                    false => SharedString::default(),
                 },
                 is_playing: player.is_playing(),
                 is_covered,
@@ -344,7 +354,7 @@ impl Render for Row {
         let shape = Shape::new(&self.seen.title, &style, window);
         let high = shape.whole.height;
         let all = div().relative().size_full();
-        if self.seen.title.is_empty() {
+        if !self.seen.is_there {
             return all;
         }
         let all = match shape.round {

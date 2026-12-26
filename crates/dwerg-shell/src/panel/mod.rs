@@ -116,6 +116,7 @@ struct Places {
 struct Playing {
     title: SharedString,
     artist: SharedString,
+    shows_title: bool,
     is_open: bool,
 }
 
@@ -123,7 +124,8 @@ impl Playing {
     fn new(playing: &NowPlaying, display: DisplayId) -> Option<Self> {
         let player = playing.current()?;
         let [title, artist] = [player.title(), player.artist()].map(|text| text.to_owned().into());
-        Some(Self { title, artist, is_open: playing.open_on() == Some(display) })
+        let shows_title = playing.wanted.show_title;
+        Some(Self { title, artist, shows_title, is_open: playing.open_on() == Some(display) })
     }
 }
 
@@ -376,9 +378,10 @@ impl Panel {
                 (clock.spoken.clone(), style.bar_clock(clock.text.clone()).into_any_element())
             }
             Item::NowPlaying => {
-                let Playing { title, artist, .. } = self.playing.as_ref()?;
+                let Playing { title, artist, shows_title, .. } = self.playing.as_ref()?;
+                let wide = now_playing::width(if *shows_title { title } else { "" }, style, window);
                 // It has a surface of its own over this.
-                let room = div().relative().mx(style.em(9.)).w(now_playing::width(title, style, window)).h_full();
+                let room = div().relative().mx(style.em(9.)).w(wide).h_full();
                 let room = if drawn == Ink::Desktop { room.child(place(&self.places.playing)) } else { room };
                 (words::playing(title, artist), room.into_any_element())
             }

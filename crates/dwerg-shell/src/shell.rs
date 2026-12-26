@@ -54,6 +54,7 @@ impl Shell {
         let apps = Apps::start(&settings.dock, file, desktop.clone(), cx);
         let hanging = cx.new(|cx| Hanging::new(desktop.clone(), apps.clone(), cx));
         let (playing, sound) = (shown.playing.clone(), shown.sound.clone());
+        playing.update(cx, |playing, cx| playing.set(&settings.now_playing, cx));
         let playing = cx.new(|cx| now_playing::Views::new(playing, desktop.clone(), apps.clone(), sound, cx));
         let shell = cx.new(|cx| Self {
             settings,
@@ -119,6 +120,7 @@ impl Shell {
         if before.clock != settings.clock {
             self.shown.clock.update(cx, |clock, cx| clock.set(&settings.clock, cx));
         }
+        self.shown.playing.update(cx, |playing, cx| playing.set(&settings.now_playing, cx));
         self.apps.update(cx, |apps, cx| apps.set_dock(&settings.dock, cx));
         if is_other || before.bar != settings.bar {
             self.bars.values().for_each(|bar| bar.update(cx, |bar, cx| bar.set_items(Items::new(&settings.bar), cx)));

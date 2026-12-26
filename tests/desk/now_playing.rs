@@ -444,6 +444,39 @@ fn the_item_in_the_bar_is_the_extensions() {
     }
 }
 
+/// The file says so while a title goes round, and it comes back with it.
+#[test]
+fn without_its_title_the_item_is_the_cover_and_the_bars() {
+    let band = Band::new();
+    band.change(&Track { title: LONG, ..song(band.folder()) });
+    let stage = band.open(Scene { outputs: &[SCREEN[0]], settings: DARK, ..Scene::default() });
+    let first = title(&stage);
+    begins(&stage, &first);
+    stage.follow(&format!("{DARK}\nnow-playing.show-title = false"));
+    stage.settle();
+    let all = theirs("bar-without-title");
+    let at = |id: &str| all.iter().find(|(known, _)| known.starts_with(id)).unwrap().1;
+    let [left, _, width, height] = row(&stage);
+    let [x, _, wide, _] = at(".np-bar");
+    let bar = stage.desk.capture(1);
+    for id in [".np-thumb", ".np-wave"] {
+        let [from, y, across, high] = at(id);
+        let at = [left + width - wide + from - x, y, across, high];
+        let found = drawn_in(&bar, [at[0] - 1, at[1] - 1, at[2] + 2, at[3] + 2], 1);
+        assert!(found[0] >= 1 && found[0] + found[2] <= across + 1 && found[2] > 1, "{id}: {found:?} in {at:?}");
+    }
+    let before = part(&bar, [left, 0, width - wide, height], 1);
+    assert!(before.bounds([255; 4]).is_none(), "something of the title is left");
+    golden!("2H", "item-without-title", stage.bar(1, 32));
+    click_item(&stage);
+    assert!(is_open(&stage), "its button is where it is");
+    click_item(&stage);
+    stage.desk.control(&Command::Pointer { x: 300., y: 700. });
+    std::fs::write(stage.folder().join("settings.toml"), DARK).unwrap();
+    stage.desk.until("the title is back at its start", |_| title(&stage) == first);
+    begins(&stage, &first);
+}
+
 /// What is to be seen of the title.
 fn title(stage: &Stage) -> Image {
     let [left, _, _, height] = row(stage);

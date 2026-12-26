@@ -61,6 +61,7 @@ pub(crate) struct Seat {
 #[derive(Default)]
 pub struct NowPlaying {
     players: Players,
+    pub(crate) wanted: dwerg_settings::NowPlaying,
     bus: Option<Bus>,
     cover: Option<Cover>,
     /// How many there were, so that each has a number.
@@ -150,6 +151,14 @@ impl NowPlaying {
     fn closed(&mut self, cx: &mut Context<Self>) {
         (self.open, self.pressed) = (None, None);
         cx.notify();
+    }
+
+    /// Shows it in another way.
+    pub(crate) fn set(&mut self, wanted: &dwerg_settings::NowPlaying, cx: &mut Context<Self>) {
+        if self.wanted != *wanted {
+            self.wanted = wanted.clone();
+            cx.notify();
+        }
     }
 
     /// Has the item in another place on a display, or in none.
