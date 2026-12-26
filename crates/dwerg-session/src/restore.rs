@@ -265,7 +265,7 @@ mod tests {
             gnome.request_name_with_flags(SCREEN_SAVER, RequestNameFlags::AllowReplacement.into()).await.unwrap();
             keep_screen_saver(&login).await.unwrap();
             let queue = names.list_queued_owners(SCREEN_SAVER.try_into().unwrap()).await.unwrap();
-            assert_eq!(queue.iter().map(|name| name.as_str()).collect::<Vec<_>>(), [&**gnome.unique_name().unwrap()]);
+            assert_eq!(queue, [gnome.unique_name().unwrap().clone()]);
         });
     }
 
@@ -279,7 +279,7 @@ mod tests {
             keep_screen_saver(&login).await.unwrap();
             login.close().await.unwrap();
             let queue = names.list_queued_owners(SCREEN_SAVER.try_into().unwrap()).await.unwrap();
-            assert_eq!(queue.iter().map(|name| name.as_str()).collect::<Vec<_>>(), [&**other.unique_name().unwrap()]);
+            assert_eq!(queue, [other.unique_name().unwrap().clone()]);
         });
     }
 
