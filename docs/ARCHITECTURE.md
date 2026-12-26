@@ -280,7 +280,7 @@ crates/
   dwerg-test       virtual clock, scripted clients, golden images, gates  comp, render
   dwerg-wlcs       the compositor as Mir's conformance suite loads it     comp, layout, settings, wlcs
 apps/
-  dwerg-settings   the Settings app, package `dwerg-settings-app`         settings, nd, async-channel, toml
+  dwerg-settings   the Settings app, package `dwerg-settings-app`         settings, nd, async-channel, toml, xkbcommon
 ```
 
 The first three know no Wayland and no GPU. `dwerg-layout` takes a command and returns what changed; the compositor and

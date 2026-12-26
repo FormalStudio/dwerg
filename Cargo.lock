@@ -1949,6 +1949,7 @@ dependencies = [
  "wayland-client",
  "wayland-protocols-wlr",
  "xcursor",
+ "xkbcommon 0.9.0",
  "zbus 5.19.0",
 ]
 

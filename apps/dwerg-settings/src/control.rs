@@ -4,7 +4,7 @@ use dwerg_settings::{Kind, PICTURES, Record};
 use nd::prelude::*;
 use toml::Value;
 
-use crate::appearance::is_wallpaper;
+use crate::{appearance::is_wallpaper, shortcuts::spoken};
 
 /// What a name in the file, or a number in it, means to a person.
 #[derive(Clone, Debug, PartialEq)]
@@ -355,6 +355,10 @@ fn is_share(record: &Record) -> bool {
     matches!(&*record.key, "appearance.blur" | "fonts.scale" | "tiling.column-width")
 }
 
+fn is_shortcut(kind: &Kind) -> bool {
+    matches!(kind, Kind::List(form) if matches!(form.kind, Kind::Shortcut))
+}
+
 /// What it is when nothing is set.
 fn nothing(record: &Record) -> &'static str {
     match &*record.key {
@@ -398,6 +402,9 @@ pub fn said(record: &Record, value: Option<&Value>) -> String {
             true => "Solid Color".into(),
             false => text.rsplit('/').next().unwrap_or(text).into(),
         },
+        Value::String(text) if is_shortcut(&record.form.kind) => {
+            text.parse().map_or_else(|_| text.clone(), |shortcut| spoken(&shortcut))
+        }
         Value::String(text) => text.clone(),
         other => other.to_string(),
     }

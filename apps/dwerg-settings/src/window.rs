@@ -14,6 +14,7 @@ use crate::{
     pages::{homes, page, place},
     prefs,
     row::{Said, dot, row, set, trouble},
+    shortcuts::{self, COMMANDS, Draft, EditCommand, TakeAway},
     words,
 };
 
@@ -68,6 +69,10 @@ pub enum Shown {
     Choice(&'static str),
     /// The step in which a finger is added.
     Finger,
+    /// All shortcuts.
+    Shortcuts,
+    /// One of the user's own shortcuts, by its number.
+    Command(usize),
 }
 
 impl Shown {
@@ -76,6 +81,9 @@ impl Shown {
             Self::Page(id) => page(id).map_or("Settings", |page| fingers::title(page, model.reader())).into(),
             Self::Finger => fingers::title(Page::Fingerprint, model.reader()).into(),
             Self::App(app) => app.clone().into(),
+            Self::Shortcuts => "Keyboard Shortcuts".into(),
+            Self::Command(at) if *at < model.bindings().commands.len() => "Your Own Shortcut".into(),
+            Self::Command(_) => "New Shortcut".into(),
             Self::Choice(key) => record(key).map_or("Settings", |record| record.about.label).into(),
         }
     }
@@ -83,22 +91,42 @@ impl Shown {
     /// Whether a setting is on it.
     fn has(&self, record: &Record) -> bool {
         match self {
-            Self::Page(id) => place(record.about.page).id == *id,
+            Self::Page(id) => place(record.about.page).id == *id && !is_shortcut(record),
+            Self::Shortcuts => is_shortcut(record),
             Self::App(_) => record.key.contains('*'),
             Self::Choice(key) => record.key == *key,
-            Self::Finger => false,
+            Self::Finger | Self::Command(_) => false,
         }
     }
 
-    /// The page above it.
-    fn above(&self) -> Option<Page> {
+    /// What it was opened from.
+    fn above(&self) -> Option<Self> {
+        let page = |page: Page| Some(Self::Page(place(page).id));
         match self {
             Self::Page(_) => None,
-            Self::App(_) => Some(Page::Apps),
-            Self::Choice(key) => record(key).map(|record| record.about.page),
-            Self::Finger => Some(Page::Fingerprint),
+            Self::App(_) => page(Page::Apps),
+            Self::Choice(key) if key.starts_with(KEYS) => Some(Self::Shortcuts),
+            Self::Choice(key) => record(key).and_then(|record| page(record.about.page)),
+            Self::Finger => page(Page::Fingerprint),
+            Self::Shortcuts => page(Page::Keyboard),
+            Self::Command(_) => Some(Self::Shortcuts),
         }
     }
+
+    /// The page at the side that it is of.
+    fn page(&self) -> Option<&'static str> {
+        match self {
+            Self::Page(id) => Some(id),
+            shown => shown.above()?.page(),
+        }
+    }
+}
+
+/// How the keys of all shortcuts begin.
+const KEYS: &str = "keys.";
+
+fn is_shortcut(record: &Record) -> bool {
+    record.key.starts_with(KEYS)
 }
 
 fn record(key: &str) -> Option<&'static Record> {
@@ -133,6 +161,10 @@ pub struct View {
     /// The font that is looked at, before it is chosen.
     font: Option<Font>,
     families: Entity<TextFieldState>,
+    /// What is searched for among the shortcuts.
+    keys: Entity<TextFieldState>,
+    /// What is typed of a shortcut.
+    draft: Draft,
     displays: Entity<Displays>,
     shares: Entity<Shares>,
     /// A page or a setting that is to be shown.
@@ -155,8 +187,14 @@ impl View {
             cx.notify();
         };
         cx.observe(&searched, search).detach();
-        let families = cx.new(|cx| TextFieldState::new(window, cx).placeholder("Search Fonts"));
-        cx.observe(&families, |_, _, cx| cx.notify()).detach();
+        let mut field = |hint: &'static str| {
+            let field = cx.new(|cx| TextFieldState::new(window, cx).placeholder(hint));
+            cx.observe(&field, |_, _, cx| cx.notify()).detach();
+            field
+        };
+        let (families, keys) = (field("Search Fonts"), field("Search Shortcuts"));
+        let draft =
+            Draft { name: field("Terminal"), command: field("foot --maximized"), shortcut: field("Super+Shift+A") };
         let displays = cx.new(|cx| Displays::new(model.clone(), cx));
         cx.observe(&displays, |_, _, cx| cx.notify()).detach();
         let shares = cx.new(|_| Shares::new());
@@ -183,6 +221,8 @@ impl View {
             reads: 0,
             font: None,
             families,
+            keys,
+            draft,
             displays,
             shares,
             wanted: None,
@@ -213,6 +253,7 @@ impl View {
         };
         let found = records().iter().find_map(|record| match of_app(record) {
             Some(app) => Some((record, Shown::App(app))),
+            None if is_shortcut(record) => (record.key == wanted).then_some((record, Shown::Shortcuts)),
             None => (record.key == wanted).then(|| (record, Shown::Page(record.about.page.id()))),
         });
         let Some((record, shown)) = found else {
@@ -222,8 +263,9 @@ impl View {
             return open(self.model.read(cx).file());
         }
         self.show(shown, window, cx);
+        self.keys.update(cx, |keys, cx| keys.set_text("", window, cx));
         // What can be set for each app has its place on the page of an app.
-        if record.key.contains('*') && self.shown.above().is_none() {
+        if record.key.contains('*') && !matches!(self.shown, Shown::App(_)) {
             return;
         }
         self.asked = Some(wanted.to_owned());
@@ -249,6 +291,10 @@ impl View {
         if shown != Shown::Finger {
             self.model.update(cx, Model::stop_adding);
         }
+        // Who comes back from one of them finds the list as it was.
+        if shown == Shown::Shortcuts && !matches!(self.shown, Shown::Choice(_) | Shown::Command(_)) {
+            self.keys.update(cx, |keys, cx| keys.set_text("", window, cx));
+        }
         self.shown = shown;
         self.part = Part::Page;
         self.left.clear();
@@ -260,12 +306,14 @@ impl View {
 
     /// Opens the page on which a setting is chosen.
     fn choose(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(record) = record(key).filter(|record| appearance::has_page(record)) else { return };
+        let has_page = |record: &&Record| appearance::has_page(record) || shortcuts::has_page(record);
+        let Some(record) = record(key).filter(has_page) else { return };
         let left = self.searched.read(cx).text().to_string();
         self.show(Shown::Choice(&record.key), window, cx);
         self.left = left;
         self.families.update(cx, |families, cx| families.set_text("", window, cx));
-        if !appearance::is_wallpaper(key) {
+        self.draft.shortcut.update(cx, |typed, cx| typed.set_text("", window, cx));
+        if !appearance::is_wallpaper(key) && !is_shortcut(record) {
             // Something may have been installed since the last time. What was there is shown until this is read.
             self.reads += 1;
             let read = self.reads;
@@ -326,9 +374,14 @@ impl View {
         if self.leave(window, cx) {
             return;
         }
-        if let Some(page) = self.shown.above() {
+        if let Some(above) = self.shown.above() {
             let left = std::mem::take(&mut self.left);
-            self.show(Shown::Page(place(page).id), window, cx);
+            if let Shown::Choice(key) = &self.shown
+                && above == Shown::Shortcuts
+            {
+                window.scroll_into_view(cx, &format!("{key}-row"));
+            }
+            self.show(above, window, cx);
             self.searched.update(cx, |searched, cx| searched.set_text(left, window, cx));
         } else {
             self.part = Part::List;
@@ -396,6 +449,11 @@ impl View {
         match &self.shown {
             Shown::Choice(key) => return self.choice(key, is_narrow, cx),
             Shown::Finger => return self.finger(cx),
+            Shown::Command(at) => return self.command(*at, is_narrow, cx),
+            Shown::Shortcuts => {
+                groups.push(prefs::group(None).above(self.keys_field(cx)));
+                groups.extend(self.shortcuts(is_narrow, cx));
+            }
             Shown::App(app) => {
                 let rows = |level| {
                     on(level).map(|record| self.row(record, &record.key_of(app), is_narrow, cx)).collect::<Vec<_>>()
@@ -417,7 +475,8 @@ impl View {
                 };
                 let has_displays = !displays.is_empty();
                 groups.extend(displays);
-                for (title, records) in page(id).map(homes).unwrap_or_default() {
+                for (title, mut records) in page(id).map(homes).unwrap_or_default() {
+                    records.retain(|record| !is_shortcut(record));
                     let is_asked = |record: &Record| self.asked.as_ref() == Some(&record.key);
                     let is_here = |record: &&Record| is_asked(record) || words::is_shown(record, self.model.read(cx));
                     let here = records.into_iter().filter(is_here);
@@ -442,6 +501,9 @@ impl View {
                         group = group.beside(dot(record, self.model.read(cx), cx)).above(pictures.into_any_element());
                     }
                     groups.push(group);
+                }
+                if *id == place(Page::Keyboard).id {
+                    groups.push(self.to_shortcuts(cx));
                 }
                 for (record, apps) in self.of_apps(cx) {
                     let rows = apps
@@ -507,6 +569,60 @@ impl View {
         make(&now, &set(&record.key, &self.model))
     }
 
+    /// The row that opens the list of all shortcuts.
+    fn to_shortcuts(&self, cx: &Context<Self>) -> prefs::Group {
+        let this = cx.weak_entity();
+        let open = Rc::new(move |window: &mut Window, cx: &mut App| {
+            let _ = this.update(cx, |this, cx| this.show(Shown::Shortcuts, window, cx));
+        });
+        let press = open.clone();
+        let button = icon_button("shortcuts", Icon::ChevronRight)
+            .tooltip("Keyboard Shortcuts")
+            .on_click(move |_: &ClickEvent, window, cx| open(window, cx));
+        let row = prefs::row("shortcuts-row".into(), "Keyboard Shortcuts").control(button);
+        prefs::group(None).rows([row.on_press(move |window, cx| press(window, cx)).build(cx)])
+    }
+
+    fn keys_field(&self, cx: &App) -> AnyElement {
+        let length = self.keys.read(cx).text().chars().count();
+        search_field("search-shortcuts", &self.keys)
+            .label("Search Shortcuts")
+            .select_on_focus(0..length)
+            .into_any_element()
+    }
+
+    /// The shortcuts that are looked for, or all.
+    fn shortcuts(&self, is_narrow: bool, cx: &App) -> Vec<prefs::Group> {
+        let (wanted, model) = (self.keys.read(cx).text().trim().to_owned(), self.model.read(cx));
+        let mut groups = Vec::new();
+        for (title, records) in homes(Page::Keyboard) {
+            if records.iter().any(|record| record.key == COMMANDS) {
+                let is_marked = self.marked() == Some(COMMANDS);
+                groups.extend(shortcuts::commands(&wanted, is_marked, self.is_locked(cx), &self.model, cx));
+                continue;
+            }
+            let here = records.into_iter().filter(|record| is_shortcut(record));
+            let here = here.filter(|record| shortcuts::is_wanted(record, &wanted, model));
+            let rows: Vec<_> = here.map(|record| self.row(record, &record.key, is_narrow, cx)).collect();
+            if !rows.is_empty() {
+                groups.push(prefs::group(Some(title.into())).rows(rows));
+            }
+        }
+        if groups.is_empty() {
+            let none = status_page(format!("No Results for “{wanted}”")).icon(Icon::Search);
+            groups.push(prefs::group(None).above(none.into_any_element()));
+        }
+        groups
+    }
+
+    /// One of the user's own shortcuts.
+    fn command(&self, at: usize, is_narrow: bool, cx: &mut Context<Self>) -> AnyElement {
+        let this = cx.weak_entity();
+        let leave = move |window: &mut Window, cx: &mut App| _ = this.update(cx, |this, cx| this.back(window, cx));
+        let parts = self.draft.page(at, self.is_locked(cx), leave, &self.model, cx);
+        prefs::page(format!("{:?}", self.shown), is_narrow, parts)
+    }
+
     /// The step in which a finger is added.
     fn finger(&self, cx: &mut Context<Self>) -> AnyElement {
         let this = cx.weak_entity();
@@ -521,6 +637,10 @@ impl View {
         let id = format!("{:?}", self.shown);
         if appearance::is_font(key) {
             return self.font_choice(record, &installed, id, is_narrow, cx);
+        }
+        if is_shortcut(record) {
+            let parts = shortcuts::page(record, &self.draft.shortcut, self.is_locked(cx), &self.model, cx);
+            return prefs::page(id, is_narrow, parts);
         }
         let groups = self.with(record, cx, |now, set| {
             if appearance::is_wallpaper(key) {
@@ -722,6 +842,13 @@ impl View {
             let open = self.opens(record, "Open Displays", Page::Displays, cx);
             return vec![prefs::row(format!("{}-row", record.key), label).control(open).build(cx)];
         }
+        if record.key == COMMANDS {
+            let this = cx.weak_entity();
+            let open = button(record.key.clone(), "Open Shortcuts").on_click(move |_: &ClickEvent, window, cx| {
+                let _ = this.update(cx, |this, cx| this.show(Shown::Shortcuts, window, cx));
+            });
+            return vec![prefs::row(format!("{COMMANDS}-row"), label).control(open).build(cx)];
+        }
         if !record.key.contains('*') {
             return vec![row(
                 Said { label, is_found: true, is_narrow, ..Said::default() },
@@ -768,6 +895,17 @@ impl View {
                 .disabled(self.font.is_none() || self.is_locked(cx))
                 .on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.take_font(window, cx)));
             return vec![select];
+        }
+        if let Shown::Command(at) = self.shown {
+            let is_new = at >= self.model.read(cx).bindings().commands.len();
+            let keep = button("keep-command", if is_new { "Add" } else { "Save" })
+                .variant(ButtonVariant::Accent)
+                .disabled(self.is_locked(cx) || !self.draft.is_right(cx))
+                .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                    this.draft.keep(at, &this.model, cx);
+                    this.back(window, cx);
+                }));
+            return vec![keep];
         }
         if self.shown == Shown::Page(place(Page::Displays).id) && self.displays.read(cx).is_noted() {
             let [cancel, apply] = [self.displays.clone(), self.displays.clone()];
@@ -867,6 +1005,16 @@ impl Render for View {
                 this.displays.update(cx, |displays, cx| displays.use_default(name, cx));
             }))
             .on_action(cx.listener(|this, Choose(key): &Choose, window, cx| this.choose(key, window, cx)))
+            .on_action(cx.listener(|this, EditCommand(at): &EditCommand, window, cx| {
+                this.show(Shown::Command(*at), window, cx);
+                let model = this.model.clone();
+                this.draft.fill(*at, &model, window, cx);
+            }))
+            .on_action(cx.listener(|this, TakeAway(shortcut): &TakeAway, _, cx| {
+                if let Shown::Choice(key) = this.shown {
+                    this.model.update(cx, |model, cx| shortcuts::take_away(key, shortcut, model, cx));
+                }
+            }))
             .on_action(cx.listener(|this, AddFinger(finger): &AddFinger, window, cx| {
                 this.show(Shown::Finger, window, cx);
                 this.model.update(cx, |model, cx| model.add_finger(finger, cx));
@@ -876,7 +1024,7 @@ impl Render for View {
                 if this.leave(window, cx) {
                     return;
                 }
-                if matches!(this.shown, Shown::Choice(_) | Shown::Finger) {
+                if matches!(this.shown, Shown::Choice(_) | Shown::Finger | Shown::Command(_)) {
                     this.back(window, cx);
                 } else {
                     cx.propagate();
@@ -893,8 +1041,7 @@ impl Render for View {
         } else {
             let selected = match &self.shown {
                 _ if is_searching => None,
-                Shown::Page(id) => Some(*id),
-                shown => shown.above().map(|page| place(page).id),
+                shown => shown.page(),
             };
             window.sidebar(sidebar().min_w(SIDEBAR).child(self.list(selected, cx)))
         };

@@ -56,6 +56,25 @@ impl<'a> Settings<'a> {
         self.open_advanced();
     }
 
+    /// Opens the page of a setting. The shortcuts have one under that of the keyboard.
+    fn page_of(&mut self, record: &Record) {
+        self.page(record.about.page);
+        if record.key.starts_with("keys.") {
+            self.click("shortcuts");
+        }
+    }
+
+    fn click(&mut self, id: &str) {
+        click(self.cx, self.window.id(), id);
+        self.cx.run_until_idle();
+    }
+
+    fn type_in(&mut self, id: &str, text: &str) {
+        let node = self.need(id);
+        self.cx.emit(node.id, TextChanged { text: text.into() });
+        self.cx.run_until_idle();
+    }
+
     fn open_advanced(&mut self) {
         if self.tree().iter().any(|node| node.test_id.as_deref() == Some("advanced") && node.name.starts_with("Show")) {
             click(self.cx, self.window.id(), "advanced");
@@ -183,6 +202,9 @@ fn every_setting_has_a_control_on_its_page(cx: &mut TestApp) {
     for page in pages {
         app.page(page);
         for record in records().iter().filter(|record| record.about.page == page && record.about.level != Level::File) {
+            if record.key.starts_with("keys.") != app.node("search-shortcuts").is_some() {
+                app.page_of(record);
+            }
             let key = if record.key.contains('*') {
                 if app.node("app-org.example.Notes").is_some() {
                     click(app.cx, app.window.id(), "app-org.example.Notes");
@@ -192,7 +214,9 @@ fn every_setting_has_a_control_on_its_page(cx: &mut TestApp) {
             } else {
                 record.key.clone()
             };
-            match app.node(&key) {
+            // Its place is a list and not a control.
+            let id = if key == "keys.command" { "add-command" } else { &key };
+            match app.node(id) {
                 None => missing.push(key),
                 Some(node) => assert_eq!(node.enabled, !is_waiting(record), "{key}"),
             }
@@ -264,12 +288,19 @@ fn use_control(app: &mut Settings<'_>, record: &Record) -> bool {
             };
             click(app.cx, app.window.id(), &format!("{}={}", record.key, choices[1].value));
         }
-        Role::Button if app.said(&record.key).contains("Edit in File…") => return false,
+        Role::Button if ["Edit in File…", "Open Shortcuts"].iter().any(|name| app.said(&record.key).contains(name)) =>
+        {
+            return false;
+        }
         // It opens a page of its own.
         Role::Button => {
             app.choose(&record.key);
             match app.node(&record.key) {
                 Some(_) => return use_control(app, record),
+                None if record.key.starts_with("keys.") => {
+                    app.type_in("typed-shortcut", "Super+Ctrl+Alt+Z");
+                    app.click("add-shortcut");
+                }
                 None if record.key.starts_with("fonts.") => {
                     app.pick_font("Other Mono");
                     click(app.cx, app.window.id(), "select-font");
@@ -288,7 +319,7 @@ fn a_control_writes_its_own_key_and_the_menu_takes_it_back(cx: &mut TestApp) {
     let shown = records().iter().filter(|record| record.about.level != Level::File && !record.key.contains('*'));
     let mut only_in_the_file = Vec::new();
     for record in shown.filter(|record| !is_waiting(record)) {
-        app.page(record.about.page);
+        app.page_of(record);
         if app.node(&record.key).is_none() {
             // One that its page has only together with another setting.
             app.search(record.about.label);
@@ -303,7 +334,7 @@ fn a_control_writes_its_own_key_and_the_menu_takes_it_back(cx: &mut TestApp) {
         let (_, mistakes) = dwerg_settings::read_settings(&app.file, None);
         assert!(mistakes.is_empty(), "{key}: {mistakes:?}");
         if app.node(&format!("{key}-origin")).is_none() {
-            app.page(record.about.page);
+            app.page_of(record);
         }
         assert!(app.node(&format!("{key}-origin")).is_some(), "{key} does not say that the user set it");
         assert!(app.cx.dispatch_action(app.window.id(), &UseDefault(key.clone().into())));
@@ -405,7 +436,7 @@ fn what_waits_is_grey_and_says_so(cx: &mut TestApp) {
     let mut app = Settings::open(cx, "");
     let waits = records().iter().filter(|record| record.about.more.waits.is_some());
     for record in waits.filter(|record| record.about.level != Level::File) {
-        app.page(record.about.page);
+        app.page_of(record);
         let text = app.said(&record.key);
         let wanted = match record.about.more.waits {
             Some(Waits::Partly(_, what)) => format!("Not yet {what}"),
@@ -598,4 +629,116 @@ fn what_has_no_common_row_says_what_is_wrong_too(cx: &mut TestApp) {
     model.update(app.cx, Model::look);
     app.cx.run_until_idle();
     assert!(!app.text().contains("Settings are locked."), "it can be written again");
+}
+
+#[nd::test]
+fn all_shortcuts_are_a_list_to_search(cx: &mut TestApp) {
+    let mut app = Settings::open(cx, "");
+    app.page(Page::Keyboard);
+    assert!(app.node("keys.lock").is_none(), "they are not on the page of the keyboard");
+    app.click("shortcuts");
+    assert!(app.said("keys.lock").contains("Super+L"));
+    for (text, key) in [("super+l", "keys.lock"), ("LOCK scr", "keys.lock"), ("page down", "keys.workspace-next")] {
+        app.type_in("search-shortcuts", text);
+        assert!(app.node(key).is_some(), "{text}: {}", app.text());
+        assert!(app.node("keys.close").is_none() && app.node("add-command").is_none(), "{text}");
+    }
+    app.type_in("search-shortcuts", "zzz");
+    assert!(app.text().contains("No Results for “zzz”"), "{}", app.text());
+    app.type_in("search-shortcuts", "close");
+    app.click("keys.close");
+    app.click("back");
+    assert!(app.node("keys.close").is_some() && app.node("keys.lock").is_none(), "it is the same list as before");
+    app.click("back");
+    assert!(app.node("keyboard.repeat").is_some());
+    app.go_to("keys.lock");
+    assert_eq!(app.marked().as_deref(), Some("keys.lock"));
+    assert!(app.node("keys.lock").is_some() && app.node("keys.close").is_some());
+}
+
+#[nd::test]
+fn a_shortcut_goes_from_one_to_another(cx: &mut TestApp) {
+    let mut app = Settings::open(cx, "# mine\n");
+    app.go_to("keys.close");
+    app.click("keys.close");
+    app.type_in("typed-shortcut", "super+l");
+    assert!(app.text().contains("“Lock Screen” has it, and loses it."), "{}", app.text());
+    app.click("add-shortcut");
+    app.settle();
+    let table: Table = app.file().parse().unwrap();
+    assert_eq!(table["keys"].to_string(), "{ close = [\"Alt+F4\", \"Super+l\"], lock = [] }");
+    assert!(app.file().starts_with("# mine\n"));
+    assert_eq!(app.need("shortcut-1").name, "Super+L");
+    app.click("take-0");
+    app.settle();
+    assert!(app.node("shortcut-1").is_none());
+    app.click("take-0");
+    app.settle();
+    assert!(app.node("no-shortcut").is_some());
+    app.click("back");
+    assert!(app.said("keys.lock").contains("None") && app.said("keys.close").contains("None"));
+}
+
+#[nd::test]
+fn what_is_no_shortcut_is_not_added(cx: &mut TestApp) {
+    let mut app = Settings::open(cx, "");
+    app.go_to("keys.close");
+    app.click("keys.close");
+    for (text, wanted) in [("Super+Foo", "There is no key “Foo”."), ("q", "“Q” needs Super, Ctrl or Alt.")] {
+        app.type_in("typed-shortcut", text);
+        assert!(app.text().contains(wanted), "{}", app.text());
+        assert!(!app.need("add-shortcut").enabled);
+    }
+    app.type_in("typed-shortcut", "");
+    assert!(!app.need("add-shortcut").enabled);
+}
+
+/// The desktop gives it to the one that the user has set, as long as the other is as nobody touched it.
+#[nd::test]
+fn one_of_two_with_the_same_shortcut_says_who_has_it(cx: &mut TestApp) {
+    let mut app = Settings::open(
+        cx,
+        "[keys]\nclose = [\"Super+l\"]\n[[keys.command]]\ncommand = \"foot\"\nshortcut = \"Super+a\"\n",
+    );
+    app.go_to("keys.lock");
+    assert!(app.said("keys.lock").contains("“Close Window” has Super+L."), "{}", app.said("keys.lock"));
+    assert!(app.said("keys.apps").contains("“foot” has Super+A."), "{}", app.said("keys.apps"));
+    assert!(!app.said("keys.close").contains("has"));
+    // Among tiles it is another one, and no conflict.
+    assert!(!app.said("keys.tile-left").contains("has") && !app.said("keys.focus-left").contains("has"));
+}
+
+#[nd::test]
+fn a_program_gets_a_shortcut_and_loses_it(cx: &mut TestApp) {
+    let mut app = Settings::open(cx, "");
+    app.go_to("keys.command");
+    app.click("add-command");
+    assert!(!app.need("keep-command").enabled, "it has no program yet");
+    app.type_in("command-name", "Terminal");
+    app.type_in("command-program", "foot 'one");
+    assert!(!app.need("keep-command").enabled, "a quote is open");
+    app.type_in("command-program", "foot --maximized");
+    app.type_in("typed-shortcut", "Super+Enter");
+    app.click("keep-command");
+    app.settle();
+    let commands = |app: &Settings<'_>| app.file().parse::<Table>().unwrap()["keys"]["command"].clone();
+    let wanted = "name = 'Terminal'\nshortcut = 'Super+Return'\ncommand = 'foot --maximized'";
+    assert_eq!(commands(&app), Value::Array(vec![Value::Table(wanted.parse().unwrap())]));
+    assert!(app.said("command-0").contains("Super+Enter"), "{}", app.text());
+
+    app.click("command-0");
+    app.type_in("command-name", "");
+    app.type_in("typed-shortcut", "Super+L");
+    assert!(app.text().contains("“Lock Screen” has it, and loses it."), "{}", app.text());
+    app.click("keep-command");
+    app.settle();
+    let wanted = "shortcut = 'Super+l'\ncommand = 'foot --maximized'";
+    assert_eq!(commands(&app)[0], Value::Table(wanted.parse().unwrap()));
+    assert!(app.said("keys.lock").contains("None"));
+
+    app.click("command-0");
+    app.click("remove-command");
+    app.settle();
+    assert!(!app.file().contains("command"), "{}", app.file());
+    assert!(app.node("command-0").is_none() && app.node("add-command").is_some());
 }

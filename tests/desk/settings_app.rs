@@ -26,6 +26,9 @@ use crate::{
 const DESKTOP: &str = "1040x760";
 /// The left button, and the dot of "Turn Screen Off After" on that desktop.
 const LEFT: u32 = 0x110;
+/// The rows of "Close Window" and of the user's own shortcut, once the list has gone to them.
+const CLOSE_WINDOW: [f64; 2] = [700., 400.];
+const TERMINAL: [f64; 2] = [700., 400.];
 const DOT: [f64; 2] = [526., 221.];
 /// "Apply" in the header, and the button that closes the window.
 const APPLY: [f64; 2] = [994., 69.];
@@ -275,6 +278,31 @@ fn a_page_on_which_something_is_chosen_shows_what_there_is() {
         }
         app.press([700., row]);
         wrong.extend(golden::check("3G", &format!("settings-choose-{name}-{style}"), &app.picture()).err());
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+#[test]
+fn the_shortcuts_are_a_list_with_a_page_for_each() {
+    let text = "[keys]\nclose = ['Alt+F4', 'Super+l']\n[[keys.command]]\nname = 'Terminal'\ncommand = 'foot'\nshortcut = 'Super+Return'\n";
+    let mut wrong = Vec::new();
+    for (name, desktop, key, style, press) in [
+        ("list", DESKTOP, "keys.command", "light", None),
+        ("lost", DESKTOP, "keys.lock", "dark", None),
+        ("narrow", "480x760", "keys.close", "light", None),
+        ("one", DESKTOP, "keys.close", "light", Some(CLOSE_WINDOW)),
+        ("own", DESKTOP, "keys.command", "dark", Some(TERMINAL)),
+    ] {
+        let app = Settings::open_at(desktop, key, style, text);
+        // The mark goes by the real clock.
+        std::thread::sleep(Duration::from_secs(2));
+        app.picture();
+        if let Some(at) = press {
+            app.press(at);
+            app.picture();
+        }
+        let picture = if desktop == DESKTOP { app.without_its_scroll_bar() } else { app.picture() };
+        wrong.extend(golden::check("3G", &format!("settings-shortcuts-{name}"), &picture).err());
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }

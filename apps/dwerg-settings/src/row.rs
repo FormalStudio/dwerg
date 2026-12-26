@@ -11,7 +11,7 @@ use nd::{
 use crate::{
     Choose, Model, UseDefault, appearance,
     control::{self, Now, Set, control, open, press},
-    prefs, words,
+    prefs, shortcuts, words,
 };
 
 /// What a row says beside its setting.
@@ -62,15 +62,20 @@ pub fn row(said: Said, record: &'static Record, key: &str, model: &Entity<Model>
     row = row
         .beside(source.clone().map(|source| source.dot(key, &name, cx)))
         .menu(source.map(|source| move |menu| source.menu(menu)));
-    if appearance::has_page(record) && !said.is_chosen {
+    if (appearance::has_page(record) || shortcuts::has_page(record)) && !said.is_chosen {
         let open = Choose(key.to_owned().into());
         let press = open.clone();
         let value = control::said(record, now.value);
         let button = icon_button(key.to_owned(), Icon::ChevronRight)
             .tooltip(format!("{name}, {value}"))
+            .disabled(is_waiting)
             .on_click(move |_: &ClickEvent, window, cx| _ = cx.dispatch_action(window.id(), &open));
         let picture = appearance::is_wallpaper(key).then(|| appearance::thumbnail(key, said.is_narrow, model, cx));
+        let value = if is_waiting { "Not yet".into() } else { value };
         let row = row.before(picture).note(Some(value)).control(with_retry(button, key, model, cx));
+        if is_waiting {
+            return row.build(cx);
+        }
         return row.on_press(move |window, cx| _ = cx.dispatch_action(window.id(), &press)).build(cx);
     }
     if key == "appearance.accent" {

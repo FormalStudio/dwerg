@@ -100,6 +100,7 @@ wayland-server = { version = "0.31", features = ["libwayland_1_23"] }
 # The version that Smithay is built with.
 x11rb = "0.14"
 xcursor = "0.3"
+xkbcommon = { version = "0.9", default-features = false }
 zbus = { version = "5", default-features = false, features = ["async-io"] }
 zeroize = "1"
 
@@ -157,7 +158,7 @@ dwerg-services = [
 dwerg-settings = ["libc", "rustix", "serde", "shlex", "tempfile", "thiserror", "toml", "tracing"]
 dwerg-settings-app = [
   "async-channel", "async-io", "dwerg-settings", "fontdb", "image", "nd", "serde", "toml", "tracing",
-  "tracing-subscriber", "wayland-client", "wayland-protocols-wlr", "xcursor", "zbus",
+  "tracing-subscriber", "wayland-client", "wayland-protocols-wlr", "xcursor", "xkbcommon", "zbus",
 ]
 dwerg-theme = ["nd-theme", "material-colors", "serde", "serde_json", "thiserror", "toml"]
 dwerg-session = ["dwerg-settings", "zbus", "async-io", "clap", "serde", "serde_json", "tracing", "tracing-subscriber"]

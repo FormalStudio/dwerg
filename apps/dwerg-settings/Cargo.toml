@@ -25,6 +25,7 @@ tracing-subscriber.workspace = true
 wayland-client.workspace = true
 wayland-protocols-wlr = { workspace = true, features = ["client"] }
 xcursor.workspace = true
+xkbcommon.workspace = true
 zbus.workspace = true
 
 [build-dependencies]

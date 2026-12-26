@@ -1,7 +1,9 @@
 //! Which pages there are, and in what order.
 
-use dwerg_settings::{Level, Page, Record, records};
+use dwerg_settings::{Action, Level, Page, Record, records};
 use nd::prelude::*;
+
+use crate::shortcuts::{self, COMMANDS};
 
 /// Where a page is in the sidebar.
 #[derive(Clone, Debug, PartialEq)]
@@ -78,7 +80,7 @@ fn groups(page: Page) -> Vec<Together> {
             ("Single Devices", &["input.device"]),
         ],
         Page::Keyboard => {
-            &[("Typing", &["keyboard."]), ("Your Own Shortcuts", &["keys.command"]), ("Shortcuts", &["keys."])]
+            &[("Typing", &["keyboard."]), ("Super Key", &["keys.super", "keys.super-right"]), ("Your Own", &[COMMANDS])]
         }
         Page::Appearance => &[
             ("Style", &["appearance.style", "appearance.accent"]),
@@ -128,6 +130,14 @@ pub fn homes(page: Page) -> Vec<(&'static str, Vec<&'static Record>)> {
             here.extend(left.extract_if(.., |record| is_it(record)));
         }
         homes.push((group.title, here));
+    }
+    // The shortcuts are together as their table has them.
+    for record in left.extract_if(.., |record| shortcuts::has_page(record)) {
+        let section = record.key.strip_prefix("keys.").and_then(Action::named).map_or("", Action::section);
+        match homes.last_mut() {
+            Some((title, here)) if *title == section => here.push(record),
+            _ => homes.push((section, vec![record])),
+        }
     }
     homes.push(("", left));
     homes.retain(|(_, records)| !records.is_empty());

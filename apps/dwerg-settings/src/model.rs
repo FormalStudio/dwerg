@@ -20,6 +20,7 @@ use crate::{
     outputs,
     reader::{self, End, Hint, Order, Orders, Reader, Step},
     ridges::before_the_last,
+    shortcuts::Bindings,
     writer::{Arranged, Asked, TIME, Writer},
 };
 
@@ -152,6 +153,7 @@ pub struct Model {
     removing: Option<String>,
     not_removed: Option<(String, End)>,
     fingers: Option<Orders>,
+    bindings: Bindings,
     writer: Arc<Writer>,
     _watch: Option<Watch>,
 }
@@ -173,7 +175,7 @@ impl Model {
         };
         let (settings, mistakes, watch) = Watch::start(file, kept, changed);
         let watch = watch.inspect_err(|error| tracing::error!("{} is not followed: {error}", file.display())).ok();
-        let model = Self {
+        let mut model = Self {
             file: file.to_owned(),
             table: settings.table(),
             settings,
@@ -193,9 +195,11 @@ impl Model {
             removing: None,
             not_removed: None,
             fingers: None,
+            bindings: Bindings::default(),
             writer,
             _watch: watch,
         };
+        model.bindings = Bindings::of(&model);
         (model, news)
     }
 
@@ -206,6 +210,15 @@ impl Model {
 
     /// Takes what a thread says.
     pub fn hear(&mut self, news: News, cx: &mut Context<Self>) {
+        let is_of_the_file = matches!(news, News::Read { .. } | News::Written { .. });
+        self.take(news);
+        if is_of_the_file {
+            self.bindings = Bindings::of(self);
+        }
+        cx.notify();
+    }
+
+    fn take(&mut self, news: News) {
         match news {
             News::Read { settings, mistakes, read_only } => {
                 // What was refused may be possible after somebody else has changed the file.
@@ -260,7 +273,6 @@ impl Model {
                 self.not_removed = error.map(|error| (finger, error));
             }
         }
-        cx.notify();
     }
 
     /// Hears of the displays from now on.
@@ -384,6 +396,9 @@ impl Model {
         self.last += 1;
         self.writer.send(key, self.last, value.clone());
         self.changes.insert(key.to_owned(), Change { number: self.last, value, written: false });
+        if key.starts_with("keys.") {
+            self.bindings = Bindings::of(self);
+        }
         cx.notify();
     }
 
@@ -521,6 +536,11 @@ impl Model {
         let mut all = self.settings(on);
         all.retain(|(_, key)| *self.origin(key) == Origin::User);
         all
+    }
+
+    /// Every shortcut, with who has it.
+    pub(crate) fn bindings(&self) -> &Bindings {
+        &self.bindings
     }
 
     /// Whether every change is in the file, and read again.
