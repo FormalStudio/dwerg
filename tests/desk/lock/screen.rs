@@ -273,7 +273,7 @@ fn the_prompt_counts_a_wait_down() {
     lock.write("right");
     tap(&lock.desk, ENTER);
     let mut seen: Vec<Image> = Vec::new();
-    // What the reader says comes below the number, which is one more picture.
+    // What the reader says comes above the number, which is one more picture.
     lock.desk.until("the number has changed", |_| {
         let now = lock.desk.capture(1);
         let says = now.part((775, 637, 370, 60));
@@ -459,6 +459,7 @@ fn a_finger_opens_it_and_a_wrong_one_does_not() {
     lock.opens();
     let lock = Lock::start();
     lock.waits_for_finger();
+    golden!("lock", "reader", prompt(&lock.rest()));
     lock.finger("wrong");
     lock.write("a");
     tap(&lock.desk, BACKSPACE);

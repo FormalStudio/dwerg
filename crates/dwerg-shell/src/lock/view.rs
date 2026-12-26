@@ -2,6 +2,7 @@
 //! compositor's.
 
 use dwerg_ui::{
+    fingerprint::Ink,
     gpui::{
         App, AppContext, Context, Entity, FocusHandle, FontFeatures, FontWeight, InteractiveElement, IntoElement,
         KeyDownEvent, MouseButton, ParentElement, Render, Role as Name, StatefulInteractiveElement, Styled, Window,
@@ -53,6 +54,16 @@ impl Screen {
             .child(line(26.66, 33.).mt(style.em(29.)).child(lock.format.day(&now)))
     }
 
+    /// The sign of the reader and what there is to say of it, if there is one.
+    fn reader(lock: &Lock, style: &Style) -> Option<impl IntoElement + use<>> {
+        let words = lock.reading.reader.words(lock.kind?)?;
+        let ink = style.shell.text;
+        let sign = lock.sign.draw(Ink { rest: ink.opacity(0.78), full: ink }, false, style);
+        let line = style.text(div(), Type::Body).text_center().max_w(style.em(500.)).child(words);
+        let status = line.id("fingerprint").role(Name::Status);
+        Some(div().flex().flex_col().items_center().gap(style.em(4.)).child(sign).child(status))
+    }
+
     fn hint(style: &Style) -> impl IntoElement + use<> {
         let line = div().font_family(style.font()).text_size(style.em(14.66)).line_height(style.em(31.));
         line.font_weight(FontWeight::BOLD).child(words::LOCK_HINT)
@@ -100,7 +111,7 @@ impl Screen {
                     .child(caret)
             });
         let password = lock.waits_for().map(words::lock_waits).or_else(|| lock.note.clone());
-        let notes = [caps.then(|| words::CAPS_LOCK.into()), password, lock.reading.reader.note()];
+        let notes = [caps.then(|| words::CAPS_LOCK.into()), password];
         let note = |text| style.text(div(), Type::Body).text_center().max_w(style.em(500.)).child(text);
         div()
             .flex()
@@ -109,9 +120,15 @@ impl Screen {
             .gap(style.em(12.))
             .child(style.text(div(), Type::Title).child(lock.user.clone()))
             .child(entry)
-            // Its place is kept, so that nothing moves when there is something to say.
+            // It begins below the entry and grows downwards, so that the entry never moves.
             .child(
-                div().flex().flex_col().items_center().h(style.em(60.)).children(notes.into_iter().flatten().map(note)),
+                div()
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .min_h(style.em(60.))
+                    .children(Self::reader(lock, style))
+                    .children(notes.into_iter().flatten().map(note)),
             )
     }
 }
@@ -128,6 +145,8 @@ impl Render for Screen {
         let layout = style.text(div(), Type::Title).absolute().top(style.em(7.)).right(style.em(16.));
         let inside = if lock.prompt {
             Self::prompt(lock, &style, window.capslock().on).into_any_element()
+        } else if let Some(reader) = Self::reader(lock, &style) {
+            reader.into_any_element()
         } else {
             Self::hint(&style).into_any_element()
         };

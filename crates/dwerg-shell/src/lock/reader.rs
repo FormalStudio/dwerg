@@ -1,93 +1,127 @@
-//! What the reader does, as told by its PAM conversation. PAM has two kinds of message and no more, so whether a warning is
-//! about a finger or about the reader is known only from what comes after it.
+//! What the reader does, as told by its PAM conversation and by fprintd. PAM has two kinds of message and no more, so what a
+//! warning is about is known from its words, and from what comes after it.
 
-use dwerg_ui::gpui::SharedString;
+use dwerg_ui::{
+    fingerprint::{Kind, Says, Sign, Why},
+    gpui::SharedString,
+};
 
 use super::wire::Said;
-use crate::words;
+
+/// `pam_fprintd`'s own words, which it says in English: nothing in this program sets a locale for it.
+const NO_MATCH: &str = "Failed to match fingerprint";
+const REASONS: [(&str, Why); 3] = [
+    ("Your password is required to enable Touch ID.", Why::AfterBoot),
+    ("Too many failed fingerprint attempts. Use your password.", Why::LockedOut),
+    ("Your password is required to use Touch ID.", Why::Late),
+];
 
 /// What to show of the reader.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(super) enum Reader {
-    /// Nobody waits for a finger, and there is nothing to say about that.
+    /// There is none, or none of the user's fingers is known to it.
     #[default]
     Rests,
-    /// It waits for a finger, and may have said how to put it there.
-    Reads(Option<SharedString>),
-    /// A finger was not the user's. The reader can wait for another one all the same.
-    Wrong(SharedString),
-    /// It was the user's.
-    Right,
-    /// It takes no finger before a password was right, and this is why.
-    WantsPassword(SharedString),
-}
-
-impl Reader {
-    /// What it has to say.
-    pub(super) fn note(&self) -> Option<SharedString> {
-        match self {
-            Self::Rests | Self::Right => None,
-            Self::Reads(says) => says.clone(),
-            Self::Wrong(why) | Self::WantsPassword(why) => Some(why.clone()),
-        }
-    }
+    /// It has this to say.
+    Says(Says),
+    /// The finger has to be put there in another way.
+    Hints(SharedString),
 }
 
 /// One conversation with the reader.
 #[derive(Debug, Default)]
 pub(super) struct Reading {
     pub(super) reader: Reader,
-    /// The last warning, while it is not known what it was about.
-    warned: Option<SharedString>,
-    /// It has asked for a finger, so a warning can be about one.
+    /// It has asked for a finger, so a reason for the password can be the answer to one.
     asked: bool,
+    /// The last warning had words that are not known here.
+    unsure: bool,
     /// A finger was wrong.
     missed: bool,
 }
 
-impl Reading {
-    /// It has begun.
-    pub(super) fn begins() -> Self {
-        Self { reader: Reader::Reads(None), ..Self::default() }
+impl Reader {
+    /// The line below the sign.
+    pub(super) fn words(&self, kind: Kind) -> Option<SharedString> {
+        match self {
+            Self::Rests => None,
+            Self::Says(says) => Some(kind.words(*says).into()),
+            Self::Hints(hint) => Some(hint.clone()),
+        }
     }
 
-    /// `pam_fprintd` warns of a finger that was wrong and asks for the next one after it. It also warns before it gives up,
-    /// with the reason. Where it had asked for a finger, that is its answer to the one that was too many, and one
-    /// that wants the password after a long time sounds the same.
+    /// The sign above it.
+    pub(super) fn sign(&self) -> Sign {
+        match self {
+            Self::Rests | Self::Hints(_) => Sign::Rests,
+            Self::Says(says) => (*says).into(),
+        }
+    }
+}
+
+impl Reading {
+    /// The next conversation begins. What was said last stays until this one says something.
+    pub(super) fn next(&mut self) {
+        (self.asked, self.unsure) = (false, false);
+    }
+
+    /// Takes what the conversation said. `pam_fprintd` warns of a finger that was wrong and asks for the next one after it. It
+    /// also warns of a finger that it could not read, which is no try, and before it gives up, with the reason. Where it had
+    /// asked for a finger, that is its answer to the one that was too many, and one that wants the password after a long time
+    /// sounds the same.
     pub(super) fn hears(&mut self, said: &Said) {
         match said {
-            Said::Tells(text) => {
-                self.asked = true;
-                if let Some(why) = self.warned.take() {
-                    self.missed = true;
-                    self.reader = Reader::Wrong(why);
-                } else if !matches!(self.reader, Reader::Wrong(_)) {
-                    self.reader = Reader::Reads(Some(text.clone().into()));
+            Said::Tells(_) => {
+                let begins = !std::mem::replace(&mut self.asked, true);
+                self.missed |= self.unsure;
+                if std::mem::take(&mut self.unsure) {
+                    self.reader = Reader::Says(Says::Wrong { again: true });
+                } else if begins {
+                    self.reader = Reader::Says(Says::Ready);
                 }
             }
             Said::Warns(text) => {
-                let why = SharedString::from(text.clone());
-                self.missed |= self.warned.replace(why.clone()).is_some();
-                self.reader = Reader::Reads(Some(why));
+                let why = REASONS.iter().find(|(words, _)| words == text).map(|(_, why)| *why);
+                let why = why.or_else(|| text.to_lowercase().contains("password").then_some(Why::Unknown));
+                self.unsure = why.is_none() && text != NO_MATCH;
+                self.missed |= text == NO_MATCH || self.asked && why.is_some();
+                self.reader = match why {
+                    Some(why) => Reader::Says(Says::WantsPassword(why)),
+                    None if text == NO_MATCH => Reader::Says(Says::Wrong { again: true }),
+                    None => Reader::Hints(text.clone().into()),
+                };
             }
-            Said::Waits(_) => {}
-            Said::Right => self.reader = Reader::Right,
+            // What was painted last goes with the lock.
+            Said::Waits(_) | Said::Right => {}
             // A reader has no questions.
             Said::Asks { .. } | Said::Wrong => {
-                (self.warned, self.missed) = (None, true);
-                self.reader = Reader::Wrong(words::FINGER_WRONG.into());
+                self.missed = true;
+                self.reader = Reader::Says(Says::Wrong { again: false });
             }
             Said::Unavailable(_) => {
-                self.missed |= self.asked && self.warned.is_some();
-                self.reader = self.warned.take().map_or(Reader::Rests, Reader::WantsPassword);
+                self.unsure &= self.asked;
+                self.goes();
             }
         }
     }
 
-    /// The conversation is over without an end of its own.
-    pub(super) fn breaks_off(&mut self) {
-        self.missed |= self.warned.take().is_some();
-        self.reader = Reader::Rests;
+    /// The conversation is over, or its process is. Why a password is needed stays there to be read.
+    pub(super) fn goes(&mut self) {
+        self.missed |= std::mem::take(&mut self.unsure);
+        if !matches!(self.reader, Reader::Rests | Reader::Says(Says::WantsPassword(_))) {
+            self.reader = Reader::Says(Says::Gone);
+        }
+    }
+
+    /// A finger came to the reader, or went. What it said of the last one stays until the next.
+    pub(super) fn touched(&mut self, touched: bool) {
+        let is = |says| self.reader == Reader::Says(says);
+        let waits = is(Says::Ready) || is(Says::Wrong { again: true }) || matches!(self.reader, Reader::Hints(_));
+        if touched && waits {
+            self.reader = Reader::Says(Says::Reads);
+        } else if !touched && is(Says::Reads) {
+            self.reader = Reader::Says(Says::Ready);
+        }
     }
 
     /// Whether a finger was wrong in it. Said once, and all of them are one try.
@@ -101,9 +135,7 @@ mod tests {
     use super::*;
 
     const PLACE: &str = "Place your finger on the fingerprint reader";
-    const FAILED: &str = "Failed to match fingerprint";
     const AGAIN: &str = "Place your finger on the reader again";
-    const LOCKED_OUT: &str = "Too many failed fingerprint attempts. Use your password.";
 
     fn tells(text: &str) -> Said {
         Said::Tells(text.into())
@@ -117,56 +149,95 @@ mod tests {
         Said::Unavailable("Authentication service cannot retrieve authentication info".into())
     }
 
+    fn reading(said: &[Said]) -> Reading {
+        let mut reading = Reading::default();
+        said.iter().for_each(|said| reading.hears(said));
+        reading
+    }
+
     /// What there is to show after all of it, and whether it was a try.
     fn after(said: &[Said]) -> (Reader, bool) {
-        let mut reading = Reading::begins();
-        said.iter().for_each(|said| reading.hears(said));
+        let mut reading = reading(said);
         (reading.reader.clone(), reading.take_missed())
     }
 
+    fn wants(why: Why) -> Reader {
+        Reader::Says(Says::WantsPassword(why))
+    }
+
     #[test]
-    fn a_reason_for_the_password_stays_and_is_no_try() {
-        for why in
-            ["Your password is required to enable Touch ID.", "Your password is required to use Touch ID.", LOCKED_OUT]
-        {
-            assert_eq!(after(&[warns(why), away()]), (Reader::WantsPassword(why.into()), false));
+    fn a_reason_for_the_password_stays_and_is_no_try_before_a_finger_was_asked_for() {
+        let others = [("A password first, please.", Why::Unknown)];
+        for (words, why) in REASONS.into_iter().chain(others) {
+            assert_eq!(after(&[warns(words), away()]), (wants(why), false));
+            assert_eq!(
+                after(&[tells(PLACE), warns(words), away()]),
+                (wants(why), true),
+                "it is the answer to a finger"
+            );
         }
     }
 
     #[test]
     fn a_wrong_finger_is_a_try_also_when_the_reader_has_enough_of_them() {
-        let wrong = [tells(PLACE), warns(FAILED), tells(PLACE)];
-        assert_eq!(after(&wrong), (Reader::Wrong(FAILED.into()), true));
-        let last = [&wrong[..2], &[Said::Wrong]].concat();
-        assert_eq!(after(&last), (Reader::Wrong(words::FINGER_WRONG.into()), true));
-        let locked_out = [&wrong[..2], &[warns(LOCKED_OUT), away()]].concat();
-        assert_eq!(after(&locked_out), (Reader::WantsPassword(LOCKED_OUT.into()), true));
-        // The ones before it were in other conversations.
-        let first = [tells(PLACE), warns(LOCKED_OUT), away()];
-        assert_eq!(after(&first), (Reader::WantsPassword(LOCKED_OUT.into()), true));
+        let wrong = |again| Reader::Says(Says::Wrong { again });
+        let first = [tells(PLACE), warns(NO_MATCH)];
+        assert_eq!(after(&[&first[..], &[tells(PLACE)]].concat()), (wrong(true), true));
+        assert_eq!(after(&[tells(PLACE), warns("Another word for it"), tells(PLACE)]), (wrong(true), true));
+        assert_eq!(after(&[&first[..], &[Said::Wrong]].concat()), (wrong(false), true));
+        let locked_out = [&first[..], &[warns(REASONS[1].0), away()]].concat();
+        assert_eq!(after(&locked_out), (wants(Why::LockedOut), true));
     }
 
     #[test]
     fn a_finger_that_was_not_read_is_no_try() {
-        assert_eq!(after(&[tells(PLACE), warns(AGAIN)]), (Reader::Reads(Some(AGAIN.into())), false));
-        assert_eq!(after(&[tells(PLACE), warns(AGAIN), Said::Right]), (Reader::Right, false));
+        assert_eq!(after(&[tells(PLACE), warns(AGAIN)]), (Reader::Hints(AGAIN.into()), false));
+        assert_eq!(
+            after(&[tells(PLACE), warns(AGAIN), warns(AGAIN), Said::Right]),
+            (Reader::Hints(AGAIN.into()), false)
+        );
     }
 
     #[test]
-    fn a_reader_that_is_not_there_says_nothing() {
+    fn only_a_reader_that_was_offered_is_missed() {
         assert_eq!(after(&[away()]), (Reader::Rests, false));
-        assert_eq!(after(&[tells(PLACE), away()]), (Reader::Rests, false));
+        assert_eq!(after(&[tells(PLACE), away()]), (Reader::Says(Says::Gone), false));
+        assert_eq!(
+            after(&[tells(PLACE), warns(AGAIN), away()]),
+            (Reader::Says(Says::Gone), true),
+            "it may have been one"
+        );
     }
 
-    /// The next conversation begins with nothing of it, so what may have been a wrong finger counts.
+    /// The next conversation cannot say what was wrong in the one before.
     #[test]
     fn one_that_breaks_off_after_a_warning_was_a_try() {
-        let mut reading = Reading::begins();
-        [tells(PLACE), warns(FAILED)].iter().for_each(|said| reading.hears(said));
-        reading.breaks_off();
-        assert_eq!(
-            (reading.reader.clone(), reading.take_missed(), reading.take_missed()),
-            (Reader::Rests, true, false)
-        );
+        let mut reading = reading(&[tells(PLACE), warns(AGAIN)]);
+        reading.goes();
+        assert_eq!((reading.take_missed(), reading.take_missed()), (true, false));
+    }
+
+    #[test]
+    fn what_was_said_stays_until_the_next_conversation_says_something() {
+        let mut reading = reading(&[warns(REASONS[0].0), away()]);
+        reading.next();
+        assert_eq!(reading.reader, wants(Why::AfterBoot));
+        reading.hears(&tells(PLACE));
+        assert_eq!((reading.reader.clone(), reading.take_missed()), (Reader::Says(Says::Ready), false));
+    }
+
+    #[test]
+    fn a_touch_is_read_and_what_was_said_of_the_last_one_stays_until_then() {
+        let mut reading = reading(&[tells(PLACE), warns(NO_MATCH), tells(PLACE)]);
+        let wrong = reading.reader.clone();
+        reading.touched(false);
+        assert_eq!(reading.reader, wrong);
+        reading.touched(true);
+        assert_eq!(reading.reader, Reader::Says(Says::Reads));
+        reading.touched(false);
+        assert_eq!(reading.reader, Reader::Says(Says::Ready));
+        let mut wants = Reading { reader: wants(Why::Late), ..Reading::default() };
+        wants.touched(true);
+        assert_eq!(wants.reader, Reader::Says(Says::WantsPassword(Why::Late)));
     }
 }
