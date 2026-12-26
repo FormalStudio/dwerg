@@ -52,6 +52,8 @@ pub struct Flight {
     pub overlaid: bool,
     /// It was drawn for a lock that no frame was seen of.
     locks: bool,
+    /// It was planned as one that can be of a video.
+    plays: bool,
 }
 
 impl Flight {
@@ -124,8 +126,9 @@ pub struct Screen {
     flipped_at: Time,
     /// When the picture was seen that its mode was set with.
     lit_at: Time,
-    /// What the next frame is, by the last plan.
+    /// What the next frame is, by the last plan, and whether it can be one of a video.
     kind: Kind,
+    plays: bool,
     /// The picture its mode was set with, until another one is seen.
     pub picture: Option<Picture>,
     /// What its mode is to be set with, if it comes.
@@ -223,6 +226,7 @@ impl Screen {
             flipped_at: Time::ZERO,
             lit_at: Time::ZERO,
             kind: Kind::Follows,
+            plays: false,
             picture: None,
             first: None,
             number: 0,
@@ -261,8 +265,8 @@ impl Screen {
         self.kind = if wanted.kind == Kind::Follows && rested { Kind::Rested } else { wanted.kind };
         let pending = self.flight.as_ref().map(|last| if last.drawing { Pending::Drawing } else { Pending::Drawn });
         let period = self.clock.period();
-        let plays = wanted.video && now <= self.flipped_at + period * PLAYS;
-        let (steps, ahead) = self.steps.next(period, plays);
+        self.plays = wanted.video && now <= self.flipped_at + period * PLAYS;
+        let (steps, ahead) = self.steps.next(period, self.plays);
         let pace = |free: Time| {
             if self.tore {
                 return Some(Pace::Variable { from: free, steps: None });
@@ -485,6 +489,7 @@ impl Screen {
             asked_for: drew.is_some(),
             overlaid: false,
             locks: self.locks && drew.is_some(),
+            plays: self.plays,
         };
         if !drawing {
             self.costs.note(flight.kind, flight.thread, drew.filter(|drew| *drew).map(|_| Duration::ZERO));
@@ -523,7 +528,7 @@ impl Screen {
                     late = steps.length / 2;
                 }
                 let early = flight.done + self.steps.needs(period).max(period / 4) <= flight.shown_at;
-                refused = self.steps.seen(at, early.then_some(flight.shown_at), period);
+                refused = self.steps.seen(at, early.then_some(flight.shown_at), period, flight.plays);
             }
             self.clock.restarted(at);
             self.shown_at = at;
@@ -585,6 +590,7 @@ mod tests {
             asked_for: true,
             overlaid: false,
             locks: false,
+            plays: false,
         };
         let made = |fence| {
             let mut flight = Flight { ..flight };

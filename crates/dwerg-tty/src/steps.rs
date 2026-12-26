@@ -33,8 +33,8 @@ const UNEVEN: (u32, u32, u32) = (3, 2, 1);
 const PLAYS: u32 = 12;
 /// For how many frames none of a video is wanted a refresh early after a late one, at first and at most.
 const CALM: (u32, u32) = (8, 32);
-/// Of so many frames of a video the last ones are held to nothing, and how many those are. No round number, or a client that
-/// repeats itself could be asked at its slowest each time.
+/// After so many frames of a video a few are held to nothing, and how many those are. No round number, or a client that repeats
+/// itself could be asked at its slowest each time.
 const ASKED: (u32, u32) = (251, 8);
 /// For how many frames one is held to nothing after it was faster when it was asked.
 const FREE: u32 = 4 * ASKED.0;
@@ -104,15 +104,24 @@ struct Video {
     least: u32,
     /// For how many frames it plays.
     long: u32,
-    /// The steps between two frames when it last did.
-    played: u32,
-    /// For how many frames more one that is faster says that it can be, and for how many it is held to nothing then.
-    asked: u32,
+    /// While it is held to nothing to see how fast it is.
+    asked: Option<Asked>,
+    /// For how many frames more it is held to nothing, because it was faster then.
     free: u32,
 }
 
+#[derive(Debug, Default)]
+struct Asked {
+    /// The steps from one frame to the next until then.
+    every: u32,
+    frames: u32,
+    /// How many steps those took.
+    took: u32,
+}
+
 impl Video {
-    fn seen(&mut self, gap: u32) {
+    /// `plays` says that the frame was planned as one of a video.
+    fn seen(&mut self, gap: u32, plays: bool) {
         if gap > PLAYS {
             *self = Self::default();
             return;
@@ -133,24 +142,23 @@ impl Video {
             self.gaps.pop_front();
         }
         self.gaps.push_back(counts);
-        self.asked = if self.asks() { ASKED.1 } else { self.asked.saturating_sub(1) };
         self.free = self.free.saturating_sub(1);
-        // An early frame of a video is made up for by a late one, so all of them together say it.
-        if self.asked > 0 && self.took(LOOKED_AT).is_some_and(|took| took <= self.played * (LOOKED_AT as u32 - 1)) {
-            (self.asked, self.free) = (0, FREE);
-        }
-        self.long = match self.every() {
-            Some(every) => {
-                self.played = every;
-                self.long + 1
+        let every = self.every();
+        self.long = if every.is_some() { self.long + 1 } else { 0 };
+        self.asked = match self.asked.take().filter(|_| plays) {
+            Some(Asked { every, frames, took }) if frames + 1 == ASKED.1 => {
+                // An early frame of a video is made up for by a late one, so all of them together say it.
+                if took + gap <= every * frames {
+                    self.free = FREE;
+                }
+                None
             }
-            None => 0,
+            Some(asked) => Some(Asked { frames: asked.frames + 1, took: asked.took + gap, ..asked }),
+            None if plays && self.long % ASKED.0 == ASKED.0 - ASKED.1 => {
+                every.map(|every| Asked { every, ..Asked::default() })
+            }
+            None => None,
         };
-    }
-
-    /// Whether it is held to nothing for the moment, to see how fast it is.
-    fn asks(&self) -> bool {
-        self.long % ASKED.0 >= ASKED.0 - ASKED.1
     }
 
     /// The steps that the last so many frames took, once there are that many.
@@ -179,7 +187,7 @@ impl Video {
     /// could be faster. So now and then a few are not held, which shows it. One whose times swing as widely as 3 and
     /// 14 ms can still be held back, by two fifths at worst.
     fn holds(&self) -> Option<u32> {
-        let every = self.every().filter(|_| self.free == 0 && !self.asks())?;
+        let every = self.every().filter(|_| self.free == 0 && self.asked.is_none())?;
         Some(if self.calm > 0 && self.least == every { every } else { 2 })
     }
 }
@@ -207,7 +215,8 @@ impl Steps {
 
     /// Notes when a frame was seen, on a display with this shortest frame time. `planned` is when it was to be seen, if it was
     /// done early enough for that. Says whether the display has refused it then, and shown it a step later.
-    pub fn seen(&mut self, at: Time, planned: Option<Time>, period: Duration) -> bool {
+    /// `plays` is what [`Self::next`] was told of it as `video`.
+    pub fn seen(&mut self, at: Time, planned: Option<Time>, period: Duration, plays: bool) -> bool {
         let Some(last) = self.last.replace(at) else { return false };
         let step = period.as_secs_f64() / 2.;
         let steps = |at: Time| (at - last).as_secs_f64() / step;
@@ -217,7 +226,7 @@ impl Steps {
             *hold = known::next(*hold, gap);
         }
         let before = std::mem::replace(&mut self.gap, gap);
-        self.video.seen(gap);
+        self.video.seen(gap, plays);
         if gap > LONG {
             return false;
         }
@@ -309,10 +318,10 @@ mod tests {
 
     fn after(gaps: &[f64]) -> Option<Duration> {
         let (mut steps, mut at) = (other(), Time::ZERO);
-        steps.seen(at, None, PERIOD);
+        steps.seen(at, None, PERIOD, true);
         for ms in gaps {
             at = at + Duration::from_secs_f64(ms / 1000.);
-            steps.seen(at, None, PERIOD);
+            steps.seen(at, None, PERIOD, true);
         }
         steps.steps(PERIOD).map(|steps| steps.length)
     }
@@ -354,7 +363,7 @@ mod tests {
         let mut gap = |steps: &mut Steps, n: u32, planned: u32| {
             let last = at;
             at = last + PERIOD / 2 * n;
-            steps.seen(at, Some(last + PERIOD / 2 * planned), PERIOD)
+            steps.seen(at, Some(last + PERIOD / 2 * planned), PERIOD, true)
         };
         (0..6).for_each(|_| assert!(!gap(&mut steps, 3, 3)));
         for _ in 0..times {
@@ -372,12 +381,12 @@ mod tests {
         assert!(!takes(&steps));
         for _ in 0..KEPT {
             at = at + PERIOD / 2 * 3;
-            steps.seen(at, None, PERIOD);
+            steps.seen(at, None, PERIOD, true);
         }
         assert!(takes(&steps), "it may be different now");
         let (mut steps, at) = refusing(4);
-        steps.seen(at + PERIOD / 2 * 4, None, PERIOD);
-        steps.seen(at + PERIOD / 2 * 7, None, PERIOD);
+        steps.seen(at + PERIOD / 2 * 4, None, PERIOD, true);
+        steps.seen(at + PERIOD / 2 * 7, None, PERIOD, true);
         assert!(takes(&steps), "it has taken it");
     }
 
@@ -386,7 +395,7 @@ mod tests {
     fn a_late_frame_at_the_full_rate_is_no_refusal() {
         let (mut steps, mut at) = refusing(4);
         for _ in 0..20 {
-            assert!(!steps.seen(at + PERIOD / 2 * 3, Some(at + PERIOD), PERIOD));
+            assert!(!steps.seen(at + PERIOD / 2 * 3, Some(at + PERIOD), PERIOD, true));
             at = at + PERIOD / 2 * 3;
         }
         assert!(steps.steps(PERIOD).unwrap().takes(2));
@@ -432,7 +441,7 @@ mod tests {
             if now < plan.draw_at && steps.steps(PERIOD).is_some() {
                 shortest = shortest.min(plan.shown_at - done);
             }
-            steps.seen(seen, (done + needs.max(step / 2) <= plan.shown_at).then_some(plan.shown_at), PERIOD);
+            steps.seen(seen, (done + needs.max(step / 2) <= plan.shown_at).then_some(plan.shown_at), PERIOD, true);
             last = seen;
         }
         (wrong, shortest)
@@ -453,15 +462,19 @@ mod tests {
     impl Played {
         fn new() -> Self {
             let mut played = Self { steps: laptop(), last: Duration::ZERO, hold: 3, gaps: Vec::new(), wrong: 0 };
-            played.steps.seen(Time::ZERO, None, PERIOD);
+            played.steps.seen(Time::ZERO, None, PERIOD, true);
             // They make its steps known.
             (0..6).for_each(|_| played.see(3));
             played
         }
 
         fn see(&mut self, gap: u32) {
+            self.saw(gap, true);
+        }
+
+        fn saw(&mut self, gap: u32, plays: bool) {
             self.last += PERIOD / 2 * gap;
-            self.steps.seen(Time::from_start(self.last), None, PERIOD);
+            self.steps.seen(Time::from_start(self.last), None, PERIOD, plays);
             self.hold = known::next(self.hold, gap);
             self.gaps.push(gap);
         }
@@ -495,7 +508,7 @@ mod tests {
             gap += (known::refused(self.hold) >> gap & 1) as u32;
             let seen = self.last + step * gap;
             self.wrong += u32::from(plan.shown_at.since_start().abs_diff(seen) > Duration::from_micros(100));
-            self.see(gap);
+            self.saw(gap, free);
         }
 
         /// So many frames of a program that has one ready after each of these times, whatever is seen of it, from a moment on.
@@ -576,6 +589,37 @@ mod tests {
         let took: u32 = played.gaps[1000..].iter().sum();
         let rate = 240 * played.gaps[1000..].len() as u32 / took;
         assert!(rate >= 68, "{rate} a second, and it could do 73");
+    }
+
+    /// The eight frames for which it is held to nothing bring a late one of before in time again, over and over at the same place.
+    #[test]
+    fn a_video_of_59_94_is_not_taken_for_a_client_that_can_be_faster() {
+        for from in 0..42 {
+            let mut played = Played::new();
+            let begun = played.last + Duration::from_millis(from);
+            for n in 0..4000 {
+                let late = Duration::from_millis(2) * (n % 2);
+                played.frame(begun + Duration::from_nanos(16_683_333) * n + late, Begins::Ahead);
+                assert_eq!(played.steps.video.free, 0, "frame {n}, from {from} ms");
+            }
+        }
+    }
+
+    /// The frames of a hand come at every refresh, which says nothing of the video under it.
+    #[test]
+    fn a_video_is_even_after_a_scroll() {
+        let mut worst = 0;
+        for (from, at) in (0..42).step_by(3).flat_map(|from| (236..256).map(move |at| (from, at))) {
+            let mut played = Played::new();
+            let begun = played.last + Duration::from_millis(from);
+            let ready = |n: u32| begun + VIDEO * n + Duration::from_millis(2) * (n % 2);
+            (0..at).for_each(|n| played.frame(ready(n), Begins::Ahead));
+            (0..120).for_each(|_| played.frame(played.last + Duration::from_micros(500), Begins::Late));
+            let (seen, next) = (played.gaps.len(), (played.last - begun).as_nanos().div_ceil(VIDEO.as_nanos()) as u32);
+            (next..next + 1000).for_each(|n| played.frame(ready(n), Begins::Ahead));
+            worst = worst.max(played.gaps[seen..].iter().filter(|gap| **gap != 4).count());
+        }
+        assert!(worst <= 60, "{worst} of 1000 are uneven");
     }
 
     #[test]
@@ -670,7 +714,7 @@ mod tests {
     fn a_display_that_takes_a_frame_at_any_moment_is_not_held_to_refreshes() {
         let (mut steps, mut at) = (other(), Time::ZERO);
         for _ in 0..20 {
-            steps.seen(at, None, PERIOD);
+            steps.seen(at, None, PERIOD, true);
             at = at + VIDEO;
         }
         assert!(steps.video.every().is_some());
