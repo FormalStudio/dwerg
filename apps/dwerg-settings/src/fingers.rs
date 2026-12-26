@@ -77,6 +77,7 @@ fn saved(finger: &str, model: &Entity<Model>, cx: &App) -> AnyElement {
     let trouble = state.not_removed().filter(|(of, _)| *of == finger).map(|(_, why)| match why {
         End::InUse => "The reader is in use. Try again.".to_owned(),
         End::Gone => "The reader isn’t connected.".to_owned(),
+        End::Refused => "Removing this fingerprint wasn’t allowed.".to_owned(),
         _ => "This fingerprint couldn’t be removed. Try again.".to_owned(),
     });
     let title = format!("Remove {label}?");
@@ -104,12 +105,14 @@ fn words(adding: &Adding, reader: &Reader) -> &'static str {
             () if adding.is_reading => "Reading…",
             () if adding.is_to_lift => "Lift your finger.",
             () => match adding.hint {
+                None if adding.seen > 0 && reader.is_swiped => "Swipe the same finger again.",
                 None if adding.seen > 0 => "Rest the same finger again.",
                 None if reader.is_touch_id => "Rest your finger on Touch ID.",
                 None if reader.is_swiped => "Swipe your finger across the fingerprint reader.",
                 None => "Rest your finger on the fingerprint reader.",
                 Some(Hint::Slower) if reader.is_swiped => "Move your finger more slowly.",
-                Some(Hint::Again | Hint::Slower) => "Try again.",
+                Some(Hint::Slower) => "Hold your finger still a little longer.",
+                Some(Hint::Again) => "Try again.",
                 Some(Hint::Center) => "Center your finger on the reader.",
                 Some(Hint::Lift) => "Lift your finger, then try again.",
             },
@@ -118,6 +121,12 @@ fn words(adding: &Adding, reader: &Reader) -> &'static str {
     match end {
         End::Added => "Fingerprint added.",
         End::Duplicate => "This fingerprint is already saved.",
+        End::Full if reader.is_touch_id && reader.fingers.is_empty() => {
+            "Touch ID holds three fingerprints for all accounts together. Ask an administrator for help."
+        }
+        End::Full if reader.is_touch_id => {
+            "Touch ID holds three fingerprints for all accounts together. Remove one first."
+        }
         End::Full if reader.fingers.is_empty() => "The reader is full. Ask an administrator for help.",
         End::Full => "The reader is full. Remove a fingerprint first.",
         // Apple's holds few for all accounts together, and has an administrator allow more than one of the same.

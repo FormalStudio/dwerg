@@ -21,7 +21,7 @@ use nd::{
     },
     core::{NodeId, WindowId},
     prelude::*,
-    test::{SemanticNode, TestApp, by_test_id, click},
+    test::{SemanticAction, SemanticNode, TestApp, by_test_id, click},
 };
 
 const APPLE: &str = "Apple secure enclave fingerprint sensor";
@@ -100,7 +100,7 @@ impl<'a> Settings<'a> {
     }
 
     fn words(&mut self) -> String {
-        self.node("finger-words").expect("a finger is being added").name
+        self.node("finger-words").unwrap().name
     }
 
     /// What the page says after the reader has said this.
@@ -114,6 +114,24 @@ impl<'a> Settings<'a> {
         self.fprintd.touches(is_there);
         self.hear(|news| matches!(news, News::Adding(..)));
         self.words()
+    }
+
+    /// Waits until so many requests wait for a password.
+    fn waits(&self, requests: u32) {
+        let begin = Instant::now();
+        while self.fprintd.state().waiting != requests {
+            assert!(begin.elapsed() < Duration::from_secs(20), "there are never {requests} that wait for a password");
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    }
+
+    /// Waits until others can use the reader.
+    fn lets_go(&mut self) {
+        let begin = Instant::now();
+        while self.fprintd.state().is_claimed {
+            assert!(begin.elapsed() < Duration::from_secs(20), "it is still claimed");
+            std::thread::sleep(Duration::from_millis(2));
+        }
     }
 
     fn share(&mut self) -> f32 {
@@ -152,16 +170,78 @@ fn leaving_the_step_lets_go_of_the_reader(cx: &mut TestApp) {
     app.add(INDEX);
     assert_eq!(app.words(), "Rest your finger on the fingerprint reader.");
     app.press("finger-leave");
-    let begin = Instant::now();
-    while app.fprintd.state().is_claimed {
-        assert!(begin.elapsed() < Duration::from_secs(20), "it is still claimed");
-        std::thread::sleep(Duration::from_millis(2));
-    }
+    app.lets_go();
     assert_eq!(app.fprintd.state().adds, None);
     assert!(app.node("right-index-finger-row").is_none());
     // The next one has nothing of the one before.
     app.add(INDEX);
     assert_eq!(app.share(), 0.);
+}
+
+#[nd::test]
+fn who_is_asked_for_a_password_can_leave(cx: &mut TestApp) {
+    let mut app = Settings::open(cx, Fprintd::start(APPLE, 5, &[]));
+    app.fprintd.state().is_asking = true;
+    app.cx.dispatch_action(app.window.id(), &AddFinger(INDEX.into()));
+    app.cx.run_until_idle();
+    app.waits(1);
+    app.press("finger-leave");
+    app.lets_go();
+    app.fprintd.state().is_asking = false;
+    app.waits(0);
+    app.add(THUMB);
+    assert_eq!(app.words(), "Rest your finger on Touch ID.", "the one before says nothing to this one");
+    assert_eq!(app.fprintd.state().adds.as_deref(), Some(THUMB));
+}
+
+#[nd::test]
+fn a_search_ends_the_step(cx: &mut TestApp) {
+    let mut app = Settings::open(cx, Fprintd::start(APPLE, 5, &[]));
+    app.add(INDEX);
+    let search = app.node("search").unwrap().id;
+    app.cx.perform(search, &SemanticAction::SetValue("wallpaper".into())).unwrap();
+    app.cx.run_until_idle();
+    app.lets_go();
+    assert!(app.model.read(app.cx).adding().is_none());
+}
+
+#[nd::test]
+fn a_reader_that_goes_takes_its_page_with_it(cx: &mut TestApp) {
+    let mut app = Settings::open(cx, Fprintd::start(APPLE, 5, &[THUMB]));
+    app.fprintd.state().name.clear();
+    app.add(INDEX);
+    assert_eq!(app.words(), "The reader isn’t connected.");
+    app.press("finger-leave");
+    assert!(app.node("no-reader-row").is_some() && app.node("left-thumb-row").is_none());
+}
+
+#[nd::test]
+fn an_fprintd_that_is_replaced_ends_the_step(cx: &mut TestApp) {
+    let mut app = Settings::open(cx, Fprintd::start(APPLE, 5, &[]));
+    app.add(INDEX);
+    app.fprintd.is_replaced();
+    app.hear(|news| matches!(news, News::Adding(..)));
+    assert_eq!(app.words(), "This fingerprint couldn’t be added. Try again.");
+    app.press("finger-again");
+    app.hear(|news| matches!(news, News::Adding(..)));
+    assert_eq!(app.words(), "Rest your finger on Touch ID.");
+}
+
+#[nd::test]
+fn each_kind_of_reader_has_its_own_words(cx: &mut TestApp) {
+    let fprintd = Fprintd::start("A Reader", 5, &[]);
+    fprintd.state().scan = "swipe".into();
+    let mut app = Settings::open(cx, fprintd);
+    app.add(INDEX);
+    assert_eq!(app.words(), "Swipe your finger across the fingerprint reader.");
+    assert_eq!(app.after("enroll-swipe-too-short", false), "Move your finger more slowly.");
+    assert_eq!(app.after("enroll-stage-passed", false), "Swipe the same finger again.");
+    app.press("finger-leave");
+    app.lets_go();
+    app.fprintd.state().scan = "press".into();
+    app.model.read(app.cx).look_for_reader();
+    app.add(INDEX);
+    assert_eq!(app.after("enroll-too-fast", false), "Hold your finger still a little longer.");
 }
 
 #[nd::test]
@@ -175,7 +255,10 @@ fn what_stops_somebody_is_said_in_words(cx: &mut TestApp) {
     app.press("finger-again");
     app.hear(|news| matches!(news, News::Adding(..)));
     assert_eq!(app.words(), "Rest your finger on Touch ID.");
-    assert_eq!(app.after("enroll-data-full", true), "The reader is full. Remove a fingerprint first.");
+    assert_eq!(
+        app.after("enroll-data-full", true),
+        "Touch ID holds three fingerprints for all accounts together. Remove one first."
+    );
     app.press("finger-leave");
     app.fprintd.state().is_in_use = true;
     app.add(INDEX);
@@ -197,7 +280,10 @@ fn an_account_without_a_finger_is_told_of_a_reader_that_others_fill(cx: &mut Tes
     app.fprintd.state().refuses = false;
     app.press("finger-again");
     app.hear(|news| matches!(news, News::Adding(..)));
-    assert_eq!(app.after("enroll-data-full", true), "The reader is full. Ask an administrator for help.");
+    assert_eq!(
+        app.after("enroll-data-full", true),
+        "Touch ID holds three fingerprints for all accounts together. Ask an administrator for help."
+    );
 }
 
 #[nd::test]
@@ -209,6 +295,11 @@ fn a_finger_is_removed_after_a_yes(cx: &mut TestApp) {
     app.hear(|news| matches!(news, News::Removed(..)));
     assert!(app.model.read(app.cx).not_removed().is_some());
     app.fprintd.state().is_in_use = false;
+    app.fprintd.state().refuses = true;
+    app.press("remove-left-thumb");
+    app.hear(|news| matches!(news, News::Removed(..)));
+    assert!(nd::test::text(app.cx, app.window.id()).contains("Removing this fingerprint wasn’t allowed."));
+    app.fprintd.state().refuses = false;
     app.press("remove-left-thumb");
     app.hear(|news| matches!(news, News::Removed(..)));
     assert_eq!(app.fprintd.state().fingers, [INDEX]);

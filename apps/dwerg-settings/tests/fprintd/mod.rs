@@ -5,9 +5,10 @@ use std::{
     io::{BufRead, BufReader},
     process::{Child, Command, Stdio},
     sync::{Arc, Mutex, MutexGuard},
+    time::Duration,
 };
 
-use async_io::block_on;
+use async_io::{Timer, block_on};
 use zbus::{Connection, connection::Builder, interface, zvariant::OwnedObjectPath, zvariant::Value};
 
 const DEVICE: &str = "/net/reactivated/Fprint/Device/0";
@@ -36,6 +37,10 @@ pub struct State {
     pub is_in_use: bool,
     /// Whether nobody gives the password that is asked for.
     pub refuses: bool,
+    /// Whether somebody is asked for one still.
+    pub is_asking: bool,
+    /// How many requests wait for that.
+    pub waiting: u32,
     pub is_claimed: bool,
     pub adds: Option<String>,
 }
@@ -90,7 +95,12 @@ impl Device {
         Ok(())
     }
 
-    fn enroll_start(&self, finger: String) -> Result<(), Refusal> {
+    async fn enroll_start(&self, finger: String) -> Result<(), Refusal> {
+        self.0.lock().unwrap().waiting += 1;
+        while self.0.lock().unwrap().is_asking {
+            Timer::after(Duration::from_millis(2)).await;
+        }
+        self.0.lock().unwrap().waiting -= 1;
         self.allowed()?.adds = Some(finger);
         Ok(())
     }
@@ -148,10 +158,23 @@ impl Fprintd {
             ..State::default()
         };
         let state = Shared::new(Mutex::new(state));
-        let bus = Builder::address(&*address).unwrap().name("net.reactivated.Fprint").unwrap();
-        let bus = bus.serve_at("/net/reactivated/Fprint/Manager", Manager(state.clone())).unwrap();
-        let bus = block_on(bus.serve_at(DEVICE, Device(state.clone())).unwrap().build()).unwrap();
+        let bus = Self::serve(&address, &state);
         Self { address, state, bus: Some(bus), daemon }
+    }
+
+    fn serve(address: &str, state: &Shared) -> Connection {
+        let bus = Builder::address(address).unwrap().name("net.reactivated.Fprint").unwrap();
+        let bus = bus.allow_name_replacements(true).replace_existing_names(true);
+        let bus = bus.serve_at("/net/reactivated/Fprint/Manager", Manager(state.clone())).unwrap();
+        block_on(bus.serve_at(DEVICE, Device(state.clone())).unwrap().build()).unwrap()
+    }
+
+    /// Another one takes its place, and knows of no claim.
+    pub fn is_replaced(&mut self) {
+        let mut state = self.state();
+        (state.is_claimed, state.adds) = (false, None);
+        drop(state);
+        self.bus = Some(Self::serve(&self.address, &self.state));
     }
 
     pub fn state(&self) -> MutexGuard<'_, State> {

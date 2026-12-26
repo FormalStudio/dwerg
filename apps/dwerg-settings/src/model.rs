@@ -259,8 +259,7 @@ impl Model {
             }
             News::Removed(finger, error) => {
                 self.removing = None;
-                // Somebody who gives no password knows why it is still there.
-                self.not_removed = error.filter(|error| *error != End::Refused).map(|error| (finger, error));
+                self.not_removed = error.map(|error| (finger, error));
             }
         }
         cx.notify();

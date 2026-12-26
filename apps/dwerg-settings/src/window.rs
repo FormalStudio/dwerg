@@ -148,7 +148,13 @@ impl View {
     pub fn new(model: Entity<Model>, first: Page, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let searched = cx.new(|cx| TextFieldState::new(window, cx).placeholder("Search Settings"));
         cx.observe(&model, |_, _, cx| cx.notify()).detach();
-        cx.observe(&searched, |_, _, cx| cx.notify()).detach();
+        let search = |this: &mut Self, _, cx: &mut Context<Self>| {
+            if this.is_searching(cx) {
+                this.end_step(cx);
+            }
+            cx.notify();
+        };
+        cx.observe(&searched, search).detach();
         let families = cx.new(|cx| TextFieldState::new(window, cx).placeholder("Search Fonts"));
         cx.observe(&families, |_, _, cx| cx.notify()).detach();
         let displays = cx.new(|cx| Displays::new(model.clone(), cx));
@@ -287,7 +293,16 @@ impl View {
         cx.notify();
     }
 
+    /// Lets go of the reader, which nobody would see any more.
+    fn end_step(&mut self, cx: &mut Context<Self>) {
+        if self.shown == Shown::Finger {
+            self.model.update(cx, Model::stop_adding);
+            self.shown = Shown::Page(place(Page::Fingerprint).id);
+        }
+    }
+
     fn find(&mut self, cx: &mut Context<Self>) {
+        self.end_step(cx);
         if self.part == Part::Page {
             self.part = Part::Finding;
         }

@@ -1,13 +1,15 @@
-//! The reader of fingerprints, as fprintd has it. One thread talks to fprintd, and does one thing after the other: while an
-//! administrator is asked, fprintd answers only then.
+//! The reader of fingerprints, as fprintd has it. One thread talks to fprintd. While an administrator is asked, it hears
+//! orders still, but some versions of fprintd answer nothing until then.
 
 use std::thread;
 
 use async_channel::{Receiver, Sender};
 use zbus::{
     Connection,
-    export::ordered_stream::OrderedStreamExt,
-    fdo, proxy,
+    export::ordered_stream::{OrderedStreamExt, join},
+    fdo,
+    names::UniqueName,
+    proxy,
     zvariant::{OwnedObjectPath, Value},
 };
 
@@ -161,7 +163,7 @@ pub(crate) fn follow(news: Sender<News>) -> Orders {
 struct Adding {
     number: u64,
     device: DeviceProxy<'static>,
-    _hears: [zbus::Task<()>; 3],
+    _tasks: [zbus::Task<()>; 2],
 }
 
 impl Adding {
@@ -191,18 +193,19 @@ async fn work(orders: &Receiver<Order>, news: &Sender<News>) -> zbus::Result<()>
                 if let Some(before) = adding.take() {
                     before.end().await;
                 }
-                let step = match add(&bus, number, &finger, &to).await {
-                    Ok((new, touches)) => {
-                        adding = Some(new);
-                        Step::Begins(touches)
+                match add(&bus, number, finger, &to).await {
+                    Ok(new) => adding = Some(new),
+                    Err(error) => {
+                        look(&bus, news).await;
+                        news.send(News::Adding(number, Step::Ended(why(&error)))).await.ok();
                     }
-                    Err(error) => Step::Ended(why(&error)),
-                };
-                news.send(News::Adding(number, step)).await.ok();
+                }
             }
             Heard::Order(Order::Stop) => {
                 if let Some(adding) = adding.take() {
                     adding.end().await;
+                    // The last touch can have come just before.
+                    look(&bus, news).await;
                 }
             }
             Heard::Order(Order::Remove(finger)) => {
@@ -247,55 +250,52 @@ async fn look(bus: &Connection, news: &Sender<News>) {
     news.send(News::Reader(reader.ok())).await.ok();
 }
 
-async fn add(
-    bus: &Connection,
-    number: u64,
-    finger: &str,
-    to: &Sender<Option<Heard>>,
-) -> zbus::Result<(Adding, Option<u32>)> {
+/// What becomes of adding a finger when fprintd leaves the bus. Another one in its place knows nothing of the claim.
+fn replaced(new: Option<UniqueName<'_>>) -> Option<Step> {
+    Some(Step::Ended(if new.is_none() { End::Gone } else { End::Failed }))
+}
+
+/// Claims the reader and has it add a finger. What becomes of that is heard, for the user can be asked for a password first.
+async fn add(bus: &Connection, number: u64, finger: String, to: &Sender<Option<Heard>>) -> zbus::Result<Adding> {
     let device = device(bus).await?;
     device.claim("").await?;
     let begun = async {
         let touches =
             device.stages().await.ok().and_then(|touches| touches.try_into().ok()).filter(|touches| *touches > 0);
-        let say = move |step: Step| Some(Heard::Said { number, step });
-        let (results, touched, left) = (to.clone(), to.clone(), to.clone());
-        let mut said = device.receive_enroll_status().await?;
+        let said = device.receive_enroll_status().await?.map(|result| {
+            let result = result.args().ok()?;
+            Some(step(result.result, result.done))
+        });
         let at = device.inner().path().to_owned();
         let of = fdo::PropertiesProxy::builder(bus).destination(FPRINTD)?.path(at)?.build().await?;
-        let mut touch = of.receive_properties_changed().await?;
-        let mut owner = device.inner().receive_owner_changed().await?;
-        let results = async move {
-            while let Some(result) = said.next().await {
-                let Ok(result) = result.args() else { continue };
-                results.send(say(step(result.result, result.done))).await.ok();
+        let touch = of.receive_properties_changed().await?.map(|change| {
+            match change.args().ok()?.changed_properties.get("finger-present") {
+                Some(Value::Bool(is_there)) => Some(Step::Touched(*is_there)),
+                _ => None,
             }
-        };
-        let touched = async move {
-            while let Some(change) = touch.next().await {
-                let Ok(change) = change.args() else { continue };
-                if let Some(Value::Bool(is_there)) = change.changed_properties.get("finger-present") {
-                    touched.send(say(Step::Touched(*is_there))).await.ok();
+        });
+        let left = device.inner().receive_owner_changed().await?.map(replaced);
+        // In the order in which the bus has them, or a touch would come after what was seen in it.
+        let mut all = join(join(said, touch), left);
+        let (hears, starts) = (to.clone(), to.clone());
+        let say = move |step: Step| Some(Heard::Said { number, step });
+        let hears = async move {
+            while let Some(step) = all.next().await {
+                if let Some(step) = step {
+                    hears.send(say(step)).await.ok();
                 }
             }
         };
-        let left = async move {
-            while let Some(owner) = owner.next().await {
-                if owner.is_none() {
-                    left.send(say(Step::Ended(End::Gone))).await.ok();
-                }
-            }
+        let of = device.clone();
+        let starts = async move {
+            let started = of.enroll_start(&finger).await;
+            let step = started.map_or_else(|error| Step::Ended(why(&error)), |()| Step::Begins(touches));
+            starts.send(say(step)).await.ok();
         };
-        let hears = [
-            bus.executor().spawn(results, "results"),
-            bus.executor().spawn(touched, "touches"),
-            bus.executor().spawn(left, "fprintd"),
-        ];
-        device.enroll_start(finger).await?;
-        zbus::Result::Ok((hears, touches))
+        zbus::Result::Ok([bus.executor().spawn(hears, "results"), bus.executor().spawn(starts, "start")])
     };
     match begun.await {
-        Ok((hears, touches)) => Ok((Adding { number, device, _hears: hears }, touches)),
+        Ok(tasks) => Ok(Adding { number, device, _tasks: tasks }),
         Err(error) => {
             device.release().await.ok();
             Err(error)
