@@ -289,13 +289,24 @@ pub fn dot(id: String, name: String, menu: impl Fn(ContextMenu) -> ContextMenu +
     let accent = cx.theme().accent;
     let mark = h_flex().size_full().justify_center().items_center();
     let mark = mark.child(div().size(px(7.)).rounded_full().bg(accent));
+    let dot = faced(menu_button(id, name, Icon::Circle, menu), mark).size(px(34.)).my(px(-7.)).ml(px(-5.));
+    // The innermost tap counts, so the row under it is not pressed as well.
+    dot.on_tap(|_, _, _| {}).into_any_element()
+}
+
+/// A button that opens a menu under itself.
+pub fn menu_button(
+    id: String,
+    name: String,
+    icon: Icon,
+    menu: impl Fn(ContextMenu) -> ContextMenu + 'static,
+) -> Button {
     let at = id.clone();
-    let button = icon_button(id, Icon::Circle).tooltip(name).on_click(move |_: &ClickEvent, window, cx| {
+    icon_button(id, icon).tooltip(name).on_click(move |_: &ClickEvent, window, cx| {
         let Some((node, frame)) = cx.node_with_id(window.id(), &at) else { return };
         let y = frame.map_or(0., |frame| frame.size.height);
         show_context_menu(cx, window.id(), node, 0., y, menu(ContextMenu::default()));
-    });
-    faced(button, mark).size(px(34.)).my(px(-7.)).ml(px(-5.)).into_any_element()
+    })
 }
 
 /// A button that looks like something else, and is as large as this is. One without an icon writes its tooltip, and one with

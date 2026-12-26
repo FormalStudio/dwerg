@@ -26,10 +26,15 @@ use crate::{
 const DESKTOP: &str = "1040x760";
 /// The left button, and the dot of "Turn Screen Off After" on that desktop.
 const LEFT: u32 = 0x110;
+const DOT: [f64; 2] = [526., 221.];
 /// The rows of "Close Window" and of the user's own shortcut, once the list has gone to them.
 const CLOSE_WINDOW: [f64; 2] = [600., 733.];
 const TERMINAL: [f64; 2] = [600., 385.];
-const DOT: [f64; 2] = [526., 221.];
+/// The rows of the layouts and of the options on the page of the keyboard.
+const LAYOUTS: [f64; 2] = [600., 166.];
+const OPTIONS: [f64; 2] = [600., 327.];
+/// The dot of "Repeat Keys", where there is one layout.
+const REPEAT_DOT: [f64; 2] = [464., 326.];
 /// "Apply" in the header, and the button that closes the window.
 const APPLY: [f64; 2] = [994., 69.];
 const CLOSE: [f64; 2] = [1017., 23.];
@@ -305,6 +310,39 @@ fn the_shortcuts_are_a_list_with_a_page_for_each() {
         wrong.extend(golden::check("3G", &format!("settings-shortcuts-{name}"), &picture).err());
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+#[test]
+fn layouts_and_options_have_the_names_of_xkb() {
+    let text = "[keyboard]\nlayouts = ['es', 'us(intl)']\noptions = ['caps:escape']\n";
+    let mut wrong = Vec::new();
+    for (name, desktop, style, press) in [
+        ("page", DESKTOP, "light", None),
+        ("layouts", DESKTOP, "light", Some(LAYOUTS)),
+        ("options", DESKTOP, "dark", Some(OPTIONS)),
+    ] {
+        let app = Settings::open_at(desktop, "keyboard", style, text);
+        app.picture();
+        if let Some(at) = press {
+            app.press(at);
+            app.picture();
+        }
+        wrong.extend(golden::check("3G", &format!("settings-keyboard-{name}"), &app.without_its_scroll_bar()).err());
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+#[test]
+fn a_press_on_the_dot_does_not_press_its_row() {
+    let text = "[keyboard]\nrepeat = false\n";
+    let app = Settings::open("keyboard", "light", text);
+    let before = app.picture();
+    app.press(REPEAT_DOT);
+    app.desk.until("the menu is open", |_| app.desk.capture(1).pixels != before.pixels);
+    app.picture();
+    // The app writes on a thread of its own.
+    std::thread::sleep(Duration::from_secs(1));
+    assert_eq!(fs::read_to_string(&app.file).unwrap(), text);
 }
 
 #[test]

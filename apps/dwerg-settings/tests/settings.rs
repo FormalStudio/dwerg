@@ -7,7 +7,8 @@ use std::{fs, os::unix::fs::PermissionsExt, path::PathBuf, time::Duration};
 use async_channel::Receiver;
 use dwerg_settings::{Kind, Level, Page, Record, Waits, records};
 use dwerg_settings_app::{
-    Family, Find, Installed, Leave, Model, News, PAGES, Put, Reader, Theme, UseDefault, View, homes, place,
+    Family, Find, Installed, Leave, Model, MoveLayout, News, PAGES, Put, Reader, RemoveLayout, Theme, UseDefault, View,
+    homes, place,
 };
 use nd::{
     prelude::*,
@@ -126,6 +127,13 @@ impl<'a> Settings<'a> {
         self.cx.run_until_idle();
     }
 
+    fn add_layout(&mut self, name: &str) {
+        let list = self.need("layouts");
+        self.cx.emit(list.id, SourceSelected { id: name.to_owned().into() });
+        self.cx.run_until_idle();
+        self.click("add-layout");
+    }
+
     fn pick_font(&mut self, family: &str) {
         let list = self.need("families");
         self.cx.emit(list.id, SourceSelected { id: family.to_owned().into() });
@@ -145,6 +153,12 @@ impl<'a> Settings<'a> {
             std::thread::sleep(Duration::from_millis(10));
         }
         panic!("never: {what}\n{}", self.file());
+    }
+
+    /// Does what an entry of a menu does.
+    fn act(&mut self, action: &dyn Action) {
+        assert!(self.cx.dispatch_action(self.window.id(), action));
+        self.settle();
     }
 
     fn programs(&self) -> usize {
@@ -197,7 +211,10 @@ fn is_waiting(record: &Record) -> bool {
 
 #[nd::test]
 fn every_setting_has_a_control_on_its_page(cx: &mut TestApp) {
-    let mut app = Settings::open(cx, "[tiling]\nlayout = \"scrolling\"\n[apps.\"org.example.Notes\"]\ngame = true\n");
+    let mut app = Settings::open(
+        cx,
+        "[keyboard]\nlayouts = [\"us\", \"es\"]\n[tiling]\nlayout = \"scrolling\"\n[apps.\"org.example.Notes\"]\ngame = true\n",
+    );
     let mut missing = Vec::new();
     let pages: Vec<Page> = PAGES.iter().flat_map(|(_, pages)| *pages).copied().collect();
     for record in records().iter().filter(|record| record.about.level != Level::File) {
@@ -273,8 +290,6 @@ fn use_control(app: &mut Settings<'_>, record: &Record) -> bool {
                 Kind::List(form) => match form.kind {
                     Kind::Number => "0.25, 0.5",
                     Kind::Shortcut => "Super+Ctrl+Alt+z",
-                    Kind::KeyboardLayout => "es, us(intl)",
-                    Kind::KeyboardOption => "caps:escape",
                     Kind::File => "/usr/bin/one",
                     _ => "one, two",
                 },
@@ -305,6 +320,8 @@ fn use_control(app: &mut Settings<'_>, record: &Record) -> bool {
                     app.type_in("typed-shortcut", "Super+Ctrl+Alt+Z");
                     app.click("add-shortcut");
                 }
+                None if record.key == "keyboard.options" => app.click("option-caps:escape"),
+                None if record.key == "keyboard.layouts" => app.add_layout("es"),
                 None if record.key.starts_with("fonts.") => {
                     app.pick_font("Other Mono");
                     click(app.cx, app.window.id(), "select-font");
@@ -633,6 +650,57 @@ fn what_has_no_common_row_says_what_is_wrong_too(cx: &mut TestApp) {
     model.update(app.cx, Model::look);
     app.cx.run_until_idle();
     assert!(!app.text().contains("Settings are locked."), "it can be written again");
+}
+
+#[nd::test]
+fn layouts_are_added_ordered_and_removed(cx: &mut TestApp) {
+    let mut app = Settings::open(cx, "keyboard.layouts = ['es']\n");
+    app.page(Page::Keyboard);
+    assert!(app.said("keyboard.layouts").contains("Spanish"), "{}", app.said("keyboard.layouts"));
+    assert!(app.node("keyboard.layout-per-window").is_none(), "there is one layout");
+    app.click("keyboard.layouts");
+    assert!(!app.need("add-layout").enabled);
+    app.type_in("search-names", "us dvorak intl");
+    app.add_layout("us(dvorak-intl)");
+    app.settle();
+    assert_eq!(app.file(), "keyboard.layouts = ['es', \"us(dvorak-intl)\"]\n");
+    app.act(&MoveLayout(1, 0));
+    assert_eq!(app.file(), "keyboard.layouts = [\"us(dvorak-intl)\", 'es']\n");
+    for name in ["fr", "de"] {
+        app.add_layout(name);
+    }
+    app.settle();
+    assert!(app.node("layouts").is_none(), "XKB takes four");
+    for _ in 0..3 {
+        app.act(&RemoveLayout(0));
+    }
+    assert!(app.said("layout-0").contains("German"), "{}", app.text());
+    app.act(&RemoveLayout(0));
+    assert!(!app.file().contains("layouts"), "{}", app.file());
+    // What the system has counts then, and stays when another one comes to it.
+    assert!(app.said("layout-0").contains("English (US)"), "{}", app.text());
+    app.add_layout("es");
+    app.settle();
+    assert!(app.file().contains("[\"us\", \"es\"]"), "{}", app.file());
+}
+
+#[nd::test]
+fn options_are_found_and_one_of_a_kind_takes_the_place_of_another(cx: &mut TestApp) {
+    let mut app = Settings::open(cx, "[keyboard]\noptions = ['caps:escape', 'mine:own', 'compose:ralt']\n");
+    app.page(Page::Keyboard);
+    app.click("keyboard.options");
+    assert_eq!(app.need("option-caps:escape").checked, Some(true));
+    assert_eq!(app.need("option-mine:own").checked, Some(true));
+    app.type_in("search-names", "caps backspace");
+    assert!(app.node("option-caps:escape").is_none());
+    app.click("option-caps:backspace");
+    app.type_in("search-names", "compose");
+    app.click("option-compose:rwin");
+    app.settle();
+    let wanted = ["mine:own", "compose:ralt", "caps:backspace", "compose:rwin"].map(Value::from);
+    assert_eq!(app.file().parse::<Table>().unwrap()["keyboard"]["options"], Value::Array(wanted.into()));
+    app.type_in("search-names", "no such thing");
+    assert!(app.text().contains("No Results for “no such thing”"));
 }
 
 #[nd::test]

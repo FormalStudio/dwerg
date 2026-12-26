@@ -3,7 +3,10 @@
 use dwerg_settings::{Action, Level, Page, Record, records};
 use nd::prelude::*;
 
-use crate::shortcuts::{self, COMMANDS};
+use crate::{
+    keyboard::LAYOUTS,
+    shortcuts::{self, COMMANDS},
+};
 
 /// Where a page is in the sidebar.
 #[derive(Clone, Debug, PartialEq)]
@@ -80,9 +83,12 @@ fn groups(page: Page) -> Vec<Together> {
             ("Drag and Drop", &["drag.spring-delay"]),
             ("Single Devices", &["input.device"]),
         ],
-        Page::Keyboard => {
-            &[("Typing", &["keyboard."]), ("Super Key", &["keys.super", "keys.super-right"]), ("Your Own", &[COMMANDS])]
-        }
+        Page::Keyboard => &[
+            ("Layouts", &[LAYOUTS, "keyboard.layout-per-window"]),
+            ("Typing", &["keyboard."]),
+            ("Super Key", &["keys.super", "keys.super-right"]),
+            ("Your Own", &[COMMANDS]),
+        ],
         Page::Appearance => &[
             ("Style", &["appearance.style", "appearance.accent"]),
             ("Background", &["appearance.wallpaper", "appearance.wallpaper-dark"]),
