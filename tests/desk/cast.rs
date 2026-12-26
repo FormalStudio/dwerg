@@ -570,6 +570,24 @@ fn an_app_that_was_allowed_the_same_is_not_asked_again() {
     assert_eq!(casting.next(), Event::Refused);
 }
 
+/// Whichever of the two is meant, the app gets neither without a question. Once one is alone it is the one that fits.
+#[test]
+fn of_two_displays_that_say_the_same_the_user_is_asked_again() {
+    let desk = Desk::start(&["320x240@60+twin", "320x240@60+twin"]);
+    let _pipewire = PipeWire::start(desk.dir());
+    let mut user = User::new(&desk);
+    let mut first = Casting::ask(&desk, wish(Pointer::Hidden));
+    user.answers(&[Choice::Display(2)], Answer::Allow);
+    first.begins();
+    let again = Wish { known: vec![first.nodes[0].known.clone()], ..wish(Pointer::Hidden) };
+    drop(first);
+    let second = Casting::ask(&desk, again.clone());
+    user.answers(&[], Answer::Deny);
+    assert_eq!(second.next(), Event::Refused);
+    desk.control(&Command::Disconnect { output: 1 });
+    Casting::ask(&desk, again).begins();
+}
+
 #[test]
 fn the_user_ends_it_in_the_bar() {
     let desk = Desk::start(&["320x240@60"]);

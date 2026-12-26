@@ -333,7 +333,9 @@ impl State {
         let found = |restore: &Restore| match restore {
             Restore::Display(identity) => {
                 let is_same = |id: &OutputId| self.outputs.info(*id).is_some_and(|info| info.identity == *identity);
-                let display = self.desktop.layout().outputs().map(|output| output.id).find(is_same);
+                let mut same = self.desktop.layout().outputs().map(|output| output.id).filter(is_same);
+                // Of two that fit, nothing says which one the user chose.
+                let display = same.next().filter(|_| same.next().is_none());
                 display.filter(|_| share.kinds.contains(Kind::Display)).map(Of::Output)
             }
             Restore::Window { identifier, app_id } => {
