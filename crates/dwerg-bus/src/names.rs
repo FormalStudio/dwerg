@@ -41,6 +41,7 @@ const IDLE: u32 = 8;
 
 const MANAGER: &str = "/org/gnome/SessionManager";
 const LOCK: &str = "/org/gnome/ScreenSaver";
+const LOCK_NAME: &str = "org.gnome.ScreenSaver";
 
 struct Hold {
     cookie: u32,
@@ -231,6 +232,32 @@ impl Lock {
     async fn wake_up_screen(emitter: &SignalEmitter<'_>) -> zbus::Result<()>;
 }
 
+/// Without a flag that lets others replace this one, or any program could answer for the lock.
+async fn take(bus: &Connection, name: &str, flags: &[RequestNameFlags]) -> zbus::Result<()> {
+    match bus.request_name_with_flags(name, flags.iter().copied().collect()).await {
+        Ok(RequestNameReply::PrimaryOwner | RequestNameReply::AlreadyOwner) => Ok(()),
+        Ok(_) | Err(zbus::Error::NameTaken) => {
+            tracing::warn!("another program has {name}, so nobody can ask us by it");
+            Ok(())
+        }
+        Err(error) => Err(error),
+    }
+}
+
+/// Whether the lock's name is free, or with the login's process, which has it again when this one ends. The user can have
+/// GNOME on another terminal, whose service would let anybody replace it.
+async fn is_ours_to_take(names: &DBusProxy<'_>) -> zbus::Result<bool> {
+    let owner = async |name: &str| match names.get_name_owner(name.try_into()?).await {
+        Ok(owner) => Ok(Some(owner)),
+        Err(fdo::Error::NameHasNoOwner(_)) => Ok(None),
+        Err(error) => Err(zbus::Error::from(error)),
+    };
+    Ok(match owner(LOCK_NAME).await? {
+        Some(has) => owner("org.dwerg.Login").await? == Some(has),
+        None => owner("org.gnome.Shell").await?.is_none(),
+    })
+}
+
 /// Answers to the names until the bus ends, or without an error until the compositor has gone.
 pub async fn serve(
     bus: &Connection,
@@ -250,19 +277,13 @@ pub async fn serve(
     server.at(MANAGER, SessionManager(list.clone())).await?;
     server.at(LOCK, Lock { facts: facts.clone(), teller: teller.clone() }).await?;
     let alone = RequestNameFlags::DoNotQueue;
-    // The login's process has the last one until now, and has it again when this one ends.
-    for (name, flags) in [
-        ("org.freedesktop.ScreenSaver", alone.into()),
-        ("org.gnome.SessionManager", alone.into()),
-        ("org.gnome.ScreenSaver", alone | RequestNameFlags::ReplaceExisting),
-    ] {
-        match bus.request_name_with_flags(name, flags).await {
-            Ok(RequestNameReply::PrimaryOwner | RequestNameReply::AlreadyOwner) => {}
-            Ok(_) | Err(zbus::Error::NameTaken) => {
-                tracing::warn!("another program has {name}, so nobody can ask us by it");
-            }
-            Err(error) => return Err(error),
-        }
+    if is_ours_to_take(&names).await? {
+        take(bus, LOCK_NAME, &[alone, RequestNameFlags::ReplaceExisting]).await?;
+    } else {
+        tracing::warn!("another desktop has {LOCK_NAME}, so programs ask that one for the lock");
+    }
+    for name in ["org.freedesktop.ScreenSaver", "org.gnome.SessionManager"] {
+        take(bus, name, &[alone]).await?;
     }
     works();
     let leaves = async {

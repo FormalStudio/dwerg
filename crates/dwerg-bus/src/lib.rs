@@ -16,7 +16,7 @@ use std::{
     future::{Future, pending, poll_fn},
     io,
     sync::{
-        Arc,
+        Arc, Mutex, PoisonError,
         atomic::{AtomicBool, AtomicU64, Ordering},
     },
     task::Poll,
@@ -179,7 +179,7 @@ pub fn start(places: Places, teller: Teller) -> io::Result<Box<dyn Bus>> {
 }
 
 /// Stays with both buses for as long as the compositor is there.
-async fn serve(places: &Places, facts: &Facts, teller: &Teller) {
+async fn serve(places: &Places, facts: &Arc<Facts>, teller: &Teller) {
     let user = || places.user.as_deref().map_or_else(Builder::session, Builder::address);
     let system = || places.system.as_deref().map_or_else(Builder::system, Builder::address);
     let machine = async {

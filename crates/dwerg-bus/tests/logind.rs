@@ -905,3 +905,63 @@ fn a_program_locks_by_gnomes_name_and_nothing_on_the_bus_ends_that() {
         assert_eq!(heard, [("WakeUpScreen".to_owned(), None), changed(false)], "{method}");
     }
 }
+
+/// Who has a name, as the bus calls them.
+fn owner(bus: &Connection, name: &str) -> Option<String> {
+    let names = async_io::block_on(fdo::DBusProxy::new(bus)).unwrap();
+    async_io::block_on(names.get_name_owner(name.try_into().unwrap())).ok().map(|owner| owner.to_string())
+}
+
+fn request(bus: &Connection, name: &str, flags: &[fdo::RequestNameFlags]) -> zbus::Result<fdo::RequestNameReply> {
+    async_io::block_on(bus.request_name_with_flags(name, flags.iter().copied().collect()))
+}
+
+#[test]
+fn only_the_logins_hold_of_the_locks_name_is_replaced_and_only_by_us() {
+    use fdo::RequestNameFlags::{AllowReplacement, DoNotQueue, ReplaceExisting};
+
+    let dir = tempfile::tempdir().unwrap();
+    let _daemon = Daemon::start(dir.path());
+    let connect = |dir: &Path| async_io::block_on(Builder::address(&*address(dir)).unwrap().build()).unwrap();
+    let (login, other) = (connect(dir.path()), connect(dir.path()));
+    let is = |bus: &Connection| bus.unique_name().map(ToString::to_string);
+    request(&login, "org.dwerg.Login", &[]).unwrap();
+    request(&login, Locks::NAME, &[AllowReplacement]).unwrap();
+    let mut machine = Machine::start(dir, None);
+    machine.until("the compositor has it", |_| owner(&other, Locks::NAME) != is(&login));
+    let ours = owner(&other, Locks::NAME);
+    for flags in [&[ReplaceExisting, DoNotQueue][..], &[ReplaceExisting, DoNotQueue, AllowReplacement]] {
+        assert!(request(&other, Locks::NAME, flags).is_err());
+    }
+    assert_eq!(owner(&other, Locks::NAME), ours);
+    drop(machine);
+    let begin = Instant::now();
+    while owner(&other, Locks::NAME) != is(&login) {
+        assert!(begin.elapsed() < Duration::from_secs(20), "the login has it again");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+/// On another terminal of the same user. Its service lets anybody replace it, and may not have been started yet.
+#[test]
+fn gnome_keeps_the_locks_name_while_it_is_there() {
+    for has_service in [true, false] {
+        let dir = tempfile::tempdir().unwrap();
+        let _daemon = Daemon::start(dir.path());
+        let gnome = async_io::block_on(Builder::address(&*address(dir.path())).unwrap().build()).unwrap();
+        request(&gnome, "org.gnome.Shell", &[]).unwrap();
+        if has_service {
+            request(&gnome, Locks::NAME, &[fdo::RequestNameFlags::AllowReplacement]).unwrap();
+        }
+        let before = owner(&gnome, Locks::NAME);
+        assert_eq!(before.is_some(), has_service);
+        let mut machine = Machine::start(dir, None);
+        machine.until("the bus is served", |_| owner(&gnome, "org.gnome.SessionManager").is_some());
+        machine.rests();
+        assert_eq!(owner(&gnome, Locks::NAME), before);
+        machine.works_alone();
+        drop(machine);
+        std::thread::sleep(Duration::from_millis(300));
+        assert_eq!(owner(&gnome, Locks::NAME), before);
+    }
+}
