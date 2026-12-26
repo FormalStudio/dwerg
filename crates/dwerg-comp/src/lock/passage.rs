@@ -375,11 +375,6 @@ impl State {
     fn passage_ends(&mut self, slowly: bool) {
         self.drop_left(|_| true);
         let Some(passage) = self.lock.passage.take() else { return };
-        if !passage.comes {
-            // The frames until now show the session. None of them may be seen after this, and the next one is seen in any case.
-            self.backend.lock();
-            self.restart_frames();
-        }
         if let Some(ends) = passage.ends {
             self.cancel(ends);
         }
@@ -411,6 +406,10 @@ impl State {
                 let outputs = self.outputs.ids();
                 outputs.into_iter().for_each(|output| self.fade_lock_surface(output, Motion::at(1.)));
             }
+            // The frames until now show the session. None of them may be seen after this, and the next one is seen in any case.
+            // A display that has yet to be lit loses its first picture as well, and gets one of what is there now.
+            self.lock_outputs();
+            self.restart_frames();
         }
         self.redraw_all();
     }

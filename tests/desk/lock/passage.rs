@@ -419,3 +419,31 @@ fn displays_of_60_and_120_hertz_miss_no_step() {
     });
     assert_eq!(misses(&comes, ms(350)), [0, 0]);
 }
+
+/// The kernel can take its time with the first picture of a display, as with the first of two on a dock.
+#[test]
+fn a_display_that_is_lit_only_after_the_motion_has_a_picture_of_the_lock() {
+    for mirrors in [false, true] {
+        let locked = Locked::open("works");
+        if mirrors {
+            let toml = "[[display]]\nmodel = 'Headless 3'\nuse = 'mirror'".into();
+            locked.desk.control(&Command::Settings { toml });
+        }
+        let told = || locked.desk.report().first_pictures;
+        locked.desk.control(&Command::Come { output: "640x480".into() });
+        locked.desk.advance(ms(600));
+        let before = told().len();
+        assert!(before > 0, "{mirrors}");
+        leave(&locked);
+        locked.desk.advance(ms(100));
+        let on_the_way = told().len();
+        assert!(on_the_way > before, "{mirrors}: the first one was of the session");
+        locked.desk.advance(ms(1000));
+        assert!(told().len() > on_the_way && told().iter().all(|told| *told == (3, true)), "{mirrors}: {:?}", told());
+        locked.desk.control(&Command::Lit { output: 3 });
+        assert_eq!(locked.desk.capture(3).bounds(WINDOW), None, "{mirrors}");
+        come(&locked);
+        locked.desk.advance(ms(1000));
+        assert_eq!(locked.desk.capture(3).at(320, 240) == WINDOW, mirrors);
+    }
+}
