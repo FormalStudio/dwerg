@@ -26,6 +26,7 @@ use tempfile::TempDir;
 use zbus::{
     Connection,
     connection::Builder,
+    export::ordered_stream::OrderedStreamExt,
     fdo, interface,
     object_server::SignalEmitter,
     zvariant::{OwnedFd, OwnedObjectPath},
@@ -817,8 +818,11 @@ fn the_lock_key_during_a_restart_still_needs_proof_when_logind_refuses() {
     machine.unlock();
 }
 
+/// A signal, and what it says of the lock.
+type Heard = Vec<(String, Option<bool>)>;
+
 /// What a program finds by GNOME's name for the lock.
-struct Locks(Connection, Arc<Mutex<Vec<(String, Option<bool>)>>>);
+struct Locks(Connection, Arc<Mutex<Heard>>);
 
 impl Locks {
     const NAME: &str = "org.gnome.ScreenSaver";
@@ -833,10 +837,10 @@ impl Locks {
         let heard = Arc::new(Mutex::new(Vec::new()));
         let rule = zbus::MatchRule::builder().msg_type(zbus::message::Type::Signal).interface(Self::NAME).unwrap();
         let signals = zbus::MessageStream::for_match_rule(rule.build(), &bus, None);
-        let mut signals = zbus::blocking::MessageIterator::from(async_io::block_on(signals).unwrap());
+        let mut signals = async_io::block_on(signals).unwrap();
         let tells = heard.clone();
         std::thread::spawn(move || {
-            while let Some(Ok(signal)) = signals.next() {
+            while let Some(Ok(signal)) = async_io::block_on(signals.next()) {
                 let name = signal.header().member().unwrap().to_string();
                 tells.lock().unwrap().push((name, signal.body().deserialize().ok()));
             }
@@ -857,7 +861,7 @@ impl Locks {
         (active, self.call("GetActiveTime", &()).unwrap().body().deserialize().unwrap())
     }
 
-    fn heard(&self) -> Vec<(String, Option<bool>)> {
+    fn heard(&self) -> Heard {
         std::mem::take(&mut self.1.lock().unwrap())
     }
 }
