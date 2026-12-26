@@ -5,7 +5,6 @@
 mod bars;
 mod desktop;
 mod dialogs;
-mod drag;
 mod lock;
 mod motion;
 mod parts;
@@ -89,7 +88,7 @@ struct RoleSurface {
     /// The picture that the pieces were cut from.
     laid: Option<Laid>,
     tracks: BTreeMap<u32, parts::Track>,
-    targets: Vec<drag::Target>,
+    targets: Vec<parts::Target>,
     /// The update that has no answer yet, and the first and the last one there were.
     update: Option<Serial>,
     updates: Option<(Serial, Serial)>,
@@ -121,7 +120,7 @@ struct Pending {
     radius: Option<f64>,
     parts: Option<Vec<parts::Part>>,
     tracks: Vec<parts::SetTrack>,
-    targets: Option<Vec<drag::Target>>,
+    targets: Option<Vec<parts::Target>>,
     ready: Option<Serial>,
 }
 
@@ -158,7 +157,6 @@ pub struct Shell {
     wanted: Option<motion::Wanted>,
     /// The window whose menu was opened last, and what could be done with it.
     menu: Option<(WindowId, WindowAction)>,
-    drag: Option<drag::Drag>,
     keys: typing::Keys,
     /// One has come since the session began.
     known: bool,
@@ -207,7 +205,6 @@ impl Shell {
             dims: BTreeMap::new(),
             wanted: None,
             menu: None,
-            drag: None,
             keys: typing::Keys::new(),
             known: false,
             late: BTreeSet::new(),
@@ -286,6 +283,35 @@ impl State {
 
     pub(crate) fn shell_output(&self, root: &WlSurface) -> Option<OutputId> {
         self.shell.index(root).map(|i| self.shell.surfaces[i].on)
+    }
+
+    /// What holds the picture of a surface, once it has one.
+    pub(crate) fn shell_node(&self, root: &WlSurface) -> Option<NodeId> {
+        self.shell.surfaces[self.shell.index(root)?].node
+    }
+
+    /// Where a rectangle of the picture of a surface is.
+    pub(crate) fn shell_part(&self, root: &WlSurface, rect: Rect) -> Option<Rect> {
+        let (corner, inside) = (self.shell_rect(root)?, self.in_frame(self.shell.index(root)?, rect));
+        Some(Rect::new(corner.x + inside.x, corner.y + inside.y, rect.width, rect.height))
+    }
+
+    /// The place at a point of the picture of a surface where a drag of the shell can be let go, by its number.
+    pub(crate) fn shell_target(&self, root: &WlSurface, at: Point) -> Option<(DwergSurfaceV1, u32)> {
+        let s = &self.shell.surfaces[self.shell.index(root)?];
+        let target = s.targets.iter().rfind(|target| target.rect.contains(at))?;
+        Some((s.object.clone(), target.id))
+    }
+
+    /// Whether a surface lets the pointer through to what is behind it.
+    pub(crate) fn shell_ignores_pointer(&self, root: &WlSurface) -> bool {
+        let s = self.shell.index(root).map(|i| &self.shell.surfaces[i]);
+        // A preview in the overview takes a press as a whole.
+        let is_seen_only = |role| {
+            matches!(role, Role::Osd | Role::DragIcon)
+                || role == Role::WindowDialog && self.desktop.view() != View::Desktop
+        };
+        s.is_some_and(|s| is_seen_only(s.role) || opens(s.role) && !s.open)
     }
 
     /// The role of a surface, by its number in the protocol, and its name.
@@ -453,9 +479,13 @@ impl State {
     fn unmap(&mut self, i: usize) {
         self.want_again(i);
         self.forget_opening(i);
-        self.leave_icon(i);
+        let s = &self.shell.surfaces[i];
+        let root = s.surface.clone();
+        if s.node.is_some_and(|node| self.icon_left(&root, node)) {
+            self.shell.surfaces[i].node = None;
+        }
         let s = &mut self.shell.surfaces[i];
-        let (role, on, root) = (s.role, s.on, s.surface.clone());
+        let (role, on) = (s.role, s.on);
         let was_open = std::mem::take(&mut s.open);
         let timer = s.motion.take();
         if let Some(timer) = timer {

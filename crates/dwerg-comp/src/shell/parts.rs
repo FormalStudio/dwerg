@@ -15,6 +15,13 @@ use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
 use super::{motion::rests_at, place};
 use crate::{State, TimerId, frames::Cut, surface::Laid};
 
+/// Where a drag can be let go, in the picture of a surface.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Target {
+    pub id: u32,
+    pub rect: Rect,
+}
+
 /// A piece of a surface that the compositor places.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Part {

@@ -17,6 +17,7 @@
 use std::{
     cell::RefCell,
     path::PathBuf,
+    sync::Arc,
     time::{Duration, Instant},
 };
 
@@ -109,7 +110,7 @@ fn play(playing: Entity<NowPlaying>, cover: PathBuf, clock: PathBuf, cx: &mut Ap
             let now: f64 = std::fs::read_to_string(&clock).expect("the clock").trim().parse().expect("seconds");
             let elapsed = Duration::from_secs_f64(now - *start.get_or_insert(now));
             let picture = film.at(elapsed).expect("a picture");
-            playing.update(cx, |playing, cx| playing.step(elapsed, heights, picture, cx));
+            playing.update(cx, |playing, cx| playing.step(elapsed, heights, Arc::unwrap_or_clone(picture), cx));
         }
     })
     .detach();
