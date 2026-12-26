@@ -174,6 +174,7 @@ impl State {
         add_pre_commit_hook::<Self, _>(surface, |state, _, surface| {
             let wait = state.hold_until_ready(surface);
             state.hold_for_border(surface, wait);
+            state.hold_for_bar(surface, wait);
         });
     }
 
@@ -263,6 +264,7 @@ impl State {
         let wait = self.sync.waits.swap_remove(index);
         wait.barrier.signal();
         self.border_buffer_ready(number);
+        self.bar_buffer_ready(number);
         self.apply_ready(&wait.client);
     }
 

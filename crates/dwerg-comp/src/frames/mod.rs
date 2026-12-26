@@ -1,6 +1,8 @@
 //! Every window is a rounded shape with a shadow and a hairline, whoever drew it (`docs/ARCHITECTURE.md`, "Window frames").
 //! What an app has drawn itself is left as it is, which [`read`] finds out. The app never notices.
 
+mod bar;
+mod border;
 mod read;
 
 use std::{collections::BTreeMap, time::Duration};
@@ -10,7 +12,11 @@ use dwerg_scene::{Color, Content, Corners, Node, NodeId, Shadow, Value};
 use dwerg_settings::Scheme;
 use smithay::reexports::wayland_protocols::xdg::shell::server::xdg_toplevel;
 
-use self::read::{Corner, Drawn, Key};
+use self::{
+    bar::{Bar, Hands},
+    border::REACH,
+    read::{Corner, Drawn, Key},
+};
 use crate::{State, TimerId, surface::geometry};
 
 /// A window with a side under this has no frame.
@@ -26,6 +32,7 @@ const TRIES: u8 = 30;
 #[derive(Default)]
 pub(crate) struct Framing {
     windows: BTreeMap<WindowId, Framed>,
+    hands: Hands,
     /// How often the corners of a window were read, which is the number of the last time as well.
     pub reads: u64,
     /// The GPU has to read them all, and whether it answers.
@@ -43,6 +50,7 @@ struct Framed {
     drawn: Option<Drawn>,
     /// The corners of the picture that are cut off now.
     cut: Cut,
+    bar: Option<Bar>,
     /// What `drawn` is of, or what is being read.
     key: Option<Key>,
     /// The number of the reading that is under way.
@@ -61,6 +69,8 @@ struct Told {
     covers: bool,
     /// Some side of it touches an edge or a neighbour.
     tiled: bool,
+    /// It is under a title bar.
+    barred: bool,
 }
 
 /// What of a window's picture is not shown.
@@ -102,7 +112,13 @@ fn rounded(radius: [f64; 4]) -> Corners<Value> {
 
 impl Look {
     fn new(drawn: &Drawn, told: Told, radius: f64, focused: bool, dark: bool) -> Self {
-        let Drawn { corners, edges, whole } = drawn;
+        let Drawn { mut corners, mut edges, whole } = *drawn;
+        if told.barred {
+            // The two at the top are the bar's. An app that asked for it leaves the shadow to it as well.
+            edges = true;
+            (corners[0], corners[1]) = (Corner::Square, Corner::Square);
+            corners[2..].iter_mut().filter(|corner| **corner == Corner::Empty).for_each(|c| *c = Corner::Rounded);
+        }
         let cut = corners.map(|corner| if corner == Corner::Square { radius } else { 0. });
         if !whole {
             // The app has a shadow. Where a corner of it is cut off, there would be none in the notch.
@@ -118,7 +134,7 @@ impl Look {
         if told.tiled {
             return Self { shadows: vec![edge(dark)], ..Self::default() };
         }
-        let hairline = (*corners == [Corner::Square; 4]).then(|| Color::from_argb(0x12ff_ffff));
+        let hairline = (corners == [Corner::Square; 4]).then(|| Color::from_argb(0x12ff_ffff));
         let cut = Cut { corners: cut, open: false };
         Self { cut, around: [radius; 4], shadows: shadows(focused), hairline }
     }
@@ -130,13 +146,19 @@ impl State {
         let bare = || Node::new(Rect::default(), Content::None);
         let node = self.scene.insert(inside, bare())?;
         let (shadow, content) = (self.scene.insert(node, bare())?, self.scene.insert(node, bare())?);
-        let nodes = |framed: &mut Framed| (framed.node, framed.shadow, framed.content) = (node, shadow, content);
+        // The nodes of its bar went with the ones before.
+        let pictures = self.leave_bar(id);
+        pictures.into_iter().for_each(|picture| self.remove_picture(picture));
+        let nodes = |framed: &mut Framed| {
+            (framed.node, framed.shadow, framed.content, framed.bar) = (node, shadow, content, None);
+        };
         self.framing.windows.entry(id).and_modify(nodes).or_insert(Framed {
             node,
             shadow,
             content,
             drawn: None,
             cut: Cut::default(),
+            bar: None,
             key: None,
             reading: None,
             waits: None,
@@ -147,6 +169,8 @@ impl State {
     }
 
     pub(crate) fn forget_frame(&mut self, id: WindowId) {
+        let pictures = self.leave_bar(id);
+        pictures.into_iter().for_each(|picture| self.remove_picture(picture));
         if let Some(timer) = self.framing.windows.remove(&id).and_then(|framed| framed.waits) {
             self.cancel(timer);
         }
@@ -169,12 +193,14 @@ impl State {
         let Some(root) = self.xdg.surface(id).filter(|_| self.framing.windows.contains_key(&id)).cloned() else {
             return;
         };
-        let Some(size) = geometry(&root) else { return };
+        let Some((own, size)) = geometry(&root).zip(self.window_geometry(id)) else { return };
         let told = self.told_when_drawn(id);
         let radius = self.settings.corner_radius(&self.xdg.info(id).app_id);
-        let radius = radius.filter(|_| self.takes_frame(id, told, size));
+        let radius = radius.filter(|_| told.barred || self.takes_frame(id, told, size));
+        // One with a bar has a frame in any case.
+        let radius = radius.or(told.barred.then_some(0.)).filter(|_| !told.covers);
         if radius.is_some() {
-            self.look_at_corners(id, &root, size, told);
+            self.look_at_corners(id, &root, own, told);
         }
         let focused = self.desktop.layout().focus() == Some(id);
         let dark = self.settings.appearance.style == Scheme::Dark;
@@ -183,25 +209,27 @@ impl State {
         let look = look.map(|(drawn, radius)| Look::new(drawn, told, radius, focused, dark)).unwrap_or_default();
         let cut = look.cut;
         let visible = radius.is_none() || framed.drawn.is_some();
-        let own = Rect::new(0., 0., size.width, size.height);
+        let all = Rect::new(0., 0., size.width, size.height);
         if let Some(node) = self.scene.node_mut(framed.node) {
-            (node.rect, node.visible) = (own.into(), visible);
+            (node.rect, node.visible) = (all.into(), visible);
         }
         if let Some(node) = self.scene.node_mut(framed.shadow) {
-            (node.rect, node.confined) = (own.into(), cut.open);
+            (node.rect, node.confined) = (all.into(), cut.open);
             node.radius = rounded(look.around);
+            node.reach = if look.shadows.is_empty() || cut.open { 0. } else { REACH };
             node.shadows = look.shadows.into_iter().map(Into::into).collect();
         }
         if let Some(node) = self.scene.node_mut(framed.content) {
-            node.rect = own.into();
+            node.rect = all.into();
             (node.clip, node.open) = (cut.corners != [0.; 4], cut.open);
             node.radius = rounded(cut.corners);
             node.hairline = look.hairline.map(|color| (color, 1.));
         }
-        let before = self.framing.windows.get_mut(&id).map(|framed| std::mem::replace(&mut framed.cut, cut));
-        if before != Some(cut) {
-            self.lay_previews(&root);
+        if let Some(framed) = self.framing.windows.get_mut(&id) {
+            framed.cut = cut;
         }
+        self.lay_title_bar(id, told.barred.then_some(size.width), focused);
+        self.lay_previews(&root);
     }
 
     /// The corners that are cut off a window, for what shows its picture elsewhere.
@@ -215,16 +243,19 @@ impl State {
     }
 
     fn told_when_drawn(&self, id: WindowId) -> Told {
+        let barred = self.bar_height(id) > 0.;
         if self.xdg.x11_window(id).is_some() {
             // Its app is told of a size, and never says which state it has drawn.
             let layout = self.desktop.layout();
             let state = layout.window(id).map(|window| window.state).unwrap_or_default();
-            return Told { covers: state.maximized || state.fullscreen, tiled: layout.tiled(id) != Edges::default() };
+            let tiled = layout.tiled(id) != Edges::default();
+            return Told { covers: state.maximized || state.fullscreen, tiled, barred };
         }
         use xdg_toplevel::State::{Fullscreen, Maximized, TiledBottom, TiledLeft, TiledRight, TiledTop};
         self.xdg.drawn_as(id, |states| {
             let has = |all: &[xdg_toplevel::State]| all.iter().any(|state| states.contains(*state));
-            Told { covers: has(&[Maximized, Fullscreen]), tiled: has(&[TiledLeft, TiledRight, TiledTop, TiledBottom]) }
+            let tiled = has(&[TiledLeft, TiledRight, TiledTop, TiledBottom]);
+            Told { covers: has(&[Maximized, Fullscreen]), tiled, barred }
         })
     }
 }
@@ -238,7 +269,7 @@ mod tests {
     #[test]
     fn a_window_gets_what_its_app_did_not_draw() {
         use Corner::{Empty, Rounded, Square};
-        let look = |drawn: &Drawn, tiled| Look::new(drawn, Told { covers: false, tiled }, 15., true, true);
+        let look = |drawn: &Drawn, tiled| Look::new(drawn, Told { tiled, ..Told::default() }, 15., true, true);
         let square = look(&SQUARE, false);
         assert_eq!((square.cut.corners, square.cut.open, square.shadows.len()), ([15.; 4], false, 3));
         assert!(square.hairline.is_some());

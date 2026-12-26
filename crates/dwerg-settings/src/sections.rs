@@ -211,6 +211,10 @@ table! {
         pub height: Either<Notch, u32> = Either::This(Notch::Notch) => Bar / Advanced: "Height" {
             range: Some((24., 48.)), unit: "px", words: "top panel size notch",
         },
+        /// The displays that have one.
+        pub displays: BarDisplays = BarDisplays::Primary => Bar / Shown: "Displays" {
+            words: "top panel monitor screen all multiple",
+        },
         /// How full the battery is, as a number.
         pub battery_percentage: bool = false => Power / Shown: "Show Battery Percentage" { waits: Some(Waits::For("2M")),
             words: "bar top panel", gnome: &["org.gnome.desktop.interface show-battery-percentage"],
@@ -320,6 +324,14 @@ table! {
 }
 
 choices! {
+    /// Which displays have the bar.
+    pub enum BarDisplays {
+        /// Only the primary one.
+        Primary = "primary": "Primary Display",
+        /// Each one.
+        All = "all": "All Displays",
+    }
+
     /// The part of a display that is not there.
     pub enum Notch {
         /// As high as that is, where there is one.

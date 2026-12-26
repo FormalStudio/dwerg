@@ -143,6 +143,10 @@ use wayland_protocols::{
     },
 };
 use wayland_protocols_misc::{
+    server_decoration::client::{
+        org_kde_kwin_server_decoration::OrgKdeKwinServerDecoration,
+        org_kde_kwin_server_decoration_manager::OrgKdeKwinServerDecorationManager,
+    },
     zwp_input_method_v2::client::{
         zwp_input_method_keyboard_grab_v2::ZwpInputMethodKeyboardGrabV2,
         zwp_input_method_manager_v2::ZwpInputMethodManagerV2, zwp_input_method_v2::ZwpInputMethodV2,
@@ -821,6 +825,8 @@ keep! {
     ZwpPrimarySelectionDeviceManagerV1,
     ZwpPrimarySelectionOfferV1,
     ZwpTextInputManagerV3,
+    OrgKdeKwinServerDecoration,
+    OrgKdeKwinServerDecorationManager,
     ZwlrScreencopyFrameV1,
     ZwlrScreencopyManagerV1,
     ZwpTextInputV3,

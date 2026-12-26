@@ -203,7 +203,7 @@ Keeping a popup mapped buys the first frame and costs its buffers, 10 to 14 MB o
 
 | Process | Threads | Lives |
 | --- | --- | --- |
-| `dwerg-comp` | **main**: Wayland, input, layout, scene, GL, DRM (`SCHED_RR` 1). **upload**: shm buffers from 1 MB on and reading back for another GPU, with a GL context for each GPU in use that shares its textures. **work**: decoding the wallpaper, encoding screenshots, writing files. **display**: only while a display changes, probing its connector and setting its mode. **flip**: only while a mode is set, one for that GPU, the commits of its displays that stay. **pipewire**: only while something is cast. **watcher**: asks rtkit for the priority and takes it away when main does not come to rest (`SCHED_RR` 2), asleep otherwise. **bus**: D-Bus, with the DRM backend only. It hands over facts through a queue of 16 and is never waited for | the session |
+| `dwerg-comp` | **main**: Wayland, input, layout, scene, GL, DRM (`SCHED_RR` 1). **upload**: shm buffers from 1 MB on and reading back for another GPU, with a GL context for each GPU in use that shares its textures. **work**: decoding the wallpaper, drawing the titles of title bars, encoding screenshots, writing files. **display**: only while a display changes, probing its connector and setting its mode. **flip**: only while a mode is set, one for that GPU, the commits of its displays that stay. **pipewire**: only while something is cast. **watcher**: asks rtkit for the priority and takes it away when main does not come to rest (`SCHED_RR` 2), asleep otherwise. **bus**: D-Bus, with the DRM backend only. It hands over facts through a queue of 16 and is never waited for | the session |
 | `dwerg-shell` | GPUI's main thread, its pool, one for D-Bus, one for PipeWire volume | restarted when it fails |
 | `dwerg-shell --lock` | the same binary, only the lock | while locked |
 | `dwerg-shell --authenticate` | one, a process for each of the lock's two PAM conversations | the reader's while locked, the password's from the first key |
@@ -262,7 +262,7 @@ crates/
   dwerg-scene      nodes, materials, sampling at a time, damage           anim, layout
   dwerg-render     a sampled scene as Smithay render elements, counters   scene, smithay's renderer
   dwerg-protocol   the XML and both generated sides                       wayland-scanner
-  dwerg-comp       state, protocols, input, frames, headless and nested   all above, settings, smithay, wayland-client, cosmic-text, libc, image, input, jxl-oxide, tempfile, xcursor
+  dwerg-comp       state, protocols, input, frames, headless and nested   all above, settings, smithay, wayland-client, cosmic-text, libc, image, input, jxl-oxide, nd-icons, resvg, tempfile, xcursor
   dwerg-tty        the DRM backend: planes, VRR, flip clock               comp, render, settings, smithay, drm-ffi, libc, libdisplay-info, zbus (rtkit)
   dwerg-bus        logind for the compositor, on a thread of its own      comp, async-io, rustix, zbus
   dwerg            the binary, which picks a backend and starts the bus   comp, settings, tty, bus
@@ -414,7 +414,7 @@ its region, as it must for a clean blur anywhere, is read as before. One that fo
 | Sharing one window | sends the app's picture, unclipped |
 
 **The border to resize by** is 10 px around every window whose shadow Dwerg draws, not only around those with its title bar. An app that draws no margin has nothing outside its window to grab. It lies at the height of its window, so a window in front keeps
-its own pixels, and it is only on the sides that can move: none for a window with one size (smallest and largest the same, or no resizing in its Motif hints), at a maximised edge or a tiled one that touches the edge of the work area, or for a fullscreen window. A border between two tiles moves both. What the app grabs inside its edge goes on working.
+its own pixels, and it is only on the sides that can move: none for a window with one size (smallest and largest the same, or no resizing in its Motif hints), at a maximised edge or a tiled one that touches the edge of the work area, or for a fullscreen window. A border between two tiles moves both, and goes only 4 px into the other one, which can have its scrollbar there. What the app grabs inside its edge goes on working.
 
 **Reading does not wait.** An shm buffer is read in memory. For a dmabuf the pixels are drawn into a 12x1 texture and copied out, and the result is
 fetched once its fence has been reached; Smithay's `map_texture` alone would stall. One reading covers a combination of state, format, geometry
@@ -435,7 +435,7 @@ their Motif hints refuse it.
 
 * **The app decides.** Server side asked: Dwerg draws it. Client side asked, or no preference: it does not. The KDE protocol announces client side as
   its default. A window that asks for no bar gets none, and its corners are finished as above. With a bar, the bar has the top corners and the app's
-  bottom corners are clipped.
+  bottom corners are clipped. It has its shadow, and with that the border to resize it by, also when windows get no round corners.
 * **The compositor draws it, not the shell.** A window has to stay movable and closable while the shell is gone. The bar has to change its width in the
   same frame as the window. And a GPUI surface has a swapchain of its own, for each window. So nothing changes when the
   shell dies. The price is a text library in the compositor: `cosmic-text`, which GPUI uses on Linux too, so both shape text alike.
