@@ -89,11 +89,14 @@ impl State {
         self.wm.came_up = came_up;
     }
 
-    /// Something is dragged out of the window that is pressed, and it lies where it did, or it could cover the one that
-    /// this is for.
-    pub(crate) fn press_drags(&mut self) {
-        let came_up = std::mem::take(&mut self.wm.came_up);
-        if self.forget_press().is_none() {
+    /// Something is dragged out of a window that was pressed, and it lies where it did, or it could cover the one that this
+    /// is for. Another hand can have pressed another one since.
+    pub(crate) fn press_drags(&mut self, from: Option<WindowId>) {
+        let is_from = |window| from.is_some_and(|from| self.desktop.layout().descends(from, window));
+        if self.wm.pressed.as_ref().is_some_and(|(window, _)| is_from(*window)) {
+            self.forget_press();
+        } else if self.wm.came_up.iter().any(|(window, _)| is_from(*window)) {
+            let came_up = std::mem::take(&mut self.wm.came_up);
             self.put_back(came_up);
         }
     }

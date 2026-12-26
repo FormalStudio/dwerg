@@ -152,7 +152,7 @@ impl State {
         let Some((holder, pressed, at)) = self.holder_of(serial, &origin).filter(|_| !self.drags()) else {
             return source.cancel();
         };
-        self.press_drags();
+        self.press_drags(self.xdg.window(&self.base_of(&origin)));
         if let Some(own) = own {
             self.drag.begin(own);
         }
