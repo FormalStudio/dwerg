@@ -25,7 +25,7 @@ const SESSION: &str = "dwerg-session.target";
 const LEADER: &str = "dwerg-leader.service";
 const UNITS: [&str; 3] = [SESSION, "dwerg.service", LEADER];
 /// The session of any desktop.
-const ANY: &str = "graphical-session.target";
+pub const ANY: &str = "graphical-session.target";
 /// How long the end of a session may take, its own or the one before.
 const END: Duration = Duration::from_secs(15);
 /// How long the login screen may take to answer.

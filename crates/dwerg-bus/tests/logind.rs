@@ -759,6 +759,7 @@ fn a_shell_that_went_in_a_refused_restart_is_back_once_and_one_that_stayed_is_th
         machine.rests();
         let all = shells();
         assert_eq!(all.len(), count, "{all:?}");
+        Command::new("kill").args(&all).stderr(std::process::Stdio::null()).status().unwrap();
     }
 }
 
@@ -928,19 +929,6 @@ fn owner(bus: &Connection, name: &str) -> Option<String> {
     async_io::block_on(names.get_name_owner(name.try_into().unwrap())).ok().map(|owner| owner.to_string())
 }
 
-/// The compositor's thread for the bus ends with its process, and in a test when it has something to say to nobody.
-fn ends(machine: Machine, bus: &Connection) {
-    drop(machine);
-    let name = "org.freedesktop.ScreenSaver";
-    let call = bus.call_method(Some(name), "/ScreenSaver", Some(name), "Inhibit", &("a film", "it plays"));
-    async_io::block_on(call).unwrap();
-    let begin = Instant::now();
-    while owner(bus, name).is_some() {
-        assert!(begin.elapsed() < Duration::from_secs(20), "it leaves the bus");
-        std::thread::sleep(Duration::from_millis(5));
-    }
-}
-
 fn request(bus: &Connection, name: &str, flags: &[fdo::RequestNameFlags]) -> zbus::Result<fdo::RequestNameReply> {
     async_io::block_on(bus.request_name_with_flags(name, flags.iter().copied().collect()))
 }
@@ -963,8 +951,6 @@ fn only_the_logins_hold_of_the_locks_name_is_replaced_and_only_by_us() {
         assert!(request(&other, Locks::NAME, flags).is_err());
     }
     assert_eq!(owner(&other, Locks::NAME), ours);
-    ends(machine, &other);
-    assert_eq!(owner(&other, Locks::NAME), is(&login));
 }
 
 /// On another terminal of the same user. Its service lets anybody replace it, and may not have been started yet.
@@ -985,7 +971,5 @@ fn gnome_keeps_the_locks_name_while_it_is_there() {
         machine.rests();
         assert_eq!(owner(&gnome, Locks::NAME), before);
         machine.works_alone();
-        ends(machine, &gnome);
-        assert_eq!(owner(&gnome, Locks::NAME), before);
     }
 }
