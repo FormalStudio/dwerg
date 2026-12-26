@@ -13,6 +13,6 @@ RUN pacman -Syu --noconfirm --needed fcitx5 fcitx5-anthy \
 RUN pacman -Syu --noconfirm --needed xterm ttf-dejavu \
  && pacman -U --noconfirm https://archive.archlinux.org/packages/g/gtk2/gtk2-2.24.33-5-x86_64.pkg.tar.zst \
  && rm -rf /var/cache/pacman/pkg/* /var/lib/pacman/sync/*
-# Without a session manager PipeWire connects no reader with a stream.
-RUN pacman -Syu --noconfirm --needed wireplumber \
+# Without a session manager PipeWire connects no reader with a stream. Browsers take the microphone by PulseAudio's protocol.
+RUN pacman -Syu --noconfirm --needed wireplumber pipewire-pulse \
  && rm -rf /var/cache/pacman/pkg/* /var/lib/pacman/sync/*
