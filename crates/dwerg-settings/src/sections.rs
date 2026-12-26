@@ -206,6 +206,11 @@ table! {
         pub right: Vec<String> = list(&["now-playing", "plugins", "tray", "indicators", "input", "status"]) => Bar / Shown: "End" {
             words: "top panel items right", plugin: Plugin::Read,
         },
+        /// How high it is, in logical pixels, and never too low for its text. As the notch it is as high as that on a
+        /// display that has one, and as GNOME's elsewhere.
+        pub height: Either<Notch, u32> = Either::This(Notch::Notch) => Bar / Advanced: "Height" {
+            range: Some((24., 48.)), unit: "px", words: "top panel size notch",
+        },
         /// How full the battery is, as a number.
         pub battery_percentage: bool = false => Power / Shown: "Show Battery Percentage" { waits: Some(Waits::For("2M")),
             words: "bar top panel", gnome: &["org.gnome.desktop.interface show-battery-percentage"],
@@ -300,6 +305,12 @@ table! {
 }
 
 choices! {
+    /// The part of a display that is not there.
+    pub enum Notch {
+        /// As high as that is, where there is one.
+        Notch = "notch": "Like the Notch",
+    }
+
     /// Light or dark.
     pub enum Scheme {
         /// Dark text on light.
