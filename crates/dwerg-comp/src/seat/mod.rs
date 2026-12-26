@@ -294,11 +294,16 @@ impl State {
         self.seats.moved_below = true;
     }
 
-    /// Whether a key, a button or a finger is down beside this key.
+    /// Whether a key, a button or a finger is down beside this key. The one that carries something has no part in it.
     pub(crate) fn holds_beside(&self, key: u32) -> bool {
         let seats = &self.seats;
         let keys = seats.keyboard_handle().map(|keyboard| keyboard.pressed_keys()).unwrap_or_default();
-        keys.iter().any(|other| other.raw() != key + XKB_KEYS) || self.has_hand_down() || self.drags()
+        let buttons = seats.pressed_buttons.iter().chain(&seats.swallowed_buttons);
+        let fingers = seats.fingers.keys().chain(&seats.swallowed_fingers);
+        keys.iter().any(|other| other.raw() != key + XKB_KEYS)
+            || buttons.copied().any(|button| !self.holds(Holder::Button(button)))
+            || fingers.copied().any(|finger| !self.holds(Holder::Finger(slot(finger))))
+            || seats.tablets.are_pressed() && !self.pointer_holds()
     }
 
     /// Whether a button is down that nothing is carried with.
@@ -391,7 +396,7 @@ impl State {
     }
 
     /// The window whose preview in the overview a surface is, or the label of that.
-    fn preview_of(&self, surface: &WlSurface, point: Point) -> Option<WindowId> {
+    pub(crate) fn preview_of(&self, surface: &WlSurface, point: Point) -> Option<WindowId> {
         if self.desktop.view() == View::Desktop {
             return None;
         }

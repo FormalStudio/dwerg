@@ -154,7 +154,7 @@ impl State {
         self.overview_press_cancelled(|_| true);
         let (serial, time) = (SERIAL_COUNTER.next_serial(), self.input_time());
         if let Some(pointer) = self.seats.pointer_handle() {
-            // What an app has the pointer carry ends here, and its source hears of it.
+            // An app that was pressed on has the pointer until the button is up.
             pointer.unset_grab(self, serial, time);
         }
         self.lose_fingers();

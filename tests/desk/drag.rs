@@ -24,6 +24,8 @@ use crate::{
     },
 };
 
+mod rest;
+
 const TEXT: &str = "text/plain;charset=utf-8";
 const YELLOW: u32 = 0xfff6_d32d;
 const PURPLE: u32 = 0xff91_41ac;
@@ -223,7 +225,8 @@ fn what_one_app_gives_another_one_takes() {
     scene.drop();
     scene.to.app.sync();
     let of = [scene.to.device.id(), scene.to.app.pointer.id()];
-    let order = scene.to.app.order(&of);
+    let mut order = scene.to.app.order(&of);
+    order.retain(|event| *event != "Selection");
     assert_eq!(order[..3], ["Drop", "Leave", "Enter"], "and then the pointer is there");
     assert!(!order.contains(&"Button"), "a release without a press");
     assert!(scene.from.app.last(&scene.from.app.pointer, "Button").is_none());
@@ -340,6 +343,30 @@ fn it_arrives_where_the_pressed_point_is_now() {
     let [x, y, ..] = last.unwrap();
     assert!((x - 80.).abs() <= 1. && (y - 180.).abs() <= 1., "{x}, {y}");
     assert_eq!(scene.after(100).bounds(rgba(RED)), None);
+}
+
+/// The one it came from went somewhere else during the drag, and the picture goes there.
+#[test]
+fn it_arrives_in_a_window_that_has_moved_since() {
+    let mut scene = Scene::new();
+    let _held = scene.lift();
+    point(&scene.desk, (500., 420.));
+    scene.from.window.toplevel.set_maximized();
+    scene.from.app.sync();
+    scene.from.app.ack(&scene.from.window.xdg);
+    scene.from.app.paint(&scene.from.window.surface, (640, 480), BLUE);
+    scene.from.window.surface.commit();
+    scene.from.app.sync();
+    assert_eq!(scene.after(500).at(620, 20), rgba(BLUE), "it fills the display");
+    scene.drop();
+    let mut last = None;
+    for _ in 0..80 {
+        let Some(at) = scene.after(10).bounds(rgba(RED)) else { break };
+        last = Some(at);
+    }
+    let [x, y, ..] = last.unwrap();
+    // The point that was pressed is 100 from the left and from the top of the window.
+    assert!((x - 80.).abs() <= 1. && (y - 80.).abs() <= 1., "{x}, {y}");
 }
 
 #[test]
@@ -630,7 +657,8 @@ fn a_drag_without_a_picture_is_one_too() {
 
 #[test]
 fn a_drag_without_a_source_is_the_apps_own_affair() {
-    let mut scene = Scene::new();
+    let shapes: [(&str, &[u32], u32); 2] = [("default", &[ORANGE], 0), ("no-drop", &[WHITE], 0)];
+    let mut scene = Scene::on(with_shapes(&["640x480"], &shapes));
     point(&scene.desk, FROM);
     button(&scene.desk, LEFT, true);
     scene.from.app.sync();
@@ -641,7 +669,9 @@ fn a_drag_without_a_source_is_the_apps_own_affair() {
     assert!(enter.contains("id: None"), "{enter}");
     point(&scene.desk, TO);
     assert_eq!(scene.to.drags(), [""; 0], "nobody else hears of it");
+    once(&scene.desk, 1, |image| image.at(402, 202) == rgba(WHITE));
     point(&scene.desk, (110., 200.));
+    once(&scene.desk, 1, |image| image.at(112, 202) == rgba(ORANGE));
     scene.drop();
     assert_eq!(scene.from.drags(), ["Enter", "Leave", "Enter", "Drop", "Leave"]);
 }
@@ -709,4 +739,31 @@ fn a_display_that_goes_takes_the_picture_off_nobodys_hand() {
     desk.frame();
     assert_eq!(desk.capture(1).bounds(rgba(RED)), around((300., 300.)));
     assert!(!has(&from.told(&held), "Cancelled"));
+}
+
+/// One that comes during a drag waits until the hand is empty, and what flies home is seen on it.
+#[test]
+fn a_display_that_is_back_shows_what_flies_home() {
+    let desk = Desk::start(&["640x480", "640x480"]);
+    let mut from = Side::new(&desk, "from", 0., BLUE);
+    point(&desk, FROM);
+    button(&desk, LEFT, true);
+    let pointer = from.app.pointer.clone();
+    let _held = from.lifts(&pointer);
+    let seen = |output, time| {
+        desk.advance(ms(time));
+        desk.frame();
+        desk.capture(output).bounds(rgba(RED))
+    };
+    point(&desk, (640., 300.));
+    assert_eq!(seen(2, 500), Some([0., 280., 20., 40.]));
+    desk.control(&Command::Lose { output: 2 });
+    desk.advance(ms(5000));
+    point(&desk, (639., 300.));
+    assert_eq!(seen(1, 500), Some([619., 280., 21., 40.]));
+    desk.control(&Command::Return { output: 2 });
+    assert_eq!(seen(2, 500), None);
+    button(&desk, LEFT, false);
+    let [x, .., height] = seen(2, 8).unwrap();
+    assert!(x == 0. && height > 38., "{x}, {height}");
 }

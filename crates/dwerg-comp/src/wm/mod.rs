@@ -52,6 +52,8 @@ pub struct Wm {
     rests: Option<TimerId>,
     /// The window that a button went down on, until it comes to the front.
     pressed: Option<(WindowId, TimerId)>,
+    /// What came to the front for a button that is down, with what was over it.
+    came_up: Vec<(WindowId, Vec<WindowId>)>,
     /// The window that got the focus by the pointer comes to the front then.
     raises: Option<TimerId>,
     /// How long each answer to a size took while a border was pulled.
