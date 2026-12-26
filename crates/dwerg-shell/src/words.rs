@@ -57,7 +57,7 @@ pub const DASH: &str = "Dash";
 pub const APPS: &str = "Apps";
 /// In the search entry while nothing is written there.
 pub const SEARCH_HINT: &str = "Type to search";
-pub const NO_APPS: &str = "No Applications";
+pub const NO_APPS: &str = "No Apps";
 pub const PREVIOUS_PAGE: &str = "Previous Page";
 pub const NEXT_PAGE: &str = "Next Page";
 

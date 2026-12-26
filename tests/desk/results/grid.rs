@@ -34,6 +34,11 @@ fn two_taps_of_super_and_the_last_page() {
     stage.desk.advance(Duration::from_millis(100));
     stage.press(125);
     stage.settle();
+    stage.key(ENTER);
+    stage.desk.control(&Command::Key { code: 29, pressed: true });
+    stage.key(ENTER);
+    stage.desk.control(&Command::Key { code: 29, pressed: false });
+    assert!(!stage.started("Notebook 000"));
     stage.key(107); // End
     stage.settle();
     stage.key(ENTER);
@@ -57,9 +62,9 @@ fn wheel_pad_and_finger_turn_a_page() {
             }
             _ => {
                 for touch in [
-                    Touch::Down { finger: 1, x: 1650., y: 700. },
-                    Touch::Move { finger: 1, x: 1550., y: 700. },
-                    Touch::Move { finger: 1, x: 300., y: 700. },
+                    Touch::Down { finger: 1, x: 1590., y: 615. },
+                    Touch::Move { finger: 1, x: 1490., y: 615. },
+                    Touch::Move { finger: 1, x: 300., y: 615. },
                     Touch::Up { finger: 1 },
                 ] {
                     stage.desk.control(&Command::Touch(touch));
@@ -69,8 +74,14 @@ fn wheel_pad_and_finger_turn_a_page() {
         }
         stage.settle();
         assert!(stage.desk.capture(1) != first, "{gesture}");
+        assert!(!stage.started("Notebook 015"), "{gesture} started the tile");
+        stage.key(RIGHT);
         stage.key(ENTER);
-        assert!(stage.started("Notebook 024"), "{gesture}");
+        assert!(
+            stage.started("Notebook 024"),
+            "{gesture}: {:?}",
+            fs::read_dir(stage.folder()).unwrap().map(|file| file.unwrap().file_name()).collect::<Vec<_>>()
+        );
     }
 }
 
@@ -148,4 +159,88 @@ fn the_grid_does_not_take_a_click_through_the_results() {
     stage.overview(2);
     stage.click(LEFT);
     stage.starts("Notebook 000");
+}
+
+#[test]
+fn the_wheel_turns_the_page_over_the_dots_and_the_arrow() {
+    let stage = many("motion.reduced = true");
+    stage.overview(2);
+    for (x, y) in [(960., 931.), (1896., 616.)] {
+        stage.point(x, y);
+        stage.desk.control(&Command::Wheel { x: 0, y: 120 });
+        stage.rest(|_| true);
+    }
+    stage.key(109); // Page Down first gives the visible page a selection.
+    stage.key(ENTER);
+    stage.starts("Notebook 048");
+}
+
+#[test]
+fn a_finger_taps_a_tile() {
+    let stage = many("");
+    stage.overview(2);
+    for touch in [Touch::Down { finger: 1, x: 1590., y: 615. }, Touch::Up { finger: 1 }] {
+        stage.desk.control(&Command::Touch(touch));
+    }
+    stage.starts("Notebook 015");
+}
+
+#[test]
+fn a_full_row_with_more_under_it() {
+    let names: Vec<_> = (0..20).map(|i| format!("Music Collection {i:02}")).collect();
+    let apps: Vec<_> = names.iter().map(|name| (name.as_str(), "audio-x-generic")).collect();
+    let stage = Scene { settings: "fonts.scale = 1.5", apps: &apps, ..Scene::default() }.open();
+    stage.overview(1);
+    query(&stage, "collection");
+    for _ in 0..4 {
+        stage.press(DOWN);
+    }
+    stage.settle();
+    golden!("3C", "search-more", crop(&stage.desk.capture(1), 0, 514));
+}
+
+#[test]
+fn four_hundred_apps_open_on_the_first_frame_and_turn_at_panel_speed() {
+    use dwerg_test::Role;
+    let names: Vec<_> = (0..400).map(|i| format!("Notebook {i:03}")).collect();
+    let apps: Vec<_> = names.iter().map(|name| (name.as_str(), "x-office-document")).collect();
+    let stage = Scene { apps: &apps, outputs: &["1920x1080@120"], windows: &[], ..Scene::default() }.open();
+    stage.overview(1);
+    let desk = &stage.desk;
+    stage.after_a_refresh();
+    desk.control(&Command::Reset);
+    desk.control(&Command::Overview { view: 2 });
+    let period = desk.report().outputs[0].period;
+    desk.advance(Duration::from_nanos(period));
+    let report = desk.report();
+    let grid = u32::from(Role::GridPage);
+    let first = report.frames.iter().position(|f| f.commits.iter().any(|(role, _)| *role == Some(grid)));
+    assert!(report.surfaces.iter().any(|s| s.role == grid && s.picture.is_some()), "no page in the first frame");
+    budget!("3C", "grid-open-frames", first.expect("the first page") as u32 + 1);
+    stage.settle();
+    stage.key(TAB);
+    let pid = desk.report().shell.unwrap();
+    // In the software renderer only the main thread builds the page. GPU work runs on other threads.
+    let cpu = || {
+        fs::read_to_string(format!("/proc/{pid}/schedstat"))
+            .unwrap()
+            .split_whitespace()
+            .next()
+            .unwrap()
+            .parse::<u64>()
+            .unwrap()
+    };
+    let commits = || desk.report().surfaces.iter().find(|s| s.role == grid).unwrap().commits;
+    let before = commits();
+    let start = cpu();
+    stage.press(109);
+    for _ in 0..34 {
+        desk.advance(Duration::from_nanos(period));
+    }
+    let cost = cpu() - start;
+    let drawn = commits() - before;
+    assert!(drawn >= 2, "the page did not move");
+    let ms = cost as f64 / 1e6 / drawn as f64;
+    println!("{drawn} grid commits at {ms:.3} ms each");
+    budget!("3C", "grid-turn-ms", ms);
 }

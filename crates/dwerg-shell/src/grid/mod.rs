@@ -5,8 +5,9 @@ mod slide;
 
 use dwerg_ui::{
     gpui::{
-        App, AppContext, Context, DisplayId, Entity, InteractiveElement, IntoElement, KeyDownEvent, ParentElement,
-        Render, Role as Name, ScrollEvent, StatefulInteractiveElement, Styled, WeakEntity, Window, div,
+        App, AppContext, Context, DispatchPhase, DisplayId, Entity, InteractiveElement, IntoElement, KeyDownEvent,
+        ParentElement, Pixels, Point, Render, Role as Name, ScrollDelta, ScrollEvent, ScrollSource,
+        StatefulInteractiveElement, Styled, TouchDragEvent, TouchPhase, WeakEntity, Window, canvas, div,
         prelude::FluentBuilder, px, size,
     },
     style::Type,
@@ -32,6 +33,7 @@ pub(crate) struct Grid {
     selected: usize,
     keyboard: bool,
     slide: Slide,
+    touch: Option<(Point<Pixels>, bool)>,
 }
 
 pub(crate) fn open(
@@ -48,6 +50,7 @@ pub(crate) fn open(
         selected: 0,
         keyboard: false,
         slide: Slide::default(),
+        touch: None,
     });
     let options =
         SurfaceOptions { role: Role::GridPage, name: "0".into(), display: Some(display), size: size(px(0.), px(0.)) };
@@ -104,13 +107,16 @@ impl Grid {
                 self.go(last, true, cx);
                 return true;
             }
+            "tab" | "up" | "down" | "left" | "right" | "pageup" | "pagedown" if !self.keyboard => {
+                self.go(self.selected / page.count() * page.count(), true, cx);
+                return true;
+            }
             "pageup" => -(page.count() as isize),
             "pagedown" => page.count() as isize,
             "right" => direction,
             "left" => -direction,
             "down" => page.columns as isize,
             "up" => -(page.columns as isize),
-            "tab" if !self.keyboard => 0,
             "tab" if key.modifiers.shift => -1,
             "tab" => 1,
             _ => return false,
@@ -121,7 +127,64 @@ impl Grid {
     }
 
     pub fn chosen(&self) -> Option<&Item> {
-        self.items.get(self.selected)
+        self.items.get(self.selected).filter(|_| self.keyboard)
+    }
+
+    // A scroll from the touch recognizer includes its own momentum. Take the raw drag so that the
+    // workspace tracker has the finger's speed at release, and a pan can never become a tap.
+    fn hand(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
+        let grid = cx.entity();
+        canvas(
+            |_, _, _| (),
+            move |_, (), window, _| {
+                window.on_mouse_event(move |event: &TouchDragEvent, phase, window, cx| {
+                    if phase == DispatchPhase::Bubble {
+                        grid.update(cx, |grid, cx| grid.drag(event, window, cx));
+                    }
+                });
+            },
+        )
+        .absolute()
+        .size_0()
+    }
+
+    fn drag(&mut self, event: &TouchDragEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(layout) = self.layout else { return };
+        let at = event.position;
+        if event.phase == TouchPhase::Started {
+            let area = layout.area;
+            // Keep the dots and arrows ordinary buttons.
+            if at.y >= area.origin.y + area.size.height - px(32.) || at.x < px(46.) || at.x > area.size.width - px(46.)
+            {
+                return;
+            }
+            self.touch = Some((at, false));
+            window.prevent_default();
+            return;
+        }
+        let Some((last, moved)) = self.touch.take() else { return };
+        let moved = moved || (at - event.start_position).magnitude() >= 8.;
+        if event.phase == TouchPhase::Moved {
+            self.touch = Some((at, moved));
+        }
+        if moved {
+            let step = ScrollEvent {
+                delta: ScrollDelta::Pixels(at - last),
+                source: ScrollSource::Touch,
+                touch_phase: event.phase,
+                ..ScrollEvent::default()
+            };
+            self.scroll(&step, cx);
+        } else if event.phase == TouchPhase::Ended {
+            let style = &Look::of(cx).overview;
+            let position = self.slide.sample(self.selected / layout.count(), style.time());
+            let start = (position.floor() as usize) * layout.count();
+            let end = ((position.ceil() as usize + 1) * layout.count()).min(self.items.len());
+            if let Some(i) = (start..end).find(|&i| layout.at(i, position, style.is_rtl()).contains(&at)) {
+                let id = &self.items[i].id;
+                let _ = self.search.update(cx, |search, cx| search.results.start(id, false, cx));
+            }
+        }
     }
 
     fn scroll(&mut self, event: &ScrollEvent, cx: &mut Context<Self>) {
@@ -167,6 +230,7 @@ impl Render for Grid {
             .size_full()
             .overflow_hidden()
             .text_color(ink)
+            .child(self.hand(cx))
             .on_scroll(cx.listener(|grid, event, _, cx| grid.scroll(event, cx)));
         if self.items.is_empty() {
             return root.child(
