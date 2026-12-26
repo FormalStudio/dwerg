@@ -70,7 +70,8 @@ struct Desk {
 }
 
 impl Desk {
-    fn start(home: &Path) -> Self {
+    /// Does not wait for the portal.
+    fn begin(home: &Path) -> Self {
         let address = format!("unix:path={}", home.join("bus").display());
         let mut bus = start(Command::new("dbus-daemon").args([
             "--session",
@@ -87,7 +88,11 @@ impl Desk {
         let mut portal = Command::new(env!("CARGO_BIN_EXE_dwerg-portal"));
         portal.env("DBUS_SESSION_BUS_ADDRESS", &address).env("HOME", home);
         portal.env_remove("XDG_CONFIG_HOME").env_remove("XDG_STATE_HOME");
-        let desk = Self { app: block_on(on_bus().build()).unwrap(), gtk, _portal: start(&mut portal), _bus: bus };
+        Self { app: block_on(on_bus().build()).unwrap(), gtk, _portal: start(&mut portal), _bus: bus }
+    }
+
+    fn start(home: &Path) -> Self {
+        let desk = Self::begin(home);
         let names = block_on(zbus::fdo::DBusProxy::new(&desk.app)).unwrap();
         let begin = Instant::now();
         while !block_on(names.name_has_owner(NAME.try_into().unwrap())).unwrap() {
@@ -166,4 +171,27 @@ fn an_app_hears_of_each_change_once_and_only_from_the_users_file() {
     let (_, key, value) = next();
     assert_eq!(key, "accent-color");
     assert_eq!(value, desk.read(LOOK, "accent-color").unwrap());
+}
+
+/// The frontend makes one right then, and answers no app before it has its own answer.
+#[test]
+fn the_first_call_behind_the_name_is_answered() {
+    let home = tempfile::tempdir().unwrap();
+    for _ in 0..40 {
+        let desk = Desk::begin(home.path());
+        let asks = async {
+            let properties = "org.freedesktop.DBus.Properties";
+            loop {
+                match desk.app.call_method(Some(NAME), PATH, Some(properties), "GetAll", &INTERFACE).await {
+                    Err(zbus::Error::MethodError(name, ..)) if name == "org.freedesktop.DBus.Error.ServiceUnknown" => {}
+                    answer => return answer.is_ok(),
+                }
+            }
+        };
+        let late = async {
+            async_io::Timer::after(Duration::from_secs(10)).await;
+            false
+        };
+        assert!(block_on(futures_lite::future::or(asks, late)));
+    }
 }

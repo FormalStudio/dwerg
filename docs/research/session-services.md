@@ -33,7 +33,7 @@ More than half of `gnome-shell`'s memory is swapped out: it was allocated and is
 | `org.gtk.Notifications` | GTK apps using `GApplication` notifications | own; without it GTK falls back to the portal or the freedesktop name |
 | `org.kde.StatusNotifierWatcher` (aurora-shell) | tray apps | own |
 | `org.freedesktop.ScreenSaver` (through `gsd-screensaver-proxy`) | browsers, players, Steam: inhibit | own |
-| `org.gnome.ScreenSaver` (`gjs`, 9.1 MiB) | GNOME helpers, some lock scripts | drop; `loginctl lock-session` covers scripts |
+| `org.gnome.ScreenSaver` (`gjs`, 9.1 MiB) | GTK's portal, GNOME helpers, some lock scripts | own; started without GNOME's shell it can hang the next GNOME session |
 | `org.gnome.keyring.SystemPrompter` | gnome-keyring, to ask for a password | own, see keyring |
 | polkit agent (system bus registration) | any privileged action | own |
 | `org.freedesktop.a11y.Manager` | Orca, for key grabs | own, later |

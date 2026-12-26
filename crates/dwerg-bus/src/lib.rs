@@ -17,12 +17,12 @@ use std::{
     future::{Future, pending, poll_fn},
     io,
     sync::{
-        Arc,
+        Arc, Mutex, PoisonError,
         atomic::{AtomicBool, AtomicU64, Ordering},
     },
     task::Poll,
     thread,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use async_io::{Async, Timer};
@@ -51,6 +51,11 @@ pub struct Places {
 /// What the compositor said last.
 struct Facts {
     locked: AtomicBool,
+    /// Since when it is, for the programs of the session. They hear of each change.
+    since: Mutex<Option<Instant>>,
+    lock_changed: Async<OwnedFd>,
+    /// Somebody woke the displays at the lock.
+    lit: Async<OwnedFd>,
     /// logind has the machine sleep when the lid is closed.
     lid_is_loginds: AtomicBool,
     /// How often the machine was about to sleep, over all connections.
@@ -81,7 +86,9 @@ struct Told(Arc<Facts>);
 impl Bus for Told {
     fn locked(&mut self, locked: bool) {
         self.0.locked.store(locked, Ordering::Release);
+        *self.0.since.lock().unwrap_or_else(PoisonError::into_inner) = locked.then(Instant::now);
         wake(&self.0.changed);
+        wake(&self.0.lock_changed);
     }
 
     fn may_sleep(&mut self, night: u64) {
@@ -118,6 +125,10 @@ impl Bus for Told {
         }
     }
 
+    fn lit_at_lock(&mut self) {
+        wake(&self.0.lit);
+    }
+
     fn input_method_hangs(&mut self) {
         wake(&self.0.method_hangs);
     }
@@ -147,6 +158,9 @@ pub fn start(places: Places, teller: Teller) -> io::Result<Box<dyn Bus>> {
     let (locked, lid_is_loginds, nights, may_sleep, asked) = Default::default();
     let [changed, asks, suspend, power_off, method_hangs] = [event()?, event()?, event()?, event()?, event()?];
     let facts = Facts {
+        since: Mutex::default(),
+        lock_changed: event()?,
+        lit: event()?,
         shut_down: event()?,
         restart: AtomicBool::new(false),
         log_out: event()?,
@@ -170,7 +184,7 @@ pub fn start(places: Places, teller: Teller) -> io::Result<Box<dyn Bus>> {
 }
 
 /// Stays with both buses for as long as the compositor is there.
-async fn serve(places: &Places, facts: &Facts, teller: &Teller) {
+async fn serve(places: &Places, facts: &Arc<Facts>, teller: &Teller) {
     let user = || places.user.as_deref().map_or_else(Builder::session, Builder::address);
     let system = || places.system.as_deref().map_or_else(Builder::system, Builder::address);
     let machine = async {
@@ -188,8 +202,10 @@ async fn serve(places: &Places, facts: &Facts, teller: &Teller) {
         })
         .await;
     };
-    let names = stay("the session's bus", user, async |bus, wait| {
-        let ended = names::serve(bus, event()?, teller, || wait.set(AGAIN[0])).await;
+    // A call that comes right behind a name is lost for ever unless something was served before the connection was there.
+    let lock = || user()?.serve_at(names::LOCK, names::Lock { facts: facts.clone(), teller: teller.clone() });
+    let names = stay("the session's bus", lock, async |bus, wait| {
+        let ended = names::serve(bus, event()?, facts, teller, || wait.set(AGAIN[0])).await;
         if ended.is_err() {
             // Whoever asked for something is not heard of any more.
             teller.tell(News::Asked(Vec::new()));
