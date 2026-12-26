@@ -24,6 +24,7 @@ for name in "${packages[@]}"; do
     tag=${tag/:/-}
     git clone --quiet --depth 1 --branch "$tag" "https://gitlab.archlinux.org/archlinux/packaging/packages/$name.git" "$work/$name"
     cd "$work/$name"
+    mapfile -t recipe < <(git ls-files)
     case $name in
     freetype2) source='freetype-$pkgver' licences=(LICENSE.TXT docs/FTL.TXT docs/GPLv2.TXT) ;;
     gtk4) source=gtk licences=(COPYING) ;;
@@ -34,9 +35,10 @@ eval "archs_\$(declare -f prepare)"
 prepare() {
     archs_prepare
     cd "\$srcdir/$source"
-    patch -Np1 -i "$here/patches/$name.patch"
+    patch -Np1 -i "\$startdir/clearstem.patch"
 }
 END
+    cp "$here/patches/$name.patch" clearstem.patch
     if [ "$name" = gtk4 ]; then
         # The library alone, without the hundreds of programs that test it, each of which takes as long to link.
         sed -i 's/meson compile -C build$/& gtk-4:shared_library/' PKGBUILD
@@ -63,11 +65,11 @@ END
     # The licences ask for their text beside the library, and for the source beside the package.
     folder=src/${source/'$pkgver'/${version%-*}}
     install -Dm644 -t "$work/licences/$name" "${licences[@]/#/$folder/}"
-    tar --zstd -cf "$work/out/$name-$tag-source.tar.zst" --exclude-vcs PKGBUILD "$folder" -C "$here" "patches/$name.patch"
+    tar --zstd -cf "$work/out/$name-$tag-source.tar.zst" --exclude-vcs "${recipe[@]}" clearstem.patch "$folder"
 done
 
 cp -r "$here" $work/package && chown -R nobody $work/package && cd $work/package
-make_package $work/out CLEARSTEM_VERSION="$(date -u +%Y%m%d)" CLEARSTEM_LIBRARIES=$work/libraries CLEARSTEM_LICENCES=$work/licences
+make_package $work/out CLEARSTEM_VERSION="$(date -u +%Y%m%d.%H%M)" CLEARSTEM_LIBRARIES=$work/libraries CLEARSTEM_LICENCES=$work/licences
 rm -rf /src/target/clearstem
 install -d /src/target/clearstem
 cp $work/out/*.tar.zst /src/target/clearstem/

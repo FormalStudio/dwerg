@@ -67,8 +67,10 @@ for name in "${names[@]}"; do
     version=$(pacman -Q "$name" | cut -d ' ' -f 2)
     theirs=$(ls /tmp/cache/"$name"-[0-9]*.pkg.tar.* | grep -v '\.sig$')
     repack "$theirs" "$version.99" /tmp/newer.pkg.tar.zst
+    rm -f /tmp/probe
     pacman -U --noconfirm /tmp/newer.pkg.tar.zst
-    [[ $(grep "${soname[$name]} " /tmp/probe) != *clearstem* ]] || fail "programs load our $name while pacman runs"
+    probe=$(grep "${soname[$name]} " /tmp/probe)
+    [[ $probe == *"/usr/lib/${soname[$name]}"* && $probe != *clearstem* ]] || fail "programs load our $name while pacman runs"
     for other in "${names[@]}"; do
         if [ "$other" = "$name" ]; then is_archs "$name" "after its update"; else is_ours "$other" "after an update of $name"; fi
     done

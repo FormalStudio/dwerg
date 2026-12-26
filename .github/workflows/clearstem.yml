@@ -38,6 +38,8 @@ jobs:
           dev/box
       - if: github.event_name == 'schedule'
         run: packaging/clearstem/build --check
+        env:
+          GH_TOKEN: ${{ github.token }}
       - if: github.event_name != 'schedule'
         run: packaging/clearstem/build
       - if: github.event_name != 'schedule' && !cancelled()
@@ -68,9 +70,9 @@ jobs:
         run: |
           cd clearstem
           for package in *.tar.zst; do sha256sum "$package" >"$package.sha256"; done
-          gh release view clearstem >/dev/null || gh release create clearstem --prerelease --target "$GITHUB_SHA"
-          gh release upload clearstem ./* --clobber
-          gh release view clearstem --json assets --jq '.assets[].name' |
-            while read -r name; do [ -e "$name" ] || gh release delete-asset clearstem "$name" --yes; done
-          gh release edit clearstem --title "dwerg-clearstem $(date -u +%Y%m%d)" \
-            --notes "Built from $GITHUB_SHA. Optional, see packaging/clearstem/README.md."
+          # It is there for others once all of its files are.
+          tag=clearstem-$GITHUB_RUN_NUMBER.$GITHUB_RUN_ATTEMPT
+          gh release create "$tag" ./* --prerelease --target "$GITHUB_SHA" --title "$tag" \
+            --notes "Optional, see packaging/clearstem/README.md."
+          gh release list --limit 100 --json tagName --jq '.[].tagName | select(startswith("clearstem-"))' |
+            while read -r old; do [ "$old" = "$tag" ] || gh release delete "$old" --yes --cleanup-tag; done

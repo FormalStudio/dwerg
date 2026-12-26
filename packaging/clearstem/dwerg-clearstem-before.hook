@@ -11,4 +11,5 @@ Target = dwerg-clearstem
 [Action]
 Description = Going back to Arch's libraries that draw text...
 When = PreTransaction
+AbortOnFail
 Exec = /usr/share/libalpm/scripts/dwerg-clearstem none

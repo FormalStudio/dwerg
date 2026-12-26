@@ -6,6 +6,9 @@
 set -eu
 cd "$(dirname "$0")/../.."
 if [ "${1-}" = --check ]; then
+    rm -rf target/clearstem-released
+    last=$(gh release list --limit 100 --json tagName --jq 'map(select(.tagName | startswith("clearstem-"))) | .[0].tagName')
+    gh release download "$last" --pattern "versions-$(uname -m)" --dir target/clearstem-released
     exec dev/box packaging/clearstem/check
 fi
 dev/box packaging/clearstem/make

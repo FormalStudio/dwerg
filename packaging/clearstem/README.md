@@ -8,7 +8,8 @@ An optional package for GTK's apps in Dwerg's session: FreeType, cairo and GTK 4
 * **It holds no update back.** A library is used only while Arch's is of the very same version. After an update of `freetype2`, `cairo` or
   `gtk4` a hook of pacman's takes the line of that library away, and puts it back when this package has the new version too. During the
   update programs load Arch's.
-* **It changes nothing by itself.** Without a variable of Clearstem's the libraries draw what Arch's draw. Dwerg's session sets
+* **It changes nothing by itself.** Without a variable that its patches read (`CLEARSTEM_*`, and the older
+  `FREETYPE_MACOS_*` and `CAIRO_MACOS_GAMMA`) the libraries draw what Arch's draw. Dwerg's session sets
   `CLEARSTEM_MODE` and `CLEARSTEM_DARKEN`, and nothing sets one in GNOME, so apps look as before there. An app that asks FreeType itself
   for darker stems gets them for TrueType fonts too, which Arch's has only for others.
 * **Apps from Flatpak and Nix** have libraries of their own and do not read this machine's list, so nothing changes for them.

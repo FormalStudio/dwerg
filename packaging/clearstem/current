@@ -8,4 +8,4 @@ for wait in 10 30 60 120; do
     pacman -Syuw --noconfirm --needed --disable-download-timeout "$@" && break
     sleep "$wait"
 done
-pacman -Syu --noconfirm --needed --disable-download-timeout "$@"
+pacman -Su --noconfirm --needed --disable-download-timeout "$@"
