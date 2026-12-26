@@ -326,8 +326,11 @@ enum Cut {
     Dots,
 }
 
+/// Points, with how far along the line each one is.
+type Line = Vec<([f32; 2], f32)>;
+
 /// The ridges as points close to each other, with how far each is from the start.
-static LINES: LazyLock<[Vec<([f32; 2], f32)>; 8]> = LazyLock::new(|| {
+static LINES: LazyLock<[Line; 8]> = LazyLock::new(|| {
     const STEPS: usize = 32;
     RIDGES.map(|ridge| {
         let mut line = vec![(ridge[0], 0.)];
