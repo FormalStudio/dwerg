@@ -662,8 +662,7 @@ fn a_long_title_under_the_notch_goes_round_though_the_track_is_paused() {
     stage.desk.advance(Duration::from_millis(150));
     stage.desk.control(&Command::Pointer { x: 757., y: 18. });
     stage.desk.until("it comes again", |_| hint(&stage) != without);
-    // The last frame of the 200 ms, and one more, for a capture shows what was drawn before its moment.
-    stage.desk.advance(Duration::from_millis(220));
+    stage.desk.advance(Duration::from_millis(200));
     assert!(hint(&stage) == out, "it is not back at its start");
 }
 
