@@ -453,9 +453,11 @@ fn the_item_in_the_bar_is_the_extensions() {
 #[test]
 fn without_its_title_the_item_is_the_cover_and_the_bars() {
     let band = Band::new();
-    band.change(&Track { title: LONG, ..song(band.folder()) });
+    let long = Track { title: LONG, ..song(band.folder()) };
+    band.change(&Track { status: "Paused", ..long });
     let stage = band.open(Scene { outputs: &[SCREEN[0]], settings: DARK, ..Scene::default() });
     let first = title(&stage);
+    band.change(&long);
     begins(&stage, &first);
     stage.follow(&format!("{DARK}\nnow-playing.show-title = false"));
     stage.settle();
@@ -480,6 +482,27 @@ fn without_its_title_the_item_is_the_cover_and_the_bars() {
     std::fs::write(stage.folder().join("settings.toml"), DARK).unwrap();
     stage.desk.until("the title is back at its start", |_| title(&stage) == first);
     begins(&stage, &first);
+}
+
+/// The notch is from 270 to 370 here, and 5 beside it stay free. A long title needs more than is left after it.
+#[test]
+fn the_item_is_never_behind_the_notch() {
+    let band = Band::new();
+    let short = Track { title: "Dusk", ..song(band.folder()) };
+    band.change(&short);
+    let outputs = &["640x480*1+notch=100x32"];
+    let stage = band.open(Scene { outputs, settings: DARK, ..Scene::default() });
+    let ink = |from: u32, to: u32| {
+        let bar = stage.bar(1, 37);
+        (0..37).flat_map(|y| (from..to).map(move |x| (x, y))).filter(|(x, y)| bar.at(*x, *y) != [0, 0, 0, 255]).count()
+    };
+    let (before, clear) = (ink(375, 520), ink(265, 375));
+    assert!(before > 100 && clear == 0, "{before} {clear}");
+    band.change(&Track { title: LONG, ..short });
+    stage.rest(|_| ink(375, 520) != before);
+    assert_eq!(ink(265, 375), 0, "it goes behind the notch");
+    band.change(&short);
+    stage.rest(|_| ink(375, 520) == before);
 }
 
 /// What is to be seen of the title.

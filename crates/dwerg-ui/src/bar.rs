@@ -16,7 +16,13 @@ const MARGIN: Pixels = px(3.);
 impl Style {
     /// The height of the bar.
     pub fn bar_height(&self) -> Pixels {
-        self.em(32.)
+        self.bar_height.unwrap_or_else(|| self.em(32.))
+    }
+
+    /// The same style for a bar of another height, or of GNOME's.
+    pub fn with_bar_height(mut self, height: Option<Pixels>) -> Self {
+        self.bar_height = height;
+        self
     }
 
     /// What a button of the bar is filled with, while it is `open` or while the pointer is on it.
