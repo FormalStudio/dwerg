@@ -5,7 +5,9 @@ use std::{collections::BTreeSet, io::ErrorKind, path::Path, time::Duration};
 
 use zbus::{
     Connection,
+    connection::Builder,
     fdo::{DBusProxy, RequestNameFlags},
+    interface,
     zvariant::OwnedObjectPath,
 };
 
@@ -29,14 +31,23 @@ const SCREEN_SAVER: &str = "org.gnome.ScreenSaver";
 /// By this one the compositor knows from whom it may take the other.
 const LOGIN: &str = "org.dwerg.Login";
 
+struct Login;
+
+#[interface(name = "org.dwerg.Login")]
+impl Login {}
+
+/// The user's bus, with a word for whoever calls a name of this process. A call that comes right behind a name is lost for ever
+/// unless something was served before the connection was there.
+pub async fn connect(bus: Builder<'_>) -> zbus::Result<Connection> {
+    bus.serve_at("/org/dwerg/Login", Login)?.build().await
+}
+
 /// Has the name for as long as the connection is there. The compositor takes it over and answers, and the bus gives it back in
 /// the moment in which that ends. Whoever asks then is told that there is nothing. Nobody else loses it by this.
 ///
 /// GNOME on another terminal of the same user starts its own service, so then the name is not even waited for. The compositor
 /// says so in the log.
 pub async fn keep_screen_saver(bus: &Connection) -> zbus::Result<()> {
-    // Without it a call to the name is left without an answer.
-    bus.object_server();
     let none: [RequestNameFlags; 0] = [];
     bus.request_name_with_flags(LOGIN, none.into_iter().collect()).await?;
     if DBusProxy::new(bus).await?.name_has_owner("org.gnome.Shell".try_into()?).await? {
@@ -72,7 +83,7 @@ pub fn set_x11_display() -> Result<(), Failure> {
 pub fn restore() -> Result<(), Failure> {
     let folder = folder()?;
     async_io::block_on(async {
-        let bus = Connection::session().await?;
+        let bus = connect(Builder::session()?).await?;
         // The program of the login has it, unless it was killed.
         if let Err(error) = keep_screen_saver(&bus).await {
             tracing::warn!("{SCREEN_SAVER} is not kept to the end: {error}");
@@ -221,7 +232,7 @@ mod tests {
         BufReader::new(daemon.stdout.take().unwrap()).read_line(&mut String::new()).unwrap();
         async_io::block_on(does(&|| {
             let address = address.clone();
-            Box::pin(async move { zbus::connection::Builder::address(&*address).unwrap().build().await.unwrap() })
+            Box::pin(async move { super::connect(Builder::address(&*address).unwrap()).await.unwrap() })
         }));
         daemon.kill().unwrap();
         daemon.wait().unwrap();
@@ -253,6 +264,34 @@ mod tests {
                 assert_eq!(name(change.old_owner()).unwrap_or_default(), before);
                 assert_eq!(name(change.new_owner()).as_deref(), Some(&*owner));
                 before = owner;
+            }
+        });
+    }
+
+    #[test]
+    fn whoever_asks_the_moment_the_login_has_the_name_is_answered() {
+        with_a_bus(async |connect| {
+            let other = connect().await;
+            for _ in 0..200 {
+                let login = connect().await;
+                let asks = async {
+                    let path = "/org/gnome/ScreenSaver";
+                    while let Err(zbus::Error::MethodError(name, ..)) =
+                        other.call_method(Some(SCREEN_SAVER), path, Some(SCREEN_SAVER), "GetActive", &()).await
+                    {
+                        if name != "org.freedesktop.DBus.Error.ServiceUnknown" {
+                            return true;
+                        }
+                    }
+                    false
+                };
+                let late = async {
+                    async_io::Timer::after(Duration::from_secs(5)).await;
+                    false
+                };
+                let both = futures_lite::future::zip(futures_lite::future::or(asks, late), keep_screen_saver(&login));
+                assert!(both.await.0);
+                login.close().await.unwrap();
             }
         });
     }

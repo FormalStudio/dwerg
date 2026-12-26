@@ -202,7 +202,9 @@ async fn serve(places: &Places, facts: &Arc<Facts>, teller: &Teller) {
         })
         .await;
     };
-    let names = stay("the session's bus", user, async |bus, wait| {
+    // A call that comes right behind a name is lost for ever unless something was served before the connection was there.
+    let lock = || user()?.serve_at(names::LOCK, names::Lock { facts: facts.clone(), teller: teller.clone() });
+    let names = stay("the session's bus", lock, async |bus, wait| {
         let ended = names::serve(bus, event()?, facts, teller, || wait.set(AGAIN[0])).await;
         if ended.is_err() {
             // Whoever asked for something is not heard of any more.

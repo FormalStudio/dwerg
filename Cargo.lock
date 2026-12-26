@@ -1920,6 +1920,7 @@ dependencies = [
  "async-io",
  "clap",
  "dwerg-settings",
+ "futures-lite",
  "serde",
  "serde_json",
  "tempfile",
