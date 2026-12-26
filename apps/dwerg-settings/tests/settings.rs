@@ -7,7 +7,7 @@ use std::{fs, os::unix::fs::PermissionsExt, path::PathBuf, time::Duration};
 use async_channel::Receiver;
 use dwerg_settings::{Kind, Level, Page, Record, Waits, records};
 use dwerg_settings_app::{
-    Family, Find, Installed, Leave, Model, News, PAGES, Put, Theme, UseDefault, View, homes, place,
+    Family, Find, Installed, Leave, Model, News, PAGES, Put, Reader, Theme, UseDefault, View, homes, place,
 };
 use nd::{
     prelude::*,
@@ -33,6 +33,8 @@ impl<'a> Settings<'a> {
         let (model, news) = Model::open(&file, None);
         let model = cx.new(|_| model);
         let window = dwerg_settings_app::open(cx, model.clone(), Page::Appearance);
+        // Without a reader the page of the fingerprints is not there.
+        model.update(cx, |model, cx| model.hear(News::Reader(Some(Reader::default())), cx));
         cx.run_until_idle();
         Self { cx, window, model, news, file, _folder: folder }
     }

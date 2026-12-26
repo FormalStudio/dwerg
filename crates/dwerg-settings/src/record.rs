@@ -298,6 +298,7 @@ pub enum Page {
     Notifications,
     Apps,
     Privacy,
+    Fingerprint,
     Accessibility,
     Region,
 }
@@ -318,6 +319,7 @@ impl Page {
             Self::Notifications => "notifications",
             Self::Apps => "apps",
             Self::Privacy => "privacy",
+            Self::Fingerprint => "fingerprint",
             Self::Accessibility => "accessibility",
             Self::Region => "region",
         }
@@ -338,6 +340,7 @@ impl Page {
             Self::Notifications => "Notifications",
             Self::Apps => "Apps",
             Self::Privacy => "Privacy and Lock",
+            Self::Fingerprint => "Fingerprint & Password",
             Self::Accessibility => "Accessibility",
             Self::Region => "Date, Language and Region",
         }
