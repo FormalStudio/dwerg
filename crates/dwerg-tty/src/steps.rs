@@ -42,6 +42,9 @@ const SETTLES: u32 = 4;
 const MEASURED: u32 = 8;
 /// For how many frames one is held to nothing after it was faster when it was asked.
 const FREE: u32 = 1004;
+/// How much a frame that a hand asked for counts against one that the program did, and at most. One now and then changes
+/// nothing, and some in a row are a scroll.
+const HAND: (u32, u32) = (4, 32);
 
 /// What was measured on the panel of an M4 laptop, of 120 Hz, with a program that does nothing but flip. No document says it.
 ///
@@ -108,6 +111,8 @@ struct Video {
     least: u32,
     /// For how many frames it plays.
     long: u32,
+    /// How much of the last frames was the work of a hand.
+    hand: u32,
     /// While it is held to nothing to see how fast it is.
     asked: Option<Asked>,
     /// How often it was.
@@ -152,10 +157,18 @@ impl Video {
         self.free = self.free.saturating_sub(1);
         let every = self.every();
         self.long = if every.is_some() { self.long + 1 } else { 0 };
-        if !plays {
+        self.hand = if plays { self.hand.saturating_sub(1) } else { (self.hand + HAND.0).min(HAND.1) };
+        if self.hand + HAND.0 > HAND.1 {
             // What a hand does says nothing of the program, and what comes after it can be another.
-            (self.asked, self.free) = (None, 0);
-        } else if let Some(asked) = &mut self.asked {
+            (self.asked, self.free, self.long) = (None, 0, 0);
+        } else {
+            self.ask(gap, every);
+        }
+    }
+
+    /// Now and then sees how fast the program is when nothing holds it.
+    fn ask(&mut self, gap: u32, every: Option<u32>) {
+        if let Some(asked) = &mut self.asked {
             asked.frames += 1;
             asked.took += gap;
             asked.measured += if asked.frames > SETTLES { gap } else { 0 };
@@ -675,6 +688,36 @@ mod tests {
             };
             let (held, free) = (run(true), run(false));
             assert!(held * 100 <= free * 110, "{slow} of {all}: {held} steps, and {free} when nothing holds it");
+        }
+    }
+
+    /// A click or a pointer that moves a little says nothing of the program.
+    #[test]
+    fn a_hand_now_and_then_does_not_hold_a_client_that_can_be_faster() {
+        for each in [60, 30, 10] {
+            let mut played = Played::new();
+            (0..LOOKED_AT).for_each(|_| played.see(4));
+            for n in 0..8000 {
+                let takes = Duration::from_micros(if n % 32 < 24 { 8500 } else { 9000 });
+                let begins = if n % each == each - 1 { Begins::Late } else { Begins::Ahead };
+                played.frame(played.last + takes, begins);
+            }
+            let took: u32 = played.gaps[1000..].iter().sum();
+            let rate = 240 * played.gaps[1000..].len() as u32 / took;
+            assert!(rate >= 68, "{rate} a second with one of {each}, and it could do 73");
+        }
+    }
+
+    /// They come as evenly as a video, and are none.
+    #[test]
+    fn a_video_after_a_slow_hand_is_not_asked_at_once() {
+        for from in (0..42).step_by(3) {
+            let mut played = Played::new();
+            (0..320).for_each(|_| played.frame(played.last + Duration::from_millis(28), Begins::Late));
+            let (seen, begun) = (played.gaps.len(), played.last + Duration::from_millis(from));
+            (0..1000).for_each(|n| played.frame(begun + VIDEO * n + Duration::from_millis(2) * (n % 2), Begins::Ahead));
+            let uneven = played.gaps[seen + 50..].iter().filter(|gap| **gap != 4).count();
+            assert!(uneven <= 60, "{uneven} of 950, from {from} ms");
         }
     }
 
