@@ -1,5 +1,7 @@
 //! The clock of all bars.
 
+use std::time::Duration;
+
 use dwerg_services::clock::{ClockFormat, Moment, Ticks, locale};
 use dwerg_settings::{Clock as Wanted, Hours};
 use dwerg_ui::gpui::{App, AppContext, Context, Entity, SharedString, Task};
@@ -58,6 +60,12 @@ impl Clock {
     /// The same with the time that everything else goes by.
     pub fn still_at(text: SharedString, time: Moment) -> Self {
         Self { stands: Some(time), ..Self::still(text) }
+    }
+
+    /// Moves one that stands still on by this much.
+    pub fn pass(&mut self, time: Duration, cx: &mut Context<Self>) {
+        self.stands = Some(self.now() + time);
+        cx.notify();
     }
 
     /// The time that it is.
