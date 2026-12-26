@@ -58,12 +58,12 @@ impl State {
     }
 
     /// The settings or the displays changed. A bar that comes and the one that goes change places in one frame, once the
-    /// first has a current picture.
+    /// first has a current picture, with all that is on it.
     pub(crate) fn follow_bars(&mut self) {
         let on = self.bars_wanted();
         let due = on.union(&self.shell.bars.on).copied().collect();
         self.draw_bars(due);
-        let waits = |s: &RoleSurface| s.role == Role::Panel && on.contains(&s.on) && s.update.is_some();
+        let waits = |s: &RoleSurface| is_bar(s) && on.contains(&s.on) && s.update.is_some();
         if !self.shell.surfaces.iter().any(|s| waits(s) && !self.has_bar(s.on)) {
             self.place_bars();
         } else if self.shell.bars.late.is_none() {
@@ -73,6 +73,22 @@ impl State {
             });
             self.shell.bars.late = Some(late);
         }
+    }
+
+    /// A surface of a bar has the picture it was asked for. The items are asked after their panel, since that says
+    /// where they are.
+    pub(super) fn bar_answered(&mut self, i: usize) {
+        let s = &self.shell.surfaces[i];
+        let on = s.on;
+        if s.role == Role::Panel && !self.has_bar(on) {
+            for item in 0..self.shell.surfaces.len() {
+                let s = &self.shell.surfaces[item];
+                if s.role == Role::BarItem && s.on == on && s.seen && s.node.is_some() {
+                    self.ask(item);
+                }
+            }
+        }
+        self.follow_bars();
     }
 
     fn bars_wanted(&self) -> BTreeSet<OutputId> {

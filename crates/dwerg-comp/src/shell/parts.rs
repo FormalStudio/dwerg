@@ -135,6 +135,16 @@ impl Along<'_> {
             a: self.value(|stop| stop.color.a.into()),
         }
     }
+
+    /// What shows this, with the stops moved by so much.
+    fn node(&self, by: Point, content: Content) -> Node {
+        Node {
+            radius: Corners::<f64>::from(0.).map(|_| self.value(|stop| stop.radius)),
+            fade: (self.value(|stop| stop.fade.0), self.value(|stop| stop.fade.1)),
+            opacity: self.value(|stop| stop.opacity),
+            ..Node::new(self.rect(|stop| moved(stop.rect, by)), content)
+        }
+    }
 }
 
 fn moved(rect: Rect, by: Point) -> Rect {
@@ -247,6 +257,30 @@ impl State {
         }
     }
 
+    /// Changes parts that are only colours where they are, so that no other is drawn again. False when they are others.
+    pub(super) fn change_solids(&mut self, i: usize, parts: &[Part]) -> bool {
+        let pieces: Vec<_> =
+            self.shell.surfaces[i].pieces.iter().map(|piece| (piece.part.clone(), piece.node)).collect();
+        let same = |(old, new): (&(Part, NodeId), &Part)| {
+            let is_solid = new.kind == Kind::Solid && new.attach == Attach::Surface;
+            is_solid && Part { stops: Vec::new(), ..old.0.clone() } == Part { stops: Vec::new(), ..new.clone() }
+        };
+        if parts.is_empty() || pieces.len() != parts.len() || !pieces.iter().zip(parts).all(same) {
+            return false;
+        }
+        for (at, ((old, node), new)) in pieces.into_iter().zip(parts).enumerate() {
+            if old == *new {
+                continue;
+            }
+            let along = Along { progress: self.driver(i, new), stops: &new.stops };
+            if let Some(node) = self.scene.node_mut(node) {
+                *node = along.node(Point::default(), Content::Color(along.color()));
+            }
+            self.shell.surfaces[i].pieces[at].part = new.clone();
+        }
+        true
+    }
+
     /// Lays a surface into its frame, whole or in the parts it has now.
     pub(super) fn lay_parts(&mut self, i: usize) {
         self.drop_pieces(i);
@@ -300,13 +334,7 @@ impl State {
                 Kind::Preview => Content::None,
                 _ => Content::Picture { id: own.content, source: along.rect(source) },
             };
-            let node = Node {
-                radius: Corners::<f64>::from(0.).map(|_| along.value(|stop| stop.radius)),
-                fade: (along.value(|stop| stop.fade.0), along.value(|stop| stop.fade.1)),
-                opacity: along.value(|stop| stop.opacity),
-                input: part.kind == Kind::Picture,
-                ..Node::new(along.rect(|stop| moved(stop.rect, by)), content)
-            };
+            let node = Node { input: part.kind == Kind::Picture, ..along.node(by, content) };
             let Some(node) = self.scene.insert(into.unwrap_or(tree), node) else { continue };
             let target = WindowId::new(part.target).filter(|_| part.kind == Kind::Preview);
             let window = target.map(|window| self.lay_window(window, node, &along)).unwrap_or_default();
