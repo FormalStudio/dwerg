@@ -2,7 +2,7 @@
 
 mod displays;
 mod reader;
-mod tray;
+pub mod tray;
 
 use std::time::Duration;
 

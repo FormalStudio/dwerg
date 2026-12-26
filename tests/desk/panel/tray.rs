@@ -26,7 +26,7 @@ const LIST: &str = "/MenuBar";
 const STATUS: i32 = 3;
 const WATCHER: &str = "org.kde.StatusNotifierWatcher";
 const WHITE: [u8; 4] = [255, 255, 255, 255];
-const RED: [u8; 4] = [255, 224, 27, 36];
+pub const RED: [u8; 4] = [255, 224, 27, 36];
 const BLUE: [u8; 4] = [255, 53, 132, 228];
 
 type Heard = Arc<Mutex<Vec<String>>>;
@@ -161,14 +161,14 @@ impl List {
     }
 }
 
-struct App {
+pub struct App {
     bus: Connection,
     heard: Heard,
 }
 
 impl App {
     /// Puts an icon into the bar once there is a place for it.
-    fn join(address: &str, name: &str, color: [u8; 4], acts: bool) -> Self {
+    pub fn join(address: &str, name: &str, color: [u8; 4], acts: bool) -> Self {
         let heard = Heard::default();
         let icon = Icon { name: name.into(), picture: disc(color), acts, heard: heard.clone() };
         let builder = Builder::address(address).unwrap();
@@ -253,7 +253,7 @@ impl Bar {
 const DARK: &str = "appearance.style = \"dark\"\nappearance.wallpaper = \"#203040\"\n";
 
 /// Where the discs of a colour are in a bar, by their middles.
-fn discs(bar: &Image, scale: u32, color: [u8; 4]) -> Vec<f64> {
+pub fn discs(bar: &Image, scale: u32, color: [u8; 4]) -> Vec<f64> {
     let [_, r, g, b] = color;
     let y = bar.height / 2;
     let is = |x: u32| (0..3).all(|part| bar.at(x, y)[part].abs_diff([r, g, b][part]) < 12);
@@ -446,7 +446,14 @@ fn an_icon_that_changes_is_drawn_and_one_that_rests_is_not() {
 fn a_white_icon_is_seen_on_a_light_bar_and_a_coloured_one_stays() {
     let theme = "appearance.colours = { bar = \"#f0f0f0\", on-bar = \"#202020\" }";
     let bar = Bar::open("1280x720", &format!("{DARK}{theme}"));
-    let _apps = [bar.join("Chat", RED, true), bar.join("Sync", WHITE, true)];
-    let there = bar.stage.bar(1, 32);
-    assert_eq!([RED, [255, 32, 32, 32]].map(|color| discs(&there, 1, color).len()), [1, 1]);
+    // The icons of the system have the ink as well.
+    let seen = || {
+        let bar = bar.stage.bar(1, 32);
+        [RED, [255, 32, 32, 32]].map(|color| discs(&bar, 1, color).len())
+    };
+    let [_, own] = seen();
+    let _chat = bar.join("Chat", RED, true);
+    assert_eq!(seen(), [1, own]);
+    let _sync = bar.join("Sync", WHITE, true);
+    assert_eq!(seen(), [1, own + 1]);
 }

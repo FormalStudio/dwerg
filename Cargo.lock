@@ -1706,6 +1706,7 @@ dependencies = [
  "nd-icons",
  "nd-theme",
  "pam-sys2",
+ "resvg",
  "rustix 1.1.7",
  "tempfile",
  "tracing",

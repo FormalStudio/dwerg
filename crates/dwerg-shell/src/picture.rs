@@ -1,22 +1,35 @@
 //! Small pictures that apps hand over for the bar and for menus: by name, as a file or as pixels. One in shades of a single
 //! grey is drawn in the ink of what is around it, since an app cannot know what that is.
 
-use std::{collections::HashMap, fs, path::Path, sync::Arc};
+use std::{
+    collections::HashMap,
+    fs::{self, File, OpenOptions},
+    io::{BufRead, BufReader, Cursor, Read, Seek},
+    os::unix::fs::OpenOptionsExt,
+    path::Path,
+    sync::Arc,
+};
 
 use dwerg_services::tray::{Pixmap, closest_pixmap};
 use dwerg_ui::gpui::{
-    AnyElement, App, Context, DevicePixels, Entity, Hsla, IntoElement, ParentElement, Pixels, RenderImage, Rgba,
-    Styled, SvgRenderer, SvgSize, Window, div, img, size,
+    AnyElement, App, Context, Entity, Hsla, IntoElement, ParentElement, Pixels, RenderImage, Rgba, Styled, Window, div,
+    img,
 };
 use image::{
-    Frame, RgbaImage,
+    Frame, ImageFormat, ImageReader, RgbaImage,
     imageops::{self, FilterType},
 };
 use nd_adwaita::{Glyph, glyph};
 use nd_icons::Icon;
+use resvg::{
+    tiny_skia::{Pixmap as Canvas, Transform},
+    usvg::{ImageHrefResolver, ImageKind, Options, Tree},
+};
 
 /// The largest file, as an app can name any on the disk.
 const LARGEST: u64 = 16 << 20;
+/// The longest side of a picture, as a small file can hold a huge one.
+const LONGEST: u32 = 4096;
 /// The folders of an app's own icon theme: the theme, a size, a kind.
 const DEEPEST: u32 = 3;
 const MOST_FILES: usize = 4096;
@@ -79,9 +92,9 @@ impl Picture {
     }
 
     fn make(&self, (side, ink): (u32, [u8; 3]), cx: &mut Context<Self>) {
-        let (sources, renderer) = (self.sources.clone(), cx.svg_renderer());
+        let sources = self.sources.clone();
         let of = sources.clone();
-        let made = cx.background_executor().spawn(async move { make(&of, side, ink, &renderer) });
+        let made = cx.background_executor().spawn(async move { make(&of, side, ink) });
         cx.spawn(async move |picture, cx| {
             let made = made.await.map_or(Made::Missing, |made| Made::There(drawable(made)));
             let done = |picture: &mut Self, cx: &mut Context<Self>| {
@@ -122,14 +135,18 @@ fn drawable(mut picture: RgbaImage) -> Arc<RenderImage> {
     Arc::new(RenderImage::new(vec![Frame::new(picture)]))
 }
 
-fn make(sources: &[Source], side: u32, ink: [u8; 3], renderer: &SvgRenderer) -> Option<RgbaImage> {
+fn make(sources: &[Source], side: u32, ink: [u8; 3]) -> Option<RgbaImage> {
     let mut picture = sources.iter().find_map(|source| match source {
-        Source::Named { name, folder } => read(&fs::read(find(name, folder, side)?).ok()?, side, renderer),
+        Source::Named { name, folder } => {
+            let mut bytes = Vec::new();
+            open(&find(name, folder, side)?)?.take(LARGEST).read_to_end(&mut bytes).ok()?;
+            read(&bytes, side)
+        }
         Source::Pixels(all) => {
             let one = closest_pixmap(all, side as i32, side as i32)?;
             Some(fit(RgbaImage::from_raw(one.width as u32, one.height as u32, one.rgba.clone())?, side))
         }
-        Source::File(bytes) => read(bytes, side, renderer),
+        Source::File(bytes) => read(bytes, side),
     })?;
     if is_one_grey(&picture) {
         picture.pixels_mut().for_each(|pixel| pixel.0[..3].copy_from_slice(&ink));
@@ -137,16 +154,46 @@ fn make(sources: &[Source], side: u32, ink: [u8; 3], renderer: &SvgRenderer) -> 
     Some(picture)
 }
 
+/// A file that does not have its reader wait, as a pipe would, and that is not too large.
+fn open(path: &Path) -> Option<File> {
+    let file = OpenOptions::new().read(true).custom_flags(libc::O_NONBLOCK).open(path).ok()?;
+    file.metadata().is_ok_and(|file| file.is_file() && file.len() <= LARGEST).then_some(file)
+}
+
+fn dimensions(file: impl BufRead + Seek) -> Option<(u32, u32)> {
+    ImageReader::new(file).with_guessed_format().ok()?.into_dimensions().ok()
+}
+
+/// The kind of a picture that is not too large to be drawn.
+fn kind(bytes: &[u8]) -> Option<ImageFormat> {
+    let (width, height) = dimensions(Cursor::new(bytes))?;
+    image::guess_format(bytes).ok().filter(|_| width.max(height) <= LONGEST)
+}
+
 /// A picture in the bytes of a file, as large as it is shown.
-fn read(bytes: &[u8], side: u32, renderer: &SvgRenderer) -> Option<RgbaImage> {
-    if let Ok(picture) = image::load_from_memory(bytes) {
-        return Some(fit(picture.into_rgba8(), side));
+fn read(bytes: &[u8], side: u32) -> Option<RgbaImage> {
+    if let Some(kind) = kind(bytes) {
+        return Some(fit(image::load_from_memory_with_format(bytes, kind).ok()?.into_rgba8(), side));
     }
-    let device = DevicePixels(side as i32);
-    let picture = renderer.render_parsed(&renderer.parse_svg(bytes).ok()?, SvgSize::Fit(size(device, device))).ok()?;
-    let mut picture = RgbaImage::from_raw(side, side, picture.as_bytes(0)?.to_vec())?;
-    picture.pixels_mut().for_each(|pixel| pixel.0.swap(0, 2));
-    Some(picture)
+    // Pictures in it are part of the file: one elsewhere on the disk is not the app's to show.
+    let inside = |_: &str, bytes: Arc<Vec<u8>>, _: &Options| match kind(&bytes)? {
+        ImageFormat::Png => Some(ImageKind::PNG(bytes)),
+        ImageFormat::Jpeg => Some(ImageKind::JPEG(bytes)),
+        ImageFormat::WebP => Some(ImageKind::WEBP(bytes)),
+        _ => None,
+    };
+    let image_href_resolver =
+        ImageHrefResolver { resolve_data: Box::new(inside), resolve_string: Box::new(|_, _| None) };
+    // Not from the bytes, which can be a compressed text without an end.
+    let tree = Tree::from_str(str::from_utf8(bytes).ok()?, &Options { image_href_resolver, ..Options::default() });
+    let tree = tree.ok()?;
+    let (width, height) = (tree.size().width(), tree.size().height());
+    let share = side as f32 / width.max(height);
+    let [left, top] = [width, height].map(|length| (side as f32 - length * share) / 2.);
+    let mut canvas = Canvas::new(side, side)?;
+    resvg::render(&tree, Transform::from_scale(share, share).post_translate(left, top), &mut canvas.as_mut());
+    let pixels = canvas.pixels().iter().map(|pixel| pixel.demultiply());
+    RgbaImage::from_raw(side, side, pixels.flat_map(|p| [p.red(), p.green(), p.blue(), p.alpha()]).collect())
 }
 
 /// In the middle of a square, and all of it.
@@ -185,13 +232,12 @@ fn is_one_grey(picture: &RgbaImage) -> bool {
 
 /// The file of a name.
 fn find(name: &str, folder: &str, side: u32) -> Option<std::path::PathBuf> {
-    let is_small = |path: &Path| path.metadata().is_ok_and(|file| file.is_file() && file.len() <= LARGEST);
     if Path::new(name).is_absolute() {
-        return Some(name.into()).filter(|path: &std::path::PathBuf| is_small(path));
+        return Some(name.into());
     }
     let stem = [".png", ".svg"].iter().find_map(|end| name.strip_suffix(end)).unwrap_or(name);
     let own = Path::new(folder).is_absolute().then(|| find_in(Path::new(folder), stem, side)).flatten();
-    own.or_else(|| nd_icons::themed(stem, side, 1)).filter(|path| is_small(path))
+    own.or_else(|| nd_icons::themed(stem, side, 1))
 }
 
 /// The best file of a name in a folder that an app has for its icons, which can be a theme or just the files.
@@ -214,7 +260,8 @@ fn find_in(folder: &Path, stem: &str, side: u32) -> Option<std::path::PathBuf> {
             let far = match path.extension().and_then(|end| end.to_str()) {
                 Some("svg") => (false, 0),
                 Some("png") => {
-                    let wide = image::image_dimensions(&path).map_or(0, |(width, _)| width);
+                    let size = open(&path).and_then(|file| dimensions(BufReader::new(file)));
+                    let wide = size.map_or(0, |(width, _)| width);
                     (wide < side, wide.abs_diff(side))
                 }
                 _ => continue,
@@ -234,10 +281,6 @@ mod tests {
     const WHITE: [u8; 4] = [255, 255, 255, 255];
     const NONE: [u8; 4] = [0; 4];
 
-    fn renderer() -> SvgRenderer {
-        SvgRenderer::new(Arc::new(()))
-    }
-
     fn pixmap(width: i32, height: i32, pixels: &[[u8; 4]]) -> Source {
         Source::Pixels(vec![Pixmap { width, height, rgba: pixels.concat() }])
     }
@@ -245,7 +288,7 @@ mod tests {
     #[test]
     fn a_shape_in_one_grey_takes_the_ink_and_one_with_colours_keeps_them() {
         let made = |pixels: &[[u8; 4]]| {
-            let picture = make(&[pixmap(2, 2, pixels)], 2, [1, 2, 3], &renderer()).unwrap();
+            let picture = make(&[pixmap(2, 2, pixels)], 2, [1, 2, 3]).unwrap();
             picture.pixels().map(|pixel| pixel.0).collect::<Vec<_>>()
         };
         let soft = [230, 230, 230, 128];
@@ -260,7 +303,7 @@ mod tests {
         let red = [255, 0, 0, 255];
         let hidden = [0, 255, 0, 0];
         let row = [hidden, red, red, red, red, red, red, hidden];
-        let picture = make(&[pixmap(8, 4, &row.repeat(4))], 4, [0; 3], &renderer()).unwrap();
+        let picture = make(&[pixmap(8, 4, &row.repeat(4))], 4, [0; 3]).unwrap();
         assert_eq!([picture.get_pixel(1, 0).0, picture.get_pixel(1, 3).0], [NONE; 2]);
         assert_eq!(picture.get_pixel(1, 1).0, red);
         assert!(picture.pixels().all(|pixel| pixel.0[1] < 8), "nothing of what was hidden");
@@ -278,12 +321,46 @@ mod tests {
         save("hicolor/24x24/apps/chat.png", 24, 150);
         save("hicolor/64x64/apps/chat.png", 64, 200);
         let named = |name: &str| Source::Named { name: name.into(), folder: folder.path().to_str().unwrap().into() };
-        let red =
-            |sources: &[Source], side| make(sources, side, [0; 3], &renderer()).map(|made| made.get_pixel(0, 0).0[0]);
+        let red = |sources: &[Source], side| make(sources, side, [0; 3]).map(|made| made.get_pixel(0, 0).0[0]);
         assert_eq!([16, 20, 40].map(|side| red(&[named("chat")], side)), [Some(100), Some(150), Some(200)]);
         assert_eq!(red(&[named("chat.png")], 16), Some(100));
         assert_eq!(red(&[named("no-such-icon-anywhere")], 16), None);
         let other = [named("no-such-icon-anywhere"), pixmap(1, 1, &[[90, 0, 0, 255]])];
         assert_eq!(red(&other, 16), Some(90));
+    }
+
+    #[test]
+    fn a_name_that_is_no_picture_is_none_and_nothing_waits_for_it() {
+        let folder = tempfile::tempdir().unwrap();
+        let at = |name: &str| folder.path().join(name).to_str().unwrap().to_owned();
+        rustix::fs::mkfifoat(rustix::fs::CWD, at("pipe.png"), rustix::fs::Mode::RWXU).unwrap();
+        RgbaImage::new(LONGEST + 1, 1).save(at("long.png")).unwrap();
+        File::create(at("large.png")).unwrap().set_len(LARGEST + 1).unwrap();
+        for name in ["pipe", "long", "large"] {
+            let folder = folder.path().to_str().unwrap().into();
+            let there = Source::Named { name: at(&format!("{name}.png")), folder: String::new() };
+            assert!(make(&[Source::Named { name: name.into(), folder }], 16, [0; 3]).is_none(), "{name}");
+            assert!(make(&[there], 16, [0; 3]).is_none(), "{name} by its path");
+        }
+        assert!(make(&[Source::Named { name: "/dev/zero".into(), folder: String::new() }], 16, [0; 3]).is_none());
+    }
+
+    #[test]
+    fn a_drawing_shows_the_pictures_in_it_and_none_from_the_disk() {
+        let folder = tempfile::tempdir().unwrap();
+        let file = folder.path().join("red.png");
+        RgbaImage::from_pixel(1, 1, image::Rgba([255, 0, 0, 255])).save(&file).unwrap();
+        let shows = |link: &str| {
+            let drawing = format!(
+                "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"4\" height=\"2\"><rect width=\"4\" height=\"2\" \
+                 fill=\"#0000ff\"/><image width=\"4\" height=\"2\" preserveAspectRatio=\"none\" href=\"{link}\"/></svg>"
+            );
+            let picture = make(&[Source::File(drawing.into_bytes())], 4, [0; 3]).unwrap();
+            assert_eq!(picture.get_pixel(2, 0).0, NONE, "a wide one is in the middle");
+            picture.get_pixel(2, 2).0
+        };
+        let bytes: String = fs::read(&file).unwrap().iter().map(|byte| format!("%{byte:02x}")).collect();
+        assert_eq!(shows(&format!("data:image/png,{bytes}")), [255, 0, 0, 255]);
+        assert_eq!(shows(file.to_str().unwrap()), [0, 0, 255, 255]);
     }
 }
