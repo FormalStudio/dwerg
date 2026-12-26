@@ -35,8 +35,8 @@ impl Screen {
         })
     }
 
-    fn clock(lock: &Lock, style: &Style) -> impl IntoElement + use<> {
-        let now = dwerg_services::clock::now();
+    fn picture_at_rest(lock: &Lock, style: &Style) -> impl IntoElement + use<> {
+        let now = lock.picture.unwrap_or_else(dwerg_services::clock::now);
         let line = |size: f32, high: f32| {
             div().font_family(style.font()).text_size(style.em(size)).line_height(style.em(high))
         };
@@ -120,14 +120,17 @@ impl Render for Screen {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let style = Look::of(cx).overview.on(window);
         let lock = self.lock.read(cx);
+        let at = |top| div().absolute().top(relative(top)).left_0().w_full().flex().justify_center();
+        let clock = at(CLOCK).child(Self::picture_at_rest(lock, &style));
+        if lock.picture.is_some() {
+            return div().relative().size_full().text_color(white()).child(clock).into_any_element();
+        }
         let layout = style.text(div(), Type::Title).absolute().top(style.em(7.)).right(style.em(16.));
         let inside = if lock.prompt {
             Self::prompt(lock, &style, window.capslock().on).into_any_element()
         } else {
             Self::hint(&style).into_any_element()
         };
-        let at = |top| div().absolute().top(relative(top)).left_0().w_full().flex().justify_center();
-        let clock = Self::clock(lock, &style);
         let pressed = |screen: &mut Self, cx: &mut Context<Self>| screen.lock.update(cx, Lock::touched);
         div()
             .id("lock")
@@ -143,7 +146,8 @@ impl Render for Screen {
             .relative()
             .text_color(white())
             .child(layout.child(lock.layout.clone()))
-            .child(at(CLOCK).child(clock))
+            .child(clock)
             .child(at(BELOW).child(inside))
+            .into_any_element()
     }
 }

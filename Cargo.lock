@@ -1787,6 +1787,7 @@ dependencies = [
 name = "dwerg-comp"
 version = "0.1.0"
 dependencies = [
+ "ash",
  "calloop-wayland-source",
  "cosmic-text",
  "dwerg-anim",
