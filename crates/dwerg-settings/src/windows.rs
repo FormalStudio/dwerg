@@ -4,19 +4,19 @@ use toml::Value;
 
 use crate::{
     Scheme, Settings,
-    record::{Applies, Either, Waits, choices, table},
+    record::{Applies, Either, choices, table},
 };
 
 table! {
     /// Windows.
     pub struct Windows {
         /// The buttons of a title bar, by the name of a set, or a list in the order they are drawn in.
-        pub buttons: Either<ButtonSet, Vec<Button>> = Either::This(ButtonSet::Close) => Windows / Shown: "Title Bar Buttons" { waits: Some(Waits::Partly("2N", "the title bars that Dwerg draws")),
+        pub buttons: Either<ButtonSet, Vec<Button>> = Either::This(ButtonSet::Close) => Windows / Shown: "Title Bar Buttons" {
             words: "minimize maximize close titlebar", gnome: &["org.gnome.desktop.wm.preferences button-layout"],
             import: Some(|said| Some(layout(said[0]?.as_str()?)?.0)),
         },
         /// The side of the title bar they are on.
-        pub buttons_side: Side = Side::Right => Windows / Shown: "Button Placement" { waits: Some(Waits::Partly("2N", "the title bars that Dwerg draws")),
+        pub buttons_side: Side = Side::Right => Windows / Shown: "Button Placement" {
             words: "titlebar left right minimize maximize close",
             gnome: &["org.gnome.desktop.wm.preferences button-layout"],
             import: Some(|said| Some(layout(said[0]?.as_str()?)?.1)),
@@ -327,8 +327,8 @@ pub struct TitleBar {
     pub ink: String,
     /// How much of the ink shows.
     pub ink_opacity: f32,
-    /// How much of the ink is in the circle behind a button: at rest, under the pointer.
-    pub button_opacity: [f32; 2],
+    /// How much of the ink is in the circle behind a button: at rest, under the pointer, held.
+    pub button_opacity: [f32; 3],
     /// How much of title and buttons shows while the window has no focus.
     pub unfocused_opacity: f32,
     /// How high it is, with the title of this size in bold.
@@ -360,7 +360,7 @@ impl Settings {
             // Libadwaita's text in light is a black that is seen through; a theme's is a colour as it is.
             ink_opacity: if dark || themed.is_some() { 1. } else { 0.8 },
             ink: themed.unwrap_or_else(|| if dark { "#ffffff" } else { "#000006" }.into()),
-            button_opacity: if dark { [0.1, 0.15] } else { [0.08, 0.12] },
+            button_opacity: if dark { [0.1, 0.15, 0.3] } else { [0.08, 0.12, 0.24] },
             unfocused_opacity: 0.5,
             // Room for the title, and 6 over and under it.
             height: (18. * self.fonts.scale + 12.).max(46.).round(),
@@ -442,7 +442,7 @@ mod tests {
         let [dark, light] = ["dark", "light"].map(|style| read(&format!("appearance.style = {style:?}")).title_bar());
         assert_eq!((&*dark.fill, &*dark.ink, dark.ink_opacity, dark.height), ("#222226", "#ffffff", 1., 46.));
         assert_eq!((&*light.fill, &*light.ink, light.ink_opacity), ("#fafafb", "#000006", 0.8));
-        assert_eq!([dark.button_opacity, light.button_opacity], [[0.1, 0.15], [0.08, 0.12]]);
+        assert_eq!([dark.button_opacity, light.button_opacity], [[0.1, 0.15, 0.3], [0.08, 0.12, 0.24]]);
         let theme = read("[appearance]\nstyle = \"dark\"\ncolours = { window = \"#100f0f\", text = \"#cecdc3\" }");
         assert_eq!((&*theme.title_bar().fill, &*theme.title_bar().ink), ("#100f0f", "#cecdc3"));
     }

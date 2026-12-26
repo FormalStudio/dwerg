@@ -24,6 +24,8 @@ image.workspace = true
 input.workspace = true
 jxl-oxide.workspace = true
 libc.workspace = true
+nd-icons.workspace = true
+resvg.workspace = true
 rustix.workspace = true
 serde.workspace = true
 serde_json = { workspace = true, optional = true }

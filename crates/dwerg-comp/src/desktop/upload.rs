@@ -18,7 +18,7 @@ use smithay::{
 use crate::State;
 
 /// Pixels: red, green, blue and alpha, the upper row first, with the colours multiplied by the alpha.
-pub(super) struct Pixels {
+pub(crate) struct Pixels {
     pub size: (u32, u32),
     pub data: Vec<u8>,
 }
@@ -37,7 +37,7 @@ struct Upload {
 
 impl State {
     /// Takes a picture to every GPU, a strip in each turn of the event loop, and does something when it is there.
-    pub(super) fn upload_picture(
+    pub(crate) fn upload_picture(
         &mut self,
         pixels: Pixels,
         opaque: bool,
