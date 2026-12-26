@@ -395,6 +395,7 @@ impl State {
     }
 
     fn forget_pictures(&mut self, id: OutputId) {
+        self.guests_leave(id);
         self.remove_frames(id);
         for device in self.backend.devices() {
             if let Some(renderer) = self.backend.renderer(device) {

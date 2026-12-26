@@ -260,7 +260,7 @@ impl State {
             CursorImageStatus::Surface(surface) => return Some(self.surface_look(surface)),
             CursorImageStatus::Named(icon) => *icon,
         };
-        let scale = self.outputs.info(output)?.scale;
+        let (scale, device) = self.outputs.info(output).map(|info| (info.scale, info.device))?;
         let key = (icon, (self.cursor_size() * scale).round() as u32);
         let since = self.now() - self.seats.cursor.since;
         let Some(steps) = self.seats.cursor.shapes.get(&key) else {
@@ -272,8 +272,7 @@ impl State {
         let (i, stays) = step(&steps.iter().map(|step| step.image.delay).collect::<Vec<_>>(), since);
         *next = next.iter().copied().chain(stays).min();
         let Step { id, image } = steps.get(i)?;
-        for device in self.backend.devices() {
-            let Some(renderer) = self.backend.renderer(device).filter(|it| it.picture(*id).is_none()) else { continue };
+        if let Some(renderer) = self.backend.renderer(device).filter(|it| it.picture(*id).is_none()) {
             let size = (image.width as i32, image.height as i32);
             // The file has words of 0xAARRGGBB, whatever the crate calls them.
             match renderer.gles().import_memory(&image.pixels_rgba, Fourcc::Argb8888, size.into(), false) {
@@ -281,7 +280,9 @@ impl State {
                     let transform = Transform::Normal;
                     let memory = Some(MemoryBuffer::from_slice(&image.pixels_rgba, Fourcc::Argb8888, size));
                     let (size, opaque) = (size.into(), Vec::new());
-                    let picture = Picture { texture, size, transform, opaque, buffer: None, memory, blank: false };
+                    let context = renderer.context();
+                    let picture =
+                        Picture { texture, context, size, transform, opaque, buffer: None, memory, blank: false };
                     renderer.set_picture(*id, picture);
                 }
                 Err(error) => tracing::warn!(%error, ?device, "the pointer has no picture"),

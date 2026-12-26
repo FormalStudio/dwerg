@@ -446,9 +446,9 @@ impl State {
             return;
         }
         let device = self.captured_with(stream.of).and_then(|output| self.outputs.info(output)).map(|info| info.device);
-        let Some((device, renderer)) = device.and_then(|device| Some((device, self.backend.renderer(device)?))) else {
-            return;
-        };
+        let Some(device) = device else { return };
+        self.bring_for_reading(device, &picture);
+        let Some(renderer) = self.backend.renderer(device) else { return };
         if stream.picture.as_ref().is_none_or(|(on, _)| *on != device) {
             stream.picture = renderer.offscreen(picture.size).map(|new| (device, new)).inspect_err(complain).ok();
             stream.changes.add(whole);

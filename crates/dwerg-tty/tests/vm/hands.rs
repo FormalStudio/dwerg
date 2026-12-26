@@ -301,6 +301,11 @@ fn fingers_that_are_down_while_the_terminal_is_switched_are_gone() {
 
 /// Goes to the other terminal by its keys, and back.
 fn leaves(keyboard: &mut Device, when: &str) {
+    leave_by_keys(keyboard, when);
+    switch(OURS);
+}
+
+pub fn leave_by_keys(keyboard: &mut Device, when: &str) {
     until(&format!("the keys lead to the other terminal {when}"), || {
         for (key, down) in [(CTRL, true), (ALT, true), (F6, true), (F6, false), (ALT, false), (CTRL, false)] {
             press(keyboard, key, down);
@@ -308,7 +313,6 @@ fn leaves(keyboard: &mut Device, when: &str) {
         std::thread::sleep(Duration::from_millis(100));
         (terminal() == OTHER).then_some(())
     });
-    switch(OURS);
 }
 
 #[derive(Default)]

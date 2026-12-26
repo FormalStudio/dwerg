@@ -33,10 +33,10 @@ impl Renderer {
             let texture = self.gles().import_memory(&pixels, format, (SIDE, SIDE).into(), false)?;
             let size = (SIDE, SIDE).into();
             let opaque = if id == SOLID { vec![Rectangle::from_size((64., 64.).into())] } else { Vec::new() };
-            let transform = Transform::Normal;
+            let (transform, context) = (Transform::Normal, self.context());
             self.set_picture(
                 id,
-                Picture { texture, size, transform, opaque, buffer: None, memory: None, blank: false },
+                Picture { texture, context, size, transform, opaque, buffer: None, memory: None, blank: false },
             );
         }
         let done = frames(output).iter().try_for_each(|frame| {

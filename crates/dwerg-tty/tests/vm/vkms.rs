@@ -35,9 +35,14 @@ pub struct Card {
 impl Card {
     /// A card with connected displays, each with a primary plane and these besides.
     pub fn new(displays: usize, planes: &[Plane]) -> Self {
+        Self::called("dwerg", displays, planes)
+    }
+
+    /// The same with a name of its own, for a machine with several.
+    pub fn called(name: &str, displays: usize, planes: &[Plane]) -> Self {
         let root = Path::new("/sys/kernel/config/vkms");
         assert!(root.exists(), "vkms is not loaded, see dev/vm/run");
-        let dir = root.join("dwerg");
+        let dir = root.join(name);
         if dir.exists() {
             remove(&dir);
         }
@@ -59,14 +64,7 @@ impl Card {
             symlink(&encoder, make(format!("connectors/{n}")).join("possible_encoders/encoder")).unwrap();
         }
         fs::write(dir.join("enabled"), "1").unwrap();
-        let begin = Instant::now();
-        let number = loop {
-            if let Some(new) = cards().into_iter().find(|card| !before.contains(card)) {
-                break new;
-            }
-            assert!(begin.elapsed() < Duration::from_secs(5), "the card did not come");
-            std::thread::sleep(Duration::from_millis(10));
-        };
+        let number = new_card(&before);
         Self { dir, number }
     }
 
@@ -99,6 +97,23 @@ impl Card {
     /// Takes the whole card out of the machine.
     pub fn lose(&self) {
         fs::write(self.dir.join("enabled"), "0").unwrap();
+    }
+
+    /// Puts it into the machine again. It has another number if somebody still has a file of it.
+    pub fn give_back(&mut self) {
+        let before = cards();
+        fs::write(self.dir.join("enabled"), "1").unwrap();
+        self.number = new_card(&before);
+    }
+
+    /// Whether one of its pipes is on.
+    pub fn is_lit(&self) -> bool {
+        self.state().lines().any(|line| line.trim() == "active=1")
+    }
+
+    /// Whether nothing but the kernel's console is on its one pipe. The kernel puts that there when nobody has the card.
+    pub fn is_let_go(&self) -> bool {
+        !self.is_lit() || self.state().contains("allocated by = [fbcon]")
     }
 
     /// What the kernel has on its pipes and planes.
@@ -179,6 +194,18 @@ impl Drop for Card {
 fn cards() -> Vec<u32> {
     let names = fs::read_dir("/dev/dri").unwrap().map(|entry| entry.unwrap().file_name());
     names.filter_map(|name| name.to_str()?.strip_prefix("card")?.parse().ok()).collect()
+}
+
+/// The number of the card that was not there before.
+fn new_card(before: &[u32]) -> u32 {
+    let begin = Instant::now();
+    loop {
+        if let Some(new) = cards().into_iter().find(|card| !before.contains(card)) {
+            return new;
+        }
+        assert!(begin.elapsed() < Duration::from_secs(5), "the card did not come");
+        std::thread::sleep(Duration::from_millis(10));
+    }
 }
 
 /// configfs lets go of a directory once its links are gone, from the inside out.

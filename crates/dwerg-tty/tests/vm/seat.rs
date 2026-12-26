@@ -93,6 +93,11 @@ impl Seat {
 
     /// The same with these in its environment, and with this program as its shell.
     pub fn start_with(card: &Card, modes: &str, environment: &[&str], shell: &[&str]) -> Self {
+        Self::start_on(&[card], modes, environment, shell)
+    }
+
+    /// The same on several cards, of which the first one is for the apps.
+    pub fn start_on(cards: &[&Card], modes: &str, environment: &[&str], shell: &[&str]) -> Self {
         let failed = Said;
         // logind starts a login on each terminal that is looked at, and that one hangs up whoever has the terminal.
         for terminal in [OURS, OTHER] {
@@ -128,7 +133,8 @@ impl Seat {
             command.args(["-p", property]);
         }
         command.args(["-E", "XDG_SESSION_TYPE=wayland", "-E", "LIBSEAT_BACKEND=logind", "-E", "RUST_BACKTRACE=1"]);
-        command.arg("-E").arg(format!("DWERG_GPU={}", card.path())).arg("-E").arg(format!("DWERG_MODES={modes}"));
+        let cards: Vec<_> = cards.iter().map(|card| card.path()).collect();
+        command.arg("-E").arg(format!("DWERG_GPU={}", cards.join(","))).arg("-E").arg(format!("DWERG_MODES={modes}"));
         for variable in environment {
             command.args(["-E", variable]);
         }
@@ -143,7 +149,10 @@ impl Seat {
         });
         std::mem::forget(failed);
         stream.set_read_timeout(Some(PATIENCE)).unwrap();
-        Self { dir, control: RefCell::new(BufReader::new(stream)), sockets: RefCell::new(0) }
+        let seat = Self { dir, control: RefCell::new(BufReader::new(stream)), sockets: RefCell::new(0) };
+        // What is drawn on a display here is its bar.
+        seat.act(&control::Command::Settings { toml: "bar.displays = \"all\"".into() });
+        seat
     }
 
     /// The compositor's process, while it runs.
