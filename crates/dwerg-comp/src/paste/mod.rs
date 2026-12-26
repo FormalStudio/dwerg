@@ -2,7 +2,7 @@
 //! the shortcut that pastes. What the user copied stays theirs: its owner hears nothing of this, nor does a clipboard
 //! history. The app is offered it again before it hears of anything else.
 
-use std::{io::IoSlice, os::fd::OwnedFd, sync::Arc};
+use std::{io::IoSlice, os::fd::OwnedFd};
 
 use dwerg_protocol::server::dwerg_input_method_v1::Way;
 use rustix::io::{Errno, ReadWriteFlags, pwritev2};
@@ -10,10 +10,13 @@ use smithay::{
     input::keyboard::{Keysym, SerializedMods},
     reexports::wayland_server::Resource,
     utils::SERIAL_COUNTER,
-    wayland::selection::data_device::{end_data_device_paste, offer_data_device_paste, set_data_device_selection},
+    wayland::selection::{
+        SelectionTarget,
+        data_device::{end_data_device_paste, offer_data_device_paste, set_data_device_selection},
+    },
 };
 
-use crate::{State, input::hotkeys::is_shells};
+use crate::{State, input::hotkeys::is_shells, protocols::selection::Copied};
 
 /// What the text is called, by the names that Wayland and X11 apps look for.
 const TYPES: [&str; 5] = ["text/plain;charset=utf-8", "UTF8_STRING", "text/plain", "TEXT", "STRING"];
@@ -90,7 +93,7 @@ impl State {
             return self.type_into_x11(&focus, text);
         }
         self.reads_by_seat();
-        if !offer_data_device_paste(&self.display, self.seats.seat(), types(), Arc::from(text)) {
+        if !offer_data_device_paste(&self.display, self.seats.seat(), types(), Copied::Text(text.into())) {
             let letters: Vec<_> = text.chars().map(Keysym::from_char).collect();
             let time = self.input_time();
             keyboard.inject_text_keysyms(self, &letters, time);
@@ -112,7 +115,8 @@ impl State {
 
     /// Puts text on the clipboard, for a user who has no app open to put it into.
     pub(crate) fn copy_text(&mut self, text: &str) -> Way {
-        set_data_device_selection(&self.display, self.seats.seat(), types(), Arc::from(text));
+        set_data_device_selection(&self.display, self.seats.seat(), types(), Copied::Text(text.into()));
+        self.has_copied(SelectionTarget::Clipboard, Some(types()));
         Way::Copied
     }
 

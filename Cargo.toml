@@ -30,7 +30,7 @@ dwerg-portal = { path = "crates/dwerg-portal" }
 dwerg-test = { path = "crates/dwerg-test" }
 
 # The one Smithay pin. Features are added here, not in a crate, so that every crate builds the same Smithay.
-smithay = { git = "https://github.com/FormalSnake/smithay.git", rev = "64982ea547f8d06a1e2e24700d946b31ca76d419", default-features = false, features = ["wayland_frontend", "renderer_gl", "use_system_lib", "desktop", "backend_drm", "backend_gbm", "backend_libinput", "backend_session_libseat", "backend_udev", "xwayland"] }
+smithay = { git = "https://github.com/FormalSnake/smithay.git", rev = "e72c5143342f8c592bcaa1af944aa517ee3da5c5", default-features = false, features = ["wayland_frontend", "renderer_gl", "use_system_lib", "desktop", "backend_drm", "backend_gbm", "backend_libinput", "backend_session_libseat", "backend_udev", "xwayland"] }
 
 # The one NativeDesktop pin, which the patches of GPUI at the end of this file have to be at as well.
 nd = { git = "https://github.com/FormalStudio/NativeDesktop", rev = "c2d64d6ad33892773b24d75ba229e6886477829a", default-features = false }
@@ -84,6 +84,7 @@ pure-rust-locales = "0.8.2"
 re_mp4 = "0.6"
 rustix = { version = "1", features = ["event", "fs", "mm", "net", "param", "process", "stdio", "thread", "time"] }
 resvg = { version = "0.46", default-features = false }
+roxmltree = "0.21"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha1_smol = "1"
@@ -166,7 +167,7 @@ dwerg-services = [
 ]
 dwerg-settings = ["libc", "rustix", "serde", "shlex", "tempfile", "thiserror", "toml", "tracing"]
 dwerg-settings-app = [
-  "async-channel", "async-io", "dwerg-settings", "fontdb", "image", "nd", "serde", "toml", "tracing",
+  "async-channel", "async-io", "dwerg-settings", "fontdb", "image", "nd", "roxmltree", "serde", "toml", "tracing",
   "tracing-subscriber", "wayland-client", "wayland-protocols-wlr", "xcursor", "xkbcommon", "zbus",
 ]
 dwerg-theme = ["nd-theme", "material-colors", "serde", "serde_json", "thiserror", "toml"]

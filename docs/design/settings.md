@@ -506,6 +506,9 @@ The scales on offer leave at least 800 × 480 on the display, or the window that
 drawing of a fingerprint fills from the middle outwards with each touch the reader takes, and fprintd's results are said in words. fprintd asks for the password or for an administrator itself, through the dialog of the desktop. Apple's reader has room for
 three fingers of all accounts together, and an administrator has to allow an account its second one. The page says either only when it stops somebody. The reader is let go of when the step is left.
 
+**Layouts** and **Options** of the keyboard have a page each, with the names of XKB's own list, `rules/evdev.xml`. Layouts in use are in their order, and a menu on each moves it or takes it away; a search over all others adds one, up to the four that XKB takes. Where
+the user has set none, those of the system are shown, and the first change begins with them. Options are switches in XKB's groups. In a group of which only one can be on, it takes the place of the one before. An option that the list does not have stays, and can be turned off.
+
 **Shortcuts** has every binding in one list, in groups, with a search field that finds an action by its name or by its keys. A row opens the page of the action, where shortcuts are removed one by one and a new one is typed, as in
 "Super+Shift+Page Down". The key can have XKB's name or the one that is shown. One that would keep a key from typing is refused: it needs Super, Ctrl or Alt. If somebody else has the shortcut, the page says who before "Add" takes it from there. Of two
 that the file gives to both, the one that lost says so under its row. A program with a shortcut has a page with its name, command and shortcut, and is written once "Add" or "Save" is pressed.
