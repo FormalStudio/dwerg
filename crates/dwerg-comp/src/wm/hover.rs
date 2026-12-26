@@ -93,7 +93,8 @@ impl State {
         }
     }
 
-    fn forget_press(&mut self) -> Option<WindowId> {
+    /// The window that was pressed stays where it is.
+    pub(crate) fn forget_press(&mut self) -> Option<WindowId> {
         let (window, timer) = self.wm.pressed.take()?;
         self.cancel(timer);
         Some(window)
