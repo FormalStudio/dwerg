@@ -148,7 +148,7 @@ fn a_long_list_scrolls_and_fades() {
 fn it_goes_on_by_itself_when_nobody_would_lose_anything() {
     for (how, is) in [("restart", "end Restart"), ("log-out", "end LogOut")] {
         let desk = Desk::open(Scene { machine: &["ends=2"], ..Scene::default() }, laptop());
-        ask(&desk, how);
+        desk.stage.desk.control(&Command::Toggle { name: how.into() });
         assert_eq!(ended(&desk), [is], "once");
     }
 }
@@ -227,7 +227,9 @@ fn its_time_only_runs_while_it_can_be_seen() {
     std::fs::write(folder.path().join("mode"), "works").unwrap();
     let lock = [program("dwerg-lock"), folder.path().into()].map(|path| path.display().to_string());
     desk.stage.desk.control(&Command::LockProgram(lock.into()));
-    ask(&desk, "power-off");
+    // Not as long as it takes on a slow machine until everything rests.
+    desk.stage.desk.control(&Command::Toggle { name: "power-off".into() });
+    desk.stage.desk.until("the dialog opens", is_open);
     desk.stage.desk.control(&Command::Lock(true));
     desk.stage.desk.until("it is locked", |report| report.locked.0);
     sleep(ms(4000));

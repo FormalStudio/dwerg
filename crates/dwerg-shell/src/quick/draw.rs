@@ -60,10 +60,25 @@ const MARK: f32 = 7.;
 /// The least of a menu that is worth a look: its title and two rows.
 pub(super) const LEAST: f32 = HEADER.0 + HEADER.1 * 2. + 74.;
 
-/// How high a menu with these lines is.
-pub(super) fn card_height(lines: &[Line], style: &Style) -> Pixels {
-    let lines: Pixels = lines.iter().map(|line| style.em(line.high())).sum();
-    style.em(HEADER.0) + style.em(HEADER.1) * 2. + lines
+/// How high a menu with these lines is where there is so much room. One that goes on ends in the middle of a line, or it
+/// would look like all of it.
+pub(super) fn card_height(lines: &[Line], room: Pixels, style: &Style) -> Pixels {
+    let around = style.em(HEADER.0) + style.em(HEADER.1) * 2.;
+    let all: Pixels = lines.iter().map(|line| style.em(line.high())).sum();
+    if around + all <= room {
+        return around + all;
+    }
+    let mut top = around;
+    let mut ends = around;
+    for line in lines {
+        let middle = top + style.em(line.high() / 2.);
+        if middle > room {
+            break;
+        }
+        ends = middle;
+        top += style.em(line.high());
+    }
+    ends
 }
 
 /// What the parts are drawn with.

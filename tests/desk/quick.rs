@@ -14,7 +14,6 @@ pub const LIGHT: &str = "appearance.style = \"light\"";
 const NOW: &str = "STAGE_NOW=2026-12-24T10:10:00Z";
 const SPACE: u32 = 57;
 const BACKSPACE: u32 = 14;
-const END: u32 = 107;
 /// The keys of `asdfghjk`.
 const WORD: [u32; 8] = [30, 31, 32, 33, 34, 35, 36, 37];
 
@@ -335,15 +334,19 @@ fn a_menu_is_no_higher_than_the_display_and_fades_where_it_goes_on() {
         assert!(top + high <= 720, "it goes on under the display");
     };
     ends(&desk.stage);
-    // To all of them, which is the last row, and further down there.
-    for key in [TAB, UP] {
-        desk.stage.key(key);
-    }
     let mut pictures = vec![desk.part(1, 690)];
-    desk.stage.key(END);
-    desk.stage.settle();
-    ends(&desk.stage);
-    pictures.push(desk.part(1, 690));
+    // Past the eight that it shows to the row for all of them, and from there to the last one.
+    for downs in [9, 14] {
+        for _ in 0..downs {
+            desk.stage.key(DOWN);
+        }
+        desk.stage.settle();
+        ends(&desk.stage);
+        pictures.push(desk.part(1, 690));
+        if downs == 9 {
+            desk.stage.key(ENTER);
+        }
+    }
     golden!("2F", "quick-high", Image::row(&pictures));
 }
 
@@ -372,7 +375,8 @@ fn the_sliders_follow_the_pointer_the_wheel_and_the_keys() {
     let white = |y: f64| {
         let picture = desk.stage.desk.capture(1);
         let fill = picture.at(left as u32 + 61, (top + y) as u32);
-        let there = (59..377).take_while(|x| picture.at((left + f64::from(*x)) as u32, (top + y) as u32) == fill);
+        // The end of the line is round.
+        let there = (61..377).take_while(|x| picture.at((left + f64::from(*x)) as u32, (top + y) as u32) == fill);
         there.count()
     };
     let before = white(83.);

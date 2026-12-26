@@ -265,6 +265,8 @@ impl Quick {
                     cx.notify();
                 });
                 self.shown.light.update(cx, |light, cx| light.look(cx));
+                // The menu of the power button has all of its rows when it opens, of which the keyboard gets the first.
+                self.ask(Ask::Able, cx);
                 self.look(cx);
                 self.focus_on(self.all.clone(), cx);
                 cx.notify();
@@ -421,13 +423,14 @@ impl Quick {
             Key::Mute(level) => self.change(level, Wish::Mute, cx),
             Key::Tile(what) => self.turn(what, cx),
             Key::Row(number) => {
-                let lines = self.menu.map(|menu| self.lines(menu)).unwrap_or_default();
-                let row = lines.into_iter().find_map(|line| match line {
-                    Line::Row(row) if row.does.number() == number => Some(row),
-                    _ => None,
-                });
-                if let Some(row) = row {
-                    self.choose(row, cx);
+                let rows = self.rows();
+                let Some(at) = rows.iter().position(|row| row.does.number() == number) else { return };
+                let is_more = rows[at].does == Does::More;
+                self.choose(rows[at].clone(), cx);
+                // It gives its place to the first of those that it shows.
+                if let Some(row) = self.rows().get(at).filter(|_| is_more && by_key) {
+                    window.focus(&self.hands.focus(Key::Row(row.does.number()), cx), cx);
+                    self.reveal(window, cx);
                 }
             }
             Key::Level(_) | Key::Password => {}
@@ -726,6 +729,13 @@ impl Quick {
         }
     }
 
+    /// The rows of the menu that is open.
+    fn rows(&self) -> Vec<Row> {
+        let lines = self.menu.map(|menu| self.lines(menu)).unwrap_or_default();
+        let row = |line| if let Line::Row(row) = line { Some(row) } else { None };
+        lines.into_iter().filter_map(row).collect()
+    }
+
     /// What is in a menu now.
     fn lines(&self, menu: Menu) -> Vec<Line> {
         let facts = &self.facts;
@@ -832,7 +842,7 @@ impl Render for Quick {
                 continue;
             }
             let lines = self.lines(menu);
-            let wanted = draw::card_height(&lines, &style).min(room);
+            let wanted = draw::card_height(&lines, room, &style);
             let high = self.whole.sample(Whole::High(menu), wanted, time);
             cards.insert(menu, Unfolded { wanted, high, share: share.as_f32() / 100., lines });
         }
