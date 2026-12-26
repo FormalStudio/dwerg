@@ -193,7 +193,7 @@ fn an_app_that_is_busy_only_since_then_is_another_question() {
 }
 
 #[test]
-fn enter_and_escape_and_the_same_key_take_it_back() {
+fn enter_and_escape_and_asking_once_more_take_it_back() {
     const CTRL: u32 = 29;
     const DELETE: u32 = 111;
     let desk = Desk::open(Scene { machine: &[STILL], ..Scene::default() }, laptop());
@@ -205,7 +205,9 @@ fn enter_and_escape_and_the_same_key_take_it_back() {
             desk.stage.desk.control(&Command::Key { code, pressed });
         }
     };
-    let ways: [&dyn Fn(); 3] = [&|| desk.stage.key(ENTER), &|| desk.stage.key(ESCAPE), &keys];
+    // While a dialog is open the compositor keeps such a key from it, so this comes from a program.
+    let asks = || drop(desk.stage.desk.control(&Command::Toggle { name: "log-out".into() }));
+    let ways: [&dyn Fn(); 3] = [&|| desk.stage.key(ENTER), &|| desk.stage.key(ESCAPE), &asks];
     for takes_back in ways {
         keys();
         desk.stage.desk.until("the dialog opens", is_open);

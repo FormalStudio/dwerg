@@ -129,7 +129,7 @@ impl Tile {
                 tile(icon, words::POWER_MODE, Some(line), profiles.active != Profile::Balanced, has_menu)
             }
             What::Dark => {
-                let icon = Glyph::symbolic(Icon::Moon, "preferences-desktop-appearance-symbolic");
+                let icon = Glyph::symbolic(Icon::Moon, "weather-clear-night-symbolic");
                 tile(icon, words::DARK_STYLE, None, is_dark, false)
             }
             What::Quiet => {
@@ -143,18 +143,15 @@ impl Tile {
             }
             What::Airplane => {
                 let radios = Some(&known.radios).filter(|radios| radios.any())?;
-                let icon = match radios.are_off() {
-                    true => "airplane-mode-symbolic",
-                    false => "airplane-mode-disabled-symbolic",
-                };
-                tile(Glyph::symbolic(Icon::Send, icon), words::AIRPLANE_MODE, None, radios.are_off(), false)
+                let icon = Glyph::symbolic(Icon::Send, "airplane-mode-symbolic");
+                tile(icon, words::AIRPLANE_MODE, None, radios.are_off(), false)
             }
         }
     }
 }
 
 /// The user keeps the machine awake.
-const AWAKE: Glyph = Glyph::symbolic(Icon::Eye, "preferences-desktop-screensaver-symbolic");
+const AWAKE: Glyph = Glyph::symbolic(Icon::Eye, "view-reveal-symbolic");
 
 /// The first wired device with something plugged into it.
 pub(crate) fn wired(network: &Snapshot) -> Option<&dwerg_services::machine::network::Device> {
