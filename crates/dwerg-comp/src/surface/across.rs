@@ -1,5 +1,5 @@
-//! A client's buffer that the GPU of one of its displays cannot read. Its picture goes there through ordinary memory. The first
-//! one does on the main thread. After that the thread for large pictures takes over what is different, and the commit is held
+//! A client's buffer that another GPU has made than the one of its display. Its first picture goes there through ordinary
+//! memory, on the main thread. After that the thread for large pictures takes over what is different, and the commit is held
 //! back meanwhile, as that of a large picture is.
 
 use std::{
@@ -20,7 +20,6 @@ use smithay::{
         DisplayHandle, Resource as _,
         protocol::{wl_buffer::WlBuffer, wl_surface::WlSurface},
     },
-    utils::Rectangle,
     wayland::{
         compositor::{Cacheable, SurfaceAttributes, SurfaceData, with_states},
         dmabuf::get_dmabuf,
@@ -30,6 +29,7 @@ use smithay::{
 use super::{
     root_of,
     upload::{Cell, Order, Piece, Textures, Worker, damage, finish},
+    ways::{Faults, Take, Ways as Tries},
 };
 use crate::State;
 
@@ -47,7 +47,7 @@ impl Cacheable for Copied {
     }
 }
 
-/// A GPU that could not read a buffer of a surface.
+/// A GPU that has to have the buffers of a surface copied.
 struct Way {
     to: DeviceId,
     /// Of that buffer. Another one is tried.
@@ -64,6 +64,7 @@ pub(super) struct Copying {
     from: DeviceId,
     dmabuf: Dmabuf,
     to: Vec<Copy>,
+    faults: Faults,
 }
 
 struct Copy {
@@ -112,7 +113,7 @@ pub(super) fn leave(surface: &WlSurface, device: DeviceId) {
     });
 }
 
-/// This GPU cannot read what the surface shows now.
+/// This GPU got a copy of what the surface shows now.
 pub(super) fn note(surface: &WlSurface, to: DeviceId, buffer: &WlBuffer) {
     let Ok(format) = get_dmabuf(buffer).map(|dmabuf| dmabuf.format()) else { return };
     with_states(surface, |states| {
@@ -126,7 +127,7 @@ pub(super) fn note(surface: &WlSurface, to: DeviceId, buffer: &WlBuffer) {
 }
 
 impl State {
-    /// Has the next commit of a surface wait until the thread has taken its buffer to the GPUs that cannot read it. Says whether
+    /// Has the next commit of a surface wait until the thread has taken its buffer to the GPUs that need a copy. Says whether
     /// there are any. [`State::buffer_readable`] begins with it.
     pub(crate) fn copy_later(&mut self, number: u64, surface: &WlSurface, buffer: &WlBuffer) -> bool {
         let copying = self.copying(number, surface, buffer);
@@ -153,9 +154,9 @@ impl State {
             with_ways(states, |ways| ways.iter().filter(is_one).map(|way| way.to).collect::<Vec<_>>())
         });
         let cannot = cannot.filter(|cannot| !cannot.is_empty())?;
-        let home = self.home_gpu(&root);
+        let first = self.maker(buffer).into_iter().chain(self.home_gpu(&root));
         let can = |device: &DeviceId| !cannot.contains(device) && !self.surfaces.uploads.is_hung(*device);
-        let from = home.into_iter().chain(self.backend.devices()).find(can)?;
+        let from = first.chain(self.backend.devices()).find(can)?;
         if !cannot.iter().chain([&from]).all(|device| self.lend_context(*device)) {
             return None;
         }
@@ -178,7 +179,7 @@ impl State {
             states.cached_state.get::<Copied>().pending().0 = cells;
             Some(to)
         })?;
-        Some(Copying { number, from, dmabuf, to })
+        Some(Copying { number, from, dmabuf, to, faults: self.surfaces.faults })
     }
 
     /// The buffer of a commit that is held back can be read, and the commit counts once it is where it is to be seen.
@@ -200,7 +201,7 @@ impl State {
         self.surfaces.uploads.later.remove(&number);
     }
 
-    /// The texture of what a surface shows on a GPU that cannot read it, when the thread made it.
+    /// The texture of what a surface shows on a GPU that needs a copy, when the thread made it.
     pub(super) fn taken_over(&self, surface: &WlSurface, device: DeviceId) -> Option<GlesTexture> {
         with_states(surface, |states| {
             if !states.cached_state.has::<Copied>() {
@@ -219,39 +220,35 @@ impl Copying {
     }
 
     /// On the thread. What fails stays empty, and the main thread does it again.
-    pub(super) fn run(self, renderers: &mut BTreeMap<DeviceId, GlesRenderer>, worker: &Worker) {
-        for copy in self.to {
-            match take_over(renderers, worker, self.from, &self.dmabuf, copy.to, copy.texture, &copy.pieces) {
-                Ok(Some(texture)) => drop(copy.cell.set(texture)),
+    pub(super) fn run(self, renderers: &mut BTreeMap<DeviceId, GlesRenderer>, worker: &Worker, ways: &mut Tries) {
+        let Self { from, dmabuf, faults, to: copies, .. } = self;
+        for Copy { to, texture, pieces, cell } in copies {
+            let take = Take { from, to, dmabuf: &dmabuf, texture, pieces: &pieces, faults };
+            match ways.take(renderers, worker, &take) {
+                Ok(Some(texture)) => drop(cell.set(texture)),
                 Ok(None) => {}
                 Err(error) => {
-                    tracing::warn!(%error, from = ?self.from, to = ?copy.to, "a picture is taken over on the main thread");
+                    tracing::warn!(%error, ?from, ?to, "a picture is taken over on the main thread");
                 }
             }
         }
     }
 }
 
-/// Gives a texture on one GPU what a buffer has on another one in these pieces, or makes a new one. None if either is closed.
-fn take_over(
+/// The same through ordinary memory.
+pub(super) fn read_back(
     renderers: &mut BTreeMap<DeviceId, GlesRenderer>,
     worker: &Worker,
-    from: DeviceId,
-    dmabuf: &Dmabuf,
-    to: DeviceId,
-    texture: Option<GlesTexture>,
-    pieces: &[Piece],
+    take: &Take<'_>,
 ) -> Result<Option<GlesTexture>, GlesError> {
-    let size = dmabuf.size();
-    let whole = [Rectangle::from_size(size)];
-    let pieces = if texture.is_some() { pieces } else { &whole };
+    let (dmabuf, size, pieces) = (take.dmabuf, take.dmabuf.size(), take.different());
     // As large as the picture, for that is how it is read from. Memory that nothing is written into costs nothing.
     let row = size.w as usize * 4;
     let mut pixels = vec![0; row * size.h as usize];
-    let Some(gles) = renderers.get_mut(&from) else { return Ok(None) };
-    worker.reach(from, false);
+    let Some(gles) = renderers.get_mut(&take.from) else { return Ok(None) };
+    worker.reach(take.from, false);
     let source = gles.import_dmabuf(dmabuf, None)?;
-    for piece in pieces {
+    for piece in &pieces {
         let mapping = gles.copy_texture(&source, *piece, Fourcc::Abgr8888)?;
         let read = gles.map_texture(&mapping)?;
         let (width, left) = (piece.size.w as usize * 4, piece.loc.x as usize * 4);
@@ -260,12 +257,12 @@ fn take_over(
             pixels[at..at + width].copy_from_slice(line);
         }
     }
-    let Some(gles) = renderers.get_mut(&to) else { return Ok(None) };
-    worker.reach(to, false);
-    let texture = match texture {
+    let Some(gles) = renderers.get_mut(&take.to) else { return Ok(None) };
+    worker.reach(take.to, false);
+    let texture = match &take.texture {
         Some(texture) => {
-            pieces.iter().try_for_each(|piece| gles.update_memory(&texture, &pixels, *piece))?;
-            texture
+            pieces.iter().try_for_each(|piece| gles.update_memory(texture, &pixels, *piece))?;
+            texture.clone()
         }
         // What a client leaves in the fourth byte of such a buffer is not to be seen through.
         None => {
