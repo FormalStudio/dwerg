@@ -103,3 +103,24 @@ fn a_window_that_opens_beside_a_game_in_use_opens_behind_it() {
     assert!(playing.last(&playing.pointer, "Button").is_some() && place(&desk, 1) == SCREEN);
     drop(window);
 }
+
+#[test]
+fn the_shell_hears_which_windows_are_games_and_when_the_user_says_otherwise() {
+    let desk = Desk::start(&["1280x800"]);
+    let (mut shell, model) = super::rules::model(&desk);
+    let mut app = app(&desk);
+    let _game = game(&desk, &mut app, (640, 480));
+    let _other = window_at(&desk, &mut app, "org.example.Notes", (700., 100.), (200, 200), GREEN);
+    let mut is_game = |number: u32| {
+        shell.sync();
+        let told = shell.told(&model);
+        let of = format!("Window {{ window: {number},");
+        let last = told.iter().rfind(|told| told.starts_with(&of)).unwrap();
+        last.contains("Game")
+    };
+    assert_eq!([1, 2].map(&mut is_game), [true, false]);
+    let toml = "apps.steam_app_620.game = false\napps.\"org.example.Notes\".game = true";
+    desk.control(&Command::Settings { toml: toml.into() });
+    desk.advance(std::time::Duration::from_millis(200));
+    assert_eq!([1, 2].map(&mut is_game), [false, true]);
+}

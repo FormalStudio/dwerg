@@ -10,6 +10,12 @@ use crate::style::{Style, Type};
 
 /// How much of the ink is behind a button whose surface is open.
 pub const OPEN: f32 = 0.28;
+/// The room at each side of the time, and what more there is of it with a dot.
+const ROOM: f32 = 22.;
+const MORE: f32 = 18.;
+/// The dot, and how far it is from the end of the time.
+const DOT: f32 = 8.;
+const DOT_AT: f32 = 19.;
 /// What is left free around a button's pill, which the button still takes a click on.
 pub const MARGIN: Pixels = px(3.);
 /// The icon of an app, and what is free beside it.
@@ -72,9 +78,33 @@ impl Style {
         element.flex().flex_none().items_center().h(self.bar_height()).px(MARGIN).cursor_default().child(pill)
     }
 
-    /// The time in a button of the bar. The room at its sides is GNOME's for a dot that says that there is news.
-    pub fn bar_clock(&self, text: impl IntoElement) -> Div {
-        self.bar_text(text).px(self.em(22.))
+    /// The time in the middle of the bar, with a dot of the colour `news` after it when there is some. The other side has
+    /// as much room then, so that the time stays where it is.
+    pub fn bar_clock(&self, text: impl IntoElement, news: Option<Hsla>) -> Div {
+        let room = self.em(if news.is_some() { ROOM + MORE } else { ROOM });
+        self.with_news(self.bar_text(text).px(room), news)
+    }
+
+    /// The time in another place, with this much room at its sides. Only its end moves for the dot.
+    pub fn bar_time(&self, text: impl IntoElement, room: Pixels, news: Option<Hsla>) -> Div {
+        let time = self.bar_text(text).px(room);
+        let time = if news.is_none() {
+            time
+        } else if self.is_rtl() {
+            time.pl(self.em(ROOM + MORE))
+        } else {
+            time.pr(self.em(ROOM + MORE))
+        };
+        self.with_news(time, news)
+    }
+
+    fn with_news(&self, time: Div, news: Option<Hsla>) -> Div {
+        let side = self.em(DOT);
+        time.relative().children(news.map(|ink| {
+            let dot = div().absolute().top_1_2().mt(side / -2.).size(side).rounded_full().bg(ink);
+            let beside = self.em(ROOM + MORE - DOT_AT - DOT);
+            if self.is_rtl() { dot.left(beside) } else { dot.right(beside) }
+        }))
     }
 
     /// Text in a button of the bar, its digits all as wide.

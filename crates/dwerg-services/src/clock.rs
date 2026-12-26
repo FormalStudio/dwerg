@@ -3,7 +3,8 @@
 use std::io;
 
 use async_io::Async;
-use chrono::{DateTime, Local, Locale, NaiveDate, TimeZone};
+use chrono::{DateTime, Local, TimeZone};
+pub use chrono::{Locale, NaiveDate};
 use rustix::{
     fd::OwnedFd,
     io::Errno,
@@ -78,9 +79,14 @@ impl ClockFormat {
     where
         Z::Offset: std::fmt::Display,
     {
-        let day = if day_and_month(self.locale).starts_with("%b") { "%A, %B %-d" } else { "%A %-d %B" };
+        let day = if has_month_first(self.locale) { "%A, %B %-d" } else { "%A %-d %B" };
         at.format_localized(day, self.locale).to_string()
     }
+}
+
+/// Whether a date has the month before the day in a locale.
+pub(crate) fn has_month_first(locale: Locale) -> bool {
+    day_and_month(locale).starts_with("%b")
 }
 
 /// The day and the month in the locale's order, which its short date shows.
@@ -108,8 +114,11 @@ pub fn locale(variable: impl Fn(&str) -> Option<String>) -> Locale {
     exact.or_else(|| Locale::try_from(name).ok()).unwrap_or(Locale::en_US)
 }
 
+/// A time where the user is.
+pub type Moment = DateTime<Local>;
+
 /// The time where the user is.
-pub fn now() -> DateTime<Local> {
+pub fn now() -> Moment {
     Local::now()
 }
 

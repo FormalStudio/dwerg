@@ -751,6 +751,7 @@
              summary="its app has not answered for 5 s after the user did something with the window. Cannot be set either"/>
       <entry name="attached" value="128"
              summary="a dialog that is one with its parent: they move together and are one preview. Cannot be set either"/>
+      <entry name="game" value="256" summary="taken for a game. Cannot be set either"/>
     </enum>
 
     <enum name="window_action" bitfield="true">
@@ -949,6 +950,14 @@
         Sent with the model, and when it begins, changes or ends.
       </description>
       <arg name="seconds" type="uint" summary="that are left, 0 for not at all, 4294967295 for no end"/>
+    </event>
+
+    <event name="locked">
+      <description summary="whether the session is locked">
+        Sent with the model, and when it changes, without a done. Until it ends nobody sees what the shell shows, and
+        what somebody types is for the lock. The rest of the model stays as it is meanwhile, the focus too.
+      </description>
+      <arg name="on" type="uint" summary="0 or 1"/>
     </event>
 
     <request name="answer">

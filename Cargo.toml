@@ -39,11 +39,13 @@ nd-icons = { git = "https://github.com/FormalStudio/NativeDesktop", rev = "61a32
 nd-theme = { git = "https://github.com/FormalStudio/NativeDesktop", rev = "61a3275b61e530900d0da2195d40aad2261ef8e2" }
 
 # The one FormalShell pin, for its service crates.
-fs-audio = { git = "https://github.com/FormalStudio/FormalShell", rev = "c5b61c21216126bcc2cdd6f9b165d6240f69f57e", features = ["pipewire"] }
-fs-kopuz = { git = "https://github.com/FormalStudio/FormalShell", rev = "c5b61c21216126bcc2cdd6f9b165d6240f69f57e" }
-fs-tray = { git = "https://github.com/FormalStudio/FormalShell", rev = "c5b61c21216126bcc2cdd6f9b165d6240f69f57e" }
+fs-audio = { git = "https://github.com/FormalStudio/FormalShell", rev = "22bb58b540d15aac8015f778110807082df95a74", features = ["pipewire"] }
+fs-kopuz = { git = "https://github.com/FormalStudio/FormalShell", rev = "22bb58b540d15aac8015f778110807082df95a74" }
+fs-notifd = { git = "https://github.com/FormalStudio/FormalShell", rev = "22bb58b540d15aac8015f778110807082df95a74" }
+fs-tray = { git = "https://github.com/FormalStudio/FormalShell", rev = "22bb58b540d15aac8015f778110807082df95a74" }
 
 anyhow = "1"
+async-channel = "2"
 async-io = "2"
 bitflags = "2"
 blocking = "1"
@@ -143,8 +145,8 @@ dwerg-shell = [
   "pam-sys2", "resvg", "rustix", "tracing", "tracing-subscriber", "uuid", "wayland-client", "wayland-protocols", "zeroize",
 ]
 dwerg-services = [
-  "async-io", "blocking", "chrono", "futures-lite", "image", "openh264", "pipewire", "re_mp4", "rustix", "zbus", "tracing",
-  "thiserror", "serde", "serde_json", "sha1_smol", "ureq", "url",
+  "async-channel", "async-io", "blocking", "chrono", "futures-lite", "image", "openh264", "pipewire", "re_mp4", "rustix",
+  "zbus", "tracing", "thiserror", "serde", "serde_json", "sha1_smol", "ureq", "url",
   "fs-audio", "fs-bluez", "fs-dbus", "fs-kopuz", "fs-media", "fs-menu", "fs-mpris", "fs-network", "fs-notifd",
   "fs-system", "fs-tray", "fs-upower",
 ]

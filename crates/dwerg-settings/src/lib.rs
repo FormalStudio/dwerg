@@ -62,11 +62,15 @@ pub use record::{
 };
 pub use search::search;
 pub use sections::{
-    Accent, Antialiasing, App, Appearance, Bar, BarDisplays, BarTray, Click, Clock, Dock, Fit, Follow, Fonts, Hinting,
-    Hours, Motion, NowPlaying, Overview, PICTURES, Picture, Privacy, Scheme, ScreenEdges, Tiling, TilingLayout,
+    Accent, Antialiasing, App, AppNotices, Appearance, Bar, BarDisplays, BarTray, Click, Clock, Dock, Fit, Follow,
+    Fonts, Hinting, Hours, Motion, NowPlaying, Overview, PICTURES, Picture, Privacy, Scheme, ScreenEdges, Tiling,
+    TilingLayout,
 };
 pub use startups::{Startup, Startups};
-pub use system::{Dynamic, Lid, Lock, Night, NightLight, Power, PowerButton, Sound, Times, Workspaces};
+pub use system::{
+    Dynamic, Lid, Lock, Night, NightLight, Notifications, Position, Power, PowerButton, Sound, Times, UntilClosed,
+    Workspaces,
+};
 pub use watch::Watch;
 pub use windows::{
     Appears, Button, ButtonSet, Focus, FocusNew, Gnome, Modifier, Raise, Reach, Rule, RuleState, Side, Switcher,
@@ -147,6 +151,8 @@ record::table! {
         pub lock: Lock,
         /// Sound.
         pub sound: Sound,
+        /// Notifications.
+        pub notifications: Notifications,
         /// The overview.
         pub overview: Overview,
         /// The key bindings.

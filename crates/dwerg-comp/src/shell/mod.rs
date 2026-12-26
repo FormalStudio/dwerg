@@ -488,7 +488,7 @@ impl State {
         let size = frame.as_ref().map_or(size, |frame| frame.first().size());
         let spot = match s.role {
             Role::BarItem => self.anchor(i).map(Spot::Under),
-            Role::Popup | Role::Switcher => s.spot.or_else(|| self.spot(i)),
+            Role::Popup | Role::Banner | Role::Switcher => s.spot.or_else(|| self.spot(i)),
             _ => None,
         };
         // Without a bar there can still be a notch.

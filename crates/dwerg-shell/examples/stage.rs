@@ -2,13 +2,19 @@
 //! icon>...`. Without a text the clock goes. `speakers=40`, `headphones=40` and `microphone=40` are devices of that
 //! volume, with a minus muted, `light=<folder>` is where the light of the built-in display is, and with `osd=60` what a
 //! key has done is shown for so many seconds. `players=goes` follows the players of the session, and with `players=still`
-//! the time of what they play stands still too, and the bars of the sound with it, at `bars=0,0.5,1,1,0.5,0`. `cider=10767` is where Cider listens. With
-//! `tray=goes` the bar has the icons of the apps on the session's bus. With
-//! `focus-bar` among the icons the bar has the keyboard, and with `focus-dash` the dash once the overview is open. It has
-//! been up for a day, as a shell of a test is not and that of a user is. With `STAGE_POLKIT_HELPER` and
-//! `STAGE_SYSTEM_BUS` polkit asks through it.
+//! the time of what they play stands still too, and the bars of the sound with it, at `bars=0,0.5,1,1,0.5,0`.
+//! `cider=10767` is where Cider listens. With `tray=goes` the bar has the icons of the apps on the session's bus. With `focus-bar` among the icons the bar has the keyboard, and with `focus-dash`
+//! the dash once the overview is open. It has been up for a day, as a shell of a test is not and that of a user is. With
+//! `STAGE_POLKIT_HELPER` and `STAGE_SYSTEM_BUS` polkit asks through it, and with `STAGE_SESSION_BUS` it takes notifications
+//! from there. `STAGE_NOW` is the time for everything but the clock's text, `STAGE_BANNER` how many milliseconds a banner
+//! stays, and `STAGE_AWAY` after how many a game counts as over. All that moves in the shell goes by the seconds in the
+//! file `STAGE_TIME` as soon as that is there.
 
-use std::{cell::RefCell, path::PathBuf, time::Duration};
+use std::{
+    cell::RefCell,
+    path::PathBuf,
+    time::{Duration, Instant},
+};
 
 use dwerg_services::{
     agents::polkit::Places,
@@ -19,6 +25,7 @@ use dwerg_shell::{
     Shell, dialogs,
     light::Light,
     model::{Desktop, Overview},
+    notifications::{Notifications, Times},
     now_playing::NowPlaying,
     osd,
     panel::{Clock, Shown, Status, Tray},
@@ -86,7 +93,14 @@ fn light(folder: PathBuf) -> Light {
 #[allow(clippy::expect_used, reason = "the test shows the message")]
 fn main() {
     tracing_subscriber::fmt().with_max_level(tracing::Level::INFO).with_writer(std::io::stderr).init();
+    // As the shell's own `main` does.
+    dwerg_shell::memory::keep_small().expect("small pages");
     dwerg_ui::style::up_for(Duration::from_secs(86_400));
+    if let Some(file) = std::env::var_os("STAGE_TIME") {
+        let begin = Instant::now();
+        let read = move || std::fs::read_to_string(&file).ok()?.trim().parse().ok();
+        dwerg_ui::style::go_by(move || read().unwrap_or_else(|| 86_400. + begin.elapsed().as_secs_f64()));
+    }
     let mut arguments = std::env::args().skip(1);
     let file = PathBuf::from(arguments.next().expect("a settings file"));
     let text: SharedString = arguments.next().expect("the clock's text").into();
@@ -113,11 +127,22 @@ fn main() {
     }
     gpui_platform::application().run(move |cx: &mut App| {
         let (settings, changes) = dwerg_shell::settings::read(&file, None);
+        let desktop = cx.new(|_| Desktop::default());
+        let variable = |name| std::env::var(name).ok();
+        let time = |name| variable(name).map(|time| Duration::from_millis(time.parse().expect("milliseconds")));
+        let times = Times { stays: time("STAGE_BANNER"), away: time("STAGE_AWAY").unwrap_or(Times::default().away) };
+        let notices = cx.new(|cx| Notifications::new(desktop.clone(), times, cx));
+        if let Some(bus) = variable("STAGE_SESSION_BUS") {
+            Notifications::serve(&notices, Some(bus), cx);
+        }
         let shown = Shown {
-            desktop: cx.new(|_| Desktop::default()),
+            desktop: desktop.clone(),
             clock: match text.is_empty() {
                 true => Clock::start(&settings.clock, cx),
-                false => cx.new(|_| Clock::still(text)),
+                false => cx.new(|_| match variable("STAGE_NOW") {
+                    Some(now) => Clock::still_at(text, now.parse().expect("a time")),
+                    None => Clock::still(text),
+                }),
             },
             status: cx.new(|_| match icons.is_empty() {
                 true => Status::default(),
@@ -127,6 +152,7 @@ fn main() {
             }),
             sound: sound(devices, cx),
             light: cx.new(|_| light(folder)),
+            notices,
             playing: match players {
                 Some(time) => {
                     let playing = NowPlaying::start(channels, covers, cx);
@@ -139,7 +165,6 @@ fn main() {
             },
             tray: cx.new(|cx| Tray::new(has_tray, cx)),
         };
-        let desktop = shown.desktop.clone();
         let shell = Shell::start(settings, Some(file), shown, cx);
         changes.reach(&shell, cx);
         if let Some(helper) = std::env::var_os("STAGE_POLKIT_HELPER") {
