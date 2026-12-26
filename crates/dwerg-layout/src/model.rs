@@ -189,6 +189,29 @@ pub struct Edges {
     pub bottom: bool,
 }
 
+/// What the user can do with a window.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Standing {
+    /// Find it in the dash, the switcher and the overview.
+    Listed,
+    /// Use it where it is, in none of those. An app's tool palette can be one.
+    Unlisted,
+    /// Only see it, like an app's own notification.
+    Drawn,
+}
+
+impl Standing {
+    /// Whether the dash, the switcher and the overview have it.
+    pub fn is_listed(self) -> bool {
+        self == Self::Listed
+    }
+
+    /// Whether it can have the focus.
+    pub fn takes_focus(self) -> bool {
+        self != Self::Drawn
+    }
+}
+
 /// A window.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Window {
@@ -216,8 +239,8 @@ pub struct Window {
     pub min_size: Size,
     /// The largest size it takes, when it has one.
     pub max_size: Option<Size>,
-    /// Whether the dash, the switcher and the overview have it. One in no list is drawn, but never has the focus.
-    pub listed: bool,
+    /// What the user can do with it.
+    pub standing: Standing,
     /// Whether the user or a rule said that it floats where windows are laid out, or that it does not.
     pub floats: Option<bool>,
     /// Whether it floats when nobody said anything. Decided when it opened and when it became a dialog, never by what it
@@ -307,8 +330,8 @@ pub struct NewWindow {
     pub state: WindowState,
     /// Whether it may take the focus.
     pub focus: bool,
-    /// Whether the dash, the switcher and the overview have it. An app's own notification or a tool palette asks for none of them.
-    pub listed: bool,
+    /// What the user can do with it.
+    pub standing: Standing,
     /// Whether a rule says that it floats where windows are laid out, or that it does not. None to go by what it is.
     pub floats: Option<bool>,
     /// Whether it has to be answered before its parent can be used again.

@@ -13,7 +13,7 @@ use common::{
 };
 use dwerg_layout::{
     Arrangement, Change, Column, Command, Desktop, Event, Field, Follow, Free, Layout, NewWindow, Node, Output, Place,
-    Rect, Rules, Side, Size, Spot, Tiling, WindowState,
+    Rect, Rules, Side, Size, Spot, Standing, Tiling, WindowState,
 };
 
 fn view(desktop: &Desktop) -> f64 {
@@ -317,7 +317,7 @@ fn a_dialog_that_nobody_sees_does_not_say_where_the_strip_is() {
 #[test]
 fn a_strip_of_windows_in_no_list_stays_where_it_was_pulled() {
     let mut desktop = laid(&Row, 0);
-    let add = |raw| Command::AddWindow(NewWindow { listed: false, floats: Some(false), ..window(raw) });
+    let add = |raw| Command::AddWindow(NewWindow { standing: Standing::Drawn, floats: Some(false), ..window(raw) });
     (1..=3).for_each(|raw| drop(desktop.apply(add(raw))));
     let first = desktop.strip(first(&desktop)).unwrap().columns[0].windows[0].raw();
     pull(&mut desktop, first, LEFT, -300., 0.);

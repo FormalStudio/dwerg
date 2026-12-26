@@ -98,7 +98,7 @@ impl State {
 
     /// The units that games run in. What starts a game holds the displays for it, and is in the same one.
     fn units_of_games(&self) -> BTreeSet<String> {
-        let windows = self.desktop.layout().windows().filter_map(|window| self.xdg.surface(window.id));
+        let windows = self.desktop.layout().used().filter_map(|window| self.xdg.surface(window.id));
         let unit = |root: &WlSurface| match &root.client()?.get_data::<ClientState>()?.kind {
             Kind::App(program) => program.unit.clone(),
             _ => None,

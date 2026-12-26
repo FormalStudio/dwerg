@@ -144,7 +144,7 @@ impl Desktop {
             let slot = Rect { x: room.x + from_middle * (room.width + GAP), ..room };
             let scale = if i == index { 1. } else { INACTIVE };
             let small = slot.centered(Size::new(slot.width * scale, slot.height * scale));
-            let windows = windows.filter(|(id, _)| self.windows[id].listed);
+            let windows = windows.filter(|(id, _)| self.windows[id].standing.is_listed());
             if grid {
                 placement.workspaces.push((workspace.id, small));
                 placement.windows.extend(windows.map(|(id, rect)| (id, rect.mapped(area, small))));

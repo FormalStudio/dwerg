@@ -12,7 +12,7 @@
 //! * Every window that was added and not removed is on exactly one workspace, and that workspace on one output. While no
 //!   output is connected, windows wait on one that nobody sees and come back with the next.
 //! * Each output shows one of its workspaces, and has them as [`Rules`] say.
-//! * The focus is on a window that can be seen and is in the lists, or on none. A dialog is over its parent.
+//! * The focus is on a window that can be seen and used, or on none. A dialog is over its parent.
 //! * A window has one leaf at most, in the [`Arrangement`] of its workspace. Windows that a [`Layout`] arranges do not
 //!   overlap, and none is smaller than it can be. One without room floats.
 //! * The [`Change`]s name everything that is different, once, and nothing that is not.
@@ -46,7 +46,8 @@ pub use free::Free;
 pub use geometry::{Insets, Point, Rect, Size};
 pub use layout::{Ask, Event, Field, Follow, Layout, Occupant, Place, Step, Tiling};
 pub use model::{
-    Edges, Given, Level, NewWindow, Output, OutputId, Over, Tile, Window, WindowId, WindowState, Workspace, WorkspaceId,
+    Edges, Given, Level, NewWindow, Output, OutputId, Over, Standing, Tile, Window, WindowId, WindowState, Workspace,
+    WorkspaceId,
 };
 pub use overview::{Picker, Placement, Strip, View};
 pub use resolve::{Extent, Resolved, Scroll};

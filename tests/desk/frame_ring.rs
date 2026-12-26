@@ -2,12 +2,20 @@
 
 use std::time::Duration;
 
-use dwerg_comp::{Timings, control::Command};
+use dwerg_comp::{
+    Timings,
+    control::{Command, Level},
+};
 use dwerg_test::{Desk, ScriptedClient, Window};
 
 /// A window that draws again whenever it may, for half a second, beside one that is typed into.
 fn runs(output: &str, prepare: impl FnOnce(&ScriptedClient, &Window)) -> (Desk, Timings) {
     let desk = Desk::start(&[output]);
+    let timings = draws(&desk, prepare);
+    (desk, timings)
+}
+
+fn draws(desk: &Desk, prepare: impl FnOnce(&ScriptedClient, &Window)) -> Timings {
     let mut client = desk.connect();
     let window = client.window("SECRET-app", (200, 200), 0xff00_0000);
     window.toplevel.set_title("SECRET-title".into());
@@ -23,8 +31,7 @@ fn runs(output: &str, prepare: impl FnOnce(&ScriptedClient, &Window)) -> (Desk, 
         desk.advance(Duration::from_millis(1));
         client.sync();
     }
-    let timings = desk.report().timings.remove(0).1;
-    (desk, timings)
+    desk.report().timings.remove(0).1
 }
 
 #[test]
@@ -58,6 +65,12 @@ fn the_pictures_of_a_fullscreen_window_are_counted_apart() {
     assert_eq!(plain.fresh, 0);
     let (_, full) = runs("640x480@120", |_, window| window.toplevel.set_fullscreen(None));
     assert!(full.fresh > 40 && full.fresh <= full.frames, "{full:?}");
+    // Also those of one that is in no list, as a game of X11 can want.
+    let desk = Desk::start(&["640x480@120"]);
+    let app = "SECRET-app".into();
+    desk.control(&Command::Wish { app, place: None, level: Level::Normal, listed: false, focus: true });
+    let full = draws(&desk, |_, window| window.toplevel.set_fullscreen(None));
+    assert!(desk.report().windows.is_empty() && full.fresh > 40, "{full:?}");
 }
 
 #[test]
