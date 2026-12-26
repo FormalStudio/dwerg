@@ -213,14 +213,15 @@ pub struct Closing {
     pub fd: DrmDeviceFd,
     pub device: Option<Box<DrmDevice>>,
     pub gbm: GbmDevice<DrmDeviceFd>,
-    pub renderer: Moved,
+    /// None if it is gone already.
+    pub renderer: Option<Moved>,
 }
 
 impl Closing {
     /// Lets go of everything, and gives the file back that the seat has opened.
     pub fn finish(self) -> DeviceFd {
         let Self { fd, device, gbm, renderer } = self;
-        drop(renderer.arrive());
+        drop(renderer.map(Moved::arrive));
         drop(gbm);
         // One that is not paused sets what was on the card before the session.
         if let Some(mut device) = device {

@@ -779,7 +779,7 @@ impl<S: Pipe> Displays<S> {
     }
 
     /// The same of all cards.
-    pub fn all_ours(&self) -> bool {
+    fn all_ours(&self) -> bool {
         !self.paused && self.cards.keys().all(|device| self.ours(*device))
     }
 

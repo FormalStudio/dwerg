@@ -134,9 +134,9 @@ pub fn open(handle: &LoopHandle<'static, State>) -> Result<Box<dyn Backend>, Bac
             UdevEvent::Added { path, .. } => with(state, |tty, _| tty.card_comes(path)),
             UdevEvent::Changed { device_id } => with(state, |tty, news| tty.stirred(device_id, news)),
             UdevEvent::Removed { device_id } => {
-                let mut is_whole = false;
-                with(state, |tty, news| is_whole = tty.card_goes(device_id, news));
-                if is_whole {
+                let mut was_open = false;
+                with(state, |tty, news| was_open = tty.card_goes(device_id, news));
+                if was_open {
                     // Nothing comes back by itself.
                     state.give_up_lost();
                 }
@@ -357,13 +357,24 @@ impl Card {
             }
             DrmEvent::Error(error) => tracing::error!(%error, "the GPU's events cannot be read"),
         };
-        let Opened { fd, id, device: drm, flips, gbm, formats, node, readable, renderer } = opened;
+        let Opened { fd, id, device: mut drm, flips, gbm, formats, node, readable, renderer } = opened;
+        let flips = handle.insert_source(flips, flipped).map_err(|error| error.error);
+        #[cfg(feature = "test-control")]
+        let flips = flips.and_then(|flips| match work::trouble::gpu() {
+            Ok(()) => Ok(flips),
+            Err(error) => {
+                handle.remove(flips);
+                Err(calloop::Error::OtherError(error.into()))
+            }
+        });
+        // One that is not paused sets what was on the card before the session.
+        let flips = flips.inspect_err(|_| drm.pause())?;
         Ok(Self {
             driver: driver(&fd),
             fd,
             id,
             device: Some(drm),
-            flips: handle.insert_source(flips, flipped).map_err(|error| error.error)?,
+            flips,
             gbm,
             formats,
             node,
@@ -513,25 +524,29 @@ impl Tty {
     }
 
     fn opened(&mut self, device: DeviceId, opened: Result<Box<Opened>, (DeviceFd, BackendError)>, news: &mut News) {
-        let place = self.places.iter_mut().find(|place| place.now == Now::Away(device));
-        let card = match opened {
-            Ok(opened) => Card::new(device, *opened, &self.handle),
-            Err((fd, error)) => {
-                tracing::error!(%error, "a GPU cannot be used");
-                // It is not tried again before something is different on it.
-                place.into_iter().for_each(|place| place.now = Now::Closed);
-                return self.give_back(fd);
-            }
-        };
+        let card = opened.and_then(|opened| {
+            let file = opened.fd.device_fd();
+            Card::new(device, *opened, &self.handle)
+                .map_err(|error| (file, BackendError::Unavailable(error.to_string())))
+        });
         let card = match card {
             Ok(card) => card,
-            Err(error) => return tracing::error!(%error, "nobody hears what a GPU says, so it is not used"),
+            Err((fd, error)) => {
+                tracing::error!(%error, "a GPU cannot be used");
+                let is_another = self.places.iter().any(|place| place.lost == Some(device));
+                self.closed(device, fd);
+                // The same one is not tried again before something is different on it.
+                if is_another {
+                    self.open_cards();
+                }
+                return;
+            }
         };
         self.cards.insert(device, card);
         // Another session can have had it since its file was opened.
         self.displays.add_card(device, true);
         news.gpus = true;
-        if let Some(place) = place {
+        if let Some(place) = self.places.iter_mut().find(|place| place.now == Now::Away(device)) {
             tracing::info!(path = %place.path.display(), ?device, "a GPU is open");
             place.now = Now::Open(device);
             if place.lost == Some(device) {
@@ -580,16 +595,28 @@ impl Tty {
         news.gpus = true;
         news.closed.push(device);
         let Card { fd, device: drm, gbm, renderer, .. } = card;
-        match Moved::new(renderer) {
+        let renderer = Moved::new(renderer);
+        #[cfg(feature = "test-control")]
+        let renderer = renderer.and_then(|renderer| work::trouble::gpu().map(|()| renderer));
+        match renderer {
             Ok(renderer) => {
-                Work::Close(Box::new(Closing { fd, device: drm, gbm, renderer })).start(device, self.tell.clone());
+                let closing = Closing { fd, device: drm, gbm, renderer: Some(renderer) };
+                Work::Close(Box::new(closing)).start(device, self.tell.clone());
             }
-            Err(error) => tracing::error!(%error, "a GPU cannot be closed"),
+            Err(error) => {
+                tracing::warn!(%error, "a GPU is closed on the main thread");
+                let fd = Closing { fd, device: drm, gbm, renderer: None }.finish();
+                self.closed(device, fd);
+            }
         }
     }
 
-    /// The file of a card that is closed goes back to the seat, which has it open as well.
-    fn give_back(&mut self, fd: DeviceFd) {
+    /// Nothing is left of a card but its file, which goes back to the seat, for that has it open as well.
+    fn closed(&mut self, device: DeviceId, fd: DeviceFd) {
+        for place in self.places.iter_mut().filter(|place| place.now == Now::Away(device)) {
+            place.now = Now::Closed;
+        }
+        self.places.retain(|place| place.there || place.now != Now::Closed);
         match TryInto::<OwnedFd>::try_into(fd) {
             Ok(fd) => {
                 if let Err(error) = self.session.close(fd) {
@@ -626,11 +653,7 @@ impl Tty {
                 self.opened(on, opened, news);
             }
             Done::Closed { fd } => {
-                self.give_back(fd);
-                for place in self.places.iter_mut().filter(|place| place.now == Now::Away(on)) {
-                    place.now = Now::Closed;
-                }
-                self.places.retain(|place| place.there || place.now != Now::Closed);
+                self.closed(on, fd);
                 // Something may have been connected meanwhile.
                 self.open_cards();
             }
@@ -830,7 +853,7 @@ impl Tty {
         self.begin(news);
     }
 
-    /// A card is gone from the machine, and its displays with it. Says whether it had any.
+    /// A card is gone from the machine, and its displays with it. Says whether it was open, or about to be.
     fn card_goes(&mut self, id: Dev, news: &mut News) -> bool {
         let Some(place) = self.places.iter_mut().find(|place| place.there && place.id == id) else { return false };
         tracing::warn!(path = %place.path.display(), "a GPU is gone");
@@ -1134,7 +1157,7 @@ impl Backend for Tty {
     }
 
     fn test_displays(&mut self, said: &[Display]) -> Option<Result<(), NotTried>> {
-        if !self.displays.all_ours() {
+        if self.displays.paused() {
             return Some(Err("another session has the displays".into()));
         }
         self.displays.try_out(said);

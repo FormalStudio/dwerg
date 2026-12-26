@@ -611,7 +611,8 @@ fn compositor(
 /// `refuse=1920x1080` for a size that passes the test and fails when it is set, `doubt=1920x1080` for one that does not pass
 /// that of a whole set, or `refuse=off` for a pipe that stays on, and `only=eDP-1` for a room in which no other display may be
 /// lit. `link=bad` is for a link that has failed while there is a file of that name in the runtime directory, and `frames=bad`
-/// for frames that are refused for as long. A mode set takes the file away.
+/// for frames that are refused for as long. A mode set takes the file away. `gpu=bad` is for a GPU that can neither be used nor
+/// be left to a thread to close while there is that file.
 #[cfg(feature = "test-control")]
 pub mod trouble {
     use std::{path::PathBuf, time::Duration};
@@ -649,6 +650,10 @@ pub mod trouble {
 
     pub fn frame() -> Result<(), String> {
         if bad("frames").is_some() { Err("a test wants to see this".into()) } else { Ok(()) }
+    }
+
+    pub fn gpu() -> Result<(), String> {
+        if bad("gpu").is_some() { Err("a test wants to see this".into()) } else { Ok(()) }
     }
 
     pub fn darken() -> Result<(), String> {

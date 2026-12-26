@@ -182,6 +182,33 @@ fn a_card_that_is_back_before_it_was_closed_is_lit_under_its_new_number() {
 
 #[test]
 #[ignore = "runs in the virtual machine, by dev/vm/run"]
+fn a_card_that_cannot_be_used_is_given_back_and_used_the_next_time() {
+    let cards = cards();
+    cards[1].plug(0, false);
+    let seat = Seat::start_on(&[&cards[0], &cards[1]], "", &["DWERG_TROUBLE=gpu=bad-gpu"], &[]);
+    seat.lit(1);
+    let bad = seat.file("bad-gpu");
+    fs::write(&bad, "").unwrap();
+    cards[1].plug(0, true);
+    until("the card is opened", || has_open(&cards[1]).then_some(()));
+    until("the card is given back", || (!has_open(&cards[1])).then_some(()));
+    assert_eq!(seat.report().outputs.len(), 1);
+    fs::remove_file(&bad).unwrap();
+    cards[1].plug(0, false);
+    cards[1].plug(0, true);
+    seat.lit(2);
+    // Closed without a thread it goes back as well, and can be opened after that.
+    fs::write(&bad, "").unwrap();
+    cards[1].plug(0, false);
+    seat.lit(1);
+    until("the card is closed", || (!has_open(&cards[1])).then_some(()));
+    fs::remove_file(&bad).unwrap();
+    cards[1].plug(0, true);
+    seat.lit(2);
+}
+
+#[test]
+#[ignore = "runs in the virtual machine, by dev/vm/run"]
 fn a_mode_that_is_set_on_one_card_takes_no_frame_from_the_other() {
     // The kernel says of a flip only the number of its pipe, so the display of the other card is on its second one.
     let cards = [Card::new(1, &[]), Card::called("dwerg-other", 2, &[])];

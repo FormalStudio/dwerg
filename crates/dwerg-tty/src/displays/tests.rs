@@ -1114,6 +1114,21 @@ fn a_set_is_only_taken_when_each_card_takes_its_part() {
 }
 
 #[test]
+fn a_set_waits_for_a_card_that_is_still_cleared() {
+    let mut world = on_two_cards();
+    world.displays.drop_card(SECOND);
+    world.displays.add_card(SECOND, true);
+    world.displays.try_out(&[say(0, Some(1), Use::Extend)]);
+    assert!(world.begin_on(FIRST));
+    world.finish_on(FIRST);
+    assert_eq!(world.displays.take_answer(), None, "the other one has not even been cleared");
+    while world.begin_on(SECOND) {
+        world.finish_on(SECOND);
+    }
+    assert_eq!(world.displays.take_answer(), Some(Ok(())));
+}
+
+#[test]
 fn what_is_put_out_on_one_card_goes_when_the_other_has_something() {
     let mut world = on_two_cards();
     (world.sockets, world.staying) = ([Some(0), None, None], BTreeMap::new());
