@@ -124,7 +124,7 @@ impl Results {
             .text_center()
             .text_color(style.shell.text);
         if self.found.is_empty() {
-            return style.text(row.pt(style.em(40.)), Type::Heading).child("No Results");
+            return style.text(row.pt(style.em(40.)), Type::Heading).child(crate::words::NO_RESULTS);
         }
         let tile = style.em(145.).min(wide);
         let pitch = tile + px(30.);

@@ -177,3 +177,51 @@ fn words_from_files_and_removal_while_searching() {
     stage.click(LEFT);
     stage.starts("Only");
 }
+
+#[test]
+fn the_empty_entry_leaves_the_previews_to_the_pointer_and_touch() {
+    for gesture in ["click", "touch", "drag"] {
+        let stage = Scene { outputs: &["960x640"], windows: &["Files", "Notes"], ..Scene::default() }.open();
+        stage.overview(1);
+        let [left, top, width, _] = stage.previews()[0];
+        let (x, y) = ((left + width / 2) as f64, (top + 36) as f64);
+        assert!((90. ..350.).contains(&y), "{x} {y}");
+        match gesture {
+            "click" => {
+                stage.point(x, y);
+                stage.click(LEFT);
+            }
+            "touch" => {
+                for touch in [Touch::Down { finger: 1, x, y }, Touch::Up { finger: 1 }] {
+                    stage.desk.control(&Command::Touch(touch));
+                }
+                stage.settle();
+            }
+            _ => {
+                stage.carry((x, y), (480., 410.));
+                let [left, top, w, h] = stage.previews()[0];
+                assert!(
+                    (left..left + w).contains(&480) && (top..top + h).contains(&410) && w < width,
+                    "{left} {top} {w} {h}"
+                );
+                stage.button(false);
+                continue;
+            }
+        }
+        assert_eq!(stage.desk.report().windows.last().unwrap().1, "org.example.Files", "{gesture}");
+    }
+}
+
+#[test]
+fn the_menu_opens_another_window_of_a_running_app() {
+    let stage = Scene { apps: &[("Paint", "image-x-generic")], windows: &["Paint"], ..Scene::default() }.open();
+    stage.overview(1);
+    query(&stage, "pai");
+    stage.point(960., 170.);
+    stage.click(RIGHT_BUTTON);
+    assert!(has_popup(&stage.desk.report()));
+    stage.key(DOWN);
+    stage.key(DOWN);
+    stage.key(ENTER);
+    stage.starts("Paint");
+}

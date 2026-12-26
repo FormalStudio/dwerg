@@ -163,12 +163,13 @@ impl Render for Search {
         let entry = style.entry_size();
         let left = ((room.width - entry.width) / 2.).round();
         let frame = Bounds::new(point(left, px(0.)), entry);
+        window.set_input_region(if written { None } else { Some(std::slice::from_ref(&frame)) });
         let mut pieces = vec![];
         if written {
             let screen = self.desktop.read(cx).seen(self.display, cx).size;
             let (w, h) = (px(screen.0 as f32), px(screen.1 as f32));
             let bounds = Bounds::new(point((room.width - w) / 2., -style.bar_height() - px(12.)), size(w, h));
-            let ground = Stop::solid(bounds, px(0.), rgb(0x18181b).into());
+            let ground = Stop::solid(bounds, px(0.), rgb(0x1b1b1e).into());
             let picture = Stop::picture(Bounds::new(point(px(0.), px(0.)), room));
             pieces.push(Part::new(Kind::Solid, Driver::Overview, Size::default(), vec![(0, ground)]));
             pieces.push(Part::new(Kind::Picture, Driver::Overview, room, vec![(0, picture)]));
