@@ -105,6 +105,8 @@ pub fn week(number: u32) -> SharedString {
 pub const EMOJI: &str = "Emoji";
 /// In the picker while nothing is typed.
 pub const SEARCH: &str = "Search";
+/// In place of the name of an emoji that went to the clipboard.
+pub const COPIED: &str = "Copied";
 pub const KEEP_OPEN: &str = "Keep Open";
 pub const SKIN_TONE: &str = "Skin Tone";
 pub const LEFT_PERSON: &str = "Left Person";

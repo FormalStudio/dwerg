@@ -22,7 +22,13 @@ const MARGIN: Pixels = px(3.);
 impl Style {
     /// The height of the bar.
     pub fn bar_height(&self) -> Pixels {
-        self.em(32.)
+        self.bar_height.unwrap_or_else(|| self.em(32.))
+    }
+
+    /// The same style for a bar of another height, or of GNOME's.
+    pub fn with_bar_height(mut self, height: Option<Pixels>) -> Self {
+        self.bar_height = height;
+        self
     }
 
     /// What a button of the bar is filled with, while it is `open` or while the pointer is on it.
@@ -69,17 +75,33 @@ impl Style {
         element.flex().flex_none().items_center().h(self.bar_height()).px(MARGIN).cursor_default().child(pill)
     }
 
-    /// The time in a button of the bar, with a dot of the colour `news` after it when there is some. The other side has as
-    /// much room then, so that the time stays where it is.
+    /// The time in the middle of the bar, with a dot of the colour `news` after it when there is some. The other side has
+    /// as much room then, so that the time stays where it is.
     pub fn bar_clock(&self, text: impl IntoElement, news: Option<Hsla>) -> Div {
+        let room = self.em(if news.is_some() { ROOM + MORE } else { ROOM });
+        self.with_news(self.bar_text(text).px(room), news)
+    }
+
+    /// The time in another place, with this much room at its sides. Only its end moves for the dot.
+    pub fn bar_time(&self, text: impl IntoElement, room: Pixels, news: Option<Hsla>) -> Div {
+        let time = self.bar_text(text).px(room);
+        let time = if news.is_none() {
+            time
+        } else if self.is_rtl() {
+            time.pl(self.em(ROOM + MORE))
+        } else {
+            time.pr(self.em(ROOM + MORE))
+        };
+        self.with_news(time, news)
+    }
+
+    fn with_news(&self, time: Div, news: Option<Hsla>) -> Div {
         let side = self.em(DOT);
-        let room = if news.is_some() { ROOM + MORE } else { ROOM };
-        let dot = news.map(|ink| {
+        time.relative().children(news.map(|ink| {
             let dot = div().absolute().top_1_2().mt(side / -2.).size(side).rounded_full().bg(ink);
-            let beside = self.em(room - DOT_AT - DOT);
+            let beside = self.em(ROOM + MORE - DOT_AT - DOT);
             if self.is_rtl() { dot.left(beside) } else { dot.right(beside) }
-        });
-        self.bar_text(text).relative().px(self.em(room)).children(dot)
+        }))
     }
 
     /// Text in a button of the bar, its digits all as wide.

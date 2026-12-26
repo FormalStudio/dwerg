@@ -1,6 +1,7 @@
 //! The top bar.
 
 mod items;
+mod notch;
 mod pieces;
 mod seat;
 mod time;
@@ -12,19 +13,21 @@ use std::{
     time::{Duration, Instant},
 };
 
-use dwerg_settings::Settings;
+use dwerg_settings::{Bar, Either, Settings};
 use dwerg_ui::{
     bar::OPEN,
     dots::Dots,
     gpui::{
-        AnyElement, App, AppContext, Bounds, ClickEvent, Context, DisplayId, Entity, FocusHandle, InteractiveElement,
-        IntoElement, KeyDownEvent, ParentElement, Pixels, Render, Role as Name, ScrollDelta, ScrollEvent, SharedString,
-        StatefulInteractiveElement, Styled, Window, canvas, div, prelude::FluentBuilder, px, size,
+        AnyElement, App, AppContext, Bounds, ClickEvent, Context, DisplayId, Div, Entity, FocusHandle,
+        InteractiveElement, IntoElement, KeyDownEvent, ParentElement, Pixels, Render, Role as Name, ScrollDelta,
+        ScrollEvent, SharedString, StatefulInteractiveElement, Styled, Window, canvas, div, point,
+        prelude::FluentBuilder, px, size,
     },
     style::Style,
 };
 use nd_adwaita::{Fades, Glyph, ease::OUT_QUAD, fade::Held};
 use nd_icons::Icon;
+use notch::{INSET, Notch};
 use pieces::{Is, Pieces};
 
 pub use items::{Item, Items};
@@ -41,7 +44,7 @@ use crate::{
     now_playing::{self, NowPlaying, Seat},
     parts::{self, Part},
     sound::Sound,
-    surface::{Role, Surface, SurfaceOptions, open_surface},
+    surface::{Role, Surface, SurfaceEvent, SurfaceOptions, open_surface},
     words,
 };
 
@@ -90,6 +93,9 @@ pub struct Panel {
     /// Whether the overview is on its way.
     moving: bool,
     news: News,
+    /// What the user has set.
+    bar: Bar,
+    notch: Option<Notch>,
     playing: Option<Playing>,
     items: Items,
     /// Of each item in each ink.
@@ -165,33 +171,30 @@ enum Ink {
     Overview,
 }
 
-/// The height of the picture, which has the bar once in each ink.
-fn height(cx: &App) -> Pixels {
-    let look = Look::of(cx);
-    let inks = if Pieces::two_inks(look.desktop.bar.ink, look.overview.bar.ink) { 2. } else { 1. };
-    look.desktop.bar_height() * inks
-}
-
 /// Opens the bar of a display.
 pub fn open(display: DisplayId, shown: Shown, settings: &Settings, cx: &mut App) -> anyhow::Result<Entity<Panel>> {
-    let size = size(px(0.), height(cx));
+    let panel = cx.new(|cx| Panel::new(shown, display, &settings.bar, cx));
+    let size = size(px(0.), panel.read(cx).height(cx));
     let options = SurfaceOptions { role: Role::Panel, name: "".into(), display: Some(display), size };
-    let items = Items::new(&settings.bar);
-    let panel = cx.new(|cx| Panel::new(shown, display, items, cx));
-    let view = panel.clone();
-    let surface = open_surface(cx, options, |_, _| {}, move |_, _| view)?;
+    let (view, hears) = (panel.clone(), panel.clone());
+    let listener = move |event, cx: &mut App| {
+        if let SurfaceEvent::Notch(hole) = event {
+            hears.update(cx, |panel, cx| panel.set_notch(Notch::new(hole), cx));
+        }
+    };
+    let surface = open_surface(cx, options, listener, move |_, _| view)?;
     panel.update(cx, |panel, _| panel.surface = Some(surface));
     Ok(panel)
 }
 
 impl Panel {
-    fn new(shown: Shown, display: DisplayId, items: Items, cx: &mut Context<Self>) -> Self {
+    fn new(shown: Shown, display: DisplayId, bar: &Bar, cx: &mut Context<Self>) -> Self {
         cx.observe(&shown.desktop, |panel, desktop, cx| {
             let desktop = desktop.read(cx);
             let (seen, moving) = (desktop.seen(panel.display, cx), desktop.moving);
             let look = Look::of(cx);
             // Only what is cut in other pieces for a motion is drawn again when that ends.
-            let cuts = moving != panel.moving && Pieces::two_inks(look.desktop.bar.ink, look.overview.bar.ink);
+            let cuts = moving != panel.moving && panel.has_two_inks(look);
             let before = (panel.seen.clone(), panel.views);
             panel.see(seen, moving);
             if !cuts && before.0 == panel.seen && before.1 == panel.views {
@@ -224,6 +227,7 @@ impl Panel {
             }
         })
         .detach();
+        let items = Items::new(bar, false);
         let focus = items.all().map(|item| (item, cx.focus_handle().tab_stop(true))).collect();
         let desktop = shown.desktop.read(cx);
         let (seen, moving) = (desktop.seen(display, cx), desktop.moving);
@@ -235,6 +239,8 @@ impl Panel {
             seen: Seen::default(),
             moving: false,
             news,
+            bar: bar.clone(),
+            notch: None,
             playing,
             items,
             fades: Fades::default(),
@@ -265,8 +271,42 @@ impl Panel {
         self.surface.as_ref()
     }
 
-    /// Has other items, and the height that the style gives it.
-    pub fn set_items(&mut self, items: Items, cx: &mut Context<Self>) {
+    /// The style of the moment for this bar.
+    fn style(&self, look: &Look) -> Style {
+        let style = look.bar(self.notch.is_some()).clone();
+        let height = match self.bar.height {
+            Either::This(_) => self.notch.map(|notch| notch.height().max(style.bar_height())),
+            Either::That(height) => Some(px(height as f32).max(style.em(24.))),
+        };
+        style.with_bar_height(height)
+    }
+
+    fn has_two_inks(&self, look: &Look) -> bool {
+        Pieces::two_inks(look.bar(self.notch.is_some()).bar.ink, look.overview.bar.ink)
+    }
+
+    /// The height of the picture, which has the bar once in each ink.
+    fn height(&self, cx: &App) -> Pixels {
+        let look = Look::of(cx);
+        self.style(look).bar_height() * if self.has_two_inks(look) { 2. } else { 1. }
+    }
+
+    /// Follows the settings, and the style with its height.
+    pub fn set_bar(&mut self, bar: &Bar, cx: &mut Context<Self>) {
+        self.bar = bar.clone();
+        self.arrange(false, cx);
+    }
+
+    fn set_notch(&mut self, notch: Option<Notch>, cx: &mut Context<Self>) {
+        if self.notch != notch {
+            self.notch = notch;
+            self.arrange(true, cx);
+        }
+    }
+
+    /// Lays it out anew. What the notch is comes right before the size for the height that the bar had without it.
+    fn arrange(&mut self, by_notch: bool, cx: &mut Context<Self>) {
+        let items = Items::new(&self.bar, self.notch.is_some());
         for item in items.all() {
             self.focus.entry(item).or_insert_with(|| cx.focus_handle().tab_stop(true));
         }
@@ -276,11 +316,18 @@ impl Panel {
         self.items = items;
         cx.notify();
         let Some(surface) = self.surface.clone() else { return };
+        let panel = cx.entity();
         cx.defer(move |cx| {
-            let height = height(cx);
-            let done = surface.window().update(cx, |_, window, _| {
+            let height = panel.read(cx).height(cx);
+            let done = surface.window().update(cx, |_, window, cx| {
                 let now = window.viewport_size();
-                if now.height != height {
+                if now.height == height {
+                    return;
+                }
+                // How wide the display is comes with the first size.
+                if by_notch || now.width <= px(1.) {
+                    surface.ask_height(height, by_notch, cx);
+                } else {
                     window.resize(size(now.width, height));
                 }
             });
@@ -345,7 +392,7 @@ impl Panel {
 
     /// Does what a click on the item does.
     fn press(&self, item: Item, by_key: bool, cx: &mut App) {
-        if item == Item::Clock {
+        if matches!(item, Item::Clock | Item::Date | Item::Time) {
             self.shown.notices.update(cx, |notices, _| notices.seats.press(self.display));
         }
         if item == Item::NowPlaying {
@@ -357,7 +404,7 @@ impl Panel {
                 Overview::Closed => Overview::Windows,
                 _ => Overview::Closed,
             }),
-            Item::Clock => desktop.toggle(LIST),
+            Item::Clock | Item::Date | Item::Time => desktop.toggle(LIST),
             Item::NowPlaying => desktop.toggle(now_playing::NAME),
             Item::Input => desktop.next_layout(),
             Item::Status => desktop.toggle("quick-settings"),
@@ -393,6 +440,8 @@ impl Panel {
             Ink::Desktop => style.bar.ink,
             Ink::Overview => Look::of(cx).overview.bar.ink,
         };
+        let news = self.news.has_some.then_some(ink);
+        let spoken = |clock: SharedString| if news.is_some() { words::with_news(&clock) } else { clock };
         let (name, content): (SharedString, AnyElement) = match item {
             Item::Workspaces => {
                 let Seen { workspaces: count, at, .. } = self.seen;
@@ -409,11 +458,24 @@ impl Panel {
             }
             Item::Clock => {
                 let clock = self.shown.clock.read(cx);
-                let has_news = self.news.has_some;
-                let spoken = if has_news { words::with_news(&clock.spoken) } else { clock.spoken.clone() };
-                let text = style.bar_clock(clock.text.clone(), has_news.then_some(ink));
+                let text = clock.text.clone();
+                let text = if self.items.middle.contains(&item) {
+                    style.bar_clock(text, news)
+                } else {
+                    style.bar_time(text, style.em(13.), news)
+                };
                 let text = if drawn == Ink::Desktop { text.child(place(&self.places.clock)) } else { text };
-                (spoken, text.into_any_element())
+                (spoken(clock.spoken.clone()), text.into_any_element())
+            }
+            Item::Date | Item::Time => {
+                let clock = self.shown.clock.read(cx);
+                let half = usize::from(item == Item::Time);
+                let [text, said] = [clock.halves(), clock.spoken_halves()].map(|halves| halves[half].clone());
+                if text.is_empty() {
+                    return None;
+                }
+                let (said, news) = if item == Item::Time { (spoken(said), news) } else { (said, None) };
+                (said, style.bar_time(text, style.em(6.), news).into_any_element())
             }
             Item::NowPlaying => {
                 let Playing { title, artist, .. } = self.playing.as_ref()?;
@@ -433,7 +495,7 @@ impl Panel {
         };
         let lit = item == Item::Workspaces && self.seen.overview != Overview::Closed;
         let open = match item {
-            Item::Clock => self.news.is_open,
+            Item::Clock | Item::Date | Item::Time => self.news.is_open,
             Item::NowPlaying => self.playing.as_ref().is_some_and(|playing| playing.is_open),
             _ => lit,
         };
@@ -473,16 +535,22 @@ impl Panel {
         let list = |items: &[Item]| -> Vec<AnyElement> {
             items.iter().filter_map(|item| self.item(*item, ink, style, window, cx)).collect()
         };
-        let [start, middle, end] = [&self.items.start, &self.items.middle, &self.items.end].map(|items| list(items));
+        let Items { start, middle, after, end } = &self.items;
+        let [start, middle, after, end] = [start, middle, after, end].map(|items| list(items));
         // Both sides take the same share, so the middle is in the middle until one of them needs more.
         let side = || style.row().flex_1().min_w_0();
-        style
-            .row()
-            .w_full()
-            .h(style.bar_height())
-            .child(style.at_start(side()).children(start))
-            .child(style.row().flex_none().children(middle))
-            .child(style.at_end(side()).children(end))
+        let [start, end] = [style.at_start(side()).children(start), style.at_end(side()).children(end)];
+        let [middle, after] = [middle, after].map(|items| style.row().flex_none().children(items));
+        let row = style.row().w_full().h(style.bar_height());
+        let Some(notch) = self.notch else { return row.child(start).child(middle).child(end) };
+        // What has no room ends at the notch and never goes on behind it.
+        let (from, to) = notch.gap();
+        let left = |side: Div| side.flex_none().w(from - INSET).overflow_hidden();
+        let right = |side: Div| side.flex_1().min_w_0().overflow_hidden();
+        let start = style.row().child(start.overflow_hidden()).child(middle);
+        let end = style.row().child(after).child(end.overflow_hidden());
+        let (start, end) = if style.is_rtl() { (right(start), left(end)) } else { (left(start), right(end)) };
+        row.px(INSET).child(start).child(div().flex_none().w(to - from)).child(end)
     }
 
     /// What the compositor draws of it, now that everything has its place.
@@ -507,7 +575,15 @@ impl Panel {
     /// Tells what opens from the bar, or stands over it, where its place is.
     fn seat(&self, cx: &mut App) {
         let Some(bar) = self.surface.clone() else { return };
-        let (clock, playing) = (self.places.clock.get(), self.places.playing.get());
+        // The list opens from the middle of a clock that a notch divides.
+        let around = self.notch.filter(|_| self.items.after.contains(&Item::Time)).map(|notch| {
+            let (from, to) = notch.gap();
+            Bounds { origin: point(from, px(0.)), size: size(to - from, notch.height()) }
+        });
+        let clock = around.or(self.places.clock.get());
+        // Its surface goes over the bar, which cannot cut it off at the notch.
+        let has_room = |rect: &Bounds<Pixels>| !self.notch.is_some_and(|notch| notch.is_behind(*rect));
+        let playing = self.places.playing.get().filter(has_room);
         let (shown, display) = (self.shown.clone(), self.display);
         // Nobody hears of a change that is made while GPUI draws.
         cx.defer(move |cx| {
@@ -531,8 +607,8 @@ impl Panel {
 impl Render for Panel {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let look = Look::of(cx);
-        let style = look.desktop.on(window);
-        let two = Pieces::two_inks(style.bar.ink, look.overview.bar.ink);
+        let style = self.style(look).on(window);
+        let two = self.has_two_inks(look);
         self.places = Places::default();
         let rtl = style.is_rtl();
         let panel = cx.entity();

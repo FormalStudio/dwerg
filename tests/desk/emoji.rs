@@ -1,7 +1,14 @@
 //! The picker for emoji, with an app that has a text field.
 
-use std::{fs, time::Duration};
+use std::{
+    collections::HashMap,
+    fs,
+    io::{BufRead, BufReader},
+    process::{Child, Stdio},
+    time::{Duration, Instant},
+};
 
+use async_io::block_on;
 use dwerg_comp::control::Command;
 use dwerg_test::{Image, budget, golden};
 use wayland_protocols::wp::text_input::zv3::client::{
@@ -9,7 +16,10 @@ use wayland_protocols::wp::text_input::zv3::client::{
     zwp_text_input_v3::{ContentHint, ContentPurpose, ZwpTextInputV3},
 };
 
+use zbus::{connection::Builder, zvariant::Value};
+
 use crate::{
+    protocols::activation::token,
     stage::*,
     windows::{
         app,
@@ -398,6 +408,21 @@ fn a_secret_field_gets_a_sign_and_nothing_is_remembered() {
 }
 
 #[test]
+fn without_a_window_it_says_for_a_second_that_the_emoji_was_copied() {
+    let stage = Scene { outputs: &["900x800"], windows: &[], ..Scene::default() }.open();
+    let is_open = || stage.desk.report().surfaces.iter().any(|surface| surface.name == "emoji" && surface.open);
+    stage.desk.control(&Command::Key { code: SUPER, pressed: true });
+    stage.press(PERIOD);
+    stage.desk.control(&Command::Key { code: SUPER, pressed: false });
+    stage.rest(|_| true);
+    assert!(is_open());
+    let begin = Instant::now();
+    stage.press(ENTER);
+    stage.rest(|_| !is_open());
+    assert!(begin.elapsed() >= Duration::from_millis(900), "{:?}", begin.elapsed());
+}
+
+#[test]
 fn it_closes_when_another_window_has_the_focus() {
     let mut writing = dark();
     writing.open();
@@ -405,4 +430,69 @@ fn it_closes_when_another_window_has_the_focus() {
     writing.app.sync();
     writing.stage.rest(|_| true);
     assert!(!writing.is_open());
+}
+
+/// A bus of a user, for one test.
+struct Bus(Child, String);
+
+impl Bus {
+    fn start() -> Self {
+        #[allow(
+            clippy::disallowed_methods,
+            reason = "this process is no compositor that has to protect what it starts"
+        )]
+        let mut child = std::process::Command::new("dbus-daemon")
+            .args(["--session", "--nofork", "--print-address"])
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut address = String::new();
+        BufReader::new(child.stdout.take().unwrap()).read_line(&mut address).unwrap();
+        Self(child, address.trim().to_owned())
+    }
+}
+
+impl Drop for Bus {
+    fn drop(&mut self) {
+        self.0.kill().unwrap();
+        self.0.wait().unwrap();
+    }
+}
+
+#[test]
+fn a_button_in_an_app_opens_it_over_the_bus() {
+    let bus = Bus::start();
+    let environment = [format!("DBUS_SESSION_BUS_ADDRESS={}", bus.1)];
+    let scene = Scene { outputs: &["900x800"], environment: &[&environment[0]], windows: &[], ..Scene::default() };
+    let stage = scene.open();
+    let mut app = app(&stage.desk);
+    let _window = app.window(SIZE, 0xff80_8080);
+    stage.settle();
+    let is_open = || stage.desk.report().surfaces.iter().any(|surface| surface.name == "emoji" && surface.open);
+    let caller = block_on(Builder::address(&*bus.1).unwrap().build()).unwrap();
+    let ask = |token: &str| {
+        let platform = HashMap::from([("activation-token", Value::from(token))]);
+        let body = ("emoji-picker", Vec::<Value<'_>>::new(), platform);
+        let to = Some("org.dwerg.Shell");
+        let call =
+            caller.call_method(to, "/org/dwerg/Shell", Some("org.freedesktop.Application"), "ActivateAction", &body);
+        block_on(call).map(drop)
+    };
+    // The shell takes its name in its own time.
+    let begin = Instant::now();
+    while let Err(error) = ask("nobody pressed anything") {
+        assert!(begin.elapsed() < Duration::from_secs(60), "{error}");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    stage.rest(|_| true);
+    assert!(!is_open());
+    stage.point(450., 400.);
+    stage.click(LEFT);
+    app.sync();
+    let serial = app.serial(&app.pointer);
+    let token = token(&mut app, Some(serial));
+    ask(&token).unwrap();
+    stage.rest(|_| is_open());
+    stage.press(ENTER);
+    stage.rest(|_| !is_open());
 }

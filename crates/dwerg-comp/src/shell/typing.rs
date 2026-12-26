@@ -3,7 +3,10 @@
 
 use std::{ffi::OsStr, time::Duration};
 
-use dwerg_protocol::server::dwerg_input_method_v1::{self, DwergInputMethodV1, KeyState, Modifiers, Purpose, Way};
+use dwerg_protocol::server::{
+    dwerg_input_method_v1::{self, DwergInputMethodV1, KeyState, Modifiers, Purpose, Way},
+    dwerg_surface_v1::Reason,
+};
 use smithay::{
     input::keyboard::{
         Keycode, Keysym, ModifiersState,
@@ -11,9 +14,11 @@ use smithay::{
     },
     reexports::{
         wayland_protocols::wp::text_input::zv3::server::zwp_text_input_v3::ContentHint,
-        wayland_server::{Client, DataInit, DisplayHandle, backend::ClientId, protocol::wl_surface::WlSurface},
+        wayland_server::{
+            Client, DataInit, DisplayHandle, Resource, backend::ClientId, protocol::wl_surface::WlSurface,
+        },
     },
-    wayland::Dispatch2,
+    wayland::{Dispatch2, xdg_activation::XdgActivationTokenData},
 };
 
 use crate::{State, TimerId};
@@ -198,6 +203,22 @@ impl State {
         }
     }
 
+    /// A button of the focused app asks for a popup that types into it. Only the user's last press or key opens one, and one
+    /// time, so that an app can only answer them. It does not come over what the user has open.
+    pub(crate) fn open_for_app(&mut self, surface: &WlSurface, token: &XdgActivationTokenData) {
+        let of = |s: &super::RoleSurface| s.surface == *surface && s.typing.is_some() && !s.open;
+        let Some(i) = self.shell.surfaces.iter().position(of) else { return };
+        let Some((client, (serial, _))) = token.client_id.as_ref().zip(token.serial.as_ref()) else { return };
+        if self.has_popup_of_user() {
+            return;
+        }
+        let focus = self.keyboard_focus().and_then(|focus| focus.client());
+        if focus.is_some_and(|focus| focus.id() == *client) && self.take_press_for_menu(client, *serial) {
+            self.shell_was_used();
+            self.set_open(i, true, Reason::Key);
+        }
+    }
+
     /// A popup closes, or has no input method any more.
     pub(super) fn stop_typing(&mut self, i: usize) {
         let Some(typing) = &mut self.shell.surfaces[i].typing else { return };
@@ -231,8 +252,14 @@ impl State {
         self.forget_commits();
     }
 
-    /// The app got something else than commits since, so what is before the caret is not known any more.
-    pub(crate) fn forget_commits(&mut self) {
+    /// The app hears of something else than commits next, from the user or from a program that types.
+    pub(crate) fn hears_else(&mut self) {
+        self.end_paste();
+        self.forget_commits();
+    }
+
+    /// What is before the caret is not known any more.
+    fn forget_commits(&mut self) {
         self.shell.surfaces.iter_mut().filter_map(|s| s.typing.as_mut()).for_each(|typing| typing.commits.clear());
     }
 
@@ -242,12 +269,16 @@ impl State {
         let open = self.shell.surfaces[i].open;
         let focus = self.keyboard_focus();
         let into = self.shell.surfaces[i].typing.as_ref().and_then(|typing| typing.into.as_ref());
-        let typed = match &request {
-            // The user may have gone somewhere else while this was on its way.
-            dwerg_input_method_v1::Request::Commit { text } => {
-                into.is_some() && into == focus.as_ref() && self.type_text(text)
+        // The user may have gone somewhere else while this was on its way.
+        let same = open && into == focus.as_ref();
+        let mut in_field = false;
+        let way = match &request {
+            dwerg_input_method_v1::Request::Commit { text } if same && focus.is_none() => self.copy_text(text),
+            dwerg_input_method_v1::Request::Commit { text } if same => {
+                in_field = self.type_text(text);
+                if in_field { Way::Typed } else { self.paste_text(text) }
             }
-            _ => false,
+            _ => Way::NotDelivered,
         };
         let Some(typing) = &mut self.shell.surfaces[i].typing else { return };
         match request {
@@ -258,9 +289,9 @@ impl State {
             }
             dwerg_input_method_v1::Request::Commit { text } => {
                 if open {
-                    typing.commits.push(typed.then_some(text.len() as u32));
+                    typing.commits.push(in_field.then_some(text.len() as u32));
                 }
-                object.committed(if typed { Way::Typed } else { Way::NotDelivered });
+                object.committed(way);
             }
             dwerg_input_method_v1::Request::TakeBack => {
                 if let Some(bytes) = typing.commits.pop().flatten() {

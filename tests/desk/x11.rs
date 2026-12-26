@@ -2,6 +2,7 @@
 
 mod client;
 mod faults;
+mod typing;
 
 use client::{Place, X11App, x11_app};
 use dwerg_comp::control::Command;
@@ -92,6 +93,41 @@ fn a_window_opens_where_there_is_room_or_where_its_app_wants_it() {
     app.numbers(hints, AtomEnum::WM_NORMAL_HINTS.into(), AtomEnum::WM_SIZE_HINTS, &[&[1][..], &[0; 17]].concat());
     assert_eq!(open(&desk, &app, hints, "hints"), (500, 57, 120, 80));
     assert_eq!((seen(&desk, RED), app.place(hints)), (Some([500., 57., 120., 80.]), (500, 57, 120, 80)));
+
+    let sized = app.window("sized", (0, 0, 1, 1), GREEN);
+    app.configure(sized, &at(0, 0).width(120).height(80));
+    let is = open(&desk, &app, sized, "sized");
+    assert_ne!((is.0, is.1), (0, 0), "it has named the place that it had");
+    assert_eq!((is.2, is.3), (120, 80));
+    let high = app.window("high", (0, 0, 120, 80), GREEN);
+    app.configure(high, &at(300, -60));
+    assert_eq!(open(&desk, &app, high, "high"), (300, 0, 120, 80), "a hand has to reach its top");
+    let covers = app.window("covers", (0, 0, 800, 601), GREEN);
+    app.configure(covers, &at(0, -1));
+    assert_eq!(open(&desk, &app, covers, "covers"), (0, -1, 800, 601));
+}
+
+/// A commit of Xwayland is held back like that of any app: a large picture is read by a thread, and one that a GPU draws is
+/// waited for.
+#[test]
+fn a_window_whose_picture_takes_time_is_seen_once_that_is_there() {
+    let desk = Desk::start(&["800x600"]);
+    desk.control(&Command::Apart);
+    let app = x11_app(&desk);
+    let large = app.window("large", (0, 0, 600, 500), BLUE);
+    app.configure(large, &at(20, 20));
+    open(&desk, &app, large, "large");
+    desk.until("it is seen", |_| seen(&desk, BLUE) == Some([20., 20., 600., 500.]));
+
+    let size = (120, 80);
+    desk.control(&Command::Ready { size, ready: false });
+    let drawn = app.window("drawn", (0, 0, 120, 80), GREEN);
+    app.configure(drawn, &at(650, 500));
+    app.show(drawn);
+    desk.until("its picture is waited for", |report| report.waiting > 0);
+    assert_eq!(seen(&desk, GREEN), None);
+    desk.control(&Command::Ready { size, ready: true });
+    desk.until("it is seen", |_| seen(&desk, GREEN) == Some([650., 500., 120., 80.]));
 }
 
 /// Types a letter, and says which windows heard of what key.
@@ -263,6 +299,86 @@ fn a_menu_is_where_its_app_puts_it_and_leaves_the_keyboard() {
         app.sync();
         desk.until("the menu is gone", |_| desk.capture(1).bounds(rgba(GREEN)).is_none());
     }
+}
+
+/// Like a tool palette, or a panel that an app opens from its own icon.
+#[test]
+fn a_window_that_skips_the_taskbar_is_used_by_a_click_and_in_no_list() {
+    let desk = Desk::start(&["800x600"]);
+    let app = x11_app(&desk);
+    let window = app.window("it", (0, 0, 200, 100), BLUE);
+    app.configure(window, &at(50, 60));
+    open(&desk, &app, window, "it");
+    let skips = |title: &str, x: i32, color: u32| {
+        let window = app.window(title, (0, 0, 200, 100), color);
+        app.configure(window, &at(x, 300));
+        app.atoms(window, "_NET_WM_STATE", &["_NET_WM_STATE_SKIP_TASKBAR"]);
+        window
+    };
+    let palette = skips("palette", 100, GREEN);
+    app.configure(palette, &at(100, -50));
+    app.show(palette);
+    let high = Some([100., 0., 200., 100.]);
+    desk.until("the palette is where a hand can reach it", |_| desk.capture(1).bounds(rgba(GREEN)) == high);
+    app.configure(palette, &at(100, 300));
+    let there = Some([100., 300., 200., 100.]);
+    desk.until("the palette is there", |_| desk.capture(1).bounds(rgba(GREEN)) == there);
+    let code = KEY_A as u8 + 8;
+    assert_eq!(typed(&desk, &app), [(palette, code)], "it opens in use");
+    assert_eq!(number(&desk, "palette"), None);
+    app.configure(palette, &at(100, -50));
+    desk.settle();
+    assert_eq!(app.place(palette), (100, 0, 200, 100), "a hand can still reach it");
+    app.configure(palette, &at(100, 300));
+    desk.settle();
+    click(&desk, 100., 100.);
+    assert_eq!(typed(&desk, &app), [(window, code)]);
+    click(&desk, 150., 350.);
+    assert_eq!(typed(&desk, &app), [(palette, code)]);
+
+    desk.control(&Command::Settings { toml: "[keys]\nminimise = [\"Super+x\"]".into() });
+    let minimise = || {
+        for pressed in [true, false] {
+            for code in [125, 45] {
+                desk.control(&Command::Key { code, pressed });
+            }
+        }
+        desk.advance(ms(1000));
+    };
+    minimise();
+    assert_eq!((seen(&desk, GREEN), typed(&desk, &app)), (there, vec![(palette, code)]));
+    app.ask(palette, "WM_CHANGE_STATE", [ICONIC, 0, 0, 0, 0]);
+    desk.advance(ms(1000));
+    assert_eq!((seen(&desk, GREEN), typed(&desk, &app)), (None, vec![(window, code)]), "its app may do that");
+    minimise();
+    assert_eq!(seen(&desk, BLUE), None);
+
+    // A dialog of a window that is in the lists is one with it there.
+    app.ask(window, "_NET_ACTIVE_WINDOW", [1, 0, 0, 0, 0]);
+    let dialog = skips("dialog", 400, RED);
+    app.numbers(dialog, AtomEnum::WM_TRANSIENT_FOR.into(), AtomEnum::WINDOW, &[window]);
+    app.show(dialog);
+    desk.until("the dialog is there", |_| desk.capture(1).bounds(rgba(RED)).is_some());
+    assert!(number(&desk, "dialog").is_some());
+}
+
+#[test]
+fn one_that_skips_the_taskbar_opens_like_any_other_and_waits_while_the_user_types() {
+    let desk = Desk::start(&["800x600"]);
+    let (app, mut other) = (x11_app(&desk), app(&desk));
+    let _wayland = window_at(&desk, &mut other, "wayland", (550., 100.), (200, 200), RED);
+    let palette = app.window("palette", (0, 0, 200, 100), GREEN);
+    app.atoms(palette, "_NET_WM_STATE", &["_NET_WM_STATE_SKIP_PAGER"]);
+    // So many in a row are typing.
+    (0..3).for_each(|_| key(&desk, KEY_A));
+    app.show(palette);
+    let size = || desk.capture(1).bounds(rgba(GREEN)).map(|[.., width, height]| [width, height]);
+    desk.until("it is there", |_| size().is_some());
+    assert_ne!(size(), Some([200., 100.]), "it is on its way");
+    assert_eq!(typed(&desk, &app), []);
+    desk.advance(ms(3000));
+    assert_eq!((size(), typed(&desk, &app)), (Some([200., 100.]), vec![(palette, KEY_A as u8 + 8)]));
+    assert_eq!(number(&desk, "palette"), None);
 }
 
 #[test]

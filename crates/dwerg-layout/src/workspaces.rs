@@ -344,7 +344,7 @@ impl Desktop {
 
     /// The workspace of the window in use last, or the first one.
     fn used_last(&self, row: &[WorkspaceId]) -> Option<WorkspaceId> {
-        let used = self.windows().filter(|w| row.contains(&w.workspace)).last().map(|w| w.workspace);
+        let used = self.used().filter(|w| row.contains(&w.workspace)).last().map(|w| w.workspace);
         used.or(row.first().copied())
     }
 
@@ -361,7 +361,7 @@ impl Desktop {
         let rows: Vec<_> = outputs.iter().map(|output| (*output, self.row(*output))).collect();
         let Some((first, row)) = rows.first() else { return };
         let active = row.iter().position(|id| *id == self.screens[first].active).unwrap_or(0);
-        let counts = |id: WindowId| self.windows[&id].listed && !self.is_sticky(id);
+        let counts = |id: WindowId| self.windows[&id].standing.is_listed() && !self.is_sticky(id);
         let occupied: Vec<_> =
             (0..row.len()).map(|i| rows.iter().any(|(_, row)| self.on(row[i]).into_iter().any(counts))).collect();
         let (keep, more) = trim(&occupied, active);

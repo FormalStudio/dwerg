@@ -357,6 +357,24 @@ fn the_clock_tells_of_what_is_new_and_opens_the_list() {
     assert_eq!(list(&stage.desk.report()).output, 1);
 }
 
+/// The owner's panel, whose notch divides the clock. The dot is after the time, and the list hangs from the middle.
+#[test]
+fn a_clock_that_a_notch_divides_tells_of_news_and_opens_the_list_in_the_middle() {
+    let outputs = ["1512x982+notch=184x32"];
+    let desk = Desk::open(Scene { outputs: &outputs, ..scene() });
+    let bar = || desk.stage.desk.capture(1).part((560, 0, 420, 37));
+    let before = bar();
+    desk.show("Ana Prieto", "See you there!", &[], Hints::new());
+    let news = bar();
+    let [x, _, width, height] = changed(&before, &news);
+    assert_eq!((width, height), (8, 8), "only the dot is new");
+    assert!(x > 853 - 560, "it is after the time, which is after the notch");
+    desk.open_list();
+    let [x, _, width, _] = rect(&desk.stage, list);
+    assert_eq!(x + width / 2, 1512 / 2);
+    golden!("2F", "clock-notch", Image::row(&[before, news, bar()]));
+}
+
 /// A stack opens, folds halfway and opens again, and then one of its cards goes.
 #[test]
 fn the_list_moves_and_can_be_turned_round() {

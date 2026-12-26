@@ -52,9 +52,6 @@ impl AppIcon {
     }
 }
 
-/// How a compressed file begins.
-const GZIP: [u8; 2] = [0x1f, 0x8b];
-
 #[derive(Clone, Hash)]
 struct Wanted {
     name: SharedString,
@@ -80,8 +77,8 @@ impl Asset for File {
             if !is_svg(&file) {
                 return raster(&bytes, wanted.side).ok_or_else(missing);
             }
-            // Any app can name a file, and one of a few bytes can become as many as there is memory for.
-            if Path::new(&*wanted.name).is_absolute() && bytes.starts_with(&GZIP) {
+            // Any app can name a file.
+            if Path::new(&*wanted.name).is_absolute() && !is_plain(&bytes) {
                 return Err(missing());
             }
             // GPUI draws an SVG at the size it says it has, which is not this one.
@@ -112,6 +109,13 @@ fn inked(image: &RenderImage, ink: [u8; 3]) -> Option<Arc<RenderImage>> {
     Some(Arc::new(RenderImage::new(vec![Frame::new(pixels)])))
 }
 
+/// Whether an SVG is as large as it looks and names no other file. One that is compressed, or has such a one in a picture or
+/// a word of its own, can become as many bytes as there is memory for.
+fn is_plain(svg: &[u8]) -> bool {
+    const OTHERS: [&str; 5] = ["<image", ":image", "<feImage", ":feImage", "<!ENTITY"];
+    std::str::from_utf8(svg).is_ok_and(|text| !OTHERS.iter().any(|other| text.contains(other)))
+}
+
 fn is_svg(file: &Path) -> bool {
     file.extension().is_some_and(|kind| kind == "svg" || kind == "svgz")
 }
@@ -121,6 +125,17 @@ mod tests {
     use image::{DynamicImage, ImageFormat, Rgba};
 
     use super::*;
+
+    #[test]
+    fn an_svg_of_an_app_has_nothing_else_in_it() {
+        let svg =
+            |inside: &str| is_plain(format!("<svg xmlns:x=\"http://www.w3.org/1999/xlink\">{inside}</svg>").as_bytes());
+        assert!(svg("<path d=\"M0 0h16v16z\"/>"));
+        assert!(!svg("<image href=\"/dev/zero\"/>") && !svg("<s:image x:href=\"data:image/svg+xml;base64,H4sI\"/>"));
+        assert!(!svg("<filter><feImage href=\"a.svg\"/></filter>"));
+        assert!(!is_plain(b"<!DOCTYPE svg [<!ENTITY a \"&b;&b;\">]><svg/>"));
+        assert!(!is_plain(&[0x1f, 0x8b, 8, 0]), "it is compressed");
+    }
 
     #[test]
     fn a_picture_is_kept_no_larger_than_it_is_shown() {

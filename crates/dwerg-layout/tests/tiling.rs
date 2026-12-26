@@ -13,7 +13,7 @@ use common::{
 };
 use dwerg_layout::{
     Arrangement, Ask, Change, Command, Count, Desktop, Displays, Edges, Event, Field, Follow, Free, Layout, Level,
-    NewWindow, Output, Place, Point, Rect, Rules, Side, Size, Spot, Tile, Tiling, WindowState,
+    NewWindow, Output, Place, Point, Rect, Rules, Side, Size, Spot, Standing, Tile, Tiling, WindowState,
 };
 
 #[test]
@@ -313,7 +313,7 @@ fn what_floats_is_decided_when_a_window_opens_or_becomes_a_dialog() {
         (NewWindow { min_size: size, max_size: Some(Size::new(400., 900.)), ..window(2) }, true),
         (NewWindow { min_size: size, max_size: Some(Size::new(900., 900.)), ..window(2) }, false),
         (NewWindow { place: Some(Point::new(5., 50.)), ..window(2) }, true),
-        (NewWindow { listed: false, ..window(2) }, true),
+        (NewWindow { standing: Standing::Drawn, ..window(2) }, true),
         (NewWindow { state: above, ..window(2) }, true),
         (NewWindow { state: sticky, ..window(2) }, true),
         // A rule wins both ways, but nothing is in the arrangements of all workspaces.
