@@ -61,12 +61,15 @@ jxl-oxide = { version = "0.12.6", default-features = false }
 libc = "0.2"
 libdisplay-info = "0.4"
 material-colors = "0.5"
+openh264 = "0.9.10"
 pam-sys2 = "1"
 pipewire = "0.10.1"
 png = "0.18"
+re_mp4 = "0.6"
 rustix = { version = "1", features = ["event", "fs", "mm", "net", "param", "process", "stdio", "thread", "time"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+sha1_smol = "1"
 shlex = "2"
 tempfile = "3"
 thiserror = "2"
@@ -139,8 +142,8 @@ dwerg-shell = [
   "pam-sys2", "rustix", "tracing", "tracing-subscriber", "uuid", "wayland-client", "wayland-protocols", "zeroize",
 ]
 dwerg-services = [
-  "async-io", "blocking", "chrono", "futures-lite", "image", "pipewire", "rustix", "zbus", "tracing", "thiserror", "serde",
-  "serde_json", "ureq", "url",
+  "async-io", "blocking", "chrono", "futures-lite", "image", "openh264", "pipewire", "re_mp4", "rustix", "zbus", "tracing",
+  "thiserror", "serde", "serde_json", "sha1_smol", "ureq", "url",
   "fs-audio", "fs-bluez", "fs-dbus", "fs-kopuz", "fs-media", "fs-menu", "fs-mpris", "fs-network", "fs-notifd",
   "fs-system", "fs-tray", "fs-upower",
 ]

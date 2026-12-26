@@ -4,9 +4,12 @@
 //! [`Players::press`] asks for. Behaviour, limits and times are those of the Now Playing extension for
 //! GNOME (`docs/design/now-playing/spec.md`).
 
+pub mod apple;
+pub mod battery;
 pub mod capture;
 mod cider;
 pub mod cover;
+pub mod film;
 mod kopuz;
 mod mpris;
 pub mod spectrum;
