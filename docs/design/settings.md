@@ -485,6 +485,18 @@ are discs, with the picture's, the theme's and any colour in a menu behind them.
 A font is only looked at until "Select" is pressed, for every window would take each one on the way. The lists have what is installed, and what is set stays in them when it is not. A font keeps the parts that the page does not show, such as
 its variations, until another family is chosen.
 
+**Displays** reads the monitors, their modes and what is on now over `wlr-output-management`, and writes to the file as every other page does. The displays stand in a picture of the desktop, where they are dragged: one ends beside another
+and never over it. Below are the settings of the one that is picked. What cannot make a screen dark is written at once: place, scale, orientation and which one is primary. Turning a display off, mirroring, the resolution and the
+refresh rate wait for "Apply" in the header.
+
+After "Apply" a dialog asks "Keep Display Changes?" and counts from 15 seconds. The old values come back when they are over, on "Revert", when the window closes, and before another such change. A thread of its own counts, so a window on a
+display that went dark does not hold it up. What somebody else changes in the file meanwhile stays, the rest goes back within about a second, and the question goes. If the file cannot be written then, the dialog says so and tries again every two seconds.
+
+Before the file is changed, what was there goes into `displays-before.toml` beside `last-settings.toml`, and the answer removes it. When the app is killed or the machine goes off before that, the next start of the compositor or of the app takes the
+old values back. The app holds a lock on this note while it asks, so nobody takes them back under it. A note that cannot be read is renamed to `displays-before.wrong`.
+
+The scales on offer leave at least 800 × 480 on the display, or the window that changes them back would not fit. One that is in the file is offered as well.
+
 ### Plugins page
 
 | Function | GNOME has it in | Here |

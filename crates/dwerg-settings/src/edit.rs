@@ -188,7 +188,7 @@ fn names(text: &str, path: &mut Vec<Step>, old: &Table, new: &Table) -> Option<S
 /// Changes a list where each value is a table under a header of its own.
 fn entries(text: &str, path: &mut Vec<Step>, old: &[Value], new: &[Value]) -> Option<String> {
     if old.len() > new.len() {
-        let gone = (0..old.len()).find(|at| new.get(*at) != Some(&old[*at]))?;
+        let gone = gone(old, new);
         path.push(Step::At(gone));
         let text = without(text, &parts(text, &parse(text).ok()?), path);
         path.pop();
@@ -206,6 +206,29 @@ fn entries(text: &str, path: &mut Vec<Step>, old: &[Value], new: &[Value]) -> Op
     Some(text)
 }
 
+/// The first of the old tables that is not among the new ones, of which there are fewer: the one without which the least
+/// changes in all others.
+fn gone(old: &[Value], new: &[Value]) -> usize {
+    let differ = |old: &Value, new: &Value| {
+        let (Some(old), Some(new)) = (old.as_table(), new.as_table()) else { return usize::from(old != new) };
+        let changed = old.iter().filter(|(name, value)| new.get(*name) != Some(*value)).count();
+        changed + new.keys().filter(|name| !old.contains_key(*name)).count()
+    };
+    // How much changes when the tables from one place on become the new ones from another place on.
+    let mut least = vec![vec![usize::MAX; new.len() + 1]; old.len() + 1];
+    least[old.len()][new.len()] = 0;
+    let stays = |least: &[Vec<usize>], at: usize, to: usize| match new.get(to) {
+        Some(new) => least[at + 1][to + 1].saturating_add(differ(&old[at], new)),
+        None => usize::MAX,
+    };
+    for at in (0..old.len()).rev() {
+        for to in 0..=new.len() {
+            least[at][to] = least[at + 1][to].min(stays(&least, at, to));
+        }
+    }
+    (0..new.len()).find(|at| stays(&least, *at, *at) > least[*at][*at]).unwrap_or(new.len())
+}
+
 /// Takes away all lines that say something of a place, with the comments between them.
 fn without(text: &str, parts: &[Part], path: &[Step]) -> String {
     let mut text = text.to_owned();
@@ -213,10 +236,14 @@ fn without(text: &str, parts: &[Part], path: &[Step]) -> String {
     while let Some(last) = parts[..to].iter().rposition(|part| part.path.starts_with(path)) {
         let first = parts[..last].iter().rposition(|part| !part.path.starts_with(path)).map_or(0, |other| other + 1);
         let mut lines = lines(&text, parts[first].at.start..parts[last].at.end);
-        // One empty line between two tables is enough.
+        // One empty line between two tables is enough, and none after the last.
         let end = line_end(&text);
-        if text[..lines.start].ends_with(&[end, end].concat()) && text[lines.end..].starts_with(end) {
-            lines.end += end.len();
+        if text[..lines.start].ends_with(&[end, end].concat()) {
+            if text[lines.end..].starts_with(end) {
+                lines.end += end.len();
+            } else if lines.end == text.len() {
+                lines.start -= end.len();
+            }
         }
         text.replace_range(lines, "");
         to = first;

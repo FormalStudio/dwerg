@@ -37,6 +37,7 @@ mod search;
 mod sections;
 mod startups;
 mod system;
+mod trial;
 mod watch;
 mod windows;
 mod write;
@@ -52,8 +53,8 @@ pub use gtk::{Bridge, give_back, lent_file, theme_folders};
 pub use homes::{Home, write_home};
 pub use keys::{Action, Gestures, Input, Keyboard, Keys, Mouse, PointingStick, Touchpad};
 pub use layouts::{
-    Display, Monitor, Place, Said, Size, Turn, Use, Vary, WorkspaceLayout, WorkspacePin, of_monitors, write_display,
-    write_display_layout, write_workspace_layout,
+    Display, Monitor, Place, Said, SaidOf, Size, Turn, Use, Vary, WorkspaceLayout, WorkspacePin, of_monitors,
+    write_display, write_display_layout, write_displays, write_workspace_layout,
 };
 pub use pins::{PinChange, of_pin, write_pin};
 pub use read::read_settings;
@@ -72,6 +73,7 @@ pub use system::{
     Dynamic, Lid, Lock, Night, NightLight, Notifications, Position, Power, PowerButton, Sound, Times, UntilClosed,
     Workspaces, Workspread,
 };
+pub use trial::{Trial, take_back};
 pub use watch::Watch;
 pub use windows::{
     Appears, Button, ButtonSet, Focus, FocusNew, Gnome, Modifier, Raise, Reach, Rule, RuleState, Side, Switcher,

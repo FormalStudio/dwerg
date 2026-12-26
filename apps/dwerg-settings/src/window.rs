@@ -9,6 +9,7 @@ use toml::Value;
 use crate::{
     Family, Installed, Model, PAGES, appearance,
     control::{Now, open, said},
+    displays::{self, Displays},
     pages::{homes, page, place},
     prefs,
     row::{Said, dot, row, set, trouble},
@@ -21,6 +22,9 @@ const SIDEBAR: Pixels = px(260.);
 /// How long a setting that was asked for is marked.
 const MARKED: Duration = Duration::from_millis(1500);
 
+/// The setting that is all displays, which have a page made for them.
+const DISPLAYS: &str = "display";
+
 /// Takes a key out of the user's file.
 #[derive(Clone, Debug, PartialEq, Action)]
 #[action(namespace = settings, no_json)]
@@ -30,6 +34,11 @@ pub struct UseDefault(pub SharedString);
 #[derive(Clone, Debug, PartialEq, Action)]
 #[action(namespace = settings, no_json)]
 pub struct Put(pub SharedString, pub SharedString);
+
+/// Takes away what the display that is picked has of its own under a name.
+#[derive(Clone, Debug, PartialEq, Action)]
+#[action(namespace = settings, no_json)]
+pub struct UseDisplayDefault(pub SharedString);
 
 /// Shows the page on which a key is chosen.
 #[derive(Clone, Debug, PartialEq, Action)]
@@ -118,6 +127,7 @@ pub struct View {
     /// The font that is looked at, before it is chosen.
     font: Option<Font>,
     families: Entity<TextFieldState>,
+    displays: Entity<Displays>,
     /// A page or a setting that is to be shown.
     wanted: Option<String>,
     /// The setting that is marked, and how often one was.
@@ -134,6 +144,8 @@ impl View {
         cx.observe(&searched, |_, _, cx| cx.notify()).detach();
         let families = cx.new(|cx| TextFieldState::new(window, cx).placeholder("Search Fonts"));
         cx.observe(&families, |_, _, cx| cx.notify()).detach();
+        let displays = cx.new(|cx| Displays::new(model.clone(), cx));
+        cx.observe(&displays, |_, _, cx| cx.notify()).detach();
         // Whether the file can be written changes without a word of it in the file.
         let looks = model.clone();
         window.on_activate(move |_, cx| looks.update(cx, Model::look));
@@ -149,6 +161,7 @@ impl View {
             reads: 0,
             font: None,
             families,
+            displays,
             wanted: None,
             marked: (None, 0),
             asked: None,
@@ -344,10 +357,18 @@ impl View {
                 if *id == place(Page::Apps).id {
                     groups.push(self.apps(cx));
                 }
+                let displays = if *id == place(Page::Displays).id {
+                    displays::groups(&self.displays, is_narrow, self.marked() == Some(DISPLAYS), cx)
+                } else {
+                    Vec::new()
+                };
+                let has_displays = !displays.is_empty();
+                groups.extend(displays);
                 for (title, records) in page(id).map(homes).unwrap_or_default() {
                     let is_asked = |record: &Record| self.asked.as_ref() == Some(&record.key);
                     let is_here = |record: &&Record| is_asked(record) || words::is_shown(record, self.model.read(cx));
                     let here = records.into_iter().filter(is_here);
+                    let here = here.filter(|record| !has_displays || record.key != DISPLAYS);
                     let (pictures, here): (Vec<_>, Vec<_>) = here.partition(|record| record.key == appearance::STYLE);
                     let rows: Vec<_> =
                         here.into_iter().map(|record| self.row(record, &record.key, is_narrow, cx)).collect();
@@ -561,6 +582,8 @@ impl View {
         let is_here =
             |record: &Record| self.shown.has(record) && !matches!(record.about.more.waits, Some(Waits::For(_)));
         let mut changed = self.model.read(cx).changed(is_here);
+        // It has more than its page shows, and is asked about.
+        changed.retain(|(record, _)| record.key != DISPLAYS);
         if let Shown::App(app) = &self.shown {
             changed.retain(|(record, key)| *key == record.key_of(app));
         }
@@ -569,9 +592,15 @@ impl View {
 
     fn reset(&self, cx: &mut Context<Self>) -> AnyElement {
         let button = button("reset", "Reset This Page…")
-            .disabled(self.is_locked(cx) || self.changed(cx).is_empty())
+            .disabled(self.is_locked(cx) || self.changed(cx).is_empty() && self.changed_displays(cx).is_empty())
             .on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.ask_to_reset(window, cx)));
         h_flex().justify_center().child(button).into_any_element()
+    }
+
+    /// What a reset changes of the displays.
+    fn changed_displays(&self, cx: &App) -> Vec<String> {
+        let is_here = self.shown == Shown::Page(place(Page::Displays).id);
+        if is_here { self.displays.read(cx).lines(cx) } else { Vec::new() }
     }
 
     /// Says what a reset changes, and does it after a yes.
@@ -584,11 +613,16 @@ impl View {
             let [now, then] = [state.value(record, key), state.beneath(record, key).1].map(|value| said(record, value));
             format!("{}{of}: {now} → {then}", record.about.label)
         };
-        let lines: Vec<_> = changed.iter().map(line).collect();
+        let displays = self.changed_displays(cx);
+        let lines: Vec<_> = changed.iter().map(line).chain(displays.iter().cloned()).collect();
+        let displays = (!displays.is_empty()).then(|| self.displays.clone());
         let title = format!("Reset {}?", self.shown.title());
         window.confirm(cx, title, Some(lines.join("\n").into()), "Reset", move |yes, cx| {
             if yes {
                 model.update(cx, |model, cx| changed.iter().for_each(|(_, key)| model.set(key, None, cx)));
+                if let Some(displays) = displays {
+                    displays.update(cx, |displays, cx| displays.reset(cx));
+                }
             }
         });
     }
@@ -620,6 +654,10 @@ impl View {
     /// A setting among what was found: once for each app that something is set for where it is of apps.
     fn found_rows(&self, record: &'static Record, is_narrow: bool, cx: &Context<Self>) -> Vec<AnyElement> {
         let label = record.about.label.to_owned();
+        if record.key == DISPLAYS && !self.model.read(cx).outputs().is_empty() {
+            let open = self.opens(record, "Open Displays", Page::Displays, cx);
+            return vec![prefs::row(format!("{}-row", record.key), label).control(open).build(cx)];
+        }
         if !record.key.contains('*') {
             return vec![row(
                 Said { label, is_found: true, is_narrow, ..Said::default() },
@@ -631,11 +669,8 @@ impl View {
         }
         let apps: Vec<_> = self.model.read(cx).apps().into_iter().map(ToOwned::to_owned).collect();
         if apps.is_empty() {
-            let this = cx.weak_entity();
-            let button = button(record.key.clone(), "Open Apps").on_click(move |_: &ClickEvent, window, cx| {
-                let _ = this.update(cx, |this, cx| this.show(Shown::Page(place(Page::Apps).id), window, cx));
-            });
-            return vec![prefs::row(format!("{}-row", record.key), label).control(button).build(cx)];
+            let open = self.opens(record, "Open Apps", Page::Apps, cx);
+            return vec![prefs::row(format!("{}-row", record.key), label).control(open).build(cx)];
         }
         let rows = apps.into_iter().map(|app| {
             let key = record.key_of(&app);
@@ -650,14 +685,41 @@ impl View {
         rows.collect()
     }
 
-    fn toolbar(&self, part: Option<Part>, title: SharedString, cx: &mut Context<Self>) -> Toolbar {
-        let is_font = matches!(self.shown, Shown::Choice(key) if appearance::is_font(key)) && !self.is_searching(cx);
-        let select = is_font.then(|| {
-            button("select-font", "Select")
+    /// A button in place of a control, that opens the page with it.
+    fn opens(&self, record: &Record, name: &'static str, to: Page, cx: &Context<Self>) -> Button {
+        let this = cx.weak_entity();
+        button(record.key.clone(), name).on_click(move |_: &ClickEvent, window, cx| {
+            let _ = this.update(cx, |this, cx| this.show(Shown::Page(place(to).id), window, cx));
+        })
+    }
+
+    /// What is done with all of what is shown, at the end of the header.
+    fn ends(&self, cx: &mut Context<Self>) -> Vec<Button> {
+        if self.is_searching(cx) {
+            return Vec::new();
+        }
+        if matches!(self.shown, Shown::Choice(key) if appearance::is_font(key)) {
+            let select = button("select-font", "Select")
                 .variant(ButtonVariant::Accent)
                 .disabled(self.font.is_none() || self.is_locked(cx))
-                .on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.take_font(window, cx)))
-        });
+                .on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.take_font(window, cx)));
+            return vec![select];
+        }
+        if self.shown == Shown::Page(place(Page::Displays).id) && self.displays.read(cx).is_noted() {
+            let [cancel, apply] = [self.displays.clone(), self.displays.clone()];
+            return vec![
+                button("cancel-displays", "Cancel")
+                    .on_click(move |_: &ClickEvent, _, cx| cancel.update(cx, Displays::cancel)),
+                button("apply-displays", "Apply")
+                    .variant(ButtonVariant::Accent)
+                    .on_click(move |_: &ClickEvent, _, cx| apply.update(cx, Displays::apply)),
+            ];
+        }
+        Vec::new()
+    }
+
+    fn toolbar(&self, part: Option<Part>, title: SharedString, cx: &mut Context<Self>) -> Toolbar {
+        let ends = self.ends(cx);
         let back = |cx: &mut Context<Self>| {
             icon_button("back", Icon::ArrowLeft)
                 .tooltip("Back")
@@ -671,10 +733,10 @@ impl View {
                 let toolbar = toolbar.sidebar_end(field).navigation(toolbar_sidebar_toggle());
                 let is_below = self.shown.above().is_some() && !self.is_searching(cx);
                 let toolbar = if is_below { toolbar.navigation(back(cx)) } else { toolbar };
-                match select {
-                    Some(select) => toolbar.flexible_space().item(select),
-                    None => toolbar,
+                if ends.is_empty() {
+                    return toolbar;
                 }
+                ends.into_iter().fold(toolbar.flexible_space(), Toolbar::item)
             }
             Some(Part::List) => toolbar,
             Some(Part::Finding) => toolbar.navigation(back(cx)),
@@ -683,10 +745,10 @@ impl View {
                     .tooltip("Search Settings")
                     .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.find(cx)));
                 let toolbar = toolbar.navigation(back(cx)).flexible_space();
-                match select {
-                    Some(select) => toolbar.item(select),
-                    None => toolbar.item(find),
+                if ends.is_empty() {
+                    return toolbar.item(find);
                 }
+                ends.into_iter().fold(toolbar, Toolbar::item)
             }
         }
     }
@@ -737,6 +799,9 @@ impl Render for View {
             .on_action(cx.listener(|this, Put(key, value): &Put, _, cx| {
                 this.model.update(cx, |model, cx| model.set(key, Some(value.to_string().into()), cx));
             }))
+            .on_action(cx.listener(|this, UseDisplayDefault(name): &UseDisplayDefault, _, cx| {
+                this.displays.update(cx, |displays, cx| displays.use_default(name, cx));
+            }))
             .on_action(cx.listener(|this, Choose(key): &Choose, window, cx| this.choose(key, window, cx)))
             .on_action(cx.listener(|this, _: &Find, _, cx| this.find(cx)))
             .on_action(cx.listener(|this, _: &Leave, window, cx| {
@@ -764,6 +829,10 @@ impl Render for View {
                 shown => shown.above().map(|page| place(page).id),
             };
             window.sidebar(sidebar().min_w(SIDEBAR).child(self.list(selected, cx)))
+        };
+        let window = match displays::question(&self.model, cx) {
+            Some(question) => window.overlay(question),
+            None => window,
         };
         window.content(column.child(content))
     }

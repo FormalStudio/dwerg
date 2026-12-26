@@ -32,20 +32,28 @@ pub fn still_page(id: String, is_narrow: bool, parts: Vec<AnyElement>) -> AnyEle
 pub struct Group {
     title: Option<SharedString>,
     icon: Option<Icon>,
+    number: Option<usize>,
     beside: Option<AnyElement>,
     above: Option<AnyElement>,
     rows: Vec<AnyElement>,
+    target: Option<(String, bool)>,
 }
 
 /// A group of rows.
 pub fn group(title: Option<SharedString>) -> Group {
-    Group { title, icon: None, beside: None, above: None, rows: Vec::new() }
+    Group { title, icon: None, number: None, beside: None, above: None, rows: Vec::new(), target: None }
 }
 
 impl Group {
     /// A picture before the heading.
     pub fn icon(mut self, icon: Icon) -> Self {
         self.icon = Some(icon);
+        self
+    }
+
+    /// A number before the heading.
+    pub fn number(mut self, number: usize) -> Self {
+        self.number = Some(number);
         self
     }
 
@@ -67,9 +75,15 @@ impl Group {
         self
     }
 
+    /// Has it found like a row, by this id, with a mark if it is what was looked for.
+    pub fn target(mut self, id: String, is_marked: bool) -> Self {
+        self.target = Some((id, is_marked));
+        self
+    }
+
     /// Whether nothing is in it.
     pub fn is_empty(&self) -> bool {
-        self.rows.is_empty()
+        self.rows.is_empty() && self.above.is_none()
     }
 
     /// The heading and the box.
@@ -78,7 +92,20 @@ impl Group {
         let title = self.title.map(|title| {
             let picture = self.icon.map(|picture| icon(picture, 16.).text_color(theme.text.primary));
             let title = text(title).font_weight(FontWeight::BOLD);
-            h_flex().gap(px(10.)).items_center().mb(px(10.)).children(picture).child(title).children(self.beside)
+            let number = self.number.map(|number| {
+                let ink = theme.text.on_accent;
+                let number = text(number.to_string()).text_size(px(13.)).font_weight(FontWeight::BOLD).text_color(ink);
+                let chip = h_flex().min_w(px(24.)).h(px(20.)).px(px(6.)).justify_center().items_center();
+                chip.rounded(px(5.)).bg(theme.accent).child(number)
+            });
+            h_flex()
+                .gap(px(10.))
+                .items_center()
+                .mb(px(10.))
+                .children(picture)
+                .children(number)
+                .child(title)
+                .children(self.beside)
         });
         let shade = |share: f32, y: f32, blur: f32, spread: f32| BoxShadow {
             color: theme.widget.shadow.opacity(share),
@@ -88,6 +115,7 @@ impl Group {
             inset: false,
         };
         let line = || div().h(px(1.)).mx(px(16.)).flex_none().bg(theme.separator).into_any_element();
+        let has_rows = !self.rows.is_empty();
         let mut rows = Vec::new();
         for row in self.rows {
             if !rows.is_empty() {
@@ -101,8 +129,14 @@ impl Group {
             .bg(theme.surface.raised)
             .shadow(vec![shade(0.03, 0., 0., 1.), shade(0.07, 1., 3., 1.), shade(0.03, 2., 6., 2.)])
             .children(rows);
-        let above = self.above.map(|above| div().w_full().mb(px(24.)).child(above));
-        v_flex().w_full().flex_none().children(title).children(above).child(list).into_any_element()
+        let above = self.above.map(|above| div().w_full().mb(px(if has_rows { 24. } else { 0. })).child(above));
+        let group = v_flex().w_full().flex_none();
+        let Some((id, is_marked)) = self.target else {
+            return group.children(title).children(above).children(has_rows.then_some(list)).into_any_element();
+        };
+        let mark = is_marked.then(|| mark(cx).inset(px(-8.)));
+        let group = group.id(id).relative().children(mark).children(title).children(above);
+        group.children(has_rows.then_some(list)).into_any_element()
     }
 }
 
