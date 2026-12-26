@@ -542,7 +542,11 @@ impl State {
         let entry = self.xdg.windows.get(&id)?;
         let (state, output) = entry.wanted;
         let said = entry.toplevel.x11().map(|window| window.said.clone());
-        let place = said.as_ref().and_then(|said| said.place);
+        let place = said.as_ref().and_then(|said| {
+            let own = Rect::new(said.place?.x, said.place?.y, size.width, size.height);
+            let rect = self.place_for_x11(own, said.standing.takes_focus());
+            Some(Point::new(rect.x, rect.y))
+        });
         let parent = match (&said, &entry.toplevel) {
             (Some(said), _) => said.parent.and_then(|parent| self.xdg.of_x11_window(parent)),
             (_, toplevel) => {

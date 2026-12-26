@@ -203,7 +203,7 @@ table! {
             words: "top panel items centre", plugin: Plugin::Read,
         },
         /// Its items up to the edge where a line of text ends.
-        pub right: Vec<String> = list(&["plugins", "tray", "indicators", "input", "status"]) => Bar / Shown: "End" {
+        pub right: Vec<String> = list(&["now-playing", "plugins", "tray", "indicators", "input", "status"]) => Bar / Shown: "End" {
             words: "top panel items right", plugin: Plugin::Read,
         },
         /// How full the battery is, as a number.

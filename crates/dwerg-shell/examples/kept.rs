@@ -1,6 +1,6 @@
-//! The real shell and what will be kept ready beside its bar, dash and OSD: five surfaces of the output in use. Eleven
-//! seconds after one has closed, which is past the ten that GPUI leaves a hidden window its buffers, its colour changes
-//! from blue to green.
+//! The real shell and what will be kept ready beside its bar, dash, OSD and emoji picker: four surfaces of the output in
+//! use. Eleven seconds after one has closed, which is past the ten that GPUI leaves a hidden window its buffers, its
+//! colour changes from blue to green.
 
 use std::{path::PathBuf, time::Duration};
 
@@ -9,6 +9,7 @@ use dwerg_shell::{
     Shell,
     light::Light,
     model::Desktop,
+    now_playing::NowPlaying,
     panel::{Clock, Shown, Status},
     sound::Sound,
     surface::{Role, State, Surface, SurfaceEvent, SurfaceOptions, open_surface},
@@ -19,10 +20,9 @@ use dwerg_ui::gpui::{
 use nd_gpui::gpui_platform;
 
 /// As large as those of GNOME.
-const KEPT: [(Role, &str, f32, f32); 4] = [
+const KEPT: [(Role, &str, f32, f32); 3] = [
     (Role::Popup, "quick-settings", 380., 480.),
     (Role::Popup, "calendar", 720., 560.),
-    (Role::Popup, "emoji", 360., 420.),
     (Role::Popup, "now-playing", 640., 420.),
 ];
 
@@ -73,6 +73,7 @@ fn open(cx: &mut App) -> anyhow::Result<()> {
         status: cx.new(|_| Status::default()),
         sound: cx.new(|_| Sound::new(|_, _| {})),
         light: cx.new(|_| Light::new(PathBuf::new(), |_, _| Box::pin(async { Ok(()) }))),
+        playing: cx.new(|_| NowPlaying::default()),
     };
     Shell::start(Settings::default(), None, shown, cx);
     for (role, name, width, height) in KEPT {
