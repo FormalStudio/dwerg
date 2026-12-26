@@ -313,7 +313,7 @@ impl Menu {
 
     fn resize(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.jumps = true;
-        window.resize(with_margin(self.size, self.margin));
+        crate::surface::fit(window, with_margin(self.size, self.margin));
         self.reveal();
         cx.notify();
     }

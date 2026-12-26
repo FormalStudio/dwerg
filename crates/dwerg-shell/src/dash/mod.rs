@@ -212,7 +212,7 @@ pub fn open(
     cx: &mut App,
 ) -> anyhow::Result<Entity<Dash>> {
     let dash = cx.new(|cx| Dash::new(display, desktop, apps, largest, cx));
-    let first = dash.read(cx).window_size(Grid::new(1.), cx);
+    let first = crate::surface::viewport(dash.read(cx).window_size(Grid::new(1.), cx));
     let options = SurfaceOptions { role: Role::Dash, name: "".into(), display: Some(display), size: first };
     let view = dash.clone();
     let surface = open_surface(cx, options, |_, _| {}, move |_, _| view)?;
@@ -381,11 +381,11 @@ impl Dash {
                         window.focus(next, cx);
                         dash.reveal(window, cx);
                     }
-                    let size = dash.window_size(Grid::of(window), cx);
+                    let size = crate::surface::viewport(dash.window_size(Grid::of(window), cx));
                     if dash.asked != size {
                         dash.forget_names(cx);
                         dash.asked = size;
-                        window.resize(dash.asked);
+                        crate::surface::fit(window, dash.asked);
                     }
                 })
             });

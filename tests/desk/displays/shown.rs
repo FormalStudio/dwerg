@@ -74,3 +74,10 @@ fn a_click_on_a_way_chooses_it() {
     assert_eq!(report.outputs.iter().map(|output| output.number).collect::<Vec<_>>(), [1]);
     assert!(report.offers.iter().all(|offer| offer.mode.is_some()), "both show the same");
 }
+
+#[test]
+fn fractional_display_choices_keep_their_size() {
+    let stage = Scene { outputs: &["1920x1200*1.5", "960x640"], ..Scene::default() }.open();
+    hold(&stage);
+    stage.sized(&[(dwerg_test::Role::Switcher, "displays")]);
+}

@@ -58,7 +58,7 @@ pub fn open(
     cx: &mut App,
     opens: impl FnOnce(&mut App) + 'static,
 ) {
-    window.resize(size(WIDTH, height));
+    crate::surface::fit(window, size(WIDTH, height));
     all.focus(window, cx);
     window.on_next_frame(move |_, cx| opens(cx));
 }

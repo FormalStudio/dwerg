@@ -307,7 +307,7 @@ pub fn open_surface<V: Render>(
     let made = Rc::new(RefCell::new(None));
     let listener: Listener<SurfaceEvent> = Rc::new(listener);
     let (role, display) = (options.role, options.display);
-    let first = options.size.map(|length| length.max(px(1.)));
+    let first = viewport(options.size).map(|length| length.max(px(1.)));
     let kind = surface_role(format!("{role:?}"), {
         let (link, made) = (link.clone(), made.clone());
         move |context| {
@@ -693,9 +693,24 @@ fn translate(event: dwerg_surface_v1::Event, window: &SurfaceRoleEvents) -> Opti
     }
 }
 
-fn whole(size: Size<Pixels>) -> (i32, i32) {
-    let [width, height] = [size.width, size.height].map(|length| f32::from(length).ceil() as i32);
-    (width, height)
+/// The protocol gives a surface whole points, even when its parts lie on a finer grid.
+pub(crate) fn viewport(wanted: Size<Pixels>) -> Size<Pixels> {
+    wanted.map(|length| length.ceil())
+}
+
+/// Whether a request for another size was needed.
+pub(crate) fn fit(window: &mut Window, wanted: Size<Pixels>) -> bool {
+    let room = viewport(wanted);
+    if window.viewport_size() == room {
+        return false;
+    }
+    window.resize(room);
+    true
+}
+
+fn whole(wanted: Size<Pixels>) -> (i32, i32) {
+    let room = viewport(wanted);
+    (room.width.as_f32() as i32, room.height.as_f32() as i32)
 }
 
 struct RoleObject {

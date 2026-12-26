@@ -513,8 +513,11 @@ impl Render for Calendar {
         let now = window.viewport_size();
         // While it moves the picture is as high as the popup gets, and it is cut.
         let picture = size(whole, if high == wanted { wanted } else { wanted.max(now.height.min(self.most.height)) });
-        if self.asked.replace(picture) != Some(picture) {
-            window.defer(cx, move |window, _| window.resize(picture));
+        let room = crate::surface::viewport(picture);
+        if self.asked.replace(room) != Some(room) {
+            window.defer(cx, move |window, _| {
+                crate::surface::fit(window, room);
+            });
         }
         let high = high.min(now.height);
 

@@ -585,6 +585,8 @@ pub struct Surface {
     pub open: bool,
     /// Commits since it was made.
     pub commits: u64,
+    /// Size requests since it was made, including those for the size it has.
+    pub size_requests: u64,
 }
 
 /// One frame.
@@ -955,6 +957,7 @@ impl State {
             rect: s.rect.map(|rect| [rect.x, rect.y, rect.width, rect.height]),
             open: s.open,
             commits: s.commits,
+            size_requests: s.size_requests,
         };
         let output = |id: OutputId| {
             let info = self.outputs.info(id)?;

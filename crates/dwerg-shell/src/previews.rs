@@ -131,9 +131,7 @@ impl Previews {
                     let style = Look::of(cx).overview.on(window);
                     previews.sheet(&previews.windows, &style, window).0.size()
                 })?;
-                if window.viewport_size() != wanted {
-                    window.resize(wanted);
-                }
+                crate::surface::fit(window, wanted);
                 anyhow::Ok(())
             });
             if let Err(error) = done.and_then(|done| done) {
@@ -197,7 +195,7 @@ impl Render for Previews {
         let style = Look::of(cx).overview.on(window);
         // A picture of the old size has no room for the new ones yet.
         let (sheet, titles) = self.sheet(&self.windows, &style, window);
-        let fits = window.viewport_size() == sheet.size();
+        let fits = window.viewport_size() == crate::surface::viewport(sheet.size());
         let (sheet, titles) = if fits {
             self.drawn = self.windows.clone();
             (sheet, titles)

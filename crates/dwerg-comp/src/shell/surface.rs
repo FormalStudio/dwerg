@@ -72,6 +72,10 @@ impl Dispatch2<DwergSurfaceV1, State> for Object {
                 if width < 0 || height < 0 {
                     return object.post_error(Error::InvalidSize, "a negative size");
                 }
+                #[cfg(feature = "test-control")]
+                {
+                    s.size_requests += 1;
+                }
                 s.asked = (width, height);
                 s.pending.resize = true;
             }

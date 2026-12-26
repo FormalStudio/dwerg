@@ -102,7 +102,7 @@ impl<C: Choices> Row<C> {
     pub fn measure(&self, cx: &mut App) {
         let whole = whole::<C>(&Look::of(cx).desktop);
         if let Some(surface) = &self.surface {
-            surface.window().update(cx, |_, window, _| window.resize(whole)).ok();
+            surface.window().update(cx, |_, window, _| crate::surface::fit(window, whole)).ok();
         }
     }
 }

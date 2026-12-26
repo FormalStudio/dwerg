@@ -94,6 +94,8 @@ struct RoleSurface {
     updates: Option<(Serial, Serial)>,
     typing: Option<typing::Typing>,
     commits: u64,
+    #[cfg(feature = "test-control")]
+    size_requests: u64,
 }
 
 /// The configures so far.
@@ -179,6 +181,9 @@ pub struct SurfaceInfo {
     pub open: bool,
     /// Commits so far.
     pub commits: u64,
+    /// How often the shell has asked for a size.
+    #[cfg(feature = "test-control")]
+    pub size_requests: u64,
 }
 
 impl Shell {
@@ -262,6 +267,8 @@ impl State {
                 rect: self.shell_rect(&s.surface).map(on_output),
                 open: s.open,
                 commits: s.commits,
+                #[cfg(feature = "test-control")]
+                size_requests: s.size_requests,
             }
         };
         self.shell.surfaces.iter().filter(|s| s.surface.is_alive()).map(info).collect()
@@ -1076,6 +1083,8 @@ impl Dispatch2<DwergShellV1, State> for Bound {
                     updates: None,
                     typing: None,
                     commits: 0,
+                    #[cfg(feature = "test-control")]
+                    size_requests: 0,
                 });
                 state.scale_for(&surface);
                 state.open_if_wanted(state.shell.surfaces.len() - 1);

@@ -465,14 +465,15 @@ impl Panel {
             let height = panel.read(cx).height(cx);
             let done = surface.window().update(cx, |_, window, cx| {
                 let now = window.viewport_size();
-                if now.height == height {
+                let wanted = crate::surface::viewport(size(now.width, height));
+                if now == wanted {
                     return;
                 }
                 // How wide the display is comes with the first size.
                 if by_notch || now.width <= px(1.) {
                     surface.ask_height(height, by_notch, cx);
                 } else {
-                    window.resize(size(now.width, height));
+                    crate::surface::fit(window, wanted);
                 }
             });
             if let Err(error) = done {

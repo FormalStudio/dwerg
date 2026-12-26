@@ -366,8 +366,8 @@ impl Banner {
                 let style = Look::of(cx).desktop.on(window);
                 let kept = banner.read_with(cx, |banner, _| banner.kept.clone())?;
                 let wanted = kept.map(|kept| Shape::new(&kept, &style, window).size());
-                if let Some(wanted) = wanted.filter(|wanted| window.viewport_size() != *wanted) {
-                    window.resize(wanted);
+                if let Some(wanted) = wanted {
+                    crate::surface::fit(window, wanted);
                 }
                 anyhow::Ok(())
             });
@@ -426,7 +426,7 @@ impl Render for Banner {
         }
         let Some(kept) = self.kept.clone() else { return root };
         let shape = Shape::new(&kept, &style, window);
-        if window.viewport_size() != shape.size() {
+        if window.viewport_size() != crate::surface::viewport(shape.size()) {
             return root;
         }
         let notices = self.notices.read(cx);
