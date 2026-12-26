@@ -37,6 +37,16 @@ impl<'a> Settings<'a> {
         Self { cx, window, model, news, file, _folder: folder }
     }
 
+    /// Asks for a page or a setting, as another start of the app does.
+    fn go_to(&mut self, wanted: &str) {
+        self.window.root().update(self.cx, |view, cx| view.open(wanted, cx));
+        self.cx.run_until_idle();
+    }
+
+    fn marked(&mut self) -> Option<String> {
+        self.window.root().read(self.cx).marked().map(ToOwned::to_owned)
+    }
+
     /// Opens a page, and "Advanced" on it.
     fn page(&mut self, page: Page) {
         let list = self.need("pages");
@@ -520,4 +530,28 @@ fn what_was_searched_for_is_there_again_after_a_choice(cx: &mut TestApp) {
     click(app.cx, app.window.id(), "back");
     assert!(app.node("appearance.style").is_none(), "it is no page, but what was found");
     assert!(app.said("appearance.cursor").contains("Other"));
+}
+
+#[nd::test]
+fn every_setting_can_be_asked_for_by_its_key(cx: &mut TestApp) {
+    let mut app = Settings::open(cx, "[apps.\"org.example.Notes\"]\ngame = true\n");
+    for page in PAGES.iter().flat_map(|(_, pages)| *pages) {
+        app.go_to(page.id());
+        assert!(app.text().contains(page.title()) && app.marked().is_none(), "{page:?}");
+    }
+    for record in records().iter().filter(|record| record.about.level != Level::File) {
+        app.go_to(&record.key);
+        assert_eq!(app.marked().as_deref(), Some(&*record.key));
+        let selected =
+            app.need("pages").iter().any(|node| node.selected == Some(true) && node.name == record.about.page.title());
+        assert!(selected, "{} is on another page", record.key);
+        if record.about.level == Level::Advanced && !record.key.contains('*') {
+            app.need(&format!("{}-row", record.key));
+        }
+    }
+    let key = "apps.\"org.example.Notes\".game";
+    app.go_to(key);
+    app.need(&format!("{key}-row"));
+    app.go_to("no.such.setting");
+    assert_eq!(app.marked().as_deref(), Some(key), "it stays where it is");
 }

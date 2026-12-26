@@ -513,6 +513,10 @@ One index, made from the settings' records and the manifests of installed plugin
 from the list, with its dot and menu. Results stand in groups by page, the best page first, and what is for all apps comes before the same for one. One that is only in the file has "Open in File…" in place of a control. Ctrl+F goes to
 the field, and Escape ends the search on the page it began on. The overview's search shows the same entries through 3C.
 
+**From outside**, `dwerg-settings windows.buttons` opens the page of that setting, scrolls to its row and marks it for a moment, and `dwerg-settings windows` opens a page by its id. A setting that is only in the file opens the file.
+There is one window: another start hands on what it was asked for over `org.freedesktop.Application` as `org.dwerg.Settings`, with the action `show`, and ends. The id and the title of a setting's page are in its record
+(`Page::id`, `Page::title`).
+
 ### Every switch of Tweaks
 
 Read from GNOME Tweaks 49.0, `gtweak/tweaks/`.

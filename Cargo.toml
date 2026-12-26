@@ -160,7 +160,8 @@ dwerg-services = [
 ]
 dwerg-settings = ["libc", "rustix", "serde", "shlex", "tempfile", "thiserror", "toml", "tracing"]
 dwerg-settings-app = [
-  "async-channel", "dwerg-settings", "fontdb", "image", "nd", "toml", "tracing", "tracing-subscriber", "xcursor",
+  "async-channel", "async-io", "dwerg-settings", "fontdb", "image", "nd", "toml", "tracing", "tracing-subscriber",
+  "xcursor", "zbus",
 ]
 dwerg-theme = ["nd-theme", "material-colors", "serde", "serde_json", "thiserror", "toml"]
 dwerg-session = ["dwerg-settings", "zbus", "async-io", "clap", "serde", "serde_json", "tracing", "tracing-subscriber"]

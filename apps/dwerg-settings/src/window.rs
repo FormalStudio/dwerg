@@ -1,6 +1,6 @@
 //! The window: the pages at the side, and the one that is shown or what was found.
 
-use std::{collections::BTreeSet, rc::Rc};
+use std::{collections::BTreeSet, rc::Rc, time::Duration};
 
 use dwerg_settings::{Font, Level, Page, Record, Waits, records, search};
 use nd::prelude::*;
@@ -18,6 +18,8 @@ use crate::{
 /// How wide the window is at least for the pages beside the one that is shown.
 const TWO_PANES: f32 = 740.;
 const SIDEBAR: Pixels = px(260.);
+/// How long a setting that was asked for is marked.
+const MARKED: Duration = Duration::from_millis(1500);
 
 /// Takes a key out of the user's file.
 #[derive(Clone, Debug, PartialEq, Action)]
@@ -116,6 +118,10 @@ pub struct View {
     /// The font that is looked at, before it is chosen.
     font: Option<Font>,
     families: Entity<TextFieldState>,
+    /// A page or a setting that is to be shown.
+    wanted: Option<String>,
+    /// The setting that is marked, and how often one was.
+    marked: (Option<String>, u64),
 }
 
 impl View {
@@ -138,7 +144,54 @@ impl View {
             reads: 0,
             font: None,
             families,
+            wanted: None,
+            marked: (None, 0),
         }
+    }
+
+    /// Shows a page by its id, or a setting by its key, as soon as the window draws.
+    pub fn open(&mut self, wanted: &str, cx: &mut Context<Self>) {
+        self.wanted = Some(wanted.to_owned());
+        cx.notify();
+    }
+
+    /// The setting that is marked, by its key.
+    pub fn marked(&self) -> Option<&str> {
+        self.marked.0.as_deref()
+    }
+
+    fn go_to(&mut self, wanted: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(page) = page(wanted) {
+            return self.show(Shown::Page(page.id()), window, cx);
+        }
+        let model = self.model.read(cx);
+        let of_app = |record: &Record| {
+            let is_it = |app: &&str| record.key.contains('*') && record.key_of(app) == wanted;
+            model.apps().into_iter().find(is_it).map(ToOwned::to_owned)
+        };
+        let found = records().iter().find_map(|record| match of_app(record) {
+            Some(app) => Some((record, Shown::App(app))),
+            None => (record.key == wanted).then(|| (record, Shown::Page(record.about.page.id()))),
+        });
+        let Some((record, shown)) = found else {
+            return tracing::warn!("there is no page and no setting {wanted}");
+        };
+        self.show(shown, window, cx);
+        if record.about.level == Level::Advanced {
+            self.open.insert(self.shown.clone());
+        }
+        window.scroll_into_view(cx, &format!("{wanted}-row"));
+        let mark = self.marked.1 + 1;
+        self.marked = (Some(wanted.to_owned()), mark);
+        let this = cx.weak_entity();
+        nd::system::after(MARKED, move |cx| {
+            let _ = this.update(cx, |this, cx| {
+                if this.marked.1 == mark {
+                    this.marked.0 = None;
+                    cx.notify();
+                }
+            });
+        });
     }
 
     /// Shows a page.
@@ -335,7 +388,8 @@ impl View {
     /// A setting on its own page.
     fn row(&self, record: &'static Record, key: &str, is_narrow: bool, cx: &App) -> AnyElement {
         let label = words::short(record).to_owned();
-        row(Said { label, is_narrow, ..Said::default() }, record, key, &self.model, cx)
+        let is_marked = self.marked() == Some(key);
+        row(Said { label, is_narrow, is_marked, ..Said::default() }, record, key, &self.model, cx)
     }
 
     /// Makes something of a setting that is no row.
@@ -595,6 +649,9 @@ impl View {
 
 impl Render for View {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if let Some(wanted) = self.wanted.take() {
+            self.go_to(&wanted, window, cx);
+        }
         let text = self.searched.read(cx).text().trim().to_owned();
         let is_searching = !text.is_empty();
         let is_narrow = window.viewport_size().width < TWO_PANES;
