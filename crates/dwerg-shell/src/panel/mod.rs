@@ -133,6 +133,8 @@ pub struct Panel {
     is_seen: bool,
     /// Whether its display is to have no bar. Nothing is drawn for a change then, and a screen reader hears nothing of it.
     rests: bool,
+    /// The signs that are all that is seen of it, whether the screen is shared and what is used.
+    signs: Option<(bool, InUse)>,
     items: Items,
     /// Of each item in each ink.
     fades: Fades<(Item, Ink)>,
@@ -244,7 +246,9 @@ impl Panel {
             let before = (panel.seen.clone(), panel.views, panel.is_shared);
             panel.is_shared = !desktop.shares.is_empty();
             panel.see(seen, moving);
-            if !cuts && before == (panel.seen.clone(), panel.views, panel.is_shared) {
+            let same =
+                before == (panel.seen.clone(), panel.views, panel.is_shared) && panel.rests == panel.is_to_rest(cx);
+            if !cuts && same {
                 return;
             }
             // In the overview the search entry goes before it.
@@ -336,6 +340,7 @@ impl Panel {
             room: None,
             is_seen: false,
             rests: false,
+            signs: None,
             items,
             fades: Fades::default(),
             focus: HashMap::new(),
@@ -419,13 +424,12 @@ impl Panel {
     /// Draws a change, unless it rests. Behind the lock it goes on, but for a bar that hides, which is drawn when it comes, or for its
     /// signs.
     fn draw(&mut self, cx: &mut Context<Self>) {
-        let belongs = || {
-            let primary = self.shown.desktop.read(cx).primary(cx);
-            self.bar.displays == BarDisplays::All || primary.is_none_or(|primary| primary == self.display)
-        };
-        let rests = !self.is_seen && (self.bar.hide != BarHide::Never && !self.has_sign() || !belongs());
+        let rests = self.is_to_rest(cx);
+        let signs = !rests && !self.is_seen && self.bar.hide != BarHide::Never;
+        let signs = signs.then_some((self.is_shared, self.in_use));
         let rested = std::mem::replace(&mut self.rests, rests);
-        if rested && rests {
+        let before = std::mem::replace(&mut self.signs, signs);
+        if rested && rests || signs.is_some() && signs == before {
             return;
         }
         if rests && self.keyboard {
@@ -435,6 +439,14 @@ impl Panel {
             self.keep_buffers(!rests, cx);
         }
         cx.notify();
+    }
+
+    fn is_to_rest(&self, cx: &App) -> bool {
+        let belongs = || {
+            let primary = self.shown.desktop.read(cx).primary(cx);
+            self.bar.displays == BarDisplays::All || primary.is_none_or(|primary| primary == self.display)
+        };
+        !self.is_seen && (self.bar.hide != BarHide::Never && !self.has_sign() || !belongs())
     }
 
     /// Whether it says that somebody sees, hears or finds the user, which is seen without the bar as well.
@@ -505,6 +517,7 @@ impl Panel {
         }
         (self.items, self.room) = (items, None);
         self.make_focus(&[], cx);
+        self.signs = None;
         self.draw(cx);
         let Some(surface) = self.surface.clone() else { return };
         let panel = cx.entity();
@@ -941,7 +954,9 @@ impl Panel {
     /// What the compositor draws of it, now that everything has its place.
     fn pieces(&self, style: &Style, cx: &App) -> Pieces {
         let signs = self.places.signs.iter().filter_map(|sign| sign.get());
-        let signs = signs.reduce(|all, sign| all.union(&sign)).filter(|_| self.bar.hide != BarHide::Never);
+        let signs = signs.reduce(|all, sign| all.union(&sign));
+        // One that rests hears no more of what it says, and is not to say it when its display has the bar again.
+        let signs = signs.filter(|_| self.bar.hide != BarHide::Never && !self.rests);
         let gap = style.em(4.);
         Pieces {
             desktop: style.bar,

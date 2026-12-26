@@ -84,9 +84,11 @@ impl Pieces {
         }
         if let Some(rect) = self.signs {
             // What is behind it then is a window of any colour.
-            let ground = Stop::solid(rect, rect.size.height / 2., self.desktop.fill.alpha(1.));
+            let radius = rect.size.height / 2.;
+            let ground = Stop::solid(rect, radius, self.desktop.fill.alpha(1.));
             let ground = Part::new(Kind::Solid, Driver::Overview, Size::default(), vec![(0, ground)]);
-            let signs = Part::new(Kind::Picture, Driver::Overview, rect.size, vec![(0, Stop::picture(rect))]);
+            let signs = Stop { radius, ..Stop::picture(rect) };
+            let signs = Part::new(Kind::Picture, Driver::Overview, rect.size, vec![(0, signs)]);
             parts.extend([ground, signs].map(|part| Part { attach: Attach::Bar, ..part }));
         }
         if let Some((dots, row)) = &self.dots {

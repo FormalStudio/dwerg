@@ -1066,6 +1066,7 @@ impl State {
         if s.role != Role::Panel || s.object.client().is_some() {
             self.unmap(i);
         }
+        self.drop_signs(i);
         let s = self.shell.surfaces.remove(i);
         match s.node {
             Some(node) => {

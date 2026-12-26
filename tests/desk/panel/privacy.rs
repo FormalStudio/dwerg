@@ -1,6 +1,9 @@
 //! What says that the user is seen, heard or found, with a PipeWire and a GeoClue of the test's own.
 
+use std::process::Command as Process;
+
 use async_io::block_on;
+use dwerg_comp::control::Command;
 use dwerg_test::{Image, golden};
 use zbus::{connection::Builder, interface};
 
@@ -131,4 +134,68 @@ fn a_hidden_bar_leaves_the_sign_that_somebody_listens() {
     same(&stage.bar(1, 64), &sign);
     drop(records);
     same(&next(&stage, &sign), &none);
+}
+
+/// A sign that is not true is worse than none, and one that is missing is as bad.
+#[test]
+fn the_sign_of_a_hidden_bar_follows_the_lock_the_primary_display_and_a_new_shell() {
+    let folder = tempfile::tempdir().unwrap();
+    let folder = folder.path();
+    let _server = serve(folder);
+    let settings = "appearance.style = \"dark\"\nbar.hide = \"always\"\nbar.center = []\n";
+    let primary = |display| format!("{settings}[[display]]\nmodel = 'Headless {display}'\nprimary = true");
+    let stage = Scene {
+        outputs: &["1280x720"; 2],
+        settings,
+        environment: &[&format!("XDG_RUNTIME_DIR={}", folder.display())],
+        machine: &["sound=goes"],
+        ..Scene::default()
+    }
+    .open();
+    say(&stage, &primary(1));
+    stage.settle();
+    let bars = || [1, 2].map(|display| stage.bar(display, 64));
+    let none = bars();
+    let listens = |name| {
+        let records = record(folder, name, MICROPHONE, "");
+        next(&stage, &none[0]);
+        records
+    };
+    let records = listens("call");
+    let sign = bars();
+    same(&sign[1], &none[1]);
+
+    // The bar has been there and gone, and the way to the lock and back begins where it is.
+    stage.overview(1);
+    stage.settle();
+    stage.overview(0);
+    stage.settle();
+    for locked in [true, false] {
+        stage.desk.control(&Command::Lock(locked));
+        stage.settle();
+    }
+    same(&bars()[0], &sign[0]);
+
+    say(&stage, &primary(2));
+    stage.desk.until("the other display has the sign", |_| bars()[1] != none[1]);
+    stage.settle();
+    same(&bars()[0], &none[0]);
+    let there = bars()[1].clone();
+    drop(records);
+    stage.desk.until("nobody listens", |_| bars()[1] != there);
+    say(&stage, &primary(1));
+    stage.settle();
+    let after = bars();
+    after.iter().zip(&none).for_each(|(bar, none)| same(bar, none));
+
+    let records = listens("another");
+    let old = stage.desk.report().shell.unwrap();
+    assert!(Process::new("kill").args(["-9", &old.to_string()]).status().unwrap().success());
+    stage.desk.until("the shell has gone", |report| report.shell != Some(old));
+    drop(records);
+    stage.desk.until("there is another shell", |report| report.shell.is_some_and(|pid| pid != old));
+    stage.desk.until("nothing is left of the sign", |_| bars()[0] == none[0]);
+    let records = listens("a third");
+    same(&bars()[0], &sign[0]);
+    drop(records);
 }

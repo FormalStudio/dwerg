@@ -290,6 +290,8 @@ impl State {
 
     /// Lays a surface into its frame, whole or in the parts it has now.
     pub(super) fn lay_parts(&mut self, i: usize) {
+        let sign = self.shell.surfaces[i].pieces.iter().find(|piece| piece.part.attach == Attach::Bar);
+        let sign = sign.and_then(|sign| self.scene.node(sign.holder?)).map(|sign| sign.opacity.clone());
         self.drop_pieces(i);
         let s = &self.shell.surfaces[i];
         let (root, on, role, parts) = (s.surface.clone(), s.on, s.role, s.parts.clone());
@@ -323,7 +325,7 @@ impl State {
                 }
                 Attach::Bar => {
                     let layer = self.desktop.layer(on, place::layer(role));
-                    let faint = Value::from(f64::from(self.bar_is_gone(on)));
+                    let faint = sign.clone().unwrap_or_else(|| f64::from(self.bar_is_gone(on)).into());
                     let place = Node { opacity: faint, ..Node::new(Rect::new(at.x, at.y, 0., 0.), Content::None) };
                     let holder = layer.and_then(|layer| self.scene.insert(layer, place));
                     (holder, holder)
@@ -389,6 +391,13 @@ impl State {
                     opacity.to(now, gone.into(), SLIDES);
                 }
             }
+        }
+    }
+
+    /// The shell has died, and nobody says any more whether what stays of its hidden bar is true.
+    pub(super) fn drop_signs(&mut self, i: usize) {
+        for holder in self.shell.surfaces[i].pieces.iter().filter_map(|piece| piece.holder) {
+            self.scene.remove(holder);
         }
     }
 
