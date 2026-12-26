@@ -462,7 +462,8 @@ impl XwmHandler for State {
             }
             self.x11_window_wants(&window, None, |state| state.fullscreen = false);
         } else if covered.is_some()
-            && (covers && covered != self.window_output(id) || (w, h) != (None, None) && laid == Some((true, false)))
+            && (covers && covered != self.window_output(id)
+                || (x, y, w, h) != (None, None, None, None) && laid == Some((true, false)))
         {
             if let Some(known) = self.x11_window(&window) {
                 known.covers = true;

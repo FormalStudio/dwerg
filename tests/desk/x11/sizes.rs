@@ -345,6 +345,16 @@ fn a_window_that_covers_a_display_by_its_size_is_fullscreen_there() {
     desk.advance(ms(1000));
     assert!(!app.is(window, FULL), "it covers none any more");
 
+    // It has the size, and then goes there.
+    app.configure(window, &at(100, 100).width(640).height(480));
+    desk.advance(ms(1000));
+    assert!(!app.is(window, FULL), "it lies on no display");
+    app.configure(window, &at(there.0.into(), there.1.into()));
+    desk.advance(ms(1000));
+    assert_eq!((app.place(window), on(&desk, 2, GREEN), app.is(window, FULL)), (there, all, true));
+    app.configure(window, &at(100, 100).width(200).height(100));
+    desk.advance(ms(1000));
+
     app.configure(window, &covering);
     app.ask_state(window, true, [FULL, ""]);
     app.configure(window, &at(100, 100).width(200).height(100));

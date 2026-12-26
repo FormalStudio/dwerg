@@ -91,15 +91,16 @@ fn look_after(process: &OwnedFd, timer: &OwnedFd, main: Pid, visit: &Mutex<Optio
         if !both[0].revents().is_empty() {
             return;
         }
+        // Before the lock, so that a pause of this thread, in which the main one cannot end the visit, does not count.
+        let at = Instant::now();
         // The timer can have run out for a visit that has ended since. One that has not cannot end before the signal.
         let visit = visit.lock().unwrap_or_else(PoisonError::into_inner);
-        // Before the look, so that a pause of this thread, in which the main one cannot end the visit, does not count.
-        let (at, now) = (Instant::now(), progress(main));
+        let now = progress(main);
         if now != last.0 {
-            last = (now, at);
+            last = (now, Instant::now());
         }
         let waited = visit.map_or(Duration::ZERO, |begin| at.saturating_duration_since(begin));
-        let is_late = waited >= MOST && at - last.1 >= MOST || waited >= LONGEST;
+        let is_late = waited >= MOST && at.saturating_duration_since(last.1) >= MOST || waited >= LONGEST;
         if is_late || waited >= STOPPED && is_stopped(process) {
             tracing::error!("the desktop waited {waited:?} for Xwayland, which is ended with all X11 apps");
             // It ends by itself at times just then.
