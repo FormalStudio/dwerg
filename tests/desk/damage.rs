@@ -219,6 +219,27 @@ fn a_window_that_a_gpu_cannot_read_is_whole_there_after_every_commit() {
     assert!(desk.capture(1).bounds(rgba(0xff00_ff00)).is_some());
 }
 
+#[test]
+fn a_picture_counts_on_the_gpu_that_has_a_copy_of_it() {
+    let desk = Desk::start(&["1280x800", "1280x800+gpu=1"]);
+    let pictures = || desk.report().memory.iter().map(|(_, [pictures, _])| *pictures).collect::<Vec<_>>();
+    let before = pictures();
+    desk.control(&Command::Unread(1));
+    let mut canvas = Canvas::new(&desk, Memory::Gpu, (800, 600));
+    let window = window_at(&desk, &mut canvas.app, "app", (1000., 100.), canvas.size, BLUE);
+    canvas.commit(&window.surface, &[EVERYWHERE]);
+    rest(&desk);
+    let with = pictures();
+    // On the first one it is the client's own.
+    let copy = with[1] - before[1];
+    let whole = 4 * 800 * 600;
+    assert!(copy >= whole && copy < whole + whole / 2, "{before:?} and {with:?}");
+    assert!(with[0] - before[0] < whole / 2, "{before:?} and {with:?}");
+    desk.control(&Command::Lose { output: 2 });
+    desk.control(&Command::CloseGpu(1));
+    assert_eq!(pictures().len(), 1);
+}
+
 /// Looks until the window is so on the two displays. The thread is waited for by the clock on the wall.
 fn until(desk: &Desk, what: &str, is_so: impl Fn() -> bool) {
     let begin = std::time::Instant::now();

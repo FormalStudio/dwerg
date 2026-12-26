@@ -824,6 +824,9 @@ Only what is in this list. Every frame of an output is logged as scanned out or 
 copies of windows that cannot be seen, then the buffers of screens that are off or scanned out. After that the frame is dropped and tried again after 250 ms. A client's buffer is never taken. NVIDIA's pool of freed
 buffers is turned off for Dwerg's processes by an application profile, as the owner's spec does for `formalwm`.
 
+**What counts it:** `Renderer::memory` has the compositor's own pictures and caches for each GPU, and the desk tests read it. A client's buffer in a GPU's memory is not in it, nor are the buffers of the displays and the second picture that the upload thread keeps for a window.
+What a program has in all, by the kernel's word, is in `dwerg-session report`.
+
 **Sleep.** With a screen on the NVIDIA it does not sleep, and there is nothing to win. With none, the ways to wake it by accident are closed: the feedback for games comes from a table made once and kept, the shell
 starts with a Vulkan driver list that names the integrated GPU only, since listing devices opens them all, and a client's sync timeline is imported on the GPU that client was offered. Whether it then does sleep is a pass or a fail in 2R, with the laptop's switch in the
 hybrid position: asleep 30 s after its last user has gone, and still asleep after 10 minutes of ordinary use, by its `runtime_status`.

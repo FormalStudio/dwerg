@@ -323,6 +323,8 @@ pub enum Command {
     HangUploads(Option<u32>),
     /// Have a GPU read no buffer of a client from now on, by its number.
     Unread(u32),
+    /// Have a GPU have no more memory than so many bytes for what is blurred, by its number.
+    LimitBlurs(u32, u64),
     /// Close a GPU by its number, as when it is taken out of the machine. Its displays are to be lost before.
     CloseGpu(u32),
     /// Have the next frame drawn from the clients' pictures alone, as if nothing had been drawn before it.
@@ -534,6 +536,8 @@ pub struct Report {
     pub wallpapers: usize,
     /// How many pictures each GPU has that is open, by its number.
     pub pictures: Vec<(u32, usize)>,
+    /// How many bytes of its memory each of them has given for pictures and for what can be made again.
+    pub memory: Vec<(u32, [u64; 2])>,
     /// What keys, gestures and the corner had the desktop do since the last reset.
     pub actions: Vec<String>,
 }
@@ -922,6 +926,9 @@ impl State {
             Command::Apart => self.backend::<Headless>().ok_or("not a headless compositor")?.apart = true,
             Command::BreakUploads => self.surfaces.uploads.breaks = true,
             Command::HangUploads(gpu) => self.surfaces.uploads.hang(gpu.map(DeviceId)),
+            Command::LimitBlurs(gpu, bytes) => {
+                self.backend.renderer(DeviceId(gpu)).ok_or("there is no such GPU")?.limit_blurs(bytes);
+            }
             Command::Unread(gpu) => self.surfaces.unread = Some(DeviceId(gpu)),
             Command::CloseGpu(gpu) => {
                 self.backend::<Headless>().ok_or("not a headless compositor")?.close(DeviceId(gpu));
@@ -946,6 +953,12 @@ impl State {
         let devices = self.backend.devices().into_iter();
         let pictures =
             devices.filter_map(|device| Some((device.0, self.backend.renderer(device)?.count_pictures()))).collect();
+        let devices = self.backend.devices().into_iter();
+        let memory = |device: DeviceId| {
+            let memory = self.backend.renderer(device)?.memory();
+            Some((device.0, [memory.pictures, memory.caches]))
+        };
+        let memory = devices.filter_map(memory).collect();
         let log = self.frames.log.as_ref();
         let surface = |s: crate::shell::SurfaceInfo| Surface {
             role: s.role,
@@ -1015,6 +1028,7 @@ impl State {
             x11: self.x11.name(),
             scene: self.scene.size(),
             pictures,
+            memory,
             frames: log.iter().flat_map(|log| &log.frames).map(Frame::from).collect(),
             commits: log.iter().flat_map(|log| &log.commits).map(|c| (c.0, c.1.clone(), c.2.raw())).collect(),
             updates: log.map_or(0, |log| log.updates),
