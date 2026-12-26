@@ -7,14 +7,15 @@ use dwerg_settings::{
     keys::{Corner, Cycle, Scope, Side, Works},
 };
 
-use crate::State;
+use crate::{State, output::same_place};
 
 impl State {
     /// Does it to what is in use.
     pub(crate) fn act(&mut self, action: Action) {
         #[cfg(feature = "test-control")]
         self.input.done.push(action.name().to_owned());
-        if !matches!(action, Action::Switch { .. } | Action::ChooseLayout) && action.works() != Works::Always {
+        let goes_on = matches!(action, Action::Switch { .. } | Action::ChooseLayout | Action::Displays);
+        if !goes_on && action.works() != Works::Always {
             self.end_held(Reason::Key);
         }
         match action {
@@ -65,12 +66,12 @@ impl State {
                     self.send_to_output(window, side);
                 }
             }
-            Action::Workspace(number) => self.go_to(self.desktop.layout().numbered(number.into())),
+            Action::Workspace(number) => self.go_to_number(number.into(), Self::go_to),
             Action::WorkspaceNext => self.go_to(self.workspace_beside(1)),
             Action::WorkspacePrevious => self.go_to(self.workspace_beside(-1)),
             Action::WorkspaceFirst => self.go_to(self.workspaces_in_use().first().copied()),
             Action::WorkspaceLast => self.go_to(self.workspaces_in_use().last().copied()),
-            Action::ToWorkspace(number) => self.take_to(self.desktop.layout().numbered(number.into())),
+            Action::ToWorkspace(number) => self.go_to_number(number.into(), Self::take_to),
             Action::ToWorkspaceNext => self.take_to(self.workspace_beside(1)),
             Action::ToWorkspacePrevious => self.take_to(self.workspace_beside(-1)),
             Action::ToWorkspaceFirst => self.take_to(self.workspaces_in_use().first().copied()),
@@ -84,11 +85,11 @@ impl State {
             Action::NextSize => self.ask_layout(Ask::NextSize),
             Action::PreviousSize => self.ask_layout(Ask::Turn),
             Action::ChooseLayout => self.choose_layout(),
+            Action::Displays => self.choose_displays(),
             Action::Lock => self.lock_slowly(),
             Action::RestoreShortcuts => self.restore_shortcuts(),
             // The record of each says which package it waits for.
             Action::Switch { which: Cycle::Regions | Cycle::RegionsAtOnce, .. }
-            | Action::Displays
             | Action::RotationLock
             | Action::StopInputCapture
             | Action::Zoom
@@ -117,9 +118,12 @@ impl State {
 
     /// The user changes the state of a window.
     pub(crate) fn change_state(&mut self, window: WindowId, change: impl FnOnce(&mut WindowState)) {
-        let Some(was) = self.desktop.layout().window(window).map(|window| window.state) else { return };
+        let Some(now) = self.desktop.layout().window(window) else { return };
+        let (was, listed) = (now.state, now.standing.is_listed());
         let mut state = was;
         change(&mut state);
+        // Nothing would bring back one that is in no list.
+        state.minimized &= listed || was.minimized;
         self.note_user(window, was, state);
         self.apply(Command::SetState { window, state });
     }
@@ -135,6 +139,7 @@ impl State {
         let Some(window) = self.window_in_use() else { return };
         let is_there = self.desktop.layout().tile(window) == Some(to);
         self.put(window, if is_there { Spot::Own } else { Spot::Edge(to) });
+        self.offer_room(window);
     }
 
     fn restore(&mut self) {
@@ -174,6 +179,21 @@ impl State {
     fn go_to(&mut self, workspace: Option<WorkspaceId>) {
         if let Some(workspace) = workspace {
             self.apply(Command::ActivateWorkspace(workspace));
+        }
+    }
+
+    /// Goes to the workspace with a number. Where each display has its own ones that can lead to another display, and the
+    /// pointer goes along unless a hand holds something: the next app opens where it is.
+    fn go_to_number(&mut self, number: usize, go: fn(&mut Self, Option<WorkspaceId>)) {
+        let before = self.output_with_keys();
+        go(self, self.desktop.layout().numbered(number));
+        let (now, at) = (self.output_with_keys(), self.output_in_use());
+        if now == before || now == at || self.hand_on().is_some() || !self.desktop.layout().has_each_number_once() {
+            return;
+        }
+        if let Some((from, to)) = at.and_then(|id| self.outputs.rect(id)).zip(now.and_then(|id| self.outputs.rect(id)))
+        {
+            self.pointer_put(same_place(self.pointer(), from, to));
         }
     }
 

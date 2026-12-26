@@ -6,7 +6,7 @@ use dwerg_test::Desk;
 use wayland_protocols::xdg::shell::client::xdg_toplevel::{ResizeEdge, XdgToplevel};
 
 use super::{
-    BLUE, ESCAPE, GREEN, LEFT, answer, app, asked, button, drag, ms, place, pointer, pull,
+    BLUE, ESCAPE, GREEN, LEFT, answer, app, asked, button, carry, drag, ms, pair, place, pointer, pull,
     switch::{ALT, F9, PAGE_DOWN, PAGE_UP, SUPER, TAB, key, tap, used},
 };
 use crate::windows::{
@@ -17,25 +17,25 @@ use crate::windows::{
 
 const RIGHT: u32 = 273;
 
-fn settings(desk: &Desk, toml: &str) {
+pub(super) fn settings(desk: &Desk, toml: &str) {
     desk.control(&Command::Settings { toml: toml.into() });
 }
 
 /// Two windows that lie over each other from 300 to 400, the green one in front.
-fn two(desk: &Desk, app: &mut App) -> [Window; 2] {
+pub(super) fn two(desk: &Desk, app: &mut App) -> [Window; 2] {
     let blue = window_at(desk, app, "blue", (100., 100.), (300, 200), BLUE);
     [blue, window_at(desk, app, "green", (300., 100.), (300, 200), GREEN)]
 }
 
 /// The colour of the window that is in front at a place.
-fn in_front(desk: &Desk, x: u32, y: u32) -> &'static str {
+pub(super) fn in_front(desk: &Desk, x: u32, y: u32) -> &'static str {
     desk.frame();
     let picture = desk.capture(1);
     if picture.pixels[((y * picture.width + x) * 4 + 2) as usize] == 0xe4 { "blue" } else { "green" }
 }
 
 /// The window used last, and the one of [`two`] in front.
-fn used_and_in_front(desk: &Desk) -> (u32, &'static str) {
+pub(super) fn used_and_in_front(desk: &Desk) -> (u32, &'static str) {
     (used(desk), in_front(desk, 350, 150))
 }
 
@@ -813,7 +813,7 @@ fn the_last_rule_that_names_a_place_has_it() {
 }
 
 /// The shell's model of the desktop.
-fn model(desk: &Desk) -> (App, DwergDesktopV1) {
+pub(super) fn model(desk: &Desk) -> (App, DwergDesktopV1) {
     let mut shell = shell(desk);
     let model = shell.shell.as_ref().unwrap().get_desktop(&shell.handle, ());
     shell.sync();
@@ -863,4 +863,48 @@ fn a_rule_counts_once_for_each_window() {
 
     let game = opens(&mut app, "game", |_| {});
     assert_eq!(asked(&app, &game), (1280, 800));
+}
+
+#[test]
+fn the_edges_make_quarters_halves_or_nothing() {
+    for (edges, corner, side) in [
+        ("quarters", [0., 0., 640., 400.], [0., 0., 640., 800.]),
+        ("halves", [0., 0., 640., 800.], [0., 0., 640., 800.]),
+        ("off", [-50., 0., 300., 200.], [-50., 380., 300., 200.]),
+    ] {
+        let desk = Desk::start(&["1280x800"]);
+        settings(&desk, &format!("tiling.edges = \"{edges}\""));
+        let mut app = app(&desk);
+        for (to, there) in [((0., 10.), corner), ((0., 400.), side)] {
+            let window = window_at(&desk, &mut app, "app", (400., 300.), (300, 200), BLUE);
+            carry(&desk, &mut app, &window, (450., 320.), to);
+            assert_eq!(desk.report().places.last().unwrap().1, there, "{edges} at {to:?}");
+        }
+        let window = window_at(&desk, &mut app, "app", (400., 300.), (300, 200), BLUE);
+        carry(&desk, &mut app, &window, (450., 320.), (640., 0.));
+        let whole = desk.report().places.last().unwrap().1 == [0., 0., 1280., 800.];
+        assert_eq!(whole, edges != "off", "{edges}");
+    }
+}
+
+#[test]
+fn a_border_takes_the_neighbour_along_unless_the_file_says_no() {
+    let desk = Desk::start(&["1280x800"]);
+    let [(mut one, left), (mut two, _right)] = pair(&desk);
+    let width = |number| place(&desk, number)[2];
+    let mut pulls = |from: f64, to: f64| {
+        pull(&desk, &mut one, &left, (from, 400.), ResizeEdge::Right);
+        drag(&desk, to, 400.);
+        one.sync();
+        two.sync();
+        answer(&mut one, &left, BLUE);
+        button(&desk, false);
+        desk.advance(ms(400));
+        (width(1), width(2))
+    };
+    // The windows that are a pair already are none any more.
+    settings(&desk, "tiling.together = false");
+    assert_eq!(pulls(634., 734.), (740., 640.));
+    settings(&desk, "");
+    assert_eq!(pulls(734., 634.), (640., 640.), "they do not become one by themselves");
 }

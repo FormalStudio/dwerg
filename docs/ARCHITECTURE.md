@@ -104,7 +104,9 @@ The rules per role (focus, modality, what a click outside does, input region, ch
 * **The wait has an end, and nothing depends on it but the picture.** Alt+Tab switches in the compositor, from its own focus
   history, whether or not a list is shown. GNOME shows the list 150 ms after the key (`docs/research/gnome/windows.md`), so that is the
   time the shell has: the list appears then, or on the first frame after its commit if that is later, and never when Alt was let go before.
-  The OSD appears with its commit. After 100 ms without one it appears with its last picture, and the new value moves in when it comes.
+  The OSD of the volume and the brightness is not waited for at all: the key is told to the shell as an `action`, and the shell opens it with the
+  commit that has the new value. It knows that before PipeWire or logind has answered, so the OSD never shows an old one. A device that does not
+  do what it was told is shown as it is with the next key.
 * **State goes one way each.** The compositor sends the model (windows, workspaces, outputs, focus) and rest points of motions. The shell
   sends commands.
 * **Authentication stands alone.** The role of the authentication dialog closes every popup and takes the whole picture, the bar and every plugin's part
@@ -137,6 +139,10 @@ list, borrow keys and type. So:
   * **An input method hears nothing of a password,** in any app: not that there is a field, not the text around the caret, no key and no modifier. A field is one for a password with the purpose `Password` or `Pin`, or the hint `HiddenText`. `SensitiveData` alone asks only that nothing is stored, as an app can of a private window, so its field works like any other and the input method is told of the hint; in a field of the shell's it means a password too. A password manager can still type into it.
   * **An input method that does not answer loses the keyboard** (`seat/silent.rs`), since it has the user's keys before the app does. Two signs count: something lies unread in its socket for 1 s after a key, or five letters over at least 3 s brought no request of any kind. A key alone that brings none is no sign, as it can be used without a word. The app gets the keys that were kept, in order and with their modifiers: 64 at most, for that app only, and in no log. One notification says so. The input method has the keyboard again half a second after its last request, once it has read everything.
   * An app is given the program's layout before its keys, and that of the user back before a real key. The real keyboard's own state is never touched, so a program that ends with Ctrl held leaves nothing stuck.
+* **Programs that arrange the displays** (`crates/dwerg-comp/src/protocols/displays.rs`), as `wlr-randr` and `kanshi` do, get `wlr-output-management-v1` without being asked about.
+  Any program outside a sandbox can write the same into the user's settings, so a question would protect nothing. A sandboxed app does not see it.
+  * What one sets is in force until the settings say something else of displays or the session ends, and is written nowhere. Which display is the primary one, the layout of its windows and what else the protocol has no word for stays as the settings have it.
+  * Two displays in one place show the same: the one that is not the primary one mirrors it. A set that the monitors or the driver refuse changes nothing.
 * **`fifo-v1` and `commit-timing-v1` are open to everybody,** sandboxed or not. They say nothing of anyone else, Discord's overlay asks for the first, and drivers pace a game with it.
 * **Hotkeys are open, within a rule.** `xx-hotkey-v1` lets a program hear a key while another has the focus, pressed and released, which push to talk
   needs. Who else gets the key depends on what it is:
@@ -197,7 +203,7 @@ Keeping a popup mapped buys the first frame and costs its buffers, 10 to 14 MB o
 
 | Process | Threads | Lives |
 | --- | --- | --- |
-| `dwerg-comp` | **main**: Wayland, input, layout, scene, GL, DRM (`SCHED_RR` 1). **upload**: shm buffers from 1 MB on and reading back for another GPU, with a GL context for each GPU in use that shares its textures. **work**: decoding the wallpaper, encoding screenshots, writing files. **display**: only while a display changes, probing its connector and setting its mode. **flip**: only while a mode is set, one for that GPU, the commits of its displays that stay. **pipewire**: only while something is cast. **watcher**: asks rtkit for the priority and takes it away when main does not come to rest (`SCHED_RR` 2), asleep otherwise. **bus**: D-Bus, with the DRM backend only. It hands over facts through a queue of 16 and is never waited for | the session |
+| `dwerg-comp` | **main**: Wayland, input, layout, scene, GL, DRM (`SCHED_RR` 1). **upload**: shm buffers from 1 MB on and reading back for another GPU, with a GL context for each GPU in use that shares its textures. **work**: decoding the wallpaper, drawing the titles of title bars, encoding screenshots, writing files. **display**: only while a display changes, probing its connector and setting its mode. **flip**: only while a mode is set, one for that GPU, the commits of its displays that stay. **pipewire**: only while something is cast. **watcher**: asks rtkit for the priority and takes it away when main does not come to rest (`SCHED_RR` 2), asleep otherwise. **bus**: D-Bus, with the DRM backend only. It hands over facts through a queue of 16 and is never waited for | the session |
 | `dwerg-shell` | GPUI's main thread, its pool, one for D-Bus, one for PipeWire volume | restarted when it fails |
 | `dwerg-shell --lock` | the same binary, only the lock | while locked |
 | `dwerg-shell --authenticate` | one, a process for each of the lock's two PAM conversations | the reader's while locked, the password's from the first key |
@@ -256,13 +262,13 @@ crates/
   dwerg-scene      nodes, materials, sampling at a time, damage           anim, layout
   dwerg-render     a sampled scene as Smithay render elements, counters   scene, smithay's renderer
   dwerg-protocol   the XML and both generated sides                       wayland-scanner
-  dwerg-comp       state, protocols, input, frames, headless and nested   all above, settings, smithay, wayland-client, cosmic-text, libc, image, input, jxl-oxide, tempfile, xcursor
-  dwerg-tty        the DRM backend: planes, VRR, flip clock               comp, render, smithay, drm-ffi, libc, libdisplay-info, zbus (rtkit)
+  dwerg-comp       state, protocols, input, frames, headless and nested   all above, settings, smithay, wayland-client, cosmic-text, libc, image, input, jxl-oxide, nd-icons, resvg, tempfile, xcursor
+  dwerg-tty        the DRM backend: planes, VRR, flip clock               comp, render, settings, smithay, drm-ffi, libc, libdisplay-info, zbus (rtkit)
   dwerg-bus        logind for the compositor, on a thread of its own      comp, async-io, rustix, zbus
   dwerg            the binary, which picks a backend and starts the bus   comp, settings, tty, bus
   dwerg-ui         controls only a shell has: panel items, dots, tiles    nd-gpui, nd-adwaita, nd-gesture, unicode-bidi, unicode-segmentation
-  dwerg-shell      panel, dash, popups, lock, greeter                     ui, protocol, services, settings, nd-icons
-  dwerg-services   audio, players, network, power, tray, notifications    FormalShell's fs-* crates, chrono, futures-lite, image, ureq, url
+  dwerg-shell      panel, dash, popups, lock, greeter                     ui, protocol, services, settings, nd-icons, image, resvg
+  dwerg-services   audio, players, network, power, tray, notifications    FormalShell's fs-* crates, zbus, async-io, async-channel, blocking, chrono, futures-lite, image, openh264, pipewire, re_mp4, serde_json, sha1_smol, ureq, url
   dwerg-settings   records, layers, the files, watched by both processes  serde, shlex, toml, tempfile, rustix,
                                                                    libc
   dwerg-theme      palettes from a picture or a theme, files for toolkits nd-theme, material-colors
@@ -392,25 +398,27 @@ Chromium with its own title bar (Helium) is plain square and looks out of place 
    app's own shadow. The middle of each edge is read too, for the shadow below.
 
 **A pixel in the app's blur region counts as the window's,** opaque or not (`ext-background-effect-v1`, its region as committed, also while the effect is off). Without that, a see-through sidebar has edges that look like a shadow. It holds for
-the pixels of a surface with that region and inside the window geometry, so a region laid carelessly over an app's own shadow gives nothing: a surface larger than its geometry never gets a shadow from us. An app that rounds itself and leaves the notch out of
+a region that is all inside the window geometry, so one laid carelessly over an app's own shadow gives nothing: a surface larger than its geometry never gets a shadow from us. An app that rounds itself and leaves the notch out of
 its region, as it must for a clean blur anywhere, is read as before. One that forgets the notch has a corner of blur there on every compositor, and ours clips it.
 
 | | |
 | --- | --- |
-| A square corner | clipped to the radius of GNOME's own windows |
+| A square corner | clipped to the radius of GNOME's own windows: the inner pixel is a quarter covered or more, and the outer one at least three quarters of that |
 | A corner the app rounds or cuts | left alone. A GTK 3 window, round at the top and square at the bottom, comes out right |
-| What is clipped | the window geometry with the whole surface tree, so also the subsurface with Chromium's video. The clip is part of the shader that draws the window, so it costs no pass |
-| Shadow and hairline | given to a window whose edges are opaque and whose geometry is its whole surface. The geometry alone does not tell it: an X11 app with a shadow of its own says so only through `_GTK_FRAME_EXTENTS`, which few set. Without it the middle of the edge is transparent, and that settles it |
-| Never | fullscreen, maximised, a corner at an edge or a neighbour because of tiling (with a gap between tiles there is none), popups and menus, windows under 100 px, a window taken for [a game](#games), and X11 windows that are override-redirect or of the type notification, tooltip, menu, DND, splash or dock |
+| A corner with nothing in it | the window has a shape of its own, and gets no shadow and no hairline |
+| What is clipped | the window geometry with the whole surface tree, so also the subsurface with Chromium's video. The clip is part of the shader that draws the window, so it costs no pass. Of an app with its own shadow only the notch goes, since the shadow lies outside the geometry, and ours shows in the notch, or there would be a light speck |
+| Shadow and hairline | the hairline only where all four corners are ours; an app that rounds itself has its own. Both are given to a window whose edges are opaque and whose geometry is its whole surface. The geometry alone does not tell it: an X11 app with a shadow of its own says so only through `_GTK_FRAME_EXTENTS`, which few set. Without it the middle of the edge is transparent, and that settles it |
+| Tiled | a window with a side at an edge or a neighbour because of tiling (with a gap between tiles there is none) has four square corners, no shadow and one line around it, as GNOME's own have |
+| Never | fullscreen, maximised, popups and menus, windows under 100 px, a window taken for [a game](#games), and X11 windows that are override-redirect or of the type notification, tooltip, menu, DND, splash or dock |
 | Direct scanout | not touched: it is for fullscreen windows |
 | Sharing one window | sends the app's picture, unclipped |
 
 **The border to resize by** is 10 px around every window whose shadow Dwerg draws, not only around those with its title bar. An app that draws no margin has nothing outside its window to grab. It lies at the height of its window, so a window in front keeps
-its own pixels, and it is only on the sides that can move: none for a window with one size (smallest and largest the same, or no resizing in its Motif hints), at a maximised edge or a tiled one that touches the edge of the work area, or for a fullscreen window. A border between two tiles moves both. What the app grabs inside its edge goes on working.
+its own pixels, and it is only on the sides that can move: none for a window with one size (smallest and largest the same, or no resizing in its Motif hints), at a maximised edge or a tiled one that touches the edge of the work area, or for a fullscreen window. A border between two tiles moves both, and goes only 4 px into the other one, which can have its scrollbar there. What the app grabs inside its edge goes on working.
 
 **Reading does not wait.** An shm buffer is read in memory. For a dmabuf the pixels are drawn into a 12x1 texture and copied out, and the result is
 fetched once its fence has been reached; Smithay's `map_texture` alone would stall. One reading covers a combination of state, format, geometry
-insets and frame mode, and is kept for the window. It is made again when that changes and when a resize **ends**, not on each new size, which would
+insets and frame mode, and is kept for the window. The state is the one that the app had been told when it drew, not the one it is asked for. It is made again when that changes and when a resize **ends**, not on each new size, which would
 be a reading per frame while a window is dragged. At rest there is none.
 
 **No visible change of shape.** The opening motion starts at opacity 0 (`docs/research/gnome/windows.md`), so an answer one frame late is not seen.
@@ -427,7 +435,7 @@ their Motif hints refuse it.
 
 * **The app decides.** Server side asked: Dwerg draws it. Client side asked, or no preference: it does not. The KDE protocol announces client side as
   its default. A window that asks for no bar gets none, and its corners are finished as above. With a bar, the bar has the top corners and the app's
-  bottom corners are clipped.
+  bottom corners are clipped. It has its shadow, and with that the border to resize it by, also when windows get no round corners.
 * **The compositor draws it, not the shell.** A window has to stay movable and closable while the shell is gone. The bar has to change its width in the
   same frame as the window. And a GPUI surface has a swapchain of its own, for each window. So nothing changes when the
   shell dies. The price is a text library in the compositor: `cosmic-text`, which GPUI uses on Linux too, so both shape text alike.
@@ -585,8 +593,9 @@ reduced motion. It does **not** change anything on the power-saver profile, and 
   the large one is decoded instead, and bar and panel show that same picture, as in the extension.
 * **It stops completely.** In each case above where the extension holds still, there is no timer and no capture left.
 
-**The slot.** One `bar-item` surface cut into a left and a right part. The compositor knows the notch from the output's safe area and
-places one part at each side of it; without a notch the parts meet. The hint that slides out under the notch on hover is a further part.
+**The slot.** The bar leaves room for the item and draws none of it. What moves is a surface of its own at that place: the title, the
+cover and the bars, so a frame of the bars costs their few pixels. On an output with a notch the cover comes before it and the bars after
+it, and the title is a hint that is attached to `notch_bottom` and slides out from behind the bar while the pointer is on the item.
 
 ### The emoji picker
 
@@ -625,8 +634,8 @@ history, and later the on-screen keyboard. One case differs: an entry of the his
 
 A chat has a button for emoji, and the picker of the desktop should open from it. **No protocol of our own is needed.** `text-input-v3` has `show_input_panel`, but by its own text that asks for an input panel such as an on-screen keyboard, which 4D will have to answer with one. What exists does it in two steps:
 
-1. The app gets a token from `xdg_activation_v1` with the serial of the press, and calls the action `emoji-picker` or `clipboard-history` of the shell's `org.freedesktop.Application` with it.
-2. The shell activates the popup's own surface with that token. The compositor opens it at the caret if the token's serial is the last press or key on the surface that has the focus. Any other token does nothing.
+1. The app gets a token from `xdg_activation_v1` with the serial of the press, and calls the action `emoji-picker` or `clipboard-history` of the shell with it: `ActivateAction` of `org.freedesktop.Application` at `org.dwerg.Shell`, `/org/dwerg/Shell`, with the token as `activation-token`. An action that this Dwerg does not have is an error, after which an app opens a picker of its own.
+2. The shell activates the popup's own surface with that token. The compositor opens it at the caret if the token's serial is the last press or key on the surface that has the focus. Each press opens one popup. Any other token does nothing.
 
 So an app can only answer its user, as with a private protocol, and nothing comes back: the text arrives as if typed. A sandbox keeps apps from the shell's bus name, so those draw a picker of their own. The key works for them all the same.
 
@@ -747,6 +756,7 @@ section were measured on it ([gaming-x11.md](research/gaming-x11.md#two-gpus)), 
 4. **A texture belongs to a device,** and one renderer draws to it. A window on both screens has a texture on each, and so have the wallpaper, blur and previews.
 5. **A GPU is opened for an output or a game** and for nothing else. When the last output leaves it, its textures and its context go within a few seconds. **One that goes and comes back is opened again,** an external card or one whose driver was reset, as often as it does: with a new context, the test of the ways to copy, and its displays
    [lit like new ones](design/displays.md#two-graphics-cards). Nothing made on the old one is used again.
+   Which one is integrated is read from its place on the PCI bus. The graphics of an AMD processor are not on bus 0 and count as discrete, so there the one that the firmware chose comes first.
 6. The guess can be corrected per GPU, by PCI path, because card numbers and connector names change with the switch that moves the built-in panel (`[[gpu]]` in `settings.md`).
 
 **A buffer from the other GPU is copied once,** into a texture of the GPU that shows it: the damage only, and the copy waits on the fence of the GPU that drew it. Both drivers take each other's
@@ -759,6 +769,12 @@ fences. Without the wait, 60 of 60 frames showed old content.
 | NVIDIA to Intel, a game above all | Vulkan, into a `LINEAR` buffer of the Intel. GLES cannot do it. On the copy queue, which a game was seen to leave free in the other direction | 1.5 ms, 0.06 on the thread | read back |
 | Either, read back | on the upload thread, for that surface alone | 4.4 to 5.9 ms, most of it on that thread | the surface keeps its last picture |
 
+* **What is read back:** the first picture whole and on the main thread, so that no frame waits for a thread that has nothing of this window yet. Then only the damage, and the commit is held until it is there. A format that a GPU refused goes this way without another
+  try until the window has buffers of another one. The first three rows are not built yet, so today every such window is read back.
+* **A GPU that hangs in a copy, or goes in the middle of one,** holds a window for 1 s at most. Then that commit counts, another thread goes on with the orders that waited, and the hung GPU gets no more of them. Its display keeps the last picture until the thread is back
+  or the GPU is closed. Windows on the other displays go on.
+  * *How many threads:* one is left behind for each GPU at most, since nothing goes to a GPU that has one, and one more for all the files of clients that do not answer. A GPU that hangs again and again has its one thread each time, never two. One that was closed and opened again is a new one.
+  * *Who frees the pictures:* the thread that hangs has only the copy it is at: one texture, one pixel buffer and the client's buffer. It frees them when it is back, or they go with the process. All others are freed by the main thread, as the contexts of a GPU share one list of what is to be freed.
 * **A buffer is labelled with the GPU that made it,** by the feedback its client was given and the device it names. Smithay scans out only what carries the display's own GPU, and a label of the main one on everything keeps a game off the plane.
 * **Which pitches are right is tried, not assumed.** NVIDIA read Intel buffers of 300, 37 and 1201 pixels wide wrongly and reported no error. When a second GPU opens, a test pattern goes through each way, and the result decides per pitch.
 * **A fullscreen game on the Intel's screen** is copied into a buffer the Intel's plane takes, and that is scanned out. So nothing is composited there either. This path has not been run.
@@ -798,6 +814,7 @@ Only what is in this list. Every frame of an output is logged as scanned out or 
 | Night light, white point | through the output's matrix. Without one, that output goes without them while a game is scanned out | no |
 | A screenshot or a screen cast | copies the game's buffer | no |
 | A game that draws smaller than the screen | scaled by the plane | only if the plane cannot |
+| A display that is turned (`[[display]].transform`) | the plane turns the game, and the pointer goes on its plane as it is seen. A game that draws turned as `wl_output` and `preferred_buffer_transform` say needs no such plane | only if the plane cannot turn it that way |
 | The switcher | small enough for the overlay plane, it goes there as an overlay does | only if the plane is refused or taken |
 | Overview, authentication dialog, lock | the user asked for them, or they must be seen | yes |
 
@@ -822,7 +839,8 @@ One file per package in `budgets/`, checked by `just ci`. Three groups, because 
 | Wakeups in 20 s at rest, compositor | 0 | 0, also after 200 animations |
 | Wakeups in 20 s at rest, shell | 0, and for the clock once a minute, then once more ten seconds later to give the bar's buffers back | 0, also after 200 animations |
 | Key to the frame that shows it, with the picture that is there (quick settings, calendar, emoji) | the next frame | the next frame |
-| Commit with the serial of the key to the frame that shows it (OSD, switcher after its 150 ms) | the next frame | not tested: the spike's popup never changes |
+| Commit with the serial of the key to the frame that shows it (switcher after its 150 ms) | the next frame | not tested: the spike's popup never changes |
+| A key for the volume or the brightness to the frame that begins to show the OSD, whose picture is drawn in between | the second one | not in the spike |
 | Frames that show a switcher or an OSD with content of another serial, before the time limit | 0 | not tested |
 | Commits by the shell from the start to the end of a motion of two declared states | 1 | not counted |
 | Commits by the shell for a slider under the finger, a toggle or a spinner | 1 a frame, of that surface only | not counted |
@@ -851,6 +869,10 @@ back on for the app only. The switch covers each size the kernel has, also 2 MB 
 of M1 takes 159 MB on aarch64 instead of 45: from version 2.43 on glibc asks for huge pages there, and on x86-64 it does not. With
 pages of 16 KB the same binaries take 8 to 11 MB more, 65 to 67 MB where 4 KB pages take 56 to 57, drawn in software on four processors,
 since each mapping, thread stack and arena ends in a page that is partly empty.
+
+**What is freed goes back.** In the shell a piece of 1 MB or more has pages of its own (`memory.rs`). glibc raises that limit by itself up
+to 32 MB each time that such a one is freed, and then keeps them in the arenas of whichever threads had them: 18 notifications with a
+picture of 2 MB each left 51 MB behind, of which nobody had anything any more.
 
 **On an M4 laptop with 16 KB pages,** single runs of 25 December 2026, with the shell of the release profile on its own panel, 3024x1964 at
 120 Hz. The surfaces are those of `crates/dwerg-shell/examples/kept.rs`, and GPU memory is what the driver says in `fdinfo`:
@@ -1005,16 +1027,19 @@ and never gave a toast the keyboard. xwayland-satellite had 0 of 8 and gave it t
 **The price** is an X11 window manager in the process that must not fail: about 8,300 lines, in which some 190 can panic. 154 of those are a `lock().unwrap()`. **What is promised is less than "the session cannot be lost":**
 
 * Xwayland remains a process, and its end takes the X11 windows along and nothing else.
-* **A panic in the X11 module is caught where its events come in.** If it came while a lock was held, that lock is poisoned, and the next call that takes it panics as well, from wherever it is made. So at the first panic every handle to an X11 window, to the connection and to the
-  module is dropped in the same step, before anything else runs, and nothing outside the module keeps one: the scene and the layout know a window by its number. Then Xwayland is ended, and the next X11 client starts both anew.
+* **A panic in the X11 module is caught where its events come in.** If it came while a lock was held, that lock is poisoned, and the next call that takes it panics as well, from wherever it is made. So nothing outside the module
+  keeps a handle to an X11 window: the scene and the layout know a window by its number. At the first panic the module counts as lost, nothing in it is used any more, and Xwayland is killed. Its handles are dropped at the end of the turn. What Xwayland had sent by then still comes, and until
+  its client is gone these requests are known as its own and caught in the same way. The next X11 client starts both anew.
 * **A hang is not a panic.** For a new window the module asks Xwayland for its attributes and place and waits for the reply on the main thread (`xwm/mod.rs`). An Xwayland that stands still would stop the desktop. A thread of its own watches: when the main thread has been in the X11 module for
   500 ms it kills Xwayland, the wait ends with an error, and the rest is as after a panic. Fewer such waits is work for the fork.
 * The hostile X11 client of 2O runs in CI, with a panic planted under a held lock and with Xwayland stopped by `SIGSTOP`. Every panic it finds is fixed upstream.
 * **What is left:** a panic in a place outside these entrances, or memory damaged by `unsafe` code, ends the session like any other fault of the compositor.
 
-The compositor holds the X11 socket and starts Xwayland on the first connection, so a day without X11 does not pay its 49 MB. Smithay's `spawn` starts it at once; taking
-over a socket that exists is a patch the fork's queue still needs. And the scene, the overview and tiling still know one kind of window, since the X11 module offers its own through the
-interface xdg windows use, with three things more: a place the client asked for, a layer (normal, above, over fullscreen), and "in no list".
+The compositor holds the X11 display from its start and starts Xwayland on the first connection, so a day without X11 does not pay its 49 MB. Xwayland ends ten seconds after its last client, and the next one finds the same display. When it does not take a client that connects within a second and a half, it is ended and started anew.
+It ends only when every connection that is left has said that it does not count (XFixes 6, the terminate mode), which the window manager's does.
+**The shell and the lock have no `DISPLAY`.** Mesa's Vulkan layer for choosing a device connects to the one it finds, which would start Xwayland at the login and keep it. The shell has the name in `DWERG_X11_DISPLAY` and gives it to the apps that it launches.
+The scene, the overview and tiling still know one kind of window, since the X11 module offers its own through the
+interface xdg windows use, with three things more: a place the client asked for, a layer (normal, above, over fullscreen), and what the user can do with it: find it in the lists, only use it where it is, or only see it.
 
 **The rules hold for every X11 window, and none has a program's name in it:**
 
@@ -1024,7 +1049,7 @@ interface xdg windows use, with three things more: a place the client asked for,
 | Notification, tooltip, menu, DND | never the keyboard, in no list, no frame and no animation |
 | Override-redirect | exactly where it is, no focus from us, in no list |
 | Always above | above normal windows. Above a fullscreen one only if it cannot take the focus or is a notification |
-| Skip taskbar or pager | not in the dash, Alt+Tab or the overview |
+| Skip taskbar or pager | not in the dash, Alt+Tab or the overview, and used by a click if it takes the keyboard. The user cannot minimise it, since nothing would bring it back. A dialog of a window that is in them goes with that one |
 | Input off, or user time 0 | no keyboard when it opens |
 | Anything | below the authentication dialog and the lock |
 
@@ -1198,7 +1223,7 @@ The compositor has the power button from logind (`handle-power-key`), so `power.
 | Two GPUs | The rules and the life cycle in a VM with two virtual GPUs and a screen on each, `dev/lab/lab run two-gpus`. Its times mean nothing | `dev/lab` |
 | Two GPUs, for real | `dev/lab/lab run --real` on the g815, as a test account while the owner's session is locked ([LAB.md](LAB.md)): scanout or copy, missed frames, memory, power. `spikes/two-gpus/run-as-slot.sh` after each driver update | the g815 |
 | Displays that come and go | Random rows of events on a virtual clock; films of both displays from `Desk`; random changes of `vkms` connectors through configfs in the VM, which have no EDID and never disturb a staying display; a list by hand on the MacBook | `dwerg-layout`, `tests/desk`, `dev/vm`, `dev/lab` |
-| Display paths | A VM with two `vkms` outputs and recorded libinput traces through `uinput`. `vkms` lists no mode above 61 Hz, so the test sets a mode of its own at 144 Hz | `dev/vm` |
+| Display paths | A VM with two `vkms` outputs and recorded libinput traces through `uinput`. `vkms` lists no mode above 61 Hz, so the test sets a mode of its own at 144 Hz. In the lab's VM, `dev/vm/run`, and for each merge on GitHub's runners themselves, `dev/vm/runner`: their kernel has `vkms`, and the files of the container are the root directory. That script names the few tests that only the VM can run | `dev/vm` |
 | Hardware only | VRR (`vkms` has none), the overlay plane for the cursor, scanout, the colour matrix. Listed in `dwerg-session report` as seen or not seen | the owner's sessions, and `--real` on the g815 |
 | Speed and memory | The budgets above, in each of the runs above | `budgets/` |
 

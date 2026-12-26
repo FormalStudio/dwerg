@@ -4,27 +4,27 @@ use toml::Value;
 
 use crate::{
     Scheme, Settings,
-    record::{Applies, Either, Waits, choices, table},
+    record::{Applies, Either, choices, table},
 };
 
 table! {
     /// Windows.
     pub struct Windows {
         /// The buttons of a title bar, by the name of a set, or a list in the order they are drawn in.
-        pub buttons: Either<ButtonSet, Vec<Button>> = Either::This(ButtonSet::Close) => Windows / Shown: "Title Bar Buttons" { waits: Some(Waits::Partly("2N", "the title bars that Dwerg draws")),
+        pub buttons: Either<ButtonSet, Vec<Button>> = Either::This(ButtonSet::Close) => Windows / Shown: "Title Bar Buttons" {
             words: "minimize maximize close titlebar", gnome: &["org.gnome.desktop.wm.preferences button-layout"],
             import: Some(|said| Some(layout(said[0]?.as_str()?)?.0)),
         },
         /// The side of the title bar they are on.
-        pub buttons_side: Side = Side::Right => Windows / Shown: "Button Placement" { waits: Some(Waits::Partly("2N", "the title bars that Dwerg draws")),
+        pub buttons_side: Side = Side::Right => Windows / Shown: "Button Placement" {
             words: "titlebar left right minimize maximize close",
             gnome: &["org.gnome.desktop.wm.preferences button-layout"],
             import: Some(|said| Some(layout(said[0]?.as_str()?)?.1)),
         },
         /// Whether windows that draw square corners get round ones, and a shadow.
-        pub round_corners: bool = true => Windows / Shown: "Round Corners" { waits: Some(Waits::For("2N")), words: "shadow frame border" },
+        pub round_corners: bool = true => Windows / Shown: "Round Corners" { words: "shadow frame border" },
         /// How round those are in logical pixels, or as GNOME's own windows.
-        pub corner_radius: Either<Gnome, f64> = Either::This(Gnome::Gnome) => Windows / Advanced: "Corner Radius" { waits: Some(Waits::For("2N")),
+        pub corner_radius: Either<Gnome, f64> = Either::This(Gnome::Gnome) => Windows / Advanced: "Corner Radius" {
             range: Some((0., 24.)), unit: "px", words: "round shadow frame",
         },
         /// Whether a window gets the focus by a click, or as soon as the pointer is on it. With `mouse` it also loses it
@@ -86,7 +86,8 @@ table! {
         pub app: Option<String> = None => Windows / Shown: "App",
         /// The title that the window has when it opens, with `*` as in the id.
         pub title: Option<String> = None => Windows / Shown: "Title",
-        /// The number of its workspace, or the last one where there are fewer. A dialog goes with its window.
+        /// The number of its workspace as for the keys, or the last one where there are fewer. Where the same number can
+        /// be on several displays it counts on the one that is named. A dialog goes with its window.
         pub workspace: Option<u32> = None => Windows / Shown: "Workspace" { range: Some((1., 36.)) },
         /// Its display, by the connector or by maker and model.
         pub output: Option<String> = None => Windows / Shown: "Display",
@@ -236,7 +237,7 @@ choices! {
 const SIDE: Option<(f64, f64)> = Some((1., 16_384.));
 
 /// Whether a text is like a pattern, in which a `*` is any text.
-fn is_like(text: &str, pattern: &str) -> bool {
+pub(crate) fn is_like(text: &str, pattern: &str) -> bool {
     let mut parts = pattern.split('*');
     let Some(mut rest) = parts.next().and_then(|first| text.strip_prefix(first)) else { return false };
     let Some(last) = parts.next_back() else { return rest.is_empty() };
@@ -326,8 +327,8 @@ pub struct TitleBar {
     pub ink: String,
     /// How much of the ink shows.
     pub ink_opacity: f32,
-    /// How much of the ink is in the circle behind a button: at rest, under the pointer.
-    pub button_opacity: [f32; 2],
+    /// How much of the ink is in the circle behind a button: at rest, under the pointer, held.
+    pub button_opacity: [f32; 3],
     /// How much of title and buttons shows while the window has no focus.
     pub unfocused_opacity: f32,
     /// How high it is, with the title of this size in bold.
@@ -359,7 +360,7 @@ impl Settings {
             // Libadwaita's text in light is a black that is seen through; a theme's is a colour as it is.
             ink_opacity: if dark || themed.is_some() { 1. } else { 0.8 },
             ink: themed.unwrap_or_else(|| if dark { "#ffffff" } else { "#000006" }.into()),
-            button_opacity: if dark { [0.1, 0.15] } else { [0.08, 0.12] },
+            button_opacity: if dark { [0.1, 0.15, 0.3] } else { [0.08, 0.12, 0.24] },
             unfocused_opacity: 0.5,
             // Room for the title, and 6 over and under it.
             height: (18. * self.fonts.scale + 12.).max(46.).round(),
@@ -441,7 +442,7 @@ mod tests {
         let [dark, light] = ["dark", "light"].map(|style| read(&format!("appearance.style = {style:?}")).title_bar());
         assert_eq!((&*dark.fill, &*dark.ink, dark.ink_opacity, dark.height), ("#222226", "#ffffff", 1., 46.));
         assert_eq!((&*light.fill, &*light.ink, light.ink_opacity), ("#fafafb", "#000006", 0.8));
-        assert_eq!([dark.button_opacity, light.button_opacity], [[0.1, 0.15], [0.08, 0.12]]);
+        assert_eq!([dark.button_opacity, light.button_opacity], [[0.1, 0.15, 0.3], [0.08, 0.12, 0.24]]);
         let theme = read("[appearance]\nstyle = \"dark\"\ncolours = { window = \"#100f0f\", text = \"#cecdc3\" }");
         assert_eq!((&*theme.title_bar().fill, &*theme.title_bar().ink), ("#100f0f", "#cecdc3"));
     }

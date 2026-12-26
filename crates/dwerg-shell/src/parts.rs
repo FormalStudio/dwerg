@@ -1,9 +1,14 @@
 //! Pieces of a surface that the compositor places and moves by itself. `docs/PROTOCOL.md`, "Parts", has the rules.
 
 use dwerg_protocol::client::dwerg_surface_v1::DwergSurfaceV1;
-use dwerg_ui::gpui::{self, Bounds, Hsla, Pixels, Point, Rgba, Size, transparent_black};
+use dwerg_ui::{
+    gpui::{App, Bounds, Hsla, Pixels, Point, Rgba, Size, point, px, size, transparent_black},
+    style::Style,
+};
 
 pub use dwerg_protocol::client::dwerg_surface_v1::{Attach, Driver, Kind};
+
+use crate::look::Look;
 
 /// A piece, and the number that takes it from stop to stop.
 #[derive(Clone, Debug, PartialEq)]
@@ -16,6 +21,8 @@ pub struct Part {
     pub target: u32,
     /// The number.
     pub driver: Driver,
+    /// Which of the surface's own, for [`Driver::Track`].
+    pub track: u32,
     /// How much of the picture it shows. Nothing for one that shows none of it.
     pub size: Size<Pixels>,
     /// How it looks when the number is at the first of each pair, rising.
@@ -25,7 +32,7 @@ pub struct Part {
 impl Part {
     /// A piece that is placed on the surface.
     pub fn new(kind: Kind, driver: Driver, size: Size<Pixels>, stops: Vec<(u32, Stop)>) -> Self {
-        Self { kind, attach: Attach::Surface, target: 0, driver, size, stops }
+        Self { kind, attach: Attach::Surface, target: 0, driver, track: 0, size, stops }
     }
 }
 
@@ -38,6 +45,8 @@ pub struct Stop {
     pub rect: Bounds<Pixels>,
     /// Of its corners.
     pub radius: Pixels,
+    /// How far from its left and its right edge it goes from nothing to all of it.
+    pub fades: [Pixels; 2],
     /// 0 to 1.
     pub opacity: f32,
     /// Of a solid one.
@@ -47,37 +56,25 @@ pub struct Stop {
 impl Stop {
     /// A piece of the picture in the place it is drawn at, or a rectangle that says how large the surface is.
     pub fn picture(rect: Bounds<Pixels>) -> Self {
-        Self { source: rect.origin, rect, radius: Pixels::ZERO, opacity: 1., color: transparent_black() }
+        Self {
+            source: rect.origin,
+            rect,
+            radius: Pixels::ZERO,
+            fades: [Pixels::ZERO; 2],
+            opacity: 1.,
+            color: transparent_black(),
+        }
     }
 
     /// A rectangle of one colour.
     pub fn solid(rect: Bounds<Pixels>, radius: Pixels, color: Hsla) -> Self {
-        Self { source: Point::default(), rect, radius, opacity: 1., color }
+        Self { source: Point::default(), rect, radius, fades: [Pixels::ZERO; 2], opacity: 1., color }
     }
 
     /// The same as faint as this.
     pub fn faint(self, opacity: f32) -> Self {
         Self { opacity, ..self }
     }
-}
-
-/// What is left of a picture around a piece of it.
-pub fn around(whole: Bounds<Pixels>, hole: Option<Bounds<Pixels>>) -> Vec<Bounds<Pixels>> {
-    let Some(hole) = hole else { return vec![whole] };
-    let rows = [(whole.top(), hole.top()), (hole.top(), hole.bottom()), (hole.bottom(), whole.bottom())];
-    let left = (whole.left(), hole.left());
-    let right = (hole.right(), whole.right());
-    let all = (whole.left(), whole.right());
-    let rects = [(all, rows[0]), (left, rows[1]), (right, rows[1]), (all, rows[2])]
-        .map(|((left, right), (top, bottom))| Bounds::from_corners(gpui::point(left, top), gpui::point(right, bottom)));
-    rects.into_iter().filter(|rect| rect.size.width > Pixels::ZERO && rect.size.height > Pixels::ZERO).collect()
-}
-
-/// Where an element is, on whole pixels of the display, so that a picture can be cut there.
-pub fn on_pixels(rect: Bounds<Pixels>, scale: f32) -> Bounds<Pixels> {
-    let to = |at: Pixels, round: fn(f32) -> f32| gpui::px(round(at.as_f32() * scale) / scale);
-    let corner = |at: Point<Pixels>, round| gpui::point(to(at.x, round), to(at.y, round));
-    Bounds::from_corners(corner(rect.origin, f32::floor), corner(rect.bottom_right(), f32::ceil))
 }
 
 /// The colour as the protocol has it.
@@ -92,13 +89,36 @@ pub fn set(role: &DwergSurfaceV1, parts: &[Part]) {
     role.clear_parts();
     for part in parts {
         let [width, height] = [part.size.width, part.size.height].map(f64::from);
-        role.add_part(part.kind, part.attach, part.target, part.driver, 0, width, height);
+        role.add_part(part.kind, part.attach, part.target, part.driver, part.track, width, height);
         for (at, stop) in &part.stops {
             let Bounds { origin, size } = stop.rect;
             let lengths = [stop.source.x, stop.source.y, origin.x, origin.y, size.width, size.height, stop.radius];
             let [source_x, source_y, x, y, width, height, radius] = lengths.map(f64::from);
-            let opacity = f64::from(stop.opacity);
-            role.add_stop(*at, source_x, source_y, x, y, width, height, radius, 0., 0., opacity, argb(stop.color));
+            let [left, right] = stop.fades.map(f64::from);
+            let (opacity, color) = (f64::from(stop.opacity), argb(stop.color));
+            role.add_stop(*at, source_x, source_y, x, y, width, height, radius, left, right, opacity, color);
         }
     }
+}
+
+/// Whether what stands over a bar of this style has another colour in the overview than over the desktop.
+pub fn has_two_inks(bar: &Style, cx: &App) -> bool {
+    bar.bar.ink != Look::of(cx).overview.bar.ink
+}
+
+/// The size of a picture with something of this size in each of the bar's inks, the overview's below the desktop's.
+pub fn in_inks(whole: Size<Pixels>, bar: &Style, cx: &App) -> Size<Pixels> {
+    size(whole.width, whole.height * if has_two_inks(bar, cx) { 2. } else { 1. })
+}
+
+/// What the compositor shows of such a picture. Nothing with one ink, where it is shown as it is.
+pub fn inks(whole: Size<Pixels>, bar: &Style, cx: &App) -> Vec<Part> {
+    if !has_two_inks(bar, cx) {
+        return Vec::new();
+    }
+    let above = Stop::picture(Bounds { origin: point(px(0.), px(0.)), size: whole });
+    let below = Stop { source: point(px(0.), whole.height), ..above };
+    let row = |closed, open| Part::new(Kind::Picture, Driver::Overview, whole, vec![(0, closed), (1, open)]);
+    let frame = Part::new(Kind::Frame, Driver::Overview, Size::default(), vec![(0, above)]);
+    vec![frame, row(below.faint(0.), below), row(above, above.faint(0.))]
 }

@@ -56,7 +56,7 @@ fn a_popup_moves_in_and_out_and_the_shell_hears_when_it_rests() {
     shell.sync();
     assert_eq!(at(320, 100), rgba(BLUE));
     assert_eq!(events(&shell, &popup), ["Opened", "Visibility", "Settled", "Position"]);
-    assert_eq!(shell.last(&popup.role, "Position"), Some("Position { x: 170, y: 8 }"));
+    assert_eq!(shell.last(&popup.role, "Position"), Some("Position { x: 170, y: 6 }"));
 
     shell.forget();
     popup.role.close();
@@ -87,6 +87,10 @@ fn what_turns_round_keeps_its_place_and_speed_and_settles_once() {
             [light(edge / 2), edge as i32]
         };
         open(&mut shell, &part);
+        if role == Role::Banner {
+            // It begins above the output, and needs this long to have a lower edge.
+            desk.advance(ms(1));
+        }
         let mut seen: Vec<_> = (0..30).map(look).collect();
         part.role.close();
         shell.sync();
@@ -202,7 +206,7 @@ fn a_popup_closes_with_its_output_and_is_seen_on_no_other() {
     shell.forget();
     desk.control(&Command::Disconnect { output: 2 });
     shell.sync();
-    assert_eq!(events(&shell, &popup), ["Closed", "Settled", "Visibility"]);
+    assert_eq!(events(&shell, &popup), ["Visibility", "Closed", "Settled"]);
     for _ in 0..5 {
         desk.frame();
         assert!(desk.capture(1) == empty);
@@ -395,7 +399,7 @@ fn a_banner_is_under_the_panel_and_has_the_keyboard_only_when_it_asks() {
     let banner = shell.part(Role::Banner, "", None, (200, 60));
     shell.fill(&banner, (200, 60), GREEN);
     open(&mut shell, &banner);
-    assert_eq!(desk.report().surfaces[1].rect, Some([220., 44., 200., 60.]));
+    assert_eq!(desk.report().surfaces[1].rect, Some([220., 36., 200., 60.]));
     for part in [&panel, &banner] {
         app.sync();
         app.forget();
@@ -409,6 +413,36 @@ fn a_banner_is_under_the_panel_and_has_the_keyboard_only_when_it_asks() {
         shell.sync();
         app.sync();
         assert!(app.last(&app.keyboard, "Enter").is_some(), "it goes back");
+    }
+}
+
+#[test]
+fn a_banner_comes_in_over_the_edge_that_it_belongs_to() {
+    for (position, at, inner) in [("top", [220., 36.], 120), ("bottom-right", [428., 408.], 380)] {
+        let desk = Desk::start(&["640x480@1000"]);
+        desk.control(&Command::Settings { toml: format!("notifications.position = \"{position}\"") });
+        let mut shell = shell(&desk);
+        let panel = shell.part(Role::Panel, "", Some(0), (0, 32));
+        shell.fill(&panel, (640, 32), BLUE);
+        let banner = shell.part(Role::Banner, "", None, (200, 60));
+        shell.fill(&banner, (200, 60), WHITE);
+        rest(&desk);
+        let x = at[0] as u32 + 100;
+        let empty = desk.capture(1).at(x, inner);
+        open(&mut shell, &banner);
+        assert_eq!(desk.report().surfaces[1].rect, Some([at[0], at[1], 200., 60.]), "{position}");
+        // Nothing of it is on the side that it does not come from, all the way in.
+        for _ in 0..40 {
+            desk.advance(ms(5));
+            assert_eq!(desk.capture(1).at(x, inner), empty, "{position}");
+        }
+        assert_ne!(desk.capture(1).at(x, at[1] as u32 + 30), empty, "{position}");
+        banner.role.close();
+        shell.sync();
+        for _ in 0..40 {
+            desk.advance(ms(5));
+            assert_eq!(desk.capture(1).at(x, inner), empty, "{position}");
+        }
     }
 }
 
@@ -430,6 +464,30 @@ fn a_press_on_the_bar_leaves_the_popup_to_the_shell() {
 }
 
 #[test]
+fn the_shell_hears_when_a_lock_or_a_display_that_is_off_hides_a_surface() {
+    let desk = Desk::start(&["640x480", "640x480"]);
+    desk.control(&Command::LockProgram(vec!["true".into()]));
+    desk.control(&Command::Settings { toml: "bar.displays = \"all\"".into() });
+    let mut shell = shell(&desk);
+    let panels = [0, 1].map(|output| {
+        let panel = shell.part(Role::Panel, "", Some(output), (0, 32));
+        shell.fill(&panel, (640, 32), GREEN);
+        panel
+    });
+    let mut heard = |command: &Command| {
+        shell.forget();
+        desk.control(command);
+        desk.frame();
+        shell.sync();
+        panels.each_ref().map(|panel| shell.last(&panel.role, "Visibility").map(|told| told.contains("Shown")))
+    };
+    assert_eq!(heard(&Command::Power { output: 2, on: false }), [None, Some(false)]);
+    assert_eq!(heard(&Command::Lock(true)), [Some(false), None]);
+    assert_eq!(heard(&Command::Power { output: 2, on: true }), [None; 2], "it is locked still");
+    assert_eq!(heard(&Command::Lock(false)), [Some(true); 2]);
+}
+
+#[test]
 fn with_reduced_motion_a_popup_fades_in_its_place() {
     let begins = |reduced| {
         let desk = Desk::start(&["640x480@1000"]);
@@ -439,11 +497,11 @@ fn with_reduced_motion_a_popup_fades_in_its_place() {
         let mut shell = shell(&desk);
         let popup = popup(&mut shell, "calendar", WHITE);
         desk.advance(ms(5));
-        let before = desk.capture(1).at(320, 206);
+        let before = desk.capture(1).at(320, 204);
         open(&mut shell, &popup);
         desk.advance(ms(20));
         // The second pixel from the lower edge that it has at rest.
-        let edge = desk.capture(1).at(320, 206);
+        let edge = desk.capture(1).at(320, 204);
         (edge[0] > before[0], desk.capture(1).at(320, 100)[0] < 200)
     };
     assert_eq!(begins(true), (true, true));

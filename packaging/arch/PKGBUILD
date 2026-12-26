@@ -12,17 +12,18 @@ license=(MIT)
 # libglvnd, vulkan-icd-loader and wayland. rtkit gives the compositor its priority, and
 # dconf writes GNOME's settings.
 depends=(
-    dbus dconf fontconfig freetype2 gcc-libs glibc libdisplay-info.so libglvnd libinput.so libpam.so libseat.so
-    libudev.so libwayland-server.so libxcb libxkbcommon.so libxkbcommon-x11.so mesa rtkit systemd util-linux
-    vulkan-driver vulkan-icd-loader wayland xdg-desktop-portal xdg-desktop-portal-gtk
+    dbus dconf fontconfig freetype2 gcc-libs glibc libdisplay-info.so libglvnd libinput.so libpam.so noto-fonts-emoji
+    libpipewire-0.3.so libseat.so libudev.so libwayland-server.so libxcb libxkbcommon.so libxkbcommon-x11.so mesa rtkit systemd util-linux
+    vulkan-driver vulkan-icd-loader wayland xdg-desktop-portal xdg-desktop-portal-gtk xorg-xwayland
 )
-makedepends=(clang git pkgconf rustup wayland-protocols)
+makedepends=(clang git nasm pkgconf rustup wayland-protocols)
 optdepends=(
     'fprintd: a finger that opens the lock'
     'gcr-4: the ssh agent that GNOME uses'
     'gdm: a login screen'
     'gnome-keyring: a place for passwords'
     'trove: a file chooser, in place of the one of GTK'
+    'wireplumber: sound, with pipewire'
 )
 backup=(etc/nvidia/nvidia-application-profiles-rc.d/50-dwerg.json etc/pam.d/dwerg etc/pam.d/dwerg-fingerprint)
 # Cargo leaves the function names in, without which a crash says nothing.
@@ -46,4 +47,5 @@ build() {
 package() {
     "$_root/packaging/install" "${DWERG_PROGRAMS:-$srcdir/target/release}" "$pkgdir"
     install -Dm644 "$_root/LICENSE" "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+    install -Dm644 "$_root/crates/dwerg-services/src/media/NOTICE.md" "$pkgdir/usr/share/licenses/$pkgname/NOTICE.md"
 }

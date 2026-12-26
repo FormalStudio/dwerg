@@ -1,17 +1,21 @@
 //! `wl_surface` trees as pictures and scene nodes. Windows, shell surfaces and the cursor all come through here.
 
+pub(crate) mod across;
+mod gpus;
 pub(crate) mod upload;
 
-use std::{collections::HashMap, ffi::CString, time::Duration};
+use std::{collections::HashMap, ffi::CString, sync::Arc, time::Duration};
 
 use dwerg_layout::{OutputId, Point, Rect, Size};
 use dwerg_render::{DeviceId, Picture};
 use dwerg_scene::{Content, ContentId, Node, NodeId};
 use smithay::{
     backend::renderer::{
-        Renderer as _,
-        gles::ffi,
-        utils::{CommitCounter, import_surface, on_commit_buffer_handler, with_renderer_surface_state},
+        ContextId, Renderer as _,
+        gles::{GlesTexture, ffi},
+        utils::{
+            CommitCounter, RendererSurfaceState, import_surface, on_commit_buffer_handler, with_renderer_surface_state,
+        },
     },
     desktop::utils::bbox_from_surface_tree,
     output::Output,
@@ -37,10 +41,11 @@ use smithay::{
         shm::{ShmHandler, ShmState, with_buffer_contents},
         viewporter::ViewporterState,
     },
+    xwayland::XWaylandClientData,
 };
 
 use self::upload::{Piece, few};
-use crate::{State, fifo::has_turn, state::ClientState};
+use crate::{State, desktop::Pixels, fifo::has_turn, state::ClientState};
 
 struct Tree {
     root: WlSurface,
@@ -143,6 +148,12 @@ pub struct Surfaces {
     /// The longest side a picture can have on every GPU in use.
     largest: i32,
     pub(crate) uploads: upload::Uploads,
+    guests: gpus::Guests,
+    /// The pixels of small pictures of the compositor's own, for each GPU that is to show them.
+    pub(crate) kept: HashMap<ContentId, Arc<Pixels>>,
+    /// A test has this GPU read no buffer of a client.
+    #[cfg(feature = "test-control")]
+    pub(crate) unread: Option<DeviceId>,
     _viewporter: ViewporterState,
     _fractional_scale: FractionalScaleManagerState,
     _presentation: PresentationState,
@@ -157,6 +168,10 @@ impl Surfaces {
             last_content: 0,
             largest: i32::MAX,
             uploads: upload::Uploads::default(),
+            guests: gpus::Guests::default(),
+            kept: HashMap::new(),
+            #[cfg(feature = "test-control")]
+            unread: None,
             _viewporter: ViewporterState::new::<State>(display),
             _fractional_scale: FractionalScaleManagerState::new::<State>(display),
             _presentation: PresentationState::new::<State>(display, rustix::time::ClockId::Monotonic as u32),
@@ -199,6 +214,26 @@ impl Surfaces {
         if let Some(tree) = self.tree(root) {
             tree.previews = nodes;
         }
+    }
+
+    /// The surface with this picture, after the root of its tree.
+    fn of_content(&self, content: ContentId) -> Option<(WlSurface, WlSurface)> {
+        self.trees.iter().find_map(|tree| {
+            let shown = tree.surfaces.iter().find(|shown| shown.content == content)?;
+            Some((tree.root.clone(), shown.surface.clone()))
+        })
+    }
+
+    /// The picture of a surface.
+    fn content_of(&self, surface: &WlSurface) -> Option<ContentId> {
+        let mut all = self.trees.iter().flat_map(|tree| &tree.surfaces);
+        all.find(|shown| shown.surface == *surface).map(|shown| shown.content)
+    }
+
+    /// The pictures of a tree.
+    fn contents(&self, root: &WlSurface) -> Vec<ContentId> {
+        let tree = self.trees.iter().find(|tree| tree.root == *root);
+        tree.into_iter().flat_map(|tree| &tree.surfaces).map(|shown| shown.content).collect()
     }
 
     /// Has a tree laid again at the end of the turn.
@@ -256,10 +291,15 @@ pub(crate) fn takes_input(surface: &WlSurface, point: Point) -> bool {
     })
 }
 
-/// The size of all that a surface shows with its subsurfaces.
+/// All that a surface shows with its subsurfaces, from its corner.
+pub(crate) fn tree_bounds(root: &WlSurface) -> Rect {
+    let all = bbox_from_surface_tree(root, (0, 0));
+    Rect::new(all.loc.x.into(), all.loc.y.into(), all.size.w.into(), all.size.h.into())
+}
+
+/// The size of that.
 pub(crate) fn tree_size(root: &WlSurface) -> Size {
-    let all = bbox_from_surface_tree(root, (0, 0)).size;
-    Size::new(all.w.into(), all.h.into())
+    tree_bounds(root).size()
 }
 
 /// The part of a window or popup that counts, in the coordinates of its root surface: without its shadow. None while it
@@ -428,7 +468,8 @@ impl State {
             let known = old.get(&surface).copied();
             let content = known.map_or_else(|| self.surfaces.new_content(), |(_, content, _)| content);
             let before = known.and_then(|(.., commit)| commit);
-            let Some(Imported { pictures, commit, damage, source, size }) = self.import(&surface, before) else {
+            let gpus = self.gpus_for(root, content);
+            let Some(Imported { pictures, commit, damage, source, size }) = self.import(&surface, before, &gpus) else {
                 continue;
             };
             for (device, picture) in pictures {
@@ -478,6 +519,9 @@ impl State {
         let committed = trees.filter_map(|tree| std::mem::take(&mut tree.committed).then(|| tree.root.clone()));
         for root in committed.collect::<Vec<_>>() {
             self.update_tree(&root);
+            if let Some(id) = self.xdg.window(&root) {
+                self.frame_window(id);
+            }
             self.lay_previews(&root);
             if self.is_cursor(&root) {
                 self.place_cursor();
@@ -510,6 +554,9 @@ impl State {
             tree.each_alive(|surface| [&on].into_iter().chain(&tree.beyond).for_each(|on| on.enter(surface)));
             tree.on.replace(on.clone()).filter(|before| *before != on)
         });
+        if before.is_some() {
+            self.home_moves(root);
+        }
         self.scale_for(root);
         self.tell_feedback(root);
         before
@@ -553,7 +600,9 @@ impl State {
         let own = tree.surfaces.iter().find(|shown| shown.surface == *surface)?.rect;
         let corner = self.geometry_corner(&root)?;
         let tree = self.scene.node(tree.node)?.rect.at_rest();
-        Some(Point::new(corner.x + tree.x + own.x, corner.y + tree.y + own.y))
+        // The surfaces of a window are laid from the corner of its title bar.
+        let bar = self.xdg.window(&root).map_or(0., |id| self.bar_height(id));
+        Some(Point::new(corner.x + tree.x + own.x, corner.y - bar + tree.y + own.y))
     }
 
     /// The output a tree of surfaces is on, or none when it is not known yet.
@@ -568,6 +617,8 @@ impl State {
 
     /// Lets go of a picture on every device.
     pub(crate) fn remove_picture(&mut self, content: ContentId) {
+        self.surfaces.guests.forget(content);
+        self.surfaces.kept.remove(&content);
         for device in self.backend.devices() {
             if let Some(renderer) = self.backend.renderer(device) {
                 renderer.remove_picture(content);
@@ -575,43 +626,15 @@ impl State {
         }
     }
 
-    fn import(&mut self, surface: &WlSurface, before: Option<CommitCounter>) -> Option<Imported> {
-        let (mut pictures, mut whole) = (Vec::new(), true);
+    fn import(&mut self, surface: &WlSurface, before: Option<CommitCounter>, gpus: &[DeviceId]) -> Option<Imported> {
         let largest = self.surfaces.largest;
         if picture_size(surface).is_some_and(|(width, height)| width.max(height) > largest as u32) {
             surface.post_error(wl_surface::Error::InvalidSize, format!("no side of a buffer can be over {largest}"));
             return None;
         }
-        let mut uploaded = self.uploaded(surface);
-        for device in self.backend.devices() {
-            let Some(renderer) = self.backend.renderer(device) else { continue };
-            let gles = renderer.gles();
-            // The thread works for the first one.
-            let uploaded = uploaded.take();
-            if uploaded.is_none()
-                && let Err(error) = with_states(surface, |states| import_surface(gles, states))
-            {
-                tracing::warn!(%error, ?device, "a buffer could not be read");
-                whole = false;
-            }
-            let context = gles.context_id();
-            let picture = with_renderer_surface_state(surface, |state| {
-                let texture = uploaded.or_else(|| state.texture(context).cloned())?;
-                let view = state.view()?;
-                Some(Picture {
-                    texture,
-                    size: state.buffer_size().unwrap_or(view.dst),
-                    transform: state.buffer_transform(),
-                    opaque: Picture::regions(state.opaque_regions().unwrap_or_default(), view.src, view.dst),
-                    buffer: state.buffer().cloned(),
-                    memory: None,
-                    blank: state.buffer().is_some_and(|buffer| is_blank(buffer)),
-                })
-            });
-            let picture = picture.flatten().map(|picture| (device, picture));
-            whole &= picture.is_some();
-            pictures.extend(picture);
-        }
+        let pictures: Vec<_> =
+            gpus.iter().filter_map(|device| Some((*device, self.picture_on(*device, surface)?))).collect();
+        let whole = pictures.len() == gpus.len();
         let (view, commit, damage) = with_renderer_surface_state(surface, |state| {
             let damage = before.map(|before| few(state.damage_since(Some(before)).into_iter().collect()));
             Some((state.view()?, state.current_commit(), damage))
@@ -620,6 +643,29 @@ impl State {
         let source = Rect::new(view.src.loc.x, view.src.loc.y, view.src.size.w, view.src.size.h);
         let size = Size::new(f64::from(view.dst.w), f64::from(view.dst.h));
         Some(Imported { pictures, commit: whole.then_some(commit), damage, source, size })
+    }
+
+    /// What a surface shows, on a GPU that can read its buffer. None when that cannot.
+    fn read_on(&mut self, device: DeviceId, surface: &WlSurface) -> Option<Picture> {
+        #[cfg(feature = "test-control")]
+        if self.surfaces.unread == Some(device) {
+            return None;
+        }
+        // The thread works for the first one.
+        let is_first = self.backend.devices().first() == Some(&device);
+        let uploaded = is_first.then(|| self.uploaded(surface)).flatten();
+        let gles = self.backend.renderer(device)?.gles();
+        if uploaded.is_none()
+            && let Err(error) = with_states(surface, |states| import_surface(gles, states))
+        {
+            tracing::debug!(%error, ?device, "a buffer could not be read");
+        }
+        let context = gles.context_id();
+        with_renderer_surface_state(surface, |state| {
+            let texture = uploaded.or_else(|| state.texture(context.clone()).cloned())?;
+            shown(state, texture, context)
+        })
+        .flatten()
     }
 
     /// Sees to the callback of a tree that no output shows.
@@ -644,14 +690,14 @@ impl State {
         }
     }
 
-    /// Tells a tree of surfaces the scale to draw at.
-    pub(crate) fn set_scale(&self, root: &WlSurface, scale: f64) {
+    /// Tells a tree of surfaces the scale to draw at, and how a plane would have to turn what is drawn upright.
+    pub(crate) fn set_scale(&self, root: &WlSurface, scale: f64, transform: Transform) {
         with_surface_tree_upward(
             root,
             (),
             |_, _, ()| TraversalAction::DoChildren(()),
             |surface, states, ()| {
-                send_surface_state(surface, states, scale.ceil() as i32, Transform::Normal);
+                send_surface_state(surface, states, scale.ceil() as i32, transform);
                 with_fractional_scale(states, |fractional| fractional.set_preferred_scale(scale));
             },
             |_, _, ()| true,
@@ -666,14 +712,35 @@ fn offset(states: &SurfaceData) -> Option<smithay::utils::Point<i32, Logical>> {
     Some(view.offset)
 }
 
+/// A texture as the picture of what a surface shows.
+fn shown(state: &RendererSurfaceState, texture: GlesTexture, context: ContextId<GlesTexture>) -> Option<Picture> {
+    let view = state.view()?;
+    Some(Picture {
+        texture,
+        context,
+        size: state.buffer_size().unwrap_or(view.dst),
+        transform: state.buffer_transform(),
+        opaque: Picture::regions(state.opaque_regions().unwrap_or_default(), view.src, view.dst),
+        buffer: state.buffer().cloned(),
+        memory: None,
+        blank: state.buffer().is_some_and(|buffer| is_blank(buffer)),
+    })
+}
+
+/// What Smithay keeps of a client's commits. Xwayland's client has data of Smithay's own in place of ours.
+pub(crate) fn compositor_state(client: &Client) -> Option<&CompositorClientState> {
+    let own = client.get_data::<ClientState>().map(|data| &data.compositor);
+    own.or_else(|| Some(&client.get_data::<XWaylandClientData>()?.compositor_state))
+}
+
 impl CompositorHandler for State {
     fn compositor_state(&mut self) -> &mut CompositorState {
         &mut self.surfaces.compositor
     }
 
-    #[expect(clippy::expect_used, reason = "every client is inserted by insert_client, with this data")]
+    #[expect(clippy::expect_used, reason = "every client is inserted by insert_client or is Xwayland")]
     fn client_compositor_state<'a>(&self, client: &'a Client) -> &'a CompositorClientState {
-        &client.get_data::<ClientState>().expect("a client without data").compositor
+        compositor_state(client).expect("a client without data")
     }
 
     fn new_surface(&mut self, surface: &WlSurface) {
@@ -732,6 +799,7 @@ impl CompositorHandler for State {
         self.forget_waits(surface);
         self.forget_turns(surface);
         self.shell_surface_lost(surface);
+        self.x11_surface_lost(surface);
         self.window_surface_lost(surface);
         if let Some(id) = self.xdg.window(surface) {
             self.window_closes(id, surface);

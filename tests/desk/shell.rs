@@ -16,11 +16,13 @@ const LEFT: u32 = 0x110;
 const OPENING: Duration = Duration::from_millis(500);
 
 fn start(clock: ClockKind) -> Desk {
-    Desk::with(DeskOptions {
+    let desk = Desk::with(DeskOptions {
         outputs: vec!["640x480@60".into(), "1280x960@60*2+notch=200x64".into()],
         clock,
         shell: vec![program("examples/fixture").into()],
-    })
+    });
+    desk.control(&Command::Settings { toml: "bar.displays = \"all\"".into() });
+    desk
 }
 
 /// Both panels and the popup have a picture, and each panel's is as sharp as its output.
@@ -104,7 +106,7 @@ fn the_panels_stay_when_the_shell_is_killed() {
     assert!([desk.capture(1), desk.capture(2)] == before);
 }
 
-/// A popup is 8 px under what the panel keeps free.
+/// A popup is 6 px under what the panel keeps free.
 #[test]
 fn a_panel_gives_its_edge_back_unless_its_shell_died() {
     const BLUE: [u8; 4] = [0x35, 0x84, 0xe4, 255];
@@ -125,16 +127,16 @@ fn a_panel_gives_its_edge_back_unless_its_shell_died() {
     let mut shell = desk.connect_as(Client::Shell);
     let panel = shell.surface(Role::Panel, "", Some(0), (0, 32));
     shell.fill(&panel, 0xff00_0000);
-    popup_is_at(&mut shell, 40);
+    popup_is_at(&mut shell, 38);
     panel.surface.attach(None, 0, 0);
     panel.surface.commit();
-    popup_is_at(&mut shell, 8);
+    popup_is_at(&mut shell, 6);
 
     shell.fill(&panel, 0xff00_0000);
-    popup_is_at(&mut shell, 40);
+    popup_is_at(&mut shell, 38);
     drop(shell);
     desk.until("the shell is gone", |r| r.surfaces.is_empty());
-    popup_is_at(&mut desk.connect_as(Client::Shell), 40);
+    popup_is_at(&mut desk.connect_as(Client::Shell), 38);
 }
 
 /// Presses on the middle of the first panel.

@@ -32,7 +32,10 @@ use smithay::{
     },
 };
 
-use crate::{State, state::ClientState, surface::upload};
+use crate::{
+    State,
+    surface::{across, compositor_state, upload},
+};
 
 /// How many commits of a client can wait, for whatever they wait. Each further one looks through all of them, and the time
 /// is everybody's.
@@ -171,6 +174,7 @@ impl State {
         add_pre_commit_hook::<Self, _>(surface, |state, _, surface| {
             let wait = state.hold_until_ready(surface);
             state.hold_for_border(surface, wait);
+            state.hold_for_bar(surface, wait);
         });
     }
 
@@ -178,7 +182,7 @@ impl State {
     /// which it is a part of. Gives the number of the wait, if there is one.
     fn hold_until_ready(&mut self, surface: &WlSurface) -> Option<u64> {
         let client = surface.client()?;
-        let held = client.get_data::<ClientState>().map_or(0, |data| data.compositor.held_commits());
+        let held = compositor_state(&client).map_or(0, |state| state.held_commits());
         let waits = self.sync.waits.iter().filter(|wait| wait.client == client).count();
         let due = self.fifo.waits_of(&client);
         if held.max(due) >= MOST_HELD || waits >= MOST_WAITS {
@@ -195,9 +199,11 @@ impl State {
         self.hold_until_due(surface, &client);
         let Some(buffer) = attached(surface)? else {
             upload::forget(surface);
+            across::forget(surface);
             return None;
         };
         if let Some(number) = self.upload(surface, &buffer, |state| state.sync.number()) {
+            across::forget(surface);
             self.hold(number, surface, client, None);
             return Some(number);
         }
@@ -206,47 +212,54 @@ impl State {
             return Some(number);
         }
         let need = match (acquire_point(surface), get_dmabuf(&buffer)) {
-            (Some(point), _) if !point.is_signaled() => Need::Point(point),
+            (Some(point), _) if !point.is_signaled() => Some(Need::Point(point)),
             (None, Ok(dmabuf)) => {
                 if self.sync.syncobj.is_some() && is_nvidias(dmabuf) {
                     self.note_without_points(&client);
                 }
-                Need::Fence(dmabuf.clone())
+                Some(Need::Fence(dmabuf.clone()))
             }
-            _ => return None,
+            _ => None,
         };
         let number = self.sync.number();
+        let is_copied = self.copy_later(number, surface, &buffer);
+        let own = surface.clone();
         let ready = move |state: &mut Self| {
-            state.buffer_ready(number);
+            state.buffer_readable(number, &own);
             Ok(PostAction::Remove)
         };
         let source = match need {
-            Need::Point(point) => match point.eventfd() {
+            None => Ok(None),
+            Some(Need::Point(point)) => match point.eventfd() {
                 Ok(fd) => {
                     let source = Generic::<Arc<OwnedFd>>::new(fd, Interest::READ, Mode::Level);
-                    self.handle.insert_source(source, move |_, _, state| ready(state)).map_err(|e| e.error)
+                    self.handle.insert_source(source, move |_, _, state| ready(state)).map(Some).map_err(|e| e.error)
                 }
                 Err(error) => Err(error.into()),
             },
-            Need::Fence(dmabuf) => match fence(&dmabuf) {
+            Some(Need::Fence(dmabuf)) => match fence(&dmabuf) {
                 Ok(Some(source)) => {
                     let ready = move |(), _: &mut Dmabuf, state: &mut Self| ready(state).map(drop);
-                    self.handle.insert_source(source, ready).map_err(|e| e.error)
+                    self.handle.insert_source(source, ready).map(Some).map_err(|e| e.error)
                 }
-                Ok(None) => return None,
+                Ok(None) => Ok(None),
                 Err(error) => Err(error.into()),
             },
         };
-        match source {
-            Ok(source) => {
-                self.hold(number, surface, client, Some(source));
-                Some(number)
+        let source = source.unwrap_or_else(|error| {
+            tracing::warn!(%error, "a buffer is shown without knowing whether it is ready");
+            None
+        });
+        if source.is_none() {
+            if !is_copied {
+                return None;
             }
-            Err(error) => {
-                tracing::warn!(%error, "a buffer is shown without knowing whether it is ready");
-                None
-            }
+            // Not now: the commit is not there yet to be applied.
+            let own = surface.clone();
+            self.handle.insert_idle(move |state| state.buffer_readable(number, &own));
         }
+        self.hold(number, surface, client, source);
+        Some(number)
     }
 
     fn hold(&mut self, number: u64, surface: &WlSurface, client: Client, source: Option<RegistrationToken>) {
@@ -260,14 +273,16 @@ impl State {
         let wait = self.sync.waits.swap_remove(index);
         wait.barrier.signal();
         self.border_buffer_ready(number);
+        self.bar_buffer_ready(number);
         self.apply_ready(&wait.client);
     }
 
     /// Applies the commits of a client that nothing holds back any more.
     pub(crate) fn apply_ready(&mut self, client: &Client) {
         let display = self.display.clone();
-        if let Some(data) = client.get_data::<ClientState>() {
-            data.compositor.blocker_cleared(self, &display);
+        match compositor_state(client) {
+            Some(state) => state.blocker_cleared(self, &display),
+            None => tracing::error!(client = ?client.id(), "a commit that was held back is never seen"),
         }
     }
 
@@ -277,6 +292,7 @@ impl State {
         let gone: Vec<_> = self.sync.waits.extract_if(.., |wait| wait.surface == *surface).collect();
         for wait in &gone {
             wait.barrier.signal();
+            self.copy_never(wait.number);
             if let Some(source) = wait.source {
                 self.handle.remove(source);
             }

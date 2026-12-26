@@ -60,8 +60,8 @@ impl State {
         match key {
             UP | DOWN => {}
             ESCAPE => _ = self.cancel_choice(Reason::Key),
-            LEFT => self.select_layout(LAYOUTS.len() - 1),
-            RIGHT => self.select_layout(1),
+            LEFT | RIGHT if (key == RIGHT) == self.shell.is_rtl => self.select_layout(LAYOUTS.len() - 1),
+            LEFT | RIGHT => self.select_layout(1),
             _ => return false,
         }
         true

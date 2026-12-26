@@ -10,7 +10,7 @@ use wayland_protocols::ext::background_effect::v1::client::{
 use crate::windows::{
     GREEN, app,
     client::{App, Window},
-    ms, rgba, window_at,
+    ms, plain, rgba, window_at,
 };
 
 const WHITE: u32 = 0xffff_ffff;
@@ -94,6 +94,7 @@ fn a_region_with_nothing_in_it_does_not_stand_in_the_way_of_another() {
 #[test]
 fn a_window_costs_one_blur_however_many_parts_it_has() {
     let desk = Desk::start(&["640x480"]);
+    plain(&desk);
     let mut app = app(&desk);
     let (window, effect) = sidebar(&desk, &mut app, &[(0, 0, 200, 100)]);
     let mut cost = |parts: &[Part]| {

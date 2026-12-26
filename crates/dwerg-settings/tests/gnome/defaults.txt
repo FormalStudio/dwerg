@@ -27,6 +27,7 @@ org.gnome.desktop.interface icon-theme 'Adwaita'
 org.gnome.desktop.interface monospace-font-name 'Adwaita Mono 11'
 org.gnome.desktop.interface show-battery-percentage false
 org.gnome.desktop.interface text-scaling-factor 1.0
+org.gnome.desktop.notifications show-banners true
 org.gnome.desktop.peripherals.keyboard delay uint32 500
 org.gnome.desktop.peripherals.keyboard numlock-state false
 org.gnome.desktop.peripherals.keyboard remember-numlock-state true
@@ -125,6 +126,7 @@ org.gnome.mutter attach-modal-dialogs false
 org.gnome.mutter center-new-windows true
 org.gnome.mutter dynamic-workspaces false
 org.gnome.mutter overlay-key 'Super'
+org.gnome.mutter workspaces-only-on-primary false
 org.gnome.mutter.keybindings cancel-input-capture ['<Super><Shift>Escape']
 org.gnome.mutter.keybindings switch-monitor ['<Super>p', 'XF86Display']
 org.gnome.mutter.keybindings toggle-tiled-left ['<Super>Left']

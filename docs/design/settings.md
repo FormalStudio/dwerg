@@ -166,7 +166,7 @@ are shown on both rows, and the second stays unbound. An action can be for free 
 
 | Key | Type | Default | Level | From | Plugin |
 | --- | --- | --- | --- | --- | --- |
-| `bar.left`, `bar.center`, `bar.right` | lists of items | `["workspaces", "live"]`, `["clock"]`, `["plugins", "tray", "indicators", "input", "status"]` | s, by dragging | X I | read |
+| `bar.left`, `bar.center`, `bar.right` | lists of items | `["workspaces", "live"]`, `["clock"]`, `["now-playing", "plugins", "tray", "indicators", "input", "status"]` | s, by dragging | X I | read |
 | `bar.displays` | `"primary"`, `"all"` | `"primary"` | s | I | |
 | `bar.hide` | `"never"`, `"windows"`, `"always"` | `"never"` | s | X | |
 | `bar.edge` | `"top"`, `"bottom"` | `"top"` | s | X | |
@@ -175,6 +175,9 @@ are shown on both rows, and the second stays unbound. An action can be for free 
 | `bar.tray-max` | 0 to 20 before the menu | 5 | a | O | |
 | `bar.battery-percentage` | switch | false | s | S | |
 | `bar.lock-keys` | switch | true **new** | s | X I | |
+| `now-playing.show-title` | switch: the song's title beside its cover | true | s | X | |
+| `now-playing.wrap-notch` | switch: the song lies around the notch. Off, it looks the same on every display | true | s | X | |
+| `now-playing.moving-covers` | switch: the cover moves, for an album that has such a cover. Looks up the artist and the album of what plays at Apple Music. Off, nothing is asked there. It holds still on battery with the power saver on | true | s | X | |
 | `quick-settings.tiles` | ordered list of tiles; what is not in it is hidden | GNOME's | s, with an edit button in the popup | I | read |
 | `clock.format` | `"24h"`, `"12h"` | the region's | s | S | |
 | `clock.date`, `clock.weekday`, `clock.seconds` | switch | true, false, false | s | S | |
@@ -187,6 +190,11 @@ The tiles can be arranged because GNOME's own designers
 An item is a name: `workspaces`, `live`, `clock`, `now-playing`, `tray`, `indicators`, `input`, `status`, `drives`, or `"plugin:<id>/<panel>"`. `plugins` stands for all of a plugin's items
 that are not named elsewhere, so a new plugin appears without a change here. An item in no list is hidden, with one exception: camera, microphone and
 screen sharing are shown while they are in use, whatever the lists say. Around a notch, `center` is divided over its two sides.
+
+`tray` has the icons of apps in the order of their names, so that each login has them in the same places. Those over `bar.tray-max`, and those that would have no room beside the
+notch or the clock, are behind an arrow. An icon in one shade of grey takes the colour of the bar, and any other keeps its own. A click does what the app says, or opens its
+menu when the app knows no click; the right button and the menu key always open the menu. With `"off"`, or with `tray` in no list, apps are told that there is no place for icons,
+so that none hides its last window behind one.
 
 ### Dock and dash
 
@@ -211,7 +219,7 @@ screen sharing are shown while they are in use, whatever the lists say. Around a
 | `workspaces.count` | `"dynamic"`, or 1 to 36 | `"dynamic"` | s | S O | |
 | `workspaces.names` | list | none | s | O | |
 | `workspaces.displays` | `"primary"`, `"together"`, `"separate"` | `"primary"` | s | S I O | |
-| `[[workspaces.pin]]` | workspace, output | none | s, under each display | O | |
+| `[[workspaces.pin]]` | workspace number, display by its connector or by maker and model. It counts with `"separate"` and a fixed count, and of several for one number the first whose display is there | none | s, under each display | O | |
 | `overview.at-login` | switch | false **new** | s | I X | |
 | `overview.hot-corner` | `"off"`, or a corner | `"top-left"` | s | S | |
 | `overview.middle-click-closes` | switch | false | a | I | |
@@ -237,6 +245,7 @@ screen sharing are shown while they are in use, whatever the lists say. Around a
 | `apps."<id>".round-corners` | switch | as `windows.round-corners` | a, also in the window menu | O | |
 | `tiling.edges` | `"halves"`, `"quarters"`, `"off"` | `"quarters"` **new** | s | S X I | |
 | `tiling.together` | switch: neighbours resize together | true **new** | s | X | |
+| `tiling.offer` | switch: other windows for the space beside a tiled one | true **new** | s | X | |
 | `tiling.gap`, `tiling.outer-gap` | 0 to 64 px, in every layout | 0, 0 | s | X | |
 | `tiling.layout` | `"free"`, `"dwindle"`, `"scrolling"`, or the name of a plugin's | `"free"` **new** | s, first on the page, as pictures | X I O | read |
 | `[[workspaces.layout]]` | workspace number, layout | none: `layout` of the display, else `tiling.layout` | s, on the desktop's menu, Super+T, quick settings | O | read |
@@ -258,13 +267,13 @@ screen sharing are shown while they are in use, whatever the lists say. Around a
 | `apps."<id>".overlay-plane` | `"auto"`, `"off"` | `"auto"` | a, and in the game panel | O | never |
 | `apps."<id>".x11-scale` | `"auto"`: the same size on every screen, and one to one when fullscreen, `"same-size"`: also when fullscreen, `"own-pixels"`: always one to one, for an app that does not follow the size of text | `"auto"` | a, for X11 apps | O | |
 | `apps."<id>".x11-global-keys` | switch: hears key combinations while another app has the focus | false | s, for X11 apps, and offered once when an app known to use them runs | O | never |
-| `[[windows.rule]]` | app and title, with `*` for any text; workspace, output, width, height, state, floating or a tile, on top, on every workspace; no shadow (2N), private (3N) | none | s, "always open here" in the window menu | X O | |
+| `[[windows.rule]]` | app and title, with `*` for any text; workspace, output, width, height, state, floating or a tile, on top, on every workspace; private (3N) | none | s, "always open here" in the window menu | X O | |
 
 * `windows.buttons` applies to title bars Dwerg draws and, through the settings portal and XSETTINGS, to GTK's. An app that draws its own bar and asks nobody keeps its
   buttons; Settings says so once.
 * `windows.focus-new = "asked"`: a window that opens because of a click or a key gets the focus, proven by its activation token. Any other marks its icon.
 * Every `[[windows.rule]]` that fits counts, a later one over an earlier one. Of workspace and output the last rule that names one of them decides both, and one that names both means that
-  workspace of that display. Rules count once for each window, at its first picture. A dialog takes no size and no place from them: it is with its window.
+  workspace of that display. Where each number is there once, with `"separate"` and a fixed count, the number decides. Rules count once for each window, at its first picture. A dialog takes no size and no place from them: it is with its window.
 * An app chooses its own id and title, so any app can be the one a rule is for. The most it gains is what the rule gives: a place on top or on every workspace, and no permission.
 * A window with the title that Firefox or Chromium give a video in a window of its own, in any language, is on top and on every workspace without a rule. Any app can say that title, so it is
   a window like the others while it covers more than half of a display or has a dialog. The window menu and a rule decide over it. `dev/video-titles.py` collects the titles.
@@ -324,7 +333,7 @@ screen sharing are shown while they are in use, whatever the lists say. Around a
 | `notifications.do-not-disturb` | switch | false | s | S | |
 | `notifications.lock-screen` | `"all"`, `"names"`, `"none"` | `"names"` | s | S | never |
 | `notifications.wake-screen` | switch | true | s | I | never |
-| `apps."<id>".notifications` | on, sound, banner, lock screen | GNOME's | s | S | read |
+| `apps."<id>".notifications` | `"always"`, `"banner"`, `"list"`, `"off"` | `"banner"` | s | S | read |
 | `live.lock-screen` | `"all"`, `"names"`, `"none"`: what is under way, on the lock | `"names"` | s | O | never |
 | `apps."<id>".live` | switch: [live activities](activities.md) of this app | true | s, also in the activity's menu | O | read |
 | `sound.volume-step`, `sound.maximum` | 1 to 20%, 100 or 150% | 6, 100 | a, s | G S | |
@@ -337,9 +346,24 @@ screen sharing are shown while they are in use, whatever the lists say. Around a
 | `apps."<id>".private` | `"auto"`: password managers and apps that say so, switch | `"auto"` | s, also in the window menu | O | never |
 | `clipboard.history` | 0 to 500 entries | 50 **new** | s | X I O | never |
 
+**`apps."<id>".notifications` is one choice** and not GNOME's five switches: `"banner"` shows them as GNOME does, `"list"` puts them in the message list only, `"off"` ends them unseen,
+and `"always"` gives the app its banner over a game and with Do Not Disturb. Critical notifications have that by themselves, and calls have it over a game.
+
+**When an app leaves the bus,** GNOME takes back all that it sent if it knows the app, also what the user has not read ([measured](../research/gnome/panel.md#notification-banner)). Dwerg takes back only
+those that can be pressed, since nobody would hear of it. The rest stays in the message list: "the backup is done" is as true after the program has ended. One that asked not to be kept goes with its banner.
+
+**A banner stays while the pointer is on it.** Once the pointer has left, it goes when its time is over, and 200 ms after at the earliest. GNOME also counts 20 px beside the banner as part of it.
+Dwerg does not: a pointer that passes near is no reason to stay. A critical one stays until it is closed.
+
+**The volume keys** do what GNOME's do. A step up from muted only lets the sound be heard again, the last step down mutes, and what was silent and
+muted comes back at 25%. With Shift a step is 2%. `sound.maximum` is for the keys: what something else made louder stays, and the keys only go down
+from there. While the maximum is above 100 the bar has a mark at 100, and red after it. The name of the device is shown when there are several.
+**The brightness keys** go through a twentieth of the built-in display's light. With Shift they are for the display in use only, and do nothing on one
+whose light is not the machine's own. Steps that look even, and other displays over their cable, are 3E's.
+
 ### Displays
 
-`vrr` is `"always"`, `"games"` or `"off"`: by default the first on a built-in panel, and the second on a monitor. One record per output, as `ARCHITECTURE.md` has it, matched by make, model and serial, and by `connector` as well for two that are alike ([displays.md](displays.md#which-monitor-it-is)). `[[display]]` holds `primary` (switch), `use` (`"extend"`, `"mirror"`, `"off"`; the only display there is is always on), `scale`, `rate`, `mode`, `place`, `transform`, `vrr`, `hdr`, `brightness`,
+`vrr` is `"always"`, `"games"` or `"off"`: by default the first on a built-in panel, and the second on a monitor. `transform` is `"normal"`, `"90"`, `"180"` or `"270"`, counter clockwise as in `wlr-randr` and Hyprland, or one of these after a mirroring from left to right: `"flipped"`, `"flipped-90"`, `"flipped-180"`, `"flipped-270"`. `mode` stays what the panel has, `place` and everything else goes by the size as it is turned. One record per output, as `ARCHITECTURE.md` has it, matched by make, model and serial, and by `connector` as well for two that are alike ([displays.md](displays.md#which-monitor-it-is)). `[[display]]` holds `primary` (switch), `use` (`"extend"`, `"mirror"`, `"off"`; the only display there is is always on), `scale`, `rate`, `mode`, `place`, `transform`, `vrr`, `hdr`, `brightness`,
 `white-point`, `hdr-gain`, `safe-area`, `oled`, `profile` and `layout`, which is shown with the layouts under Windows and tiling. Of these `make`, `model`, `serial` and `connector` say which monitor it is for, and one with a connector alone is for whatever nothing else is said of. All shown except them, `safe-area` and `hdr-gain`. From S and O. Plugins may read `scale`, `rate` and `place` and set nothing: a new mode
 goes black for a moment, which is a dropped frame.
 
@@ -549,8 +573,9 @@ As proposed, package by package. They are in `ARCHITECTURE.md`, `ROADMAP.md` and
 | 2N | `appearance.radius`, a factor on every corner that is ours |
 | 2C | `windows.focus-new` by activation token, no "is ready" banner; quarters and `tiling.together`; the model of [tiling.md](tiling.md#the-model) in `dwerg-layout`; `switcher.*`; buttons passed on through XSETTINGS and the portal |
 | 2S | `tiling.layout` and its values per display and workspace, `tiling.widths`, `tiling.column-width`, `tiling.follow`, `gestures.three-horizontal = "sideways"` |
-| 2T | Of `[[display]]`: `scale`, `mode`, `rate`, `vrr`, `primary`, `use`, `place` closing up when one is missing. The record, its matching by monitor and `connector` come from 2S, `transform` from 2C with output management |
+| 2T | Of `[[display]]`: `scale`, `mode` (`"2560x1440"`), `rate` in hertz, `vrr`, `primary` (the first one that is there counts), `use`, `place` (`[1920, 0]`) closing up when one is missing. `write_display` gives back what the file said before, and writing that is the way back from a mode in which nothing can be seen, for the question of 3G. The record, its matching by monitor and `connector` come from 2S, `transform` from 2C with output management, where `wlr-randr` and `kanshi` set it as well |
 | 2E | `overview.at-login`; `session.autostart` as a view of the standard folder |
+| 2H | `now-playing.*` |
 | 2F | Banner place and time; `notifications.wake-screen`; Log Out always shown; `quick-settings.tiles` |
 | 2G | The record per setting, GNOME's names for import and search |
 | 2Q | `drag.spring-delay`, `drag.raise-delay` |

@@ -49,10 +49,7 @@ impl State {
         let layout = self.desktop.layout();
         let Some(window) = layout.window(id) else { return can };
         let (state, fixed) = (window.state, window.max_size == Some(window.min_size));
-        let is_loose = |window: &Window| {
-            let is_free = layout.is_free(window.workspace) || layout.floats(window.id);
-            !window.state.fullscreen && !window.state.maximized && is_free
-        };
+        let is_loose = |window: &Window| !window.state.fullscreen && !window.state.maximized;
         can.set(WindowAction::Maximize, !state.fullscreen && !state.maximized && !fixed);
         can.set(WindowAction::Restore, !state.fullscreen && state.maximized);
         // An attached dialog moves with its window, and has a size of its own.
@@ -117,7 +114,7 @@ impl State {
     /// Has the shell open the menu of a window at a point of the desktop, or at its corner.
     pub(crate) fn open_window_menu(&mut self, id: WindowId, at: Option<Point>) {
         let layout = self.desktop.layout();
-        let Some(window) = layout.window(id).filter(|window| window.listed) else { return };
+        let Some(window) = layout.window(id).filter(|window| window.standing.is_listed()) else { return };
         if self.desktop.view() != View::Desktop || self.is_modal() {
             return;
         }

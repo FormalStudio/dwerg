@@ -113,71 +113,57 @@ macro_rules! films {
     };
 }
 
-films!(hero, layouts, switcher, lock);
+films!(hero, layouts, switcher, lock, arrival);
 
-mod arrival {
+fn arrival(name: &str) {
     use std::time::Duration;
 
-    use super::*;
-
-    #[test]
-    fn rise() {
-        take("a");
-    }
-
-    #[test]
-    fn sides() {
-        take("b");
-    }
-
-    fn take(name: &str) {
-        let mut set = Set::on(true, "[keyboard]\nrepeat = false", "Dec 25\u{2002}10:10 AM", "1600x1000@240*1.25");
-        set.has_lock();
-        set.furnish();
-        let frame = Duration::from_nanos(1_000_000_000 / 240);
-        let roll = |set: &mut Set, frames| {
-            for _ in 0..frames {
-                set.step(frame * 4);
-            }
-        };
-        set.roll_at(&format!("lock-{name}"), "60");
-        roll(&mut set, 12);
-        set.key(SUPER, true);
-        set.key(L, true);
+    let mut set = Set::on(name == "dark", "[keyboard]\nrepeat = false", "Dec 25\u{2002}10:10 AM", "1600x1000@240*1.25");
+    set.has_lock();
+    set.furnish();
+    let frame = Duration::from_nanos(1_000_000_000 / 240);
+    let roll = |set: &mut Set, frames| {
+        for _ in 0..frames {
+            set.step(frame * 4);
+        }
+    };
+    set.roll_at(&format!("leaving-{name}"), "60");
+    roll(&mut set, 12);
+    set.key(SUPER, true);
+    set.key(L, true);
+    roll(&mut set, 4);
+    set.key(L, false);
+    set.key(SUPER, false);
+    roll(&mut set, 56);
+    set.cut();
+    set.desk.until("the lock is drawn", |report| {
+        report.surfaces.iter().any(|on| on.role == Role::Lock as u32 && on.picture.is_some())
+    });
+    set.wait(500);
+    set.roll_at(&format!("typing-{name}"), "60");
+    roll(&mut set, 12);
+    for key in [31, 18, 30, 31, 23, 32, 18] {
+        set.key(key, true);
         roll(&mut set, 4);
-        set.key(L, false);
-        set.key(SUPER, false);
-        roll(&mut set, 56);
-        set.cut();
-        set.desk.until("the lock is drawn", |report| {
-            report.surfaces.iter().any(|on| on.role == Role::Lock as u32 && on.picture.is_some())
-        });
-        set.wait(500);
-        set.roll_at(&format!("typing-{name}"), "60");
-        roll(&mut set, 12);
-        for key in [31, 18, 30, 31, 23, 32, 18] {
-            set.key(key, true);
-            roll(&mut set, 4);
-            set.key(key, false);
-            roll(&mut set, 5);
-        }
-        roll(&mut set, 15);
-        set.cut();
-        set.roll_at(&format!("unlock-{name}"), "240");
-        for _ in 0..48 {
-            set.step(frame);
-        }
-        set.key(ENTER, true);
-        set.key(ENTER, false);
-        // Waiting for PAM with Desk::until can skip the first 18 ms of the unlock.
-        let start = std::time::Instant::now();
-        while set.desk.report().locked.0 {
-            assert!(start.elapsed() < Duration::from_secs(60), "the lock never answered");
-            std::thread::sleep(Duration::from_millis(5));
-        }
-        for _ in 0..252 {
-            set.step(frame);
-        }
-        set.cut();
+        set.key(key, false);
+        roll(&mut set, 5);
     }
+    roll(&mut set, 15);
+    set.cut();
+    set.roll_at(&format!("unlock-{name}"), "240");
+    for _ in 0..48 {
+        set.step(frame);
+    }
+    set.key(ENTER, true);
+    set.key(ENTER, false);
+    // Waiting for PAM with Desk::until can skip the first 18 ms of the unlock.
+    let start = std::time::Instant::now();
+    while set.desk.report().locked.0 {
+        assert!(start.elapsed() < Duration::from_secs(60), "the lock never answered");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    for _ in 0..252 {
+        set.step(frame);
+    }
+    set.cut();
 }

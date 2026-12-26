@@ -17,7 +17,7 @@ The shell supplies a picture and a role. The compositor decides where it is, wha
 | `labels` | one each | with the overview | overview; nothing | none | the same |
 | `grid_page` | one each | in the app grid | overview; nothing | none | the same |
 | `popup` | in use | `open`, a key, a click | popup; popup material, shadow | while open, unless it has an input method | closes it, and goes no further |
-| `banner` | primary | `open` | banner; popup material, shadow | with `set_keyboard` | nothing |
+| `banner` | primary, at the edge or corner of `notifications.position` | `open` | banner; popup material, shadow | with `set_keyboard` | nothing |
 | `osd` | one each | a key, `open` | OSD; popup material | none, and lets the pointer through | nothing |
 | `switcher` | primary, or the one with the pointer by `switcher.display` | its key | OSD; popup material, shadow | none: the compositor reads the keys itself | cancels it |
 | `dialog` | in use | `open` | dialog; popup material over dimmed outputs | while open, nobody else gets it | nothing: it is modal |
@@ -49,19 +49,31 @@ item of the panel closes the popup and opens that item's. All others let the res
 * **One popup is open at a time.** Another one closes it with the reason `replaced`, without a gap between them.
 * The overview, the lock and a removed output close popups with the reason `desktop`.
 * Input reaches a surface from `opened` on. From `closed` on it gets none.
+* **A panel is made for every output,** and hidden with its items where `bar.displays` has no bar. It hears `visibility` hidden then and draws
+  nothing. When it is to come, because another output is the primary one or may soon be, it hears shown and `update`. Its items hear `update`
+  once it has answered, since it says where they are. The bar comes when all have answered with the commit that `ready` announces, in the
+  frame in which the other one goes, and after 100 ms with its last picture.
+* **A dialog that goes without an answer** goes with `withdraw`. The user may be in the middle of a password, so the next keys go to nobody
+  until none came for half a second, and for two seconds at most. A dialog whose process ends does the same.
 
 | Role | What the shell has to commit first | Without it |
 | --- | --- | --- |
 | `popup`, `banner`, `dialog` | nothing | it opens on the next frame with the last picture |
-| `osd` after a key | the commit that answers `update` with `ready` | after 100 ms it opens with the last picture, and the answer replaces it |
+| `osd` that the shell opens for a key it was told of | the picture, the parts and the track, in the commit that `open` counts from | it stays closed |
+| `osd` that a key names itself | the commit that answers `update` with `ready` | after 100 ms it opens with the last picture, and the answer replaces it |
 | `switcher` | the same, from 150 ms after the key | it opens on the first frame after the answer; never when the key was let go before that |
 
 Alt+Tab changes the window in the compositor with or without a switcher on the screen.
 
-**There are two switchers,** told apart by their names: the one of windows, and `window-layout` for `Super+T`. The second one goes by
+**There are three switchers,** told apart by their names: the one of windows, `window-layout` for `Super+T`, and `displays` for `Super+P`. The second one goes by
 `layout_selected`. The compositor counts through the layouts, takes the arrows and Escape while the keys are held, and lays the windows out
 once when they are let go. A shell that makes it only when it is wanted has it open with its first picture, and never after the keys were let go.
 A click on a layout in it is `set_workspace_layout`.
+
+The third is the same with `displays_selected` and `set_displays`. The display key of a keyboard opens it with nothing held, so it takes what
+is selected 1.5 s after the last press, or at once with Enter. What was chosen is not written into the file. It holds until the settings say
+something else of displays or the session ends. The shell says with `set_direction` when its rows go from right to left, and the arrow keys
+of both turn round with them.
 
 **A choice for a workspace with a fixed number is written by the shell:** `save_workspace_layout` follows the choice, whichever way it was
 made. Until the settings say it, the compositor goes by the choice and not by what the file said before. Where the file cannot be written the
@@ -87,15 +99,15 @@ between them. **A declared motion costs one commit at its start and none on the 
 | --- | --- | --- |
 | Workspace dots in the panel | `workspace` | one for each workspace: the pill long at its own, short at the others |
 | The panel's background, and its text where that has another colour in the overview | `overview` | 0 and 1. The second text lies under the first in the picture, and a `frame` part says how high the panel is |
+| A banner that expands | `track` | the card with one line in front at 0, all of it at 100, and the `frame` part for the height. All of it is not there at 0, or it would shine through while the banner fades in. At the lower edge the frame grows upwards |
 | A submenu that opens in place | `track` | rows below it at 0 and at 1, and the `frame` part for the height |
-| The bar of an OSD | `track` | empty at 0, full at 1; `set_track` to the volume |
+| The bar of an OSD | `track` | empty at 0, full at 1, and what is louder in a part of its own from 1 on; `set_track` to the volume, with a time of 0 when it opens |
 | The title under a window's preview | `hover` | 0 and 1 |
 | The title of Now Playing under the notch | `track` | 0 behind the bar, 1 out |
 | A long title that scrolls | `track` | `source_x` at 0 and at its end, `fade_left` and `fade_right` for the soft edges |
-| The time in the panel and at the lock | none: a `clock` part in each | The compositor flies it from the one to the other, [coming and going](design/coming-and-going.md). `color` is the panel's ink. Both write it in the same letters, 96 px at the lock where the panel has 44/3 |
 
 What cannot be said this way the shell animates itself, with one commit a frame **of that surface only**: a slider under the finger, a
-toggle's colour, a spinner. A colour that changes under a pointer is one of these, and lasts 150 ms.
+toggle's colour, a spinner, the cards of the message list when one of them leaves. A colour that changes under a pointer is one of these, and lasts 150 ms.
 
 * A press belongs to the part it began on. Positions keep counting from that part until the release, wherever it moves.
 * Positions are in the picture, never on the screen. For assistive technology there is `position`, sent at rest.
@@ -143,7 +155,8 @@ outline is not known. How a carried thing looks and moves is in [`design/drag-an
 
 Only a `popup` can, after `get_input_method`, and that is for the emoji picker. It opens at the caret, or in the middle of the focused
 window without one. From `opened` it borrows the keyboard: the app keeps its focus, its caret and its selection. The shell gets each key with
-its text and the compositor repeats them. `commit` types through text-input, or pastes where there is none, and says which. When nothing took it, because
+its text and the compositor repeats them. `commit` types through text-input, or pastes where there is none, and says which. An app that owns the clipboard would paste its own
+copy, so it gets the text as keys, and so does an X11 app. Without a window the text is copied. When nothing took it, because
 the keyboard is not at the app any more, the answer is `not_delivered` and the text is nowhere, not on the clipboard either. `take_back`
 removes the last commit, back to when the popup opened.
 

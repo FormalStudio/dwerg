@@ -3,11 +3,11 @@
 use std::{collections::BTreeSet, time::Duration};
 
 use dwerg_anim::Time;
-use dwerg_layout::{Command, OutputId, Point};
+use dwerg_layout::{Command, OutputId};
 use dwerg_settings::Action;
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
 
-use super::Outputs;
+use super::{Outputs, same_place};
 use crate::{State, backend::OutputInfo, time::TimerId};
 
 /// From a loss to the end of the wait. Another loss begins it anew for all.
@@ -58,6 +58,11 @@ impl Held {
         let new = all.iter().map(|info| info.id).filter(|id| !self.order.contains(id)).collect::<Vec<_>>();
         self.order.extend(new);
         all.sort_by_key(|info| self.order.iter().position(|id| *id == info.id));
+    }
+
+    /// The same for some that may not have come yet.
+    pub(super) fn sort_ids(&self, all: &mut [OutputId]) {
+        all.sort_by_key(|id| self.order.iter().position(|known| known == id).unwrap_or(usize::MAX));
     }
 }
 
@@ -143,6 +148,11 @@ impl Waits {
 }
 
 impl Outputs {
+    /// Whether a display is on its way, or is gone and counts as there.
+    pub(crate) fn waits_for_any(&self) -> bool {
+        !self.held.waits.is_empty() || self.entries.values().any(|entry| entry.coming.is_some())
+    }
+
     /// Whether a display that no lid covers is waited for, and not for longer than the wait takes, or while all are off and
     /// nobody looks.
     pub(crate) fn waits_for_monitor(&self) -> bool {
@@ -236,10 +246,7 @@ impl State {
         coming.into_iter().for_each(|(info, before)| self.comes_as_new(info, before));
         let to = self.desktop.layout().primary_output().and_then(|id| self.outputs.rect(id));
         if let (Some(from), Some(to)) = (on, to) {
-            let share = |at: f64, start: f64, length: f64| ((at - start) / length).clamp(0., 1.);
-            let (x, y) = (share(at.x, from.x, from.width), share(at.y, from.y, from.height));
-            let to = Point::new(to.x + (x * to.width).min(to.width - 1.), to.y + (y * to.height).min(to.height - 1.));
-            self.set_pointer(to);
+            self.set_pointer(same_place(at, from, to));
             self.refresh_pointer();
             self.place_cursor();
         }
@@ -247,7 +254,7 @@ impl State {
 
     /// The display on which a hand holds something of the desktop: a window or its border, an object of the shell, or the
     /// desktop itself. What an app or a game has does not count, for that can be held for hours.
-    fn hand_on(&self) -> Option<OutputId> {
+    pub(crate) fn hand_on(&self) -> Option<OutputId> {
         let at = self.window_held_at().or_else(|| self.object_held_at());
         at.and_then(|at| self.output_at(at)).or_else(|| self.swiped()).filter(|_| !self.is_locked())
     }

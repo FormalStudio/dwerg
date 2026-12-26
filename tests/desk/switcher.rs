@@ -101,6 +101,63 @@ fn windows_are_shown_as_they_are_with_the_icon_of_their_app() {
 }
 
 #[test]
+fn from_right_to_left_the_window_in_use_is_at_the_right() {
+    let stage = Scene { language: "ar_EG.UTF-8", ..scene() }.open();
+    hold(&stage, &[TAB]);
+    golden!("shell", "switcher-rtl", stage.desk.capture(1));
+    stage.press(TAB);
+    stage.press(TAB);
+    unfold(&stage);
+    golden!("shell", "switcher-thumbnails-rtl", stage.desk.capture(1));
+    let_go(&stage);
+    through_windows(&stage);
+    hold(&stage, &[TAB]);
+    golden!("shell", "switcher-windows-rtl", stage.desk.capture(1));
+    let_go(&stage);
+}
+
+#[test]
+fn from_right_to_left_the_arrows_go_the_way_they_point_and_tab_to_the_window_used_before() {
+    let stage = Scene { language: "ar_EG.UTF-8", ..scene() }.open();
+    // Files, Music and Notes from right to left.
+    for (keys, to) in [
+        (&[TAB][..], "Radio"),
+        // Music, Files and Notes from here on.
+        (&[TAB, LEFT_KEY], "Shopping"),
+        // Notes, Music and Files.
+        (&[TAB, LEFT_KEY, RIGHT], "Radio"),
+        (&[TAB, RIGHT], "Radio"),
+    ] {
+        hold(&stage, keys);
+        let_go(&stage);
+        assert_eq!(used(&stage), to, "{keys:?}");
+    }
+    // Beside a tiled window, where Notes comes before the two of Files.
+    stage.desk.control(&Command::Key { code: 125, pressed: true });
+    stage.press(LEFT_KEY);
+    stage.desk.control(&Command::Key { code: 125, pressed: false });
+    stage.rest(|report| size(report).is_some());
+    stage.settle();
+    stage.key(LEFT_KEY);
+    stage.key(ENTER);
+    assert_eq!(used(&stage), "Downloads");
+}
+
+#[test]
+fn from_right_to_left_the_arrows_go_through_the_windows_of_an_app_the_way_they_point() {
+    let windows = &["Notes: A", "Notes: B", "Notes: C"];
+    let stage = Scene { language: "ar_EG.UTF-8", windows, ..scene() }.open();
+    // C, B and A from right to left.
+    hold(&stage, &[ABOVE_TAB, LEFT_KEY]);
+    let_go(&stage);
+    assert_eq!(used(&stage), "A");
+    // A, C and B.
+    hold(&stage, &[ABOVE_TAB, RIGHT]);
+    let_go(&stage);
+    assert_eq!(used(&stage), "A");
+}
+
+#[test]
 fn a_list_with_no_room_shows_where_it_goes_on() {
     let windows = [WINDOWS; 12].concat();
     let stage = Scene { windows: &windows, ..scene() }.open();
@@ -136,6 +193,21 @@ fn the_pointer_selects_and_a_click_goes_there() {
     stage.settle();
     assert_eq!((used(&stage), size(&stage.desk.report())), ("Radio".to_owned(), None));
     stage.desk.control(&Command::Key { code: ALT, pressed: false });
+}
+
+#[test]
+fn beside_a_tiled_window_the_others_are_offered_in_the_room_that_is_left() {
+    let stage = scene().open();
+    stage.desk.control(&Command::Key { code: 125, pressed: true });
+    stage.press(LEFT_KEY);
+    stage.desk.control(&Command::Key { code: 125, pressed: false });
+    stage.rest(|report| size(report).is_some());
+    stage.settle();
+    golden!("shell", "switcher-offer", stage.desk.capture(1));
+    stage.key(ENTER);
+    assert_eq!(used(&stage), "Radio");
+    stage.settle();
+    assert_eq!(size(&stage.desk.report()), None);
 }
 
 #[test]
@@ -197,7 +269,7 @@ fn each_time_it_opens_with_the_apps_alone() {
     unfold(&stage);
     stage.press(ESCAPE);
     let_go(&stage);
-    // The shell goes by a clock of its own, and can have been held up for the time after which they come.
+    // They come by the shell's own clock, which begins when it is open. Only this test can be so late to look.
     assert!((0..5).any(|_| opens()));
 }
 

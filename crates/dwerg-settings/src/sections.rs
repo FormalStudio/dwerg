@@ -122,6 +122,19 @@ table! {
         pub layout: TilingLayout = TilingLayout::Free => Windows / Shown: "Layout" {
             words: "tiling tiles dwindle hyprland scrolling niri columns strip floating",
         },
+        /// What becomes of a window that is dragged to an edge of the screen and let go there.
+        pub edges: ScreenEdges = ScreenEdges::Quarters => Windows / Shown: "Drag to the Edges" {
+            words: "edge tiling snap halves quarters corners maximise maximize",
+        },
+        /// Whether windows that were put beside each other at the edges come to the front together, and a border between
+        /// two of them resizes both.
+        pub together: bool = true => Windows / Shown: "Resize Neighbours Together" {
+            words: "tiling group snap border pair",
+        },
+        /// Whether the other windows are offered for the space beside one that was just tiled.
+        pub offer: bool = true => Windows / Shown: "Offer Windows for the Space Left" {
+            words: "tiling popup assistant suggest half",
+        },
         /// Between two windows side by side.
         pub gap: f64 = 0. => Windows / Shown: "Gap" {
             range: Some((0., 64.)), unit: "px", words: "tiling space between windows",
@@ -190,12 +203,44 @@ table! {
             words: "top panel items centre", plugin: Plugin::Read,
         },
         /// Its items up to the edge where a line of text ends.
-        pub right: Vec<String> = list(&["plugins", "tray", "indicators", "input", "status"]) => Bar / Shown: "End" {
+        pub right: Vec<String> = list(&["now-playing", "plugins", "tray", "indicators", "input", "status"]) => Bar / Shown: "End" {
             words: "top panel items right", plugin: Plugin::Read,
+        },
+        /// How high it is, in logical pixels, and never too low for its text. As the notch it is as high as that on a
+        /// display that has one, and as GNOME's elsewhere.
+        pub height: Either<Notch, u32> = Either::This(Notch::Notch) => Bar / Advanced: "Height" {
+            range: Some((24., 48.)), unit: "px", words: "top panel size notch",
+        },
+        /// The displays that have one.
+        pub displays: BarDisplays = BarDisplays::Primary => Bar / Shown: "Displays" {
+            words: "top panel monitor screen all multiple",
+        },
+        /// What is seen of the icons that apps have in it.
+        pub tray: BarTray = BarTray::Shown => Bar / Shown: "App Icons" {
+            words: "top panel tray status notifier indicator background",
+        },
+        /// How many of them are in it. The others are in a menu.
+        pub tray_max: u32 = 5 => Bar / Advanced: "Most App Icons" {
+            range: Some((0., 20.)), words: "top panel tray overflow",
         },
         /// How full the battery is, as a number.
         pub battery_percentage: bool = false => Power / Shown: "Show Battery Percentage" { waits: Some(Waits::For("2M")),
             words: "bar top panel", gnome: &["org.gnome.desktop.interface show-battery-percentage"],
+        },
+    }
+
+    /// The song in the bar.
+    pub struct NowPlaying {
+        /// Whether its title is beside the cover.
+        pub show_title: bool = true => Bar / Shown: "Show the Song Title" { words: "music media player now playing track" },
+        /// Whether it lies around the notch of a display that has one, or looks the same on every display.
+        pub wrap_notch: bool = true => Bar / Shown: "Wrap the Song Around the Notch" {
+            words: "music media player now playing island",
+        },
+        /// Whether the cover moves, for an album that has such a cover at Apple Music. For that, the artist and the album of
+        /// what plays are looked up there, whichever player it is. On battery it holds still while the power saver is on.
+        pub moving_covers: bool = true => Bar / Shown: "Moving Covers" {
+            words: "music media player now playing animated artwork album apple privacy",
         },
     }
 
@@ -218,7 +263,7 @@ table! {
             words: "clock", gnome: &["org.gnome.desktop.interface clock-show-seconds"],
         },
         /// The number of the week in the calendar.
-        pub week_numbers: bool = false => Region / Shown: "Week Numbers" { waits: Some(Waits::For("2F")),
+        pub week_numbers: bool = false => Region / Shown: "Week Numbers" {
             words: "calendar", gnome: &["org.gnome.desktop.calendar show-weekdate"],
         },
     }
@@ -268,7 +313,7 @@ table! {
         /// Whether its windows are games. Without it that is told from what is known of them.
         pub game: Option<bool> = None => Apps / Advanced: "Is a Game" { words: "gaming fullscreen" },
         /// Whether its windows get round corners where they draw square ones. Without it, as all windows.
-        pub round_corners: Option<bool> = None => Apps / Advanced: "Round Corners" { waits: Some(Waits::For("2N")), words: "shadow frame" },
+        pub round_corners: Option<bool> = None => Apps / Advanced: "Round Corners" { words: "shadow frame" },
         /// Whether the pointer stays on its screen while it is fullscreen and in use. Without it that is so for a game.
         pub hold_pointer: Option<bool> = None => Apps / Advanced: "Keep the Pointer on Its Screen" {
             words: "game mouse confine fullscreen",
@@ -283,10 +328,50 @@ table! {
         },
         /// How far it scrolls, as a factor on what others do.
         pub scroll_speed: Option<f64> = None => Apps / Advanced: "Scroll Speed" { range: SCROLL, words: "wheel touchpad" },
+        /// What becomes of its notifications. Without it they have a banner, as with `banner`.
+        pub notifications: Option<AppNotices> = None => Notifications / Shown: "Notifications of an App" {
+            words: "banner silent block mute", plugin: Plugin::Read,
+        },
     }
 }
 
 choices! {
+    /// What becomes of the notifications of an app.
+    pub enum AppNotices {
+        /// They have a banner whatever the user is doing.
+        Always = "always": "Always a Banner",
+        /// They have a banner, but not over a game or with Do Not Disturb.
+        Banner = "banner": "Banner",
+        /// They are only in the list.
+        List = "list": "Only in the List",
+        /// They are nowhere.
+        Off = "off": "Off",
+    }
+
+    /// Which displays have the bar.
+    pub enum BarDisplays {
+        /// Only the primary one.
+        Primary = "primary": "Primary Display",
+        /// Each one.
+        All = "all": "All Displays",
+    }
+
+    /// Where the icons are that apps have in the bar.
+    pub enum BarTray {
+        /// In the bar, as many as it is to have.
+        Shown = "shown": "In the Bar",
+        /// All in a menu.
+        Menu = "menu": "In a Menu",
+        /// Nowhere, and apps are told so.
+        Off = "off": "Off",
+    }
+
+    /// The part of a display that is not there.
+    pub enum Notch {
+        /// As high as that is, where there is one.
+        Notch = "notch": "Like the Notch",
+    }
+
     /// Light or dark.
     pub enum Scheme {
         /// Dark text on light.
@@ -303,6 +388,16 @@ choices! {
         Dwindle = "dwindle": "Split",
         /// In columns, of which the screen shows a part.
         Scrolling = "scrolling": "Scrolling",
+    }
+
+    /// What the edges of a screen do to a window.
+    pub enum ScreenEdges {
+        /// It gets the left or right half, or the whole screen at the upper edge.
+        Halves = "halves": "Halves",
+        /// The same, and in a corner a quarter.
+        Quarters = "quarters": "Halves and Quarters",
+        /// Nothing.
+        Off = "off": "Off",
     }
 
     /// Where columns go when one of them gets the focus.

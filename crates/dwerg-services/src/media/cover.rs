@@ -3,12 +3,23 @@
 use std::{
     fs::File,
     io::{self, BufRead, Cursor, Read},
+    net::{IpAddr, Ipv4Addr, Ipv6Addr},
+    path::Path,
+    sync::atomic::{AtomicBool, Ordering},
     time::Duration,
 };
 
 use image::{
     DynamicImage, ImageDecoder, ImageReader, Limits, RgbaImage,
     imageops::{self, FilterType},
+};
+use ureq::{
+    config::Config,
+    http::Uri,
+    unversioned::{
+        resolver::{DefaultResolver, ResolvedSocketAddrs, Resolver},
+        transport::{DefaultConnector, NextTimeout},
+    },
 };
 use url::Url;
 
@@ -61,21 +72,105 @@ pub fn load(address: &str) -> Result<Cover, NoCover> {
     let address = Url::parse(address).map_err(|_| NoCover::Address)?;
     let bytes = match address.scheme() {
         "file" => {
-            let path = address.to_file_path().map_err(|()| NoCover::Address)?;
-            // To open a pipe would wait for somebody who writes.
-            if !path.metadata()?.is_file() {
-                return Err(NoCover::Address);
-            }
-            all_of(File::open(path)?)?
+            return of_file(&address.to_file_path().map_err(|()| NoCover::Address)?);
         }
-        "http" | "https" => {
-            let agent = ureq::Agent::config_builder().timeout_global(Some(PATIENCE)).user_agent("Mozilla/5.0").build();
-            let answer = agent.new_agent().get(address.as_str()).call()?;
-            all_of(answer.into_body().into_reader())?
-        }
+        // Private addresses are let through on purpose, for the covers of a music server at home. A player must learn nothing
+        // of the answer: whether there was one is said in the shell's own log only.
+        "http" | "https" => fetch(address.as_str(), is_near)?,
         _ => return Err(NoCover::Address),
     };
     Cover::read(Cursor::new(bytes))
+}
+
+/// Reads one from a file.
+pub fn of_file(path: &Path) -> Result<Cover, NoCover> {
+    // To open a pipe would wait for somebody who writes.
+    if !path.metadata()?.is_file() {
+        return Err(NoCover::Address);
+    }
+    Cover::read(Cursor::new(all_of(File::open(path)?)?))
+}
+
+/// Reads one from what a file of it has in it.
+pub fn of_bytes(bytes: &[u8]) -> Result<Cover, NoCover> {
+    Cover::read(Cursor::new(bytes))
+}
+
+/// Makes one of red, green, blue and how opaque, 8 bits each, row by row.
+pub fn of_pixels(width: u32, height: u32, rgba: &[u8]) -> Result<Cover, NoCover> {
+    let picture = RgbaImage::from_raw(width, height, rgba.to_vec()).filter(|_| width > 0 && height > 0);
+    Ok(Cover::of(&picture.ok_or(NoCover::Address)?.into()))
+}
+
+/// Gets it from the web, which can send it on, but not from there to what `is_near`.
+fn fetch(address: &str, is_near: fn(IpAddr) -> bool) -> Result<Vec<u8>, NoCover> {
+    let proxy = ureq::Proxy::try_from_env();
+    // A proxy looks the names up itself, so where one leads is not known here.
+    let hops = if proxy.is_some() { 0 } else { 10 };
+    let config = ureq::Agent::config_builder()
+        .proxy(proxy)
+        .max_redirects(hops)
+        .timeout_global(Some(PATIENCE))
+        .user_agent("Mozilla/5.0")
+        .build();
+    let hops = Hops { is_near, was_far: AtomicBool::new(false), names: DefaultResolver::default() };
+    let agent = ureq::Agent::with_parts(config, DefaultConnector::default(), hops);
+    all_of(agent.get(address).call()?.into_body().into_reader())
+}
+
+/// Looks up the name of each hop. What it returns is what is connected to, so a name can not lead elsewhere afterwards.
+struct Hops {
+    is_near: fn(IpAddr) -> bool,
+    /// Whether one was out on the web.
+    was_far: AtomicBool,
+    names: DefaultResolver,
+}
+
+impl std::fmt::Debug for Hops {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Hops").finish_non_exhaustive()
+    }
+}
+
+impl Resolver for Hops {
+    fn resolve(&self, uri: &Uri, config: &Config, timeout: NextTimeout) -> Result<ResolvedSocketAddrs, ureq::Error> {
+        let found = self.names.resolve(uri, config, timeout)?;
+        let mut near = found.iter().map(|address| (self.is_near)(address.ip()));
+        if self.was_far.load(Ordering::Relaxed) && near.clone().any(|near| near) {
+            return Err(ureq::Error::Other("the web sends it on to a private address".into()));
+        }
+        if near.any(|near| !near) {
+            self.was_far.store(true, Ordering::Relaxed);
+        }
+        Ok(found)
+    }
+}
+
+/// Whether an address is this computer's own or one of its network.
+fn is_near(address: IpAddr) -> bool {
+    let is_near_v4 = |address: Ipv4Addr| {
+        let [first, second, ..] = address.octets();
+        // Those of a provider's own network, 100.64.0.0/10, are a VPN's as well.
+        let is_shared = first == 100 && second & 0xc0 == 64;
+        first == 0 || address.is_loopback() || address.is_private() || address.is_link_local() || is_shared
+    };
+    match address {
+        IpAddr::V4(address) => is_near_v4(address),
+        IpAddr::V6(address) => {
+            let is_own = address.is_loopback() || address.is_unique_local() || address.is_unicast_link_local();
+            is_own || v4_in(address).is_some_and(is_near_v4)
+        }
+    }
+}
+
+/// The address of version 4 that one of version 6 stands for: mapped, compatible, of NAT64 or of 6to4.
+fn v4_in(address: Ipv6Addr) -> Option<Ipv4Addr> {
+    let of = |high: u16, low: u16| Ipv4Addr::from(u32::from(high) << 16 | u32::from(low));
+    match address.segments() {
+        [0, 0, 0, 0, 0, 0 | 0xffff, high, low] | [0x64, 0xff9b, 0, 0, 0, 0, high, low] => Some(of(high, low)),
+        [0x2002, high, low, ..] => Some(of(high, low)),
+        _ => None,
+    }
 }
 
 fn all_of(source: impl Read) -> Result<Vec<u8>, NoCover> {
@@ -84,18 +179,23 @@ fn all_of(source: impl Read) -> Result<Vec<u8>, NoCover> {
     if bytes.len() as u64 > MOST_BYTES { Err(NoCover::TooLarge) } else { Ok(bytes) }
 }
 
+/// Reads any picture, unless it has more pixels than there is a use for. It blocks.
+pub fn picture(bytes: impl BufRead + io::Seek) -> Result<DynamicImage, NoCover> {
+    let mut decoder = ImageReader::new(bytes).with_guessed_format()?.into_decoder()?;
+    let (width, height) = decoder.dimensions();
+    if u64::from(width) * u64::from(height) > MOST_PIXELS {
+        return Err(NoCover::TooLarge);
+    }
+    decoder.set_limits(Limits::default())?;
+    let turned = decoder.orientation()?;
+    let mut whole = DynamicImage::from_decoder(decoder)?;
+    whole.apply_orientation(turned);
+    Ok(whole)
+}
+
 impl Cover {
     fn read(bytes: impl BufRead + io::Seek) -> Result<Self, NoCover> {
-        let mut decoder = ImageReader::new(bytes).with_guessed_format()?.into_decoder()?;
-        let (width, height) = decoder.dimensions();
-        if u64::from(width) * u64::from(height) > MOST_PIXELS {
-            return Err(NoCover::TooLarge);
-        }
-        decoder.set_limits(Limits::default())?;
-        let turned = decoder.orientation()?;
-        let mut whole = DynamicImage::from_decoder(decoder)?;
-        whole.apply_orientation(turned);
-        Ok(Self::of(&whole))
+        Ok(Self::of(&picture(bytes)?))
     }
 
     fn of(whole: &DynamicImage) -> Self {
@@ -258,5 +358,60 @@ mod tests {
         });
         assert_eq!(load(&address).unwrap().picture.dimensions(), (30, 30));
         assert!(matches!(load(&address), Err(NoCover::Web(_))));
+    }
+
+    #[test]
+    fn an_address_is_near_in_every_way_to_write_it() {
+        for near in [
+            "127.0.0.1",
+            "127.9.9.9",
+            "0.0.0.0",
+            "10.1.2.3",
+            "172.16.0.1",
+            "172.31.255.255",
+            "192.168.1.1",
+            "169.254.169.254",
+            "100.64.0.1",
+            "::",
+            "::1",
+            "fe80::1",
+            "fd00::1",
+            "::ffff:127.0.0.1",
+            "::ffff:192.168.1.1",
+            "::10.0.0.1",
+            "64:ff9b::a9fe:a9fe",
+            "2002:c0a8:101::1",
+        ] {
+            assert!(is_near(near.parse().unwrap()), "{near}");
+        }
+        for far in ["1.1.1.1", "172.32.0.1", "100.128.0.1", "2606:4700::1111", "::ffff:1.1.1.1", "2002:101:101::1"] {
+            assert!(!is_near(far.parse().unwrap()), "{far}");
+        }
+    }
+
+    /// A server at each of two addresses, of which the first sends everything on to the second.
+    #[test]
+    fn the_web_does_not_lead_to_what_is_near() {
+        let serve = |at: &str, answer: String| {
+            let web = TcpListener::bind((at, 0)).unwrap();
+            let address = format!("http://{}/", web.local_addr().unwrap());
+            thread::spawn(move || {
+                for stream in web.incoming() {
+                    let mut stream = stream.unwrap();
+                    let _ = stream.read(&mut [0; 4096]).unwrap();
+                    stream.write_all(answer.as_bytes()).unwrap();
+                }
+            });
+            address
+        };
+        let second =
+            serve("127.0.0.2", "HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: 5\r\n\r\ncover".into());
+        let to = format!("HTTP/1.1 302 Found\r\nConnection: close\r\nContent-Length: 0\r\nLocation: {second}\r\n\r\n");
+        let first = serve("127.0.0.1", to);
+        assert_eq!(fetch(&first, is_near).unwrap(), b"cover", "a server at home can send it on at home");
+        assert_eq!(fetch(&first, |_| false).unwrap(), b"cover");
+        let second_is_near = |address: IpAddr| address.to_string() == "127.0.0.2";
+        assert_eq!(fetch(&second, second_is_near).unwrap(), b"cover", "the player names it itself");
+        assert!(matches!(fetch(&first, second_is_near), Err(NoCover::Web(_))));
     }
 }

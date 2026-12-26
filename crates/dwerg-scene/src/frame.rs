@@ -80,13 +80,15 @@ pub struct Quad {
     pub paint: Paint,
 }
 
-/// A rectangle with round corners, in device pixels, outside of which nothing is drawn.
+/// A rectangle with round corners, in device pixels, that cuts off what is drawn.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Clip {
     /// The rectangle.
     pub rect: Rect,
     /// Of its corners.
     pub radius: Corners<f64>,
+    /// Whether what is outside the rectangle stays, so that only its corners are cut off.
+    pub open: bool,
 }
 
 /// What a quad shows.
@@ -127,17 +129,39 @@ pub enum Paint {
     },
 }
 
+impl Frame {
+    /// With nothing but a colour.
+    pub(crate) fn empty(output: OutputId, time: Time, size: (i32, i32), scale: f64, background: Color) -> Self {
+        let (quads, groups) = (Vec::new(), Vec::new());
+        Self { output, time, size, scale, background, quads, groups, cursor: None, fullscreen: None, moving: false }
+    }
+}
+
+/// Left, top, right and bottom.
+fn sides(r: Rect) -> (f64, f64, f64, f64) {
+    (r.x, r.y, r.x + r.width, r.y + r.height)
+}
+
 impl Quad {
+    /// The sides of all that is drawn of it without its clips.
+    fn reach(&self) -> (f64, f64, f64, f64) {
+        let all = sides(self.rect);
+        let Paint::Shadow(shadow) = &self.paint else { return all };
+        let more = shadow.spread + shadow.reach();
+        (all.0 - more, all.1 - more + shadow.offset, all.2 + more, all.3 + more + shadow.offset)
+    }
+
+    /// Whether it draws nothing outside of a rectangle, also without its clips.
+    pub(crate) fn is_within(&self, rect: Rect) -> bool {
+        let (all, rect) = (self.reach(), sides(rect));
+        all.0 >= rect.0 && all.1 >= rect.1 && all.2 <= rect.2 && all.3 <= rect.3
+    }
+
     /// Whether any of it is inside its clips and an output of this size.
     pub(crate) fn is_on(&self, size: (i32, i32)) -> bool {
-        let sides = |r: Rect| (r.x, r.y, r.x + r.width, r.y + r.height);
-        let mut all = sides(self.rect);
-        if let Paint::Shadow(shadow) = &self.paint {
-            let more = shadow.spread + shadow.reach();
-            all = (all.0 - more, all.1 - more + shadow.offset, all.2 + more, all.3 + more + shadow.offset);
-        }
+        let mut all = self.reach();
         let output = Rect::new(0., 0., f64::from(size.0), f64::from(size.1));
-        for within in self.clips.iter().map(|clip| clip.rect).chain([output]) {
+        for within in self.clips.iter().filter(|clip| !clip.open).map(|clip| clip.rect).chain([output]) {
             let (left, top, right, bottom) = sides(within);
             all = (all.0.max(left), all.1.max(top), all.2.min(right), all.3.min(bottom));
         }

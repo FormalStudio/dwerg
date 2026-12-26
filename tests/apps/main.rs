@@ -2,12 +2,14 @@
 //! takes what another program copied, opens its menu, asks to be moved by its title bar and closes. `just apps` has them all, and
 //! `artifacts/apps` gets a picture of each. No app has an account here, or a way out to the network.
 //!
-//! Steam is not among them: its window is one of X11.
+//! Those that only know X11 are in `x11`.
 
 #![allow(clippy::unwrap_used, clippy::print_stderr, reason = "a test ends at the first thing that is wrong")]
 
 mod compose;
+mod emoji;
 mod look;
+mod x11;
 
 use std::{
     fs::File,

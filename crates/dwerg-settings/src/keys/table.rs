@@ -103,16 +103,13 @@ pub(super) static ROWS: &[Row] = &[
     popup("quick-settings", "Quick Settings", &["Super+s"])
         .gnome(Gnome::whole(shell!("toggle-quick-settings")))
         .waits("2F"),
-    popup("calendar", "Calendar", &["Super+v", "Super+m"])
-        .gnome(Gnome::whole(shell!("toggle-message-tray")))
-        .waits("2F"),
-    popup("emoji", "Emoji Picker", &["Super+period"]).waits("2I"),
+    popup("calendar", "Calendar", &["Super+v", "Super+m"]).gnome(Gnome::whole(shell!("toggle-message-tray"))),
+    popup("emoji", "Emoji Picker", &["Super+period"]),
     popup("clipboard", "Clipboard History", &[]).waits("4C"),
     popup("run", "Run a Command", &["Alt+F2"]).gnome(Gnome::whole(wm!("panel-run-dialog"))).waits("3D"),
     popup("log-out", "Log Out", &["Ctrl+Alt+Delete"]).gnome(Gnome::whole(media!("logout"))).waits("2F"),
     told("focus-notification", "Go to the Notification", OverPopups, &["Super+n"])
-        .gnome(Gnome::whole(shell!("focus-active-notification")))
-        .waits("2F"),
+        .gnome(Gnome::whole(shell!("focus-active-notification"))),
     row(Lock, "lock", "Lock Screen", Always, &["Super+l"]).gnome(Gnome::whole(media!("screensaver"))),
     told("screenshot", "Take a Screenshot", OverPopups, &["Print"])
         .gnome(Gnome::whole(shell!("show-screenshot-ui")))
@@ -379,23 +376,17 @@ pub(super) static ROWS: &[Row] = &[
         .waits("4D"),
     // Sound, films and light
     told("volume-up", "Volume Up", Always, &["XF86AudioRaiseVolume"])
-        .gnome(Gnome::fixed(media!("volume-up", "volume-up-static")))
-        .waits("2F"),
+        .gnome(Gnome::fixed(media!("volume-up", "volume-up-static"))),
     told("volume-down", "Volume Down", Always, &["XF86AudioLowerVolume"])
-        .gnome(Gnome::fixed(media!("volume-down", "volume-down-static")))
-        .waits("2F"),
+        .gnome(Gnome::fixed(media!("volume-down", "volume-down-static"))),
     told("volume-up-precise", "Volume Up a Little", Always, &["Shift+XF86AudioRaiseVolume"])
-        .gnome(Gnome::fixed(media!("volume-up-precise", "volume-up-precise-static")))
-        .waits("2F"),
+        .gnome(Gnome::fixed(media!("volume-up-precise", "volume-up-precise-static"))),
     told("volume-down-precise", "Volume Down a Little", Always, &["Shift+XF86AudioLowerVolume"])
-        .gnome(Gnome::fixed(media!("volume-down-precise", "volume-down-precise-static")))
-        .waits("2F"),
+        .gnome(Gnome::fixed(media!("volume-down-precise", "volume-down-precise-static"))),
     told("volume-mute", "Mute", Always, &["XF86AudioMute"])
-        .gnome(Gnome::fixed(media!("volume-mute", "volume-mute-static")))
-        .waits("2F"),
+        .gnome(Gnome::fixed(media!("volume-mute", "volume-mute-static"))),
     told("microphone-mute", "Mute Microphone", Always, &["XF86AudioMicMute"])
-        .gnome(Gnome::fixed(media!("mic-mute", "mic-mute-static")))
-        .waits("2F"),
+        .gnome(Gnome::fixed(media!("mic-mute", "mic-mute-static"))),
     told("media-play", "Play or Pause", Always, &["XF86AudioPlay"])
         .gnome(Gnome::fixed(media!("play", "play-static")))
         .waits("2H"),
@@ -412,17 +403,13 @@ pub(super) static ROWS: &[Row] = &[
         .gnome(Gnome::fixed(media!("previous", "previous-static")))
         .waits("2H"),
     told("brightness-up", "Brightness Up", Always, &["XF86MonBrightnessUp"])
-        .gnome(Gnome::whole(shell!("screen-brightness-up")))
-        .waits("2F"),
+        .gnome(Gnome::whole(shell!("screen-brightness-up"))),
     told("brightness-down", "Brightness Down", Always, &["XF86MonBrightnessDown"])
-        .gnome(Gnome::whole(shell!("screen-brightness-down")))
-        .waits("2F"),
+        .gnome(Gnome::whole(shell!("screen-brightness-down"))),
     told("brightness-up-here", "Brightness Up on This Display", Always, &["Shift+XF86MonBrightnessUp"])
-        .gnome(Gnome::whole(shell!("screen-brightness-up-monitor")))
-        .waits("2F"),
+        .gnome(Gnome::whole(shell!("screen-brightness-up-monitor"))),
     told("brightness-down-here", "Brightness Down on This Display", Always, &["Shift+XF86MonBrightnessDown"])
-        .gnome(Gnome::whole(shell!("screen-brightness-down-monitor")))
-        .waits("2F"),
+        .gnome(Gnome::whole(shell!("screen-brightness-down-monitor"))),
     told("keyboard-light-up", "Keyboard Light Up", Always, &["XF86KbdBrightnessUp"])
         .gnome(Gnome::fixed(media!("keyboard-brightness-up", "keyboard-brightness-up-static")))
         .waits("3E"),

@@ -37,6 +37,8 @@ fn value(kind: &Kind, range: Option<(f64, f64)>, random: &mut Random) -> Value {
             (*random.of(&["", "org.a.B", "it's", "a \"b\"", "# no\tcomment", "ñ, [é]", "\\", "two\nlines"])).into()
         }
         Kind::Times => (*random.of(&["20:00-06:00", "09:30-17:05"])).into(),
+        Kind::Size => (*random.of(&["2560x1440", "640x480"])).into(),
+        Kind::Place => vec![random.below(9) as i64 * 100 - 400, random.below(9) as i64].into(),
         Kind::Colour => (*random.of(&["#36363a", "#00000080"])).into(),
         Kind::Shortcut => (*random.of(&["Super+Shift+Left", "Print", "Super++"])).into(),
         Kind::Command => (*random.of(&["foot", "sh -c 'echo a # b'"])).into(),
@@ -119,8 +121,15 @@ fn every_key_goes_into_a_file_and_comes_back() {
             let (settings, mut mistakes) = Settings::from_layers([(Origin::User, text)], &Settings::default());
             // One that is only half made is told of, and stays.
             mistakes.retain(|_| {
-                !["keys.command", "input.device", "keyboard.layouts", "windows.rule", "workspaces.layout"]
-                    .contains(&&*key)
+                ![
+                    "keys.command",
+                    "input.device",
+                    "keyboard.layouts",
+                    "windows.rule",
+                    "workspaces.layout",
+                    "workspaces.pin",
+                ]
+                .contains(&&*key)
             });
             assert_eq!((mistakes, settings.value(&key)), (vec![], Some(new)), "{key}");
             assert_eq!(settings.origin(&key), &Origin::User);

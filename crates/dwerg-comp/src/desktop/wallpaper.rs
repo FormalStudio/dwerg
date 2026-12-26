@@ -8,10 +8,12 @@ use std::{
     fs::File,
     io::Read,
     path::{Path, PathBuf},
+    sync::Arc,
 };
 
 use dwerg_anim::{Curve, Motion, Style};
 use dwerg_layout::{OutputId, Rect};
+use dwerg_render::DeviceId;
 use dwerg_scene::{Blur, Color, Content, ContentId, Node, NodeId, Value};
 use dwerg_settings::{Either, Fit, Picture, Settings};
 use image::{
@@ -79,10 +81,10 @@ pub(super) struct Wallpaper {
     cache: Option<PathBuf>,
     /// Counts the changes, so that a picture that comes late is known.
     change: u64,
-    /// The pictures of the one in use, by what they show.
-    papers: BTreeMap<Part, ContentId>,
+    /// The pictures of the one in use, by the GPU they are on and what they show.
+    papers: BTreeMap<(DeviceId, Part), ContentId>,
     /// Those that the worker has.
-    wanted: Vec<Part>,
+    wanted: Vec<(DeviceId, Part)>,
     /// The ones before, until nothing of them is seen.
     old: Vec<ContentId>,
     asked: bool,
@@ -254,6 +256,11 @@ impl State {
         }
     }
 
+    /// Which picture an output needs, and on which GPU.
+    fn paper_for(&self, output: OutputId) -> Option<(DeviceId, Part)> {
+        Some((self.outputs.info(output)?.device, self.part_of(output)?))
+    }
+
     /// What an output shows of the picture.
     fn part_of(&self, output: OutputId) -> Option<Part> {
         let info = self.outputs.info(output)?;
@@ -270,28 +277,39 @@ impl State {
 
     fn load_wallpaper(&mut self) {
         let outputs = self.outputs.with_coming();
-        let mut parts: Vec<_> = outputs.iter().filter_map(|id| self.part_of(*id)).collect();
-        parts.sort_unstable();
-        parts.dedup();
+        let mut missing: Vec<_> = outputs.iter().filter_map(|id| self.paper_for(*id)).collect();
+        missing.sort_unstable();
+        missing.dedup();
         let wallpaper = &mut self.desktop.wallpaper;
         wallpaper.asked = false;
-        parts.retain(|part| !wallpaper.papers.contains_key(part) && !wallpaper.wanted.contains(part));
+        missing.retain(|paper| !wallpaper.papers.contains_key(paper) && !wallpaper.wanted.contains(paper));
         for output in outputs {
-            let paper = self.part_of(output).and_then(|part| self.desktop.wallpaper.papers.get(&part).copied());
+            let paper = self.paper_for(output).and_then(|paper| self.desktop.wallpaper.papers.get(&paper).copied());
             if let Some(paper) = paper {
                 self.hang(output, Some(paper));
             }
         }
         let displays = self.outputs.with_coming().len();
         let wallpaper = &mut self.desktop.wallpaper;
-        let Some((picture, way)) = wallpaper.picture.clone().filter(|_| !parts.is_empty()) else { return };
-        wallpaper.wanted.extend(&parts);
+        let Some((picture, way)) = wallpaper.picture.clone().filter(|_| !missing.is_empty()) else { return };
+        wallpaper.wanted.extend(&missing);
+        let mut parts: Vec<_> = missing.iter().map(|(_, part)| *part).collect();
+        parts.sort_unstable();
+        parts.dedup();
         let change = wallpaper.change;
         let cache = wallpaper.cache.clone().map(|folder| Cache { folder, displays });
         self.work(
             move || load(&picture, way, &parts, cache.as_ref()).map_err(|error| (picture, error)),
             move |state, loaded| match loaded {
-                Ok(pictures) => pictures.into_iter().for_each(|(part, pixels)| state.send_paper(change, part, pixels)),
+                Ok(pictures) => {
+                    let pictures: BTreeMap<_, _> =
+                        pictures.into_iter().map(|(part, pixels)| (part, Arc::new(pixels))).collect();
+                    for (device, part) in missing {
+                        if let Some(pixels) = pictures.get(&part) {
+                            state.send_paper(change, (device, part), pixels.clone());
+                        }
+                    }
+                }
                 Err((picture, error)) => {
                     tracing::warn!(?picture, %error, "the wallpaper could not be read");
                     state.show_ground(change);
@@ -302,8 +320,8 @@ impl State {
 
     /// The wallpaper of an output, blurred by this much of what the overview has.
     pub(crate) fn blurred_paper(&self, output: OutputId, blurred: Value) -> Option<Content> {
-        let part = self.part_of(output)?;
-        let id = *self.desktop.wallpaper.papers.get(&part)?;
+        let place = self.paper_for(output)?;
+        let (id, (_, part)) = (*self.desktop.wallpaper.papers.get(&place)?, place);
         let source = Rect::new(0., 0., f64::from(part.size.0), f64::from(part.size.1));
         Some(Content::Wallpaper { id, source, blur: Blur { radius: RADIUS, brightness: 1. }, blurred })
     }
@@ -334,18 +352,25 @@ impl State {
         wallpaper.papers.len() + wallpaper.old.len()
     }
 
-    fn send_paper(&mut self, change: u64, part: Part, pixels: Pixels) {
+    /// Those that were on a GPU that is closed, or on their way there.
+    pub(crate) fn forget_papers_on(&mut self, device: DeviceId) {
+        let wallpaper = &mut self.desktop.wallpaper;
+        wallpaper.papers.retain(|(on, _), _| *on != device);
+        wallpaper.wanted.retain(|(on, _)| *on != device);
+    }
+
+    fn send_paper(&mut self, change: u64, place: (DeviceId, Part), pixels: Arc<Pixels>) {
         if change != self.desktop.wallpaper.change {
             return;
         }
-        self.upload_picture(pixels, true, move |state, paper| {
+        self.upload_picture(place.0, pixels, true, move |state, paper| {
             if change != state.desktop.wallpaper.change {
                 return state.remove_picture(paper);
             }
-            state.desktop.wallpaper.wanted.retain(|other| *other != part);
-            state.desktop.wallpaper.papers.insert(part, paper);
+            state.desktop.wallpaper.wanted.retain(|other| *other != place);
+            state.desktop.wallpaper.papers.insert(place, paper);
             let mut outputs = state.outputs.with_coming();
-            outputs.retain(|id| state.part_of(*id) == Some(part));
+            outputs.retain(|id| state.paper_for(*id) == Some(place));
             if outputs.is_empty() {
                 // The displays changed since it was asked for.
                 return state.drop_papers();
@@ -357,8 +382,8 @@ impl State {
     /// Whether an output has the wallpaper behind it, or never will.
     pub(crate) fn has_wallpaper(&self, output: OutputId) -> bool {
         let wallpaper = &self.desktop.wallpaper;
-        let comes = |part| wallpaper.asked || wallpaper.wanted.contains(&part);
-        wallpaper.picture.is_none() || self.part_of(output).is_none_or(|part| !comes(part))
+        let comes = |paper| wallpaper.asked || wallpaper.wanted.contains(&paper);
+        wallpaper.picture.is_none() || self.paper_for(output).is_none_or(|paper| !comes(paper))
     }
 
     /// Fades a picture in on an output, in all its workspaces, or fades the one there out. On one that is dark it is there at
@@ -397,7 +422,7 @@ impl State {
             self.scene.insert(holder, node);
         }
         self.at(now + FADE.duration, State::take_down);
-        self.lock_paper_changed(output, paper);
+        self.lock_paper_changed(output);
         self.redraw(output);
     }
 
@@ -419,14 +444,14 @@ impl State {
     /// Lets go of the pictures that no output has.
     pub(crate) fn drop_papers(&mut self) {
         let outputs = self.outputs.with_coming();
-        let parts: Vec<_> = outputs.iter().filter_map(|id| self.part_of(*id)).collect();
+        let needed: Vec<_> = outputs.iter().filter_map(|id| self.paper_for(*id)).collect();
         let nodes = outputs.iter().flat_map(|output| self.desktop.holders(*output));
         let nodes = nodes.flat_map(|holder| self.scene.children(holder).to_vec());
         let shown: Vec<_> = nodes.filter_map(|node| paper_of(self.scene.node(node)?)).collect();
         let wallpaper = &mut self.desktop.wallpaper;
         let mut gone: Vec<_> = wallpaper.old.extract_if(.., |id| !shown.contains(id)).collect();
         gone.extend(
-            wallpaper.papers.extract_if(.., |part, id| !parts.contains(part) && !shown.contains(id)).map(|of| of.1),
+            wallpaper.papers.extract_if(.., |paper, id| !needed.contains(paper) && !shown.contains(id)).map(|of| of.1),
         );
         gone.into_iter().for_each(|id| self.remove_picture(id));
     }

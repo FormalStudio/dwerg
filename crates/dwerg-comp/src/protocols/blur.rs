@@ -184,6 +184,11 @@ fn region(surface: &WlSurface) -> Option<RegionAttributes> {
     })
 }
 
+/// The parts of a surface at this place that ask for blur, from the surface's corner.
+pub(crate) fn blurred_parts(surface: &WlSurface, rect: Rect) -> Option<Arc<[Rect]>> {
+    region(surface).map(|region| parts(&region, rect))
+}
+
 /// The parts of a region that are in a surface of this size.
 fn parts(region: &RegionAttributes, Rect { width, height, .. }: Rect) -> Arc<[Rect]> {
     let whole = Rectangle::from_size((width.ceil() as i32, height.ceil() as i32).into());

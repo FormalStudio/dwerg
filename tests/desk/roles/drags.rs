@@ -15,7 +15,7 @@ use crate::windows::{
 const RED: u32 = 0xffe0_1b24;
 const BLUE: u32 = 0xff35_84e4;
 /// The upper left corner of an open popup of 300 by 200 on an output of 640 by 480 without a panel.
-const CORNER: (f64, f64) = (170., 8.);
+const CORNER: (f64, f64) = (170., 6.);
 const WHITE: u32 = 0xffff_ffff;
 /// `BTN_RIGHT` and `KEY_ESC`.
 const RIGHT: u32 = 0x111;

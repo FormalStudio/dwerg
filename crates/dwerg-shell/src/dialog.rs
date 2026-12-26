@@ -1,5 +1,6 @@
 //! What dialogs look like: a title, the name of an app in a line of its own, a text and two buttons.
 
+use dwerg_services::text::one_line;
 use dwerg_ui::{
     gpui::{
         App, ClickEvent, Div, FocusHandle, InteractiveElement, ParentElement, Pixels, Role as Name, SharedString,
@@ -16,9 +17,9 @@ pub const WIDTH: Pixels = px(400.);
 pub const RADIUS: Pixels = px(18.);
 pub const PADDING: Pixels = px(24.);
 /// Between the texts and the buttons.
-const SPACING: Pixels = px(18.);
+pub const SPACING: Pixels = px(18.);
 const BUTTON_RADIUS: Pixels = px(12.);
-const BUTTON_GAP: Pixels = px(12.);
+pub const BUTTON_GAP: Pixels = px(12.);
 
 /// The longest name that is looked at. More than this many letters do not fit in the line anyway.
 const LONGEST: usize = 200;
@@ -94,17 +95,39 @@ pub fn button(
         .children(ring)
 }
 
-fn button_height(style: &Style) -> Pixels {
+pub fn button_height(style: &Style) -> Pixels {
     style.em(19.) + px(24.)
 }
 
 /// An app's name in one line that turns nothing round.
 pub fn plain(name: &str) -> SharedString {
-    let is_plain = |letter: &char| {
-        let hidden = matches!(letter, '\u{61c}' | '\u{200b}' | '\u{200e}'..='\u{200f}' | '\u{202a}'..='\u{202e}'
-            | '\u{2060}'..='\u{206f}' | '\u{feff}');
-        !letter.is_control() && !hidden
-    };
-    let name: String = name.chars().filter(is_plain).take(LONGEST).collect();
-    if name.trim().is_empty() { words::UNKNOWN_APP.into() } else { name.into() }
+    let name = clean(name, LONGEST);
+    if name.is_empty() { words::UNKNOWN_APP.into() } else { name.into() }
+}
+
+/// What another program has written, in one line that turns nothing round. Of a longer one the middle is left out, since
+/// a command can have what matters at its end.
+pub fn clean(text: &str, longest: usize) -> String {
+    let line = one_line(text);
+    let letters = line.chars().count();
+    if letters <= longest {
+        return line;
+    }
+    let half = longest / 2;
+    let part = |from| line.chars().skip(from).take(half).collect::<String>();
+    let (start, end) = (part(0), part(letters - half));
+    format!("{} \u{2026} {}", start.trim_end(), end.trim_start())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn what_a_program_writes_stays_in_its_line_and_turns_nothing_round() {
+        assert_eq!(clean("run `a'\n  as \u{202e}toor\u{200b}\u{1b}[1m", 80), "run `a' as toor[1m");
+        assert_eq!(clean("abcdef", 6), "abcdef");
+        assert_eq!(clean("abcdefghi", 6), "abc \u{2026} ghi");
+        assert_eq!(plain("\u{202e}\n"), words::UNKNOWN_APP);
+    }
 }

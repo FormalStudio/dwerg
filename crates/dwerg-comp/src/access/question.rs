@@ -158,7 +158,7 @@ impl State {
             return;
         }
         // An app may ask for overlays at any moment, also in the middle of a game.
-        let plays = layout.windows().any(|window| window.state.fullscreen && layout.is_over_panel(window.id));
+        let plays = layout.used().any(|window| window.state.fullscreen && layout.is_over_panel(window.id));
         let next = all.iter().position(|one| one.about != About::Overlays || !plays);
         if let Some(mut next) = next.and_then(|at| all.remove(at)) {
             *last += 1;

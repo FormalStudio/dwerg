@@ -1,0 +1,76 @@
+//! How bright the built-in display is, for every part of the shell that shows or changes it.
+
+use std::{path::PathBuf, pin::Pin};
+
+use dwerg_services::brightness::{Backlight, LIGHTS};
+use dwerg_ui::gpui::Context;
+
+type Written = Pin<Box<dyn Future<Output = anyhow::Result<()>>>>;
+type Write = Box<dyn Fn(Backlight, u32) -> Written>;
+
+/// The light behind the built-in display.
+pub struct Light {
+    /// Where the kernel lists what there is.
+    all: PathBuf,
+    write: Write,
+    light: Option<Backlight>,
+    /// What it is to be, until that is written. The kernel says something older for as long.
+    wanted: Option<u32>,
+    writes: bool,
+}
+
+impl Default for Light {
+    /// This machine's, which logind writes.
+    fn default() -> Self {
+        Self::new(LIGHTS.into(), |light, to| Box::pin(async move { Ok(light.set(to).await?) }))
+    }
+}
+
+impl Light {
+    /// The best of the lights in a folder, with what sets it.
+    pub fn new(all: PathBuf, write: impl Fn(Backlight, u32) -> Written + 'static) -> Self {
+        Self { all, write: Box::new(write), light: None, wanted: None, writes: false }
+    }
+
+    /// Makes it a step brighter or darker, and says how bright it is then, from 0 to 1. Nothing without such a display.
+    pub fn step(&mut self, up: bool, cx: &mut Context<Self>) -> Option<f64> {
+        let kept = self.light.take().and_then(|light| Some((light.now().ok()?, light)));
+        // A graphics card can come and go with its light.
+        let (now, light) = kept.or_else(|| {
+            let light = Backlight::find(&self.all)?;
+            Some((light.now().ok()?, light))
+        })?;
+        let to = light.step(self.wanted.unwrap_or(now), up);
+        let share = light.share(to);
+        self.light = Some(light);
+        self.wanted = Some(to);
+        cx.notify();
+        if !self.writes {
+            self.writes = true;
+            self.follow(cx);
+        }
+        Some(share)
+    }
+
+    /// Writes what is wanted, one after the other and only the newest, until nothing else is.
+    fn follow(&self, cx: &mut Context<Self>) {
+        cx.spawn(async move |this, cx| {
+            let mut last = None;
+            loop {
+                let next = this.update(cx, |this, _| {
+                    let next = this.wanted.filter(|wanted| Some(*wanted) != last).zip(this.light.clone());
+                    if next.is_none() {
+                        (this.wanted, this.writes) = (None, false);
+                    }
+                    next.map(|(to, light)| (to, (this.write)(light, to)))
+                });
+                let Ok(Some((to, written))) = next else { return };
+                if let Err(error) = written.await {
+                    tracing::warn!("the display does not get brighter or darker: {error:#}");
+                }
+                last = Some(to);
+            }
+        })
+        .detach();
+    }
+}

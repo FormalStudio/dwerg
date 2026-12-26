@@ -6,12 +6,22 @@
 //!
 //! The model of the desktop comes from [`desktop`].
 
-use std::{cell::RefCell, collections::HashMap, fmt, future::poll_fn, rc::Rc, task::Poll};
+use std::{
+    cell::RefCell,
+    collections::HashMap,
+    fmt,
+    future::poll_fn,
+    os::fd::OwnedFd,
+    rc::Rc,
+    sync::Arc,
+    task::{Context, Poll},
+};
 
 use anyhow::{Context as _, anyhow};
 use dwerg_protocol::client::{
     dwerg_desktop_v1::DwergDesktopV1,
     dwerg_drag_v1::DwergDragV1,
+    dwerg_input_method_v1::DwergInputMethodV1,
     dwerg_lock_v1::{DwergLockV1, Event as LockEvent},
     dwerg_shell_v1::DwergShellV1,
     dwerg_surface_v1::{self, DwergSurfaceV1, Visibility},
@@ -23,22 +33,37 @@ use dwerg_ui::gpui::{
 use nd_gpui::gpui_linux::{SurfaceRoleContext, SurfaceRoleEvents, SurfaceRoleObject, surface_role};
 use wayland_client::{
     Connection, Dispatch, EventQueue, Proxy, QueueHandle, WEnum,
-    backend::ObjectId,
+    backend::{Backend, ObjectData, ObjectId, protocol::Message},
     delegate_noop,
     globals::{GlobalListContents, registry_queue_init},
-    protocol::{wl_registry::WlRegistry, wl_surface::WlSurface},
-};
-use wayland_protocols::xdg::{
-    activation::v1::client::{
-        xdg_activation_token_v1::{self, XdgActivationTokenV1},
-        xdg_activation_v1::XdgActivationV1,
+    protocol::{
+        wl_callback::{self, WlCallback},
+        wl_display,
+        wl_registry::WlRegistry,
+        wl_seat::WlSeat,
+        wl_surface::WlSurface,
     },
-    shell::client::xdg_popup::XdgPopup,
 };
+use wayland_protocols::{
+    ext::idle_notify::v1::client::{
+        ext_idle_notification_v1::{self, ExtIdleNotificationV1},
+        ext_idle_notifier_v1::ExtIdleNotifierV1,
+    },
+    xdg::{
+        activation::v1::client::{
+            xdg_activation_token_v1::{self, XdgActivationTokenV1},
+            xdg_activation_v1::XdgActivationV1,
+        },
+        shell::client::xdg_popup::XdgPopup,
+    },
+};
+
+use crate::parts::{self, Part};
 
 pub use dwerg_protocol::client::{
     dwerg_desktop_v1::Event as DesktopEvent,
     dwerg_drag_v1::Event as DragEvent,
+    dwerg_input_method_v1::{Event as TypingEvent, KeyState, Modifiers, Purpose, Way},
     dwerg_shell_v1::Role,
     dwerg_surface_v1::{Placement, Reason, State},
 };
@@ -75,6 +100,8 @@ pub enum SurfaceEvent {
     Arrived(u32),
     /// Where it came to rest among the outputs.
     Position(i32, i32),
+    /// Whether it can be seen, which it can not behind the lock or on a display that is off.
+    Seen(bool),
 }
 
 /// A window with a role. A clone is the same surface, and the window lives until it is removed or its output is gone.
@@ -114,6 +141,11 @@ impl Surface {
         self.role.close();
     }
 
+    /// Closes a dialog that the user has not answered, who may still be writing in it.
+    pub fn withdraw(&self) {
+        self.role.withdraw();
+    }
+
     /// Says that the picture GPUI draws next has everything that was known before an [`SurfaceEvent::Update`].
     pub fn ready(&self, serial: u32) {
         self.role.ready(serial);
@@ -125,12 +157,45 @@ impl Surface {
         wayland_flush(&self.role);
     }
 
+    /// Asks for another height, and for all the width there is. With `skips` the size that comes next is still for the
+    /// height before, and nothing is drawn for it.
+    pub fn ask_height(&self, height: Pixels, skips: bool, cx: &App) {
+        if let Some(known) = cx.global::<Link>().0.borrow_mut().surfaces.get_mut(&self.role.id()) {
+            known.skips = skips;
+        }
+        self.role.set_size(0, whole(size(px(0.), height)).1);
+        self.surface.commit();
+        wayland_flush(&self.role);
+    }
+
+    /// Has it shown in these pieces from now on, without a frame of GPUI.
+    pub fn show_parts(&self, parts: &[Part]) {
+        parts::set(&self.role, parts);
+        self.surface.commit();
+        wayland_flush(&self.role);
+    }
+
     /// Says from which rectangle of a panel or a bar item it opens. For a surface that goes with the output in use,
     /// once for the panel of each.
     pub fn set_anchor(&self, parent: &Surface, rect: Bounds<Pixels>) {
         let [x, y] = [rect.origin.x, rect.origin.y].map(f64::from);
         let [width, height] = [rect.size.width, rect.size.height].map(f64::from);
         self.role.set_anchor(&parent.role, x, y, width, height);
+    }
+
+    /// Has a popup get the keys and type into the app that has the focus, which keeps it. The listener hears the keys.
+    pub fn input_method(
+        &self,
+        cx: &mut App,
+        listener: impl Fn(TypingEvent, &mut App) + 'static,
+    ) -> Option<InputMethod> {
+        let link = cx.default_global::<Link>().clone();
+        let mut shared = link.0.borrow_mut();
+        let object = self.role.get_input_method(&shared.wayland.as_ref()?.queue, ());
+        shared.typing.insert(object.id(), Rc::new(listener));
+        wayland_flush(&object);
+        drop(shared);
+        Some(InputMethod { object, link })
     }
 
     /// Has the pointer carry the picture of `icon`, a surface with that role, from the last press on this one. The press
@@ -151,6 +216,34 @@ impl Surface {
         wayland_flush(&object);
         drop(shared);
         Some(Drag { object, link })
+    }
+}
+
+/// The way from a popup into the app that has the focus. The popup takes the focus itself when this is dropped.
+pub struct InputMethod {
+    object: DwergInputMethodV1,
+    link: Link,
+}
+
+impl InputMethod {
+    /// Puts text at the caret of the app. The listener hears what became of it.
+    pub fn commit(&self, text: String) {
+        self.object.commit(text);
+        wayland_flush(&self.object);
+    }
+
+    /// Removes the last text from there again, back to when the popup opened.
+    pub fn take_back(&self) {
+        self.object.take_back();
+        wayland_flush(&self.object);
+    }
+}
+
+impl Drop for InputMethod {
+    fn drop(&mut self) {
+        self.link.0.borrow_mut().typing.remove(&self.object.id());
+        self.object.destroy();
+        wayland_flush(&self.object);
     }
 }
 
@@ -226,10 +319,11 @@ pub fn open_surface<V: Render>(
     // GPUI sets a viewport of this size when it learns the scale, which is before the first configure, and a viewport
     // of 0 is an error.
     let asked = WindowOptions { display_id: display, ..window(kind, first) };
-    // The next opening shows what a closed surface has, so GPUI may not stop drawing it.
-    let closes = !matches!(role, Role::Panel | Role::BarItem | Role::Lock);
+    // The next opening shows what a closed surface has, and the first frame after a lock the bar as it was behind it, so
+    // GPUI may not stop drawing them.
+    let is_seen_again = role != Role::Lock;
     let window = cx.open_window(asked, |window, cx| {
-        window.set_prewarmed(closes);
+        window.set_prewarmed(is_seen_again);
         build(window, cx)
     })?;
     link.listen(cx);
@@ -274,6 +368,45 @@ pub fn activation_token(app_id: &str, cx: &mut App, then: impl FnOnce(Option<Str
     }
 }
 
+/// How long the user can have done nothing and still be there, in milliseconds.
+const STILL_THERE: u32 = 1000;
+
+/// Waits for the user. It ends when this is dropped.
+pub struct Waits(ExtIdleNotificationV1, Link);
+
+impl Drop for Waits {
+    fn drop(&mut self) {
+        self.1.0.borrow_mut().waits.remove(&self.0.id());
+        self.0.destroy();
+        wayland_flush(&self.0);
+    }
+}
+
+/// Calls `then` when the user does something, or right away when they did so in the last second or nobody can tell.
+pub fn when_somebody_is_there(cx: &mut App, then: impl FnOnce(&mut App) + 'static) -> Option<Waits> {
+    let link = cx.default_global::<Link>().clone();
+    let mut shared = link.0.borrow_mut();
+    let Some(asked) = shared.wayland.as_ref().and_then(Wayland::ask_for_somebody) else {
+        drop(shared);
+        then(cx);
+        return None;
+    };
+    shared.waits.insert(asked.id(), Waiting { is_away: false, then: Box::new(then) });
+    drop(shared);
+    Some(Waits(asked, link))
+}
+
+/// Opens a popup of the shell for an app that hands over this token. Whether it opens is for the compositor to say, which
+/// knows the press that the token is of.
+pub fn open_for_app(surface: &Surface, token: String, cx: &mut App) {
+    let link = cx.default_global::<Link>().clone();
+    let shared = link.0.borrow();
+    if let Some(activation) = shared.wayland.as_ref().and_then(|wayland| wayland.activation.as_ref()) {
+        activation.activate(token, &surface.surface);
+        wayland_flush(activation);
+    }
+}
+
 /// GPUI flushes what its own windows send. A request made outside of one waits for the next time without this.
 pub(crate) fn wayland_flush(object: &impl Proxy) {
     if let Some(backend) = object.backend().upgrade() {
@@ -285,17 +418,28 @@ pub(crate) fn wayland_flush(object: &impl Proxy) {
 type Listener<E> = Rc<dyn Fn(E, &mut App)>;
 type Then = Box<dyn FnOnce(Option<String>, &mut App)>;
 
+/// What is called when somebody is there.
+struct Waiting {
+    /// Whether the compositor has said that nobody is.
+    is_away: bool,
+    then: Box<dyn FnOnce(&mut App)>,
+}
+
 struct Known {
     window: SurfaceRoleEvents,
+    /// The next size is out of date.
+    skips: bool,
     listener: Listener<SurfaceEvent>,
 }
 
 struct Wayland {
     shell: DwergShellV1,
     activation: Option<XdgActivationV1>,
+    idle: Option<(ExtIdleNotifierV1, WlSeat)>,
+    connection: Connection,
     queue: QueueHandle<Heard>,
     /// Until the first window is there and something can read it.
-    unread: Option<EventQueue<Heard>>,
+    unread: Option<(Connection, EventQueue<Heard>)>,
 }
 
 impl Wayland {
@@ -307,6 +451,15 @@ impl Wayland {
         wayland_flush(&token);
         Some(token.id())
     }
+
+    /// The compositor says at once that nobody is there, so before it answers the second request, or it says nothing.
+    fn ask_for_somebody(&self) -> Option<ExtIdleNotificationV1> {
+        let (notifier, seat) = self.idle.as_ref()?;
+        let asked = notifier.get_input_idle_notification(STILL_THERE, seat, &self.queue, ());
+        self.connection.display().sync(&self.queue, asked.id());
+        wayland_flush(&asked);
+        Some(asked)
+    }
 }
 
 #[derive(Default)]
@@ -316,7 +469,9 @@ struct Shared {
     desktops: HashMap<ObjectId, Listener<DesktopEvent>>,
     locks: HashMap<ObjectId, Listener<LockEvent>>,
     drags: HashMap<ObjectId, Listener<DragEvent>>,
+    typing: HashMap<ObjectId, Listener<TypingEvent>>,
     tokens: HashMap<ObjectId, Then>,
+    waits: HashMap<ObjectId, Waiting>,
 }
 
 #[derive(Clone, Default)]
@@ -348,32 +503,34 @@ impl Link {
         );
         let (width, height) = whole(options.size);
         role.set_size(width, height);
-        shared.surfaces.insert(role.id(), Known { window: context.events, listener });
+        shared.surfaces.insert(role.id(), Known { window: context.events, skips: false, listener });
         Ok(RoleObject { role, surface: context.surface, link: self.clone() })
     }
 
     /// Reads the events in a task of its own, once.
     fn listen(&self, cx: &mut App) {
         let mut shared = self.0.borrow_mut();
-        let Some(queue) = shared.wayland.as_mut().and_then(|wayland| wayland.unread.take()) else { return };
+        let Some((connection, queue)) = shared.wayland.as_mut().and_then(|wayland| wayland.unread.take()) else {
+            return;
+        };
         let link = self.clone();
         cx.spawn(async move |cx| {
-            if let Err(error) = link.read(queue, cx).await {
+            if let Err(error) = link.read(connection, queue, cx).await {
                 tracing::error!("the connection to the compositor ended: {error}");
             }
         })
         .detach();
     }
 
-    async fn read(&self, mut queue: EventQueue<Heard>, cx: &mut AsyncApp) -> anyhow::Result<()> {
+    async fn read(
+        &self,
+        connection: Connection,
+        mut queue: EventQueue<Heard>,
+        cx: &mut AsyncApp,
+    ) -> anyhow::Result<()> {
         let mut heard = Heard::default();
         loop {
-            poll_fn(|context| match queue.poll_dispatch_pending(context, &mut heard) {
-                Poll::Ready(Err(error)) => Poll::Ready(Err(anyhow!(error))),
-                _ if !heard.0.is_empty() => Poll::Ready(Ok(())),
-                _ => Poll::Pending,
-            })
-            .await?;
+            poll_fn(|context| hear(&connection, &mut queue, context, &mut heard)).await?;
             for event in heard.0.drain(..) {
                 cx.update(|cx| self.deliver(event, cx));
             }
@@ -401,9 +558,20 @@ impl Link {
                     listener(event, cx);
                 }
             }
+            Event::Typing(id, event) => {
+                let listener = self.0.borrow().typing.get(&id).cloned();
+                if let Some(listener) = listener {
+                    listener(event, cx);
+                }
+            }
             Event::Surface(id, event) => {
-                let known = self.0.borrow().surfaces.get(&id).map(|k| (k.window.clone(), k.listener.clone()));
-                let Some((window, listener)) = known else { return };
+                let mut shared = self.0.borrow_mut();
+                let Some(known) = shared.surfaces.get_mut(&id) else { return };
+                if matches!(event, dwerg_surface_v1::Event::Configure { .. }) && std::mem::take(&mut known.skips) {
+                    return;
+                }
+                let (window, listener) = (known.window.clone(), known.listener.clone());
+                drop(shared);
                 if let Some(event) = translate(event, &window) {
                     listener(event, cx);
                 }
@@ -412,6 +580,21 @@ impl Link {
                 let then = self.0.borrow_mut().tokens.remove(&id);
                 if let Some(then) = then {
                     then(Some(token), cx);
+                }
+            }
+            Event::Idle(id, idle) => {
+                let mut shared = self.0.borrow_mut();
+                let Some(waits) = shared.waits.get_mut(&id) else { return };
+                match idle {
+                    Idle::Away => waits.is_away = true,
+                    Idle::Answered if waits.is_away => {}
+                    Idle::Answered | Idle::Back => {
+                        let waits = shared.waits.remove(&id);
+                        drop(shared);
+                        if let Some(waits) = waits {
+                            (waits.then)(cx);
+                        }
+                    }
                 }
             }
         }
@@ -426,7 +609,53 @@ fn connect(connection: &Connection) -> anyhow::Result<Wayland> {
         .bind(&queue, 1..=dwerg_protocol::VERSION, ())
         .context("this compositor has no dwerg_shell_v1 for this process, which Dwerg starts itself")?;
     let activation = globals.bind(&queue, 1..=1, ()).ok();
-    Ok(Wayland { shell, activation, queue, unread: Some(unread) })
+    // The second version tells of the hands alone, also while a film plays.
+    let idle = globals.bind(&queue, 2..=2, ()).ok().zip(globals.bind(&queue, 1..=1, ()).ok());
+    wake_gpui(connection)?;
+    Ok(Wayland {
+        shell,
+        activation,
+        idle,
+        connection: connection.clone(),
+        queue,
+        unread: Some((connection.clone(), unread)),
+    })
+}
+
+/// Takes what is in the queue, and waits when that is nothing.
+fn hear(
+    connection: &Connection,
+    queue: &mut EventQueue<Heard>,
+    context: &mut Context<'_>,
+    heard: &mut Heard,
+) -> Poll<anyhow::Result<()>> {
+    if connection.backend().dispatch_inner_queue()? > 0 {
+        wake_gpui(connection)?;
+    }
+    match queue.poll_dispatch_pending(context, heard) {
+        Poll::Ready(Err(error)) => Poll::Ready(Err(anyhow!(error))),
+        _ if !heard.0.is_empty() => Poll::Ready(Ok(())),
+        _ => Poll::Pending,
+    }
+}
+
+/// Has the compositor answer, which GPUI wakes for. What Mesa read from the socket while it made a swapchain is sorted into
+/// every queue of the connection by whoever looks at one first. When that is not GPUI, it does not know of its events and
+/// sleeps until the next one, and no window is drawn before that.
+fn wake_gpui(connection: &Connection) -> anyhow::Result<()> {
+    connection.send_request(&connection.display(), wl_display::Request::Sync {}, Some(Arc::new(Answer)))?;
+    Ok(connection.flush()?)
+}
+
+/// An answer that nobody reads.
+struct Answer;
+
+impl ObjectData for Answer {
+    fn event(self: Arc<Self>, _: &Backend, _: Message<ObjectId, OwnedFd>) -> Option<Arc<dyn ObjectData>> {
+        None
+    }
+
+    fn destroyed(&self, _: ObjectId) {}
 }
 
 /// Does what every surface needs, and returns what only its owner can answer.
@@ -443,7 +672,7 @@ fn translate(event: dwerg_surface_v1::Event, window: &SurfaceRoleEvents) -> Opti
         Event::Visibility { visibility } => {
             let shown = visibility == WEnum::Value(Visibility::Shown);
             window.visibility(if shown { WindowVisibility::Visible } else { WindowVisibility::Hidden });
-            None
+            Some(SurfaceEvent::Seen(shown))
         }
         Event::Finished => {
             window.closed();
@@ -501,7 +730,18 @@ enum Event {
     Desktop(ObjectId, DesktopEvent),
     Lock(ObjectId, LockEvent),
     Drag(ObjectId, DragEvent),
+    Typing(ObjectId, TypingEvent),
     Token(ObjectId, String),
+    Idle(ObjectId, Idle),
+}
+
+enum Idle {
+    /// Nobody is there.
+    Away,
+    /// Somebody is again.
+    Back,
+    /// The compositor has read the question.
+    Answered,
 }
 
 /// What the queue has read and nobody has been told yet.
@@ -546,6 +786,19 @@ impl Dispatch<DwergDragV1, ()> for Heard {
     }
 }
 
+impl Dispatch<DwergInputMethodV1, ()> for Heard {
+    fn event(
+        heard: &mut Self,
+        method: &DwergInputMethodV1,
+        event: TypingEvent,
+        (): &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        heard.0.push(Event::Typing(method.id(), event));
+    }
+}
+
 impl Dispatch<XdgActivationTokenV1, ()> for Heard {
     fn event(
         heard: &mut Self,
@@ -559,6 +812,37 @@ impl Dispatch<XdgActivationTokenV1, ()> for Heard {
             heard.0.push(Event::Token(asked.id(), token));
             asked.destroy();
         }
+    }
+}
+
+impl Dispatch<ExtIdleNotificationV1, ()> for Heard {
+    fn event(
+        heard: &mut Self,
+        asked: &ExtIdleNotificationV1,
+        event: ext_idle_notification_v1::Event,
+        (): &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        let idle = match event {
+            ext_idle_notification_v1::Event::Idled => Idle::Away,
+            ext_idle_notification_v1::Event::Resumed => Idle::Back,
+            _ => return,
+        };
+        heard.0.push(Event::Idle(asked.id(), idle));
+    }
+}
+
+impl Dispatch<WlCallback, ObjectId> for Heard {
+    fn event(
+        heard: &mut Self,
+        _: &WlCallback,
+        _: wl_callback::Event,
+        asked: &ObjectId,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        heard.0.push(Event::Idle(asked.clone(), Idle::Answered));
     }
 }
 
@@ -576,17 +860,26 @@ impl Dispatch<WlRegistry, GlobalListContents> for Heard {
 
 delegate_noop!(Heard: DwergShellV1);
 delegate_noop!(Heard: XdgActivationV1);
+delegate_noop!(Heard: ExtIdleNotifierV1);
+delegate_noop!(Heard: ignore WlSeat);
 
 #[cfg(test)]
 mod tests {
-    use std::{os::unix::net::UnixStream, sync::Arc, thread, time::Duration};
+    use std::{
+        os::unix::net::UnixStream,
+        task::Waker,
+        thread,
+        time::{Duration, Instant},
+    };
 
     use dwerg_protocol::server::dwerg_shell_v1::{self, DwergShellV1 as Shell};
+    use wayland_client::protocol::wl_callback::{self, WlCallback};
     use wayland_protocols::xdg::activation::v1::server::{
         xdg_activation_token_v1::{self, XdgActivationTokenV1 as Token},
         xdg_activation_v1::{self, XdgActivationV1 as Activation},
     };
     use wayland_server::{self as server, DataInit, Display, DisplayHandle, GlobalDispatch, New, Resource};
+    use wayland_sys::{client::*, ffi_dispatch};
 
     use super::*;
 
@@ -679,7 +972,7 @@ mod tests {
     #[test]
     fn a_token_for_an_app_and_none_where_there_are_none() {
         let mut wayland = connect(&serve(true)).unwrap();
-        let mut queue = wayland.unread.take().unwrap();
+        let (_, mut queue) = wayland.unread.take().unwrap();
         let mut heard = Heard::default();
         let asked = ["org.example.Notes", "org.example.Files"].map(|app| (wayland.ask_token(app).unwrap(), app));
         queue.roundtrip(&mut heard).unwrap();
@@ -690,5 +983,61 @@ mod tests {
         assert_eq!(answers.collect::<Vec<_>>(), asked.map(|(id, app)| (id, format!("for {app}"))));
 
         assert!(connect(&serve(false)).unwrap().ask_token("org.example.Notes").is_none());
+    }
+
+    /// GPUI's queue, with what has been answered in it.
+    #[derive(Default)]
+    struct Frames(usize);
+
+    impl Dispatch<WlCallback, ()> for Frames {
+        fn event(
+            frames: &mut Self,
+            _: &WlCallback,
+            _: wl_callback::Event,
+            (): &(),
+            _: &Connection,
+            _: &QueueHandle<Self>,
+        ) {
+            frames.0 += 1;
+        }
+    }
+
+    /// Reads the socket and leaves the events where they are, as a call of Mesa does that waits for its own.
+    fn read_as_mesa(connection: &Connection) {
+        let display = connection.backend().display_ptr();
+        thread::sleep(Duration::from_millis(50));
+        unsafe {
+            assert_eq!(ffi_dispatch!(wayland_client_handle(), wl_display_prepare_read, display), 0);
+            assert_eq!(ffi_dispatch!(wayland_client_handle(), wl_display_read_events, display), 0);
+        }
+    }
+
+    #[test]
+    fn gpui_wakes_for_a_frame_that_something_else_has_read() {
+        let connection = serve(true);
+        let mut wayland = connect(&connection).unwrap();
+        let (_, mut queue) = wayland.unread.take().unwrap();
+        connection.roundtrip().unwrap();
+        let mut gpui = connection.new_event_queue::<Frames>();
+        connection.display().sync(&gpui.handle(), ());
+        connection.flush().unwrap();
+        read_as_mesa(&connection);
+        let mut context = Context::from_waker(Waker::noop());
+        assert!(hear(&connection, &mut queue, &mut context, &mut Heard::default()).is_pending());
+
+        // The loop of GPUI: it sleeps when nothing is left to sort, and looks at its queue when the socket has something.
+        let begin = Instant::now();
+        while gpui.prepare_read().is_some_and(|guard| guard.read().unwrap_or_default() == 0) {
+            assert!(begin.elapsed() < Duration::from_secs(5), "GPUI sleeps on");
+            thread::sleep(Duration::from_millis(1));
+        }
+        let mut frames = Frames::default();
+        gpui.dispatch_pending(&mut frames).unwrap();
+        assert_eq!(frames.0, 1);
+
+        // Nothing goes back and forth after that.
+        assert!(hear(&connection, &mut queue, &mut context, &mut Heard::default()).is_pending());
+        thread::sleep(Duration::from_millis(50));
+        assert_eq!(gpui.prepare_read().unwrap().read().unwrap_or_default(), 0);
     }
 }

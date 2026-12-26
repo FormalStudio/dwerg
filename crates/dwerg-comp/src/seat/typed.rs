@@ -206,7 +206,7 @@ impl State {
         self.tell_held(surface, modifiers);
     }
 
-    pub(super) fn tell_held(&self, surface: &WlSurface, held: SerializedMods) {
+    pub(crate) fn tell_held(&self, surface: &WlSurface, held: SerializedMods) {
         let serial = SERIAL_COUNTER.next_serial().into();
         for to in self.keyboards_of(surface) {
             to.modifiers(serial, held.depressed, held.latched, held.locked, held.layout_effective);
@@ -231,12 +231,12 @@ impl State {
         };
         let serial = SERIAL_COUNTER.next_serial();
         if pressed {
-            self.forget_commits();
+            self.hears_else();
         }
         self.tell_key(&to, key, pressed, serial.into());
     }
 
-    pub(super) fn tell_key(&self, surface: &WlSurface, key: u32, pressed: bool, serial: u32) {
+    pub(crate) fn tell_key(&self, surface: &WlSurface, key: u32, pressed: bool, serial: u32) {
         let state = if pressed { wl_keyboard::KeyState::Pressed } else { wl_keyboard::KeyState::Released };
         for to in self.keyboards_of(surface) {
             to.key(serial, self.input_time().millis(), key, state);

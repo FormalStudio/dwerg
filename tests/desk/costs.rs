@@ -1,12 +1,22 @@
 //! What the shell that is shipped, `dwerg-shell`, costs with the bar, the dash and its menu, at a real time.
 
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::{
+    path::Path,
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+};
 
 use dwerg_comp::{ClockKind, control::Command};
 use dwerg_test::{Desk, DeskOptions, Report, Role, budget, probe, program};
 use tempfile::TempDir;
 
-use crate::{dash::APPS, stage::*};
+use crate::{
+    dash::APPS,
+    notices::{Bus, Hints, send},
+    stage::*,
+};
+
+/// `KEY_VOLUMEUP` of `linux/input-event-codes.h`.
+const VOLUME_UP: u32 = 115;
 
 pub struct Real {
     pub desk: Desk,
@@ -16,6 +26,11 @@ pub struct Real {
 }
 
 pub fn start(arguments: &[&str]) -> Real {
+    start_with(&[], arguments)
+}
+
+/// With these variables too, like `NAME=value`.
+fn start_with(environment: &[String], arguments: &[&str]) -> Real {
     let folder = tempfile::tempdir().unwrap();
     for sub in ["applications", "dwerg"] {
         std::fs::create_dir(folder.path().join(sub)).unwrap();
@@ -31,6 +46,7 @@ pub fn start(arguments: &[&str]) -> Real {
         ["XDG_DATA_HOME", "XDG_CONFIG_HOME", "XDG_STATE_HOME"]
             .map(|name| format!("{name}={}", folder.path().display()).into()),
     );
+    shell.extend(environment.iter().map(Into::into));
     shell.push(program("dwerg-shell").into());
     shell.extend(arguments.iter().map(Into::into));
     let desk = Desk::with(DeskOptions { outputs: vec!["1920x1080".into()], clock: ClockKind::Real, shell });
@@ -48,7 +64,7 @@ fn shows(report: &Report, role: Role) -> bool {
 }
 
 /// The clock draws once a minute. Waits until a minute has just begun, so that none ends in what follows.
-fn begin_a_minute() {
+pub fn begin_a_minute() {
     let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_millis() as u64 % 60_000;
     if !(1_000..15_000).contains(&now) {
         std::thread::sleep(Duration::from_millis((61_000 - now) % 60_000));
@@ -62,10 +78,77 @@ fn the_shell_sleeps_at_rest() {
         desk.control(&Command::Overview { view });
         std::thread::sleep(Duration::from_millis(100));
     }
-    begin_a_minute();
-    let woken = probe::wakeups(&[shell]);
+    let woken = probe::wakeups_within_a_minute(&[shell]);
     println!("{woken:?}");
     budget!("shell", "wakeups", woken.values().sum::<u64>() as u32);
+}
+
+/// A PipeWire of the test's own, in whose folder the shell looks for it.
+struct PipeWire(std::process::Child);
+
+impl PipeWire {
+    fn start(folder: &Path) -> Self {
+        let file = folder.join("devices.conf");
+        std::fs::write(&file, include_str!("../../crates/dwerg-services/tests/devices.conf")).unwrap();
+        let mut program = std::process::Command::new("pipewire");
+        program.arg("-c").arg(file).env("XDG_RUNTIME_DIR", folder);
+        for name in ["PIPEWIRE_REMOTE", "PIPEWIRE_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS"] {
+            program.env_remove(name);
+        }
+        Self(program.spawn().unwrap())
+    }
+}
+
+impl Drop for PipeWire {
+    fn drop(&mut self) {
+        self.0.kill().unwrap();
+        self.0.wait().unwrap();
+    }
+}
+
+/// PipeWire starts after the shell, as it can in a session.
+#[test]
+fn the_shell_sleeps_at_rest_with_sound() {
+    let Real { desk, shell, folder: _folder } = start(&[]);
+    let _pipewire = PipeWire::start(desk.dir());
+    let is_open = |report: &Report| report.surfaces.iter().any(|s| s.role == u32::from(Role::Osd) && s.open);
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while !is_open(&desk.report()) {
+        assert!(Instant::now() < deadline, "the key for the volume shows nothing");
+        for pressed in [true, false] {
+            desk.control(&Command::Key { code: VOLUME_UP, pressed });
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let woken = probe::wakeups_within_a_minute(&[shell]);
+    println!("{woken:?}");
+    budget!("2F", "sound-wakeups", woken.values().sum::<u64>() as u32);
+}
+
+/// One notification had its banner, and another is in the list, which was open.
+#[test]
+fn the_shell_sleeps_at_rest_with_notifications() {
+    let bus = Bus::start();
+    let environment = [format!("DBUS_SESSION_BUS_ADDRESS={}", bus.address)];
+    let Real { desk, shell, folder: _folder } = start_with(&environment, &[]);
+    let app = bus.app();
+    let is =
+        |report: &Report, role: Role, open| report.surfaces.iter().any(|s| s.role == u32::from(role) && s.open == open);
+    send(&app, "Files", "Copied 3 files", "To Harbour", &[], Hints::new());
+    desk.until("the banner opens", |report| is(report, Role::Banner, true));
+    // Its time begins when somebody is there.
+    desk.control(&Command::Pointer { x: 320., y: 300. });
+    desk.until("the banner closes", |report| is(report, Role::Banner, false));
+    for open in [true, false] {
+        desk.control(&Command::Toggle { name: "calendar".into() });
+        let is_so = |report: &Report| report.surfaces.iter().any(|s| s.name == "calendar" && s.open == open);
+        desk.until("the list opens and closes", is_so);
+        std::thread::sleep(Duration::from_millis(400));
+    }
+    let woken = probe::wakeups_within_a_minute(&[shell]);
+    println!("{woken:?}");
+    budget!("2F", "notices-wakeups", woken.values().sum::<u64>() as u32);
+    drop(app);
 }
 
 #[test]

@@ -100,8 +100,13 @@ fn a_hidden_surface_that_commits_all_the_time_gets_one_callback_for_each_wait() 
     assert_eq!(answers, [0, 10, 20, 30], "all that wait are answered at once, every 100 ms");
 }
 
-/// Opens a window whose place on the desktop is known.
-pub fn window_at(desk: &Desk, app: &mut App, name: &str, place: (f64, f64), size: (i32, i32), color: u32) -> Window {
+/// Windows are seen as their apps drew them, so that the color of one ends where the window does.
+pub fn plain(desk: &Desk) {
+    desk.control(&Command::Settings { toml: "windows.round-corners = false".into() });
+}
+
+/// Has the next window of an app open at a place.
+pub fn wish(desk: &Desk, name: &str, place: (f64, f64)) {
     desk.control(&Command::Wish {
         app: name.into(),
         place: Some(place),
@@ -109,6 +114,11 @@ pub fn window_at(desk: &Desk, app: &mut App, name: &str, place: (f64, f64), size
         listed: true,
         focus: true,
     });
+}
+
+/// Opens a window whose place on the desktop is known.
+pub fn window_at(desk: &Desk, app: &mut App, name: &str, place: (f64, f64), size: (i32, i32), color: u32) -> Window {
+    wish(desk, name, place);
     let window = app.bare_window();
     window.toplevel.set_app_id(name.into());
     app.paint(&window.surface, size, color);
@@ -753,7 +763,7 @@ fn the_only_display_swapped_for_another_leaves_no_window_on_none() {
 }
 
 #[test]
-fn title_bars_are_drawn_by_the_client() {
+fn title_bars_are_drawn_by_the_client_that_says_so() {
     let desk = Desk::start(&["640x480"]);
     let mut app = app(&desk);
     let manager: ZxdgDecorationManagerV1 = app.bind();
@@ -761,7 +771,7 @@ fn title_bars_are_drawn_by_the_client() {
     let xdg = app.wm.get_xdg_surface(&surface, &app.handle, ());
     let toplevel = xdg.get_toplevel(&app.handle, ());
     let decoration = manager.get_toplevel_decoration(&toplevel, &app.handle, ());
-    decoration.set_mode(Mode::ServerSide);
+    decoration.set_mode(Mode::ClientSide);
     surface.commit();
     app.sync();
     assert_eq!(app.told(&decoration), ["Configure { mode: Value(ClientSide) }"]);

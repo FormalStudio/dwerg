@@ -49,8 +49,8 @@ pub struct Lock {
     passage: Option<passage::Passage>,
     /// The wallpaper behind the lock's surfaces, on each output.
     papers: BTreeMap<OutputId, NodeId>,
-    /// The lock came with a motion, so its surfaces do as well.
-    fades: bool,
+    /// The lock came with a motion, and so do its surfaces, from this moment on.
+    comes: Option<Time>,
     /// When the machine slept last.
     woke: Option<Time>,
 }
@@ -129,14 +129,16 @@ impl State {
             return false;
         }
         self.cut_passage();
-        self.lock.fades = false;
+        self.lock.comes = None;
         self.lock.covers = Some(Covers::default());
+        self.tell_locked();
         self.lock_outputs();
         self.lock_captures();
         self.take_hands_off();
         self.holds_changed();
         self.restart_frames();
         self.cover_changed();
+        self.sight_changed();
         true
     }
 
@@ -175,6 +177,7 @@ impl State {
         covers.late.into_values().for_each(|timer| self.cancel(timer));
         covers.put_out.into_iter().for_each(|output| self.light_again(output));
         self.tell_bus(|bus| bus.locked(false));
+        self.tell_locked();
         self.finish_lock_surfaces();
         self.drop_lock_papers();
         self.lock_captures();
@@ -183,6 +186,7 @@ impl State {
         self.refresh_focus();
         self.unlock_outputs();
         self.holds_changed();
+        self.sight_changed();
         self.redraw_all();
     }
 
@@ -237,7 +241,7 @@ impl State {
         let Some(covers) = &self.lock.covers else { return };
         let owes = |output: &OutputId| self.owes_lock(*output) && !self.is_off(*output);
         // One that its driver does not switch off has been asked once, and that is all there is to do.
-        let owing = self.outputs.ids().into_iter().filter(|output| owes(output) && !covers.put_out.contains(output));
+        let owing = self.outputs.lit().into_iter().filter(|output| owes(output) && !covers.put_out.contains(output));
         let mut late: BTreeMap<_, _> = owing.map(|output| (output, covers.late.get(&output).copied())).collect();
         for (output, timer) in &mut late {
             if timer.is_none() {

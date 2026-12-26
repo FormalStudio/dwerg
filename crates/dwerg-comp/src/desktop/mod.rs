@@ -11,7 +11,7 @@ mod upload;
 mod wallpaper;
 mod worker;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use dwerg_anim::Motion;
 use dwerg_layout::{Change, Command, Desktop, Level, OutputId, Size, View, WindowId, WindowState};
@@ -19,11 +19,13 @@ use dwerg_scene::{NodeId, ProgressId, Scene, Snap};
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
 
 pub(crate) use grip::Hand;
-pub(crate) use hands::{FLING, Swiped};
+pub(crate) use hands::{DRAGS, FLING, Swiped};
+pub(crate) use message::{Text, write};
 pub(crate) use nodes::Seen;
+pub(crate) use upload::Pixels;
 
 use self::wallpaper::Ground;
-use crate::{State, TimerId};
+use crate::{State, TimerId, strip::LongPress};
 
 /// What is drawn over what on every output, the lowest first. A module puts its nodes into a layer and nowhere else.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -127,7 +129,10 @@ pub struct DesktopState {
     bare: Vec<WindowId>,
     /// The window whose preview is pointed at.
     hovered: Option<WindowId>,
+    /// The previews that a hand carries.
+    lifted: BTreeSet<WindowId>,
     hands: hands::Hands,
+    pub(crate) long_press: Option<LongPress>,
     wallpaper: wallpaper::Wallpaper,
     worker: worker::Worker,
     rests: Option<TimerId>,
@@ -153,7 +158,9 @@ impl DesktopState {
             stretched: BTreeMap::new(),
             bare: Vec::new(),
             hovered: None,
+            lifted: BTreeSet::new(),
             hands: hands::Hands::default(),
+            long_press: None,
             wallpaper: wallpaper::Wallpaper::default(),
             worker: worker::Worker::default(),
             rests: None,
@@ -209,7 +216,7 @@ impl State {
         let goes = matches!(
             command,
             Command::ActivateWindow(_)
-                | Command::Press { .. }
+                | Command::Press(_)
                 | Command::Focus(_)
                 | Command::Scroll { .. }
                 | Command::ActivateWorkspace(_)
@@ -226,11 +233,14 @@ impl State {
         self.command_is_aimed(&command);
         self.keep_video(&mut command);
         // The user picks a window, which may be the one in use beside a layer surface that has the keyboard.
-        let picked = matches!(command, Command::ActivateWindow(id) | Command::Press { window: id, .. } if self.desktop.layout.window(id).is_some());
+        let picked = matches!(command, Command::ActivateWindow(id) | Command::Press(id) if self.desktop.layout.window(id).is_some());
         if picked {
             self.layers.window_used();
         }
-        self.desktop.jumps = matches!(command, Command::Pull { .. } | Command::SetOutputs(_) | Command::SetOutput(_));
+        self.desktop.jumps = matches!(
+            command,
+            Command::Pull { .. } | Command::Drift { .. } | Command::SetOutputs(_) | Command::SetOutput(_)
+        );
         let form = |state: WindowState| (state.minimized, state.maximized, state.fullscreen);
         if let Command::SetState { window, state } = command
             && self.desktop.layout.window(window).is_some_and(|window| form(window.state) != form(state))
@@ -340,11 +350,11 @@ impl State {
         self.apply(Command::SetSize { window: id, size });
     }
 
-    /// The scale a tree of surfaces is drawn at, sent when it is known.
+    /// The scale a tree of surfaces is drawn at and how its display is turned, sent when it is known.
     pub(crate) fn scale_for(&self, root: &WlSurface) {
         let output = self.output_of(root).or_else(|| self.output_in_use());
         if let Some(info) = output.and_then(|output| self.outputs.info(output)) {
-            self.set_scale(root, info.scale);
+            self.set_scale(root, info.scale, info.transform);
         }
     }
 
@@ -358,7 +368,11 @@ impl State {
     /// A strip goes to the column that was pressed when nothing is down any more, so that a selection stays under the
     /// pointer.
     pub(crate) fn press_ends(&mut self) {
-        if self.desktop.layout.is_pressed() && !self.has_hand_down() {
+        if self.has_hand_down() {
+            return;
+        }
+        self.raise_pressed();
+        if self.desktop.layout.is_pressed() {
             self.apply(Command::EndPress);
         }
     }
@@ -368,7 +382,7 @@ impl State {
 #[allow(clippy::unwrap_used, reason = "a test ends at the first thing that is wrong")]
 mod tests {
     use dwerg_anim::Time;
-    use dwerg_layout::{Insets, NewWindow, Output, Point, Rect, Spot, Tile, WindowState};
+    use dwerg_layout::{Insets, NewWindow, Output, Point, Rect, Spot, Standing, Tile, WindowState};
     use dwerg_scene::{Color, Content, Node};
 
     use super::*;
@@ -446,7 +460,7 @@ mod tests {
                 max_size: None,
                 state: WindowState { fullscreen, ..WindowState::default() },
                 focus: true,
-                listed: true,
+                standing: Standing::Listed,
                 sized: false,
                 floats: None,
                 modal: false,

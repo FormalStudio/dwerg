@@ -3,9 +3,13 @@
 use std::{
     fs::File,
     io::{self, Read},
-    os::{fd::AsRawFd as _, unix::net::UnixStream},
+    os::{
+        fd::{AsRawFd as _, RawFd},
+        unix::{net::UnixStream, process::CommandExt as _},
+    },
     process::{Child, Command},
     str::FromStr,
+    sync::atomic::{AtomicUsize, Ordering},
     time::Duration,
 };
 
@@ -63,20 +67,28 @@ pub(crate) fn variable(process: i32, name: &str) -> Option<String> {
 
 /// Starts a program. Every program is started here, which the `clippy.toml` of each crate that is in the compositor's
 /// process sees to.
-#[allow(clippy::disallowed_methods, reason = "this is the one place")]
 pub fn start(command: &mut Command) -> io::Result<Child> {
+    start_with(command, None)
+}
+
+#[allow(clippy::disallowed_methods, reason = "this is the one place")]
+fn start_with(command: &mut Command, given: Option<RawFd>) -> io::Result<Child> {
+    if OPENING.load(Ordering::Relaxed) > 0 {
+        keep_files_from(command, given);
+    }
     as_the_system_has_it(|| command.spawn())
 }
 
 /// Starts a client with a connection of its own in `WAYLAND_SOCKET`, and gives the compositor's end of that. `display` is for
-/// `WAYLAND_DISPLAY`: GPUI, which every one of them draws with, only looks for Wayland when it is there.
+/// `WAYLAND_DISPLAY`: GPUI, which every one of them draws with, only looks for Wayland when it is there. X11 is not for them.
 pub(crate) fn start_client(command: &mut Command, display: &str) -> io::Result<(Child, UnixStream)> {
     let (ours, theirs) = UnixStream::pair()?;
     // std makes both ends close on exec. The client's has to survive it, and no other process is started before it is closed
     // here again.
     rustix::io::fcntl_setfd(&theirs, FdFlags::empty())?;
     command.env("WAYLAND_DISPLAY", display).env("WAYLAND_SOCKET", theirs.as_raw_fd().to_string());
-    Ok((start(command.envs(gpu::environment()))?, ours))
+    command.env_remove("DISPLAY");
+    Ok((start_with(command.envs(gpu::environment()), Some(theirs.as_raw_fd()))?, ours))
 }
 
 /// Does something that starts a program, with the pages the system gives to everybody: a program inherits how its parent
@@ -86,6 +98,79 @@ pub fn as_the_system_has_it<T>(start: impl FnOnce() -> io::Result<T>) -> io::Res
     let started = start();
     use_small_pages()?;
     started
+}
+
+/// Mesa opens the render node a second time and leaves that file to every program that is started here, the shell and all apps,
+/// with the compositor's own pictures in it.
+pub fn keep_files_from_programs() {
+    if let Err(error) = keep_files() {
+        tracing::warn!(%error, "programs that are started get files of the GPU");
+    }
+}
+
+/// No program that is started from now on has a file that is open here, but for those it is given.
+fn keep_files() -> io::Result<()> {
+    if all_are_kept() { Ok(()) } else { each_file_is_kept() }
+}
+
+/// The same where the kernel or a filter of its calls refuses to do it at once.
+fn each_file_is_kept() -> io::Result<()> {
+    for entry in std::fs::read_dir("/proc/self/fd")? {
+        let file = entry?.file_name().to_str().and_then(|name| name.parse().ok()).filter(|file| *file > 2);
+        // SAFETY: it closes nothing.
+        if file.is_some_and(|file: libc::c_int| unsafe { libc::fcntl(file, libc::F_SETFD, libc::FD_CLOEXEC) } != 0) {
+            let error = io::Error::last_os_error();
+            // Another thread can have closed it since the list was read.
+            if error.raw_os_error() != Some(libc::EBADF) {
+                return Err(error);
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Says whether the kernel did it at once.
+fn all_are_kept() -> bool {
+    // SAFETY: it closes nothing.
+    unsafe { libc::close_range(3, libc::c_uint::MAX, libc::CLOSE_RANGE_CLOEXEC as libc::c_int) == 0 }
+}
+
+/// How many GPUs a thread is opening now.
+static OPENING: AtomicUsize = AtomicUsize::new(0);
+
+/// A thread begins to open a GPU. Until [`gpu_is_open`] any file here can be one that Mesa leaves to programs. Both are for the
+/// main thread, which starts all programs.
+pub fn gpu_opens() {
+    OPENING.fetch_add(1, Ordering::Relaxed);
+}
+
+/// That thread is done, whether it could open it or not.
+pub fn gpu_is_open() {
+    keep_files_from_programs();
+    OPENING.fetch_sub(1, Ordering::Relaxed);
+}
+
+/// Has a program let go of all files but its first three and the one it is given, whatever other threads open meanwhile. Only
+/// while they do, since the process is copied for it.
+fn keep_files_from(command: &mut Command, given: Option<RawFd>) {
+    let keep = move || {
+        if !all_are_kept() {
+            let mut limit = libc::rlimit { rlim_cur: 0, rlim_max: 0 };
+            // SAFETY: it writes to the limit alone.
+            unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, &raw mut limit) };
+            for file in 3..limit.rlim_cur.min(1 << 20) as RawFd {
+                // SAFETY: it closes nothing, and fails where no file is open.
+                unsafe { libc::fcntl(file, libc::F_SETFD, libc::FD_CLOEXEC) };
+            }
+        }
+        // SAFETY: the file is open in the parent for as long as this runs.
+        match given.map(|file| unsafe { libc::fcntl(file, libc::F_SETFD, 0) }) {
+            Some(-1) => Err(io::Error::last_os_error()),
+            _ => Ok(()),
+        }
+    };
+    // SAFETY: it makes system calls only, and neither allocates nor locks.
+    unsafe { command.pre_exec(keep) };
 }
 
 #[cfg(test)]
@@ -115,5 +200,32 @@ mod tests {
         assert_eq!((variable(child, "DWERG"), variable(child, "DWERG_TEST_OTHER")), (None, None));
         drop(cat.stdin.take());
         cat.wait().unwrap();
+    }
+
+    #[test]
+    fn programs_get_no_file_where_the_kernel_does_not_do_it_at_once() {
+        let file = File::open("/dev/null").unwrap();
+        rustix::io::fcntl_setfd(&file, FdFlags::empty()).unwrap();
+        each_file_is_kept().unwrap();
+        assert_eq!(rustix::io::fcntl_getfd(&file).unwrap(), FdFlags::CLOEXEC);
+    }
+
+    #[test]
+    fn a_program_that_starts_while_a_gpu_opens_has_only_the_file_it_is_given() {
+        gpu_opens();
+        let left = File::open("/dev/null").unwrap();
+        rustix::io::fcntl_setfd(&left, FdFlags::empty()).unwrap();
+        let mut command = Command::new("sh");
+        command.args(["-c", "for file in /proc/$$/fd/*; do readlink $file; done; echo; echo $WAYLAND_SOCKET"]);
+        let (child, _ours) =
+            start_client(command.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()), "wayland-0")
+                .unwrap();
+        let said = String::from_utf8(child.wait_with_output().unwrap().stdout).unwrap();
+        let sockets = said.lines().filter(|file| file.starts_with("socket:")).count();
+        // The first one is what it reads from.
+        let nulls = said.lines().filter(|file| *file == "/dev/null").count();
+        assert_eq!((sockets, nulls), (1, 1), "{said}");
+        gpu_is_open();
+        assert_eq!(rustix::io::fcntl_getfd(&left).unwrap(), FdFlags::CLOEXEC);
     }
 }

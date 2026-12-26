@@ -5,10 +5,12 @@ use std::time::Duration;
 use dwerg_layout::{Command, Point, View, WindowId};
 use dwerg_settings::{Either, Focus, Raise};
 
-use crate::{State, surface::root_of};
+use crate::{State, seat::Below, surface::root_of};
 
 /// How long the pointer has to lie still, as in Mutter: a window that it only crosses is not used.
 const RESTS: Duration = Duration::from_millis(25);
+/// How long a button is down on a window until that comes to the front.
+const STAYS_DOWN: Duration = Duration::from_millis(200);
 
 impl State {
     /// The user moved the pointer. A window that opens or moves under one that lies still takes the focus from nobody, and
@@ -26,7 +28,10 @@ impl State {
 
     /// What is under a place: nothing, something of the desktop's own, or a window.
     fn window_under(&self, at: Point) -> Option<Option<WindowId>> {
-        self.under(at).map(|(surface, _)| self.xdg.window(&self.xdg.base(&root_of(&surface))))
+        Some(match self.found_at(at)? {
+            Below::Surface(surface, _) => self.xdg.window(&self.xdg.base(&root_of(&surface))),
+            Below::Border(window, _) | Below::Bar(window, _) => Some(window),
+        })
     }
 
     fn pointer_rests(&mut self) {
@@ -65,10 +70,32 @@ impl State {
         }
     }
 
-    /// A button was pressed on a window.
+    /// A button was pressed on a window. It is used at once, and comes to the front when the button is up or stays down. So
+    /// what is dragged out of it early can go to the window that covers it.
     pub(crate) fn window_pressed(&mut self, window: WindowId) {
+        self.forget_press();
         self.wm.crossed = false;
-        let raise = self.settings.windows.raise != Either::This(Raise::Never);
-        self.apply(Command::Press { window, raise });
+        self.apply(Command::Press(window));
+        if self.settings.windows.raise != Either::This(Raise::Never) {
+            let timer = self.after(STAYS_DOWN, Self::raise_pressed);
+            self.wm.pressed = Some((window, timer));
+        }
+    }
+
+    /// The window under the hand comes to the front.
+    pub(crate) fn raise_pressed(&mut self) {
+        let Some(window) = self.forget_press() else { return };
+        // Another window that has opened since stays in front of it.
+        let layout = self.desktop.layout();
+        let mut used = std::iter::successors(layout.focus(), |id| layout.window(*id)?.parent);
+        if used.any(|id| id == window) {
+            self.apply(Command::Raise(window));
+        }
+    }
+
+    fn forget_press(&mut self) -> Option<WindowId> {
+        let (window, timer) = self.wm.pressed.take()?;
+        self.cancel(timer);
+        Some(window)
     }
 }

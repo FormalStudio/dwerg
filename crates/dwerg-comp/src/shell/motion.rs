@@ -17,8 +17,11 @@ use smithay::{
     utils::SERIAL_COUNTER,
 };
 
-use super::{RoleSurface, opens, place::Spot};
-use crate::{State, TimerId, desktop::Layer, strip::choice};
+use super::{
+    RoleSurface, opens,
+    place::{self, Spot},
+};
+use crate::{State, TimerId, desktop::Layer, strip::choice, wm::displays};
 
 /// How long the OSD of a key waits for the picture that answers it.
 const OSD_WAITS: Duration = Duration::from_millis(100);
@@ -75,7 +78,7 @@ impl Entrance {
             (Role::Popup, _) => Self { scale: 0.96, ..plain(150) },
             (Role::Banner, _) => {
                 let travel = Style::new(200, Curve::EaseOutBack);
-                Self { travel, scale: 0.9, up: rect.y + rect.height, ..plain(200) }
+                Self { travel, scale: 0.9, up: place::out_of_sight(rect, s.spot), ..plain(200) }
             }
             (Role::Switcher, _) if opening => plain(0),
             (Role::WindowDialog, _) if opening => {
@@ -119,10 +122,17 @@ impl State {
         focused.or_else(|| layout.output_in_use()).or_else(|| self.output_in_use())
     }
 
-    /// The layouts are shown where they are chosen for, and the windows where the settings say.
+    /// The layouts are shown where they are chosen for, and the windows in the room that they are offered for or where the
+    /// settings say.
     pub(super) fn output_of_switcher(&self, i: usize) -> Option<OutputId> {
         if self.shell.surfaces[i].name == choice::NAME {
             return self.strips.choice.as_ref().map(|choice| choice.held.output).or_else(|| self.output_in_use());
+        }
+        if self.shell.surfaces[i].name == displays::NAME {
+            return self.output_with_keys();
+        }
+        if let Some(room) = self.offered_room() {
+            return self.output_at(room.center());
         }
         match self.settings.switcher.display {
             Appears::Primary => self.desktop.layout().primary_output(),
@@ -204,7 +214,9 @@ impl State {
         let to = match role {
             Role::Switcher => self.output_of_switcher(i),
             Role::WindowDialog => self.output_of_dialog(i),
-            _ => of_point.or_else(|| self.output_of_caret(i)).or_else(|| self.output_for(reason)),
+            _ => of_point
+                .or_else(|| self.output_of_caret(i))
+                .or_else(|| Some(self.output_with_bar(i, self.output_for(reason)?))),
         };
         let s = &self.shell.surfaces[i];
         if let Some(output) = to.filter(|output| s.fixed.is_none() && s.on != *output) {
@@ -315,7 +327,7 @@ impl State {
 
     /// Opens or closes the surface of a name, as its key does.
     pub fn toggle_surface(&mut self, name: &str, reason: Reason) {
-        if name == choice::NAME && self.strips.choice.is_none() {
+        if [choice::NAME, displays::NAME].contains(&name) && self.held_open() != Some(name) {
             // No key is held that would close it.
             return;
         }
@@ -380,8 +392,8 @@ impl State {
     }
 
     /// Has the shell make the menu of the desktop, for a workspace.
-    pub(crate) fn want_desktop_menu(&mut self, workspace: WorkspaceId, at: Point) {
-        self.want_popup_at(DESKTOP_MENU, at, Reason::Pointer);
+    pub(crate) fn want_desktop_menu(&mut self, workspace: WorkspaceId, at: Point, reason: Reason) {
+        self.want_popup_at(DESKTOP_MENU, at, reason);
         self.shell.desktops.iter().for_each(|to| to.desktop_menu(workspace.raw()));
     }
 
@@ -441,8 +453,17 @@ impl State {
             return;
         };
         self.shell_was_used();
+        let s = &self.shell.surfaces[i];
+        let size = self.outputs.rect(self.output_of_switcher(i).unwrap_or(s.on)).unwrap_or_default().size();
+        if s.sent.as_ref().is_some_and(|sent| sent.bounds != self.room_for(Role::Switcher, size)) {
+            self.configure(i);
+        }
         self.ask(i);
         self.open_later(i, SWITCHER_WAITS);
+    }
+
+    pub(crate) fn has_switcher(&self, name: &str) -> bool {
+        self.switcher(name).is_some()
     }
 
     /// The keys that a switcher is open for were let go. One that is not there yet does not come any more.
@@ -454,7 +475,7 @@ impl State {
     }
 
     /// Asks for a picture of what the shell knows now.
-    fn ask(&mut self, i: usize) {
+    pub(super) fn ask(&mut self, i: usize) {
         let serial = SERIAL_COUNTER.next_serial();
         let s = &mut self.shell.surfaces[i];
         let first = s.updates.map_or(serial, |(first, _)| first);
@@ -508,6 +529,11 @@ impl State {
         let local = |rect: Rect| Rect::new(rect.x - output.x, rect.y - output.y, rect.width, rect.height);
         let all = Rect::new(0., 0., output.width, output.height);
         match s.placement {
+            _ if s.role == Role::Banner => {
+                let below = self.desktop.layout().output(s.on).map_or(0., |output| output.reserved.bottom);
+                Some(Spot::Edge { at: self.settings.notifications.position, below })
+            }
+            _ if s.role == Role::Switcher => self.offered_room().map(|room| Spot::Middle(local(room))),
             _ if !matches!(s.role, Role::Popup | Role::BarItem) => None,
             Placement::Pointer => {
                 let at = s.at.unwrap_or_else(|| self.pointer());

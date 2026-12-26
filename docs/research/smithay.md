@@ -65,6 +65,15 @@ which ShojiWM keeps using and which nothing here touches.
 | `881daf71` | `InputMethodHandler::keyboard_is_private`: a grab that is taken then, or in a withheld field, is told of no modifiers, and of those that changed without it before its next key | A program that let go of its grab and took it again could read Shift and Ctrl from the lock | No |
 | `364565fe` | Only the grab in use ends the keyboard's grab when it goes | One of a second input method, which was refused, took the keyboard from the first | No |
 | `20d6daf4` | `InputMethodHandle::instance_id` | One that takes the place of another within a turn has to be told of the field in use | No |
+| `c6633ff2` | `XWayland::spawn_with_sockets` takes listening sockets that the compositor keeps | Xwayland starts with the first X11 client and again after its end, always under the same number | No |
+| `ccb10a13` | `XwmHandler::dispatch` is around all that the window manager does by itself | A panic in it is caught there, and a clock runs, so that neither costs more than the X11 apps | No |
+| `bf54eb37` | A panic while the state of a surface is held does not poison it | The compositor that caught one panicked again when it removed the surface | No |
+| `fd3f966e` | The names of atoms are not asked for what is only logged | Each was a wait for Xwayland, and any client could end the window manager with a name that is not UTF-8 | No |
+| `6432578b` | The source of X11's focus release ends with the window manager | It held its own ping, so every start of Xwayland left a descriptor open | No |
+| `1f00160e` | The window manager's connection does not count for Xwayland's `-terminate`, and has said so before clients can come | Xwayland never ended, since it always had one client left | No |
+| `4f5f512d` | Each commit of the active field is answered with `done`, which repeats what is being composed. What an input method had not finished is taken back when its field goes | Chromium sends its caret and its text only when the serial of a `done` is the number of its commits, so the emoji picker did not hang at the caret there and could take nothing back. Mutter answers too | No |
+| `5dd89f68` | A plane turns a buffer as it would be drawn on a turned output | A mirrored output asked the plane for a mirror without a turn, which the kernel refuses, so a game was never scanned out there. With a quarter turn as well it was mirrored the wrong way, and a buffer that is upside down was mirrored from left to right | No |
+| `6cd7a1f1` | The pointer keeps its plane on a turned output. A buffer that is larger than what a client shows of it is not copied to the plane | The pointer was drawn into the picture, which ended the scanout of a game whenever it moved | No |
 
 A client that never commits the parent does not get its subsurface shown since `b9feb6dd`. wlroots (`subsurface_handle_parent_commit`) and
 Mutter (`meta_wayland_surface_apply_placement_ops`) do the same, and mpv (`flip_page`), GTK (`has_pending_subsurface_commits`), Chromium
@@ -86,13 +95,9 @@ These came out different from `formal`:
 * **`update_cursor_position` with VRR on.** `formal` refused it. A cursor-only commit does refresh a VRR panel,
   which is right on a desktop and wrong in a game, so the caller decides.
 
-## Still to write
+## Not needed
 
-For X11, wanted by 2O, with a test:
-
-* **An X11 socket that exists already, taken over by `XWayland::spawn`,** which starts the server at once today. The compositor holds the socket and starts Xwayland on the first connection.
-
-Not needed: an `xdg_output` with a size of its own for one client. Dwerg makes outputs for Xwayland alone (`Output::create_global_with_filter`) and leaves its `client_scale` at 1 ([ARCHITECTURE.md](../ARCHITECTURE.md#sizes-in-x11)).
+An `xdg_output` with a size of its own for one client. Dwerg makes outputs for Xwayland alone (`Output::create_global_with_filter`) and leaves its `client_scale` at 1 ([ARCHITECTURE.md](../ARCHITECTURE.md#sizes-in-x11)).
 
 ## A cursor on an overlay plane
 

@@ -1,22 +1,30 @@
-use std::{collections::HashMap, path::PathBuf};
+use std::{collections::HashMap, path::PathBuf, rc::Rc};
 
+use dwerg_services::asked::Asks;
 use dwerg_settings::Settings;
 use dwerg_ui::gpui::{App, AppContext, Context, DisplayId, Entity};
 
 use crate::{
     apps::Apps,
+    calendar::{self, Calendar},
+    choices::{self, Choices, Row},
     dash::{self, Dash, Typed},
     desktop_menu::DesktopMenu,
+    displays::Ways,
+    emoji::{self, Picker},
     hanging::Hanging,
-    layouts::{self, Layouts, Saves},
+    layouts::{Layouts, Saves},
     look::Look,
     model::{Action, Desktop, MenuOf, MenuOfDesktop, SaveLayout, Wanted},
-    panel::{self, Items, Panel, Shown},
+    notifications::{self, Banner},
+    now_playing,
+    osd::{self, Key, On, Osd},
+    panel::{self, Panel, Shown},
     previews::{self, Previews},
     question::{self, Ask},
     search::{self, Leaves, Search},
     switcher::{self, Switcher},
-    window_menu::WindowMenu,
+    window_menu::{Said, WindowMenu},
 };
 
 /// The shell with all of its surfaces.
@@ -30,11 +38,17 @@ pub struct Shell {
     /// Of the primary display.
     dash: Option<Entity<Dash>>,
     search: Option<Entity<Search>>,
-    layouts: Option<Entity<Layouts>>,
+    banner: Option<Entity<Banner>>,
+    calendar: Option<Entity<Calendar>>,
+    layouts: Option<Entity<Row<Layouts>>>,
+    displays: Option<Entity<Row<Ways>>>,
     window_menu: Entity<WindowMenu>,
     desktop_menu: Entity<DesktopMenu>,
     question: Option<Entity<Ask>>,
     switcher: Option<Entity<Switcher>>,
+    emoji: Option<Entity<Picker>>,
+    osds: HashMap<DisplayId, Entity<Osd>>,
+    _playing: Entity<now_playing::Views>,
     _hanging: Entity<Hanging>,
 }
 
@@ -48,7 +62,15 @@ impl Shell {
         cx.subscribe(&desktop, move |_, layout: &SaveLayout, cx| saves.update(cx, |saves, cx| saves.save(layout, cx)))
             .detach();
         let apps = Apps::start(&settings.dock, file, desktop.clone(), cx);
+        shown.notices.update(cx, |notices, cx| {
+            notices.know(apps.clone(), cx);
+            notices.set(&settings, cx);
+        });
         let hanging = cx.new(|cx| Hanging::new(desktop.clone(), apps.clone(), cx));
+        let (playing, sound) = (shown.playing.clone(), shown.sound.clone());
+        playing.update(cx, |playing, cx| playing.set(&settings.now_playing, cx));
+        shown.tray.update(cx, |tray, cx| tray.set(&settings.bar, cx));
+        let playing = cx.new(|cx| now_playing::Views::new(playing, desktop.clone(), apps.clone(), sound, cx));
         let shell = cx.new(|cx| Self {
             settings,
             shown,
@@ -57,11 +79,17 @@ impl Shell {
             previews: HashMap::new(),
             dash: None,
             search: None,
+            banner: None,
+            calendar: None,
             layouts: None,
+            displays: None,
             window_menu: cx.new(WindowMenu::new),
             desktop_menu: cx.new(DesktopMenu::new),
             question: None,
             switcher: None,
+            emoji: None,
+            osds: HashMap::new(),
+            _playing: playing,
             _hanging: hanging,
         });
         shell.update(cx, |shell, cx| shell.cover(cx));
@@ -81,7 +109,33 @@ impl Shell {
             asked.update(cx, |shell, cx| shell.open_desktop_menu(*of, cx));
         })
         .detach();
+        Self::hear_apps(&shell, cx);
         shell
+    }
+
+    /// Does what apps ask for on the bus.
+    fn hear_apps(shell: &Entity<Self>, cx: &mut App) {
+        let shell = shell.downgrade();
+        cx.spawn(async move |cx| {
+            let heard = async {
+                let mut asks = Asks::start().await?;
+                while let Some(token) = asks.next().await? {
+                    let open = |shell: &mut Self, cx: &mut Context<Self>| {
+                        if let Some(emoji) = &shell.emoji {
+                            emoji.update(cx, |emoji, cx| emoji.open_for_app(token, cx));
+                        }
+                    };
+                    if shell.update(cx, open).is_err() {
+                        break;
+                    }
+                }
+                anyhow::Ok(())
+            };
+            if let Err(error) = heard.await {
+                tracing::warn!("no app can open the emoji picker: {error}");
+            }
+        })
+        .detach();
     }
 
     fn open_desktop_menu(&self, MenuOfDesktop(of): MenuOfDesktop, cx: &mut App) {
@@ -95,7 +149,9 @@ impl Shell {
     fn open_window_menu(&self, MenuOf(of): MenuOf, cx: &mut App) {
         let Some(near) = self.bars.values().find_map(|bar| bar.read(cx).surface().cloned()) else { return };
         let desktop = &self.shown.desktop;
-        if let Err(error) = self.window_menu.update(cx, |menu, cx| menu.open(of, desktop, &near, cx)) {
+        let file = self.apps.read(cx).file().map(ToOwned::to_owned);
+        let said = Said { windows: Rc::new(self.settings.windows.clone()), file };
+        if let Err(error) = self.window_menu.update(cx, |menu, cx| menu.open(of, desktop, said, &near, cx)) {
             tracing::error!("no window menu: {error:#}");
         }
     }
@@ -108,10 +164,17 @@ impl Shell {
         let is_other = Look::set(settings, cx);
         if before.clock != settings.clock {
             self.shown.clock.update(cx, |clock, cx| clock.set(&settings.clock, cx));
+            let numbers = settings.clock.week_numbers;
+            self.calendar.iter().for_each(|calendar| {
+                calendar.update(cx, |calendar, cx| calendar.set_week_numbers(numbers, cx));
+            });
         }
+        self.shown.notices.update(cx, |notices, cx| notices.set(settings, cx));
+        self.shown.playing.update(cx, |playing, cx| playing.set(&settings.now_playing, cx));
         self.apps.update(cx, |apps, cx| apps.set_dock(&settings.dock, cx));
+        self.shown.tray.update(cx, |tray, cx| tray.set(&settings.bar, cx));
         if is_other || before.bar != settings.bar {
-            self.bars.values().for_each(|bar| bar.update(cx, |bar, cx| bar.set_items(Items::new(&settings.bar), cx)));
+            self.bars.values().for_each(|bar| bar.update(cx, |bar, cx| bar.set_bar(&settings.bar, cx)));
         }
         if let Some(dash) = self.dash.as_ref().filter(|_| is_other || before.dock.icon_size != settings.dock.icon_size)
         {
@@ -119,11 +182,24 @@ impl Shell {
         }
         if is_other {
             self.previews.values().for_each(|previews| previews.update(cx, Previews::measure));
+            self.osds.values().for_each(|osd| osd.update(cx, Osd::measure));
             if let Some(search) = &self.search {
                 search.update(cx, |search, cx| search.measure(cx));
             }
+            if let Some(banner) = &self.banner {
+                banner.update(cx, Banner::measure);
+            }
             if let Some(switcher) = &self.switcher {
                 switcher.update(cx, |switcher, cx| switcher.measure(cx));
+            }
+            if let Some(emoji) = &self.emoji {
+                emoji.update(cx, |emoji, cx| emoji.measure(cx));
+            }
+            if let Some(layouts) = &self.layouts {
+                layouts.update(cx, |layouts, cx| layouts.measure(cx));
+            }
+            if let Some(displays) = &self.displays {
+                displays.update(cx, |displays, cx| displays.measure(cx));
             }
         }
     }
@@ -133,17 +209,33 @@ impl Shell {
         match action {
             "focus-bar" => self.focus_bar(cx),
             "focus-dash" => self.focus_dash(cx),
-            _ => {}
+            "focus-notification" => {
+                if let Some(banner) = &self.banner {
+                    banner.update(cx, Banner::take_keyboard);
+                }
+            }
+            _ => {
+                if let Some(key) = Key::of(action) {
+                    self.press(key, cx);
+                }
+            }
         }
+    }
+
+    /// Does what a key for the sound or the brightness is for, and shows it.
+    fn press(&self, key: Key, cx: &mut App) {
+        let Some((picture, on)) = key.press(&self.shown, &self.settings.sound, cx) else { return };
+        let on = self.osds.iter().filter(|(display, _)| on == On::All || on == On::Display(**display));
+        on.for_each(|(_, osd)| osd.update(cx, |osd, cx| osd.show(picture.clone(), cx)));
     }
 
     /// Makes what the compositor is to open and does not find.
     fn make(&mut self, name: &str, cx: &mut App) {
-        if name == layouts::NAME && self.layouts.is_none() {
-            match layouts::open(self.shown.desktop.clone(), cx) {
-                Ok(layouts) => self.layouts = Some(layouts),
-                Err(error) => tracing::error!("no window layouts: {error:#}"),
-            }
+        let desktop = &self.shown.desktop;
+        match name {
+            Layouts::NAME => make_row(&mut self.layouts, desktop, cx),
+            Ways::NAME => make_row(&mut self.displays, desktop, cx),
+            _ => {}
         }
     }
 
@@ -162,7 +254,7 @@ impl Shell {
         }
     }
 
-    /// Has the dash and the search entry on the primary display.
+    /// Has the dash, the search entry and the banner on the primary display.
     fn cover_primary(&mut self, cx: &mut Context<Self>) {
         let Some(primary) = self.shown.desktop.read(cx).primary(cx) else { return };
         if self.dash.as_ref().is_some_and(|dash| dash.read(cx).display() == primary) {
@@ -173,6 +265,13 @@ impl Shell {
         }
         if let Some(search) = self.search.take() {
             search.update(cx, |search, cx| search.remove(cx));
+        }
+        if let Some(banner) = self.banner.take() {
+            banner.update(cx, |banner, cx| banner.remove(cx));
+        }
+        match notifications::open(primary, self.shown.notices.clone(), self.shown.clock.clone(), cx) {
+            Ok(banner) => self.banner = Some(banner),
+            Err(error) => tracing::error!("no banner for notifications: {error:#}"),
         }
         let (desktop, apps) = (self.shown.desktop.clone(), self.apps.clone());
         match dash::open(primary, desktop, apps, self.settings.dock.icon_size, cx) {
@@ -195,11 +294,13 @@ impl Shell {
         }
     }
 
-    /// Gives every display its bar.
+    /// Gives every display its bar and what else each has.
     fn cover(&mut self, cx: &mut App) {
         let displays: Vec<_> = cx.displays().iter().map(|display| display.id()).collect();
         self.bars.retain(|display, _| displays.contains(display));
         self.previews.retain(|display, _| displays.contains(display));
+        self.osds.retain(|display, _| displays.contains(display));
+        self.shown.notices.update(cx, |notices, _| notices.seats.keep(&displays));
         for display in displays {
             if self.bars.contains_key(&display) {
                 continue;
@@ -215,6 +316,10 @@ impl Shell {
                 Ok(previews) => drop(self.previews.insert(display, previews)),
                 Err(error) => tracing::error!("no labels for windows: {error:#}"),
             }
+            match osd::open(display, cx) {
+                Ok(osd) => drop(self.osds.insert(display, osd)),
+                Err(error) => tracing::error!("no display of the volume: {error:#}"),
+            }
         }
         if self.question.is_none() {
             match question::open(self.shown.desktop.clone(), self.apps.clone(), cx) {
@@ -222,10 +327,24 @@ impl Shell {
                 Err(error) => tracing::error!("no dialog for questions: {error:#}"),
             }
         }
+        if self.calendar.is_none() {
+            let Shown { notices, clock, desktop, .. } = self.shown.clone();
+            match calendar::open(notices, clock, desktop, self.settings.clock.week_numbers, cx) {
+                Ok(calendar) => self.calendar = Some(calendar),
+                Err(error) => tracing::error!("no calendar: {error:#}"),
+            }
+        }
         if self.switcher.is_none() {
             match switcher::open(self.shown.desktop.clone(), self.apps.clone(), cx) {
                 Ok(switcher) => self.switcher = Some(switcher),
                 Err(error) => tracing::error!("no switcher: {error:#}"),
+            }
+        }
+        if self.emoji.is_none() {
+            let kept = dwerg_settings::kept_file(|name| std::env::var_os(name));
+            match emoji::open(self.shown.desktop.clone(), kept.map(|kept| kept.with_file_name("emoji")), cx) {
+                Ok(emoji) => self.emoji = Some(emoji),
+                Err(error) => tracing::error!("no emoji picker: {error:#}"),
             }
         }
     }
@@ -237,5 +356,14 @@ impl Shell {
             Desktop::follow(&self.shown.desktop, cx)?;
         }
         Ok(bar)
+    }
+}
+
+fn make_row<C: Choices>(row: &mut Option<Entity<Row<C>>>, desktop: &Entity<Desktop>, cx: &mut App) {
+    if row.is_none() {
+        match choices::open(desktop.clone(), cx) {
+            Ok(made) => *row = Some(made),
+            Err(error) => tracing::error!(name = C::NAME, "no row of choices: {error:#}"),
+        }
     }
 }

@@ -17,7 +17,8 @@ mod typed;
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use dwerg_layout::{OutputId, Point, View, WindowId};
+use dwerg_layout::{Edges, OutputId, Point, View, WindowId};
+use dwerg_settings::Button;
 use smithay::{
     backend::input::{ButtonState, InputTime, KeyState},
     input::{
@@ -38,9 +39,11 @@ use crate::{
     input::hotkeys::Down,
     lock,
     surface::{root_of, takes_input},
+    wm::shape,
 };
 use typed::Hears;
 
+pub(crate) use fingers::slot;
 pub(crate) use holder::Holder;
 
 /// `KEY_ESC` of `linux/input-event-codes.h`.
@@ -48,12 +51,22 @@ const ESCAPE: u32 = 1;
 /// XKB counts keys from 8.
 pub(crate) const XKB_KEYS: u32 = 8;
 
+/// What a hand has below it.
+pub(crate) enum Below {
+    /// A surface that takes input, and the point in it.
+    Surface(WlSurface, Point),
+    /// The border of a window, which pulls these sides.
+    Border(WindowId, Edges),
+    /// The title bar of a window, and the button there.
+    Bar(WindowId, Option<Button>),
+}
+
 /// Presses, keys and fingers that all went to one client.
 pub(crate) struct Pressed {
     /// Those that heard of it. None when it was the empty desktop, and several for a hotkey that they all have.
     pub clients: Vec<ClientId>,
     pub first: Serial,
-    last: Serial,
+    pub last: Serial,
     /// No menu of a window has opened for it yet.
     opens_menu: bool,
 }
@@ -85,6 +98,8 @@ pub struct Seats {
     /// What would have the keyboard without a menu.
     below_menus: Option<WlSurface>,
     cursor: cursor::Cursor,
+    /// The border that the pointer is on, and shows.
+    border: Option<Edges>,
     behind: behind::Behind,
     tablets: tablet::Tablets,
     typed: typed::Typed,
@@ -124,6 +139,7 @@ impl Seats {
             pressed: None,
             below_menus: None,
             cursor: cursor::Cursor::new(shows_pointer),
+            border: None,
             behind: behind::Behind::default(),
             typed: typed::Typed::new(display, access),
             tablets: tablet::Tablets::new(display),
@@ -174,11 +190,19 @@ impl State {
 
     /// The surface that takes input at a point of the desktop, and the point in it.
     pub(crate) fn under(&self, at: Point) -> Option<(WlSurface, Point)> {
+        match self.found_at(at)? {
+            Below::Surface(surface, point) => Some((surface, point)),
+            Below::Border(..) | Below::Bar(..) => None,
+        }
+    }
+
+    /// What takes input at a point of the desktop.
+    pub(crate) fn found_at(&self, at: Point) -> Option<Below> {
         let output = self.output_at(at)?;
         let origin = self.outputs.rect(output)?;
         let surfaces = self.surfaces.by_node();
         let takes = |node, point| {
-            let Some((root, shown)) = surfaces.get(&node) else { return false };
+            let Some((root, shown)) = surfaces.get(&node) else { return self.framed_at(node, point).is_some() };
             let base = self.xdg.base(root);
             // One that is minimized is still seen on its way.
             let is_there = self.xdg.window(&base).is_none_or(|id| self.desktop.layout().is_shown(id));
@@ -195,12 +219,21 @@ impl State {
             None => self.scene.sample(output, now),
         };
         let (node, point) = self.scene.hit_in(&frame?, at, takes)?;
-        let (root, shown) = surfaces.get(&node)?;
+        let Some((root, shown)) = surfaces.get(&node) else {
+            return self.framed_at(node, point);
+        };
         let point = match self.unfolded_corner(root) {
             Some(corner) => Point::new(at.x - corner.x - shown.corner().x, at.y - corner.y - shown.corner().y),
             None => shown.at(point),
         };
-        Some((shown.surface.clone(), point))
+        Some(Below::Surface(shown.surface.clone(), point))
+    }
+
+    /// The border or the title bar of a window at a point, for a hand that nothing else has.
+    pub(crate) fn frame_below(&self, at: Point) -> Option<Below> {
+        let found = self.found_at(at).filter(|found| !matches!(found, Below::Surface(..)))?;
+        let menu = self.typists_menu().is_some() || self.menu().is_some() || self.shell_popup().is_some();
+        (!menu && self.pointer_holder().is_none()).then_some(found)
     }
 
     /// The same, for input that an open menu or popup keeps to its own client.
@@ -313,7 +346,17 @@ impl State {
         let held = self.held_pointer();
         let at = self.seats.pointer;
         // No surface hears of the pointer while something is carried.
-        let under = held.or_else(|| self.focus_at(at).filter(|_| !self.drags() && !self.has_window()));
+        let carries = self.drags() || self.has_window() || self.has_preview();
+        let under = held.or_else(|| self.focus_at(at).filter(|_| !carries));
+        let (border, button) = match if under.is_none() && !carries { self.frame_below(at) } else { None } {
+            Some(Below::Border(_, sides)) => (Some(sides), None),
+            Some(Below::Bar(window, button)) => (None, button.map(|button| (window, button))),
+            _ => (None, None),
+        };
+        self.over_button(button);
+        if std::mem::replace(&mut self.seats.border, border).is_some() && border.is_none() && !carries {
+            self.set_cursor(CursorImageStatus::default_named());
+        }
         self.hover(under.as_ref().and_then(|(surface, point)| self.preview_of(surface, *point)));
         let seen = under.filter(|(surface, _)| !self.is_preview(surface));
         let tool = self.below_tool(at, seen.as_ref());
@@ -327,6 +370,9 @@ impl State {
             if !stays {
                 self.send_motion(&pointer, at, under.clone());
             }
+        }
+        if let Some(sides) = border {
+            self.set_cursor(CursorImageStatus::Named(shape(sides)));
         }
         self.look_at_hold(under.as_ref().map(|(surface, inside)| (surface, *inside)));
     }
@@ -361,9 +407,14 @@ impl State {
         }
         // What holds the pointer gets the press, whatever is drawn there.
         let held = if matches!(hand, Hand::Button(_)) { self.pointer_holder().cloned() } else { None };
-        let under = held.or_else(|| self.under(at).map(|(surface, _)| surface));
-        let client = under.as_ref().and_then(Resource::client).map(|client| client.id());
-        let root = under.as_ref().map(|surface| self.xdg.base(&root_of(surface)));
+        let (under, border) = match (held, self.found_at(at)) {
+            (Some(held), _) => (Some(held), None),
+            (None, Some(Below::Surface(surface, _))) => (Some(surface), None),
+            (None, Some(Below::Border(window, _) | Below::Bar(window, _))) => (None, self.xdg.surface(window).cloned()),
+            (None, None) => (None, None),
+        };
+        let root = under.as_ref().map(|surface| self.xdg.base(&root_of(surface))).or(border);
+        let client = root.as_ref().and_then(Resource::client).map(|client| client.id());
         // A press beside a menu leaves what the menu hangs from. The popup that types is an exception, so that one press is
         // enough to be back in the app.
         let typists = self.typists_menu().is_some();
@@ -387,7 +438,7 @@ impl State {
         self.layer_pressed(root.as_ref());
         self.seats.used = client;
         if root.as_ref() != self.shell_typist() {
-            self.forget_commits();
+            self.hears_else();
         }
         true
     }
@@ -422,11 +473,12 @@ impl State {
             self.seats.swallowed_buttons.insert(button);
             return;
         }
-        if begins && (self.window_grabbed(button) || self.desktop_pressed(button)) {
+        if begins && (self.window_grabbed(button) || self.menu_pressed(Hand::Button(button), self.seats.pointer)) {
             self.seats.swallowed_buttons.insert(button);
             return;
         }
         if !pressed && self.seats.swallowed_buttons.remove(&button) {
+            self.bar_released(Hand::Button(button), Some(self.seats.pointer));
             self.overview_released(Hand::Button(button));
             return;
         }
@@ -490,8 +542,8 @@ impl State {
         pressed.is_some_and(|pressed| serial.is_no_older_than(&pressed.first))
     }
 
-    /// Whether a client can have the menu of its window for the press of this serial, which is the last one and good for one
-    /// menu.
+    /// Whether a client can have the menu of its window for the press of this serial, or a popup of the shell that types into
+    /// it. That is the last press, and good for one of them.
     pub(crate) fn take_press_for_menu(&mut self, client: &ClientId, serial: Serial) -> bool {
         let pressed = self.seats.pressed.as_mut().filter(|pressed| pressed.clients.contains(client));
         let fits =
@@ -505,6 +557,7 @@ impl State {
             self.empty_hands();
         }
         self.overview_press_cancelled(|hand| hand == Hand::Button(button));
+        self.bar_press_cancelled();
         self.pointer_button(button, false);
     }
 
@@ -539,7 +592,7 @@ impl State {
         }
         let ended = pressed
             && (self.key_woke(key)
-                || self.is_for_lock_still()
+                || self.is_for_what_went()
                 || self.key_goes_through(key)
                 || key == ESCAPE && self.empty_hands()
                 || self.key_moves_window(key)
@@ -550,7 +603,7 @@ impl State {
         let taken = if pressed { ended || self.borrows_keys() } else { self.seats.taken_keys.remove(&key) };
         if !taken {
             if pressed {
-                self.forget_commits();
+                self.hears_else();
                 self.note_press(keyboard.current_focus().as_ref(), serial);
             }
             let hears = self.who_hears(key, pressed);
@@ -631,9 +684,10 @@ impl State {
             && keyboard.current_focus() != focus
         {
             self.leaves_typed();
-            keyboard.set_focus(self, focus, SERIAL_COUNTER.next_serial());
+            keyboard.set_focus(self, focus.clone(), SERIAL_COUNTER.next_serial());
             self.field_changed();
         }
+        self.x11_focus(focus.as_ref());
         self.refresh_pointer();
     }
 

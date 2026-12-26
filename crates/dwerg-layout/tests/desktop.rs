@@ -10,7 +10,7 @@ use common::{connect, desktop, o, output, row, rules, shape, w, window};
 use dwerg_anim::{Curve, Motion, Style, Time, Tracker, TrackerConfig};
 use dwerg_layout::{
     Change, Command, Count, Desktop, Displays, Edges, Insets, Level, NewWindow, Output, Picker, Pin, Point, Rect,
-    Rules, Size, Spot, Tile, View, WindowState,
+    Rules, Size, Spot, Standing, Tile, View, WindowState,
 };
 
 fn open(desktop: &mut Desktop, raw: u32) {
@@ -149,6 +149,33 @@ fn pins_are_soft() {
     assert_eq!((shape(&desktop, 1), shape(&desktop, 2)), ("[2]|3".into(), "1||||||[4]".into()));
     assert_eq!(rect(&desktop, 4).x, 1920. + 560.);
     assert!((1..=9).all(|number| desktop.numbered(number) == Some(numbers[number - 1])));
+}
+
+#[test]
+fn of_several_pins_the_first_whose_output_is_there_counts() {
+    let pins = [3, 2].map(|output| Pin { workspace: 2, output: o(output) }).to_vec();
+    let mut desktop = desktop(3, Rules { pins, ..rules(Count::Fixed(2), Displays::Separate) });
+    let second = desktop.numbered(2).unwrap();
+    for (outputs, on) in [(&[1, 2, 3][..], 3), (&[1, 2], 2), (&[1], 1), (&[1, 3], 3)] {
+        connect(&mut desktop, outputs);
+        assert!(row(&desktop, on).contains(&second), "{outputs:?}");
+    }
+}
+
+#[test]
+fn a_rule_calls_a_workspace_by_its_key_where_each_number_is_there_once() {
+    let mut desktop = desktop(2, pinned(1, 2));
+    let called =
+        |desktop: &Desktop, output| row(desktop, output).iter().map(|id| desktop.called(*id)).collect::<Vec<_>>();
+    assert_eq!(called(&desktop, 1), [Some(4), Some(8)]);
+    // One that is only there for an output without any has no number, and says so when it had one.
+    let changes = desktop.apply(Command::SetRules(rules(Count::Fixed(3), Displays::Primary)));
+    let on = row(&desktop, 2)[0];
+    assert!(changes.contains(&Change::Workspace(on)));
+    assert_eq!((called(&desktop, 1), called(&desktop, 2)), (vec![Some(1), Some(2), Some(3)], vec![Some(1)]));
+    let changes = desktop.apply(Command::SetRules(rules(Count::Fixed(3), Displays::Separate)));
+    assert_eq!((called(&desktop, 1), called(&desktop, 2)), (vec![Some(1), Some(2), Some(3)], vec![None]));
+    assert!(changes.contains(&Change::Workspace(on)));
 }
 
 #[test]
@@ -323,7 +350,7 @@ fn a_dialog_is_part_of_a_window_that_is_listed_and_on_its_workspace_while_both_a
     assert_eq!(desktop.window(w(2)).unwrap().workspace, row(&desktop, 1)[1]);
     assert_eq!((desktop.attached_to(w(2)), extent(&desktop)), (None, small));
 
-    desktop.apply(Command::AddWindow(NewWindow { listed: false, ..window(3) }));
+    desktop.apply(Command::AddWindow(NewWindow { standing: Standing::Drawn, ..window(3) }));
     desktop.apply(Command::AddWindow(dialog(3, 4)));
     assert_eq!(desktop.attached_to(w(4)), None);
 }
@@ -348,6 +375,9 @@ fn a_window_can_have_the_focus_where_it_lies_and_come_to_the_front_without_it() 
     (1..=3).for_each(|raw| open(&mut desktop, raw));
     assert_eq!(desktop.apply(Command::Focus(Some(w(1)))), [Change::Focus(Some(w(1)))]);
     assert_eq!((shape(&desktop, 1), desktop.focus()), ("[1 2 3]|".into(), Some(w(1))));
+    assert_eq!(desktop.apply(Command::Press(w(2))), [Change::Focus(Some(w(2)))]);
+    assert_eq!((shape(&desktop, 1), desktop.focus()), ("[1 2 3]|".into(), Some(w(2))));
+    desktop.apply(Command::Press(w(1)));
     desktop.apply(Command::Raise(w(2)));
     assert_eq!((shape(&desktop, 1), desktop.focus()), ("[1 3 2]|".into(), Some(w(1))));
     desktop.apply(Command::Focus(None));
@@ -359,8 +389,24 @@ fn a_window_can_have_the_focus_where_it_lies_and_come_to_the_front_without_it() 
     assert_eq!(desktop.focus(), Some(w(1)));
     state(&mut desktop, 2, WindowState { minimized: true, ..Default::default() });
     assert_eq!(desktop.apply(Command::Focus(Some(w(2)))), []);
-    desktop.apply(Command::AddWindow(NewWindow { listed: false, ..window(4) }));
+    desktop.apply(Command::AddWindow(NewWindow { standing: Standing::Drawn, ..window(4) }));
     assert_eq!(desktop.apply(Command::Focus(Some(w(4)))), [], "an app's own notification");
+}
+
+/// It can lie over the edge of its output, and the ones there are under it then.
+#[test]
+fn a_window_that_is_raised_over_those_of_another_output_only_is_told() {
+    let mut desktop = desktop(2, Rules::default());
+    open(&mut desktop, 1);
+    let there = desktop.active_workspace(o(2)).unwrap();
+    desktop.apply(Command::ActivateWorkspace(there));
+    open(&mut desktop, 2);
+    let own = desktop.window(w(1)).unwrap().workspace;
+    assert_ne!(own, there);
+    assert_eq!(desktop.stacked_with(there, w(1)), [w(1), w(2)]);
+    assert_eq!(desktop.apply(Command::Raise(w(1))), [Change::Stacking(own)]);
+    assert_eq!(desktop.stacked_with(there, w(1)), [w(2), w(1)]);
+    assert_eq!(desktop.apply(Command::Raise(w(1))), []);
 }
 
 #[test]
@@ -502,7 +548,7 @@ fn a_window_in_no_list_is_in_the_picture_and_nowhere_else() {
     open(&mut desktop, 1);
     go(&mut desktop, 1, 1);
     let place = Some(Point::new(1601.5, -7.));
-    let changes = desktop.apply(Command::AddWindow(NewWindow { place, listed: false, ..window(2) }));
+    let changes = desktop.apply(Command::AddWindow(NewWindow { place, standing: Standing::Drawn, ..window(2) }));
     let workspace = row(&desktop, 1)[1];
     assert_eq!(changes, [Change::Window(w(2)), Change::Stacking(workspace)]);
     // To the pixel, also outside of the work area.
@@ -512,6 +558,9 @@ fn a_window_in_no_list_is_in_the_picture_and_nowhere_else() {
 
     assert!(desktop.apply(Command::ActivateWindow(w(2))).is_empty());
     assert_eq!((desktop.focus(), desktop.windows().count(), desktop.all_windows().count()), (None, 1, 2));
+    desktop.apply(Command::AddWindow(NewWindow { standing: Standing::Drawn, ..window(3) }));
+    assert!(desktop.apply(Command::ActivateWindow(w(2))).is_empty(), "it does not come over the other one");
+    desktop.apply(Command::RemoveWindow(w(3)));
     for view in [View::Windows, View::Apps] {
         assert!(desktop.placement(o(1), view).windows.iter().all(|(id, _)| *id != w(2)));
     }
@@ -519,6 +568,66 @@ fn a_window_in_no_list_is_in_the_picture_and_nowhere_else() {
     desktop.apply(Command::ActivateWindow(w(1)));
     desktop.apply(Command::SetRules(rules(Count::Fixed(1), Displays::Primary)));
     assert_eq!(shape(&desktop, 1), "[2 1]");
+}
+
+/// Like a tool palette that an app keeps out of the dash.
+#[test]
+fn a_window_in_no_list_can_be_used_where_it_is() {
+    let mut desktop = desktop(1, Rules::default());
+    open(&mut desktop, 1);
+    let palette = |raw| NewWindow { standing: Standing::Unlisted, ..window(raw) };
+    let listed = |desktop: &Desktop| desktop.windows().map(|window| window.id).collect::<Vec<_>>();
+    // It opens like any other: in use, or under the one that is.
+    desktop.apply(Command::AddWindow(palette(2)));
+    desktop.apply(Command::AddWindow(NewWindow { focus: false, ..palette(3) }));
+    assert_eq!((shape(&desktop, 1), desktop.focus()), ("[1 3 2]|".into(), Some(w(2))));
+    assert_eq!(listed(&desktop), [w(1)]);
+    desktop.apply(Command::ActivateWindow(w(3)));
+    assert_eq!((shape(&desktop, 1), desktop.focus()), ("[1 2 3]|".into(), Some(w(3))));
+    assert_eq!(desktop.apply(Command::Focus(Some(w(2)))), [Change::Focus(Some(w(2)))]);
+    // It is the next one again when what was used after it goes.
+    open(&mut desktop, 4);
+    desktop.apply(Command::RemoveWindow(w(4)));
+    assert_eq!(desktop.focus(), Some(w(2)));
+    for view in [View::Windows, View::Apps] {
+        let windows = desktop.placement(o(1), view).windows;
+        assert!(windows.iter().all(|(id, _)| *id == w(1)));
+    }
+
+    // A fullscreen window is no longer over the panel once it is used.
+    state(&mut desktop, 1, WindowState { fullscreen: true, ..WindowState::default() });
+    desktop.apply(Command::ActivateWindow(w(1)));
+    assert!(desktop.is_over_panel(w(1)));
+    desktop.apply(Command::ActivateWindow(w(2)));
+    assert!(!desktop.is_over_panel(w(1)));
+
+    // A dialog of it that has to be answered is.
+    desktop.apply(Command::AddWindow(NewWindow { parent: Some(w(2)), modal: true, ..palette(5) }));
+    desktop.apply(Command::ActivateWindow(w(1)));
+    desktop.apply(Command::ActivateWindow(w(2)));
+    assert_eq!(desktop.focus(), Some(w(5)));
+
+    // One that was never used is still the next one when it is the last.
+    desktop.apply(Command::AddWindow(NewWindow { focus: false, ..palette(6) }));
+    for raw in [1, 2, 3, 5] {
+        desktop.apply(Command::RemoveWindow(w(raw)));
+    }
+    assert_eq!(desktop.focus(), Some(w(6)));
+}
+
+#[test]
+fn a_display_that_comes_shows_the_workspace_that_was_used_last_also_with_a_window_in_no_list() {
+    let pins = [2, 3].map(|workspace| Pin { workspace, output: o(2) }).to_vec();
+    let mut desktop = desktop(1, Rules { pins, ..rules(Count::Fixed(3), Displays::Separate) });
+    let on = row(&desktop, 1);
+    for (raw, standing) in [(1, Standing::Listed), (2, Standing::Unlisted)] {
+        let workspace = Some(on[raw as usize]);
+        desktop.apply(Command::AddWindow(NewWindow { workspace, standing, ..window(raw) }));
+        desktop.apply(Command::ActivateWindow(w(raw)));
+    }
+    desktop.apply(Command::ActivateWorkspace(on[0]));
+    connect(&mut desktop, &[1, 2]);
+    assert_eq!(desktop.active_workspace(o(2)), Some(on[2]));
 }
 
 #[test]

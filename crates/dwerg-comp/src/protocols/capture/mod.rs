@@ -29,14 +29,14 @@ use smithay::{
             protocol::{wl_buffer::WlBuffer, wl_shm::Format, wl_surface::WlSurface},
         },
     },
-    utils::{Buffer as Pixels, Rectangle, Size},
+    utils::{Buffer as Pixels, Rectangle, Size, Transform},
     wayland::{
         dmabuf::get_dmabuf,
         shm::{shm_format_to_fourcc, with_buffer_contents, with_buffer_contents_mut},
     },
 };
 
-use crate::{State, access::Access, surface::geometry};
+use crate::{State, access::Access, seat::Below};
 
 /// How many streams there can be. Each has a picture of its own.
 const MOST: usize = 64;
@@ -94,6 +94,8 @@ struct Stream {
     of: Of,
     shows: Shows,
     owner: Owner,
+    /// How its picture is turned, and the size of that.
+    transform: Transform,
     size: Size<i32, Pixels>,
     picture: Option<(DeviceId, Offscreen)>,
     changes: Changes,
@@ -240,6 +242,11 @@ fn write(buffer: &WlBuffer, to: Rectangle<i32, Pixels>, pixels: &[u8]) -> bool {
     written.unwrap_or(false)
 }
 
+/// Where a part of what a display shows is on its panel. The size is that of the display as it is turned.
+fn on_panel(transform: Transform, part: Rectangle<i32, Pixels>, size: Size<i32, Pixels>) -> Rectangle<i32, Pixels> {
+    transform.invert().transform_rect_in(part, &size)
+}
+
 fn pixels(size: f64) -> i32 {
     size.round().max(1.) as i32
 }
@@ -272,11 +279,21 @@ impl State {
         match of {
             Of::Output(output) => self.outputs.info(output).map(|info| info.size.into()),
             Of::Window(window) => {
-                let part = geometry(self.xdg.surface(window)?)?;
+                let part = self.window_geometry(window)?;
                 let scale = self.outputs.info(self.window_output(window)?)?.scale;
                 Some((pixels(part.width * scale), pixels(part.height * scale)).into())
             }
         }
+    }
+
+    /// How a stream's picture is turned. Clients of `wlr-screencopy` are not told that, and take it for the panel's own
+    /// pixels.
+    fn stream_transform(&self, stream: &Stream) -> Transform {
+        match (&stream.owner, stream.of) {
+            (Owner::Manager(_), Of::Output(output)) => self.outputs.info(output).map(|info| info.transform),
+            _ => None,
+        }
+        .unwrap_or_default()
     }
 
     /// The display that a stream is drawn after.
@@ -311,7 +328,8 @@ impl State {
         captures.next -= 1;
         let changes = Changes { new: Some(Rectangle::from_size(size)), ..Changes::default() };
         let (wanted, copies) = (Vec::new(), Vec::new());
-        captures.streams.push(Stream { number, of, shows, owner, size, picture: None, changes, wanted, copies });
+        let (transform, picture) = (Transform::Normal, None);
+        captures.streams.push(Stream { number, of, shows, owner, transform, size, picture, changes, wanted, copies });
         // A pointer has a place to tell before anybody asks for its picture.
         if let Some(output) = self.captured_with(of) {
             self.redraw(output);
@@ -417,7 +435,7 @@ impl State {
     }
 
     /// Keeps the clients' buffers in a picture until the GPU has read them. The display can be done with them before.
-    fn keep_read(&mut self, device: DeviceId, picture: &Frame) {
+    pub(crate) fn keep_read(&mut self, device: DeviceId, picture: &Frame) {
         let Some(renderer) = self.backend.renderer(device) else { return };
         let buffers = picture.quads.iter().filter_map(|quad| match quad.paint {
             Paint::Picture { id, .. } => renderer.picture(id)?.buffer.clone(),
@@ -435,10 +453,12 @@ impl State {
     fn draw_stream(&mut self, stream: &mut Stream, frame: &Frame, begun: &mut Vec<Begun>) {
         let Some(mut picture) = self.stream_frame(stream, frame) else { return };
         picture.output = stream.number;
-        let size = picture.size.into();
+        let upright = Size::from(picture.size);
+        let transform = self.stream_transform(stream);
+        let size = transform.transform_size(upright);
         let whole = Rectangle::from_size(size);
-        if stream.size != size {
-            (stream.size, stream.picture) = (size, None);
+        if (stream.transform, stream.size) != (transform, size) {
+            (stream.transform, stream.size, stream.picture) = (transform, size, None);
             let into = self.captured_into(stream.of);
             stream.owner.resize(size, into);
         }
@@ -446,11 +466,12 @@ impl State {
             return;
         }
         let device = self.captured_with(stream.of).and_then(|output| self.outputs.info(output)).map(|info| info.device);
-        let Some((device, renderer)) = device.and_then(|device| Some((device, self.backend.renderer(device)?))) else {
-            return;
-        };
+        let Some(device) = device else { return };
+        self.bring_for_reading(device, &picture);
+        let Some(renderer) = self.backend.renderer(device) else { return };
         if stream.picture.as_ref().is_none_or(|(on, _)| *on != device) {
-            stream.picture = renderer.offscreen(picture.size).map(|new| (device, new)).inspect_err(complain).ok();
+            let new = renderer.offscreen_turned(picture.size, transform);
+            stream.picture = new.map(|new| (device, new)).inspect_err(complain).ok();
             stream.changes.add(whole);
         }
         let drawn = stream.picture.as_mut().and_then(|(_, target)| {
@@ -465,7 +486,7 @@ impl State {
             .damage
             .iter()
             .map(|part| Rectangle::new((part.loc.x, part.loc.y).into(), (part.size.w, part.size.h).into()));
-        new.for_each(|part| stream.changes.add(part));
+        new.for_each(|part| stream.changes.add(on_panel(transform, part, upright)));
         let changed = stream.changes.new;
         let due = |wanted: &mut Wanted| {
             !wanted.waits || changed.is_some_and(|changed| changed.overlaps(wanted.part.unwrap_or(whole)))
@@ -593,7 +614,11 @@ impl State {
         let root = self.xdg.surface(window)?;
         let size = self.captured_size(Of::Window(window))?;
         let scale = self.outputs.info(self.window_output(window)?)?.scale;
-        let corner = self.geometry_corner(root)?;
+        let corner = self.captured_corner(window)?;
+        let (size, background) = ((size.w, size.h), Color::default());
+        let alone =
+            Frame { size, scale, background, quads: Vec::new(), groups: Vec::new(), fullscreen: None, ..*frame };
+        let bar = self.bar_frame(window, alone.clone());
         let mut quads = Vec::new();
         let trees = self.surfaces.trees().map(|(tree, _)| tree);
         for tree in trees.filter(|tree| !self.is_cursor(tree) && self.xdg.base(tree) == *root) {
@@ -618,10 +643,19 @@ impl State {
                     paint: Paint::Picture { id: laid.content, source: laid.source },
                 });
             }
+            // Over what the app draws and under its menus.
+            if tree == root {
+                quads.extend(bar.iter().flat_map(|bar| bar.quads.iter().rev().cloned()));
+            }
         }
         quads.reverse();
-        let (size, background) = ((size.w, size.h), Color::default());
-        Some(Frame { size, scale, background, quads, groups: Vec::new(), fullscreen: None, ..frame.clone() })
+        Some(Frame { quads, groups: bar.map(|bar| bar.groups).unwrap_or_default(), ..alone })
+    }
+
+    /// The upper left corner of a window with its title bar, on the desktop at rest.
+    fn captured_corner(&self, window: WindowId) -> Option<Point> {
+        let own = self.geometry_corner(self.xdg.surface(window)?)?;
+        Some(Point::new(own.x, own.y - self.bar_height(window)))
     }
 
     /// Where the pointer is in what is captured, in its pixels, or none while it is somewhere else.
@@ -635,13 +669,18 @@ impl State {
             }
             Of::Window(window) => {
                 let root = self.xdg.surface(window)?;
-                let (surface, point) = self.under(at)?;
+                let corner = self.captured_corner(window)?;
+                let scale = self.outputs.info(self.window_output(window)?)?.scale;
+                let (surface, point) = match self.found_at(at)? {
+                    Below::Bar(id, _) if id == window => return Some(scaled(at.x - corner.x, at.y - corner.y, scale)),
+                    Below::Surface(surface, point) => (surface, point),
+                    _ => return None,
+                };
                 let (tree, point) = self.surfaces.in_root(&surface, point)?;
                 if self.xdg.base(&tree) != *root {
                     return None;
                 }
-                let (origin, corner) = (self.tree_origin(&tree)?, self.geometry_corner(root)?);
-                let scale = self.outputs.info(self.window_output(window)?)?.scale;
+                let origin = self.tree_origin(&tree)?;
                 Some(scaled(origin.x + point.x - corner.x, origin.y + point.y - corner.y, scale))
             }
         }
@@ -680,7 +719,7 @@ impl State {
 }
 
 /// Goes on when the GPU has come so far, without waiting for it. At once on one that cannot tell.
-fn when_reached<D>(
+pub(crate) fn when_reached<D>(
     handle: &LoopHandle<'static, D>,
     state: &mut D,
     point: &SyncPoint,

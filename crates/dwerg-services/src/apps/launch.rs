@@ -1,10 +1,10 @@
 use std::{
     collections::HashMap,
+    ffi::OsString,
     hash::{BuildHasher, RandomState},
     os::unix::process::CommandExt,
     path::{Path, PathBuf},
     process::{Command, Stdio},
-    sync::{Mutex, PoisonError},
     time::Duration,
 };
 
@@ -14,12 +14,12 @@ use rustix::{
 };
 use zbus::{
     Connection,
-    connection::Builder,
     names::WellKnownName,
     zvariant::{ObjectPath, Value},
 };
 
 use super::entry::{App, NEW_WINDOW};
+use crate::bus;
 
 /// What an app is asked for.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -54,34 +54,14 @@ pub enum Failed {
 /// An app that is on the bus is asked there, so one that runs already stays the only one. Any other is started as a
 /// service of systemd, and without systemd as a process that outlives the shell.
 pub async fn start(app: &App, what: &Start, token: Option<&str>) -> Result<(), Failed> {
-    start_on(session().await, app, what, token).await
+    start_on(bus::session().await, app, what, token).await
 }
-
-/// How long somebody on the bus may take, which is the limit that D-Bus itself has.
-const PATIENCE: Duration = Duration::from_secs(25);
 
 /// What every desktop's session is to systemd.
 const SESSION: &str = "graphical-session.target";
 
 /// How long an app may take to end at a logout.
 const TO_END: Duration = Duration::from_secs(10);
-
-/// The one connection that all apps are started with, for as long as it holds.
-async fn session() -> zbus::Result<Connection> {
-    static BUS: Mutex<Option<Connection>> = Mutex::new(None);
-    let kept = || BUS.lock().unwrap_or_else(PoisonError::into_inner);
-    let there = kept().clone();
-    if let Some(bus) = there {
-        // Only a call says that the bus has gone.
-        let answers = async { zbus::fdo::DBusProxy::new(&bus).await?.get_id().await };
-        if answers.await.is_ok() {
-            return Ok(bus);
-        }
-        *kept() = None;
-    }
-    let new = Builder::session()?.method_timeout(PATIENCE).build().await?;
-    Ok(kept().get_or_insert(new).clone())
-}
 
 /// Whether nobody has said no: the call may still have its effect, so to do the same in another way could do it twice.
 fn is_silence(error: &zbus::Error) -> bool {
@@ -215,6 +195,7 @@ impl Run<'_> {
     fn alone(&self) -> std::io::Result<()> {
         let mut command = Command::new("setsid");
         command.arg("--fork").arg(&self.program).args(&self.arguments).envs(self.environment()).stdin(Stdio::null());
+        give_x11(&mut command, std::env::var_os(X11_DISPLAY));
         if let Some(folder) = &self.folder {
             command.current_dir(folder);
         }
@@ -223,6 +204,16 @@ impl Run<'_> {
         unsafe { command.pre_exec(|| Ok(disable_transparent_huge_pages(false)?)) };
         let ended = command.status()?;
         if ended.success() { Ok(()) } else { Err(std::io::Error::other(format!("setsid: {ended}"))) }
+    }
+}
+
+/// Where the compositor leaves the display for X11 apps. The shell has none in `DISPLAY`, since Mesa connects to that when
+/// Vulkan starts.
+const X11_DISPLAY: &str = "DWERG_X11_DISPLAY";
+
+fn give_x11(command: &mut Command, display: Option<OsString>) {
+    if let Some(display) = display {
+        command.env("DISPLAY", display).env_remove(X11_DISPLAY);
     }
 }
 
@@ -248,7 +239,7 @@ mod tests {
         sync::mpsc::{Receiver, Sender, channel},
     };
 
-    use zbus::{interface, zvariant::OwnedValue};
+    use zbus::{connection::Builder, interface, zvariant::OwnedValue};
 
     use super::*;
     use crate::apps::Action;
@@ -312,6 +303,17 @@ mod tests {
             self.0.send(format!("{name} {}", all.join(" "))).unwrap();
             ObjectPath::from_static_str_unchecked("/job/1")
         }
+    }
+
+    #[test]
+    fn an_app_finds_the_x11_display_that_the_shell_has_none_of() {
+        let given = |display: Option<&str>| {
+            let mut command = Command::new("env");
+            give_x11(&mut command, display.map(Into::into));
+            command.get_envs().map(|(name, value)| (name.to_owned(), value.map(ToOwned::to_owned))).collect::<Vec<_>>()
+        };
+        assert_eq!(given(Some(":3")), [("DISPLAY".into(), Some(":3".into())), (X11_DISPLAY.into(), None)]);
+        assert_eq!(given(None), []);
     }
 
     fn app(on_bus: bool, mark: &Path) -> App {

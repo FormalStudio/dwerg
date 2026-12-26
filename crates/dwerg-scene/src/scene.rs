@@ -256,39 +256,96 @@ impl Scene {
     /// they would be as children of the output's own node.
     pub fn sample_from(&self, output: OutputId, time: Time, nodes: &[NodeId], background: Color) -> Option<Frame> {
         let root = self.outputs.get(&output)?;
+        let whole = Rect::new(0., 0., root.size.0.into(), root.size.1.into());
+        Some(self.sample_at(Frame::empty(output, time, root.size, root.scale, background), nodes, whole))
+    }
+
+    /// What an output shows, or some of the nodes on it with a colour behind them as in [`sample_from`](Self::sample_from),
+    /// for another display: as large as fits there, in the middle, with black beside it.
+    pub fn sample_onto(
+        &self,
+        output: OutputId,
+        time: Time,
+        nodes: Option<(&[NodeId], Color)>,
+        (onto, size): (OutputId, (i32, i32)),
+    ) -> Option<Frame> {
+        let root = self.outputs.get(&output)?;
+        let own = [root.node];
+        let (nodes, background) = nodes.unwrap_or((&own, root.background));
+        let [width, height] = [root.size.0, root.size.1].map(f64::from);
+        let [to_width, to_height] = [size.0, size.1].map(f64::from);
+        let fit = (to_width / width).min(to_height / height);
+        let [across, down] = [width * fit, height * fit].map(f64::round);
+        let place = Rect::new(((to_width - across) / 2.).floor(), ((to_height - down) / 2.).floor(), across, down);
+        let black = Color { r: 0., g: 0., b: 0., a: 1. };
+        let mut frame = self.sample_at(Frame::empty(onto, time, size, root.scale * fit, black), nodes, place);
+        frame.quads.push(Quad {
+            node: root.node,
+            part: CONTENT,
+            group: None,
+            rect: place,
+            zoom: 1.,
+            radius: 0.0.into(),
+            fade: (0., 0.),
+            opacity: 1.,
+            shade: 0.,
+            clips: Vec::new(),
+            region: None,
+            paint: Paint::Color(background),
+        });
+        Some(frame)
+    }
+
+    /// Fills a frame of any size with these nodes, which are where they would be as children of an output's own node.
+    pub fn sample_into(&self, frame: Frame, nodes: &[NodeId]) -> Frame {
+        let whole = Rect::new(0., 0., frame.size.0.into(), frame.size.1.into());
+        self.sample_at(frame, nodes, whole)
+    }
+
+    /// Fills a frame with these nodes, at a place in it that nothing of them leaves.
+    fn sample_at(&self, mut frame: Frame, nodes: &[NodeId], place: Rect) -> Frame {
+        let (time, scale) = (frame.time, frame.scale);
         let turned = self.progress.iter().filter_map(|(id, progress)| Some((*id, Rc::new(progress.turned(time)?))));
         let mut sampler = Sampler {
             scene: self,
             time,
-            output: root.scale,
+            output: scale,
             turned: turned.collect(),
             moving: false,
             quads: Vec::new(),
             groups: Vec::new(),
         };
+        let edge = Clip { rect: place, radius: 0.0.into(), open: false };
         let from = Inherited {
-            origin: At::default(),
-            scale: At { now: root.scale, end: root.scale },
+            origin: At { now: Point::new(place.x, place.y), end: Point::new(place.x, place.y) },
+            scale: At { now: scale, end: scale },
             stretch: (At { now: 1., end: 1. }, At { now: 1., end: 1. }),
             opacity: 1.,
             light: 1.,
             clips: Vec::new(),
-            bounds: Clip { rect: Rect::new(0., 0., root.size.0.into(), root.size.1.into()), radius: 0.0.into() },
+            bounds: edge,
             group: None,
             snap: 1.,
             again: false,
         };
         nodes.iter().for_each(|node| sampler.visit(*node, &from, None));
         let Sampler { moving, mut quads, groups, .. } = sampler;
-        quads.retain(|quad| quad.is_on(root.size));
+        quads.retain(|quad| quad.is_on(frame.size));
         quads.reverse();
-        let Root { size, scale, .. } = *root;
-        Some(Frame { output, time, size, scale, background, quads, groups, cursor: None, fullscreen: None, moving })
+        let all = Rect::new(0., 0., frame.size.0.into(), frame.size.1.into());
+        if place != all {
+            // Whatever is whole in there needs no clip, and the pointer no more than a plane.
+            quads.iter_mut().filter(|quad| !quad.is_within(place)).for_each(|quad| quad.clips.insert(0, edge));
+            quads.retain(|quad| quad.is_on(frame.size));
+        }
+        (frame.quads, frame.groups, frame.moving) = (quads, groups, moving);
+        frame
     }
 
     /// The frontmost node with `input` at a point of an output, in logical pixels, and the point of its picture that
     /// is drawn there. For a node without a picture, the point in its rectangle. `takes` is asked for each such node
-    /// with that point, and when it says no the search goes on behind it.
+    /// with that point, and when it says no the search goes on behind it. A shadow is found as far as its node's `reach`,
+    /// at a point outside the rectangle.
     pub fn hit(
         &self,
         output: OutputId,
@@ -308,11 +365,17 @@ impl Scene {
     ) -> Option<(NodeId, Point)> {
         let at = Point::new(point.x * frame.scale, point.y * frame.scale);
         frame.quads.iter().find_map(|quad| {
-            if matches!(quad.paint, Paint::Shadow(_) | Paint::Hairline(..)) {
-                return None;
-            }
-            self.node(quad.node).filter(|node| node.input)?;
-            let inside = quad.rect.contains(at) && quad.clips.iter().all(|clip| clip.rect.contains(at));
+            let node = self.node(quad.node)?;
+            let inside = match quad.paint {
+                Paint::Hairline(..) => false,
+                Paint::Shadow(_) => {
+                    let (reach, rect) = (node.reach * frame.scale, quad.rect);
+                    let (wide, high) = (rect.width + 2. * reach, rect.height + 2. * reach);
+                    !rect.contains(at) && Rect::new(rect.x - reach, rect.y - reach, wide, high).contains(at)
+                }
+                _ => node.input && quad.rect.contains(at),
+            };
+            let inside = inside && quad.clips.iter().all(|clip| clip.open || clip.rect.contains(at));
             let source = match quad.paint {
                 Paint::Picture { source, .. } => source,
                 _ => Rect::new(0., 0., quad.rect.width / frame.scale, quad.rect.height / frame.scale),
@@ -554,7 +617,7 @@ impl Sampler<'_> {
                         // No larger than it has to be, since all of it is blurred.
                         if let Some(around) = region.iter().copied().reduce(hull) {
                             let mut quad = quad(MATERIAL, paint);
-                            quad.clips.push(Clip { rect, radius });
+                            quad.clips.push(Clip { rect, radius, open: false });
                             (quad.rect, quad.radius, quad.region) = (around, 0.0.into(), Some(region));
                             self.quads.push(quad);
                         }
@@ -578,9 +641,9 @@ impl Sampler<'_> {
             };
             self.quads.extend(paint.map(|paint| quad(CONTENT, paint)));
         }
-        let (mut clips, bounds) = (before.clone(), Clip { rect, radius });
+        let (mut clips, bounds) = (before.clone(), Clip { rect, radius, open: false });
         if node.clip {
-            clips.push(bounds);
+            clips.push(Clip { open: node.open, ..bounds });
         }
         let mut inherited =
             Inherited { origin, scale, stretch, opacity, light, clips, bounds, group, snap, again: parent.again };
@@ -674,6 +737,31 @@ mod tests {
         assert_eq!(rect(&scene), Rect::new(40., 0., 60., 20.));
     }
 
+    #[test]
+    fn what_goes_onto_another_display_fits_and_nothing_leaves_its_place() {
+        let (mut scene, output, root) = scene();
+        let red = || Content::Color(Color::from_argb(0xffff_0000).into());
+        // One is whole on it, one hangs over its edge, and one is below it.
+        let whole = scene.insert(root, Node::new(Rect::new(10., 10., 20., 20.), red())).unwrap();
+        let over = scene.insert(root, Node::new(Rect::new(90., 10., 20., 20.), red())).unwrap();
+        scene.insert(root, Node::new(Rect::new(0., 50., 20., 20.), red()));
+        let onto = OutputId::new(2).unwrap();
+        // 200 by 100 pixels at a scale of 2 go onto 100 by 100.
+        let frame = scene.sample_onto(output, Time::ZERO, None, (onto, (100, 100))).unwrap();
+        assert_eq!((frame.output, frame.size, frame.scale), (onto, (100, 100), 1.));
+        let place = Rect::new(0., 25., 100., 50.);
+        let quads: Vec<_> = frame.quads.iter().map(|quad| (quad.node, quad.rect, quad.clips.len())).collect();
+        let expected =
+            [(over, Rect::new(90., 35., 20., 20.), 1), (whole, Rect::new(10., 35., 20., 20.), 0), (root, place, 0)];
+        assert_eq!(quads, expected);
+        assert_eq!(frame.quads[0].clips[0].rect, place);
+        // One of the same size is the same picture.
+        let own = scene.sample(output, Time::ZERO).unwrap();
+        let mut same = scene.sample_onto(output, Time::ZERO, None, (output, own.size)).unwrap();
+        same.quads.pop();
+        assert_eq!((same.quads, same.scale), (own.quads, own.scale));
+    }
+
     /// Something whose place goes by 30 with each step of a switch on the desktop and by 10 in the overview. The first
     /// progress is that of the overview.
     fn nested() -> (Scene, OutputId, NodeId, [ProgressId; 2]) {
@@ -734,7 +822,7 @@ mod tests {
             let frame = scene.sample(output, Time::ZERO).unwrap();
             frame.quads.iter().find(|quad| quad.node == node).map(|quad| quad.clips.clone())
         };
-        let ends = Clip { rect: Rect::new(20., 20., 40., 40.), radius: 0.0.into() };
+        let ends = Clip { rect: Rect::new(20., 20., 40., 40.), radius: 0.0.into(), open: false };
         assert_eq!((clips(&scene, inside), clips(&scene, beside)), (Some(vec![ends]), Some(vec![])));
         assert_eq!(clips(&scene, child), None, "all of it is outside");
     }
@@ -879,6 +967,20 @@ mod tests {
         let hit = |x, y| scene.hit(output, Time::ZERO, Point::new(x, y), |_, _| true);
         assert_eq!(hit(50., 20.), Some((id, Point::new(110., 55.))));
         assert_eq!(hit(5., 5.), None);
+    }
+
+    #[test]
+    fn a_shadow_is_found_as_far_around_its_node_as_that_reaches() {
+        let (mut scene, output, root) = scene();
+        let shadow = Shadow { offset: 0., blur: 30., spread: 0., color: Color::default() };
+        let node = Node { shadows: vec![shadow.into()], ..Node::new(Rect::new(40., 40., 20., 20.), Content::None) };
+        let id = scene.insert(root, node).unwrap();
+        let hit = |scene: &Scene, x| scene.hit(output, Time::ZERO, Point::new(x, 50.), |_, _| true);
+        assert_eq!(hit(&scene, 39.), None);
+        scene.node_mut(id).unwrap().reach = 10.;
+        assert_eq!(hit(&scene, 31.), Some((id, Point::new(-9., 10.))));
+        assert_eq!(hit(&scene, 69.), Some((id, Point::new(29., 10.))));
+        assert_eq!([29., 50., 71.].map(|x| hit(&scene, x)), [None; 3]);
     }
 
     #[test]

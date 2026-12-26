@@ -17,7 +17,7 @@ use common::{
 use dwerg_layout::{
     Arrangement, Ask, Axis, Change, Command, Count, Desktop, Displays, Dwindle, Edges, Follow, Free, Given, Insets,
     Layout, Level, NewWindow, Node, Output, OutputId, Over, Picker, Pin, Place, Point, Rect, Rules, Scroll, Scrolling,
-    Side, Size, Spot, Tile, Tiling, View, Window, WindowId, WindowState, Workspace, WorkspaceId,
+    Side, Size, Spot, Standing, Tile, Tiling, View, Window, WindowId, WindowState, Workspace, WorkspaceId,
 };
 
 const LAYOUTS: [&dyn Layout; 9] = [&Free, &Free, &Halves, &Row, &Dwindle, &Dwindle, &Scrolling, &Scrolling, &Wild];
@@ -108,6 +108,7 @@ impl Things for Random {
             layout: layout(),
             displays: vec![(o(1), layout()), (o(3), layout())],
             workspaces: vec![(2, layout())],
+            together: !self.one_in(4),
             gap: f64::from(self.below(3)) * 7.,
             outer_gap: f64::from(self.below(3)) * 5.,
             follow: if self.one_in(3) { Follow::Centre } else { Follow::Least },
@@ -161,7 +162,7 @@ impl Known {
             Command::RemoveWindow(id) => drop(self.windows.remove(id)),
             Command::Pull { .. } => self.pulls = true,
             Command::EndPull => self.pulls = false,
-            Command::Press { .. } => self.presses = true,
+            Command::Press(_) | Command::Drift { .. } => self.presses = true,
             Command::EndPress => self.presses = false,
             Command::Arrange { workspace, .. } | Command::TakeOver { workspace, .. } => {
                 self.left_out.insert(*workspace);
@@ -179,7 +180,7 @@ fn command(random: &mut Random, desktop: &Desktop, asked: &BTreeMap<WorkspaceId,
     let gone = WorkspaceId::new(1).unwrap();
     let workspace = all.get(random.below(all.len() as u32 + 1) as usize).copied().unwrap_or(gone);
     let parent = (!random.one_in(3)).then(|| w(1 + random.below(14)));
-    match random.below(54) {
+    match random.below(56) {
         0 => Command::SetRules(Rules {
             count: if random.one_in(2) { Count::Dynamic } else { Count::Fixed(random.below(8)) },
             displays: [Displays::Primary, Displays::Together, Displays::Separate][random.below(3) as usize],
@@ -204,7 +205,11 @@ fn command(random: &mut Random, desktop: &Desktop, asked: &BTreeMap<WorkspaceId,
                 state: if random.one_in(2) { random.state() } else { WindowState::default() },
                 focus: !random.one_in(4),
                 modal: random.one_in(3),
-                listed: !random.one_in(5),
+                standing: match random.below(8) {
+                    0 => Standing::Drawn,
+                    1 => Standing::Unlisted,
+                    _ => Standing::Listed,
+                },
                 floats: random.one_in(5).then(|| random.one_in(2)),
                 sized: random.one_in(4),
                 ..window(id.raw())
@@ -232,8 +237,9 @@ fn command(random: &mut Random, desktop: &Desktop, asked: &BTreeMap<WorkspaceId,
             Command::Pull { window: id, sides, to: Point::new(to.x, to.y) }
         }
         46 => Command::EndPull,
-        47 => Command::Press { window: id, raise: random.one_in(2) },
+        47 => Command::Press(id),
         48 => Command::EndPress,
+        54 | 55 => Command::Drift { workspace, to: random.rect().x },
         36 | 37 => Command::Scroll { workspace, to: random.rect().x },
         38..=40 => Command::Hold(random.one_in(3).then_some(id)),
         22 => {
@@ -281,11 +287,11 @@ fn hold_windows(desktop: &Desktop, known: &BTreeSet<WindowId>, held: Option<Wind
     let ids: BTreeSet<_> = desktop.all_windows().map(|w| w.id).collect();
     assert_eq!(&ids, known, "a window is lost or came back");
     let listed: BTreeSet<_> = desktop.windows().map(|w| w.id).collect();
-    let expected: BTreeSet<_> = desktop.all_windows().filter(|w| w.listed).map(|w| w.id).collect();
+    let expected: BTreeSet<_> = desktop.all_windows().filter(|w| w.standing.is_listed()).map(|w| w.id).collect();
     assert_eq!((listed.len(), &listed), (desktop.windows().count(), &expected));
     if let Some(focus) = desktop.focus() {
-        assert!(desktop.window(focus).unwrap().listed && is_shown(desktop, focus));
-        assert_eq!(desktop.windows().last().map(|w| w.id), Some(focus));
+        assert!(desktop.window(focus).unwrap().standing.takes_focus() && is_shown(desktop, focus));
+        assert_eq!(desktop.used().last().map(|w| w.id), Some(focus));
     }
     for window in desktop.all_windows() {
         assert!(window.parent.is_none_or(|parent| known.contains(&parent)));
@@ -532,7 +538,7 @@ fn hold_tiles(desktop: &Desktop, known: &Known, workspace: &Workspace) {
                     .find_map(|window| strip.column(window.id))
                     .filter(|_| window.workspace == workspace.id && is_shown(desktop, window.id))
             };
-            if let Some(column) = desktop.windows().filter_map(column).last().filter(|_| !stays) {
+            if let Some(column) = desktop.used().filter_map(column).last().filter(|_| !stays) {
                 let (from, to) = (column.x - strip.view, column.x - strip.view + column.width - area.width);
                 let covers = column.windows.iter().any(|id| covers(desktop.window(*id).unwrap()));
                 assert!(
@@ -584,7 +590,7 @@ fn hold_layers(desktop: &Desktop, workspace: &Workspace) {
     assert!(workspace.windows.iter().filter(|id| !lower(id)).all(|id| over.contains(id)));
     let there =
         |window: &&Window| window.workspace == workspace.id && is_shown(desktop, window.id) && lower(&&window.id);
-    let used = desktop.windows().filter(there).last();
+    let used = desktop.used().filter(there).last();
     let game = used.and_then(|window| {
         lineage(desktop, window.id).find(|window| window.state.fullscreen && window.workspace == workspace.id)
     });
@@ -641,7 +647,7 @@ fn hold(desktop: &Desktop, known: &Known) {
             }
             seen.extend(&workspace.windows);
         }
-        let empty = |i: usize| !row[i].windows.iter().any(|id| desktop.window(*id).unwrap().listed);
+        let empty = |i: usize| !row[i].windows.iter().any(|id| desktop.window(*id).unwrap().standing.is_listed());
         let primary = desktop.primary_output() == Some(*output);
         match (rules.displays, rules.count) {
             (Displays::Primary, _) if !primary => assert_eq!(row.len(), 1),
@@ -654,7 +660,8 @@ fn hold(desktop: &Desktop, known: &Known) {
                 let used = |i: usize| {
                     outputs.iter().filter_map(|output| desktop.workspaces(*output).nth(i)).any(|workspace| {
                         workspace.windows.iter().any(|id| {
-                            desktop.window(*id).unwrap().listed && !lineage(desktop, *id).any(|w| w.state.sticky)
+                            desktop.window(*id).unwrap().standing.is_listed()
+                                && !lineage(desktop, *id).any(|w| w.state.sticky)
                         })
                     })
                 };
@@ -686,13 +693,13 @@ fn hold(desktop: &Desktop, known: &Known) {
         for number in 1..=count {
             let workspace = desktop.numbered(number as usize).unwrap();
             let on = outputs.iter().find(|output| desktop.workspaces(**output).any(|w| w.id == workspace)).copied();
-            let pin = rules.pins.iter().find(|pin| pin.workspace == number).map(|pin| pin.output);
-            assert_eq!(on, pin.filter(|output| outputs.contains(output)).or(desktop.primary_output()));
+            let mut own = rules.pins.iter().filter(|pin| pin.workspace == number).map(|pin| pin.output);
+            assert_eq!(on, own.find(|output| outputs.contains(output)).or(desktop.primary_output()));
         }
         assert_eq!(desktop.numbered(count as usize + 1), None);
     }
     if let Some(focus) = desktop.focus().and_then(|focus| desktop.window(focus)) {
-        let asks = |other: &Window| other.modal && other.listed && other.parent == Some(focus.id);
+        let asks = |other: &Window| other.modal && other.standing.takes_focus() && other.parent == Some(focus.id);
         assert!(!desktop.all_windows().any(|other| asks(other) && desktop.is_visible(other.id)), "{focus:?}");
         let active = |output: &OutputId| desktop.active_workspace(*output) == Some(focus.workspace);
         assert!(desktop.stays(focus.id) || outputs.iter().any(active));
@@ -833,6 +840,7 @@ fn told(before: &Desktop, after: &Desktop, changes: &[Change]) {
         assert_eq!(changes.contains(&Change::Place(id)), place && was != is, "{id:?}");
         assert_eq!(changes.contains(&Change::WindowRemoved(id)), is.is_none());
     }
+    let (mut known, mut restacked, mut across) = (BTreeSet::new(), BTreeSet::new(), Vec::new());
     for raw in 1..=4 {
         let on = o(raw);
         let (was, is) = (before.output(on), after.output(on));
@@ -844,21 +852,43 @@ fn told(before: &Desktop, after: &Desktop, changes: &[Change]) {
         for (i, workspace) in after.workspaces(on).enumerate() {
             let same = old.get(i).is_some_and(|w| w.id == workspace.id)
                 && before.layout(workspace.id) == after.layout(workspace.id)
+                && before.called(workspace.id) == after.called(workspace.id)
                 && (before.active_workspace(on) == Some(workspace.id))
                     == (after.active_workspace(on) == Some(workspace.id));
             assert_eq!(changes.contains(&Change::Workspace(workspace.id)), !same);
             let was = (1..=4).flat_map(|raw| before.workspaces(o(raw))).find(|w| w.id == workspace.id);
             if let Some(was) = was {
+                known.insert(workspace.id);
                 // `hold` has compared the last one with what is on top.
                 let place = |desktop: &Desktop, id: &WindowId| {
                     (*id, level(desktop, *id), is_shown(desktop, *id), desktop.is_over_panel(*id))
                 };
                 let was: Vec<_> = was.windows.iter().map(|id| place(before, id)).collect();
                 let is: Vec<_> = workspace.windows.iter().map(|id| place(after, id)).collect();
-                assert_eq!(changes.contains(&Change::Stacking(workspace.id)), was != is);
+                if was != is {
+                    restacked.insert(workspace.id);
+                }
+                // A window of another output can lie over these.
+                let with = |desktop: &Desktop, id: WindowId| {
+                    let mut order = desktop.stacked_with(workspace.id, id);
+                    order.retain(|id| before.window(*id).is_some() && after.window(*id).is_some());
+                    order
+                };
+                let shared = after.all_windows().filter(|window| before.window(window.id).is_some());
+                let orders = shared.map(|window| (window.id, with(before, window.id), with(after, window.id)));
+                across.extend(orders.filter(|(_, was, is)| was != is));
             }
         }
     }
+    let stacking: Vec<_> =
+        changes.iter().filter_map(|change| if let Change::Stacking(id) = change { Some(*id) } else { None }).collect();
+    // Whoever draws them has all of them in order again after anything but a window that only moves.
+    let is_more = |change: &Change| !matches!(change, Change::Place(_));
+    let is_told = across.is_empty() || changes.iter().any(is_more);
+    assert!(is_told, "a window of another output is over others or under them now: {across:?} {changes:?}");
+    let told: BTreeSet<_> = stacking.iter().copied().filter(|id| known.contains(id)).collect();
+    // One alone may stand for that.
+    assert!(told == restacked || restacked.is_empty() && stacking.len() == 1, "{told:?} {restacked:?}");
     let focus = (before.focus() != after.focus()).then_some(Change::Focus(after.focus()));
     assert_eq!(changes.iter().find(|change| matches!(change, Change::Focus(_))), focus.as_ref());
 }

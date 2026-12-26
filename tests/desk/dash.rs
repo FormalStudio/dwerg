@@ -32,12 +32,9 @@ impl Stage {
         crop(&whole, whole.height - height, height)
     }
 
-    /// Lets go of the left button just after a refresh. A picture shows the last one before its moment, so that the
-    /// moments of a film count from there.
+    /// Lets go of the left button just after a refresh.
     fn release(&self) {
-        let report = self.desk.report();
-        let next = report.now.next_multiple_of(report.outputs[0].period);
-        self.desk.advance(Duration::from_nanos(next + 10_000 - report.now));
+        self.after_a_refresh();
         self.desk.control(&Command::Button { code: LEFT, pressed: false });
     }
 
@@ -709,6 +706,7 @@ fn an_app_is_carried_to_another_output_and_back() {
     let settings = pinned(3, "");
     let outputs = &["960x640", "960x640"];
     let stage = Scene { outputs, settings: &settings, apps: &APPS, ..Scene::default() }.open();
+    stage.desk.control(&Command::Settings { toml: "bar.displays = \"all\"".into() });
     stage.overview(1);
     stage.point(20., 500.);
     let both = || [1, 2].map(|output| stage.foot(output, 100));

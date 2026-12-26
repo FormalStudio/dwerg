@@ -5,13 +5,18 @@
 
 use std::collections::BTreeMap;
 
-use dwerg_protocol::client::dwerg_desktop_v1::{Answer, DwergDesktopV1, OutputFlags, OverviewState, Question as About};
+use dwerg_protocol::client::dwerg_desktop_v1::{
+    Answer, Arrangement, DwergDesktopV1, OutputFlags, OverviewState, Question as About,
+};
 pub use dwerg_protocol::client::dwerg_desktop_v1::{SwitcherMode, WindowAction, WindowState};
 use dwerg_ui::gpui::{App, Context, DisplayId, Entity, EventEmitter, SharedString};
 use uuid::Uuid;
 use wayland_client::WEnum;
 
-use crate::surface::{self, DesktopEvent};
+use crate::{
+    look::Look,
+    surface::{self, DesktopEvent},
+};
 
 /// A display.
 #[derive(Clone, Debug, PartialEq)]
@@ -22,6 +27,8 @@ pub struct Output {
     pub size: (i32, i32),
     /// Whether it is the main one.
     pub primary: bool,
+    /// Whether it is one with the machine, as a laptop's.
+    pub built_in: bool,
 }
 
 impl Output {
@@ -38,6 +45,8 @@ pub struct Workspace {
     pub output: u32,
     /// Its place among those of the output, from 0.
     pub index: u32,
+    /// What a rule of the settings calls it. None for one that no rule can name.
+    pub number: Option<u32>,
     /// Whether the output shows it.
     pub active: bool,
 }
@@ -59,6 +68,8 @@ pub struct Window {
     pub urgent: bool,
     /// Whether it is as large as its output has room for.
     pub maximized: bool,
+    /// Whether it covers its display.
+    pub fullscreen: bool,
     /// Whether it stays over other windows.
     pub above: bool,
     /// Whether it is on every workspace of its output.
@@ -67,6 +78,8 @@ pub struct Window {
     pub hanging: bool,
     /// Whether it is a dialog that is one with its parent.
     pub attached: bool,
+    /// Whether it is taken for a game.
+    pub game: bool,
 }
 
 /// A keyboard layout.
@@ -113,6 +126,17 @@ pub struct Question {
     pub way_back: String,
 }
 
+/// What the key that chooses how the displays are used is at.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Displays {
+    /// The way that is selected.
+    pub selected: Arrangement,
+    /// Whether the main one is the laptop's own.
+    pub builtin: bool,
+    /// How many there are beside the main one.
+    pub others: u32,
+}
+
 /// All of it, by the compositor's numbers.
 #[derive(Default)]
 pub struct Desktop {
@@ -137,12 +161,18 @@ pub struct Desktop {
     layout: usize,
     /// What the key that chooses a layout for windows has selected last: the workspace and the layout's name.
     pub selected: Option<(u32, String)>,
+    /// What the key that chooses how the displays are used has selected last.
+    pub displays: Option<Displays>,
     /// Where the overview is or is going.
     pub overview: Overview,
     /// Whether it is on its way there.
     pub moving: bool,
     /// The question that waits for an answer.
     pub question: Option<Question>,
+    /// Whether the session is locked, and nobody sees what the shell shows.
+    pub locked: bool,
+    /// Whether the user is asked for a password, and nothing else may ask then.
+    proves: bool,
     /// Whether all of it has come once.
     whole: bool,
     commands: Option<DwergDesktopV1>,
@@ -244,6 +274,8 @@ impl Desktop {
                 }
             });
         })?;
+        // The compositor has the arrow keys while something is chosen with held keys.
+        commands.set_direction(Look::of(cx).desktop.is_rtl().into());
         model.update(cx, |desktop, _| desktop.commands = Some(commands));
         Ok(())
     }
@@ -258,12 +290,14 @@ impl Desktop {
         let moves = matches!(event, DesktopEvent::Overview { .. });
         match event {
             DesktopEvent::Output { output, name, width, height, flags, .. } => {
-                let primary = OutputFlags::from_bits_truncate(flags.into()).contains(OutputFlags::Primary);
-                self.outputs.insert(output, Output { name, size: (width, height), primary });
+                let flags = OutputFlags::from_bits_truncate(flags.into());
+                let [primary, built_in] = [OutputFlags::Primary, OutputFlags::Builtin].map(|one| flags.contains(one));
+                self.outputs.insert(output, Output { name, size: (width, height), primary, built_in });
             }
             DesktopEvent::OutputRemoved { output } => drop(self.outputs.remove(&output)),
-            DesktopEvent::Workspace { workspace, output, index, active } => {
-                self.workspaces.insert(workspace, Workspace { output, index, active: active != 0 });
+            DesktopEvent::Workspace { workspace, output, index, number, active } => {
+                let number = Some(number).filter(|number| *number != 0);
+                self.workspaces.insert(workspace, Workspace { output, index, number, active: active != 0 });
             }
             DesktopEvent::WorkspaceRemoved { workspace } => {
                 self.workspaces.remove(&workspace);
@@ -283,10 +317,12 @@ impl Desktop {
                     minimized: is(WindowState::Minimized),
                     urgent: is(WindowState::Urgent),
                     maximized: is(WindowState::Maximized),
+                    fullscreen: is(WindowState::Fullscreen),
                     above: is(WindowState::Above),
                     sticky: is(WindowState::Sticky),
                     hanging: is(WindowState::Hanging),
                     attached: is(WindowState::Attached),
+                    game: is(WindowState::Game),
                 };
                 if self.windows.insert(window, known).is_none() {
                     // The model comes in the order of the focus. Later, one that opens without it was never used.
@@ -322,6 +358,10 @@ impl Desktop {
                 self.selected = Some((workspace, layout));
                 return true;
             }
+            DesktopEvent::DisplaysSelected { arrangement: WEnum::Value(selected), builtin, others } => {
+                self.displays = Some(Displays { selected, builtin: builtin != 0, others });
+                return true;
+            }
             DesktopEvent::Overview { state } | DesktopEvent::OverviewSettled { state } => {
                 let going = match state {
                     WEnum::Value(OverviewState::Windows) => Overview::Windows,
@@ -339,6 +379,9 @@ impl Desktop {
             }
             DesktopEvent::QuestionGone { serial } => {
                 return self.question.take_if(|open| open.serial == serial).is_some();
+            }
+            DesktopEvent::Locked { on } => {
+                return std::mem::replace(&mut self.locked, on == 1) != self.locked;
             }
             DesktopEvent::Done => {
                 self.whole = true;
@@ -371,9 +414,24 @@ impl Desktop {
 
     /// GPUI's display of the primary output.
     pub fn primary(&self, cx: &App) -> Option<DisplayId> {
-        let uuid = self.outputs.values().find(|output| output.primary)?.uuid();
-        let is_primary = |display: &DisplayId| cx.find_display(*display).and_then(|d| d.uuid().ok()) == Some(uuid);
-        cx.displays().iter().map(|display| display.id()).find(is_primary)
+        self.display(self.outputs.values().find(|output| output.primary)?, cx)
+    }
+
+    fn display(&self, output: &Output, cx: &App) -> Option<DisplayId> {
+        let uuid = output.uuid();
+        cx.displays().iter().find(|display| display.uuid().ok() == Some(uuid)).map(|display| display.id())
+    }
+
+    /// The display that is one with the machine.
+    pub fn built_in(&self, cx: &App) -> Option<DisplayId> {
+        self.display(self.outputs.values().find(|output| output.built_in)?, cx)
+    }
+
+    /// The display of the focused window, or else the primary one.
+    pub fn in_use(&self, cx: &App) -> Option<DisplayId> {
+        let window = self.focus.and_then(|focus| self.windows.get(&focus));
+        let output = window.and_then(|window| self.outputs.get(&self.workspaces.get(&window.workspace)?.output));
+        output.and_then(|output| self.display(output, cx)).or_else(|| self.primary(cx))
     }
 
     /// How many workspaces an output has, and which one it shows.
@@ -382,9 +440,23 @@ impl Desktop {
         (of().count(), of().find(|workspace| workspace.active).map_or(0, |workspace| workspace.index as usize))
     }
 
+    /// Whether a window covers the whole display.
+    pub fn is_covered(&self, display: DisplayId, cx: &App) -> bool {
+        let Some((output, _)) = self.output(display, cx) else { return false };
+        self.windows
+            .values()
+            .filter(|window| window.fullscreen && !window.minimized)
+            .any(|window| self.workspaces.get(&window.workspace).is_some_and(|on| on.output == output && on.active))
+    }
+
     /// The windows from the one used last to the one used longest ago.
     pub fn recent(&self) -> impl Iterator<Item = (u32, &Window)> {
         self.recent.iter().rev().filter_map(|id| Some((*id, self.windows.get(id)?)))
+    }
+
+    /// The game that is played: it covers a display and has the keyboard.
+    pub fn game(&self) -> Option<u32> {
+        self.focus.filter(|focus| self.windows.get(focus).is_some_and(|window| window.game && window.fullscreen))
     }
 
     /// The keyboard layout in use.
@@ -401,6 +473,11 @@ impl Desktop {
     /// Has the windows of a workspace laid out in another way, or as those of its display.
     pub fn lay_out(&self, workspace: u32, layout: Option<&str>) {
         self.command(|desktop| desktop.set_workspace_layout(workspace, layout.map(ToOwned::to_owned)));
+    }
+
+    /// Has the displays used in this way.
+    pub fn arrange(&self, way: Arrangement) {
+        self.command(|desktop| desktop.set_displays(way));
     }
 
     /// Goes to a window.
@@ -443,6 +520,17 @@ impl Desktop {
     /// Does one thing of the window menu.
     pub fn act_on(&self, window: u32, action: WindowAction) {
         self.command(|desktop| desktop.act_on_window(window, action));
+    }
+
+    /// The question to show now.
+    pub fn asks(&self) -> Option<&Question> {
+        self.question.as_ref().filter(|_| !self.proves)
+    }
+
+    /// Whether the user is asked for a password from now on.
+    pub fn set_proves(&mut self, proves: bool, cx: &mut Context<Self>) {
+        self.proves = proves;
+        cx.notify();
     }
 
     /// Answers the question of this serial, if it is still open.
@@ -535,11 +623,18 @@ pub(crate) mod tests {
     #[test]
     fn a_change_is_seen_when_it_is_whole() {
         let mut desktop = Desktop::default();
-        let workspace = |workspace, index, active| DesktopEvent::Workspace { workspace, output: 7, index, active };
+        let on = |output, workspace, index, active| {
+            let number = index + 1;
+            DesktopEvent::Workspace { workspace, output, index, number, active }
+        };
+        let workspace = |workspace, index, active| on(7, workspace, index, active);
         assert!(!desktop.apply(workspace(1, 0, 0)));
         assert!(!desktop.apply(workspace(2, 1, 1)));
-        assert!(!desktop.apply(DesktopEvent::Workspace { workspace: 3, output: 8, index: 0, active: 1 }));
+        assert!(!desktop.apply(on(8, 3, 0, 1)));
         assert!(desktop.apply(DesktopEvent::Done));
         assert_eq!((desktop.view(7), desktop.view(8), desktop.view(9)), ((2, 1), (1, 0), (0, 0)));
+        desktop.apply(DesktopEvent::Workspace { workspace: 4, output: 9, index: 0, number: 0, active: 1 });
+        desktop.apply(DesktopEvent::Done);
+        assert_eq!([2, 4].map(|id| desktop.workspaces[&id].number), [Some(2), None]);
     }
 }

@@ -1,14 +1,18 @@
-//! The real shell and what will be kept ready beside its bar and dash: five surfaces of the output in use and an OSD on
-//! each. Eleven seconds after one has closed, which is past the ten that GPUI leaves a hidden window its buffers, its
-//! colour changes from blue to green.
+//! The real shell and what will be kept ready beside its bar, dash, OSD, emoji picker and calendar: three surfaces of the
+//! output in use. Eleven seconds after one has closed, which is past the ten that GPUI leaves a hidden window its buffers,
+//! its colour changes from blue to green.
 
-use std::time::Duration;
+use std::{path::PathBuf, time::Duration};
 
 use dwerg_settings::Settings;
 use dwerg_shell::{
     Shell,
+    light::Light,
     model::Desktop,
-    panel::{Clock, Shown, Status},
+    notifications::{Notifications, Times},
+    now_playing::NowPlaying,
+    panel::{Clock, Shown, Status, Tray},
+    sound::Sound,
     surface::{Role, State, Surface, SurfaceEvent, SurfaceOptions, open_surface},
 };
 use dwerg_ui::gpui::{
@@ -17,12 +21,8 @@ use dwerg_ui::gpui::{
 use nd_gpui::gpui_platform;
 
 /// As large as those of GNOME.
-const KEPT: [(Role, &str, f32, f32); 4] = [
-    (Role::Popup, "quick-settings", 380., 480.),
-    (Role::Popup, "calendar", 720., 560.),
-    (Role::Popup, "emoji", 360., 420.),
-    (Role::Popup, "now-playing", 640., 420.),
-];
+const KEPT: [(Role, &str, f32, f32); 2] =
+    [(Role::Popup, "quick-settings", 380., 480.), (Role::Popup, "now-playing", 640., 420.)];
 
 struct Kept {
     color: u32,
@@ -65,21 +65,18 @@ fn keep(cx: &mut App, options: SurfaceOptions) -> anyhow::Result<Surface> {
 }
 
 fn open(cx: &mut App) -> anyhow::Result<()> {
+    let desktop = cx.new(|_| Desktop::default());
     let shown = Shown {
-        desktop: cx.new(|_| Desktop::default()),
+        notices: cx.new(|cx| Notifications::new(desktop.clone(), Times::default(), cx)),
+        desktop,
         clock: Clock::start(&Settings::default().clock, cx),
         status: cx.new(|_| Status::default()),
+        sound: cx.new(|_| Sound::new(|_, _| {})),
+        light: cx.new(|_| Light::new(PathBuf::new(), |_, _| Box::pin(async { Ok(()) }))),
+        playing: cx.new(|_| NowPlaying::default()),
+        tray: cx.new(|cx| Tray::new(false, cx)),
     };
     Shell::start(Settings::default(), None, shown, cx);
-    for display in cx.displays() {
-        let osd = SurfaceOptions {
-            role: Role::Osd,
-            name: "".into(),
-            display: Some(display.id()),
-            size: size(px(300.), px(64.)),
-        };
-        keep(cx, osd)?;
-    }
     for (role, name, width, height) in KEPT {
         keep(cx, SurfaceOptions { role, name: name.into(), display: None, size: size(px(width), px(height)) })?;
     }
@@ -90,6 +87,6 @@ fn open(cx: &mut App) -> anyhow::Result<()> {
 fn main() {
     tracing_subscriber::fmt().with_max_level(tracing::Level::INFO).with_writer(std::io::stderr).init();
     // As the shell's own `main` does.
-    dwerg_services::use_small_pages().expect("small pages");
+    dwerg_shell::memory::keep_small().expect("small pages");
     gpui_platform::application().run(|cx: &mut App| open(cx).expect("the surfaces"));
 }

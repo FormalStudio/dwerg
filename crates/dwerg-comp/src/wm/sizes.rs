@@ -133,7 +133,7 @@ impl State {
         if self.wm.sizes.waits.get(&id).is_some_and(|(asked, _)| *asked == size) {
             return;
         }
-        let Some(picture) = self.xdg.surface(id).and_then(crate::surface::geometry).map(Rect::size) else { return };
+        let Some(picture) = self.window_geometry(id).map(Rect::size) else { return };
         self.desktop.stretch(id, Some(picture));
         self.desktop.fit_picture(&mut self.scene, id, now);
         self.cut_off(id, false);
@@ -169,7 +169,8 @@ impl State {
         let before = self.desktop.stretched(id).filter(|before| *before != size);
         let Some((before, inside)) = before.zip(self.window_inside(id)) else { return };
         self.end_fade(id);
-        let Some(parted) = self.part_from_pictures(root, inside) else { return };
+        let Some(content) = self.window_content(id) else { return };
+        let Some(parted) = self.part_from_pictures(root, content) else { return };
         if let Some(node) = self.scene.node_mut(parted.left) {
             let (across, down) = (size.width / before.width, size.height / before.height);
             let at = node.rect.at_rest();

@@ -40,6 +40,17 @@ use crate::{
     xdg::Wish,
 };
 
+/// How the window manager for X11 breaks.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum X11Fault {
+    /// While the state of a window is held.
+    Panic,
+    /// In the next request of Xwayland.
+    NextRequest,
+    /// It waits for ever.
+    Hang,
+}
+
 /// What a test can ask for.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
@@ -117,6 +128,11 @@ pub enum Command {
     LockProgram(Vec<String>),
     /// Have the GPU not finish the pictures that programs ask for, or finish them.
     HoldCopies(bool),
+    /// Have the GPU read the corners of windows whose pictures are in memory as well.
+    CornersByGpu {
+        /// Whether it answers.
+        answers: bool,
+    },
     /// Use little power, or as much as there is again.
     SavePower(bool),
     /// Switch a display on or off.
@@ -224,6 +240,13 @@ pub enum Command {
         /// As in the user's file. What it leaves out is at its default.
         toml: String,
     },
+    /// Try a set of displays in place of what the settings say of them. The report says what came of it.
+    TryDisplays {
+        /// The displays, as in the user's file.
+        toml: String,
+        /// Only ask whether that can be.
+        test: bool,
+    },
     /// Connect another display.
     Connect {
         /// Like those the compositor starts with, `1920x1080@120*2`.
@@ -290,10 +313,18 @@ pub enum Command {
         /// The number of the display's node, and the layouts of `ARGB8888` it shows without drawing.
         plane: Option<(u64, Vec<u64>)>,
     },
+    /// Break the window manager for X11 in the middle of its work.
+    BreakX11(X11Fault),
     /// Read large pictures in a thread, as with a real display.
     Apart,
     /// That thread ends in the middle of the next one, as by a fault of a driver.
     BreakUploads,
+    /// Have it wait for this GPU for ever when it comes to it, or no longer.
+    HangUploads(Option<u32>),
+    /// Have a GPU read no buffer of a client from now on, by its number.
+    Unread(u32),
+    /// Close a GPU by its number, as when it is taken out of the machine. Its displays are to be lost before.
+    CloseGpu(u32),
     /// Have the next frame drawn from the clients' pictures alone, as if nothing had been drawn before it.
     DrawAfresh,
     /// Say what there is and what it has cost.
@@ -452,6 +483,10 @@ pub struct Report {
     pub pointer: (f64, f64),
     /// The outputs.
     pub outputs: Vec<Output>,
+    /// The monitors that are connected.
+    pub offers: Vec<Offer>,
+    /// What became of each set of displays that was tried.
+    pub decided: Vec<Result<(), String>>,
     /// The answers there were for displays that come: the number of the display, and whether it was a picture.
     pub first_pictures: Vec<(u32, bool)>,
     /// The shell's surfaces.
@@ -476,6 +511,8 @@ pub struct Report {
     pub caret: Option<[f64; 4]>,
     /// The layout of each workspace, by its name in the settings.
     pub layouts: Vec<(u32, String)>,
+    /// What belongs into `DISPLAY`.
+    pub x11: Option<String>,
     /// How many nodes and how many progresses the scene has.
     pub scene: (usize, usize),
     /// The frames since the last reset.
@@ -488,11 +525,15 @@ pub struct Report {
     pub updates: u32,
     /// How many rectangles were gone through since the last reset in the regions that apps want blurred.
     pub rectangles: usize,
+    /// How often the corners of a window were read since the start.
+    pub corners: u64,
     /// How many bytes of the compositor's own pictures went to GPUs since the last reset: the most in one turn of the event
     /// loop, and all.
     pub sent: [usize; 2],
     /// How many pictures of wallpapers are kept for the displays.
     pub wallpapers: usize,
+    /// How many pictures each GPU has that is open, by its number.
+    pub pictures: Vec<(u32, usize)>,
     /// What keys, gestures and the corner had the desktop do since the last reset.
     pub actions: Vec<String>,
 }
@@ -510,6 +551,21 @@ pub struct Output {
     pub pictures: usize,
     /// Whether its pipe is on.
     pub on: bool,
+}
+
+/// What a monitor offers.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Offer {
+    /// The number of its output.
+    pub number: u32,
+    /// Width, height and frames in a thousand seconds of each mode.
+    pub modes: Vec<(i32, i32, i32)>,
+    /// The place of the one it has.
+    pub mode: Option<usize>,
+    /// Whether its rate can vary, if that is known.
+    pub can_vary: Option<bool>,
+    /// Whether it is an output.
+    pub shown: bool,
 }
 
 /// One of the shell's surfaces.
@@ -581,6 +637,12 @@ impl From<&FrameRecord> for Frame {
             places: record.places.iter().map(|(id, r)| (id.raw(), [r.x, r.y, r.width, r.height])).collect(),
         }
     }
+}
+
+/// The settings in the text of a user's file.
+fn settings_of(toml: String) -> Result<Settings, Box<dyn std::error::Error>> {
+    let (settings, mistakes) = Settings::from_layers([(Origin::User, toml)], &Settings::default());
+    mistakes.into_iter().next().map_or(Ok(settings), |mistake| Err(mistake.into()))
 }
 
 impl State {
@@ -745,6 +807,7 @@ impl State {
                 self.set_lock_program(command.into_iter().map(Into::into).collect());
             }
             Command::HoldCopies(hold) => self.hold_copies(hold),
+            Command::CornersByGpu { answers } => self.framing.by_gpu = Some(answers),
             Command::SavePower(saving) => self.save_power(saving),
             Command::Power { output, on } => self.power(OutputId::new(output).ok_or("0 is no output")?, on),
             Command::PowerNew(on) => self.power_new(on),
@@ -775,12 +838,10 @@ impl State {
                 self.wish(app, Wish { place, level: level.into(), listed, focus });
             }
             Command::Ready { size, ready } => self.set_ready(size, ready),
-            Command::Settings { toml } => {
-                let (settings, mistakes) = Settings::from_layers([(Origin::User, toml)], &Settings::default());
-                if let Some(mistake) = mistakes.into_iter().next() {
-                    return Err(mistake.into());
-                }
-                self.set_settings(settings);
+            Command::Settings { toml } => self.set_settings(settings_of(toml)?),
+            Command::TryDisplays { toml, test } => {
+                let wanted = settings_of(toml)?.display.clone();
+                self.try_displays(wanted, test, |state, result| state.outputs.decided.push(result));
             }
             Command::Connect { output } => {
                 let output = output.parse()?;
@@ -857,8 +918,15 @@ impl State {
                 self.backend::<Headless>().ok_or("not a headless compositor")?.pretend(gpus, plane);
                 self.set_outputs(self.backend.outputs());
             }
+            Command::BreakX11(how) => self.break_x11(how),
             Command::Apart => self.backend::<Headless>().ok_or("not a headless compositor")?.apart = true,
             Command::BreakUploads => self.surfaces.uploads.breaks = true,
+            Command::HangUploads(gpu) => self.surfaces.uploads.hang(gpu.map(DeviceId)),
+            Command::Unread(gpu) => self.surfaces.unread = Some(DeviceId(gpu)),
+            Command::CloseGpu(gpu) => {
+                self.backend::<Headless>().ok_or("not a headless compositor")?.close(DeviceId(gpu));
+                self.gpu_closed(DeviceId(gpu));
+            }
             Command::DrawAfresh => {
                 self.backend::<Headless>().ok_or("not a headless compositor")?.forget();
                 self.redraw_all();
@@ -875,6 +943,9 @@ impl State {
 
     fn report(&mut self) -> Report {
         let first = self.backend::<Headless>().map(|headless| headless.answers.clone()).unwrap_or_default();
+        let devices = self.backend.devices().into_iter();
+        let pictures =
+            devices.filter_map(|device| Some((device.0, self.backend.renderer(device)?.count_pictures()))).collect();
         let log = self.frames.log.as_ref();
         let surface = |s: crate::shell::SurfaceInfo| Surface {
             role: s.role,
@@ -910,7 +981,16 @@ impl State {
             let windows = self.desktop.layout().all_windows().map(|window| window.id);
             windows.filter(|id| self.xdg.surface(*id).is_some_and(so)).map(|id| id.raw()).collect()
         };
+        let offer = |(offer, shown): (crate::backend::Offer, Option<_>)| Offer {
+            number: offer.id.raw(),
+            modes: offer.modes.iter().map(|mode| (mode.size.0, mode.size.1, mode.refresh)).collect(),
+            mode: offer.mode,
+            can_vary: offer.can_vary,
+            shown: shown.is_some(),
+        };
         Report {
+            offers: self.offers().into_iter().map(offer).collect(),
+            decided: self.outputs.decided.clone(),
             now: self.now().since_start().as_nanos() as u64,
             shell: self.shell_process.pid(),
             lock: self.lock_pid(),
@@ -932,11 +1012,14 @@ impl State {
             caret: self.text_field().and_then(|field| field.caret).map(|c| [c.x, c.y, c.width, c.height]),
             timings: self.timings().map(|(output, timings)| (output.raw(), timings)).collect(),
             layouts: self.layouts_of_workspaces(),
+            x11: self.x11.name(),
             scene: self.scene.size(),
+            pictures,
             frames: log.iter().flat_map(|log| &log.frames).map(Frame::from).collect(),
             commits: log.iter().flat_map(|log| &log.commits).map(|c| (c.0, c.1.clone(), c.2.raw())).collect(),
             updates: log.map_or(0, |log| log.updates),
             rectangles: log.map_or(0, |log| log.rectangles.get()),
+            corners: self.framing.reads,
             sent: log.map_or([0; 2], |log| [log.sent[1], log.sent[2]]),
             wallpapers: self.wallpapers(),
             actions: self.input.done.clone(),

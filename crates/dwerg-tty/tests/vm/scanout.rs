@@ -30,7 +30,10 @@ struct Play {
 
 impl Play {
     fn start(planes: &[Plane], buffers: Buffers) -> Self {
-        let card = Card::new(1, planes);
+        Self::on(Card::new(1, planes), buffers)
+    }
+
+    fn on(card: Card, buffers: Buffers) -> Self {
         let seat = Seat::start(&card, &format!("{}=1280x720@60", card.connectors()[0]));
         seat.lit(1);
         let game = Game::start(&seat, &card, SIZE, buffers);
@@ -199,6 +202,48 @@ fn a_buffer_that_no_plane_takes_is_drawn() {
     // `vkms` scales on no plane.
     for (buffers, row) in [(Buffers::Small, Scanout::Size), (Buffers::Memory, Scanout::Buffer)] {
         Play::start(&[Plane::Overlay], buffers).settles(row);
+    }
+}
+
+/// Each way a display can be turned, by the settings' name.
+const TURNS: [&str; 8] = ["normal", "90", "180", "270", "flipped", "flipped-90", "flipped-180", "flipped-270"];
+
+/// The checksums of a display that is turned in each way, with the row its frames have.
+fn turned(card: Card, row: impl Fn(&str) -> Scanout) -> Vec<String> {
+    let mut play = Play::on(card, Buffers::Corners);
+    let sums = TURNS.map(|how| {
+        play.game.take().unwrap().end();
+        let connector = &play.card.connectors()[0];
+        let toml = format!("[[display]]\nconnector = '{connector}'\ntransform = '{how}'");
+        play.seat.act(&Command::Settings { toml });
+        let size = if how.ends_with("90") || how.ends_with("270") { (SIZE.1, SIZE.0) } else { SIZE };
+        play.game = Some(Game::start(&play.seat, &play.card, size, Buffers::Corners));
+        play.settles(row(how));
+        play.card.checksum()
+    });
+    // The pointer as well: on a plane where that can turn it, and else in the picture.
+    assert_eq!(drawn(&play.rows(|| moves_pointer(&play))).is_empty(), row("flipped-270") == Scanout::Shown);
+    sums.into()
+}
+
+#[test]
+#[ignore = "runs in the virtual machine, by dev/vm/run"]
+fn a_plane_turns_a_game() {
+    let shown = turned(Card::new(1, &[Plane::Cursor]), |_| Scanout::Shown);
+    for one in 1..TURNS.len() {
+        assert!(!shown[..one].contains(&shown[one]), "{}: {shown:?}", TURNS[one]);
+    }
+}
+
+#[test]
+#[ignore = "runs in the virtual machine, by dev/vm/run"]
+fn a_game_that_no_plane_can_turn_is_drawn_as_a_plane_turns_it() {
+    let planes = [Plane::Cursor];
+    let shown = turned(Card::new(1, &planes), |_| Scanout::Shown);
+    // The planes have no property for it, or one that has nothing but the way they are.
+    for turns in [0, 1] {
+        let row = |how: &str| if how == "normal" { Scanout::Shown } else { Scanout::Buffer };
+        assert_eq!(turned(Card::that_turns(turns, &planes), row), shown);
     }
 }
 

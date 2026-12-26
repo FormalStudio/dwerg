@@ -1,7 +1,9 @@
 //! What the user's file says of windows, as the model takes it, and of the windows of an app.
 
-use dwerg_layout::{Command, Count, Level, NewWindow, OutputId, Size, WindowId, WindowState, WorkspaceId};
-use dwerg_settings::{Either, RuleState};
+use dwerg_layout::{
+    Command, Count, Displays, Level, NewWindow, OutputId, Pin, Size, WindowId, WindowState, WorkspaceId,
+};
+use dwerg_settings::{Either, RuleState, Workspread};
 
 use crate::{State, surface::tree_size};
 
@@ -46,9 +48,26 @@ impl State {
             Either::This(_) => Count::Dynamic,
             Either::That(count) => Count::Fixed(count),
         };
+        rules.displays = match self.settings.workspaces.displays {
+            Workspread::Primary => Displays::Primary,
+            Workspread::Together => Displays::Together,
+            Workspread::Separate => Displays::Separate,
+        };
+        rules.pins = self.pins();
         rules.uncentred = !self.settings.windows.centre_new;
         rules.detached = !self.settings.windows.attach_dialogs;
         self.apply(Command::SetRules(rules));
+    }
+
+    /// The displays that the user's file has for workspaces, also those that are gone. A name can be that of several, of
+    /// which the model takes one that is there.
+    fn pins(&self) -> Vec<Pin> {
+        let said = self.settings.workspaces.pin.iter().filter_map(|pin| Some((pin.workspace?, pin.output.as_deref()?)));
+        let of = |(workspace, name): (u32, &str)| {
+            let called = self.strips.monitors.iter().filter(move |(_, monitor)| monitor.is_called(name));
+            called.map(move |(output, _)| Pin { workspace, output: *output }).collect::<Vec<_>>()
+        };
+        said.flat_map(of).collect()
     }
 
     /// Has a new window as the rules of the user want it. Of two that say something else the last one counts. They count
@@ -158,10 +177,12 @@ impl State {
         self.outputs.ids().into_iter().find(is)
     }
 
-    /// The workspace with this number, on a display if one is named, or the last one where there are fewer.
+    /// The workspace with this number, or the last one where there are fewer. On the display that is named, if the number
+    /// does not say which one it is on.
     fn workspace_numbered(&self, number: u32, on: Option<OutputId>) -> Option<WorkspaceId> {
         let layout = self.desktop.layout();
         let numbered = (1..=number as usize).rev().find_map(|number| layout.numbered(number));
+        let on = on.filter(|_| !layout.has_each_number_once());
         let Some(on) = on.filter(|on| numbered.is_none_or(|found| self.output_with(found) != Some(*on))) else {
             return numbered;
         };

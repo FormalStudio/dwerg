@@ -3,7 +3,7 @@
 use toml::Value;
 
 use crate::{
-    layouts::WorkspaceLayout,
+    layouts::{WorkspaceLayout, WorkspacePin},
     record::{Either, Kind, Plugin, Setting, Waits, choices, table},
 };
 
@@ -121,15 +121,30 @@ table! {
     /// Sound.
     pub struct Sound {
         /// How much a press of a volume key changes, in percent.
-        pub volume_step: u32 = 6 => Sound / Advanced: "Volume Step" { waits: Some(Waits::For("2F")),
+        pub volume_step: u32 = 6 => Sound / Advanced: "Volume Step" {
             range: Some((1., 20.)), unit: "%", words: "keys louder",
             gnome: &["org.gnome.settings-daemon.plugins.media-keys volume-step"],
         },
         /// The loudest there is, in percent.
-        pub maximum: u32 = 100 => Sound / Shown: "Loudest Volume" { waits: Some(Waits::For("2F")),
+        pub maximum: u32 = 100 => Sound / Shown: "Loudest Volume" {
             range: Some((100., 150.)), unit: "%", words: "over-amplification above 100 louder",
             gnome: &["org.gnome.desktop.sound allow-volume-above-100-percent"],
             import: Some(|said| Some(if said[0]?.as_bool()? { 150 } else { 100 }.into())),
+        },
+    }
+
+    /// Notifications.
+    pub struct Notifications {
+        /// Where their banners are.
+        pub position: Position = Position::Top => Notifications / Shown: "Position" { words: "banner place corner edge" },
+        /// How many seconds a banner stays, or `until-closed`.
+        pub time: Either<UntilClosed, u32> = Either::That(4) => Notifications / Shown: "Time on Screen" {
+            range: Some((1., 60.)), unit: "s", words: "banner duration seconds stay",
+        },
+        /// Whether they go into the list without a banner.
+        pub do_not_disturb: bool = false => Notifications / Shown: "Do Not Disturb" {
+            words: "banner silent quiet focus", gnome: &["org.gnome.desktop.notifications show-banners"],
+            import: Some(|said| Some((!said[0]?.as_bool()?).into())),
         },
     }
 
@@ -148,14 +163,35 @@ table! {
         pub names: Vec<String> = Vec::new() => Workspaces / Shown: "Names" { waits: Some(Waits::For("2M")),
             words: "virtual desktops", gnome: &["org.gnome.desktop.wm.preferences workspace-names"],
         },
+        /// Which displays have them.
+        pub displays: Workspread = Workspread::Primary => Workspaces / Shown: "Displays" {
+            words: "monitors virtual desktops switch independent together separate per",
+            gnome: &["org.gnome.mutter workspaces-only-on-primary"],
+            import: Some(|said| Some(if said[0]?.as_bool()? { "primary" } else { "together" }.into())),
+        },
+        /// Which display has a workspace, by its number. It counts while each display has its own ones and their number is
+        /// a fixed one. The others are on the primary display.
+        pub pin: Vec<WorkspacePin> = Vec::new() => Workspaces / Shown: "Workspaces of a Display" {
+            words: "monitors pin assign",
+        },
         /// How windows share single workspaces, by their numbers. It counts while there is a fixed number of workspaces.
         pub layout: Vec<WorkspaceLayout> = Vec::new() => Workspaces / Shown: "Layouts" {
-            waits: Some(Waits::For("2C")), words: "tiling", plugin: Plugin::Read,
+            words: "tiling", plugin: Plugin::Read,
         },
     }
 }
 
 choices! {
+    /// Which displays have workspaces.
+    pub enum Workspread {
+        /// The primary one. Every other one has a single workspace that stays.
+        Primary = "primary": "Primary Display Only",
+        /// All, which switch as one.
+        Together = "together": "All Displays Together",
+        /// All, and each switches by itself.
+        Separate = "separate": "Each Display by Itself",
+    }
+
     /// When the night light is on without times of the user's own.
     pub enum Night {
         /// Never.
@@ -184,6 +220,28 @@ choices! {
         Lock = "lock": "Lock",
         /// Nothing.
         Nothing = "nothing": "Do Nothing",
+    }
+
+    /// Where the banners of notifications are.
+    pub enum Position {
+        /// In the upper left corner.
+        TopLeft = "top-left": "Top Left",
+        /// In the middle of the upper edge.
+        Top = "top": "Top",
+        /// In the upper right corner.
+        TopRight = "top-right": "Top Right",
+        /// In the lower left corner.
+        BottomLeft = "bottom-left": "Bottom Left",
+        /// In the middle of the lower edge.
+        Bottom = "bottom": "Bottom",
+        /// In the lower right corner.
+        BottomRight = "bottom-right": "Bottom Right",
+    }
+
+    /// A banner without an end.
+    pub enum UntilClosed {
+        /// It stays until somebody closes it.
+        UntilClosed = "until-closed": "Until Closed",
     }
 
     /// As many workspaces as are needed.

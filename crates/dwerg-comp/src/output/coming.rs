@@ -11,16 +11,16 @@ use dwerg_scene::Frame;
 use dwerg_protocol::server::dwerg_shell_v1::Role;
 
 use super::{Entry, Reserver};
-use crate::{State, TimerId, backend::OutputInfo, desktop::Layer, lock::PLAIN};
+use crate::{State, TimerId, backend::OutputInfo, desktop::Layer};
 
 /// How long a display waits for its wallpaper and its panel, from when it was named.
-const WAIT: Duration = Duration::from_millis(500);
+pub(super) const WAIT: Duration = Duration::from_millis(500);
 /// How long it waits at least when it gets another mode, for the kernel can take most of [`WAIT`] to refuse the last one.
 const AGAIN: Duration = Duration::from_millis(150);
 /// The same for the first display of a session. The shell has only just been started, and there is nothing else to look at.
 const FIRST: Duration = Duration::from_secs(5);
 /// How long a first picture waits at most for the next frame of a display that is lit.
-const BEHIND: Duration = Duration::from_millis(50);
+pub(super) const BEHIND: Duration = Duration::from_millis(50);
 /// The height of a panel that nobody has seen yet.
 const PANEL: f64 = 32.;
 
@@ -52,7 +52,11 @@ impl State {
     ///
     /// It ends with [`set_outputs`](Self::set_outputs), where the display is lit, or with
     /// [`output_stays_away`](Self::output_stays_away).
-    pub fn output_comes(&mut self, info: OutputInfo) {
+    pub fn output_comes(&mut self, mut info: OutputInfo) {
+        self.say_of(std::slice::from_mut(&mut info));
+        if self.comes_as_mirror(&info) {
+            return;
+        }
         let (now, id) = (self.now(), info.id);
         let first = self.outputs.held.is_new() && self.outputs.entries.is_empty();
         let before = self.outputs.entries.get_mut(&id).and_then(|entry| entry.coming.take());
@@ -96,6 +100,7 @@ impl State {
         if let Some(entry) = self.outputs.entries.get_mut(&id) {
             entry.coming = Some(Coming { until, timer: Some(timer), info: held, ..Coming::default() });
         }
+        self.follow_bars();
         self.want_wallpaper();
         self.look_soon(id);
         self.share_lid();
@@ -104,7 +109,9 @@ impl State {
     /// A display that was to come does not: it takes no mode, its cable was pulled, or another session has the card. For the
     /// backend. Nothing is left of what was made for it, and nothing is owed to it.
     pub fn output_stays_away(&mut self, output: OutputId) {
-        let Some(coming) = self.outputs.entries.get_mut(&output).and_then(|entry| entry.coming.take()) else { return };
+        let Some(coming) = self.outputs.entries.get_mut(&output).and_then(|entry| entry.coming.take()) else {
+            return self.mirror_stays_away(output);
+        };
         tracing::info!(?output, "it does not come");
         if let Some(timer) = coming.timer {
             self.cancel(timer);
@@ -116,6 +123,7 @@ impl State {
             self.retire(entry.output, entry.globals);
         }
         self.look_at_start();
+        self.follow_bars();
         self.share_lid();
     }
 
@@ -157,7 +165,8 @@ impl State {
         }
         let alone =
             self.outputs.entries.get(&output).and_then(|entry| entry.coming.as_ref()).is_some_and(|it| it.alone);
-        self.has_wallpaper(output) && (alone || !self.has_shell() || self.shell_has(Role::Panel, output))
+        let no_bar = alone || !self.has_shell() || !self.bar_belongs(output);
+        self.has_wallpaper(output) && (no_bar || self.shell_has(Role::Panel, output))
     }
 
     /// Gives the backend the first picture of a display. While a lit one has a frame coming, that goes first: there is no more
@@ -186,8 +195,9 @@ impl State {
     pub(crate) fn light_behind(&mut self) {
         let behind = |entry: &Entry| entry.coming.as_ref().is_some_and(|coming| coming.behind);
         let next = self.outputs.entries.iter().find(|(_, entry)| behind(entry)).map(|(id, _)| *id);
-        if let Some(output) = next {
-            self.light_now(output);
+        match next {
+            Some(output) => self.light_now(output),
+            None => self.light_mirrors(),
         }
     }
 
@@ -201,15 +211,18 @@ impl State {
         if let Some(timer) = coming.timer.take() {
             self.cancel(timer);
         }
+        if self.ends_mirror(output) {
+            return;
+        }
         self.lay_committed();
         let first = match self.other_mode(output) {
             Some((was, will)) => {
                 self.resize_output_nodes(output, will.size, will.scale);
-                let first = self.first_picture(output, false);
+                let first = self.first_picture(output, output, false);
                 self.resize_output_nodes(output, was.size, was.scale);
                 first
             }
-            None => self.first_picture(output, true),
+            None => self.first_picture(output, output, true),
         };
         self.backend.light(output, first.as_ref());
         if let Some(frame) = &first {
@@ -225,9 +238,12 @@ impl State {
     }
 
     /// Wallpaper and panel, or the lock. Never a window, also of a display that is held and has some.
-    fn first_picture(&mut self, output: OutputId, panel: bool) -> Option<Frame> {
+    /// It is for that display itself or for a mirror of it.
+    pub(super) fn first_picture(&mut self, output: OutputId, onto: OutputId, panel: bool) -> Option<Frame> {
         if let Some(nodes) = self.locked_nodes(output) {
-            return self.scene.sample_from(output, self.now(), &nodes, PLAIN);
+            let frame = self.sample(onto, self.now(), Some(&nodes));
+            frame.iter().for_each(|frame| self.bring_pictures(frame));
+            return frame;
         }
         let mut hidden = Vec::new();
         let is_shown = |layer: &Layer| *layer == Layer::Background || panel && *layer == Layer::Panel;
@@ -239,7 +255,8 @@ impl State {
                 hidden.push(id);
             }
         }
-        let frame = self.scene.sample(output, self.now());
+        let frame = self.sample(onto, self.now(), None);
+        frame.iter().for_each(|frame| self.bring_pictures(frame));
         for id in hidden {
             if let Some(node) = self.scene.node_mut(id) {
                 node.visible = true;
@@ -254,7 +271,7 @@ impl State {
             self.cancel(timer);
         }
         self.want_wallpaper();
-        if !coming.told || coming.whole || !self.has_shell() {
+        if !coming.told || coming.whole || !self.has_shell() || !self.bar_belongs(output) {
             return;
         }
         // Another display says how high it is.
@@ -274,6 +291,7 @@ impl State {
         self.screens_are_watched();
         let told = self.outputs.with_coming().into_iter().filter(|id| self.outputs.has_first(*id));
         told.collect::<Vec<_>>().into_iter().for_each(|id| self.light_soon(id));
+        self.light_mirrors_again();
         self.look_at_all_soon();
     }
 

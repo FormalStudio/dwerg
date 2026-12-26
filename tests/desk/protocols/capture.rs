@@ -41,10 +41,13 @@ use wayland_protocols_wlr::screencopy::v1::client::{
 };
 
 use super::cursor::{once, point, with_pointer};
-use crate::windows::{
-    BLUE, GREEN, RED, app,
-    client::{App, Made},
-    ms, rgba, shell, window_at,
+use crate::{
+    title_bars::barred,
+    windows::{
+        BLUE, GREEN, RED, app,
+        client::{App, Made},
+        ms, rgba, shell, window_at,
+    },
 };
 
 const GLOBALS: [&str; 4] = [
@@ -337,6 +340,41 @@ fn a_window_is_shown_by_itself_and_goes_on_where_nobody_sees_it() {
 }
 
 #[test]
+fn a_window_is_shown_with_its_title_bar_and_the_pointer_on_that() {
+    const FILL: u32 = 0xff22_2226;
+    let desk = with_pointer(&["1280x960*2"]);
+    let theme = desk.dir().join("theme");
+    desk.control(&Command::Settings { toml: format!("appearance = {{ cursor = {theme:?}, style = \"dark\" }}") });
+    let mut other = app(&desk);
+    let _barred = barred(&desk, &mut other, "app", (100., 80.), (200, 104), BLUE);
+    // Over its button.
+    window_at(&desk, &mut other, "above", (250., 60.), (100, 100), GREEN);
+    point(&desk, 120., 90.);
+    once(&desk, 1, |image| image.bounds(rgba(RED)).is_some());
+    let mut stream = Stream::window(&desk, Options::PaintCursors);
+    let image = opaque(stream.next(&desk));
+    assert_eq!((image.width, image.height), (400, 300));
+    assert_eq!(image.bounds(rgba(FILL)), Some([0., 0., 400., 92.]));
+    assert_eq!(image.bounds(rgba(BLUE)), Some([0., 92., 400., 208.]));
+    assert_eq!((image.bounds(rgba(GREEN)), image.bounds(rgba(RED))), (None, Some([38., 17., 8., 8.])));
+    // The circle of its button, beside the icon.
+    assert_ne!(image.at(336, 46), rgba(FILL));
+    point(&desk, 110., 140.);
+    assert_eq!(opaque(stream.next(&desk)).bounds(rgba(RED)), Some([18., 117., 8., 8.]));
+
+    // In the overview the bar is over the part of the app too, and as much smaller as that is.
+    desk.control(&Command::Overview { view: 1 });
+    desk.advance(ms(1000));
+    let report = desk.report();
+    let frame = report.frames.iter().rfind(|frame| !frame.places.is_empty()).unwrap();
+    let [left, top, width, _] = frame.places.iter().find(|(id, _)| *id == 1).unwrap().1;
+    let scale = width / 200.;
+    point(&desk, left + 20. * scale, top - 26. * scale);
+    let [x, y, ..] = opaque(stream.next(&desk)).bounds(rgba(RED)).unwrap();
+    assert!((x - 38.).abs() <= 2. && (y - 37.).abs() <= 2., "{x}, {y}");
+}
+
+#[test]
 fn a_window_of_another_size_is_asked_for_with_another_buffer() {
     let desk = Desk::start(&["640x480"]);
     let mut other = app(&desk);
@@ -484,6 +522,63 @@ fn a_recorder_of_the_older_kind_gets_a_piece_and_then_what_changes() {
     let frame = piece(&app);
     frame.copy(&Buffer::new(&app, (10, 10), Format::Xrgb8888).buffer);
     assert_eq!(app.error(), ("zwlr_screencopy_frame_v1".into(), 1));
+}
+
+/// The older protocol does not say how a picture is turned, and its programs turn what they get as the display says it is.
+#[test]
+fn a_recorder_of_the_older_kind_gets_a_turned_display_as_its_panel_has_it() {
+    let desk = Desk::start(&["640x480"]);
+    desk.control(&Command::Settings {
+        toml: "windows.round-corners = false\n[[display]]\nmodel = 'Headless 1'\ntransform = '90'".into(),
+    });
+    let mut other = app(&desk);
+    let window = window_at(&desk, &mut other, "app", (100., 50.), (80, 60), BLUE);
+    let mut upright = Stream::output(&desk, Options::empty());
+    let picture = opaque(upright.next(&desk));
+    assert_eq!((picture.width, picture.height), (480, 640));
+    assert!(picture == opaque(desk.capture(1)) && picture.bounds(rgba(BLUE)) == Some([100., 50., 80., 60.]));
+    assert_eq!(upright.changed(), [0, 0, 480, 640]);
+
+    let mut app = shell(&desk);
+    let manager: ZwlrScreencopyManagerV1 = app.bind();
+    let take = |app: &mut App, frame: &ZwlrScreencopyFrameV1, size: (u32, u32), damaged: &mut dyn FnMut()| {
+        app.sync();
+        let said = numbers(app.last(frame, "Buffer {").unwrap());
+        assert_eq!(said[1..3], [size.0 as i32, size.1 as i32]);
+        let buffer = Buffer::new(app, size, Format::Xrgb8888);
+        frame.copy_with_damage(&buffer.buffer);
+        app.sync();
+        damaged();
+        let is_there = (0..20).any(|_| {
+            desk.frame();
+            app.sync();
+            std::thread::sleep(Duration::from_millis(2));
+            app.last(frame, "Ready").is_some()
+        });
+        assert!(is_there);
+        opaque(buffer.image())
+    };
+    let whole_display = |app: &App| manager.capture_output(0, &app.output(0), &app.handle, ());
+    // What is 100 from the left is that far from the lower edge, and what is 50 from the upper one is that from the left.
+    let whole = whole_display(&app);
+    let panel = take(&mut app, &whole, (640, 480), &mut || {});
+    assert_eq!(panel.bounds(rgba(BLUE)), Some([50., 300., 60., 80.]));
+    let next = whole_display(&app);
+    let panel = take(&mut app, &next, (640, 480), &mut || {
+        other.paint(&window.surface, (80, 60), GREEN);
+        window.surface.commit();
+        other.sync();
+    });
+    assert_eq!(panel.bounds(rgba(GREEN)), Some([50., 300., 60., 80.]));
+    assert_eq!(numbers(app.last(&next, "Damage").unwrap()), [50, 300, 60, 80]);
+    // A piece of the window's upper left corner.
+    let piece = manager.capture_output_region(0, &app.output(0), 90, 30, 100, 40, &app.handle, ());
+    let panel = take(&mut app, &piece, (40, 100), &mut || {
+        other.paint(&window.surface, (80, 60), BLUE);
+        window.surface.commit();
+        other.sync();
+    });
+    assert_eq!(panel.bounds(rgba(BLUE)), Some([20., 10., 20., 80.]));
 }
 
 /// One that asks for more than there is, or leaves in the middle, costs nobody else anything.

@@ -13,7 +13,7 @@ use dwerg_scene::{Color, ColorValue, Content, ContentId, Corners, Node, NodeId, 
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
 
 use super::{motion::rests_at, place};
-use crate::{State, TimerId, surface::Laid};
+use crate::{State, TimerId, frames::Cut, surface::Laid};
 
 /// A piece of a surface that the compositor places.
 #[derive(Clone, Debug, PartialEq)]
@@ -81,12 +81,16 @@ pub(super) struct SetTrack {
 /// The nodes of a part.
 pub(super) struct Piece {
     /// What it was made from. The surface may have other parts already while these are still there.
-    pub part: Part,
-    pub node: NodeId,
+    part: Part,
+    node: NodeId,
     /// What it is laid into when that is not the surface: a place at a window, or behind the bar.
     holder: Option<NodeId>,
     /// The pictures of the window that a preview shows, and their nodes.
     window: Vec<(Laid, NodeId)>,
+    /// The corners that are cut off them.
+    cut: Cut,
+    /// The title bar over them.
+    bar: Vec<(Rect, Content)>,
 }
 
 impl Piece {
@@ -129,6 +133,16 @@ impl Along<'_> {
             g: self.value(|stop| stop.color.g.into()),
             b: self.value(|stop| stop.color.b.into()),
             a: self.value(|stop| stop.color.a.into()),
+        }
+    }
+
+    /// What shows this, with the stops moved by so much.
+    fn node(&self, by: Point, content: Content) -> Node {
+        Node {
+            radius: Corners::<f64>::from(0.).map(|_| self.value(|stop| stop.radius)),
+            fade: (self.value(|stop| stop.fade.0), self.value(|stop| stop.fade.1)),
+            opacity: self.value(|stop| stop.opacity),
+            ..Node::new(self.rect(|stop| moved(stop.rect, by)), content)
         }
     }
 }
@@ -243,6 +257,30 @@ impl State {
         }
     }
 
+    /// Changes parts that are only colours where they are, so that no other is drawn again. False when they are others.
+    pub(super) fn change_solids(&mut self, i: usize, parts: &[Part]) -> bool {
+        let pieces: Vec<_> =
+            self.shell.surfaces[i].pieces.iter().map(|piece| (piece.part.clone(), piece.node)).collect();
+        let same = |(old, new): (&(Part, NodeId), &Part)| {
+            let is_solid = new.kind == Kind::Solid && new.attach == Attach::Surface;
+            is_solid && Part { stops: Vec::new(), ..old.0.clone() } == Part { stops: Vec::new(), ..new.clone() }
+        };
+        if parts.is_empty() || pieces.len() != parts.len() || !pieces.iter().zip(parts).all(same) {
+            return false;
+        }
+        for (at, ((old, node), new)) in pieces.into_iter().zip(parts).enumerate() {
+            if old == *new {
+                continue;
+            }
+            let along = Along { progress: self.driver(i, new), stops: &new.stops };
+            if let Some(node) = self.scene.node_mut(node) {
+                *node = along.node(Point::default(), Content::Color(along.color()));
+            }
+            self.shell.surfaces[i].pieces[at].part = new.clone();
+        }
+        true
+    }
+
     /// Lays a surface into its frame, whole or in the parts it has now.
     pub(super) fn lay_parts(&mut self, i: usize) {
         self.drop_pieces(i);
@@ -296,17 +334,13 @@ impl State {
                 Kind::Preview => Content::None,
                 _ => Content::Picture { id: own.content, source: along.rect(source) },
             };
-            let node = Node {
-                radius: Corners::<f64>::from(0.).map(|_| along.value(|stop| stop.radius)),
-                fade: (along.value(|stop| stop.fade.0), along.value(|stop| stop.fade.1)),
-                opacity: along.value(|stop| stop.opacity),
-                input: matches!(part.kind, Kind::Picture | Kind::Clock),
-                ..Node::new(along.rect(|stop| moved(stop.rect, by)), content)
-            };
+            let node = Node { input: part.kind == Kind::Picture, ..along.node(by, content) };
             let Some(node) = self.scene.insert(into.unwrap_or(tree), node) else { continue };
             let target = WindowId::new(part.target).filter(|_| part.kind == Kind::Preview);
             let window = target.map(|window| self.lay_window(window, node, &along)).unwrap_or_default();
-            pieces.push(Piece { part: part.clone(), node, holder, window });
+            let cut = target.map(|window| self.cut_of(window)).unwrap_or_default();
+            let bar = target.map(|window| self.bar_pieces(window)).unwrap_or_default();
+            pieces.push(Piece { part: part.clone(), node, holder, window, cut, bar });
         }
         // Without a part to show, the picture is shown whole.
         let cut = parts.iter().any(|part| part.kind != Kind::Frame);
@@ -318,6 +352,25 @@ impl State {
         if matches!(role, Role::Panel | Role::BarItem) {
             self.panel_changed(on);
         }
+    }
+
+    /// The ink travels inside the bar, whose fill already moves with the layer.
+    pub(crate) fn panel_ink(&self, on: OutputId) -> Vec<NodeId> {
+        let mut ink = Vec::new();
+        for surface in self.shell.surfaces.iter().filter(|s| s.on == on) {
+            if surface.role == Role::Panel {
+                for piece in &surface.pieces {
+                    let line = piece.part.kind == Kind::Solid
+                        && piece.part.stops.first().is_some_and(|stop| stop.radius == 0.);
+                    if !line {
+                        ink.push(piece.node);
+                    }
+                }
+            } else if surface.role == Role::BarItem {
+                ink.extend(surface.node);
+            }
+        }
+        ink
     }
 
     /// Takes the parts away, and lays the subsurfaces back into the surface.
@@ -363,32 +416,54 @@ impl State {
         self.shell.surfaces[i].pieces.iter().find(|piece| piece.part.covers(point))
     }
 
-    /// The pictures of a window, as large as the rectangle of a part allows.
+    /// The pictures of a window, as large as the rectangle of a part allows, with the corners that it has on the desktop.
     fn lay_window(&mut self, window: WindowId, into: NodeId, along: &Along<'_>) -> Vec<(Laid, NodeId)> {
         let Some(root) = self.xdg.surface(window).cloned() else { return Vec::new() };
-        let Some(whole) = crate::surface::geometry(&root) else { return Vec::new() };
-        let pictures = self.surfaces.laid(&root).0;
-        let lay = |laid: Laid| {
-            let rect = along.rect(|stop| {
-                let (corner, scale) = centred(whole.size(), stop.rect);
-                let (x, y) = (laid.rect.x - whole.x, laid.rect.y - whole.y);
-                let (width, height) = (laid.rect.width * scale, laid.rect.height * scale);
-                Rect::new(corner.x + x * scale, corner.y + y * scale, width, height)
-            });
-            let content = Content::Picture { id: laid.content, source: laid.source.into() };
-            Some((laid, self.scene.insert(into, Node::new(rect, content))?))
+        let Some(whole) = self.window_geometry(window) else { return Vec::new() };
+        let (pictures, cut) = (self.surfaces.laid(&root).0, self.cut_of(window));
+        let shape = along.rect(|stop| {
+            let (corner, scale) = centred(whole.size(), stop.rect);
+            Rect::new(corner.x, corner.y, whole.width * scale, whole.height * scale)
+        });
+        let radius = cut.corners.map(|radius| along.value(|stop| radius * centred(whole.size(), stop.rect).1));
+        let [top_left, top_right, bottom_right, bottom_left] = radius;
+        let shape = Node {
+            clip: cut != Cut::default(),
+            open: cut.open,
+            radius: Corners { top_left, top_right, bottom_right, bottom_left },
+            ..Node::new(shape, Content::None)
         };
-        pictures.into_iter().filter_map(lay).collect()
+        let Some(into) = self.scene.insert(into, shape) else { return Vec::new() };
+        let bar = self.bar_pieces(window);
+        let mut lay = |rect: Rect, content: Content| {
+            let rect = along.rect(|stop| {
+                let scale = centred(whole.size(), stop.rect).1;
+                Rect::new(rect.x * scale, rect.y * scale, rect.width * scale, rect.height * scale)
+            });
+            self.scene.insert(into, Node::new(rect, content))
+        };
+        let own = |laid: Laid| {
+            let rect = Rect { x: laid.rect.x - whole.x, y: laid.rect.y - whole.y, ..laid.rect };
+            Some((laid, lay(rect, Content::Picture { id: laid.content, source: laid.source.into() })?))
+        };
+        let laid = pictures.into_iter().filter_map(own).collect();
+        for (rect, content) in bar {
+            lay(rect, content);
+        }
+        laid
     }
 
-    /// Lays the previews of a window again when it has other pictures or another size than they show.
+    /// Lays the previews of a window again when it has other pictures, another size or other corners than they show.
     pub(crate) fn lay_previews(&mut self, root: &WlSurface) {
         let Some(window) = self.xdg.window(root) else { return };
-        let now = self.surfaces.laid(root).0;
+        let (now, cut, bar) = (self.surfaces.laid(root).0, self.cut_of(window), self.bar_pieces(window));
         for i in 0..self.shell.surfaces.len() {
             let s = &self.shell.surfaces[i];
             let shows = |piece: &&Piece| piece.part.kind == Kind::Preview && piece.part.target == window.raw();
-            if s.pieces.iter().filter(shows).any(|piece| piece.window.iter().map(|(laid, _)| laid).ne(&now)) {
+            let is_old = |piece: &Piece| {
+                piece.cut != cut || piece.bar != bar || piece.window.iter().map(|(laid, _)| laid).ne(&now)
+            };
+            if s.pieces.iter().filter(shows).any(is_old) {
                 self.lay_parts(i);
             }
         }
@@ -421,7 +496,8 @@ impl State {
 
     /// A point of a window's preview on an output, which follows its motion, in a node that follows its workspace.
     fn at_window(&self, window: WindowId, on: OutputId, attach: Attach) -> Option<(Node, RectValue)> {
-        if self.window_output(window) != Some(on) {
+        // One in the hand wears none.
+        if self.window_output(window) != Some(on) || self.desktop.is_lifted(window) {
             return None;
         }
         let (across, down) = if attach == Attach::WindowBottom { (0.5, 1.) } else { (1., 0.) };
@@ -459,7 +535,7 @@ impl State {
     /// The top bar of an output and the part of it that the display does not show.
     fn bar(&self, on: OutputId) -> Bar {
         let width = self.outputs.rect(on).unwrap_or_default().width;
-        let panel = self.shell.surfaces.iter().find(|s| s.role == Role::Panel && s.on == on);
+        let panel = self.shell.surfaces.iter().find(|s| s.role == Role::Panel && s.on == on && self.has_bar(on));
         let node = panel.and_then(|panel| panel.node);
         let height = node.and_then(|node| self.scene.node(node)).map_or(0., |node| node.rect.at_rest().height);
         let notch = self.desktop.layout().output(on).and_then(|output| output.notch);
@@ -506,7 +582,7 @@ impl Part {
     /// Whether it shows a point of the picture at one of its stops.
     fn covers(&self, point: Point) -> bool {
         let at = |stop: &Stop| Rect::new(stop.source.0, stop.source.1, self.size.0, self.size.1).contains(point);
-        matches!(self.kind, Kind::Picture | Kind::Clock) && self.stops.iter().any(at)
+        self.kind == Kind::Picture && self.stops.iter().any(at)
     }
 }
 

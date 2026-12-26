@@ -10,10 +10,10 @@ use wayland_protocols::wp::cursor_shape::v1::client::{
 
 use crate::windows::{BLUE, GREEN, RED, app, ms, rgba, window_at};
 
-const WHITE: u32 = 0xffff_ffff;
+pub const WHITE: u32 = 0xffff_ffff;
 
 /// A file of a theme with pictures of 8 by 8, each of one colour, for a nominal size of 24. The hotspot is at 2 and 3.
-fn write_shape(theme: &Path, name: &str, colors: &[u32], delay: u32) {
+pub fn write_shape(theme: &Path, name: &str, colors: &[u32], delay: u32) {
     let words = |words: &[u32]| words.iter().flat_map(|word| word.to_le_bytes()).collect::<Vec<_>>();
     let count = colors.len() as u32;
     let mut file = b"Xcur".to_vec();
@@ -28,12 +28,14 @@ fn write_shape(theme: &Path, name: &str, colors: &[u32], delay: u32) {
     fs::write(theme.join("cursors").join(name), file).unwrap();
 }
 
-/// A desk that draws the pointer: red as it is by itself, green and then blue over text.
+/// A desk that draws the pointer: red as it is by itself, green and then blue over text, and white with something in the
+/// hand.
 pub fn with_pointer(outputs: &[&str]) -> Desk {
     let desk = Desk::start(outputs);
     let theme = desk.dir().join("theme");
     write_shape(&theme, "default", &[RED], 0);
     write_shape(&theme, "text", &[GREEN, BLUE], 100);
+    write_shape(&theme, "grabbing", &[WHITE], 0);
     desk.control(&Command::Settings { toml: format!("[appearance]\ncursor = {theme:?}\n") });
     desk.control(&Command::ShowPointer);
     desk

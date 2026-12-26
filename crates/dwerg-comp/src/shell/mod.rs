@@ -1,12 +1,12 @@
 //! The compositor's side of the role protocol. `docs/PROTOCOL.md` says how each role behaves.
 //!
-//! A drag to a workspace waits for WP 1F, text for an app without a text field for WP 2I, and `wallpaper` and `recolour`
-//! for WP 2P.
+//! A drag to a workspace waits for WP 1F, and `wallpaper` and `recolour` for WP 2P.
 
-mod clock;
+mod bars;
 mod desktop;
 mod dialogs;
 mod drag;
+mod lock;
 mod motion;
 mod parts;
 mod place;
@@ -65,8 +65,10 @@ struct RoleSurface {
     sent: Option<Sent>,
     acknowledged: bool,
     open: bool,
-    /// The shell knows that it can be seen.
+    /// It is somewhere, as nothing is over it.
     shown: bool,
+    /// What it was told, which is also hidden while the session is locked or its output is off.
+    seen: bool,
     /// Until when it is on its way.
     motion: Option<TimerId>,
     opening: Option<motion::Opening>,
@@ -137,6 +139,8 @@ pub struct Shell {
     desktops: Vec<DwergDesktopV1>,
     /// The windows it knows, which the layout has forgotten by the time it says that one is gone.
     listed: BTreeSet<WindowId>,
+    /// Its rows go from right to left, and so do the arrow keys in them.
+    pub(crate) is_rtl: bool,
     /// Those that call themselves something else since it was last told, and whether it is too early to tell it again.
     renamed: BTreeSet<WindowId>,
     told_names: bool,
@@ -155,6 +159,7 @@ pub struct Shell {
     known: bool,
     /// The panels of these outputs fade in when they come.
     late: BTreeSet<OutputId>,
+    bars: bars::Bars,
 }
 
 /// One surface of the shell, for tests.
@@ -185,6 +190,7 @@ impl Shell {
             ghosts: Vec::new(),
             desktops: Vec::new(),
             listed: BTreeSet::new(),
+            is_rtl: false,
             renamed: BTreeSet::new(),
             told_names: false,
             hovers: BTreeMap::new(),
@@ -196,6 +202,7 @@ impl Shell {
             keys: typing::Keys::new(),
             known: false,
             late: BTreeSet::new(),
+            bars: bars::Bars::default(),
         }
     }
 
@@ -234,6 +241,7 @@ fn material(role: Role) -> Option<Material> {
             return None;
         }
         Role::Dash => Color::from_argb(0xff38_383b),
+        Role::Osd => Color::from_argb(0xff2e_2e33),
         _ => Color::from_argb(0xff36_363a),
     };
     Some(Material { color, blur: None, border: None })
@@ -306,15 +314,18 @@ impl State {
                 s.object.post_error(dwerg_surface_v1::Error::InvalidPart, "a part without a stop");
                 return true;
             }
-            if s.parts != parts {
-                (s.parts, s.laid) = (parts, None);
+            if s.parts != parts && !self.change_solids(i, &parts) {
+                self.shell.surfaces[i].laid = None;
             }
+            self.shell.surfaces[i].parts = parts;
         }
+        let s = &mut self.shell.surfaces[i];
         s.radius = pending.radius.or(s.radius);
         if let Some(targets) = pending.targets {
             s.targets = targets;
         }
         let answers = pending.ready.is_some() && pending.ready == s.update;
+        let is_bar = matches!(s.role, Role::Panel | Role::BarItem);
         if answers {
             s.update = None;
         }
@@ -335,6 +346,9 @@ impl State {
             self.set_open(i, true, Reason::Request);
         }
         self.open_if_ready(i);
+        if answers && is_bar {
+            self.bar_answered(i);
+        }
         if answers {
             self.click_was_heard(root);
         }
@@ -342,12 +356,18 @@ impl State {
         true
     }
 
+    /// The largest picture of a role. The switcher can be for less than an output.
+    pub(super) fn room_for(&self, role: Role, output: Size) -> (i32, i32) {
+        let room = self.offered_room().filter(|_| role == Role::Switcher);
+        place::bounds(role, room.map_or(output, |room| room.size()))
+    }
+
     /// Sends the size to draw, and what it depends on.
-    fn configure(&mut self, i: usize) {
+    pub(super) fn configure(&mut self, i: usize) {
         let s = &self.shell.surfaces[i];
         let Some(info) = self.outputs.info(s.on) else { return };
         let Some(rect) = self.outputs.rect(s.on) else { return };
-        let bounds = place::bounds(s.role, rect.size());
+        let bounds = self.room_for(s.role, rect.size());
         let or = |asked: i32, bound: i32| if asked > 0 { asked.min(bound) } else { bound };
         let size = (or(s.asked.0, bounds.0), or(s.asked.1, bounds.1));
         let before = s.sent.as_ref();
@@ -402,8 +422,7 @@ impl State {
             self.place_hanging(i);
         }
         if role == Role::Panel {
-            let height = self.frame_part(i).map_or(size.height, |frame| frame.first().height);
-            self.reserve(on, Reserver::Panel, Insets { top: height, ..Insets::default() });
+            self.reserve_bar(on);
         }
         if first && role == Role::Panel && self.shell.late.remove(&on) {
             self.fade_panel(on);
@@ -438,6 +457,9 @@ impl State {
             self.shell.surfaces[i].object.settled(dwerg_surface_v1::State::Closed);
         }
         if role == Role::Dialog {
+            if was_open {
+                self.still_writes();
+            }
             self.dim();
         }
         self.dismiss_popups_of(&root);
@@ -466,10 +488,11 @@ impl State {
         let size = frame.as_ref().map_or(size, |frame| frame.first().size());
         let spot = match s.role {
             Role::BarItem => self.anchor(i).map(Spot::Under),
-            Role::Popup => s.spot.or_else(|| self.spot(i)),
+            Role::Popup | Role::Banner | Role::Switcher => s.spot.or_else(|| self.spot(i)),
             _ => None,
         };
-        let reserved = self.desktop.layout().output(s.on).map_or(0., |o| o.reserved.top);
+        // Without a bar there can still be a notch.
+        let reserved = self.desktop.layout().output(s.on).map_or(0., |o| o.work_area().y - o.rect.y);
         let rect = place::rect(s.role, size, output.size(), reserved, spot);
         let (rect, picture) = match &frame {
             Some(frame) => frame.laid(Point::new(rect.x, rect.y)),
@@ -478,7 +501,8 @@ impl State {
         let radius = s.radius.unwrap_or_else(|| place::radius(s.role));
         // An item can be drawn before the panel that says where it is.
         let lost = !s.anchors.is_empty() && s.role == Role::BarItem && spot.is_none();
-        let show = (!opens(s.role) && s.role != Role::DragIcon).then(|| self.is_there(s.role) && !lost);
+        let show = (!opens(s.role) && s.role != Role::DragIcon)
+            .then(|| self.is_there(s.role) && self.shell.bars.shows(s) && !lost);
         let overview = self.with_overview(s.role, rect.at_rest(), output.size());
         let tree = self.surfaces.tree_node(&s.surface);
         let before = self.scene.node(node).map(|node| node.rect.at_rest());
@@ -552,10 +576,23 @@ impl State {
     }
 
     fn tell_visibility(&mut self, i: usize, shown: bool) {
+        self.shell.surfaces[i].shown = shown;
+        self.tell_seen(i);
+    }
+
+    fn tell_seen(&mut self, i: usize) {
+        let s = &self.shell.surfaces[i];
+        let seen =
+            s.shown && self.shell.bars.draws(s) && (s.role == Role::Lock || !self.is_locked()) && !self.is_off(s.on);
         let s = &mut self.shell.surfaces[i];
-        if std::mem::replace(&mut s.shown, shown) != shown {
-            s.object.visibility(if shown { Visibility::Shown } else { Visibility::Hidden });
+        if std::mem::replace(&mut s.seen, seen) != seen {
+            s.object.visibility(if seen { Visibility::Shown } else { Visibility::Hidden });
         }
+    }
+
+    /// The session was locked or unlocked, or an output went on or off.
+    pub(crate) fn sight_changed(&mut self) {
+        (0..self.shell.surfaces.len()).for_each(|i| self.tell_seen(i));
     }
 
     /// Says where a surface came to rest.
@@ -611,9 +648,6 @@ impl State {
 
     /// Whether something of a surface that does not open and close by itself is in the picture, or on its way there.
     fn is_there(&self, role: Role) -> bool {
-        if role == Role::Lock && self.is_leaving() {
-            return false;
-        }
         visible(role, self.desktop.view()) || place::layer(role) == Layer::Overview && self.desktop.has_overview()
     }
 
@@ -680,7 +714,7 @@ impl State {
         let focus = self.desktop.layout().focus();
         let takes = |s: &&RoleSurface| {
             s.node.is_some()
-                && (s.open || visible(s.role, view))
+                && (s.open || visible(s.role, view) && self.shell.bars.shows(s))
                 && match s.role {
                     Role::Lock | Role::Dialog | Role::Search => true,
                     Role::Popup => s.typing.is_none(),
@@ -1022,6 +1056,7 @@ impl Dispatch2<DwergShellV1, State> for Bound {
                     acknowledged: false,
                     open: false,
                     shown: false,
+                    seen: false,
                     motion: None,
                     opening: None,
                     keyboard: false,

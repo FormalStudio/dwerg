@@ -5,12 +5,18 @@ use dwerg_protocol::server::dwerg_surface_v1::Reason;
 use dwerg_settings::{Modifier, keys::Side};
 use smithay::{
     input::pointer::{CursorIcon, CursorImageStatus},
+    reexports::wayland_server::protocol::wl_surface::WlSurface,
     utils::Serial,
-    wayland::shell::xdg::ToplevelSurface,
 };
 
 use super::{acts::way, snap::Snap};
-use crate::{State, input::kept_in, seat::Holder, surface::root_of};
+use crate::{
+    State,
+    desktop::Hand,
+    input::kept_in,
+    seat::{Below, Holder},
+    surface::root_of,
+};
 
 /// How far the hand goes until a window comes loose from the place that the desktop gave it.
 const LOOSE: f64 = 48.;
@@ -57,6 +63,13 @@ enum Does {
     Chooses,
 }
 
+impl Hold {
+    /// The window that is carried, and where the hand is.
+    pub(super) fn carried(&self) -> Option<(WindowId, Point)> {
+        matches!(self.does, Does::Carries(_)).then_some((self.window, self.at))
+    }
+}
+
 /// How the hand has a window.
 #[derive(Clone, Copy)]
 pub(super) struct Grip {
@@ -82,7 +95,7 @@ pub(crate) struct Before {
 }
 
 /// What the pointer looks like while it pulls.
-fn shape(sides: Edges) -> CursorIcon {
+pub(crate) fn shape(sides: Edges) -> CursorIcon {
     match (sides.left, sides.right, sides.top, sides.bottom) {
         (true, _, true, _) => CursorIcon::NwResize,
         (true, _, _, true) => CursorIcon::SwResize,
@@ -135,9 +148,9 @@ fn near(rect: Rect, at: Point) -> Edges {
 
 impl State {
     /// An app gives a window to the hand that pressed on it, or its border at these sides.
-    pub(crate) fn window_taken(&mut self, toplevel: &ToplevelSurface, serial: Serial, sides: Option<Edges>) {
-        let window = self.xdg.window(toplevel.wl_surface());
-        if let Some((window, (holder, from, at))) = window.zip(self.holder_of(serial, toplevel.wl_surface())) {
+    pub(crate) fn window_taken(&mut self, root: &WlSurface, serial: Serial, sides: Option<Edges>) {
+        let window = self.xdg.window(root);
+        if let Some((window, (holder, from, at))) = window.zip(self.holder_of(serial, root)) {
             self.take_window(window, sides, holder, from);
             self.window_dragged(at);
         }
@@ -145,8 +158,20 @@ impl State {
 
     /// A button goes down on a window while the key for that is held: the left one takes the window, and the middle one the
     /// border that is next to the pointer. The right one opens its menu, or the user has these two the other way round.
+    /// The border around a window and its title bar need no key.
     /// False when it is a press like any other.
     pub(crate) fn window_grabbed(&mut self, button: u32) -> bool {
+        let at = self.pointer();
+        let bar = match self.frame_below(at) {
+            Some(Below::Border(window, sides)) => {
+                if button == LEFT {
+                    self.take_window(window, Some(sides), Holder::Button(button), at);
+                }
+                return true;
+            }
+            Some(Below::Bar(window, on)) => Some((window, on)),
+            _ => None,
+        };
         let state = self.seats.keyboard_handle().map(|keyboard| keyboard.modifier_state()).unwrap_or_default();
         let windows = &self.settings.windows;
         let held = match windows.modifier {
@@ -155,10 +180,13 @@ impl State {
             Modifier::None => false,
         };
         let (menu, pulls) = if windows.modifier_resizes { (MIDDLE, RIGHT) } else { (RIGHT, MIDDLE) };
-        let at = self.pointer();
-        let on = self.under(at).filter(|_| held && [LEFT, MIDDLE, RIGHT].contains(&button));
-        let Some(window) = on.and_then(|(surface, _)| self.xdg.window(&self.xdg.base(&root_of(&surface)))) else {
-            return false;
+        let of_surface = |(surface, _)| self.xdg.window(&self.xdg.base(&root_of(&surface)));
+        let on = bar.map(|(window, _)| window).or_else(|| self.under(at).and_then(of_surface));
+        let Some(window) = on.filter(|_| held && [LEFT, MIDDLE, RIGHT].contains(&button)) else {
+            if let Some((window, on)) = bar {
+                self.bar_pressed(window, on, Hand::Button(button), at);
+            }
+            return bar.is_some();
         };
         if button == menu {
             self.open_window_menu(window, Some(at));
@@ -169,7 +197,7 @@ impl State {
         true
     }
 
-    fn take_window(&mut self, window: WindowId, sides: Option<Edges>, holder: Holder, from: Point) {
+    pub(crate) fn take_window(&mut self, window: WindowId, sides: Option<Edges>, holder: Holder, from: Point) {
         let window = if sides.is_some() { window } else { self.desktop.layout().whole_of(window) };
         let fullscreen = self.desktop.layout().window(window).is_none_or(|window| window.state.fullscreen);
         let busy = self.wm.hold.is_some() || self.is_modal();
@@ -179,6 +207,8 @@ impl State {
         if sides.is_some_and(|sides| !self.begin_pull(window, sides, from)) {
             return;
         }
+        // At once, unlike one whose content is dragged.
+        self.raise_pressed();
         self.end_held(Reason::Desktop);
         self.wm.dropped.remove(&window);
         let does = sides.map_or(Does::Tugs, Does::Pulls);
@@ -192,6 +222,11 @@ impl State {
     /// Whether a window or its border is in the hand, so that no surface hears of the pointer.
     pub(crate) fn has_window(&self) -> bool {
         self.wm.hold.is_some()
+    }
+
+    /// Whether this window is in a hand, or its border.
+    pub(crate) fn is_in_hand(&self, window: WindowId) -> bool {
+        self.wm.hold.as_ref().is_some_and(|hold| hold.window == window)
     }
 
     /// Whether it is in this hand.
@@ -300,6 +335,7 @@ impl State {
         if let Some(hold) = &mut self.wm.hold {
             hold.at = at;
         }
+        self.aim(window, at);
         self.put_pointer_near(at);
     }
 
@@ -480,9 +516,7 @@ impl State {
 
     fn carry(&mut self, window: WindowId, to: Point, grip: Grip) {
         self.lay(window, to, grip);
-        if !self.holds_window(Holder::Keys) {
-            self.aim(window, to);
-        }
+        self.aim(window, to);
     }
 
     /// Has a window lie where the hand has it. Its upper edge does not go under the panel, or nobody could take it there
@@ -514,11 +548,18 @@ impl State {
             }
         }
         self.window_put(hold.window);
+        if matches!(to, Some(Snap::Tile(_))) {
+            self.offer_room(hold.window);
+        }
     }
 
     fn drop_at(&mut self, window: WindowId, on: WorkspaceId, to: Option<Snap>) {
         match to {
             Some(Snap::Tile(tile)) => self.apply(Command::Put { window, on, spot: Spot::Edge(tile) }),
+            Some(Snap::Place(place)) => {
+                let lands = self.desktop.layout().lands(window, on, place).is_some();
+                self.apply(Command::Put { window, on, spot: if lands { Spot::At(place) } else { Spot::Own } });
+            }
             Some(Snap::Maximized) => {
                 // When it is not maximized any more it is where it was before the hand took it.
                 self.apply(Command::Hold(None));
@@ -541,7 +582,10 @@ impl State {
                 self.pull_to(hold.from);
                 self.end_pull();
             }
-            Does::Carries(..) => self.apply(Command::Hold(None)),
+            Does::Carries(..) => {
+                self.apply(Command::Hold(None));
+                self.apply(Command::EndPress);
+            }
         }
         self.window_put(hold.window);
         true
@@ -550,6 +594,7 @@ impl State {
     fn end_hold(&mut self) -> Option<Hold> {
         let hold = self.wm.hold.take()?;
         self.end_mark();
+        self.wm.drift = None;
         if matches!(hold.does, Does::Pulls(_)) || hold.holder == Holder::Keys {
             self.set_cursor(CursorImageStatus::default_named());
         }
@@ -561,6 +606,11 @@ impl State {
     pub(crate) fn let_go_of(&mut self, window: WindowId) {
         if self.wm.hold.as_ref().is_some_and(|hold| hold.window == window) {
             self.end_hold();
+        }
+        if self.desktop.is_lifted(window) {
+            // What is left of it goes back, or the one it belonged to.
+            self.desktop.forget_lifted(window);
+            self.set_preview_down(false);
         }
         self.wm.late.remove(&window);
         self.wm.dropped.remove(&window);

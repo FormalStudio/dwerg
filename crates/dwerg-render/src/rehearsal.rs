@@ -33,10 +33,10 @@ impl Renderer {
             let texture = self.gles().import_memory(&pixels, format, (SIDE, SIDE).into(), false)?;
             let size = (SIDE, SIDE).into();
             let opaque = if id == SOLID { vec![Rectangle::from_size((64., 64.).into())] } else { Vec::new() };
-            let transform = Transform::Normal;
+            let (transform, context) = (Transform::Normal, self.context());
             self.set_picture(
                 id,
-                Picture { texture, size, transform, opaque, buffer: None, memory: None, blank: false },
+                Picture { texture, context, size, transform, opaque, buffer: None, memory: None, blank: false },
             );
         }
         let done = frames(output).iter().try_for_each(|frame| {
@@ -65,7 +65,8 @@ fn frames(output: OutputId) -> Vec<Frame> {
             for quad in &mut frame.quads {
                 let Rect { x, y, width, height } = quad.rect;
                 let clip = |by: f64| Rect::new(x + by, y + by, width - 2. * by, height - 2. * by);
-                quad.clips = (1..=clips).map(|by| Clip { rect: clip(by as f64), radius: 8.0.into() }).collect();
+                quad.clips =
+                    (1..=clips).map(|by| Clip { rect: clip(by as f64), radius: 8.0.into(), open: false }).collect();
             }
             frame
         }));

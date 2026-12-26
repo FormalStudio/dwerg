@@ -140,9 +140,14 @@ use wayland_protocols::{
             xdg_toplevel::XdgToplevel,
             xdg_wm_base::{self, XdgWmBase},
         },
+        xdg_output::zv1::client::{zxdg_output_manager_v1::ZxdgOutputManagerV1, zxdg_output_v1::ZxdgOutputV1},
     },
 };
 use wayland_protocols_misc::{
+    server_decoration::client::{
+        org_kde_kwin_server_decoration::OrgKdeKwinServerDecoration,
+        org_kde_kwin_server_decoration_manager::OrgKdeKwinServerDecorationManager,
+    },
     zwp_input_method_v2::client::{
         zwp_input_method_keyboard_grab_v2::ZwpInputMethodKeyboardGrabV2,
         zwp_input_method_manager_v2::ZwpInputMethodManagerV2, zwp_input_method_v2::ZwpInputMethodV2,
@@ -797,6 +802,8 @@ keep! {
     ZwlrForeignToplevelHandleV1,
     ZwlrLayerShellV1,
     ZwlrLayerSurfaceV1 [zwlr_layer_surface_v1::Event::Configure],
+    ZxdgOutputManagerV1,
+    ZxdgOutputV1,
     ZwpLinuxBufferParamsV1,
     ZwpLinuxDmabufV1,
     WpPointerWarpV1,
@@ -821,6 +828,8 @@ keep! {
     ZwpPrimarySelectionDeviceManagerV1,
     ZwpPrimarySelectionOfferV1,
     ZwpTextInputManagerV3,
+    OrgKdeKwinServerDecoration,
+    OrgKdeKwinServerDecorationManager,
     ZwlrScreencopyFrameV1,
     ZwlrScreencopyManagerV1,
     ZwpTextInputV3,

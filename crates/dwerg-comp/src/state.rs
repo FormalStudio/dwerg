@@ -29,6 +29,7 @@ use crate::{
     desktop::DesktopState,
     fifo::Fifo,
     frame::{Frames, Log},
+    frames::Framing,
     idle::Idle,
     input::Input,
     layers::Layers,
@@ -46,6 +47,7 @@ use crate::{
     sync::Sync,
     time::{ClockKind, Timers},
     wm::Wm,
+    x11::X11,
     xdg::Xdg,
 };
 
@@ -141,6 +143,8 @@ pub struct State {
     pub(crate) layers: Layers,
     pub(crate) outputs: Outputs,
     pub(crate) xdg: Xdg,
+    pub(crate) x11: X11,
+    pub(crate) framing: Framing,
     pub(crate) shell: Shell,
     pub(crate) shell_process: ShellProcess,
     pub(crate) lock: Lock,
@@ -207,10 +211,18 @@ impl State {
         self.look_at_idle();
         self.show_backdrops();
         self.rules_changed();
+        if before.apps != self.settings.apps {
+            self.apps_changed();
+        }
+        if before.display != self.settings.display {
+            self.settings_said_displays(&before.display);
+        }
+        self.frames_changed();
         if before.motion.reduced != self.settings.motion.reduced {
             // What is on its way or under a hand is at its place then.
             self.arrange();
         }
+        self.follow_bars();
         self.redraw_all();
     }
 
@@ -231,11 +243,27 @@ impl<I: Resource, Data: Dispatch2<I, Self>> Dispatch<I, Data> for State {
         init: &mut DataInit<'_, Self>,
     ) {
         state.client_said(client);
-        data.request(state, client, object, request, display, init);
+        if state.x11.is_server(&client.id()) {
+            // What the window manager does with a surface is done in the middle of these.
+            state.in_x11(|state| {
+                data.request(state, client, object, request, display, init);
+                #[cfg(feature = "test-control")]
+                #[expect(clippy::panic, reason = "it is planted")]
+                if std::mem::take(&mut state.x11.breaks) {
+                    panic!("planted by a test");
+                }
+            });
+        } else {
+            data.request(state, client, object, request, display, init);
+        }
     }
 
     fn destroyed(state: &mut Self, client: ClientId, object: &I, data: &Data) {
-        data.destroyed(state, client, object);
+        if state.x11.is_server(&client) {
+            state.in_x11(|state| data.destroyed(state, client, object));
+        } else {
+            data.destroyed(state, client, object);
+        }
     }
 }
 
@@ -318,6 +346,8 @@ impl Compositor {
             layers: Layers::new(&dh, &access),
             outputs: Outputs::new(&dh),
             xdg: Xdg::new(&dh),
+            x11: X11::new(&dh),
+            framing: Framing::default(),
             shell: Shell::new(&dh, &access),
             shell_process: ShellProcess::default(),
             lock: Lock::default(),
@@ -339,6 +369,7 @@ impl Compositor {
             display: dh,
         };
         state.rules_changed();
+        state.backend.set_displays(&settings.display);
         state.grant();
         state.window_rules_changed();
         state.input_changed(None);
@@ -354,6 +385,7 @@ impl Compositor {
         if let Some(path) = &options.control {
             state.open_control(path)?;
         }
+        state.open_x11();
         state.set_lock_program(options.lock);
         state.set_lock_display(&name);
         state.start_shell(&options.shell, &name)?;
@@ -386,7 +418,9 @@ impl Compositor {
     /// Runs until [`State::stop`].
     pub fn run(mut self) -> Result<(), Error> {
         self.state.flush();
-        self.event_loop.run(None, &mut self.state, State::flush).map_err(|e| Error::Loop(e.to_string()))
+        let ended = self.event_loop.run(None, &mut self.state, State::flush);
+        self.state.backend.end();
+        ended.map_err(|e| Error::Loop(e.to_string()))
     }
 }
 
@@ -401,6 +435,7 @@ impl State {
         self.look_at_methods();
         self.tell_names();
         self.tell_lists();
+        self.tell_x11_screen();
         self.outputs.are_told();
         if let Err(error) = self.display.flush_clients() {
             tracing::warn!(%error, "clients could not be told");

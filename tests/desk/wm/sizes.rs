@@ -9,7 +9,7 @@ use crate::input::{keys::keys, press};
 use crate::windows::{
     BLUE, GREEN, RED, app,
     client::{App, Window},
-    ms, rgba, shell, window_at,
+    ms, plain, rgba, shell, window_at,
 };
 
 const ALL: [f64; 4] = [0., 0., 1280., 800.];
@@ -44,6 +44,7 @@ fn is_mixed(image: &Image) -> bool {
 /// A window of 400 by 200 in the middle of a display, which was asked to be maximized and has not answered.
 fn asked() -> (Desk, App, Window) {
     let desk = Desk::start(&["1280x800"]);
+    plain(&desk);
     let mut app = app(&desk);
     let window = open(&mut app, (400, 200), BLUE, None);
     desk.advance(ms(200));
@@ -148,7 +149,7 @@ fn a_window_that_turns_on_its_way_does_not_jump() {
 #[test]
 fn with_reduced_motion_only_the_pictures_fade() {
     let desk = Desk::start(&["1280x800"]);
-    desk.control(&Command::Settings { toml: "motion.reduced = true".into() });
+    desk.control(&Command::Settings { toml: "motion.reduced = true\nwindows.round-corners = false".into() });
     let mut app = app(&desk);
     let window = open(&mut app, (400, 200), BLUE, None);
     desk.advance(ms(200));
@@ -189,6 +190,7 @@ fn a_window_that_gets_another_size_while_it_is_minimized_goes_on_to_the_corner()
 #[test]
 fn a_window_that_got_its_size_while_it_was_minimized_is_stretched_when_it_comes_back() {
     let desk = Desk::start(&["1280x800"]);
+    plain(&desk);
     let mut app = app(&desk);
     let window = open(&mut app, (400, 200), BLUE, None);
     desk.advance(ms(200));
@@ -330,6 +332,7 @@ fn a_game_that_makes_itself_as_large_as_its_display_is_there_at_once() {
 #[test]
 fn what_an_app_draws_around_its_window_shrinks_with_it() {
     let desk = Desk::start(&["1280x800"]);
+    plain(&desk);
     let mut app = app(&desk);
     let window = open(&mut app, (400, 200), BLUE, None);
     window.toplevel.set_maximized();

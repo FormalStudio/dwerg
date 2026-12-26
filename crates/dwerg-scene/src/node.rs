@@ -312,6 +312,9 @@ pub struct Node {
     pub fade: (Value, Value),
     /// Whether its children end at its rectangle and corners.
     pub clip: bool,
+    /// Whether children that are clipped stay where they are outside the rectangle, so that only its corners are cut off.
+    /// For a window whose shadow is a part of its picture.
+    pub open: bool,
     /// Whether it ends at its parent's rectangle and corners, while others in the same parent need not.
     pub confined: bool,
     /// Around it, the one in front first.
@@ -336,6 +339,8 @@ pub struct Node {
     pub level: Level,
     /// Whether [`Scene::hit`](crate::Scene::hit) finds it.
     pub input: bool,
+    /// How far around its rectangle it finds the shadow, whatever `input` says. The border of a window.
+    pub reach: f64,
     /// Whether it and its children are drawn.
     pub visible: bool,
 }
@@ -374,6 +379,7 @@ impl Node {
             radius: 0.0.into(),
             fade: (0.0.into(), 0.0.into()),
             clip: false,
+            open: false,
             confined: false,
             shadows: Vec::new(),
             material: None,
@@ -385,6 +391,7 @@ impl Node {
             snap: Snap::Edges,
             level: Level::Normal,
             input: false,
+            reach: 0.,
             visible: true,
         }
     }

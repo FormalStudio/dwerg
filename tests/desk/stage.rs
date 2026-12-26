@@ -50,6 +50,8 @@ pub struct Scene<'a> {
     pub environment: &'a [&'a str],
     /// What has the keyboard: nothing, `focus-bar` or `focus-dash`.
     pub focus: Option<&'a str>,
+    /// What the machine has, like `speakers=40`. The example `stage` says what there is.
+    pub machine: &'a [&'a str],
 }
 
 impl Default for Scene<'_> {
@@ -63,6 +65,7 @@ impl Default for Scene<'_> {
             windows: &["Notes"],
             environment: &[],
             focus: None,
+            machine: &[],
         }
     }
 }
@@ -74,7 +77,7 @@ impl Scene<'_> {
         std::fs::write(&file, self.settings).unwrap();
         let installed = folder.path().join("applications");
         std::fs::create_dir(&installed).unwrap();
-        // The container has no letters that are written from the right.
+        // The container has no letters that are written from the right, and no emoji.
         std::os::unix::fs::symlink(root().join("tests/fonts"), folder.path().join("fonts")).unwrap();
         for (name, icon) in self.apps {
             let started = folder.path().join(name);
@@ -86,10 +89,12 @@ impl Scene<'_> {
         }
         let mut shell = vec!["env".into(), format!("LANG={}", self.language).into()];
         shell.push(format!("XDG_DATA_HOME={}", folder.path().display()).into());
+        shell.push(format!("XDG_STATE_HOME={}", folder.path().join("state").display()).into());
         shell.extend(self.environment.iter().map(Into::into));
         shell.extend([program("examples/stage").into(), file.into_os_string(), self.clock.into()]);
         shell.extend(STATUS.map(Into::into));
         shell.extend(self.focus.map(Into::into));
+        shell.extend(self.machine.iter().map(Into::into));
         let outputs = self.outputs.iter().map(ToString::to_string).collect();
         let desk = Desk::with(DeskOptions { outputs, clock: ClockKind::Virtual, shell });
         // Where a window opens depends on the room that the bars leave.
@@ -136,8 +141,16 @@ impl Stage {
             if changes(report) != last || !so(report) {
                 (last, since, frame) = (changes(report), Instant::now(), report.now);
             }
-            // What can not be seen yet is told of a frame ten times a second of the desk's time only.
-            since.elapsed() > Duration::from_millis(400) && report.now - frame > 250_000_000
+            if since.elapsed() <= Duration::from_millis(400) {
+                return false;
+            }
+            // What can not be seen yet is told of a frame ten times a second of the desk's time only. That time goes on at once
+            // here: frame by frame a busy machine would need longer for it than a clock with seconds stands still.
+            let left = (frame + 250_000_000).saturating_sub(report.now);
+            if left > 0 {
+                self.desk.advance(Duration::from_nanos(left));
+            }
+            left == 0
         });
         self.desk.frame();
     }
@@ -197,6 +210,14 @@ impl Stage {
             self.desk.advance(Duration::from_millis(100));
         }
         self.rest(|_| true);
+    }
+
+    /// Goes on until the first output has just shown a frame. A picture shows the last one before its moment, and how much
+    /// time has passed until here is different in every run, so the moments of a film count from there.
+    pub fn after_a_refresh(&self) {
+        let report = self.desk.report();
+        let next = report.now.next_multiple_of(report.outputs[0].period);
+        self.desk.advance(Duration::from_nanos(next + 10_000 - report.now));
     }
 
     pub fn press(&self, code: u32) {

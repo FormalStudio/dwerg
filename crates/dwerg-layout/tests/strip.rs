@@ -13,7 +13,7 @@ use common::{
 };
 use dwerg_layout::{
     Arrangement, Change, Column, Command, Desktop, Event, Field, Follow, Free, Layout, NewWindow, Node, Output, Place,
-    Rect, Rules, Side, Size, Spot, Tiling, WindowState,
+    Rect, Rules, Side, Size, Spot, Standing, Tiling, WindowState,
 };
 
 fn view(desktop: &Desktop) -> f64 {
@@ -317,7 +317,7 @@ fn a_dialog_that_nobody_sees_does_not_say_where_the_strip_is() {
 #[test]
 fn a_strip_of_windows_in_no_list_stays_where_it_was_pulled() {
     let mut desktop = laid(&Row, 0);
-    let add = |raw| Command::AddWindow(NewWindow { listed: false, floats: Some(false), ..window(raw) });
+    let add = |raw| Command::AddWindow(NewWindow { standing: Standing::Drawn, floats: Some(false), ..window(raw) });
     (1..=3).for_each(|raw| drop(desktop.apply(add(raw))));
     let first = desktop.strip(first(&desktop)).unwrap().columns[0].windows[0].raw();
     pull(&mut desktop, first, LEFT, -300., 0.);
@@ -351,14 +351,7 @@ fn a_pressed_column_comes_into_view_when_the_hand_is_up() {
         let mut other = desktop.clone();
         other.apply(Command::ActivateWindow(w(3)));
 
-        let mut lower = desktop.clone();
-        lower.apply(Command::Press { window: w(3), raise: false });
-        assert_eq!(
-            (lower.focus(), view(&lower), x(&lower, 3)),
-            (Some(w(3)), was.0, was.1),
-            "it stays in its place too"
-        );
-        desktop.apply(Command::Press { window: w(3), raise: true });
+        desktop.apply(Command::Press(w(3)));
         assert_eq!((desktop.focus(), view(&desktop), x(&desktop, 3)), (Some(w(3)), was.0, was.1));
         // Nor when something else happens meanwhile.
         desktop.apply(Command::AddWindow(NewWindow { focus: false, ..window(9) }));
@@ -375,11 +368,50 @@ fn a_pressed_column_comes_into_view_when_the_hand_is_up() {
 #[test]
 fn a_key_moves_the_strip_also_while_a_button_is_down() {
     let mut desktop = laid(&Row, 6);
-    desktop.apply(Command::Press { window: w(5), raise: true });
+    desktop.apply(Command::Press(w(5)));
     desktop.apply(Command::ActivateWindow(w(1)));
     assert_eq!(x(&desktop, 1).0, 0.);
-    desktop.apply(Command::Press { window: w(2), raise: true });
+    desktop.apply(Command::Press(w(2)));
     let to = desktop.strip(first(&desktop)).unwrap().stops[3];
     scroll(&mut desktop, to);
     assert_eq!(view(&desktop), to);
+}
+
+#[test]
+fn a_column_that_lands_is_held_by_no_hand_any_more() {
+    let mut desktop = laid(&Row, 6);
+    let workspace = first(&desktop);
+    desktop.apply(Command::Press(w(6)));
+    desktop.apply(Command::Hold(Some(w(6))));
+    desktop.apply(Command::Drift { workspace, to: 0. });
+    assert_eq!(view(&desktop), 0.);
+    put(&mut desktop, 6, Spot::At(Place::Beside(w(1), Side::Right)));
+    let lies = |desktop: &Desktop| (x(desktop, 1), x(desktop, 6));
+    assert_eq!(lies(&desktop), ((0., 960.), (960., 1920.)));
+    // Something else happens before the button is up.
+    desktop.apply(Command::RemoveWindow(w(5)));
+    assert_eq!(lies(&desktop), ((0., 960.), (960., 1920.)));
+}
+
+#[test]
+fn where_a_strip_centres_a_column_it_does_so_with_one_that_lands() {
+    let mut desktop = with(Tiling { layout: &Row, follow: Follow::Centre, ..Tiling::default() }, 6);
+    desktop.apply(Command::ActivateWindow(w(3)));
+    assert_eq!(x(&desktop, 3), (480., 1440.));
+    desktop.apply(Command::Hold(Some(w(3))));
+    put(&mut desktop, 3, Spot::At(Place::Beside(w(4), Side::Right)));
+    assert_eq!((columns(&desktop), x(&desktop, 3)), (vec![1, 2, 4, 3, 5, 6], (480., 1440.)));
+}
+
+#[test]
+fn a_column_that_was_out_of_the_picture_lands_between_those_that_are_in_it() {
+    let mut desktop = laid(&Row, 6);
+    let workspace = first(&desktop);
+    desktop.apply(Command::ActivateWindow(w(2)));
+    desktop.apply(Command::Press(w(2)));
+    desktop.apply(Command::Hold(Some(w(2))));
+    desktop.apply(Command::Drift { workspace, to: 1920. });
+    assert_eq!(x(&desktop, 3), (0., 960.));
+    put(&mut desktop, 2, Spot::At(Place::Beside(w(3), Side::Right)));
+    assert_eq!((x(&desktop, 3), x(&desktop, 2)), ((0., 960.), (960., 1920.)));
 }

@@ -15,6 +15,7 @@ import datetime
 import fcntl
 import json
 import os
+import platform
 import re
 import shlex
 import shutil
@@ -123,7 +124,8 @@ class Guest:
         self.on, self.options = host, options
 
     def __enter__(self):
-        self.vm = subprocess.Popen(self.on.shell(f'exec python3 bin/vm.py "$LAB" up {" ".join(self.options)}'),
+        who = shlex.quote(f"{shlex.join([Path(sys.argv[0]).name, *sys.argv[1:]])} from {REPO} on {platform.node()}")
+        self.vm = subprocess.Popen(self.on.shell(f'export LAB_WHO={who}; exec python3 bin/vm.py "$LAB" up {" ".join(self.options)}'),
                                    stdin=subprocess.PIPE, stdout=subprocess.PIPE)
         self.labd = None
         try:

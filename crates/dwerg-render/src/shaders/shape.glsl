@@ -11,6 +11,8 @@ uniform vec4 inner;
 uniform vec4 inner_radius;
 uniform vec2 fade;
 uniform float clips;
+// 1 for a clip that takes away its corners only, and 0 for one that ends at its sides.
+uniform vec3 open;
 uniform vec4 clip_0;
 uniform vec4 clip_0_radius;
 uniform vec4 clip_1;
@@ -48,12 +50,18 @@ float covered(vec2 p, vec4 rect, vec4 radii) {
     return min(sides.x * sides.y, area);
 }
 
+// How much of the pixel a clip leaves.
+float cut(vec2 p, vec4 rect, vec4 radii, float open) {
+    vec2 sides = clamp(min(p + 0.5, rect.zw) - max(p - 0.5, rect.xy), 0.0, 1.0);
+    return covered(p, rect, radii) + open * (1.0 - sides.x * sides.y);
+}
+
 // The least of all shapes and not their product, which would make an edge that two of them share too thin.
 float coverage(vec2 p) {
     float c = covered(p, box, radius) - covered(p, inner, inner_radius);
-    if (clips > 0.5) c = min(c, covered(p, clip_0, clip_0_radius));
-    if (clips > 1.5) c = min(c, covered(p, clip_1, clip_1_radius));
-    if (clips > 2.5) c = min(c, covered(p, clip_2, clip_2_radius));
+    if (clips > 0.5) c = min(c, cut(p, clip_0, clip_0_radius, open.x));
+    if (clips > 1.5) c = min(c, cut(p, clip_1, clip_1_radius, open.y));
+    if (clips > 2.5) c = min(c, cut(p, clip_2, clip_2_radius, open.z));
     c = max(c, 0.0);
     c *= max(clamp((p.x - box.x) * fade.x, 0.0, 1.0), 1.0 - sign(fade.x));
     c *= max(clamp((box.z - p.x) * fade.y, 0.0, 1.0), 1.0 - sign(fade.y));

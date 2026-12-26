@@ -1,6 +1,7 @@
 //! Every text the shell shows or has read out, in one place so that it can be translated. What stands alone has header
 //! capitals, as GNOME writes its menu items, buttons and tooltips. What runs on after something else has none.
 
+use dwerg_services::calendar::Ago;
 use dwerg_ui::gpui::SharedString;
 
 pub const NEW_WINDOW: &str = "New Window";
@@ -14,6 +15,16 @@ pub const FREE: &str = "Free";
 pub const SPLIT: &str = "Split";
 pub const SCROLLING: &str = "Scrolling";
 
+/// The ways to use more than one display. The last ones are for a laptop, for two monitors and for more.
+pub const DISPLAYS: &str = "Displays";
+pub const MIRROR: &str = "Mirror";
+pub const JOIN: &str = "Join Displays";
+pub const EXTERNAL_ONLY: &str = "External Only";
+pub const BUILT_IN_ONLY: &str = "Built-in Only";
+pub const MAIN_ONLY: &str = "Main Display Only";
+pub const SECOND_ONLY: &str = "Second Display Only";
+pub const OTHERS_ONLY: &str = "Other Displays Only";
+
 pub const WINDOW_MENU: &str = "Window Menu";
 pub const DESKTOP_MENU: &str = "Desktop Menu";
 pub const AS_THE_DISPLAY: &str = "As the Display";
@@ -24,6 +35,7 @@ pub const MOVE: &str = "Move";
 pub const RESIZE: &str = "Resize";
 pub const ON_TOP: &str = "Always on Top";
 pub const ON_ALL_WORKSPACES: &str = "Always on Visible Workspace";
+pub const OPEN_HERE: &str = "Always Open Here";
 pub const WORKSPACE_LEFT: &str = "Move to Workspace Left";
 pub const WORKSPACE_RIGHT: &str = "Move to Workspace Right";
 pub const DISPLAY_LEFT: &str = "Move to Monitor Left";
@@ -32,7 +44,13 @@ pub const DISPLAY_UP: &str = "Move to Monitor Up";
 pub const DISPLAY_DOWN: &str = "Move to Monitor Down";
 pub const CLOSE: &str = "Close";
 
+/// What the bar of the display for the volume keys measures, for a screen reader.
+pub const VOLUME: &str = "Volume";
+pub const MICROPHONE: &str = "Microphone";
+pub const BRIGHTNESS: &str = "Brightness";
+
 pub const TOP_BAR: &str = "Top Bar";
+pub const MORE_ICONS: &str = "More Icons";
 pub const SYSTEM: &str = "System";
 pub const DASH: &str = "Dash";
 /// The button of the app grid.
@@ -42,6 +60,99 @@ pub const SEARCH_HINT: &str = "Type to search";
 pub const CLEAR: &str = "Clear";
 /// An app that says neither its name nor its id.
 pub const UNKNOWN_APP: &str = "Unknown App";
+
+/// What the desktop calls itself in a notification of its own.
+pub const NOTIFICATIONS: &str = "Notifications";
+pub const NO_NOTIFICATIONS: &str = "No Notifications";
+pub const EXPAND: &str = "Expand";
+pub const COLLAPSE: &str = "Collapse";
+pub const CALENDAR: &str = "Calendar";
+pub const MONTH_BEFORE: &str = "Previous Month";
+pub const MONTH_AFTER: &str = "Next Month";
+
+/// How long ago a notification came.
+pub fn ago(ago: Ago) -> SharedString {
+    let some = |count: u32, one: &str| match count {
+        1 => format!("1 {one} ago"),
+        _ => format!("{count} {one}s ago"),
+    };
+    let said = match ago {
+        Ago::Now => "Just now".into(),
+        Ago::Minutes(count) => some(count, "minute"),
+        Ago::Hours(count) => some(count, "hour"),
+        Ago::Yesterday => "Yesterday".into(),
+        Ago::Days(count) => some(count, "day"),
+        Ago::Weeks(count) => some(count, "week"),
+        Ago::Months(count) => some(count, "month"),
+        Ago::Years(count) => some(count, "year"),
+    };
+    said.into()
+}
+
+/// One for all that came while a game was played.
+pub fn while_you_played(count: usize) -> String {
+    format!("{count} notifications while you played")
+}
+
+/// The same for all that came while the session was locked.
+pub fn while_you_were_away(count: usize) -> String {
+    format!("{count} notifications while you were away")
+}
+
+/// Names in one line, like `Mail, Files and Notes`.
+pub fn list(names: &[SharedString]) -> String {
+    match names {
+        [] => String::new(),
+        [one] => one.to_string(),
+        [first @ .., last] => format!("{} and {last}", first.join(", ")),
+    }
+}
+
+/// The clock, with whether there is something the user has not seen.
+pub fn with_news(clock: &str) -> SharedString {
+    format!("{clock}, new notifications").into()
+}
+
+/// The week's number before its days, for a screen reader.
+pub fn week(number: u32) -> SharedString {
+    format!("Week {number}").into()
+}
+
+pub const EMOJI: &str = "Emoji";
+/// In the picker while nothing is typed.
+pub const SEARCH: &str = "Search";
+/// In place of the name of an emoji that went to the clipboard.
+pub const COPIED: &str = "Copied";
+pub const KEEP_OPEN: &str = "Keep Open";
+pub const SKIN_TONE: &str = "Skin Tone";
+pub const LEFT_PERSON: &str = "Left Person";
+pub const RIGHT_PERSON: &str = "Right Person";
+/// The sections of the picker, in its order.
+pub const EMOJI_SECTIONS: [&str; 11] = [
+    "Most used",
+    "Smileys and emotion",
+    "People and body",
+    "Animals and nature",
+    "Food and drink",
+    "Travel and places",
+    "Activities",
+    "Objects",
+    "Symbols",
+    "Flags",
+    "Characters",
+];
+/// What comes after the name of an emoji with a skin tone, from none to the darkest.
+pub const SKIN_TONES: [&str; 6] = ["no skin tone", "light", "medium light", "medium", "medium dark", "dark"];
+
+pub fn nothing_found(text: &str) -> SharedString {
+    format!("Nothing found for “{text}”").into()
+}
+
+/// An emoji by its name with the skin tones of one or two people.
+pub fn toned(name: &str, tones: &[u8]) -> SharedString {
+    let tones: Vec<_> = tones.iter().filter_map(|tone| SKIN_TONES.get(usize::from(*tone))).copied().collect();
+    format!("{name}, {}", tones.join(" and ")).into()
+}
 
 pub const LOCK: &str = "Lock Screen";
 pub const LOCK_HINT: &str = "Click or press a key";
@@ -55,6 +166,13 @@ pub const LOCK_STOPPED: &str = "Your password couldn’t be checked. Please try 
 pub fn lock_waits(seconds: u64) -> SharedString {
     format!("Try again in {seconds} {}", if seconds == 1 { "second" } else { "seconds" }).into()
 }
+
+/// The dialog of polkit.
+pub const AUTHENTICATION: &str = "Authentication Required";
+pub const AUTHENTICATE: &str = "Authenticate";
+pub const CANCEL: &str = "Cancel";
+/// The user that may do everything.
+pub const ADMINISTRATOR: &str = "Administrator";
 
 /// The dialog that asks whether an app may have all keys.
 pub const ALL_KEYS: &str = "Allow Use of All Keys?";
@@ -80,6 +198,48 @@ pub fn all_keys(way_back: &str) -> SharedString {
 /// The same for one that may want to draw over games.
 pub const OVERLAYS: &str = "Allow Overlay Over Games?";
 pub const OVERLAYS_TEXT: &str = "This app can then draw over other windows and see which game is running.";
+
+/// The panel of what plays.
+pub const NOW_PLAYING: &str = "Now Playing";
+pub const OPEN_PLAYER: &str = "Open player";
+pub const LIKED: &str = "Liked, remove like";
+pub const NOT_LIKED: &str = "Not liked, like track";
+pub const POSITION: &str = "Playback position";
+pub const SHUFFLE_ON: &str = "Shuffle on";
+pub const SHUFFLE_OFF: &str = "Shuffle off";
+pub const PREVIOUS: &str = "Previous track";
+pub const PLAY: &str = "Play";
+pub const PAUSE: &str = "Pause";
+pub const NEXT: &str = "Next track";
+pub const REPEAT_OFF: &str = "Repeat off";
+pub const REPEAT_PLAYLIST: &str = "Repeat playlist";
+pub const REPEAT_TRACK: &str = "Repeat track";
+pub const CONNECT: &str = "Connect to Cider";
+pub const CONNECTING: &str = "Waiting for Cider…";
+/// The choice of a player, one that has no name, and the choice that is made by itself.
+pub const SOURCE: &str = "Source";
+pub const PLAYER: &str = "Player";
+pub const AUTOMATIC: &str = "Automatic";
+
+/// Goes to the window of a player.
+pub fn open(player: &str) -> SharedString {
+    format!("Open {player}").into()
+}
+
+pub fn source(player: &str) -> SharedString {
+    format!("{SOURCE}, {player}").into()
+}
+
+/// A player in the list, and what it plays.
+pub fn choice(player: &str, track: &str, is_playing: bool, is_selected: bool) -> SharedString {
+    let states = [(is_playing, "playing"), (is_selected, "selected")];
+    let states = states.into_iter().filter(|(is, _)| *is).map(|(_, state)| state);
+    [player, track].into_iter().filter(|part| !part.is_empty()).chain(states).collect::<Vec<_>>().join(", ").into()
+}
+
+pub fn playing(title: &str, artist: &str) -> SharedString {
+    if artist.is_empty() { title.to_owned() } else { format!("{title}, {artist}") }.into()
+}
 
 pub fn activities(workspace: usize, count: usize) -> SharedString {
     format!("Activities, workspace {workspace} of {count}").into()

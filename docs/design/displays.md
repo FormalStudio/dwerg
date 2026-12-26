@@ -55,7 +55,7 @@ niri (`7ad955d`, GPL, facts only) keeps workspaces apart: each has the monitor i
 | 2 | [Which monitor it is](#which-monitor-it-is), and from its settings mode, scale, place and layout. One nobody knows gets its own best mode at its highest rate, a scale by its size, and a place to the right of the others. It never becomes the primary one by itself | main, as a pure function |
 | 3 | All at the same time: the wallpaper at the display's size; buffers; pictures of the windows it will get, if it hangs on another GPU. The shell is told of the output and makes its panel at the right scale. | worker, `display`, upload, shell |
 | 4 | [Whether the driver takes it](#the-displays-that-stay) | `display` thread |
-| 5 | The first frame is drawn, wallpaper and panel and [never a window](#the-lock), and goes out **in the commit that sets the mode.** No display lights up black | main draws, `display` thread commits |
+| 5 | The first frame is drawn, wallpaper and panel and [never a window](#the-lock), and goes out **in the commit that sets the mode.** No display lights up black, and one that is [turned](settings.md) is so in this picture | main draws, `display` thread commits |
 | 6 | The flip event: the display is lit. Now the model gets [the new set](#the-model), its workspaces go there, and each window hears of its new scale and size, once | main |
 | 7 | The next frame shows the windows, those of another size or scale stretched until they answer, as [with every command](tiling.md#what-is-drawn-while-windows-change-size), 1 s at most | main |
 
@@ -116,6 +116,7 @@ because that is where a move costs the most and no click can land elsewhere. The
 
 * **What the other display shows** stays as it was, unless the focus was on the one that went or the table says so: then it switches to that workspace, sideways, because the user was working there.
 * **A window that joins** a tiled workspace enters it as a new one would.
+* **Another display becomes the primary one,** by the settings: with `"primary"` the numbers go over to it, and its own workspace goes to the one that was it. Nothing moves in the other two modes.
 * **With nine fixed workspaces** there are nine before, during and after, in all three modes, empty ones included.
 
 ### Where they go when it returns
@@ -146,6 +147,7 @@ When a display goes, each window on it gets a **home**: display, workspace, plac
 * **A workspace the user moves to another display** has that as its new home.
 * **What the returning display shows** is the workspace it showed when it went, or, if the user has gone to another of its workspaces since, that one.
 * **The focus stays with its window,** and so the display in use may change. The pointer never jumps when a display comes.
+* **A number that leads to another display takes the pointer along,** to the same relative place, unless a hand holds something. That is with `"separate"` and a fixed count alone, and it is so that the next app opens where the user went. In the other modes the pointer stays, as in GNOME.
 * **A monitor nobody knows** gets an empty workspace. Nothing goes there by itself.
 * Homes are written with the windows' places, by the monitor's identity, so they survive a login (4E).
 
@@ -199,7 +201,7 @@ By **maker, model and serial** from the EDID. The connector only decides when th
 
 The model's `OutputId` follows from this: **the same monitor has the same number for as long as the session lasts.** Pins and homes need nothing more. It is a pure function from what is known and what was found, and `[[display]]` in the settings is matched by it as well.
 
-**Places.** Each display's place is kept as it was set. When one is missing, the others close up so that they touch. The desktop begins at 0, 0, as X11 needs, so a display that comes on the left shifts the numbers of all others. That is a change of place only, which no Wayland app hears.
+**Places.** Each display's place is kept as it was set. When one is missing, or has another size than when it was set, the others close up so that they touch, each moving no further than it has to. One without a place is to the right of all others. The desktop begins at 0, 0, as X11 needs, so a display that comes on the left shifts the numbers of all others. That is a change of place only, which no Wayland app hears.
 
 ## The displays that stay
 
@@ -232,6 +234,18 @@ the other way stays. The scanner of `smithay-drm-extras` probes every connector.
 A display for which there is no pipe waits, and is prepared as soon as one is free.
 
 A staying display never gets another mode, rate or buffer format for the sake of a new one. That is the user's to choose.
+
+**A mode from the settings** is tried before all others. The size counts first, then the rate to half a hertz, and without a rate it is the highest of that size. If the monitor does not have it or the driver refuses it, the best mode is next, as if nothing was said, and it is tried again only when the settings change. The display goes and comes for it as one whose link dropped, so its windows stay. When the settings change, only the displays whose own mode or rate is said to be another one are set again. A new twin never takes what is said of the one that is there.
+
+**One that the settings put out** goes when another one is lit, without the wait. If all are put out, or the others go, the first of them is lit all the same.
+
+**A set that somebody tries** (`State::try_displays`, `output/tried.rs`) is all or nothing: a program that arranges displays, or a new mode with its question. It counts before the settings until those say something else of a display that is there, or the session ends. Only the layout of windows stays the settings'.
+
+1. What no monitor lists is refused at once, and so is a set that uses no display.
+2. The driver is asked for all displays together, in one commit with `TEST_ONLY` on the `display` thread, since that takes the kernel's modeset locks. If it says no, it is asked once more with the staying displays without their overlay planes. Nothing is lit or dark for it. With displays on two GPUs it is one commit for each.
+3. Then each display changes in its own turn, as for the settings. If one refuses its mode or gets no pipe, all go back to what was there before.
+
+So most refusals come before anything is dark. **These can still go black, and come back:** a driver that says yes in the test and no when the mode is set, a link that does not hold the mode, and a second GPU that refuses after the displays of the first have changed. A display with no mode said is only asked for its best one, though a lower one would be tried when it is lit.
 
 **When a driver touches them anyway.** With `ALLOW_MODESET` a driver may add other displays to a commit. The kernel knows which and does not tell: "Should add affected_crtc mask to the ATOMIC IOCTL as an output so compositors know what's going on" is a `FIXME` in `drm_atomic_check_only`. **So a test commit says whether it is possible, never whether it is seen.** From the drivers' sources (Linux master, 2026-12-24):
 
@@ -289,7 +303,11 @@ Unlocking does not need this: a lock that is shown for a frame too long tells no
 * **The size of text for X11 stays while an X11 window is open,** also when the display with the largest scale comes or goes. It is chosen anew when the last one has closed. X11 programs read it once, and a change makes them half or twice as large.
 * **A display lease** (a headset) is not a display: `non-desktop` connectors are left out from step 1.
 
-**Mirroring** is in scope, since Super+P has it. A mirror is a second picture of the primary display, scaled to fit with black at the sides. It is no output in the model and to no app, so switching it on or off moves nothing. It draws at its own rate from the same scene. A projector is remembered like any monitor, with `use` in its [`[[display]]`](settings.md#displays): `"extend"`, `"mirror"` or `"off"`. The only display there is is always on.
+**Mirroring** is in scope, since Super+P has it. A mirror is a second picture of the primary display, scaled to fit with black at the sides. It is no output in the model and to no app, so switching it on or off moves nothing. It draws at its own rate from the same scene (`output/mirror.rs`), and an app's pace is that of the primary display. A projector is remembered like any monitor, with `use` in its [`[[display]]`](settings.md#displays): `"extend"`, `"mirror"` or `"off"`. The only display there is is always on.
+
+* **It comes** as any other, but waits for no wallpaper and no panel, since the primary display has them. Its first picture has no window in it either. When it goes, nobody waits for it.
+* **From a mirror to a display of its own** it goes on as a mirror until its wallpaper and its panel are there, 500 ms at most. The other way round its windows go to the primary display at once, and are at home again afterwards.
+* **It is locked, dark and lit** with the primary display. Without one to mirror, as with the lid closed, it is that itself. If all are to mirror, one of them does not.
 
 ## Two graphics cards
 
@@ -297,7 +315,8 @@ Unlocking does not need this: a lock that is shown for a frame too long tells no
 * **A display on a card that sleeps** opens it in step 3, on the `display` thread: context, shaders, the test pattern for copies ([Two GPUs](../ARCHITECTURE.md#two-gpus)). Here the limit of 500 ms does not hold, since without a context there is no frame. The display is dark for longer and nothing else waits.
 * **The windows it will get are copied there before it is lit,** or the first frame with them would wait for all copies at once.
 * **When its last display goes** the card stays open for 10 s, which is longer than the wait, and is then closed.
-* **A card that goes itself** (an external one, a driver that fails): its displays go without a wait. Pictures that were only there come again from the clients' buffers. **When it is back it is opened again** like one nobody has seen, as often as that happens, and its displays are the same monitors with the same homes.
+* **A card that goes itself** (an external one, a driver that fails): its displays go without a wait. Pictures that were only there come again from the clients' buffers. **When it is back it is opened again** like one nobody has seen, as often as that happens, and its displays are the same monitors with the same homes. If something still has a file of the old one, the kernel gives it another number in `/dev/dri`, and it is opened under that.
+* **Before another terminal is seen, the displays of a card without the text console go dark,** since nothing else takes the last picture off them. That works when the switch comes from our own keys, and at the end of the session. A switch from outside (`chvt`) has taken the card from us before we hear of it, so the last picture stays there until the session is back.
 
 ## The model
 

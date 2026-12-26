@@ -8,7 +8,7 @@ use super::{button, point, rest};
 use crate::windows::{
     app,
     client::{App, Part},
-    ms, rgba, shell,
+    ms, plain, rgba, shell,
 };
 
 const RED: u32 = 0xffe0_1b24;
@@ -16,7 +16,7 @@ const BLUE: u32 = 0xff35_84e4;
 const GREEN: u32 = 0xff2e_c27e;
 /// The upper left corner of an open popup of 200 by 100 on an output of 640 by 480 without a panel. It is round, so what
 /// is looked at there is a little further in.
-const CORNER: (u32, u32) = (220, 8);
+const CORNER: (u32, u32) = (220, 6);
 
 fn stop(part: &DwergSurfaceV1, at: u32, source: (f64, f64), rect: (f64, f64, f64, f64)) {
     part.add_stop(at, source.0, source.1, rect.0, rect.1, rect.2, rect.3, 0., 0., 0., 1., 0);
@@ -229,8 +229,13 @@ fn a_preview_shows_what_its_window_draws_now() {
         stop(part, 0, (0., 0.), (0., 0., 100., 100.));
     });
     // Half as large, in the middle of a square of 100.
-    assert_eq!([at(&desk, 50, 50), at(&desk, 2, 27)], [rgba(GREEN); 2]);
+    assert_eq!([at(&desk, 50, 50), at(&desk, 4, 26)], [rgba(GREEN); 2]);
     assert_ne!(at(&desk, 50, 10), rgba(GREEN));
+    // With the corners that the window has.
+    assert_ne!(at(&desk, 99, 74), rgba(GREEN));
+    plain(&desk);
+    desk.frame();
+    assert_eq!(at(&desk, 99, 74), rgba(GREEN));
     app.paint(&window.surface, (100, 100), RED);
     window.surface.commit();
     app.sync();
@@ -301,7 +306,7 @@ fn an_item_of_the_bar_is_where_the_panel_has_it_also_when_the_panel_comes_later(
     popup.role.set_anchor(&item.role, 0., 0., 60., 20.);
     popup.role.open();
     shell.fill(&popup, (100, 100), BLUE);
-    assert_eq!(desk.report().surfaces[3].rect, Some([80., 58., 100., 100.]));
+    assert_eq!(desk.report().surfaces[3].rect, Some([80., 56., 100., 100.]));
 
     // The piece of the panel's picture that the item is in is drawn further right.
     panel.role.add_part(Kind::Picture, Attach::Surface, 0, Driver::Track, 0, 640., 50.);
@@ -310,7 +315,7 @@ fn an_item_of_the_bar_is_where_the_panel_has_it_also_when_the_panel_comes_later(
     shell.sync();
     assert_eq!(at(310, 10), rgba(RED));
     assert_ne!(at(110, 10), rgba(RED));
-    assert_eq!(desk.report().surfaces[3].rect, Some([280., 58., 100., 100.]), "and what hangs from the item");
+    assert_eq!(desk.report().surfaces[3].rect, Some([280., 56., 100., 100.]), "and what hangs from the item");
 }
 
 #[test]
@@ -352,6 +357,7 @@ fn what_the_bar_shows_follows_the_overview_and_the_workspace() {
 #[test]
 fn a_label_goes_with_its_window() {
     let desk = Desk::start(&["640x480"]);
+    plain(&desk);
     let mut app = app(&desk);
     let window = app.window((100, 100), GREEN);
     let mut shell = shell(&desk);

@@ -1,5 +1,9 @@
 //! The top bar.
 
+mod displays;
+mod reader;
+pub mod tray;
+
 use std::time::Duration;
 
 use dwerg_comp::control::Command;
@@ -31,8 +35,11 @@ fn the_bar_is_where_gnomes_is() {
 fn the_bar_in_dark_and_light() {
     let outputs = ["1280x720", "1600x900@60*1.25", "1920x1080@60*1.5", "2560x1440@60*2"];
     for (name, dark) in [("dark", true), ("light", false)] {
-        let settings = format!("appearance.style = {:?}", if dark { "dark" } else { "light" });
+        let style = if dark { "dark" } else { "light" };
+        let settings = format!("appearance.style = {style:?}\nbar.displays = \"all\"");
         let stage = Scene { outputs: &outputs, settings: &settings, ..Scene::default() }.open();
+        stage.desk.control(&Command::Settings { toml: settings });
+        stage.settle();
         for (i, (scale, height)) in [("1", 32), ("1.25", 40), ("1.5", 48), ("2", 64)].into_iter().enumerate() {
             golden!("shell", &format!("bar-{name}-{scale}x"), stage.bar(i as u32 + 1, height));
         }
@@ -223,4 +230,58 @@ fn the_bar_stays_as_it_was_when_the_shell_is_killed() {
     stage.desk.until("the shell is gone", |report| report.shell != Some(shell));
     stage.desk.frame();
     assert!(stage.bar(1, 32) == before);
+}
+
+/// The owner's panel, with his clock on the right and with the one that the notch divides.
+#[test]
+fn the_bar_goes_around_the_notch() {
+    let output = "3024x1964@120*2+notch=368x63";
+    let right = "bar = { center = [], right = [\"input\", \"status\", \"clock\"] }";
+    for (name, bar, style) in [("notch-right", right, "dark"), ("notch-split", "", "light")] {
+        let settings = format!("appearance.style = {style:?}\n{bar}");
+        let stage = Scene { outputs: &[output], settings: &settings, ..Scene::default() }.open();
+        golden!("shell", name, stage.bar(1, 74));
+    }
+}
+
+/// The notch is from 270 to 370 here, and 5 beside it stay free. All that the bar can show is more than has room.
+#[test]
+fn nothing_of_the_bar_is_under_the_notch_however_much_there_is() {
+    let long = "miércoles, 24 de septiembre de 2026\u{2002}10:10:10";
+    let lists = [
+        r#"left = ["workspaces", "clock"], right = ["input", "status"]"#,
+        r#"left = ["status"], center = ["clock"], right = ["workspaces"]"#,
+        r#"left = ["status"], center = [], right = ["workspaces", "clock"]"#,
+    ];
+    for language in ["en_US.UTF-8", "ar_EG.UTF-8"] {
+        for lists in lists {
+            let settings = format!("appearance.style = \"dark\"\nfonts.scale = 1.5\nbar = {{ {lists} }}");
+            let outputs = &["640x480+notch=100x32"];
+            let stage = Scene { outputs, settings: &settings, clock: long, language, ..Scene::default() }.open();
+            let bar = stage.bar(1, 48);
+            let is_empty = |from: u32, to: u32| (0..48).all(|y| (from..to).all(|x| bar.at(x, y) == [0, 0, 0, 255]));
+            assert!(is_empty(265, 375), "{language} {lists}");
+            assert!(!is_empty(0, 265) && !is_empty(375, 640), "{language} {lists}: both sides have something");
+        }
+    }
+}
+
+/// A bar that is lower first moves every window when it grows.
+#[test]
+fn the_bar_is_as_high_as_the_notch_in_its_first_picture() {
+    let outputs = &["1512x982+notch=184x32"];
+    let stage = Scene { outputs, environment: &["WAYLAND_DEBUG=1"], ..Scene::default() }.open();
+    let log = stage.desk.log();
+    // The panel is the only surface with the role 0.
+    let made = log.lines().find(|line| line.contains(", 0, \"\", wl_output")).unwrap();
+    let id = made.split("dwerg_surface_v1#").nth(1).unwrap().split(',').next().unwrap();
+    let of = |name: &str| {
+        let start = format!("dwerg_surface_v1#{id}.{name}(");
+        log.lines()
+            .filter_map(|line| line.split(&start).nth(1)?.strip_suffix(')'))
+            .map(str::to_owned)
+            .collect::<Vec<_>>()
+    };
+    let first = format!("{}, 1512, 37", of("ack_configure")[0]);
+    assert!(of("configure").contains(&first), "{first} of {:?}", of("configure"));
 }

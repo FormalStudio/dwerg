@@ -8,6 +8,23 @@ use std::time::Duration;
 /// One width of the output, in units of the touchpad.
 pub(super) const WIDTH: f64 = 400.;
 
+/// Light, so that what is behind the workspaces cannot be taken for it.
+const WALLPAPER: (&str, u32) = ("appearance.wallpaper = \"#e8dcc4\"", 0xffe8_dcc4);
+/// Between two workspaces.
+const GAP: u32 = 0xff2e_2e33;
+
+/// The left and the right end of the middle row while the strip under the pointer is pulled by a width, forward when
+/// that is more than 0.
+fn pulled(tiles: &Tiles, output: u32, by: f64) -> [[u8; 4]; 2] {
+    fingers(&tiles.desk);
+    tiles.desk.swipe_by((-by * WIDTH, 0.), ms(200));
+    tiles.desk.advance(ms(16));
+    let picture = tiles.desk.capture(output);
+    lift(&tiles.desk);
+    tiles.rest();
+    [picture.at(1, 400), picture.at(1278, 400)]
+}
+
 pub(super) fn fingers(desk: &Desk) {
     desk.swipe(Swipe::Begin { fingers: 3 });
 }
@@ -35,7 +52,7 @@ pub(super) fn is_in_front(tiles: &mut Tiles) -> bool {
 }
 
 pub(super) fn strip(outputs: &[&str], count: usize, focus: u32) -> Tiles {
-    let mut tiles = Tiles::new(outputs, "scrolling", count);
+    let mut tiles = Tiles::plain(outputs, "scrolling", count);
     tiles.use_window(focus);
     tiles.desk.control(&Command::Pointer { x: 640., y: 400. });
     tiles.rest();
@@ -154,7 +171,8 @@ fn a_strip_that_fits_leaves_the_swipe_to_the_workspaces() {
 
 #[test]
 fn the_strip_under_the_pointer_moves_and_nothing_follows_it_on_a_second_display() {
-    let mut tiles = Tiles::new(&["1280x800@60", "1280x800@60"], "scrolling", 3);
+    let toml = format!("tiling.layout = \"scrolling\"\n{}", WALLPAPER.0);
+    let mut tiles = Tiles::with(&["1280x800@60", "1280x800@60"], &toml, 3);
     tiles.desk.control(&Command::Pointer { x: 1900., y: 400. });
     tiles.model.activate_workspace(tiles.next_workspace());
     tiles.shell.sync();
@@ -180,14 +198,38 @@ fn the_strip_under_the_pointer_moves_and_nothing_follows_it_on_a_second_display(
     }
     assert_eq!(ends(&tiles), 1920., "the last one is at the right");
     assert!(tiles.desk.capture(1).pixels == first.pixels, "the first display does not move");
-    fingers(&tiles.desk);
-    tiles.desk.swipe_by((-WIDTH, 0.), ms(200));
-    tiles.desk.advance(ms(16));
-    let picture = tiles.desk.capture(2);
-    assert!(!COLORS.map(rgba).contains(&picture.at(1278, 400)), "the wallpaper beyond it");
-    lift(&tiles.desk);
-    tiles.rest();
+    assert_eq!(pulled(&tiles, 2, 1.)[1], rgba(WALLPAPER.1), "the wallpaper beyond it");
     assert!(COLORS.map(rgba).contains(&tiles.desk.capture(2).at(1278, 400)));
+    for _ in 0..3 {
+        swipe(&tiles, -2., 200);
+        tiles.rest();
+    }
+    assert!(COLORS.map(rgba).contains(&tiles.desk.capture(2).at(1, 400)));
+    assert_eq!(pulled(&tiles, 2, -1.)[0], rgba(WALLPAPER.1), "and before it");
+}
+
+#[test]
+fn only_the_wallpaper_shows_before_the_first_workspace_and_after_the_last() {
+    let toml = format!("tiling.layout = \"scrolling\"\nwindows.round-corners = false\n{}", WALLPAPER.0);
+    let mut tiles = Tiles::with(&["1280x800@60"], &toml, 2);
+    tiles.desk.control(&Command::Pointer { x: 640., y: 400. });
+    tiles.rest();
+    let [first, second] = [COLORS[0], COLORS[1]].map(rgba);
+    let rest = tiles.desk.capture(1);
+    assert_eq!([rest.at(1, 400), rest.at(1278, 400)], [first, second]);
+    assert_eq!(pulled(&tiles, 1, -1.), [rgba(WALLPAPER.1), second]);
+    // Here another one follows.
+    fingers(&tiles.desk);
+    tiles.desk.swipe_by((-0.03 * WIDTH - 16., 0.), ms(200));
+    tiles.desk.advance(ms(16));
+    let between = tiles.desk.capture(1).at(1278, 400);
+    tiles.desk.swipe(Swipe::End { cancelled: true });
+    tiles.rest();
+    assert_eq!(between, rgba(GAP));
+    tiles.model.activate_workspace(tiles.next_workspace());
+    tiles.shell.sync();
+    tiles.rest();
+    assert_eq!(pulled(&tiles, 1, 1.), [rgba(WALLPAPER.1); 2]);
 }
 
 #[test]

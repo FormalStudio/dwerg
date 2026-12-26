@@ -4,11 +4,15 @@
 //! | File | Package |
 //! | --- | --- |
 //! | `access`, `guests` | 1H |
+//! | `auth` | 2L |
 //! | `bench` | 1E |
 //! | `binary`, `damage`, `frames`, `latch`, `shell` | the core owner |
 //! | `idle`, `lock` | 2K |
+//! | `emoji` | 2I |
 //! | `frame_ring` | 2A |
 //! | `memory` | 1G |
+//! | `notices`, `osd` | 2F |
+//! | `now_playing` | 2H |
 //! | `input` | 2B |
 //! | `overview` | 1F |
 //! | `displays` | 2T |
@@ -18,17 +22,21 @@
 //! | `roles`, `windows` | 1C |
 //! | `tiling` | 2S |
 //! | `session` | 2E |
+//! | `title_bars`, `window_frames` | 2N |
 //! | `hanging`, `switcher`, `window_menu`, `wm` | 2C |
+//! | `x11` | 2O |
 
 #![allow(clippy::unwrap_used, clippy::expect_used, reason = "a test ends at the first thing that is wrong")]
 
 mod access;
+mod auth;
 mod bench;
 mod binary;
 mod costs;
 mod damage;
 mod dash;
 mod displays;
+mod emoji;
 mod frame_ring;
 mod frames;
 mod guests;
@@ -38,6 +46,9 @@ mod input;
 mod latch;
 mod lock;
 mod memory;
+mod notices;
+mod now_playing;
+mod osd;
 mod overview;
 mod panel;
 mod previews;
@@ -50,7 +61,11 @@ mod shell;
 mod stage;
 mod switcher;
 mod tiling;
+mod title_bars;
 mod uploads;
+mod window_border;
+mod window_frames;
 mod window_menu;
 mod windows;
 mod wm;
+mod x11;

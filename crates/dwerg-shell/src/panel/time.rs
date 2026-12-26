@@ -1,15 +1,41 @@
 //! The clock of all bars.
 
-use dwerg_services::clock::{ClockFormat, Ticks, locale};
+use dwerg_services::clock::{ClockFormat, Moment, Ticks, locale};
 use dwerg_settings::{Clock as Wanted, Hours};
 use dwerg_ui::gpui::{App, AppContext, Context, Entity, SharedString, Task};
 
-/// What the clock shows. It changes when a minute begins, or a second if those are shown.
-pub struct Clock {
+/// What a clock shows.
+#[derive(Clone, Default)]
+pub struct Time {
     /// In the bar.
     pub text: SharedString,
     /// For a screen reader.
     pub spoken: SharedString,
+}
+
+impl Time {
+    /// The date and the time of the bar's text. Without a date the first is empty.
+    pub fn halves(&self) -> [SharedString; 2] {
+        Self::divide(&self.text, "\u{2002}")
+    }
+
+    /// The same for a screen reader.
+    pub fn spoken_halves(&self) -> [SharedString; 2] {
+        Self::divide(&self.spoken, ", ")
+    }
+
+    fn divide(text: &str, at: &str) -> [SharedString; 2] {
+        let (date, time) = text.rsplit_once(at).unwrap_or(("", text));
+        [date.to_owned().into(), time.to_owned().into()]
+    }
+}
+
+/// The time, which changes when a minute begins, or a second if those are shown.
+pub struct Clock {
+    /// The time of the moment.
+    pub time: Time,
+    /// The time that it is for ever, for one that stands still.
+    stands: Option<Moment>,
     /// Keeps it going. One that stands still has none.
     goes: Option<Task<()>>,
 }
@@ -26,7 +52,17 @@ impl Clock {
 
     /// A clock that shows this text for ever.
     pub fn still(text: SharedString) -> Self {
-        Self { spoken: text.clone(), text, goes: None }
+        Self { time: Time { spoken: text.clone(), text }, stands: None, goes: None }
+    }
+
+    /// The same with the time that everything else goes by.
+    pub fn still_at(text: SharedString, time: Moment) -> Self {
+        Self { stands: Some(time), ..Self::still(text) }
+    }
+
+    /// The time that it is.
+    pub(crate) fn now(&self) -> Moment {
+        self.stands.unwrap_or_else(dwerg_services::clock::now)
     }
 
     /// Shows the time in another way, unless it stands still.
@@ -66,8 +102,8 @@ impl Clock {
     fn read(&mut self, format: &ClockFormat, cx: &mut Context<Self>) {
         let now = dwerg_services::clock::now();
         let text = format.text(&now);
-        if *text != *self.text {
-            (self.text, self.spoken) = (text.into(), format.spoken(&now).into());
+        if *text != *self.time.text {
+            self.time = Time { text: text.into(), spoken: format.spoken(&now).into() };
             cx.notify();
         }
     }

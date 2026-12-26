@@ -14,7 +14,7 @@ use crate::{
 
 /// How far they go before it is known which way, and how far the pointer goes before a press is a drag.
 const DECIDES: f64 = 16.;
-const DRAGS: f64 = 8.;
+pub(crate) const DRAGS: f64 = 8.;
 /// How far they go for the overview, and for one workspace.
 const OVERVIEW: f64 = 300.;
 const WORKSPACE: f64 = 400.;
@@ -37,6 +37,8 @@ enum Moves {
     Begins(u32, Point, [Gesture; 2]),
     /// A button or a finger went down on the overview.
     Press(Press),
+    /// It carries a preview away.
+    Lifts,
     Overview {
         tracker: Tracker,
         upright: bool,
@@ -121,13 +123,14 @@ fn view(at: f64) -> View {
 }
 
 impl State {
-    /// The display on which a hand moves the desktop.
+    /// The display on which a hand moves the desktop, or a preview.
     pub(crate) fn swiped(&self) -> Option<OutputId> {
         match self.desktop.hands.grip.what()? {
             Moves::Nothing => None,
             Moves::Switch(switch) => Some(switch.output),
             Moves::Strip(swipe) => Some(swipe.output),
             Moves::Press(press) => self.output_at(press.from),
+            Moves::Lifts => self.preview_held_at().and_then(|at| self.output_at(at)),
             Moves::Begins(..) | Moves::Overview { .. } | Moves::Run { .. } => self.output_in_use(),
         }
     }
@@ -452,6 +455,7 @@ impl State {
                     self.act_for_hands(action);
                 }
             }
+            Moves::Lifts => drop(self.set_preview_down(!cancelled)),
             Moves::Begins(..) | Moves::Press(_) | Moves::Nothing => {}
         }
     }
@@ -466,14 +470,21 @@ impl State {
                 Some(window) => Pressed::Window(window),
                 None => return false,
             },
+            None if self.menu_pressed(hand, at) => return true,
             None => Pressed::Behind(self.workspace_at(at)),
         };
         self.desktop.hands.grip.begin(hand, Moves::Press(Press { on, from: at }));
         true
     }
 
+    /// Whether a hand went down on the overview and has not moved since.
+    pub(crate) fn presses_overview(&self, hand: Hand) -> bool {
+        let grip = &self.desktop.hands.grip;
+        grip.hand() == Some(hand) && matches!(grip.what(), Some(Moves::Press(_)))
+    }
+
     /// The workspace whose wallpaper is seen at a point of the desktop.
-    fn workspace_at(&self, at: Point) -> Option<(OutputId, WorkspaceId)> {
+    pub(crate) fn workspace_at(&self, at: Point) -> Option<(OutputId, WorkspaceId)> {
         let output = self.output_at(at)?;
         let (rect, screen) = (self.outputs.rect(output)?, self.desktop.screens.get(&output)?);
         let of = |node| screen.spaces.iter().find(|space| self.scene.children(space.back).contains(&node));
@@ -502,7 +513,17 @@ impl State {
                     None => Moves::Nothing,
                 }
             }
-            Moves::Press(_) => Moves::Nothing,
+            Moves::Press(Press { on: Pressed::Window(window), from }) => {
+                if self.lift_preview(window, from, to) {
+                    Moves::Lifts
+                } else {
+                    Moves::Nothing
+                }
+            }
+            Moves::Lifts => {
+                self.lifted_to(to);
+                Moves::Lifts
+            }
             other => self.drag_switch(other, to),
         };
         self.desktop.hands.grip.put(motion);

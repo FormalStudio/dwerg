@@ -9,7 +9,7 @@ use std::{
 use crate::{
     Arrangement, Ask, Axis, Column, Desktop, Displays, Edges, Event, Extent, Field, Follow, Free, Given, Insets,
     Layout, Level, Node, Occupant, Output, OutputId, Place, Point, Rect, Rules, Scroll, Side, Size, Spot, Step, Tile,
-    WindowId, WorkspaceId, tiles::nearest,
+    Window, WindowId, WorkspaceId, tiles::nearest,
 };
 
 /// The windows of a workspace, laid out.
@@ -328,6 +328,24 @@ impl Desktop {
         laid.tile(id).filter(|_| there).map(|(tile, _)| tile)
     }
 
+    /// The open room next to a snapped window in its group, and its place. None while another group has a window there.
+    pub fn room_beside(&self, id: WindowId) -> Option<(Tile, Rect)> {
+        self.tile(id)?;
+        let on = self.windows.get(&id)?.workspace;
+        let Arrangement::Free { groups } = self.arrangement(on)? else { return None };
+        let whole = Rect::new(0., 0., 1., 1.);
+        let room = groups.iter().find(|group| group.contains(id))?.room_beside(id, whole)?;
+        let area = self.output_under(on)?.work_area();
+        let [left, right] = [room.x, room.x + room.width].map(|x| (area.x + x * area.width).round());
+        let [top, bottom] = [room.y, room.y + room.height].map(|y| (area.y + y * area.height).round());
+        let rect = Rect::new(left, top, right - left, bottom - top);
+        let is_taken = |window: &Window| {
+            let (across, down) = (window.rect.center().x, window.rect.center().y);
+            window.workspace == on && self.tile(window.id).is_some() && rect.contains(Point::new(across, down))
+        };
+        (!self.windows.values().any(is_taken)).then(|| (Tile::nearest(room, whole), rect))
+    }
+
     /// The tile that the focus or a window goes to in a direction: the nearest one that shares a part of that side, and
     /// among several the one used last. From a window that floats it is the nearest one from its middle, or the one under
     /// that. None at the end of a tree or a strip, and among free windows.
@@ -414,7 +432,7 @@ impl Desktop {
     }
 
     /// The windows that are snapped together with one.
-    pub(crate) fn group(&self, id: WindowId) -> Vec<WindowId> {
+    pub fn group(&self, id: WindowId) -> Vec<WindowId> {
         let arrangement = self.windows.get(&id).and_then(|window| self.arrangement(window.workspace));
         let Some(Arrangement::Free { groups }) = arrangement else { return Vec::new() };
         groups.iter().find(|group| group.contains(id)).map(Node::windows).unwrap_or_default()
@@ -594,8 +612,9 @@ impl Desktop {
         // A strip goes back to where it can rest.
         let pulled = |desktop: &Self| desktop.pulling.as_ref().map(|pulling| pulling.on);
         touched.extend(pulled(before).filter(|_| pulled(self) != pulled(before)));
-        let pressed = before.pressing.filter(|_| self.pressing != before.pressing);
-        touched.extend(pressed.and_then(|at| before.windows.get(&at.window)).map(|window| window.workspace));
+        let pressed = [before.pressing, self.pressing].into_iter().flatten();
+        let pressed = pressed.filter(|_| self.pressing != before.pressing);
+        touched.extend(pressed.filter_map(|at| before.windows.get(&at.window)).map(|window| window.workspace));
         touched.retain(|on| self.workspaces.iter().any(|w| w.id == *on));
         touched
     }
@@ -664,6 +683,9 @@ impl Desktop {
             if !free && arrived.contains(&id) {
                 laid.reorder(id);
             }
+        }
+        if !self.rules.tiling.together {
+            laid.now.arrangement.part();
         }
         laid.saved = None;
         self.leave_out(laid);
@@ -875,10 +897,29 @@ impl Desktop {
                     self.set_floats(id, false);
                 }
                 if free || !self.floats(id) {
+                    let seen = self.seen_beside(id, on);
                     self.arrange(on, Event::Put(id, place), luggage);
+                    self.pressing = self.pressing.filter(|_| seen.is_none());
+                    if let Some(laid) = self.laid.get_mut(&on).filter(|_| seen.is_some()) {
+                        Arc::make_mut(laid).moved = seen;
+                    }
                 }
             }
         }
+    }
+
+    /// The first other column whose beginning is in the picture. It stays there when a window gets another place, so that
+    /// this lands where the user points. None where a strip goes by its middle.
+    fn seen_beside(&self, id: WindowId, on: WorkspaceId) -> Option<Anchor> {
+        let laid = self.laid.get(&on)?;
+        if laid.now.rest.as_ref().is_some_and(|rest| rest.by.at == At::Middle) {
+            return None;
+        }
+        let strip = laid.now.strip.as_ref()?;
+        strip.columns.iter().filter(|column| column.x >= strip.view).find_map(|column| {
+            let window = *column.windows.iter().find(|other| **other != id)?;
+            Some(Anchor { window, at: At::Left(column.x - strip.view) })
+        })
     }
 
     fn set_floats(&mut self, id: WindowId, floats: bool) {
@@ -989,18 +1030,22 @@ impl Desktop {
     }
 
     /// Uses a window that a button or a finger is down on, with its strip where it is.
-    pub(crate) fn press(&mut self, id: WindowId, raise: bool) {
-        if raise {
-            self.activate(id)
-        } else {
-            self.use_there(id)
-        }
+    pub(crate) fn press(&mut self, id: WindowId) {
+        self.use_there(id);
         let pressing = self.lineage(id).find_map(|window| {
             let strip = self.strip(window.workspace)?;
             let left = strip.column(window.id)?.x - strip.view;
             Some(Anchor { window: window.id, at: At::Left(left) })
         });
         self.pressing = pressing;
+    }
+
+    pub(crate) fn drift(&mut self, on: WorkspaceId, to: f64) {
+        let Some((strip, laid)) = self.strip(on).zip(self.laid.get(&on)) else { return };
+        let to = to.max(strip.stops[0]).min(strip.stops[strip.stops.len() - 1]);
+        let used = self.used_in(on, laid).map(|(_, placed)| placed);
+        let column = used.and_then(|window| Some((window, strip.column(window)?.x)));
+        self.pressing = column.map(|(window, x)| Anchor { window, at: At::Left(x - to) });
     }
 
     pub(crate) fn scroll(&mut self, on: WorkspaceId, to: f64) {

@@ -160,20 +160,23 @@ impl Node {
         match self {
             Self::Window(other) => (*other == id).then_some(place),
             Self::Hole => None,
-            Self::Split { axis, parts } => {
-                let mut from = 0.;
-                parts.iter().find_map(|(share, part)| {
-                    let at = from;
-                    from += share;
-                    let place = match axis {
-                        Axis::Horizontal => Rect { x: place.x + at * place.width, width: share * place.width, ..place },
-                        Axis::Vertical => {
-                            Rect { y: place.y + at * place.height, height: share * place.height, ..place }
-                        }
-                    };
-                    part.place(id, place)
-                })
-            }
+            Self::Split { axis, parts } => places(*axis, parts, place).find_map(|(part, place)| part.place(id, place)),
+        }
+    }
+
+    /// The open room in the smallest split round a window that has some, by the shares.
+    pub(crate) fn room_beside(&self, id: WindowId, place: Rect) -> Option<Rect> {
+        let Self::Split { axis, parts } = self else { return None };
+        let mut parts = places(*axis, parts, place);
+        let (own, within) = parts.clone().find(|(part, _)| part.contains(id))?;
+        own.room_beside(id, within).or_else(|| parts.find_map(|(part, place)| part.room(place)))
+    }
+
+    fn room(&self, place: Rect) -> Option<Rect> {
+        match self {
+            Self::Window(_) => None,
+            Self::Hole => Some(place),
+            Self::Split { axis, parts } => places(*axis, parts, place).find_map(|(part, place)| part.room(place)),
         }
     }
 
@@ -271,6 +274,20 @@ impl Node {
     }
 }
 
+/// The parts of a split in this place, each with its own by the shares.
+fn places(axis: Axis, parts: &Parts, place: Rect) -> impl Iterator<Item = (&Node, Rect)> + Clone {
+    let mut from = 0.;
+    parts.iter().map(move |(share, part)| {
+        let at = from;
+        from += share;
+        let place = match axis {
+            Axis::Horizontal => Rect { x: place.x + at * place.width, width: share * place.width, ..place },
+            Axis::Vertical => Rect { y: place.y + at * place.height, height: share * place.height, ..place },
+        };
+        (part, place)
+    })
+}
+
 /// A share as a plugin may have written it, as one that can be reckoned with.
 fn usable(share: f64) -> f64 {
     if share.is_finite() { share.clamp(1e-3, 1e3) } else { 1. }
@@ -318,6 +335,20 @@ impl Arrangement {
         let whole = Rect::new(0., 0., 1., 1.);
         let place = groups.iter().find_map(|group| group.place(id, whole))?;
         Some((Tile::nearest(place, whole), place.size()))
+    }
+
+    /// Gives each window of a group one of its own, with its place.
+    pub(crate) fn part(&mut self) {
+        let Self::Free { groups } = self else { return };
+        let alone = |group: Node| {
+            let own = |id| {
+                let mut own = group.clone();
+                own.keep(true, &mut |other| other == id);
+                own
+            };
+            group.windows().into_iter().map(own).collect::<Vec<_>>()
+        };
+        *groups = std::mem::take(groups).into_iter().flat_map(alone).collect();
     }
 
     /// Takes the leaf of a window away. The others in its split share its room in proportion, or in a group it stays

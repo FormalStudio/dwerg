@@ -47,6 +47,7 @@ impl State {
         }
         self.send_layouts(to);
         to.awake(self.awake_for());
+        to.locked(self.is_locked().into());
         to.done();
         self.send_question(to);
     }
@@ -115,12 +116,22 @@ impl State {
     /// The number of a window the shell knows, or 0 for one that is in no list.
     fn listed(&self, window: Option<WindowId>) -> u32 {
         let window = window.and_then(|id| self.desktop.layout().window(id));
-        window.filter(|window| window.listed).map_or(0, |window| window.id.raw())
+        window.filter(|window| window.standing.is_listed()).map_or(0, |window| window.id.raw())
     }
 
     /// A window calls itself something else.
     pub(crate) fn window_changed(&mut self, surface: &WlSurface) {
-        self.shell.renamed.extend(self.xdg.window(surface));
+        let window = self.xdg.window(surface);
+        self.shell.renamed.extend(window);
+        // Its title bar has the title.
+        if let Some(id) = window.filter(|id| self.bar_height(*id) > 0.) {
+            self.frame_window(id);
+        }
+    }
+
+    /// The user says something else of apps, which can make a game of a window or none.
+    pub(crate) fn apps_changed(&mut self) {
+        self.shell.renamed.extend(self.desktop.layout().windows().map(|window| window.id));
     }
 
     /// Tells those that follow of new names, ten times a second at most. An app can change its title without an end, and a
@@ -166,6 +177,10 @@ impl State {
         self.shell.desktops.iter().for_each(|to| to.awake(self.awake_for()));
     }
 
+    pub(crate) fn tell_locked(&self) {
+        self.shell_desktops().for_each(|to| to.locked(self.is_locked().into()));
+    }
+
     pub(super) fn tell_overview(&self) {
         let state = overview_state(self.desktop.view());
         for to in &self.shell.desktops {
@@ -192,13 +207,16 @@ impl State {
         for output in layout.outputs() {
             if let Some(index) = layout.workspaces(output.id).position(|workspace| workspace.id == id) {
                 let active = layout.active_workspace(output.id) == Some(id);
-                to.workspace(id.raw(), output.id.raw(), index as u32, active.into());
+                let called = layout.called(id).unwrap_or(0);
+                to.workspace(id.raw(), output.id.raw(), index as u32, called, active.into());
             }
         }
     }
 
     fn send_window(&self, to: &DwergDesktopV1, id: WindowId) {
-        let Some(window) = self.desktop.layout().window(id).filter(|window| window.listed) else { return };
+        let Some(window) = self.desktop.layout().window(id).filter(|window| window.standing.is_listed()) else {
+            return;
+        };
         let info = self.xdg.info(id);
         let mut state = WindowState::empty();
         state.set(WindowState::Minimized, window.state.minimized);
@@ -209,6 +227,7 @@ impl State {
         state.set(WindowState::Urgent, self.asks(id));
         state.set(WindowState::Hanging, self.hangs(id));
         state.set(WindowState::Attached, self.desktop.layout().attached_to(id).is_some());
+        state.set(WindowState::Game, self.xdg.surface(id).is_some_and(|root| self.is_game(root)));
         to.window(id.raw(), window.workspace.raw(), self.listed(window.parent), info.app_id, info.title, state);
     }
 }
@@ -296,6 +315,11 @@ impl Dispatch2<DwergDesktopV1, State> for Object {
                     state.set_output_layout(output, layout.as_deref());
                 }
             }
+            Request::SetDisplays { arrangement } => match arrangement {
+                WEnum::Value(way) => state.set_displays(way),
+                WEnum::Unknown(_) => object.post_error(Error::InvalidState, "not a way to use the displays"),
+            },
+            Request::SetDirection { rtl } => state.shell.is_rtl = rtl != 0,
             Request::Answer { serial, answer } => state.answered(serial, answer.into_result().unwrap_or(Answer::Deny)),
             Request::ToggleSurface { name } => state.toggle_surface(&name, Reason::Request),
             _ => {}

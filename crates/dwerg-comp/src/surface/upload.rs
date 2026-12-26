@@ -6,14 +6,16 @@
 //! that ends a client whose file is too short.
 
 use std::{
+    collections::{BTreeMap, HashMap, VecDeque},
     sync::{
-        Arc, Mutex, OnceLock, PoisonError,
+        Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError,
         mpsc::{self, Receiver, RecvTimeoutError},
     },
     thread::JoinHandle,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
+use dwerg_render::DeviceId;
 use smithay::{
     backend::{
         egl::EGLContext,
@@ -23,20 +25,24 @@ use smithay::{
         },
     },
     reexports::{
-        calloop::channel::{Event, Sender, channel},
+        calloop::{
+            channel::{Event, Sender, channel},
+            timer::{TimeoutAction, Timer},
+        },
         wayland_server::{
             Client, DisplayHandle, Resource as _,
             backend::protocol::ProtocolError,
-            protocol::{wl_buffer::WlBuffer, wl_shm::Format, wl_surface::WlSurface},
+            protocol::{wl_buffer::WlBuffer, wl_surface::WlSurface},
         },
     },
-    utils::{Buffer as Pixels, Rectangle, Size},
+    utils::{Buffer as Pixels, IsAlive as _, Rectangle, Size},
     wayland::{
         compositor::{Cacheable, Damage, SurfaceAttributes, with_states},
         shm::{BufferAccessError, BufferData, BufferMemory, buffer_memory},
     },
 };
 
+use super::across::{self, Copying};
 use crate::State;
 
 /// From this many bytes on. Less is done sooner than a thread is woken.
@@ -52,10 +58,15 @@ const IMPLEMENTATION: u32 = 3;
 /// How long the end of the session waits for the thread. A client's file can be on a disk that does not answer.
 const PATIENCE: Duration = Duration::from_secs(1);
 
+/// How long the thread may be at one thing. A GPU that hangs is reset by its driver within some seconds, or never, and the
+/// windows of the other GPUs do not wait for that. Another thread goes on. At most one is left behind for each GPU, which
+/// gets nothing to do until that one is back, and one for all the files of clients that do not answer.
+const HANGS: Duration = Duration::from_secs(1);
+
 pub(super) type Piece = Rectangle<i32, Pixels>;
 
 /// A texture once it has its pixels. Empty when they could not be read.
-type Cell = Arc<OnceLock<GlesTexture>>;
+pub(super) type Cell = Arc<OnceLock<GlesTexture>>;
 
 /// What a commit shows, if the thread had it.
 #[derive(Clone, Default)]
@@ -73,9 +84,9 @@ impl Cacheable for Uploaded {
 
 /// The textures of one surface.
 #[derive(Default)]
-struct Textures {
+pub(super) struct Textures {
     /// Of which buffers they are: width, height and format.
-    kind: Option<(i32, i32, Format)>,
+    kind: Option<(i32, i32, u32)>,
     all: Vec<Texture>,
 }
 
@@ -86,8 +97,15 @@ struct Texture {
 }
 
 impl Textures {
-    /// The one that the next commit gets, or none for a new one, and what has to be written into it.
-    fn take(&mut self, kind: (i32, i32, Format), damage: &[Piece]) -> (Option<GlesTexture>, Vec<Piece>) {
+    /// The one that the next commit gets, or none for a new one, what has to be written into it, and where it is found then.
+    pub(super) fn next(&mut self, kind: (i32, i32, u32), damage: &[Piece]) -> (Option<GlesTexture>, Vec<Piece>, Cell) {
+        let (texture, pieces) = self.take(kind, damage);
+        let cell = Cell::default();
+        self.all.push(Texture { cell: cell.clone(), stale: Vec::new() });
+        (texture, pieces, cell)
+    }
+
+    fn take(&mut self, kind: (i32, i32, u32), damage: &[Piece]) -> (Option<GlesTexture>, Vec<Piece>) {
         if self.kind.replace(kind) != Some(kind) {
             self.all.clear();
         }
@@ -108,7 +126,7 @@ impl Textures {
 
     /// Lets go of what a client that was ahead leaves behind, but for one texture for its next commit. Says whether there was
     /// any.
-    fn trim(&mut self) -> bool {
+    pub(super) fn trim(&mut self) -> bool {
         let (before, mut spare) = (self.all.len(), false);
         self.all.retain_mut(|texture| {
             let Some(cell) = Arc::get_mut(&mut texture.cell) else { return true };
@@ -123,14 +141,20 @@ pub(super) fn few(pieces: Vec<Piece>) -> Vec<Piece> {
     if pieces.len() <= PIECES { pieces } else { pieces.into_iter().reduce(Rectangle::merge).into_iter().collect() }
 }
 
-enum Order {
+pub(super) enum Order {
+    /// To work on a GPU as well, with this context.
+    Open(DeviceId, EGLContext),
+    /// To let go of it, for it is closed.
+    Close(DeviceId),
     Read(Job),
+    Copy(Copying),
     /// Textures were let go of, which their context has to do on its own thread.
     Clean,
 }
 
-struct Job {
+pub(super) struct Job {
     number: u64,
+    device: DeviceId,
     memory: BufferMemory,
     texture: Option<GlesTexture>,
     pieces: Vec<Piece>,
@@ -147,19 +171,138 @@ struct Told {
 }
 
 /// A commit whose buffer the thread reads. The client is known by itself, since it may destroy its surface and its buffer.
-struct UnderWay {
-    number: u64,
-    surface: WlSurface,
-    client: Client,
+pub(super) struct UnderWay {
+    /// Which of the threads has it.
+    thread: u32,
+    pub number: u64,
+    pub surface: WlSurface,
+    pub client: Client,
+}
+
+/// What a thread is at.
+#[derive(Clone, Copy)]
+struct At {
+    since: Instant,
+    /// The commit that waits for it.
+    number: Option<u64>,
+    device: Option<DeviceId>,
+    /// It reads a client's memory. Whether that comes is up to the client, and not to the GPU.
+    is_reading: bool,
+}
+
+/// What there is to do. A thread that hangs leaves it to the next one.
+#[derive(Default)]
+pub(super) struct Queue {
+    state: Mutex<Waiting>,
+    more: Condvar,
+    /// The GPU that a thread does not come back from, until it is another one.
+    #[cfg(feature = "test-control")]
+    hangs: (Mutex<Option<DeviceId>>, Condvar),
+}
+
+#[derive(Default)]
+struct Waiting {
+    orders: VecDeque<Order>,
+    /// The thread that it is for.
+    thread: u32,
+    at: Option<At>,
+    is_over: bool,
+}
+
+impl Queue {
+    fn state(&self) -> MutexGuard<'_, Waiting> {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    pub(super) fn push(&self, order: Order) {
+        self.state().orders.push_back(order);
+        self.more.notify_all();
+    }
+
+    /// Before all else, which may need it.
+    fn open(&self, device: DeviceId, context: EGLContext) {
+        self.state().orders.push_front(Order::Open(device, context));
+        self.more.notify_all();
+    }
+
+    /// The next one for this thread, or none if it is to end.
+    fn next(&self, thread: u32) -> Option<Order> {
+        let mut state = self.state();
+        if state.thread == thread {
+            state.at = None;
+        }
+        let is_idle = |state: &mut Waiting| state.thread == thread && !state.is_over && state.orders.is_empty();
+        state = self.more.wait_while(state, is_idle).unwrap_or_else(PoisonError::into_inner);
+        if state.thread != thread || state.is_over {
+            return None;
+        }
+        let order = state.orders.pop_front()?;
+        let number = match &order {
+            Order::Read(job) => Some(job.number),
+            Order::Copy(copying) => Some(copying.number()),
+            _ => None,
+        };
+        state.at = Some(At { since: Instant::now(), number, device: None, is_reading: false });
+        Some(order)
+    }
+
+    /// Nothing more is done.
+    fn end(&self) {
+        self.state().is_over = true;
+        self.more.notify_all();
+    }
+}
+
+/// A thread with what it does.
+pub(super) struct Worker {
+    queue: Arc<Queue>,
+    thread: u32,
+}
+
+impl Worker {
+    /// It goes on with this GPU.
+    pub(super) fn reach(&self, device: DeviceId, is_reading: bool) {
+        let mut state = self.queue.state();
+        if state.thread == self.thread
+            && let Some(at) = &mut state.at
+        {
+            (at.device, at.is_reading) = (Some(device), is_reading);
+        }
+        drop(state);
+        #[cfg(feature = "test-control")]
+        {
+            let hangs = self.queue.hangs.0.lock().unwrap_or_else(PoisonError::into_inner);
+            drop(self.queue.hangs.1.wait_while(hangs, |hangs| *hangs == Some(device)));
+        }
+    }
+}
+
+/// Why a thread hangs.
+#[derive(Clone, Copy, PartialEq)]
+enum Hangs {
+    Gpu(DeviceId),
+    /// In the memory of a client.
+    Memory,
+    /// That GPU is closed.
+    Gone,
 }
 
 /// The way to the thread, which is there from the first large picture on.
 #[derive(Default)]
 pub(crate) struct Uploads {
-    thread: Option<mpsc::Sender<Order>>,
+    pub(super) thread: Option<Arc<Queue>>,
+    /// The GPUs that it was to work on, and whether there is a context for each.
+    contexts: BTreeMap<DeviceId, bool>,
     /// The thread, and a channel that closes when it is done.
     end: Option<(JoinHandle<()>, Receiver<()>)>,
     under_way: Vec<UnderWay>,
+    /// Counts the threads there have been.
+    newest: u32,
+    is_watched: bool,
+    /// The threads that hang. One for each GPU at most, for nothing goes there while it does, and one for all clients.
+    hung: BTreeMap<u32, Hangs>,
+    /// What it is to take to other GPUs once the buffer can be read, by the number of the commit.
+    pub(super) later: HashMap<u64, Copying>,
     /// There can be none, so everything is done on the main thread.
     failed: bool,
     /// The thread ends in the middle of its next picture.
@@ -167,10 +310,27 @@ pub(crate) struct Uploads {
     pub(crate) breaks: bool,
 }
 
+impl Uploads {
+    /// Nothing is taken to such a GPU or from it.
+    pub(super) fn is_hung(&self, device: DeviceId) -> bool {
+        self.hung.values().any(|it| *it == Hangs::Gpu(device))
+    }
+
+    #[cfg(feature = "test-control")]
+    pub(crate) fn hang(&self, device: Option<DeviceId>) {
+        if let Some(queue) = &self.thread {
+            *queue.hangs.0.lock().unwrap_or_else(PoisonError::into_inner) = device;
+            queue.hangs.1.notify_all();
+        }
+    }
+}
+
 /// The thread's context must be gone before the process ends, which takes the driver away from under it.
 impl Drop for Uploads {
     fn drop(&mut self) {
-        self.thread = None;
+        if let Some(queue) = self.thread.take() {
+            queue.end();
+        }
         if let Some((thread, done)) = self.end.take() {
             wait(thread, &done, PATIENCE);
         }
@@ -195,8 +355,17 @@ pub(crate) fn forget(surface: &WlSurface) {
     });
 }
 
+/// The next picture of the surface is a new one.
+fn start_afresh(surface: &WlSurface) {
+    with_states(surface, |states| {
+        if let Some(own) = states.data_map.get::<Mutex<Textures>>() {
+            own.lock().unwrap_or_else(PoisonError::into_inner).all.clear();
+        }
+    });
+}
+
 /// What a commit says is different, in pixels of its buffer.
-fn damage(attributes: &SurfaceAttributes, size: Size<i32, Pixels>) -> Vec<Piece> {
+pub(super) fn damage(attributes: &SurfaceAttributes, size: Size<i32, Pixels>) -> Vec<Piece> {
     let whole = Rectangle::from_size(size);
     let mut pieces = Vec::with_capacity(attributes.damage.len().min(PIECES));
     for damage in &attributes.damage {
@@ -223,25 +392,24 @@ impl State {
             return None;
         }
         let memory = buffer_memory(buffer).ok().filter(|memory| large(&memory.data()));
-        let Some(((memory, client), thread)) = memory.zip(surface.client()).zip(self.upload_thread()) else {
+        let Some(((memory, client), (device, thread))) = memory.zip(surface.client()).zip(self.reader()) else {
             forget(surface);
             return None;
         };
         let data = memory.data();
         let number = number(self);
-        let cell = Cell::default();
-        let (texture, pieces) = with_states(surface, |states| {
-            states.cached_state.get::<Uploaded>().pending().0 = Some(cell.clone());
+        let (texture, pieces, cell) = with_states(surface, |states| {
             let mut attributes = states.cached_state.get::<SurfaceAttributes>();
             let damage = damage(attributes.pending(), (data.width, data.height).into());
             let own = states.data_map.get_or_insert_threadsafe(Mutex::<Textures>::default);
             let mut own = own.lock().unwrap_or_else(PoisonError::into_inner);
-            let taken = own.take((data.width, data.height, data.format), &damage);
-            own.all.push(Texture { cell: cell.clone(), stale: Vec::new() });
-            taken
+            let next = own.next((data.width, data.height, data.format.into()), &damage);
+            states.cached_state.get::<Uploaded>().pending().0 = Some(next.2.clone());
+            next
         });
         let job = Job {
             number,
+            device,
             memory,
             texture,
             pieces,
@@ -249,9 +417,106 @@ impl State {
             #[cfg(feature = "test-control")]
             breaks: self.surfaces.uploads.breaks,
         };
-        thread.send(Order::Read(job)).ok()?;
-        self.surfaces.uploads.under_way.push(UnderWay { number, surface: surface.clone(), client });
+        thread.push(Order::Read(job));
+        self.goes_with_thread(number, surface, client);
         Some(number)
+    }
+
+    /// A commit waits for the thread from now on.
+    pub(super) fn goes_with_thread(&mut self, number: u64, surface: &WlSurface, client: Client) {
+        let uploads = &mut self.surfaces.uploads;
+        uploads.under_way.push(UnderWay { thread: uploads.newest, number, surface: surface.clone(), client });
+        if !uploads.is_watched {
+            let look = |_: Instant, (): &mut (), state: &mut Self| match state.look_after_thread() {
+                Some(wait) => TimeoutAction::ToDuration(wait),
+                None => TimeoutAction::Drop,
+            };
+            self.surfaces.uploads.is_watched = self.handle.insert_source(Timer::from_duration(HANGS), look).is_ok();
+        }
+    }
+
+    /// Says when to look again, while any commit waits.
+    fn look_after_thread(&mut self) -> Option<Duration> {
+        let uploads = &mut self.surfaces.uploads;
+        uploads.is_watched = uploads.thread.is_some() && uploads.under_way.iter().any(|it| it.thread == uploads.newest);
+        let queue = uploads.thread.clone().filter(|_| uploads.is_watched)?;
+        let mut state = queue.state();
+        let Some(at) = state.at else { return Some(HANGS) };
+        let left = HANGS.saturating_sub(at.since.elapsed());
+        if !left.is_zero() {
+            return Some(left);
+        }
+        let hangs = match at.device {
+            _ if at.is_reading => Hangs::Memory,
+            Some(device) => Hangs::Gpu(device),
+            None => return Some(HANGS),
+        };
+        if hangs == Hangs::Memory && uploads.hung.values().any(|it| *it == hangs) {
+            // A client could have any number of files that do not answer. The others wait until one of them does.
+            return Some(HANGS);
+        }
+        let thread = uploads.newest;
+        uploads.newest += 1;
+        (state.thread, state.at) = (uploads.newest, None);
+        drop(state);
+        uploads.hung.insert(thread, hangs);
+        self.go_on_with_another(at);
+        Some(HANGS)
+    }
+
+    /// The thread hangs, and does nothing more when it comes back. Another one goes on with what there is to do.
+    fn go_on_with_another(&mut self, at: At) {
+        tracing::error!(device = ?at.device, is_reading = at.is_reading, "the thread for large pictures hangs");
+        let uploads = &mut self.surfaces.uploads;
+        let mut gives_up = None;
+        for it in &mut uploads.under_way {
+            if Some(it.number) != at.number {
+                it.thread = uploads.newest;
+            } else if !at.is_reading {
+                gives_up = Some((it.number, it.surface.clone()));
+            }
+            // A client whose memory does not come waits for it alone.
+        }
+        let known = std::mem::take(&mut uploads.contexts);
+        uploads.under_way.retain(|it| gives_up.as_ref().is_none_or(|(number, _)| it.number != *number));
+        // Those that are there already come after them.
+        for device in known.into_iter().filter_map(|(device, is_lent)| is_lent.then_some(device)) {
+            if !self.surfaces.uploads.is_hung(device) {
+                self.lend_context(device);
+            }
+        }
+        if let Err(error) = self.start_uploads() {
+            tracing::warn!(error, "large pictures are read on the main thread");
+            self.no_thread(self.surfaces.uploads.newest);
+        }
+        if let Some((number, surface)) = gives_up {
+            // The client may draw into that buffer from the next commit on, so what comes of it is not to be built on.
+            if surface.alive() {
+                across::start_afresh(&surface);
+                start_afresh(&surface);
+            }
+            self.buffer_ready(number);
+        }
+    }
+
+    /// There is none any more. What this one still had is read on the main thread, when each commit counts.
+    fn no_thread(&mut self, thread: u32) {
+        let uploads = &mut self.surfaces.uploads;
+        if thread == uploads.newest {
+            (uploads.thread, uploads.failed) = (None, true);
+        }
+        let left: Vec<_> = uploads.under_way.extract_if(.., |it| it.thread == thread).collect();
+        left.into_iter().for_each(|it| self.buffer_ready(it.number));
+    }
+
+    /// A thread that hung has ended.
+    fn no_longer_hung(&mut self, thread: u32) {
+        if let Some(Hangs::Gpu(_)) = self.surfaces.uploads.hung.remove(&thread) {
+            // That GPU has the pictures from before.
+            self.surfaces.trees.iter_mut().for_each(|tree| tree.committed = true);
+            self.lay_committed();
+            self.redraw_all();
+        }
     }
 
     /// The texture of what a surface shows, when the thread made it.
@@ -262,14 +527,51 @@ impl State {
         })
     }
 
-    fn upload_thread(&mut self) -> Option<mpsc::Sender<Order>> {
+    /// The thread with the GPU that it reads the clients' memory for, which is the first one.
+    fn reader(&mut self) -> Option<(DeviceId, Arc<Queue>)> {
+        let device = self.backend.devices().into_iter().next()?;
+        if self.surfaces.uploads.is_hung(device) {
+            return None;
+        }
+        self.lend_context(device).then(|| Some((device, self.surfaces.uploads.thread.clone()?))).flatten()
+    }
+
+    /// Has the thread work on this GPU too. Says whether it can.
+    pub(super) fn lend_context(&mut self, device: DeviceId) -> bool {
+        let Some(thread) = self.upload_thread() else { return false };
+        if let Some(known) = self.surfaces.uploads.contexts.get(&device) {
+            return *known;
+        }
+        let Some(renderer) = self.backend.renderer(device) else { return false };
+        let main = renderer.gles().egl_context();
+        // Another context is made, which need not leave this one current.
+        let context = EGLContext::new_shared(main.display(), main);
+        let context =
+            context.inspect_err(|error| tracing::warn!(%error, ?device, "the main thread reads all pictures"));
+        let lent = context.map(|context| thread.open(device, context)).is_ok();
+        self.surfaces.uploads.contexts.insert(device, lent);
+        lent
+    }
+
+    /// A GPU is closed, which waits for nobody else to have it.
+    pub(super) fn end_context(&mut self, device: DeviceId) {
+        let uploads = &mut self.surfaces.uploads;
+        uploads.hung.values_mut().filter(|it| **it == Hangs::Gpu(device)).for_each(|it| *it = Hangs::Gone);
+        if uploads.contexts.remove(&device) == Some(true)
+            && let Some(thread) = &uploads.thread
+        {
+            thread.push(Order::Close(device));
+        }
+    }
+
+    fn upload_thread(&mut self) -> Option<Arc<Queue>> {
         if self.surfaces.uploads.thread.is_none() && !self.surfaces.uploads.failed {
-            match self.start_uploads() {
-                Ok(thread) => self.surfaces.uploads.thread = Some(thread),
-                Err(error) => {
-                    tracing::warn!(error, "large pictures are read on the main thread");
-                    self.surfaces.uploads.failed = true;
-                }
+            let queue = Queue::default();
+            queue.state().thread = self.surfaces.uploads.newest;
+            self.surfaces.uploads.thread = Some(Arc::new(queue));
+            if let Err(error) = self.start_uploads() {
+                tracing::warn!(error, "large pictures are read on the main thread");
+                self.no_thread(self.surfaces.uploads.newest);
             }
         }
         self.surfaces.uploads.thread.clone()
@@ -293,73 +595,97 @@ impl State {
         self.buffer_ready(told.number);
         let trimmed = with_states(&surface, |states| {
             let own = states.data_map.get::<Mutex<Textures>>();
-            own.is_some_and(|own| own.lock().unwrap_or_else(PoisonError::into_inner).trim())
+            own.is_some_and(|own| own.lock().unwrap_or_else(PoisonError::into_inner).trim()) | across::trim(states)
         });
         if trimmed && let Some(thread) = &self.surfaces.uploads.thread {
-            // It tells by itself when it is gone.
-            let _ = thread.send(Order::Clean);
+            thread.push(Order::Clean);
         }
     }
 
-    fn start_uploads(&mut self) -> Result<mpsc::Sender<Order>, String> {
-        let device = self.backend.devices().into_iter().next().ok_or("there is no GPU")?;
-        let main = self.backend.renderer(device).ok_or("there is no GPU")?.gles();
-        let context = EGLContext::new_shared(main.egl_context().display(), main.egl_context());
-        // Another context was made, which need not leave this one current.
-        let context = context.map_err(|error| error.to_string())?;
-        let (jobs, work) = mpsc::channel();
+    fn start_uploads(&mut self) -> Result<(), String> {
         let (tell, done) = channel();
-        let ready = |event, (): &mut (), state: &mut Self| match event {
+        let own = self.surfaces.uploads.newest;
+        let ready = move |event, (): &mut (), state: &mut Self| match event {
             Event::Msg(told) => state.uploaded_one(&told),
-            // What it still had is read on the main thread, when each commit counts.
             Event::Closed => {
-                tracing::error!("the thread for large pictures has ended, and the main thread reads them");
-                let uploads = &mut state.surfaces.uploads;
-                (uploads.thread, uploads.failed) = (None, true);
-                let left = std::mem::take(&mut uploads.under_way);
-                left.into_iter().for_each(|it| state.buffer_ready(it.number));
+                if own == state.surfaces.uploads.newest {
+                    tracing::error!("the thread for large pictures has ended, and the main thread reads them");
+                }
+                state.no_thread(own);
+                state.no_longer_hung(own);
             }
         };
         self.handle.insert_source(done, ready).map_err(|error| error.to_string())?;
+        let queue = self.surfaces.uploads.thread.clone().ok_or("nothing to do")?;
         let thread = std::thread::Builder::new().name("upload".into());
         let (ends, end) = mpsc::channel::<()>();
         let thread = thread.spawn(move || {
             let _ends = ends;
-            read_all(context, &work, &tell);
+            read_all(&Worker { queue, thread: own }, &tell);
         });
         self.surfaces.uploads.end = Some((thread.map_err(|error| error.to_string())?, end));
-        Ok(jobs)
+        Ok(())
     }
 }
 
-fn read_all(context: EGLContext, work: &Receiver<Order>, tell: &Sender<Told>) {
-    // SAFETY: the context was made for this thread and moved into it, so it is current on no other one.
-    let mut gles = unsafe { GlesRenderer::new(context) }
-        .inspect_err(|error| tracing::warn!(%error, "large pictures are read on the main thread"))
-        .ok();
-    for order in work {
-        if let Order::Read(job) = order {
-            #[cfg(feature = "test-control")]
-            assert!(!job.breaks, "a test wants to see this");
-            let Job { number, memory, texture, pieces, cell, .. } = job;
-            let read = gles.as_mut().map(|gles| read(gles, &memory, texture, &pieces));
-            let short = matches!(read, Some(Err(GlesError::BufferAccessError(BufferAccessError::BadMap))));
-            match read {
-                Some(Ok(texture)) => drop(cell.set(texture)),
-                Some(Err(error)) if !short => {
-                    tracing::warn!(%error, "a large picture is read again on the main thread");
+fn read_all(worker: &Worker, tell: &Sender<Told>) {
+    let mut renderers = BTreeMap::new();
+    while let Some(order) = worker.queue.next(worker.thread) {
+        let told = match order {
+            Order::Open(device, context) => {
+                worker.reach(device, false);
+                // SAFETY: the context was made for this thread and moved into it, so it is current on no other one.
+                match unsafe { GlesRenderer::new(context) } {
+                    Ok(gles) => _ = renderers.insert(device, gles),
+                    Err(error) => tracing::warn!(%error, ?device, "the main thread reads all pictures"),
                 }
-                _ => {}
+                None
             }
-            // The main thread looks whether anybody else has it.
-            drop(cell);
-            if tell.send(Told { number, short }).is_err() {
-                return;
+            Order::Close(device) => {
+                worker.reach(device, false);
+                renderers.remove(&device);
+                None
             }
+            Order::Read(job) => Some(job.run(&mut renderers, worker)),
+            Order::Copy(copying) => {
+                let number = copying.number();
+                copying.run(&mut renderers, worker);
+                Some(Told { number, short: false })
+            }
+            Order::Clean => None,
+        };
+        // The main thread looks whether anybody else has a texture, so nothing of the job is here any more.
+        if told.is_some_and(|told| tell.send(told).is_err()) {
+            return;
         }
-        if let Some(gles) = &mut gles {
+        for (device, gles) in &mut renderers {
+            worker.reach(*device, false);
             let _ = gles.cleanup_texture_cache();
         }
+    }
+}
+
+impl Job {
+    fn run(self, renderers: &mut BTreeMap<DeviceId, GlesRenderer>, worker: &Worker) -> Told {
+        #[cfg(feature = "test-control")]
+        assert!(!self.breaks, "a test wants to see this");
+        let Self { number, device, memory, texture, pieces, cell, .. } = self;
+        worker.reach(device, true);
+        let read = renderers.get_mut(&device).map(|gles| {
+            let texture = read(gles, &memory, texture, &pieces)?;
+            worker.reach(device, false);
+            finish(gles)?;
+            Ok(texture)
+        });
+        let short = matches!(read, Some(Err(GlesError::BufferAccessError(BufferAccessError::BadMap))));
+        match read {
+            Some(Ok(texture)) => drop(cell.set(texture)),
+            Some(Err(error)) if !short => {
+                tracing::warn!(%error, "a large picture is read again on the main thread");
+            }
+            _ => {}
+        }
+        Told { number, short }
     }
 }
 
@@ -371,14 +697,16 @@ fn read(
     pieces: &[Piece],
 ) -> Result<GlesTexture, GlesError> {
     // Nothing is different, which an import takes for everything.
-    let texture = match texture {
-        Some(texture) if pieces.is_empty() => texture,
-        texture => gles.import_buffer_memory(memory, texture, pieces)?,
-    };
-    // The commit counts from the moment the pixels are there, and not from when the GPU was told of them.
+    match texture {
+        Some(texture) if pieces.is_empty() => Ok(texture),
+        texture => gles.import_buffer_memory(memory, texture, pieces),
+    }
+}
+
+/// The commit counts from the moment the pixels are there, and not from when the GPU was told of them.
+pub(super) fn finish(gles: &mut GlesRenderer) -> Result<(), GlesError> {
     // SAFETY: the call takes nothing and only waits.
-    gles.with_context(|gl| unsafe { gl.Finish() })?;
-    Ok(texture)
+    gles.with_context(|gl| unsafe { gl.Finish() })
 }
 
 #[cfg(test)]

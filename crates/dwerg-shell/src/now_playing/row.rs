@@ -1,0 +1,380 @@
+//! The title in the bar, on a surface of its own, so that the bar is not drawn again when it goes round. The button under it is the
+//! bar's, and the cover and the bars of the sound beside it are in `piece.rs`.
+
+use std::time::Duration;
+
+use dwerg_protocol::client::dwerg_surface_v1::Curve;
+use dwerg_ui::{
+    gpui::{
+        App, AppContext, Bounds, Context, DisplayId, Div, Entity, Hsla, IntoElement, ParentElement, Pixels, Render,
+        SharedString, Size, Styled, Task, Window, canvas, div, point, px, size,
+    },
+    style::{Style, Type},
+};
+
+use super::{
+    Ground, NowPlaying, Seat,
+    piece::{BARS, COVER},
+};
+use crate::{
+    look::Look,
+    model::{Desktop, Overview},
+    parts::{self, Driver, Kind, Part, Stop},
+    surface::{Role, Surface, SurfaceEvent, SurfaceOptions, open_surface},
+};
+
+// Lengths of the extension at a font of 11 pt.
+pub(super) const GAP: f32 = 8.;
+/// The widest title.
+const TITLE: f32 = 168.;
+/// Between the end of a title that goes round and its start.
+pub(super) const BETWEEN: f32 = 36.67;
+pub(super) const FADE: f32 = 24.;
+
+/// How long a title rests before each round, and how fast it goes then, in pixels a second.
+pub(super) const RESTS: Duration = Duration::from_millis(2000);
+pub(super) const SPEED: f32 = 30.;
+/// The longest strip of a title that a display has to hold. What is longer goes round without its end.
+pub(super) const LONGEST: Pixels = px(4000.);
+
+/// Where everything is, from where the line begins.
+#[derive(Clone, Copy)]
+struct Shape {
+    /// The surface, which does not change with the title. The row stands at the end of it.
+    whole: Size<Pixels>,
+    /// How wide the row is, and the title in it.
+    row: Pixels,
+    title: Pixels,
+    /// How far a title that is too long goes until it is back at its start.
+    round: Option<Pixels>,
+    rtl: bool,
+}
+
+impl Shape {
+    fn new(title: &str, style: &Style, window: &Window) -> Self {
+        let text = style.text_width(&SharedString::from(title.to_owned()), Type::Title, window).ceil();
+        let [cover, gap, most, bars] = [COVER, GAP, TITLE, BARS.0].map(|length| style.em(length));
+        // Without a title there is one thing less to keep apart.
+        let around = cover + gap + bars + if title.is_empty() { px(0.) } else { gap };
+        let round = (text > most).then(|| (text + style.em(BETWEEN)).ceil().min(LONGEST));
+        let title = text.min(most);
+        Self {
+            whole: size(cover + gap * 2. + bars + most, style.bar_height()),
+            row: around + title,
+            title,
+            round,
+            rtl: style.is_rtl(),
+        }
+    }
+
+    /// Something of the row, by where it begins there.
+    fn at(&self, from: Pixels, wide: Pixels) -> Pixels {
+        if self.rtl { self.row - from - wide } else { self.whole.width - self.row + from }
+    }
+
+    fn title(&self, style: &Style) -> Bounds<Pixels> {
+        let left = self.at(style.em(COVER) + style.em(GAP), self.title);
+        Bounds { origin: point(left, px(0.)), size: size(self.title, self.whole.height) }
+    }
+}
+
+/// How much room it needs in the bar, with an empty title where none is shown.
+pub(crate) fn width(title: &str, style: &Style, window: &Window) -> Pixels {
+    Shape::new(title, style, window).row
+}
+
+/// What of the players there is to see here.
+#[derive(Clone, Default, PartialEq)]
+struct Seen {
+    is_there: bool,
+    /// Empty where it is not shown.
+    title: SharedString,
+    is_playing: bool,
+    /// By a window, by the lock, or as its display is off.
+    is_covered: bool,
+    /// Whether the overview is open or opens, which counts where that has another ink.
+    overview: bool,
+}
+
+/// What a title that is too long does.
+enum Roll {
+    /// It is at its start, and goes when the task ends.
+    Rests(Option<Task<()>>),
+    Goes,
+}
+
+/// The surface on one display.
+pub(super) struct Row {
+    playing: Entity<NowPlaying>,
+    desktop: Entity<Desktop>,
+    display: DisplayId,
+    surface: Option<Surface>,
+    seen: Seen,
+    ground: Ground,
+    seat: Bounds<Pixels>,
+    parts: Vec<Part>,
+    /// See [`Shape::round`].
+    round: Option<Pixels>,
+    roll: Roll,
+    /// Where the next frame has to send the title, and in how many milliseconds.
+    owes: Option<(f64, u32)>,
+}
+
+/// Makes the one of a display, where the bar has room for it.
+pub(super) fn open(
+    display: DisplayId,
+    seat: Seat,
+    playing: Entity<NowPlaying>,
+    desktop: Entity<Desktop>,
+    cx: &mut App,
+) -> anyhow::Result<Entity<Row>> {
+    let row = cx.new(|_| Row {
+        playing: playing.clone(),
+        desktop: desktop.clone(),
+        display,
+        surface: None,
+        seen: Seen::default(),
+        ground: seat.ground,
+        seat: Bounds::default(),
+        parts: Vec::new(),
+        round: None,
+        roll: Roll::Rests(None),
+        owes: None,
+    });
+    let first = size(px(1.), Look::of(cx).desktop.bar_height());
+    let options = SurfaceOptions { role: Role::BarItem, name: super::NAME.into(), display: Some(display), size: first };
+    let heard = row.downgrade();
+    let listener = move |event, cx: &mut App| {
+        heard.update(cx, |row, cx| row.hear(event, cx)).ok();
+    };
+    let view = row.clone();
+    let surface = open_surface(cx, options, listener, move |window, cx| {
+        // The button of the bar has the pointer.
+        window.set_input_region(Some(&[]));
+        view.update(cx, |_, cx| {
+            cx.observe_in(&playing, window, |row, _, window, cx| row.follow(window, cx)).detach();
+            cx.observe_in(&desktop, window, |row, _, window, cx| row.follow(window, cx)).detach();
+            cx.observe_global_in::<Look>(window, |row, window, cx| row.follow(window, cx)).detach();
+            cx.observe_window_visibility(window, |row, _, window, cx| row.follow(window, cx)).detach();
+        });
+        view
+    })?;
+    // Without a place it would be shown at the corner of the display.
+    surface.set_anchor(&seat.bar, seat.rect);
+    let window = surface.window();
+    row.update(cx, |row, _| row.surface = Some(surface));
+    window.update(cx, |_, window, cx| row.update(cx, |row, cx| row.follow(window, cx)))?;
+    Ok(row)
+}
+
+impl Row {
+    /// Shows what there is now.
+    fn follow(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let desktop = self.desktop.read(cx);
+        let is_covered = !window.visibility().is_visible() || desktop.is_covered(self.display, cx);
+        let overview = desktop.overview != Overview::Closed;
+        let playing = self.playing.read(cx);
+        let ground = playing.seats.get(&self.display).map_or(self.ground, |seat| seat.ground);
+        // Around a notch there is no room for the title.
+        let seat = playing.seats.get(&self.display).filter(|seat| seat.gap.is_none()).cloned();
+        let seen = match playing.current().filter(|_| seat.is_some()) {
+            Some(player) => Seen {
+                is_there: true,
+                title: match playing.wanted.show_title {
+                    true if self.seen.title == player.title() => self.seen.title.clone(),
+                    true => player.title().to_owned().into(),
+                    false => SharedString::default(),
+                },
+                is_playing: player.is_playing(),
+                is_covered,
+                overview,
+            },
+            None => Seen { is_covered, overview, ..Seen::default() },
+        };
+        let style = ground.style(window, cx);
+        let shape = Shape::new(&seen.title, &style, window);
+        if let (Some(seat), Some(surface)) = (seat, &self.surface) {
+            // It stands at the end of its room, so that a title as long as another does not move it.
+            let left = if shape.rtl { seat.rect.left() } else { seat.rect.right() - shape.whole.width };
+            let place = Bounds { origin: point(left, px(0.)), size: shape.whole };
+            if self.seat != place {
+                surface.set_anchor(&seat.bar, place);
+                self.seat = place;
+            }
+        }
+        let picture = picture(&shape, &style, cx);
+        if window.viewport_size() != picture {
+            window.resize(picture);
+        }
+        let is_other = seen.title != self.seen.title || shape.round != self.round;
+        self.round = shape.round;
+        if (&seen, ground) != (&self.seen, self.ground) {
+            (self.seen, self.ground) = (seen, ground);
+            cx.notify();
+        }
+        if is_other || !self.can_move(cx) {
+            self.stop(cx);
+        }
+        self.roll(cx);
+    }
+
+    /// Whether anything of it may move.
+    fn can_move(&self, cx: &App) -> bool {
+        !self.seen.is_covered && Look::of(cx).desktop.time().is_some()
+    }
+
+    /// Goes back to the start at once.
+    fn stop(&mut self, cx: &mut Context<Self>) {
+        if matches!(self.roll, Roll::Goes) {
+            self.owes = Some((0., 0));
+            cx.notify();
+        }
+        self.roll = Roll::Rests(None);
+    }
+
+    /// Begins a round after a rest while something plays. One that goes already goes on to its end.
+    fn roll(&mut self, cx: &mut Context<Self>) {
+        let Roll::Rests(rest) = &self.roll else { return };
+        let Some(round) = self.round.filter(|_| self.seen.is_playing && self.can_move(cx)) else {
+            self.roll = Roll::Rests(None);
+            return;
+        };
+        if rest.is_some() {
+            return;
+        }
+        self.roll = Roll::Rests(Some(cx.spawn(async move |row, cx| {
+            cx.background_executor().timer(RESTS).await;
+            let go = |row: &mut Self, cx: &mut Context<Self>| {
+                // The task is this one, and to drop it here would end it.
+                if let Roll::Rests(Some(rest)) = std::mem::replace(&mut row.roll, Roll::Goes) {
+                    rest.detach();
+                }
+                let round = f64::from(round);
+                row.owes = Some((round, (round / f64::from(SPEED) * 1000.) as u32));
+                cx.notify();
+            };
+            row.update(cx, go).ok();
+        })));
+    }
+
+    fn hear(&mut self, event: SurfaceEvent, cx: &mut Context<Self>) {
+        match event {
+            SurfaceEvent::Arrived(0) => self.arrived(cx),
+            SurfaceEvent::Update(serial) => {
+                self.surface.iter().for_each(|surface| surface.ready(serial));
+                cx.notify();
+            }
+            _ => {}
+        }
+    }
+
+    /// It has gone round once.
+    fn arrived(&mut self, cx: &mut Context<Self>) {
+        if matches!(self.roll, Roll::Goes) {
+            self.stop(cx);
+            self.roll(cx);
+        }
+    }
+
+    /// Has the compositor show the picture in these pieces, from the commit on that this frame ends with.
+    fn cut(&mut self, pieces: Vec<Part>) {
+        let Some(surface) = &self.surface else { return };
+        let role = surface.role();
+        if self.parts != pieces {
+            parts::set(role, &pieces);
+            self.parts = pieces;
+        }
+        if let Some((to, time)) = self.owes.take() {
+            role.set_track(0, to, time, Curve::Linear);
+        }
+    }
+
+    /// The title in one ink, or nothing where it goes round.
+    fn row(&self, shape: &Shape, ink: Hsla, style: &Style) -> Div {
+        let title = shape.round.is_none().then(|| {
+            let title = shape.title(style);
+            let line = div().absolute().left(title.left()).top_0().w(title.size.width).h_full().flex().items_center();
+            style.text(line, Type::Title).text_color(ink).whitespace_nowrap().child(self.seen.title.clone())
+        });
+        div().absolute().left_0().w(shape.whole.width).h(shape.whole.height).children(title)
+    }
+}
+
+/// A title twice, one after the other, so that its end is followed by its start: how far it goes round, and how much of it is
+/// seen at once.
+pub(super) fn strip(title: &SharedString, [round, long]: [Pixels; 2], high: Pixels, step: Type, style: &Style) -> Div {
+    let one = |left: Pixels, wide: Pixels| {
+        let line = div().absolute().left(left).top_0().w(wide).h_full().flex().items_center().overflow_hidden();
+        line.child(div().flex_none().child(title.clone()))
+    };
+    style
+        .text(div().absolute().left_0().w(round + long).h(high), step)
+        .whitespace_nowrap()
+        .child(one(px(0.), round - style.em(BETWEEN)))
+        .child(one(round, long))
+}
+
+/// The stops of such a strip in a place, for a number that goes from 0 to `round`. `from` is where it is in the picture.
+pub(super) fn rolling(place: Bounds<Pixels>, round: Pixels, from: Pixels, fade: Pixels) -> Vec<(u32, Stop)> {
+    let stop = |at: Pixels, start: Pixels| {
+        let stop = Stop { source: point(at, from), fades: [start, fade], ..Stop::picture(place) };
+        (f32::from(at) as u32, stop)
+    };
+    vec![stop(px(0.), px(0.)), stop(fade, fade), stop(round - fade, fade), stop(round, px(0.))]
+}
+
+/// The size of the picture: the row, and under it the row in the other ink or the strip of a title that goes round.
+fn picture(shape: &Shape, style: &Style, cx: &App) -> Size<Pixels> {
+    match shape.round {
+        Some(round) => size(shape.whole.width.max(round + style.em(TITLE)), shape.whole.height * 2.),
+        None => parts::in_inks(shape.whole, style, cx),
+    }
+}
+
+/// What the compositor puts together from the picture. Nothing when it is to be shown as it is.
+fn pieces(shape: &Shape, style: &Style, cx: &App) -> Vec<Part> {
+    let whole = Bounds { origin: point(px(0.), px(0.)), size: shape.whole };
+    let frame = Part::new(Kind::Frame, Driver::Overview, Size::default(), vec![(0, Stop::picture(whole))]);
+    match shape.round {
+        Some(round) => {
+            let title = shape.title(style);
+            let stops = rolling(title, round, shape.whole.height, style.em(FADE));
+            let row = Part::new(Kind::Picture, Driver::Overview, whole.size, vec![(0, Stop::picture(whole))]);
+            vec![frame, row, Part::new(Kind::Picture, Driver::Track, title.size, stops)]
+        }
+        None => parts::inks(shape.whole, style, cx),
+    }
+}
+
+impl Render for Row {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let style = self.ground.style(window, cx);
+        let inks = [style.bar.ink, Look::of(cx).overview.bar.ink];
+        let shape = Shape::new(&self.seen.title, &style, window);
+        let high = shape.whole.height;
+        let all = div().relative().size_full();
+        if !self.seen.is_there {
+            return all;
+        }
+        let all = match shape.round {
+            Some(round) => {
+                // The strip has the room of the second ink.
+                let ink = inks[usize::from(self.seen.overview)];
+                all.child(self.row(&shape, ink, &style)).child(
+                    strip(&self.seen.title, [round, style.em(TITLE)], high, Type::Title, &style)
+                        .text_color(ink)
+                        .top(high),
+                )
+            }
+            None => {
+                let [first, second] = inks;
+                all.child(self.row(&shape, first, &style))
+                    .children(parts::has_two_inks(&style, cx).then(|| self.row(&shape, second, &style).top(high)))
+            }
+        };
+        let (row, pieces) = (cx.entity(), pieces(&shape, &style, cx));
+        all.child(
+            canvas(|_, _, _| {}, move |_, (), _, cx| row.update(cx, |row, _| row.cut(pieces))).absolute().size_0(),
+        )
+    }
+}

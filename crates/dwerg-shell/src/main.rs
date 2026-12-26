@@ -3,11 +3,17 @@
 use std::process::ExitCode;
 
 use clap::Parser;
+use dwerg_services::{agents::polkit::Places, media::Channels};
 use dwerg_shell::{
-    Shell, lock,
+    Shell, dialogs,
+    light::Light,
+    lock,
     model::Desktop,
-    panel::{Clock, Shown, Status},
+    notifications::{Notifications, Times},
+    now_playing::NowPlaying,
+    panel::{Clock, Shown, Status, Tray},
     settings,
+    sound::Sound,
 };
 use dwerg_ui::gpui::{App, AppContext, QuitMode};
 use nd_gpui::gpui_platform;
@@ -43,8 +49,8 @@ fn main() -> ExitCode {
         };
     }
     // The C library asks for huge ones on ARM, and they take three times the memory.
-    if let Err(error) = dwerg_services::use_small_pages() {
-        tracing::warn!("keeps huge pages: {error}");
+    if let Err(error) = dwerg_shell::memory::keep_small() {
+        tracing::warn!("takes more memory than it needs: {error}");
     }
     if arguments.lock {
         lock::keep_private();
@@ -56,19 +62,31 @@ fn main() -> ExitCode {
     let quits = if arguments.lock { QuitMode::Explicit } else { QuitMode::Default };
     gpui_platform::application().with_quit_mode(quits).run(move |cx: &mut App| {
         let file = dwerg_settings::user_file(|name| std::env::var_os(name));
+        let covers = dwerg_settings::cache_folder(|name| std::env::var_os(name)).map(|folder| folder.join("covers"));
         let kept = dwerg_settings::kept_file(|name| std::env::var_os(name));
         if arguments.lock {
             let settings = file.map(|file| dwerg_settings::read_settings(&file, kept.as_deref()).0);
             return lock::start(&settings.unwrap_or_default(), cx);
         }
         let (settings, changes) = file.as_deref().map(|file| settings::read(file, kept)).unwrap_or_default();
+        let desktop = cx.new(|_| Desktop::default());
+        let notices = cx.new(|cx| Notifications::new(desktop.clone(), Times::default(), cx));
+        Notifications::serve(&notices, None, cx);
         let shown = Shown {
-            desktop: cx.new(|_| Desktop::default()),
+            desktop: desktop.clone(),
             clock: Clock::start(&settings.clock, cx),
             status: cx.new(|_| Status::default()),
+            sound: Sound::start(cx),
+            light: cx.new(|_| Light::default()),
+            notices,
+            playing: NowPlaying::start(Channels::of_session(), covers, cx),
+            tray: cx.new(|cx| Tray::new(true, cx)),
         };
         let shell = Shell::start(settings, file, shown, cx);
         changes.reach(&shell, cx);
+        if let Err(error) = dialogs::auth::start(desktop, Places::default(), cx) {
+            tracing::error!("no dialog for polkit: {error:#}");
+        }
     });
     ExitCode::SUCCESS
 }

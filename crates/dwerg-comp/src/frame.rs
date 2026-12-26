@@ -22,10 +22,9 @@ use smithay::{
 
 use crate::{
     State, TimerId,
-    backend::{Begins, Schedule, Submission, Submitted, Wanted},
+    backend::{BackendError, Begins, Schedule, Submission, Submitted, Wanted},
     fifo::may_tear,
     latch::Kind as Cost,
-    lock,
     ring::{Record, Ring, Timings, nanos},
     scanout::Scanout,
     surface::{root_of, wants_frame},
@@ -212,7 +211,11 @@ impl State {
     /// Has an output drawn again. Call it after every change of the scene; several before the same frame are one.
     pub fn redraw(&mut self, output: OutputId) {
         self.look_soon(output);
-        if !self.outputs.is_new(output) && self.mark(output) {
+        let mut shown = self.outputs.mirrors_of(output);
+        if !self.outputs.is_new(output) || self.outputs.shown_by(output) != output {
+            shown.push(output);
+        }
+        if shown.into_iter().filter(|output| self.mark(*output)).count() > 0 {
             self.replan();
         }
     }
@@ -238,8 +241,11 @@ impl State {
         let before = progress.kind;
         if overview && !progress.overview {
             progress.kind = Cost::Opens;
-        } else if !known && !progress.moving && self.scene.sample(output, now).is_some_and(|frame| frame.moving) {
-            progress.kind = Cost::Starts;
+        } else if !known && !progress.moving {
+            let frame = self.scene.sample(self.outputs.shown_by(output), now);
+            if frame.is_some_and(|frame| frame.moving) {
+                progress.kind = Cost::Starts;
+            }
         }
         !known && !progress.moving || progress.kind != before
     }
@@ -298,6 +304,7 @@ impl State {
         progress.stage = Stage::Drawn;
         self.release_due(output, shown_at);
         self.pull_with_frame();
+        let drifts = self.drift_with_frame(output, shown_at);
         self.lay_committed();
         let Some(progress) = self.frames.outputs.get_mut(&output) else { return };
         progress.stage = Stage::None;
@@ -305,23 +312,26 @@ impl State {
         progress.kind = Cost::Follows;
         progress.overview = self.desktop.overview_moves();
         let carried = self.pose_drag(shown_at);
-        let locked = self.locked_nodes(output).filter(|_| !self.leaves(output));
-        let sampled = match &locked {
-            Some(nodes) => self.scene.sample_from(output, shown_at, nodes, lock::PLAIN),
-            None => self.scene.sample(output, shown_at),
-        };
-        let Some(mut frame) = sampled else { return };
-        frame.cursor = self.cursor_node(output);
+        let shows = self.outputs.shown_by(output);
+        let locked = self.locked_nodes(shows).filter(|_| !self.leaves(shows));
+        let Some(mut frame) = self.sample(output, shown_at, locked.as_deref()) else { return };
+        frame.cursor = self.cursor_node(shows);
         let (fullscreen, window) =
             if locked.is_some() { (None, None) } else { self.fullscreen_in(output, &frame).unzip() };
         frame.fullscreen = fullscreen;
         let window = window.flatten();
+        self.bring_pictures(&frame);
         let since_input = self.input.waiting.since(drawn_at);
         let owes_lock = self.owes_lock(output);
         let Some(progress) = self.frames.outputs.get_mut(&output) else { return };
         let Submitted { submission, counters, way } = match self.backend.submit(&frame) {
             Ok(done) => done,
-            Err(error) => return self.refused(output, &error),
+            Err(error) => {
+                if let BackendError::Render(_) = error {
+                    self.free_caches(output, drawn_at);
+                }
+                return self.refused(output, &error);
+            }
         };
         // One that is queued can still be refused.
         if submission != Submission::Queued {
@@ -332,9 +342,10 @@ impl State {
         let changed = matches!(submission, Submission::Timed(_) | Submission::Queued);
         progress.under_lock = locked.is_some() && (changed || !owes_lock);
         progress.shown_at = shown_at;
-        let moves = std::mem::replace(&mut progress.moving, frame.moving || carried) || progress.moving;
+        let moves = std::mem::replace(&mut progress.moving, frame.moving || carried || drifts) || progress.moving;
         let device = self.outputs.info(output).map(|info| info.device);
-        let renderer = device.and_then(|device| self.backend.renderer(device));
+        // The clients draw for the output, and no more often for one that mirrors it.
+        let renderer = device.filter(|_| shows == output).and_then(|device| self.backend.renderer(device));
         progress.shown = renderer.map(|renderer| renderer.shown(output).clone()).unwrap_or_default();
         let played = self.is_played(output, &frame);
         if let Some(progress) = self.frames.outputs.get_mut(&output) {
@@ -515,6 +526,16 @@ impl State {
         self.replan();
     }
 
+    /// Memory may have run out, so what can be made again goes from the GPU of an output before its next frame.
+    fn free_caches(&mut self, output: OutputId, now: Time) {
+        let device = self.outputs.info(output).map(|info| info.device);
+        if let Some(renderer) = device.and_then(|device| self.backend.renderer(device))
+            && let Err(error) = renderer.trim(now, Duration::ZERO)
+        {
+            tracing::warn!(%error, "no memory of the GPU could be freed");
+        }
+    }
+
     fn try_again(&mut self, output: OutputId) {
         let Some(progress) = self.frames.outputs.get_mut(&output) else { return };
         progress.stage = Stage::None;
@@ -545,6 +566,7 @@ impl State {
     /// Whether a display is to be lit. What becomes of it is heard later.
     pub fn power(&mut self, output: OutputId, on: bool) {
         self.backend.power(output, on);
+        self.outputs.mirrors_of(output).into_iter().for_each(|mirror| self.backend.power(mirror, on));
         self.note_power();
     }
 
@@ -575,10 +597,12 @@ impl State {
         (progress.changed, progress.record, progress.count) = (None, None, None);
         if on {
             progress.dirty = true;
+            self.sight_changed();
             return self.replan();
         }
         progress.shown.clear();
         progress.feedback = None;
+        self.sight_changed();
         self.lock_dark(output);
         self.shows_nothing(output);
         self.capture_soon(output);
@@ -692,12 +716,14 @@ impl State {
     pub fn presented(&mut self, output: OutputId, presented: Presented) {
         let refresh = self.backend.refresh(output);
         let elsewhere = self.paced_elsewhere(output);
-        if let Some(Stage::Failed(again)) = self.frames.outputs.get(&output).map(|progress| progress.stage) {
+        if let Some(Stage::Failed(again) | Stage::Planned(_, again)) =
+            self.frames.outputs.get(&output).map(|progress| progress.stage)
+        {
             self.cancel(again);
         }
-        let (Some(on), Some(progress)) = (self.outputs.output(output), self.frames.outputs.get_mut(&output)) else {
-            return;
-        };
+        // A mirror has none.
+        let on = self.outputs.output(output);
+        let Some(progress) = self.frames.outputs.get_mut(&output) else { return };
         progress.stage = Stage::None;
         let locked = presented.seen && std::mem::take(&mut progress.under_lock);
         let record = progress.record.take();
@@ -719,7 +745,7 @@ impl State {
             feedback.presented::<_, Monotonic>(at, refresh, presented.sequence, presented.kind);
         }
         let shown = self.surfaces.trees().filter(|(root, nodes)| progress.shows(nodes) && !elsewhere.contains(root));
-        for (surface, _) in shown {
+        for ((surface, _), on) in shown.filter_map(|tree| Some((tree, on?))) {
             send_frames_surface_tree(surface, on, at, None, |_, _| Some(on.clone()));
         }
         if locked {
