@@ -15,7 +15,7 @@ use pipewire::{
     spa::{
         param::ParamType,
         pod::Pod,
-        sys::{spa_loop, spa_loop_invoke},
+        sys::{spa_loop, spa_loop_locked},
         utils::Direction,
     },
     stream::{StreamFlags, StreamListener, StreamRc, StreamState},
@@ -305,17 +305,7 @@ impl Stream {
     }
 
     fn take(&mut self, now: Instant) -> Option<Raw> {
-        let mut free = self.free();
-        let mut waited = || now.duration_since(*self.waits.get_or_insert(now)) >= PATIENCE;
-        if free.is_none() && (self.hangs.is_some() || waited()) {
-            if self.hangs.replace(0).is_none() {
-                tracing::warn!("a reader of a cast gives no buffer back");
-            }
-            self.pool.borrow().is_free(self.asked.as_ref().map(|asked| asked.into));
-            free = self.free();
-            self.waits = Some(now);
-        }
-        let raw = free?;
+        let raw = self.free().or_else(|| self.take_back(now))?;
         self.waits = None;
         // One that hangs has all of them after one round, so when they stay free for longer there is none.
         let rounds = 2 * self.pool.borrow().count();
@@ -324,14 +314,34 @@ impl Stream {
         Some(raw)
     }
 
+    fn take_back(&mut self, now: Instant) -> Option<Raw> {
+        let waited = now.duration_since(*self.waits.get_or_insert(now)) >= PATIENCE;
+        if !waited && self.hangs.is_none() {
+            return None;
+        }
+        let own = self.asked.as_ref().map(|asked| asked.into);
+        // What a second reader has as well can be in use. A program can fail when it gets one that it has not given back.
+        let is_some = {
+            let pool = self.pool.borrow();
+            pool.take_back(1, own) || waited && pool.take_back(u32::MAX, own)
+        };
+        if waited {
+            self.waits = Some(now);
+        }
+        if is_some && self.hangs.replace(0).is_none() {
+            tracing::warn!("a reader of a cast gives no buffer back");
+        }
+        self.free()
+    }
+
     /// What is taken goes back with `give_back`, or PipeWire takes it away and the pool knows.
     fn free(&self) -> Option<Raw> {
         let mut search = Search { stream: self.pipewire.as_raw_ptr(), count: self.pool.borrow().count(), found: None };
-        // SAFETY: the stream is connected, so it has this loop for as long as it lives. The call returns once the search is
-        // done, so nothing uses that later.
+        // SAFETY: the stream is connected, so it has this loop for as long as it lives. The search is done in this call, so
+        // nothing uses it later.
         unsafe {
             let data = pw_stream_get_data_loop(search.stream).as_ref()?;
-            spa_loop_invoke(data.loop_, Some(look), 0, null(), 0, true, (&raw mut search).cast());
+            spa_loop_locked(data.loop_, Some(look), 0, null(), 0, (&raw mut search).cast());
         }
         search.found
     }
@@ -400,9 +410,9 @@ struct Search {
 }
 
 /// PipeWire looks at one buffer each time, and puts it back at the end when a reader has it. Its own thread puts others there
-/// at any time and the queue takes them from one thread only, so this runs in that one.
+/// at any time and the queue takes them from one at a time only, so this runs while that thread is kept out.
 unsafe extern "C" fn look(_: *mut spa_loop, _: bool, _: u32, _: *const c_void, _: usize, search: *mut c_void) -> c_int {
-    // SAFETY: `Stream::free` waits for this with its search and does nothing with that or the stream meanwhile.
+    // SAFETY: `Stream::free` calls this with its search and has nothing else that points to that.
     unsafe {
         let search = &mut *search.cast::<Search>();
         search.found = (0..search.count).find_map(|_| Raw::new(pw_stream_dequeue_buffer(search.stream)));
