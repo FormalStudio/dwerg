@@ -13,7 +13,7 @@ use dwerg_ui::{
 };
 
 use super::{
-    NowPlaying, Seat,
+    Ground, NowPlaying, Seat,
     piece::{BARS, COVER},
 };
 use crate::{
@@ -24,18 +24,18 @@ use crate::{
 };
 
 // Lengths of the extension at a font of 11 pt.
-const GAP: f32 = 8.;
+pub(super) const GAP: f32 = 8.;
 /// The widest title.
 const TITLE: f32 = 168.;
 /// Between the end of a title that goes round and its start.
-const BETWEEN: f32 = 36.67;
-const FADE: f32 = 24.;
+pub(super) const BETWEEN: f32 = 36.67;
+pub(super) const FADE: f32 = 24.;
 
 /// How long a title rests before each round, and how fast it goes then, in pixels a second.
-const RESTS: Duration = Duration::from_millis(2000);
-const SPEED: f32 = 30.;
+pub(super) const RESTS: Duration = Duration::from_millis(2000);
+pub(super) const SPEED: f32 = 30.;
 /// The longest strip of a title that a display has to hold. What is longer goes round without its end.
-const LONGEST: Pixels = px(4000.);
+pub(super) const LONGEST: Pixels = px(4000.);
 
 /// Where everything is, from where the line begins.
 #[derive(Clone, Copy)]
@@ -110,6 +110,7 @@ pub(super) struct Row {
     display: DisplayId,
     surface: Option<Surface>,
     seen: Seen,
+    ground: Ground,
     seat: Bounds<Pixels>,
     parts: Vec<Part>,
     /// See [`Shape::round`].
@@ -133,6 +134,7 @@ pub(super) fn open(
         display,
         surface: None,
         seen: Seen::default(),
+        ground: seat.ground,
         seat: Bounds::default(),
         parts: Vec::new(),
         round: None,
@@ -176,7 +178,9 @@ impl Row {
         let is_covered = !window.visibility().is_visible() || desktop.is_covered(self.display, cx);
         let overview = desktop.overview != Overview::Closed;
         let playing = self.playing.read(cx);
-        let seat = playing.seats.get(&self.display).cloned();
+        let ground = playing.seats.get(&self.display).map_or(self.ground, |seat| seat.ground);
+        // Around a notch there is no room for the title.
+        let seat = playing.seats.get(&self.display).filter(|seat| seat.gap.is_none()).cloned();
         let seen = match playing.current().filter(|_| seat.is_some()) {
             Some(player) => Seen {
                 is_there: true,
@@ -191,7 +195,7 @@ impl Row {
             },
             None => Seen { is_covered, overview, ..Seen::default() },
         };
-        let style = Look::of(cx).desktop.on(window);
+        let style = ground.style(window, cx);
         let shape = Shape::new(&seen.title, &style, window);
         if let (Some(seat), Some(surface)) = (seat, &self.surface) {
             // It stands at the end of its room, so that a title as long as another does not move it.
@@ -208,8 +212,8 @@ impl Row {
         }
         let is_other = seen.title != self.seen.title || shape.round != self.round;
         self.round = shape.round;
-        if seen != self.seen {
-            self.seen = seen;
+        if (&seen, ground) != (&self.seen, self.ground) {
+            (self.seen, self.ground) = (seen, ground);
             cx.notify();
         }
         if is_other || !self.can_move(cx) {
@@ -287,56 +291,58 @@ impl Row {
         });
         div().absolute().left_0().w(shape.whole.width).h(shape.whole.height).children(title)
     }
+}
 
-    /// A title twice, one after the other, so that its end is followed by its start.
-    fn strip(&self, round: Pixels, ink: Hsla, style: &Style) -> Div {
-        let one = |left: Pixels, wide: Pixels| {
-            let line = div().absolute().left(left).top_0().w(wide).h_full().flex().items_center().overflow_hidden();
-            line.child(div().flex_none().child(self.seen.title.clone()))
-        };
-        let long = style.em(TITLE);
-        style
-            .text(div().absolute().left_0().w(round + long).h(style.bar_height()), Type::Title)
-            .text_color(ink)
-            .whitespace_nowrap()
-            .child(one(px(0.), round - style.em(BETWEEN)))
-            .child(one(round, long))
-    }
+/// A title twice, one after the other, so that its end is followed by its start: how far it goes round, and how much of it is
+/// seen at once.
+pub(super) fn strip(title: &SharedString, [round, long]: [Pixels; 2], high: Pixels, step: Type, style: &Style) -> Div {
+    let one = |left: Pixels, wide: Pixels| {
+        let line = div().absolute().left(left).top_0().w(wide).h_full().flex().items_center().overflow_hidden();
+        line.child(div().flex_none().child(title.clone()))
+    };
+    style
+        .text(div().absolute().left_0().w(round + long).h(high), step)
+        .whitespace_nowrap()
+        .child(one(px(0.), round - style.em(BETWEEN)))
+        .child(one(round, long))
+}
+
+/// The stops of such a strip in a place, for a number that goes from 0 to `round`. `from` is where it is in the picture.
+pub(super) fn rolling(place: Bounds<Pixels>, round: Pixels, from: Pixels, fade: Pixels) -> Vec<(u32, Stop)> {
+    let stop = |at: Pixels, start: Pixels| {
+        let stop = Stop { source: point(at, from), fades: [start, fade], ..Stop::picture(place) };
+        (f32::from(at) as u32, stop)
+    };
+    vec![stop(px(0.), px(0.)), stop(fade, fade), stop(round - fade, fade), stop(round, px(0.))]
 }
 
 /// The size of the picture: the row, and under it the row in the other ink or the strip of a title that goes round.
 fn picture(shape: &Shape, style: &Style, cx: &App) -> Size<Pixels> {
     match shape.round {
         Some(round) => size(shape.whole.width.max(round + style.em(TITLE)), shape.whole.height * 2.),
-        None => parts::in_inks(shape.whole, cx),
+        None => parts::in_inks(shape.whole, style, cx),
     }
 }
 
 /// What the compositor puts together from the picture. Nothing when it is to be shown as it is.
 fn pieces(shape: &Shape, style: &Style, cx: &App) -> Vec<Part> {
     let whole = Bounds { origin: point(px(0.), px(0.)), size: shape.whole };
-    let under = |source: Pixels| point(source, shape.whole.height);
     let frame = Part::new(Kind::Frame, Driver::Overview, Size::default(), vec![(0, Stop::picture(whole))]);
     match shape.round {
         Some(round) => {
-            let (title, fade) = (shape.title(style), style.em(FADE));
-            let stop = |at: Pixels, start: Pixels| {
-                let stop = Stop { source: under(at), fades: [start, fade], ..Stop::picture(title) };
-                (f32::from(at) as u32, stop)
-            };
-            let stops = vec![stop(px(0.), px(0.)), stop(fade, fade), stop(round - fade, fade), stop(round, px(0.))];
+            let title = shape.title(style);
+            let stops = rolling(title, round, shape.whole.height, style.em(FADE));
             let row = Part::new(Kind::Picture, Driver::Overview, whole.size, vec![(0, Stop::picture(whole))]);
             vec![frame, row, Part::new(Kind::Picture, Driver::Track, title.size, stops)]
         }
-        None => parts::inks(shape.whole, cx),
+        None => parts::inks(shape.whole, style, cx),
     }
 }
 
 impl Render for Row {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let look = Look::of(cx);
-        let style = look.desktop.on(window);
-        let inks = [look.desktop.bar.ink, look.overview.bar.ink];
+        let style = self.ground.style(window, cx);
+        let inks = [style.bar.ink, Look::of(cx).overview.bar.ink];
         let shape = Shape::new(&self.seen.title, &style, window);
         let high = shape.whole.height;
         let all = div().relative().size_full();
@@ -347,12 +353,16 @@ impl Render for Row {
             Some(round) => {
                 // The strip has the room of the second ink.
                 let ink = inks[usize::from(self.seen.overview)];
-                all.child(self.row(&shape, ink, &style)).child(self.strip(round, ink, &style).top(high))
+                all.child(self.row(&shape, ink, &style)).child(
+                    strip(&self.seen.title, [round, style.em(TITLE)], high, Type::Title, &style)
+                        .text_color(ink)
+                        .top(high),
+                )
             }
             None => {
                 let [first, second] = inks;
                 all.child(self.row(&shape, first, &style))
-                    .children(parts::has_two_inks(cx).then(|| self.row(&shape, second, &style).top(high)))
+                    .children(parts::has_two_inks(&style, cx).then(|| self.row(&shape, second, &style).top(high)))
             }
         };
         let (row, pieces) = (cx.entity(), pieces(&shape, &style, cx));

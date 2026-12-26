@@ -271,7 +271,8 @@ pub(super) struct Sheet {
     presses: Fades<Key>,
     scroll: ScrollHandle,
     places: Rc<RefCell<Places>>,
-    anchors: HashMap<DisplayId, Bounds<Pixels>>,
+    /// What it hangs from on each display, and whether that is a notch.
+    anchors: HashMap<DisplayId, (Bounds<Pixels>, bool)>,
 }
 
 /// Makes it, closed.
@@ -407,9 +408,17 @@ impl Sheet {
     fn hang(&mut self, cx: &App) {
         let Some(surface) = &self.surface else { return };
         for (display, seat) in &self.playing.read(cx).seats {
-            if self.anchors.get(display) != Some(&seat.rect) {
-                surface.set_anchor(&seat.bar, seat.rect);
-                self.anchors.insert(*display, seat.rect);
+            let hook = (seat.hook(), seat.gap.is_some());
+            let before = self.anchors.get(display).copied();
+            if before == Some(hook) {
+                continue;
+            }
+            surface.set_anchor(&seat.bar, hook.0);
+            self.anchors.insert(*display, hook);
+            // It does not go along when the item comes around the notch, or leaves it.
+            let is_moved = before.is_some_and(|(_, was_wrapped)| was_wrapped != hook.1);
+            if is_moved && self.playing.read(cx).open == Some(*display) {
+                surface.close();
             }
         }
     }

@@ -222,7 +222,7 @@ table! {
         /// Whether its title is beside the cover.
         pub show_title: bool = true => Bar / Shown: "Show the Song Title" { words: "music media player now playing track" },
         /// Whether it lies around the notch of a display that has one, or looks the same on every display.
-        pub wrap_notch: bool = true => Bar / Shown: "Wrap the Song Around the Notch" { waits: Some(Waits::For("2H")),
+        pub wrap_notch: bool = true => Bar / Shown: "Wrap the Song Around the Notch" {
             words: "music media player now playing island",
         },
     }

@@ -587,8 +587,9 @@ reduced motion. It does **not** change anything on the power-saver profile, and 
   the large one is decoded instead, and bar and panel show that same picture, as in the extension.
 * **It stops completely.** In each case above where the extension holds still, there is no timer and no capture left.
 
-**The slot.** One `bar-item` surface cut into a left and a right part. The compositor knows the notch from the output's safe area and
-places one part at each side of it; without a notch the parts meet. The hint that slides out under the notch on hover is a further part.
+**The slot.** The bar leaves room for the item and draws none of it. What moves is a surface of its own at that place: the title, the
+cover and the bars, so a frame of the bars costs their few pixels. On an output with a notch the cover comes before it and the bars after
+it, and the title is a hint that is attached to `notch_bottom` and slides out from behind the bar while the pointer is on the item.
 
 ### The emoji picker
 
