@@ -109,9 +109,9 @@ mod tests {
 
     use super::{
         super::{
-            Ground, load,
+            Ground, find,
             place::Place,
-            tests::{picture, way},
+            tests::{load, picture, way},
         },
         *,
     };
@@ -199,6 +199,26 @@ mod tests {
         }
         picture(10, 10).save(&path).unwrap();
         assert_eq!(desk.load(SIZE), made);
+    }
+
+    /// The process ends when a picture is shown and only a part of it is written.
+    #[test]
+    fn nothing_that_was_half_written_is_ever_taken_for_a_picture() {
+        let desk = desk();
+        let made = desk.load(SIZE);
+        let path = desk.kept().remove(0);
+        let whole = fs::read(&path).unwrap();
+        fs::remove_file(&path).unwrap();
+        let mut half = NamedTempFile::new_in(&desk.folder).unwrap();
+        std::io::Write::write_all(&mut half, &whole[..whole.len() / 2]).unwrap();
+        half.keep().unwrap();
+        let cache = Cache { folder: desk.folder.clone(), displays: 1 };
+        let found = find(&Either::That(desk.file.clone()), way(Fit::Fill), &[Part::of(SIZE)], Some(cache)).unwrap();
+        assert!(found.kept.is_empty());
+        found.source.unwrap().make(&Part::of(SIZE));
+        assert!(!path.exists(), "it is written after it was made, on its own");
+        assert_eq!(desk.load(SIZE), made);
+        assert_eq!(fs::read(&path).unwrap(), whole);
     }
 
     #[test]

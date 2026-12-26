@@ -165,47 +165,69 @@ fn read_jpeg_xl(path: &Path, memory: u64) -> Result<DynamicImage, ImageError> {
     picture.ok_or_else(|| wrong("it has other channels than a picture".into()))
 }
 
-/// The picture for each of these: those that are in the cache folder, and the others are made and kept there.
-fn load(picture: &Picture, way: Way, parts: &[Part], cache: Option<&Cache>) -> Result<Vec<(Part, Pixels)>, ImageError> {
+/// What there is of a wallpaper at once, and what has to be made.
+struct Found {
+    kept: Vec<(Part, Pixels)>,
+    source: Option<Arc<Source>>,
+}
+
+/// A picture as it is in its file, for the displays whose own is in no cache.
+struct Source {
+    picture: DynamicImage,
+    way: Way,
+    missing: Vec<Part>,
+    /// Where the made ones are kept, for the file as it was before it was read.
+    keep: Option<(Cache, PathBuf, Kept)>,
+}
+
+/// Those of these that are in the cache folder, and the picture that the others are made of.
+fn find(picture: &Picture, way: Way, parts: &[Part], cache: Option<Cache>) -> Result<Found, ImageError> {
     let path = match picture {
         // There is nothing to place.
         Either::This(colour) => {
             let picture = image::RgbaImage::from_pixel(1, 1, image::Rgba(colour.rgba())).into();
-            return Ok(make(&picture, Way { fit: Fit::Fill, ..way }, parts));
+            let way = Way { fit: Fit::Fill, ..way };
+            let source = Source { picture, way, missing: parts.to_vec(), keep: None };
+            return Ok(Found { kept: Vec::new(), source: Some(Arc::new(source)) });
         }
         Either::That(path) => path,
     };
     // What is wrong with the file is told when it is read.
-    let kept = cache.and_then(|cache| Kept::of(cache, path, way).ok());
+    let keep = cache.and_then(|cache| {
+        let kept = Kept::of(&cache, path, way).ok()?;
+        Some((cache, path.clone(), kept))
+    });
     let (mut all, mut missing) = (Vec::new(), Vec::new());
     for part in parts {
-        match kept.as_ref().and_then(|kept| kept.read(part)) {
+        match keep.as_ref().and_then(|(.., kept)| kept.read(part)) {
             Some(data) => all.push((*part, Pixels { size: (part.size.0 as u32, part.size.1 as u32), data })),
             None => missing.push(*part),
         }
     }
-    if missing.is_empty() {
-        return Ok(all);
+    let source = if missing.is_empty() {
+        None
+    } else {
+        Some(Arc::new(Source { picture: read(path, MEMORY)?, way, missing, keep }))
+    };
+    Ok(Found { kept: all, source })
+}
+
+impl Source {
+    fn make(&self, part: &Part) -> Pixels {
+        let filled = place::fill(&self.picture, self.way.fit, part, self.way.ground.0);
+        Pixels { size: filled.dimensions(), data: filled.into_raw() }
     }
-    let made = make(&read(path, MEMORY)?, way, &missing);
-    // Another program can have written the file while it was read.
-    let now = cache.and_then(|cache| Kept::of(cache, path, way).ok());
-    if let Some(kept) = kept.filter(|kept| now.as_ref() == Some(kept)) {
-        let done = made.iter().try_for_each(|(part, pixels)| kept.keep(part, &pixels.data));
-        if let Err(error) = done {
+
+    fn keep(&self, part: &Part, pixels: &Pixels) {
+        let Some((cache, path, kept)) = &self.keep else { return };
+        // Another program can have written the file while it was read.
+        if Kept::of(cache, path, self.way).ok().as_ref() != Some(kept) {
+            return;
+        }
+        if let Err(error) = kept.keep(part, &pixels.data) {
             tracing::warn!(%error, folder = ?cache, "a wallpaper is not kept, and is made again each time");
         }
     }
-    all.extend(made);
-    Ok(all)
-}
-
-fn make(picture: &DynamicImage, way: Way, parts: &[Part]) -> Vec<(Part, Pixels)> {
-    let make = |part: &Part| {
-        let filled = place::fill(picture, way.fit, part, way.ground.0);
-        (*part, Pixels { size: filled.dimensions(), data: filled.into_raw() })
-    };
-    parts.iter().map(make).collect()
 }
 
 impl State {
@@ -302,15 +324,14 @@ impl State {
         let change = wallpaper.change;
         let cache = wallpaper.cache.clone().map(|folder| Cache { folder, displays });
         self.work(
-            move || load(&picture, way, &parts, cache.as_ref()).map_err(|error| (picture, error)),
-            move |state, loaded| match loaded {
-                Ok(pictures) => {
-                    let pictures: BTreeMap<_, _> =
-                        pictures.into_iter().map(|(part, pixels)| (part, Arc::new(pixels))).collect();
-                    for (device, part) in missing {
-                        if let Some(pixels) = pictures.get(&part) {
-                            state.send_paper(change, (device, part), pixels.clone());
-                        }
+            move || find(&picture, way, &parts, cache).map_err(|error| (picture, error)),
+            move |state, found| match found {
+                Ok(Found { kept, source }) => {
+                    for (part, pixels) in kept {
+                        state.send_papers(change, &missing, part, &Arc::new(pixels));
+                    }
+                    if let Some(source) = source {
+                        state.make_papers(change, &missing, &source);
                     }
                 }
                 Err((picture, error)) => {
@@ -319,6 +340,30 @@ impl State {
                 }
             },
         );
+    }
+
+    /// Makes the pictures one after the other. Each is shown as soon as it is there, and kept when all of them are.
+    fn make_papers(&mut self, change: u64, wanted: &[(DeviceId, Part)], source: &Arc<Source>) {
+        if change != self.desktop.wallpaper.change {
+            return;
+        }
+        for part in source.missing.iter().copied() {
+            let (wanted, by, source) = (wanted.to_vec(), source.clone(), source.clone());
+            self.work(
+                move || Arc::new(by.make(&part)),
+                move |state, pixels| {
+                    state.send_papers(change, &wanted, part, &pixels);
+                    state.work(move || source.keep(&part, &pixels), |_, ()| ());
+                },
+            );
+        }
+    }
+
+    /// Sends a picture to each GPU that wants it.
+    fn send_papers(&mut self, change: u64, wanted: &[(DeviceId, Part)], part: Part, pixels: &Arc<Pixels>) {
+        for place in wanted.iter().filter(|(_, of)| *of == part) {
+            self.send_paper(change, *place, pixels.clone());
+        }
     }
 
     /// The wallpaper of an output, blurred by this much of what the overview has.
@@ -387,6 +432,18 @@ impl State {
         let wallpaper = &self.desktop.wallpaper;
         let comes = |paper| wallpaper.asked || wallpaper.wanted.contains(&paper);
         wallpaper.picture.is_none() || self.paper_for(output).is_none_or(|paper| !comes(paper))
+    }
+
+    /// How far the picture of an output has come in over the plain colour, or none while there is only that.
+    pub(crate) fn paper_comes(&self, output: OutputId) -> Option<Motion> {
+        let holder = *self.desktop.holders(output).first()?;
+        let mut nodes = self.scene.children(holder).iter().rev().filter_map(|node| self.scene.node(*node));
+        let last = nodes.next().filter(|node| paper_of(node).is_some())?;
+        let is_first = nodes.next().is_none_or(|below| paper_of(below).is_none());
+        match &last.opacity {
+            Value::Own(opacity) if is_first => Some(*opacity),
+            _ => Some(Motion::at(1.)),
+        }
     }
 
     /// Fades a picture in on an output, in all its workspaces, or fades the one there out. On one that is dark it is there at
@@ -471,6 +528,22 @@ mod tests {
     pub(super) fn picture(width: u32, height: u32) -> image::RgbaImage {
         let half = |x: u32| if x < width / 2 { [255, 0, 0, 255] } else { [0, 0, 255, 255] };
         image::RgbaImage::from_fn(width, height, |x, _| image::Rgba(half(x)))
+    }
+
+    /// All that is shown of a picture, after which it is in the cache.
+    pub(super) fn load(
+        picture: &Picture,
+        way: Way,
+        parts: &[Part],
+        cache: Option<&Cache>,
+    ) -> Result<Vec<(Part, Pixels)>, ImageError> {
+        let Found { mut kept, source } = find(picture, way, parts, cache.cloned())?;
+        if let Some(source) = source {
+            let made: Vec<_> = source.missing.iter().map(|part| (*part, source.make(part))).collect();
+            made.iter().for_each(|(part, pixels)| source.keep(part, pixels));
+            kept.extend(made);
+        }
+        Ok(kept)
     }
 
     pub(super) fn way(fit: Fit) -> Way {
