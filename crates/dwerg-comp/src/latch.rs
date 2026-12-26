@@ -55,10 +55,10 @@ pub struct Steps {
 }
 
 impl Steps {
-    /// These, but only whole refreshes, as if the rate was fixed.
+    /// These, but only whole refreshes, as if the rate was fixed. After one that the display does not take, the step behind it.
     pub fn whole(self) -> Self {
         const HALVES: u128 = u128::MAX / 3 * 2;
-        Self { refused: self.refused | HALVES, ..self }
+        Self { refused: self.refused | HALVES & !(self.refused << 1), ..self }
     }
 
     /// Whether the display takes a frame this many steps after the last one. Two are the least.
@@ -516,8 +516,8 @@ mod tests {
         let shown =
             |now, steps| planned(now, &Busy::default(), &[job(1, GPU, Pace::Variable { from: at(16.), steps })])[0].1;
         assert_eq!([8., 17., 20.5, 24.5].map(|now| shown(now, whole(0))), [16., 24., 32., 32.]);
-        // The one it refuses is the fourth after its last flip, at 24.
-        assert_eq!([8., 17.].map(|now| shown(now, whole(1 << 4))), [16., 32.]);
+        // The one it refuses is the fourth after its last flip, at 24. Then the half one behind it does.
+        assert_eq!([8., 17., 24.5].map(|now| shown(now, whole(1 << 4))), [16., 28., 32.]);
     }
 
     #[test]
