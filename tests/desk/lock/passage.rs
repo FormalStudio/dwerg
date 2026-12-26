@@ -8,7 +8,7 @@ use dwerg_test::{Cost, Image, budget};
 use super::{A, ENTER, RED, SUPER, is_black, key, process::Locked, tap};
 use crate::{
     overview::wallpaper,
-    windows::{client::App, ms, window_at},
+    windows::{click, client::App, ms, window_at},
 };
 
 /// `KEY_L` of `linux/input-event-codes.h`.
@@ -177,10 +177,11 @@ fn a_display_that_comes_while_the_desktop_leaves_never_shows_it() {
     locked.until("it is locked", |report| report.locked.1);
 }
 
-/// The window of a display goes fullscreen.
+/// The window of a display goes fullscreen there. Without the display it would be that of the workspace it was opened on, the
+/// first one's for both.
 fn fullscreen(locked: &mut Locked, display: usize) {
     let window = locked.windows[display].clone();
-    window.toplevel.set_fullscreen(None);
+    window.toplevel.set_fullscreen(Some(&locked.app.outputs[display]));
     locked.app.sync();
     locked.app.ack(&window.xdg);
     locked.app.paint(&window.surface, (640, 480), RED);
@@ -250,6 +251,8 @@ fn a_frame_of_it_costs_one_pass_more_than_the_overview() {
 fn a_window_that_does_something_leaves_with_the_others() {
     for what in ["goes fullscreen", "opens", "minimizes", "closes"] {
         let mut locked = Locked::open("silent");
+        // Only the one used last is over the bar when it goes fullscreen.
+        click(&locked.desk, 100., 100.);
         leave(&locked);
         locked.desk.advance(ms(40));
         let mut steps = vec![red(&locked.desk.capture(1))];
@@ -274,6 +277,7 @@ fn a_window_that_does_something_leaves_with_the_others() {
 #[test]
 fn a_window_that_goes_fullscreen_on_the_way_back_comes_with_the_others() {
     let mut locked = Locked::open("works");
+    click(&locked.desk, 100., 100.);
     leave(&locked);
     locked.desk.advance(ms(1000));
     come(&locked);
@@ -297,9 +301,11 @@ fn a_wallpaper_that_changes_on_the_way_is_the_one_behind_the_lock() {
         let locked = Locked::open("silent");
         let hang = || {
             wallpaper::hang(&locked.desk, "blue.png", (640, 480), |_, _| [0, 0, 200, 255]);
-            // It is asked for with the clock's next step.
-            locked.desk.advance(ms(0));
-            locked.at_once("it is there", |report| report.wallpapers > 0);
+            // It comes in several steps, for which the clock has to be asked but need not go on.
+            locked.at_once("it is there", |report| {
+                locked.desk.advance(ms(0));
+                report.wallpapers > 0
+            });
         };
         if !comes {
             hang();
