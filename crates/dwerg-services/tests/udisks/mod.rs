@@ -1,4 +1,4 @@
-//! A UDisks of a test's own, with a disk in the machine, a stick with two parts and one with a password.
+//! A UDisks of a test's own, with a disk in the machine, a stick with two parts, one with a password and one with a system.
 #![allow(dead_code, reason = "no test needs all of it")]
 
 use std::{
@@ -111,7 +111,7 @@ impl Encrypted {
 }
 
 struct Filesystem {
-    at: Option<String>,
+    at: Vec<String>,
     is_busy: Arc<Mutex<bool>>,
     heard: Heard,
 }
@@ -137,7 +137,7 @@ impl Filesystem {
         if *self.is_busy.lock().unwrap() {
             return Err(Failed::DeviceBusy("target is busy".into()));
         }
-        self.heard.lock().unwrap().push(format!("unmount {}", self.at.take().unwrap_or_default()));
+        self.heard.lock().unwrap().push(format!("unmount {}", self.at.remove(0)));
         self.mount_points_changed(&emitter).await.ok();
         Ok(())
     }
@@ -159,7 +159,7 @@ impl Disks {
         });
         let disks = Self { bus, heard, is_busy };
         disks.drive("inside", "", false);
-        disks.volume("root", "inside", "", "/", None);
+        disks.volume("root", "inside", "", &["/"], None);
         block_on(disks.bus.request_name("org.freedesktop.UDisks2")).unwrap();
         disks
     }
@@ -167,8 +167,8 @@ impl Disks {
     /// A stick with two parts.
     pub fn stick(&self) {
         self.drive("Stick", "usb", true);
-        self.volume("sda2", "Stick", "Work", "/run/media/me/Work", None);
-        self.volume("sda1", "Stick", "", "/run/media/me/6F1C-22", None);
+        self.volume("sda2", "Stick", "Work", &["/run/media/me/Work"], None);
+        self.volume("sda1", "Stick", "", &["/run/media/me/6F1C-22"], None);
     }
 
     /// One whose only part was opened with a password.
@@ -176,19 +176,33 @@ impl Disks {
         self.drive("Safe", "usb", false);
         self.add("sdb1", Block { drive: path("Safe"), behind: none(), label: "", system: false });
         self.add("sdb1", Encrypted(self.heard.clone()));
-        self.volume("dm0", "", "Secrets", "/run/media/me/Secrets", Some("sdb1"));
+        self.volume("dm0", "", "Secrets", &["/run/media/me/Secrets"], Some("sdb1"));
+    }
+
+    /// One that a system was started from, of which UDisks does not say so.
+    pub fn system(&self) {
+        self.drive("System", "usb", false);
+        self.volume("sdc1", "System", "", &["/boot"], None);
+        self.volume("sdc2", "System", "", &["/", "/home"], None);
+        self.volume("sdc3", "System", "Data", &["/run/media/me/Data"], None);
+    }
+
+    /// One whose only part is in the system's folders as well.
+    pub fn twice(&self) {
+        self.drive("Twice", "usb", false);
+        self.volume("sdd1", "Twice", "Site", &["/run/media/me/Site", "/srv"], None);
     }
 
     fn drive(&self, name: &'static str, bus: &'static str, ejectable: bool) {
         self.add(name, Drive { name, bus, ejectable, heard: self.heard.clone() });
     }
 
-    fn volume(&self, name: &str, drive: &str, label: &'static str, at: &str, behind: Option<&str>) {
+    fn volume(&self, name: &str, drive: &str, label: &'static str, at: &[&str], behind: Option<&str>) {
         let drive = if drive.is_empty() { none() } else { path(drive) };
         let behind = behind.map_or_else(none, path);
-        self.add(name, Block { drive, behind, label, system: at == "/" });
+        self.add(name, Block { drive, behind, label, system: name == "root" });
         let (is_busy, heard) = (self.is_busy.clone(), self.heard.clone());
-        self.add(name, Filesystem { at: Some(at.into()), is_busy, heard });
+        self.add(name, Filesystem { at: at.iter().map(|at| (*at).into()).collect(), is_busy, heard });
     }
 
     fn add(&self, name: &str, interface: impl zbus::object_server::Interface) {

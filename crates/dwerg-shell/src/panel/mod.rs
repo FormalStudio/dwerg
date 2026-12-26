@@ -15,7 +15,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use dwerg_settings::{Bar, BarDisplays, Either, Settings};
+use dwerg_settings::{Bar, BarDisplays, BarLockKeys, Either, Settings};
 use dwerg_ui::{
     bar::{MARGIN, OPEN},
     dots::Dots,
@@ -665,6 +665,7 @@ impl Panel {
         let (name, content): (SharedString, AnyElement) = match item {
             Item::LockKeys => {
                 let LockKeys { caps, num } = self.seen.lock_keys;
+                let num = num && self.bar.lock_keys == BarLockKeys::Both;
                 let keys = [caps.then_some("A"), num.then_some("1")].into_iter().flatten();
                 let keys = style.text(style.bar_keys(keys, ink), Type::Title).text_color(ink);
                 return (caps || num).then(|| self.sign(item, drawn, words::lock_keys(caps, num), keys));

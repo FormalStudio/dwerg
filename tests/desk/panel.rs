@@ -292,7 +292,8 @@ fn the_bar_is_as_high_as_the_notch_in_its_first_picture() {
 fn caps_lock_and_num_lock_are_in_the_bar_while_they_are_on() {
     const CAPS_LOCK: u32 = 58;
     const NUM_LOCK: u32 = 69;
-    let stage = Scene { outputs: &["1280x720*2"], ..Scene::default() }.open();
+    let settings = "appearance.style = \"dark\"\nbar.lock-keys = \"both\"";
+    let stage = Scene { outputs: &["1280x720*2"], settings, ..Scene::default() }.open();
     let none = stage.bar(1, 64);
     stage.key(CAPS_LOCK);
     let caps = stage.bar(1, 64);
@@ -300,13 +301,14 @@ fn caps_lock_and_num_lock_are_in_the_bar_while_they_are_on() {
     let both = stage.bar(1, 64);
     let end = |bar: &Image| bar.part((bar.width - 320, 0, 320, 64));
     golden!("shell", "bar-lock-keys", Image::row(&[end(&caps), end(&both)]));
-    let with = |on: bool| stage.follow(&format!("appearance.style = \"dark\"\nbar.lock-keys = {on}"));
-    with(false);
-    stage.settle();
-    assert!(stage.bar(1, 64) == none);
-    with(true);
-    stage.settle();
-    assert!(stage.bar(1, 64) == both);
+    let with = |settings: &str| {
+        stage.follow(&format!("appearance.style = \"dark\"\n{settings}"));
+        stage.settle();
+        stage.bar(1, 64)
+    };
+    assert!(with("bar.lock-keys = \"off\"") == none);
+    assert!(with("") == caps, "Num Lock is not in it by default");
+    assert!(with("bar.lock-keys = \"both\"") == both);
     stage.key(CAPS_LOCK);
     stage.key(NUM_LOCK);
     assert!(stage.bar(1, 64) == none);

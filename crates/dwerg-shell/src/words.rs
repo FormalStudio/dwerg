@@ -252,7 +252,7 @@ pub fn keyboard(layout: &str) -> SharedString {
 
 pub const DRIVES: &str = "Drives";
 pub const DRIVE_IS_BUSY: &str = "An app still uses it";
-pub const DRIVE_STAYS: &str = "It can not be ejected";
+pub const DRIVE_STAYS: &str = "It can't be ejected";
 
 pub fn eject(drive: &str) -> SharedString {
     if drive.is_empty() { "Eject".into() } else { format!("Eject {drive}").into() }

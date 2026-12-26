@@ -1,6 +1,6 @@
 //! What can be in the bar.
 
-use dwerg_settings::Bar;
+use dwerg_settings::{Bar, BarLockKeys};
 
 /// An item of the bar.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -88,7 +88,8 @@ impl Items {
             }
         }
         for items in [&mut items.start, &mut items.middle, &mut items.after, &mut items.end] {
-            if let Some(input) = items.iter().position(|item| *item == Item::Input && bar.lock_keys) {
+            if let Some(input) = items.iter().position(|item| *item == Item::Input && bar.lock_keys != BarLockKeys::Off)
+            {
                 items.insert(input, Item::LockKeys);
             }
         }

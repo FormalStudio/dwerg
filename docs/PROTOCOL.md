@@ -162,7 +162,7 @@ removes the last commit, back to when the popup opened.
 
 ## Caps Lock and Num Lock
 
-The bar shows which of the two is on. `lock_keys` says so with the model and when one of them changes, behind the lock too. Nothing else is ever
+The bar can show which of the two is on. `lock_keys` says so with the model and when one of them changes, behind the lock too. Nothing else is ever
 told that way: no other key, not when a key is pressed, and not what is typed.
 
 ## Asking the user

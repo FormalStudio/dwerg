@@ -35,7 +35,7 @@ fn a_drive_is_there_while_something_of_it_is_mounted_and_lets_go_in_order() {
         let is_whole = |drives: &[Drive]| drives.len() == 1 && drives[0].volumes.len() == 2;
         let stick = until("the stick", &is_whole).await.remove(0);
         let volumes: Vec<_> = stick.volumes.iter().map(|v| (&*v.name, v.folder.to_str().unwrap())).collect();
-        assert_eq!(stick.name, "Acme Stick");
+        assert_eq!((&*stick.name, stick.can_eject), ("Acme Stick", true));
         assert_eq!(volumes, [("6F1C-22", "/run/media/me/6F1C-22"), ("Work", "/run/media/me/Work")]);
 
         disks.keep_busy(true);
@@ -63,4 +63,26 @@ fn a_drive_is_there_while_something_of_it_is_mounted_and_lets_go_in_order() {
         panic!("the bus went");
     };
     block_on(or(follow, test));
+}
+
+#[test]
+fn a_drive_the_system_uses_too_has_the_users_part_and_is_not_ejected() {
+    let bus = Bus::start();
+    // SAFETY: nextest gives each test a process, and nothing in this one reads the environment at the same time.
+    unsafe { std::env::set_var("DBUS_SYSTEM_BUS_ADDRESS", &bus.address) };
+    let disks = Disks::start(&bus.address);
+    disks.system();
+    disks.twice();
+    let service = block_on(Drives::connect()).unwrap();
+    let (tell, told) = async_channel::unbounded();
+    let follow = async {
+        service.follow(|drives| tell.try_send(drives).unwrap()).await.unwrap();
+        panic!("the bus went");
+    };
+    let drives = block_on(or(follow, async { told.recv().await.unwrap() }));
+    let has: Vec<_> = drives
+        .iter()
+        .map(|drive| (&*drive.name, drive.volumes.iter().map(|v| &*v.name).collect::<Vec<_>>(), drive.can_eject))
+        .collect();
+    assert_eq!(has, [("Acme System", vec!["Data"], false), ("Acme Twice", vec!["Site"], false)]);
 }

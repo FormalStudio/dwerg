@@ -133,6 +133,9 @@ impl Drives {
                 Row::new(dialog::plain(&volume.name), move |cx: &mut App| open(folder.clone(), cx))
             };
             let mut rows: Vec<_> = drive.volumes.iter().map(folder).collect();
+            if !drive.can_eject {
+                return rows;
+            }
             let name = dialog::plain(&drive.name);
             let asked = self.ejected.get(drive.id.as_str());
             let (this, of) = (cx.weak_entity(), drive.clone());

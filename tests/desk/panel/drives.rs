@@ -59,4 +59,18 @@ fn a_stick_is_in_the_bar_until_it_can_be_taken_out() {
     stage.point(640., 600.);
     stage.settle();
     assert!(stage.bar(1, 32) == none);
+
+    // Of one with the system on it there is the folder alone, which a second press leaves chosen.
+    disks.system();
+    stage.desk.until("the system's stick is in the bar", |_| stage.bar(1, 32) != none);
+    stage.settle();
+    stage.point(x, 16.);
+    stage.click(LEFT);
+    menu(&stage, true);
+    stage.key(DOWN);
+    stage.key(DOWN);
+    stage.key(ENTER);
+    menu(&stage, false);
+    stage.settle();
+    assert_eq!(disks.heard(), [""; 0]);
 }
