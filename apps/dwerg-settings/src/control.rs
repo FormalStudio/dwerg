@@ -4,7 +4,7 @@ use dwerg_settings::{Kind, PICTURES, Record};
 use nd::prelude::*;
 use toml::Value;
 
-use crate::{appearance::is_wallpaper, shortcuts::spoken};
+use crate::{appearance::is_wallpaper, keyboard, shortcuts::spoken};
 
 /// What a name in the file, or a number in it, means to a person.
 #[derive(Clone, Debug, PartialEq)]
@@ -372,6 +372,12 @@ fn nothing(record: &Record) -> &'static str {
 /// A value in words, as the control says it.
 pub fn said(record: &Record, value: Option<&Value>) -> String {
     let more = &record.about.more;
+    if keyboard::has_page(record) {
+        let set = value.and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str);
+        let set: Vec<_> = set.map(ToOwned::to_owned).collect();
+        let names = if set.is_empty() { keyboard::of_system(&record.key) } else { set };
+        return keyboard::labels(&names);
+    }
     let Some(value) = value else { return nothing(record).into() };
     if let Shape::Choose(entries, _) = shape(record)
         && let Some(entry) = entries.into_iter().find(|entry| entry.value.as_ref() == Some(value))

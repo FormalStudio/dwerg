@@ -84,6 +84,7 @@ pure-rust-locales = "0.8.2"
 re_mp4 = "0.6"
 rustix = { version = "1", features = ["event", "fs", "mm", "net", "param", "process", "stdio", "thread", "time"] }
 resvg = { version = "0.46", default-features = false }
+roxmltree = "0.21"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha1_smol = "1"
@@ -166,7 +167,7 @@ dwerg-services = [
 ]
 dwerg-settings = ["libc", "rustix", "serde", "shlex", "tempfile", "thiserror", "toml", "tracing"]
 dwerg-settings-app = [
-  "async-channel", "async-io", "dwerg-settings", "fontdb", "image", "nd", "serde", "toml", "tracing",
+  "async-channel", "async-io", "dwerg-settings", "fontdb", "image", "nd", "roxmltree", "serde", "toml", "tracing",
   "tracing-subscriber", "wayland-client", "wayland-protocols-wlr", "xcursor", "xkbcommon", "zbus",
 ]
 dwerg-theme = ["nd-theme", "material-colors", "serde", "serde_json", "thiserror", "toml"]
