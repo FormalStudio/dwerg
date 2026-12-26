@@ -156,6 +156,8 @@ pub(super) fn open(
             cx.observe_in(&desktop, window, |row, _, window, cx| row.follow(window, cx)).detach();
             cx.observe_global_in::<Look>(window, |row, window, cx| row.follow(window, cx)).detach();
             cx.observe_window_visibility(window, |row, _, window, cx| row.follow(window, cx)).detach();
+            // A configure takes back what was asked for before it.
+            cx.observe_window_bounds(window, |row, window, cx| row.follow(window, cx)).detach();
         });
         view
     })?;

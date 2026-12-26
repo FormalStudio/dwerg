@@ -11,6 +11,7 @@ pub mod dash;
 mod desktop_menu;
 mod dialog;
 pub mod dialogs;
+mod emoji;
 mod focus;
 mod hanging;
 mod held;

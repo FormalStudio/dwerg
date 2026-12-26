@@ -75,7 +75,7 @@ pub(super) fn windows(desk: &Desk, app: &mut App, names: &[&str]) -> Vec<Window>
 }
 
 /// The shell's switcher with a first picture, and the model that says what is in it.
-fn switcher(desk: &Desk) -> (App, Part, DwergDesktopV1) {
+pub(super) fn switcher(desk: &Desk) -> (App, Part, DwergDesktopV1) {
     let mut shell = shell(desk);
     let part = shell.part(Role::Switcher, "switcher", None, (200, 40));
     shell.fill(&part, (200, 40), GREEN);
@@ -86,7 +86,7 @@ fn switcher(desk: &Desk) -> (App, Part, DwergDesktopV1) {
 }
 
 /// What the shell was told last: the window, all of them and the mode.
-fn told(shell: &mut App, model: &DwergDesktopV1) -> String {
+pub(super) fn told(shell: &mut App, model: &DwergDesktopV1) -> String {
     shell.sync();
     let last = shell.last(model, "Switcher ").unwrap_or_default().to_owned();
     shell.forget();
@@ -94,14 +94,14 @@ fn told(shell: &mut App, model: &DwergDesktopV1) -> String {
 }
 
 /// The same with the windows of each of its tiles.
-fn says(window: u32, tiles: &[&[u32]], mode: &str) -> String {
+pub(super) fn says(window: u32, tiles: &[&[u32]], mode: &str) -> String {
     let bytes = |numbers: Vec<u32>| numbers.into_iter().flat_map(u32::to_ne_bytes).collect::<Vec<_>>();
     let windows = bytes(tiles.concat());
     let counts = bytes(tiles.iter().map(|tile| tile.len() as u32).collect());
     format!("Switcher {{ window: {window}, windows: {windows:?}, counts: {counts:?}, mode: Value({mode}) }}")
 }
 
-fn draw(shell: &mut App, part: &Part) {
+pub(super) fn draw(shell: &mut App, part: &Part) {
     part.role.ready(shell.serial(&part.role));
     shell.fill(part, (200, 40), GREEN);
 }

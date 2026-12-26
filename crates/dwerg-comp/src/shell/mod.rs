@@ -345,12 +345,18 @@ impl State {
         true
     }
 
+    /// The largest picture of a role. The switcher can be for less than an output.
+    pub(super) fn room_for(&self, role: Role, output: Size) -> (i32, i32) {
+        let room = self.offered_room().filter(|_| role == Role::Switcher);
+        place::bounds(role, room.map_or(output, |room| room.size()))
+    }
+
     /// Sends the size to draw, and what it depends on.
-    fn configure(&mut self, i: usize) {
+    pub(super) fn configure(&mut self, i: usize) {
         let s = &self.shell.surfaces[i];
         let Some(info) = self.outputs.info(s.on) else { return };
         let Some(rect) = self.outputs.rect(s.on) else { return };
-        let bounds = place::bounds(s.role, rect.size());
+        let bounds = self.room_for(s.role, rect.size());
         let or = |asked: i32, bound: i32| if asked > 0 { asked.min(bound) } else { bound };
         let size = (or(s.asked.0, bounds.0), or(s.asked.1, bounds.1));
         let before = s.sent.as_ref();
@@ -469,7 +475,7 @@ impl State {
         let size = frame.as_ref().map_or(size, |frame| frame.first().size());
         let spot = match s.role {
             Role::BarItem => self.anchor(i).map(Spot::Under),
-            Role::Popup => s.spot.or_else(|| self.spot(i)),
+            Role::Popup | Role::Switcher => s.spot.or_else(|| self.spot(i)),
             _ => None,
         };
         let reserved = self.desktop.layout().output(s.on).map_or(0., |o| o.reserved.top);
