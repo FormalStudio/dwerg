@@ -4,19 +4,19 @@ use toml::Value;
 
 use crate::{
     Scheme, Settings,
-    record::{Applies, Either, Waits, choices, table},
+    record::{Applies, Either, choices, table},
 };
 
 table! {
     /// Windows.
     pub struct Windows {
         /// The buttons of a title bar, by the name of a set, or a list in the order they are drawn in.
-        pub buttons: Either<ButtonSet, Vec<Button>> = Either::This(ButtonSet::Close) => Windows / Shown: "Title Bar Buttons" { waits: Some(Waits::Partly("2N", "the title bars that Dwerg draws")),
+        pub buttons: Either<ButtonSet, Vec<Button>> = Either::This(ButtonSet::Close) => Windows / Shown: "Title Bar Buttons" {
             words: "minimize maximize close titlebar", gnome: &["org.gnome.desktop.wm.preferences button-layout"],
             import: Some(|said| Some(layout(said[0]?.as_str()?)?.0)),
         },
         /// The side of the title bar they are on.
-        pub buttons_side: Side = Side::Right => Windows / Shown: "Button Placement" { waits: Some(Waits::Partly("2N", "the title bars that Dwerg draws")),
+        pub buttons_side: Side = Side::Right => Windows / Shown: "Button Placement" {
             words: "titlebar left right minimize maximize close",
             gnome: &["org.gnome.desktop.wm.preferences button-layout"],
             import: Some(|said| Some(layout(said[0]?.as_str()?)?.1)),

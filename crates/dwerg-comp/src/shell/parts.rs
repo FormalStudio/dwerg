@@ -89,6 +89,8 @@ pub(super) struct Piece {
     window: Vec<(Laid, NodeId)>,
     /// The corners that are cut off them.
     cut: Cut,
+    /// The title bar over them.
+    bar: Vec<(Rect, Content)>,
 }
 
 impl Piece {
@@ -309,7 +311,8 @@ impl State {
             let target = WindowId::new(part.target).filter(|_| part.kind == Kind::Preview);
             let window = target.map(|window| self.lay_window(window, node, &along)).unwrap_or_default();
             let cut = target.map(|window| self.cut_of(window)).unwrap_or_default();
-            pieces.push(Piece { part: part.clone(), node, holder, window, cut });
+            let bar = target.map(|window| self.bar_pieces(window)).unwrap_or_default();
+            pieces.push(Piece { part: part.clone(), node, holder, window, cut, bar });
         }
         // Without a part to show, the picture is shown whole.
         let cut = parts.iter().any(|part| part.kind != Kind::Frame);
@@ -366,7 +369,7 @@ impl State {
     /// The pictures of a window, as large as the rectangle of a part allows, with the corners that it has on the desktop.
     fn lay_window(&mut self, window: WindowId, into: NodeId, along: &Along<'_>) -> Vec<(Laid, NodeId)> {
         let Some(root) = self.xdg.surface(window).cloned() else { return Vec::new() };
-        let Some(whole) = crate::surface::geometry(&root) else { return Vec::new() };
+        let Some(whole) = self.window_geometry(window) else { return Vec::new() };
         let (pictures, cut) = (self.surfaces.laid(&root).0, self.cut_of(window));
         let shape = along.rect(|stop| {
             let (corner, scale) = centred(whole.size(), stop.rect);
@@ -381,26 +384,35 @@ impl State {
             ..Node::new(shape, Content::None)
         };
         let Some(into) = self.scene.insert(into, shape) else { return Vec::new() };
-        let lay = |laid: Laid| {
+        let bar = self.bar_pieces(window);
+        let mut lay = |rect: Rect, content: Content| {
             let rect = along.rect(|stop| {
                 let scale = centred(whole.size(), stop.rect).1;
-                let (x, y) = (laid.rect.x - whole.x, laid.rect.y - whole.y);
-                Rect::new(x * scale, y * scale, laid.rect.width * scale, laid.rect.height * scale)
+                Rect::new(rect.x * scale, rect.y * scale, rect.width * scale, rect.height * scale)
             });
-            let content = Content::Picture { id: laid.content, source: laid.source.into() };
-            Some((laid, self.scene.insert(into, Node::new(rect, content))?))
+            self.scene.insert(into, Node::new(rect, content))
         };
-        pictures.into_iter().filter_map(lay).collect()
+        let own = |laid: Laid| {
+            let rect = Rect { x: laid.rect.x - whole.x, y: laid.rect.y - whole.y, ..laid.rect };
+            Some((laid, lay(rect, Content::Picture { id: laid.content, source: laid.source.into() })?))
+        };
+        let laid = pictures.into_iter().filter_map(own).collect();
+        for (rect, content) in bar {
+            lay(rect, content);
+        }
+        laid
     }
 
     /// Lays the previews of a window again when it has other pictures, another size or other corners than they show.
     pub(crate) fn lay_previews(&mut self, root: &WlSurface) {
         let Some(window) = self.xdg.window(root) else { return };
-        let (now, cut) = (self.surfaces.laid(root).0, self.cut_of(window));
+        let (now, cut, bar) = (self.surfaces.laid(root).0, self.cut_of(window), self.bar_pieces(window));
         for i in 0..self.shell.surfaces.len() {
             let s = &self.shell.surfaces[i];
             let shows = |piece: &&Piece| piece.part.kind == Kind::Preview && piece.part.target == window.raw();
-            let is_old = |piece: &Piece| piece.cut != cut || piece.window.iter().map(|(laid, _)| laid).ne(&now);
+            let is_old = |piece: &Piece| {
+                piece.cut != cut || piece.bar != bar || piece.window.iter().map(|(laid, _)| laid).ne(&now)
+            };
             if s.pieces.iter().filter(shows).any(is_old) {
                 self.lay_parts(i);
             }

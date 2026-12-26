@@ -93,7 +93,8 @@ impl State {
         let window = layout.window(id).filter(|_| self.has_effects(id) && layout.is_visible(id));
         let Some((rect, dialog)) = window.map(|window| (window.rect, window.parent.is_some())) else { return };
         let Some((node, inside, under)) = self.desktop.leave(&self.scene, id) else { return };
-        let pictures = self.leave_tree(root);
+        let mut pictures = self.leave_tree(root);
+        pictures.extend(self.leave_bar(id));
         let (to, style) = match dialog {
             true if self.settings.motion.reduced => (Pose::GONE, DIALOG),
             true => (Pose { size: (1., 0.), ..Pose::OWN }, DIALOG),

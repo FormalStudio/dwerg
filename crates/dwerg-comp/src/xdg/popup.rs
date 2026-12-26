@@ -203,7 +203,9 @@ impl State {
     pub(crate) fn geometry_corner(&self, root: &WlSurface) -> Option<Point> {
         let base = self.xdg.base(root);
         let window = self.xdg.window(&base).and_then(|id| self.desktop.layout().window(id));
-        let rect = window.map(|window| window.rect).or_else(|| self.shell_rect(&base));
+        let under_bar = |rect: Rect, bar: f64| Rect { y: rect.y + bar, ..rect };
+        let window = window.map(|window| under_bar(window.rect, self.bar_height(window.id)));
+        let rect = window.or_else(|| self.shell_rect(&base));
         let rect = rect.or_else(|| self.layer_rect(&base))?;
         let mut corner = Point::new(rect.x, rect.y);
         let mut at = self.xdg.popup(root);
@@ -301,9 +303,10 @@ impl State {
         if let Some(i) = self.xdg.popup(parent) {
             return Some((self.xdg.popups[i].node?, Default::default()));
         }
-        let window = self.xdg.window(parent).and_then(|id| self.window_inside(id));
+        let id = self.xdg.window(parent);
+        let window = id.and_then(|id| self.window_inside(id));
         match window.or_else(|| self.layers.node(parent)) {
-            Some(node) => Some((node, Default::default())),
+            Some(node) => Some((node, Point::new(0., id.map_or(0., |id| self.bar_height(id))))),
             None => self.shell_popup_layer(parent, rect),
         }
     }

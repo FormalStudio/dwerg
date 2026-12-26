@@ -10,7 +10,13 @@ use smithay::{
 };
 
 use super::{acts::way, snap::Snap};
-use crate::{State, input::kept_in, seat::Holder, surface::root_of};
+use crate::{
+    State,
+    desktop::Hand,
+    input::kept_in,
+    seat::{Below, Holder},
+    surface::root_of,
+};
 
 /// How far the hand goes until a window comes loose from the place that the desktop gave it.
 const LOOSE: f64 = 48.;
@@ -152,16 +158,20 @@ impl State {
 
     /// A button goes down on a window while the key for that is held: the left one takes the window, and the middle one the
     /// border that is next to the pointer. The right one opens its menu, or the user has these two the other way round.
-    /// The border around a window needs no key, and only the left button does something there.
+    /// The border around a window and its title bar need no key.
     /// False when it is a press like any other.
     pub(crate) fn window_grabbed(&mut self, button: u32) -> bool {
         let at = self.pointer();
-        if let Some((window, sides)) = self.border_below(at) {
-            if button == LEFT {
-                self.take_window(window, Some(sides), Holder::Button(button), at);
+        let bar = match self.frame_below(at) {
+            Some(Below::Border(window, sides)) => {
+                if button == LEFT {
+                    self.take_window(window, Some(sides), Holder::Button(button), at);
+                }
+                return true;
             }
-            return true;
-        }
+            Some(Below::Bar(window, on)) => Some((window, on)),
+            _ => None,
+        };
         let state = self.seats.keyboard_handle().map(|keyboard| keyboard.modifier_state()).unwrap_or_default();
         let windows = &self.settings.windows;
         let held = match windows.modifier {
@@ -170,9 +180,13 @@ impl State {
             Modifier::None => false,
         };
         let (menu, pulls) = if windows.modifier_resizes { (MIDDLE, RIGHT) } else { (RIGHT, MIDDLE) };
-        let on = self.under(at).filter(|_| held && [LEFT, MIDDLE, RIGHT].contains(&button));
-        let Some(window) = on.and_then(|(surface, _)| self.xdg.window(&self.xdg.base(&root_of(&surface)))) else {
-            return false;
+        let of_surface = |(surface, _)| self.xdg.window(&self.xdg.base(&root_of(&surface)));
+        let on = bar.map(|(window, _)| window).or_else(|| self.under(at).and_then(of_surface));
+        let Some(window) = on.filter(|_| held && [LEFT, MIDDLE, RIGHT].contains(&button)) else {
+            if let Some((window, on)) = bar {
+                self.bar_pressed(window, on, Hand::Button(button), at);
+            }
+            return bar.is_some();
         };
         if button == menu {
             self.open_window_menu(window, Some(at));

@@ -6,7 +6,7 @@ use smithay::{
     reexports::x11rb::properties::WmSizeHintsSpecification,
     xwayland::{
         X11Surface,
-        xwm::{WmInputModel, WmWindowType},
+        xwm::{MwmDecorationsHint, WmInputModel, WmWindowType},
     },
 };
 
@@ -30,12 +30,25 @@ pub(crate) struct Said {
     pub state: WindowState,
     /// Whether it is a window as those of other apps, which gets a shadow and round corners when it has none.
     pub framed: bool,
+    /// Whether it gets a title bar.
+    pub barred: bool,
 }
 
 /// Whether it is something that is shown for a while beside the windows, and never used with the keyboard.
 fn is_shown_only(kind: WmWindowType) -> bool {
     use WmWindowType::{Combo, Dnd, DropdownMenu, Menu, Notification, PopupMenu, Tooltip};
     matches!(kind, Combo | Dnd | DropdownMenu | Menu | Notification | PopupMenu | Tooltip)
+}
+
+/// Whether its app leaves the title bar to the desktop: it draws no shadow, and its Motif hints take none away.
+fn wants_bar(window: &X11Surface) -> bool {
+    let extents = window.frame_extents();
+    let own = [extents.left, extents.top, extents.right, extents.bottom] != [0; 4];
+    let titled = |hints: MwmDecorationsHint| {
+        // With the first one they are what is not to be there.
+        hints.contains(MwmDecorationsHint::ALL) != hints.contains(MwmDecorationsHint::TITLE)
+    };
+    !own && window.motif_hints().decorations.is_none_or(titled)
 }
 
 /// `asked` when it has asked for its place with a request, and `silent` when it said that it opens without the user.
@@ -75,6 +88,7 @@ pub(super) fn said_by(window: &X11Surface, asked: bool, silent: bool) -> Said {
         },
         focus: !bare && !aside && types && !silent,
         framed: !bare && !aside,
+        barred: !bare && !aside && wants_bar(window),
         state: WindowState {
             minimized: !bare && window.is_hidden(),
             maximized: !bare && window.is_maximized(),
