@@ -684,6 +684,8 @@ def a_first_login(m):
     in_a_terminal(f"{say['report']} >/tmp/report")
     m.until("there is a report", "grep -q ' frames, ' /tmp/report")
     m.user("pkill -x kgx")
+    # Another one would hand its window to the one that is ending.
+    m.until("the terminal is gone", "! pgrep -u lab -x kgx")
     in_a_terminal(say["stop"])
     m.wait_for_login_screen()
     log_in("Dwerg", chooses=False)
