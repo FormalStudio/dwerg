@@ -373,7 +373,7 @@ impl Scene {
                     let (wide, high) = (rect.width + 2. * reach, rect.height + 2. * reach);
                     !rect.contains(at) && Rect::new(rect.x - reach, rect.y - reach, wide, high).contains(at)
                 }
-                _ => node.input && quad.rect.contains(at),
+                _ => node.input && quad.rect.contains(at) && !is_cut_off(quad.rect, &quad.radius, at),
             };
             let inside = inside && quad.clips.iter().all(|clip| clip.open || clip.rect.contains(at));
             let source = match quad.paint {
@@ -386,6 +386,19 @@ impl Scene {
             (inside && takes(quad.node, own)).then_some((quad.node, own))
         })
     }
+}
+
+/// Whether a point in a rectangle is outside its round corners.
+fn is_cut_off(rect: Rect, radius: &Corners<f64>, at: Point) -> bool {
+    let (left, top) = (at.x - rect.x, at.y - rect.y);
+    let (right, bottom) = (rect.width - left, rect.height - top);
+    let corners = [
+        (left, top, radius.top_left),
+        (right, top, radius.top_right),
+        (right, bottom, radius.bottom_right),
+        (left, bottom, radius.bottom_left),
+    ];
+    corners.into_iter().any(|(x, y, radius)| x < radius && y < radius && (radius - x).hypot(radius - y) > radius)
 }
 
 struct Sampler<'a> {
@@ -964,9 +977,12 @@ mod tests {
         let content = Content::Picture { id: ContentId(1), source: source.into() };
         let part = Node { input: true, ..Node::new(Rect::new(30., 10., 40., 20.), content) };
         let id = scene.insert(root, part).unwrap();
-        let hit = |x, y| scene.hit(output, Time::ZERO, Point::new(x, y), |_, _| true);
-        assert_eq!(hit(50., 20.), Some((id, Point::new(110., 55.))));
-        assert_eq!(hit(5., 5.), None);
+        let hit = |scene: &Scene, x, y| scene.hit(output, Time::ZERO, Point::new(x, y), |_, _| true);
+        assert_eq!(hit(&scene, 50., 20.), Some((id, Point::new(110., 55.))));
+        assert_eq!(hit(&scene, 5., 5.), None);
+        scene.node_mut(id).unwrap().radius = 10.0.into();
+        assert_eq!([(31., 11.), (69., 29.)].map(|(x, y)| hit(&scene, x, y)), [None; 2], "outside its round corners");
+        assert!(hit(&scene, 31., 20.).is_some());
     }
 
     #[test]

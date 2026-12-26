@@ -11,7 +11,7 @@ use dwerg_settings::{BarEdge, BarHide};
 use crate::{State, TimerId, desktop::Layer, input::corner::Pushed, shell::rests_at};
 
 /// How a bar slides in from its edge, and out.
-const SLIDES: Style = Style::new(200, Curve::EaseOutQuad);
+pub(crate) const SLIDES: Style = Style::new(200, Curve::EaseOutQuad);
 
 /// The bars that hide.
 #[derive(Default)]
@@ -35,6 +35,12 @@ impl State {
     /// Whether the bar of a display that has one is in the picture, or on its way there or out.
     pub(crate) fn bar_is_there(&self, output: OutputId) -> bool {
         !self.bar_hides() || self.bar.there.contains_key(&output)
+    }
+
+    /// Whether a display that has a bar shows none now, or soon will.
+    pub(crate) fn bar_is_gone(&self, output: OutputId) -> bool {
+        let is_there = self.has_bar(output) && self.bar.there.get(&output) == Some(&None);
+        self.bar_hides() && self.bar_belongs(output) && !is_there
     }
 
     /// What a bar of this height covers.
@@ -93,6 +99,7 @@ impl State {
                         state.follow_bars();
                     });
                     self.bar.there.insert(output, Some(timer));
+                    self.keep_signs(output);
                 }
                 _ => {}
             }
@@ -150,6 +157,7 @@ impl State {
         if let Some(layer) = layer.and_then(|layer| self.scene.node_mut(layer)) {
             layer.transform.y = Value::Own(down);
         }
+        self.keep_signs(output);
         self.redraw(output);
     }
 

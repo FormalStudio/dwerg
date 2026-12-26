@@ -659,7 +659,11 @@ macro_rules! gives {
                 if let $send { mime_type, fd } = event {
                     let copied = heard.copied.iter().find(|(of, _)| *of == object.id());
                     if let Some((_, content)) = copied {
-                        File::from(fd).write_all(content).unwrap();
+                        // Whoever pastes can change its mind.
+                        let written = File::from(fd).write_all(content);
+                        let is_left =
+                            |error: &std::io::Error| error.kind() == ErrorKind::BrokenPipe && content.len() > 1 << 16;
+                        assert!(written.as_ref().err().is_none_or(is_left), "{written:?}");
                     }
                     return heard.events.push((object.id(), format!("Send {mime_type}")));
                 }

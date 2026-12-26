@@ -42,8 +42,8 @@ pub enum News {
         key: String,
         /// Which change of that key.
         number: u64,
-        /// Why it is not written.
-        error: Option<String>,
+        /// What the file says of the key now, or why it is not written.
+        result: Result<Option<Value>, String>,
         /// Whether that is because nothing can be written.
         read_only: bool,
     },
@@ -232,18 +232,24 @@ impl Model {
                 self.table = settings.table();
                 (self.settings, self.mistakes, self.read_only) = (*settings, mistakes, read_only);
             }
-            News::Written { key, number, error, read_only } => {
+            News::Written { key, number, result, read_only } => {
                 self.read_only |= read_only;
                 let Some(change) = self.changes.get_mut(&key).filter(|change| change.number == number) else { return };
-                let is_read = match &change.value {
-                    Some(value) => value_in(&self.table, &key) == Some(value),
-                    None => *self.settings.origin(&key) != Origin::User,
-                };
-                change.written = true;
-                if is_read || error.is_some() {
-                    let change = self.changes.remove(&key);
-                    if let Some(error) = error {
-                        self.refused.insert(key, Refused { error, value: change.map(|change| change.value) });
+                match result {
+                    Ok(value) => {
+                        let is_read = match &value {
+                            Some(value) => value_in(&self.table, &key).is_some_and(|read| is_same(read, value)),
+                            None => *self.settings.origin(&key) != Origin::User,
+                        };
+                        // Somebody else can have a part in what is written.
+                        (change.value, change.written) = (value, true);
+                        if is_read {
+                            self.changes.remove(&key);
+                        }
+                    }
+                    Err(error) => {
+                        let value = self.changes.remove(&key).map(|change| change.value);
+                        self.refused.insert(key, Refused { error, value });
                     }
                 }
             }
@@ -374,6 +380,27 @@ impl Model {
         cx.notify();
     }
 
+    /// What a list has, as it is written.
+    pub fn entries(&self, key: &str) -> Vec<Value> {
+        self.now(key).and_then(Value::as_array).cloned().unwrap_or_default()
+    }
+
+    /// Changes all of a list. One without anything goes from the file.
+    pub fn set_entries(&mut self, key: &str, entries: Vec<Value>, cx: &mut Context<Self>) {
+        self.set(key, (!entries.is_empty()).then_some(Value::Array(entries)), cx);
+    }
+
+    /// Where an entry of a list is after the list has changed, or none if it is there no longer. A new one, which `was`
+    /// nothing, is after the last.
+    pub fn place(&self, key: &str, was: Option<&Value>, at: usize) -> Option<usize> {
+        let entries = self.entries(key);
+        match was {
+            None => Some(entries.len()),
+            Some(was) if entries.get(at) == Some(was) => Some(at),
+            Some(was) => entries.iter().position(|one| one == was),
+        }
+    }
+
     /// Why the last of that is not in the file.
     pub fn not_arranged(&self) -> Option<&str> {
         self.not_arranged.as_deref()
@@ -396,7 +423,11 @@ impl Model {
     pub fn set(&mut self, key: &str, value: Option<Value>, cx: &mut Context<Self>) {
         self.refused.remove(key);
         self.last += 1;
-        self.writer.send(key, self.last, value.clone());
+        let was = match self.changes.get(key) {
+            Some(change) => change.value.clone(),
+            None => self.now(key).filter(|_| *self.origin(key) == Origin::User).cloned(),
+        };
+        self.writer.send(key, self.last, was, value.clone());
         self.changes.insert(key.to_owned(), Change { number: self.last, value, written: false });
         if key.starts_with("keys.") {
             self.bindings = Bindings::of(self);
@@ -548,6 +579,23 @@ impl Model {
     /// Whether every change is in the file, and read again.
     pub fn is_settled(&self) -> bool {
         self.changes.is_empty()
+    }
+}
+
+/// Whether two values are one. A number that can have a fraction may be a whole one in the file, and is none when read.
+fn is_same(one: &Value, other: &Value) -> bool {
+    match (one, other) {
+        (Value::Table(one), Value::Table(other)) => {
+            one.len() == other.len()
+                && one.iter().all(|(name, value)| other.get(name).is_some_and(|other| is_same(value, other)))
+        }
+        (Value::Array(one), Value::Array(other)) => {
+            one.len() == other.len() && one.iter().zip(other).all(|(one, other)| is_same(one, other))
+        }
+        (Value::Integer(whole), Value::Float(number)) | (Value::Float(number), Value::Integer(whole)) => {
+            *whole as f64 == *number
+        }
+        _ => one == other,
     }
 }
 

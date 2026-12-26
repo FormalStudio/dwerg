@@ -161,7 +161,7 @@ fn beside(area: Area, others: &[(usize, Area)]) -> Option<(Side, usize)> {
 }
 
 /// What each display is called. Two that are alike have their connectors for it.
-fn names(outputs: &[Output]) -> Vec<String> {
+pub fn names(outputs: &[Output]) -> Vec<String> {
     let name = |monitor: &Monitor| {
         let Monitor { make, model, connector, .. } = monitor;
         let is_built_in = ["eDP", "LVDS", "DSI"].iter().any(|kind| connector.starts_with(kind));
@@ -652,7 +652,8 @@ impl Rows<'_> {
     }
 }
 
-fn not_saved(trouble: &str) -> String {
+/// Why a change of a display is not in the file.
+pub fn not_saved(trouble: &str) -> String {
     format!("Couldn’t save this change: {trouble}.")
 }
 
