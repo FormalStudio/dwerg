@@ -1,5 +1,7 @@
 //! The layouts as the real shell shows them.
 
+use dwerg_comp::control::Touch;
+
 use super::*;
 use crate::stage::{DOWN, ENTER, Scene, Stage, UP};
 
@@ -172,6 +174,85 @@ fn a_workspace_in_the_overview_has_the_menu_of_the_desktop() {
     stage.key(ENTER);
     stage.settle();
     assert_eq!(layouts(), ["dwindle", "scrolling"]);
+}
+
+#[test]
+fn a_long_press_with_a_finger_opens_the_menu_of_the_desktop() {
+    let stage = Scene { outputs: &["960x640"], windows: &["Notes"], ..Scene::default() }.open();
+    let is_open = || {
+        stage.settle();
+        stage.desk.report().surfaces.iter().any(|s| s.name == "desktop-menu" && s.open)
+    };
+    let layouts = || stage.desk.report().layouts.into_iter().map(|(_, layout)| layout).collect::<Vec<_>>();
+    let down = |finger, (x, y): (f64, f64)| stage.desk.touch(Touch::Down { finger, x, y });
+    let moves = |(x, y): (f64, f64)| stage.desk.touch(Touch::Move { finger: 0, x, y });
+    let up = |finger| stage.desk.touch(Touch::Up { finger });
+
+    let [x, y, width, height] = place(&stage.desk, 1);
+    // On a window it is the app's.
+    down(0, (x + width / 2., y + height / 2.));
+    assert!(!is_open());
+    up(0);
+    // One that is lifted before, that moves, or that is not alone.
+    down(0, (40., 60.));
+    stage.desk.advance(ms(490));
+    up(0);
+    assert!(!is_open());
+    down(0, (40., 60.));
+    moves((40., 69.));
+    moves((40., 60.));
+    assert!(!is_open());
+    up(0);
+    down(0, (40., 60.));
+    down(1, (80., 60.));
+    assert!(!is_open());
+    up(1);
+    assert!(!is_open());
+    up(0);
+
+    down(0, (40., 60.));
+    moves((44., 60.));
+    stage.desk.advance(ms(490));
+    assert!(is_open());
+    up(0);
+    assert!(is_open(), "it stays when the finger is lifted");
+    // Beside it, which only closes it.
+    down(0, (900., 60.));
+    assert!(!is_open());
+    up(0);
+
+    stage.overview(1);
+    down(0, (950., 300.));
+    assert!(is_open());
+    up(0);
+    assert!(is_open());
+    stage.key(DOWN);
+    stage.key(DOWN);
+    stage.key(ENTER);
+    assert_eq!((is_open(), layouts()), (false, vec!["free".to_owned(), "scrolling".to_owned()]));
+    // The overview is still there, and the lifted finger chose no workspace.
+    down(0, (200., 300.));
+    moves((150., 300.));
+    assert!(!is_open());
+    moves((200., 300.));
+    up(0);
+    down(0, (200., 300.));
+    assert!(is_open());
+    up(0);
+    // One beside the menu closes only that, and the next goes to the workspace as ever: what was the second one is the
+    // first one's desktop then.
+    down(0, (900., 60.));
+    up(0);
+    assert!(!is_open());
+    down(0, (200., 300.));
+    up(0);
+    assert!(!is_open());
+    down(0, (950., 300.));
+    assert!(is_open());
+    up(0);
+    stage.key(DOWN);
+    stage.key(ENTER);
+    assert_eq!((is_open(), layouts()), (false, vec!["dwindle".to_owned(), "scrolling".to_owned()]));
 }
 
 #[test]

@@ -473,7 +473,7 @@ impl State {
             self.seats.swallowed_buttons.insert(button);
             return;
         }
-        if begins && (self.window_grabbed(button) || self.desktop_pressed(button)) {
+        if begins && (self.window_grabbed(button) || self.menu_pressed(Hand::Button(button), self.seats.pointer)) {
             self.seats.swallowed_buttons.insert(button);
             return;
         }

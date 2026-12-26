@@ -17,6 +17,7 @@ use dwerg_layout::{Desktop, Extent, Layout, Level, OutputId, Scroll, WindowId, W
 use dwerg_scene::{ProgressId, Value};
 use dwerg_settings::Monitor;
 
+pub(crate) use menu::LongPress;
 pub(crate) use swipe::{Sideways, Swipe};
 
 use crate::{State, TimerId, shell::rests_at};

@@ -19,13 +19,13 @@ use dwerg_scene::{NodeId, ProgressId, Scene, Snap};
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
 
 pub(crate) use grip::Hand;
-pub(crate) use hands::{FLING, Swiped};
+pub(crate) use hands::{DRAGS, FLING, Swiped};
 pub(crate) use message::{Text, write};
 pub(crate) use nodes::Seen;
 pub(crate) use upload::Pixels;
 
 use self::wallpaper::Ground;
-use crate::{State, TimerId};
+use crate::{State, TimerId, strip::LongPress};
 
 /// What is drawn over what on every output, the lowest first. A module puts its nodes into a layer and nowhere else.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -132,6 +132,7 @@ pub struct DesktopState {
     /// The previews that a hand carries.
     lifted: BTreeSet<WindowId>,
     hands: hands::Hands,
+    pub(crate) long_press: Option<LongPress>,
     wallpaper: wallpaper::Wallpaper,
     worker: worker::Worker,
     rests: Option<TimerId>,
@@ -159,6 +160,7 @@ impl DesktopState {
             hovered: None,
             lifted: BTreeSet::new(),
             hands: hands::Hands::default(),
+            long_press: None,
             wallpaper: wallpaper::Wallpaper::default(),
             worker: worker::Worker::default(),
             rests: None,
