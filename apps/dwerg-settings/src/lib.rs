@@ -17,6 +17,7 @@ mod ridges;
 mod row;
 mod shortcuts;
 mod window;
+mod windows;
 mod words;
 mod writer;
 
@@ -33,6 +34,7 @@ pub use pages::{PAGES, Place, homes, place};
 pub use reader::{End, Hint, Reader, Step};
 pub use shortcuts::{EditCommand, TakeAway};
 pub use window::{Choose, Find, Leave, Put, Shown, UseDefault, UseDisplayDefault, View};
+pub use windows::{EditRule, MoveRule, RemoveRule, UseDefaultLayout};
 pub use writer::Asked;
 
 /// Runs the app until its window is closed, first with a page by its id or at a setting by its key. A window that is open

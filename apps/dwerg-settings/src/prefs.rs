@@ -36,12 +36,13 @@ pub struct Group {
     beside: Option<AnyElement>,
     above: Option<AnyElement>,
     rows: Vec<AnyElement>,
+    below: Option<SharedString>,
     target: Option<(String, bool)>,
 }
 
 /// A group of rows.
 pub fn group(title: Option<SharedString>) -> Group {
-    Group { title, icon: None, number: None, beside: None, above: None, rows: Vec::new(), target: None }
+    Group { title, icon: None, number: None, beside: None, above: None, rows: Vec::new(), below: None, target: None }
 }
 
 impl Group {
@@ -72,6 +73,12 @@ impl Group {
     /// Adds rows.
     pub fn rows(mut self, rows: impl IntoIterator<Item = AnyElement>) -> Self {
         self.rows.extend(rows);
+        self
+    }
+
+    /// A line under the box.
+    pub fn below(mut self, line: Option<&'static str>) -> Self {
+        self.below = line.map(Into::into);
         self
     }
 
@@ -129,14 +136,18 @@ impl Group {
             .bg(theme.surface.raised)
             .shadow(vec![shade(0.03, 0., 0., 1.), shade(0.07, 1., 3., 1.), shade(0.03, 2., 6., 2.)])
             .children(rows);
+        let below = self
+            .below
+            .map(|line| text(line).text_size(px(13.)).text_color(theme.text.secondary).mt(px(8.)).ml(px(16.)));
         let above = self.above.map(|above| div().w_full().mb(px(if has_rows { 24. } else { 0. })).child(above));
         let group = v_flex().w_full().flex_none();
         let Some((id, is_marked)) = self.target else {
-            return group.children(title).children(above).children(has_rows.then_some(list)).into_any_element();
+            let group = group.children(title).children(above).children(has_rows.then_some(list));
+            return group.children(below).into_any_element();
         };
         let mark = is_marked.then(|| mark(cx).inset(px(-8.)));
         let group = group.id(id).relative().children(mark).children(title).children(above);
-        group.children(has_rows.then_some(list)).into_any_element()
+        group.children(has_rows.then_some(list)).children(below).into_any_element()
     }
 }
 
