@@ -86,6 +86,6 @@ fn open(cx: &mut App) -> anyhow::Result<()> {
 fn main() {
     tracing_subscriber::fmt().with_max_level(tracing::Level::INFO).with_writer(std::io::stderr).init();
     // As the shell's own `main` does.
-    dwerg_services::use_small_pages().expect("small pages");
+    dwerg_shell::memory::keep_small().expect("small pages");
     gpui_platform::application().run(|cx: &mut App| open(cx).expect("the surfaces"));
 }

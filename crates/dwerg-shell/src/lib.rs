@@ -22,6 +22,7 @@ mod layouts;
 pub mod light;
 pub mod lock;
 pub mod look;
+pub mod memory;
 mod menu;
 pub mod model;
 pub mod notifications;

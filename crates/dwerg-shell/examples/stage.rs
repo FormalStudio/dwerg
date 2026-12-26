@@ -93,6 +93,8 @@ fn light(folder: PathBuf) -> Light {
 #[allow(clippy::expect_used, reason = "the test shows the message")]
 fn main() {
     tracing_subscriber::fmt().with_max_level(tracing::Level::INFO).with_writer(std::io::stderr).init();
+    // As the shell's own `main` does.
+    dwerg_shell::memory::keep_small().expect("small pages");
     dwerg_ui::style::up_for(Duration::from_secs(86_400));
     if let Some(file) = std::env::var_os("STAGE_TIME") {
         let begin = Instant::now();

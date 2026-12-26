@@ -49,8 +49,8 @@ fn main() -> ExitCode {
         };
     }
     // The C library asks for huge ones on ARM, and they take three times the memory.
-    if let Err(error) = dwerg_services::use_small_pages() {
-        tracing::warn!("keeps huge pages: {error}");
+    if let Err(error) = dwerg_shell::memory::keep_small() {
+        tracing::warn!("takes more memory than it needs: {error}");
     }
     if arguments.lock {
         lock::keep_private();
