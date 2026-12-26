@@ -40,6 +40,7 @@ use crate::{
     icon::AppIcon,
     look::Look,
     model::Desktop,
+    parts::{self, Driver, Kind, Part, Stop},
     surface::{Reason, Role, State, Surface, SurfaceEvent, SurfaceOptions, open_surface},
     words,
 };
@@ -247,6 +248,7 @@ pub(super) struct Sheet {
     apps: Entity<Apps>,
     spectrum: Entity<Spectrum>,
     surface: Option<Surface>,
+    frame: Option<Size<Pixels>>,
     /// What it shows, which stays while it closes.
     shown: Option<Shown>,
     /// How many tracks there were while it was open.
@@ -291,6 +293,7 @@ pub(super) fn open(
         apps: apps.clone(),
         spectrum: spectrum.clone(),
         surface: None,
+        frame: None,
         shown: None,
         tracks: 0,
         is_open: false,
@@ -1152,6 +1155,20 @@ impl Sheet {
 impl Render for Sheet {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let style = Look::of(cx).desktop.on(window);
+        let wanted = self.size(&style);
+        let room = window.viewport_size();
+        let visible = size(wanted.width.min(room.width), wanted.height.min(room.height));
+        let frame = (visible != room).then_some(visible);
+        if let Some(surface) = self.surface.as_ref().filter(|_| frame != self.frame) {
+            if let Some(size) = frame {
+                let rect = Bounds { origin: point(px(0.), px(0.)), size };
+                let part = Part::new(Kind::Frame, Driver::Track, Size::default(), vec![(0, Stop::picture(rect))]);
+                parts::set(surface.role(), &[part]);
+            } else {
+                surface.role().clear_parts();
+            }
+            self.frame = frame;
+        }
         self.places.borrow_mut().clear();
         let ink = style.shell.text;
         let paint = Paint { style: &style, window, ink, side: if is_dark(ink) { black() } else { white() } };
@@ -1172,7 +1189,8 @@ impl Render for Sheet {
             }))
             .on_key_down(cx.listener(|sheet, event, window, cx| sheet.key(event, window, cx)))
             .relative()
-            .size_full()
+            .w(visible.width)
+            .h(visible.height)
             .rounded(paint.em(RADIUS))
             .bg(style.shell.surface)
             .text_color(ink)

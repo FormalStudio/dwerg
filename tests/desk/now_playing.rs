@@ -1623,3 +1623,14 @@ fn fractional_song_pictures_keep_their_size() {
     open_panel(&stage);
     stage.sized(&[(Role::Popup, "now-playing")]);
 }
+
+#[test]
+fn fractional_panel_ends_at_the_last_pixel_of_its_border() {
+    let band = Band::new();
+    let stage = band.open(Scene { outputs: &["1600x1000*1.25"], ..Scene::default() });
+    open_panel(&stage);
+    let [_, _, width, _] = panel(&stage.desk.report()).unwrap().rect.unwrap();
+    // At 1.25 the panel's 366 points snap down to 457 pixels.
+    assert!((width * 1.25 - 457.).abs() < 0.01, "{width}");
+    stage.sized(&[(Role::Popup, "now-playing")]);
+}

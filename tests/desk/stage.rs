@@ -349,10 +349,16 @@ impl Stage {
 
 #[test]
 fn fractional_surfaces_keep_their_size() {
+    for output in ["1600x1000*1.25", "1920x1200*1.5"] {
+        surfaces_at(output);
+    }
+}
+
+fn surfaces_at(output: &str) {
     use dwerg_test::Role;
 
     let stage = Scene {
-        outputs: &["1920x1200*1.5"],
+        outputs: &[output],
         apps: &[("Notes", "text-editor"), ("Files", "folder")],
         windows: &["Notes: Shopping", "Files: Pictures"],
         machine: &["speakers=50", "osd=600"],
