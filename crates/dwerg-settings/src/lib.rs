@@ -22,6 +22,7 @@
 
 mod check;
 mod edit;
+mod finger;
 mod font;
 mod gnome;
 mod gtk;
@@ -47,6 +48,7 @@ use std::{collections::BTreeMap, ffi::OsString, ops::Deref, path::PathBuf};
 use toml::Value;
 
 pub use check::Mistake;
+pub use finger::is_touch_id;
 pub use font::Font;
 pub use gnome::FromGnome;
 pub use gtk::{Bridge, give_back, lent_file, theme_folders};
