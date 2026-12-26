@@ -18,6 +18,7 @@ dwerg-settings.workspace = true
 fontdb.workspace = true
 image.workspace = true
 nd = { workspace = true, features = ["runtime"] }
+roxmltree.workspace = true
 serde.workspace = true
 toml.workspace = true
 tracing.workspace = true
