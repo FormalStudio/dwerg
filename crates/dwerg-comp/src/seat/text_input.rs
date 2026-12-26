@@ -59,15 +59,13 @@ impl State {
         if input.text_field().is_none() {
             return false;
         }
-        input.with_active_text_input(|field, _| {
-            if done.is_some() {
-                field.commit_string(done.clone());
-            }
-            if let Some(open) = &open {
-                let end = open.len() as i32;
-                field.preedit_string(Some(open.clone()), end, end);
-            }
-        });
+        if done.is_some() {
+            input.with_active_text_input(|field, _| field.commit_string(done.clone()));
+        }
+        if let Some(open) = open {
+            let end = open.len() as i32;
+            input.preedit_string(Some(open), end, end);
+        }
         input.done(false);
         true
     }

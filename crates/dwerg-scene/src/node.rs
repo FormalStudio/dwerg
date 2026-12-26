@@ -339,6 +339,8 @@ pub struct Node {
     pub level: Level,
     /// Whether [`Scene::hit`](crate::Scene::hit) finds it.
     pub input: bool,
+    /// How far around its rectangle it finds the shadow, whatever `input` says. The border of a window.
+    pub reach: f64,
     /// Whether it and its children are drawn.
     pub visible: bool,
 }
@@ -389,6 +391,7 @@ impl Node {
             snap: Snap::Edges,
             level: Level::Normal,
             input: false,
+            reach: 0.,
             visible: true,
         }
     }

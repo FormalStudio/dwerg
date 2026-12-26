@@ -121,7 +121,12 @@ impl State {
 
     /// A window calls itself something else.
     pub(crate) fn window_changed(&mut self, surface: &WlSurface) {
-        self.shell.renamed.extend(self.xdg.window(surface));
+        let window = self.xdg.window(surface);
+        self.shell.renamed.extend(window);
+        // Its title bar has the title.
+        if let Some(id) = window.filter(|id| self.bar_height(*id) > 0.) {
+            self.frame_window(id);
+        }
     }
 
     /// The user says something else of apps, which can make a game of a window or none.

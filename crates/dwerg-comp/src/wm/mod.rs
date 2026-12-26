@@ -18,6 +18,8 @@ mod sizes;
 mod snap;
 mod switch;
 
+pub(crate) use hand::shape;
+
 use std::collections::{BTreeMap, BTreeSet};
 
 use dwerg_layout::{Edges, Point, WindowId};

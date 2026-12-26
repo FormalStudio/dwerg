@@ -211,7 +211,9 @@ impl State {
         let to = match role {
             Role::Switcher => self.output_of_switcher(i),
             Role::WindowDialog => self.output_of_dialog(i),
-            _ => of_point.or_else(|| self.output_of_caret(i)).or_else(|| self.output_for(reason)),
+            _ => of_point
+                .or_else(|| self.output_of_caret(i))
+                .or_else(|| Some(self.output_with_bar(i, self.output_for(reason)?))),
         };
         let s = &self.shell.surfaces[i];
         if let Some(output) = to.filter(|output| s.fixed.is_none() && s.on != *output) {
@@ -470,7 +472,7 @@ impl State {
     }
 
     /// Asks for a picture of what the shell knows now.
-    fn ask(&mut self, i: usize) {
+    pub(super) fn ask(&mut self, i: usize) {
         let serial = SERIAL_COUNTER.next_serial();
         let s = &mut self.shell.surfaces[i];
         let first = s.updates.map_or(serial, |(first, _)| first);

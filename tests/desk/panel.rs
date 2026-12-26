@@ -1,5 +1,8 @@
 //! The top bar.
 
+mod displays;
+mod reader;
+
 use std::time::Duration;
 
 use dwerg_comp::control::Command;
@@ -31,8 +34,11 @@ fn the_bar_is_where_gnomes_is() {
 fn the_bar_in_dark_and_light() {
     let outputs = ["1280x720", "1600x900@60*1.25", "1920x1080@60*1.5", "2560x1440@60*2"];
     for (name, dark) in [("dark", true), ("light", false)] {
-        let settings = format!("appearance.style = {:?}", if dark { "dark" } else { "light" });
+        let style = if dark { "dark" } else { "light" };
+        let settings = format!("appearance.style = {style:?}\nbar.displays = \"all\"");
         let stage = Scene { outputs: &outputs, settings: &settings, ..Scene::default() }.open();
+        stage.desk.control(&Command::Settings { toml: settings });
+        stage.settle();
         for (i, (scale, height)) in [("1", 32), ("1.25", 40), ("1.5", 48), ("2", 64)].into_iter().enumerate() {
             golden!("shell", &format!("bar-{name}-{scale}x"), stage.bar(i as u32 + 1, height));
         }

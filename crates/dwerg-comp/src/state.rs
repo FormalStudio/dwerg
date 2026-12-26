@@ -222,6 +222,7 @@ impl State {
             // What is on its way or under a hand is at its place then.
             self.arrange();
         }
+        self.follow_bars();
         self.redraw_all();
     }
 

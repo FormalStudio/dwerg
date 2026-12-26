@@ -1,6 +1,7 @@
 # What is older than Dwerg here
 
-The loudness curve in `spectrum.rs` comes from FormalShell, https://github.com/FormalStudio/FormalShell, under this licence:
+The loudness curve in `spectrum.rs` and the way to the moving covers of Apple Music in `apple.rs` come from FormalShell,
+https://github.com/FormalStudio/FormalShell, under this licence:
 
 MIT License
 

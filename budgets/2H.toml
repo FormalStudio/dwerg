@@ -16,3 +16,11 @@ unit = "of any thread of the shell in 20 s with a track that is paused"
 [locked-wakeups]
 limit = 0
 unit = "of any thread of the shell in 20 s behind the lock, while a track with a long title plays"
+
+[moving-cover-commits]
+limit = 15
+unit = "of the cover in the bar a second, while it moves"
+
+[moving-cover-paused-wakeups]
+limit = 0
+unit = "of any thread of the shell in 20 s with a cover that would move and a track that is paused"

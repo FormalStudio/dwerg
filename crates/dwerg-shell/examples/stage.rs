@@ -109,11 +109,13 @@ fn main() {
         arguments.map(|name| &*name.leak()).partition(|name| name.contains('='));
     let (asks, icons): (Vec<&str>, _) = names.into_iter().partition(|name| name.starts_with("focus-"));
     let (mut devices, mut folder, mut players, mut bars) = (Vec::new(), PathBuf::new(), None, [0.; BANDS]);
+    let mut covers = None;
     let mut channels = Channels::of_session();
     for (name, value) in machine.into_iter().filter_map(|given| given.split_once('=')) {
         match name {
             "light" => folder = value.into(),
             "players" => players = Some(value),
+            "covers" => covers = Some(value.into()),
             "cider" => channels.cider = value.parse().expect("a port"),
             "bars" => {
                 bars.iter_mut().zip(value.split(',')).for_each(|(bar, high)| *bar = high.parse().expect("a height"))
@@ -152,7 +154,7 @@ fn main() {
             notices,
             playing: match players {
                 Some(time) => {
-                    let playing = NowPlaying::start(channels, cx);
+                    let playing = NowPlaying::start(channels, covers, cx);
                     if time == "still" {
                         playing.update(cx, |playing, _| playing.stand_still(bars));
                     }

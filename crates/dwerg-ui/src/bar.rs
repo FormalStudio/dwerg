@@ -17,7 +17,7 @@ const MORE: f32 = 18.;
 const DOT: f32 = 8.;
 const DOT_AT: f32 = 19.;
 /// What is left free around a button's pill, which the button still takes a click on.
-const MARGIN: Pixels = px(3.);
+pub const MARGIN: Pixels = px(3.);
 
 impl Style {
     /// The height of the bar.

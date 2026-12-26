@@ -51,6 +51,7 @@ fn reduce_motion(desk: &Desk) {
 #[test]
 fn a_panel_and_a_popup_are_drawn_where_their_role_belongs() {
     let desk = Desk::start(&["640x480@60", "1280x960@60*2+notch=200x64"]);
+    desk.control(&Command::Settings { toml: "bar.displays = \"all\"".into() });
     let mut shell = desk.connect_as(Client::Shell);
     for output in 0..2 {
         let panel = shell.surface(Role::Panel, "", Some(output), (0, 32));

@@ -332,6 +332,7 @@ impl State {
         for id in ids {
             self.take_apart(id);
         }
+        self.follow_bars();
         // An open dialog darkens the new ones as well.
         self.dim();
         self.outputs_changed(hand);

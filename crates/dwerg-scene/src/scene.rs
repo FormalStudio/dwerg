@@ -296,6 +296,12 @@ impl Scene {
         Some(frame)
     }
 
+    /// Fills a frame of any size with these nodes, which are where they would be as children of an output's own node.
+    pub fn sample_into(&self, frame: Frame, nodes: &[NodeId]) -> Frame {
+        let whole = Rect::new(0., 0., frame.size.0.into(), frame.size.1.into());
+        self.sample_at(frame, nodes, whole)
+    }
+
     /// Fills a frame with these nodes, at a place in it that nothing of them leaves.
     fn sample_at(&self, mut frame: Frame, nodes: &[NodeId], place: Rect) -> Frame {
         let (time, scale) = (frame.time, frame.scale);
@@ -338,7 +344,8 @@ impl Scene {
 
     /// The frontmost node with `input` at a point of an output, in logical pixels, and the point of its picture that
     /// is drawn there. For a node without a picture, the point in its rectangle. `takes` is asked for each such node
-    /// with that point, and when it says no the search goes on behind it.
+    /// with that point, and when it says no the search goes on behind it. A shadow is found as far as its node's `reach`,
+    /// at a point outside the rectangle.
     pub fn hit(
         &self,
         output: OutputId,
@@ -358,11 +365,17 @@ impl Scene {
     ) -> Option<(NodeId, Point)> {
         let at = Point::new(point.x * frame.scale, point.y * frame.scale);
         frame.quads.iter().find_map(|quad| {
-            if matches!(quad.paint, Paint::Shadow(_) | Paint::Hairline(..)) {
-                return None;
-            }
-            self.node(quad.node).filter(|node| node.input)?;
-            let inside = quad.rect.contains(at) && quad.clips.iter().all(|clip| clip.open || clip.rect.contains(at));
+            let node = self.node(quad.node)?;
+            let inside = match quad.paint {
+                Paint::Hairline(..) => false,
+                Paint::Shadow(_) => {
+                    let (reach, rect) = (node.reach * frame.scale, quad.rect);
+                    let (wide, high) = (rect.width + 2. * reach, rect.height + 2. * reach);
+                    !rect.contains(at) && Rect::new(rect.x - reach, rect.y - reach, wide, high).contains(at)
+                }
+                _ => node.input && quad.rect.contains(at),
+            };
+            let inside = inside && quad.clips.iter().all(|clip| clip.open || clip.rect.contains(at));
             let source = match quad.paint {
                 Paint::Picture { source, .. } => source,
                 _ => Rect::new(0., 0., quad.rect.width / frame.scale, quad.rect.height / frame.scale),
@@ -954,6 +967,20 @@ mod tests {
         let hit = |x, y| scene.hit(output, Time::ZERO, Point::new(x, y), |_, _| true);
         assert_eq!(hit(50., 20.), Some((id, Point::new(110., 55.))));
         assert_eq!(hit(5., 5.), None);
+    }
+
+    #[test]
+    fn a_shadow_is_found_as_far_around_its_node_as_that_reaches() {
+        let (mut scene, output, root) = scene();
+        let shadow = Shadow { offset: 0., blur: 30., spread: 0., color: Color::default() };
+        let node = Node { shadows: vec![shadow.into()], ..Node::new(Rect::new(40., 40., 20., 20.), Content::None) };
+        let id = scene.insert(root, node).unwrap();
+        let hit = |scene: &Scene, x| scene.hit(output, Time::ZERO, Point::new(x, 50.), |_, _| true);
+        assert_eq!(hit(&scene, 39.), None);
+        scene.node_mut(id).unwrap().reach = 10.;
+        assert_eq!(hit(&scene, 31.), Some((id, Point::new(-9., 10.))));
+        assert_eq!(hit(&scene, 69.), Some((id, Point::new(29., 10.))));
+        assert_eq!([29., 50., 71.].map(|x| hit(&scene, x)), [None; 3]);
     }
 
     #[test]

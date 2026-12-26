@@ -44,9 +44,24 @@ impl X11App {
         self.connection.intern_atom(false, name.as_bytes()).unwrap().reply().unwrap().atom
     }
 
-    /// Makes a window of one colour that is not seen yet.
-    pub fn window(&self, title: &str, (x, y, width, height): Place, color: u32) -> u32 {
-        self.create(title, (x, y, width, height), color, false)
+    /// Makes a window of one colour that is not seen yet, and is not to get a title bar.
+    pub fn window(&self, title: &str, place: Place, color: u32) -> u32 {
+        let window = self.titled(title, place, color);
+        self.decorated(window, false);
+        window
+    }
+
+    /// Makes one that says nothing about its title bar.
+    pub fn titled(&self, title: &str, place: Place, color: u32) -> u32 {
+        self.create(title, place, color, false)
+    }
+
+    /// Says by the hints of Motif whether a window gets a title bar.
+    pub fn decorated(&self, window: u32, is: bool) {
+        let hints = self.atom("_MOTIF_WM_HINTS");
+        // The second flag stands for the third number, which is about decorations: all of them, or none.
+        self.numbers(window, hints, hints, &[2, 0, is.into(), 0, 0]);
+        self.sync();
     }
 
     /// Shows a menu, which no window manager has a say in.
@@ -87,7 +102,7 @@ impl X11App {
         self.numbers(window, self.atom(property), AtomEnum::ATOM, &values);
     }
 
-    pub fn numbers(&self, window: u32, property: Atom, kind: AtomEnum, values: &[u32]) {
+    pub fn numbers(&self, window: u32, property: Atom, kind: impl Into<Atom>, values: &[u32]) {
         self.connection.change_property32(PropMode::REPLACE, window, property, kind, values).unwrap();
     }
 

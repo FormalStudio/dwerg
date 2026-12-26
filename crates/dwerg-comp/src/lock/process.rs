@@ -41,8 +41,8 @@ const DOUBLED: u32 = 5;
 const FREE: u32 = 3;
 const FIRST: Duration = Duration::from_secs(5);
 const MOST: Duration = MINUTE;
-/// Who was let in by a finger may still be writing a password, and the rest of it is for no app. It is over once no key came
-/// for so long, and in any case after the second.
+/// Who was let in by a finger, or whose dialog went by itself, may still be writing a password, and the rest of it is for no
+/// app. It is over once no key came for so long, and in any case after the second.
 const TYPES: [Duration; 2] = [Duration::from_millis(500), Duration::from_secs(2)];
 /// How long it can take to end by itself after the lock.
 const LEAVES: Duration = Duration::from_secs(2);
@@ -219,12 +219,17 @@ impl State {
     /// The session is there again. Without a try under way it was a finger that did it.
     pub(super) fn still_types(&mut self) {
         if self.lock.process.tries.is_none() {
-            self.lock.process.types = Some(TYPES.map(|time| self.now() + time));
+            self.still_writes();
         }
     }
 
-    /// Whether a key that goes down now was meant for the lock that has just gone.
-    pub(crate) fn is_for_lock_still(&mut self) -> bool {
+    /// What has the keyboard goes while the user may be writing a password in it.
+    pub(crate) fn still_writes(&mut self) {
+        self.lock.process.types = Some(TYPES.map(|time| self.now() + time));
+    }
+
+    /// Whether a key that goes down now was meant for the lock or the dialog that has just gone.
+    pub(crate) fn is_for_what_went(&mut self) -> bool {
         let now = self.now();
         let still = self.lock.process.types.filter(|until| now < until[0] && !self.is_locked());
         self.lock.process.types = still.map(|[_, most]| [most.min(now + TYPES[0]), most]);
