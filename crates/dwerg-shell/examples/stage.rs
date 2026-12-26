@@ -224,7 +224,12 @@ fn main() {
         }
         if let Some(helper) = std::env::var_os("STAGE_POLKIT_HELPER") {
             let places = Places { bus: std::env::var("STAGE_SYSTEM_BUS").ok(), helper: helper.into() };
-            dialogs::auth::start(desktop.clone(), places, cx).expect("a dialog");
+            let desktop = desktop.clone();
+            shell.update(cx, |shell, cx| {
+                shell.after_panels(cx, move |cx| {
+                    dialogs::auth::start(desktop, places, cx).expect("a dialog");
+                })
+            });
         }
         if asks.contains(&"focus-bar") {
             shell.update(cx, |shell, cx| shell.focus_bar(cx));
