@@ -297,6 +297,8 @@ fn a_wallpaper_that_changes_on_the_way_is_the_one_behind_the_lock() {
         let locked = Locked::open("silent");
         let hang = || {
             wallpaper::hang(&locked.desk, "blue.png", (640, 480), |_, _| [0, 0, 200, 255]);
+            // It is asked for with the clock's next step.
+            locked.desk.advance(ms(0));
             locked.at_once("it is there", |report| report.wallpapers > 0);
         };
         if !comes {
@@ -375,13 +377,14 @@ fn where_nothing_moves_it_is_over_with_the_pictures() {
         leave(&locked);
         locked.desk.advance(ms(lasts - 20));
         assert!(!locked.desk.report().locked.1);
-        locked.desk.advance(ms(55));
+        // It begins with the next frame, and the first one of the lock has to be shown.
+        locked.desk.advance(ms(80));
         assert!(locked.desk.report().locked.1, "{reduced}");
         locked.desk.advance(ms(1000));
         come(&locked);
         locked.desk.advance(ms(lasts - 20));
         assert!(locked.desk.report().scene.1 > before);
-        locked.desk.advance(ms(55));
+        locked.desk.advance(ms(80));
         assert_eq!(locked.desk.report().scene.1, before, "{reduced}");
     }
 }
