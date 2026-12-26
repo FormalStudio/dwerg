@@ -62,7 +62,7 @@ fn an_exact_page_beats_an_app_prefix_and_brings_its_window_forward() {
 #[test]
 fn a_setting_that_opens_the_file_and_an_answer() {
     use dwerg_test::Image;
-    let stage = Scene { environment: &["XDG_DATA_DIRS=/nonexistent"], windows: &[], ..Scene::default() }.open();
+    let stage = Scene { windows: &[], ..Scene::default() }.open();
     stage.overview(1);
     let mut views = Vec::new();
     for query_text in ["Custom Theme Colors", "0.1+0.2"] {
@@ -75,21 +75,15 @@ fn a_setting_that_opens_the_file_and_an_answer() {
 
 #[test]
 fn a_page_and_apps_share_a_small_screen_at_large_text() {
-    let names: Vec<_> = (0..12).map(|i| format!("Sound Studio {i:02}")).collect();
+    let names: Vec<_> = (0..12).map(|i| format!("Sound Collection {i:02}")).collect();
     let apps: Vec<_> = names.iter().map(|name| (name.as_str(), "audio-x-generic")).collect();
-    let stage = Scene {
-        outputs: &["960x640"],
-        environment: &["XDG_DATA_DIRS=/nonexistent"],
-        windows: &[],
-        settings: "fonts.scale = 1.5",
-        apps: &apps,
-        ..Scene::default()
-    }
-    .open();
+    let stage =
+        Scene { outputs: &["960x640"], windows: &[], settings: "fonts.scale = 1.5", apps: &apps, ..Scene::default() }
+            .open();
     stage.overview(1);
     query(&stage, "sound");
     golden!("3C", "search-apps-and-page", stage.desk.capture(1));
     stage.key(UP);
     stage.key(ENTER);
-    stage.starts("Sound Studio 11");
+    stage.starts("Sound Collection 11");
 }

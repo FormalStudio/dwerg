@@ -68,7 +68,7 @@ pub fn page(number: usize) -> SharedString {
 
 /// The range of apps shown in search.
 pub fn range(start: usize, end: usize, total: usize) -> SharedString {
-    format!("{start}–{end} of {total}").into()
+    if start == end { format!("{start} of {total}").into() } else { format!("{start}–{end} of {total}").into() }
 }
 
 pub const OPEN_SETTINGS_FILE: &str = "Open Settings File";
