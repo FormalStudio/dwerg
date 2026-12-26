@@ -147,6 +147,21 @@ fn names_in_the_results() {
 }
 
 #[test]
+fn the_entry_keeps_its_size_through_an_overview_motion() {
+    // The requested width of the results is wider than this output.
+    let stage = Scene { outputs: &["960x600"], ..Scene::default() }.open();
+    let requests = || {
+        let report = stage.desk.report();
+        report.surfaces.iter().find(|s| s.role == u32::from(dwerg_test::Role::Search)).unwrap().size_requests
+    };
+    let before = requests();
+    for view in [1, 0] {
+        stage.overview(view);
+        assert_eq!(requests(), before);
+    }
+}
+
+#[test]
 fn a_result_on_the_first_frame_with_four_hundred_apps() {
     let names: Vec<_> = (0..400).map(|i| format!("Notebook {i:03}")).collect();
     let apps: Vec<_> = names.iter().map(|name| (name.as_str(), "x-office-document")).collect();
