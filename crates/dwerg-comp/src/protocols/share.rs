@@ -82,7 +82,7 @@ struct Share {
 /// What the app was allowed before.
 enum Restore {
     Display(Identity),
-    Window { identifier: String, app_id: String, title: String },
+    Window { identifier: String, app_id: String },
 }
 
 struct Part {
@@ -327,36 +327,29 @@ impl State {
         self.desktop.layout().window(window).is_some_and(|window| window.standing.is_listed())
     }
 
-    /// What the app was allowed before, if all of it is there and nothing else could be meant.
+    /// What the app was allowed before, if all of it is there. A window is only ever the same one: what it says of itself
+    /// another can say as well. So can a monitor, and cheap ones that are alike do, so it has to be where it was too.
     fn restored(&self, share: &Share) -> Option<Vec<Of>> {
-        let displays = self
-            .desktop
-            .layout()
-            .outputs()
-            .filter_map(|output| Some((output.id, self.outputs.info(output.id)?.identity.clone())));
-        let displays: Vec<_> = displays.collect();
         let found = |restore: &Restore| match restore {
             Restore::Display(identity) => {
-                share.kinds.contains(Kind::Display).then(|| identity.among(&displays)).flatten().map(Of::Output)
+                let is_same = |id: &OutputId| self.outputs.info(*id).is_some_and(|info| info.identity == *identity);
+                let display = self.desktop.layout().outputs().map(|output| output.id).find(is_same);
+                display.filter(|_| share.kinds.contains(Kind::Display)).map(Of::Output)
             }
-            Restore::Window { identifier, app_id, title } => {
-                let is = |id: &WindowId| {
-                    let info = self.xdg.info(*id);
-                    (&info.app_id, &info.title) == (app_id, title)
+            Restore::Window { identifier, app_id } => {
+                let is_same = |id: &WindowId| {
+                    self.is_listed(*id)
+                        && self.identifier(*id).as_ref() == Some(identifier)
+                        && self.xdg.info(*id).app_id == *app_id
                 };
-                let listed = self.desktop.layout().windows().map(|window| window.id).filter(|id| self.is_listed(*id));
-                let listed: Vec<_> = listed.collect();
-                let is_same = |id: &&WindowId| {
-                    self.identifier(**id).as_ref() == Some(identifier) && self.xdg.info(**id).app_id == *app_id
-                };
-                let same = listed.iter().find(is_same);
-                let mut alike = listed.iter().filter(|id| is(id));
-                let window = same.or_else(|| alike.next().filter(|_| alike.next().is_none()));
-                window.filter(|_| share.kinds.contains(Kind::Window)).copied().map(Of::Window)
+                let window = self.desktop.layout().windows().map(|window| window.id).find(is_same);
+                window.filter(|_| share.kinds.contains(Kind::Window)).map(Of::Window)
             }
         };
         let all = share.restores.iter().map(found).collect::<Option<Vec<_>>>()?;
-        (!all.is_empty() && (share.several || all.len() == 1)).then_some(all)
+        let most = if share.several { MOST } else { 1 };
+        let are_apart = (1..all.len()).all(|at| !all[..at].contains(&all[at]));
+        ((1..=most).contains(&all.len()) && are_apart).then_some(all)
     }
 
     fn ask_to_share(&mut self, object: &DwergShareV1, purpose: Purpose, client: &Client) {
@@ -471,9 +464,9 @@ impl Dispatch2<DwergShareV1, State> for Object {
                 let identity = Identity { maker: make, model, serial, connector };
                 share.into_iter().for_each(|share| share.restore(Restore::Display(identity.clone())));
             }
-            Request::RestoreWindow { identifier, app_id, title } => {
+            Request::RestoreWindow { identifier, app_id } => {
                 if let Some(share) = share {
-                    share.restore(Restore::Window { identifier, app_id, title });
+                    share.restore(Restore::Window { identifier, app_id });
                 }
             }
             Request::Ask { purpose: WEnum::Value(purpose) } => state.ask_to_share(object, purpose, client),
@@ -490,7 +483,7 @@ impl Dispatch2<DwergShareV1, State> for Object {
 }
 
 impl Share {
-    /// One too many would have nothing restored, since there can not be so many.
+    /// With one too many nothing is restored.
     fn restore(&mut self, what: Restore) {
         if self.restores.len() <= MOST {
             self.restores.push(what);

@@ -521,12 +521,6 @@ fn an_app_that_was_allowed_the_same_is_not_asked_again() {
     second.begins();
     assert!(!user.has_heard("ShareQuestion"));
     drop(second);
-    // One that was opened again is known by what it says.
-    let Known::Window { identifier, app_id, title } = known[1].clone() else { panic!("{known:?}") };
-    let reopened = [Known::Window { identifier: "gone".into(), app_id, title: title.clone() }];
-    let mut second = Casting::ask(&desk, again(&reopened));
-    second.begins();
-    drop(second);
     // A browser says in the title of its window what its page is called.
     window.toplevel.set_title("another page".into());
     app.sync();
@@ -534,24 +528,29 @@ fn an_app_that_was_allowed_the_same_is_not_asked_again() {
     second.begins();
     assert!(!user.has_heard("ShareQuestion"));
     drop(second);
-    window.toplevel.set_title(String::new());
-    app.sync();
 
-    // Two windows that say the same could both be meant.
-    window_at(&desk, &mut app, "app", (10., 10.), (60, 40), BLUE);
-    let third = Casting::ask(&desk, again(&reopened));
-    user.answers(&[], Answer::Deny);
-    assert_eq!(third.next(), Event::Refused);
-    let of_another_app = Known::Window { identifier, app_id: "other".into(), title };
-    let third = Casting::ask(&desk, again(&[of_another_app]));
-    user.answers(&[], Answer::Deny);
-    assert_eq!(third.next(), Event::Refused);
-    // Another monitor on the same connector is another display.
-    let Known::Display { make, connector, .. } = known[0].clone() else { panic!("{known:?}") };
+    let Known::Window { identifier, .. } = known[1].clone() else { panic!("{known:?}") };
+    let of_another_app = Known::Window { identifier, app_id: "other".into() };
+    // Another monitor on the same connector is another display, and one on another connector can be its twin.
+    let Known::Display { make, model, serial, connector } = known[0].clone() else { panic!("{known:?}") };
+    let twin = Known::Display { make: make.clone(), model, serial, connector: "DP-9".into() };
     let other = Known::Display { make, model: "Another".into(), serial: "1".into(), connector };
-    let fourth = Casting::ask(&desk, again(&[other]));
+    let twice = known[0].clone();
+    for asked in [vec![of_another_app], vec![other], vec![twin], vec![twice.clone(), twice]] {
+        let casting = Casting::ask(&desk, again(&asked));
+        user.answers(&[], Answer::Deny);
+        assert_eq!(casting.next(), Event::Refused, "{asked:?}");
+    }
+
+    // One that says the same when the window is gone is not what the user chose.
+    window.toplevel.set_title(String::new());
+    window.toplevel.destroy();
+    window.xdg.destroy();
+    app.sync();
+    window_at(&desk, &mut app, "app", (60., 50.), (120, 80), RED);
+    let casting = Casting::ask(&desk, again(&known[1..]));
     user.answers(&[], Answer::Deny);
-    assert_eq!(fourth.next(), Event::Refused);
+    assert_eq!(casting.next(), Event::Refused);
 }
 
 #[test]

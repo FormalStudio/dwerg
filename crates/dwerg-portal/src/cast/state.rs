@@ -112,7 +112,7 @@ impl State {
                 Known::Display { make, model, serial, connector } => {
                     share.restore_display(make, model, serial, connector);
                 }
-                Known::Window { identifier, app_id, title } => share.restore_window(identifier, app_id, title),
+                Known::Window { identifier, app_id } => share.restore_window(identifier, app_id),
             }
         }
         share.ask(Purpose::Cast);
@@ -278,9 +278,9 @@ impl Dispatch<DwergShareV1, ()> for State {
                 let known = Known::Display { make, model, serial, connector };
                 state.chosen.push(Chosen { known, logical: (width, height), at: Some((x, y)) });
             }
-            Said::Window { identifier, app_id, title, width, height, .. } => {
+            Said::Window { identifier, app_id, width, height, .. } => {
                 state.chosen.push(Chosen {
-                    known: Known::Window { identifier, app_id, title },
+                    known: Known::Window { identifier, app_id },
                     logical: (width, height),
                     at: None,
                 });
