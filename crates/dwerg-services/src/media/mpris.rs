@@ -17,7 +17,7 @@ use zbus::{
     zvariant::{DynamicType, OwnedObjectPath, OwnedValue, Value},
 };
 
-use super::{Channels, Event, Identity, News, PREFIX, Repeat, Report, cider, kopuz, label};
+use super::{Channels, Event, Identity, News, PREFIX, Repeat, Report, cider, kopuz, label, unit};
 
 const PATH: &str = "/org/mpris/MediaPlayer2";
 pub(super) const ROOT: &str = "org.mpris.MediaPlayer2";
@@ -113,6 +113,7 @@ impl<T: Fn(&str, News)> Watched<'_, T> {
         let owner = dbus.get_name_owner(BusName::try_from(&*self.name)?).await?;
         if let Ok(process) = dbus.get_connection_unix_process_id(BusName::from(owner.inner().clone())).await {
             self.tell(News::Process(process));
+            unit::app_of(process).into_iter().for_each(|app| self.tell(News::App(app)));
         }
         let properties =
             PropertiesProxy::builder(self.bus).destination(owner.inner().clone())?.path(PATH)?.build().await?;

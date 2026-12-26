@@ -95,6 +95,12 @@ impl Shown {
         Some((tile, place - self.tiles[tile].windows.start))
     }
 
+    /// Whether the selected app has several windows, which can be under it.
+    fn has_several(&self) -> bool {
+        let selected = self.selected().filter(|_| self.at.mode != SwitcherMode::Windows);
+        selected.is_some_and(|(app, _)| self.tiles[app].windows.len() > 1)
+    }
+
     /// The windows that are under the tiles.
     fn thumbnails(&self) -> Range<usize> {
         let selected = self.selected().filter(|_| self.thumbnails);
@@ -181,7 +187,11 @@ impl Switcher {
                 self.owes = Some(serial);
                 cx.notify();
             }
-            SurfaceEvent::Opened(_) => self.is_open = true,
+            SurfaceEvent::Opened(_) => {
+                self.is_open = true;
+                // Until here nobody could see what is selected.
+                self.wait_for_thumbnails(cx);
+            }
             SurfaceEvent::Closed(_) => {
                 (self.is_open, self.hovered, self.waits) = (false, None, Task::ready(()));
                 self.pointer = None;
@@ -196,26 +206,32 @@ impl Switcher {
             self.key_rules = Some(Instant::now() + KEY_RULES);
             self.hovered = None;
         }
-        let before = self.now.take();
+        let (before, mut waits) = (self.now.take(), false);
         let mut now = Shown { tiles: self.tiles(&at, cx), at, thumbnails: false };
-        let several = now.at.mode != SwitcherMode::Windows
-            && now.selected().is_some_and(|(app, _)| now.tiles[app].windows.len() > 1);
         let app = |of: &Shown| (of.at.windows.clone(), of.selected().map(|(app, _)| app));
         if now.at.mode == SwitcherMode::AppWindows {
-            now.thumbnails = several;
+            now.thumbnails = now.has_several();
         } else if let Some(before) = before.filter(|before| self.is_open && app(before) == app(&now)) {
             now.thumbnails = before.thumbnails;
         } else {
             self.waits = Task::ready(());
-            if several {
-                self.waits = cx.spawn(async move |switcher, cx| {
-                    cx.background_executor().timer(THUMBNAILS_WAIT).await;
-                    switcher.update(cx, |switcher, cx| switcher.unfold(cx)).ok();
-                });
-            }
+            waits = self.is_open;
         }
         self.now = Some(now);
+        if waits {
+            self.wait_for_thumbnails(cx);
+        }
         self.measure(cx);
+    }
+
+    /// The windows of the selected app come after a while, when it has several.
+    fn wait_for_thumbnails(&mut self, cx: &mut Context<Self>) {
+        if self.now.as_ref().is_some_and(|now| !now.thumbnails && now.has_several()) {
+            self.waits = cx.spawn(async move |switcher, cx| {
+                cx.background_executor().timer(THUMBNAILS_WAIT).await;
+                switcher.update(cx, |switcher, cx| switcher.unfold(cx)).ok();
+            });
+        }
     }
 
     /// Shows the windows of the selected app.
@@ -265,6 +281,7 @@ impl Switcher {
             windows: of.at.mode == SwitcherMode::Windows,
             thumbnails: of.thumbnails().len(),
             window,
+            rtl: style.is_rtl(),
         };
         Some(Shape::new(content, self.room, style.shell.look.line_height))
     }
@@ -321,7 +338,7 @@ impl Switcher {
     /// A wheel goes on by one with each of its steps.
     fn scroll(&mut self, event: &ScrollEvent, cx: &mut Context<Self>) {
         let ScrollDelta::Lines(lines) = event.delta else { return };
-        let turned = lines.y + lines.x;
+        let turned = if Look::of(cx).overview.is_rtl() { lines.y - lines.x } else { lines.y + lines.x };
         let Some((now, (tile, window))) = self.now.as_ref().and_then(|now| Some((now, now.selected()?))) else {
             return;
         };

@@ -13,6 +13,7 @@ pub mod film;
 mod kopuz;
 mod mpris;
 pub mod spectrum;
+mod unit;
 
 use std::{
     path::PathBuf,
@@ -124,6 +125,7 @@ enum News {
     Came,
     Left,
     Process(u32),
+    App(String),
     Identity(Identity),
     Report(Report),
     Position(Duration),
@@ -136,6 +138,7 @@ enum News {
 pub struct Player {
     bus_name: String,
     process: Option<u32>,
+    app: Option<String>,
     identity: Identity,
     report: Report,
     began: Option<Instant>,
@@ -150,6 +153,7 @@ impl Player {
         Self {
             bus_name,
             process: None,
+            app: None,
             identity: Identity::default(),
             report: Report::default(),
             began: None,
@@ -167,6 +171,11 @@ impl Player {
     /// The process it runs in.
     pub fn process(&self) -> Option<u32> {
         self.process
+    }
+
+    /// The id of the app that this process was started as.
+    pub fn app(&self) -> Option<&str> {
+        self.app.as_deref()
     }
 
     /// What it calls itself, which can be nothing.
@@ -295,6 +304,7 @@ impl Player {
         match news {
             News::Came | News::Left => {}
             News::Process(process) => self.process = Some(process),
+            News::App(app) => self.app = Some(app),
             News::Identity(identity) => self.identity = identity,
             News::Report(report) => {
                 if report.playing && !self.report.playing {
