@@ -137,8 +137,9 @@ impl Screens {
     /// Whether a window is as large as one of them and lies on it. Some games have a row or a column more.
     pub fn is_covered(&self, rect: Rectangle<i32, Logical>) -> bool {
         self.all.iter().any(|Screen { rect: screen, .. }| {
-            let more = rect.size - screen.size;
-            rect.loc == screen.loc && (0..=1).contains(&more.w) && (0..=1).contains(&more.h)
+            // Sizes of Smithay that are subtracted from each other end at zero.
+            let (wider, higher) = (rect.size.w - screen.size.w, rect.size.h - screen.size.h);
+            rect.loc == screen.loc && (0..=1).contains(&wider) && (0..=1).contains(&higher)
         })
     }
 
@@ -280,6 +281,14 @@ mod tests {
         ];
         assert_eq!(places(&screens), all);
         assert_eq!(screens.primary().unwrap().rect, rect(0, 0, 2560, 1440));
+    }
+
+    #[test]
+    fn a_window_covers_a_display_with_its_size_alone() {
+        let screens = arranged(vec![display(1, 0., (800, 600), 1.)]);
+        let covers = [(0, 800, 600), (0, 801, 601), (0, 802, 600), (0, 200, 100), (0, 799, 600), (1, 800, 600)]
+            .map(|(x, width, height)| screens.is_covered(rect(x, 0, width, height)));
+        assert_eq!(covers, [true, true, false, false, false, false]);
     }
 
     #[test]
