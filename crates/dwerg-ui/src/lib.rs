@@ -7,6 +7,7 @@
 
 pub mod bar;
 pub mod caption;
+pub mod caret_popup;
 pub mod dash;
 pub mod dots;
 pub mod entry;

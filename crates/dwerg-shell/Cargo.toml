@@ -14,6 +14,7 @@ dwerg-protocol = { workspace = true, features = ["client"] }
 dwerg-services.workspace = true
 dwerg-settings.workspace = true
 dwerg-ui.workspace = true
+icu_normalizer.workspace = true
 image.workspace = true
 libc.workspace = true
 nd-adwaita.workspace = true

@@ -1,0 +1,9 @@
+# WP 2I. The limits come from docs/design/emoji-picker/spec.md.
+
+[frames-before-it-is-there]
+limit = 0
+unit = "frames after the key that do not show the picker yet"
+
+[commits-to-open]
+limit = 0
+unit = "commits of the picker, whose picture is there before the key"

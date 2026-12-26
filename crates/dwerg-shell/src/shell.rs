@@ -7,6 +7,7 @@ use crate::{
     apps::Apps,
     dash::{self, Dash, Typed},
     desktop_menu::DesktopMenu,
+    emoji::{self, Picker},
     hanging::Hanging,
     layouts::{self, Layouts, Saves},
     look::Look,
@@ -37,6 +38,7 @@ pub struct Shell {
     desktop_menu: Entity<DesktopMenu>,
     question: Option<Entity<Ask>>,
     switcher: Option<Entity<Switcher>>,
+    emoji: Option<Entity<Picker>>,
     osds: HashMap<DisplayId, Entity<Osd>>,
     _playing: Entity<now_playing::Views>,
     _hanging: Entity<Hanging>,
@@ -68,6 +70,7 @@ impl Shell {
             desktop_menu: cx.new(DesktopMenu::new),
             question: None,
             switcher: None,
+            emoji: None,
             osds: HashMap::new(),
             _playing: playing,
             _hanging: hanging,
@@ -135,6 +138,9 @@ impl Shell {
             }
             if let Some(switcher) = &self.switcher {
                 switcher.update(cx, |switcher, cx| switcher.measure(cx));
+            }
+            if let Some(emoji) = &self.emoji {
+                emoji.update(cx, |emoji, cx| emoji.measure(cx));
             }
         }
     }
@@ -253,6 +259,13 @@ impl Shell {
             match switcher::open(self.shown.desktop.clone(), self.apps.clone(), cx) {
                 Ok(switcher) => self.switcher = Some(switcher),
                 Err(error) => tracing::error!("no switcher: {error:#}"),
+            }
+        }
+        if self.emoji.is_none() {
+            let kept = dwerg_settings::kept_file(|name| std::env::var_os(name));
+            match emoji::open(self.shown.desktop.clone(), kept.map(|kept| kept.with_file_name("emoji")), cx) {
+                Ok(emoji) => self.emoji = Some(emoji),
+                Err(error) => tracing::error!("no emoji picker: {error:#}"),
             }
         }
     }
