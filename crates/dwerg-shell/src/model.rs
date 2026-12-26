@@ -10,9 +10,10 @@ use std::{
 
 pub use dwerg_protocol::client::dwerg_desktop_v1::{SwitcherMode, WindowAction, WindowState};
 use dwerg_protocol::client::{
-    dwerg_desktop_v1::{Answer, Arrangement, DwergDesktopV1, OutputFlags, OverviewState, Question as About},
+    dwerg_desktop_v1::{Answer, Arrangement, DwergDesktopV1, Ending, OutputFlags, OverviewState, Question as About},
     dwerg_input_method_v1::Modifiers,
 };
+use dwerg_services::machine::session::End;
 use dwerg_ui::gpui::{App, Context, DisplayId, Entity, EventEmitter, SharedString};
 use uuid::Uuid;
 use wayland_client::WEnum;
@@ -598,6 +599,16 @@ impl Desktop {
     /// Locks the session, with the motion that a user sees who asked for it.
     pub fn lock(&self) {
         self.command(DwergDesktopV1::lock);
+    }
+
+    /// Ends the session, which the user has said yes to.
+    pub fn end_session(&self, end: End) {
+        let how = match end {
+            End::LogOut => Ending::LogOut,
+            End::Restart => Ending::Restart,
+            End::PowerOff => Ending::PowerOff,
+        };
+        self.command(|desktop| desktop.end_session(how));
     }
 
     /// Opens or closes the overview.

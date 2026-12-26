@@ -1,7 +1,8 @@
 //! The real shell at a time that stands still, for pictures: `stage <settings file> <the clock's text> <status
 //! icon>...`. Without a text the clock goes. `speakers=40`, `headphones=40` and `microphone=40` are devices of that
 //! volume, with a minus muted, `light=<folder>` is where the light of the built-in display is, and with `osd=60` what a
-//! key has done is shown for so many seconds. `players=goes` follows the players of the session, and with `players=still`
+//! key has done is shown for so many seconds. `ends=5` is after how many the question before the end of the session goes on
+//! by itself, or never with `ends=still`. `players=goes` follows the players of the session, and with `players=still`
 //! the time of what they play stands still too, and the bars of the sound with it, at `bars=0,0.5,1,1,0.5,0`.
 //! `cider=10767` is where Cider listens. With `tray=goes` the bar has the icons of the apps on the session's bus. With
 //! `sound=goes` the devices are PipeWire's, and with `location=goes` GeoClue on the system's bus is asked, and UDisks with
@@ -133,6 +134,9 @@ fn main() {
             "cider" => channels.cider = value.parse().expect("a port"),
             "bars" => {
                 bars.iter_mut().zip(value.split(',')).for_each(|(bar, high)| *bar = high.parse().expect("a height"))
+            }
+            "ends" => {
+                dialogs::end::stay_for((value != "still").then(|| Duration::from_secs(value.parse().expect("seconds"))))
             }
             "osd" => osd::stay_for(Duration::from_secs(value.parse().expect("seconds"))),
             _ => devices.push(device(devices.len() + 40, name, value)),

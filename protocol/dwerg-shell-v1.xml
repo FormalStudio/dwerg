@@ -792,6 +792,12 @@
       <entry name="apps" value="2" summary="the app grid"/>
     </enum>
 
+    <enum name="ending">
+      <entry name="log_out" value="0" summary="the login screen comes"/>
+      <entry name="restart" value="1" summary="the machine starts again"/>
+      <entry name="power_off" value="2" summary="the machine is turned off"/>
+    </enum>
+
     <enum name="question">
       <description summary="what an app wants that the user has to allow"/>
       <entry name="shortcuts" value="0" summary="all keys, the desktop's too, while it has the keyboard"/>
@@ -956,6 +962,14 @@
       <description summary="lock the session">
         For the user who asked for it in the shell, as the key binding does. Ignored while it is locked.
       </description>
+    </request>
+
+    <request name="end_session">
+      <description summary="end the session">
+        For the user who has said so in the shell, which has asked about what is not saved before that. The desktop leaves
+        the displays first.
+      </description>
+      <arg name="how" type="uint" enum="ending"/>
     </request>
 
     <event name="lock_keys">

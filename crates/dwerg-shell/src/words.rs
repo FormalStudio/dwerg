@@ -5,7 +5,10 @@ use std::time::Duration;
 
 use dwerg_services::{
     calendar::Ago,
-    machine::power::{Battery, Flow, Profile},
+    machine::{
+        power::{Battery, Flow, Profile},
+        session::End,
+    },
 };
 use dwerg_ui::gpui::SharedString;
 
@@ -250,6 +253,10 @@ pub const SUSPEND: &str = "Suspend";
 pub const RESTART: &str = "Restart";
 pub const POWER_OFF: &str = "Power Off";
 pub const LOG_OUT: &str = "Log Out";
+/// The same in the power menu, where a question comes first.
+pub const RESTART_ASKS: &str = "Restart\u{2026}";
+pub const POWER_OFF_ASKS: &str = "Power Off\u{2026}";
+pub const LOG_OUT_ASKS: &str = "Log Out\u{2026}";
 pub const UNTIL_TURNED_OFF: &str = "Until Turned Off";
 /// What a menu says when there is nothing to choose, or it did not work.
 pub const WIFI_OFF: &str = "Wi-Fi is turned off";
@@ -305,6 +312,29 @@ pub fn battery(Battery { charge, flow }: Battery) -> SharedString {
         Flow::Full => ", full".into(),
     };
     format!("Battery {charge}%{flow}").into()
+}
+
+/// The dialog before the session ends, which it is called by.
+pub fn end(end: End) -> &'static str {
+    match end {
+        End::LogOut => LOG_OUT,
+        End::Restart => RESTART,
+        End::PowerOff => POWER_OFF,
+    }
+}
+
+/// What that says when apps would lose something.
+pub const UNSAVED: &str = "Some apps are busy or have unsaved work";
+
+/// When it goes on by itself.
+pub fn ends_in(end: End, seconds: u64) -> SharedString {
+    let what = match end {
+        End::LogOut => "You will be logged out",
+        End::Restart => "The system will restart",
+        End::PowerOff => "The system will power off",
+    };
+    let unit = if seconds == 1 { "second" } else { "seconds" };
+    format!("{what} automatically in {seconds} {unit}").into()
 }
 
 /// Who does not want the machine to sleep or to end now, and why, in that program's own words.

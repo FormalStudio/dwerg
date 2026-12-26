@@ -9,8 +9,8 @@ use crate::{stage::*, windows::ms};
 pub mod fake;
 use fake::{Fake, Joins, NO_ADDRESS, NO_SECRETS};
 
-const DARK: &str = "appearance.style = \"dark\"";
-const LIGHT: &str = "appearance.style = \"light\"";
+pub const DARK: &str = "appearance.style = \"dark\"";
+pub const LIGHT: &str = "appearance.style = \"light\"";
 const NOW: &str = "STAGE_NOW=2026-12-24T10:10:00Z";
 const SPACE: u32 = 57;
 const BACKSPACE: u32 = 14;
@@ -19,9 +19,9 @@ const END: u32 = 107;
 const WORD: [u32; 8] = [30, 31, 32, 33, 34, 35, 36, 37];
 
 /// The shell on such a machine.
-struct Desk {
-    stage: Stage,
-    machine: Fake,
+pub struct Desk {
+    pub stage: Stage,
+    pub machine: Fake,
 }
 
 /// A laptop with all that there is a tile for.
@@ -48,7 +48,7 @@ pub fn laptop() -> Fake {
 const TILES: f64 = 149.;
 
 impl Desk {
-    fn open(scene: Scene, machine: Fake) -> Self {
+    pub fn open(scene: Scene, machine: Fake) -> Self {
         let bus = format!("DBUS_SYSTEM_BUS_ADDRESS={}", machine.address);
         let user = format!("DBUS_SESSION_BUS_ADDRESS={}", machine.address);
         let switches = format!("machine={}", machine.switches().display());
@@ -153,7 +153,7 @@ fn at_one_and_a_half_it_opens_with_a_menu_and_rests() {
 #[test]
 fn each_menu_says_what_there_is() {
     let machine = laptop();
-    machine.ends(["yes"; 3], &[["shutdown", "Software", "installs updates", "block"]]);
+    machine.ends(["yes"; 3], &[["sleep", "Files", "copies a folder", "block"]]);
     let desk = Desk::open(Scene { machine: &["headphones=80"], ..Scene::default() }, machine);
     desk.show();
     let mut pictures = Vec::new();
@@ -406,8 +406,11 @@ fn it_is_gone_through_with_the_keyboard() {
     let mut pictures = vec![desk.part(1, 720)];
     desk.stage.key(DOWN);
     desk.stage.key(ENTER);
-    assert_eq!(desk.machine.next(), "reboot");
-    desk.stage.desk.until("it closes", |report| !quick(report).open);
+    let asks = |report: &Report| report.surfaces.iter().any(|surface| surface.name == "end-session" && surface.open);
+    desk.stage.desk.until("it closes for the question", |report| !quick(report).open && asks(report));
+    desk.stage.settle();
+    desk.stage.key(ESCAPE);
+    desk.stage.desk.until("that closes", |report| !asks(report));
     desk.stage.settle();
     desk.show();
     assert_eq!(rect(&desk.stage)[3], 396, "it opens without the menu it had");
@@ -506,22 +509,21 @@ fn the_menu_that_ends_the_session_has_the_picture_of_the_user() {
 }
 
 #[test]
-fn log_out_is_a_key_away() {
+fn the_power_menu_has_the_machine_sleep_and_asks_before_the_session_ends() {
     let desk = Desk::open(Scene::default(), laptop());
-    let log_out = || desk.stage.desk.control(&Command::Toggle { name: "log-out".into() });
-    log_out();
-    desk.stage.desk.until("the quick settings open", |report| quick(report).open);
-    desk.stage.settle();
-    assert!(rect(&desk.stage)[3] > 396, "with the menu of the power button");
-    log_out();
-    desk.stage.desk.until("they close", |report| !quick(report).open);
-    desk.stage.settle();
-    log_out();
-    desk.stage.desk.until("the quick settings open", |report| quick(report).open);
-    desk.stage.settle();
-    // The last row, under the rule: three before it.
-    desk.click(80., 57. + 12. + 13. + 54. + 3. * 37. + 19. + 18.);
-    assert_eq!(desk.machine.next(), "stop graphical-session.target");
+    // The first row, and the last one under the rule, with three before it.
+    let row = |under: f64| {
+        desk.show();
+        desk.click(364., 38.);
+        desk.click(80., 57. + 12. + 13. + 54. + under + 18.);
+        desk.stage.desk.until("they close", |report| !quick(report).open);
+        desk.stage.settle();
+    };
+    row(0.);
+    assert_eq!(desk.machine.next(), "suspend");
+    row(3. * 37. + 19.);
+    let asks = |report: &Report| report.surfaces.iter().any(|surface| surface.name == "end-session" && surface.open);
+    desk.stage.desk.until("it is asked", asks);
 }
 
 #[test]

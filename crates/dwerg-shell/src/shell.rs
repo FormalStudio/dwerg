@@ -10,6 +10,7 @@ use crate::{
     choices::{self, Choices, Row},
     dash::{self, Dash, Typed},
     desktop_menu::DesktopMenu,
+    dialogs::end::{self, Ends},
     displays::Ways,
     emoji::{self, Picker},
     hanging::Hanging,
@@ -47,6 +48,7 @@ pub struct Shell {
     window_menu: Entity<WindowMenu>,
     desktop_menu: Entity<DesktopMenu>,
     question: Option<Entity<Ask>>,
+    ends: Option<Entity<Ends>>,
     switcher: Option<Entity<Switcher>>,
     emoji: Option<Entity<Picker>>,
     osds: HashMap<DisplayId, Entity<Osd>>,
@@ -90,6 +92,7 @@ impl Shell {
             window_menu: cx.new(WindowMenu::new),
             desktop_menu: cx.new(DesktopMenu::new),
             question: None,
+            ends: None,
             switcher: None,
             emoji: None,
             osds: HashMap::new(),
@@ -239,15 +242,15 @@ impl Shell {
 
     /// Makes what the compositor is to open and does not find.
     fn make(&mut self, name: &str, cx: &mut App) {
-        // What ends the session is in the quick settings.
-        if name == "log-out" {
-            self.quick.iter().for_each(|quick| quick.update(cx, Quick::show_power));
-        }
         let desktop = &self.shown.desktop;
         match name {
             Layouts::NAME => make_row(&mut self.layouts, desktop, cx),
             Ways::NAME => make_row(&mut self.displays, desktop, cx),
-            _ => {}
+            _ => {
+                if let (Some(end), Some(ends)) = (end::named(name), &self.ends) {
+                    ends.update(cx, |ends, cx| ends.ask(end, cx));
+                }
+            }
         }
     }
 
@@ -338,6 +341,13 @@ impl Shell {
             match question::open(self.shown.desktop.clone(), self.apps.clone(), cx) {
                 Ok(question) => self.question = Some(question),
                 Err(error) => tracing::error!("no dialog for questions: {error:#}"),
+            }
+        }
+        if self.ends.is_none() {
+            let Shown { desktop, machine, .. } = self.shown.clone();
+            match end::open(desktop, machine, self.apps.clone(), cx) {
+                Ok(ends) => self.ends = Some(ends),
+                Err(error) => tracing::error!("no dialog for the end of the session: {error:#}"),
             }
         }
         if self.calendar.is_none() {

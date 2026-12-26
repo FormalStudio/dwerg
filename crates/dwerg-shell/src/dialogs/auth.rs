@@ -14,11 +14,10 @@ use dwerg_ui::{
     gpui::{
         App, AppContext, Context, Div, Entity, FocusHandle, InteractiveElement, IntoElement, KeyDownEvent,
         ParentElement, Pixels, Render, Role as Name, ScrollHandle, SharedString, Stateful, StatefulInteractiveElement,
-        Styled, Task, Window, div, linear_color_stop, linear_gradient, point, prelude::FluentBuilder, px, size,
+        Styled, Task, Window, div, point, prelude::FluentBuilder, px, size,
     },
     style::{Style, Type},
 };
-use nd_adwaita::scroll::PAGE_FADE;
 
 use crate::{
     dialog::{self, PADDING, RADIUS, SPACING, WIDTH},
@@ -497,35 +496,8 @@ impl Auth {
 
     /// The message, which fades where it goes on.
     fn text(&self, style: &Style, cx: &mut Context<Self>) -> impl IntoElement {
-        let past = -self.scroll.offset().y;
-        let surface = style.shell.surface;
-        let shade = |top: bool| {
-            let hidden = if top { past } else { self.hidden() - past };
-            let share = (hidden / PAGE_FADE).clamp(0., 1.);
-            let angle = if top { 180. } else { 0. };
-            let fade =
-                linear_gradient(angle, linear_color_stop(surface, 0.), linear_color_stop(surface.opacity(0.), 1.));
-            let end = div().absolute().left_0().right_0().h(PAGE_FADE).bg(fade).opacity(share);
-            (share > 0.).then(|| if top { end.top_0() } else { end.bottom_0() })
-        };
-        let text = style
-            .text(div(), Type::Body)
-            .id("text")
-            .flex_1()
-            .min_h_0()
-            .overflow_y_scroll()
-            .track_scroll(&self.scroll)
-            .on_scroll(cx.listener(|_, _, _, cx| cx.notify()))
-            .child(self.message.clone());
-        div()
-            .relative()
-            .w_full()
-            .flex_1()
-            .min_h_0()
-            .flex()
-            .flex_col()
-            .child(text)
-            .children([true, false].into_iter().filter_map(shade))
+        let text = style.text(div(), Type::Body).child(self.message.clone());
+        dialog::scrolled(text, &self.scroll, self.hidden(), style, cx.listener(|_, _, _, cx| cx.notify())).flex_1()
     }
 
     /// How far the entry is from its place after a wrong answer.

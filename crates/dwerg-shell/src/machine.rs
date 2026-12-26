@@ -4,8 +4,9 @@ use dwerg_services::machine::{
     self as services, Ask, Known, Told,
     network::{ConnectionState, Failure},
     power::Profile,
+    session::{Blocker, End},
 };
-use dwerg_ui::gpui::{App, AppContext, Context, Entity};
+use dwerg_ui::gpui::{App, AppContext, Context, Entity, Task};
 
 type Send = Box<dyn Fn(Ask, &mut Context<Machine>)>;
 
@@ -22,6 +23,8 @@ pub struct Machine {
     /// The wireless network that was not joined, by its name, and why.
     refused: Option<(String, Failure)>,
     send: Send,
+    /// The way to the services themselves.
+    services: Option<services::Machine>,
 }
 
 impl Machine {
@@ -38,7 +41,8 @@ impl Machine {
                 .detach();
             })
         });
-        machine.update(cx, |_, cx| {
+        machine.update(cx, |machine, cx| {
+            machine.services = Some(services.clone());
             cx.spawn(async move |machine, cx| {
                 let hear = |told| {
                     machine.update(cx, |machine: &mut Self, cx| machine.hear(told, cx)).ok();
@@ -53,7 +57,13 @@ impl Machine {
     /// One of which nothing is known until it is heard. `send` is given what is to be done.
     pub fn new(send: impl Fn(Ask, &mut Context<Self>) + 'static) -> Self {
         let (told, known) = Default::default();
-        Self { told, known, other: Profile::PowerSaver, lit: None, refused: None, send: Box::new(send) }
+        Self { told, known, other: Profile::PowerSaver, lit: None, refused: None, send: Box::new(send), services: None }
+    }
+
+    /// Asks who does not want the session to end like this now.
+    pub fn blockers(&self, end: End, cx: &App) -> Task<Vec<Blocker>> {
+        let Some(services) = self.services.clone() else { return Task::ready(Vec::new()) };
+        cx.spawn(async move |_| services.blockers(end).await)
     }
 
     /// What is known of it.

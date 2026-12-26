@@ -38,6 +38,7 @@ mod damage;
 mod dash;
 mod displays;
 mod emoji;
+mod ends;
 mod frame_ring;
 mod frames;
 mod guests;

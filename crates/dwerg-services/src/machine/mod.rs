@@ -23,7 +23,7 @@ use self::{
     network::{Failure, Snapshot, Tunnel, WifiNetwork},
     power::{Battery, Keys, Profile, ProfilesState},
     radios::Radios,
-    session::{Blocker, End},
+    session::{Able, Blocker, End},
 };
 use crate::bus;
 
@@ -44,8 +44,8 @@ pub enum Told {
     Bluetooth(Bluetooth),
     /// What airplane mode turns off.
     Radios(Radios),
-    /// What the power menu can do, with who holds each of it up.
-    Ends(Vec<(End, Vec<Blocker>)>),
+    /// What the power menu can have it do.
+    Able(Able),
 }
 
 /// What the user can have the machine do.
@@ -73,10 +73,10 @@ pub enum Ask {
     Device(bluetooth::Device, bool),
     /// Turns every radio off, or back on.
     Airplane(bool),
-    /// Looks at what the power menu can do.
-    Ends,
-    /// Does one of it.
-    End(End),
+    /// Looks at what the power menu can have it do.
+    Able,
+    /// Sleeps.
+    Suspend,
 }
 
 /// What is known of the machine.
@@ -96,8 +96,8 @@ pub struct Known {
     pub bluetooth: Bluetooth,
     /// See [`Told::Radios`].
     pub radios: Radios,
-    /// See [`Told::Ends`].
-    pub ends: Vec<(End, Vec<Blocker>)>,
+    /// See [`Told::Able`].
+    pub able: Able,
 }
 
 impl Known {
@@ -111,7 +111,7 @@ impl Known {
             Told::Tunnels(it) => self.tunnels = it,
             Told::Bluetooth(it) => self.bluetooth = it,
             Told::Radios(it) => self.radios = it,
-            Told::Ends(it) => self.ends = it,
+            Told::Able(it) => self.able = it,
         }
     }
 
@@ -220,14 +220,25 @@ impl Machine {
                 control.connect(&device, on).await.map_err(refused)?;
             }
             Ask::Airplane(on) => self.switch(radios::Kind::All, on)?,
-            Ask::Ends => return session::able(&bus).await.map(|able| Some(Told::Ends(able))).map_err(failed),
-            Ask::End(End::LogOut) => {
-                let user = self.session().await.map_err(failed)?;
-                session::log_out(&user).await.map_err(failed)?;
-            }
-            Ask::End(end) => session::end(&bus, end).await.map_err(failed)?,
+            Ask::Able => return session::able(&bus).await.map(|able| Some(Told::Able(able))).map_err(failed),
+            Ask::Suspend => session::suspend(&bus).await.map_err(failed)?,
         }
         Ok(None)
+    }
+
+    /// Who does not want the session to end like this now.
+    pub async fn blockers(&self, end: End) -> Vec<Blocker> {
+        match zip(self.system(), self.session()).await {
+            (Ok(system), Ok(user)) => session::blockers(&system, &user, end).await,
+            (system, user) => {
+                let error = system.err().or(user.err());
+                tracing::warn!(
+                    "nobody says who holds up the end: {}",
+                    error.as_ref().map(bus::name_of).unwrap_or_default()
+                );
+                Vec::new()
+            }
+        }
     }
 
     async fn turn_bluetooth(&self, on: bool) -> Result<(), Failure> {

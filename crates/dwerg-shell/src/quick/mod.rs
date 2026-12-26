@@ -31,7 +31,7 @@ use dwerg_ui::{
     gpui::{
         App, AppContext, Bounds, Context, Entity, FocusHandle, InteractiveElement, IntoElement, KeyDownEvent,
         MouseButton, MouseDownEvent, ParentElement, Pixels, Render, Role as Name, ScrollHandle, SharedString, Size,
-        Styled, Task, Window, canvas, div, point, px, size,
+        StatefulInteractiveElement, Styled, Task, Window, canvas, div, point, px, size,
     },
     style::Style,
 };
@@ -46,9 +46,11 @@ use self::{
 };
 use crate::{
     apps::Apps,
+    dialogs::end as ends,
     face, focus,
     lock::{self, Secret},
     look::Look,
+    model::Wanted,
     notifications::card::Hands,
     panel::Shown,
     parts::{self, Driver, Kind, Part, Stop},
@@ -286,17 +288,6 @@ impl Quick {
         cx.notify();
     }
 
-    /// Opens with the menu of the power button, or closes that.
-    pub fn show_power(&mut self, cx: &mut Context<Self>) {
-        if self.is_open && self.menu == Some(Menu::Power) {
-            return self.close();
-        }
-        self.open_menu(Some(Menu::Power), cx);
-        if !self.is_open {
-            self.surface.iter().for_each(Surface::open);
-        }
-    }
-
     fn close(&self) {
         self.surface.iter().for_each(Surface::close);
     }
@@ -330,7 +321,7 @@ impl Quick {
             Some(Menu::Power) => {
                 self.user = lock::user(lock::own_id())
                     .and_then(|(login, shown)| Some((face::picture(login.to_str().ok()?, true)?, shown.into())));
-                self.ask(Ask::Ends, cx);
+                self.ask(Ask::Able, cx);
             }
             Some(Menu::Of(What::Wifi)) => self.scan(cx),
             _ => {}
@@ -506,9 +497,13 @@ impl Quick {
                 let way = if out { Sounds::Out } else { Sounds::In };
                 return self.shown.sound.update(cx, |sound, cx| sound.use_device(way, device, cx));
             }
+            Does::Suspend => {
+                self.close();
+                Some(Ask::Suspend)
+            }
             Does::End(end) => {
                 self.close();
-                Some(Ask::End(end))
+                return self.shown.desktop.update(cx, |_, cx| cx.emit(Wanted(ends::name(end).into())));
             }
         };
         if let Some(ask) = ask {

@@ -165,7 +165,7 @@ fn the_power_button_does_what_the_settings_say() {
         shell.forget();
         tap(&desk, POWER);
         shell.sync();
-        let asks = shell.last(&model, "Wanted { name: \"quick-settings\"").is_some();
+        let asks = shell.last(&model, "Wanted { name: \"power-off\"").is_some();
         (desk.report().locked.0, asks)
     };
     assert_eq!(press("nothing"), (false, false));

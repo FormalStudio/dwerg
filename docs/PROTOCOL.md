@@ -218,7 +218,8 @@ make `lock` surfaces and unlock, and nothing else; the shell can do all but that
 other privileged globals.
 
 The shell can lock the session too, with `lock`, for the button in the quick settings. It is the same lock that the key makes, and the shell
-cannot end it.
+cannot end it. `end_session` is for the user who has said yes to the shell's question (`ARCHITECTURE.md`, "The question comes first"): the
+compositor asks nothing more and has the desktop leave before the session ends.
 
 ## Asking for a change
 

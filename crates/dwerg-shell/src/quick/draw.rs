@@ -270,8 +270,8 @@ impl Draw<'_, '_> {
         let flat = |held| self.paint.flat(held);
         let place = Bounds { origin: from, size: size(side, side) };
         if matches!(level, Level::Light | Level::Keys) {
-            let icon = self.place(room, place).flex().items_center().justify_center();
-            all.push(icon.child(self.glyph(icon, ICON.1, ink)).into_any_element());
+            let spot = self.place(room, place).flex().items_center().justify_center();
+            all.push(spot.child(self.glyph(icon, ICON.1, ink)).into_any_element());
         } else {
             let label = words::mute(&name);
             let button = self.button(Key::Mute(level), order, label, room, place, side / 2., flat);

@@ -9,7 +9,7 @@ use dwerg_services::{
         bluetooth::DeviceState,
         network::{ConnectionState, Failure, Snapshot, Tunnel, WifiNetwork},
         power::{Keys, Profile},
-        session::{Blocker, End},
+        session::{Able, End},
     },
 };
 use dwerg_ui::gpui::SharedString;
@@ -60,7 +60,9 @@ pub enum Does {
     Keys(u32),
     /// Has the sound go to a device or come from it.
     Use(bool, u32),
-    /// Ends something.
+    /// Has the machine sleep.
+    Suspend,
+    /// Asks about the end of the session.
     End(End),
 }
 
@@ -180,7 +182,7 @@ impl Menu {
     /// All that is in it.
     pub fn lines(self, from: &From) -> Vec<Line> {
         match self {
-            Self::Power => ends(&from.known.ends),
+            Self::Power => power(&from.known.able),
             Self::Out => {
                 let mut lines = devices(from.outputs, Way::Out);
                 if !lines.is_empty() && !from.apps.is_empty() {
@@ -340,31 +342,26 @@ fn devices(all: &[Choice], way: Way) -> Vec<Line> {
     all.iter().map(row).collect()
 }
 
-fn ends(able: &[(End, Vec<Blocker>)]) -> Vec<Line> {
+fn power(able: &Able) -> Vec<Line> {
+    let row = |does, label| Line::Row(Row::new(does, None, label));
     let mut lines = Vec::new();
-    for (end, blockers) in able {
-        let label = match end {
-            End::Suspend => words::SUSPEND,
-            End::Restart => words::RESTART,
-            End::PowerOff => words::POWER_OFF,
-            End::LogOut => words::LOG_OUT,
-        };
-        if *end == End::LogOut && !lines.is_empty() {
-            lines.push(Line::Rule);
-        }
-        lines.push(Line::Row(Row::new(Does::End(*end), None, label)));
-        // Restart and Power Off wait for the same ones, who are named once, under the last of them.
-        let is_said =
-            able.iter().any(|(other, held)| *other == End::PowerOff && *end == End::Restart && held == blockers);
-        let named = blockers.iter().filter(|_| !is_said);
-        lines.extend(named.map(|blocker| Line::Words(words::held_up(&blocker.who, &blocker.why))));
+    if let Some(blockers) = &able.suspend {
+        lines.push(row(Does::Suspend, words::SUSPEND));
+        lines.extend(blockers.iter().map(|blocker| Line::Words(words::held_up(&blocker.who, &blocker.why))));
     }
+    let ends =
+        [(able.restart, End::Restart, words::RESTART_ASKS), (able.power_off, End::PowerOff, words::POWER_OFF_ASKS)];
+    lines.extend(ends.into_iter().filter(|(can, ..)| *can).map(|(_, end, label)| row(Does::End(end), label)));
+    if !lines.is_empty() {
+        lines.push(Line::Rule);
+    }
+    lines.push(row(Does::End(End::LogOut), words::LOG_OUT_ASKS));
     lines
 }
 
 #[cfg(test)]
 mod tests {
-    use dwerg_services::machine::{Told, power::ProfilesState};
+    use dwerg_services::machine::{Told, power::ProfilesState, session::Blocker};
 
     use super::*;
 
@@ -389,22 +386,14 @@ mod tests {
     }
 
     #[test]
-    fn what_holds_the_machine_up_is_named_once() {
-        let blocker = || Blocker { who: "Files".into(), why: "copies a folder".into() };
-        let known = Known {
-            ends: vec![
-                (End::Suspend, vec![]),
-                (End::Restart, vec![blocker()]),
-                (End::PowerOff, vec![blocker()]),
-                (End::LogOut, vec![]),
-            ],
-            ..Known::default()
-        };
-        let lines = Menu::Power.lines(&from(&known));
+    fn the_power_menu_has_what_the_machine_can_do_and_always_the_way_out() {
+        let of = |able| labels(&Menu::Power.lines(&from(&Known { able, ..Known::default() })));
+        assert_eq!(of(Able::default()), ["Log Out\u{2026}"]);
+        let files = Blocker { who: "Files".into(), why: "copies a folder".into() };
+        let all = Able { suspend: Some(vec![files]), restart: true, power_off: true };
         let held = "\"Files: copies a folder\"";
-        assert_eq!(labels(&lines), ["Suspend", "Restart", "Power Off", held, "-", "Log Out"]);
-        let only = Known { ends: vec![(End::LogOut, vec![])], ..Known::default() };
-        assert_eq!(labels(&Menu::Power.lines(&from(&only))), ["Log Out"]);
+        let ends = ["Restart\u{2026}", "Power Off\u{2026}", "-", "Log Out\u{2026}"];
+        assert_eq!(of(all), [&["Suspend", held], &ends[..]].concat());
     }
 
     #[test]

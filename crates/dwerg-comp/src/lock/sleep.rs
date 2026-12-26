@@ -255,8 +255,8 @@ impl State {
         }
         match self.settings.power.button {
             PowerButton::Suspend => self.fall_asleep(),
-            // The power menu is in there, and asks nothing of who has not come in yet.
-            PowerButton::Ask => _ = self.act_for_hands(Action::Surface("quick-settings")),
+            // The dialog asks nothing of who has not come in yet.
+            PowerButton::Ask => _ = self.act_for_hands(Action::Surface("power-off")),
             PowerButton::PowerOff => self.tell_bus(|bus| bus.power_off()),
             PowerButton::Nothing => {}
         }

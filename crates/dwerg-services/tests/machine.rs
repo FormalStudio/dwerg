@@ -5,15 +5,15 @@ use std::{
     cell::RefCell,
     io::Write,
     sync::{Arc, Mutex},
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use async_io::{Timer, block_on};
 use dwerg_services::machine::{
-    Ask, Known, Machine,
+    Ask, Known, Machine, Told,
     network::{ConnectionState, Failure, WifiNetwork},
     power::{Battery, Flow, Keys, Profile},
-    session::{Blocker, End},
+    session::{Able, Blocker, End},
 };
 use futures_lite::future;
 use zbus::connection::Builder;
@@ -284,15 +284,40 @@ fn the_end_of_the_day_names_who_holds_it_up() {
     );
     follow(&fake, async |machine, _| {
         let mut known = Known::default();
-        machine.run(Ask::Ends).await.unwrap().into_iter().for_each(|told| known.hear(told));
+        machine.run(Ask::Able).await.unwrap().into_iter().for_each(|told| known.hear(told));
+        assert_eq!(known.able, Able { suspend: Some(vec![]), restart: true, power_off: false });
+        machine.run(Ask::Suspend).await.unwrap();
+        assert_eq!(fake.next(), "suspend");
         let updates = Blocker { who: "Software".into(), why: "installs updates".into() };
-        let able = [(End::Suspend, vec![]), (End::Restart, vec![updates]), (End::LogOut, vec![])];
-        assert_eq!(known.ends, able);
-        for end in [End::Suspend, End::Restart, End::PowerOff, End::LogOut] {
-            machine.run(Ask::End(end)).await.unwrap();
+        assert_eq!(machine.blockers(End::LogOut).await, []);
+        assert_eq!(machine.blockers(End::PowerOff).await, [updates.clone()]);
+        // One app twice with the same, one with something else, and one that only keeps the machine awake.
+        let letter = ("org.gnome.TextEditor", "a letter is not saved", 1);
+        fake.busy(Some(&[letter, letter, ("disc", "writes a disc", 1 | 4), ("player", "a film", 8)]));
+        let blocker = |who: &str, why: &str| Blocker { who: who.into(), why: why.into() };
+        let apps = [blocker(letter.0, letter.1), blocker("disc", "writes a disc")];
+        assert_eq!(machine.blockers(End::LogOut).await, apps);
+        assert_eq!(machine.blockers(End::Restart).await, [&apps[..], &[updates.clone()]].concat());
+        // Nobody waits for good for one that does not answer, and the others are heard all the same.
+        fake.busy(None);
+        let begin = Instant::now();
+        assert_eq!(machine.blockers(End::Restart).await, [updates]);
+        assert!(begin.elapsed() < Duration::from_secs(10), "{:?}", begin.elapsed());
+    });
+}
+
+#[test]
+fn a_machine_that_can_not_sleep_does_not_offer_it_and_one_that_is_held_awake_says_by_whom() {
+    let fake = Fake::start();
+    let copy = ["sleep", "Files", "copies a folder", "block"];
+    follow(&fake, async |machine, _| {
+        for (can, suspend) in
+            [("yes", Some(vec![Blocker { who: "Files".into(), why: "copies a folder".into() }])), ("na", None)]
+        {
+            fake.ends([can, "no", "yes"], &[copy]);
+            let able = Able { suspend, restart: false, power_off: true };
+            assert!(machine.run(Ask::Able).await.unwrap() == Some(Told::Able(able)), "{can}");
         }
-        let asked = [fake.next(), fake.next(), fake.next(), fake.next()];
-        assert_eq!(asked, ["suspend", "reboot", "poweroff", "stop graphical-session.target"]);
     });
 }
 

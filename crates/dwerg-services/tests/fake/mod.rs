@@ -1,5 +1,5 @@
 //! A machine whose services are a table of properties on a bus of a test's own: UPower, the power profiles, NetworkManager,
-//! BlueZ, logind and the user's systemd.
+//! BlueZ, logind and who keeps what apps ask of the session.
 #![allow(dead_code, reason = "the tests of the services and those of the desktop each need a part of it")]
 #![allow(clippy::unwrap_used, reason = "a test ends at the first thing that is wrong")]
 
@@ -33,7 +33,7 @@ const NAMES: [&str; 6] = [
     "org.freedesktop.NetworkManager",
     "org.bluez",
     "org.freedesktop.login1",
-    "org.freedesktop.systemd1",
+    "org.gnome.SessionManager",
 ];
 
 const UPOWER: &str = "/org/freedesktop/UPower";
@@ -87,6 +87,8 @@ struct State {
     is_deaf: bool,
     can: [&'static str; 3],
     holds: Vec<Hold>,
+    /// The apps that ask for something of the session: their id, why, and the flags. Without a list nobody answers.
+    busy: Option<Vec<(String, String, u32)>>,
     next: u32,
     asked: Sender<String>,
 }
@@ -140,6 +142,7 @@ impl Fake {
             is_deaf: false,
             can: ["yes"; 3],
             holds: Vec::new(),
+            busy: Some(Vec::new()),
             next: 10,
             asked: tells,
         }));
@@ -319,6 +322,12 @@ impl Fake {
             ((*what).into(), (*who).into(), (*why).into(), (*mode).into(), 1000, 1)
         };
         state.holds = holds.iter().map(hold).collect();
+    }
+
+    /// Which apps ask for something of the session, with why and GNOME's flags. With `None` nobody answers who asks.
+    pub fn busy(&self, apps: Option<&[(&str, &str, u32)]>) {
+        let own = |(id, why, flags): &(&str, &str, u32)| ((*id).into(), (*why).into(), *flags);
+        self.state.lock().unwrap().busy = apps.map(|apps| apps.iter().map(own).collect());
     }
 
     /// What it is asked for next.
@@ -536,14 +545,28 @@ async fn answer(bus: &Connection, state: &Mutex<State>, message: &Message) {
         (_, "CanReboot") => reply!(&{ state.lock().unwrap().can[1] }),
         (_, "CanPowerOff") => reply!(&{ state.lock().unwrap().can[2] }),
         (_, "ListInhibitors") => reply!(&{ state.lock().unwrap().holds.clone() }),
-        (_, "Suspend" | "Reboot" | "PowerOff") => {
-            ask(member.to_lowercase());
+        (_, "Suspend") => {
+            ask("suspend".into());
             reply!(&());
         }
-        (_, "StopUnit") => {
-            let (unit, _): (String, String) = body.deserialize().unwrap();
-            ask(format!("stop {unit}"));
-            reply!(&path("/org/freedesktop/systemd1/job/1"));
+        ("org.gnome.SessionManager" | "org.gnome.SessionManager.Inhibitor", _) => {
+            let Some(busy) = state.lock().unwrap().busy.clone() else { return };
+            let number = at.trim_start_matches("/org/gnome/SessionManager/Inhibitor").parse::<usize>();
+            match (&*member, number.ok().and_then(|number| busy.get(number))) {
+                ("IsInhibited", _) => {
+                    let flags: u32 = body.deserialize().unwrap();
+                    reply!(&busy.iter().any(|(.., held)| held & flags != 0));
+                }
+                ("GetInhibitors", _) => {
+                    // The last one has let go since.
+                    let paths = (0..=busy.len()).map(|at| path(&format!("/org/gnome/SessionManager/Inhibitor{at}")));
+                    reply!(&paths.collect::<Vec<_>>());
+                }
+                ("GetAppId", Some((id, ..))) => reply!(id),
+                ("GetReason", Some((_, why, _))) => reply!(why),
+                ("GetFlags", Some((.., flags))) => reply!(flags),
+                _ => unknown(bus, message).await,
+            }
         }
         _ => unknown(bus, message).await,
     }
