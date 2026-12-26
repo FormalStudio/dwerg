@@ -108,7 +108,10 @@ pub fn rect(role: Role, size: Size, output: Size, taken: Taken, spot: Option<Spo
         }
         Role::Labels | Role::Lock | Role::DragIcon => (0., 0.),
         Role::BarItem => match spot {
-            Some(Spot::Under(anchor)) => return Rect::new(anchor.x.round(), anchor.y, size.width, size.height),
+            Some(Spot::Under(anchor)) => {
+                let bar = taken.low_bar.map_or(0., |end| end - taken.bottom);
+                return Rect::new(anchor.x.round(), bar + (anchor.y - bar).round(), size.width, size.height);
+            }
             _ => (0., 0.),
         },
         Role::Dash => (across, bottom - 12.),
@@ -222,7 +225,10 @@ mod tests {
         let at = |role, size, spot| rect(role, size, output, taken, spot);
         assert_eq!(at(Role::Panel, Size::new(1920., 32.), None).y, 1048.);
         let taken = Taken { low_bar: Some(1002.5), ..taken };
-        assert_eq!(rect(Role::Panel, Size::new(1504., 32.), Size::new(1504., 1003.), taken, None).y, 970.5);
+        let output = Size::new(1504., 1003.);
+        assert_eq!(rect(Role::Panel, Size::new(1504., 32.), output, taken, None).y, 970.5);
+        let item = Some(Spot::Under(Rect::new(10.4, 970.5 + 3.6, 60., 24.)));
+        assert_eq!(rect(Role::BarItem, Size::new(60., 24.), output, taken, item), Rect::new(10., 974.5, 60., 24.));
         assert_eq!(at(Role::Popup, size, Some(button)), Rect::new(760., 742., 400., 300.));
         assert_eq!(at(Role::Popup, size, Some(Spot::At(Point::new(500., 1000.)))).y, 742.);
         assert_eq!(at(Role::Dash, Size::new(400., 100.), None).y, 936.);
