@@ -3,23 +3,32 @@
 
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use dwerg_comp::{ClockKind, control::Command};
+use dwerg_comp::{
+    ClockKind,
+    control::{Command, Surface},
+};
 use dwerg_test::{Desk, DeskOptions, Report, Role, budget, probe, program};
 
 /// The first two are the shell's own, and the others stand in for those that are not made yet.
 const POPUPS: [&str; 4] = ["emoji", "calendar", "quick-settings", "now-playing"];
 const GREEN: [u8; 4] = [0x2e, 0xc2, 0x7e, 255];
 
-/// The owner's displays, or one that is small.
+/// The owner's displays, or one that is small. It comes back once all that is kept ready has a picture at its display's
+/// scale, none of it opened yet: a first picture can be from before the surface hears of the scale.
 fn start(outputs: &[&str], clock: ClockKind) -> (Desk, Report) {
     let outputs: Vec<String> = outputs.iter().map(ToString::to_string).collect();
     let osds = outputs.len();
     let desk = Desk::with(DeskOptions { outputs, clock, shell: vec![program("examples/kept").into()] });
     let kept = |report: &Report| {
         let roles = [Role::Popup, Role::Switcher, Role::Osd].map(u32::from);
-        report.surfaces.iter().filter(|s| s.picture.is_some() && roles.contains(&s.role)).count()
+        let is_sharp = |s: &&Surface| {
+            let Some((picture, [_, _, wide, high])) = s.picture.zip(s.rect) else { return false };
+            let scale = report.outputs.iter().find(|output| output.number == s.output).map(|output| output.scale);
+            scale.is_some_and(|scale| picture == ((wide * scale).round() as u32, (high * scale).round() as u32))
+        };
+        report.surfaces.iter().filter(|s| roles.contains(&s.role) && !s.open).filter(is_sharp).count()
     };
-    let report = desk.until("all of them are drawn", |report| kept(report) == POPUPS.len() + 1 + osds);
+    let report = desk.until("all are drawn at their display's scale", |report| kept(report) == POPUPS.len() + 1 + osds);
     (desk, report)
 }
 
