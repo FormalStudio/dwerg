@@ -12,15 +12,15 @@ use std::{
     time::{Duration, Instant},
 };
 
-use dwerg_settings::{Bar, Either, Settings};
+use dwerg_settings::{Bar, BarDisplays, Either, Settings};
 use dwerg_ui::{
-    bar::OPEN,
+    bar::{MARGIN, OPEN},
     dots::Dots,
     gpui::{
         AnyElement, App, AppContext, Bounds, ClickEvent, Context, DisplayId, Div, Entity, FocusHandle,
         InteractiveElement, IntoElement, KeyDownEvent, ParentElement, Pixels, Render, Role as Name, ScrollDelta,
-        ScrollEvent, SharedString, StatefulInteractiveElement, Styled, Window, canvas, div, prelude::FluentBuilder, px,
-        size,
+        ScrollEvent, SharedString, StatefulInteractiveElement, Styled, Window, canvas, div, point,
+        prelude::FluentBuilder, px, size,
     },
     style::Style,
 };
@@ -31,6 +31,7 @@ use pieces::{Is, Pieces};
 
 pub use items::{Item, Items};
 pub use time::Clock;
+use time::Time;
 
 use crate::{
     focus,
@@ -38,7 +39,7 @@ use crate::{
     light::Light,
     look::Look,
     model::{Desktop, Overview, Seen},
-    now_playing::{self, NowPlaying, Seat},
+    now_playing::{self, Ground, NowPlaying, Seat},
     parts::{self, Part},
     sound::Sound,
     surface::{Role, Surface, SurfaceEvent, SurfaceOptions, open_surface},
@@ -47,6 +48,8 @@ use crate::{
 
 /// How long a button takes to its new colour.
 const FADE: f64 = 0.15;
+/// Between what plays and the ends of its button.
+const BESIDE: f32 = 9.;
 /// The wheel goes one workspace further and then waits this long.
 const STEP: Duration = Duration::from_millis(150);
 
@@ -91,6 +94,14 @@ pub struct Panel {
     bar: Bar,
     notch: Option<Notch>,
     playing: Option<Playing>,
+    /// The time and the state of the system. GPUI draws a window for each change of an entity that it was drawn from, so
+    /// these are kept here for a bar that rests.
+    time: Time,
+    icons: Vec<Glyph>,
+    /// Whether the compositor says that it can be seen, or soon can.
+    is_seen: bool,
+    /// Whether its display is to have no bar. Nothing is drawn for a change then, and a screen reader hears nothing of it.
+    rests: bool,
     items: Items,
     /// Of each item in each ink.
     fades: Fades<(Item, Ink)>,
@@ -115,6 +126,8 @@ struct Places {
     dots: Rc<Cell<Option<Bounds<Pixels>>>>,
     /// What plays.
     playing: Rc<Cell<Option<Bounds<Pixels>>>>,
+    /// Whether the pointer is on that.
+    pointed: Rc<Cell<bool>>,
 }
 
 /// What of the players the bar shows itself.
@@ -123,6 +136,8 @@ struct Playing {
     title: SharedString,
     artist: SharedString,
     shows_title: bool,
+    /// Whether it goes around a notch.
+    wraps: bool,
     is_open: bool,
 }
 
@@ -130,8 +145,8 @@ impl Playing {
     fn new(playing: &NowPlaying, display: DisplayId) -> Option<Self> {
         let player = playing.current()?;
         let [title, artist] = [player.title(), player.artist()].map(|text| text.to_owned().into());
-        let shows_title = playing.wanted.show_title;
-        Some(Self { title, artist, shows_title, is_open: playing.open_on() == Some(display) })
+        let dwerg_settings::NowPlaying { show_title: shows_title, wrap_notch: wraps, .. } = playing.wanted;
+        Some(Self { title, artist, shows_title, wraps, is_open: playing.open_on() == Some(display) })
     }
 }
 
@@ -157,9 +172,7 @@ pub fn open(display: DisplayId, shown: Shown, settings: &Settings, cx: &mut App)
     let options = SurfaceOptions { role: Role::Panel, name: "".into(), display: Some(display), size };
     let (view, hears) = (panel.clone(), panel.clone());
     let listener = move |event, cx: &mut App| {
-        if let SurfaceEvent::Notch(hole) = event {
-            hears.update(cx, |panel, cx| panel.set_notch(Notch::new(hole), cx));
-        }
+        hears.update(cx, |panel, cx| panel.hear(event, cx));
     };
     let surface = open_surface(cx, options, listener, move |_, _| view)?;
     panel.update(cx, |panel, _| panel.surface = Some(surface));
@@ -184,17 +197,25 @@ impl Panel {
                 panel.set_keyboard(false, cx);
             }
             panel.keep_focus(cx);
-            cx.notify();
+            panel.draw(cx);
         })
         .detach();
-        cx.observe(&shown.clock, |_, _, cx| cx.notify()).detach();
-        cx.observe(&shown.status, |_, _, cx| cx.notify()).detach();
+        cx.observe(&shown.clock, |panel, clock, cx| {
+            panel.time = clock.read(cx).time.clone();
+            panel.draw(cx);
+        })
+        .detach();
+        cx.observe(&shown.status, |panel, status, cx| {
+            panel.icons.clone_from(&status.read(cx).icons);
+            panel.draw(cx);
+        })
+        .detach();
         cx.observe(&shown.playing, |panel, playing, cx| {
             let playing = Playing::new(playing.read(cx), panel.display);
             if panel.playing != playing {
                 panel.playing = playing;
                 panel.keep_focus(cx);
-                cx.notify();
+                panel.draw(cx);
             }
         })
         .detach();
@@ -203,6 +224,7 @@ impl Panel {
         let desktop = shown.desktop.read(cx);
         let (seen, moving) = (desktop.seen(display, cx), desktop.moving);
         let playing = Playing::new(shown.playing.read(cx), display);
+        let (time, icons) = (shown.clock.read(cx).time.clone(), shown.status.read(cx).icons.clone());
         let mut panel = Self {
             shown,
             display,
@@ -211,6 +233,10 @@ impl Panel {
             bar: bar.clone(),
             notch: None,
             playing,
+            time,
+            icons,
+            is_seen: false,
+            rests: false,
             items,
             fades: Fades::default(),
             focus,
@@ -235,6 +261,51 @@ impl Panel {
         (self.seen, self.moving) = (seen, moving);
     }
 
+    fn hear(&mut self, event: SurfaceEvent, cx: &mut Context<Self>) {
+        match event {
+            SurfaceEvent::Notch(hole) => self.set_notch(Notch::new(hole), cx),
+            SurfaceEvent::Seen(seen) => {
+                self.is_seen = seen;
+                self.draw(cx);
+            }
+            SurfaceEvent::Update(serial) => {
+                self.surface.iter().for_each(|surface| surface.ready(serial));
+                cx.notify();
+            }
+            _ => {}
+        }
+    }
+
+    /// Draws a change, unless it rests. Behind the lock it goes on.
+    fn draw(&mut self, cx: &mut Context<Self>) {
+        let belongs = || {
+            let primary = self.shown.desktop.read(cx).primary(cx);
+            self.bar.displays == BarDisplays::All || primary.is_none_or(|primary| primary == self.display)
+        };
+        let rests = !self.is_seen && !belongs();
+        let rested = std::mem::replace(&mut self.rests, rests);
+        if rested && rests {
+            return;
+        }
+        if rests && self.keyboard {
+            self.set_keyboard(false, cx);
+        }
+        if rested != rests {
+            self.keep_buffers(!rests, cx);
+        }
+        cx.notify();
+    }
+
+    /// Whether GPUI holds on to what it draws in while nobody sees it.
+    fn keep_buffers(&self, keep: bool, cx: &mut Context<Self>) {
+        let Some(surface) = self.surface.clone() else { return };
+        cx.defer(move |cx| {
+            if let Err(error) = surface.window().update(cx, |_, window, _| window.set_prewarmed(keep)) {
+                tracing::debug!("the bar went with its display: {error}");
+            }
+        });
+    }
+
     /// Its window.
     pub fn surface(&self) -> Option<&Surface> {
         self.surface.as_ref()
@@ -252,6 +323,12 @@ impl Panel {
 
     fn has_two_inks(&self, look: &Look) -> bool {
         Pieces::two_inks(look.bar(self.notch.is_some()).bar.ink, look.overview.bar.ink)
+    }
+
+    /// The notch that what plays lies around, if it does.
+    fn wrapped(&self) -> Option<Notch> {
+        let wraps = self.playing.as_ref().is_some_and(|playing| playing.wraps);
+        self.notch.filter(|_| wraps && self.items.all().any(|item| item == Item::NowPlaying))
     }
 
     /// The height of the picture, which has the bar once in each ink.
@@ -283,7 +360,7 @@ impl Panel {
             self.set_keyboard(false, cx);
         }
         self.items = items;
-        cx.notify();
+        self.draw(cx);
         let Some(surface) = self.surface.clone() else { return };
         let panel = cx.entity();
         cx.defer(move |cx| {
@@ -421,16 +498,14 @@ impl Panel {
                 (words::activities(at + 1, count), pill.into_any_element())
             }
             Item::Clock => {
-                let clock = self.shown.clock.read(cx);
-                let text = clock.text.clone();
+                let text = self.time.text.clone();
                 let in_middle = self.items.middle.contains(&item);
                 let text = if in_middle { style.bar_clock(text) } else { style.bar_text(text) };
-                (clock.spoken.clone(), text.into_any_element())
+                (self.time.spoken.clone(), text.into_any_element())
             }
             Item::Date | Item::Time => {
-                let clock = self.shown.clock.read(cx);
                 let half = usize::from(item == Item::Time);
-                let [text, spoken] = [clock.halves(), clock.spoken_halves()].map(|halves| halves[half].clone());
+                let [text, spoken] = [self.time.halves(), self.time.spoken_halves()].map(|halves| halves[half].clone());
                 if text.is_empty() {
                     return None;
                 }
@@ -438,9 +513,15 @@ impl Panel {
             }
             Item::NowPlaying => {
                 let Playing { title, artist, shows_title, .. } = self.playing.as_ref()?;
-                let wide = now_playing::width(if *shows_title { title } else { "" }, style, window);
+                let wide = match self.wrapped() {
+                    Some(notch) => {
+                        let ((from, to), [start, end]) = (notch.gap(), now_playing::beside(style));
+                        start + (to - from) + end
+                    }
+                    None => now_playing::width(if *shows_title { title } else { "" }, style, window),
+                };
                 // It has a surface of its own over this.
-                let room = div().relative().mx(style.em(9.)).w(wide).h_full();
+                let room = div().relative().mx(style.em(BESIDE)).w(wide).h_full();
                 let room = if drawn == Ink::Desktop { room.child(place(&self.places.playing)) } else { room };
                 (words::playing(title, artist), room.into_any_element())
             }
@@ -448,15 +529,15 @@ impl Panel {
                 let layout = self.seen.layout.as_ref()?;
                 (words::keyboard(&layout.name), style.bar_text(layout.short.clone()).into_any_element())
             }
-            Item::Status => {
-                let icons = &self.shown.status.read(cx).icons;
-                (words::SYSTEM.into(), style.bar_icons(icons.iter().copied(), ink).into_any_element())
-            }
+            Item::Status => (words::SYSTEM.into(), style.bar_icons(self.icons.iter().copied(), ink).into_any_element()),
         };
         let lit = item == Item::Workspaces && self.seen.overview != Overview::Closed;
         let open = lit || item == Item::NowPlaying && self.playing.as_ref().is_some_and(|playing| playing.is_open);
         let [a, b] = [Ink::Desktop, Ink::Overview].map(|ink| held(&self.fades, (item, ink), window));
         let held = Held { hovered: a.hovered || b.hovered, pressed: a.pressed || b.pressed };
+        if item == Item::NowPlaying && drawn == Ink::Desktop {
+            self.places.pointed.set(held.hovered);
+        }
         let time = style.time();
         let to = if lit { style.bar_fill_over(ink, true, held) } else { style.bar_fill(ink, open, held) };
         let (fill, moving) =
@@ -468,8 +549,9 @@ impl Panel {
         let ring = self.keyboard && handle.is_focused(window);
         let button = div()
             .id(SharedString::from(format!("{item:?} {drawn:?}")))
-            .when(drawn == Ink::Desktop, |button| {
-                let button = button.role(Name::Button).aria_label(name).track_focus(handle);
+            .when(drawn == Ink::Desktop, |button| button.track_focus(handle))
+            .when(drawn == Ink::Desktop && !self.rests, |button| {
+                let button = button.role(Name::Button).aria_label(name);
                 button.when(item != Item::Input, |button| button.aria_expanded(open))
             })
             .on_click(cx.listener(move |panel, event: &ClickEvent, _, cx| {
@@ -488,8 +570,10 @@ impl Panel {
 
     /// The bar in one of its inks.
     fn row(&self, ink: Ink, style: &Style, window: &Window, cx: &Context<Self>) -> impl IntoElement + use<> {
+        let wrapped = self.wrapped();
         let list = |items: &[Item]| -> Vec<AnyElement> {
-            items.iter().filter_map(|item| self.item(*item, ink, style, window, cx)).collect()
+            let items = items.iter().filter(|item| wrapped.is_none() || **item != Item::NowPlaying);
+            items.filter_map(|item| self.item(*item, ink, style, window, cx)).collect()
         };
         let Items { start, middle, after, end } = &self.items;
         let [start, middle, after, end] = [start, middle, after, end].map(|items| list(items));
@@ -500,13 +584,21 @@ impl Panel {
         let row = style.row().w_full().h(style.bar_height());
         let Some(notch) = self.notch else { return row.child(start).child(middle).child(end) };
         // What has no room ends at the notch and never goes on behind it.
-        let (from, to) = notch.gap();
+        let (mut from, mut to) = notch.gap();
+        let around = wrapped.and_then(|_| self.item(Item::NowPlaying, ink, style, window, cx));
+        if around.is_some() {
+            let [mut left, mut right] = now_playing::beside(style).map(|side| side + style.em(BESIDE) + MARGIN);
+            if style.is_rtl() {
+                std::mem::swap(&mut left, &mut right);
+            }
+            (from, to) = (from - left, to + right);
+        }
         let left = |side: Div| side.flex_none().w(from - INSET).overflow_hidden();
         let right = |side: Div| side.flex_1().min_w_0().overflow_hidden();
         let start = style.row().child(start.overflow_hidden()).child(middle);
         let end = style.row().child(after).child(end.overflow_hidden());
         let (start, end) = if style.is_rtl() { (right(start), left(end)) } else { (left(start), right(end)) };
-        row.px(INSET).child(start).child(div().flex_none().w(to - from)).child(end)
+        row.px(INSET).child(start).child(div().flex_none().w(to - from).children(around)).child(end)
     }
 
     /// What the compositor draws of it, now that everything has its place.
@@ -532,11 +624,24 @@ impl Panel {
     fn seat(&self, cx: &mut App) {
         let Some(bar) = &self.surface else { return };
         // Its surface goes over the bar, which cannot cut it off at the notch.
-        let has_room = |rect: &Bounds<Pixels>| !self.notch.is_some_and(|notch| notch.is_behind(*rect));
-        let seat = self.places.playing.get().filter(has_room).map(|rect| Seat { bar: bar.clone(), rect });
+        let height = self.style(Look::of(cx)).bar_height();
+        let gap = self.wrapped().map(|notch| {
+            let (from, to) = notch.gap();
+            Bounds { origin: point(from, px(0.)), size: size(to - from, height) }
+        });
+        let has_room = |rect: &Bounds<Pixels>| gap.is_some() || !self.notch.is_some_and(|notch| notch.is_behind(*rect));
+        let ground = Ground { has_notch: self.notch.is_some(), height };
+        let seat = self.places.playing.get().filter(has_room);
+        let seat = seat.map(|rect| Seat { bar: bar.clone(), rect, ground, gap });
+        let is_pointed = seat.is_some() && self.places.pointed.get();
         let (playing, display) = (self.shown.playing.clone(), self.display);
         // Nobody hears of a change that is made while GPUI draws.
-        cx.defer(move |cx| playing.update(cx, |playing, cx| playing.sit(display, seat, cx)));
+        cx.defer(move |cx| {
+            playing.update(cx, |playing, cx| {
+                playing.sit(display, seat, cx);
+                playing.hover(display, is_pointed, cx);
+            });
+        });
     }
 
     /// Has the compositor draw it in these pieces, from the commit on that this frame ends with.
@@ -558,8 +663,7 @@ impl Render for Panel {
         let panel = cx.entity();
         div()
             .id("bar")
-            .role(Name::Toolbar)
-            .aria_label(words::TOP_BAR)
+            .when(!self.rests, |bar| bar.role(Name::Toolbar).aria_label(words::TOP_BAR))
             .on_key_down(cx.listener(move |panel, event, window, cx| panel.key(event, rtl, window, cx)))
             .relative()
             .size_full()

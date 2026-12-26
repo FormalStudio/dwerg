@@ -18,7 +18,7 @@ use smithay::{
 use crate::State;
 
 /// Pixels: red, green, blue and alpha, the upper row first, with the colours multiplied by the alpha.
-pub(super) struct Pixels {
+pub(crate) struct Pixels {
     pub size: (u32, u32),
     pub data: Vec<u8>,
 }
@@ -37,8 +37,43 @@ struct Upload {
 }
 
 impl State {
+    /// Has a small picture on each GPU that shows it, for as long as there is something with it: its pixels stay in memory.
+    pub(crate) fn upload_kept(
+        &mut self,
+        device: DeviceId,
+        pixels: Pixels,
+        done: impl FnOnce(&mut Self, ContentId) + 'static,
+    ) {
+        let pixels = Arc::new(pixels);
+        self.upload_picture(device, pixels.clone(), false, move |state, id| {
+            state.surfaces.kept.insert(id, pixels);
+            done(state, id);
+        });
+    }
+
+    /// What is kept of a picture, on a GPU that has not had it yet.
+    pub(crate) fn bring_kept(&mut self, device: DeviceId, id: ContentId) -> Option<Picture> {
+        let pixels = self.surfaces.kept.get(&id)?.clone();
+        let size = (pixels.size.0 as i32, pixels.size.1 as i32);
+        let renderer = self.backend.renderer(device)?;
+        let texture = renderer.gles().import_memory(&pixels.data, Fourcc::Abgr8888, size.into(), false);
+        let texture = texture.inspect_err(|error| tracing::warn!(%error, ?device, "there is no room for a picture"));
+        let context = renderer.context();
+        self.note_sent(pixels.data.len());
+        Some(Picture {
+            texture: texture.ok()?,
+            context,
+            size: size.into(),
+            transform: Transform::Normal,
+            opaque: Vec::new(),
+            blank: false,
+            memory: None,
+            buffer: None,
+        })
+    }
+
     /// Takes a picture to a GPU, a strip in each turn of the event loop, and does something when it is there.
-    pub(super) fn upload_picture(
+    pub(crate) fn upload_picture(
         &mut self,
         device: DeviceId,
         pixels: Arc<Pixels>,

@@ -706,6 +706,7 @@ fn an_app_is_carried_to_another_output_and_back() {
     let settings = pinned(3, "");
     let outputs = &["960x640", "960x640"];
     let stage = Scene { outputs, settings: &settings, apps: &APPS, ..Scene::default() }.open();
+    stage.desk.control(&Command::Settings { toml: "bar.displays = \"all\"".into() });
     stage.overview(1);
     stage.point(20., 500.);
     let both = || [1, 2].map(|output| stage.foot(output, 100));

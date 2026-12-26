@@ -3,6 +3,7 @@
 //! The layout decides where a window is and what state it has, and the window hears it with a configure. A window that has
 //! no state with a size of its own may take another size by itself, which the layout then hears.
 
+mod bar;
 mod decoration;
 mod popup;
 mod x11;
@@ -13,9 +14,13 @@ use std::{
 };
 
 use dwerg_layout::{Command, Edges, NewWindow, OutputId, Point, Rect, Size, Standing, WindowId, WindowState};
+use dwerg_render::DeviceId;
 use smithay::{
     reexports::{
-        wayland_protocols::xdg::shell::server::{xdg_surface, xdg_toplevel},
+        wayland_protocols::xdg::{
+            decoration::zv1::server::zxdg_toplevel_decoration_v1::Mode,
+            shell::server::{xdg_surface, xdg_toplevel},
+        },
         wayland_server::{
             DisplayHandle, Resource,
             protocol::{wl_output::WlOutput, wl_seat::WlSeat, wl_surface::WlSurface},
@@ -90,6 +95,13 @@ struct Entry {
     wanted: (WindowState, Option<OutputId>),
     /// The size it was asked to take last, or has when it may choose its own.
     size: Size,
+    /// Its app wants a title bar over it.
+    wants_bar: bool,
+    /// The height of the title bar over the size it was asked to take last, or 0.
+    bar: f64,
+    /// The picture it has is for one with a title bar.
+    barred: bool,
+    switch: Option<bar::Switch>,
     /// The configure that asked for that size, until the window has answered it.
     resize: Option<Serial>,
     /// It opened with the size of a state, so the size it wants without one is not known.
@@ -169,6 +181,10 @@ impl Xdg {
             mapped: false,
             wanted: (state, None),
             size: Size::default(),
+            wants_bar: false,
+            bar: 0.,
+            barred: false,
+            switch: None,
             resize: None,
             sizeless: false,
             borderless: false,
@@ -279,7 +295,7 @@ impl Xdg {
             return false;
         };
         if let Some(window) = entry.toplevel.x11() {
-            return window.commits_size(whole(entry.size));
+            return window.commits_size(whole(entry.inner(entry.size)));
         }
         with_states(entry.toplevel.wl_surface(), |states| {
             let data = states.data_map.get::<XdgToplevelSurfaceData>().and_then(|data| data.lock().ok());
@@ -319,12 +335,14 @@ struct Told {
     /// The user pulls a border of it.
     pulled: bool,
     size: Size,
+    /// The height of the title bar in that.
+    bar: f64,
 }
 
 impl Entry {
     /// Tells a window its state, its size and what there is room for, when something of that is news.
     fn configure(&mut self, state: &WindowState, told: Told, bounds: Size) {
-        let Told { tiled, active, pulled, size } = told;
+        let Told { tiled, active, pulled, size, bar } = told;
         let flags = [
             (xdg_toplevel::State::Resizing, pulled),
             (xdg_toplevel::State::Activated, active),
@@ -336,8 +354,9 @@ impl Entry {
             (xdg_toplevel::State::TiledBottom, tiled.bottom),
             (xdg_toplevel::State::Suspended, matches!(self.sight, Sight::Suspended)),
         ];
+        let resized = whole(size) != whole(self.size) || bar != self.bar;
+        self.bar = bar;
         let Toplevel::Xdg(toplevel) = &self.toplevel else {
-            let resized = whole(size) != whole(self.size);
             if resized {
                 (self.size, self.resize) = (size, Some(SERIAL_COUNTER.next_serial()));
             }
@@ -351,9 +370,8 @@ impl Entry {
                     pending.states.unset(flag)
                 };
             }
-            pending.bounds = Some(whole(bounds).into());
+            pending.bounds = Some(whole(bar::without(bounds, bar)).into());
         });
-        let resized = whole(size) != whole(self.size);
         if resized || toplevel.has_pending_changes() {
             self.send(resized.then_some(size));
         }
@@ -363,7 +381,7 @@ impl Entry {
     fn send(&mut self, size: Option<Size>) {
         self.size = size.unwrap_or(self.size);
         let Toplevel::Xdg(toplevel) = &self.toplevel else { return };
-        toplevel.with_pending_state(|pending| pending.size = Some(whole(self.size).into()));
+        toplevel.with_pending_state(|pending| pending.size = Some(whole(self.inner(self.size)).into()));
         let serial = toplevel.send_configure();
         self.configures += 1;
         if size.is_some() {
@@ -377,7 +395,7 @@ impl Entry {
             Toplevel::Xdg(toplevel) => toplevel,
             // Xwayland draws a window with the size that it was given.
             Toplevel::X11(window) => {
-                let is = geometry(&window.surface).is_some_and(|is| whole(is.size()) == whole(self.size));
+                let is = geometry(&window.surface).is_some_and(|is| whole(is.size()) == whole(self.inner(self.size)));
                 return self.resize.is_none() || is;
             }
         };
@@ -422,8 +440,9 @@ impl State {
     pub(crate) fn commit_window(&mut self, root: &WlSurface) {
         let Some(id) = self.xdg.window(root) else { return };
         self.fit_x11_window(id);
-        let (geometry, (min_size, max_size)) = (geometry(root), limits(root));
+        let (own, (min_size, max_size)) = (geometry(root), limits(root));
         let Some(entry) = self.xdg.windows.get_mut(&id) else { return };
+        entry.note_bar();
         if max_size.is_some_and(|max| max.width < min_size.width || max.height < min_size.height) {
             let error = xdg_toplevel::Error::InvalidSize;
             if let Some(toplevel) = entry.toplevel.xdg() {
@@ -431,7 +450,7 @@ impl State {
             }
             return;
         }
-        let Some(geometry) = geometry else {
+        let Some(own) = own else {
             if std::mem::take(&mut entry.mapped) {
                 entry.wanted = Default::default();
                 self.unmap_window(id, root);
@@ -442,9 +461,10 @@ impl State {
         };
         if !entry.mapped {
             entry.mapped = true;
-            self.map_window(id, geometry.size());
+            self.map_window(id, own.size());
         } else {
-            self.fit_borderless(id, geometry.size());
+            self.fit_borderless(id, own.size());
+            let Some(geometry) = self.window_geometry(id) else { return };
             let Some(entry) = self.xdg.windows.get_mut(&id) else { return };
             let answered = entry.has_answered();
             let chooses = !self.desktop.layout().is_placed(id) && self.pulled_size(id).is_none();
@@ -458,6 +478,8 @@ impl State {
                 entry.resize = None;
                 entry.size = if chooses { geometry.size() } else { entry.size };
             }
+            let bar = self.bar_height(id);
+            let (min_size, max_size) = (bar::with(min_size, bar), max_size.map(|size| bar::with(size, bar)));
             let limits = self.desktop.layout().window(id).map(|window| (window.min_size, window.max_size));
             if limits != Some((min_size, max_size)) {
                 self.apply(Command::SetLimits { window: id, min_size, max_size });
@@ -467,7 +489,14 @@ impl State {
             }
             self.fit_videos();
         }
-        self.move_tree(root, Point::new(-geometry.x, -geometry.y));
+        self.lay_window_tree(id, root);
+    }
+
+    /// Has the surfaces of a window lie under its title bar.
+    fn lay_window_tree(&mut self, id: WindowId, root: &WlSurface) {
+        if let Some(geometry) = self.window_geometry(id) {
+            self.move_tree(root, Point::new(-geometry.x, -geometry.y));
+        }
     }
 
     /// A window that may choose its size has done so. The first one after a state that it opened with lies where a new
@@ -505,9 +534,15 @@ impl State {
         }
     }
 
-    fn map_window(&mut self, id: WindowId, size: Size) {
+    /// `own` is the size without a title bar.
+    fn map_window(&mut self, id: WindowId, own: Size) {
+        let bar = self.bar_height(id);
+        let mut size = Size::new(own.width, own.height + bar);
         let Some(mut new) = self.new_window(id, size) else { return };
-        let borderless = !new.state.fullscreen && !new.state.maximized && self.is_borderless(id, new.output, size);
+        let borderless = !new.state.fullscreen && !new.state.maximized && self.is_borderless(id, new.output, own);
+        if borderless {
+            (size, new.size) = (own, own);
+        }
         new.state.fullscreen |= borderless;
         let allowed = new.focus && new.standing.takes_focus();
         let token = self.token_of_opening(id);
@@ -526,6 +561,7 @@ impl State {
         let sizeless = !borderless && is_open && self.desktop.layout().first_size(&told).is_some();
         let Some(entry) = self.xdg.windows.get_mut(&id) else { return };
         (entry.size, entry.resize, entry.sizeless, entry.borderless) = (size, None, sizeless, borderless);
+        entry.bar = if borderless { 0. } else { bar };
         entry.ruled = true;
         #[cfg(feature = "test-control")]
         if self.xdg.wishes.remove(&self.xdg.info(id).app_id).is_some() {
@@ -568,6 +604,8 @@ impl State {
             standing => standing,
         };
         let (min_size, max_size) = limits(entry.toplevel.wl_surface());
+        let bar = self.bar_for(entry, &state);
+        let (min_size, max_size) = (bar::with(min_size, bar), max_size.map(|size| bar::with(size, bar)));
         let mut new = NewWindow {
             id,
             output: output.or_else(|| self.output_at(place?)).or_else(|| self.output_in_use()),
@@ -605,9 +643,7 @@ impl State {
         self.drop_tree(&root);
         let Some(content) = self.frame_of(id, inside) else { return };
         self.show_tree(&root, content);
-        if let Some(geometry) = geometry(&root) {
-            self.move_tree(&root, Point::new(-geometry.x, -geometry.y));
-        }
+        self.lay_window_tree(id, &root);
         self.frame_window(id);
     }
 
@@ -664,13 +700,14 @@ impl State {
         let Some(new) = self.new_window(id, Size::default()) else { return };
         let size = self.desktop.layout().first_size(&new);
         let bounds = self.bounds(new.output, new.state.fullscreen);
+        let bar = self.xdg.windows.get(&id).map_or(0., |entry| self.bar_for(entry, &new.state));
         let Some(entry) = self.xdg.windows.get_mut(&id) else { return };
         if size.is_some() {
             entry.told = [None; 2];
         }
         let size = size.unwrap_or(new.size);
         let root = entry.toplevel.wl_surface().clone();
-        entry.configure(&new.state, Told { tiled: Edges::default(), active: false, pulled: false, size }, bounds);
+        entry.configure(&new.state, Told { tiled: Edges::default(), active: false, pulled: false, size, bar }, bounds);
         self.scale_for(&root);
     }
 
@@ -689,6 +726,16 @@ impl State {
         self.output_with(self.desktop.layout().window(id)?.workspace)
     }
 
+    /// The GPU of that output, or the one that is always open.
+    pub(crate) fn window_gpu(&self, id: WindowId) -> DeviceId {
+        let info = self.window_output(id).and_then(|output| self.outputs.info(output));
+        let open = self.backend.devices();
+        info.map(|info| info.device)
+            .filter(|device| open.contains(device))
+            .or(open.first().copied())
+            .unwrap_or(DeviceId(0))
+    }
+
     /// Tells a window what the layout made of it. Called for each window that changed, while the changes are gone through,
     /// so it does nothing to the layout itself.
     pub(crate) fn window_placed(&mut self, id: WindowId) {
@@ -698,7 +745,7 @@ impl State {
         let active = layout.focus() == Some(id);
         let (bounds, tiled) = (self.bounds(output, window.state.fullscreen), layout.tiled(id));
         let Some(entry) = self.xdg.windows.get(&id).filter(|entry| entry.mapped) else { return };
-        let root = entry.toplevel.wl_surface().clone();
+        let (root, bar) = (entry.toplevel.wl_surface().clone(), self.bar_for(entry, &window.state));
         let moved = self.is_tree_elsewhere(&root);
         let left = if moved { self.tree_enters(&root) } else { None };
         let placed = self.desktop.layout().is_placed(id);
@@ -706,10 +753,11 @@ impl State {
         if let Some(entry) = self.xdg.windows.get_mut(&id) {
             let size = pulled.unwrap_or(window.rect.size());
             let size = if entry.sizeless && !placed { Size::default() } else { size };
-            entry.configure(&window.state, Told { tiled, active, pulled: pulled.is_some(), size }, bounds);
+            entry.configure(&window.state, Told { tiled, active, pulled: pulled.is_some(), size, bar }, bounds);
             if let Some(number) = entry.toplevel.x11().map(|window| window.number) {
-                let Size { width, height } = size;
-                self.x11_window_placed(number, Rect { width, height, ..window.rect }, window.state, active);
+                let Size { width, height } = entry.inner(size);
+                let rect = Rect { y: window.rect.y + bar, width, height, ..window.rect };
+                self.x11_window_placed(number, rect, bar, window.state, active);
             }
         }
         if moved {
@@ -791,12 +839,22 @@ impl XdgShellHandler for State {
     }
 
     fn new_toplevel(&mut self, toplevel: ToplevelSurface) {
-        self.xdg.add(Toplevel::Xdg(toplevel), WindowState::default());
+        let asked = decoration::has_asked(toplevel.wl_surface());
+        let id = self.xdg.add(Toplevel::Xdg(toplevel), WindowState::default());
+        if let Some(entry) = id.and_then(|id| self.xdg.windows.get_mut(&id)) {
+            entry.wants_bar = asked;
+            if let Toplevel::Xdg(toplevel) = &entry.toplevel
+                && asked
+            {
+                toplevel.with_pending_state(|state| state.decoration_mode = Some(Mode::ServerSide));
+            }
+        }
     }
 
     fn toplevel_destroyed(&mut self, toplevel: ToplevelSurface) {
         let Some(id) = self.xdg.window(toplevel.wl_surface()) else { return };
         self.stop_asking(id);
+        self.bar_switched(id);
         if self.xdg.windows.remove(&id).is_some_and(|entry| entry.mapped) {
             self.unmap_window(id, toplevel.wl_surface());
         }
@@ -865,7 +923,7 @@ impl XdgShellHandler for State {
         }
         if let Some(window) = self.desktop.layout().window(id) {
             let (x, y) = (f64::from(at.x).max(0.), f64::from(at.y).max(0.));
-            let (x, y) = (x.min(window.rect.width), y.min(window.rect.height));
+            let (x, y) = (x.min(window.rect.width), (y + self.bar_height(id)).min(window.rect.height));
             let at = Point::new(window.rect.x + x, window.rect.y + y);
             self.open_window_menu(window.id, Some(at));
         }

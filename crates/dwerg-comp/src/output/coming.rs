@@ -100,6 +100,7 @@ impl State {
         if let Some(entry) = self.outputs.entries.get_mut(&id) {
             entry.coming = Some(Coming { until, timer: Some(timer), info: held, ..Coming::default() });
         }
+        self.follow_bars();
         self.want_wallpaper();
         self.look_soon(id);
         self.share_lid();
@@ -122,6 +123,7 @@ impl State {
             self.retire(entry.output, entry.globals);
         }
         self.look_at_start();
+        self.follow_bars();
         self.share_lid();
     }
 
@@ -268,7 +270,7 @@ impl State {
             self.cancel(timer);
         }
         self.want_wallpaper();
-        if !coming.told || coming.whole || !self.has_shell() {
+        if !coming.told || coming.whole || !self.has_shell() || !self.bar_belongs(output) {
             return;
         }
         // Another display says how high it is.

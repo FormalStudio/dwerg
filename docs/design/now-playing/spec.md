@@ -490,9 +490,11 @@ Where a crate of FormalShell differs from the extension, the extension wins. The
 | Audio of a player | process id, then names | the same; `fs-media:stream_owner` only knows names |
 | Kopuz | `kopuz.js` and `grpc.js` | `media/kopuz.rs` over `fs-kopuz`' HTTP/2 and protobuf. While its player is paused, a link that was lost is looked for with the player's next change only, so that nothing wakes up for it |
 | Cider | `cider.js` with libsoup | written new; FormalShell has none. Keep the check of the port's owner |
-| Cider's token | libsecret | the Secret Service, same schema, so his token stays valid |
+| Cider's token | libsecret | the Secret Service, same schema, so an existing token stays valid |
 | Moving covers, lookup | `applemusic.js` with libsoup | `fs-media:applemusic`, the same origin and the **MIT notice**. Change: key as in `cacheKey`, `normalizeName` for all scripts, the player's own album id and storefront first |
 | Moving covers, frames | `ffmpeg` to raw frames, `ffprobe` | decoded in the process, 96 or 640 |
+| Moving covers, off | no such setting | `now-playing.moving-covers`, on as here. Off, nothing is asked and no video is opened |
+| Moving cover on battery with the power saver on | moves | holds still on its frame. The bars go on. It costs the shell as much processor time as the bars |
 | Still cover | glycin and GdkPixbuf | `media/cover.rs` with `image`, on one of the shell's workers, with the same limits. PNG, JPEG and WebP |
 | Accent | `artwork.js:accentOf` | written new, step for step; test with the generated cover: `#eb663c` |
 | Name and icon of an app | `Shell.AppSystem`, `WindowTracker` | `dwerg-services`' desktop files; window class and process from the compositor |

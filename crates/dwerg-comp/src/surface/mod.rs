@@ -3,7 +3,7 @@
 mod gpus;
 pub(crate) mod upload;
 
-use std::{collections::HashMap, ffi::CString, time::Duration};
+use std::{collections::HashMap, ffi::CString, sync::Arc, time::Duration};
 
 use dwerg_layout::{OutputId, Point, Rect, Size};
 use dwerg_render::{DeviceId, Picture};
@@ -42,7 +42,7 @@ use smithay::{
 };
 
 use self::upload::{Piece, few};
-use crate::{State, fifo::has_turn, state::ClientState};
+use crate::{State, desktop::Pixels, fifo::has_turn, state::ClientState};
 
 struct Tree {
     root: WlSurface,
@@ -146,6 +146,8 @@ pub struct Surfaces {
     largest: i32,
     pub(crate) uploads: upload::Uploads,
     guests: gpus::Guests,
+    /// The pixels of small pictures of the compositor's own, for each GPU that is to show them.
+    pub(crate) kept: HashMap<ContentId, Arc<Pixels>>,
     /// A test has this GPU read no buffer of a client.
     #[cfg(feature = "test-control")]
     pub(crate) unread: Option<DeviceId>,
@@ -164,6 +166,7 @@ impl Surfaces {
             largest: i32::MAX,
             uploads: upload::Uploads::default(),
             guests: gpus::Guests::default(),
+            kept: HashMap::new(),
             #[cfg(feature = "test-control")]
             unread: None,
             _viewporter: ViewporterState::new::<State>(display),
@@ -588,7 +591,9 @@ impl State {
         let own = tree.surfaces.iter().find(|shown| shown.surface == *surface)?.rect;
         let corner = self.geometry_corner(&root)?;
         let tree = self.scene.node(tree.node)?.rect.at_rest();
-        Some(Point::new(corner.x + tree.x + own.x, corner.y + tree.y + own.y))
+        // The surfaces of a window are laid from the corner of its title bar.
+        let bar = self.xdg.window(&root).map_or(0., |id| self.bar_height(id));
+        Some(Point::new(corner.x + tree.x + own.x, corner.y - bar + tree.y + own.y))
     }
 
     /// The output a tree of surfaces is on, or none when it is not known yet.
@@ -604,6 +609,7 @@ impl State {
     /// Lets go of a picture on every device.
     pub(crate) fn remove_picture(&mut self, content: ContentId) {
         self.surfaces.guests.forget(content);
+        self.surfaces.kept.remove(&content);
         for device in self.backend.devices() {
             if let Some(renderer) = self.backend.renderer(device) {
                 renderer.remove_picture(content);

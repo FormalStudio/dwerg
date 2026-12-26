@@ -79,11 +79,26 @@ impl State {
 
     /// Has everything that a frame shows on the GPU that draws it. Called before that.
     pub(crate) fn bring_pictures(&mut self, frame: &Frame) {
+        let Some(device) = self.outputs.info(frame.output).map(|info| info.device) else { return };
+        if let Some((shown, _)) = self.bring_onto(device, frame) {
+            self.note_guests(frame.output, Some(device), &shown);
+        }
+    }
+
+    /// The same for a picture that no display shows, which another program takes or which is looked at here.
+    pub(crate) fn bring_for_reading(&mut self, device: DeviceId, frame: &Frame) {
+        if let Some((_, true)) = self.bring_onto(device, frame) {
+            self.at(self.now() + KEEP, Self::send_guests_off);
+        }
+    }
+
+    /// Says what the frame shows, and whether a picture has come as a guest. None on a machine that has had one GPU only.
+    fn bring_onto(&mut self, device: DeviceId, frame: &Frame) -> Option<(BTreeSet<ContentId>, bool)> {
         self.surfaces.guests.several |= self.backend.devices().len() > 1;
         if !self.surfaces.guests.several {
-            return;
+            return None;
         }
-        let Some(device) = self.outputs.info(frame.output).map(|info| info.device) else { return };
+        let mut came = false;
         let of = |paint: &Paint| match paint {
             Paint::Picture { id, .. } | Paint::Wallpaper { id, .. } => Some(*id),
             _ => None,
@@ -97,16 +112,17 @@ impl State {
             let of_tree = self.surfaces.of_content(*content);
             let picture = match &of_tree {
                 Some((_, surface)) => self.picture_on(device, surface),
-                None => self.read_over(device, *content),
+                None => self.bring_kept(device, *content).or_else(|| self.read_over(device, *content)),
             };
             let Some((picture, renderer)) = picture.zip(self.backend.renderer(device)) else { continue };
             renderer.set_picture(*content, picture);
             if of_tree.is_none_or(|(root, _)| self.home_gpu(&root) != Some(device)) {
                 let guest = Guest { on: BTreeSet::new(), since: self.now() };
                 self.surfaces.guests.all.insert((device, *content), guest);
+                came = true;
             }
         }
-        self.note_guests(frame.output, Some(device), &shown);
+        Some((shown, came))
     }
 
     /// Nothing is on this display any more.
