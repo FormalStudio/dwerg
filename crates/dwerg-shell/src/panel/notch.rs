@@ -28,6 +28,12 @@ impl Notch {
     pub fn gap(&self) -> (Pixels, Pixels) {
         ((self.0.left() - CLEAR).floor(), (self.0.right() + CLEAR).ceil())
     }
+
+    /// Whether something in the bar would be behind it.
+    pub fn is_behind(&self, rect: Bounds<Pixels>) -> bool {
+        let (from, to) = self.gap();
+        rect.left() < to && rect.right() > from
+    }
 }
 
 #[cfg(test)]

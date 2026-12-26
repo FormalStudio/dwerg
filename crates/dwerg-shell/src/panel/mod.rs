@@ -528,7 +528,9 @@ impl Panel {
     /// Tells what stands over the bar where its place is.
     fn seat(&self, cx: &mut App) {
         let Some(bar) = &self.surface else { return };
-        let seat = self.places.playing.get().map(|rect| Seat { bar: bar.clone(), rect });
+        // Its surface goes over the bar, which cannot cut it off at the notch.
+        let has_room = |rect: &Bounds<Pixels>| !self.notch.is_some_and(|notch| notch.is_behind(*rect));
+        let seat = self.places.playing.get().filter(has_room).map(|rect| Seat { bar: bar.clone(), rect });
         let (playing, display) = (self.shown.playing.clone(), self.display);
         // Nobody hears of a change that is made while GPUI draws.
         cx.defer(move |cx| playing.update(cx, |playing, cx| playing.sit(display, seat, cx)));
