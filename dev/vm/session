@@ -247,7 +247,8 @@ class Machine:
         after = self.environment()
         assert after == before, f"left behind: {after - before}, gone: {before - after}"
         assert not self.ours(), f"still there: {self.ours()}"
-        failed = self.user(f"{units}failed {ours} || echo nobody says")
+        # A portal that lost the compositor has failed, and starts again for the next one who asks.
+        failed = self.user(f"{units}failed 'dwerg*' 'graphical-session*' || echo nobody says")
         assert not failed, failed
         names = [line.split()[:3] for line in self.user("busctl --user list --acquired --no-legend").splitlines()]
         owned = [one for one in names if one[0].startswith(("org.dwerg.", "org.gnome.ScreenSaver", "org.freedesktop.portal.", "org.freedesktop.impl.portal.", "org.a11y."))]
@@ -311,6 +312,8 @@ def every_end_leaves_nothing(m):
         m.log_in("dwerg")
         m.lend()
         m.user(f"for i in $(seq {JOBS}); do systemd-run --user --quiet --collect true; done")
+        # A service of the session that is just starting.
+        m.user("systemd-run --user --quiet --collect --no-block --unit=dwerg-slow --property=Type=oneshot --property=PartOf=graphical-session.target sleep 600")
         begin = time.time()
         end(m)
         m.wait_for_login_screen()

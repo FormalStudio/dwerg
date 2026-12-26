@@ -13,6 +13,7 @@ use crate::{
     Failure, autostart,
     environment::{Changes, DISPLAY, add_x11, ours, parse, undo, write},
     folder,
+    leader::ANY,
     systemd::{ManagerProxy, ServiceProxy, UnitProxy, at_rest},
 };
 
@@ -77,11 +78,13 @@ pub fn restore() -> Result<(), Failure> {
             tracing::warn!("{SCREEN_SAVER} is not kept to the end: {error}");
         }
         let manager = ManagerProxy::new(&bus).await?;
+        // After a crash systemd leaves it running when one of its services is just starting, and then no desktop can start.
+        let stopped = manager.stop_unit(ANY, "replace").await.map(drop).map_err(Failure::from);
         // The services come after the environment, which those that start again get.
         let environment = environment(&manager, &folder).await;
         let services = services(&bus, &manager, &folder).await;
         let autostart = autostart::forget(&manager).await;
-        environment.and(services).and(autostart)
+        stopped.and(environment).and(services).and(autostart)
     })
 }
 
