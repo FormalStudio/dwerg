@@ -212,6 +212,9 @@ The compositor hands the socket to what it starts: the shell, and the lock. No o
 make `lock` surfaces and unlock, and nothing else; the shell can do all but that. `ARCHITECTURE.md`, "Who may use it", has the
 other privileged globals.
 
+The shell can lock the session too, with `lock`, for the button in the quick settings. It is the same lock that the key makes, and the shell
+cannot end it.
+
 ## Asking for a change
 
 The protocol, this file, `crates/dwerg-comp/src/state.rs` and `frame.rs`, and the patch queues of the Smithay fork and of GPUI's roles have one owner,

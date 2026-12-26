@@ -1,7 +1,7 @@
 //! The quick settings in the real shell, over a machine that is a table of the test's own.
 
 use dwerg_comp::control::{Command, Surface};
-use dwerg_test::{Image, Report, budget, golden};
+use dwerg_test::{Image, Report, budget, golden, program};
 
 use crate::{stage::*, windows::ms};
 
@@ -490,7 +490,7 @@ fn the_menu_that_ends_the_session_has_the_picture_of_the_user() {
 }
 
 #[test]
-fn log_out_is_a_key_away_and_the_button_locks() {
+fn log_out_is_a_key_away() {
     let desk = Desk::open(Scene::default(), laptop());
     let log_out = || desk.stage.desk.control(&Command::Toggle { name: "log-out".into() });
     log_out();
@@ -506,6 +506,20 @@ fn log_out_is_a_key_away_and_the_button_locks() {
     // The last row, under the rule: three before it.
     desk.click(80., 57. + 12. + 13. + 54. + 3. * 37. + 19. + 18.);
     assert_eq!(desk.machine.next(), "stop graphical-session.target");
+}
+
+#[test]
+fn the_button_beside_it_locks() {
+    let desk = Desk::open(Scene::default(), laptop());
+    let folder = tempfile::tempdir().unwrap();
+    std::fs::write(folder.path().join("mode"), "works").unwrap();
+    let lock = [program("dwerg-lock"), folder.path().into()].map(|path| path.display().to_string());
+    desk.stage.desk.control(&Command::LockProgram(lock.into()));
+    desk.show();
+    let [left, top, ..] = rect(&desk.stage);
+    desk.stage.point(left as f64 + 316., top as f64 + 38.);
+    desk.stage.click(LEFT);
+    desk.stage.desk.until("it is locked and they are closed", |report| report.locked.0 && !quick(report).open);
 }
 
 /// A menu opens, turns round halfway, and opens again.
