@@ -31,14 +31,13 @@ pub fn row(label: String, record: &'static Record, key: &str, model: &Entity<Mod
     if let Some(way) = way_back(record, key, state.origin(key), is_locked) {
         line = line.child(way);
     }
-    form_row(label)
-        .id(format!("{key}-row"))
-        .help(help(record, state.trouble(key)))
-        .child(line.child(control))
-        .into_any_element()
+    let row = form_row(label).id(format!("{key}-row")).child(line.child(control));
+    let said = under(record, state.trouble(key));
+    if said.is_empty() { row } else { row.help(said) }.into_any_element()
 }
 
-fn help(record: &Record, trouble: Option<String>) -> String {
+/// What stands under the label. Nothing for most, whose label says it.
+fn under(record: &Record, trouble: Option<String>) -> String {
     let more = &record.about.more;
     let waits = match more.waits {
         Some(Waits::For(_)) => Some("Not yet.".to_owned()),
@@ -50,8 +49,8 @@ fn help(record: &Record, trouble: Option<String>) -> String {
         Applies::NewWindows => Some("Open windows stay as they are.".to_owned()),
         Applies::NextLogin => Some("From the next login on.".to_owned()),
     };
-    let help = record.help.replace('`', "");
-    [trouble, waits, Some(help), applies].into_iter().flatten().collect::<Vec<_>>().join(" ")
+    let note = Some(more.note.to_owned()).filter(|note| !note.is_empty());
+    [trouble, waits, note, applies].into_iter().flatten().collect::<Vec<_>>().join(" ")
 }
 
 /// Beside a value that is not the default: where it is from, and the default again.

@@ -15,7 +15,7 @@ pub fn search(text: &str) -> Vec<&'static Record> {
     let rank = |record: &Record| {
         let label = [record.about.label, record.about.more.words].join(" ").to_lowercase();
         let names = [&[&*record.key], record.about.more.gnome].concat().join(" ").to_lowercase();
-        let help = record.help.to_lowercase();
+        let help = [record.help, record.about.more.note].join(" ").to_lowercase();
         let places = words.iter().map(|word| {
             if label.split_whitespace().any(|part| part.starts_with(&**word)) {
                 Some(0)

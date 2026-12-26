@@ -185,6 +185,8 @@ pub struct About {
 /// What only some settings have to say.
 #[derive(Clone, Copy, Debug)]
 pub struct More {
+    /// What the Settings app says under its label, for the few whose label is not enough. The help is for the reference.
+    pub note: &'static str,
     /// The least and the most of each number in it.
     pub range: Option<(f64, f64)>,
     /// Words that find it, besides those of its label, its key and its help.
@@ -233,6 +235,7 @@ pub type Import = fn(&[Option<&Value>]) -> Option<Value>;
 impl More {
     /// Nothing more to say.
     pub const NONE: Self = Self {
+        note: "",
         range: None,
         words: "",
         gnome: &[],
