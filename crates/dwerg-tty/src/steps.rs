@@ -118,6 +118,12 @@ impl Steps {
         self.last = None;
     }
 
+    /// Whether the last frame came two refreshes or more after the one before it, as a video's do. At the full rate a frame
+    /// that is late by little is better shown between two refreshes than a whole one later.
+    pub fn skips(&self) -> bool {
+        self.gap >= 4
+    }
+
     /// Its steps, if it has them.
     pub fn steps(&self, period: Duration) -> Option<latch::Steps> {
         let refused = || match self.hold {
@@ -274,6 +280,29 @@ mod tests {
             last = seen;
         }
         (wrong, shortest)
+    }
+
+    /// The browser's own clock moves with the moments at which its frames are seen, so one uneven frame makes the next ones.
+    #[test]
+    fn a_video_is_even_when_its_frames_come_a_little_early_or_late() {
+        let (mut steps, step) = (laptop(), PERIOD / 2);
+        let (mut last, mut gaps) = (Duration::ZERO, Vec::new());
+        steps.seen(Time::ZERO, None, PERIOD);
+        for n in 1..600_u32 {
+            // Up to 3 ms to either side of what would be the middle between two refreshes.
+            let late = Duration::from_micros(u64::from(n * 7919 % 6000));
+            let ready = PERIOD * 2 * n + late - Duration::from_micros(7000);
+            let known = steps.steps(PERIOD);
+            let known = if steps.skips() { Some(latch::Steps::whole(known, PERIOD)) } else { known };
+            let mut after = (ready.saturating_sub(last).as_nanos().div_ceil(step.as_nanos()) as u32).max(2);
+            while known.is_some_and(|known| !known.takes(after.into())) {
+                after += 1;
+            }
+            last += step * after;
+            steps.seen(Time::from_start(last), None, PERIOD);
+            gaps.push(after);
+        }
+        assert!(gaps[8..].iter().all(|gap| *gap == 4), "{gaps:?}");
     }
 
     #[test]

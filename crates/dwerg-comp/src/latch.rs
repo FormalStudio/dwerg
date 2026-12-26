@@ -50,12 +50,18 @@ pub enum Pace {
 pub struct Steps {
     /// From one to the next.
     pub length: Duration,
-    /// Those that the display does not take, counted from its last frame: bit 5 for the fifth. The one after such a step is
-    /// always taken.
+    /// Those that the display does not take or that are not wanted, counted from its last frame: bit 5 for the fifth.
     pub refused: u128,
 }
 
 impl Steps {
+    /// These, but only whole refreshes of a display with this shortest frame time, as if its rate was fixed. The display may have
+    /// no steps that are known.
+    pub fn whole(steps: Option<Self>, period: Duration) -> Self {
+        const HALVES: u128 = u128::MAX / 3 * 2;
+        Self { length: period / 2, refused: steps.map_or(0, |steps| steps.refused) | HALVES }
+    }
+
     /// Whether the display takes a frame this many steps after the last one. Two are the least.
     pub fn takes(self, step: i64) -> bool {
         !(0..128).contains(&step) || self.refused >> step & 1 == 0
@@ -281,9 +287,12 @@ fn together(now: i64, left: Taken, jobs: &[&Job]) -> (Taken, Plans) {
         let mut shown_at = from.max(draw_at + length(job.usual) + length(job.needs));
         if let Some(steps) = steps {
             let step = length(steps.length);
-            let after = (shown_at - from + step - 1) / step;
+            let mut after = (shown_at - from + step - 1) / step;
             // The first one it can take is two after the last frame.
-            shown_at = from + (after + i64::from(!steps.takes(after + 2))) * step;
+            while !steps.takes(after + 2) {
+                after += 1;
+            }
+            shown_at = from + after * step;
             if !job.at_once {
                 draw_at = taken.before(work, latest(shown_at), draw_at).unwrap_or(draw_at);
             }
@@ -500,6 +509,17 @@ mod tests {
         // Its last flip was at 8, and it does not take the sixth step after it.
         assert_eq!(planned(21.5, &Busy::default(), &[steps(16.)]), [(24., 28.)]);
         assert_eq!(planned(24.5, &Busy::default(), &[steps(16.)]), [(32., 36.)]);
+    }
+
+    #[test]
+    fn a_variable_display_can_be_held_to_whole_refreshes() {
+        let whole = |steps| Some(Steps::whole(steps, ms(8.)));
+        let shown =
+            |now, steps| planned(now, &Busy::default(), &[job(1, GPU, Pace::Variable { from: at(16.), steps })])[0].1;
+        assert_eq!([8., 17., 20.5, 24.5].map(|now| shown(now, whole(None))), [16., 24., 32., 32.]);
+        // The one it refuses is the fourth after its last flip, at 24.
+        let refuses = Some(Steps { length: ms(4.), refused: 1 << 4 });
+        assert_eq!([8., 17.].map(|now| shown(now, whole(refuses))), [16., 32.]);
     }
 
     #[test]

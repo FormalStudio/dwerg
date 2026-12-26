@@ -23,13 +23,15 @@ pub struct Vrr {
     when: Vary,
     /// A game was scanned out and has not left the screen since. A menu over it is no reason to switch, which can be seen.
     game: bool,
+    /// A fullscreen game is on the screen now, however it gets there.
+    playing: bool,
     /// It is not tried again in this mode.
     refused: bool,
 }
 
 impl Vrr {
     pub fn new(when: Vary) -> Self {
-        Self { when, game: false, refused: false }
+        Self { when, game: false, playing: false, refused: false }
     }
 
     /// The settings say something else.
@@ -45,6 +47,12 @@ impl Vrr {
     /// Notes whether a fullscreen game is on the display, and whether the last frame was its own buffer.
     pub fn saw(&mut self, game: bool, scanned_out: bool) {
         self.game = game && (self.game || scanned_out);
+        self.playing = game;
+    }
+
+    /// Whether the last frame was a game's.
+    pub fn playing(&self) -> bool {
+        self.playing
     }
 
     /// Has the next frame carry the right state.

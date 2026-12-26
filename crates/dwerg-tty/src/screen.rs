@@ -100,6 +100,9 @@ const NEW: Duration = Duration::from_millis(500);
 /// How long after a frame the next one counts as the first after a rest, in refreshes.
 const REST: u32 = 4;
 
+/// How long after a frame the next one is still of the same video or motion, in refreshes. A film's are five apart at 120 Hz.
+const PLAYS: u32 = 6;
+
 /// A display with a mode.
 pub struct Screen {
     pub info: OutputInfo,
@@ -264,7 +267,12 @@ impl Screen {
             }
             if self.varies() {
                 let last = if pending.is_some() { free } else { self.flipped_at };
-                return Some(Pace::Variable { from: last + period, steps: self.steps.steps(period) });
+                let steps = self.steps.steps(period);
+                // A browser counts its own refreshes from the moments its frames were seen at. With one between two of them its
+                // clock is moved, and the pictures of a video come at uneven times.
+                let whole = !self.vrr.playing() && self.steps.skips() && now <= self.flipped_at + period * PLAYS;
+                let steps = if whole { Some(latch::Steps::whole(steps, period)) } else { steps };
+                return Some(Pace::Variable { from: last + period, steps });
             }
             Some(Pace::Fixed { next: self.clock.next(now.max(free))?, period })
         };
