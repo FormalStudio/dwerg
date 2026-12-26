@@ -301,7 +301,7 @@ table! {
         /// Whether its windows are games. Without it that is told from what is known of them.
         pub game: Option<bool> = None => Apps / Advanced: "Is a Game" { words: "gaming fullscreen" },
         /// Whether its windows get round corners where they draw square ones. Without it, as all windows.
-        pub round_corners: Option<bool> = None => Apps / Advanced: "Round Corners" { waits: Some(Waits::For("2N")), words: "shadow frame" },
+        pub round_corners: Option<bool> = None => Apps / Advanced: "Round Corners" { words: "shadow frame" },
         /// Whether the pointer stays on its screen while it is fullscreen and in use. Without it that is so for a game.
         pub hold_pointer: Option<bool> = None => Apps / Advanced: "Keep the Pointer on Its Screen" {
             words: "game mouse confine fullscreen",

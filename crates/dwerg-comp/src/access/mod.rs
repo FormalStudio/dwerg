@@ -85,6 +85,8 @@ pub enum Restricted {
     LayerShell,
     /// `xx-hotkey-v1`: every app.
     Hotkeys,
+    /// `wlr-output-management-v1`: every app outside a sandbox, since those can write the same into the user's file.
+    Displays,
 }
 
 /// What the user has allowed in the settings.
@@ -123,7 +125,10 @@ pub fn allows(kind: &Kind, global: Restricted, grants: &Grants) -> bool {
         (_, Restricted::Role) => false,
         (Kind::Shell, _) => true,
         (Kind::Lock, _) => false,
-        (Kind::App(_), Restricted::LayerShell | Restricted::SecurityContext | Restricted::Hotkeys) => true,
+        (
+            Kind::App(_),
+            Restricted::LayerShell | Restricted::SecurityContext | Restricted::Hotkeys | Restricted::Displays,
+        ) => true,
         (Kind::App(program), _) => {
             program.is_portal() || program.executable.as_ref().is_some_and(|path| grants.programs.contains(path))
         }

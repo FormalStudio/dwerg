@@ -21,10 +21,12 @@ pub(crate) struct Round {
     pub(crate) sides: [f64; 4],
     /// From the upper left corner, clockwise.
     pub(crate) radius: [f64; 4],
+    /// Everything outside the sides counts as in it, for a clip.
+    open: bool,
 }
 
 /// Covers nothing.
-const NOTHING: Round = Round { sides: [1., 1., -1., -1.], radius: [0.; 4] };
+const NOTHING: Round = Round { sides: [1., 1., -1., -1.], radius: [0.; 4], open: false };
 
 /// Where an element is and what it is cut to.
 #[derive(Clone, Debug, PartialEq)]
@@ -42,9 +44,13 @@ impl Round {
     pub(crate) fn new(rect: Rect, radius: Corners<f64>) -> Self {
         let Corners { top_left, top_right, bottom_right, bottom_left } = radius;
         Self {
-            sides: [rect.x, rect.y, rect.x + rect.width, rect.y + rect.height],
             radius: [top_left, top_right, bottom_right, bottom_left],
+            ..Self::plain([rect.x, rect.y, rect.x + rect.width, rect.y + rect.height])
         }
+    }
+
+    pub(crate) fn plain(sides: [f64; 4]) -> Self {
+        Self { sides, radius: [0.; 4], open: false }
     }
 
     fn is_plain(&self) -> bool {
@@ -55,7 +61,7 @@ impl Round {
     pub(crate) fn grown(self, by: f64) -> Self {
         let [left, top, right, bottom] = self.sides;
         let radius = self.radius.map(|r| if r > 0. { (r + by).max(0.) } else { 0. });
-        Self { sides: [left - by, top - by, right + by, bottom + by], radius }
+        Self { sides: [left - by, top - by, right + by, bottom + by], radius, ..self }
     }
 
     pub(crate) fn moved(self, x: f64, y: f64) -> Self {
@@ -92,26 +98,33 @@ impl Round {
         if right <= x || bottom <= y {
             return Vec::new();
         }
+        Rectangle::new(Point::from((x, y)), Size::from((right - x, bottom - y))).subtract_rects(self.squares())
+    }
+
+    /// The pixels that its round corners are in.
+    fn squares(&self) -> impl Iterator<Item = Rectangle<i32, Physical>> {
+        let [left, top, right, bottom] = self.sides;
+        let (x, y) = ((left - ON_PIXEL).ceil() as i32, (top - ON_PIXEL).ceil() as i32);
+        let (right, bottom) = ((right + ON_PIXEL).floor() as i32, (bottom + ON_PIXEL).floor() as i32);
         let square = |i: usize| self.radius[i].ceil() as i32;
         let corners = [
             (x, y, square(0)),
             (right - square(1), y, square(1)),
             (right - square(2), bottom - square(2), square(2)),
             (x, bottom - square(3), square(3)),
-        ]
-        .into_iter()
-        .filter(|(.., r)| *r > 0)
-        .map(|(x, y, r)| Rectangle::new((x, y).into(), (r, r).into()));
-        Rectangle::new(Point::from((x, y)), Size::from((right - x, bottom - y))).subtract_rects(corners)
+        ];
+        let corners = corners.into_iter().filter(|(.., r)| *r > 0);
+        corners.map(|(x, y, r)| Rectangle::new((x, y).into(), (r, r).into()))
     }
 
     /// Whether a rectangle that is in the sides is in the corners as well.
     fn holds(&self, sides: [f64; 4]) -> bool {
         let [left, top, right, bottom] = self.sides;
-        let within = sides[0] >= left - ON_PIXEL
-            && sides[1] >= top - ON_PIXEL
-            && sides[2] <= right + ON_PIXEL
-            && sides[3] <= bottom + ON_PIXEL;
+        let within = self.open
+            || sides[0] >= left - ON_PIXEL
+                && sides[1] >= top - ON_PIXEL
+                && sides[2] <= right + ON_PIXEL
+                && sides[3] <= bottom + ON_PIXEL;
         let [tl, tr, br, bl] = self.radius;
         let corner = |r: f64, x: f64, y: f64| {
             // From the middle of the corner's circle, towards the corner.
@@ -143,10 +156,12 @@ impl Shape {
         }
         let mut clips: Vec<Round> = Vec::new();
         let mut plain = [f64::MIN, f64::MIN, f64::MAX, f64::MAX];
-        for Clip { rect, radius } in &quad.clips {
-            let clip = Round::new(*rect, *radius);
-            // It is what is left of the quad that has to be in a clip, so the plain ones count first.
-            plain = Round { sides: plain, radius: [0.; 4] }.cut(clip.sides).sides;
+        for Clip { rect, radius, open } in &quad.clips {
+            let clip = Round { open: *open, ..Round::new(*rect, *radius) };
+            if !open {
+                // It is what is left of the quad that has to be in a clip, so the plain ones count first.
+                plain = Round::plain(plain).cut(clip.sides).sides;
+            }
             if !clip.is_plain() {
                 clips.push(clip);
             }
@@ -165,7 +180,7 @@ impl Shape {
             !same
         });
         // A plain edge between pixels is a shape as well. On whole pixels the geometry is enough.
-        let cut = Round { sides: plain, radius: [0.; 4] };
+        let cut = Round::plain(plain);
         if !cut.holds(own.sides) && !cut.is_on_pixels() {
             clips.insert(0, cut);
         }
@@ -221,6 +236,14 @@ impl Shape {
         let geometry = Rectangle::from_size(self.geometry.size);
         let mut inside: Vec<_> = self.own.inside().into_iter().filter_map(|r| r.intersection(geometry)).collect();
         for clip in &self.clips {
+            if clip.open {
+                // A corner between pixels is in one more.
+                let around = |r: Rectangle<i32, Physical>| {
+                    Rectangle::new(r.loc - Point::from((1, 1)), r.size + Size::from((2, 2)))
+                };
+                inside = Rectangle::subtract_rects_many(inside, clip.squares().map(around));
+                continue;
+            }
             let clip = clip.inside();
             inside = inside.iter().flat_map(|r| clip.iter().filter_map(|c| c.intersection(*r))).collect();
         }
@@ -249,7 +272,7 @@ impl Shape {
     /// These whole pixels, and nothing cut from them.
     pub(crate) fn pixels(geometry: Rectangle<i32, Physical>) -> Self {
         let (w, h) = (f64::from(geometry.size.w), f64::from(geometry.size.h));
-        let own = Round { sides: [0., 0., w, h], radius: [0.; 4] };
+        let own = Round::plain([0., 0., w, h]);
         Self { geometry, own, inner: NOTHING, clips: Vec::new(), fade: (0., 0.) }
     }
 
@@ -261,6 +284,8 @@ impl Shape {
             Uniform::new("shift", (x, y)),
             Uniform::new("clips", self.clips.len() as f32),
         ];
+        let open = |i: usize| if self.clips.get(i).is_some_and(|clip| clip.open) { 1_f32 } else { 0. };
+        uniforms.push(Uniform::new("open", (open(0), open(1), open(2))));
         // 0 for a side that does not fade.
         let per_pixel = |length: f64| if length > 0. { (1. / length) as f32 } else { 0. };
         uniforms.push(Uniform::new("fade", (per_pixel(self.fade.0), per_pixel(self.fade.1))));
@@ -282,7 +307,12 @@ const CLIP_NAMES: [(&str, &str); CLIPS] =
 
 /// The names `shaders/shape.glsl` declares, with those of one shader.
 pub(crate) fn names(more: &[(&'static str, UniformType)]) -> Vec<UniformName<'static>> {
-    let own = [("turn", UniformType::_4f), ("shift", UniformType::_2f), ("clips", UniformType::_1f)];
+    let own = [
+        ("turn", UniformType::_4f),
+        ("shift", UniformType::_2f),
+        ("clips", UniformType::_1f),
+        ("open", UniformType::_3f),
+    ];
     let rounds = ["box", "radius", "inner", "inner_radius"].map(|name| (name, UniformType::_4f));
     let clips = CLIP_NAMES.iter().flat_map(|(name, radius)| [(*name, UniformType::_4f), (*radius, UniformType::_4f)]);
     let all = own.into_iter().chain([("fade", UniformType::_2f)]).chain(rounds).chain(clips);

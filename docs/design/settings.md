@@ -262,7 +262,7 @@ screen sharing are shown while they are in use, whatever the lists say. Around a
 | `apps."<id>".overlay-plane` | `"auto"`, `"off"` | `"auto"` | a, and in the game panel | O | never |
 | `apps."<id>".x11-scale` | `"auto"`: the same size on every screen, and one to one when fullscreen, `"same-size"`: also when fullscreen, `"own-pixels"`: always one to one, for an app that does not follow the size of text | `"auto"` | a, for X11 apps | O | |
 | `apps."<id>".x11-global-keys` | switch: hears key combinations while another app has the focus | false | s, for X11 apps, and offered once when an app known to use them runs | O | never |
-| `[[windows.rule]]` | app and title, with `*` for any text; workspace, output, width, height, state, floating or a tile, on top, on every workspace; no shadow (2N), private (3N) | none | s, "always open here" in the window menu | X O | |
+| `[[windows.rule]]` | app and title, with `*` for any text; workspace, output, width, height, state, floating or a tile, on top, on every workspace; private (3N) | none | s, "always open here" in the window menu | X O | |
 
 * `windows.buttons` applies to title bars Dwerg draws and, through the settings portal and XSETTINGS, to GTK's. An app that draws its own bar and asks nobody keeps its
   buttons; Settings says so once.

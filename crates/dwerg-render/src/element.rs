@@ -194,7 +194,7 @@ fn around(quad: &Quad, shadow: Shadow) -> Option<(Shape, What)> {
     }
     let [left, top, right, bottom] = caster.sides;
     let reach = shadow.reach();
-    let outer = Round { sides: [left - reach, top - reach, right + reach, bottom + reach], radius: [0.; 4] };
+    let outer = Round::plain([left - reach, top - reach, right + reach, bottom + reach]);
     let shape = Shape::around(quad, &outer)?;
     let (x, y) = (f64::from(shape.geometry.loc.x), f64::from(shape.geometry.loc.y));
     Some((shape, What::Shadow { caster: caster.moved(-x, -y), sigma, color }))
