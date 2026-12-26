@@ -24,6 +24,8 @@ nd-theme.workspace = true
 pam-sys2.workspace = true
 resvg = { workspace = true, features = ["raster-images"] }
 rustix.workspace = true
+serde.workspace = true
+serde_json.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
 uuid.workspace = true

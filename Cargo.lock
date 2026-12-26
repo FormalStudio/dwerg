@@ -1711,6 +1711,8 @@ dependencies = [
  "pam-sys2",
  "resvg",
  "rustix 1.1.7",
+ "serde",
+ "serde_json",
  "tempfile",
  "tracing",
  "tracing-subscriber",
