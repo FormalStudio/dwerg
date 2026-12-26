@@ -199,8 +199,10 @@ fn read(bytes: &[u8], side: u32) -> Option<RgbaImage> {
     };
     let image_href_resolver =
         ImageHrefResolver { resolve_data: Box::new(inside), resolve_string: Box::new(|_, _| None) };
-    // Not from the bytes, which can be a compressed text without an end.
-    let tree = Tree::from_str(str::from_utf8(bytes).ok()?, &Options { image_href_resolver, ..Options::default() });
+    // Not from the bytes, which can be a compressed text without an end. A word of its own can stand for a long text, and be
+    // written many times.
+    let text = str::from_utf8(bytes).ok().filter(|text| !text.contains("<!ENTITY"))?;
+    let tree = Tree::from_str(text, &Options { image_href_resolver, ..Options::default() });
     let tree = tree.ok()?;
     let (width, height) = (tree.size().width(), tree.size().height());
     let share = side as f32 / width.max(height);
@@ -362,12 +364,16 @@ mod tests {
     }
 
     #[test]
-    fn words_that_stand_for_many_others_are_no_drawing() {
-        let word = |n: u8| format!("<!ENTITY w{} \"{}\">", n + 1, format!("&w{n};").repeat(10));
-        let words: String = (0..12).map(word).collect();
-        let drawing =
-            format!("<!DOCTYPE svg [<!ENTITY w0 \"w\">{words}]><svg xmlns=\"http://www.w3.org/2000/svg\">&w12;</svg>");
-        assert!(read(drawing.as_bytes(), 16).is_none());
+    fn a_drawing_has_no_words_of_its_own() {
+        let drawing = |words: &str, inside: &str| {
+            let begin =
+                format!("<!DOCTYPE svg [{words}]><svg xmlns=\"http://www.w3.org/2000/svg\" width=\"4\" height=\"4\">");
+            read(format!("{begin}{inside}</svg>").as_bytes(), 4)
+        };
+        assert!(drawing("", "<path d=\"M0 0h4v4z\"/>").is_some());
+        let long = format!("<!ENTITY a \"{}\">", "a".repeat(1 << 20));
+        assert!(drawing(&long, &"<desc>&a;</desc>".repeat(1 << 12)).is_none(), "4 GB of them");
+        assert!(drawing("<!ENTITY a \"a\">", "<desc>&a;</desc>").is_none());
     }
 
     #[test]
