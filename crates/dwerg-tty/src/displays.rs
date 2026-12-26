@@ -9,7 +9,9 @@
 //!   session.
 //! * What the driver says while another session has the card is no refusal.
 //! * What is gone is worked out before what is new, so a monitor that moves to another connector keeps its number, also on
-//!   another card.
+//!   another card. The exception is one that goes to another card and back while the kernel says nothing of either: the one card
+//!   is looked at while it is there and the other when it is back. Then there are two alike, and the second has a number of its
+//!   own, which the monitor may get in its next place.
 //! * What happens to one card is nothing to the displays of the others. All of them have the same settings and numbers.
 //! * Each mode of a monitor is tried once, until something is different.
 //! * What the settings say of a display changes its mode when they change, and never because another one comes or goes.

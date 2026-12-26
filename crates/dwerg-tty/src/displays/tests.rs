@@ -830,6 +830,8 @@ impl World {
 
 #[test]
 fn any_row_of_events_leaves_each_display_right_and_those_that_stay_untouched() {
+    // Here a card can be looked at long before anybody hears of what was unplugged. In 1 of 12,000 more rows, that of seed 5826, a
+    // monitor gets another number by that, the exception in the rules.
     for seed in 1..=4000 {
         let mut world = World::new(seed);
         for _ in 0..150 {
