@@ -656,14 +656,21 @@ fn a_long_title_under_the_notch_goes_round_though_the_track_is_paused() {
 
     std::fs::write(stage.folder().join("settings.toml"), DARK).unwrap();
     stage.desk.until("it goes round", |_| hint(&stage) != out);
-    stage.desk.control(&Command::Pointer { x: 300., y: 700. });
-    stage.desk.until("it is gone", |_| hint(&stage) == without);
-    // Nothing is to be seen of it a little before it is in, and one that turns round on its way takes longer.
-    stage.desk.advance(Duration::from_millis(150));
-    stage.desk.control(&Command::Pointer { x: 757., y: 18. });
-    stage.desk.until("it comes again", |_| hint(&stage) != without);
-    stage.desk.advance(Duration::from_millis(200));
-    assert!(hint(&stage) == out, "it is not back at its start");
+    // The title waits at its start for 2 s of real time, which a busy machine may take to get there.
+    let comes_again = || {
+        stage.desk.control(&Command::Pointer { x: 300., y: 700. });
+        stage.desk.until("it is gone", |_| hint(&stage) == without);
+        // Nothing is to be seen of it a little before it is in, and one that turns round on its way takes longer.
+        stage.desk.advance(Duration::from_millis(150));
+        let begin = std::time::Instant::now();
+        stage.desk.control(&Command::Pointer { x: 757., y: 18. });
+        stage.desk.until("it comes again", |_| hint(&stage) != without);
+        stage.desk.advance(Duration::from_millis(200));
+        (hint(&stage), begin.elapsed())
+    };
+    let again = (0..5).map(|_| comes_again()).find(|(_, took)| *took < Duration::from_secs(2));
+    let (again, _) = again.expect("the machine is too busy to see it at its start");
+    assert!(again == out, "it is not back at its start");
 }
 
 /// What is to be seen of the title.
