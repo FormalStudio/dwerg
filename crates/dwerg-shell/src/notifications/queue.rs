@@ -21,6 +21,8 @@ pub struct Around {
     pub covered: bool,
     /// They look at the list.
     pub listed: bool,
+    /// The session is locked, and what is shown is behind that.
+    pub locked: bool,
 }
 
 /// What becomes of a notice.
@@ -34,7 +36,7 @@ pub enum Verdict {
     Banner,
     /// It has a banner when nothing covers the display any more.
     Waits,
-    /// It is told of when the user has stopped playing.
+    /// It is told of when the user has stopped playing or is back.
     Held,
 }
 
@@ -47,9 +49,10 @@ impl Around {
             AppNotices::Off => Verdict::Nowhere,
             AppNotices::List => Verdict::List,
             _ if self.listed => Verdict::List,
+            _ if (always || critical) && self.locked => Verdict::Waits,
             _ if always || critical => Verdict::Banner,
             _ if self.quiet || notice.urgency == Urgency::Low => Verdict::List,
-            _ if self.plays && !notice.is_call => Verdict::Held,
+            _ if self.locked || self.plays && !notice.is_call => Verdict::Held,
             _ if self.covered && !self.plays => Verdict::Waits,
             _ => Verdict::Banner,
         }
@@ -136,7 +139,7 @@ mod tests {
 
     use super::{super::store::tests::kept, *};
 
-    const ALONE: Around = Around { quiet: false, plays: false, covered: false, listed: false };
+    const ALONE: Around = Around { quiet: false, plays: false, covered: false, listed: false, locked: false };
 
     fn call() -> Kept {
         let kept = kept(1, "Phone", Urgency::Normal);
@@ -162,6 +165,14 @@ mod tests {
         assert_eq!(of(Urgency::Normal, AppNotices::Always), [Banner, Banner, Banner, Banner, List]);
         assert_eq!(of(Urgency::Critical, AppNotices::List), [List; 5]);
         assert_eq!(of(Urgency::Critical, AppNotices::Off), [Nowhere; 5]);
+        let locked = Around { locked: true, ..plays };
+        let quiet_too = Around { quiet: true, ..locked };
+        let of_locked =
+            |urgency, rule| [locked, quiet_too].map(|around| around.verdict(&kept(1, "Mail", urgency), rule));
+        assert_eq!(of_locked(Urgency::Normal, AppNotices::Banner), [Held, List]);
+        assert_eq!(of_locked(Urgency::Critical, AppNotices::Banner), [Waits, Waits]);
+        assert_eq!(of_locked(Urgency::Normal, AppNotices::Always), [Waits, Waits]);
+        assert_eq!(locked.verdict(&call(), AppNotices::Banner), Held, "nobody can take it");
         let of_a_call = [plays, covered, quiet].map(|around| around.verdict(&call(), AppNotices::Banner));
         assert_eq!(of_a_call, [Banner, Waits, List]);
     }

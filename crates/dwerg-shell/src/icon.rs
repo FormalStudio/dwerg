@@ -22,11 +22,23 @@ pub struct AppIcon {
 }
 
 impl AppIcon {
-    /// By its name in the icon theme or its path.
+    /// By its name in the icon theme or its path, which an installed app has said.
     pub fn new(name: &SharedString, side: Pixels, window: &Window, cx: &App) -> Self {
         let device = (side.as_f32() * window.scale_factor()).round() as u32;
-        let wanted = Wanted { name: name.clone(), theme: nd_icons::theme_name().into(), side: device, ink: None };
+        let wanted = Wanted {
+            name: name.clone(),
+            theme: nd_icons::theme_name().into(),
+            side: device,
+            ink: None,
+            by_anyone: false,
+        };
         Self { wanted, side, ink: Look::of(cx).overview.shell.text }.ink(Look::of(cx).overview.shell.text)
+    }
+
+    /// The name came with a message, for which an app does not have to be installed.
+    pub fn by_anyone(mut self) -> Self {
+        self.wanted.by_anyone = true;
+        self
     }
 
     /// In this colour, when it is one that takes the colour of the text.
@@ -60,6 +72,8 @@ struct Wanted {
     side: u32,
     /// Blue, green and red of one that has no colours of its own.
     ink: Option<[u8; 3]>,
+    /// Whether anybody can have said the name.
+    by_anyone: bool,
 }
 
 enum File {}
@@ -72,14 +86,18 @@ impl Asset for File {
         let renderer = cx.svg_renderer();
         async move {
             let missing = || ImageCacheError::Asset(format!("no icon {:?}", wanted.name).into());
-            let file = nd_icons::app_icon(&wanted.name, wanted.side, 1).ok_or_else(missing)?;
-            let bytes = std::fs::read(&file).map_err(|error| ImageCacheError::Io(Arc::new(error)))?;
+            let read = |name: &str| {
+                let file = nd_icons::app_icon(name, wanted.side, 1).ok_or_else(missing)?;
+                let bytes = std::fs::read(&file).map_err(|error| ImageCacheError::Io(Arc::new(error)))?;
+                Ok::<_, ImageCacheError>((file, bytes))
+            };
+            let (mut file, mut bytes) = read(&wanted.name)?;
+            if wanted.by_anyone && Path::new(&*wanted.name).is_absolute() && is_svg(&file) && !is_plain(&bytes) {
+                // The one of an app whose icon is missing.
+                (file, bytes) = read("")?;
+            }
             if !is_svg(&file) {
                 return raster(&bytes, wanted.side).ok_or_else(missing);
-            }
-            // Any app can name a file.
-            if Path::new(&*wanted.name).is_absolute() && !is_plain(&bytes) {
-                return Err(missing());
             }
             // GPUI draws an SVG at the size it says it has, which is not this one.
             let side = DevicePixels(wanted.side as i32);

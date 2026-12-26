@@ -9,7 +9,7 @@ use zbus::{
     Connection, MatchRule, MessageStream, connection::Builder, fdo::DBusProxy, message::Type, names::UniqueName,
 };
 
-use super::{Act, Button, End, Event, Id, Notice, Picture, Urgency, text};
+use super::{Act, BUTTONS, Button, End, Event, Id, NAMED, Notice, Picture, Urgency, text};
 
 /// The key of what a press on the notice itself does.
 const DEFAULT: &str = "default";
@@ -40,9 +40,10 @@ impl Server {
             let hears = async { told.recv().await.map(Next::Told).unwrap_or(Next::End) };
             match or(hears, left(&mut senders)).await {
                 Next::Told(Told::Notified(notification) | Told::Replaced(notification)) => {
-                    let mut notice = notice(&notification);
-                    if !notification.actions.is_empty() && !self.watch(&notification.sender, &mut senders, &bus).await?
-                    {
+                    let is_heard =
+                        notification.actions.is_empty() || self.watch(&notification.sender, &mut senders, &bus).await?;
+                    let mut notice = notice(*notification);
+                    if !is_heard {
                         (notice.buttons, notice.opens) = (Vec::new(), None);
                     }
                     hear(Event::Shown(Box::new(notice)));
@@ -62,7 +63,7 @@ impl Server {
 
     /// The notices with something to press that this sender has.
     fn answers_to(&self, sender: &str) -> Vec<u32> {
-        let all = self.0.notifications();
+        let all = self.0.live();
         all.iter().filter(|one| one.sender == sender && !one.actions.is_empty()).map(|one| one.id).collect()
     }
 
@@ -124,8 +125,8 @@ async fn left(senders: &mut [Sender]) -> Next {
     .await
 }
 
-fn notice(from: &Notification) -> Notice {
-    let some = |text: &str| (!text.is_empty()).then(|| Arc::from(text));
+fn notice(from: Notification) -> Notice {
+    let some = |text: &str| (!text.is_empty() && text.len() <= NAMED).then(|| Arc::from(text));
     let key = |key: &str| Act::Key(key.into());
     let has_default = from.actions.iter().any(|action| action.key == DEFAULT);
     let buttons = from.actions.iter().filter(|action| action.key != DEFAULT);
@@ -136,13 +137,14 @@ fn notice(from: &Notification) -> Notice {
         app_icon: picture(&from.app_icon),
         title: text::line(&from.summary, text::TITLE).into(),
         body: text::marked(&from.body, text::BODY).into(),
-        picture: from.image.as_ref().and_then(|image| match image {
-            Image::Path(path) => picture(path),
+        picture: from.image.and_then(|image| match image {
+            Image::Path(path) => picture(&path),
             Image::Data(data) => {
-                Some(Picture::Pixels { width: data.width, height: data.height, rgba: data.rgba.as_slice().into() })
+                Some(Picture::Pixels { width: data.width, height: data.height, rgba: data.rgba.into() })
             }
         }),
         buttons: buttons
+            .take(BUTTONS)
             .map(|action| Button { label: text::line(&action.label, text::TITLE).into(), act: key(&action.key) })
             .collect(),
         opens: has_default.then(|| key(DEFAULT)),
@@ -161,7 +163,7 @@ fn notice(from: &Notification) -> Notice {
 
 /// The name of an icon in the theme, which is no path.
 pub fn icon(name: &str) -> Option<Picture> {
-    (!name.is_empty() && !name.contains('/')).then(|| Picture::Icon(name.into()))
+    (!name.is_empty() && name.len() <= NAMED && !name.contains('/')).then(|| Picture::Icon(name.into()))
 }
 
 /// A path, or an address of a file, or the name of an icon.
@@ -169,7 +171,7 @@ pub fn picture(named: &str) -> Option<Picture> {
     let path = named.strip_prefix("file://").unwrap_or(named);
     match Path::new(path) {
         _ if path.is_empty() => None,
-        file if file.is_absolute() => Some(Picture::File(file.into())),
+        file if file.is_absolute() => (path.len() <= NAMED).then(|| Picture::File(file.into())),
         _ => icon(path),
     }
 }

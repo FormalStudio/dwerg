@@ -50,7 +50,6 @@ const BETWEEN_BUTTONS: f32 = 8.;
 const BUTTON_RADIUS: f32 = 9.;
 /// How much there is of one that is expanded.
 const LINES: usize = 6;
-const BUTTONS: usize = 3;
 /// How long a button takes to its new colour.
 const FADE: f64 = 0.15;
 
@@ -212,7 +211,9 @@ impl Card<'_> {
         let line = style.em(LINE);
 
         let (left, top, side) = APP;
-        let icon = AppIcon::new(&self.sender.icon, style.em(side), window, cx).ink(paint.text).draw().grayscale(true);
+        let icon = AppIcon::new(&self.sender.icon, style.em(side), window, cx).ink(paint.text);
+        let icon = if self.sender.is_installed { icon } else { icon.by_anyone() };
+        let icon = icon.draw().grayscale(true);
         let icon = at(style.em(left), top, style.em(side), style.em(side)).child(icon.opacity(0.7));
         let rounds = 1. + f32::from(u8::from(self.expands));
         let free = wide - style.em(APP_NAME.0) - style.em(ROUND.0 + ROUND_STEP * rounds);
@@ -360,7 +361,7 @@ impl Card<'_> {
             (Some(picture), _) => {
                 img(picture.clone()).size(side).object_fit(ObjectFit::Cover).rounded(side / 8.).into_any_element()
             }
-            (None, Some(name)) => AppIcon::new(&name, side, window, cx).ink(ink).draw().into_any_element(),
+            (None, Some(name)) => AppIcon::new(&name, side, window, cx).ink(ink).by_anyone().draw().into_any_element(),
             (None, None) => div().into_any_element(),
         }
     }
@@ -405,7 +406,7 @@ impl Card<'_> {
             .bottom(around)
             .h(style.em(BUTTON))
             .gap(style.em(BETWEEN_BUTTONS))
-            .children(self.kept.notice.buttons.iter().take(BUTTONS).enumerate().map(button))
+            .children(self.kept.notice.buttons.iter().enumerate().map(button))
     }
 }
 

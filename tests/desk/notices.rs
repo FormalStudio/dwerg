@@ -11,7 +11,7 @@ use std::{
 
 use async_io::block_on;
 use dwerg_comp::control;
-use dwerg_test::{Image, Report, Role, budget, golden};
+use dwerg_test::{Image, Report, Role, budget, golden, probe};
 use futures_lite::StreamExt;
 use zbus::{Connection, MatchRule, MessageStream, connection::Builder, message::Type, zvariant::Value};
 
@@ -21,8 +21,10 @@ const DARK: &str = "appearance.style = \"dark\"";
 const LIGHT: &str = "appearance.style = \"light\"";
 const LONG: Duration = Duration::from_secs(30);
 const NAME: &str = "org.freedesktop.Notifications";
+const PATH: &str = "/org/freedesktop/Notifications";
 const DELETE: u32 = 111;
 const PAGE_DOWN: u32 = 109;
+const SHIFT: u32 = 42;
 /// The time of the scenes, which is over. So everything has just come.
 const NOW: &str = "STAGE_NOW=2026-12-24T10:10:00Z";
 const APPS: [(&str, &str); 2] = [("Mail", "org.gnome.Geary"), ("Files", "org.gnome.Nautilus")];
@@ -84,7 +86,7 @@ pub fn send(from: &Connection, app: &str, title: &str, body: &str, actions: &[&s
     let id = format!("org.example.{app}");
     hints.entry("desktop-entry").or_insert_with(|| id.into());
     let said = (app, 0_u32, "", title, body, actions, hints, -1_i32);
-    let answer = from.call_method(Some(NAME), "/org/freedesktop/Notifications", Some(NAME), "Notify", &said);
+    let answer = from.call_method(Some(NAME), PATH, Some(NAME), "Notify", &said);
     block_on(answer).unwrap().body().deserialize().unwrap()
 }
 
@@ -572,6 +574,121 @@ fn a_game_is_not_disturbed() {
     desk.stage.desk.until("one banner for all of them", |report| banner(report).open);
     desk.stage.settle();
     golden!("2F", "banner-played", desk.banner_part(1));
+}
+
+/// Nobody sees a banner behind the lock, so it has its time after that, and what comes meanwhile is told as one then.
+#[test]
+fn what_comes_behind_the_lock_is_told_after_it() {
+    let stays = ms(3000);
+    let desk = Desk::open(Scene { environment: &[NOW, "STAGE_BANNER=3000"], ..scene() });
+    let lock = |on| {
+        desk.stage.desk.control(&control::Command::Lock(on));
+        // Nobody unlocks a session without the keyboard, and a banner waits for somebody.
+        desk.stage.press(SHIFT);
+    };
+    let is_open = || banner(&desk.stage.desk.report()).open;
+    let comes = || {
+        desk.stage.desk.until("a banner opens", |report| banner(report).open);
+        desk.stage.desk.until("it closes", |report| !banner(report).open);
+        desk.stage.settle();
+    };
+    desk.send("Mail", "One", "It is there before", &[], Hints::new());
+    desk.stage.desk.until("the banner opens", |report| banner(report).open);
+    lock(true);
+    std::thread::sleep(stays + ms(500));
+    let begin = Instant::now();
+    lock(false);
+    comes();
+    assert!(begin.elapsed() >= stays);
+
+    lock(true);
+    let passing = desk.send("Mail", "Two", "It is for now only", &[], Hints::from([("transient", true.into())]));
+    assert_eq!(desk.hears(), ("NotificationClosed".into(), passing, "1".into()));
+    desk.send("Mail", "Three", "It is the only one", &[], Hints::new());
+    std::thread::sleep(stays + ms(500));
+    assert!(!is_open());
+    lock(false);
+    comes();
+
+    lock(true);
+    desk.fill();
+    lock(false);
+    desk.stage.desk.until("one banner for all of them", |report| banner(report).open);
+    let high = banner(&desk.stage.desk.report()).picture.unwrap().1;
+    assert!(high < 120, "it has no buttons, as the last one of them has: {high}");
+    comes();
+    std::thread::sleep(ms(500));
+    assert!(!is_open(), "none of them comes by itself as well");
+}
+
+/// One that is not kept is over with its banner, whatever ends that, and its app hears so.
+#[test]
+fn one_that_is_not_kept_ends_with_its_banner() {
+    let passing = || Hints::from([("transient", true.into()), ("x-canonical-private-synchronous", "one".into())]);
+    let desk = Desk::open(scene());
+    let number = desk.show("Ana Prieto", "See you there!", &[], passing());
+    desk.open_list();
+    assert_eq!(desk.hears(), ("NotificationClosed".into(), number, "1".into()), "the list has it nowhere");
+    let empty = desk.list_part(1);
+    // One that is in the list goes out of it when it is not to be kept any more.
+    let number = desk.send("Mail", "One", "", &[], Hints::from([("x-canonical-private-synchronous", "one".into())]));
+    desk.stage.settle();
+    assert!(desk.list_part(1).pixels != empty.pixels);
+    assert_eq!(desk.send("Mail", "Two", "", &[], passing()), number);
+    assert_eq!(desk.hears(), ("NotificationClosed".into(), number, "1".into()));
+    desk.stage.settle();
+    assert!(desk.list_part(1).pixels == empty.pixels);
+}
+
+/// An installed app is as trusted as the icon theme, and many an icon has a picture in it. Whoever sends a notification is
+/// not.
+#[test]
+fn an_icon_with_a_picture_in_it_is_drawn_for_an_installed_app_only() {
+    let folder = tempfile::tempdir().unwrap();
+    let file = folder.path().join("boat.svg");
+    let red = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGN4IK0CAAL+ASBvuFoDAAAAAElFTkSuQmCC";
+    let picture = format!("<image width=\"16\" height=\"16\" xlink:href=\"data:image/png;base64,{red}\"/>");
+    let names = "xmlns=\"http://www.w3.org/2000/svg\" xmlns:xlink=\"http://www.w3.org/1999/xlink\"";
+    std::fs::write(&file, format!("<svg {names} width=\"16\" height=\"16\">{picture}</svg>")).unwrap();
+    let there = file.to_str().unwrap();
+    let missing = folder.path().join("none.svg");
+    let missing = missing.to_str().unwrap();
+    let [drawn, fallback] = [there, missing].map(|icon| {
+        let desk = Desk::open(Scene { apps: &[("Mail", icon)], ..scene() });
+        desk.show("One", "", &[], Hints::new());
+        let [x, y, ..] = rect(&desk.stage, banner);
+        desk.stage.desk.capture(1).part((x as u32 + 13, y as u32 + 16, 16, 16))
+    });
+    assert!(drawn.pixels != fallback.pixels, "the app has its icon");
+    let [drawn, fallback] = [there, missing].map(|icon| {
+        let desk = Desk::open(Scene { apps: &[], ..scene() });
+        let said = ("Boats", 0_u32, icon, "One", "", &[""; 0][..], Hints::new(), -1_i32);
+        block_on(desk.app.call_method(Some(NAME), PATH, Some(NAME), "Notify", &said)).unwrap();
+        desk.stage.desk.until("the banner opens", |report| banner(report).open);
+        desk.stage.settle();
+        desk.banner_part(1)
+    });
+    assert!(drawn.pixels == fallback.pixels, "it could be anything");
+}
+
+/// A picture on the bus can have many megabytes, and a card shows it at 48 pixels.
+#[test]
+fn the_list_does_not_keep_what_a_picture_came_in() {
+    const SIDE: i32 = 700;
+    let desk = Desk::open(Scene { settings: &format!("{DARK}\n{QUIET}"), ..scene() });
+    let shell = desk.stage.desk.report().shell.unwrap();
+    let send = |app| {
+        let pixels = (SIDE, SIDE, SIDE * 3, false, 8, 3, vec![120_u8; (SIDE * SIDE * 3) as usize]);
+        desk.send(app, "A photo", "", &[], Hints::from([("image-data", pixels.into())]));
+        desk.stage.rest(|_| true);
+    };
+    send("Mail");
+    let before = probe::memory(shell);
+    for _ in 0..9 {
+        ["Mail", "Files"].into_iter().for_each(send);
+    }
+    let grown = probe::memory(shell) - before;
+    assert!(grown < 12., "18 pictures of 2 MB each took {grown} MB");
 }
 
 /// The list opens on the next frames, with what came last.

@@ -39,8 +39,8 @@ pub(crate) const LIST: &str = "calendar";
 const SIDE: u32 = 96;
 /// How long a notice waits for its picture.
 const READS: Duration = Duration::from_millis(300);
-/// The name of what is told after a game.
-const PLAYED: Id = Id::Own("played");
+/// The name of what is told after a game or a lock.
+const MISSED: Id = Id::Own("missed");
 
 /// How long things take, which a test whose own time stands still has otherwise.
 #[derive(Clone, Copy, Debug)]
@@ -82,7 +82,9 @@ pub struct Notifications {
     /// The clocks that the list opens from.
     pub(crate) seats: Seats,
     plays: Option<Plays>,
-    /// Those that came while the user played.
+    /// The session is locked.
+    is_locked: bool,
+    /// Those that came while the user played or was away.
     held: Vec<u64>,
     /// Those that GPUI keeps for the graphics card.
     pictures: Vec<Arc<RenderImage>>,
@@ -103,12 +105,14 @@ pub(crate) struct Sender {
     pub name: SharedString,
     /// The name of an icon in the theme or its path.
     pub icon: SharedString,
+    /// Whether that is what an installed app has, and not what somebody has sent.
+    pub is_installed: bool,
 }
 
 impl Notifications {
     /// Without any.
     pub fn new(desktop: Entity<Desktop>, times: Times, cx: &mut Context<Self>) -> Self {
-        cx.observe(&desktop, |this, _, cx| this.look_at_games(cx)).detach();
+        cx.observe(&desktop, |this, _, cx| this.look_at_desktop(cx)).detach();
         Self {
             desktop,
             apps: None,
@@ -123,6 +127,7 @@ impl Notifications {
             is_listed: false,
             seats: Seats::default(),
             plays: None,
+            is_locked: false,
             held: Vec::new(),
             pictures: Vec::new(),
             last: 0,
@@ -191,6 +196,7 @@ impl Notifications {
             plays: self.plays.is_some(),
             covered: desktop.primary(cx).is_some_and(|primary| desktop.is_covered(primary, cx)),
             listed: self.is_listed,
+            locked: self.is_locked,
         }
     }
 
@@ -211,7 +217,8 @@ impl Notifications {
                         self.forget(number, cx);
                     }
                 }
-                Event::Shown(notice) => match notice.picture.clone().filter(|it| !matches!(it, Picture::Icon(_))) {
+                // What a picture was read from can be large, and goes with that.
+                Event::Shown(mut notice) => match notice.picture.take_if(|it| !matches!(it, Picture::Icon(_))) {
                     None => self.take_in(*notice, None, cx),
                     Some(picture) => {
                         self.reads = true;
@@ -252,7 +259,9 @@ impl Notifications {
             return self.end(&kept, End::Expired, cx);
         }
         let is_passing = kept.notice.is_passing;
-        if !is_passing {
+        if is_passing {
+            self.store.take(number);
+        } else {
             for over in self.store.put(kept.clone()) {
                 self.queue.take(over.number);
                 self.held.retain(|held| *held != over.number);
@@ -339,7 +348,9 @@ impl Notifications {
         self.store.read(None);
         // All of them are there to be seen.
         self.held.clear();
-        self.queue.now.take_if(|_| listed);
+        if let Some(kept) = self.queue.now.take_if(|_| listed).filter(|kept| kept.notice.is_passing) {
+            self.end(&kept, End::Expired, cx);
+        }
         self.go_on(cx);
     }
 
@@ -386,7 +397,7 @@ impl Notifications {
     /// Does what a press on a notice is for, or goes to its app.
     pub(crate) fn open(&mut self, number: u64, cx: &mut Context<Self>) {
         let Some(kept) = self.get(number) else { return };
-        if kept.notice.id == PLAYED {
+        if kept.notice.id == MISSED {
             self.forget(number, cx);
             return self.desktop.read(cx).toggle(LIST);
         }
@@ -436,15 +447,26 @@ impl Notifications {
             return Sender {
                 name: words::NOTIFICATIONS.into(),
                 icon: "preferences-system-notifications-symbolic".into(),
+                is_installed: true,
             };
         }
         if let Some((_, app)) = self.app_of(notice, cx) {
-            return Sender { name: app.name, icon: app.icon };
+            return Sender { name: app.name, icon: app.icon, is_installed: true };
         }
         let id = || notice.app.as_deref().and_then(|id| id.rsplit('.').next()).unwrap_or_default().to_owned();
         let name = if notice.app_name.is_empty() { one_line(&id()) } else { one_line(&notice.app_name) };
         let name = if name.is_empty() { words::UNKNOWN_APP.into() } else { name };
-        Sender { name, icon: icon(notice.app_icon.as_ref()).unwrap_or_default() }
+        Sender { name, icon: icon(notice.app_icon.as_ref()).unwrap_or_default(), is_installed: false }
+    }
+
+    /// Looks at whether the user plays and whether they are there.
+    fn look_at_desktop(&mut self, cx: &mut Context<Self>) {
+        let is_locked = self.desktop.read(cx).locked;
+        let was_locked = std::mem::replace(&mut self.is_locked, is_locked);
+        self.look_at_games(cx);
+        if was_locked != is_locked {
+            self.tell_missed(words::while_you_were_away, cx);
+        }
     }
 
     /// Looks at whether the user plays.
@@ -469,9 +491,16 @@ impl Notifications {
         }
     }
 
-    /// Tells of what came while the user played: nothing, the one there was, or how many.
     fn has_played(&mut self, cx: &mut Context<Self>) {
         self.plays = None;
+        self.tell_missed(words::while_you_played, cx);
+    }
+
+    /// Tells of what came meanwhile, once the user can see it: nothing, the one there was, or how many.
+    fn tell_missed(&mut self, all: fn(usize) -> String, cx: &mut Context<Self>) {
+        if self.is_locked || self.plays.is_some() {
+            return self.go_on(cx);
+        }
         let held = std::mem::take(&mut self.held);
         let held: Vec<_> = held.into_iter().filter_map(|number| self.store.get(number).cloned()).collect();
         match &*held {
@@ -487,11 +516,11 @@ impl Notifications {
                 }
                 self.last += 1;
                 let notice = Notice {
-                    id: PLAYED,
+                    id: MISSED,
                     app: None,
                     app_name: "".into(),
                     app_icon: None,
-                    title: words::while_you_played(held.len()).into(),
+                    title: all(held.len()).into(),
                     body: words::list(&names).into(),
                     picture: None,
                     buttons: Vec::new(),

@@ -83,6 +83,11 @@ pub fn while_you_played(count: usize) -> String {
     format!("{count} notifications while you played")
 }
 
+/// The same for all that came while the session was locked.
+pub fn while_you_were_away(count: usize) -> String {
+    format!("{count} notifications while you were away")
+}
+
 /// Names in one line, like `Mail, Files and Notes`.
 pub fn list(names: &[SharedString]) -> String {
     match names {

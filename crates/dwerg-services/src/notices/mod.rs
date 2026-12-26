@@ -14,6 +14,11 @@ use zbus::{Connection, connection::Builder, zvariant::OwnedValue};
 
 use crate::{bus, media::cover};
 
+/// How many buttons of a notice there are at most.
+pub const BUTTONS: usize = 3;
+/// The longest name of anything that an app sends, in bytes. No path is longer.
+const NAMED: usize = 4096;
+
 /// What a notice is called by who sent it. The same one again takes the place of the one before.
 #[derive(Clone, PartialEq, Eq, Hash)]
 pub enum Id {

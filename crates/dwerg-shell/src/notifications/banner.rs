@@ -69,6 +69,8 @@ pub(crate) struct Banner {
     owes: bool,
     pointer: Pointer,
     has_keyboard: bool,
+    /// Nobody can see it behind the lock, so its time begins after that.
+    is_locked: bool,
     /// When it has been there for long enough, once somebody was there to see it.
     ends: Option<Instant>,
     waits: Option<Waits>,
@@ -157,6 +159,7 @@ pub(crate) fn open(
             owes: false,
             pointer: Pointer::Away,
             has_keyboard: false,
+            is_locked: false,
             ends: None,
             waits: None,
             closes: Task::ready(()),
@@ -215,12 +218,18 @@ impl Banner {
 
     /// Shows what has the banner now.
     fn follow(&mut self, cx: &mut Context<Self>) {
-        let now = self.notices.read(cx).now().cloned();
+        let (now, is_locked) = (self.notices.read(cx).now().cloned(), self.notices.read(cx).is_locked);
+        let is_told = std::mem::replace(&mut self.is_locked, is_locked) != is_locked;
         match (now, &self.kept) {
             (None, Some(_)) => self.close(cx),
             (None, None) => {}
             // An app has another name.
-            (Some(now), Some(kept)) if now == *kept => cx.notify(),
+            (Some(now), Some(kept)) if now == *kept => {
+                if is_told {
+                    self.count(cx);
+                }
+                cx.notify();
+            }
             (Some(now), kept) => {
                 let is_critical = now.notice.urgency == Urgency::Critical;
                 let is_another = kept.as_ref().is_none_or(|kept| kept.number != now.number);
@@ -245,7 +254,7 @@ impl Banner {
             Either::That(seconds) => Duration::from_secs(seconds.into()),
             Either::This(_) => return,
         };
-        if is_critical {
+        if is_critical || self.is_locked {
             return;
         }
         let stays = notices.times.stays.unwrap_or(stays);

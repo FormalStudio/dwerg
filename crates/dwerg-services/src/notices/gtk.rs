@@ -7,11 +7,11 @@ use async_channel::{Receiver, Sender, unbounded};
 use zbus::{
     Connection, interface,
     names::WellKnownName,
-    zvariant::{ObjectPath, OwnedValue, Value},
+    zvariant::{LE, ObjectPath, OwnedValue, Value, serialized::Context, serialized_size},
 };
 
 use super::{
-    Act, Button, Event, Id, Notice, Picture, Urgency,
+    Act, BUTTONS, Button, Event, Id, NAMED, Notice, Picture, Urgency,
     freedesktop::{icon, picture},
     get, text,
 };
@@ -21,6 +21,9 @@ const PATH: &str = "/org/gtk/Notifications";
 
 /// What GLib has before the name of an action that is the app's and not a window's.
 const OF_THE_APP: &str = "app.";
+
+/// How many bytes what an action is for has at most. It is kept for as long as the notice is.
+const TARGET: usize = 64 * 1024;
 
 type Said = HashMap<String, OwnedValue>;
 
@@ -81,6 +84,9 @@ impl Notifications {
         if WellKnownName::try_from(&*app_id).is_err() {
             return Err(zbus::fdo::Error::InvalidArgs("the app has no such id".into()));
         }
+        if id.len() > NAMED {
+            return Err(zbus::fdo::Error::LimitsExceeded("the notification's id is too long".into()));
+        }
         self.0.send(Event::Shown(Box::new(notice(app_id.into(), id.into(), &notification)))).await.ok();
         Ok(())
     }
@@ -126,11 +132,20 @@ fn notice(app: Arc<str>, id: Arc<str>, said: &Said) -> Notice {
     }
 }
 
-/// An action of the app by its names in a notification or a button. Without a good one the app is opened, as GLib does.
+/// An action of the app by its names in a notification or a button. Without a good one the app is opened, as GLib does. One
+/// for something that is too large is none: the app would do it with nothing.
 fn act(said: &Said, action: &str, target: &str) -> Act {
-    let action = get::<&str>(said, action).and_then(|name| name.strip_prefix(OF_THE_APP));
-    let target = said.get(target).and_then(|target| target.try_clone().ok()).map(Arc::new);
-    Act::Action(action.map(|name| (name.into(), target)))
+    let name = get::<&str>(said, action).and_then(|name| name.strip_prefix(OF_THE_APP));
+    let name = name.filter(|name| name.len() <= NAMED);
+    let target = match said.get(target) {
+        Some(target) if !is_small(target) => return Act::Action(None),
+        target => target.and_then(|target| target.try_clone().ok()).map(Arc::new),
+    };
+    Act::Action(name.map(|name| (name.into(), target)))
+}
+
+fn is_small(value: &OwnedValue) -> bool {
+    serialized_size(Context::new_dbus(LE, 0), &**value).is_ok_and(|size| *size <= TARGET)
 }
 
 fn buttons(said: &Said) -> Vec<Button> {
@@ -144,7 +159,7 @@ fn buttons(said: &Said) -> Vec<Button> {
             act => Some(Button { label, act }),
         }
     };
-    all.iter().filter_map(read).collect()
+    all.iter().filter_map(read).take(BUTTONS).collect()
 }
 
 /// An icon as GLib writes it down: what kind it is, and what that kind needs.

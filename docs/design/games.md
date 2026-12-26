@@ -118,7 +118,7 @@ So this row is **decided by a spike,** the first step of 3M: Cyberpunk and one n
 What is held back, and what comes through, is settled ([Games](../ARCHITECTURE.md#games)): banners wait while a game is fullscreen and in front; calls, critical ones and, with 3K, a timer that rings come through. This adds the end:
 
 * **Afterwards means:** the game has ended, or has not been in front for 10 s. A short look at another window does not count.
-* **One banner for all:** "4 notifications while you played", with the names of the apps. A press opens the message list. If it was one, it comes as itself. None is played again one after another.
+* **One banner for all:** "4 notifications while you played", with the names of the apps. A press opens the message list. If it was one, it comes as itself. None is played again one after another. What comes behind the lock is told the same way after it, as "4 notifications while you were away", and a critical one comes as itself.
 * **The user who looks at the message list meanwhile has seen them,** and there is no banner for those.
 * What was withdrawn or answered elsewhere meanwhile is not counted.
 * The panel shows how many wait. A press on that opens the message list over the game.

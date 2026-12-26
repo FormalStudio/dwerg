@@ -1725,8 +1725,8 @@ dependencies = [
  "dwerg-protocol",
  "dwerg-render",
  "dwerg-settings",
- "futures-lite",
  "fs-kopuz",
+ "futures-lite",
  "image",
  "libc",
  "png 0.18.1",
@@ -2159,7 +2159,7 @@ dependencies = [
 [[package]]
 name = "fs-audio"
 version = "0.2.0"
-source = "git+https://github.com/FormalStudio/FormalShell?rev=83bfde8c5a9394787a113ebd86ec34860d199d07#83bfde8c5a9394787a113ebd86ec34860d199d07"
+source = "git+https://github.com/FormalStudio/FormalShell?rev=22bb58b540d15aac8015f778110807082df95a74#22bb58b540d15aac8015f778110807082df95a74"
 dependencies = [
  "async-channel",
  "fs-types",
@@ -2170,7 +2170,7 @@ dependencies = [
 [[package]]
 name = "fs-kopuz"
 version = "0.2.0"
-source = "git+https://github.com/FormalStudio/FormalShell?rev=83bfde8c5a9394787a113ebd86ec34860d199d07#83bfde8c5a9394787a113ebd86ec34860d199d07"
+source = "git+https://github.com/FormalStudio/FormalShell?rev=22bb58b540d15aac8015f778110807082df95a74#22bb58b540d15aac8015f778110807082df95a74"
 dependencies = [
  "async-io",
  "futures-lite",
@@ -2179,7 +2179,7 @@ dependencies = [
 [[package]]
 name = "fs-notifd"
 version = "0.2.0"
-source = "git+https://github.com/FormalStudio/FormalShell?rev=83bfde8c5a9394787a113ebd86ec34860d199d07#83bfde8c5a9394787a113ebd86ec34860d199d07"
+source = "git+https://github.com/FormalStudio/FormalShell?rev=22bb58b540d15aac8015f778110807082df95a74#22bb58b540d15aac8015f778110807082df95a74"
 dependencies = [
  "async-channel",
  "enumflags2",
@@ -2190,7 +2190,7 @@ dependencies = [
 [[package]]
 name = "fs-types"
 version = "0.2.0"
-source = "git+https://github.com/FormalStudio/FormalShell?rev=83bfde8c5a9394787a113ebd86ec34860d199d07#83bfde8c5a9394787a113ebd86ec34860d199d07"
+source = "git+https://github.com/FormalStudio/FormalShell?rev=22bb58b540d15aac8015f778110807082df95a74#22bb58b540d15aac8015f778110807082df95a74"
 dependencies = [
  "serde",
 ]

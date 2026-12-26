@@ -13,7 +13,7 @@ use std::{
 };
 
 use async_io::{Timer, block_on};
-use dwerg_services::notices::{Act, End, Event, Id, Notice, Notices, Picture, Urgency};
+use dwerg_services::notices::{Act, BUTTONS, Button, End, Event, Id, Notice, Notices, Picture, Urgency};
 use futures_lite::{StreamExt, future};
 use zbus::{
     Connection, MatchRule, MessageStream,
@@ -206,6 +206,45 @@ fn what_a_sender_takes_back_is_gone() {
         assert_eq!(heard.gone().await, notice.id);
         // Ending it once more is no mistake.
         notices.end(&notice.id, End::Dismissed).await;
+    });
+}
+
+/// What an app sends for the server to keep has a size that one of its notices can need.
+#[test]
+fn what_is_kept_of_a_notice_is_small() {
+    let bus = Bus::start();
+    bus.serve(async |_, heard| {
+        let app = bus.connect().await;
+        let long = "a".repeat(100_000);
+        let hints = HashMap::from([("desktop-entry", Value::from(&*long)), ("image-path", format!("/{long}").into())]);
+        let actions: Vec<_> = (0..8).flat_map(|_| ["key", "Label"]).collect();
+        send(&app, "one", &actions, hints).await;
+        let notice = heard.shown().await;
+        assert_eq!((notice.app.is_none(), notice.picture.is_none(), notice.buttons.len()), (true, true, BUTTONS));
+
+        let button = |action: &str, target: &str| {
+            HashMap::from([
+                ("label", Value::from("Answer")),
+                ("action", format!("app.{action}").into()),
+                ("target", target.to_owned().into()),
+            ])
+        };
+        let mut buttons = vec![button("answer", &long), button(&long, "ana")];
+        buttons.extend((0..8).map(|_| button("answer", "ana")));
+        let said = HashMap::from([
+            ("default-action", Value::from("app.open")),
+            ("default-action-target", (&*long).into()),
+            ("buttons", buttons.into()),
+        ]);
+        assert!(!gtk(&app, "AddNotification", &("org.example.Mail", &*long, said.clone())).await, "a name of 100 KB");
+        assert!(gtk(&app, "AddNotification", &("org.example.Mail", "ana", said)).await);
+        let notice = heard.shown().await;
+        assert_eq!(notice.opens, Some(Act::Action(None)), "without what it is for the action would do something else");
+        let answers = |button: &Button| {
+            matches!(&button.act, Act::Action(Some((name, Some(target))))
+                if &**name == "answer" && target.downcast_ref::<&str>().is_ok_and(|target| target == "ana"))
+        };
+        assert!(notice.buttons.len() == BUTTONS && notice.buttons.iter().all(answers));
     });
 }
 
