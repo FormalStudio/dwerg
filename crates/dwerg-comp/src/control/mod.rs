@@ -543,6 +543,9 @@ pub struct Report {
     pub commits: Vec<(u32, String, u32)>,
     /// Index in commits and time in nanoseconds when a shell surface gets its first buffer.
     pub first_buffers: Vec<(usize, u64)>,
+    /// Each picture of a surface of the shell since the last reset, at its commit and when it opens with it: the surface's
+    /// name, the pixels, and whether it is open.
+    pub drawn: Vec<(String, (u32, u32), bool)>,
     /// How many updates the shell was sent since the last reset.
     pub updates: u32,
     /// How many rectangles were gone through since the last reset in the regions that apps want blurred.
@@ -1068,6 +1071,7 @@ impl State {
                 .flat_map(|log| &log.first_buffers)
                 .map(|(index, at)| (*index, at.since_start().as_nanos() as u64))
                 .collect(),
+            drawn: log.iter().flat_map(|log| &log.drawn).cloned().collect(),
             commits: log.iter().flat_map(|log| &log.commits).map(|c| (c.0, c.1.clone(), c.2.raw())).collect(),
             updates: log.map_or(0, |log| log.updates),
             rectangles: log.map_or(0, |log| log.rectangles.get()),
