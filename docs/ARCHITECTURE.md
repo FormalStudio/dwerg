@@ -1078,7 +1078,7 @@ Above a ratio of 2 the shrinking takes a mean of all the points under a pixel, n
 * An app that is no game has its text S / s times too large when it is fullscreen on the smaller scale. `apps."<id>".x11-scale = "same-size"` keeps it in the output for windows then, too.
 * A list of monitors in a program shows one more than there are.
 
-None of it has been run. 2O starts with it, before the rest of the window manager is written on top.
+GTK 2 and Qt 5 have run with it on scales 1 and 2 and on 1 and 1.25: each menu is exactly where it is on one display of the larger scale. So have a game by SDL and one under Wine. Steam has not.
 
 ### X11 games
 
