@@ -65,7 +65,7 @@ impl State {
         };
         // The lowest one. Over it are its dialogs.
         let (window, quads) = windows.find_map(seen)?;
-        let id = self.desktop.layout().windows().map(|it| it.id).find(|id| self.window_node(*id) == Some(window));
+        let id = self.desktop.layout().used().map(|it| it.id).find(|id| self.window_node(*id) == Some(window));
         let root = id.and_then(|id| self.xdg.surface(id));
         let (game, tears) = (root.is_some_and(|root| self.is_game(root)), root.is_some_and(may_tear));
         Some((Fullscreen { quads, game, tears }, root.cloned()))

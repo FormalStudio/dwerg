@@ -39,7 +39,7 @@ impl State {
     pub(crate) fn list_windows(&mut self, changes: &[Change]) {
         for change in changes {
             let (Change::Window(id) | Change::WindowRemoved(id)) = change else { continue };
-            let listed = self.desktop.layout().window(*id).is_some_and(|window| window.listed);
+            let listed = self.desktop.layout().window(*id).is_some_and(|window| window.standing.is_listed());
             let windows = &mut self.protocols.windows;
             if !listed {
                 if let Some(handle) = windows.handles.remove(id) {

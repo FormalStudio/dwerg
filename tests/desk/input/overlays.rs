@@ -1,5 +1,6 @@
 //! The question whether a sandboxed app may draw over others, which its first hotkey brings.
 
+use dwerg_comp::control::Level;
 use dwerg_protocol::{
     client::dwerg_desktop_v1::Answer, hotkey::client::xx_hotkey_manager_v1::XxHotkeyManagerV1 as Manager,
 };
@@ -8,7 +9,7 @@ use wayland_protocols_wlr::layer_shell::v1::client::zwlr_layer_shell_v1::Layer;
 
 use super::{
     hotkeys::{NONE, SYM_F9, wants},
-    inhibit::{ask, follower, open},
+    inhibit::{ask, follower},
     *,
 };
 use crate::{
@@ -107,16 +108,22 @@ fn one_that_was_closed_is_asked_once_more_when_the_app_starts_again() {
 
 #[test]
 fn nobody_is_asked_over_a_game() {
-    let desk = Desk::start(&["640x480"]);
-    let mut shell = follower(&desk);
-    let mut playing = app(&desk);
-    let game = open(&desk, &mut playing, "steam_app_620");
-    game.toplevel.set_fullscreen(None);
-    playing.sync();
-    let mut talk = boxed(&desk);
-    talks(&mut talk);
-    assert_eq!(shell.asked(), []);
-    game.toplevel.unset_fullscreen();
-    playing.sync();
-    assert_eq!(shell.asked(), ask(1, APP));
+    // One of X11 can keep itself out of the lists.
+    for listed in [true, false] {
+        let desk = Desk::start(&["640x480"]);
+        let mut shell = follower(&desk);
+        let mut playing = desk.connect();
+        let app = "steam_app_620".to_string();
+        desk.control(&Command::Wish { app: app.clone(), place: None, level: Level::Normal, listed, focus: true });
+        let game = playing.window(&app, (100, 100), 0xff00_ff00);
+        assert_eq!(desk.report().windows.len(), usize::from(listed));
+        game.toplevel.set_fullscreen(None);
+        playing.sync();
+        let mut talk = boxed(&desk);
+        talks(&mut talk);
+        assert_eq!(shell.asked(), []);
+        game.toplevel.unset_fullscreen();
+        playing.sync();
+        assert_eq!(shell.asked(), ask(1, APP));
+    }
 }
