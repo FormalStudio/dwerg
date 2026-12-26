@@ -1,12 +1,12 @@
-//! What keys go through while others are held: the windows of a switch, or the layouts of a workspace. There is one of
-//! them at a time, and both end in the same ways.
+//! What keys go through while others are held: the windows of a switch, the layouts of a workspace, or the ways to
+//! use the displays. There is one of them at a time, and all end in the same ways.
 
 use dwerg_layout::{OutputId, WorkspaceId};
 use dwerg_protocol::server::dwerg_surface_v1::Reason;
 use dwerg_settings::{Action, keys::Modifiers};
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
 
-use super::switch;
+use super::{displays, switch};
 use crate::{State, strip::choice};
 
 /// Code of `linux/input-event-codes.h`.
@@ -62,7 +62,8 @@ impl State {
 
     fn held(&self) -> Option<&Held> {
         let layouts = self.strips.choice.as_ref().map(|choice| &choice.held);
-        self.wm.switch.as_ref().map(|switch| &switch.held).or(layouts)
+        let displays = self.wm.displays.as_ref().map(|choice| &choice.held);
+        self.wm.switch.as_ref().map(|switch| &switch.held).or(layouts).or(displays)
     }
 
     fn click(&self) -> Option<Click> {
@@ -71,14 +72,16 @@ impl State {
 
     fn set_click(&mut self, click: Click) {
         let layouts = self.strips.choice.as_mut().map(|choice| &mut choice.held);
-        let held = self.wm.switch.as_mut().map(|switch| &mut switch.held).or(layouts);
+        let displays = self.wm.displays.as_mut().map(|choice| &mut choice.held);
+        let held = self.wm.switch.as_mut().map(|switch| &mut switch.held).or(layouts).or(displays);
         held.into_iter().for_each(|held| held.click = click);
     }
 
     /// The name of the surface that shows what is gone through.
     pub(crate) fn held_open(&self) -> Option<&'static str> {
         let layouts = self.strips.choice.as_ref().map(|_| choice::NAME);
-        self.wm.switch.as_ref().map(|_| switch::NAME).or(layouts)
+        let displays = self.wm.displays.as_ref().map(|_| displays::NAME);
+        self.wm.switch.as_ref().map(|_| switch::NAME).or(layouts).or(displays)
     }
 
     fn held_surface(&self) -> Option<&WlSurface> {
@@ -93,7 +96,7 @@ impl State {
             self.end_held(Reason::Key);
             return false;
         }
-        self.key_switches(key) || self.key_chooses(key)
+        self.key_switches(key) || self.key_chooses(key) || self.key_arranges(key)
     }
 
     /// A key came up. With one of those that are held it is over.
@@ -115,6 +118,7 @@ impl State {
         } else {
             self.finish_switch();
             self.finish_choice();
+            self.finish_displays();
         }
     }
 
@@ -146,6 +150,6 @@ impl State {
 
     /// Ends what is gone through where it began, with nothing chosen. False when there is nothing.
     pub(crate) fn end_held(&mut self, reason: Reason) -> bool {
-        self.cancel_switch(reason) | self.cancel_choice(reason)
+        self.cancel_switch(reason) | self.cancel_choice(reason) | self.cancel_displays(reason)
     }
 }

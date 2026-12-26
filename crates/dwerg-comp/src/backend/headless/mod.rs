@@ -378,12 +378,14 @@ impl Headless {
     pub fn disconnect(&mut self, output: OutputId) {
         self.screens.remove(&output);
         self.lost.remove(&output);
+        self.follow();
     }
 
     /// The link of an output drops, before [`State::set_outputs`](crate::State::set_outputs).
     pub fn lose(&mut self, output: OutputId) {
         if let Some(screen) = self.screens.remove(&output) {
             self.lost.insert(output, screen);
+            self.follow();
         }
     }
 
@@ -391,6 +393,7 @@ impl Headless {
     pub fn find(&mut self, output: OutputId) {
         if let Some(screen) = self.lost.remove(&output) {
             self.screens.insert(output, screen);
+            self.follow();
         }
     }
 
@@ -475,6 +478,7 @@ impl Backend for Headless {
                 id: *id,
                 name: screen.info.name.clone(),
                 identity: screen.info.identity.clone(),
+                builtin: screen.info.builtin,
                 millimetres: screen.info.millimetres,
                 modes: screen.modes.clone(),
                 mode: place.filter(|_| self.screens.contains_key(id)),

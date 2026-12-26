@@ -117,6 +117,15 @@ fn the_arrows_go_both_ways_and_escape_leaves_all_as_it_was() {
 }
 
 #[test]
+fn the_arrows_go_the_way_they_point_when_the_row_begins_at_the_right() {
+    let mut tiles = Tiles::new(&["1280x800@60"], "dwindle", 1);
+    tiles.model.set_direction(1);
+    tiles.shell.sync();
+    choose(&mut tiles, &[T, LEFT_ARROW, RIGHT_ARROW, RIGHT_ARROW, ESCAPE]);
+    assert_eq!(selected(&mut tiles), ["scrolling", "free", "scrolling", "dwindle"]);
+}
+
+#[test]
 fn the_layouts_are_shown_only_to_somebody_who_holds_the_key() {
     let mut tiles = Tiles::new(&["1280x800@60"], "free", 2);
     let part = switcher(&mut tiles);
