@@ -306,11 +306,19 @@ fn its_motion_is_smooth_and_can_be_turned_round() {
     held.hold(0);
     stage.after_a_refresh();
     desk.send("Mail", "Ana Prieto", TEXT, &["reply", "Reply"], Hints::new());
-    // The desk's time stands still meanwhile, or the film would begin at another moment in every run.
+    // The film counts from the moment it opens. So the desk goes on by whole frames, and only when the shell has done what
+    // it does in one.
     let asked = Instant::now();
-    while !banner(&stage.desk.report()).open {
+    let opens_in_this_frame = || {
+        (0..60).any(|_| {
+            std::thread::sleep(ms(5));
+            banner(&stage.desk.report()).open
+        })
+    };
+    let frame = Duration::from_nanos(stage.desk.report().outputs[0].period);
+    while !opens_in_this_frame() {
         assert!(asked.elapsed() < LONG, "the banner never opens");
-        std::thread::sleep(ms(5));
+        stage.desk.advance(frame);
     }
     let comes = stage.desk.strip(1, place, &[20, 70, 120, 400]);
     stage.desk.control(&control::Command::Pointer { x: 960., y: 80. });
@@ -457,6 +465,8 @@ fn what_is_not_to_disturb_is_only_in_the_list() {
     let desk = Desk::open(Scene { settings: &settings, ..scene() });
     let files = desk.send("Files", "Copied 3 files", "To Harbour", &[], Hints::new());
     assert_eq!(desk.hears(), ("NotificationClosed".into(), files, "1".into()), "the app is to say nothing");
+    let unnamed = desk.send("Files", "Copied 3 files", "", &[], Hints::from([("desktop-entry", "".into())]));
+    assert_eq!(desk.hears(), ("NotificationClosed".into(), unnamed, "1".into()), "it says its name only");
     desk.send("Mail", "Ana Prieto", TEXT, &[], Hints::new());
     desk.stage.settle();
     assert!(!banner(&desk.stage.desk.report()).open);

@@ -159,12 +159,17 @@ fn notice(from: &Notification) -> Notice {
     }
 }
 
+/// The name of an icon in the theme, which is no path.
+pub fn icon(name: &str) -> Option<Picture> {
+    (!name.is_empty() && !name.contains('/')).then(|| Picture::Icon(name.into()))
+}
+
 /// A path, or an address of a file, or the name of an icon.
 pub fn picture(named: &str) -> Option<Picture> {
     let path = named.strip_prefix("file://").unwrap_or(named);
     match Path::new(path) {
         _ if path.is_empty() => None,
         file if file.is_absolute() => Some(Picture::File(file.into())),
-        _ => Some(Picture::Icon(path.into())),
+        _ => icon(path),
     }
 }

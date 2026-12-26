@@ -177,9 +177,11 @@ impl Notifications {
         &self.settings.all
     }
 
-    fn rule(&self, notice: &Notice) -> AppNotices {
-        let rule = self.settings.apps.iter().find(|(id, _)| Some(&**id) == notice.app.as_deref());
-        rule.map_or(AppNotices::Banner, |(_, rule)| *rule)
+    /// What the user wants of the app that is shown as its sender, by whatever name it says so.
+    fn rule(&self, notice: &Notice, cx: &App) -> AppNotices {
+        let app = self.app_of(notice, cx).map(|(_, app)| app.id);
+        let of = |wanted: &str| self.settings.apps.iter().find(|(id, _)| id == wanted).map(|(_, rule)| *rule);
+        app.as_deref().and_then(of).or_else(|| of(notice.app.as_deref()?)).unwrap_or(AppNotices::Banner)
     }
 
     fn around(&self, cx: &App) -> Around {
@@ -242,7 +244,7 @@ impl Notifications {
             self.last
         });
         self.pictures.extend(picture.clone());
-        let rule = self.rule(&notice);
+        let rule = self.rule(&notice, cx);
         let kept = Kept { number, notice: Rc::new(notice), picture };
         let verdict = self.around(cx).verdict(&kept, rule);
         if verdict == Verdict::Nowhere {
@@ -253,6 +255,7 @@ impl Notifications {
         if !is_passing {
             for over in self.store.put(kept.clone()) {
                 self.queue.take(over.number);
+                self.held.retain(|held| *held != over.number);
                 self.end(&over, End::Expired, cx);
             }
             if self.is_listed {
@@ -473,7 +476,7 @@ impl Notifications {
         let held: Vec<_> = held.into_iter().filter_map(|number| self.store.get(number).cloned()).collect();
         match &*held {
             [] => {}
-            [one] => drop(self.queue.push(one.clone(), self.rule(&one.notice))),
+            [one] => drop(self.queue.push(one.clone(), self.rule(&one.notice, cx))),
             _ => {
                 let mut names = Vec::new();
                 for kept in held.iter().rev() {

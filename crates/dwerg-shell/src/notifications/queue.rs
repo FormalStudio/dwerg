@@ -7,6 +7,8 @@ use super::store::Kept;
 
 /// How many wait for a banner at most, with the one that has it.
 const MOST: usize = 3;
+/// The same when one more is critical.
+const MOST_CRITICAL: usize = 10;
 
 /// What the user is doing.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -90,7 +92,8 @@ impl Queue {
             return true;
         }
         let count = self.waiting.len() + usize::from(self.now.is_some());
-        let has_room = count < MOST || kept.notice.urgency == Urgency::Critical;
+        let most = if kept.notice.urgency == Urgency::Critical { MOST_CRITICAL } else { MOST };
+        let has_room = count < most;
         if has_room {
             self.waiting.push((kept, rule));
         }
@@ -182,6 +185,14 @@ mod tests {
         assert!(!push(&mut queue, 4, Urgency::High), "there is no room");
         assert!(push(&mut queue, 5, Urgency::Critical) && push(&mut queue, 3, Urgency::High));
         assert_eq!(std::array::from_fn(|_| next(&mut queue)), [Some(5), Some(3), Some(2), None]);
+    }
+
+    #[test]
+    fn critical_ones_do_not_wait_without_an_end() {
+        let mut queue = Queue::default();
+        let had_room = (0..20).filter(|number| push(&mut queue, *number, Urgency::Critical)).count();
+        assert_eq!(had_room, MOST_CRITICAL);
+        assert!(push(&mut queue, 3, Urgency::Critical), "one that is there can be another");
     }
 
     #[test]

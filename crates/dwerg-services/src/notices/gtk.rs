@@ -10,7 +10,11 @@ use zbus::{
     zvariant::{ObjectPath, OwnedValue, Value},
 };
 
-use super::{Act, Button, Event, Id, Notice, Picture, Urgency, freedesktop::picture, get, text};
+use super::{
+    Act, Button, Event, Id, Notice, Picture, Urgency,
+    freedesktop::{icon, picture},
+    get, text,
+};
 
 const NAME: &str = "org.gtk.Notifications";
 const PATH: &str = "/org/gtk/Notifications";
@@ -144,9 +148,9 @@ fn buttons(said: &Said) -> Vec<Button> {
 }
 
 /// An icon as GLib writes it down: what kind it is, and what that kind needs.
-fn shown(icon: &Value<'_>) -> Option<Picture> {
-    let Value::Structure(icon) = icon else { return None };
-    let [kind, of] = icon.fields() else { return None };
+fn shown(said: &Value<'_>) -> Option<Picture> {
+    let Value::Structure(said) = said else { return None };
+    let [kind, of] = said.fields() else { return None };
     let of = match of {
         Value::Value(of) => of,
         of => of,
@@ -155,8 +159,7 @@ fn shown(icon: &Value<'_>) -> Option<Picture> {
         "themed" => {
             let Value::Array(names) = of else { return None };
             // The first is the best, and the others are for themes without it.
-            let first = names.iter().next()?.downcast_ref::<&str>().ok()?;
-            Some(Picture::Icon(first.into()))
+            icon(names.iter().next()?.downcast_ref::<&str>().ok()?)
         }
         "file" => picture(of.downcast_ref::<&str>().ok()?).filter(|picture| matches!(picture, Picture::File(_))),
         "bytes" => {

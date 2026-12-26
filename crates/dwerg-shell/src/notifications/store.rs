@@ -7,6 +7,8 @@ use dwerg_ui::gpui::{RenderImage, SharedString};
 
 /// How many of an app are kept.
 const MOST: usize = 10;
+/// Of how many apps. An app can call itself anything.
+const APPS: usize = 50;
 
 /// A notice with what the shell needs beside it. One that takes the place of another has its number.
 #[derive(Clone)]
@@ -82,8 +84,9 @@ impl Store {
         let at = self.groups.iter().position(|group| group.name == name);
         let mut group = at.map_or_else(|| Group { name, all: Vec::new() }, |at| self.groups.remove(at));
         group.all.insert(0, kept);
-        let over = group.all.split_off(group.all.len().min(MOST));
+        let mut over = group.all.split_off(group.all.len().min(MOST));
         self.groups.insert(0, group);
+        over.extend(self.groups.drain(APPS.min(self.groups.len())..).flat_map(|group| group.all));
         for gone in &over {
             self.unread.remove(&gone.number);
         }
@@ -189,6 +192,13 @@ pub(super) mod tests {
         assert!(put(&mut store, 10, "Mail").is_empty());
         assert_eq!(shown(&store)[0].1.len(), 10);
         assert_eq!(shown(&store)[1].1, [100]);
+    }
+
+    #[test]
+    fn a_sender_with_many_names_does_not_fill_the_list_without_an_end() {
+        let mut store = Store::default();
+        let over: Vec<_> = (0..60).flat_map(|number| put(&mut store, number, &format!("App {number}"))).collect();
+        assert_eq!((store.groups().len(), over), (APPS, (0..10).collect()));
     }
 
     #[test]
