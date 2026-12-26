@@ -82,7 +82,7 @@ struct Share {
 /// What the app was allowed before.
 enum Restore {
     Display(Identity),
-    Window { app_id: String, title: String },
+    Window { identifier: String, app_id: String, title: String },
 }
 
 struct Part {
@@ -243,7 +243,9 @@ impl State {
                 Of::Window(window) => {
                     let info = self.xdg.info(window);
                     let size = self.window_geometry(window).unwrap_or_default();
-                    share.object.window(index, info.app_id, info.title, size.width as i32, size.height as i32);
+                    let identifier = self.identifier(window).unwrap_or_default();
+                    let [width, height] = [size.width, size.height].map(|side| side as i32);
+                    share.object.window(index, identifier, info.app_id, info.title, width, height);
                 }
             }
         }
@@ -337,15 +339,20 @@ impl State {
             Restore::Display(identity) => {
                 share.kinds.contains(Kind::Display).then(|| identity.among(&displays)).flatten().map(Of::Output)
             }
-            Restore::Window { app_id, title } => {
+            Restore::Window { identifier, app_id, title } => {
                 let is = |id: &WindowId| {
                     let info = self.xdg.info(*id);
                     (&info.app_id, &info.title) == (app_id, title)
                 };
-                let windows = self.desktop.layout().windows().map(|window| window.id);
-                let mut windows = windows.filter(|id| self.is_listed(*id)).filter(is);
-                let window = windows.next().filter(|_| share.kinds.contains(Kind::Window));
-                window.filter(|_| windows.next().is_none()).map(Of::Window)
+                let listed = self.desktop.layout().windows().map(|window| window.id).filter(|id| self.is_listed(*id));
+                let listed: Vec<_> = listed.collect();
+                let is_same = |id: &&WindowId| {
+                    self.identifier(**id).as_ref() == Some(identifier) && self.xdg.info(**id).app_id == *app_id
+                };
+                let same = listed.iter().find(is_same);
+                let mut alike = listed.iter().filter(|id| is(id));
+                let window = same.or_else(|| alike.next().filter(|_| alike.next().is_none()));
+                window.filter(|_| share.kinds.contains(Kind::Window)).copied().map(Of::Window)
             }
         };
         let all = share.restores.iter().map(found).collect::<Option<Vec<_>>>()?;
@@ -464,9 +471,9 @@ impl Dispatch2<DwergShareV1, State> for Object {
                 let identity = Identity { maker: make, model, serial, connector };
                 share.into_iter().for_each(|share| share.restore(Restore::Display(identity.clone())));
             }
-            Request::RestoreWindow { app_id, title } => {
+            Request::RestoreWindow { identifier, app_id, title } => {
                 if let Some(share) = share {
-                    share.restore(Restore::Window { app_id, title });
+                    share.restore(Restore::Window { identifier, app_id, title });
                 }
             }
             Request::Ask { purpose: WEnum::Value(purpose) } => state.ask_to_share(object, purpose, client),
