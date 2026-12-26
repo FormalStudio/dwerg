@@ -122,6 +122,12 @@ impl Shown {
         tiles::status(self.machine.read(cx).known(), self.desktop.read(cx).awake.is_some(), sound)
     }
 
+    /// How full the battery is, if the user wants that in the bar.
+    fn charge(&self, bar: &Bar, cx: &App) -> Option<u8> {
+        let battery = self.machine.read(cx).known().battery.filter(|_| bar.battery_percentage)?;
+        Some(battery.charge)
+    }
+
     /// Until when the user keeps the machine awake, in words.
     pub(crate) fn awake_until(&self, cx: &App) -> Option<SharedString> {
         let until = self.desktop.read(cx).awake?;
@@ -141,6 +147,8 @@ pub struct Panel {
     news: News,
     /// Of the machine, and whether what opens from them is open here.
     icons: (Vec<Glyph>, bool),
+    /// How full the battery is, when the bar is to say so.
+    charge: Option<u8>,
     /// What the user has set.
     bar: Bar,
     /// What the workspaces are called, from the first one on.
@@ -349,6 +357,7 @@ impl Panel {
         let news = News::new(shown.notices.read(cx), |on| on == display);
         let playing = Playing::new(shown.playing.read(cx), |on| on == display);
         let (time, icons) = (shown.clock.read(cx).time.clone(), (shown.icons(cx), false));
+        let charge = shown.charge(&bar, cx);
         let faces = shown.tray.read(cx).faces().to_vec();
         let in_use = shown.privacy.read(cx).said();
         let shown_drives = shown.drives.read(cx).are_there();
@@ -359,6 +368,7 @@ impl Panel {
             moving: false,
             news,
             icons,
+            charge,
             bar,
             names: settings.workspaces.names.clone(),
             notch: None,
@@ -391,8 +401,9 @@ impl Panel {
     fn look_at_machine(&mut self, cx: &mut Context<Self>) {
         let is_open = self.shown.status.read(cx).seats.open_on().is_some_and(|on| self.is_here(on, cx));
         let icons = (self.shown.icons(cx), is_open);
-        if self.icons != icons {
-            self.icons = icons;
+        let charge = self.shown.charge(&self.bar, cx);
+        if self.icons != icons || self.charge != charge {
+            (self.icons, self.charge) = (icons, charge);
             self.draw(cx);
         }
     }
@@ -540,6 +551,7 @@ impl Panel {
     pub fn set(&mut self, settings: &Settings, cx: &mut Context<Self>) {
         self.bar.clone_from(&settings.bar);
         self.names.clone_from(&settings.workspaces.names);
+        self.charge = self.shown.charge(&self.bar, cx);
         self.arrange(false, cx);
     }
 
@@ -809,8 +821,9 @@ impl Panel {
             }
             Item::Status => {
                 let icons = style.bar_icons(self.icons.0.iter().copied(), ink).relative().h_full();
+                let icons = icons.children(self.charge.map(|charge| style.bar_text_of_icon(words::percent(charge))));
                 let icons = if drawn == Ink::Desktop { icons.child(place(&self.places.status)) } else { icons };
-                (words::SYSTEM.into(), icons.into_any_element())
+                (words::system(self.charge), icons.into_any_element())
             }
             Item::App(id) => {
                 let face = self.faces.iter().find(|face| face.id == id)?;
