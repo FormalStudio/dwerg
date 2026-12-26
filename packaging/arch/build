@@ -20,12 +20,12 @@ PAGE = 0x4000
 PROGRAMS = ["dwerg", "dwerg-shell", "dwerg-session", "dwerg-give-back", "dwerg-portal", "dwerg-settings"]
 BUILD = ("cargo build --release --locked --package dwerg --package dwerg-shell --package dwerg-session --package dwerg-settings "
          "--package dwerg-settings-app --package dwerg-portal")
-# makepkg refuses to run as root.
+# makepkg refuses to run as root. Arch Linux ARM's configuration names another kind of archive than Arch's.
 MAKE = """set -e
 rm -rf /tmp/make && install -d -o nobody /tmp/make/build /tmp/make/out
 sed "s/^#\\?CARCH=.*/CARCH={arch}/; s/^CHOST=.*/CHOST={arch}-unknown-linux-gnu/" /etc/makepkg.conf >/tmp/make/conf
 cp -r /src/packaging/arch /tmp/make/arch && chown -R nobody /tmp/make/arch && cd /tmp/make/arch
-setpriv --reuid nobody --clear-groups env HOME=/tmp/make BUILDDIR=/tmp/make/build PKGDEST=/tmp/make/out PACKAGER='Dwerg' \\
+setpriv --reuid nobody --clear-groups env HOME=/tmp/make BUILDDIR=/tmp/make/build PKGDEST=/tmp/make/out PKGEXT=.pkg.tar.zst PACKAGER='Dwerg' \\
     DWERG_ROOT=/src DWERG_VERSION={version} DWERG_PROGRAMS=/src/{programs} makepkg --config /tmp/make/conf --nodeps --force
 mkdir -p /src/target/packages && rm -f /src/target/packages/dwerg-*-{arch}.pkg.tar.* && cp /tmp/make/out/*.pkg.tar.* /src/target/packages/"""
 
