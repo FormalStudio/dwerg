@@ -2,7 +2,7 @@
 Name=Settings
 Comment=Change how the desktop looks and works
 Exec=/usr/bin/dwerg-settings
-Icon=preferences-system
+Icon=org.dwerg.Settings
 Type=Application
 Categories=Settings;
 OnlyShowIn=Dwerg;

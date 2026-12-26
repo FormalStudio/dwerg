@@ -12,6 +12,9 @@ install -Dm755 "$from/dwerg-portal" "$root/usr/lib/xdg-desktop-portal-dwerg"
 install -Dm644 -t "$root/usr/share/dbus-1/services" "$here"/dbus/*
 install -Dm644 -t "$root/usr/lib/systemd/user" "$here"/systemd/*
 install -Dm644 -t "$root/usr/share/applications" "$here"/applications/*
+for kind in scalable symbolic; do
+    install -Dm644 -t "$root/usr/share/icons/hicolor/$kind/apps" "$here/icons/hicolor/$kind/apps"/*
+done
 # For the next login into another desktop, when the power went before the session could do it.
 install -Dm644 -t "$root/etc/xdg/autostart" "$here/autostart/dwerg-give-back.desktop"
 install -Dm644 -t "$root/etc/pam.d" "$here"/pam/*
