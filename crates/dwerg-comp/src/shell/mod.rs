@@ -3,6 +3,7 @@
 //! A drag to a workspace waits for WP 1F, text for an app without a text field for WP 2I, and `wallpaper` and `recolour`
 //! for WP 2P.
 
+mod bars;
 mod desktop;
 mod dialogs;
 mod drag;
@@ -157,6 +158,7 @@ pub struct Shell {
     known: bool,
     /// The panels of these outputs fade in when they come.
     late: BTreeSet<OutputId>,
+    bars: bars::Bars,
 }
 
 /// One surface of the shell, for tests.
@@ -198,6 +200,7 @@ impl Shell {
             keys: typing::Keys::new(),
             known: false,
             late: BTreeSet::new(),
+            bars: bars::Bars::default(),
         }
     }
 
@@ -318,6 +321,7 @@ impl State {
             s.targets = targets;
         }
         let answers = pending.ready.is_some() && pending.ready == s.update;
+        let is_panel = s.role == Role::Panel;
         if answers {
             s.update = None;
         }
@@ -338,6 +342,9 @@ impl State {
             self.set_open(i, true, Reason::Request);
         }
         self.open_if_ready(i);
+        if answers && is_panel {
+            self.follow_bars();
+        }
         if answers {
             self.click_was_heard(root);
         }
@@ -411,8 +418,7 @@ impl State {
             self.place_hanging(i);
         }
         if role == Role::Panel {
-            let height = self.frame_part(i).map_or(size.height, |frame| frame.first().height);
-            self.reserve(on, Reserver::Panel, Insets { top: height, ..Insets::default() });
+            self.reserve_bar(on);
         }
         if first && role == Role::Panel && self.shell.late.remove(&on) {
             self.fade_panel(on);
@@ -481,7 +487,8 @@ impl State {
             Role::Popup | Role::Switcher => s.spot.or_else(|| self.spot(i)),
             _ => None,
         };
-        let reserved = self.desktop.layout().output(s.on).map_or(0., |o| o.reserved.top);
+        // Without a bar there can still be a notch.
+        let reserved = self.desktop.layout().output(s.on).map_or(0., |o| o.work_area().y - o.rect.y);
         let rect = place::rect(s.role, size, output.size(), reserved, spot);
         let (rect, picture) = match &frame {
             Some(frame) => frame.laid(Point::new(rect.x, rect.y)),
@@ -490,7 +497,8 @@ impl State {
         let radius = s.radius.unwrap_or_else(|| place::radius(s.role));
         // An item can be drawn before the panel that says where it is.
         let lost = !s.anchors.is_empty() && s.role == Role::BarItem && spot.is_none();
-        let show = (!opens(s.role) && s.role != Role::DragIcon).then(|| self.is_there(s.role) && !lost);
+        let show = (!opens(s.role) && s.role != Role::DragIcon)
+            .then(|| self.is_there(s.role) && self.shell.bars.shows(s) && !lost);
         let overview = self.with_overview(s.role, rect.at_rest(), output.size());
         let tree = self.surfaces.tree_node(&s.surface);
         let before = self.scene.node(node).map(|node| node.rect.at_rest());
@@ -570,7 +578,8 @@ impl State {
 
     fn tell_seen(&mut self, i: usize) {
         let s = &self.shell.surfaces[i];
-        let seen = s.shown && (s.role == Role::Lock || !self.is_locked()) && !self.is_off(s.on);
+        let seen =
+            s.shown && self.shell.bars.draws(s) && (s.role == Role::Lock || !self.is_locked()) && !self.is_off(s.on);
         let s = &mut self.shell.surfaces[i];
         if std::mem::replace(&mut s.seen, seen) != seen {
             s.object.visibility(if seen { Visibility::Shown } else { Visibility::Hidden });
@@ -701,7 +710,7 @@ impl State {
         let focus = self.desktop.layout().focus();
         let takes = |s: &&RoleSurface| {
             s.node.is_some()
-                && (s.open || visible(s.role, view))
+                && (s.open || visible(s.role, view) && self.shell.bars.shows(s))
                 && match s.role {
                     Role::Lock | Role::Dialog | Role::Search => true,
                     Role::Popup => s.typing.is_none(),

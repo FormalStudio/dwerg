@@ -63,7 +63,7 @@ impl State {
         let layer = if self.is_locked() { Layer::Lock } else { Layer::Dialog };
         let place = self.desktop.layer(output, layer).zip(self.outputs.rect(output));
         let Some((layer, on)) = place else { return self.remove_picture(id) };
-        let top = self.desktop.layout.output(output).map_or(0., |output| output.reserved.top);
+        let top = self.desktop.layout.output(output).map_or(0., |output| output.work_area().y - output.rect.y);
         let (width, height) = (size.0 + 2. * PADDING.0, size.1 + 2. * PADDING.1);
         let rect = Rect::new(((on.width - width) / 2.).round(), top + 12., width, height);
         let now = self.moment();

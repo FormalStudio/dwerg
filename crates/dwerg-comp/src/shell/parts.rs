@@ -473,7 +473,7 @@ impl State {
     /// The top bar of an output and the part of it that the display does not show.
     fn bar(&self, on: OutputId) -> Bar {
         let width = self.outputs.rect(on).unwrap_or_default().width;
-        let panel = self.shell.surfaces.iter().find(|s| s.role == Role::Panel && s.on == on);
+        let panel = self.shell.surfaces.iter().find(|s| s.role == Role::Panel && s.on == on && self.has_bar(on));
         let node = panel.and_then(|panel| panel.node);
         let height = node.and_then(|node| self.scene.node(node)).map_or(0., |node| node.rect.at_rest().height);
         let notch = self.desktop.layout().output(on).and_then(|output| output.notch);

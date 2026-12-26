@@ -12,7 +12,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use dwerg_settings::{Bar, Either, Settings};
+use dwerg_settings::{Bar, BarDisplays, Either, Settings};
 use dwerg_ui::{
     bar::OPEN,
     dots::Dots,
@@ -31,6 +31,7 @@ use pieces::{Is, Pieces};
 
 pub use items::{Item, Items};
 pub use time::Clock;
+use time::Time;
 
 use crate::{
     focus,
@@ -91,6 +92,14 @@ pub struct Panel {
     bar: Bar,
     notch: Option<Notch>,
     playing: Option<Playing>,
+    /// The time and the state of the system. GPUI draws a window for each change of an entity that it was drawn from, so
+    /// these are kept here for a bar that rests.
+    time: Time,
+    icons: Vec<Glyph>,
+    /// Whether the compositor says that it can be seen, or soon can.
+    is_seen: bool,
+    /// Whether its display is to have no bar. Nothing is drawn for a change then, and a screen reader hears nothing of it.
+    rests: bool,
     items: Items,
     /// Of each item in each ink.
     fades: Fades<(Item, Ink)>,
@@ -157,9 +166,7 @@ pub fn open(display: DisplayId, shown: Shown, settings: &Settings, cx: &mut App)
     let options = SurfaceOptions { role: Role::Panel, name: "".into(), display: Some(display), size };
     let (view, hears) = (panel.clone(), panel.clone());
     let listener = move |event, cx: &mut App| {
-        if let SurfaceEvent::Notch(hole) = event {
-            hears.update(cx, |panel, cx| panel.set_notch(Notch::new(hole), cx));
-        }
+        hears.update(cx, |panel, cx| panel.hear(event, cx));
     };
     let surface = open_surface(cx, options, listener, move |_, _| view)?;
     panel.update(cx, |panel, _| panel.surface = Some(surface));
@@ -184,17 +191,25 @@ impl Panel {
                 panel.set_keyboard(false, cx);
             }
             panel.keep_focus(cx);
-            cx.notify();
+            panel.draw(cx);
         })
         .detach();
-        cx.observe(&shown.clock, |_, _, cx| cx.notify()).detach();
-        cx.observe(&shown.status, |_, _, cx| cx.notify()).detach();
+        cx.observe(&shown.clock, |panel, clock, cx| {
+            panel.time = clock.read(cx).time.clone();
+            panel.draw(cx);
+        })
+        .detach();
+        cx.observe(&shown.status, |panel, status, cx| {
+            panel.icons.clone_from(&status.read(cx).icons);
+            panel.draw(cx);
+        })
+        .detach();
         cx.observe(&shown.playing, |panel, playing, cx| {
             let playing = Playing::new(playing.read(cx), panel.display);
             if panel.playing != playing {
                 panel.playing = playing;
                 panel.keep_focus(cx);
-                cx.notify();
+                panel.draw(cx);
             }
         })
         .detach();
@@ -203,6 +218,7 @@ impl Panel {
         let desktop = shown.desktop.read(cx);
         let (seen, moving) = (desktop.seen(display, cx), desktop.moving);
         let playing = Playing::new(shown.playing.read(cx), display);
+        let (time, icons) = (shown.clock.read(cx).time.clone(), shown.status.read(cx).icons.clone());
         let mut panel = Self {
             shown,
             display,
@@ -211,6 +227,10 @@ impl Panel {
             bar: bar.clone(),
             notch: None,
             playing,
+            time,
+            icons,
+            is_seen: false,
+            rests: false,
             items,
             fades: Fades::default(),
             focus,
@@ -233,6 +253,51 @@ impl Panel {
             self.views = [seen.at; 2];
         }
         (self.seen, self.moving) = (seen, moving);
+    }
+
+    fn hear(&mut self, event: SurfaceEvent, cx: &mut Context<Self>) {
+        match event {
+            SurfaceEvent::Notch(hole) => self.set_notch(Notch::new(hole), cx),
+            SurfaceEvent::Seen(seen) => {
+                self.is_seen = seen;
+                self.draw(cx);
+            }
+            SurfaceEvent::Update(serial) => {
+                self.surface.iter().for_each(|surface| surface.ready(serial));
+                cx.notify();
+            }
+            _ => {}
+        }
+    }
+
+    /// Draws a change, unless it rests. Behind the lock it goes on.
+    fn draw(&mut self, cx: &mut Context<Self>) {
+        let belongs = || {
+            let primary = self.shown.desktop.read(cx).primary(cx);
+            self.bar.displays == BarDisplays::All || primary.is_none_or(|primary| primary == self.display)
+        };
+        let rests = !self.is_seen && !belongs();
+        let rested = std::mem::replace(&mut self.rests, rests);
+        if rested && rests {
+            return;
+        }
+        if rests && self.keyboard {
+            self.set_keyboard(false, cx);
+        }
+        if rested != rests {
+            self.keep_buffers(!rests, cx);
+        }
+        cx.notify();
+    }
+
+    /// Whether GPUI holds on to what it draws in while nobody sees it.
+    fn keep_buffers(&self, keep: bool, cx: &mut Context<Self>) {
+        let Some(surface) = self.surface.clone() else { return };
+        cx.defer(move |cx| {
+            if let Err(error) = surface.window().update(cx, |_, window, _| window.set_prewarmed(keep)) {
+                tracing::debug!("the bar went with its display: {error}");
+            }
+        });
     }
 
     /// Its window.
@@ -283,7 +348,7 @@ impl Panel {
             self.set_keyboard(false, cx);
         }
         self.items = items;
-        cx.notify();
+        self.draw(cx);
         let Some(surface) = self.surface.clone() else { return };
         let panel = cx.entity();
         cx.defer(move |cx| {
@@ -421,16 +486,14 @@ impl Panel {
                 (words::activities(at + 1, count), pill.into_any_element())
             }
             Item::Clock => {
-                let clock = self.shown.clock.read(cx);
-                let text = clock.text.clone();
+                let text = self.time.text.clone();
                 let in_middle = self.items.middle.contains(&item);
                 let text = if in_middle { style.bar_clock(text) } else { style.bar_text(text) };
-                (clock.spoken.clone(), text.into_any_element())
+                (self.time.spoken.clone(), text.into_any_element())
             }
             Item::Date | Item::Time => {
-                let clock = self.shown.clock.read(cx);
                 let half = usize::from(item == Item::Time);
-                let [text, spoken] = [clock.halves(), clock.spoken_halves()].map(|halves| halves[half].clone());
+                let [text, spoken] = [self.time.halves(), self.time.spoken_halves()].map(|halves| halves[half].clone());
                 if text.is_empty() {
                     return None;
                 }
@@ -448,10 +511,7 @@ impl Panel {
                 let layout = self.seen.layout.as_ref()?;
                 (words::keyboard(&layout.name), style.bar_text(layout.short.clone()).into_any_element())
             }
-            Item::Status => {
-                let icons = &self.shown.status.read(cx).icons;
-                (words::SYSTEM.into(), style.bar_icons(icons.iter().copied(), ink).into_any_element())
-            }
+            Item::Status => (words::SYSTEM.into(), style.bar_icons(self.icons.iter().copied(), ink).into_any_element()),
         };
         let lit = item == Item::Workspaces && self.seen.overview != Overview::Closed;
         let open = lit || item == Item::NowPlaying && self.playing.as_ref().is_some_and(|playing| playing.is_open);
@@ -468,8 +528,9 @@ impl Panel {
         let ring = self.keyboard && handle.is_focused(window);
         let button = div()
             .id(SharedString::from(format!("{item:?} {drawn:?}")))
-            .when(drawn == Ink::Desktop, |button| {
-                let button = button.role(Name::Button).aria_label(name).track_focus(handle);
+            .when(drawn == Ink::Desktop, |button| button.track_focus(handle))
+            .when(drawn == Ink::Desktop && !self.rests, |button| {
+                let button = button.role(Name::Button).aria_label(name);
                 button.when(item != Item::Input, |button| button.aria_expanded(open))
             })
             .on_click(cx.listener(move |panel, event: &ClickEvent, _, cx| {
@@ -558,8 +619,7 @@ impl Render for Panel {
         let panel = cx.entity();
         div()
             .id("bar")
-            .role(Name::Toolbar)
-            .aria_label(words::TOP_BAR)
+            .when(!self.rests, |bar| bar.role(Name::Toolbar).aria_label(words::TOP_BAR))
             .on_key_down(cx.listener(move |panel, event, window, cx| panel.key(event, rtl, window, cx)))
             .relative()
             .size_full()
