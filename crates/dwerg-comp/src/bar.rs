@@ -60,7 +60,8 @@ impl State {
 
     /// The end of a turn, in which anything can have happened that a bar comes or goes for.
     pub(crate) fn follow_hiding(&mut self) {
-        if self.is_locked() || !self.bar_hides() && self.bar.there.is_empty() {
+        // On the way in it goes where the desktop's motion has it.
+        if self.is_locked() || self.is_passing() || !self.bar_hides() && self.bar.there.is_empty() {
             return;
         }
         let hides = self.bar_hides();

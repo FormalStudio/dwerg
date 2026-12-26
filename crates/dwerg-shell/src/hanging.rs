@@ -73,10 +73,9 @@ impl Hanging {
         let all = dialog.read(cx).all.clone();
         let surface = open_surface(cx, options, listener, move |_, _| dialog)?;
         surface.role().set_radius(RADIUS.into());
-        let opens = surface.clone();
         surface.window().update(cx, |_, window, cx| {
             let height = dialog::height(&texts, &Look::of(cx).desktop.on(window), window);
-            dialog::open(height, &all, window, cx, move |_| opens.open());
+            dialog::open(surface.clone(), height, &all, window, cx, |surface, _| surface.open());
         })?;
         self.open.insert(id, surface);
         Ok(())

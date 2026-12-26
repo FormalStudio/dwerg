@@ -11,6 +11,8 @@
 //! `STAGE_SESSION_BUS` it takes notifications from there. `STAGE_NOW` is the time for everything but the clock's text,
 //! `STAGE_BANNER` how many milliseconds a banner stays, and `STAGE_AWAY` after how many a game counts as over. All that
 //! moves in the shell goes by the seconds in the file `STAGE_TIME` as soon as that is there.
+//! With `STAGE_COVER` the cover is that movie, and each step of the clock brings six heights of the bars to the socket
+//! beside its file, with the extension `.beat`.
 
 use std::{
     cell::RefCell,
@@ -21,8 +23,9 @@ use std::{
 use dwerg_services::{
     agents::polkit::Places,
     audio::{AudioState, Command, Defaults, Event, Node, Visual},
-    media::{Channels, spectrum::BANDS},
+    media::{Channels, film::Film, spectrum::BANDS},
 };
+use dwerg_settings::{Origin, Settings};
 use dwerg_shell::{
     Shell, dialogs,
     light::Light,
@@ -91,6 +94,25 @@ fn light(folder: PathBuf) -> Light {
             Ok(std::fs::write(file, to.to_string())?)
         })
     })
+}
+
+#[allow(clippy::expect_used, reason = "the test shows the message")]
+fn play(playing: Entity<NowPlaying>, cover: PathBuf, clock: PathBuf, cx: &mut App) {
+    let beats = async_io::Async::<std::os::unix::net::UnixDatagram>::bind(clock.with_extension("beat")).expect("beats");
+    let mut film = Film::open(&cover).expect("a moving cover");
+    cx.spawn(async move |cx| {
+        let mut start = None;
+        let mut bytes = [0; BANDS * 4];
+        while let Ok(size) = beats.recv(&mut bytes).await {
+            assert_eq!(size, bytes.len());
+            let heights = std::array::from_fn(|i| f32::from_le_bytes(*bytes[i * 4..].first_chunk().expect("a bar")));
+            let now: f64 = std::fs::read_to_string(&clock).expect("the clock").trim().parse().expect("seconds");
+            let elapsed = Duration::from_secs_f64(now - *start.get_or_insert(now));
+            let picture = film.at(elapsed).expect("a picture");
+            playing.update(cx, |playing, cx| playing.step(elapsed, heights, picture, cx));
+        }
+    })
+    .detach();
 }
 
 #[allow(clippy::expect_used, reason = "the test shows the message")]
@@ -172,6 +194,9 @@ fn main() {
                     let playing = NowPlaying::start(channels, covers, cx);
                     if time == "still" {
                         playing.update(cx, |playing, _| playing.stand_still(bars));
+                        if let Some(cover) = variable("STAGE_COVER") {
+                            play(playing.clone(), cover.into(), variable("STAGE_TIME").expect("a clock").into(), cx);
+                        }
                     }
                     playing
                 }
@@ -180,8 +205,22 @@ fn main() {
             tray: cx.new(|cx| Tray::new(has_tray, cx)),
             drives: cx.new(|cx| Drives::new(has_drives, cx)),
         };
+        let twice = variable("STAGE_RESIZE_TWICE").map(|_| settings.clone());
         let shell = Shell::start(settings, Some(file), shown, cx);
         changes.reach(&shell, cx);
+        if let Some(original) = twice {
+            let change = shell.clone();
+            cx.subscribe(&desktop, move |_, _: &dwerg_shell::model::Wanted, cx| {
+                // Both measurements have to precede the first configure that answers them.
+                let change_font = [(Origin::User, "fonts.scale = 1.5".into())];
+                let (larger, _) = Settings::from_layers(change_font, &original);
+                change.update(cx, |shell, cx| {
+                    shell.set_settings(larger, cx);
+                    shell.set_settings(original.clone(), cx);
+                });
+            })
+            .detach();
+        }
         if let Some(helper) = std::env::var_os("STAGE_POLKIT_HELPER") {
             let places = Places { bus: std::env::var("STAGE_SYSTEM_BUS").ok(), helper: helper.into() };
             dialogs::auth::start(desktop.clone(), places, cx).expect("a dialog");

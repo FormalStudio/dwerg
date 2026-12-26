@@ -10,6 +10,7 @@ mod hands;
 mod held;
 mod lift;
 mod offer;
+mod pins;
 mod press;
 mod rules;
 mod sizes;

@@ -188,8 +188,6 @@ pub struct Dash {
     /// Where its tile was when that opened, and whether it was pinned.
     menu_at: Option<(Bounds<Pixels>, bool)>,
     names: Names,
-    /// The size asked for last.
-    asked: Size<Pixels>,
 }
 
 /// The name of the item in use, over it.
@@ -216,7 +214,7 @@ pub fn open(
     let options = SurfaceOptions { role: Role::Dash, name: "".into(), display: Some(display), size: first };
     let view = dash.clone();
     let surface = open_surface(cx, options, |_, _| {}, move |_, _| view)?;
-    dash.update(cx, |dash, _| (dash.surface, dash.asked) = (Some(surface), first));
+    dash.update(cx, |dash, _| dash.surface = Some(surface));
     Ok(dash)
 }
 
@@ -260,7 +258,6 @@ impl Dash {
             menu: None,
             menu_at: None,
             names: Names::default(),
-            asked: Size::default(),
         };
         dash.know(cx);
         dash
@@ -381,11 +378,9 @@ impl Dash {
                         window.focus(next, cx);
                         dash.reveal(window, cx);
                     }
-                    let size = dash.window_size(Grid::of(window), cx);
-                    if dash.asked != size {
+                    let wanted = dash.window_size(Grid::of(window), cx);
+                    if surface.fit(window, wanted) {
                         dash.forget_names(cx);
-                        dash.asked = size;
-                        window.resize(dash.asked);
                     }
                 })
             });

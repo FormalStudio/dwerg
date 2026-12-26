@@ -2,6 +2,7 @@
 
 use std::{
     path::PathBuf,
+    sync::Arc,
     time::{Duration, Instant},
 };
 
@@ -12,10 +13,11 @@ use dwerg_services::media::{
     film::Film,
 };
 use dwerg_ui::gpui::{AppContext, Context, Entity, Pixels, PowerMode, RenderImage, Task};
-use image::{
-    RgbaImage,
-    imageops::{self, FilterType},
+use fast_image_resize::{
+    FilterType, PixelType, ResizeAlg, ResizeOptions, Resizer,
+    images::{Image, ImageRef},
 };
+use image::RgbaImage;
 
 use super::{
     NowPlaying, Pictures,
@@ -52,8 +54,10 @@ pub(super) struct Moving {
     asked: Option<Instant>,
     asks: Option<Task<()>>,
     /// The picture on show, and whether it is as large as the panel needs.
-    picture: Option<(bool, RgbaImage)>,
+    picture: Option<(bool, Arc<RgbaImage>)>,
     pictures: Pictures,
+    /// It keeps the memory that it needs beside a picture.
+    resizer: Resizer,
     /// How many there were, so that each has a number.
     count: usize,
 }
@@ -80,6 +84,7 @@ impl Moving {
             asks: None,
             picture: None,
             pictures: Pictures::default(),
+            resizer: Resizer::default(),
             count: 0,
         }
     }
@@ -90,9 +95,9 @@ impl Moving {
     }
 
     /// The picture for a square of this size.
-    pub fn picture(&mut self, side: Pixels, scale: f32) -> Option<std::sync::Arc<RenderImage>> {
+    pub fn picture(&mut self, side: Pixels, scale: f32) -> Option<Arc<RenderImage>> {
         let (_, picture) = self.picture.as_ref()?;
-        Some(self.pictures.at(side, scale, |side| shrunk(picture, side)))
+        Some(self.pictures.at(side, scale, |side| shrunk(&mut self.resizer, picture, side)))
     }
 
     /// Looks for the one of another album. The one of the same album goes on. Turned off, there is none of any album.
@@ -171,7 +176,9 @@ impl Moving {
             (self.due, self.ticks) = (None, None);
             if !self.is_large(cx) {
                 // It takes much more memory than the one for the bar.
-                self.film.take_if(|(is_large, _)| *is_large);
+                if self.film.take_if(|(is_large, _)| *is_large).is_some() {
+                    self.resizer = Resizer::default();
+                }
             }
             return;
         }
@@ -237,18 +244,20 @@ impl Moving {
         // Counted from when it was due, so that the steps do not add up to a slower time.
         let now = Instant::now();
         self.due = Some((self.due.unwrap_or(now) + step).max(now));
-        let sides = self.pictures.sides();
+        let (sides, mut resizer) = (self.pictures.sides(), std::mem::take(&mut self.resizer));
         self.works = Some(cx.spawn(async move |moving, cx| {
             let makes = async move {
                 let picture = film.at(time).map(|picture| {
-                    let ready: Vec<_> = sides.into_iter().map(|side| (side, shrunk(&picture, side))).collect();
+                    let ready = sides.into_iter().map(|side| (side, shrunk(&mut resizer, &picture, side)));
+                    let ready: Vec<_> = ready.collect();
                     (picture, ready)
                 });
-                (film, picture)
+                (film, resizer, picture)
             };
-            let (film, picture) = cx.background_spawn(makes).await;
+            let (film, resizer, picture) = cx.background_spawn(makes).await;
             let set = |moving: &mut Self, cx: &mut Context<Self>| {
                 ended(&mut moving.works);
+                moving.resizer = resizer;
                 match picture {
                     Ok((picture, ready)) => {
                         moving.film = Some((is_large, film));
@@ -269,7 +278,7 @@ impl Moving {
         (self.file, self.film) = (None, None);
     }
 
-    fn show(&mut self, picture: Option<(bool, RgbaImage)>, cx: &mut Context<Self>) {
+    fn show(&mut self, picture: Option<(bool, Arc<RgbaImage>)>, cx: &mut Context<Self>) {
         if picture.is_none() && self.picture.is_none() {
             return;
         }
@@ -298,6 +307,16 @@ fn album(player: &Player) -> Option<Album> {
     (!artist.is_empty() && !name.is_empty()).then(|| Album { artist, name, known: player.apple_album().cloned() })
 }
 
-fn shrunk(picture: &RgbaImage, side: u32) -> RgbaImage {
-    imageops::resize(picture, side, side, FilterType::Triangle)
+fn shrunk(resizer: &mut Resizer, picture: &RgbaImage, side: u32) -> RgbaImage {
+    let mut to = RgbaImage::new(side, side);
+    let options = ResizeOptions::new().resize_alg(ResizeAlg::Convolution(FilterType::Bilinear)).use_alpha(false);
+    let from = ImageRef::new(picture.width(), picture.height(), picture.as_raw(), PixelType::U8x4);
+    let resized = from.map_err(|error| error.to_string()).and_then(|from| {
+        let mut to = Image::from_slice_u8(side, side, &mut to, PixelType::U8x4).map_err(|error| error.to_string())?;
+        resizer.resize(&from, &mut to, &options).map_err(|error| error.to_string())
+    });
+    if let Err(error) = resized {
+        tracing::warn!("a moving cover has no picture of {side} pixels: {error}");
+    }
+    to
 }

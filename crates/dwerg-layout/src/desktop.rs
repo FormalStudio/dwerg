@@ -665,7 +665,8 @@ impl Desktop {
             let mut row = desktop.workspaces.iter().filter(|w| w.output == workspace.output);
             let active = desktop.screens.get(&workspace.output).map(|s| s.active);
             let layout = desktop.layout(workspace.id);
-            (workspace.output, row.position(|w| w.id == workspace.id), active == Some(workspace.id), layout)
+            let at = (row.position(|w| w.id == workspace.id), desktop.called(workspace.id));
+            (workspace.output, at, active == Some(workspace.id), layout)
         };
         let old = |id: WorkspaceId| before.workspaces.iter().find(|w| w.id == id);
         for workspace in &self.workspaces {
@@ -899,6 +900,21 @@ impl Desktop {
             _ => self.current,
         };
         self.workspaces(row).nth(index).map(|w| w.id)
+    }
+
+    /// Whether each number is a workspace of one output, whichever that is, so that a number alone says where it is.
+    pub fn has_each_number_once(&self) -> bool {
+        self.rules.displays == Displays::Separate && self.rules.count.fixed().is_some()
+    }
+
+    /// What a rule of the user calls a workspace: its [number](Desktop::numbered) where each is there once, else its place
+    /// on the output, from 1. None for one without a number that others have.
+    pub fn called(&self, workspace: WorkspaceId) -> Option<u32> {
+        if self.has_each_number_once() {
+            return self.number(workspace);
+        }
+        let at = self.workspaces(self.output_of(workspace)).position(|w| w.id == workspace);
+        at.map(|at| at as u32 + 1)
     }
 
     /// A window.

@@ -1002,6 +1002,7 @@
       <arg name="workspace" type="uint"/>
       <arg name="output" type="uint"/>
       <arg name="index" type="uint" summary="its place on the output, from 0"/>
+      <arg name="number" type="uint" summary="what a rule of the settings calls it, or 0 for one that none can name"/>
       <arg name="active" type="uint" summary="1 when it is the one its output shows"/>
     </event>
 
