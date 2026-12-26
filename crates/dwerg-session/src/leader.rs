@@ -11,7 +11,7 @@ use std::{
     time::Duration,
 };
 
-use zbus::{Connection, export::futures_core::Stream};
+use zbus::{Connection, connection::Builder, export::futures_core::Stream};
 
 use crate::{
     Failure, autostart,
@@ -25,7 +25,7 @@ const SESSION: &str = "dwerg-session.target";
 const LEADER: &str = "dwerg-leader.service";
 const UNITS: [&str; 3] = [SESSION, "dwerg.service", LEADER];
 /// The session of any desktop.
-const ANY: &str = "graphical-session.target";
+pub const ANY: &str = "graphical-session.target";
 /// How long the end of a session may take, its own or the one before.
 const END: Duration = Duration::from_secs(15);
 /// How long the login screen may take to answer.
@@ -62,7 +62,7 @@ pub fn lead() -> Result<(), Failure> {
 }
 
 async fn session(folder: &Path) -> Result<(), Failure> {
-    let bus = Connection::session().await?;
+    let bus = restore::connect(Builder::session()?).await?;
     let manager = ManagerProxy::new(&bus).await?;
     manager.subscribe().await?;
     let mut all = vec![ANY];
@@ -73,6 +73,9 @@ async fn session(folder: &Path) -> Result<(), Failure> {
     for unit in UNITS {
         // It counts how often each has failed, and starts none that did so too often. Those it does not know did not.
         manager.reset_failed_unit(unit).await.ok();
+    }
+    if let Err(error) = restore::keep_screen_saver(&bus).await {
+        tracing::warn!("org.gnome.ScreenSaver can be started in this session: {error}");
     }
     // A machine that lost its power or its systemd in a session has never done this.
     restore::environment(&manager, folder).await?;

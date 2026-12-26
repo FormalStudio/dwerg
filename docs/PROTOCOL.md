@@ -203,9 +203,11 @@ different:
 * The user chooses first: `choose_display`, `choose_window` or `choose_area`, then `answer`. `allow` with nothing chosen is a no. So is anything but
   `allow`, and without an answer nothing starts. What a shell chose is forgotten when it goes away before the answer, and the next one is asked anew.
 * The answer goes out when the dialog has closed, so that the dialog is not in the picture.
-* It holds for this share. An app that kept a restore token is not asked again when all it names is there. A display is the same one when its monitor
-  is, by maker, model and serial, whatever its connector. A window is when exactly one has that app id and that title. With none or several the user is
-  asked. A no uses the token up, and ending the share does not.
+* It holds for this share. An app that kept a restore token is not asked again when all it names is there. A display is the same one with the same maker,
+  model, serial and connector: many monitors that are alike have no serial, or all the same. With two that fit the user is asked. One without a serial
+  that is replaced by its twin on the same connector passes for it, since nothing tells them apart. A window is by its identifier, for as long as it is
+  open and has the same app id: its title is its own word, which another one can say too. With anything else the user is asked. A no uses the token up,
+  and ending the share does not.
 * An app that got no yes ten times in ten minutes is refused without a question. The user begins a share in the app, so that is more than for the others.
 * A question waits until the session is unlocked. Nothing of the session is in a picture while it is locked, and a cast goes on after that.
 * `share` and `share_gone` say what is shared as a cast, for the sign in the bar. A new shell hears it after its first `done`.
@@ -254,6 +256,10 @@ The compositor hands the socket to what it starts: the shell, and the lock. No o
 make `lock` surfaces and unlock, and nothing else; the shell can do all but that. `dwerg_share_manager_v1` is there for the portal and for nobody else,
 the shell included. `ARCHITECTURE.md`, "Who may use it", has the
 other privileged globals.
+
+The shell can lock the session too, with `lock` of version 3, for the button in the quick settings. It is the same lock that the key makes, and the shell
+cannot end it. `end_session` is for the user who has said yes to the shell's question (`ARCHITECTURE.md`, "The question comes first"): the
+compositor asks nothing more and has the desktop leave before the session ends.
 
 ## Asking for a change
 

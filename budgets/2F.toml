@@ -15,3 +15,11 @@ unit = "of any thread of the shell in 20 s at rest, with notifications in its li
 [calendar-latency]
 limit = 2
 unit = "refreshes from the key until something of the calendar is seen, 1 is the next one"
+
+[machine-wakeups]
+limit = 0
+unit = "of any thread of the shell in 20 s at rest, with every service of a laptop on the bus"
+
+[quick-latency]
+limit = 2
+unit = "refreshes from the key until something of the quick settings is seen, 1 is the next one"

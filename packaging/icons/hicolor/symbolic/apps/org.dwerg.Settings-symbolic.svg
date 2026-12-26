@@ -1,0 +1,4 @@
+<!-- SPDX-License-Identifier: MIT -->
+<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16">
+  <path fill="#2e3436" fill-rule="evenodd" d="M1 4h6.172a3 3 0 0 1 5.656 0H15a1 1 0 0 1 0 2h-2.172a3 3 0 0 1-5.656 0H1a1 1 0 0 1 0-2Zm9 2.25a1.25 1.25 0 1 0 0-2.5 1.25 1.25 0 0 0 0 2.5ZM1 10h2.172a3 3 0 0 1 5.656 0H15a1 1 0 0 1 0 2H8.828a3 3 0 0 1-5.656 0H1a1 1 0 0 1 0-2Zm5 2.25a1.25 1.25 0 1 0 0-2.5 1.25 1.25 0 0 0 0 2.5Z"/>
+</svg>

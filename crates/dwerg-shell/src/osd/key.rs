@@ -10,6 +10,11 @@ use crate::{look::Look, panel::Shown, words};
 /// How much a key with Shift changes the volume.
 const LITTLE: f64 = 0.02;
 
+/// The icon of the brightness.
+pub(crate) const BRIGHTNESS: Glyph = Glyph::symbolic(Icon::Lightbulb, "display-brightness-symbolic");
+/// The icon of the light behind the keys.
+pub(crate) const KEYS: Glyph = Glyph::symbolic(Icon::Lightbulb, "keyboard-brightness-symbolic");
+
 /// A key for the sound or the brightness.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum Key {
@@ -17,6 +22,8 @@ pub(crate) enum Key {
     Sound(Way, Turn),
     /// Brighter or darker, on every display or only on the one in use.
     Light { up: bool, here: bool },
+    /// The light behind the keys: brighter, darker, or off and back on.
+    Keys(Option<bool>),
 }
 
 /// What such a key does to a volume.
@@ -53,6 +60,9 @@ impl Key {
             "brightness-down" => light(false, false),
             "brightness-up-here" => light(true, true),
             "brightness-down-here" => light(false, true),
+            "keyboard-light-up" => Self::Keys(Some(true)),
+            "keyboard-light-down" => Self::Keys(Some(false)),
+            "keyboard-light" => Self::Keys(None),
             _ => return None,
         })
     }
@@ -73,6 +83,10 @@ impl Key {
                 let device = shown.sound.update(cx, |sound, cx| sound.change(way, wish, most, cx))?;
                 Some((of_sound(way, device, most, Look::of(cx).desktop.is_rtl()), On::All))
             }
+            Self::Keys(up) => {
+                let level = shown.machine.update(cx, |machine, cx| machine.step_keys(up, cx))?;
+                Some((Picture { icon: KEYS, of: words::KEYBOARD_LIGHT, level, most: 1., name: None }, On::All))
+            }
             Self::Light { up, here } => {
                 let desktop = shown.desktop.read(cx);
                 let display = desktop.built_in(cx)?;
@@ -80,8 +94,10 @@ impl Key {
                     return None;
                 }
                 let level = shown.light.update(cx, |light, cx| light.step(up, cx))?;
-                let icon = Glyph::symbolic(Icon::Lightbulb, "display-brightness-symbolic");
-                Some((Picture { icon, of: words::BRIGHTNESS, level, most: 1., name: None }, On::Display(display)))
+                Some((
+                    Picture { icon: BRIGHTNESS, of: words::BRIGHTNESS, level, most: 1., name: None },
+                    On::Display(display),
+                ))
             }
         }
     }
@@ -99,7 +115,7 @@ fn of_sound(way: Way, Device { level, name, is_one_of_many }: Device, most: f64,
 }
 
 /// GNOME's icons, of which each has a third. They point to where lines go.
-fn speaker(heard: f64, is_rtl: bool) -> Glyph {
+pub(crate) fn speaker(heard: f64, is_rtl: bool) -> Glyph {
     let (icon, [name, turned]) = match (heard * 3.).ceil() as u32 {
         0 => (Icon::VolumeX, ["audio-volume-muted-symbolic", "audio-volume-muted-rtl-symbolic"]),
         1 => (Icon::Volume, ["audio-volume-low-symbolic", "audio-volume-low-rtl-symbolic"]),
@@ -110,7 +126,7 @@ fn speaker(heard: f64, is_rtl: bool) -> Glyph {
     Glyph::symbolic(icon, if is_rtl { turned } else { name })
 }
 
-fn microphone(heard: f64) -> Glyph {
+pub(crate) fn microphone(heard: f64) -> Glyph {
     match (heard * 3.).ceil() as u32 {
         0 => Glyph::symbolic(Icon::MicVocal, "microphone-sensitivity-muted-symbolic"),
         1 => Glyph::symbolic(Icon::MicVocal, "microphone-sensitivity-low-symbolic"),

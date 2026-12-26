@@ -18,6 +18,7 @@ use zbus::{
 };
 
 use crate::{
+    fprintd::Fprintd,
     now_playing::players::Bus,
     stage::{DOWN, ENTER},
 };
@@ -25,6 +26,9 @@ use crate::{
 const DESKTOP: &str = "1040x760";
 /// The left button, and the dot of "Turn Screen Off After" on that desktop.
 const LEFT: u32 = 0x110;
+/// The rows of "Close Window" and of the user's own shortcut, once the list has gone to them.
+const CLOSE_WINDOW: [f64; 2] = [600., 733.];
+const TERMINAL: [f64; 2] = [600., 385.];
 const DOT: [f64; 2] = [526., 221.];
 /// "Apply" in the header, and the button that closes the window.
 const APPLY: [f64; 2] = [994., 69.];
@@ -33,19 +37,29 @@ const WALLPAPERS: &str = "[appearance]\nwallpaper = \"Hills.png\"\nwallpaper-dar
 /// The middle of the small wallpaper before its name.
 const THUMBNAIL: [usize; 2] = [405, 480];
 
-/// The portal, which says whether apps are dark. This is the number that means it, or 2 for light.
-struct Portal(u32);
+/// The portal, which says whether apps are dark, 1 for that and 2 for light, and whether they need more contrast.
+struct Portal {
+    style: u32,
+    contrast: u32,
+}
 
 const LOOK: &str = "org.freedesktop.appearance";
 
 #[interface(name = "org.freedesktop.portal.Settings")]
 impl Portal {
     fn read_all(&self, _groups: Vec<String>) -> HashMap<&str, HashMap<&str, Value<'_>>> {
-        HashMap::from([(LOOK, HashMap::from([("color-scheme", self.0.into())]))])
+        HashMap::from([(
+            LOOK,
+            HashMap::from([("color-scheme", self.style.into()), ("contrast", self.contrast.into())]),
+        )])
     }
 
     fn read_one(&self, group: &str, key: &str) -> fdo::Result<OwnedValue> {
-        if (group, key) == (LOOK, "color-scheme") { Ok(self.0.into()) } else { Err(fdo::Error::Failed("none".into())) }
+        match (group, key) {
+            (LOOK, "color-scheme") => Ok(self.style.into()),
+            (LOOK, "contrast") => Ok(self.contrast.into()),
+            _ => Err(fdo::Error::Failed("none".into())),
+        }
     }
 
     fn read(&self, group: &str, key: &str) -> fdo::Result<OwnedValue> {
@@ -82,7 +96,7 @@ fn hills(file: &Path, is_night: bool) {
 }
 
 /// Starts the app at a page or a setting.
-fn start(desk: &Desk, folder: &Path, bus: &Bus, wanted: &str) -> Child {
+fn start(desk: &Desk, folder: &Path, bus: &Bus, system: &str, wanted: &str) -> Child {
     Command::new(program("dwerg-settings"))
         .arg(wanted)
         .env("XDG_RUNTIME_DIR", desk.dir())
@@ -91,6 +105,7 @@ fn start(desk: &Desk, folder: &Path, bus: &Bus, wanted: &str) -> Child {
         .env("XDG_STATE_HOME", folder.join("state"))
         .env("ND_APP_DATA_DIR", folder.join("data"))
         .env("DBUS_SESSION_BUS_ADDRESS", &bus.address)
+        .env("DBUS_SYSTEM_BUS_ADDRESS", system)
         .env("LANG", "en_US.UTF-8")
         .env("LP_NATIVE_VECTOR_WIDTH", "128")
         .env_remove("DISPLAY")
@@ -105,6 +120,7 @@ struct Settings {
     folder: tempfile::TempDir,
     _portal: Connection,
     bus: Bus,
+    fprintd: Fprintd,
 }
 
 impl Settings {
@@ -116,7 +132,7 @@ impl Settings {
     fn open_at(desktop: &str, page: &str, style: &str, text: &str) -> Self {
         let folder = tempfile::tempdir().unwrap();
         fs::create_dir(folder.path().join("dwerg")).unwrap();
-        Self::with(Desk::start(&[desktop]), folder, page, style, text)
+        Self::with(Desk::start(&[desktop]), folder, Fprintd::start("", 0, &[]), 0, page, style, text)
     }
 
     /// The same on a compositor that follows the file, as in a session.
@@ -124,10 +140,25 @@ impl Settings {
         let folder = tempfile::tempdir().unwrap();
         let desk = Desk::start(desktops);
         symlink(desk.dir(), folder.path().join("dwerg")).unwrap();
-        Self::with(desk, folder, page, style, text)
+        Self::with(desk, folder, Fprintd::start("", 0, &[]), 0, page, style, text)
     }
 
-    fn with(desk: Desk, folder: tempfile::TempDir, page: &str, style: &str, text: &str) -> Self {
+    /// The page of the fingerprints, on a desktop that wants more contrast or not.
+    fn open_with_reader(desktop: &str, fprintd: Fprintd, contrast: u32, style: &str) -> Self {
+        let folder = tempfile::tempdir().unwrap();
+        fs::create_dir(folder.path().join("dwerg")).unwrap();
+        Self::with(Desk::start(&[desktop]), folder, fprintd, contrast, "fingerprint", style, "")
+    }
+
+    fn with(
+        desk: Desk,
+        folder: tempfile::TempDir,
+        fprintd: Fprintd,
+        contrast: u32,
+        page: &str,
+        style: &str,
+        text: &str,
+    ) -> Self {
         let path = |name: &str| folder.path().join(name);
         let text = ["Hills.png", "Hills at Night.png"].iter().fold(text.to_owned(), |text, name| {
             if !text.contains(name) {
@@ -140,10 +171,13 @@ impl Settings {
         let bus = Bus::start();
         let portal = connection::Builder::address(&*bus.address).unwrap();
         let portal = portal.name("org.freedesktop.portal.Desktop").unwrap();
-        let portal = portal.serve_at("/org/freedesktop/portal/desktop", Portal(if style == "dark" { 1 } else { 2 }));
+        let portal = portal.serve_at(
+            "/org/freedesktop/portal/desktop",
+            Portal { style: if style == "dark" { 1 } else { 2 }, contrast },
+        );
         let portal = block_on(portal.unwrap().build()).unwrap();
-        let app = start(&desk, folder.path(), &bus, page);
-        let settings = Self { desk, app, file: path("dwerg/settings.toml"), folder, _portal: portal, bus };
+        let app = start(&desk, folder.path(), &bus, &fprintd.address, page);
+        let settings = Self { desk, app, file: path("dwerg/settings.toml"), folder, _portal: portal, bus, fprintd };
         settings
             .desk
             .until("it has a window", |report| report.windows.iter().any(|(_, app, _)| app == "org.dwerg.Settings"));
@@ -161,7 +195,7 @@ impl Settings {
 
     /// Another start of the app.
     fn start(&self, wanted: &str) -> Child {
-        start(&self.desk, self.folder.path(), &self.bus, wanted)
+        start(&self.desk, self.folder.path(), &self.bus, &self.fprintd.address, wanted)
     }
 
     /// The same without the page's scroll bar, which fades by the real clock, some time after the page or the pointer has moved.
@@ -244,6 +278,31 @@ fn a_page_on_which_something_is_chosen_shows_what_there_is() {
         }
         app.press([700., row]);
         wrong.extend(golden::check("3G", &format!("settings-choose-{name}-{style}"), &app.picture()).err());
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+#[test]
+fn the_shortcuts_are_a_list_with_a_page_for_each() {
+    let text = "[keys]\nclose = ['Alt+F4', 'Super+l']\n[[keys.command]]\nname = 'Terminal'\ncommand = 'foot'\nshortcut = 'Super+Return'\n";
+    let mut wrong = Vec::new();
+    for (name, desktop, key, style, press) in [
+        ("list", DESKTOP, "keys.command", "light", None),
+        ("lost", DESKTOP, "keys.lock", "dark", None),
+        ("narrow", "480x760", "keys.close", "light", None),
+        ("one", DESKTOP, "keys.close", "light", Some(CLOSE_WINDOW)),
+        ("own", DESKTOP, "keys.command", "dark", Some(TERMINAL)),
+    ] {
+        let app = Settings::open_at(desktop, key, style, text);
+        // The mark goes by the real clock.
+        std::thread::sleep(Duration::from_secs(2));
+        app.picture();
+        if let Some(at) = press {
+            app.press(at);
+            app.picture();
+        }
+        let picture = if desktop == DESKTOP { app.without_its_scroll_bar() } else { app.picture() };
+        wrong.extend(golden::check("3G", &format!("settings-shortcuts-{name}"), &picture).err());
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
@@ -355,4 +414,43 @@ fn a_window_that_closes_takes_the_displays_back() {
         !fs::read_to_string(&app.file).unwrap().contains(MODE)
     });
     assert!(start.elapsed() < Duration::from_secs(12), "it waited for its time");
+}
+
+/// The button that adds a finger on that desktop and on a narrow one, and the first finger in its menu.
+const ADD: [f64; 2] = [917., 165.];
+const FIRST: [f64; 2] = [30., 25.];
+const APPLE: &str = "Apple secure enclave fingerprint sensor";
+
+#[test]
+fn a_finger_that_is_added_fills_the_drawing() {
+    let mut wrong = Vec::new();
+    for (name, reader, desktop, contrast, style) in [
+        ("light", APPLE, DESKTOP, 0, "light"),
+        ("dark", APPLE, DESKTOP, 0, "dark"),
+        ("contrast", APPLE, DESKTOP, 1, "light"),
+        ("generic", "A Reader", DESKTOP, 0, "light"),
+    ] {
+        let app = Settings::open_with_reader(desktop, Fprintd::start(reader, 8, &[]), contrast, style);
+        let mut take = |what: &str| {
+            let picture = app.without_its_scroll_bar();
+            wrong.extend(golden::check("3G", &format!("settings-finger-{what}-{name}"), &picture).err());
+        };
+        take("page");
+        app.press(ADD);
+        app.picture();
+        app.press([ADD[0] + FIRST[0], ADD[1] + FIRST[1]]);
+        app.desk.until("the reader waits", |_| app.fprintd.state().adds.is_some());
+        for _ in 0..5 {
+            app.fprintd.says("enroll-stage-passed", false);
+        }
+        // The ink goes by the real clock.
+        std::thread::sleep(Duration::from_millis(1500));
+        take("partial");
+        if name == "generic" {
+            app.fprintd.says("enroll-data-full", true);
+            std::thread::sleep(Duration::from_millis(500));
+            take("full");
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }

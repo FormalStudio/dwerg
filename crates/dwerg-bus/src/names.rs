@@ -1,10 +1,12 @@
 //! The names by which programs ask that the displays stay on or the machine awake: `org.freedesktop.ScreenSaver` and the
-//! four calls of `org.gnome.SessionManager`. What a program asked for goes when its connection does.
+//! four calls of `org.gnome.SessionManager`. What a program asked for goes when its connection does. Until then it has an
+//! object that says what it is, which the shell reads before a session ends. By `org.gnome.ScreenSaver` they lock the
+//! session and hear of the lock.
 
 use std::{
     collections::HashMap,
     sync::{Arc, Mutex, MutexGuard, PoisonError},
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use async_io::{Async, Timer};
@@ -15,16 +17,17 @@ use dwerg_comp::{
 };
 use rustix::fd::OwnedFd;
 use zbus::{
-    Connection,
+    Connection, ObjectServer,
     export::ordered_stream::OrderedStreamExt,
     fdo::{self, DBusProxy, RequestNameFlags, RequestNameReply},
     interface,
     message::Header,
     names::{BusName, UniqueName},
+    object_server::SignalEmitter,
     zvariant::OwnedObjectPath,
 };
 
-use crate::{first, wake, woken};
+use crate::{Facts, first, wake, woken};
 
 /// How much one program can ask for at a time, and how many programs.
 const MOST: usize = 64;
@@ -38,10 +41,49 @@ const SUSPEND: u32 = 4;
 const IDLE: u32 = 8;
 
 const MANAGER: &str = "/org/gnome/SessionManager";
+pub const LOCK: &str = "/org/gnome/ScreenSaver";
+const LOCK_NAME: &str = "org.gnome.ScreenSaver";
+
+/// How many letters of what a program says are kept.
+const LETTERS: usize = 400;
 
 struct Hold {
     cookie: u32,
     flags: u32,
+}
+
+/// Where what somebody holds with this number is.
+fn path(cookie: u32) -> String {
+    format!("{MANAGER}/Inhibitor{cookie}")
+}
+
+/// One that is held, in the words of who does.
+struct Inhibitor {
+    app_id: String,
+    reason: String,
+    flags: u32,
+}
+
+impl Inhibitor {
+    fn new(app_id: &str, reason: &str, flags: u32) -> Self {
+        let [app_id, reason] = [app_id, reason].map(|text| text.chars().take(LETTERS).collect());
+        Self { app_id, reason, flags }
+    }
+}
+
+#[interface(name = "org.gnome.SessionManager.Inhibitor")]
+impl Inhibitor {
+    fn get_app_id(&self) -> &str {
+        &self.app_id
+    }
+
+    fn get_reason(&self) -> &str {
+        &self.reason
+    }
+
+    fn get_flags(&self) -> u32 {
+        self.flags
+    }
 }
 
 #[derive(Default)]
@@ -68,8 +110,8 @@ impl List {
         self.askers.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    async fn add(&self, bus: &Connection, header: &Header<'_>, flags: u32) -> fdo::Result<u32> {
-        let name = sender(header)?;
+    async fn add(&self, bus: &Connection, header: &Header<'_>, held: Inhibitor) -> fdo::Result<u32> {
+        let (name, flags) = (sender(header)?, held.flags);
         let (cookie, is_new) = {
             let mut askers = self.askers();
             let count = askers.by.len();
@@ -99,20 +141,35 @@ impl List {
                 None => drop(self.askers().by.remove(&name)),
             }
         }
+        let server = bus.object_server();
+        server.at(path(cookie), held).await?;
+        // Its end can have come before the object.
+        let is_there =
+            self.askers().by.get(&name).is_some_and(|asker| asker.holds.iter().any(|hold| hold.cookie == cookie));
+        if !is_there {
+            remove(server, &path(cookie)).await;
+        }
         wake(&self.changed);
         Ok(cookie)
     }
 
     /// Nothing happens for a number that is not the caller's own.
-    fn drop_one(&self, header: &Header<'_>, cookie: u32) -> fdo::Result<()> {
+    async fn drop_one(&self, server: &ObjectServer, header: &Header<'_>, cookie: u32) -> fdo::Result<()> {
         let name = sender(header)?;
-        let mut askers = self.askers();
-        if let Some(asker) = askers.by.get_mut(&name) {
+        let was_there = {
+            let mut askers = self.askers();
+            let Some(asker) = askers.by.get_mut(&name) else { return Ok(()) };
+            let before = asker.holds.len();
             asker.holds.retain(|hold| hold.cookie != cookie);
+            let was_there = asker.holds.len() < before;
             if asker.holds.is_empty() {
                 askers.by.remove(&name);
             }
+            was_there
+        };
+        if was_there {
             wake(&self.changed);
+            remove(server, &path(cookie)).await;
         }
         Ok(())
     }
@@ -123,6 +180,12 @@ impl List {
             Asked { displays: has(IDLE), machine: has(SUSPEND), program: asker.program.clone() }
         };
         self.askers().by.values().map(ask).collect()
+    }
+}
+
+async fn remove(server: &ObjectServer, path: &str) {
+    if let Err(error) = server.remove::<Inhibitor, _>(path).await {
+        tracing::warn!("an inhibitor stays on the bus: {error}");
     }
 }
 
@@ -142,12 +205,17 @@ impl ScreenSaver {
         #[zbus(header)] header: Header<'_>,
     ) -> fdo::Result<u32> {
         tracing::debug!(application_name, reason_for_inhibit, "the displays are to stay on");
-        self.0.add(bus, &header, IDLE).await
+        self.0.add(bus, &header, Inhibitor::new(application_name, reason_for_inhibit, IDLE)).await
     }
 
     #[zbus(name = "UnInhibit")]
-    fn uninhibit(&self, cookie: u32, #[zbus(header)] header: Header<'_>) -> fdo::Result<()> {
-        self.0.drop_one(&header, cookie)
+    async fn uninhibit(
+        &self,
+        cookie: u32,
+        #[zbus(object_server)] server: &ObjectServer,
+        #[zbus(header)] header: Header<'_>,
+    ) -> fdo::Result<()> {
+        self.0.drop_one(server, &header, cookie).await
     }
 }
 
@@ -165,11 +233,16 @@ impl SessionManager {
         #[zbus(header)] header: Header<'_>,
     ) -> fdo::Result<u32> {
         tracing::debug!(app_id, reason, flags, "something is not to happen");
-        self.0.add(bus, &header, flags).await
+        self.0.add(bus, &header, Inhibitor::new(app_id, reason, flags)).await
     }
 
-    fn uninhibit(&self, inhibit_cookie: u32, #[zbus(header)] header: Header<'_>) -> fdo::Result<()> {
-        self.0.drop_one(&header, inhibit_cookie)
+    async fn uninhibit(
+        &self,
+        inhibit_cookie: u32,
+        #[zbus(object_server)] server: &ObjectServer,
+        #[zbus(header)] header: Header<'_>,
+    ) -> fdo::Result<()> {
+        self.0.drop_one(server, &header, inhibit_cookie).await
     }
 
     /// Whether anybody holds one of these off.
@@ -179,15 +252,86 @@ impl SessionManager {
 
     fn get_inhibitors(&self) -> Vec<OwnedObjectPath> {
         let askers = self.0.askers();
-        let paths = askers.by.values().flat_map(|asker| &asker.holds);
-        paths.filter_map(|hold| format!("{MANAGER}/Inhibitor{}", hold.cookie).try_into().ok()).collect()
+        let holds = askers.by.values().flat_map(|asker| &asker.holds);
+        holds.filter_map(|hold| path(hold.cookie).try_into().ok()).collect()
     }
 }
 
-/// Answers to the names until the bus ends, or without an error until the compositor has gone.
+/// The lock, for everybody on the bus. Nobody ends it here.
+///
+/// GNOME's own service for this name ends at once without GNOME's shell, often before it has the name. dbus-broker then waits
+/// for it as long as the bus is there, and so does whoever asks in the user's next session.
+pub struct Lock {
+    pub facts: Arc<Facts>,
+    pub teller: Teller,
+}
+
+impl Lock {
+    fn since(&self) -> Option<Instant> {
+        *self.facts.since.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+#[interface(name = "org.gnome.ScreenSaver")]
+impl Lock {
+    fn lock(&self) {
+        self.teller.tell(News::Lock);
+    }
+
+    /// Only the user ends it, at the lock itself.
+    fn set_active(&self, value: bool) {
+        if value {
+            self.lock();
+        }
+    }
+
+    fn get_active(&self) -> bool {
+        self.since().is_some()
+    }
+
+    /// In seconds.
+    fn get_active_time(&self) -> u32 {
+        self.since().map_or(0, |since| since.elapsed().as_secs().try_into().unwrap_or(u32::MAX))
+    }
+
+    #[zbus(signal)]
+    async fn active_changed(emitter: &SignalEmitter<'_>, new_value: bool) -> zbus::Result<()>;
+
+    #[zbus(signal)]
+    async fn wake_up_screen(emitter: &SignalEmitter<'_>) -> zbus::Result<()>;
+}
+
+/// Without a flag that lets others replace this one, or any program could answer for the lock.
+async fn take(bus: &Connection, name: &str, flags: &[RequestNameFlags]) -> zbus::Result<()> {
+    match bus.request_name_with_flags(name, flags.iter().copied().collect()).await {
+        Ok(RequestNameReply::PrimaryOwner | RequestNameReply::AlreadyOwner) => Ok(()),
+        Ok(_) | Err(zbus::Error::NameTaken) => {
+            tracing::warn!("another program has {name}, so nobody can ask us by it");
+            Ok(())
+        }
+        Err(error) => Err(error),
+    }
+}
+
+/// Whether the lock's name is free, or with the login's process, which has it again when this one ends. The user can have
+/// GNOME on another terminal, whose service would let anybody replace it.
+async fn is_ours_to_take(names: &DBusProxy<'_>) -> zbus::Result<bool> {
+    let owner = async |name: &str| match names.get_name_owner(name.try_into()?).await {
+        Ok(owner) => Ok(Some(owner)),
+        Err(fdo::Error::NameHasNoOwner(_)) => Ok(None),
+        Err(error) => Err(zbus::Error::from(error)),
+    };
+    Ok(match owner(LOCK_NAME).await? {
+        Some(has) => owner("org.dwerg.Login").await? == Some(has),
+        None => owner("org.gnome.Shell").await?.is_none(),
+    })
+}
+
+/// Answers to the names, on a bus that has the [`Lock`] already, until the bus ends, or without an error until the compositor has gone.
 pub async fn serve(
     bus: &Connection,
     changed: Async<OwnedFd>,
+    facts: &Arc<Facts>,
     teller: &Teller,
     works: impl FnOnce(),
 ) -> zbus::Result<()> {
@@ -200,21 +344,25 @@ pub async fn serve(
     server.at("/org/freedesktop/ScreenSaver", ScreenSaver(list.clone())).await?;
     server.at("/ScreenSaver", ScreenSaver(list.clone())).await?;
     server.at(MANAGER, SessionManager(list.clone())).await?;
+    let alone = RequestNameFlags::DoNotQueue;
+    if is_ours_to_take(&names).await? {
+        take(bus, LOCK_NAME, &[alone, RequestNameFlags::ReplaceExisting]).await?;
+    } else {
+        tracing::warn!("another desktop has {LOCK_NAME}, so programs ask that one for the lock");
+    }
     for name in ["org.freedesktop.ScreenSaver", "org.gnome.SessionManager"] {
-        match bus.request_name_with_flags(name, RequestNameFlags::DoNotQueue.into()).await {
-            Ok(RequestNameReply::PrimaryOwner | RequestNameReply::AlreadyOwner) => {}
-            Ok(_) | Err(zbus::Error::NameTaken) => {
-                tracing::warn!("another program has {name}, so nobody can ask us by it");
-            }
-            Err(error) => return Err(error),
-        }
+        take(bus, name, &[alone]).await?;
     }
     works();
     let leaves = async {
         while let Some(end) = ends.next().await {
             let BusName::Unique(name) = end.args()?.name().to_owned() else { continue };
-            if list.askers().by.remove(&name).is_some() {
+            let gone = list.askers().by.remove(&name);
+            if let Some(gone) = gone {
                 wake(&list.changed);
+                for hold in gone.holds {
+                    remove(server, &path(hold.cookie)).await;
+                }
             }
         }
         Err(zbus::Error::InputOutput(Arc::new(std::io::ErrorKind::BrokenPipe.into())))
@@ -233,5 +381,22 @@ pub async fn serve(
             Timer::after(REST).await;
         }
     };
-    first(leaves, tells).await
+    let lock = server.interface::<_, Lock>(LOCK).await?;
+    let locks = async {
+        let mut told = lock.get().await.get_active();
+        loop {
+            woken(&facts.lock_changed).await?;
+            let active = lock.get().await.get_active();
+            if std::mem::replace(&mut told, active) != active {
+                Lock::active_changed(lock.signal_emitter(), active).await?;
+            }
+        }
+    };
+    let wakes = async {
+        loop {
+            woken(&facts.lit).await?;
+            Lock::wake_up_screen(lock.signal_emitter()).await?;
+        }
+    };
+    first(first(leaves, tells), first(locks, wakes)).await
 }

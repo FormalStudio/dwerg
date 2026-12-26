@@ -313,20 +313,7 @@ fn its_motion_is_smooth_and_can_be_turned_round() {
     held.hold(0);
     stage.after_a_refresh();
     desk.send("Mail", "Ana Prieto", TEXT, &["reply", "Reply"], Hints::new());
-    // The film counts from the moment it opens. So the desk goes on by whole frames, and only when the shell has done what
-    // it does in one.
-    let asked = Instant::now();
-    let opens_in_this_frame = || {
-        (0..60).any(|_| {
-            std::thread::sleep(ms(5));
-            banner(&stage.desk.report()).open
-        })
-    };
-    let frame = Duration::from_nanos(stage.desk.report().outputs[0].period);
-    while !opens_in_this_frame() {
-        assert!(asked.elapsed() < LONG, "the banner never opens");
-        stage.desk.advance(frame);
-    }
+    stage.frame_by_frame_until("the banner opens", |report| banner(report).open);
     let comes = stage.desk.strip(1, place, &[20, 70, 120, 400]);
     stage.desk.control(&control::Command::Pointer { x: 960., y: 80. });
     let opens = stage.desk.strip(1, place, &[20, 60, 120, 300]);

@@ -22,6 +22,7 @@
 
 mod check;
 mod edit;
+mod finger;
 mod font;
 mod gnome;
 mod gtk;
@@ -44,9 +45,10 @@ mod write;
 
 use std::{collections::BTreeMap, ffi::OsString, ops::Deref, path::PathBuf};
 
-use toml::Value;
+pub use toml::Value;
 
 pub use check::Mistake;
+pub use finger::is_touch_id;
 pub use font::Font;
 pub use gnome::FromGnome;
 pub use gtk::{Bridge, give_back, lent_file, theme_folders};
@@ -66,7 +68,7 @@ pub use search::search;
 pub use sections::{
     Accent, Antialiasing, App, AppNotices, Appearance, BACKGROUNDS, Bar, BarDisplays, BarEdge, BarHide, BarLockKeys,
     BarTray, Click, Clock, Dock, Drag, Fit, Follow, Fonts, Hinting, Hours, Motion, Never, NowPlaying, Overview,
-    PICTURES, Picture, Privacy, Scheme, ScreenEdges, Tiling, TilingLayout,
+    PICTURES, Picture, Privacy, QuickSettings, Scheme, ScreenEdges, Tiling, TilingLayout,
 };
 pub use startups::{Startup, Startups};
 pub use system::{
@@ -136,6 +138,8 @@ record::table! {
         pub bar: Bar,
         /// The song in the bar.
         pub now_playing: NowPlaying,
+        /// What opens from the icons at the end of the bar.
+        pub quick_settings: QuickSettings,
         /// The clock in the bar.
         pub clock: Clock,
         /// The dash and the dock.

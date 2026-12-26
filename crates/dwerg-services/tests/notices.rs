@@ -13,11 +13,15 @@ use std::{
 };
 
 use async_io::{Timer, block_on};
-use dwerg_services::notices::{Act, BUTTONS, Button, End, Event, Id, Notice, Notices, Picture, Urgency};
+use dwerg_services::{
+    asked::{self, Asks},
+    notices::{Act, BUTTONS, Button, End, Event, Id, Notice, Notices, Picture, Urgency},
+};
 use futures_lite::{StreamExt, future};
 use zbus::{
     Connection, MatchRule, MessageStream,
     connection::Builder,
+    fdo::DBusProxy,
     interface,
     message::Type,
     zvariant::{OwnedValue, Value},
@@ -307,5 +311,41 @@ fn a_notice_of_a_gtk_app_stays_without_it_and_a_press_reaches_it() {
         let other = bus.connect().await;
         assert!(gtk(&other, "RemoveNotification", &("org.example.Mail-App", "ana")).await);
         assert_eq!(heard.gone().await, notice.id);
+    });
+}
+
+#[test]
+fn a_name_stays_with_who_has_it_and_then_stays_here() {
+    const NAMES: [&str; 3] = ["org.freedesktop.Notifications", "org.gtk.Notifications", asked::NAME];
+    let bus = Bus::start();
+    let before = block_on(bus.connect());
+    for name in NAMES {
+        // Even one that would let it go.
+        block_on(before.request_name(name)).unwrap();
+    }
+    bus.serve(async |_, _| {
+        let mut asks = Asks::start_on(bus.builder()).await.unwrap();
+        let app = bus.connect().await;
+        let names = DBusProxy::new(&app).await.unwrap();
+        let first = before.unique_name().unwrap().clone();
+        for name in NAMES {
+            let owner = names.get_name_owner(name.try_into().unwrap()).await.unwrap();
+            assert_eq!(owner, first, "{name} is taken from its owner");
+        }
+        before.close().await.unwrap();
+        while names.name_has_owner(first.clone().into()).await.unwrap() {
+            Timer::after(Duration::from_millis(5)).await;
+        }
+        for name in NAMES {
+            let taken = app.request_name(name).await;
+            assert!(matches!(taken, Err(zbus::Error::NameTaken)), "{name} can be taken from here");
+        }
+        let token = HashMap::from([("activation-token", Value::from("a-token"))]);
+        let said = (asked::EMOJI_PICKER, Vec::<Value<'_>>::new(), token);
+        let interface = Some("org.freedesktop.Application");
+        let calls = app.call_method(Some(asked::NAME), asked::PATH, interface, "ActivateAction", &said);
+        let (heard, answer) = future::zip(asks.next(), calls).await;
+        assert_eq!(heard.unwrap().as_deref(), Some("a-token"));
+        answer.unwrap();
     });
 }

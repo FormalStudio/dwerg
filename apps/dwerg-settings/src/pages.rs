@@ -1,7 +1,9 @@
 //! Which pages there are, and in what order.
 
-use dwerg_settings::{Level, Page, Record, records};
+use dwerg_settings::{Action, Level, Page, Record, records};
 use nd::prelude::*;
+
+use crate::shortcuts::{self, COMMANDS};
 
 /// Where a page is in the sidebar.
 #[derive(Clone, Debug, PartialEq)]
@@ -19,7 +21,7 @@ pub const PAGES: [(&str, &[Page]); 4] = [
     ("Devices", &[Page::Displays, Page::Sound, Page::Power, Page::Pointing, Page::Keyboard]),
     ("Desktop", &[Page::Appearance, Page::Bar, Page::Windows, Page::Workspaces, Page::Notifications]),
     ("Apps", &[Page::Apps]),
-    ("System", &[Page::Privacy, Page::Accessibility, Page::Region]),
+    ("System", &[Page::Privacy, Page::Fingerprint, Page::Accessibility, Page::Region]),
 ];
 
 /// Where a page is. A new one does not build before it has a line here.
@@ -37,6 +39,7 @@ pub fn place(page: Page) -> Place {
         Page::Notifications => ("preferences-system-notifications-symbolic", Icon::BellOff),
         Page::Apps => ("view-app-grid-symbolic", Icon::Inbox),
         Page::Privacy => ("preferences-system-privacy-symbolic", Icon::Lock),
+        Page::Fingerprint => ("auth-fingerprint-symbolic", Icon::Lock),
         Page::Accessibility => ("preferences-desktop-accessibility-symbolic", Icon::User),
         Page::Region => ("preferences-desktop-locale-symbolic", Icon::Globe),
     };
@@ -78,7 +81,7 @@ fn groups(page: Page) -> Vec<Together> {
             ("Single Devices", &["input.device"]),
         ],
         Page::Keyboard => {
-            &[("Typing", &["keyboard."]), ("Your Own Shortcuts", &["keys.command"]), ("Shortcuts", &["keys."])]
+            &[("Typing", &["keyboard."]), ("Super Key", &["keys.super", "keys.super-right"]), ("Your Own", &[COMMANDS])]
         }
         Page::Appearance => &[
             ("Style", &["appearance.style", "appearance.accent"]),
@@ -87,7 +90,12 @@ fn groups(page: Page) -> Vec<Together> {
             ("Icons and Pointer", &["appearance.icons", "appearance.cursor", "appearance.cursor-size"]),
             ("Effects", &["appearance.blur"]),
         ],
-        Page::Bar => &[("Bar", &["bar."]), ("Now Playing", &["now-playing."]), ("Dock", &["dock."])],
+        Page::Bar => &[
+            ("Bar", &["bar."]),
+            ("Now Playing", &["now-playing."]),
+            ("Quick Settings", &["quick-settings."]),
+            ("Dock", &["dock."]),
+        ],
         Page::Windows => &[
             ("Window Layout", &["tiling.layout", "tiling.column-width"]),
             ("Title Bar", &["windows.buttons", "windows.buttons-side", "windows.round-corners"]),
@@ -102,6 +110,7 @@ fn groups(page: Page) -> Vec<Together> {
         }
         Page::Apps => &[],
         Page::Privacy => &[("Screen Lock", &["lock."]), ("Permissions", &["privacy."])],
+        Page::Fingerprint => &[("Screen Lock", &["lock.fingerprint"])],
         Page::Accessibility => &[("Motion", &["motion.reduced"])],
         Page::Region => &[("Date and Time", &["clock."])],
     };
@@ -127,6 +136,14 @@ pub fn homes(page: Page) -> Vec<(&'static str, Vec<&'static Record>)> {
             here.extend(left.extract_if(.., |record| is_it(record)));
         }
         homes.push((group.title, here));
+    }
+    // The shortcuts are together as their table has them.
+    for record in left.extract_if(.., |record| shortcuts::has_page(record)) {
+        let section = record.key.strip_prefix("keys.").and_then(Action::named).map_or("", Action::section);
+        match homes.last_mut() {
+            Some((title, here)) if *title == section => here.push(record),
+            _ => homes.push((section, vec![record])),
+        }
     }
     homes.push(("", left));
     homes.retain(|(_, records)| !records.is_empty());
