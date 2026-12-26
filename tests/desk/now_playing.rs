@@ -1607,3 +1607,19 @@ fn the_item_comes_whenever_the_player_is_heard_of() {
         desk.until("the item is drawn", |report| items(report).iter().filter(is_there).count() == 3);
     }
 }
+
+#[test]
+fn fractional_song_pictures_keep_their_size() {
+    let band = Band::new();
+    let stage = band.open(Scene { outputs: &["1920x1200*1.5+notch=276x48"], ..Scene::default() });
+    let [x, _, width, _] = row(&stage);
+    stage.point((x + width - 11) as f64, 16.);
+    stage.sized(&[
+        (Role::BarItem, "now-playing"),
+        (Role::BarItem, "now-playing-cover"),
+        (Role::BarItem, "now-playing-spectrum"),
+        (Role::BarItem, "now-playing-hint"),
+    ]);
+    open_panel(&stage);
+    stage.sized(&[(Role::Popup, "now-playing")]);
+}

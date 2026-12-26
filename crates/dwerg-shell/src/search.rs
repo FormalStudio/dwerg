@@ -67,9 +67,7 @@ impl Search {
         cx.defer(move |cx| {
             let wanted = Look::of(cx).overview.entry_size();
             let done = surface.window().update(cx, |_, window, _| {
-                if window.viewport_size() != wanted {
-                    window.resize(wanted);
-                }
+                surface.fit(window, wanted);
             });
             if let Err(error) = done {
                 tracing::debug!("the search entry went with its display: {error}");

@@ -313,3 +313,67 @@ pub fn near(what: &str, ours: Rect, theirs: Rect) {
     let off = edges(ours).into_iter().zip(edges(theirs)).map(|(a, b)| (a - b).abs()).max();
     assert!(off <= Some(1), "{what} is at {ours:?}, GNOME's at {theirs:?}");
 }
+
+impl Stage {
+    /// A frame of the right size is no reason to ask for that size again.
+    #[track_caller]
+    pub fn sized(&self, shown: &[(dwerg_test::Role, &str)]) {
+        use dwerg_test::Role;
+        let requests = || {
+            let report = self.desk.report();
+            shown
+                .iter()
+                .map(|&(role, name)| {
+                    let found = report.surfaces.iter().find(|s| s.role == u32::from(role) && s.name == name);
+                    let surface = found.unwrap_or_else(|| panic!("no {role:?} {name}"));
+                    assert!(surface.picture.is_some() && surface.size_requests > 0, "{surface:?}");
+                    if !matches!(role, Role::Panel | Role::Labels | Role::Search | Role::Dash | Role::BarItem) {
+                        assert!(surface.open, "{surface:?}");
+                    }
+                    surface.size_requests
+                })
+                .collect::<Vec<_>>()
+        };
+        self.settle();
+        let before = requests();
+        // Changing colours asks the shell to measure again without moving anything.
+        let settings = self.settings();
+        let (from, to) = if settings.contains("dark") { ("dark", "light") } else { ("light", "dark") };
+        self.follow(&settings.replace(from, to));
+        assert_eq!(before, requests(), "{shown:?}");
+    }
+}
+
+#[test]
+fn fractional_surfaces_keep_their_size() {
+    use dwerg_test::Role;
+
+    let stage = Scene {
+        outputs: &["1920x1200*1.5"],
+        apps: &[("Notes", "text-editor"), ("Files", "folder")],
+        windows: &["Notes: Shopping", "Files: Pictures"],
+        machine: &["speakers=50", "osd=600"],
+        ..Scene::default()
+    }
+    .open();
+    stage.overview(1);
+    let [x, y, ..] = stage.previews()[0];
+    stage.point((x + 40) as f64, (y + 40) as f64);
+    stage.sized(&[(Role::Panel, ""), (Role::Labels, ""), (Role::Search, ""), (Role::Dash, "")]);
+    stage.overview(0);
+
+    let chord = |held, key, role, name: &str| {
+        stage.desk.control(&Command::Key { code: held, pressed: true });
+        stage.press(key);
+        stage.sized(&[(role, name)]);
+        stage.desk.control(&Command::Key { code: held, pressed: false });
+        stage.key(ESCAPE);
+        stage.settle();
+    };
+    chord(ALT, 57, Role::Popup, "window-menu");
+    chord(ALT, TAB, Role::Switcher, "switcher");
+    chord(125, 20, Role::Switcher, "window-layout");
+    chord(125, 52, Role::Popup, "emoji");
+    stage.press(115);
+    stage.sized(&[(Role::Osd, "")]);
+}
