@@ -3,6 +3,7 @@
 pub(crate) mod across;
 mod gpus;
 pub(crate) mod upload;
+mod vulkan;
 mod ways;
 
 use std::{
@@ -50,7 +51,7 @@ use smithay::{
     xwayland::XWaylandClientData,
 };
 
-pub use self::ways::{Found, Linear, Took, Way};
+pub use self::ways::{Buffers, ByVulkan, Found, Took, Tried, Way};
 use self::{
     upload::{Piece, few},
     ways::Faults,

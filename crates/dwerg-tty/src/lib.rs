@@ -37,7 +37,7 @@ use dwerg_comp::{
     latch::{self, Busy},
     output::NotTried,
     process,
-    surface::Linear,
+    surface::Buffers,
 };
 use dwerg_render::{DeviceId, Frame, Image, OutputId, Renderer, Time};
 use dwerg_settings::Display;
@@ -992,8 +992,8 @@ impl Backend for Tty {
         Some(self.cards.get(&MAIN)?.fd.clone())
     }
 
-    fn linear(&self, device: DeviceId) -> Option<Linear> {
-        Some(gpus::linear(self.cards.get(&device)?.fd.clone()))
+    fn buffers(&self, device: DeviceId) -> Option<Buffers> {
+        Some(gpus::buffers(self.cards.get(&device)?.fd.clone()))
     }
 
     fn uploads_apart(&self) -> bool {

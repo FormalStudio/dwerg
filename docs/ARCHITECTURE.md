@@ -769,8 +769,9 @@ fences. Without the wait, 60 of 60 frames showed old content.
 | NVIDIA to Intel, a game above all | Vulkan, into a `LINEAR` buffer of the Intel. GLES cannot do it. On the copy queue, which a game was seen to leave free in the other direction | 1.5 ms, 0.06 on the thread | read back |
 | Either, read back | on the upload thread, for that surface alone | 4.4 to 5.9 ms, most of it on that thread | the surface keeps its last picture |
 
-* **Where it stands:** the first two rows and the last one are built (`surface/ways.rs` of `dwerg-comp`), all three on the upload thread, and each copy takes the first way that works. The third row is not, so a game's buffer in the NVIDIA's own layout is read back.
-  No time of the first two has been measured on the g815 yet: the run is in [LAB.md](LAB.md#copies-between-the-two-gpus).
+* **Where it stands:** all four rows are built (`surface/ways.rs` and `surface/vulkan.rs` of `dwerg-comp`), all on the upload thread, and each copy takes the first way that works. No time of them has been measured on the g815 yet: the run is in [LAB.md](LAB.md#copies-between-the-two-gpus).
+* **By Vulkan:** `libvulkan` is loaded and the GPUs are listed when the first two ways fail for a buffer, and at no other time, since listing them opens them all. Without the library or a driver that takes such memory it is read back. It copies by a queue that does nothing else where there is one.
+  A layout is tried with a pattern as a pitch is, by the modifier, both pitches and the format. Only Mesa's software driver has run it, which has one queue and no layouts of its own: a buffer in the NVIDIA's own layout and its copy queue have never been tried outside of `spikes/two-gpus`.
 * **What is always read back:** the first picture whole and on the main thread, so that no frame waits for a thread that has nothing of this window yet. Then only the damage goes over, and the commit is held until it is there.
 * **A buffer of another GPU is never drawn from as it is,** also when its import reports no error, for it may be read wrongly.
 * **A GPU that hangs in a copy, or goes in the middle of one,** holds a window for 1 s at most. Then that commit counts, another thread goes on with the orders that waited, and the hung GPU gets no more of them. Its display keeps the last picture until the thread is back

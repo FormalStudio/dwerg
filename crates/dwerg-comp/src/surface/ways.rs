@@ -2,8 +2,8 @@
 //! memory of another one right is tried with a pattern for each pitch, for a driver can read it wrongly and report nothing.
 
 use std::{
-    collections::BTreeMap,
-    os::fd::AsFd as _,
+    collections::{BTreeMap, HashSet, btree_map::Entry},
+    os::fd::{AsFd as _, OwnedFd},
     sync::{Arc, Mutex, PoisonError},
     time::{Duration, Instant},
 };
@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 use smithay::{
     backend::{
         allocator::{
-            Buffer as _, Fourcc, Modifier,
+            Buffer as _, Format, Fourcc, Modifier,
             dmabuf::{Dmabuf, DmabufFlags},
             format::{get_bpp, has_alpha},
         },
@@ -30,19 +30,22 @@ use smithay::{
 use super::{
     across,
     upload::{Piece, Worker, finish},
+    vulkan::Vulkan,
 };
 
-/// Makes a buffer in memory of a GPU, `ARGB8888` with its rows one after the other, at least so wide and high.
-pub type Linear = Box<dyn FnMut((i32, i32)) -> Result<Dmabuf, String> + Send>;
+/// Makes a buffer in memory of a GPU, at least so wide and high.
+pub type Buffers = Box<dyn FnMut((i32, i32), Format) -> Result<Dmabuf, String> + Send>;
 
 /// How a picture goes to another GPU.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum Way {
     /// The other GPU reads the client's buffer.
     Imported,
     /// The GPU that has it draws it into a buffer of ours that the other one reads.
     Between,
+    /// The GPU that has it copies it by Vulkan into a buffer of the other one's.
+    Vulkan,
     /// Through ordinary memory.
     Read,
 }
@@ -67,8 +70,34 @@ pub struct Found {
     pub to: u32,
     /// Whether that one read the pattern right, by the bytes from one row to the next.
     pub pitches: BTreeMap<u32, bool>,
+    /// What copies by Vulkan, once it was needed and could be used.
+    pub vulkan: Option<ByVulkan>,
     /// The ways that pictures went.
     pub ways: BTreeMap<Way, Took>,
+}
+
+/// What was found of copies by Vulkan.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ByVulkan {
+    /// They go by a queue that does nothing else.
+    pub copies_only: bool,
+    /// What was tried with a pattern.
+    pub layouts: Vec<Tried>,
+}
+
+/// Whether a pattern arrived right from one layout.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Tried {
+    /// The modifier of the buffer it came from, as the kernel numbers them.
+    pub modifier: u64,
+    /// The four letters of its format.
+    pub format: String,
+    /// The bytes from one row to the next there.
+    pub pitch: u32,
+    /// And in the buffer that the other GPU reads.
+    pub into: u32,
+    /// Whether that one read it right.
+    pub is_right: bool,
 }
 
 /// Of all pairs, for the report.
@@ -81,6 +110,8 @@ pub(crate) struct Faults {
     pub unread: Option<DeviceId>,
     /// It reads one wrongly whose pitch is no multiple of so many bytes, and says nothing.
     pub misread: Option<(DeviceId, u32)>,
+    /// It draws nothing into a buffer for another GPU.
+    pub undrawn: Option<DeviceId>,
 }
 
 /// A buffer that the thread is to take from one GPU to another, and what is different in it.
@@ -94,6 +125,9 @@ pub(super) struct Take<'a> {
 }
 
 type Renderers = BTreeMap<DeviceId, GlesRenderer>;
+type Pair = (DeviceId, DeviceId);
+/// All that decides whether a way can be gone: the format, the bytes from row to row and the size.
+type Kind = (Format, u32, (i32, i32));
 type Failure = Box<dyn std::error::Error>;
 
 /// The rows of the pattern. A wrong pitch is seen in the second one.
@@ -104,38 +138,58 @@ const ALIGNED: [i32; 3] = [64, 256, 1024];
 
 /// On the thread.
 pub(super) struct Ways {
-    linear: BTreeMap<DeviceId, Linear>,
+    buffers: BTreeMap<DeviceId, Buffers>,
     /// One for each pair, since the thread waits for each copy.
-    between: BTreeMap<(DeviceId, DeviceId), Dmabuf>,
+    between: BTreeMap<Pair, Dmabuf>,
+    /// None if it cannot be used there.
+    vulkan: BTreeMap<DeviceId, Option<Vulkan>>,
+    /// What Vulkan copies into, and the same with the format of what is in it.
+    into: BTreeMap<Pair, (Dmabuf, Dmabuf)>,
+    /// What a way was found not to be for.
+    never: HashSet<(Pair, Way, Kind)>,
     found: All,
 }
 
 impl Ways {
     pub(super) fn new(found: All) -> Self {
-        Self { linear: BTreeMap::new(), between: BTreeMap::new(), found }
+        let (buffers, between, vulkan) = (BTreeMap::new(), BTreeMap::new(), BTreeMap::new());
+        Self { buffers, between, vulkan, into: BTreeMap::new(), never: HashSet::new(), found }
     }
 
-    pub(super) fn open(&mut self, device: DeviceId, linear: Option<Linear>) {
-        self.linear.extend(linear.map(|linear| (device, linear)));
+    pub(super) fn open(&mut self, device: DeviceId, buffers: Option<Buffers>) {
+        self.buffers.extend(buffers.map(|buffers| (device, buffers)));
     }
 
     pub(super) fn close(&mut self, device: DeviceId) {
-        self.linear.remove(&device);
-        self.between.retain(|(from, to), _| *from != device && *to != device);
-        self.all(|all| all.retain(|(from, to), _| *from != device && *to != device));
+        let stays = |(from, to): &Pair| *from != device && *to != device;
+        self.buffers.remove(&device);
+        self.vulkan.remove(&device);
+        self.between.retain(|pair, _| stays(pair));
+        self.into.retain(|pair, _| stays(pair));
+        self.never.retain(|(pair, ..)| stays(pair));
+        self.all(|all| all.retain(|pair, _| stays(pair)));
     }
 
-    /// The buffers between two GPUs are made again when they are needed.
+    /// What is between two GPUs is made again when it is needed.
     pub(super) fn clean(&mut self) {
         self.between.clear();
+        self.into.clear();
+        self.vulkan.clear();
+        self.never.clear();
+    }
+
+    /// Lets go of what clients have let go of.
+    pub(super) fn rest(&mut self) {
+        self.vulkan.values_mut().flatten().for_each(Vulkan::forget_gone);
     }
 
     fn all<T>(&self, look: impl FnOnce(&mut BTreeMap<(DeviceId, DeviceId), Found>) -> T) -> T {
         look(&mut self.found.lock().unwrap_or_else(PoisonError::into_inner))
     }
 
-    fn note(&self, pair: (DeviceId, DeviceId), note: impl FnOnce(&mut Found)) {
-        let new = || Found { from: pair.0.0, to: pair.1.0, pitches: BTreeMap::new(), ways: BTreeMap::new() };
+    fn note(&self, pair: Pair, note: impl FnOnce(&mut Found)) {
+        let (from, to) = (pair.0.0, pair.1.0);
+        let new = || Found { from, to, pitches: BTreeMap::new(), vulkan: None, ways: BTreeMap::new() };
         self.all(|all| note(all.entry(pair).or_insert_with(new)));
     }
 
@@ -153,17 +207,28 @@ impl Ways {
         let mut done = None;
         // Its rows would have to be turned.
         if !take.dmabuf.y_inverted() {
-            for way in [Way::Imported, Way::Between] {
+            for way in [Way::Imported, Way::Between, Way::Vulkan] {
+                let never = (pair, way, take.kind());
+                if self.never.contains(&never) {
+                    continue;
+                }
                 let tried = match way {
                     Way::Imported => self.imported(renderers, worker, take),
-                    _ => self.through(renderers, worker, take),
+                    Way::Between => self.through(renderers, worker, take),
+                    _ => self.by_vulkan(renderers, worker, take),
                 };
                 match tried {
                     Ok(Some(texture)) => {
                         done = Some((way, texture));
                         break;
                     }
-                    Ok(None) => {}
+                    Ok(None) => {
+                        // A window that is made larger has a new size in each frame.
+                        if self.never.len() > 200 {
+                            self.never.clear();
+                        }
+                        self.never.insert(never);
+                    }
                     Err(error) => tracing::debug!(%error, ?pair, ?way, "a picture goes to another GPU by the next way"),
                 }
             }
@@ -207,6 +272,9 @@ impl Ways {
         worker: &Worker,
         take: &Take<'_>,
     ) -> Result<Option<GlesTexture>, Failure> {
+        if take.faults.undrawn == Some(take.from) {
+            return Ok(None);
+        }
         let size = take.dmabuf.size();
         let Some(mut between) = self.buffer(renderers, worker, take, size)? else { return Ok(None) };
         let own = between.size();
@@ -214,7 +282,7 @@ impl Ways {
         let source = import(gles, take.from, take.dmabuf, take.faults)?;
         let drawn = draw(gles, &source, (&mut between, own), size, &take.different(), 0)?;
         let gles = reach(renderers, worker, take.to)?;
-        wait(gles, &drawn)?;
+        wait_for(gles, &drawn)?;
         Self::fill(gles, take, &between).map(Some)
     }
 
@@ -250,8 +318,13 @@ impl Ways {
             return Ok(Some(own.clone()));
         }
         for aligned in ALIGNED {
-            let Some(linear) = self.linear.get_mut(&take.from) else { return Ok(None) };
-            let own = linear(((size.w + aligned - 1) / aligned * aligned, size.h))?;
+            let own = match self.linear(take.from, (up_to(size.w, aligned), size.h)) {
+                Ok(own) => own,
+                Err(error) => {
+                    tracing::debug!(%error, from = ?take.from, "it makes no buffer for another GPU");
+                    return Ok(None);
+                }
+            };
             let pitch = own.strides().next().unwrap_or(0);
             if self.is_right(renderers, worker, take, pitch) {
                 self.between.insert(pair, own.clone());
@@ -259,6 +332,151 @@ impl Ways {
             }
         }
         Ok(None)
+    }
+
+    /// The GPU that has the buffer copies what is different into one that the other GPU has made, by Vulkan.
+    fn by_vulkan(
+        &mut self,
+        renderers: &mut Renderers,
+        worker: &Worker,
+        take: &Take<'_>,
+    ) -> Result<Option<GlesTexture>, Failure> {
+        let (size, format) = (take.dmabuf.size(), take.dmabuf.format());
+        if take.dmabuf.num_planes() != 1
+            || get_bpp(format.code) != Some(32)
+            || !self.has_vulkan(renderers, worker, take)?
+        {
+            return Ok(None);
+        }
+        let Some((into, named)) = self.into(renderers, worker, take, size)? else { return Ok(None) };
+        worker.reach(take.from, false);
+        let vulkan = self.vulkan.get_mut(&take.from).and_then(Option::as_mut).ok_or("Vulkan is gone")?;
+        let fence = vulkan.copy(take.dmabuf, &take.different(), &into)?;
+        if !wait(reach(renderers, worker, take.to)?, fence)? {
+            worker.reach(take.from, false);
+            vulkan.wait()?;
+        }
+        Self::fill(reach(renderers, worker, take.to)?, take, &named).map(Some)
+    }
+
+    /// Whether Vulkan can be used on the GPU that has the buffer. That is looked for once.
+    fn has_vulkan(&mut self, renderers: &mut Renderers, worker: &Worker, take: &Take<'_>) -> Result<bool, Failure> {
+        let (from, to) = (take.from, take.to);
+        if let Entry::Vacant(entry) = self.vulkan.entry(from) {
+            let gles = reach(renderers, worker, from)?;
+            let opened = Vulkan::open(gles.egl_context().display());
+            let opened = opened.inspect_err(|error| tracing::warn!(%error, ?from, "no copies by Vulkan"));
+            entry.insert(opened.ok());
+        }
+        let Some(Some(vulkan)) = self.vulkan.get(&from) else { return Ok(false) };
+        let copies_only = vulkan.copies_only;
+        let new = || ByVulkan { copies_only, layouts: Vec::new() };
+        self.note((from, to), |found| _ = found.vulkan.get_or_insert_with(new));
+        Ok(true)
+    }
+
+    /// A buffer of the GPU that is to have the picture, large enough, into which a pattern came right from such a buffer.
+    fn into(
+        &mut self,
+        renderers: &mut Renderers,
+        worker: &Worker,
+        take: &Take<'_>,
+        size: Size<i32, Pixels>,
+    ) -> Result<Option<(Dmabuf, Dmabuf)>, Failure> {
+        let (pair, code) = ((take.from, take.to), take.dmabuf.format().code);
+        let fits = |own: &&(Dmabuf, Dmabuf)| own.0.size().w >= size.w && own.0.size().h >= size.h;
+        let had = self.into.get(&pair).filter(fits).cloned();
+        for own in std::iter::once(None).chain(ALIGNED.map(Some)) {
+            let own = match (own, &had) {
+                (None, Some((own, _))) => own.clone(),
+                (None, None) => continue,
+                (Some(aligned), _) => self.linear(take.to, (up_to(size.w, aligned), size.h))?,
+            };
+            let pitch = own.strides().next().unwrap_or(0);
+            if !self.comes_right(renderers, worker, take, pitch) {
+                continue;
+            }
+            let both = match &had {
+                Some(both) if both.0 == own && both.1.format().code == code => both.clone(),
+                _ => (own.clone(), seen_as(&own, own.size(), code, pitch)?),
+            };
+            self.into.insert(pair, both.clone());
+            return Ok(Some(both));
+        }
+        Ok(None)
+    }
+
+    /// Whether a GPU reads what Vulkan took on the other one from such a buffer. It is tried once for each layout.
+    fn comes_right(&mut self, renderers: &mut Renderers, worker: &Worker, take: &Take<'_>, into: u32) -> bool {
+        let (pair, (Format { code, modifier }, pitch, _)) = ((take.from, take.to), take.kind());
+        let (format, modifier) = (code.to_string(), u64::from(modifier));
+        let is_it = |it: &&Tried| (it.modifier, it.pitch, it.into) == (modifier, pitch, into) && it.format == format;
+        let known = self.all(|all| all.get(&pair)?.vulkan.as_ref()?.layouts.iter().find(is_it).map(|it| it.is_right));
+        if let Some(known) = known {
+            return known;
+        }
+        let tried = self.try_layout(renderers, worker, take, into);
+        let error = tried.as_ref().err().map(ToString::to_string);
+        let is_right = tried.unwrap_or(false);
+        tracing::info!(from = ?pair.0, to = ?pair.1, format, modifier, pitch, into, is_right, error, "a pattern went by Vulkan");
+        let tried = Tried { modifier, format, pitch, into, is_right };
+        self.note(pair, |found| found.vulkan.iter_mut().for_each(|vulkan| vulkan.layouts.push(tried.clone())));
+        is_right
+    }
+
+    fn try_layout(
+        &mut self,
+        renderers: &mut Renderers,
+        worker: &Worker,
+        take: &Take<'_>,
+        into: u32,
+    ) -> Result<bool, Failure> {
+        let (format, pitch, _) = take.kind();
+        let (width, wide) = (i32::try_from(pitch / 4)?, i32::try_from(into / 4)?);
+        if width == 0 || !into.is_multiple_of(4) {
+            return Ok(false);
+        }
+        let size = Size::<i32, Pixels>::from((width, ROWS));
+        let mut sample = if format.modifier == Modifier::Linear {
+            let memory = self.linear(take.from, (up_to(width + 1, 256), ROWS))?;
+            seen_as(&memory, size, format.code, pitch)?
+        } else {
+            self.buffers.get_mut(&take.from).ok_or("it makes no buffers")?((width, ROWS), format)?
+        };
+        let target = self.linear(take.to, (wide, ROWS))?;
+        if target.strides().next() != Some(into) {
+            return Err("the other GPU makes no such buffer again".into());
+        }
+        let named = seen_as(&target, target.size(), format.code, into)?;
+
+        let pattern = pattern(size);
+        let gles = reach(renderers, worker, take.from)?;
+        let source = gles.import_memory(&pattern, Fourcc::Abgr8888, size, false)?;
+        let own = sample.size();
+        draw(gles, &source, (&mut sample, own), size, &[Rectangle::from_size(size)], 0)?.wait()?;
+
+        let part = Rectangle::from_size((width.min(wide), ROWS).into());
+        let vulkan = self.vulkan.get_mut(&take.from).and_then(Option::as_mut).ok_or("Vulkan is gone")?;
+        let fence = vulkan.copy(&sample, &[part], &target)?;
+        let gles = reach(renderers, worker, take.to)?;
+        if !wait(gles, fence)? {
+            vulkan.wait()?;
+        }
+        let row = part.size.w as usize * 4;
+        let sent = pattern.chunks_exact(width as usize * 4).flat_map(|line| &line[..row]);
+        Ok(read(gles, take, &named, part.size)?.iter().eq(sent))
+    }
+
+    /// Makes one with its rows one after the other.
+    fn linear(&mut self, device: DeviceId, size: (i32, i32)) -> Result<Dmabuf, Failure> {
+        let format = Format { code: Fourcc::Argb8888, modifier: Modifier::Linear };
+        let made = self.buffers.get_mut(&device).ok_or("it makes no buffers")?(size, format)?;
+        if made.format() == format {
+            return Ok(made);
+        }
+        // A driver that knows no modifiers says nothing of the layout, but it was asked for this one.
+        let pitch = made.strides().next().unwrap_or(0);
+        seen_as(&made, made.size(), format.code, pitch)
     }
 
     /// Whether a GPU reads what the other one has written with so many bytes from one row to the next. It is tried once.
@@ -287,10 +505,9 @@ impl Ways {
             return Ok(false);
         }
         let size = Size::<i32, Pixels>::from((width, ROWS));
-        let linear = self.linear.get_mut(&take.from).ok_or("it makes no such buffers")?;
-        let memory = linear(((width + 255) / 256 * 256, ROWS))?;
-        let mut sample = with_pitch(&memory, size, pitch)?;
-        let pattern: Vec<u8> = (0..ROWS).flat_map(|y| (0..width).flat_map(move |x| point(x, y))).collect();
+        let memory = self.linear(take.from, (up_to(width, 256), ROWS))?;
+        let mut sample = seen_as(&memory, size, memory.format().code, pitch)?;
+        let pattern = pattern(size);
 
         let gles = reach(renderers, worker, take.from)?;
         let source = gles.import_memory(&pattern, Fourcc::Abgr8888, size, false)?;
@@ -298,13 +515,8 @@ impl Ways {
         let drawn = draw(gles, &source, (&mut sample, size), size, &whole, 0)?;
 
         let gles = reach(renderers, worker, take.to)?;
-        wait(gles, &drawn)?;
-        let source = import(gles, take.to, &sample, take.faults)?;
-        let mut seen: GlesTexture = gles.create_buffer(Fourcc::Abgr8888, size)?;
-        let shift = take.faults.shift(take.to, &sample);
-        let _ = draw(gles, &source, (&mut seen, size), size, &whole, shift)?;
-        let mapping = gles.copy_texture(&seen, Rectangle::from_size(size), Fourcc::Abgr8888)?;
-        Ok(gles.map_texture(&mapping)? == pattern)
+        wait_for(gles, &drawn)?;
+        Ok(read(gles, take, &sample, size)? == pattern)
     }
 }
 
@@ -327,6 +539,11 @@ impl Took {
 }
 
 impl Take<'_> {
+    fn kind(&self) -> Kind {
+        let size = self.dmabuf.size();
+        (self.dmabuf.format(), self.dmabuf.strides().next().unwrap_or(0), (size.w, size.h))
+    }
+
     /// What is different, or all of it for a new texture.
     pub(super) fn different(&self) -> Vec<Piece> {
         if self.texture.is_some() { self.pieces.to_vec() } else { vec![Rectangle::from_size(self.dmabuf.size())] }
@@ -337,6 +554,14 @@ impl Take<'_> {
 fn point(x: i32, y: i32) -> [u8; 4] {
     let part = |of: i32| (of % 256) as u8;
     [part(x * 7 + y * 31), part(y * 5 + x / 256 * 13), part((x / 9 + y / 7) % 2 * 200), 255]
+}
+
+fn pattern(size: Size<i32, Pixels>) -> Vec<u8> {
+    (0..size.h).flat_map(|y| (0..size.w).flat_map(move |x| point(x, y))).collect()
+}
+
+fn up_to(length: i32, aligned: i32) -> i32 {
+    (length + aligned - 1) / aligned * aligned
 }
 
 /// The GPU that the thread goes on with.
@@ -378,23 +603,35 @@ where
     Ok(frame.finish()?)
 }
 
-/// Has a GPU wait for what another one draws, or waits here if the drivers have no fences for each other.
-fn wait(gles: &mut GlesRenderer, drawn: &SyncPoint) -> Result<(), Failure> {
+/// What the GPU that is to have the picture sees in a buffer.
+fn read(gles: &mut GlesRenderer, take: &Take<'_>, from: &Dmabuf, size: Size<i32, Pixels>) -> Result<Vec<u8>, Failure> {
+    let source = import(gles, take.to, from, take.faults)?;
+    let mut seen: GlesTexture = gles.create_buffer(Fourcc::Abgr8888, size)?;
+    let (whole, shift) = (Rectangle::from_size(size), take.faults.shift(take.to, from));
+    let _ = draw(gles, &source, (&mut seen, size), size, &[whole], shift)?;
+    let mapping = gles.copy_texture(&seen, whole, Fourcc::Abgr8888)?;
+    Ok(gles.map_texture(&mapping)?.to_vec())
+}
+
+/// Has a GPU wait for another one. Says whether it does, which takes a fence that its driver knows.
+fn wait(gles: &mut GlesRenderer, fence: Option<OwnedFd>) -> Result<bool, Failure> {
     let display = gles.egl_context().display().clone();
-    let fence = EGLFence::supports_importing(&display).then(|| drawn.export()).flatten();
-    if let Some(fence) = fence.and_then(|fence| EGLFence::import(&display, fence).ok())
-        && gles.with_context(|_| fence.wait(&display))?.is_ok()
-    {
-        return Ok(());
+    let fence = fence.filter(|_| EGLFence::supports_importing(&display));
+    let Some(fence) = fence.and_then(|fence| EGLFence::import(&display, fence).ok()) else { return Ok(false) };
+    Ok(gles.with_context(|_| fence.wait(&display))?.is_ok())
+}
+
+/// The same for what it draws. Without a fence the wait is here.
+fn wait_for(gles: &mut GlesRenderer, drawn: &SyncPoint) -> Result<(), Failure> {
+    if !wait(gles, drawn.export())? {
+        drawn.wait().map_err(|_| "the wait for the other GPU was broken off")?;
     }
-    drawn.wait().map_err(|_| "the wait for the other GPU was broken off")?;
     Ok(())
 }
 
-/// The first rows of a buffer as one with another pitch, which is only another way to count its bytes.
-fn with_pitch(memory: &Dmabuf, size: Size<i32, Pixels>, pitch: u32) -> Result<Dmabuf, Failure> {
-    let format = memory.format();
-    let mut other = Dmabuf::builder(size, format.code, format.modifier, DmabufFlags::empty());
+/// The first rows of a linear buffer with another format or pitch, which is only another way to count its bytes.
+fn seen_as(memory: &Dmabuf, size: Size<i32, Pixels>, code: Fourcc, pitch: u32) -> Result<Dmabuf, Failure> {
+    let mut other = Dmabuf::builder(size, code, Modifier::Linear, DmabufFlags::empty());
     let (handle, offset) = memory.handles().zip(memory.offsets()).next().ok_or("it has no memory")?;
     other.add_plane(handle.as_fd().try_clone_to_owned()?, offset, pitch);
     Ok(other.build().ok_or("it has no memory")?)

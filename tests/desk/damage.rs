@@ -2,7 +2,10 @@
 
 use std::{fs::File, io::Write, os::fd::AsFd};
 
-use dwerg_comp::{control::Command, surface::Way};
+use dwerg_comp::{
+    control::Command,
+    surface::{Found, Way},
+};
 use dwerg_test::{Desk, Image, budget};
 use rustix::fs::MemfdFlags;
 use wayland_client::protocol::{
@@ -159,13 +162,13 @@ fn a_cursor_that_blinks_in_a_large_window_is_all_that_is_read() {
 
 /// Over the border of two displays, the second of which has a GPU that cannot read the window. The thread takes it there.
 fn over_a_border() -> (Desk, Canvas, Window) {
-    over_a_border_with(&Command::Unread(1))
+    over_a_border_with(&[Command::Unread(1)])
 }
 
-fn over_a_border_with(fault: &Command) -> (Desk, Canvas, Window) {
+fn over_a_border_with(faults: &[Command]) -> (Desk, Canvas, Window) {
     let desk = Desk::start(&["1280x800", "1280x800+gpu=1"]);
     plain(&desk);
-    desk.control(fault);
+    faults.iter().for_each(|fault| _ = desk.control(fault));
     desk.control(&Command::Apart);
     let mut canvas = Canvas::new(&desk, Memory::Gpu, (800, 600));
     let window = window_at(&desk, &mut canvas.app, "app", (1000., 100.), canvas.size, BLUE);
@@ -246,8 +249,8 @@ fn a_picture_counts_on_the_gpu_that_has_a_copy_of_it() {
 
 /// Says that a window of the first GPU is whole on the second one after each change, and went there by this way alone. Its
 /// rows are 3200 bytes apart.
-fn goes_there(fault: &Command, way: Way) {
-    let (desk, mut canvas, window) = over_a_border_with(fault);
+fn goes_there(faults: &[Command], way: Way) -> Found {
+    let (desk, mut canvas, window) = over_a_border_with(faults);
     assert_eq!(wrong(&desk, &canvas), [0, 0], "{way:?}");
     for at in 0..12 {
         let part = [at * 97 % 700, at * 61 % 500, 90, 70];
@@ -268,26 +271,41 @@ fn goes_there(fault: &Command, way: Way) {
     canvas.commit(&window.surface, &[[400, 200, 100, 100]]);
     rest(&desk);
     assert_ne!(desk.capture(2).at(150, 350), rgba(red), "{way:?}");
-    let copies = desk.report().copies;
+    let mut copies = desk.report().copies;
     assert_eq!(copies.len(), 1, "{copies:?}");
     assert_eq!((copies[0].from, copies[0].to), (0, 1));
     assert_eq!(copies[0].ways.keys().collect::<Vec<_>>(), [&way], "{copies:?}");
     assert_eq!(copies[0].pitches.get(&3200), Some(&(way == Way::Imported)), "{copies:?}");
+    copies.remove(0)
 }
 
 #[test]
 fn a_window_of_another_gpu_is_whole_there_when_that_one_reads_its_buffer() {
-    goes_there(&Command::Misread(1, 1), Way::Imported);
+    goes_there(&[Command::Misread(1, 1)], Way::Imported);
 }
 
 #[test]
 fn a_window_that_another_gpu_reads_wrongly_is_whole_there_through_a_buffer_of_ours() {
-    goes_there(&Command::Misread(1, 1024), Way::Between);
+    goes_there(&[Command::Misread(1, 1024)], Way::Between);
 }
 
 #[test]
 fn a_window_of_another_gpu_is_whole_there_when_that_one_reads_nothing_right() {
-    goes_there(&Command::Misread(1, 1 << 20), Way::Read);
+    let copies = goes_there(&[Command::Misread(1, 1 << 20)], Way::Read);
+    let layouts = &copies.vulkan.as_ref().unwrap().layouts;
+    assert!(!layouts.is_empty() && layouts.iter().all(|tried| !tried.is_right), "{copies:?}");
+}
+
+/// As NVIDIA's driver does, whose GLES draws into no buffer that others read.
+#[test]
+fn a_window_of_a_gpu_that_draws_for_no_other_is_whole_there_by_vulkan() {
+    let copies = goes_there(&[Command::Misread(1, 1024), Command::Undrawn(0)], Way::Vulkan);
+    // It draws on the processor, which has one queue for everything.
+    let vulkan = copies.vulkan.as_ref().unwrap();
+    assert!(!vulkan.copies_only);
+    let last = vulkan.layouts.last().unwrap();
+    assert!(last.is_right && last.into.is_multiple_of(1024) && last.pitch == 3200, "{copies:?}");
+    assert!(vulkan.layouts.iter().filter(|tried| !tried.is_right).all(|tried| !tried.into.is_multiple_of(1024)));
 }
 
 /// Looks until the window is so on the two displays. The thread is waited for by the clock on the wall.

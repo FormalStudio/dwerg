@@ -120,9 +120,9 @@ next to the game's.
 ## Copies between the two GPUs
 
 What virtual displays cannot say of the ways in [ARCHITECTURE.md](ARCHITECTURE.md#two-gpus), for one sitting on the g815, from the root of a checkout on the skaibox. The Intel has `DP-2` and the NVIDIA the HDMI screen.
-Each command takes the locks, waits for its turn, gives the owner his screen back and ends with its results. **None of it has run on the g815 yet:** the builds and the report were tried, the sessions were not.
+Each command takes the locks, waits for its turn, gives the screen back and ends with its results. **None of it has run on the g815 yet:** the builds and the report were tried, the sessions were not.
 
-In the results, `imported`, `between` and `read` are the rows of that table: read by the other card, through a buffer of ours, through ordinary memory. Step 1 says which card is which.
+In the results, `imported`, `between`, `vulkan` and `read` are the rows of that table: read by the other card, through a buffer of ours, copied by Vulkan, through ordinary memory. Step 1 says which card is which.
 
 1. **Build and bring it there.**
 
@@ -157,15 +157,24 @@ In the results, `imported`, `between` and `read` are the rows of that table: rea
 
    To beat: `beside` keeps 97% of the frames a second of `alone`, which is about how far runs of the same thing are apart. Set the 400 so that `alone` is near 120.
 
-5. **From the NVIDIA to the Intel.** The same window the other way, which is read back until the third row is built:
+5. **From the NVIDIA to the Intel.** The same window the other way, which goes by Vulkan:
 
    ```
    spikes/two-gpus/on-screens.sh APPS=no SIDE=left dwerg-back 'a 0x10de DP-2 20 fifo 1 1 60 2560x1440'
    ```
 
-   The number that the third row has to beat is the average of `read` here. It was 4.4 ms outside of a compositor, and Vulkan took 1.5.
+   To beat: 4.4 ms on average, which is what reading back took outside of a compositor. Vulkan took 1.5 there. The results have to name `vulkan` alone, with a queue that does nothing else and each layout read right.
+   If they name `read`, the lines `no copies by Vulkan`, `a pattern went by Vulkan` and `a picture goes to another GPU by the next way` in `dwerg-back.log` have the driver's error.
 
-6. **Old pixels, and whether the cure holds.** Without a screen, so the owner can be there:
+   Then what it costs a game, on the NVIDIA's screen with such a window beside it, against `alone` of step 4:
+
+   ```
+   spikes/two-gpus/on-screens.sh APPS=no SIDE=left dwerg-back-game 'withgame 0x10de HDMI 20 mailbox 8 400 0' 'beside 0x10de DP-2 20 fifo 1 1 60 2560x1440'
+   ```
+
+   To beat: the game keeps 97% of its frames a second there too.
+
+6. **Old pixels, and whether the cure holds.** Without a screen, so the machine can be in use:
 
    ```
    ssh g815 'for f in FLUSH= FLUSH=1; do echo "== $f"; sudo -n -u fstest1 sh -c "cd /home/fstest1/dwerg-two-gpus; [ $f = FLUSH= ] || export $f; SOAK=1200 ./probe 0000:00:02.0 0000:02:00.0 soak"; done'

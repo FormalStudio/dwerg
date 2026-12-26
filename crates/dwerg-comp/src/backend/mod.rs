@@ -19,7 +19,7 @@ use crate::{
     Presented,
     latch::Kind,
     output::{Identity, NotTried},
-    surface::Linear,
+    surface::Buffers,
 };
 
 /// Why a backend cannot go on.
@@ -288,7 +288,7 @@ pub trait Backend: std::any::Any {
     }
 
     /// What makes buffers on a device that another one can read, for the thread that copies between them.
-    fn linear(&self, _device: DeviceId) -> Option<Linear> {
+    fn buffers(&self, _device: DeviceId) -> Option<Buffers> {
         None
     }
 
