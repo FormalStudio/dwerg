@@ -32,9 +32,13 @@ impl Locked {
 
     /// The same before it is locked.
     pub(super) fn open(mode: &str) -> Self {
+        Self::open_on(mode, ["640x480"; 2])
+    }
+
+    pub(super) fn open_on(mode: &str, outputs: [&str; 2]) -> Self {
         let dir = tempfile::tempdir().unwrap();
         let desk = Desk::with(DeskOptions {
-            outputs: vec!["640x480".into(), "640x480".into()],
+            outputs: outputs.map(Into::into).into(),
             clock: ClockKind::Virtual,
             shell: Vec::new(),
         });

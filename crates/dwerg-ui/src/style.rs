@@ -121,6 +121,8 @@ pub struct Style {
     font: SharedString,
     rtl: bool,
     still: bool,
+    /// The bar's height where it is not GNOME's.
+    pub(crate) bar_height: Option<Pixels>,
 }
 
 impl Style {
@@ -177,6 +179,7 @@ impl Style {
             font: options.font.clone(),
             rtl: options.rtl,
             still: options.reduced_motion,
+            bar_height: None,
         }
     }
 

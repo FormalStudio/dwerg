@@ -627,8 +627,8 @@ history, and later the on-screen keyboard. One case differs: an entry of the his
 
 A chat has a button for emoji, and the picker of the desktop should open from it. **No protocol of our own is needed.** `text-input-v3` has `show_input_panel`, but by its own text that asks for an input panel such as an on-screen keyboard, which 4D will have to answer with one. What exists does it in two steps:
 
-1. The app gets a token from `xdg_activation_v1` with the serial of the press, and calls the action `emoji-picker` or `clipboard-history` of the shell's `org.freedesktop.Application` with it.
-2. The shell activates the popup's own surface with that token. The compositor opens it at the caret if the token's serial is the last press or key on the surface that has the focus. Any other token does nothing.
+1. The app gets a token from `xdg_activation_v1` with the serial of the press, and calls the action `emoji-picker` or `clipboard-history` of the shell with it: `ActivateAction` of `org.freedesktop.Application` at `org.dwerg.Shell`, `/org/dwerg/Shell`, with the token as `activation-token`. An action that this Dwerg does not have is an error, after which an app opens a picker of its own.
+2. The shell activates the popup's own surface with that token. The compositor opens it at the caret if the token's serial is the last press or key on the surface that has the focus. Each press opens one popup. Any other token does nothing.
 
 So an app can only answer its user, as with a private protocol, and nothing comes back: the text arrives as if typed. A sandbox keeps apps from the shell's bus name, so those draw a picker of their own. The key works for them all the same.
 
@@ -1017,8 +1017,10 @@ and never gave a toast the keyboard. xwayland-satellite had 0 of 8 and gave it t
 * **What is left:** a panic in a place outside these entrances, or memory damaged by `unsafe` code, ends the session like any other fault of the compositor.
 
 The compositor holds the X11 display from its start and starts Xwayland on the first connection, so a day without X11 does not pay its 49 MB. Xwayland ends ten seconds after its last client, and the next one finds the same display. When it does not take a client that connects within a second and a half, it is ended and started anew.
+It ends only when every connection that is left has said that it does not count (XFixes 6, the terminate mode), which the window manager's does.
+**The shell and the lock have no `DISPLAY`.** Mesa's Vulkan layer for choosing a device connects to the one it finds, which would start Xwayland at the login and keep it. The shell has the name in `DWERG_X11_DISPLAY` and gives it to the apps that it launches.
 The scene, the overview and tiling still know one kind of window, since the X11 module offers its own through the
-interface xdg windows use, with three things more: a place the client asked for, a layer (normal, above, over fullscreen), and "in no list".
+interface xdg windows use, with three things more: a place the client asked for, a layer (normal, above, over fullscreen), and what the user can do with it: find it in the lists, only use it where it is, or only see it.
 
 **The rules hold for every X11 window, and none has a program's name in it:**
 
@@ -1028,7 +1030,7 @@ interface xdg windows use, with three things more: a place the client asked for,
 | Notification, tooltip, menu, DND | never the keyboard, in no list, no frame and no animation |
 | Override-redirect | exactly where it is, no focus from us, in no list |
 | Always above | above normal windows. Above a fullscreen one only if it cannot take the focus or is a notification |
-| Skip taskbar or pager | not in the dash, Alt+Tab or the overview. One that takes the keyboard stays in them for now, since the layout gives it to no window that is in no list |
+| Skip taskbar or pager | not in the dash, Alt+Tab or the overview, and used by a click if it takes the keyboard. The user cannot minimise it, since nothing would bring it back. A dialog of a window that is in them goes with that one |
 | Input off, or user time 0 | no keyboard when it opens |
 | Anything | below the authentication dialog and the lock |
 

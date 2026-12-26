@@ -15,6 +15,21 @@ pub struct Clock {
 }
 
 impl Clock {
+    /// The date and the time of the bar's text. Without a date the first is empty.
+    pub fn halves(&self) -> [SharedString; 2] {
+        Self::divide(&self.text, "\u{2002}")
+    }
+
+    /// The same for a screen reader.
+    pub fn spoken_halves(&self) -> [SharedString; 2] {
+        Self::divide(&self.spoken, ", ")
+    }
+
+    fn divide(text: &str, at: &str) -> [SharedString; 2] {
+        let (date, time) = text.rsplit_once(at).unwrap_or(("", text));
+        [date.to_owned().into(), time.to_owned().into()]
+    }
+
     /// A clock that goes.
     pub fn start(wanted: &Wanted, cx: &mut App) -> Entity<Self> {
         cx.new(|cx| {

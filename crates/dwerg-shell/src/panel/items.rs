@@ -9,6 +9,10 @@ pub enum Item {
     Workspaces,
     /// The date and the time, which open the calendar.
     Clock,
+    /// The date alone, before a notch that the clock is divided by.
+    Date,
+    /// The time alone, after it.
+    Time,
     /// What plays, while something does. It opens the panel of Now Playing.
     NowPlaying,
     /// The keyboard layout, when there are several.
@@ -22,15 +26,18 @@ pub enum Item {
 pub struct Items {
     /// Where a line begins.
     pub start: Vec<Item>,
-    /// In the middle.
+    /// In the middle, or before the notch.
     pub middle: Vec<Item>,
+    /// After the notch.
+    pub after: Vec<Item>,
     /// Where a line ends.
     pub end: Vec<Item>,
 }
 
 impl Items {
-    /// Those of the settings. An item is in the bar once, so the first of its places counts.
-    pub fn new(bar: &Bar) -> Self {
+    /// Those of the settings. An item is in the bar once, so the first of its places counts. Around a notch the ones in the
+    /// middle are divided: at the clock, whose date is before it, and else into halves.
+    pub fn new(bar: &Bar, has_notch: bool) -> Self {
         let mut seen = Vec::new();
         let mut list = |names: &[String]| {
             let mut items = Vec::new();
@@ -55,12 +62,22 @@ impl Items {
             }
             items
         };
-        Self { start: list(&bar.left), middle: list(&bar.center), end: list(&bar.right) }
+        let mut items =
+            Self { start: list(&bar.left), middle: list(&bar.center), after: Vec::new(), end: list(&bar.right) };
+        if has_notch {
+            let clock = items.middle.iter().position(|item| *item == Item::Clock);
+            items.after = items.middle.split_off(clock.unwrap_or(items.middle.len().div_ceil(2)));
+            if clock.is_some() {
+                items.middle.push(Item::Date);
+                items.after[0] = Item::Time;
+            }
+        }
+        items
     }
 
     /// All of them in reading order.
     pub fn all(&self) -> impl Iterator<Item = Item> {
-        self.start.iter().chain(&self.middle).chain(&self.end).copied()
+        self.start.iter().chain(&self.middle).chain(&self.after).chain(&self.end).copied()
     }
 }
 
@@ -73,8 +90,23 @@ mod tests {
         let list = |names: &[&str]| names.iter().map(|name| (*name).to_owned()).collect();
         let (left, center, right) = (list(&["clock", "weather"]), list(&["clock"]), list(&["status", "tray"]));
         let bar = Bar { left, center, right, ..Bar::default() };
-        let items = Items::new(&bar);
-        assert_eq!(items, Items { start: vec![Item::Clock], middle: vec![], end: vec![Item::Status] });
+        let items = Items::new(&bar, false);
+        assert_eq!(items, Items { start: vec![Item::Clock], end: vec![Item::Status], ..Items::default() });
         assert_eq!(items.all().collect::<Vec<_>>(), [Item::Clock, Item::Status]);
+    }
+
+    #[test]
+    fn a_notch_divides_the_middle_at_the_clock_or_in_halves() {
+        let around = |names: &[&str]| {
+            let center = names.iter().map(|name| (*name).to_owned()).collect();
+            let items = Items::new(&Bar { center, left: vec![], right: vec![], ..Bar::default() }, true);
+            assert_eq!(items.all().count(), items.middle.len() + items.after.len());
+            (items.middle, items.after)
+        };
+        use Item::{Date, Input, Status, Time, Workspaces};
+        assert_eq!(around(&["clock"]), (vec![Date], vec![Time]));
+        assert_eq!(around(&["input", "clock", "status"]), (vec![Input, Date], vec![Time, Status]));
+        assert_eq!(around(&["input", "status", "workspaces"]), (vec![Input, Status], vec![Workspaces]));
+        assert_eq!(around(&[]), (vec![], vec![]));
     }
 }

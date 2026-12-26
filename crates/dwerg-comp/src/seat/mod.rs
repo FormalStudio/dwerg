@@ -388,7 +388,7 @@ impl State {
         self.layer_pressed(root.as_ref());
         self.seats.used = client;
         if root.as_ref() != self.shell_typist() {
-            self.forget_commits();
+            self.hears_else();
         }
         true
     }
@@ -491,8 +491,8 @@ impl State {
         pressed.is_some_and(|pressed| serial.is_no_older_than(&pressed.first))
     }
 
-    /// Whether a client can have the menu of its window for the press of this serial, which is the last one and good for one
-    /// menu.
+    /// Whether a client can have the menu of its window for the press of this serial, or a popup of the shell that types into
+    /// it. That is the last press, and good for one of them.
     pub(crate) fn take_press_for_menu(&mut self, client: &ClientId, serial: Serial) -> bool {
         let pressed = self.seats.pressed.as_mut().filter(|pressed| pressed.clients.contains(client));
         let fits =
@@ -551,7 +551,7 @@ impl State {
         let taken = if pressed { ended || self.borrows_keys() } else { self.seats.taken_keys.remove(&key) };
         if !taken {
             if pressed {
-                self.forget_commits();
+                self.hears_else();
                 self.note_press(keyboard.current_focus().as_ref(), serial);
             }
             let hears = self.who_hears(key, pressed);
