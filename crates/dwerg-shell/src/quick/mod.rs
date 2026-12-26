@@ -5,6 +5,7 @@
 //! the popup.
 
 mod draw;
+mod facts;
 mod layout;
 mod menu;
 pub(crate) mod tiles;
@@ -38,6 +39,7 @@ use nd_adwaita::Glyph;
 
 use self::{
     draw::Draw,
+    facts::Facts,
     layout::{Band, Layout, Level, Way},
     menu::{Does, Line, Mark, Menu, Row},
     tiles::{Around, Tile, What},
@@ -120,6 +122,7 @@ struct Joins {
 /// The popup.
 pub(crate) struct Quick {
     shown: Shown,
+    facts: Facts,
     apps: Entity<Apps>,
     /// The user's settings, for the switches that are in them.
     file: Option<PathBuf>,
@@ -131,7 +134,9 @@ pub(crate) struct Quick {
     /// It still can be while it closes.
     is_seen: bool,
     /// How much of the display it can have.
-    room: Pixels,
+    room: Size<Pixels>,
+    /// The size that the picture is to have. The compositor gives another one in whole pixels, or for less room.
+    asked: Option<Size<Pixels>>,
     menu: Option<Menu>,
     whole: Glide<Whole>,
     hands: Hands<Key>,
@@ -162,22 +167,19 @@ pub(crate) fn open(
     cx: &mut App,
 ) -> anyhow::Result<Entity<Quick>> {
     let quick = cx.new(|cx| {
-        // What nobody sees is drawn when it opens.
-        fn draws(quick: &mut Quick, cx: &mut Context<Quick>) {
-            if quick.is_seen {
-                cx.notify();
-            }
-        }
         cx.observe(&shown.machine, |quick: &mut Quick, _, cx| {
             quick.follow_join(cx);
-            draws(quick, cx);
+            quick.look(cx);
         })
         .detach();
-        cx.observe(&shown.sound, |quick, _, cx| draws(quick, cx)).detach();
-        cx.observe(&shown.light, |quick, _, cx| draws(quick, cx)).detach();
-        cx.observe(&shown.desktop, |quick, _, cx| draws(quick, cx)).detach();
+        cx.observe(&shown.sound, |quick, _, cx| quick.look(cx)).detach();
+        cx.observe(&shown.light, |quick, _, cx| quick.look(cx)).detach();
+        cx.observe(&shown.desktop, |quick, _, cx| quick.look(cx)).detach();
+        cx.observe(&shown.notices, |quick, _, cx| quick.look(cx)).detach();
+        cx.observe(&shown.clock, |quick, _, cx| quick.look(cx)).detach();
         cx.observe(&shown.status, |quick, _, cx| quick.hang(cx)).detach();
         Quick {
+            facts: Facts::of(&shown, cx),
             shown,
             apps,
             file,
@@ -186,7 +188,8 @@ pub(crate) fn open(
             surface: None,
             is_open: false,
             is_seen: false,
-            room: Pixels::MAX,
+            room: size(Pixels::MAX, Pixels::MAX),
+            asked: None,
             menu: None,
             whole: Glide::default(),
             hands: Hands::default(),
@@ -222,7 +225,7 @@ impl Quick {
     fn hear(&mut self, event: SurfaceEvent, cx: &mut Context<Self>) {
         match event {
             SurfaceEvent::Bounds(room) => {
-                self.room = room.height;
+                self.room = room;
                 cx.notify();
             }
             SurfaceEvent::Opened(_) => {
@@ -233,6 +236,7 @@ impl Quick {
                     cx.notify();
                 });
                 self.shown.light.update(cx, |light, cx| light.look(cx));
+                self.look(cx);
                 self.focus_on(self.all.clone(), cx);
                 cx.notify();
             }
@@ -252,6 +256,21 @@ impl Quick {
                 cx.notify();
             }
             _ => {}
+        }
+    }
+
+    /// Takes in what it shows. It opens with the picture that it has, which is without a menu: only what changes that is
+    /// drawn while nobody sees it.
+    fn look(&mut self, cx: &mut Context<Self>) {
+        let facts = Facts::of(&self.shown, cx);
+        if self.facts == facts {
+            return;
+        }
+        let front = |quick: &Self| (!quick.is_seen).then(|| (quick.tiles(cx), quick.facts.front()));
+        let before = front(self);
+        self.facts = facts;
+        if before.is_none() || before != front(self) {
+            cx.notify();
         }
     }
 
@@ -351,7 +370,7 @@ impl Quick {
         if is_joined {
             return self.forget_join(cx);
         }
-        let refused = machine.refused(&joins.name);
+        let refused = machine.refused().filter(|(name, _)| *name == joins.name).map(|(_, why)| *why);
         if matches!(refused, Some(Failure::Password | Failure::WrongPassword)) && !joins.asks {
             joins.asks = true;
             self.focus_on(self.hands.focus(Key::Password, cx), cx);
@@ -382,7 +401,7 @@ impl Quick {
             Key::Mute(level) => self.change(level, Wish::Mute, cx),
             Key::Tile(what) => self.turn(what, cx),
             Key::Row(number) => {
-                let lines = self.menu.map(|menu| self.lines(menu, cx)).unwrap_or_default();
+                let lines = self.menu.map(|menu| self.lines(menu)).unwrap_or_default();
                 let row = lines.into_iter().find_map(|line| match line {
                     Line::Row(row) if row.does.number() == number => Some(row),
                     _ => None,
@@ -400,7 +419,7 @@ impl Quick {
         let is_open = self.menu == Some(menu);
         self.open_menu((!is_open).then_some(menu), cx);
         if by_key && !is_open {
-            let first = self.lines(menu, cx).into_iter().find_map(|line| match line {
+            let first = self.lines(menu).into_iter().find_map(|line| match line {
                 Line::Row(row) => Some(Key::Row(row.does.number())),
                 line => line.level().map(Key::Level),
             });
@@ -651,7 +670,7 @@ impl Quick {
         let (Some(menu), Some(key)) = (self.menu, self.hands.focused(window)) else { return };
         let style = Look::of(cx).desktop.on(window);
         let mut top = px(0.);
-        for line in self.lines(menu, cx) {
+        for line in self.lines(menu) {
             let high = style.em(line.high());
             let is_it = match (&line, key) {
                 (Line::Row(row), Key::Row(number)) => row.does.number() == number,
@@ -684,41 +703,39 @@ impl Quick {
     }
 
     /// What is in a menu now.
-    fn lines(&self, menu: Menu, cx: &App) -> Vec<Line> {
-        let machine = self.shown.machine.read(cx);
-        let sound = self.shown.sound.read(cx);
-        let joins = self.joins.as_ref().map(|joins| (&*joins.name, joins.asks, machine.refused(&joins.name)));
-        let is_awake = self.shown.desktop.read(cx).awake == Some(None);
+    fn lines(&self, menu: Menu) -> Vec<Line> {
+        let facts = &self.facts;
+        let joins = self.joins.as_ref().map(|joins| (&*joins.name, joins.asks, facts.refused(&joins.name)));
         menu.lines(&menu::From {
-            known: machine.known(),
+            known: &facts.machine,
             joins,
             all: self.every,
-            is_awake,
-            outputs: sound.known().devices(Sounds::Out),
-            inputs: sound.known().devices(Sounds::In),
-            apps: sound.playing(),
+            is_awake: facts.awake == Some(None),
+            outputs: &facts.outputs,
+            inputs: &facts.inputs,
+            apps: &facts.apps,
         })
     }
 
     fn tiles(&self, cx: &App) -> Vec<Tile> {
-        let awake = self.shown.awake_until(cx);
+        let facts = &self.facts;
         Tile::all(
             &self.order,
             Around {
-                known: self.shown.machine.read(cx).known(),
+                known: &facts.machine,
                 is_dark: Look::of(cx).desktop.is_dark(),
-                is_quiet: self.shown.notices.read(cx).is_quiet(),
-                awake: awake.as_ref(),
+                is_quiet: facts.is_quiet,
+                awake: facts.awake_until.as_ref(),
             },
         )
     }
 
-    fn bands(&self, tiles: &[Tile], cx: &App) -> Vec<Band> {
-        let sound = self.shown.sound.read(cx);
+    fn bands(&self, tiles: &[Tile]) -> Vec<Band> {
+        let facts = &self.facts;
         let levels = [
-            sound.device(Sounds::Out).map(|_| Level::Out),
-            sound.device(Sounds::In).filter(|_| sound.known().is_recording()).map(|_| Level::In),
-            self.shown.light.read(cx).level().map(|_| Level::Light),
+            facts.speakers.as_ref().map(|_| Level::Out),
+            facts.microphone.as_ref().filter(|_| facts.is_recording).map(|_| Level::In),
+            facts.light.map(|_| Level::Light),
         ];
         let tiles: Vec<_> = tiles.iter().map(|tile| tile.what).collect();
         Band::all(levels.into_iter().flatten(), &tiles)
@@ -726,7 +743,7 @@ impl Quick {
 
     /// As large as it is without a menu.
     fn size(&self, style: &Style, cx: &App) -> Size<Pixels> {
-        let bands = self.bands(&self.tiles(cx), cx);
+        let bands = self.bands(&self.tiles(cx));
         size(style.em(layout::WIDE), Layout::least(&bands, |length| style.em(length)))
     }
 
@@ -746,30 +763,19 @@ impl Quick {
     }
 
     /// How loud or bright what a slider is for is, from 0 to 1 of the slider, with its icon and what it is called.
-    fn level(&self, level: Level, is_rtl: bool, cx: &App) -> Option<(f64, Glyph, SharedString)> {
-        let sound = self.shown.sound.read(cx);
-        let heard = |level: dwerg_services::audio::Level| if level.muted { 0. } else { level.volume };
-        let (at, icon, name) = match level {
-            Level::Out => {
-                let device = sound.device(Sounds::Out)?;
-                (device.level.volume, crate::osd::speaker(heard(device.level), is_rtl), words::VOLUME.into())
-            }
-            Level::In => {
-                let device = sound.device(Sounds::In)?;
-                (device.level.volume, crate::osd::microphone(heard(device.level)), words::MICROPHONE.into())
-            }
-            Level::Light => (self.shown.light.read(cx).level()?, crate::osd::BRIGHTNESS, words::BRIGHTNESS.into()),
-            Level::Keys => {
-                (self.shown.machine.read(cx).known().keys?.share(), crate::osd::KEYS, words::KEYBOARD_LIGHT.into())
-            }
-            Level::App(id) => {
-                let app = sound.playing().into_iter().find(|app| app.id == id)?;
-                (app.level.volume, crate::osd::speaker(heard(app.level), is_rtl), app.name.into())
-            }
+    fn level(&self, level: Level, is_rtl: bool) -> Option<(f64, Glyph, SharedString)> {
+        let at = self.facts.level(level)?;
+        let heard = if at.muted { 0. } else { at.volume };
+        let (icon, name) = match level {
+            Level::Out => (crate::osd::speaker(heard, is_rtl), words::VOLUME.into()),
+            Level::In => (crate::osd::microphone(heard), words::MICROPHONE.into()),
+            Level::Light => (crate::osd::BRIGHTNESS, words::BRIGHTNESS.into()),
+            Level::Keys => (crate::osd::KEYS, words::KEYBOARD_LIGHT.into()),
+            Level::App(id) => (crate::osd::speaker(heard, is_rtl), self.facts.app(id)?.name.clone().into()),
         };
         let share = match self.drag {
             Some((of, share)) if of == level => share,
-            _ => at / self.most(level),
+            _ => at.volume / self.most(level),
         };
         Some((share.clamp(0., 1.), icon, name))
     }
@@ -778,18 +784,19 @@ impl Quick {
 impl Render for Quick {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let style = Look::of(cx).desktop.on(window);
+        let style = style.fitted(style.em(layout::WIDE), self.room.width);
         // What nobody sees is where it belongs, for the next time.
         let time = style.time().filter(|_| self.is_seen);
         let em = |length| style.em(length);
         let tiles = self.tiles(cx);
-        let bands = self.bands(&tiles, cx);
-        if self.menu.is_some_and(|menu| !self.offers(menu, &bands, &tiles, cx)) {
+        let bands = self.bands(&tiles);
+        if self.menu.is_some_and(|menu| !self.offers(menu, &bands, &tiles)) {
             self.menu = None;
         }
         self.places.borrow_mut().clear();
 
         // What there is room for under the other rows, and never so little that nothing of it can be read.
-        let room = (self.room - Layout::least(&bands, em) - em(layout::GAP)).max(em(draw::LEAST));
+        let room = (self.room.height - Layout::least(&bands, em) - em(layout::GAP)).max(em(draw::LEAST));
         let menus = bands.iter().flat_map(Band::menus).collect::<Vec<_>>();
         let mut cards = HashMap::new();
         for menu in menus {
@@ -799,7 +806,7 @@ impl Render for Quick {
                 self.whole.keep(|thing| *thing != Whole::High(menu));
                 continue;
             }
-            let lines = self.lines(menu, cx);
+            let lines = self.lines(menu);
             let wanted = draw::card_height(&lines, &style).min(room);
             let high = self.whole.sample(Whole::High(menu), wanted, time);
             cards.insert(menu, Unfolded { wanted, high, share: share.as_f32() / 100., lines });
@@ -815,14 +822,14 @@ impl Render for Quick {
         let layout = Layout::new(bands, of, em);
 
         let now = window.viewport_size();
-        let most = self.room.max(px(1.));
+        let most = self.room.height.max(px(1.));
         // While a menu moves the picture is as high as the popup gets, and it is cut.
         let open = self.menu.and_then(|menu| cards.get(&menu));
         let wanted = open.map_or(least, |card| least + em(layout::GAP) + card.wanted).min(most);
         let high = layout.high.min(most);
         let picture =
             size(em(layout::WIDE), if high == wanted { wanted } else { wanted.max(high).max(now.height.min(most)) });
-        if now != picture {
+        if self.asked.replace(picture) != Some(picture) {
             window.defer(cx, move |window, _| window.resize(picture));
         }
         let high = high.min(now.height);
@@ -870,22 +877,12 @@ impl Render for Quick {
 
 impl Quick {
     /// Whether what a menu opens from is still there.
-    fn offers(&self, menu: Menu, bands: &[Band], tiles: &[Tile], cx: &App) -> bool {
+    fn offers(&self, menu: Menu, bands: &[Band], tiles: &[Tile]) -> bool {
         match menu {
             Menu::Power => true,
-            Menu::Out => bands.contains(&Band::Level(Level::Out)) && self.has_more(Level::Out, cx),
-            Menu::In => bands.contains(&Band::Level(Level::In)) && self.has_more(Level::In, cx),
+            Menu::Out => bands.contains(&Band::Level(Level::Out)) && self.facts.has_more(Level::Out),
+            Menu::In => bands.contains(&Band::Level(Level::In)) && self.facts.has_more(Level::In),
             Menu::Of(what) => tiles.iter().any(|tile| tile.what == what && tile.has_menu),
-        }
-    }
-
-    /// Whether a slider has a menu.
-    fn has_more(&self, level: Level, cx: &App) -> bool {
-        let sound = self.shown.sound.read(cx);
-        match level {
-            Level::Out => sound.known().devices(Sounds::Out).len() > 1 || !sound.playing().is_empty(),
-            Level::In => sound.known().devices(Sounds::In).len() > 1,
-            _ => false,
         }
     }
 }

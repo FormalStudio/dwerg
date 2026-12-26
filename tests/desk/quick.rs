@@ -196,7 +196,9 @@ fn each_tile_does_its_part_and_shows_what_came_of_it() {
 fn what_is_on_its_way_looks_so() {
     let machine = laptop();
     machine.wired(50);
-    let desk = Desk::open(Scene::default(), machine);
+    // The circle would go round for as long as it hangs.
+    let settings = format!("{DARK}\nmotion.reduced = true");
+    let desk = Desk::open(Scene { settings: &settings, ..Scene::default() }, machine);
     desk.show();
     desk.machine.joins(Joins::Hangs);
     // The cable has the first place.
@@ -215,6 +217,26 @@ fn what_is_on_its_way_looks_so() {
     desk.stage.settle();
     pictures.push(desk.part(1, 720));
     golden!("2F", "quick-on-its-way", Image::row(&pictures));
+}
+
+/// It opens with the picture that it has, so that is always the right one, and nothing else is drawn for nobody.
+#[test]
+fn while_it_is_closed_only_what_it_opens_with_is_drawn() {
+    let settings = format!("{DARK}\nclock.seconds = true");
+    let desk = Desk::open(Scene { settings: &settings, clock: "", ..Scene::default() }, laptop());
+    desk.stage.settle();
+    let commits = || quick(&desk.stage.desk.report()).commits;
+    let bar = || desk.stage.desk.report().surfaces.iter().find(|s| s.role == 0).unwrap().commits;
+    let (before, ticks) = (commits(), bar());
+    // It would be in a menu, which is not open.
+    desk.machine.device(3, "Keyboard", "input-keyboard", false, None);
+    desk.stage.windows[0].toplevel.set_title("Another title".into());
+    desk.stage.windows[0].surface.commit();
+    desk.stage.app.borrow_mut().sync();
+    desk.stage.desk.until("the clock has gone on for some seconds", |_| bar() >= ticks + 3);
+    assert_eq!(commits(), before);
+    desk.machine.battery(79., 2, 120);
+    desk.stage.desk.until("it has the other charge", |_| commits() > before);
 }
 
 /// Nothing is shown of what the machine lacks, and what comes later is there then.

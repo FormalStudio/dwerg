@@ -167,7 +167,7 @@ impl Draw<'_, '_> {
         let room = Room { wide: self.em(WIDE), from: point(px(0.), px(0.)) };
         let side = self.em(ROUND);
         let ink = self.paint.ink(false);
-        if let Some(battery) = self.quick.shown.machine.read(self.cx).known().battery {
+        if let Some(battery) = self.quick.facts.machine.battery {
             let percent = words::percent(battery.charge);
             let long = self.style.text_width(&percent, Type::Title, self.window).ceil();
             let place =
@@ -264,7 +264,7 @@ impl Draw<'_, '_> {
         order: usize,
         all: &mut Vec<AnyElement>,
     ) {
-        let Some((share, icon, name)) = self.quick.level(level, self.style.is_rtl(), self.cx) else { return };
+        let Some((share, icon, name)) = self.quick.level(level, self.style.is_rtl()) else { return };
         let side = self.em(LEVEL);
         let ink = self.style.shell.text;
         let flat = |held| self.paint.flat(held);
@@ -278,15 +278,14 @@ impl Draw<'_, '_> {
             let button = button.flex().items_center().justify_center().child(self.glyph(icon, ICON.1, ink));
             all.push(button.into_any_element());
         }
-        let has_more = self.quick.has_more(level, self.cx);
+        let has_more = self.quick.facts.has_more(level);
         let end = if has_more { side + self.em(BAR.0 - LEVEL) } else { self.em(INSIDE - BAR.1) };
         let bar =
             Bounds { origin: from + point(self.em(BAR.0), px(0.)), size: size(wide - self.em(BAR.0) - end, side) };
         all.push(self.slider(level, share as f32, name, room, bar, order + 1).into_any_element());
         if has_more {
             let place = Bounds { origin: from + point(wide - side, px(0.)), size: size(side, side) };
-            let label =
-                words::menu_of(&self.quick.level(level, false, self.cx).map(|(.., name)| name).unwrap_or_default());
+            let label = words::menu_of(&self.quick.level(level, false).map(|(.., name)| name).unwrap_or_default());
             let button = self.button(Key::More(level), order + 2, label, room, place, side / 2., flat);
             let chevron = match self.style.is_rtl() {
                 false => Glyph::symbolic(Icon::ChevronRight, "go-next-symbolic"),

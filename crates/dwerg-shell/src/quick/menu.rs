@@ -155,9 +155,9 @@ pub struct From<'a> {
     pub all: bool,
     /// Whether the machine is kept awake without an end.
     pub is_awake: bool,
-    pub outputs: Vec<Choice>,
-    pub inputs: Vec<Choice>,
-    pub apps: Vec<Playing>,
+    pub outputs: &'a [Choice],
+    pub inputs: &'a [Choice],
+    pub apps: &'a [Playing],
 }
 
 impl Menu {
@@ -182,14 +182,14 @@ impl Menu {
         match self {
             Self::Power => ends(&from.known.ends),
             Self::Out => {
-                let mut lines = devices(&from.outputs, Way::Out);
+                let mut lines = devices(from.outputs, Way::Out);
                 if !lines.is_empty() && !from.apps.is_empty() {
                     lines.push(Line::Rule);
                 }
                 lines.extend(from.apps.iter().cloned().map(Line::App));
                 lines
             }
-            Self::In => devices(&from.inputs, Way::In),
+            Self::In => devices(from.inputs, Way::In),
             Self::Of(What::Wifi) => networks(from),
             Self::Of(What::Tunnel) => from.known.tunnels.iter().map(tunnel).collect(),
             Self::Of(What::Bluetooth) => bluetooth(from.known),
@@ -385,8 +385,7 @@ mod tests {
     }
 
     fn from(known: &Known) -> From<'_> {
-        let (outputs, inputs, apps) = Default::default();
-        From { known, joins: None, all: false, is_awake: false, outputs, inputs, apps }
+        From { known, joins: None, all: false, is_awake: false, outputs: &[], inputs: &[], apps: &[] }
     }
 
     #[test]

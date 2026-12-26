@@ -100,8 +100,8 @@ impl Machine {
     }
 
     /// Why a wireless network was not joined, since it was last tried.
-    pub fn refused(&self, name: &str) -> Option<Failure> {
-        self.refused.as_ref().filter(|(of, _)| of == name).map(|(_, why)| *why)
+    pub fn refused(&self) -> Option<&(String, Failure)> {
+        self.refused.as_ref()
     }
 
     /// Forgets that.

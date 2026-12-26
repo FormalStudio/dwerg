@@ -472,4 +472,77 @@ mod tests {
         assert_eq!(sound.device(Way::In, now), None);
         assert!(sound.change(Way::In, Wish::Mute, 1., now).is_none());
     }
+
+    /// A node with sound at half its volume.
+    fn node(id: u32, class: &str, props: &[(&str, &str)]) -> Event {
+        let props = props.iter().copied().chain([("media.class", class)]);
+        let mut node = Node::from_props(id, props.map(|(key, value)| (key.into(), value.into())).collect());
+        node.audio = Some(AudioState { channels: vec![0], volumes: vec![Visual::from_f64(0.5)], muted: false });
+        Event::Node(node)
+    }
+
+    #[test]
+    fn the_devices_of_one_way_are_told_by_name_and_only_they_can_be_used() {
+        let mut sound = sound(&[0.5], false);
+        let headset = [("node.name", "bt"), ("node.description", "headset"), ("device.icon-name", "audio-headset")];
+        sound.hear(node(8, "Audio/Sink", &headset));
+        sound.hear(node(9, "Audio/Source", &[("node.name", "mic"), ("node.description", "Microphone")]));
+        sound.hear(node(20, "Stream/Output/Audio", &[("node.name", "song")]));
+        let told =
+            |way| sound.devices(way).into_iter().map(|it| (it.id, it.name, it.icon, it.is_used)).collect::<Vec<_>>();
+        let out = [(8, "headset".into(), "audio-headset".into(), false), (7, "Speakers".into(), String::new(), true)];
+        assert_eq!(told(Way::Out), out);
+        assert_eq!(told(Way::In), [(9, "Microphone".into(), String::new(), false)]);
+        assert_eq!(sound.use_device(Way::Out, 8), Some(Command::SetDefaultSink(Some("bt".into()))));
+        assert_eq!(sound.use_device(Way::In, 9), Some(Command::SetDefaultSource(Some("mic".into()))));
+        for (way, id) in [(Way::Out, 9), (Way::In, 8), (Way::Out, 20), (Way::Out, 99)] {
+            assert_eq!(sound.use_device(way, id), None, "{way:?} {id}");
+        }
+    }
+
+    #[test]
+    fn an_app_has_its_own_volume_and_the_desktops_sounds_have_none() {
+        let mut sound = sound(&[0.5], false);
+        let now = Instant::now();
+        let music = [
+            ("application.name", "Music"),
+            ("application.id", "org.gnome.Music"),
+            ("application.process.binary", "music"),
+        ];
+        sound.hear(node(21, "Stream/Output/Audio", &music));
+        sound.hear(node(
+            20,
+            "Stream/Output/Audio",
+            &[("application.name", "browser"), ("application.icon-name", "web")],
+        ));
+        sound.hear(node(22, "Stream/Output/Audio", &[("application.name", "Bell"), ("media.role", "event")]));
+        sound.hear(node(23, "Stream/Input/Audio", &[("application.name", "Recorder")]));
+        let told =
+            |sound: &Sound| sound.playing(now).into_iter().map(|app| (app.id, app.name, app.icons)).collect::<Vec<_>>();
+        let web = (20, "browser".into(), vec!["web".into()]);
+        let music = (21, "Music".into(), vec!["org.gnome.Music".into(), "music".into()]);
+        assert_eq!(told(&sound), [web, music]);
+        let quieter = vec![Command::SetVolumes { node: 21, volumes: vec![Visual::from_f64(0.2)] }];
+        assert_eq!(sound.change_app(21, Wish::To(0.2), now), quieter);
+        // PipeWire has not answered yet.
+        assert_eq!(sound.playing(now)[1].level, level(0.2, false));
+        assert_eq!(sound.playing(now)[0].level, level(0.5, false));
+        assert_eq!(sound.device(Way::Out, now).unwrap().level, level(0.5, false));
+        assert_eq!(sound.change_app(99, Wish::Mute, now), []);
+    }
+
+    #[test]
+    fn a_meter_and_a_recording_of_the_speakers_are_no_recording() {
+        let is_recording = |props: &[(&str, &str)], state| {
+            let mut sound = sound(&[0.5], false);
+            sound.hear(node(9, "Audio/Source", &[("node.name", "mic")]));
+            sound.hear(node(30, "Stream/Input/Audio", props));
+            sound.hear(Event::Link(Link { id: 1, output_node: 9, input_node: 30, state, ..Link::default() }));
+            sound.is_recording()
+        };
+        assert!(is_recording(&[], LinkState::Active));
+        assert!(!is_recording(&[], LinkState::Paused));
+        assert!(!is_recording(&[("stream.monitor", "true")], LinkState::Active));
+        assert!(!is_recording(&[("stream.capture.sink", "true")], LinkState::Active));
+    }
 }

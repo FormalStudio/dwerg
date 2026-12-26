@@ -72,6 +72,12 @@ impl Facts {
         self.apps.iter().find(|app| app.id == id)
     }
 
+    /// What is to be seen beside the tiles while no menu is open.
+    pub fn front(&self) -> impl PartialEq + use<> {
+        let levels = [Level::Out, Level::In, Level::Light].map(|of| self.level(of));
+        (self.machine.battery, levels, self.is_recording, self.has_more(Level::Out), self.has_more(Level::In))
+    }
+
     /// Whether a slider has a menu.
     pub fn has_more(&self, level: Level) -> bool {
         match level {
