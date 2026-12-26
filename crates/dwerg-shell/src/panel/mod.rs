@@ -136,7 +136,7 @@ impl Playing {
     fn new(playing: &NowPlaying, display: DisplayId) -> Option<Self> {
         let player = playing.current()?;
         let [title, artist] = [player.title(), player.artist()].map(|text| text.to_owned().into());
-        let dwerg_settings::NowPlaying { show_title: shows_title, wrap_notch: wraps } = playing.wanted;
+        let dwerg_settings::NowPlaying { show_title: shows_title, wrap_notch: wraps, .. } = playing.wanted;
         Some(Self { title, artist, shows_title, wraps, is_open: playing.open_on() == Some(display) })
     }
 }
