@@ -367,6 +367,36 @@ fn a_copy_that_changes_while_it_is_pasted_is_not_mixed_with_the_next_one() {
 }
 
 #[test]
+fn an_old_offer_of_an_x11_copy_does_not_give_what_a_wayland_app_copied_since() {
+    let desk = Desk::start(&["640x480"]);
+    let (x11, window) = with_window(&desk);
+    let (mut first, manager, own) = with_clipboard(&desk, "first", 0.);
+    let (mut second, _, device) = with_clipboard(&desk, "second", 150.);
+    click(&desk, 200., 150.);
+    x11.copy(window, "CLIPBOARD");
+    let enough = AtomicBool::new(false);
+    scope(|scope| {
+        scope.spawn(|| x11.serve(&[x11.atom("UTF8_STRING")], b"", &enough));
+        told(&mut second, "it is offered", |app| offered(app, &device).is_some());
+        enough.store(true, Ordering::Relaxed);
+    });
+    let Some(Made::Offer(old)) = second.made(&device).pop() else { panic!() };
+
+    click(&desk, 50., 150.);
+    desk.settle();
+    first.sync();
+    let copied = source(&mut first, &manager, &[TEXT], b"secret");
+    own.set_selection(Some(&copied), 0);
+    first.sync();
+    // With an X11 app at the keyboard the window manager may read it.
+    click(&desk, 350., 150.);
+    desk.settle();
+    assert_eq!(with_owner(&mut first, || x11.paste(window, "CLIPBOARD", "UTF8_STRING")), Some(b"secret".into()));
+    let pasted = with_owner(&mut first, || read(&mut second, |pipe| old.receive(TEXT.into(), pipe.as_fd())));
+    assert_eq!(pasted, b"");
+}
+
+#[test]
 fn what_is_marked_goes_both_ways() {
     let desk = Desk::start(&["640x480"]);
     let mut first = app(&desk);

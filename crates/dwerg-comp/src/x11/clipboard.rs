@@ -90,7 +90,9 @@ impl State {
 
     /// Has the X11 app that copied it write it.
     pub(crate) fn read_from_x11(&mut self, of: SelectionTarget, copy: u64, name: String, to: OwnedFd) {
-        if self.x11.copied[index(of)] != Some(copy) {
+        // Once another app has copied something, the window manager would have the compositor itself write that.
+        let is_owned = matches!(self.owned(of), Some(Copied::X11(owned)) if owned == copy);
+        if !is_owned || self.x11.copied[index(of)] != Some(copy) {
             return;
         }
         let told =
