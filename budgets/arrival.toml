@@ -3,3 +3,7 @@
 [passes-in-a-frame]
 limit = 2
 unit = "times a framebuffer is drawn into, in a frame of an unlock or of a lock"
+
+[missed-frames]
+limit = 0
+unit = "refreshes missed on two displays at 60 and 120 Hz, with five windows on each"
