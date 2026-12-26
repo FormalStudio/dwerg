@@ -31,6 +31,8 @@ use zbus::{
 };
 
 const ENTER: u32 = 28;
+const SUPER: u32 = 125;
+const L: u32 = 38;
 /// `KEY_POWER` of `linux/input-event-codes.h`.
 const POWER: u32 = 116;
 /// What a program asks for that the machine is to stay awake for.
@@ -718,6 +720,26 @@ fn a_refused_restart_never_unlocks_a_locked_session() {
         let state = compositor.state();
         assert!(state.is_locked());
         *logind.asked.restarts.lock().unwrap() == 1 && state.lock_pid().is_some() && state.lock_pid() != clock
+    });
+    machine.unlock();
+}
+
+#[test]
+fn the_lock_key_during_a_restart_still_needs_proof_when_logind_refuses() {
+    let dir = tempfile::tempdir().unwrap();
+    let _daemon = Daemon::start(dir.path());
+    let logind = Logind::start(dir.path());
+    let mut machine = Machine::start(dir, Some("7"));
+    machine.until("it holds up sleep", |_| logind.asked.holds_up_sleep());
+    machine.compositor.state().end_session(End::Restart);
+    let clock = machine.compositor.state().lock_pid().unwrap();
+    for (code, down) in [(SUPER, true), (L, true), (L, false), (SUPER, false)] {
+        key(&mut machine.compositor, code, down);
+    }
+    machine.until("a new lock asks for proof", |compositor| {
+        let state = compositor.state();
+        assert!(state.is_locked());
+        *logind.asked.restarts.lock().unwrap() == 1 && state.lock_pid().is_some_and(|pid| pid != clock)
     });
     machine.unlock();
 }

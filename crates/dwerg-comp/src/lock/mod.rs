@@ -115,6 +115,10 @@ impl State {
 
     /// The same for a user who asked for it, with the motion. The hands are taken from the session at once.
     pub(crate) fn lock_slowly(&mut self) {
+        if let Some(end) = &mut self.lock.ending {
+            end.locked = true;
+            return;
+        }
         if self.is_locked() || !self.has_lock() {
             return;
         }
