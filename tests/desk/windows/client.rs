@@ -17,6 +17,7 @@ use dwerg_protocol::client::{
     dwerg_surface_v1::{self, DwergSurfaceV1},
 };
 use dwerg_protocol::hotkey::client::{xx_hotkey_manager_v1::XxHotkeyManagerV1, xx_hotkey_v1::XxHotkeyV1};
+use dwerg_protocol::share::client::{dwerg_share_manager_v1::DwergShareManagerV1, dwerg_share_v1::DwergShareV1};
 use rustix::fs::MemfdFlags;
 use wayland_client::{
     Connection, Dispatch, DispatchError, EventQueue, Proxy, QueueHandle,
@@ -742,6 +743,8 @@ use wayland_protocols::wp::primary_selection::zv1::client::{
 };
 
 keep! {
+    DwergShareManagerV1,
+    DwergShareV1,
     ExtBackgroundEffectManagerV1,
     ExtBackgroundEffectSurfaceV1,
     ExtForeignToplevelImageCaptureSourceManagerV1,

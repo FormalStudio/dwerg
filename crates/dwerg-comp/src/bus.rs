@@ -3,6 +3,7 @@
 
 use std::io;
 
+pub use dwerg_protocol::server::dwerg_desktop_v1::End;
 use smithay::reexports::calloop::channel::{self, SyncSender};
 
 use crate::{Error, State, idle::Asked};
@@ -22,6 +23,8 @@ pub enum News {
     Woke,
     /// These are all the programs that ask for something on the buses now.
     Asked(Vec<Asked>),
+    /// logind refused to end the session.
+    EndRefused,
 }
 
 /// Brings [`News`] to the compositor, from any thread.
@@ -58,6 +61,9 @@ pub trait Bus {
     /// The machine is to be turned off.
     fn power_off(&mut self);
 
+    /// The last picture is on every display. Ask the session manager or logind to end the session.
+    fn end_session(&mut self, how: End);
+
     /// The input method does not answer, and typing goes on without it. For the user.
     fn input_method_hangs(&mut self);
 }
@@ -74,6 +80,7 @@ impl State {
             channel::Event::Msg(News::Sleeps(night)) => state.goes_to_sleep(night),
             channel::Event::Msg(News::Woke) => state.woke(),
             channel::Event::Msg(News::Asked(asked)) => state.asked_on_bus(asked),
+            channel::Event::Msg(News::EndRefused) => state.end_refused(),
             channel::Event::Closed => {}
         };
         self.handle.insert_source(news, heard).map_err(|error| Error::Loop(error.to_string()))?;

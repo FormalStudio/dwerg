@@ -328,10 +328,15 @@ pub enum Command {
     LimitBlurs(u32, u64),
     /// Have a GPU read buffers wrongly whose pitch is no multiple of so many bytes, by its number.
     Misread(u32, u32),
+    /// Have a GPU draw nothing into a buffer for another one, by its number.
+    Undrawn(u32),
     /// Close a GPU by its number, as when it is taken out of the machine. Its displays are to be lost before.
     CloseGpu(u32),
     /// Have the next frame drawn from the clients' pictures alone, as if nothing had been drawn before it.
     DrawAfresh,
+    /// Say how many outputs there are. For somebody who waits for one: a [`Report`](Self::Report) keeps the thread that draws
+    /// from its work for milliseconds.
+    Outputs,
     /// Say what there is and what it has cost.
     Report,
     /// Forget the frames so far, so that the next report has only what follows.
@@ -443,6 +448,8 @@ pub enum Client {
     Lock,
     /// A sandboxed app.
     Sandboxed,
+    /// The portal.
+    Portal,
 }
 
 /// The answer to a command.
@@ -463,6 +470,8 @@ pub enum Reply {
         /// Rows.
         height: u32,
     },
+    /// The answer to [`Command::Outputs`].
+    Outputs(usize),
     /// The answer to [`Command::Report`].
     Report(Box<Report>),
     /// It could not be done, and why.
@@ -480,6 +489,8 @@ pub struct Report {
     pub lock: Option<u32>,
     /// Whether the session is locked, and whether every output has shown that.
     pub locked: (bool, bool),
+    /// Whether the last picture has been shown and the session is waiting to stop.
+    pub holding_session: bool,
     /// Whether the machine is about to sleep, or sleeps.
     pub asleep: bool,
     /// When the machine was asked to sleep last, in milliseconds.
@@ -719,6 +730,7 @@ impl State {
             Command::Listen { path, client } => {
                 let kind = match client {
                     Client::Shell => Kind::Shell,
+                    Client::Portal => Kind::portal(),
                     Client::Lock => Kind::Lock,
                     Client::Sandboxed => Kind::Sandboxed {
                         engine: None,
@@ -939,6 +951,7 @@ impl State {
                 self.backend.renderer(DeviceId(gpu)).ok_or("there is no such GPU")?.limit_blurs(bytes);
             }
             Command::Unread(gpu) => self.surfaces.faults.unread = Some(DeviceId(gpu)),
+            Command::Undrawn(gpu) => self.surfaces.faults.undrawn = Some(DeviceId(gpu)),
             Command::Misread(gpu, right) => self.surfaces.faults.misread = Some((DeviceId(gpu), right)),
             Command::CloseGpu(gpu) => {
                 self.backend::<Headless>().ok_or("not a headless compositor")?.close(DeviceId(gpu));
@@ -948,6 +961,7 @@ impl State {
                 self.backend::<Headless>().ok_or("not a headless compositor")?.forget();
                 self.redraw_all();
             }
+            Command::Outputs => return Ok(Reply::Outputs(self.outputs.ids().len())),
             Command::Report => return Ok(Reply::Report(Box::new(self.report()))),
             Command::Reset => {
                 self.frames.log = Some(Log::default());
@@ -1019,6 +1033,7 @@ impl State {
             shell: self.shell_process.pid(),
             lock: self.lock_pid(),
             locked: (self.is_locked(), self.shows_lock()),
+            holding_session: self.holding_session(),
             asleep: self.sleep.is_some(),
             fell_asleep: self.fell_asleep(),
             lid_is_loginds: self.lid_is_loginds(),

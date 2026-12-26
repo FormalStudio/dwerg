@@ -125,7 +125,12 @@ list, borrow keys and type. So:
 * **What the compositor starts gets an inherited socket:** the shell, the lock and the greeter. The role protocol exists on those
   connections only, and unlocking on the lock's only.
 * **Five globals are privileged:** screen capture, `input-method-v2`, virtual keyboard, data control and foreign toplevels. Each has a filter by
-  client. The shell sees them, and so do the portal and programs the user has allowed in the settings. Nobody else is told they exist, with one exception.
+  client. The shell sees them, and so do programs the user has allowed in the settings. Nobody else is told they exist, with one exception.
+* **The portal gets pictures only of what the user has chosen.** It speaks for every app that asks, so it does not see the globals for screen capture. It has
+  [`dwerg-share-v1`](../protocol/dwerg-share-v1.xml) instead, which nobody else sees: it names the app, the shell asks the user, and the compositor gives out sources for what was chosen.
+  The compositor keeps the list and ends a share itself, before the portal is told ([the rules](PROTOCOL.md#sharing-the-screen)).
+  * The portal takes questions about casts and pictures only from the owner of `org.freedesktop.portal.Desktop`, since the question says which app it is for and what that was allowed before.
+  * *What that does not stop:* a program outside of a sandbox can write into the store where the frontend keeps what was allowed, or take the frontend's name before it starts. It can write the user's settings too, which allow a program all pictures. The wall is for sandboxed apps, which reach neither.
 * **The exception: a view of the game.** Discord's overlay finds the game through `zwlr_foreign_toplevel_manager_v1`. A program without the privilege is offered that global
   with the windows taken for [a game](#games) in it and no others. Of each it hears four things: the app id, whether it is in use, whether it is fullscreen, and which output it is on. That is all the overlay needs, by the strings in its client. Where a title belongs the app id is sent again, for a client that waits for one. Its requests do nothing.
   * *What it gives away:* any program of the user can tell that a game is in front, on which screen, and when that changes. That one runs at all, and which, the list of processes tells it already. The game's title is kept back, since a server's or a player's name can be in it, and so are its size and place, whether it is minimised, and every other window.
@@ -203,11 +208,11 @@ Keeping a popup mapped buys the first frame and costs its buffers, 10 to 14 MB o
 
 | Process | Threads | Lives |
 | --- | --- | --- |
-| `dwerg-comp` | **main**: Wayland, input, layout, scene, GL, DRM (`SCHED_RR` 1). **upload**: shm buffers from 1 MB on and reading back for another GPU, with a GL context for each GPU in use that shares its textures. **work**: decoding the wallpaper, drawing the titles of title bars, encoding screenshots, writing files. **display**: only while a display changes, probing its connector and setting its mode. **flip**: only while a mode is set, one for that GPU, the commits of its displays that stay. **pipewire**: only while something is cast. **watcher**: asks rtkit for the priority and takes it away when main does not come to rest (`SCHED_RR` 2), asleep otherwise. **bus**: D-Bus, with the DRM backend only. It hands over facts through a queue of 16 and is never waited for | the session |
+| `dwerg-comp` | **main**: Wayland, input, layout, scene, GL, DRM (`SCHED_RR` 1). **upload**: shm buffers from 1 MB on and reading back for another GPU, with a GL context for each GPU in use that shares its textures. **work**: decoding the wallpaper, drawing the titles of title bars, encoding screenshots, writing files. **display**: only while a display changes, probing its connector and setting its mode. **flip**: only while a mode is set, one for that GPU, the commits of its displays that stay. **watcher**: asks rtkit for the priority and takes it away when main does not come to rest (`SCHED_RR` 2), asleep otherwise. **bus**: D-Bus, with the DRM backend only. It hands over facts through a queue of 16 and is never waited for | the session |
 | `dwerg-shell` | GPUI's main thread, its pool, one for D-Bus, one for PipeWire volume | restarted when it fails |
 | `dwerg-shell --lock` | the same binary, only the lock | while locked |
 | `dwerg-shell --authenticate` | one, a process for each of the lock's two PAM conversations | the reader's while locked, the password's from the first key |
-| `dwerg-portal` | main, D-Bus, and one that sleeps until `settings.toml` changes | from the first app that asks to the end of the session, since apps ask once and are told of changes after that |
+| `dwerg-portal` | main, D-Bus, one that sleeps until `settings.toml` changes, and one for each cast with PipeWire and a Wayland connection of its own. The compositor writes a cast's pictures straight into PipeWire's buffers, so nothing of PipeWire is in the compositor | from the first app that asks to the end of the session, since apps ask once and are told of changes after that |
 | `Xwayland` | its own | from the first X11 client to a while after the last |
 | `dwerg-plugin-host` | one, a process per plugin in a sandbox without network, files or bus | while that plugin is on |
 
@@ -274,7 +279,7 @@ crates/
   dwerg-theme      palettes from a picture or a theme, files for toolkits nd-theme, material-colors
   dwerg-headphones the protocols of AirPods, Nothing and CMF              made by 2J
   dwerg-session    the systemd session, its end, restore, report          settings (which programs start with it), zbus
-  dwerg-portal     the portal backend                                     settings, zbus
+  dwerg-portal     the portal backend                                     protocol, settings, async-channel, futures-lite, gbm, image, pipewire, rustix, wayland-client, wayland-protocols, zbus
   dwerg-plugin-api the tree, the diff, the manifest, the wire             serde
   dwerg-plugin-host  QuickJS and its sandbox, one process per plugin      plugin-api
   dwerg-test       virtual clock, scripted clients, golden images, gates  comp, render
@@ -771,8 +776,9 @@ fences. Without the wait, 60 of 60 frames showed old content.
 | NVIDIA to Intel, a game above all | Vulkan, into a `LINEAR` buffer of the Intel. GLES cannot do it. On the copy queue, which a game was seen to leave free in the other direction | 1.5 ms, 0.06 on the thread | read back |
 | Either, read back | on the upload thread, for that surface alone | 4.4 to 5.9 ms, most of it on that thread | the surface keeps its last picture |
 
-* **Where it stands:** the first two rows and the last one are built (`surface/ways.rs` of `dwerg-comp`), all three on the upload thread, and each copy takes the first way that works. The third row is not, so a game's buffer in the NVIDIA's own layout is read back.
-  No time of the first two has been measured on the g815 yet: the run is in [LAB.md](LAB.md#copies-between-the-two-gpus).
+* **Where it stands:** all four rows are built (`surface/ways.rs` and `surface/vulkan.rs` of `dwerg-comp`), all on the upload thread, and each copy takes the first way that works. No time of them has been measured on the g815 yet: the run is in [LAB.md](LAB.md#copies-between-the-two-gpus).
+* **By Vulkan:** `libvulkan` is loaded and the GPUs are listed when the first two ways fail for a buffer, and at no other time, since listing them opens them all. Without the library or a driver that takes such memory it is read back. It copies by a queue that does nothing else where there is one.
+  A layout is tried with a pattern as a pitch is, by the modifier, both pitches and the format. Only Mesa's software driver has run it, which has one queue and no layouts of its own: a buffer in the NVIDIA's own layout and its copy queue have never been tried outside of `spikes/two-gpus`.
 * **What is always read back:** the first picture whole and on the main thread, so that no frame waits for a thread that has nothing of this window yet. Then only the damage goes over, and the commit is held until it is there.
 * **A buffer of another GPU is never drawn from as it is,** also when its import reports no error, for it may be read wrongly.
 * **A GPU that hangs in a copy, or goes in the middle of one,** holds a window for 1 s at most. Then that commit counts, another thread goes on with the orders that waited, and the hung GPU gets no more of them. Its display keeps the last picture until the thread is back
