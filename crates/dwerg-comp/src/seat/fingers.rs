@@ -71,11 +71,16 @@ impl State {
     /// A finger moved on a screen. The surface it was put on hears of it, wherever it is now.
     pub(crate) fn touch_moved(&mut self, finger: u32, to: Point) {
         self.long_press_moves(finger, to);
-        if self.holds(Holder::Finger(slot(finger))) {
-            return self.drag_moved(to);
+        let (carries, has_window) =
+            (self.holds(Holder::Finger(slot(finger))), self.holds_window(Holder::Finger(slot(finger))));
+        if carries {
+            self.drag_moved(to);
         }
-        if self.holds_window(Holder::Finger(slot(finger))) {
-            return self.window_dragged(to);
+        if has_window {
+            self.window_dragged(to);
+        }
+        if carries || has_window {
+            return;
         }
         if self.seats.swallowed_fingers.contains(&finger) {
             return self.overview_dragged(Hand::Finger(finger), to);

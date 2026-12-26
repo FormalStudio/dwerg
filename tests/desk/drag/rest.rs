@@ -22,7 +22,7 @@ fn covered() -> (Scene, Side) {
 }
 
 /// The window in use.
-fn used(desk: &Desk) -> String {
+pub fn used(desk: &Desk) -> String {
     desk.report().windows.last().unwrap().1.clone()
 }
 

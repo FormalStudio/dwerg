@@ -262,7 +262,7 @@ the same. Scrolling with two fingers works under the same condition, and goes to
 | --- | --- | --- | --- |
 | Data, types, actions, the drop, `finish` | `wl_data_device` version 3 | Smithay has it | has it |
 | Its picture | the icon surface of `start_drag` | is carried as it is | has it, as one picture |
-| Tabs and windows torn off | `xdg-toplevel-drag-v1` | to be written: Smithay has none. KWin and Mutter 51 have it, Qt and Chromium use it, GTK 4.24 does not yet | to be written |
+| Tabs and windows torn off | `xdg-toplevel-drag-v1` | has it (`drag/tow.rs`), Smithay has none. The window is moved as any other, so it snaps and goes back with Escape. KWin and Mutter 51 have it, Qt and Chromium use it, GTK 4.24 does not yet | to be written |
 | Icon of a window torn off | `xdg-toplevel-icon-v1` | in 2D | later |
 | Files into a sandbox | FileTransfer portal, `application/vnd.portal.filetransfer` | 3B | has it, both ways |
 | The pointer's shape | `cursor-shape-v1` | ignored during a drag: the compositor's sign counts | has it |
