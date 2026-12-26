@@ -40,10 +40,10 @@ nd-icons = { git = "https://github.com/FormalStudio/NativeDesktop", rev = "61a32
 nd-theme = { git = "https://github.com/FormalStudio/NativeDesktop", rev = "61a3275b61e530900d0da2195d40aad2261ef8e2" }
 
 # The one FormalShell pin, for its service crates.
-fs-audio = { git = "https://github.com/FormalStudio/FormalShell", rev = "22bb58b540d15aac8015f778110807082df95a74", features = ["pipewire"] }
-fs-kopuz = { git = "https://github.com/FormalStudio/FormalShell", rev = "22bb58b540d15aac8015f778110807082df95a74" }
-fs-notifd = { git = "https://github.com/FormalStudio/FormalShell", rev = "22bb58b540d15aac8015f778110807082df95a74" }
-fs-tray = { git = "https://github.com/FormalStudio/FormalShell", rev = "22bb58b540d15aac8015f778110807082df95a74" }
+fs-audio = { git = "https://github.com/FormalStudio/FormalShell", rev = "7fdfc1d4bd8b41e08c216265a27105aece065306", features = ["pipewire"] }
+fs-kopuz = { git = "https://github.com/FormalStudio/FormalShell", rev = "7fdfc1d4bd8b41e08c216265a27105aece065306" }
+fs-notifd = { git = "https://github.com/FormalStudio/FormalShell", rev = "7fdfc1d4bd8b41e08c216265a27105aece065306" }
+fs-tray = { git = "https://github.com/FormalStudio/FormalShell", rev = "7fdfc1d4bd8b41e08c216265a27105aece065306" }
 
 anyhow = "1"
 async-channel = "2"
