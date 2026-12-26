@@ -134,6 +134,22 @@ fn it_looks_right_in_both_schemes_at_both_scales() {
     }
 }
 
+/// A picture has whole pixels there where the popup has not.
+#[test]
+fn at_one_and_a_half_it_opens_with_a_menu_and_rests() {
+    let desk = Desk::open(Scene { outputs: &["2880x1620*1.5"], ..Scene::default() }, laptop());
+    desk.show();
+    let look = || {
+        let [x, y, width, _] = rect(&desk.stage).map(|side| side as f64);
+        let [x, y, width, high] = [x - 12., y - 12., width + 18., 700.].map(|side| (side * 1.5) as u32);
+        desk.stage.desk.capture(1).part((x, y, width, high))
+    };
+    let mut pictures = vec![look()];
+    desk.tile(WIFI, true);
+    pictures.push(look());
+    golden!("2F", "quick-one-and-a-half", Image::row(&pictures));
+}
+
 #[test]
 fn each_menu_says_what_there_is() {
     let machine = laptop();
