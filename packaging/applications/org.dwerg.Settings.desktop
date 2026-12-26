@@ -1,0 +1,9 @@
+[Desktop Entry]
+Name=Settings
+Comment=Change how the desktop looks and works
+Exec=/usr/bin/dwerg-settings
+Icon=preferences-system
+Type=Application
+Categories=Settings;
+OnlyShowIn=Dwerg;
+StartupNotify=true

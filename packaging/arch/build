@@ -1,11 +1,15 @@
 #!/usr/bin/env python3
 """Builds the Arch package in containers and leaves it in target/packages.
 
-  packaging/arch/build x86_64      for this kind of machine, in the image of dev/Dockerfile, which is Arch
-  packaging/arch/build aarch64     for Arch Linux ARM, against the libraries in target/vm/sysroot that `dev/vm/session` fetched"""
+  packaging/arch/build x86_64
+  packaging/arch/build aarch64
+
+On a machine of that kind it is built in the image of dev/Dockerfile, which is Arch or Arch Linux ARM. Elsewhere only aarch64 is, against the
+libraries in target/vm/sysroot that `dev/vm/session` fetched."""
 import argparse
 import importlib.machinery
 import importlib.util
+import platform
 import subprocess
 import sys
 from pathlib import Path
@@ -13,9 +17,9 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parent.parent.parent
 # Apple's machines have pages of 16 KiB, and a program whose parts are not that far apart does not start there.
 PAGE = 0x4000
-PROGRAMS = ["dwerg", "dwerg-shell", "dwerg-session", "dwerg-give-back", "dwerg-portal"]
+PROGRAMS = ["dwerg", "dwerg-shell", "dwerg-session", "dwerg-give-back", "dwerg-portal", "dwerg-settings"]
 BUILD = ("cargo build --release --locked --package dwerg --package dwerg-shell --package dwerg-session --package dwerg-settings "
-         "--package dwerg-portal")
+         "--package dwerg-settings-app --package dwerg-portal")
 # makepkg refuses to run as root.
 MAKE = """set -e
 rm -rf /tmp/make && install -d -o nobody /tmp/make/build /tmp/make/out
@@ -55,13 +59,16 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("arch", choices=["x86_64", "aarch64"])
     arch = parser.parse_args().arch
-    if arch == "aarch64":
-        programs = cross()
-        for program in PROGRAMS:
-            check_pages(f"{programs}/{program}")
-    else:
+    if arch == platform.machine():
         programs = "target/release"
         subprocess.run([REPO / "dev/box", "sh", "-c", f"DWERG_VERSION={version()} CARGO_PROFILE_RELEASE_STRIP=debuginfo {BUILD}"], check=True)
+    elif arch == "aarch64":
+        programs = cross()
+    else:
+        raise SystemExit("x86_64 is built on a machine of that kind only")
+    if arch == "aarch64":
+        for program in PROGRAMS:
+            check_pages(f"{programs}/{program}")
     subprocess.run([REPO / "dev/box", "sh", "-c", MAKE.format(arch=arch, programs=programs, version=version())], check=True)
     for package in sorted((REPO / "target/packages").glob(f"dwerg-*-{arch}.pkg.tar.*")):
         print(package.relative_to(REPO))

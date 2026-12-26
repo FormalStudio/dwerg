@@ -946,7 +946,7 @@ WITHOUT_IT = [a_first_login]
 
 def build():
     run.cross("cargo build --locked --package dwerg --package dwerg-shell --package dwerg-session --package dwerg-settings "
-              "--package dwerg-portal")
+              "--package dwerg-settings-app --package dwerg-portal")
     return run.WORK / f"build/{run.TARGET}/debug"
 
 
