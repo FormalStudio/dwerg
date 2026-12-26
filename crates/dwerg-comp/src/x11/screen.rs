@@ -1,6 +1,9 @@
 //! What X11 knows of the displays beside what Xwayland tells by itself: which one is the primary one, and what is free.
 
-use std::{io, path::Path};
+use std::{
+    io,
+    path::{Path, PathBuf},
+};
 
 use dwerg_layout::{OutputId, Rect};
 use smithay::{
@@ -57,10 +60,22 @@ pub(crate) fn is_xwayland(client: &Client) -> bool {
     client.get_data::<XWaylandClientData>().is_some()
 }
 
+fn name_file() -> io::Result<PathBuf> {
+    let folder = std::env::var_os("XDG_RUNTIME_DIR").ok_or_else(|| io::Error::other("there is no XDG_RUNTIME_DIR"))?;
+    Ok(Path::new(&folder).join("dwerg/x11-display"))
+}
+
 /// Leaves the name of the display where `dwerg-session` finds it, which gives it to the programs of the session.
 pub(super) fn write_name(name: &str) -> io::Result<()> {
-    let folder = std::env::var_os("XDG_RUNTIME_DIR").ok_or_else(|| io::Error::other("there is no XDG_RUNTIME_DIR"))?;
-    std::fs::write(Path::new(&folder).join("dwerg/x11-display"), name)
+    std::fs::write(name_file()?, name)
+}
+
+/// Takes away the name that a compositor before this one left.
+pub(super) fn forget_name() -> io::Result<()> {
+    match std::fs::remove_file(name_file()?) {
+        Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error),
+        _ => Ok(()),
+    }
 }
 
 /// The one rectangle that X11 has for what is free on all outputs. Its part on the primary output is what is free there, and

@@ -708,8 +708,13 @@ pub fn card() -> Option<(File, u64)> {
 
 /// Has the desk draw on this device.
 pub fn draw_on(desk: &Desk, node: u64) {
+    draw_with(desk, node, vec![0]);
+}
+
+/// The same with these layouts.
+pub fn draw_with(desk: &Desk, node: u64, modifiers: Vec<u64>) {
     let codes = [DrmFourcc::Argb8888, DrmFourcc::Xrgb8888].map(|code| code as u32).to_vec();
-    let gpu = Gpu { node, integrated: true, codes, modifiers: vec![0] };
+    let gpu = Gpu { node, integrated: true, codes, modifiers };
     desk.control(&Command::Gpus { gpus: vec![gpu], plane: None });
 }
 

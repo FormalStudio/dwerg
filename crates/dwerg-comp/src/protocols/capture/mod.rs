@@ -318,14 +318,8 @@ impl State {
         let Gpu { node, formats: read, .. } = self.backend.gpus().into_iter().find(|gpu| gpu.device == device)?;
         let drawn = self.backend.renderer(device)?.gles().egl_context().dmabuf_render_formats().clone();
         let layouts = |code: Fourcc| {
-            (
-                code,
-                drawn
-                    .iter()
-                    .filter(|format| format.code == code && read.contains(format))
-                    .map(|format| format.modifier)
-                    .collect::<Vec<_>>(),
-            )
+            let both = drawn.iter().filter(|format| format.code == code && read.contains(format));
+            (code, offered(both.map(|format| format.modifier)))
         };
         let formats = [Fourcc::Xrgb8888, Fourcc::Argb8888].map(layouts);
         Some((node, formats.into_iter().filter(|(_, modifiers)| !modifiers.is_empty()).collect()))
@@ -863,6 +857,13 @@ impl Owner {
     }
 }
 
+/// The layouts that a client is told of. One without a name is another on every GPU: a client on another one could agree on
+/// nothing else, and what it makes then cannot be drawn into. So that is only there where no layout has a name.
+fn offered(all: impl Iterator<Item = Modifier>) -> Vec<Modifier> {
+    let (unnamed, named): (Vec<_>, Vec<_>) = all.partition(|layout| *layout == Modifier::Invalid);
+    if named.is_empty() { unnamed } else { named }
+}
+
 #[cfg(test)]
 mod tests {
     use std::{os::fd::AsFd, sync::Arc};
@@ -874,6 +875,13 @@ mod tests {
     };
 
     use super::*;
+
+    #[test]
+    fn a_layout_without_a_name_is_offered_only_alone() {
+        let named = [Modifier::Linear, Modifier::I915_y_tiled];
+        assert_eq!(offered([Modifier::Invalid].into_iter().chain(named)), named);
+        assert_eq!(offered([Modifier::Invalid].into_iter()), [Modifier::Invalid]);
+    }
 
     fn part(x: i32) -> Rectangle<i32, Pixels> {
         Rectangle::new((x, 0).into(), (10, 10).into())

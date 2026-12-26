@@ -268,11 +268,6 @@ fn key_of(owner: Owner) -> String {
     }
 }
 
-/// The user's own shortcuts as they are written.
-fn entries(model: &Model) -> Vec<Value> {
-    model.now(COMMANDS).and_then(Value::as_array).cloned().unwrap_or_default()
-}
-
 fn command_name(command: &KeyCommand) -> String {
     let program = || command.command.clone().map(String::from);
     command.name.clone().filter(|name| !name.trim().is_empty()).or_else(program).unwrap_or_else(|| "No Name".into())
@@ -298,11 +293,11 @@ fn give(model: &mut Model, shortcut: Shortcut, to: Owner, cx: &mut Context<Model
                 model.set(&key, Some(values(&left)), cx);
             }
             Owner::Command(at) => {
-                let mut commands = entries(model);
+                let mut commands = model.entries(COMMANDS);
                 if let Some(command) = commands.get_mut(at).and_then(Value::as_table_mut) {
                     command.remove("shortcut");
                 }
-                model.set(COMMANDS, Some(Value::Array(commands)), cx);
+                model.set_entries(COMMANDS, commands, cx);
             }
         }
     }
@@ -474,16 +469,6 @@ impl Draft {
         self.was.as_ref()?.get("shortcut")?.as_str()?.parse().ok()
     }
 
-    /// Where its entry is after the list has changed, or none if it is there no longer.
-    pub fn place(&self, at: usize, model: &Model) -> Option<usize> {
-        let entries = entries(model);
-        match &self.was {
-            None => Some(model.bindings().commands.len()),
-            Some(was) if entries.get(at) == Some(was) => Some(at),
-            Some(was) => entries.iter().position(|one| one == was),
-        }
-    }
-
     /// What the fields hold, if it can be kept. The shortcut can be left out.
     fn read(&self, cx: &App) -> Result<(Table, Option<Shortcut>), String> {
         let text = |field: &Entity<TextFieldState>| field.read(cx).text().trim().to_owned();
@@ -507,7 +492,7 @@ impl Draft {
 
     /// Fills the fields with the command at a place, or empties them.
     pub fn fill(&mut self, at: usize, model: &Entity<Model>, window: &mut Window, cx: &mut App) {
-        self.was = entries(model.read(cx)).get(at).cloned();
+        self.was = model.read(cx).entries(COMMANDS).get(at).cloned();
         let command = model.read(cx).bindings().commands.get(at).cloned().unwrap_or_default();
         let program = command.command.map(String::from).unwrap_or_default();
         let keys = command.shortcut.as_ref().map(spoken).unwrap_or_default();
@@ -528,12 +513,12 @@ impl Draft {
             if let Some(shortcut) = new {
                 give(model, shortcut, Owner::Command(at), cx);
             }
-            let mut commands = entries(model);
+            let mut commands = model.entries(COMMANDS);
             match commands.get_mut(at).filter(|_| self.was.is_some()) {
                 Some(command) => *command = Value::Table(table),
                 None => commands.push(Value::Table(table)),
             }
-            model.set(COMMANDS, Some(Value::Array(commands)), cx);
+            model.set_entries(COMMANDS, commands, cx);
         });
     }
 
@@ -562,16 +547,16 @@ impl Draft {
         let mut parts: Vec<_> = trouble(COMMANDS, model, cx).into_iter().collect();
         parts.push(prefs::group(None).rows(rows).build(cx));
         if self.was.is_some() {
-            let mut left = entries(state);
+            let mut left = state.entries(COMMANDS);
             if at < left.len() {
                 left.remove(at);
             }
-            let (model, left) = (model.clone(), (!left.is_empty()).then_some(Value::Array(left)));
+            let model = model.clone();
             let button = button("remove-command", "Remove Shortcut")
                 .variant(ButtonVariant::Destructive)
                 .disabled(is_locked)
                 .on_click(move |_: &ClickEvent, window, cx| {
-                    model.update(cx, |model, cx| model.set(COMMANDS, left.clone(), cx));
+                    model.update(cx, |model, cx| model.set_entries(COMMANDS, left.clone(), cx));
                     leave(window, cx);
                 });
             parts.push(h_flex().justify_center().child(button).into_any_element());

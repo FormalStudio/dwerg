@@ -308,12 +308,24 @@ fn all_displays_are_one_picture_and_none_under_the_lock() {
 /// A press on the sign is all it takes, whatever else is in the bar.
 #[test]
 fn the_bar_says_that_the_screen_is_shared_and_ends_it() {
-    let mut asked = Asked::new(scene(), Kind::Display, false, Purpose::Cast);
+    golden!("sharing", "bar", ends_by_its_sign(scene()));
+    // The sign is all that is there of a bar that hides.
+    golden!(
+        "sharing",
+        "bar-hidden",
+        ends_by_its_sign(Scene { settings: "appearance.style = \"dark\"\nbar.hide = \"always\"", ..scene() })
+    );
+}
+
+/// The bar of a shared screen, which is shared no more after a press on the sign.
+fn ends_by_its_sign(scene: Scene) -> Image {
+    let toml = scene.settings.into();
+    let mut asked = Asked::new(scene, Kind::Display, false, Purpose::Cast);
+    asked.stage.desk.control(&Command::Settings { toml });
     keys(&asked.stage, &[TAB, SPACE, TAB, TAB, ENTER]);
     wait(&asked.stage, false);
     asked.stage.settle();
     let there = asked.stage.bar(1, 32);
-    golden!("sharing", "bar", there);
     let orange = |bar: &Image| {
         let is_it = |x: &u32| (0..32).any(|y| matches!(bar.at(*x, y), [230..=255, 100..=150, 0..=60, _]));
         (0..bar.width).filter(is_it).collect::<Vec<_>>()
@@ -328,4 +340,5 @@ fn the_bar_says_that_the_screen_is_shared_and_ends_it() {
     asked.stage.point(500., 600.);
     asked.stage.settle();
     assert_eq!(orange(&asked.stage.bar(1, 32)), [0; 0], "the sign stays");
+    there
 }
