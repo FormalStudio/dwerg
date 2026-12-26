@@ -63,37 +63,54 @@ Pick up a few photos, hold them over a folder until it opens, and drop them in. 
   </picture>
 </p>
 
-## Your music, your headphones, your emoji
+## Your music, one click away
+
+Whatever you're playing sits in the top bar, cover and all. Click it to find that one part again, or to give the song
+a star.
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: light)" srcset="docs/images/music-light.webp">
+    <img src="docs/images/music-dark.webp" width="860" alt="The song in the top bar opens into a player with its cover, gets a star, and folds back into the bar">
+  </picture>
+</p>
+
+Downloads, timers and calls get a place in the bar too, so you can see how far along they are without looking for the window.
+
+## One chatty app can't bury a friend
+
+A notification drops in, says what it came for and leaves. Each app keeps its own pile, so ten finished copies take up no
+more room than one message. Click the clock to find them all next to your calendar.
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: light)" srcset="docs/images/notifications-light.webp">
+    <img src="docs/images/notifications-dark.webp" width="860" alt="A message from a friend drops in and shows its buttons. The clock opens the list, where three finished copies fan out of one pile">
+  </picture>
+</p>
+
+## Right where you need it
 
 <table>
   <tr>
-    <td width="33%">
-      <picture>
-        <source media="(prefers-color-scheme: light)" srcset="docs/images/now-playing-light.webp">
-        <img src="docs/images/now-playing-dark.webp" width="280" alt="The music player under the top bar, with the album cover, a seek bar and the playback buttons">
-      </picture>
-    </td>
-    <td width="33%">
+    <td width="50%" align="center">
       <picture>
         <source media="(prefers-color-scheme: light)" srcset="docs/images/headphones-light.webp">
-        <img src="docs/images/headphones-dark.webp" width="280" alt="The headphone panel: AirPods Pro with the battery of each bud and the case, and a switch for noise control">
+        <img src="docs/images/headphones-dark.webp" width="400" alt="The headphone panel: AirPods Pro with the battery of each bud and the case, and a switch for noise control">
       </picture>
     </td>
-    <td width="33%">
+    <td width="50%" align="center">
       <picture>
         <source media="(prefers-color-scheme: light)" srcset="docs/images/emoji-light.webp">
-        <img src="docs/images/emoji-dark.webp" width="280" alt="The emoji picker open under the text cursor in a chat">
+        <img src="docs/images/emoji-dark.webp" width="400" alt="The emoji picker open under the text cursor in a chat">
       </picture>
     </td>
   </tr>
   <tr>
-    <td>What's playing lives in the top bar, cover and all.</td>
     <td>AirPods, Nothing and CMF headphones show their battery and switch their noise control.</td>
     <td>Press <kbd>Super</kbd> <kbd>.</kbd> and search for an emoji right where you're typing.</td>
   </tr>
 </table>
-
-Downloads, timers and calls get a place in the bar too, so you can see how far along they are without looking for the window.
 
 ## Play
 

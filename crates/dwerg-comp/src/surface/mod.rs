@@ -4,8 +4,14 @@ pub(crate) mod across;
 mod gpus;
 mod of_x11;
 pub(crate) mod upload;
+mod ways;
 
-use std::{collections::HashMap, ffi::CString, sync::Arc, time::Duration};
+use std::{
+    collections::HashMap,
+    ffi::CString,
+    sync::{Arc, PoisonError},
+    time::Duration,
+};
 
 use dwerg_layout::{OutputId, Point, Rect, Size};
 use dwerg_render::{DeviceId, Picture};
@@ -46,7 +52,11 @@ use smithay::{
 };
 
 pub(crate) use self::of_x11::{OfX11, limits_of, of_x11, points, set_of_x11, size_in_x11};
-use self::upload::{Piece, few};
+pub use self::ways::{Found, Linear, Took, Way};
+use self::{
+    upload::{Piece, few},
+    ways::Faults,
+};
 use crate::{State, desktop::Pixels, fifo::has_turn, state::ClientState};
 
 struct Tree {
@@ -155,9 +165,8 @@ pub struct Surfaces {
     guests: gpus::Guests,
     /// The pixels of small pictures of the compositor's own, for each GPU that is to show them.
     pub(crate) kept: HashMap<ContentId, Arc<Pixels>>,
-    /// A test has this GPU read no buffer of a client.
-    #[cfg(feature = "test-control")]
-    pub(crate) unread: Option<DeviceId>,
+    /// What a test has the GPUs do wrong.
+    pub(crate) faults: Faults,
     _viewporter: ViewporterState,
     _fractional_scale: FractionalScaleManagerState,
     _presentation: PresentationState,
@@ -174,8 +183,7 @@ impl Surfaces {
             uploads: upload::Uploads::default(),
             guests: gpus::Guests::default(),
             kept: HashMap::new(),
-            #[cfg(feature = "test-control")]
-            unread: None,
+            faults: Faults::default(),
             _viewporter: ViewporterState::new::<State>(display),
             _fractional_scale: FractionalScaleManagerState::new::<State>(display),
             _presentation: PresentationState::new::<State>(display, rustix::time::ClockId::Monotonic as u32),
@@ -659,10 +667,14 @@ impl State {
         Some(Imported { pictures, commit: whole.then_some(commit), damage, source, size })
     }
 
+    /// How pictures went from one GPU to another, and what was found of the memory between them.
+    pub fn copies_found(&self) -> Vec<Found> {
+        self.surfaces.uploads.found.lock().unwrap_or_else(PoisonError::into_inner).values().cloned().collect()
+    }
+
     /// What a surface shows, on a GPU that can read its buffer. None when that cannot.
     fn read_on(&mut self, device: DeviceId, surface: &WlSurface) -> Option<Picture> {
-        #[cfg(feature = "test-control")]
-        if self.surfaces.unread == Some(device) {
+        if self.surfaces.faults.unread == Some(device) {
             return None;
         }
         // The thread works for the first one.
