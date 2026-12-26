@@ -19,7 +19,7 @@ pub const PAGES: [(&str, &[Page]); 4] = [
     ("Devices", &[Page::Displays, Page::Sound, Page::Power, Page::Pointing, Page::Keyboard]),
     ("Desktop", &[Page::Appearance, Page::Bar, Page::Windows, Page::Workspaces, Page::Notifications]),
     ("Apps", &[Page::Apps]),
-    ("System", &[Page::Privacy, Page::Accessibility, Page::Region]),
+    ("System", &[Page::Privacy, Page::Fingerprint, Page::Accessibility, Page::Region]),
 ];
 
 /// Where a page is. A new one does not build before it has a line here.
@@ -37,6 +37,7 @@ pub fn place(page: Page) -> Place {
         Page::Notifications => ("preferences-system-notifications-symbolic", Icon::BellOff),
         Page::Apps => ("view-app-grid-symbolic", Icon::Inbox),
         Page::Privacy => ("preferences-system-privacy-symbolic", Icon::Lock),
+        Page::Fingerprint => ("auth-fingerprint-symbolic", Icon::Lock),
         Page::Accessibility => ("preferences-desktop-accessibility-symbolic", Icon::User),
         Page::Region => ("preferences-desktop-locale-symbolic", Icon::Globe),
     };
@@ -101,6 +102,7 @@ fn groups(page: Page) -> Vec<Together> {
         }
         Page::Apps => &[],
         Page::Privacy => &[("Screen Lock", &["lock."]), ("Permissions", &["privacy."])],
+        Page::Fingerprint => &[("Screen Lock", &["lock.fingerprint"])],
         Page::Accessibility => &[("Motion", &["motion.reduced"])],
         Page::Region => &[("Date and Time", &["clock."])],
     };

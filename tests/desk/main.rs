@@ -38,6 +38,9 @@ mod damage;
 mod dash;
 mod displays;
 mod emoji;
+#[allow(dead_code, reason = "the app's own tests use the rest")]
+#[path = "../../apps/dwerg-settings/tests/fprintd/mod.rs"]
+mod fprintd;
 mod frame_ring;
 mod frames;
 mod guests;
