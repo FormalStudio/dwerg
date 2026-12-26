@@ -35,7 +35,7 @@ pub(crate) use self::{
     secret::Secret,
 };
 use self::{
-    reader::{Reader, Reading},
+    reader::Reading,
     talk::Talk,
     view::Screen,
     wire::{Order, Said},
