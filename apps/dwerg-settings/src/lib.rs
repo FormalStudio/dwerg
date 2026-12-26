@@ -46,7 +46,8 @@ pub fn run(first: Option<&str>) -> nd::Result<()> {
         }
         let Some(wishes) = instance::begin(first.as_deref()) else { std::process::exit(0) };
         let kept = dwerg_settings::kept_file(|name| std::env::var_os(name));
-        let (model, news) = Model::open(&file, kept);
+        let (mut model, news) = Model::open(&file, kept);
+        model.load_wallpapers(dwerg_settings::BACKGROUNDS.as_ref());
         started.set(model.writer()).ok();
         let model = cx.new(|_| model);
         follow(&model, news);
