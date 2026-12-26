@@ -118,7 +118,14 @@ films!(hero, layouts, switcher, lock, arrival);
 fn arrival(name: &str) {
     use std::time::Duration;
 
-    let mut set = Set::on(name == "dark", "[keyboard]\nrepeat = false", "Dec 25\u{2002}10:10 AM", "1600x1000@240*1.25");
+    let mut set = Set::screen(
+        name == "dark",
+        "[keyboard]\nrepeat = false",
+        "Dec 25\u{2002}10:10 AM",
+        "1600x1000@240*1.25",
+        &[],
+        &[],
+    );
     set.has_lock();
     set.furnish();
     let frame = Duration::from_nanos(1_000_000_000 / 240);
@@ -127,7 +134,7 @@ fn arrival(name: &str) {
             set.step(frame * 4);
         }
     };
-    set.roll_at(&format!("leaving-{name}"), "60");
+    set.record(&format!("leaving-{name}"), "60", "null");
     roll(&mut set, 12);
     set.key(SUPER, true);
     set.key(L, true);
@@ -140,7 +147,7 @@ fn arrival(name: &str) {
         report.surfaces.iter().any(|on| on.role == Role::Lock as u32 && on.picture.is_some())
     });
     set.wait(500);
-    set.roll_at(&format!("typing-{name}"), "60");
+    set.record(&format!("typing-{name}"), "60", "null");
     roll(&mut set, 12);
     for key in [31, 18, 30, 31, 23, 32, 18] {
         set.key(key, true);
@@ -150,7 +157,7 @@ fn arrival(name: &str) {
     }
     roll(&mut set, 15);
     set.cut();
-    set.roll_at(&format!("unlock-{name}"), "240");
+    set.record(&format!("unlock-{name}"), "240", "null");
     for _ in 0..48 {
         set.step(frame);
     }
@@ -166,4 +173,10 @@ fn arrival(name: &str) {
         set.step(frame);
     }
     set.cut();
+}
+
+mod close_up {
+    use crate::close_up::{emoji, music, notifications};
+
+    films!(music, notifications, emoji);
 }

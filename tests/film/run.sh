@@ -15,20 +15,32 @@ app() {
 app notes NativeDesktop "$(sed -n 's/^nd-adwaita = .*rev = "\(.*\)".*/\1/p' Cargo.toml)"
 app trove trove 6183c84
 # Keep the builds in one slot on shared hosts.
+# Painting the pictures of the set takes minutes without the two optimisations.
 test=$(dev/box sh -ec '
     cargo build --quiet --locked --package dwerg-test --package dwerg-shell --package dwerg-portal --bins --example stage
     cargo test --config profile.dev.package.dwerg-test.opt-level=2 --config profile.dev.package.image.opt-level=2 \
         --locked --package dwerg-test --test film --no-run
-    ' 2>&1 | tee /dev/stderr | sed -n 's/^ *Executable .*(\(.*\))$/\1/p')
-[ -n "$test" ]
-box="docker run --rm --init --cpus 4 --cpu-shares 256 --network none --shm-size 1g -v $PWD:/src $(tests/apps/portal | tr '\n' ' ')"
+' 2>&1 | tee /dev/stderr | sed -n 's/^ *Executable .*(\(.*\))$/\1/p')
+[ -x "$test" ]
+box="docker run --rm --init --cpus 4 --cpu-shares 256 --network none --shm-size 1g --tmpfs /tmp:exec,size=1g -v $PWD:/src $(tests/apps/portal | tr '\n' ' ')"
 # Each in a container of its own: a desktop waits until all programs beside it are at rest.
 $box --name dwerg-film-$$-list "$image" "/src/$test" --list --format terse "${1-}" | sed -n 's/: test$//p' |
-    xargs -P 1 -I{} $box --name dwerg-film-$$-take -e DWERG_PATIENCE=90 -e FILM_APPS="/src/$apps" "$image" nice -n 19 "/src/$test" --nocapture --exact {}
-for film in hero-dark hero-light layouts-dark layouts-light; do
+    xargs -I{} $box --name dwerg-film-$$-take -e DWERG_PATIENCE=90 -e LP_NUM_THREADS=2 -e RAYON_NUM_THREADS=4 -e FILM_APPS="/src/$apps" "$image" nice -n 19 "/src/$test" --nocapture --exact {}
+for film in hero-dark hero-light layouts-dark layouts-light music-dark music-light notifications-dark notifications-light; do
     [ "artifacts/film/$film.mkv" -nt "$test" ] || continue
-    $box --name dwerg-film-$$-encode "$image" ffmpeg -y -loglevel error -i "/src/artifacts/film/$film.mkv" -vf scale=1200:-1:flags=lanczos \
-        -c:v libwebp_anim -quality 72 -compression_level 5 -loop 0 "/src/docs/images/$film.webp"
+    quality=72
+    filter=scale=1200:-1:flags=lanczos
+    case "$film" in
+        music-*) filter="fps=25,$filter"; quality=92 ;;
+        notifications-*) filter="fps=25,$filter"; quality=98 ;;
+    esac
+    $box --name dwerg-film-$$-encode "$image" ffmpeg -y -loglevel error -i "/src/artifacts/film/$film.mkv" -vf "$filter" \
+        -c:v libwebp_anim -quality "$quality" -compression_level 5 -loop 0 "/src/docs/images/$film.webp"
+done
+for still in emoji-dark emoji-light; do
+    [ "artifacts/film/$still.png" -nt "$test" ] || continue
+    $box --name dwerg-film-$$-encode "$image" ffmpeg -y -loglevel error -i "/src/artifacts/film/$still.png" -c:v libwebp -quality 92 \
+        "/src/docs/images/$still.webp"
 done
 for name in dark light; do
     [ "artifacts/film/unlock-$name.mkv" -nt "$test" ] || continue
