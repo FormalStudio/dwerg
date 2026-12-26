@@ -80,10 +80,14 @@ impl Lock {
 
     /// `wait` is what an earlier process has left of a wait, in milliseconds, in place of what the compositor says.
     fn of(shell: &Path, wait: Option<u32>) -> Self {
+        Self::with_clock(shell, wait, ClockKind::Real)
+    }
+
+    fn with_clock(shell: &Path, wait: Option<u32>, clock: ClockKind) -> Self {
         install();
         let home = tempfile::tempdir().unwrap();
         let outputs = vec!["1920x1080".into(), "1280x720".into()];
-        let desk = Desk::with(DeskOptions { outputs, clock: ClockKind::Real, shell: Vec::new() });
+        let desk = Desk::with(DeskOptions { outputs, clock, shell: Vec::new() });
         // A test that is held up between the two halves of a key would write a letter twice.
         desk.control(&Command::Settings { toml: "[keyboard]\nrepeat = false".into() });
         let mut app = app(&desk);
@@ -478,4 +482,30 @@ fn one_that_is_killed_leaves_no_conversation_behind() {
     lock.write("right");
     tap(&lock.desk, ENTER);
     lock.opens();
+}
+
+#[test]
+fn the_last_picture_has_a_clock_and_cannot_ask_for_a_password() {
+    use crate::windows::shell;
+    use dwerg_protocol::client::dwerg_desktop_v1::End;
+
+    let lock = Lock::with_clock(&program("dwerg-shell"), None, ClockKind::Virtual);
+    lock.waits_for_finger();
+    lock.write("a");
+    let mut bar = shell(&lock.desk);
+    let model = bar.shell.as_ref().unwrap().get_desktop(&bar.handle, ());
+    model.end_session(End::LogOut);
+    bar.sync();
+    lock.desk.until("only the picture is left", |r| r.holding_session && r.lock != Some(lock.pid));
+    lock.shows();
+    lock.desk.frame();
+    let picture = lock.desk.capture(1);
+    let ground = picture.at(30, 30);
+    assert!(picture.part((0, 100, 1920, 440)).pixels.as_chunks::<4>().0.iter().any(|p| p[0] > 200));
+    assert!(prompt(&picture).pixels.as_chunks::<4>().0.iter().all(|p| *p == ground));
+    lock.write("right");
+    tap(&lock.desk, ENTER);
+    lock.desk.advance(Duration::from_secs(2));
+    assert!(lock.desk.capture(1) == picture);
+    assert!(!lock.is_open());
 }

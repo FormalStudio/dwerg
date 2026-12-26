@@ -5,7 +5,7 @@
 //! (`docs/ROADMAP.md`), and PROTOCOL.md says how to ask for a change.
 
 /// The version of the global this code was generated for.
-pub const VERSION: u32 = 1;
+pub const VERSION: u32 = 2;
 
 // The macros below read these files without telling Cargo, which would not build again after a change to one.
 const _: [&str; 3] = [

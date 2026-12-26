@@ -839,12 +839,13 @@ impl State {
         !all.is_empty()
     }
 
+    pub(crate) fn has_lock_picture(&self, output: OutputId) -> bool {
+        self.shell.surfaces.iter().any(|s| s.role == Role::Lock && s.node.is_some() && s.on == output)
+    }
+
     /// Whether every display that can be seen has a picture of the lock's process.
     pub(crate) fn lock_is_whole(&self) -> bool {
-        let has = |output: &OutputId| {
-            self.shell.surfaces.iter().any(|s| s.role == Role::Lock && s.node.is_some() && s.on == *output)
-        };
-        self.outputs.ids().iter().all(|output| self.is_off(*output) || has(output))
+        self.outputs.ids().into_iter().all(|output| self.is_off(output) || self.has_lock_picture(output))
     }
 
     /// The lock is over, and its surfaces are nothing any more, whatever their process still does with them.

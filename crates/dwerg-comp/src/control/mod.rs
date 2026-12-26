@@ -480,6 +480,8 @@ pub struct Report {
     pub lock: Option<u32>,
     /// Whether the session is locked, and whether every output has shown that.
     pub locked: (bool, bool),
+    /// Whether the last picture has been shown and the session is waiting to stop.
+    pub holding_session: bool,
     /// Whether the machine is about to sleep, or sleeps.
     pub asleep: bool,
     /// Whether logind has the machine sleep when the lid is closed, and not the compositor.
@@ -1017,6 +1019,7 @@ impl State {
             shell: self.shell_process.pid(),
             lock: self.lock_pid(),
             locked: (self.is_locked(), self.shows_lock()),
+            holding_session: self.holding_session(),
             asleep: self.sleep.is_some(),
             lid_is_loginds: self.lid_is_loginds(),
             pointer: (self.pointer().x, self.pointer().y),

@@ -535,3 +535,56 @@ fn a_display_that_is_lit_only_after_the_motion_has_a_picture_of_the_lock() {
         assert_eq!(locked.desk.capture(3).at(320, 240) == WINDOW, mirrors);
     }
 }
+
+fn log_out(desk: &Desk) -> App {
+    let mut bar = shell(desk);
+    let model = bar.shell.as_ref().unwrap().get_desktop(&bar.handle, ());
+    model.end_session(dwerg_protocol::client::dwerg_desktop_v1::End::LogOut);
+    bar.sync();
+    bar
+}
+
+/// The 5 Hz display has drawn the last picture long before its next presentation.
+#[test]
+fn logout_waits_for_the_slower_display_and_keeps_its_picture_when_apps_go() {
+    let mut locked = Locked::open_on("works", ["640x480@120", "640x480@5"]);
+    locked.desk.advance(ms(1000));
+    keys(&mut locked.app);
+    let bar = log_out(&locked.desk);
+    assert!(locked.desk.report().locked.0);
+    tap(&locked.desk, A);
+    assert_eq!(keys(&mut locked.app), 0);
+    locked.at_once("both clocks", |r| r.surfaces.iter().filter(|s| s.picture.is_some()).count() >= 2);
+    let begin = locked.desk.report().now;
+    let report = locked.desk.until("the clock has reached both displays", |r| r.holding_session);
+    assert!((320_000_000..600_000_000).contains(&(report.now - begin)));
+    let last = report.frames.iter().rev().find(|frame| frame.output == 2 && frame.changed).unwrap();
+    assert!(last.seen_at <= report.now, "{last:?}");
+    assert!(locked.is_green());
+    let before = [1, 2].map(|output| locked.desk.capture(output));
+    drop((bar, locked.windows, locked.app));
+    locked.desk.advance(ms(2000));
+    assert_eq!(before, [1, 2].map(|output| locked.desk.capture(output)));
+}
+
+#[test]
+fn logout_waits_at_most_six_hundred_milliseconds_even_when_asked_twice() {
+    let mut locked = Locked::open("half");
+    let mut bar = log_out(&locked.desk);
+    locked.desk.advance(ms(300));
+    let model = bar.shell.as_ref().unwrap().get_desktop(&bar.handle, ());
+    model.end_session(dwerg_protocol::client::dwerg_desktop_v1::End::Restart);
+    bar.sync();
+    locked.desk.advance(ms(299));
+    assert!(!locked.desk.report().holding_session);
+    locked.desk.advance(ms(1));
+    assert!(locked.desk.report().holding_session);
+    locked.desk.advance(ms(9999));
+    assert!(locked.desk.is_alive());
+    locked.desk.advance(ms(1));
+    let start = std::time::Instant::now();
+    while locked.desk.is_alive() {
+        assert!(start.elapsed() < Duration::from_secs(30));
+        std::thread::sleep(ms(10));
+    }
+}

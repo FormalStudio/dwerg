@@ -334,6 +334,10 @@ impl Dispatch2<DwergDesktopV1, State> for Object {
             },
             Request::SetDirection { rtl } => state.shell.is_rtl = rtl != 0,
             Request::Answer { serial, answer } => state.answered(serial, answer.into_result().unwrap_or(Answer::Deny)),
+            Request::EndSession { how } => match how {
+                WEnum::Value(how) => state.end_session(how),
+                WEnum::Unknown(_) => object.post_error(Error::InvalidState, "not a way to end the session"),
+            },
             Request::ToggleSurface { name } => state.toggle_surface(&name, Reason::Request),
             _ => {}
         }
