@@ -54,8 +54,8 @@ pub enum Kind {
 /// then the program is not a known one.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Program {
-    /// The file behind `/proc/<pid>/exe`, when it is the portal's or one the user had allowed by then, and only root can write
-    /// to it and to the folders above, or it is in the user's home.
+    /// The file behind `/proc/<pid>/exe`, when it is the portal's, the Settings app's or one the user had allowed by then, and
+    /// only root can write to it and to the folders above, or it is in the user's home.
     pub executable: Option<PathBuf>,
     /// The systemd unit from its cgroup. Any program of the user can start one under a name that is free, so it tells
     /// something only together with the file.
@@ -105,6 +105,9 @@ pub struct Grants {
 /// The portal: the file it is installed as, and its unit.
 const PORTAL: (&str, &str) = ("/usr/lib/xdg-desktop-portal-dwerg", "xdg-desktop-portal-dwerg.service");
 
+/// The Settings app, as it is installed.
+const SETTINGS: &str = "/usr/bin/dwerg-settings";
+
 impl Kind {
     /// The program that answers for what this one does. For an app in a sandbox it is the one that made that, or a program
     /// could be as many as it likes.
@@ -132,6 +135,11 @@ impl Kind {
 impl Program {
     fn is_portal(&self) -> bool {
         self.executable.as_deref() == Some(Path::new(PORTAL.0)) && self.unit.as_deref() == Some(PORTAL.1)
+    }
+
+    /// Whether it is the Settings app. Another program that calls itself `org.dwerg.Settings` is not.
+    fn is_settings(&self) -> bool {
+        self.executable.as_deref() == Some(Path::new(SETTINGS))
     }
 }
 
@@ -211,7 +219,8 @@ impl Access {
     /// Who is at the other end of a connection to the public socket.
     pub(crate) fn recognise(&self, stream: &UnixStream) -> Program {
         let grants = self.grants.read().unwrap_or_else(PoisonError::into_inner);
-        let known = |path: &Path| path == Path::new(PORTAL.0) || grants.programs.iter().any(|program| program == path);
+        let own = [PORTAL.0, SETTINGS].map(Path::new);
+        let known = |path: &Path| own.contains(&path) || grants.programs.iter().any(|program| program == path);
         peer::recognise(stream, self.home.as_deref(), known)
     }
 
