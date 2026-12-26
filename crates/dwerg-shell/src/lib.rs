@@ -39,6 +39,7 @@ pub mod privacy;
 mod question;
 mod search;
 pub mod settings;
+mod sharing;
 mod shell;
 pub mod sound;
 pub mod surface;

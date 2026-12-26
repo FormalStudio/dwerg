@@ -40,7 +40,7 @@ use crate::{
     desktop::Layer,
     input::hotkeys::is_shells,
     lock::LockObject,
-    output::Reserver,
+    output::{Outputs, Reserver},
     state::ClientState,
     surface::{Laid, picture_size, surface_size},
 };
@@ -241,6 +241,13 @@ fn visible(role: Role, view: View) -> bool {
     }
 }
 
+/// Whether it is a dialog as large as its display. Something is marked on the display itself there, so it has no material
+/// and what is behind it is not darkened.
+fn marks(s: &RoleSurface, outputs: &Outputs) -> bool {
+    let fills = |of: Rect| f64::from(s.asked.0) >= of.width && f64::from(s.asked.1) >= of.height;
+    s.role == Role::Dialog && outputs.rect(s.on).is_some_and(fills)
+}
+
 fn material(role: Role) -> Option<Material> {
     let color = match role {
         Role::Labels | Role::DragIcon | Role::GridPage | Role::Search | Role::BarItem | Role::Panel | Role::Lock => {
@@ -406,7 +413,10 @@ impl State {
         let Some(rect) = self.outputs.rect(s.on) else { return };
         let bounds = self.room_for(s.role, rect.size());
         let or = |asked: i32, bound: i32| if asked > 0 { asked.min(bound) } else { bound };
-        let size = (or(s.asked.0, bounds.0), or(s.asked.1, bounds.1));
+        let size = match marks(s, &self.outputs) {
+            true => (rect.width as i32, rect.height as i32),
+            false => (or(s.asked.0, bounds.0), or(s.asked.1, bounds.1)),
+        };
         let before = s.sent.as_ref();
         if s.role == Role::Panel {
             let n = info.notch.unwrap_or_default();
@@ -448,6 +458,13 @@ impl State {
             }
         } else {
             self.update_tree(&root);
+        }
+        if role == Role::Dialog {
+            let s = &self.shell.surfaces[i];
+            let material = material(role).filter(|_| !marks(s, &self.outputs));
+            if let Some(node) = s.node.and_then(|node| self.scene.node_mut(node)) {
+                node.material = material;
+            }
         }
         let (pictures, own) = self.surfaces.laid(&root);
         let own = own.map(|own| pictures[own]);

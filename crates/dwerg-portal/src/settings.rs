@@ -20,6 +20,8 @@ use zbus::{
     zvariant::{OwnedValue, Value},
 };
 
+use crate::{screencast::ScreenCast, screenshot::Screenshot};
+
 const NAME: &str = "org.freedesktop.impl.portal.desktop.dwerg";
 const PATH: &str = "/org/freedesktop/portal/desktop";
 const APPEARANCE: &str = "org.freedesktop.appearance";
@@ -186,10 +188,15 @@ pub async fn serve() -> zbus::Result<()> {
         tracing::error!("the settings are not followed: {error}");
     }
 
+    crate::screenshot::clean_up();
     let bus = connection::Builder::session()?.build().await?;
     let gtk = GtkProxy::builder(&bus).cache_properties(CacheProperties::No).build().await?;
     let mut others = gtk.receive_setting_changed().await?;
     bus.object_server().at(PATH, Backend { now, gtk }).await?;
+    bus.object_server().at(PATH, Screenshot).await?;
+    let casts = ScreenCast::default();
+    bus.object_server().at(PATH, casts.clone()).await?;
+    bus.executor().spawn(casts.follow_frontend(bus.clone()), "the frontend").detach();
     // It is set only here.
     let _ = apps.set(bus.clone());
     bus.request_name(NAME).await?;

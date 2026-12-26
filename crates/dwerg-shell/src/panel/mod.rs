@@ -120,6 +120,8 @@ pub struct Panel {
     time: Time,
     icons: Vec<Glyph>,
     in_use: InUse,
+    /// Whether the screen is shared.
+    is_shared: bool,
     /// The icons of apps, as [`Tray::faces`] has them, and the button here whose menu is open.
     faces: Vec<Face>,
     hangs: Option<Item>,
@@ -237,9 +239,10 @@ impl Panel {
             let look = Look::of(cx);
             // Only what is cut in other pieces for a motion is drawn again when that ends.
             let cuts = moving != panel.moving && panel.has_two_inks(look);
-            let before = (panel.seen.clone(), panel.views);
+            let before = (panel.seen.clone(), panel.views, panel.is_shared);
+            panel.is_shared = !desktop.shares.is_empty();
             panel.see(seen, moving);
-            if !cuts && before.0 == panel.seen && before.1 == panel.views {
+            if !cuts && before == (panel.seen.clone(), panel.views, panel.is_shared) {
                 return;
             }
             // In the overview the search entry goes before it.
@@ -304,6 +307,7 @@ impl Panel {
         let items = Items::new(&bar, false);
         let desktop = shown.desktop.read(cx);
         let (seen, moving) = (desktop.seen(display, cx), desktop.moving);
+        let is_shared = !desktop.shares.is_empty();
         let news = News::new(shown.notices.read(cx), |on| on == display);
         let playing = Playing::new(shown.playing.read(cx), |on| on == display);
         let (time, icons) = (shown.clock.read(cx).time.clone(), shown.status.read(cx).icons.clone());
@@ -323,6 +327,7 @@ impl Panel {
             time,
             icons,
             in_use,
+            is_shared,
             faces,
             hangs: None,
             drives: (shown_drives, false),
@@ -535,6 +540,7 @@ impl Panel {
             Item::Input => self.seen.layout.is_some(),
             Item::NowPlaying => self.playing.is_some(),
             Item::Drives => self.drives.0,
+            Item::Sharing => self.is_shared,
             Item::App(_) | Item::Others => self.all().contains(&item),
             _ => true,
         }
@@ -603,6 +609,7 @@ impl Panel {
             Item::NowPlaying => desktop.toggle(now_playing::NAME),
             Item::Input => desktop.next_layout(),
             Item::Status => desktop.toggle("quick-settings"),
+            Item::Sharing => desktop.end_shares(),
             Item::Drives | Item::LockKeys | Item::Privacy | Item::Tray | Item::App(_) | Item::Others => {}
         }
     }
@@ -756,6 +763,13 @@ impl Panel {
                 let icon = Glyph::symbolic(Icon::Archive, "media-removable-symbolic");
                 (words::DRIVES.into(), style.bar_icons([icon], ink).into_any_element())
             }
+            Item::Sharing => {
+                if !self.is_shared {
+                    return None;
+                }
+                let icon = Glyph::symbolic(Icon::Share, "screen-shared-symbolic");
+                (words::STOP_SHARING.into(), style.bar_icons([icon], dwerg_ui::bar::in_use(ink)).into_any_element())
+            }
             Item::Tray => return None,
         };
         let lit = item == Item::Workspaces && self.seen.overview != Overview::Closed;
@@ -786,7 +800,7 @@ impl Panel {
             .when(drawn == Ink::Desktop, |button| button.track_focus(handle))
             .when(drawn == Ink::Desktop && !self.rests, |button| {
                 let button = button.role(Name::Button).aria_label(name);
-                button.when(item != Item::Input, |button| button.aria_expanded(open))
+                button.when(!matches!(item, Item::Input | Item::Sharing), |button| button.aria_expanded(open))
             })
             .on_click(cx.listener(move |panel, event: &ClickEvent, _, cx| {
                 let by_key = matches!(event, ClickEvent::Keyboard(_));
