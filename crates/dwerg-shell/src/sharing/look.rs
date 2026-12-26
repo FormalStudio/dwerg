@@ -150,22 +150,23 @@ fn label(title: &SharedString, about: &SharedString) -> SharedString {
     if title == about { title.clone() } else { format!("{title}, {about}").into() }
 }
 
-/// The whole display, with what is marked of it and a line that says what to do.
-pub fn marking(text: &'static str, mark: Option<Bounds<Pixels>>, style: &Style) -> Stateful<Div> {
+/// The whole display, with what is marked of it, and below that which app asks and what to do.
+pub fn marking(app: SharedString, text: &'static str, mark: Option<Bounds<Pixels>>, style: &Style) -> Stateful<Div> {
     let ink = style.shell.on_osd;
     let mark = mark.map(|at| {
         let mark = div().absolute().left(at.left()).top(at.top()).w(at.size.width).h(at.size.height);
         mark.border_1().border_color(ink).bg(ink.opacity(0.15))
     });
-    let line =
-        style.text(div(), Type::Title).px(px(16.)).py(px(8.)).rounded(RADIUS).bg(style.shell.osd).text_color(ink);
+    let said = [style.text(div(), Type::Title).child(app.clone()), style.text(div(), Type::Body).child(text)];
+    let line = div().text_center().px(px(16.)).py(px(8.)).rounded(RADIUS).bg(style.shell.osd).text_color(ink);
     div()
         .id("marking")
         .role(Name::Dialog)
-        .aria_label(text)
+        .aria_label(app)
+        .aria_description(text)
         .relative()
         .size_full()
         .cursor_crosshair()
         .children(mark)
-        .child(div().absolute().left_0().right_0().bottom(px(48.)).flex().justify_center().child(line.child(text)))
+        .child(div().absolute().left_0().right_0().bottom(px(48.)).flex().justify_center().child(line.children(said)))
 }

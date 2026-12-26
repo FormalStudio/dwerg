@@ -201,6 +201,7 @@ different:
 * It holds for this share. An app that kept a restore token is not asked again when all it names is there. A display is the same one when its monitor
   is, by maker, model and serial, whatever its connector. A window is when exactly one has that app id and that title. With none or several the user is
   asked. A no uses the token up, and ending the share does not.
+* An app that got no yes ten times in ten minutes is refused without a question. The user begins a share in the app, so that is more than for the others.
 * A question waits until the session is unlocked. Nothing of the session is in a picture while it is locked, and a cast goes on after that.
 * `share` and `share_gone` say what is shared as a cast, for the sign in the bar. A new shell hears it after its first `done`.
 * `end_share` is done by the compositor: it stops the pictures and then tells the portal, so one that hangs shows nothing more. The same happens when a

@@ -276,6 +276,9 @@ pub fn ejecting(drive: &str) -> SharedString {
     if drive.is_empty() { "Ejecting…".into() } else { format!("Ejecting {drive}…").into() }
 }
 
+/// The button in the bar while the screen is shared.
+pub const STOP_SHARING: &str = "Stop Sharing Your Screen";
+
 /// What apps use of the camera, the microphone and the location.
 pub fn in_use(camera: bool, microphone: bool, location: bool) -> SharedString {
     let names = [(camera, "Camera"), (microphone, "Microphone"), (location, "Location")];

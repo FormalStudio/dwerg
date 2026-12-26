@@ -347,7 +347,9 @@ impl State {
             }
             None => {
                 let app_id = share.app_id.clone();
-                self.ask_about_share(number, app_id, client);
+                if !self.ask_about_share(number, app_id, client) {
+                    self.refuse_share(number, Refusal::User);
+                }
             }
         }
     }

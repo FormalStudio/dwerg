@@ -13,6 +13,8 @@ use crate::{State, state::ClientState};
 /// How often the user is asked for one program in [`A_WHILE`] without saying yes. One that says another id each time or
 /// connects anew could fill the screen with questions otherwise.
 const MOST_ASKED: usize = 3;
+/// The same for what an app may see. The user begins that in the app, and can think better of it a few times.
+const MOST_SHARES_ASKED: usize = 10;
 const A_WHILE: Duration = Duration::from_secs(600);
 
 /// What is asked.
@@ -124,36 +126,44 @@ impl State {
     }
 
     fn ask_about(&mut self, about: About, who: Who, client: &Client, surface: Option<&WlSurface>) {
-        let now = self.now();
-        let Questions { all, asked, refused, .. } = &mut self.access.questions;
-        let Some(program) = client.get_data::<ClientState>().and_then(|data| data.kind.program()) else { return };
-        if all.iter().any(|one| (one.about, &one.who) == (about, &who)) {
+        let Some(program) = client.get_data::<ClientState>().and_then(|data| data.kind.program()).cloned() else {
+            return;
+        };
+        if self.access.questions.all.iter().any(|one| (one.about, &one.who) == (about, &who)) {
             return;
         }
-        asked.retain(|(_, at)| now - *at < A_WHILE);
-        if asked.iter().filter(|(of, _)| of == program).count() < MOST_ASKED {
-            asked.push((program.clone(), now));
-            let (program, client) = (program.clone(), client.id());
-            all.push_back(Question { serial: 0, about, who, program, client, surface: surface.cloned() });
-            self.ask_next();
-        } else if refused.as_ref() != Some(&who) {
-            tracing::warn!(?about, ?who, ?program, "the user is not asked, since this program has asked too often");
-            *refused = Some(who);
-        }
+        self.put_question(
+            Question { serial: 0, about, who, program, client: client.id(), surface: surface.cloned() },
+            MOST_ASKED,
+        );
     }
 
-    /// Asks what an app may be shown. Its portal asks for all of them, so how often that did says nothing.
-    pub(crate) fn ask_about_share(&mut self, number: u32, app_id: String, client: &Client) {
-        let program = client.get_data::<ClientState>().and_then(|data| data.kind.program()).cloned();
-        self.access.questions.all.push_back(Question {
-            serial: 0,
-            about: About::Share(number),
-            who: if app_id.is_empty() { Who::Client(client.id()) } else { Who::Vouched(app_id) },
-            program: program.unwrap_or_default(),
-            client: client.id(),
-            surface: None,
-        });
+    /// Asks what an app may be shown. False when it has asked too often. Its portal asks for all of them, so an app counts
+    /// by its id and those without one count together.
+    pub(crate) fn ask_about_share(&mut self, number: u32, app_id: String, client: &Client) -> bool {
+        let program = Program { unit: Some(format!("portal:{app_id}")), ..Program::default() };
+        let who = if app_id.is_empty() { Who::Client(client.id()) } else { Who::Vouched(app_id) };
+        let (about, client) = (About::Share(number), client.id());
+        self.put_question(Question { serial: 0, about, who, program, client, surface: None }, MOST_SHARES_ASKED)
+    }
+
+    /// Asks this when it is its turn, unless its program has been asked about so often without a yes.
+    fn put_question(&mut self, question: Question, most: usize) -> bool {
+        let now = self.now();
+        let Questions { all, asked, refused, .. } = &mut self.access.questions;
+        let Question { about, who, program, .. } = &question;
+        asked.retain(|(_, at)| now - *at < A_WHILE);
+        if asked.iter().filter(|(of, _)| of == program).count() >= most {
+            if refused.as_ref() != Some(who) {
+                tracing::warn!(?about, ?who, ?program, "the user is not asked, since this program has asked too often");
+                *refused = Some(who.clone());
+            }
+            return false;
+        }
+        asked.push((program.clone(), now));
+        all.push_back(question);
         self.ask_next();
+        true
     }
 
     /// The share that the open question is about, when it has this serial.
@@ -240,15 +250,15 @@ impl State {
         else {
             return;
         };
-        if let About::Share(number) = about {
-            self.share_answered(number, answer);
-            return self.ask_next();
-        }
         let asked = &mut self.access.questions.asked;
         if answer == Answer::Allow
             && let Some(at) = asked.iter().position(|(of, _)| *of == program)
         {
             asked.remove(at);
+        }
+        if let About::Share(number) = about {
+            self.share_answered(number, answer);
+            return self.ask_next();
         }
         let mut answers = std::mem::take(&mut self.access.questions.answers);
         answers.retain(|(_, who, _)| if let Who::Client(id) = who { self.is_connected(id) } else { true });

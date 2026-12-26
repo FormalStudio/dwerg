@@ -7,6 +7,7 @@ mod choice;
 mod look;
 
 use dwerg_protocol::client::dwerg_desktop_v1::Answer;
+use dwerg_services::text;
 use dwerg_ui::gpui::{
     App, AppContext, Bounds, Context, Entity, FocusHandle, InteractiveElement, IntoElement, KeyDownEvent, MouseButton,
     MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Point, Render, ScrollHandle, SharedString,
@@ -14,7 +15,7 @@ use dwerg_ui::gpui::{
 };
 
 use crate::{
-    apps::{Apps, one_line},
+    apps::Apps,
     dialog::{self, Read, WIDTH, plain},
     focus,
     look::Look,
@@ -157,20 +158,20 @@ impl Sharing {
         let item = |choice| match choice {
             Choice::Display(id) => {
                 let output = desktop.outputs.get(&id)?;
-                let title = one_line(&output.description);
+                let title = text::one_line(&output.description);
                 Some(Item {
                     choice,
-                    title: if title.trim().is_empty() { output.name.clone().into() } else { title },
+                    title: if title.is_empty() { output.name.clone().into() } else { title.into() },
                     about: words::display(output.size),
                     icon: "video-display".into(),
                 })
             }
             Choice::Window(id) => {
                 let (window, app) = (desktop.windows.get(&id)?, apps.of_window(id));
-                let name = app.map_or_else(|| words::UNKNOWN_APP.into(), |app| app.name.clone());
-                let title = one_line(&window.title);
+                let name = app.map_or_else(|| words::UNKNOWN_APP.into(), |app| plain(&app.name));
+                let title = text::one_line(&window.title);
                 let icon = app.map(|app| app.icon.clone()).unwrap_or_default();
-                let title = if title.trim().is_empty() { name.clone() } else { title };
+                let title = if title.is_empty() { name.clone() } else { title.into() };
                 Some(Item { choice, title, about: name, icon })
             }
         };
@@ -334,7 +335,8 @@ impl Sharing {
         let room = window.viewport_size();
         let sharing = cx.entity();
         let cut = canvas(|_, _, _| {}, move |_, (), _, cx| sharing.update(cx, |sharing, _| sharing.cut(room, &[])));
-        look::marking(if is_colour { words::PICK_COLOUR } else { words::MARK_AREA }, mark, &style)
+        let app = self.shown.as_ref().map(|(_, app)| app.clone()).unwrap_or_default();
+        look::marking(app, if is_colour { words::PICK_COLOUR } else { words::MARK_AREA }, mark, &style)
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|sharing, event: &MouseDownEvent, _, cx| {

@@ -90,10 +90,10 @@ fn the_dialog_in_dark_and_light() {
     }
 }
 
-/// More than there is room for, in letters from the right, on a small display.
+/// More than there is room for, in letters from the right, on a small display. A title turns nothing round.
 #[test]
 fn the_dialog_with_more_than_it_shows() {
-    let windows = &["Notes: One", "Notes: Two", "Files: Three", "Files: Four", "Notes: Five", "Notes: Six"];
+    let windows = &["Notes: \u{202e}One", "Notes: Two", "Files: Three", "Files: Four", "Notes: Five", "Notes: Six"];
     let small = Scene { outputs: &["800x600@60*1"], windows, language: "ar_EG.UTF-8", ..scene() };
     let asked = Asked::new(small, Kind::Window, true, Purpose::Cast);
     keys(&asked.stage, &[TAB, SPACE, TAB, SPACE]);
@@ -214,4 +214,28 @@ fn all_displays_are_one_picture_and_none_under_the_lock() {
     assert!(all.part((0, 0, 320, 240)) == desk.capture(1), "the first is another picture");
     desk.control(&Command::Lock(true));
     assert!(picture(&desk, Want::All, || {}).is_err());
+}
+
+/// A press on the sign is all it takes, whatever else is in the bar.
+#[test]
+fn the_bar_says_that_the_screen_is_shared_and_ends_it() {
+    let mut asked = Asked::new(scene(), Kind::Display, false, Purpose::Cast);
+    keys(&asked.stage, &[TAB, SPACE, TAB, TAB, ENTER]);
+    wait(&asked.stage, false);
+    asked.stage.settle();
+    let there = asked.stage.bar(1, 32);
+    golden!("sharing", "bar", there);
+    let orange = |bar: &Image| {
+        let is_it = |x: &u32| (0..32).any(|y| matches!(bar.at(*x, y), [230..=255, 100..=150, 0..=60, _]));
+        (0..bar.width).filter(is_it).collect::<Vec<_>>()
+    };
+    let sign = orange(&there);
+    let middle = f64::from(sign[0] + sign[sign.len() - 1]) / 2.;
+    asked.portal.forget();
+    asked.stage.point(middle, 16.);
+    asked.stage.click(LEFT);
+    assert_eq!(asked.told(), ["Ended"]);
+    asked.stage.point(500., 600.);
+    asked.stage.settle();
+    assert_eq!(orange(&asked.stage.bar(1, 32)), [0; 0], "the sign stays");
 }
