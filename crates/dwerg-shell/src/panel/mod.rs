@@ -785,7 +785,7 @@ impl Panel {
                 (words::keyboard(&layout.name), style.bar_text(layout.short.clone()).into_any_element())
             }
             Item::Status => {
-                let icons = div().relative().h_full().child(style.bar_icons(self.icons.0.iter().copied(), ink));
+                let icons = style.bar_icons(self.icons.0.iter().copied(), ink).relative().h_full();
                 let icons = if drawn == Ink::Desktop { icons.child(place(&self.places.status)) } else { icons };
                 (words::SYSTEM.into(), icons.into_any_element())
             }

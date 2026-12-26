@@ -162,6 +162,8 @@ fn the_shell_sleeps_at_rest_with_the_machine() {
         desk.control(&Command::Toggle { name: "quick-settings".into() });
         std::thread::sleep(Duration::from_millis(400));
     }
+    // The bus gives everybody 25 seconds for an answer, and what waited for one wakes when they are over.
+    std::thread::sleep(Duration::from_secs(26));
     let woken = probe::wakeups_within_a_minute(&[shell]);
     println!("{woken:?}");
     budget!("2F", "machine-wakeups", woken.values().sum::<u64>() as u32);

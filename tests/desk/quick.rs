@@ -284,7 +284,8 @@ fn a_network_is_joined_with_the_password_that_is_written() {
     desk.show();
     desk.tile(WIFI, true);
     let row = |number: f64| TILES + 48. + 12. + 13. + 54. + 37. * number + 18.;
-    assert_eq!(desk.machine.next(), "scan");
+    // It looks for others all the while.
+    let next = || std::iter::repeat_with(|| desk.machine.next()).find(|asked| asked != "scan").unwrap();
     // Its password has to be asked for.
     desk.click(80., row(2.));
     let mut pictures = vec![desk.part(1, 720)];
@@ -294,12 +295,12 @@ fn a_network_is_joined_with_the_password_that_is_written() {
     }
     desk.stage.key(BACKSPACE);
     desk.stage.key(ENTER);
-    assert_eq!(desk.machine.asked(), Vec::<String>::new(), "it is too short to be one");
+    assert!(desk.machine.asked().iter().all(|asked| asked == "scan"), "it is too short to be one");
     desk.stage.press(WORD[7]);
     desk.stage.settle();
     pictures.push(desk.part(1, 720));
     desk.stage.key(ENTER);
-    assert_eq!(desk.machine.next(), "join Lighthouse asdfghjk");
+    assert_eq!(next(), "join Lighthouse asdfghjk");
     desk.stage.settle();
     pictures.push(desk.part(1, 720));
     desk.machine.joins(Joins::Works);
@@ -307,14 +308,14 @@ fn a_network_is_joined_with_the_password_that_is_written() {
         desk.stage.press(key);
     }
     desk.stage.key(ENTER);
-    assert_eq!(desk.machine.next(), "join Lighthouse asdfghjk");
+    assert_eq!(next(), "join Lighthouse asdfghjk");
     desk.stage.settle();
     pictures.push(desk.part(1, 720));
     golden!("2F", "quick-password", Image::row(&pictures));
     // One that is open needs none, and one that does not answer says so.
     desk.machine.joins(Joins::Fails(NO_ADDRESS));
     desk.click(80., row(2.));
-    assert_eq!(desk.machine.next(), "join Ferry");
+    assert_eq!(next(), "join Ferry");
     desk.stage.settle();
     golden!("2F", "quick-not-joined", desk.part(1, 720));
 }
@@ -338,11 +339,11 @@ fn a_menu_is_no_higher_than_the_display_and_fades_where_it_goes_on() {
     for key in [TAB, UP] {
         desk.stage.key(key);
     }
-    let mut pictures = vec![desk.part(1, 700)];
+    let mut pictures = vec![desk.part(1, 690)];
     desk.stage.key(END);
     desk.stage.settle();
     ends(&desk.stage);
-    pictures.push(desk.part(1, 700));
+    pictures.push(desk.part(1, 690));
     golden!("2F", "quick-high", Image::row(&pictures));
 }
 
@@ -439,7 +440,11 @@ fn it_is_gone_through_with_the_keyboard() {
 
 #[test]
 fn a_click_on_the_icons_opens_it_there_and_the_bar_shows_the_machine() {
-    let desk = Desk::open(Scene { outputs: &["1920x1080", "1920x1080"], ..Scene::default() }, laptop());
+    let settings = format!("{DARK}\nbar.displays = \"all\"");
+    let scene = Scene { outputs: &["1920x1080", "1920x1080"], settings: &settings, ..Scene::default() };
+    let desk = Desk::open(scene, laptop());
+    desk.stage.desk.control(&Command::Settings { toml: settings.clone() });
+    desk.stage.settle();
     let bar = |output| desk.stage.desk.capture(output).part((1600, 0, 320, 32));
     desk.machine.joins(Joins::Works);
     let mut pictures = vec![bar(1)];
@@ -491,7 +496,7 @@ fn the_keys_get_brighter_from_the_tile_the_slider_and_their_keys() {
     desk.stage.key(228);
     assert_eq!(desk.machine.next(), "keys 21");
     desk.stage.settle();
-    pictures.push(desk.stage.desk.capture(1).part((750, 850, 420, 230)));
+    pictures.push(desk.stage.desk.capture(1).part((750, 360, 420, 720)));
     golden!("2F", "quick-keys", Image::row(&pictures));
 }
 

@@ -125,6 +125,11 @@ impl Draw<'_, '_> {
         follow(button, key, |quick: &mut Quick| &mut quick.hands.fades, self.cx)
     }
 
+    /// Where something so high begins to be in the middle of what is `outer` high.
+    fn middle(&self, high: Pixels, outer: Pixels) -> Pixels {
+        self.style.shell.look.grid.round((outer - high) / 2.)
+    }
+
     fn glyph(&self, icon: Glyph, side: f32, ink: Hsla) -> AnyElement {
         glyph(icon, self.em(side), ink, STROKE)
     }
@@ -132,7 +137,7 @@ impl Draw<'_, '_> {
     /// An icon in the middle of a room that is so high.
     fn icon(&self, icon: Glyph, side: f32, left: f32, high: Pixels, wide: Pixels, ink: Hsla) -> Div {
         let side_ = self.em(side);
-        let top = self.style.shell.look.grid.centred(side_, high);
+        let top = self.middle(side_, high);
         let place = Bounds { origin: point(self.em(left), top), size: size(side_, side_) };
         at(place, wide, self.style).child(self.glyph(icon, side, ink))
     }
@@ -223,7 +228,7 @@ impl Draw<'_, '_> {
         let free = if tile.has_menu { BEFORE_ARROW } else { ICON.0 };
         let long = own - self.em(TEXT) - self.em(free);
         let lines = self.em(LINES.0) + if tile.line.is_some() { self.em(LINES.1) } else { px(0.) };
-        let top = self.style.shell.look.grid.centred(lines, high);
+        let top = self.middle(lines, high);
         let line = |top: Pixels, high: Pixels, step, text: &SharedString| {
             let place = Bounds { origin: point(self.em(TEXT), top), size: size(long, high) };
             let line = self.style.text(at(place, own, self.style), step).text_color(ink);
@@ -317,7 +322,7 @@ impl Draw<'_, '_> {
         let grid = self.style.shell.look.grid;
         let end = grid.round(knob / 2. + (wide - knob) * share);
         let line = |from: Pixels, to: Pixels, colour: Hsla| {
-            let place = Bounds { origin: point(from, grid.centred(thick, high)), size: size(to - from, thick) };
+            let place = Bounds { origin: point(from, self.middle(thick, high)), size: size(to - from, thick) };
             at(place, wide, self.style).rounded(thick / 2.).bg(colour)
         };
         // What is louder than full is told apart, as it is over the other windows.
@@ -327,7 +332,7 @@ impl Draw<'_, '_> {
         let (track, fill) = (self.style.shell.track, self.paint.tile(true, Default::default()));
         let loud = (most > 1.).then(|| line(over, wide, track));
         let louder = (end > over).then(|| line(over, end, crate::osd::loud(self.style)));
-        let handle = Bounds { origin: point(end - knob / 2., grid.centred(knob, high)), size: size(knob, knob) };
+        let handle = Bounds { origin: point(end - knob / 2., self.middle(knob, high)), size: size(knob, knob) };
         let handle = at(handle, wide, self.style).rounded(knob / 2.).bg(self.style.shell.knob);
         let share_at = move |room: Bounds<Pixels>, x: Pixels| {
             let from = if rtl { room.right() - x } else { x - room.left() };

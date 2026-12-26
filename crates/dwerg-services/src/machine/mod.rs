@@ -261,9 +261,16 @@ impl Machine {
     }
 }
 
-async fn until_the_end(of: &str, follows: impl Future<Output = zbus::Result<()>>) {
-    if let Err(error) = follows.await {
-        tracing::warn!("nothing is known of {of}: {}", bus::name_of(&error));
+/// Each has a place of its own: one future of them all is larger than the stack of a thread in a debug build.
+fn until_the_end<'a>(
+    of: &'a str,
+    follows: impl Future<Output = zbus::Result<()>> + 'a,
+) -> impl Future<Output = ()> + 'a {
+    let follows = Box::pin(follows);
+    async move {
+        if let Err(error) = follows.await {
+            tracing::warn!("nothing is known of {of}: {}", bus::name_of(&error));
+        }
     }
 }
 

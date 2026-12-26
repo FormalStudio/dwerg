@@ -40,9 +40,21 @@ fn height(report: &Report) -> i64 {
     rect(report).map_or(0, |rect| rect[3])
 }
 
-/// How the session has ended.
-fn ends(stage: &Stage) -> Vec<String> {
-    stage.desk.report().actions.into_iter().filter(|action| action.starts_with("end ")).collect()
+/// Whether the session is still what it was, also after the time that the last picture of it takes.
+fn goes_on(stage: &Stage) -> bool {
+    stage.desk.advance(ms(700));
+    !stage.desk.report().holding_session
+}
+
+/// Presses the button that has the keyboard, and says how the session ends by that.
+fn ends(desk: &Desk) -> Vec<String> {
+    desk.stage.press(ENTER);
+    ended(desk)
+}
+
+fn ended(desk: &Desk) -> Vec<String> {
+    let report = desk.stage.desk.until("the session is on its way out", |report| report.holding_session);
+    report.actions.into_iter().filter(|action| action.starts_with("end ")).collect()
 }
 
 /// Asks about it as a key does, and waits for the dialog.
@@ -57,11 +69,11 @@ fn closes(desk: &Desk) {
     desk.stage.settle();
 }
 
-/// The dialog with the shadow round it.
+/// The middle of the display, with the dialog and the shadow round it. This much of it is as high as any of them.
 fn picture(desk: &Desk, scale: f64) -> Image {
-    let [x, y, width, height] = place(&desk.stage).map(|side| side as f64);
-    let part = [x - 30., y - 30., width + 60., height + 60.].map(|side| (side * scale) as u32);
-    desk.stage.desk.capture(1).part(part.into())
+    let all = desk.stage.desk.capture(1);
+    let [wide, high] = [460., 480.].map(|side| (side * scale) as u32);
+    all.part(((all.width - wide) / 2, (all.height - high) / 2, wide, high))
 }
 
 /// The dialog alone, and with apps that would lose something.
@@ -137,8 +149,7 @@ fn it_goes_on_by_itself_when_nobody_would_lose_anything() {
     for (how, is) in [("restart", "end Restart"), ("log-out", "end LogOut")] {
         let desk = Desk::open(Scene { machine: &["ends=2"], ..Scene::default() }, laptop());
         ask(&desk, how);
-        desk.stage.desk.until("the session is on its way out", |report| report.holding_session);
-        assert_eq!(ends(&desk.stage), [is], "once");
+        assert_eq!(ended(&desk), [is], "once");
     }
 }
 
@@ -150,12 +161,10 @@ fn it_waits_for_good_when_an_app_would_lose_something() {
     sleep(ms(2500));
     desk.stage.settle();
     assert!(is_open(&desk.stage.desk.report()));
-    assert_eq!(ends(&desk.stage), [""; 0]);
+    assert!(goes_on(&desk.stage));
     // The user can still have it so.
     desk.stage.key(RIGHT);
-    desk.stage.key(ENTER);
-    closes(&desk);
-    assert_eq!(ends(&desk.stage), ["end LogOut"]);
+    assert_eq!(ends(&desk), ["end LogOut"]);
 }
 
 /// What was asked about is not what would happen now, so it is asked again and nothing is lost.
@@ -167,7 +176,7 @@ fn an_app_that_is_busy_only_since_then_is_another_question() {
     desk.machine.busy(Some(&[LETTER]));
     desk.stage.desk.until("it has the app in it", |report| height(report) > before);
     desk.stage.settle();
-    assert_eq!(ends(&desk.stage), [""; 0]);
+    assert!(goes_on(&desk.stage));
     // By the button it is the same, and one that the user has seen does not come up again.
     desk.machine.busy(Some(&[LETTER, DISC]));
     sleep(READ);
@@ -176,13 +185,11 @@ fn an_app_that_is_busy_only_since_then_is_another_question() {
     desk.stage.key(ENTER);
     desk.stage.desk.until("it has the other one too", |report| height(report) > with_one);
     desk.stage.settle();
-    assert_eq!(ends(&desk.stage), [""; 0]);
+    assert!(goes_on(&desk.stage));
     desk.machine.busy(Some(&[DISC]));
     sleep(READ);
     desk.stage.key(RIGHT);
-    desk.stage.key(ENTER);
-    closes(&desk);
-    assert_eq!(ends(&desk.stage), ["end PowerOff"]);
+    assert_eq!(ends(&desk), ["end PowerOff"]);
 }
 
 #[test]
@@ -207,7 +214,7 @@ fn enter_and_escape_and_the_same_key_take_it_back() {
         takes_back();
         closes(&desk);
     }
-    assert_eq!(ends(&desk.stage), [""; 0]);
+    assert!(goes_on(&desk.stage));
 }
 
 /// Nobody can say no behind the lock.
@@ -222,8 +229,7 @@ fn its_time_only_runs_while_it_can_be_seen() {
     desk.stage.desk.control(&Command::Lock(true));
     desk.stage.desk.until("it is locked", |report| report.locked.0);
     sleep(ms(4000));
-    desk.stage.desk.settle();
-    assert_eq!(ends(&desk.stage), [""; 0]);
+    assert!(goes_on(&desk.stage));
 }
 
 /// It comes, is turned round halfway, and goes.
