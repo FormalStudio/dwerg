@@ -357,6 +357,13 @@ impl State {
     pub(crate) fn commit_shell(&mut self, root: &WlSurface) -> bool {
         let Some(i) = self.shell.index(root) else { return false };
         let picture = surface_size(root);
+        #[cfg(feature = "test-control")]
+        if picture.is_some() && self.shell.surfaces[i].node.is_none() {
+            let at = self.now();
+            if let Some(log) = &mut self.frames.log {
+                log.first_buffers.push((log.commits.len(), at));
+            }
+        }
         let s = &mut self.shell.surfaces[i];
         s.commits += 1;
         if let Some(log) = &mut self.frames.log {

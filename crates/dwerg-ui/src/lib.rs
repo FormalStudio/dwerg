@@ -13,6 +13,7 @@ pub mod dash;
 pub mod dots;
 pub mod entry;
 pub mod field;
+pub mod fingerprint;
 pub mod glide;
 pub mod label;
 pub mod message;
