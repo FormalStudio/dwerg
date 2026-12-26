@@ -98,16 +98,35 @@ impl Greetd {
     }
 }
 
+/// What pam_unix does where a password that was right is too old. greetd waits for an answer to what is only told, too.
+fn renews(request: &serde_json::Value, told: &mut usize) -> Option<&'static str> {
+    const TELLS: [&str; 5] = [
+        r#"{"type":"auth_message","auth_message_type":"info","auth_message":"You are required to change your password immediately (administrator enforced)."}"#,
+        r#"{"type":"auth_message","auth_message_type":"info","auth_message":"Changing password for leo."}"#,
+        r#"{"type":"auth_message","auth_message_type":"secret","auth_message":"Current password: "}"#,
+        r#"{"type":"auth_message","auth_message_type":"secret","auth_message":"New password: "}"#,
+        r#"{"type":"auth_message","auth_message_type":"secret","auth_message":"Retype new password: "}"#,
+    ];
+    if *told == 0 && request["response"] != "old" {
+        return None;
+    }
+    *told += 1;
+    TELLS.get(*told - 1).copied()
+}
+
 /// Until the login screen closes its end.
 fn answer(mut login: UnixStream, heard: &Mutex<Vec<serde_json::Value>>) {
-    let mut length = [0; 4];
+    let (mut length, mut told) = ([0; 4], 0);
     while login.read_exact(&mut length).is_ok() {
         let mut request = vec![0; u32::from_ne_bytes(length) as usize];
         login.read_exact(&mut request).unwrap();
         let request: serde_json::Value = serde_json::from_slice(&request).unwrap();
-        let reply = match request["type"].as_str().unwrap() {
+        let kind = request["type"].as_str().unwrap();
+        let renewed = (kind == "post_auth_message_response").then(|| renews(&request, &mut told)).flatten();
+        let reply = match kind {
+            _ if renewed.is_some() => renewed.unwrap(),
             "create_session" => r#"{"type":"auth_message","auth_message_type":"secret","auth_message":"Password: "}"#,
-            "post_auth_message_response" if request["response"] != "right" => {
+            "post_auth_message_response" if told == 0 && request["response"] != "right" => {
                 r#"{"type":"error","error_type":"auth_error","description":"no"}"#
             }
             _ => r#"{"type":"success"}"#,
@@ -318,4 +337,32 @@ fn another_desktop_is_opened_for_the_one_login_it_was_chosen_for() {
     tap(&desk, ENTER);
     assert!(desk.ends());
     assert_eq!(greetd.asked("start_session")[0]["cmd"], serde_json::json!(["'/usr/bin/gnome-session'"]));
+}
+
+#[test]
+fn a_password_that_is_too_old_is_changed_or_left_as_it_is() {
+    let (_dir, greetd, mut desk) = shipped(&["dwerg", "gnome"], &PEOPLE[1..2]);
+    let enter = |text| {
+        write(&desk, text);
+        tap(&desk, ENTER);
+        rest(&desk)
+    };
+    tap(&desk, ENTER);
+    asks(&greetd, 1);
+    golden!("greeter", "expired", enter("old"));
+    enter("old");
+    // The arrow, and the one button that there is.
+    tap(&desk, TAB);
+    tap(&desk, TAB);
+    tap(&desk, ENTER);
+    asks(&greetd, 2);
+    let again = enter("old");
+    golden!("greeter", "expired", again);
+    golden!("greeter", "expired-new", enter("old"));
+    golden!("greeter", "expired-again", enter("new"));
+    assert!(greetd.asked("start_session").is_empty());
+    write(&desk, "new");
+    tap(&desk, ENTER);
+    assert!(desk.ends());
+    assert_eq!(greetd.asked("start_session").len(), 1);
 }

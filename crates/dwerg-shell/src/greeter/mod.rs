@@ -44,6 +44,11 @@ const SLOW: Duration = Duration::from_millis(500);
 /// it is read, so this process may not end sooner by itself.
 const GOES: Duration = Duration::from_secs(10);
 
+/// How pam_unix begins to say that a password is too old, and what it says before it asks for a new one. In English always, since
+/// greetd never sets a locale.
+const EXPIRED: &str = "You are required to change your password immediately";
+const CHANGES: &str = "Changing password for ";
+
 /// Who logs in.
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Who {
@@ -95,6 +100,8 @@ struct Greeter {
     /// The system has said itself what is wrong.
     warned: bool,
     note: Option<SharedString>,
+    /// The password was right and is too old, and PAM asks for a new one.
+    expired: bool,
     talk: Option<Talk>,
     /// Says that a check takes long.
     slow: Option<Task<()>>,
@@ -127,6 +134,7 @@ pub fn start(cx: &mut App) {
         entered: false,
         warned: false,
         note: None,
+        expired: false,
         talk: None,
         slow: None,
         alone: None,
@@ -257,7 +265,7 @@ impl Greeter {
     fn stop(&mut self) {
         self.secret.clear();
         (self.talk, self.slow, self.note) = (None, None, None);
-        (self.entered, self.stage) = (false, Stage::Rest);
+        (self.entered, self.expired, self.stage) = (false, false, Stage::Rest);
     }
 
     /// Whether the user can still go to something else.
@@ -317,11 +325,22 @@ impl Greeter {
         cx.notify();
     }
 
+    /// Leaves the change of a password that is too old, and asks for the old one again.
+    fn cancel(&mut self, cx: &mut Context<Self>) {
+        if !self.can_leave() {
+            return;
+        }
+        self.stop();
+        self.question = words::PASSWORD.into();
+        self.begin(cx);
+        cx.notify();
+    }
+
     /// The desktops, and which of them is opened, where there is a choice.
     fn choice(&self) -> Option<(&[Desktop], usize)> {
         let is_open = matches!(self.stage, Stage::Rest | Stage::Begins | Stage::Asks { .. });
         let asks = !matches!(self.who, Who::Choosing(_));
-        (is_open && asks && self.desktops.len() > 1).then_some((&self.desktops, self.desktop))
+        (is_open && asks && !self.expired && self.desktops.len() > 1).then_some((&self.desktops, self.desktop))
     }
 
     /// Shows other people, for a wheel. One notch is three rows.
@@ -437,7 +456,7 @@ impl Greeter {
         };
         let listener = talk.listen();
         self.talk = Some(talk);
-        (self.stage, self.warned, self.note) = (Stage::Begins, false, None);
+        (self.stage, self.warned, self.expired, self.note) = (Stage::Begins, false, false, None);
         cx.spawn(async move |greeter, cx| {
             loop {
                 let said = listener.next().await;
@@ -523,12 +542,25 @@ impl Greeter {
             Said::Asks { text, echo } => {
                 self.answered();
                 let text = text.trim().trim_end_matches([':', '\u{ff1a}']).trim_end();
-                self.question = if text.is_empty() { words::PASSWORD.into() } else { text.to_owned().into() };
+                self.question = match text {
+                    "" => words::PASSWORD.into(),
+                    _ if !self.expired => text.to_owned().into(),
+                    "Current password" => words::CURRENT_PASSWORD.into(),
+                    "New password" => words::NEW_PASSWORD.into(),
+                    "Retype new password" => words::CONFIRM_PASSWORD.into(),
+                    _ => text.to_owned().into(),
+                };
                 self.stage = Stage::Asks { echo };
                 if std::mem::take(&mut self.entered) {
                     self.enter(cx);
                 }
             }
+            Said::Tells(text) if text.starts_with(EXPIRED) => {
+                self.answered();
+                self.expired = true;
+            }
+            // Whose it is stands above the entry.
+            Said::Tells(text) if self.expired && text.starts_with(CHANGES) => {}
             Said::Tells(text) | Said::Warns(text) => {
                 (self.slow, self.warned, self.note) = (None, true, Some(text.into()));
             }
@@ -549,7 +581,7 @@ impl Greeter {
     fn ended(&mut self, why: SharedString, cx: &mut Context<Self>) {
         self.secret.clear();
         self.answered();
-        (self.talk, self.stage, self.entered) = (None, Stage::Rest, false);
+        (self.talk, self.stage, self.entered, self.expired) = (None, Stage::Rest, false, false);
         if let Who::Named(_) = self.who {
             // The name can be what was wrong.
             (self.who, self.question) = (Who::Unlisted, words::USERNAME.into());

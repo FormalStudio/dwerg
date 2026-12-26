@@ -191,6 +191,11 @@ pub const GO_ON: &str = "Next";
 pub const DESKTOP: &str = "Desktop";
 pub const NO_USERNAME: &str = "Enter a username.";
 pub const LOGIN_CHECKS: &str = "Checking…";
+pub const EXPIRED: &str = "Your password has expired.";
+pub const CURRENT_PASSWORD: &str = "Current password";
+pub const NEW_PASSWORD: &str = "New password";
+pub const CONFIRM_PASSWORD: &str = "Confirm new password";
+pub const CHANGE_PASSWORD: &str = "Change password";
 pub const NO_SESSION: &str = "The desktop couldn’t start.";
 
 /// The desktop that a login opens.

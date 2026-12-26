@@ -362,22 +362,35 @@ impl Screen {
         let face_of = portrait(person, face(window), style);
         let above = div().absolute().bottom(relative(1.)).left_0().w_full().pb(style.em(12.)).flex().justify_center();
         let caps = (window.capslock().on && is_secret).then(|| words::CAPS_LOCK.into());
-        let notes = notes([caps, greeter.note.clone()], style).min_h(style.em(60.));
+        let notes = notes([greeter.expired.then(|| words::EXPIRED.into()), caps, greeter.note.clone()], style)
+            .min_h(style.em(60.));
         let several = greeter.people.len() > 1;
         let back = |label| (label, Glyph::symbolic(Icon::ArrowLeft, "go-previous-symbolic"));
         let other = |label| (label, Glyph::symbolic(Icon::User, "system-switch-user-symbolic"));
         let switch = match &greeter.who {
-            _ if is_busy => None,
+            _ if is_busy || greeter.expired => None,
             Who::Listed(_) => Some(other(if several { words::SWITCH_USER } else { words::OTHER_USER })),
             Who::Unlisted if greeter.people.is_empty() => None,
             Who::Unlisted | Who::Named(_) => Some(back(words::BACK)),
             Who::Choosing(_) => None,
         };
         let is_back = !matches!(greeter.who, Who::Listed(_));
+        let does = match () {
+            () if greeter.expired && greeter.question == words::CONFIRM_PASSWORD => words::CHANGE_PASSWORD,
+            () if greeter.expired || names => words::GO_ON,
+            () => words::LOGIN,
+        };
+        let cancel = (greeter.expired && !is_busy).then(|| {
+            let pill = pill("cancel", words::CANCEL.into(), [None, None], &self.switch, style, window);
+            pill.on_click(cx.listener(|screen, _, window, cx| {
+                window.focus(&screen.focus, cx);
+                screen.greeter.update(cx, Greeter::cancel);
+            }))
+        });
         let submit = div()
             .id("submit")
             .role(Name::Button)
-            .aria_label(if names { words::GO_ON } else { words::LOGIN })
+            .aria_label(does)
             .track_focus(&self.submit)
             .flex()
             .flex_none()
@@ -404,7 +417,7 @@ impl Screen {
             }))
         });
         let desktop = self.desktop(below + style.em(140.), style, window, cx);
-        let actions = style.row().justify_center().gap(px(12.)).children(switch).children(desktop);
+        let actions = style.row().justify_center().gap(px(12.)).children(cancel).children(switch).children(desktop);
         div()
             .flex()
             .flex_col()

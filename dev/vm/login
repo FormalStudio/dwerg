@@ -305,6 +305,7 @@ def main():
                 failed.append(test.__name__)
                 lab.say(f"FAILED: {test.__name__}: {error}")
                 (OUT / f"{test.__name__}.journal").write_text(guest.root("journalctl -b --no-pager -o short-precise"))
+                (OUT / f"{test.__name__}.displays").write_text(guest.root("cat /sys/kernel/debug/dri/*/state"))
                 try:
                     machine.picture(f"{test.__name__}-failed")
                 except Exception as error:
