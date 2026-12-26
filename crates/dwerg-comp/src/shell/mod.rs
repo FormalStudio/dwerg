@@ -6,6 +6,7 @@
 mod desktop;
 mod dialogs;
 mod drag;
+mod lock;
 mod motion;
 mod parts;
 mod place;
@@ -231,8 +232,9 @@ fn visible(role: Role, view: View) -> bool {
 
 fn material(role: Role) -> Option<Material> {
     let color = match role {
-        Role::Labels | Role::DragIcon | Role::GridPage | Role::Search | Role::BarItem | Role::Panel => return None,
-        Role::Lock => Color { a: 1., ..Color::default() },
+        Role::Labels | Role::DragIcon | Role::GridPage | Role::Search | Role::BarItem | Role::Panel | Role::Lock => {
+            return None;
+        }
         Role::Dash => Color::from_argb(0xff38_383b),
         Role::Osd => Color::from_argb(0xff2e_2e33),
         _ => Color::from_argb(0xff36_363a),
@@ -410,6 +412,7 @@ impl State {
             self.fade_panel(on);
         }
         if first && role == Role::Lock {
+            self.lock_surface_came(on);
             self.watch_lock();
         }
         if first && !opens(role) && visible(role, self.desktop.view()) {

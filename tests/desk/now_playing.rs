@@ -817,6 +817,43 @@ fn a_long_title_wakes_nobody_behind_the_lock_and_goes_on_after_it() {
     goes("it goes on");
 }
 
+/// The first frame after the lock shows the bar on its way in, so what has changed meanwhile has to be in it already.
+#[test]
+fn the_bar_comes_from_behind_a_long_lock_with_the_time_and_the_song_of_then() {
+    let band = Band::new();
+    let settings = "appearance.style = \"dark\"\nclock.seconds = true";
+    let stage = band.open(Scene { settings, clock: "", ..Scene::default() });
+    // Without the bars of the sound, which rest behind the lock and rise again after it.
+    let look = || {
+        let [left, top, width, height] = row(&stage);
+        part(&stage.desk.capture(1), [left, top, width - 30, height], 1)
+    };
+    let old = look();
+    let drawn = |role: Role| {
+        let surfaces = stage.desk.report().surfaces;
+        surfaces.iter().filter(|surface| surface.role == u32::from(role)).map(|surface| surface.commits).sum::<u64>()
+    };
+    stage.desk.control(&Command::LockProgram(vec!["true".into()]));
+    stage.desk.control(&Command::Lock(true));
+    // GPUI has a window that was hidden for 10 s wait until it is seen, unless it is told otherwise.
+    std::thread::sleep(Duration::from_secs(12));
+    let (bar, item) = (drawn(Role::Panel), drawn(Role::BarItem));
+    band.change(&Track { title: "Night Ferry", ..song(band.folder()) });
+    stage.settle();
+    std::thread::sleep(Duration::from_secs(1));
+    stage.settle();
+    assert!(drawn(Role::Panel) > bar, "the clock stood still");
+    assert!(drawn(Role::BarItem) > item, "the title stayed");
+    stage.desk.control(&Command::Lock(false));
+    stage.desk.frame();
+    let first = look();
+    assert!(first != old);
+    stage.settle();
+    let then = look();
+    beside("after-the-lock", first.clone(), then.clone());
+    assert!(first == then, "the item changed after the lock");
+}
+
 /// Nothing else happens after the bar has made room for it, so nothing else brings it out.
 #[test]
 fn the_item_comes_whenever_the_player_is_heard_of() {
