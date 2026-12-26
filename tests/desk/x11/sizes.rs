@@ -15,7 +15,7 @@ use x11rb::{
 use super::{
     at, button,
     client::{Place, X11App, x11_app},
-    open, pointer,
+    is_framed, open, pointer,
 };
 use crate::windows::{BLUE, GREEN, RED, ms, rgba};
 
@@ -219,6 +219,18 @@ fn a_window_goes_over_the_border_with_one_size_and_without_a_jump() {
     button(&desk, false);
     desk.advance(ms(500));
     assert_eq!(app.place(window), (900, 100, 200, 100));
+}
+
+/// Its picture is larger than the window is on the desktop, which is no shadow of its own.
+#[test]
+fn a_window_has_a_frame_at_every_scale() {
+    for outputs in [TWICE, QUARTER] {
+        let desk = Desk::start(&outputs);
+        let app = x11_app(&desk);
+        let window = app.window("it", (0, 0, 300, 200), BLUE);
+        open(&desk, &app, window, "it");
+        assert_eq!(is_framed(&desk, app.place(window)), (true, true), "{outputs:?}");
+    }
 }
 
 /// A game is told the display's own pixels, and draws no more.

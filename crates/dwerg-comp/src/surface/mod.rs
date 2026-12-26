@@ -263,8 +263,9 @@ pub(crate) fn takes_input(surface: &WlSurface, point: Point) -> bool {
 
 /// All that a surface shows with its subsurfaces, from its corner.
 pub(crate) fn tree_bounds(root: &WlSurface) -> Rect {
-    let all = bbox_from_surface_tree(root, (0, 0));
-    Rect::new(all.loc.x.into(), all.loc.y.into(), all.size.w.into(), all.size.h.into())
+    let (all, points) = (bbox_from_surface_tree(root, (0, 0)), points(root));
+    let [x, y, width, height] = [all.loc.x, all.loc.y, all.size.w, all.size.h].map(|side| f64::from(side) / points);
+    Rect::new(x, y, width, height)
 }
 
 /// The size of that.
