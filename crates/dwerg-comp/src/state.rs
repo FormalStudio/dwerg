@@ -378,7 +378,7 @@ impl Compositor {
         // The clock did not begin with the session, and every wait would be over already.
         state.touched();
         state.set_outputs(state.backend.outputs());
-        if state.settings.overview.at_login {
+        if state.settings.overview.at_login && !state.ready.at_login() {
             state.begin_in_overview();
         }
         #[cfg(feature = "test-control")]

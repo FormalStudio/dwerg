@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use dwerg_anim::{Curve, Motion, Spring, Style, Time};
 use dwerg_layout::{OutputId, Point, Rect};
-use dwerg_scene::{Content, ContentId, Node, NodeId, ProgressId, Transform, Value};
+use dwerg_scene::{Content, ContentId, Frame, Node, NodeId, ProgressId, Transform, Value};
 
 use crate::{State, TimerId, desktop::Layer, output::Reserver, shell::rests_at};
 
@@ -138,10 +138,20 @@ impl State {
         let on = self.outputs.rect(output)?;
         let value = |lock: f64, desktop: f64| focus.map_or(lock.into(), |focus| along(focus, lock, desktop));
         let paper = self.blurred_paper(output, value(1., 0.));
-        let shade = value(if paper.is_some() { SHADE } else { 1. }, 0.);
+        let shade = value(if paper.is_some() || self.ready.at_login() || self.is_ending() { SHADE } else { 1. }, 0.);
         let content = paper.unwrap_or(Content::Color(self.ground().into()));
         let transform = Transform { origin: Point::new(0.5, 0.88), scale: value(NEAR, 1.), ..Transform::default() };
         Some(Node { shade, transform, ..Node::new(Rect::new(0., 0., on.width, on.height), content) })
+    }
+
+    /// The first modeset and frames waiting for the bar must show the same picture.
+    pub(crate) fn login_picture(&mut self, output: OutputId, onto: OutputId, at: Time) -> Option<Frame> {
+        let layer = self.desktop.layer(output, Layer::Lock)?;
+        let paper = self.lock_paper(output, None)?;
+        let node = self.scene.insert(layer, paper)?;
+        let frame = self.sample(onto, at, Some(&[node]));
+        self.scene.remove(node);
+        frame
     }
 
     /// Hangs the wallpaper behind the lock's surfaces, where it is not there yet or has another size.
@@ -311,7 +321,7 @@ impl State {
     }
 
     /// The user has got in: the desktop comes. Before the lock ends, whose surfaces it takes.
-    pub(super) fn enter_session(&mut self) {
+    pub(crate) fn enter_session(&mut self) {
         if !self.can_pass() {
             return;
         }
@@ -383,7 +393,7 @@ impl State {
     }
 
     /// The session is locked, and the desktop leaves.
-    pub(super) fn leave_session(&mut self) {
+    pub(super) fn leave_desktop(&mut self) {
         let mut passage = self.lock.passage.take().unwrap_or_else(|| Passage {
             comes: false,
             screens: self.set_off(false),
@@ -483,7 +493,7 @@ impl State {
                     paper.visible = true;
                 }
             }
-            if !slowly {
+            if !slowly || self.lock.ending.is_some() {
                 self.lock.comes = None;
                 let outputs = self.outputs.ids();
                 outputs.into_iter().for_each(|output| self.fade_lock_surface(output, Motion::at(1.)));

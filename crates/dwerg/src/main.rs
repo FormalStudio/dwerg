@@ -70,6 +70,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     if matches!(backend, Backend::Tty) {
         let session = std::env::var("XDG_SESSION_ID").ok();
         compositor.connect_bus(|teller| dwerg_bus::start(Places { session, ..Places::default() }, teller))?;
+    } else {
+        dwerg_tty::listen_for_exit(&compositor.state().handle())?;
     }
     compositor.run()?;
     Ok(())
