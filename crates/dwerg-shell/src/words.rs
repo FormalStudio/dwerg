@@ -197,6 +197,14 @@ pub const NEW_PASSWORD: &str = "New password";
 pub const CONFIRM_PASSWORD: &str = "Confirm new password";
 pub const CHANGE_PASSWORD: &str = "Change password";
 pub const NO_SESSION: &str = "The desktop couldn’t start.";
+pub const TRY_AGAIN: &str = "Try again";
+pub const CHOOSE_DESKTOP: &str = "Choose desktop";
+pub fn did_not_start(desktop: &str) -> SharedString {
+    format!("{desktop} couldn’t start.").into()
+}
+pub fn use_desktop(desktop: &str) -> SharedString {
+    format!("Use {desktop}").into()
+}
 
 /// The desktop that a login opens.
 pub fn desktop(name: &str) -> SharedString {

@@ -1931,6 +1931,7 @@ version = "0.1.0"
 dependencies = [
  "async-io",
  "clap",
+ "dwerg-curtain",
  "dwerg-settings",
  "futures-lite",
  "serde",
@@ -1984,6 +1985,7 @@ dependencies = [
  "async-io",
  "clap",
  "dwerg-anim",
+ "dwerg-curtain",
  "dwerg-protocol",
  "dwerg-services",
  "dwerg-settings",
@@ -2019,6 +2021,7 @@ dependencies = [
  "async-io",
  "drm",
  "dwerg-comp",
+ "dwerg-curtain",
  "dwerg-portal",
  "dwerg-protocol",
  "dwerg-render",

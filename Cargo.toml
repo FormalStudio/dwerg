@@ -22,6 +22,7 @@ dwerg-tty = { path = "crates/dwerg-tty" }
 dwerg-ui = { path = "crates/dwerg-ui" }
 dwerg-shell = { path = "crates/dwerg-shell" }
 dwerg-services = { path = "crates/dwerg-services" }
+dwerg-curtain = { path = "crates/dwerg-curtain" }
 dwerg-settings = { path = "crates/dwerg-settings" }
 dwerg-theme = { path = "crates/dwerg-theme" }
 dwerg-plugin-api = { path = "crates/dwerg-plugin-api" }
@@ -149,7 +150,8 @@ dwerg-bus = ["dwerg-comp", "async-io", "rustix", "tracing", "zbus"]
 dwerg = ["dwerg-bus", "dwerg-comp", "dwerg-settings", "dwerg-tty", "clap", "tracing-subscriber"]
 dwerg-ui = ["nd-gpui", "nd-theme", "nd-adwaita", "nd-gesture", "unicode-bidi", "unicode-segmentation"]
 dwerg-shell = [
-  "dwerg-anim", "dwerg-ui", "dwerg-protocol", "dwerg-services", "dwerg-settings", "dwerg-theme", "dwerg-plugin-api",
+  "dwerg-anim", "dwerg-curtain", "dwerg-ui", "dwerg-protocol", "dwerg-services", "dwerg-settings", "dwerg-theme",
+  "dwerg-plugin-api",
   "nd-gpui", "nd-theme", "nd-adwaita", "nd-icons", "anyhow", "async-io", "clap", "fast_image_resize", "icu_normalizer",
   "image", "libc", "pam-sys2", "resvg", "rustix", "serde", "serde_json", "tracing", "tracing-subscriber", "uuid",
   "wayland-client", "wayland-protocols", "zeroize",
@@ -167,7 +169,7 @@ dwerg-settings-app = [
 ]
 dwerg-theme = ["nd-theme", "material-colors", "serde", "serde_json", "thiserror", "toml"]
 dwerg-curtain = ["rustix", "serde", "serde_json", "tempfile", "tracing", "tracing-subscriber"]
-dwerg-session = ["dwerg-settings", "zbus", "async-io", "clap", "serde", "serde_json", "tracing", "tracing-subscriber"]
+dwerg-session = ["dwerg-curtain", "dwerg-settings", "zbus", "async-io", "clap", "serde", "serde_json", "tracing", "tracing-subscriber"]
 dwerg-portal = [
   "dwerg-protocol", "dwerg-settings", "async-channel", "async-io", "futures-lite", "gbm", "image", "pipewire", "rustix",
   "tracing", "tracing-subscriber", "wayland-client", "wayland-protocols", "zbus",
@@ -176,7 +178,7 @@ dwerg-plugin-api = ["serde"]
 dwerg-plugin-host = ["dwerg-plugin-api"]
 dwerg-wlcs = ["dwerg-comp", "dwerg-layout", "dwerg-settings", "smithay", "tracing-subscriber", "wayland-sys", "wlcs"]
 dwerg-test = [
-  "dwerg-comp", "dwerg-render", "dwerg-protocol", "drm", "png", "rustix", "serde", "serde_json", "tempfile", "toml",
+  "dwerg-comp", "dwerg-curtain", "dwerg-render", "dwerg-protocol", "drm", "png", "rustix", "serde", "serde_json", "tempfile", "toml",
   "tracing-subscriber", "wayland-client", "wayland-protocols", "wayland-protocols-misc", "wayland-protocols-wlr",
 ]
 

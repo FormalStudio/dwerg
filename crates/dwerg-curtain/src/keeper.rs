@@ -1,6 +1,7 @@
 //! The side of the service: who may say what, and the one file that is kept.
 
 use std::{
+    collections::BTreeMap,
     fs, io,
     os::unix::net::{UnixListener, UnixStream},
     path::PathBuf,
@@ -15,6 +16,8 @@ use crate::{Last, Login, Order, receive, send};
 
 /// So many are heard at the same time. Anybody on the machine can connect.
 const AT_ONCE: usize = 16;
+/// Of so many people it is known which desktop they opened last.
+const PEOPLE: usize = 256;
 
 /// What the file has.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -23,6 +26,7 @@ struct Kept {
     /// Which start of the machine it was in.
     boot: String,
     shown: bool,
+    desktops: BTreeMap<String, String>,
 }
 
 /// Knows the last login.
@@ -52,7 +56,11 @@ impl Keeper {
 
     fn opens(&mut self, from: u32, login: Login) -> io::Result<()> {
         self.only_greeter(from)?;
-        self.keep(Kept { login, boot: self.boot.clone(), shown: false })
+        let mut desktops = self.kept.take().map(|kept| kept.desktops).unwrap_or_default();
+        if desktops.len() < PEOPLE || desktops.contains_key(&login.name) {
+            desktops.insert(login.name.clone(), login.desktop.clone());
+        }
+        self.keep(Kept { login, boot: self.boot.clone(), shown: false, desktops })
     }
 
     fn shown(&mut self, from: u32) -> io::Result<()> {
@@ -66,7 +74,11 @@ impl Keeper {
 
     fn last(&self, from: u32) -> io::Result<Option<Last>> {
         self.only_greeter(from)?;
-        let last = |kept: &Kept| Last { login: kept.login.clone(), is_unseen: !kept.shown && kept.boot == self.boot };
+        let last = |kept: &Kept| Last {
+            login: kept.login.clone(),
+            is_unseen: !kept.shown && kept.boot == self.boot,
+            desktops: kept.desktops.clone(),
+        };
         Ok(self.kept.as_ref().map(last))
     }
 
@@ -182,8 +194,14 @@ mod tests {
         keeper(dir.path(), "a").opens(GREETER, login(Some(1000))).unwrap();
         assert!(is_unseen(&keeper(dir.path(), "a")));
         let mut next = keeper(dir.path(), "b");
-        assert_eq!(next.last(GREETER).unwrap(), Some(Last { login: login(Some(1000)), is_unseen: false }));
+        let desktops = BTreeMap::from([("leo".to_owned(), "dwerg".to_owned())]);
+        let last = Last { login: login(Some(1000)), is_unseen: false, desktops: desktops.clone() };
+        assert_eq!(next.last(GREETER).unwrap(), Some(last));
         next.shown(1000).unwrap();
+        let other = Login { name: "ada".into(), id: Some(1001), desktop: "gnome".into() };
+        next.opens(GREETER, other).unwrap();
+        let known = keeper(dir.path(), "b").last(GREETER).unwrap().unwrap().desktops;
+        assert_eq!((known.len(), &known["leo"], &known["ada"]), (2, &"dwerg".to_owned(), &"gnome".to_owned()));
         for text in ["", "{}", "[1", "\0\0"] {
             fs::write(dir.path().join("last"), text).unwrap();
             assert_eq!(keeper(dir.path(), "a").last(GREETER).unwrap(), None, "{text:?}");
@@ -205,7 +223,7 @@ mod tests {
         _ = loud.write_all(&vec![b'['; 1 << 20]);
         crate::tell(&socket, &Order::Opens(login(None))).unwrap();
         let last = crate::last(&socket).unwrap().unwrap();
-        assert_eq!(last, Last { login: login(None), is_unseen: true });
+        assert!(last.login == login(None) && last.is_unseen);
     }
 
     #[test]

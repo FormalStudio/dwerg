@@ -32,7 +32,7 @@ enum What {
     /// The login screen, for greetd to start.
     #[command(hide = true)]
     Greet,
-    /// Tells the programs of the session which display X11 apps have.
+    /// The desktop is seen. Says so to the login screen, and tells the session's programs which display X11 apps have.
     #[command(hide = true)]
     Display,
     /// Writes how the desktop does on this machine. It names no window, app, file or person.
@@ -49,6 +49,17 @@ fn folder() -> Result<PathBuf, Failure> {
     Ok(PathBuf::from(std::env::var_os("XDG_RUNTIME_DIR").ok_or("there is no XDG_RUNTIME_DIR")?).join("dwerg"))
 }
 
+/// For Dwerg's own login screen, which would say else that the desktop did not start.
+fn is_seen() {
+    match dwerg_curtain::tell(&dwerg_curtain::socket(), &dwerg_curtain::Order::Shown) {
+        // Another login screen has none.
+        Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
+            tracing::warn!("the login screen does not hear that the desktop is there: {error}");
+        }
+        _ => {}
+    }
+}
+
 fn main() -> ExitCode {
     let filter = tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into());
     tracing_subscriber::fmt().with_env_filter(filter).with_writer(std::io::stderr).without_time().init();
@@ -56,7 +67,10 @@ fn main() -> ExitCode {
         None => leader::through_login_shell(),
         Some(What::Lead) => leader::lead(),
         Some(What::Greet) => greet::greet(),
-        Some(What::Display) => restore::set_x11_display(),
+        Some(What::Display) => {
+            is_seen();
+            restore::set_x11_display()
+        }
         Some(What::Report) => report::report().map(|text| {
             // A reader that has seen enough closes the pipe.
             std::io::stdout().write_all(text.as_bytes()).ok();

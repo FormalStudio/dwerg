@@ -14,6 +14,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+use dwerg_curtain::{Last, Login, Order as Word};
 use dwerg_protocol::client::dwerg_lock_v1::DwergLockV1;
 use dwerg_services::{
     apps::App as Desktop,
@@ -86,6 +87,10 @@ struct Greeter {
     desktops: Vec<Desktop>,
     /// Which of the desktops is opened. A choice is for one login.
     desktop: usize,
+    /// The last login, where that is known.
+    last: Option<Last>,
+    /// Its desktop never showed anything, and the user has not said yet what comes next. Which one it was, if it is still there.
+    failed: Option<Option<usize>>,
     who: Who,
     /// Whether the prompt is there and not only the time.
     prompt: bool,
@@ -125,6 +130,8 @@ pub fn start(cx: &mut App) {
         people: Vec::new(),
         desktops: Vec::new(),
         desktop: 0,
+        last: None,
+        failed: None,
         who: Who::Unlisted,
         prompt: false,
         question: words::USERNAME.into(),
@@ -226,17 +233,23 @@ impl Greeter {
 
     /// Finds out who can log in, and into what.
     fn look_up(&self, cx: &mut Context<Self>) {
-        let read =
-            cx.background_spawn(async { (people::everybody(), sessions::installed(|name| std::env::var(name).ok())) });
+        let read = cx.background_spawn(async {
+            let last = dwerg_curtain::last(&dwerg_curtain::socket()).unwrap_or_else(|error| {
+                tracing::warn!("nobody knows who logged in last: {error}");
+                None
+            });
+            (people::everybody(), sessions::installed(|name| std::env::var(name).ok()), last)
+        });
         cx.spawn(async move |greeter, cx| {
-            let (people, desktops) = read.await;
+            let (people, desktops, last) = read.await;
             greeter
                 .update(cx, |greeter, cx| {
-                    (greeter.people, greeter.desktops) = (people, desktops);
+                    (greeter.people, greeter.desktops, greeter.last) = (people, desktops, last);
                     // Whoever writes a name already is not interrupted.
                     if greeter.stage == Stage::Rest && greeter.secret.text().is_empty() {
                         greeter.choose_first();
-                        if greeter.prompt {
+                        greeter.look_at_last();
+                        if greeter.prompt && greeter.failed.is_none() {
                             greeter.begin(cx);
                         }
                     }
@@ -251,14 +264,45 @@ impl Greeter {
         let first = match &self.people[..] {
             [] => Who::Unlisted,
             [only] => Who::Listed(only.clone()),
-            all => Who::Choosing(List::new(None, all)),
+            all => {
+                let last = self.last.as_ref().map(|last| &last.login.name);
+                let last = all.iter().find(|person| Some(&person.login) == last);
+                last.map_or_else(|| Who::Choosing(List::new(None, all)), |person| Who::Listed(person.clone()))
+            }
         };
         self.is_now(first);
     }
 
+    /// Whether the last desktop came. Only ours says that it did.
+    fn look_at_last(&mut self) {
+        let Some(last) = self.last.as_ref().filter(|last| last.is_unseen && last.login.desktop == sessions::OURS)
+        else {
+            return;
+        };
+        if self.who != Who::Unlisted && !matches!(&self.who, Who::Listed(person) if person.login == last.login.name) {
+            self.is_now(Who::Unlisted);
+        }
+        self.failed = Some(self.desktops.iter().position(|desktop| desktop.id == sessions::OURS));
+        self.prompt = true;
+    }
+
+    /// What the user wants after a desktop that did not start: this one, or the same again.
+    fn begin_again(&mut self, into: Option<usize>, cx: &mut Context<Self>) {
+        let Some(failed) = self.failed.take() else { return };
+        self.stop();
+        self.desktop = into.or(failed).unwrap_or(0);
+        self.begin(cx);
+        cx.notify();
+    }
+
     fn is_now(&mut self, who: Who) {
         self.question = if who == Who::Unlisted { words::USERNAME } else { words::PASSWORD }.into();
-        (self.who, self.desktop) = (who, 0);
+        let theirs = match (&who, &self.last) {
+            (Who::Listed(person), Some(last)) => last.desktops.get(&person.login),
+            _ => None,
+        };
+        let desktop = theirs.and_then(|theirs| self.desktops.iter().position(|desktop| desktop.id == *theirs));
+        (self.who, self.desktop) = (who, desktop.unwrap_or(0));
     }
 
     /// A try that was under way is over, and nothing is left of what was written.
@@ -279,6 +323,7 @@ impl Greeter {
             return;
         }
         self.stop();
+        self.failed = None;
         let from = if let Who::Listed(person) = &self.who { Some(person.clone()) } else { None };
         self.is_now(if self.people.len() > 1 { Who::Choosing(List::new(from, &self.people)) } else { Who::Unlisted });
         cx.notify();
@@ -336,11 +381,20 @@ impl Greeter {
         cx.notify();
     }
 
-    /// The desktops, and which of them is opened, where there is a choice.
-    fn choice(&self) -> Option<(&[Desktop], usize)> {
+    /// The desktops there are to choose from, and which of them is opened. After one that did not start only the others, if they
+    /// are several.
+    fn choice(&self) -> Option<(Vec<usize>, Option<usize>)> {
+        let others = |but| (0..self.desktops.len()).filter(move |other| Some(*other) != but);
+        if let Some(failed) = self.failed {
+            let others: Vec<_> = others(failed).collect();
+            return (others.len() > 1).then_some((others, None));
+        }
         let is_open = matches!(self.stage, Stage::Rest | Stage::Begins | Stage::Asks { .. });
         let asks = !matches!(self.who, Who::Choosing(_));
-        (is_open && asks && !self.expired && self.desktops.len() > 1).then_some((&self.desktops, self.desktop))
+        (is_open && asks && !self.expired && self.desktops.len() > 1).then(|| {
+            // The one that is opened comes first.
+            (std::iter::once(self.desktop).chain(others(Some(self.desktop))).collect(), Some(self.desktop))
+        })
     }
 
     /// Shows other people, for a wheel. One notch is three rows.
@@ -352,6 +406,9 @@ impl Greeter {
     }
 
     fn open_into(&mut self, desktop: usize, cx: &mut Context<Self>) {
+        if self.failed.is_some() {
+            return self.begin_again(Some(desktop), cx);
+        }
         self.desktop = desktop;
         cx.notify();
     }
@@ -373,6 +430,9 @@ impl Greeter {
         self.entered &= key == "enter";
         if key == "escape" {
             return if woken { self.leave(cx) } else { self.back(cx) };
+        }
+        if self.failed.is_some() {
+            return;
         }
         if let Who::Choosing(list) = &mut self.who {
             let count = self.people.len();
@@ -423,7 +483,7 @@ impl Greeter {
             cx.background_executor().timer(LEFT_ALONE).await;
             greeter.update(cx, Self::leave).ok();
         }));
-        if self.stage == Stage::Rest {
+        if self.stage == Stage::Rest && self.failed.is_none() {
             self.begin(cx);
         }
         cx.notify();
@@ -436,7 +496,10 @@ impl Greeter {
         }
         self.stop();
         (self.prompt, self.alone) = (false, None);
-        self.choose_first();
+        // What went wrong is still there for whoever comes next.
+        if self.failed.is_none() {
+            self.choose_first();
+        }
         cx.notify();
     }
 
@@ -608,6 +671,16 @@ impl Greeter {
         }
     }
 
+    /// Who is let in, and into what.
+    fn login(&self) -> Option<Login> {
+        let (name, id) = match &self.who {
+            Who::Listed(person) => (person.login.clone(), Some(person.id)),
+            Who::Named(name) => (name.clone(), None),
+            Who::Unlisted | Who::Choosing(_) => return None,
+        };
+        Some(Login { name, id, desktop: self.desktops.get(self.desktop)?.id.clone() })
+    }
+
     /// The process ends with the compositor, which has heard of it then.
     fn let_in(&mut self, cx: &mut Context<Self>) {
         let Some(way) = &self.way else {
@@ -615,9 +688,18 @@ impl Greeter {
             return cx.quit();
         };
         (self.prompt, self.alone) = (false, None);
-        way.unlock();
-        surface::wayland_flush(way);
-        self.over = Some(cx.spawn(async |_, cx| {
+        let (way, login) = (way.clone(), self.login());
+        self.over = Some(cx.spawn(async move |_, cx| {
+            // It has to be known before the session is there, and is waited for only so long.
+            if let Some(login) = login {
+                let word = Word::Opens(login);
+                let told = cx.background_spawn(async move { dwerg_curtain::tell(&dwerg_curtain::socket(), &word) });
+                if let Err(error) = told.await {
+                    tracing::warn!("this login is not remembered: {error}");
+                }
+            }
+            way.unlock();
+            surface::wayland_flush(&way);
             cx.background_executor().timer(GOES).await;
             tracing::error!("the compositor does not end");
             cx.update(|cx| cx.quit());

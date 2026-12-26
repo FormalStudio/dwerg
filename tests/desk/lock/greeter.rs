@@ -4,12 +4,14 @@ use std::{
     fs,
     io::{Read, Write},
     os::unix::net::{UnixListener, UnixStream},
+    path::Path,
     process,
     sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
 
 use dwerg_comp::{ClockKind, control::Command};
+use dwerg_curtain::{Keeper, Login, serve};
 use dwerg_test::{Desk, Image, Report, golden, program, root};
 use rustix::process::{Pid, Signal, kill_process};
 
@@ -80,7 +82,7 @@ struct Greetd {
 }
 
 impl Greetd {
-    fn at(path: &std::path::Path) -> Self {
+    fn at(path: &Path) -> Self {
         let listener = UnixListener::bind(path).unwrap();
         let asked = Arc::<Mutex<Vec<_>>>::default();
         let heard = asked.clone();
@@ -165,11 +167,36 @@ fn has_prompt(below: &Image) -> bool {
 
 /// The login screen that is shipped, with these sessions and these people.
 fn shipped(sessions: &[&str], people: &[&str]) -> (tempfile::TempDir, Greetd, Desk) {
+    shipped_after(None, sessions, people)
+}
+
+/// The service that knows who logged in last, in this process.
+fn remembers(folder: &Path, boot: &str) {
+    let listener = UnixListener::bind(folder.join(boot)).unwrap();
+    let keeper = Keeper::new(folder.into(), rustix::process::getuid().as_raw(), boot.into());
+    std::thread::spawn(move || serve(&listener, keeper));
+}
+
+/// After this login, whose desktop did or did not come.
+fn shipped_after(last: Option<(Login, bool)>, sessions: &[&str], people: &[&str]) -> (tempfile::TempDir, Greetd, Desk) {
     let dir = tempfile::tempdir().unwrap();
+    if let Some((login, came)) = last {
+        // Nobody is asked about a desktop of an earlier start of the machine.
+        let before = if came { "before" } else { "curtain" };
+        remembers(dir.path(), before);
+        dwerg_curtain::tell(&dir.path().join(before), &dwerg_curtain::Order::Opens(login)).unwrap();
+        if came {
+            remembers(dir.path(), "curtain");
+        }
+    }
     let folder = dir.path().join("wayland-sessions");
     fs::create_dir(&folder).unwrap();
     for id in sessions {
-        let name = if *id == "dwerg" { "Dwerg" } else { "GNOME" };
+        let name = match *id {
+            "dwerg" => "Dwerg",
+            "gnome" => "GNOME",
+            other => other,
+        };
         let session = format!(
             "[Desktop Entry]\nType=Application\nName={name}\nExec=/usr/bin/{id}-session\nDesktopNames={name}\n"
         );
@@ -181,6 +208,7 @@ fn shipped(sessions: &[&str], people: &[&str]) -> (tempfile::TempDir, Greetd, De
         "env".into(),
         "LANG=en_US.UTF-8".into(),
         of("GREETD_SOCK", dir.path().join("greetd")),
+        of("DWERG_CURTAIN", dir.path().join("curtain")),
         // The GPU's drivers are found by it too.
         format!("XDG_DATA_DIRS={}:/usr/local/share:/usr/share", dir.path().display()).into(),
     ];
@@ -365,4 +393,75 @@ fn a_password_that_is_too_old_is_changed_or_left_as_it_is() {
     tap(&desk, ENTER);
     assert!(desk.ends());
     assert_eq!(greetd.asked("start_session").len(), 1);
+}
+
+fn ines(desktop: &str) -> Login {
+    Login { name: "ines".into(), id: Some(1002), desktop: desktop.into() }
+}
+
+/// What greetd was asked to start.
+fn started(greetd: &Greetd) -> serde_json::Value {
+    greetd.asked("start_session").iter().map(|asked| asked["cmd"][0].clone()).collect()
+}
+
+#[test]
+fn whoever_logged_in_last_is_asked_first_and_gets_the_desktop_they_had() {
+    let (dir, greetd, mut desk) = shipped_after(Some((ines("gnome"), true)), &["dwerg", "gnome"], &PEOPLE);
+    tap(&desk, ENTER);
+    asks(&greetd, 1);
+    write(&desk, "right");
+    golden!("greeter", "last", rest(&desk));
+    tap(&desk, ENTER);
+    assert!(desk.ends());
+    assert_eq!(
+        (names(&greetd), started(&greetd)),
+        (vec!["ines".into()], serde_json::json!(["'/usr/bin/gnome-session'"]))
+    );
+    let last = dwerg_curtain::last(&dir.path().join("curtain")).unwrap().unwrap();
+    assert!(last.login == ines("gnome") && last.is_unseen, "{last:?}");
+}
+
+/// Until the button that has the keyboard is there, which has a ring in the accent's colour.
+fn says_it_failed(desk: &Desk) -> Image {
+    desk.until("it is said that the desktop did not start", |_| {
+        let below = desk.capture(1).part((0, 440, 1920, 640));
+        below.pixels.chunks(4).any(|pixel| pixel[2] > 128 && pixel[0] < pixel[2] / 2)
+    });
+    rest(desk)
+}
+
+#[test]
+fn after_a_desktop_that_did_not_start_another_one_is_a_press_away() {
+    let (_dir, greetd, mut desk) = shipped_after(Some((ines("dwerg"), false)), &["dwerg", "gnome"], &PEOPLE);
+    says_it_failed(&desk);
+    write(&desk, "wr");
+    golden!("greeter", "failed", rest(&desk));
+    assert!(names(&greetd).is_empty(), "nothing begins by itself");
+    tap(&desk, ENTER);
+    asks(&greetd, 1);
+    write(&desk, "right");
+    tap(&desk, ENTER);
+    assert!(desk.ends());
+    assert_eq!(
+        (names(&greetd), started(&greetd)),
+        (vec!["ines".into()], serde_json::json!(["'/usr/bin/gnome-session'"]))
+    );
+}
+
+#[test]
+fn a_desktop_that_did_not_start_is_tried_again_or_is_one_of_several() {
+    let sessions = ["dwerg", "gnome", "sway"];
+    let (_dir, greetd, mut desk) = shipped_after(Some((ines("dwerg"), false)), &sessions, &PEOPLE);
+    says_it_failed(&desk);
+    tap(&desk, DOWN);
+    golden!("greeter", "failed-several", rest(&desk));
+    // The menu, and then what went wrong.
+    tap(&desk, ESCAPE);
+    rest(&desk);
+    tap(&desk, ESCAPE);
+    asks(&greetd, 1);
+    write(&desk, "right");
+    tap(&desk, ENTER);
+    assert!(desk.ends());
+    assert_eq!(started(&greetd), serde_json::json!(["'/usr/bin/dwerg-session'"]));
 }

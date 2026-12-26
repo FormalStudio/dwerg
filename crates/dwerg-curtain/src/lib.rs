@@ -3,10 +3,12 @@
 //! [`tell`] and [`last`]. Without it a login works as well, and nobody is remembered.
 
 use std::{
+    collections::BTreeMap,
     io::{self, Read, Write},
     net::Shutdown,
     os::unix::net::UnixStream,
-    path::Path,
+    path::{Path, PathBuf},
+    sync::mpsc,
     time::{Duration, Instant},
 };
 
@@ -18,6 +20,8 @@ pub use keeper::{Keeper, serve};
 
 /// Where the service listens.
 pub const SOCKET: &str = "/run/dwerg/curtain";
+/// Names another one, for tests.
+const ELSEWHERE: &str = "DWERG_CURTAIN";
 /// More is from nobody that means well.
 const MOST: usize = 16 * 1024;
 /// No side waits longer for the other: neither the login screen nor a desktop may stand still for this.
@@ -52,6 +56,13 @@ pub struct Last {
     pub login: Login,
     /// It was since the machine was started, and its desktop has not said that it showed anything. Only Dwerg's says so.
     pub is_unseen: bool,
+    /// Which desktop each one who logged in has opened last.
+    pub desktops: BTreeMap<String, String>,
+}
+
+/// Where to find it.
+pub fn socket() -> PathBuf {
+    std::env::var_os(ELSEWHERE).map_or_else(|| SOCKET.into(), Into::into)
 }
 
 /// Says something that needs no answer.
@@ -64,10 +75,19 @@ pub fn last(socket: &Path) -> io::Result<Option<Last>> {
     ask(socket, &Order::Last)
 }
 
-fn ask<T: DeserializeOwned>(socket: &Path, order: &Order) -> io::Result<T> {
-    let mut stream = UnixStream::connect(socket)?;
-    send(&mut stream, order)?;
-    receive(&mut stream)
+/// On a thread of its own: a service that hangs can hold up the connection itself, which takes no time limit.
+fn ask<T: DeserializeOwned + Send + 'static>(socket: &Path, order: &Order) -> io::Result<T> {
+    let (socket, order) = (socket.to_owned(), order.clone());
+    let (tell, hear) = mpsc::channel();
+    std::thread::Builder::new().spawn(move || {
+        let answer = UnixStream::connect(socket).and_then(|mut stream| {
+            send(&mut stream, &order)?;
+            receive(&mut stream)
+        });
+        // Nobody waits for it any more when it comes too late.
+        drop(tell.send(answer));
+    })?;
+    hear.recv_timeout(2 * PATIENCE).unwrap_or_else(|_| Err(io::ErrorKind::TimedOut.into()))
 }
 
 /// The end of what is sent is the end of this side.

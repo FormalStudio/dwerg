@@ -36,6 +36,9 @@ const FOOTER: Pixels = px(12.);
 const MIDDLE: f32 = 0.56;
 /// What stays free at the ends of the display and below the time.
 const EDGE: Pixels = px(24.);
+/// How far below the name the choice of desktop is, and where the last one did not start.
+const CHOICE: f32 = 140.;
+const CHOICE_FAILED: f32 = 80.;
 const ROW_RADIUS: Pixels = px(20.);
 
 /// The login screen on one display.
@@ -67,8 +70,14 @@ impl Screen {
             cx.observe_in(&greeter, window, |screen: &mut Self, _, window, cx| {
                 // A button that is gone takes no more keys.
                 let gone = [&screen.submit, &screen.switch, &screen.desktop].iter().any(|at| at.is_focused(window));
-                if gone && !screen.greeter.read(cx).prompt {
+                let greeter = screen.greeter.read(cx);
+                let prompts = greeter.prompt && greeter.owner == Some(screen.display);
+                if gone && !prompts {
                     window.focus(&screen.focus, cx);
+                } else if !gone && prompts && greeter.failed.is_some() && screen.menu.is_none() {
+                    // Another desktop is what most likely works.
+                    let first = if greeter.desktops.len() > 1 { &screen.desktop } else { &screen.submit };
+                    window.focus(first, cx);
                 }
                 cx.notify();
             })
@@ -273,10 +282,11 @@ impl Screen {
 
     /// The desktop that is opened, and the others when it is pressed.
     fn desktop(&self, below: Pixels, style: &Style, window: &Window, cx: &mut Context<Self>) -> Option<Div> {
-        let (desktops, at) = self.greeter.read(cx).choice()?;
-        let label: SharedString = desktops[at].name.clone().into();
+        let greeter = self.greeter.read(cx);
+        let (_, at) = greeter.choice()?;
+        let label: SharedString = at.map_or(words::CHOOSE_DESKTOP.into(), |at| greeter.desktops[at].name.clone().into());
         let icons = [None, Some(Glyph::symbolic(Icon::ChevronDown, "pan-down-symbolic"))];
-        let says = words::desktop(&label);
+        let says = if at.is_some() { words::desktop(&label) } else { label.clone() };
         let pill = pill("desktop", label, icons, &self.desktop, style, window)
             .aria_label(says)
             .aria_expanded(self.menu.is_some())
@@ -301,11 +311,10 @@ impl Screen {
             return cx.notify();
         }
         let Some((desktops, at)) = self.greeter.read(cx).choice() else { return };
-        // The one that is opened comes first.
-        let order = std::iter::once(at).chain((0..desktops.len()).filter(|other| *other != at));
-        let rows = order.map(|desktop| {
+        let names = &self.greeter.read(cx).desktops;
+        let rows = desktops.into_iter().map(|desktop| {
             let (greeter, focus, window) = (self.greeter.clone(), self.focus.clone(), window.window_handle());
-            Row::one_of(desktops[desktop].name.clone(), desktop == at, move |cx| {
+            Row::one_of(names[desktop].name.clone(), Some(desktop) == at, move |cx| {
                 greeter.update(cx, |greeter, cx| greeter.open_into(desktop, cx));
                 let focus = focus.clone();
                 cx.defer(move |cx| {
@@ -334,7 +343,67 @@ impl Screen {
         cx.notify();
     }
 }
+
 impl Screen {
+    /// In place of the prompt, after a desktop that did not start.
+    fn failed(
+        &self,
+        below: Pixels,
+        style: &Style,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let greeter = self.greeter.read(cx);
+        let failed = greeter.failed.flatten();
+        let name = failed.map(|failed| greeter.desktops[failed].name.clone());
+        let says = name.map_or(words::NO_SESSION.into(), |name| words::did_not_start(&name));
+        let others: Vec<_> = (0..greeter.desktops.len()).filter(|other| Some(*other) != failed).collect();
+        let person = if let Who::Listed(person) = &greeter.who { Some(person) } else { None };
+        let has_others = greeter.people.len() > 1;
+        let title = div().relative().child(style.text(div(), Type::Title).child(greeter.title()));
+        let above = div().absolute().bottom(relative(1.)).left_0().w_full().pb(style.em(12.)).flex().justify_center();
+        let title = title.child(above.child(portrait(person, face(window), style)));
+        let again = |screen: &mut Self, into, window: &mut Window, cx: &mut Context<Self>| {
+            window.focus(&screen.focus, cx);
+            screen.greeter.update(cx, |greeter, cx| greeter.begin_again(into, cx));
+        };
+        let same = pill("again", words::TRY_AGAIN.into(), [None, None], &self.submit, style, window);
+        let same = same.on_click(cx.listener(move |screen, _, window, cx| again(screen, None, window, cx)));
+        let other = match others[..] {
+            [other] => {
+                let label = words::use_desktop(&self.greeter.read(cx).desktops[other].name);
+                let mut dark_ring = style.clone();
+                dark_ring.shell.focus = rgb(0x18_56_9b).into();
+                let pill = pill("other", label, [None, None], &self.desktop, &dark_ring, window);
+                let light: Hsla = rgb(0xfa_fa_fb).into();
+                let pill = pill.bg(light).text_color(rgb(0x22_22_26));
+                let pill = pill.hover(move |s| s.bg(light.blend(black().opacity(0.07))));
+                let into = Some(other);
+                Some(pill.on_click(cx.listener(move |screen, _, window, cx| again(screen, into, window, cx))))
+            }
+            _ => None,
+        };
+        let choice = self.desktop(below + style.em(CHOICE_FAILED), style, window, cx);
+        let icon = Glyph::symbolic(Icon::User, "system-switch-user-symbolic");
+        let switch = has_others.then(|| {
+            let pill = pill("switch", words::SWITCH_USER.into(), [Some(icon), None], &self.switch, style, window);
+            pill.on_click(cx.listener(|screen, _, window, cx| {
+                window.focus(&screen.focus, cx);
+                screen.greeter.update(cx, Greeter::switch);
+            }))
+        });
+        let buttons = style.row().justify_center().gap(px(12.)).child(same).children(other).children(choice);
+        div()
+            .flex()
+            .flex_col()
+            .items_center()
+            .gap(style.em(12.))
+            .child(title)
+            .child(style.text(div().id("failed"), Type::Body).role(Name::Alert).child(says))
+            .child(buttons.mt(style.em(6.)))
+            .children(switch)
+    }
+
     fn prompt(
         &self,
         below: Pixels,
@@ -416,7 +485,7 @@ impl Screen {
                 screen.greeter.update(cx, does);
             }))
         });
-        let desktop = self.desktop(below + style.em(140.), style, window, cx);
+        let desktop = self.desktop(below + style.em(CHOICE), style, window, cx);
         let actions = style.row().justify_center().gap(px(12.)).children(cancel).children(switch).children(desktop);
         div()
             .flex()
@@ -431,17 +500,31 @@ impl Screen {
     fn key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let is_at = |button: &FocusHandle| button.is_focused(window);
         let on_button = [&self.submit, &self.switch, &self.desktop].into_iter().any(is_at);
-        let prompts = self.greeter.read(cx).prompt;
+        let greeter = self.greeter.read(cx);
+        let (prompts, has_failed) = (greeter.prompt, greeter.failed.is_some());
+        if event.keystroke.key == "down" && is_at(&self.desktop) && greeter.choice().is_some() {
+            let style = Look::of(cx).overview.on(window);
+            let (_, below) = places(window.viewport_size().height, face(window), &style);
+            let below = below + style.em(if has_failed { CHOICE_FAILED } else { CHOICE });
+            return self.choose_desktop(below, window, cx);
+        }
+        if prompts && has_failed {
+            // What is written here is for no entry, and only a button goes on.
+            return match event.keystroke.key.as_str() {
+                "tab" if event.keystroke.modifiers.shift => window.focus_prev(cx),
+                "tab" => window.focus_next(cx),
+                "escape" => {
+                    window.focus(&self.focus, cx);
+                    self.greeter.update(cx, |greeter, cx| greeter.begin_again(None, cx));
+                }
+                _ => {}
+            };
+        }
         match event.keystroke.key.as_str() {
             "tab" if prompts && event.keystroke.modifiers.shift => return window.focus_prev(cx),
             "tab" if prompts => return window.focus_next(cx),
             // The button hears it as a press.
             "enter" | "space" if on_button => return,
-            "down" if is_at(&self.desktop) => {
-                let style = Look::of(cx).overview.on(window);
-                let (_, below) = places(window.viewport_size().height, face(window), &style);
-                return self.choose_desktop(below + style.em(140.), window, cx);
-            }
             _ => {}
         }
         if on_button {
@@ -460,9 +543,13 @@ impl Render for Screen {
         let at = |top| div().absolute().top(top).left_0().w_full().flex().justify_center();
         let greeter = self.greeter.read(cx);
         let owns = greeter.owner == Some(display);
+        let has_failed = greeter.failed.is_some();
         let list = if let Who::Choosing(list) = &greeter.who { Some(list.clone()) } else { None };
         let inside = match (greeter.prompt, list) {
             (true, Some(list)) if owns => Some(self.people(&list, &style, window, cx).into_any_element()),
+            (true, _) if owns && has_failed => {
+                Some(at(below).child(self.failed(below, &style, window, cx)).into_any_element())
+            }
             (true, None) if owns => Some(at(below).child(self.prompt(below, &style, window, cx)).into_any_element()),
             // The last frame is the time alone, which the session begins with.
             (false, _) if owns && greeter.over.is_none() => Some(at(below).child(hint(&style)).into_any_element()),

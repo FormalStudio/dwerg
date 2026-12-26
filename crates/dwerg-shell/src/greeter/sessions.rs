@@ -7,7 +7,7 @@ use dwerg_services::apps::{App, Apps, Session};
 use crate::lock::login;
 
 /// Ours comes before all others.
-const OURS: &str = "dwerg";
+pub const OURS: &str = "dwerg";
 
 /// All of them, the one to begin with first. X11's are left out: greetd starts no server for them.
 pub fn installed(variable: impl Fn(&str) -> Option<String>) -> Vec<App> {

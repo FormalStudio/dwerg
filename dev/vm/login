@@ -188,6 +188,35 @@ def each_part_that_dies_ends_at_a_prompt(m):
         m.prompt()
 
 
+def a_desktop_that_does_not_start_says_so(m):
+    """It ends before its first frame. The next one is a press away, and one that did start is not said to have failed."""
+    file = "/usr/share/wayland-sessions/dwerg.desktop"
+    m.guest.root(f"cp {file} /root/dwerg.desktop; sed -i 's|^Exec=.*|Exec=/usr/bin/false|' {file}")
+    try:
+        m.begin()
+        before = m.pid(SCREEN)
+        m.write(lab.PASSWORD)
+        m.enter()
+        while m.pid(SCREEN) == before:
+            time.sleep(0.05)
+    finally:
+        m.guest.root(f"mv /root/dwerg.desktop {file}")
+    m.begin()
+    m.picture("not-started")
+    last = json.loads(m.guest.root("cat /var/lib/dwerg/greeter/last"))
+    assert (last["login"]["name"], last["shown"]) == ("lab", False), last
+    # What is written now is for no entry. Escape tries the same one again.
+    m.write(lab.PASSWORD)
+    m.guest("key", keys="Escape")
+    m.rest()
+    m.picture("tried-again")
+    m.logs_in()
+    assert json.loads(m.guest.root("cat /var/lib/dwerg/greeter/last"))["shown"], m.words()
+    session.a_logout(m)
+    m.prompt()
+    m.picture("started")
+
+
 def a_module_that_hangs_can_be_left(m):
     """With Escape, and with the end of the login screen. greetd's own release waits for the module with everything it does."""
     file = "/etc/pam.d/dwerg-login"
@@ -250,7 +279,7 @@ def one_that_never_works_ends_at_gdm(m):
 
 TESTS = [
     the_password_decides, an_expired_password_is_changed, the_login_screen_sees_nothing_of_a_user, each_part_that_dies_ends_at_a_prompt,
-    a_module_that_hangs_can_be_left, one_that_never_works_ends_at_gdm,
+    a_desktop_that_does_not_start_says_so, a_module_that_hangs_can_be_left, one_that_never_works_ends_at_gdm,
 ]
 
 
