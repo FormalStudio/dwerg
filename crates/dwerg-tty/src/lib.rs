@@ -534,7 +534,7 @@ impl Tty {
             Err((fd, error)) => {
                 tracing::error!(%error, "a GPU cannot be used");
                 let is_another = self.places.iter().any(|place| place.lost == Some(device));
-                self.closed(device, fd);
+                self.closed(device, fd.try_into());
                 // The same one is not tried again before something is different on it.
                 if is_another {
                     self.open_cards();
@@ -598,26 +598,18 @@ impl Tty {
         let renderer = Moved::new(renderer);
         #[cfg(feature = "test-control")]
         let renderer = renderer.and_then(|renderer| work::trouble::gpu().map(|()| renderer));
-        match renderer {
-            Ok(renderer) => {
-                let closing = Closing { fd, device: drm, gbm, renderer: Some(renderer) };
-                Work::Close(Box::new(closing)).start(device, self.tell.clone());
-            }
-            Err(error) => {
-                tracing::warn!(%error, "a GPU is closed on the main thread");
-                let fd = Closing { fd, device: drm, gbm, renderer: None }.finish();
-                self.closed(device, fd);
-            }
-        }
+        let renderer = renderer.inspect_err(|error| tracing::warn!(%error, "a renderer was closed on the main thread"));
+        let closing = Closing { fd, device: drm, gbm, renderer: renderer.ok() };
+        Work::Close(Box::new(closing)).start(device, self.tell.clone());
     }
 
     /// Nothing is left of a card but its file, which goes back to the seat, for that has it open as well.
-    fn closed(&mut self, device: DeviceId, fd: DeviceFd) {
+    fn closed(&mut self, device: DeviceId, fd: Result<OwnedFd, DeviceFd>) {
         for place in self.places.iter_mut().filter(|place| place.now == Now::Away(device)) {
             place.now = Now::Closed;
         }
         self.places.retain(|place| place.there || place.now != Now::Closed);
-        match TryInto::<OwnedFd>::try_into(fd) {
+        match fd {
             Ok(fd) => {
                 if let Err(error) = self.session.close(fd) {
                     tracing::warn!(%error, "the seat keeps a GPU that is closed");

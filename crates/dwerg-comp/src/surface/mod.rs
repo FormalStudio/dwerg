@@ -1,5 +1,6 @@
 //! `wl_surface` trees as pictures and scene nodes. Windows, shell surfaces and the cursor all come through here.
 
+pub(crate) mod across;
 mod gpus;
 pub(crate) mod upload;
 
@@ -10,9 +11,11 @@ use dwerg_render::{DeviceId, Picture};
 use dwerg_scene::{Content, ContentId, Node, NodeId};
 use smithay::{
     backend::renderer::{
-        Renderer as _,
-        gles::ffi,
-        utils::{CommitCounter, import_surface, on_commit_buffer_handler, with_renderer_surface_state},
+        ContextId, Renderer as _,
+        gles::{GlesTexture, ffi},
+        utils::{
+            CommitCounter, RendererSurfaceState, import_surface, on_commit_buffer_handler, with_renderer_surface_state,
+        },
     },
     desktop::utils::bbox_from_surface_tree,
     output::Output,
@@ -219,6 +222,12 @@ impl Surfaces {
             let shown = tree.surfaces.iter().find(|shown| shown.content == content)?;
             Some((tree.root.clone(), shown.surface.clone()))
         })
+    }
+
+    /// The picture of a surface.
+    fn content_of(&self, surface: &WlSurface) -> Option<ContentId> {
+        let mut all = self.trees.iter().flat_map(|tree| &tree.surfaces);
+        all.find(|shown| shown.surface == *surface).map(|shown| shown.content)
     }
 
     /// The pictures of a tree.
@@ -654,17 +663,7 @@ impl State {
         let context = gles.context_id();
         with_renderer_surface_state(surface, |state| {
             let texture = uploaded.or_else(|| state.texture(context.clone()).cloned())?;
-            let view = state.view()?;
-            Some(Picture {
-                texture,
-                context,
-                size: state.buffer_size().unwrap_or(view.dst),
-                transform: state.buffer_transform(),
-                opaque: Picture::regions(state.opaque_regions().unwrap_or_default(), view.src, view.dst),
-                buffer: state.buffer().cloned(),
-                memory: None,
-                blank: state.buffer().is_some_and(|buffer| is_blank(buffer)),
-            })
+            shown(state, texture, context)
         })
         .flatten()
     }
@@ -711,6 +710,21 @@ fn offset(states: &SurfaceData) -> Option<smithay::utils::Point<i32, Logical>> {
     let data = states.data_map.get::<smithay::backend::renderer::utils::RendererSurfaceStateUserData>()?;
     let view = data.lock().ok()?.view()?;
     Some(view.offset)
+}
+
+/// A texture as the picture of what a surface shows.
+fn shown(state: &RendererSurfaceState, texture: GlesTexture, context: ContextId<GlesTexture>) -> Option<Picture> {
+    let view = state.view()?;
+    Some(Picture {
+        texture,
+        context,
+        size: state.buffer_size().unwrap_or(view.dst),
+        transform: state.buffer_transform(),
+        opaque: Picture::regions(state.opaque_regions().unwrap_or_default(), view.src, view.dst),
+        buffer: state.buffer().cloned(),
+        memory: None,
+        blank: state.buffer().is_some_and(|buffer| is_blank(buffer)),
+    })
 }
 
 /// What Smithay keeps of a client's commits. Xwayland's client has data of Smithay's own in place of ours.
