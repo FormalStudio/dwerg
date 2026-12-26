@@ -3,7 +3,7 @@
 //! `dwerg-tty-desk would-light` only says which displays that would light, and needs no seat. With
 //! `DWERG_TTY_TEST=kernel` its main thread is in one call of the kernel for over 200 ms whenever it was before others for
 //! a second, with `loop` it is in its own code for that long, and with `lock` it waits for that long for a lock that
-//! inherits its priority, whose owner does not rest. With `again` it does so once, and from then on it is busy
+//! inherits its priority, whose owner rests for a moment and then no more. With `again` it does so once, and from then on it is busy
 //! whenever it can get its priority back, and goes on for a while when it does. With `leaves` it leaves an open file to every program it
 //! starts, as Mesa does with the render node of some GPUs.
 
@@ -170,8 +170,8 @@ fn lend() {
                 BOTH.wait();
                 LOCK.during(|| {
                     BOTH.wait();
-                    // Whoever waits for the lock of a thread that runs does so on its own processor, and only sleeps when that
-                    // one is off it, as on a busy machine.
+                    // Whoever waits for the lock of a thread that runs may spin for it, and surely sleeps only when that one is
+                    // off its processor, as on a busy machine.
                     std::thread::sleep(STALL / 4);
                     spin();
                 });
