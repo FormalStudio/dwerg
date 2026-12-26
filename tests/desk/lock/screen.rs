@@ -11,7 +11,10 @@ use std::{
 
 use dwerg_comp::{ClockKind, control::Command};
 use dwerg_test::{Desk, DeskOptions, Image, golden, program, root};
-use rustix::process::{Pid, Resource, Rlimit, Signal, kill_process, prlimit, test_kill_process};
+use rustix::{
+    io::Errno,
+    process::{Pid, Resource, Rlimit, Signal, kill_process, prlimit, test_kill_process},
+};
 
 use super::{BLACK, ENTER, ESCAPE, RED, button, key, point, tap};
 use crate::{
@@ -246,7 +249,9 @@ fn a_wait_of_pams_own_is_as_long_as_it_says() {
 fn the_end_of_the_lock_is_no_way_around_the_wait() {
     waits("hold", 9, |lock| {
         let old = lock.pid;
-        kill_process(Pid::from_raw(old as i32).unwrap(), Signal::KILL).unwrap();
+        // The compositor ends it by itself where the machine is so busy that it does not answer in time.
+        let ended = kill_process(Pid::from_raw(old as i32).unwrap(), Signal::KILL);
+        assert!(matches!(ended, Ok(()) | Err(Errno::SRCH)), "{ended:?}");
         lock.desk.until("another one is there", |report| report.lock.is_some_and(|pid| pid != old));
         lock.pid = lock.shows();
     });
@@ -515,9 +520,11 @@ fn a_short_display_has_room_for_every_note() {
     lock.write("wrong");
     tap(&lock.desk, ENTER);
     lock.desk.until("PAM has answered", |_| {
-        let now = lock.desk.capture(1);
-        // The line below the sign, its words and the one about Caps Lock.
-        (358..374).any(|y| (0..640).any(|x| now.at(x, y) != BLACK))
+        // The line below the sign, its words and the one about Caps Lock. Only one of the displays has the keyboard.
+        [(1, 640, 358..374), (2, 1280, 523..539)].into_iter().all(|(output, width, mut line)| {
+            let now = lock.desk.capture(output);
+            line.any(|y| (0..width).any(|x| now.at(x, y) != BLACK))
+        })
     });
     let now = lock.rest();
     let is_lit = |y| (0..640).any(|x| now.at(x, y) != BLACK);

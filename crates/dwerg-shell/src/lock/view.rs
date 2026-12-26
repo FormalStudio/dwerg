@@ -48,6 +48,20 @@ impl Screen {
             Self { lock, focus }
         })
     }
+
+    /// Tells the other displays what this one hears of Caps Lock while it has the keyboard.
+    fn share_caps(&self, window: &Window, cx: &mut Context<Self>) {
+        let caps = window.capslock().on;
+        if window.is_window_active() && self.lock.read(cx).caps != caps {
+            let lock = self.lock.clone();
+            cx.defer(move |cx| {
+                lock.update(cx, |lock, cx| {
+                    lock.caps = caps;
+                    cx.notify();
+                });
+            });
+        }
+    }
 }
 
 /// The time with its date.
@@ -141,7 +155,7 @@ pub(crate) fn notes<const N: usize>(notes: [Option<SharedString>; N], style: &St
     div().flex().flex_col().items_center().children(notes)
 }
 
-fn prompt(lock: &Lock, style: &Style, caps: bool) -> impl IntoElement + use<> {
+fn prompt(lock: &Lock, style: &Style) -> impl IntoElement + use<> {
     let written = lock.secret.text();
     // Not the letters, and how many there are only as well as anybody can see that writes them.
     let shown = match lock.stage {
@@ -171,13 +185,14 @@ fn prompt(lock: &Lock, style: &Style, caps: bool) -> impl IntoElement + use<> {
                 .flex_col()
                 .items_center()
                 .children(reader(lock, style))
-                .child(notes([caps.then(|| words::CAPS_LOCK.into()), password], style)),
+                .child(notes([lock.caps.then(|| words::CAPS_LOCK.into()), password], style)),
         )
 }
 
 impl Render for Screen {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let style = Look::of(cx).overview.on(window);
+        self.share_caps(window, cx);
         let lock = self.lock.read(cx);
         let (above, below) = places(window.viewport_size().height, 0., &style);
         let at = |top| div().absolute().top(top).left_0().w_full().flex().justify_center();
@@ -188,7 +203,7 @@ impl Render for Screen {
         }
         let layout = style.text(div(), Type::Title).absolute().top(style.em(7.)).right(style.em(16.));
         let inside = if lock.prompt {
-            prompt(lock, &style, window.capslock().on).into_any_element()
+            prompt(lock, &style).into_any_element()
         } else if let Some(reader) = reader(lock, &style) {
             reader.into_any_element()
         } else {

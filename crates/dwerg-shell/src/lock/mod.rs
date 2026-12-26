@@ -88,6 +88,8 @@ struct Lock {
     screens: HashMap<DisplayId, AnyWindowHandle>,
     /// Whether the prompt is there and not only the time.
     prompt: bool,
+    /// Caps Lock is on. Only the window that has the keyboard hears of it, and every display says it.
+    caps: bool,
     /// What PAM asks for.
     question: SharedString,
     secret: Secret,
@@ -141,6 +143,7 @@ pub fn start(settings: &Settings, cx: &mut App) {
         layout: cx.keyboard_layout().name().to_owned().into(),
         screens: HashMap::new(),
         prompt: false,
+        caps: false,
         question: words::PASSWORD.into(),
         secret: Secret::default(),
         sent: 0,
