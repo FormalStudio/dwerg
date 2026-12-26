@@ -6,6 +6,7 @@
 
 mod app;
 mod icon;
+mod rest;
 mod shell;
 mod source;
 
@@ -22,6 +23,7 @@ pub(crate) struct Drags {
     /// What is in a hand, or on its way out of it.
     held: Option<Drag>,
     given: Vec<app::Given>,
+    rests: rest::Rests,
 }
 
 /// Whose it is.
@@ -133,7 +135,10 @@ impl State {
     pub(crate) fn look_below_drag(&mut self) {
         match self.drag.held.as_ref().filter(|drag| drag.is_held()) {
             Some(Drag { party: Party::Shell(_), .. }) => self.look_below_thing(),
-            Some(Drag { party: Party::App(_), .. }) => self.look_below_parcel(),
+            Some(Drag { party: Party::App(_), .. }) => {
+                self.look_for_rest();
+                self.look_below_parcel();
+            }
             None => {}
         }
     }

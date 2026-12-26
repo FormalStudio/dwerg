@@ -80,6 +80,7 @@ fn groups(page: Page) -> Vec<Together> {
             ("Gestures", &["gestures."]),
             ("Mouse", &["mouse."]),
             ("Pointing Stick", &["pointing-stick."]),
+            ("Drag and Drop", &["drag.spring-delay"]),
             ("Single Devices", &["input.device"]),
         ],
         Page::Keyboard => {

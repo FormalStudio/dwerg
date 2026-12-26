@@ -45,7 +45,7 @@ pub(super) struct Parcel {
     source: Arc<Dragged>,
     pub icon: Option<Icon>,
     /// The surface that it began in, and the point that was pressed, in it when that is known and on the desktop.
-    origin: WlSurface,
+    pub origin: WlSurface,
     inside: Option<Point>,
     pressed: Point,
     over: Option<Target>,
@@ -150,8 +150,7 @@ impl State {
         let Some((holder, pressed, at)) = self.holder_of(serial, &origin).filter(|_| !self.drags()) else {
             return source.cancel();
         };
-        // What is dragged out of a window that lies behind another can go to that one.
-        self.forget_press();
+        self.press_drags();
         let inside = self.surface_corner(&origin).map(|corner| Point::new(pressed.x - corner.x, pressed.y - corner.y));
         let parcel = Parcel {
             source: Arc::new(Dragged::new(source)),
@@ -331,6 +330,7 @@ impl State {
 
     /// The one that began it is gone, and nobody can give it any more.
     fn parcel_dissolves(&mut self) {
+        self.rest_ends();
         self.leave_target();
         let now = self.now();
         let Some(drag) = &mut self.drag.held else { return };
@@ -379,6 +379,8 @@ impl State {
             let timer = self.after(TAKES, move |state| state.look_for_taker(&of));
             self.drag.given.push(Given { source, offer, window, timer });
         }
+        self.rest_ends();
+        self.use_target(&surface);
         let (now, still) = (self.now(), self.settings.motion.reduced);
         let Some(drag) = &mut self.drag.held else { return true };
         let holder = drag.holder;
@@ -390,6 +392,7 @@ impl State {
 
     /// It is not given to anybody.
     pub(super) fn take_parcel_back(&mut self) {
+        self.rest_ends();
         self.leave_target();
         let Some(holder) = self.drag.held.as_ref().map(|drag| drag.holder) else { return };
         if let Some(parcel) = self.parcel() {
@@ -406,6 +409,7 @@ impl State {
     }
 
     pub(super) fn parcel_ends(&mut self, parcel: Parcel) {
+        self.rest_ends();
         if let Some(timer) = parcel.thinks {
             self.cancel(timer);
         }

@@ -314,6 +314,18 @@ table! {
         },
     }
 
+    /// What a hand does that rests with something in it.
+    pub struct Drag {
+        /// How long until a folder, an icon, a preview or a workspace opens.
+        pub spring_delay: Either<Never, u32> = Either::That(500) => Pointing / Shown: "Open Folders While Dragging" {
+            range: Some((300., 1000.)), unit: "ms", words: "spring loaded rest hover delay drop workspace overview",
+        },
+        /// How long until a window that is covered comes to the front.
+        pub raise_delay: Either<Never, u32> = Either::That(500) => Pointing / Advanced: "Raise Windows While Dragging" {
+            range: Some((300., 1000.)), unit: "ms", words: "rest hover delay drop front covered",
+        },
+    }
+
     /// Who may do what others may not.
     pub struct Privacy {
         /// Programs that may record the screen, type and read the clipboard, by the full path of their file.
@@ -359,6 +371,12 @@ choices! {
         /// They are only in the list.
         List = "list": "Only in the List",
         /// They are nowhere.
+        Off = "off": "Off",
+    }
+
+    /// No time at which something happens.
+    pub enum Never {
+        /// It does not.
         Off = "off": "Off",
     }
 
