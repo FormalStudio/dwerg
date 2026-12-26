@@ -1,13 +1,11 @@
 //! The layouts of the keyboard: which there are, which one is in use, and that of each window.
 
 use dwerg_protocol::server::dwerg_desktop_v1::DwergDesktopV1;
-use dwerg_settings::keys::{KeyboardLayout, KeyboardOption};
+use dwerg_settings::keys::{KeyboardLayout, KeyboardOption, SystemKeyboard};
 use smithay::input::keyboard::{KeyboardHandle, Layout, ModifiersState, XkbConfig, xkb};
 
 use crate::State;
 
-/// Where `localectl` writes the layout of the whole system.
-const SYSTEM: &str = "/etc/X11/xorg.conf.d/00-keyboard.conf";
 /// The bar has room for so many letters.
 const SHORT: usize = 3;
 
@@ -21,27 +19,8 @@ pub(super) struct Names {
 
 impl Names {
     fn of_system() -> Self {
-        std::fs::read_to_string(SYSTEM).map(|file| Self::read(&file)).unwrap_or_default()
-    }
-
-    /// Of the system's file for X11, `Option "XkbLayout" "es,us"`.
-    fn read(file: &str) -> Self {
-        let (mut layouts, mut variants, mut options) = ("", "", None);
-        // Nothing that XKB is asked for can have a zero in it.
-        for line in file.lines().filter(|line| !line.contains('\0')) {
-            let mut words = line.split('"');
-            let is_option = words.next().is_some_and(|word| word.trim() == "Option");
-            let (Some(key), Some(value), true) = (words.next(), words.nth(1), is_option) else { continue };
-            match key {
-                "XkbLayout" => layouts = value,
-                "XkbVariant" => variants = value,
-                "XkbOptions" => options = Some(value.to_owned()),
-                _ => {}
-            }
-        }
-        let layouts = layouts.split(',').filter(|_| !layouts.is_empty()).map(ToString::to_string);
-        let variants = variants.split(',').map(ToString::to_string).chain(std::iter::repeat(String::new()));
-        Self { layouts: layouts.zip(variants).collect(), options }
+        let SystemKeyboard { layouts, options } = SystemKeyboard::of_this();
+        Self { layouts, options }
     }
 
     /// The layouts and the variants, each a list with commas.
@@ -219,21 +198,5 @@ impl State {
         let layout = self.desktop.layout();
         self.input.of_windows.retain(|window, _| layout.window(*window).is_some());
         self.set_layout(self.input.of_windows.get(&window).copied().unwrap_or(0));
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn the_layout_of_the_system_is_read_from_its_file() {
-        let file = "# Written by systemd-localed(8)\nSection \"InputClass\"\n        Identifier \"system-keyboard\"\n\
-                    \x20       Option \"XkbLayout\" \"es,us\"\n        Option \"XkbVariant\" \",intl\"\n\
-                    #       Option \"XkbLayout\" \"de\"\n        Option \"XkbOptions\" \"caps:escape\"\nEndSection\n";
-        let names = Names::read(file);
-        assert_eq!(names.lists(), ("es,us".into(), ",intl".into()));
-        assert_eq!(names.options.as_deref(), Some("caps:escape"));
-        assert_eq!(Names::read("nothing \"of\" \"that\""), Names::default());
     }
 }

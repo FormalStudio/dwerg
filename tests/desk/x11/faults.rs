@@ -22,12 +22,12 @@ use crate::windows::{BLUE, GREEN, RED, app, ms, window_at};
 const YELLOW: u32 = 0xffe5_a50a;
 
 /// The process of Xwayland.
-fn xwayland(desk: &Desk) -> Option<u32> {
+pub(super) fn xwayland(desk: &Desk) -> Option<u32> {
     let is_it = |pid: &u32| std::fs::read_to_string(format!("/proc/{pid}/comm")).is_ok_and(|name| name == "Xwayland\n");
     probe::children(desk.pid()).into_iter().find(is_it)
 }
 
-fn signal(process: u32, signal: Signal) {
+pub(super) fn signal(process: u32, signal: Signal) {
     kill_process(Pid::from_raw(process as i32).unwrap(), signal).unwrap();
 }
 

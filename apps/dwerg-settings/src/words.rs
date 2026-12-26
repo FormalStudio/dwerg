@@ -3,7 +3,7 @@
 use dwerg_settings::{Applies, Record, Waits};
 use toml::Value;
 
-use crate::Model;
+use crate::{Model, keyboard, windows};
 
 /// What a setting is called under a heading that says the rest of its label.
 pub fn short(record: &Record, model: &Model) -> &'static str {
@@ -56,7 +56,8 @@ pub fn under(record: &Record, trouble: Option<String>, model: &Model) -> Vec<Str
 /// Whether a page has it now. A search finds it always.
 pub fn is_shown(record: &Record, model: &Model) -> bool {
     match &*record.key {
-        "tiling.column-width" => model.now("tiling.layout").and_then(Value::as_str) == Some("scrolling"),
+        "tiling.column-width" => windows::has_columns(model),
+        "keyboard.layout-per-window" => keyboard::has_two(model),
         _ => true,
     }
 }

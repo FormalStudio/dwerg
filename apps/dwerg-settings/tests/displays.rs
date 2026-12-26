@@ -11,7 +11,7 @@ use std::{
 
 use async_channel::Receiver;
 use dwerg_settings::{Kind, Level, Monitor, Page, Place, Size, Trial, Turn, records};
-use dwerg_settings_app::{Asked, Mode, Model, News, Output, Showing, UseDisplayDefault, View};
+use dwerg_settings_app::{Asked, Mode, Model, News, Output, Showing, UseDefaultLayout, UseDisplayDefault, View};
 use nd::{
     components::{
         Alert, AlertResponse, ContextMenu, Menu, OpenDialog, SaveDialog,
@@ -353,4 +353,39 @@ fn the_only_display_has_nothing_to_arrange(cx: &mut TestApp) {
     for id in ["arrangement", "display-use", "display-primary", "display-position"] {
         assert!(app.node(id).is_none(), "there is {id}");
     }
+}
+
+#[nd::test]
+fn each_display_can_have_a_layout_of_its_own(cx: &mut TestApp) {
+    let mut app = Settings::open(cx, MINE, two(), LONG);
+    app.cx.set_global(Chrome(Rc::new(Yes)));
+    app.window.root().update(app.cx, |view, cx| view.open("windows", cx));
+    app.cx.run_until_idle();
+    assert_eq!(app.value("layout-of-1"), "Use Default Layout");
+    assert!(app.node("tiling.column-width").is_none());
+    app.choose("layout-of-0", 3);
+    app.wait_for("layout = \"scrolling\"");
+    assert!(app.file().starts_with(MINE), "{}", app.file());
+    assert!(app.node("tiling.column-width").is_some(), "there are columns on one of them");
+    assert!(app.node("layout-of-0-origin").is_some() && app.node("layout-of-1-origin").is_none());
+    app.choose("layout-of-1", 2);
+    app.wait_for("layout = \"dwindle\"");
+    assert!(app.cx.dispatch_action(app.window.id(), &UseDefaultLayout(1)));
+    app.wait("the second one has none", |app| !app.file().contains("dwindle"));
+    app.press("reset");
+    app.wait("the first one has none either", |app| !app.file().contains("layout"));
+    assert!(app.file().contains("scale = 1.5 # large"), "that is of another page: {}", app.file());
+}
+
+#[nd::test]
+fn a_rule_names_a_display_by_what_it_is(cx: &mut TestApp) {
+    let mut app = Settings::open(cx, "", two(), LONG);
+    app.window.root().update(app.cx, |view, cx| view.open("windows.rule", cx));
+    app.cx.run_until_idle();
+    app.press("add-rule");
+    let node = app.node("rule-app").unwrap();
+    app.cx.emit(node.id, TextChanged { text: "foot".into() });
+    app.choose("windows.rule.output", 2);
+    app.press("keep-rule");
+    app.wait_for("output = \"Dell Two\"");
 }

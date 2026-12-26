@@ -611,8 +611,8 @@ impl State {
         let before = self.scene.node(node).map(|node| node.rect.at_rest());
         let moved = before.is_some_and(|before| (before.x, before.y) != (rect.at_rest().x, rect.at_rest().y));
         let changed = before != Some(rect.at_rest());
-        let at_notch = |part: &parts::Part| matches!(part.attach, Attach::NotchLeft | Attach::NotchRight);
-        let cut = moved && !s.pieces.is_empty() && s.parts.iter().any(at_notch);
+        let stays = |part: &parts::Part| matches!(part.attach, Attach::NotchLeft | Attach::NotchRight | Attach::Bar);
+        let cut = moved && !s.pieces.is_empty() && s.parts.iter().any(stays);
         // A result and the first frame of the cover must be in the same commit, in either direction.
         if let Some(backdrop) = s.backdrop {
             let now = self.moment();
@@ -641,7 +641,7 @@ impl State {
         if let Some(tree) = tree.and_then(|tree| self.scene.node_mut(tree)) {
             tree.rect = picture;
         }
-        // Those parts stay at the notch when their surface moves.
+        // Those parts do not move with their surface.
         if cut {
             self.lay_parts(i);
         }
@@ -1073,6 +1073,7 @@ impl State {
         if s.role != Role::Panel || s.object.client().is_some() {
             self.unmap(i);
         }
+        self.drop_signs(i);
         let s = self.shell.surfaces.remove(i);
         match s.node {
             Some(node) => {
