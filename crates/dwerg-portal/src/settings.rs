@@ -177,11 +177,12 @@ pub async fn serve() -> zbus::Result<()> {
     }
 
     crate::screenshot::clean_up();
-    let bus = connection::Builder::session()?.build().await?;
+    // A call that comes right behind the name is lost for ever unless something was served before the connection was there. The
+    // frontend makes one, and no app gets an answer from it for the 25 seconds that it waits.
+    let bus = connection::Builder::session()?.serve_at(PATH, Screenshot)?.build().await?;
     let gtk = GtkProxy::builder(&bus).cache_properties(CacheProperties::No).build().await?;
     let mut others = gtk.receive_setting_changed().await?;
     bus.object_server().at(PATH, Backend { now, gtk }).await?;
-    bus.object_server().at(PATH, Screenshot).await?;
     let casts = ScreenCast::default();
     bus.object_server().at(PATH, casts.clone()).await?;
     bus.executor().spawn(casts.follow_frontend(bus.clone()), "the frontend").detach();

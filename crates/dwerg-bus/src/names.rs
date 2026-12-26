@@ -40,7 +40,7 @@ const SUSPEND: u32 = 4;
 const IDLE: u32 = 8;
 
 const MANAGER: &str = "/org/gnome/SessionManager";
-const LOCK: &str = "/org/gnome/ScreenSaver";
+pub const LOCK: &str = "/org/gnome/ScreenSaver";
 const LOCK_NAME: &str = "org.gnome.ScreenSaver";
 
 struct Hold {
@@ -192,9 +192,9 @@ impl SessionManager {
 ///
 /// GNOME's own service for this name ends at once without GNOME's shell, often before it has the name. dbus-broker then waits
 /// for it as long as the bus is there, and so does whoever asks in the user's next session.
-struct Lock {
-    facts: Arc<Facts>,
-    teller: Teller,
+pub struct Lock {
+    pub facts: Arc<Facts>,
+    pub teller: Teller,
 }
 
 impl Lock {
@@ -258,7 +258,7 @@ async fn is_ours_to_take(names: &DBusProxy<'_>) -> zbus::Result<bool> {
     })
 }
 
-/// Answers to the names until the bus ends, or without an error until the compositor has gone.
+/// Answers to the names, on a bus that has the [`Lock`] already, until the bus ends, or without an error until the compositor has gone.
 pub async fn serve(
     bus: &Connection,
     changed: Async<OwnedFd>,
@@ -275,7 +275,6 @@ pub async fn serve(
     server.at("/org/freedesktop/ScreenSaver", ScreenSaver(list.clone())).await?;
     server.at("/ScreenSaver", ScreenSaver(list.clone())).await?;
     server.at(MANAGER, SessionManager(list.clone())).await?;
-    server.at(LOCK, Lock { facts: facts.clone(), teller: teller.clone() }).await?;
     let alone = RequestNameFlags::DoNotQueue;
     if is_ours_to_take(&names).await? {
         take(bus, LOCK_NAME, &[alone, RequestNameFlags::ReplaceExisting]).await?;

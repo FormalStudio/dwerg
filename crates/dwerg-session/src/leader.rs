@@ -11,7 +11,7 @@ use std::{
     time::Duration,
 };
 
-use zbus::{Connection, export::futures_core::Stream};
+use zbus::{Connection, connection::Builder, export::futures_core::Stream};
 
 use crate::{
     Failure, autostart,
@@ -62,7 +62,7 @@ pub fn lead() -> Result<(), Failure> {
 }
 
 async fn session(folder: &Path) -> Result<(), Failure> {
-    let bus = Connection::session().await?;
+    let bus = restore::connect(Builder::session()?).await?;
     let manager = ManagerProxy::new(&bus).await?;
     manager.subscribe().await?;
     let mut all = vec![ANY];
