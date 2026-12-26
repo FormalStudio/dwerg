@@ -1,6 +1,7 @@
 //! Which monitor it is, so that one that comes back is the same output to everything else.
 
 use dwerg_layout::OutputId;
+use dwerg_settings::Monitor;
 
 /// What a display says it is, and where it hangs.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -13,6 +14,12 @@ pub struct Identity {
     pub serial: String,
     /// The connector, `eDP-1`, with the way through a dock where there is one.
     pub connector: String,
+}
+
+impl From<Identity> for Monitor {
+    fn from(Identity { maker, model, serial, connector }: Identity) -> Self {
+        Self { make: maker, model, serial, connector }
+    }
 }
 
 impl Identity {

@@ -4,6 +4,7 @@ use std::{ffi::CStr, io};
 
 use dwerg_comp::output::Identity;
 use dwerg_render::Rect;
+use dwerg_settings::Display;
 use libdisplay_info::{cta::CTA, info::Info};
 use smithay::{
     backend::drm::DrmDeviceFd,
@@ -31,11 +32,17 @@ pub struct Monitor {
     pub builtin: bool,
     /// The modes to try, the best one first.
     pub modes: Vec<Mode>,
+    /// All that it says it has.
+    listed: Vec<Mode>,
+    /// The one that comes first whatever is said of it, for a test.
+    wish: Option<Wish>,
     /// The pipes it can have.
     pub crtcs: Vec<crtc::Handle>,
     /// What the kernel says of a camera in the panel, in the pixels of the whole panel.
     cutout: Option<Cutout>,
     pub hdr: Option<Hdr>,
+    /// Whether its rate can vary, if the driver says so.
+    pub can_vary: Option<bool>,
     /// Whether its link has failed since its mode was set, so that it has to be set again.
     pub link_failed: bool,
 }
@@ -85,6 +92,17 @@ impl Cutout {
 }
 
 impl Monitor {
+    /// Puts its modes in the order that the settings ask for.
+    pub fn order(&mut self, said: &Display) {
+        self.modes = in_order(&self.listed, self.wish, said);
+    }
+
+    /// All modes that it says it has, and the one that is tried first whatever is said, if it lists none like that.
+    pub fn listed(&self) -> Vec<Mode> {
+        let made = self.wish.and(self.modes.first()).filter(|first| !self.listed.contains(first));
+        self.listed.iter().chain(made).copied().collect()
+    }
+
     /// What of it cannot be seen in a mode, in device pixels.
     pub fn notch(&self, mode: &Mode) -> Option<Rect> {
         self.cutout.and_then(|cutout| cutout.within(mode.size()))
@@ -163,10 +181,13 @@ pub fn probe(card: &DrmDeviceFd, connector: connector::Handle, wish: impl Fn(&st
         identity,
         millimetres: millimetres(info.size().unwrap_or_default()),
         builtin: matches!(info.interface(), EmbeddedDisplayPort | LVDS | DSI),
-        modes: in_order(info.modes(), wish(&name)),
+        modes: in_order(info.modes(), wish(&name), &Display::default()),
+        listed: info.modes().to_vec(),
+        wish: wish(&name),
         crtcs,
         cutout: Cutout::read(card, &name),
         hdr: edid.as_ref().and_then(hdr),
+        can_vary: number("vrr_capable").map(|is| is == 1),
         name,
         link_failed: number("link-status") == Some(FAILED),
     }))
@@ -243,10 +264,12 @@ pub fn rate(mode: &Mode) -> u64 {
 }
 
 /// The size the monitor prefers at its highest rate comes first, then its lower rates, then smaller sizes: what is given
-/// up when the driver has not enough room for the best one.
-fn in_order(listed: &[Mode], wish: Option<Wish>) -> Vec<Mode> {
+/// up when the driver has not enough room for the best one. Before all of them comes the one that the settings ask for, if
+/// the monitor has it.
+fn in_order(listed: &[Mode], wish: Option<Wish>, said: &Display) -> Vec<Mode> {
     let unusual = ModeFlags::INTERLACE | ModeFlags::DBLSCAN;
-    let mut modes: Vec<_> = listed.iter().filter(|mode| !mode.flags().intersects(unusual)).copied().collect();
+    let usual: Vec<_> = listed.iter().filter(|mode| !mode.flags().intersects(unusual)).copied().collect();
+    let mut modes = usual.clone();
     let area = |mode: &Mode| u32::from(mode.size().0) * u32::from(mode.size().1);
     let preferred = modes.iter().find(|mode| mode.mode_type().contains(ModeTypeFlags::PREFERRED));
     let size = preferred.or_else(|| modes.iter().max_by_key(|mode| area(mode))).map(|mode| (mode.size(), area(mode)));
@@ -254,11 +277,29 @@ fn in_order(listed: &[Mode], wish: Option<Wish>) -> Vec<Mode> {
         modes.retain(|mode| mode.size() == size || area(mode) < most);
         modes.sort_by_key(|mode| (mode.size() != size, std::cmp::Reverse((area(mode), rate(mode)))));
     }
+    if let Some(first) = asked_for(&usual, modes.first(), said) {
+        modes.retain(|mode| *mode != first);
+        modes.insert(0, first);
+    }
     if let Some((width, height, hertz)) = wish {
         let near = |mode: &Mode| mode.size() == (width, height) && rate(mode).abs_diff(u64::from(hertz) * 1000) < 500;
         modes.insert(0, modes.iter().copied().find(near).unwrap_or_else(|| made(width, height, hertz)));
     }
     modes
+}
+
+/// The mode that the settings ask for: of the size they say, or else of the best one, the one at their rate, or else at the
+/// highest. None if they say nothing, or a size that is not there.
+fn asked_for(listed: &[Mode], best: Option<&Mode>, said: &Display) -> Option<Mode> {
+    if said.mode.is_none() && said.rate.is_none() {
+        return None;
+    }
+    let size = said.mode.map_or(best?.size(), |size| (size.width, size.height));
+    let of_size = || listed.iter().filter(|mode| mode.size() == size);
+    // Half a hertz tells 59.94 from 60, which are often both there, by the nearer one, and takes one for the other.
+    let off = |mode: &&Mode| said.rate.map_or(u64::MAX, |hertz| rate(mode).abs_diff((hertz * 1000.).round() as u64));
+    let at_rate = of_size().min_by_key(off).filter(|mode| off(mode) < 500);
+    at_rate.or_else(|| of_size().max_by_key(|mode| rate(mode))).copied()
 }
 
 /// A mode that no monitor lists, with the short blanks flat panels take.
@@ -297,15 +338,19 @@ impl Monitor {
             serial: serial.into(),
             connector: connector.into(),
         };
+        let modes: Vec<_> = (0..modes).map(|n| made(1920 - n * 100, 1080, 60)).collect();
         Self {
             name: connector.into(),
             identity,
             millimetres: (0, 0),
             builtin: false,
-            modes: (0..modes).map(|n| made(1920 - n * 100, 1080, 60)).collect(),
+            listed: modes.clone(),
+            modes,
+            wish: None,
             crtcs,
             cutout: None,
             hdr: None,
+            can_vary: None,
             link_failed: false,
         }
     }
@@ -313,6 +358,8 @@ impl Monitor {
 
 #[cfg(test)]
 mod tests {
+    use dwerg_settings::Size;
+
     use super::*;
 
     #[test]
@@ -360,7 +407,39 @@ mod tests {
             listed(2560, 1440, 144, false),
         ];
         let expected = [(2560, 1440, 144), (2560, 1440, 60), (1920, 1080, 120)];
-        assert_eq!(names(&in_order(&modes, None)), expected, "nothing larger than what it prefers");
+        assert_eq!(
+            names(&in_order(&modes, None, &Display::default())),
+            expected,
+            "nothing larger than what it prefers"
+        );
+    }
+
+    #[test]
+    fn what_the_settings_ask_for_comes_before_the_best_mode() {
+        let modes = [
+            listed(2560, 1440, 60, true),
+            listed(3840, 2160, 30, false),
+            listed(1920, 1080, 120, false),
+            listed(1920, 1080, 60, false),
+            listed(2560, 1440, 144, false),
+        ];
+        let best = [(2560, 1440, 144), (2560, 1440, 60), (1920, 1080, 120), (1920, 1080, 60)];
+        let size = |width, height| Some(Size { width, height });
+        for (mode, rate, first) in [
+            (size(1920, 1080), None, Some((1920, 1080, 120))),
+            (size(1920, 1080), Some(59.94), Some((1920, 1080, 60))),
+            (size(1920, 1080), Some(75.), Some((1920, 1080, 120))),
+            (None, Some(60.), Some((2560, 1440, 60))),
+            // It is larger than what the monitor prefers, and the user wants it.
+            (size(3840, 2160), None, Some((3840, 2160, 30))),
+            (size(800, 600), Some(60.), None),
+            (None, None, None),
+        ] {
+            let said = Display { mode, rate, ..Display::default() };
+            let all = names(&in_order(&modes, None, &said));
+            let then = best.into_iter().filter(|mode| Some(*mode) != first);
+            assert_eq!(all, first.into_iter().chain(then).collect::<Vec<_>>(), "{mode:?} at {rate:?}");
+        }
     }
 
     #[test]
@@ -374,7 +453,7 @@ mod tests {
 
     #[test]
     fn a_mode_nobody_lists_is_made() {
-        let modes = in_order(&[listed(1024, 768, 60, true)], Some((1920, 1080, 144)));
+        let modes = in_order(&[listed(1024, 768, 60, true)], Some((1920, 1080, 144)), &Display::default());
         assert_eq!(names(&modes), [(1920, 1080, 144), (1024, 768, 60)]);
         assert!(rate(&modes[0]).abs_diff(144_000) < 5, "{}", rate(&modes[0]));
     }

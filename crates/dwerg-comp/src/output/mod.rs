@@ -3,6 +3,9 @@
 mod coming;
 mod held;
 mod identity;
+mod mirror;
+mod place;
+mod tried;
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -10,6 +13,7 @@ use std::{
 };
 
 use dwerg_layout::{Command, Insets, Output as LayoutOutput, OutputId, Rect};
+use dwerg_settings::Display;
 use smithay::reexports::wayland_server::DisplayHandle;
 use smithay::{
     output::{Mode, Output, PhysicalProperties, Scale, Subpixel},
@@ -18,9 +22,18 @@ use smithay::{
     wayland::output::{OutputHandler, OutputManagerState},
 };
 
-pub use self::identity::{Identity, recognise};
-use self::{coming::Coming, held::Held};
-use crate::{State, access::Kind, backend::OutputInfo, protocols::Of, state::ClientState};
+use self::{coming::Coming, held::Held, mirror::Mirror, tried::Trial};
+pub use self::{
+    identity::{Identity, recognise},
+    tried::{NotTried, Shown},
+};
+use crate::{
+    State,
+    access::Kind,
+    backend::{Offer, OutputInfo},
+    protocols::Of,
+    state::ClientState,
+};
 
 /// Who keeps windows away from an output's edges. Each knows its own part only, and [`State::reserve`] adds them up.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -109,6 +122,21 @@ pub struct Outputs {
     /// some toolkits cannot do without any.
     last: Option<(Output, Globals)>,
     held: Held,
+    /// The displays that show what this output does.
+    mirrors: BTreeMap<OutputId, Mirror>,
+    mirrored: Option<OutputId>,
+    /// What was tried and is in force. It counts before what the settings say of the same display.
+    tried: Vec<Display>,
+    trial: Option<Trial>,
+    /// What was tried of displays, and after it what the settings say.
+    records: Vec<Display>,
+    /// Which of the records each display has.
+    said: BTreeMap<OutputId, usize>,
+    /// What became of the sets that a test has tried.
+    #[cfg(feature = "test-control")]
+    pub(crate) decided: Vec<Result<(), NotTried>>,
+    /// What the monitors offered when that was looked at last.
+    offers: Vec<(Offer, Option<Shown>)>,
     /// Those that no app has heard of yet.
     fresh: BTreeSet<OutputId>,
     /// The screens are to be off.
@@ -122,6 +150,15 @@ impl Outputs {
             entries: BTreeMap::new(),
             last: None,
             held: Held::default(),
+            mirrors: BTreeMap::new(),
+            mirrored: None,
+            tried: Vec::new(),
+            trial: None,
+            records: Vec::new(),
+            said: BTreeMap::new(),
+            #[cfg(feature = "test-control")]
+            decided: Vec::new(),
+            offers: Vec::new(),
             fresh: BTreeSet::new(),
             dark: false,
             _manager: OutputManagerState::new_with_xdg_output::<State>(display),
@@ -142,10 +179,10 @@ impl Outputs {
         self.fresh.clear();
     }
 
-    /// All that show something.
+    /// All that show something, the mirrors among them.
     pub(crate) fn lit(&self) -> Vec<OutputId> {
         let lit = self.entries.iter().filter(|(id, entry)| entry.coming.is_none() || self.held.holds(**id));
-        lit.map(|(id, _)| *id).collect()
+        lit.map(|(id, _)| *id).chain(self.lit_mirrors()).collect()
     }
 
     /// The same with those that are on their way.
@@ -160,7 +197,7 @@ impl Outputs {
 
     /// Whether a display that no lid covers is on its way.
     pub(crate) fn a_monitor_comes(&self) -> bool {
-        self.entries.values().any(|entry| entry.coming.is_some() && !entry.info.builtin)
+        self.a_mirror_comes() || self.entries.values().any(|entry| entry.coming.is_some() && !entry.info.builtin)
     }
 
     /// Whether an output is on its way and not in the layout.
@@ -178,9 +215,9 @@ impl Outputs {
         self.entries.get(&id).and_then(|entry| entry.coming.as_ref()).is_some_and(|coming| coming.told)
     }
 
-    /// What the backend said of an output.
+    /// What the backend said of an output, or of a mirror.
     pub fn info(&self, id: OutputId) -> Option<&OutputInfo> {
-        self.entries.get(&id).map(|entry| &entry.info)
+        self.entries.get(&id).map(|entry| &entry.info).or_else(|| self.mirror(id))
     }
 
     /// Where it is on the desktop.
@@ -231,6 +268,9 @@ impl State {
         self.note_lost(&all);
         self.settle_outputs(all);
         self.wait_for_lost();
+        if self.is_put_out() {
+            self.give_up_lost();
+        }
     }
 
     /// Gives the layout and the clients these outputs and the held ones, and takes all others away but those on their way.
@@ -239,13 +279,15 @@ impl State {
         let held =
             self.outputs.entries.values().map(|entry| &entry.info).filter(|info| self.outputs.held.holds(info.id));
         let held: Vec<_> = held.cloned().collect();
+        // Before they are there, so that no window gets a size of another scale or layout first.
+        self.say_of(&mut all);
+        let mirrors = self.take_mirrors(&mut all, !held.is_empty());
         self.set_apart(&mut all);
         all.extend(held);
         self.outputs.held.sort(&mut all);
         let stays = |id: OutputId| all.iter().any(|info| info.id == id);
         let goes: Vec<_> = self.outputs.ids().into_iter().filter(|id| !stays(*id)).collect();
         self.end_strokes(&goes);
-        self.displays_come(&all);
         // A preview in the hand stays there for as long as only a wait begins or ends.
         let is_same = |info: &OutputInfo| self.outputs.info(info.id).is_some_and(|before| before.is_like(info));
         if !goes.is_empty() || !all.iter().all(is_same) {
@@ -264,7 +306,7 @@ impl State {
         }
         left.extend(gone.into_iter().map(|(_, entry)| (entry.output, entry.globals)));
 
-        let order: Vec<_> = all.iter().map(|info| info.id).collect();
+        let mut order: Vec<_> = all.iter().map(|info| info.id).collect();
         let new: Vec<_> = order
             .iter()
             .copied()
@@ -292,6 +334,7 @@ impl State {
         }
         self.look_at_start();
         self.place_outputs(&order);
+        self.primary_first(&mut order);
         self.offer_buffers();
         let set = order.iter().filter_map(|id| Some(self.outputs.entries.get(id)?.as_laid_out()));
         self.apply(Command::SetOutputs(set.collect()));
@@ -309,7 +352,9 @@ impl State {
             self.retire_last();
         }
         new.into_iter().for_each(|id| self.redraw(id));
+        self.set_mirrors(mirrors);
         self.note_power();
+        self.look_at_offers();
         self.share_lid();
         self.look_at_idle();
     }
@@ -353,13 +398,17 @@ impl State {
         self.scene.remove_output(id);
         self.forget_left();
         self.end_captures(Of::Output(id));
+        self.forget_pictures(id);
+        self.drop_papers();
+    }
+
+    fn forget_pictures(&mut self, id: OutputId) {
         self.remove_frames(id);
         for device in self.backend.devices() {
             if let Some(renderer) = self.backend.renderer(device) {
                 renderer.forget_output(id);
             }
         }
-        self.drop_papers();
     }
 
     /// Makes what the shell and the scene know of a display, or brings it up to another mode.
@@ -409,20 +458,6 @@ impl State {
         self.outputs.entries.insert(id, entry);
         self.measure_renderers();
         self.offer_sync();
-    }
-
-    /// Puts these outputs beside each other in their order, and all others to the right of them.
-    fn place_outputs(&mut self, order: &[OutputId]) {
-        let others = self.outputs.with_coming().into_iter().filter(|id| !order.contains(id));
-        let mut x = 0.;
-        for id in order.iter().copied().chain(others.collect::<Vec<_>>()) {
-            let Some(entry) = self.outputs.entries.get_mut(&id) else { continue };
-            if entry.rect.x != x {
-                entry.rect.x = x;
-                entry.output.change_current_state(None, None, None, Some((x as i32, 0).into()));
-            }
-            x += entry.rect.width;
-        }
     }
 
     /// Keeps windows this far from the edges of an output, in place of what the same one asked for before.

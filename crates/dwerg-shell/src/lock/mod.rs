@@ -24,8 +24,11 @@ use dwerg_ui::gpui::{
 };
 
 pub use self::pam::{Proof, keep_private, serve};
-use self::{
+pub(crate) use self::{
+    pam::{own_id, set_private, user},
     secret::Secret,
+};
+use self::{
     talk::Talk,
     view::Screen,
     wire::{Order, Said},
@@ -87,6 +90,8 @@ struct Lock {
     /// What PAM asks for.
     question: SharedString,
     secret: Secret,
+    /// How long the answer is that PAM has.
+    sent: usize,
     stage: Stage,
     /// Enter was pressed before PAM had asked.
     entered: bool,
@@ -122,12 +127,13 @@ pub fn start(settings: &Settings, cx: &mut App) {
     let hours_24 = settings.clock.format.map_or(region.hours_24, |hours| hours == Hours::Day);
     let lock = cx.new(|cx| Lock {
         format: ClockFormat { hours_24, date: false, weekday: false, seconds: false, ..region },
-        user: pam::user().map_or_else(SharedString::default, |(_, shown)| shown.into()),
+        user: user(own_id()).map_or_else(SharedString::default, |(_, shown)| shown.into()),
         layout: cx.keyboard_layout().name().to_owned().into(),
         screens: HashMap::new(),
         prompt: false,
         question: words::PASSWORD.into(),
         secret: Secret::default(),
+        sent: 0,
         stage: Stage::Rest,
         entered: false,
         warned: false,
@@ -495,6 +501,7 @@ impl Lock {
             Stage::Asks { .. } if self.waits.is_none() => {
                 self.stage = Stage::Looks;
                 self.looks_for(HANGS, false, cx);
+                self.sent = self.secret.text().chars().count();
                 let answer = Order::Answer(self.secret.take());
                 self.send(&answer, cx);
             }

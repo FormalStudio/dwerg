@@ -485,6 +485,63 @@ def what_cannot_be_read_keeps_nobody_in(m):
         m.user(f"systemctl --user unset-environment {' '.join(left)}; systemctl --user set-environment {' '.join(map(shlex.quote, m.before))}")
 
 
+def x11_apps_have_a_display(m):
+    """Those that the session starts, those that the bus starts, and a window. GNOME has its own afterwards."""
+    write = "sh -c \"env >/tmp/x11-%s; exec sleep 1000\""
+    kinds = ["autostart", "bus"]
+    app = "systemd-run --user --quiet --collect --unit=x11-window -p UnsetEnvironment=WAYLAND_DISPLAY -E GDK_BACKEND=x11 gnome-calculator"
+    m.user("mkdir -p ~/.config/autostart ~/.local/share/dbus-1/services")
+    m.put(f"[Desktop Entry]\nType=Application\nName=X11\nExec={write % 'autostart'}\n", "/home/lab/.config/autostart/x11.desktop")
+    m.put(f"[D-BUS Service]\nName=org.example.X11\nExec=/usr/bin/{write % 'bus'}\n", "/home/lab/.local/share/dbus-1/services/org.example.X11.service")
+    m.user("busctl --user call org.freedesktop.DBus / org.freedesktop.DBus ReloadConfig")
+    try:
+        m.log_in("dwerg")
+        view = lab.Session(m.guest, {}, m.log)
+        display = dict(line.split("=", 1) for line in m.environment()).get("DISPLAY")
+        lab.say(f"the X11 display is {display}")
+        assert display, m.journal()
+        runs = "pgrep -u lab -x Xwayland"
+        assert not m.guest.root(f"{runs} || true"), "Xwayland runs before an X11 app does"
+        shell = m.guest.root("tr '\\0' '\\n' <\"/proc/$(pgrep -u lab -x dwerg-shell)/environ\"")
+        # Mesa would connect to one in DISPLAY as soon as the shell starts Vulkan.
+        assert f"DWERG_X11_DISPLAY={display}" in shell.splitlines() and f"DISPLAY={display}" not in shell.splitlines(), shell
+        # It never takes its name, so nobody waits for the answer.
+        m.user("busctl --user --expect-reply=no call org.example.X11 / org.example.X11 Start & sleep 1")
+        for kind in kinds:
+            m.until(f"the {kind} program has started", f"grep -q ^WAYLAND_DISPLAY= /tmp/x11-{kind}")
+            assert m.user(f"grep ^DISPLAY= /tmp/x11-{kind}") == f"DISPLAY={display}", m.user(f"cat /tmp/x11-{kind}")
+        before = m.middle()
+        m.user(app)
+        m.until("Xwayland runs", runs)
+        begin = time.time()
+        while m.middle() == before:
+            assert time.time() - begin < 30, f"no window of an X11 app\n{m.journal()}"
+            time.sleep(.5)
+        view.settle(m.guest("clock")["t"], STILL | {"expect": False})
+        view.shot("x11")
+        m.user("systemctl --user stop x11-window.service")
+        m.until("Xwayland has ended, ten seconds after its last app", f"! {runs}")
+        m.user(app)
+        m.until("Xwayland runs again", runs)
+        a_logout(m)
+        m.wait_for_login_screen()
+        m.until("its units are gone", "! systemctl --user is-active -q dwerg-leader.service graphical-session.target")
+        m.user("systemctl --user stop x11-window.service 'dbus-*org.example.X11*'")
+        m.check_nothing_is_left(m.before)
+        assert not m.guest.root(f"{runs} || true"), "Xwayland is left"
+        assert m.user("ls /run/user/1000/dwerg/x11-display 2>&1 | grep -c 'No such'") == "1", "the file with the display is left"
+        m.log_in("gnome")
+        display = dict(line.split("=", 1) for line in m.environment())["DISPLAY"]
+        owner = m.guest.root(f"ss -xlp | grep '/tmp/.X11-unix/X{display.removeprefix(':')} '")
+        assert "gnome-shell" in owner, f"{display}: {owner}"
+        assert not m.ours(), m.ours()
+        m.user("gnome-session-quit --logout --no-prompt")
+        m.wait_for_login_screen()
+    finally:
+        m.user("systemctl --user stop x11-window.service 'dbus-*org.example.X11*'; "
+               "rm -f ~/.config/autostart/x11.desktop ~/.local/share/dbus-1/services/org.example.X11.service /tmp/x11-*")
+
+
 def what_the_user_started_stays(m):
     """A service from before the login that was started again in it, and those that the user began in it."""
     m.user("mkdir -p ~/.config/systemd/user; printf '[Service]\nExecStart=sleep infinity\n' >~/.config/systemd/user/mine.service; "
@@ -823,10 +880,63 @@ def the_lock_asks_the_pam_of_the_system(m):
     m.wait_for_login_screen()
 
 
+def polkit_asks_who_the_user_is(m):
+    """The real pkexec: with the password, with a wrong one before it, and with none."""
+    m.log_in("dwerg")
+    view = lab.Session(m.guest, {}, m.log)
+    # Nobody has this one in a file for another reason.
+    wrong = "wr0ngpassw0rd"
+
+    def ask():
+        m.user("rm -f /tmp/said; systemd-run --user --quiet --collect sh -c '(pkexec id -u; echo ended $?) >/tmp/said 2>&1'")
+        m.until("polkit waits for the user", "pgrep -x pkexec")
+        view.settle(m.guest("clock")["t"], STILL | {"expect": False})
+        # So long the dialog takes no Enter.
+        time.sleep(1)
+
+    def answer(text):
+        m.guest("type", text=text, gap=30)
+        m.guest("key", keys="Return")
+
+    def ends(with_what):
+        m.until("pkexec has ended", "grep -q ended /tmp/said")
+        said = m.user("cat /tmp/said")
+        assert said.endswith(with_what), said
+
+    ask()
+    view.shot("polkit")
+    answer(lab.PASSWORD)
+    ends("0\nended 0")
+
+    ask()
+    answer(wrong)
+    time.sleep(4)
+    view.shot("polkit-wrong")
+    assert not m.user("grep ended /tmp/said"), "a wrong password was the end of it"
+    answer(lab.PASSWORD)
+    ends("0\nended 0")
+
+    # The shell is the first that wants polkit, so its registration is what starts it.
+    m.guest.root("systemctl stop polkit.service")
+    m.guest.root("pkill -KILL -u lab -x dwerg-shell")
+    m.until("the shell has registered", "systemctl is-active -q polkit.service", 60)
+    ask()
+    answer(lab.PASSWORD)
+    ends("0\nended 0")
+
+    ask()
+    m.guest("key", keys="Escape")
+    ends("ended 126")
+    assert not m.guest.root(f"journalctl -b --no-pager | grep {wrong} || true"), "the journal has what was written"
+    m.guest.root("faillock --user lab --reset")
+    a_logout(m)
+
+
 TESTS = [dwerg_starts, without_a_display_it_waits, it_goes_before_other_programs, programs_start_with_it, a_report_says_nothing_of_the_user,
          a_report_ends_no_session_that_starts, every_end_leaves_nothing, a_state_folder_of_the_users_own,
          gnome_gets_its_settings_back_after_a_power_cut, gnome_starts_afterwards, gnome_has_its_settings_back, what_the_user_started_stays,
-         what_cannot_be_read_keeps_nobody_in, the_lock_asks_the_pam_of_the_system]
+         x11_apps_have_a_display, what_cannot_be_read_keeps_nobody_in, the_lock_asks_the_pam_of_the_system,
+         polkit_asks_who_the_user_is]
 # After these there is none.
 OF_THE_PACKAGE = [removing_the_package_gives_gnome_its_settings_back]
 WITH_TWO_GPUS = [the_second_gpu_stays_closed]

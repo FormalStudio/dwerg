@@ -9,6 +9,7 @@ publish.workspace = true
 [dependencies]
 async-io.workspace = true
 chrono.workspace = true
+fs-audio.workspace = true
 fs-kopuz.workspace = true
 futures-lite.workspace = true
 image.workspace = true

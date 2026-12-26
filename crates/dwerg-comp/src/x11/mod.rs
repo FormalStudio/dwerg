@@ -54,7 +54,9 @@ use screen::Outputs;
 use watch::Watch;
 
 /// How long Xwayland stays after its last client, in seconds. Many a script starts one small program after the other.
-const LINGERS: &str = "10";
+const LINGERS: &str = if cfg!(feature = "test-control") { "2" } else { "10" };
+/// Where the shell finds the display for the apps that it starts, which `apps/launch.rs` in `dwerg-services` reads.
+const FOR_APPS: &str = "DWERG_X11_DISPLAY";
 /// How long it has to start.
 const STARTS: Duration = Duration::from_secs(10);
 /// A client that connects is taken at once. After this many looks, this far apart, at one that is not, Xwayland hangs.
@@ -115,6 +117,15 @@ impl X11 {
     /// What belongs into `DISPLAY`.
     pub(crate) fn name(&self) -> Option<String> {
         self.display.as_ref().map(|display| format!(":{}", display.number()))
+    }
+
+    /// Tells the shell which display its apps get. It has none itself: Mesa connects to `DISPLAY` when Vulkan starts, and
+    /// Xwayland would run from the login on.
+    pub(crate) fn name_display(&self, command: &mut Command) {
+        match self.name() {
+            Some(name) => command.env(FOR_APPS, name),
+            None => command.env_remove(FOR_APPS),
+        };
     }
 
     /// Has a program that is started find this display, and never the one of a session around this one.

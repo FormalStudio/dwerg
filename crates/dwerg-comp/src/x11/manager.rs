@@ -286,6 +286,20 @@ impl State {
         self.outputs.ids().into_iter().filter_map(|id| layout.work_area(id)).collect()
     }
 
+    /// Where a window goes that wants to be here. The top of one in the list stays in reach, unless it covers a display.
+    pub(crate) fn place_for_x11(&self, own: Rect, listed: bool) -> Rect {
+        let covers = |rect: Rect| {
+            own.x <= rect.x
+                && own.y <= rect.y
+                && own.x + own.width >= rect.x + rect.width
+                && own.y + own.height >= rect.y + rect.height
+        };
+        if !listed || self.outputs.ids().into_iter().filter_map(|id| self.outputs.rect(id)).any(covers) {
+            return own;
+        }
+        reachable(own, &self.free_areas())
+    }
+
     fn unmap_x11_window(&mut self, window: &X11Surface) {
         // The X server takes the keyboard from it, and it can come back under the same number.
         if let Some(manager) = self.x11.manager() {
@@ -409,7 +423,8 @@ impl XwmHandler for State {
         let rect = Rectangle::new(to.into(), (side(w, size.w), side(h, size.h)).into());
         let Some(id) = self.laid_x11_window(&window) else {
             if let Some(known) = self.x11_window(&window) {
-                known.asked |= x.is_some() || y.is_some();
+                // GTK 4 names the place it has with every size, which is a wish for none.
+                known.asked |= to != (loc.x, loc.y);
             }
             return note(Some(window.configure(rect)));
         };
@@ -439,7 +454,7 @@ impl XwmHandler for State {
             let listed = layout.window(id).is_some_and(|window| window.listed);
             let there = own;
             let (own, scale) = self.place_of_x11(&window, there, listed);
-            let rect = if listed { reachable(own, &self.free_areas()) } else { own };
+            let rect = self.place_for_x11(own, listed);
             if !listed {
                 self.x11_window_puts_itself(id, &window, (own, there), scale);
             }

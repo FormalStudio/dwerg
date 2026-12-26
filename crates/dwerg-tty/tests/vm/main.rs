@@ -12,6 +12,7 @@ mod hotplug;
 mod idle;
 mod lock;
 mod power;
+mod said;
 mod scanout;
 mod seat;
 mod session;
