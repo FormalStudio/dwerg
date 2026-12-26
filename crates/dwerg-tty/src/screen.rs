@@ -52,6 +52,8 @@ pub struct Flight {
     pub overlaid: bool,
     /// It was drawn for a lock that no frame was seen of.
     locks: bool,
+    /// It was planned as one that can be of a video.
+    plays: bool,
 }
 
 impl Flight {
@@ -100,6 +102,9 @@ const NEW: Duration = Duration::from_millis(500);
 /// How long after a frame the next one counts as the first after a rest, in refreshes.
 const REST: u32 = 4;
 
+/// How long after a frame the next one is still of the same video or motion, in refreshes. A film's are five apart at 120 Hz.
+const PLAYS: u32 = 6;
+
 /// A display with a mode.
 pub struct Screen {
     pub info: OutputInfo,
@@ -121,8 +126,9 @@ pub struct Screen {
     flipped_at: Time,
     /// When the picture was seen that its mode was set with.
     lit_at: Time,
-    /// What the next frame is, by the last plan.
+    /// What the next frame is, by the last plan, and whether it can be one of a video.
     kind: Kind,
+    plays: bool,
     /// The picture its mode was set with, until another one is seen.
     pub picture: Option<Picture>,
     /// What its mode is to be set with, if it comes.
@@ -220,6 +226,7 @@ impl Screen {
             flipped_at: Time::ZERO,
             lit_at: Time::ZERO,
             kind: Kind::Follows,
+            plays: false,
             picture: None,
             first: None,
             number: 0,
@@ -257,14 +264,16 @@ impl Screen {
         let rested = now > self.flipped_at + self.clock.period() * REST;
         self.kind = if wanted.kind == Kind::Follows && rested { Kind::Rested } else { wanted.kind };
         let pending = self.flight.as_ref().map(|last| if last.drawing { Pending::Drawing } else { Pending::Drawn });
+        let period = self.clock.period();
+        self.plays = wanted.video && now <= self.flipped_at + period * PLAYS;
+        let (steps, ahead) = self.steps.next(period, self.plays);
         let pace = |free: Time| {
-            let period = self.clock.period();
             if self.tore {
                 return Some(Pace::Variable { from: free, steps: None });
             }
             if self.varies() {
                 let last = if pending.is_some() { free } else { self.flipped_at };
-                return Some(Pace::Variable { from: last + period, steps: self.steps.steps(period) });
+                return Some(Pace::Variable { from: last + period, steps });
             }
             Some(Pace::Fixed { next: self.clock.next(now.max(free))?, period })
         };
@@ -276,8 +285,8 @@ impl Screen {
         };
         let latch::Cost { thread, gpu, usual } = self.costs.expected(self.kind);
         let pace = pace(free)?;
-        let needs = self.steps.needs(self.clock.period());
-        let ahead = (wanted.begins == Begins::Ahead && self.varies()).then(|| latch::ahead(self.clock.period()));
+        let needs = self.steps.needs(period);
+        let ahead = (wanted.begins == Begins::Ahead && self.varies()).then_some(ahead);
         Some(Job {
             output: self.info.id,
             device: self.info.device,
@@ -480,6 +489,7 @@ impl Screen {
             asked_for: drew.is_some(),
             overlaid: false,
             locks: self.locks && drew.is_some(),
+            plays: self.plays,
         };
         if !drawing {
             self.costs.note(flight.kind, flight.thread, drew.filter(|drew| *drew).map(|_| Duration::ZERO));
@@ -518,7 +528,7 @@ impl Screen {
                     late = steps.length / 2;
                 }
                 let early = flight.done + self.steps.needs(period).max(period / 4) <= flight.shown_at;
-                refused = self.steps.seen(at, early.then_some(flight.shown_at), period);
+                refused = self.steps.seen(at, early.then_some(flight.shown_at), period, flight.plays);
             }
             self.clock.restarted(at);
             self.shown_at = at;
@@ -580,6 +590,7 @@ mod tests {
             asked_for: true,
             overlaid: false,
             locks: false,
+            plays: false,
         };
         let made = |fence| {
             let mut flight = Flight { ..flight };
