@@ -61,6 +61,7 @@ fn the_overview_turns_round_a_switch_follows_and_the_shell_comes_back() {
     .open();
     let desk = &stage.desk;
     desk.until("the shell is there", drawn);
+    desk.control(&Command::Settings { toml: "bar.displays = \"all\"".into() });
     // Violet at the top and blue at the bottom.
     let sky = |_, y: u32| [140 - (y / 10) as u8, 80 + (y / 20) as u8, 160 + (y / 20) as u8, 255];
     wallpaper::hang(desk, "sky.png", (1280, 960), sky);

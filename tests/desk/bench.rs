@@ -64,6 +64,7 @@ fn a_finger_belongs_to_the_surface_it_was_put_on() {
     use wl_touch::Event;
 
     let desk = Desk::start(&["640x480", "640x480"]);
+    desk.control(&Command::Settings { toml: "bar.displays = \"all\"".into() });
     let mut shell = desk.connect_as(Client::Shell);
     let panel = shell.surface(Role::Panel, "", Some(1), (0, 32));
     shell.fill(&panel, BLUE);

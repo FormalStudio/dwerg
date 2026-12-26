@@ -433,6 +433,7 @@ fn a_press_on_the_bar_leaves_the_popup_to_the_shell() {
 fn the_shell_hears_when_a_lock_or_a_display_that_is_off_hides_a_surface() {
     let desk = Desk::start(&["640x480", "640x480"]);
     desk.control(&Command::LockProgram(vec!["true".into()]));
+    desk.control(&Command::Settings { toml: "bar.displays = \"all\"".into() });
     let mut shell = shell(&desk);
     let panels = [0, 1].map(|output| {
         let panel = shell.part(Role::Panel, "", Some(output), (0, 32));
