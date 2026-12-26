@@ -44,11 +44,19 @@ impl Words {
         Self { name: fold(name), other: fold(other) }
     }
 
+    pub fn exact(&self, query: &str) -> bool {
+        self.name == query
+    }
+
     pub fn score(&self, query: &str) -> Option<i32> {
+        self.score_with_help(query, "")
+    }
+
+    pub fn score_with_help(&self, query: &str, help: &str) -> Option<i32> {
         if query.is_empty() {
             return None;
         }
-        if query == self.name {
+        if self.exact(query) {
             return Some(100);
         }
         let mut rank = 80;
@@ -65,6 +73,11 @@ impl Words {
                 45
             } else if self.other.contains(term) {
                 34
+            } else if !help.is_empty()
+                && term.chars().nth(3).is_some()
+                && help.split_whitespace().any(|word| word.starts_with(term))
+            {
+                20
             } else {
                 return None;
             };

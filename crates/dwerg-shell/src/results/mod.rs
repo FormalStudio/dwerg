@@ -1,6 +1,8 @@
 //! Local results. The order and selection are ready before the next key, even if the shell has yet to draw.
 
+mod calc;
 mod index;
+mod more;
 
 use dwerg_services::apps::Start;
 use dwerg_ui::{
@@ -18,6 +20,7 @@ use crate::{
     apps::{Apps, Offer},
     icon::AppIcon,
     menu::{self, Place, Row},
+    model::Desktop,
     search::Search,
     words,
 };
@@ -28,6 +31,8 @@ use index::{History, catalog, fold, now};
 pub(crate) struct Results {
     apps: Entity<Apps>,
     history: History,
+    desktop: Entity<Desktop>,
+    more: Vec<more::Row>,
     items: Vec<Item>,
     found: Vec<usize>,
     selected: usize,
@@ -35,9 +40,18 @@ pub(crate) struct Results {
 }
 
 impl Results {
-    pub fn new(apps: Entity<Apps>, cx: &App) -> Self {
+    pub fn new(apps: Entity<Apps>, desktop: Entity<Desktop>, cx: &App) -> Self {
         let items = catalog(apps.read(cx).shown());
-        Self { apps, history: History::load(), items, found: Vec::new(), selected: 0, navigating: false }
+        Self {
+            apps,
+            desktop,
+            more: Vec::new(),
+            history: History::load(),
+            items,
+            found: Vec::new(),
+            selected: 0,
+            navigating: false,
+        }
     }
 
     pub fn refresh(&mut self, text: &str, cx: &App) {
@@ -54,7 +68,8 @@ impl Results {
         self.navigating = false;
         self.found.clear();
         let query = fold(text);
-        if query.is_empty() {
+        self.more = more::find(text, &query);
+        if query.is_empty() || self.more.first().is_some_and(more::Row::answer) {
             return;
         }
         let time = now();
@@ -68,11 +83,19 @@ impl Results {
             })
             .collect();
         matches.sort_unstable();
+        let exact_app = matches.first().is_some_and(|(_, i)| self.items[*i].words.exact(&query));
         self.found.extend(matches.into_iter().map(|(_, i)| i));
+        if !exact_app && self.more.first().is_some_and(|row| row.exact(&query)) {
+            self.selected = self.found.len();
+        }
     }
 
     fn at(&self, index: usize) -> Option<&Item> {
         self.items.get(*self.found.get(index)?)
+    }
+
+    pub fn has_both_sections(&self) -> bool {
+        !self.more.is_empty() && !self.found.is_empty()
     }
 
     pub fn items(&self) -> Vec<Item> {
@@ -93,13 +116,19 @@ impl Results {
     }
 
     pub fn key(&mut self, event: &KeyDownEvent, rtl: bool, cx: &mut Context<Search>) -> bool {
-        let Some(app) = self.at(self.selected) else { return false };
+        let total = self.found.len() + self.more.len();
+        if total == 0 {
+            return false;
+        }
         let key = &event.keystroke;
         let direction = if rtl { -1 } else { 1 };
         let by = match key.key.as_str() {
             "enter" => {
-                let id = app.id.clone();
-                self.start(&id, key.modifiers.control, cx);
+                if let Some(app) = self.at(self.selected) {
+                    self.start(&app.id.clone(), key.modifiers.control, cx);
+                } else {
+                    self.take(self.selected - self.found.len(), cx);
+                }
                 return true;
             }
             "tab" => {
@@ -116,7 +145,7 @@ impl Results {
             _ => return false,
         };
         self.navigating = true;
-        self.selected = (self.selected as isize + by).rem_euclid(self.found.len() as isize) as usize;
+        self.selected = (self.selected as isize + by).rem_euclid(total as isize) as usize;
         cx.notify();
         true
     }
@@ -131,84 +160,101 @@ impl Results {
             .h(window.viewport_size().height - top)
             .text_center()
             .text_color(style.shell.text);
+        let high = window.viewport_size().height - top;
+        if self.found.is_empty() && self.more.is_empty() {
+            return style.text(row.pt(style.em(40.)), Type::Heading).child(words::NO_RESULTS);
+        }
+        let apps_high = if self.has_both_sections() {
+            (style.em(310.) - top).min(high - style.em(52.) - px(36.)).max(px(0.))
+        } else {
+            high
+        };
+        if !self.more.is_empty() {
+            let below = if self.found.is_empty() { high } else { high - apps_high };
+            row = row.child(self.rows(wide, below, style, cx));
+        }
         if self.found.is_empty() {
-            return style.text(row.pt(style.em(40.)), Type::Heading).child(crate::words::NO_RESULTS);
+            return row;
         }
         let tile = style.em(145.).min(wide);
         let pitch = tile + px(30.);
         let columns = (((wide + px(6.)) / pitch).floor() as usize).max(1);
-        let start = self.selected / columns * columns;
+        let start = if self.selected < self.found.len() { self.selected / columns * columns } else { 0 };
         let count = columns.min(self.found.len() - start);
         let inset = (wide - pitch * count as f32 + px(30.)) / 2.;
-        // Reserve two lines even on a page of short names. The next arrow stays under the pointer.
+        let paging = self.found.len() > columns;
+        let space = if paging { apps_high - px(46.) } else { apps_high - px(12.) };
+        let height = tile.min(space).max(px(1.));
+        // Keep the arrows still across pages of one and two line names.
         let mut lines = style.em(38.);
+        if paging || self.has_both_sections() {
+            let width = (tile - px(16.)).max(px(1.));
+            for &i in &self.found[start..start + count] {
+                lines = lines.max(style.text_height(&self.items[i].name, Type::Body, width, window));
+            }
+        }
+        let icon = (space - lines - px(30.)).clamp(px(1.), px(96.));
         for pos in 0..count {
             let i = start + pos;
             let col = if style.is_rtl() { count - pos - 1 } else { pos };
             let left = (inset + pitch * col as f32).round();
             let origin = point(left, top);
-            let area = Bounds::new(origin, size(tile, tile));
+            let area = Bounds::new(origin, size(tile, height));
             let app = &self.items[self.found[i]];
-            if self.found.len() > columns {
-                let width = (tile - px(16.)).max(px(1.));
-                lines = lines.max(style.text_height(&app.name, Type::Body, width, window));
-            }
             row = row.child(
-                button(app, area, px(96.), i == self.selected, style, window, (cx.weak_entity(), cx))
+                button(app, area, icon, i == self.selected, style, window, (cx.weak_entity(), cx))
                     .absolute()
                     .left(left),
             );
         }
-        if self.found.len() > columns {
-            let ink = style.shell.text;
-            let label = words::range(start + 1, start + count, self.found.len());
-            let below = tile.max(px(126.) + lines) + px(12.);
-            let mut turns = style
-                .row()
-                .absolute()
-                .top(below.min(window.viewport_size().height - top - px(34.)))
-                .w_full()
-                .justify_center()
-                .gap(px(8.));
-            for next in [false, true] {
-                if next {
-                    turns =
-                        turns.child(style.text(div(), Type::Caption).text_color(ink.opacity(0.8)).child(label.clone()));
-                }
-                let destination = if next { start + count } else { start.saturating_sub(columns) };
-                let enabled = destination != start && destination < self.found.len();
-                let id = if next { words::NEXT_PAGE } else { words::PREVIOUS_PAGE };
-                let icon = if next != style.is_rtl() { Icon::ChevronRight } else { Icon::ChevronLeft };
-                let turn = div()
-                    .id(id)
-                    .role(Role::Button)
-                    .aria_label(id)
-                    .rounded_full()
-                    .size(px(34.))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .child(glyph(
-                        Glyph::of(icon),
-                        px(16.),
-                        ink.opacity(if enabled { 1. } else { 0.25 }),
-                        nd_adwaita::button::STROKE,
-                    ))
-                    .when(enabled, |d| {
-                        d.hover(|h| h.bg(ink.opacity(0.1))).on_click(cx.listener(move |view, _, _, cx| {
-                            if destination < view.results.found.len() {
-                                view.results.selected = destination;
-                                view.results.navigating = true;
-                                cx.notify();
-                            }
-                        }))
-                    });
-                turns = turns.child(turn);
-            }
-            row = row.child(turns);
+        if paging {
+            let turn = turns(0, start, columns, self.found.len(), style, cx);
+            let below = height.max(icon + px(30.) + lines) + px(12.);
+            row = row.child(turn.top(below.min(apps_high - px(34.))));
         }
         row
     }
+}
+
+fn turns(offset: usize, start: usize, count: usize, total: usize, style: &Style, cx: &Context<Search>) -> Div {
+    let ink = style.shell.text;
+    let label = words::range(start + 1, (start + count).min(total), total);
+    let mut turns = style.row().absolute().w_full().justify_center().gap(px(8.));
+    for next in [false, true] {
+        if next {
+            turns = turns.child(style.text(div(), Type::Caption).text_color(ink.opacity(0.8)).child(label.clone()));
+        }
+        let destination = if next { start + count } else { start.saturating_sub(count) };
+        let enabled = destination != start && destination < total;
+        let id = if next { words::NEXT_PAGE } else { words::PREVIOUS_PAGE };
+        let icon = if next != style.is_rtl() { Icon::ChevronRight } else { Icon::ChevronLeft };
+        let turn = div()
+            .id((id, offset))
+            .role(Role::Button)
+            .aria_label(id)
+            .rounded_full()
+            .size(px(34.))
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(glyph(
+                Glyph::of(icon),
+                px(16.),
+                ink.opacity(if enabled { 1. } else { 0.25 }),
+                nd_adwaita::button::STROKE,
+            ))
+            .when(enabled, |d| {
+                d.hover(|h| h.bg(ink.opacity(0.1))).on_click(cx.listener(move |view, _, _, cx| {
+                    if offset + destination < view.results.found.len() + view.results.more.len() {
+                        view.results.selected = offset + destination;
+                        view.results.navigating = true;
+                        cx.notify();
+                    }
+                }))
+            });
+        turns = turns.child(turn);
+    }
+    turns
 }
 
 pub(crate) fn button(

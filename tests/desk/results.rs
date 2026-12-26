@@ -1,5 +1,6 @@
 //! Starting an app from the overview.
 mod grid;
+mod settings;
 
 use std::{fs, time::Duration};
 
@@ -247,4 +248,34 @@ fn the_menu_opens_another_window_of_a_running_app() {
     stage.key(DOWN);
     stage.key(ENTER);
     stage.starts("Paint");
+}
+
+fn paste_answer(stage: &Stage, text: &str) {
+    stage.overview(1);
+    query(stage, text);
+    stage.key(ENTER);
+    stage.overview(1);
+    stage.desk.control(&Command::Key { code: 29, pressed: true });
+    stage.press(47); // V
+    stage.desk.control(&Command::Key { code: 29, pressed: false });
+    stage.rest(|_| true);
+}
+
+#[test]
+fn the_answer_is_on_the_clipboard() {
+    let stage = Scene { apps: &[("14", "x-office-document")], windows: &[], ..Scene::default() }.open();
+    paste_answer(&stage, "(5 + 2) × 2");
+    stage.key(ENTER);
+    stage.starts("14");
+}
+
+#[test]
+fn the_pasted_answer_has_the_regions_decimal_comma() {
+    let stage = Scene { environment: &["LC_ALL=", "LC_NUMERIC=es_ES.UTF-8"], windows: &[], ..Scene::default() }.open();
+    paste_answer(&stage, "1,5+0.25");
+    let entry = || crop(&stage.desk.capture(1), 44, 37);
+    let pasted = entry();
+    stage.key(ESCAPE);
+    query(&stage, "1,75");
+    assert!(pasted == entry());
 }
