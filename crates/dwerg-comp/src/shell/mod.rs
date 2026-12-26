@@ -314,16 +314,18 @@ impl State {
                 s.object.post_error(dwerg_surface_v1::Error::InvalidPart, "a part without a stop");
                 return true;
             }
-            if s.parts != parts {
-                (s.parts, s.laid) = (parts, None);
+            if s.parts != parts && !self.change_solids(i, &parts) {
+                self.shell.surfaces[i].laid = None;
             }
+            self.shell.surfaces[i].parts = parts;
         }
+        let s = &mut self.shell.surfaces[i];
         s.radius = pending.radius.or(s.radius);
         if let Some(targets) = pending.targets {
             s.targets = targets;
         }
         let answers = pending.ready.is_some() && pending.ready == s.update;
-        let is_panel = s.role == Role::Panel;
+        let is_bar = matches!(s.role, Role::Panel | Role::BarItem);
         if answers {
             s.update = None;
         }
@@ -344,8 +346,8 @@ impl State {
             self.set_open(i, true, Reason::Request);
         }
         self.open_if_ready(i);
-        if answers && is_panel {
-            self.follow_bars();
+        if answers && is_bar {
+            self.bar_answered(i);
         }
         if answers {
             self.click_was_heard(root);
@@ -486,7 +488,7 @@ impl State {
         let size = frame.as_ref().map_or(size, |frame| frame.first().size());
         let spot = match s.role {
             Role::BarItem => self.anchor(i).map(Spot::Under),
-            Role::Popup | Role::Switcher => s.spot.or_else(|| self.spot(i)),
+            Role::Popup | Role::Banner | Role::Switcher => s.spot.or_else(|| self.spot(i)),
             _ => None,
         };
         // Without a bar there can still be a notch.

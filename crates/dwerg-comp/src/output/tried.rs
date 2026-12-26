@@ -3,6 +3,7 @@
 
 use dwerg_layout::Rect;
 use dwerg_settings::{Display, Monitor, Use, of_monitors};
+use smithay::utils::Transform;
 
 use crate::{
     State,
@@ -30,6 +31,8 @@ pub struct Shown {
     pub scale: f64,
     /// Where it is on the desktop.
     pub rect: Rect,
+    /// How the display itself is turned.
+    pub transform: Transform,
 }
 
 /// Whether a mode is one that is asked for. Half a hertz tells the rates apart, as where one is chosen.
@@ -59,8 +62,9 @@ impl State {
     /// Each monitor that is connected, also one that is not used. How it is shown is there for one that is lit.
     pub fn offers(&self) -> Vec<(Offer, Option<Shown>)> {
         let shown = |id| {
+            let transform = self.outputs.info(id)?.transform;
             let id = self.outputs.shown_by(id);
-            Some(Shown { scale: self.outputs.info(id)?.scale, rect: self.outputs.rect(id)? })
+            Some(Shown { scale: self.outputs.info(id)?.scale, rect: self.outputs.rect(id)?, transform })
         };
         let with_shown = |offer: Offer| {
             let shown = offer.mode.and_then(|_| shown(offer.id));
@@ -136,8 +140,9 @@ impl State {
         let all = |said: &[Display]| -> Vec<_> {
             let of = of_monitors(said, &monitors).into_iter().map(|at| said.get(at?));
             of.map(|said| {
-                let Display { primary, r#use, scale, mode, rate, place, vrr, .. } = said.cloned().unwrap_or_default();
-                (primary, r#use, scale, mode, rate, place, vrr)
+                let Display { primary, r#use, scale, mode, rate, place, transform, vrr, .. } =
+                    said.cloned().unwrap_or_default();
+                (primary, r#use, scale, mode, rate, place, transform, vrr)
             })
             .collect()
         };

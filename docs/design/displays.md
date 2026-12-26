@@ -55,7 +55,7 @@ niri (`7ad955d`, GPL, facts only) keeps workspaces apart: each has the monitor i
 | 2 | [Which monitor it is](#which-monitor-it-is), and from its settings mode, scale, place and layout. One nobody knows gets its own best mode at its highest rate, a scale by its size, and a place to the right of the others. It never becomes the primary one by itself | main, as a pure function |
 | 3 | All at the same time: the wallpaper at the display's size; buffers; pictures of the windows it will get, if it hangs on another GPU. The shell is told of the output and makes its panel at the right scale. | worker, `display`, upload, shell |
 | 4 | [Whether the driver takes it](#the-displays-that-stay) | `display` thread |
-| 5 | The first frame is drawn, wallpaper and panel and [never a window](#the-lock), and goes out **in the commit that sets the mode.** No display lights up black | main draws, `display` thread commits |
+| 5 | The first frame is drawn, wallpaper and panel and [never a window](#the-lock), and goes out **in the commit that sets the mode.** No display lights up black, and one that is [turned](settings.md) is so in this picture | main draws, `display` thread commits |
 | 6 | The flip event: the display is lit. Now the model gets [the new set](#the-model), its workspaces go there, and each window hears of its new scale and size, once | main |
 | 7 | The next frame shows the windows, those of another size or scale stretched until they answer, as [with every command](tiling.md#what-is-drawn-while-windows-change-size), 1 s at most | main |
 
@@ -314,7 +314,8 @@ Unlocking does not need this: a lock that is shown for a frame too long tells no
 * **A display on a card that sleeps** opens it in step 3, on the `display` thread: context, shaders, the test pattern for copies ([Two GPUs](../ARCHITECTURE.md#two-gpus)). Here the limit of 500 ms does not hold, since without a context there is no frame. The display is dark for longer and nothing else waits.
 * **The windows it will get are copied there before it is lit,** or the first frame with them would wait for all copies at once.
 * **When its last display goes** the card stays open for 10 s, which is longer than the wait, and is then closed.
-* **A card that goes itself** (an external one, a driver that fails): its displays go without a wait. Pictures that were only there come again from the clients' buffers. **When it is back it is opened again** like one nobody has seen, as often as that happens, and its displays are the same monitors with the same homes.
+* **A card that goes itself** (an external one, a driver that fails): its displays go without a wait. Pictures that were only there come again from the clients' buffers. **When it is back it is opened again** like one nobody has seen, as often as that happens, and its displays are the same monitors with the same homes. If something still has a file of the old one, the kernel gives it another number in `/dev/dri`, and it is opened under that.
+* **Before another terminal is seen, the displays of a card without the text console go dark,** since nothing else takes the last picture off them. That works when the switch comes from our own keys, and at the end of the session. A switch from outside (`chvt`) has taken the card from us before we hear of it, so the last picture stays there until the session is back.
 
 ## The model
 

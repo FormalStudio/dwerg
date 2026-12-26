@@ -19,7 +19,7 @@ use wayland_protocols_wlr::output_management::v1::client::{
     zwlr_output_mode_v1::{self, ZwlrOutputModeV1},
 };
 
-use super::{comes::outputs, ms, on, two};
+use super::{comes::outputs, ms, on, turned::TURNS, two};
 
 const MANAGER: &str = "zwlr_output_manager_v1";
 
@@ -33,6 +33,7 @@ struct Head {
     mode: Option<ZwlrOutputModeV1>,
     place: (i32, i32),
     scale: f64,
+    transform: Transform,
     varies: bool,
 }
 
@@ -162,7 +163,7 @@ fn same(program: &Program, part: &Part, at: usize) {
         part.set_mode(mode);
     }
     part.set_position(head.place.0, head.place.1);
-    part.set_transform(Transform::Normal);
+    part.set_transform(head.transform);
     part.set_scale(head.scale);
     part.set_adaptive_sync(if head.varies { AdaptiveSyncState::Enabled } else { AdaptiveSyncState::Disabled });
 }
@@ -202,6 +203,7 @@ impl Dispatch<ZwlrOutputManagerV1, ()> for Heard {
                     mode: None,
                     place: (0, 0),
                     scale: 0.,
+                    transform: Transform::Normal,
                     varies: false,
                 });
                 "head"
@@ -256,7 +258,7 @@ impl Dispatch<ZwlrOutputHeadV1, ()> for Heard {
                 "position"
             }
             Event::Transform { transform } => {
-                assert_eq!(transform, WEnum::Value(Transform::Normal));
+                head.transform = transform.into_result().unwrap();
                 "transform"
             }
             Event::Scale { scale } => {
@@ -431,12 +433,11 @@ fn what_cannot_be_is_refused_and_changes_nothing() {
     let desk = Desk::start(&["1280x800", "1280x800+refuses=800x600+drops=1024x768"]);
     let mut program = Program::new(&desk, 4);
     let before = program.all();
-    let wrong: [Says<'_>; 6] = [
+    let wrong: [Says<'_>; 5] = [
         &|program, part| part.set_mode(program.mode(1, (800, 600))),
         &|program, part| part.set_mode(program.mode(1, (1024, 768))),
         &|_, part| part.set_custom_mode(1280, 801, 0),
         &|_, part| part.set_custom_mode(100_000, 800, 60_000),
-        &|_, part| part.set_transform(Transform::_90),
         &|_, part| part.set_scale(0.5),
     ];
     for (at, wrong) in wrong.into_iter().enumerate() {
@@ -446,6 +447,36 @@ fn what_cannot_be_is_refused_and_changes_nothing() {
     }
     let set = program.wants(&[FIRST, Some(&|_, part| part.set_custom_mode(1280, 800, 0))]);
     assert_eq!(program.answer(&set, false), "succeeded", "it has that one");
+}
+
+#[test]
+fn a_program_turns_a_display_and_hears_that_one_is_turned() {
+    let (desk, _app, _window) = two();
+    let mut program = Program::new(&desk, 4);
+    let turned = |program: &Program| program.heard.heads.iter().map(|head| head.transform).collect::<Vec<_>>();
+    let size = || {
+        let shown = desk.capture(2);
+        (shown.width, shown.height)
+    };
+    for (at, (_, transform)) in TURNS.into_iter().enumerate() {
+        let turn: Change<'_> = Some(&|program, part| {
+            part.set_mode(program.mode(1, (800, 600)));
+            part.set_transform(transform);
+        });
+        let set = program.wants(&[FIRST, turn]);
+        assert_eq!(program.answer(&set, false), "succeeded", "{transform:?}");
+        // Its mode is what it was. What it has room for is not.
+        assert_eq!(program.all()[1].unwrap().0, (800, 600));
+        assert_eq!(turned(&program), [Transform::Normal, transform]);
+        assert_eq!(size(), if at % 2 == 1 { (600, 800) } else { (800, 600) }, "{transform:?}");
+    }
+    // It stays when something else of it changes.
+    let set = program.wants(&[FIRST, Some(&|_, part| part.set_scale(2.))]);
+    assert_eq!(program.answer(&set, false), "succeeded");
+    assert_eq!(turned(&program), [Transform::Normal, Transform::Flipped270]);
+    say(&desk, "[[display]]\nmodel = 'Headless 1'\ntransform = 'flipped-180'\n");
+    program.sync();
+    assert_eq!(turned(&program), [Transform::Flipped180, Transform::Normal]);
 }
 
 #[test]

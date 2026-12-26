@@ -17,7 +17,10 @@ use smithay::{
     utils::SERIAL_COUNTER,
 };
 
-use super::{RoleSurface, opens, place::Spot};
+use super::{
+    RoleSurface, opens,
+    place::{self, Spot},
+};
 use crate::{State, TimerId, desktop::Layer, strip::choice, wm::displays};
 
 /// How long the OSD of a key waits for the picture that answers it.
@@ -75,7 +78,7 @@ impl Entrance {
             (Role::Popup, _) => Self { scale: 0.96, ..plain(150) },
             (Role::Banner, _) => {
                 let travel = Style::new(200, Curve::EaseOutBack);
-                Self { travel, scale: 0.9, up: rect.y + rect.height, ..plain(200) }
+                Self { travel, scale: 0.9, up: place::out_of_sight(rect, s.spot), ..plain(200) }
             }
             (Role::Switcher, _) if opening => plain(0),
             (Role::WindowDialog, _) if opening => {
@@ -389,8 +392,8 @@ impl State {
     }
 
     /// Has the shell make the menu of the desktop, for a workspace.
-    pub(crate) fn want_desktop_menu(&mut self, workspace: WorkspaceId, at: Point) {
-        self.want_popup_at(DESKTOP_MENU, at, Reason::Pointer);
+    pub(crate) fn want_desktop_menu(&mut self, workspace: WorkspaceId, at: Point, reason: Reason) {
+        self.want_popup_at(DESKTOP_MENU, at, reason);
         self.shell.desktops.iter().for_each(|to| to.desktop_menu(workspace.raw()));
     }
 
@@ -526,6 +529,10 @@ impl State {
         let local = |rect: Rect| Rect::new(rect.x - output.x, rect.y - output.y, rect.width, rect.height);
         let all = Rect::new(0., 0., output.width, output.height);
         match s.placement {
+            _ if s.role == Role::Banner => {
+                let below = self.desktop.layout().output(s.on).map_or(0., |output| output.reserved.bottom);
+                Some(Spot::Edge { at: self.settings.notifications.position, below })
+            }
             _ if s.role == Role::Switcher => self.offered_room().map(|room| Spot::Middle(local(room))),
             _ if !matches!(s.role, Role::Popup | Role::BarItem) => None,
             Placement::Pointer => {

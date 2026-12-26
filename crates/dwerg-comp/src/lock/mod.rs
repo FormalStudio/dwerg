@@ -131,6 +131,7 @@ impl State {
         self.cut_passage();
         self.lock.comes = None;
         self.lock.covers = Some(Covers::default());
+        self.tell_locked();
         self.lock_outputs();
         self.lock_captures();
         self.take_hands_off();
@@ -176,6 +177,7 @@ impl State {
         covers.late.into_values().for_each(|timer| self.cancel(timer));
         covers.put_out.into_iter().for_each(|output| self.light_again(output));
         self.tell_bus(|bus| bus.locked(false));
+        self.tell_locked();
         self.finish_lock_surfaces();
         self.drop_lock_papers();
         self.lock_captures();

@@ -4,7 +4,7 @@
 use std::sync::Arc;
 
 use dwerg_layout::{OutputId, Point, Rect, WindowId};
-use dwerg_render::{ContentId, Offscreen, Reading};
+use dwerg_render::{ContentId, DeviceId, Offscreen, Reading};
 use dwerg_scene::{Clip, Color, Corners, Frame, NodeId, Paint, Quad};
 use smithay::{
     backend::{allocator::Fourcc, renderer::utils::with_renderer_surface_state},
@@ -255,7 +255,8 @@ impl State {
             framed.reading = Some(number);
             framed.waits = waits.or(framed.waits);
         }
-        let begun = self.begin_corners(quads);
+        let gpu = self.window_gpu(id);
+        let begun = self.begin_corners(gpu, quads);
         let Some((device, reading, _picture)) = begun else {
             return self.corners_known(id, judge([1.; POINTS], whole));
         };
@@ -282,8 +283,8 @@ impl State {
         });
     }
 
-    fn begin_corners(&mut self, quads: Vec<Quad>) -> Option<(dwerg_render::DeviceId, Reading, Offscreen)> {
-        let (device, stage, time) = (*self.backend.devices().first()?, OutputId::new(STAGE)?, self.now());
+    fn begin_corners(&mut self, device: DeviceId, quads: Vec<Quad>) -> Option<(DeviceId, Reading, Offscreen)> {
+        let (stage, time) = (OutputId::new(STAGE)?, self.now());
         let size = (POINTS as i32, 1);
         let frame = Frame {
             output: stage,
@@ -297,6 +298,7 @@ impl State {
             fullscreen: None,
             moving: false,
         };
+        self.bring_for_reading(device, &frame);
         let renderer = self.backend.renderer(device)?;
         let begun = renderer.offscreen(size).and_then(|mut picture| {
             renderer.draw(&frame, &mut picture)?;

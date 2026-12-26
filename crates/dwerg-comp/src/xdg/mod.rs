@@ -14,6 +14,7 @@ use std::{
 };
 
 use dwerg_layout::{Command, Edges, NewWindow, OutputId, Point, Rect, Size, Standing, WindowId, WindowState};
+use dwerg_render::DeviceId;
 use smithay::{
     reexports::{
         wayland_protocols::xdg::{
@@ -728,6 +729,16 @@ impl State {
     /// The output a window belongs to.
     pub(crate) fn window_output(&self, id: WindowId) -> Option<OutputId> {
         self.output_with(self.desktop.layout().window(id)?.workspace)
+    }
+
+    /// The GPU of that output, or the one that is always open.
+    pub(crate) fn window_gpu(&self, id: WindowId) -> DeviceId {
+        let info = self.window_output(id).and_then(|output| self.outputs.info(output));
+        let open = self.backend.devices();
+        info.map(|info| info.device)
+            .filter(|device| open.contains(device))
+            .or(open.first().copied())
+            .unwrap_or(DeviceId(0))
     }
 
     /// Tells a window what the layout made of it. Called for each window that changed, while the changes are gone through,

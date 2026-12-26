@@ -140,6 +140,7 @@ impl Stage {
             };
             Picture {
                 texture,
+                context: renderer.context(),
                 size: size.into(),
                 transform: Transform::Normal,
                 opaque,

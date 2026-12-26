@@ -11,10 +11,13 @@ pub mod asked;
 pub mod audio;
 pub mod brightness;
 pub mod bus;
+pub mod calendar;
 pub mod clock;
 mod keyring;
 pub mod media;
+pub mod notices;
 pub mod text;
+pub mod tray;
 
 /// Has the kernel give this process small pages only. An app that [`apps`] starts gets them as the system has them.
 pub fn use_small_pages() -> std::io::Result<()> {

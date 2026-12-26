@@ -4,24 +4,33 @@ use std::rc::Rc;
 
 use dwerg_ui::{
     gpui::{
-        AnyWindowHandle, App, AppContext, Bounds, Context, Div, FocusHandle, InteractiveElement, IntoElement,
+        AnyWindowHandle, App, AppContext, Bounds, Context, Div, Entity, FocusHandle, InteractiveElement, IntoElement,
         KeyDownEvent, MouseMoveEvent, ParentElement, Pixels, Point, Render, Role as Name, ScrollHandle, SharedString,
         Size, StatefulInteractiveElement, Styled, Window, WindowHandle, WindowKind, WindowOptions, div,
         linear_color_stop, linear_gradient, point,
         popup::{PopupAnchor, PopupConstraintAdjustment, PopupGravity, PopupOptions},
+        prelude::FluentBuilder,
         px, size,
     },
     style::{Style, Type},
 };
 use nd_adwaita::{
-    Pointer,
+    Glyph, Pointer, glyph,
     menu::{self, COLUMN, Mark},
     scroll::PAGE_FADE,
     selection::track_at,
     shell::MENU_RADIUS,
 };
+use nd_icons::Icon;
 
-use crate::{look::Look, surface};
+use crate::{
+    look::Look,
+    picture::{self, Picture},
+    surface,
+};
+
+/// Does what a row is for.
+pub type Run = Rc<dyn Fn(&mut App)>;
 
 /// One thing that a menu offers.
 #[derive(Clone)]
@@ -34,8 +43,14 @@ pub struct Row {
     pub on: Option<bool>,
     /// What it is.
     pub kind: Kind,
+    /// Before its text.
+    pub picture: Option<Entity<Picture>>,
+    /// How many menus of this one it is in.
+    pub depth: u8,
+    /// Opens a menu of its own in place of this one, for the other button of the pointer and for the menu key.
+    pub menu: Option<Run>,
     /// Does it.
-    pub run: Rc<dyn Fn(&mut App)>,
+    pub run: Run,
 }
 
 /// What a row is.
@@ -47,12 +62,15 @@ pub enum Kind {
     OneOf,
     /// The title of those below it.
     Heading,
+    /// A menu in this one, which is on while its rows are below it.
+    Menu,
 }
 
 impl Row {
     /// One that can be chosen.
     pub fn new(label: impl Into<SharedString>, run: impl Fn(&mut App) + 'static) -> Self {
-        Self { label: label.into(), enabled: true, on: None, kind: Kind::Item, run: Rc::new(run) }
+        let (label, run) = (label.into(), Rc::new(run));
+        Self { label, enabled: true, on: None, kind: Kind::Item, picture: None, depth: 0, menu: None, run }
     }
 
     /// One of several, and whether it is the one.
@@ -83,6 +101,11 @@ const SHADOW: Pixels = px(8.);
 const PADDING: Pixels = px(6.);
 /// Beside the text of a row, and above and below it.
 const ROW: Size<Pixels> = Size { width: px(12.), height: px(9.) };
+/// How large a picture is, and an arrow at the end of a row, and what is between them and the text.
+const PICTURE: f32 = 16.;
+const BESIDE: f32 = 8.;
+/// How much further in the rows of a menu in a menu are.
+const DEPTH: f32 = 12.;
 const WIDEST: f32 = 400.;
 const NARROWEST: f32 = 220.;
 /// How strong a row is that can not be chosen.
@@ -125,7 +148,12 @@ impl Sheet {
 
 /// Whether there is a row that is turned on and off, so that all leave room for a mark.
 fn has_marks(lines: &[Option<Row>]) -> bool {
-    lines.iter().flatten().any(|row| row.on.is_some())
+    lines.iter().flatten().any(|row| row.kind != Kind::Menu && row.on.is_some())
+}
+
+/// Whether there is a row with a picture, so that all leave room for one.
+fn has_pictures(lines: &[Option<Row>]) -> bool {
+    lines.iter().flatten().any(|row| row.picture.is_some())
 }
 
 /// An open menu. It closes after a row was chosen, at Escape and at a press outside of it.
@@ -186,8 +214,13 @@ fn can_be_chosen(line: &Option<Row>) -> bool {
 
 /// The size of a menu with these lines.
 fn measure(lines: &[Option<Row>], room: Pixels, style: &Style, window: &Window) -> Size<Pixels> {
-    let widest =
-        lines.iter().flatten().map(|row| style.text_width(&row.label, Type::Body, window)).fold(px(0.), Pixels::max);
+    let picture = style.em(PICTURE + BESIDE);
+    let wide = |row: &Row| {
+        let arrow = if row.kind == Kind::Menu { picture } else { px(0.) };
+        style.text_width(&row.label, Type::Body, window) + style.em(DEPTH) * f32::from(row.depth) + arrow
+    };
+    let widest = lines.iter().flatten().map(wide).fold(px(0.), Pixels::max);
+    let widest = widest + if has_pictures(lines) { picture } else { px(0.) };
     let mark = if has_marks(lines) { COLUMN } else { px(0.) };
     let beside = (ROW.width + PADDING + style.shell.look.grid.hair()) * 2. + mark;
     let width = (widest.ceil() + beside).clamp(style.em(NARROWEST), style.em(WIDEST));
@@ -263,7 +296,8 @@ impl Menu {
         let same =
             |line: &Option<Row>| line.as_ref().is_some_and(|row| row.enabled && Some(&row.label) == label.as_ref());
         let there = self.at.filter(|at| sheet.lines.get(*at).is_some_and(can_be_chosen));
-        let at = sheet.lines.iter().position(same).or(there);
+        let stays = there.filter(|at| same(&sheet.lines[*at]));
+        let at = stays.or_else(|| sheet.lines.iter().position(same)).or(there);
         Sheet { lines: self.lines, room: self.room, of: self.of, size: self.size, style: self.style } = sheet;
         self.focus = self.lines.iter().map(|_| cx.focus_handle()).collect();
         self.go(at, window, cx);
@@ -294,6 +328,9 @@ impl Menu {
         let count = self.lines.len();
         let back = match event.keystroke.key.as_str() {
             "escape" => return self.close.clone()(window, cx),
+            "left" | "right" => return self.fold((event.keystroke.key == "right") != self.style.is_rtl(), window, cx),
+            "menu" => return self.open_menu(window, cx),
+            "f10" if event.keystroke.modifiers.shift => return self.open_menu(window, cx),
             "down" | "home" => false,
             "up" | "end" => true,
             "tab" => event.keystroke.modifiers.shift,
@@ -313,6 +350,30 @@ impl Menu {
         cx.stop_propagation();
     }
 
+    /// Shows the rows of the menu in this one that is in use, or takes them away, also from one of them.
+    fn fold(&mut self, open: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let row = |at: usize| self.lines[at].as_ref();
+        let Some(at) = self.at else { return };
+        let Some(depth) = row(at).map(|row| row.depth) else { return };
+        let of = (0..at).rfind(|above| row(*above).is_some_and(|row| row.kind == Kind::Menu && row.depth + 1 == depth));
+        let is = |at: &usize| row(*at).is_some_and(|row| row.kind == Kind::Menu && row.on == Some(!open));
+        let to = Some(at).filter(is).or_else(|| of.filter(|_| !open));
+        let Some((to, run)) = to.and_then(|to| Some((to, row(to)?.run.clone()))) else { return };
+        cx.stop_propagation();
+        self.go(Some(to), window, cx);
+        run(cx);
+    }
+
+    /// Has the row in use open its own menu.
+    fn open_menu(&self, window: &mut Window, cx: &mut Context<Self>) {
+        let menu = self.at.and_then(|at| self.lines[at].as_ref()?.menu.clone());
+        if let Some(menu) = menu {
+            cx.stop_propagation();
+            self.close.clone()(window, cx);
+            menu(cx);
+        }
+    }
+
     /// Scrolls to the row in use.
     fn reveal(&self) {
         let Some(at) = self.at else { return };
@@ -330,7 +391,7 @@ impl Menu {
         (all + around(&self.style) - self.size.height).max(px(0.))
     }
 
-    fn row(&self, line: usize, row: &Row, cx: &Context<Self>) -> impl IntoElement + use<> {
+    fn row(&self, line: usize, row: &Row, window: &Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let style = &self.style;
         let ink = style.shell.text;
         let label = style.text(div(), Type::Body).flex_1().min_w_0().truncate();
@@ -339,13 +400,30 @@ impl Menu {
         let mark = has_marks(&self.lines).then(|| {
             let mark = match (row.kind, row.on) {
                 (Kind::OneOf, on) => Mark::Radio(on == Some(true)),
+                (Kind::Menu, _) => Mark::Room,
                 (_, Some(true)) => Mark::Check,
                 _ => Mark::Room,
             };
             menu::mark(ink, style.shell.look.grid, mark)
         });
+        let side = style.em(PICTURE);
+        let beside = |of: Div| if style.is_rtl() { of.ml(style.em(BESIDE)) } else { of.mr(style.em(BESIDE)) };
+        let picture = has_pictures(&self.lines).then(|| {
+            let picture = row.picture.as_ref().map(|of| picture::draw(of, side, ink, window, cx));
+            beside(div().flex_none().size(side)).children(picture)
+        });
+        let deeper = (row.depth > 0).then(|| div().flex_none().w(style.em(DEPTH) * f32::from(row.depth)));
+        let arrow = (row.kind == Kind::Menu).then(|| {
+            let arrow = match (row.on == Some(true), style.is_rtl()) {
+                (true, _) => Glyph::symbolic(Icon::ChevronDown, "pan-down-symbolic"),
+                (false, false) => Glyph::symbolic(Icon::ChevronRight, "pan-end-symbolic"),
+                (false, true) => Glyph::symbolic(Icon::ChevronLeft, "pan-start-symbolic"),
+            };
+            glyph(arrow, side, ink, nd_adwaita::button::STROKE)
+        });
         let fill = |element| {
-            let element = style.shell.menu_row(element, &Pointer::REST).gap_0().children(mark).child(label);
+            let element = style.shell.menu_row(element, &Pointer::REST).gap_0();
+            let element = element.children(deeper).children(mark).children(picture).child(label).children(arrow);
             if style.is_rtl() { element.flex_row_reverse() } else { element }
         };
         if row.kind == Kind::Heading {
@@ -360,6 +438,7 @@ impl Menu {
             return fill(element).opacity(FAINT);
         }
         let (run, close) = (row.run.clone(), self.close.clone());
+        let (is_menu, menu) = (row.kind == Kind::Menu, row.menu.clone().map(|menu| (menu, close.clone())));
         let element = div()
             .id(line)
             .role(if row.kind == Kind::OneOf { Name::MenuItemRadio } else { Name::MenuItem })
@@ -379,11 +458,22 @@ impl Menu {
                 }
             }))
             .on_click(move |_, window, cx| {
-                close(window, cx);
+                if !is_menu {
+                    close(window, cx);
+                }
                 run(cx);
+            })
+            .when_some(menu, |element, (menu, close)| {
+                element.on_aux_click(move |event, window, cx| {
+                    if event.is_right_click() {
+                        close(window, cx);
+                        menu(cx);
+                    }
+                })
             });
         let element = match row.kind {
             Kind::OneOf => element.aria_toggled((row.on == Some(true)).into()),
+            Kind::Menu => element.aria_expanded(row.on == Some(true)),
             _ => element,
         };
         fill(element).active(move |row| row.bg(ink.opacity(0.03)))
@@ -408,10 +498,11 @@ impl Render for Menu {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         window.set_input_region(Some(&[Bounds { origin: point(self.margin, self.margin), size: self.size }]));
         let style = &self.style;
-        let rows = self.lines.iter().enumerate().map(|(line, row)| match row {
-            Some(row) => self.row(line, row, cx).into_any_element(),
+        let row = |(line, row): (usize, &Option<Row>)| match row {
+            Some(row) => self.row(line, row, window, cx).into_any_element(),
             None => style.shell.menu_separator().into_any_element(),
-        });
+        };
+        let rows: Vec<_> = self.lines.iter().enumerate().map(row).collect();
         let list = match self.at {
             Some(at) => {
                 let time = style.time().filter(|_| !self.jumps);

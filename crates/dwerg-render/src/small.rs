@@ -155,6 +155,7 @@ mod tests {
             (0..size.0 * size.1).flat_map(|i| if inside(i) { [255; 4] } else { [0, 0, 0, 255] }).collect();
         let picture = Picture {
             texture: renderer.gles().import_memory(&pixels, Fourcc::Argb8888, size.into(), false).unwrap(),
+            context: renderer.context(),
             size: size.into(),
             transform: Transform::Normal,
             opaque: Vec::new(),

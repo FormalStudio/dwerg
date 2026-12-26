@@ -2,11 +2,13 @@
 //! surface as large as itself on every display, so that nothing else is drawn again with it. The bars are parts of theirs
 //! and the picture under them stays empty, since a frame of GPUI costs far more than six rectangles.
 
-use dwerg_services::media::spectrum::Heights;
+use std::sync::Arc;
+
+use dwerg_services::media::spectrum::{BANDS, Heights};
 use dwerg_ui::{
     gpui::{
         App, AppContext, Bounds, Context, DisplayId, Div, Entity, Hsla, IntoElement, ParentElement, Pixels, Render,
-        Size, Styled, Window, WindowVisibility, canvas, div, point, px, size, white,
+        RenderImage, Size, Styled, Window, WindowVisibility, canvas, div, point, px, size, white,
     },
     style::Style,
 };
@@ -15,7 +17,7 @@ use super::{Frames, Ground, NowPlaying, Seat, cover, framed, is_dark, moving::Mo
 use crate::{
     look::Look,
     parts::{self, Driver, Kind as Shows, Part, Stop},
-    surface::{Role, Surface, SurfaceOptions, open_surface},
+    surface::{Role, Surface, SurfaceEvent, SurfaceOptions, open_surface},
 };
 
 // Lengths of the extension at a font of 11 pt.
@@ -61,6 +63,9 @@ pub(super) struct Piece {
     display: DisplayId,
     surface: Option<Surface>,
     seen: Seen,
+    /// The cover, and for which side and scale it was made.
+    picture: Option<Arc<RenderImage>>,
+    made_for: (Pixels, f32),
     ground: Ground,
     seat: Bounds<Pixels>,
     parts: Vec<Part>,
@@ -80,6 +85,8 @@ pub(super) fn open(
         display,
         surface: None,
         seen: Seen::Nothing,
+        picture: None,
+        made_for: (px(0.), 0.),
         ground: seat.ground,
         seat: Bounds::default(),
         parts: Vec::new(),
@@ -90,11 +97,15 @@ pub(super) fn open(
     };
     let options =
         SurfaceOptions { role: Role::BarItem, name: name.into(), display: Some(display), size: size(px(1.), px(1.)) };
-    let view = piece.clone();
+    let (view, heard) = (piece.clone(), piece.downgrade());
     let surface = open_surface(
         cx,
         options,
-        |_, _| {},
+        move |event, cx| {
+            if let SurfaceEvent::Update(serial) = event {
+                heard.update(cx, |piece, cx| piece.answer(serial, cx)).ok();
+            }
+        },
         move |window, cx| {
             // The button of the bar has the pointer.
             window.set_input_region(Some(&[]));
@@ -106,7 +117,11 @@ pub(super) fn open(
                 }
                 .detach();
                 cx.observe_global_in::<Look>(window, |piece, window, cx| piece.follow(window, cx)).detach();
-                cx.observe_window_visibility(window, |piece, _, window, cx| piece.see(window, cx)).detach();
+                cx.observe_window_visibility(window, |piece, _, window, cx| {
+                    piece.see(window, cx);
+                    piece.follow(window, cx);
+                })
+                .detach();
             });
             view
         },
@@ -125,6 +140,28 @@ pub(super) fn open(
 }
 
 impl Piece {
+    /// The compositor wants the picture of now.
+    fn answer(&mut self, serial: u32, cx: &mut Context<Self>) {
+        let Some(surface) = self.surface.clone() else { return };
+        if self.kind == Kind::Cover {
+            surface.ready(serial);
+            return cx.notify();
+        }
+        let piece = cx.entity();
+        cx.defer(move |cx| {
+            let answered = surface.window().update(cx, |_, window, cx| {
+                piece.update(cx, |piece, cx| {
+                    piece.follow(window, cx);
+                    surface.ready(serial);
+                    surface.show_parts(&piece.parts);
+                });
+            });
+            if let Err(error) = answered {
+                tracing::debug!("the bars went with their display: {error}");
+            }
+        });
+    }
+
     /// Where the bars can be seen, all that moves may move.
     fn see(&self, window: &Window, cx: &mut Context<Self>) {
         if self.kind == Kind::Bars {
@@ -147,10 +184,14 @@ impl Piece {
         let seat = playing.seats.get(&self.display).filter(|_| playing.current().is_some()).cloned();
         let ground = seat.as_ref().map_or(self.ground, |seat| seat.ground);
         let style = ground.style(window, cx);
-        let seen = match self.kind {
+        // They can move on another display while nobody sees this one.
+        let is_seen = window.visibility() == WindowVisibility::Visible;
+        let seen = match (self.kind, self.seen) {
             _ if seat.is_none() => Seen::Nothing,
-            Kind::Cover => Seen::Cover(playing.covers, self.of.moving.read(cx).number()),
-            Kind::Bars => Seen::Bars(self.of.spectrum.read(cx).bars, playing.accent()),
+            (Kind::Cover, Seen::Cover(_, last)) if !is_seen => Seen::Cover(playing.covers, last),
+            (Kind::Cover, _) => Seen::Cover(playing.covers, self.of.moving.read(cx).number()),
+            (Kind::Bars, _) if !is_seen => Seen::Bars([0.; BANDS], playing.accent()),
+            (Kind::Bars, _) => Seen::Bars(self.of.spectrum.read(cx).bars, playing.accent()),
         };
         let room = self.room(&style);
         if let (Some(seat), Some(surface)) = (seat, &self.surface) {
@@ -176,10 +217,20 @@ impl Piece {
         let is_new = (self.seen, self.ground) != (seen, ground);
         (self.seen, self.ground) = (seen, ground);
         match self.kind {
-            Kind::Cover if is_new => cx.notify(),
+            Kind::Cover if is_new => {
+                self.take_picture(&style, window, cx);
+                cx.notify();
+            }
             Kind::Cover => {}
             Kind::Bars => self.show_bars(&style, window, cx),
         }
+    }
+
+    /// Not while it is drawn, or GPUI would draw it again for each picture of the film, on a display that nobody sees too.
+    fn take_picture(&mut self, style: &Style, window: &Window, cx: &mut App) {
+        let (side, scale) = (style.em(COVER), window.scale_factor());
+        self.picture = cover(&self.of.playing, &self.of.moving, side, scale, cx);
+        self.made_for = (side, scale);
     }
 
     /// From what it has seen: GPUI draws a window again for whatever changes that was read while it was drawn.
@@ -195,13 +246,13 @@ impl Piece {
     }
 
     /// It in one ink.
-    fn content(&self, ink: Hsla, style: &Style, window: &Window, cx: &mut App) -> Option<Div> {
+    fn content(&self, ink: Hsla, style: &Style) -> Option<Div> {
         let at = div().absolute().left_0();
         match self.seen {
             Seen::Nothing | Seen::Bars(..) => None,
             Seen::Cover(..) => {
                 let side = style.em(COVER);
-                let picture = cover(&self.of.playing, &self.of.moving, side, window.scale_factor(), cx);
+                let picture = self.picture.clone();
                 let (radius, note) = (style.em(4.), style.em(13.));
                 Some(at.child(framed(picture, Frames { side, radius, note, behind: white().opacity(0.1), ink }, style)))
             }
@@ -234,12 +285,15 @@ impl Render for Piece {
             self.show_bars(&style, window, cx);
             return div();
         }
+        if self.made_for != (style.em(COVER), window.scale_factor()) {
+            self.take_picture(&style, window, cx);
+        }
         let inks = [style.bar.ink, Look::of(cx).overview.bar.ink];
         let room = self.room(&style);
         let pieces = parts::inks(room, &style, cx);
         let all = div().relative().size_full();
-        let Some(first) = self.content(inks[0], &style, window, cx) else { return all };
-        let second = if pieces.is_empty() { None } else { self.content(inks[1], &style, window, cx) };
+        let Some(first) = self.content(inks[0], &style) else { return all };
+        let second = if pieces.is_empty() { None } else { self.content(inks[1], &style) };
         let piece = cx.entity();
         all.child(first.top_0()).children(second.map(|second| second.top(room.height))).child(
             canvas(

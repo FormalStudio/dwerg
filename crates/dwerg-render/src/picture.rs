@@ -1,7 +1,7 @@
 use dwerg_scene::Rect;
 use smithay::{
     backend::renderer::{
-        Texture as _,
+        ContextId, Texture as _,
         element::memory::MemoryBuffer,
         gles::{GlesTexture, Uniform},
         utils::{Buffer, CommitCounter, DamageBag},
@@ -19,6 +19,8 @@ use crate::{
 pub struct Picture {
     /// The pixels.
     pub texture: GlesTexture,
+    /// Whose texture that is, from [`Renderer::context`](crate::Renderer::context). No other renderer can draw it.
+    pub context: ContextId<GlesTexture>,
     /// Its size in logical pixels, which is what a quad's source counts in.
     pub size: Size<i32, Logical>,
     /// How the pixels are turned.

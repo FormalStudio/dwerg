@@ -90,7 +90,8 @@ impl WindowMenu {
         let Some(offers) = Offers::of(id, desktop.read(cx), &said) else { return Ok(()) };
         let rows = sections(id, &offers, desktop, &said);
         let sheet = near.window().update(cx, |_, window, cx| sheet(rows, desktop, window, cx))?;
-        self.popup.update(cx, |popup, cx| popup.open("window-menu", words::WINDOW_MENU.into(), sheet, cx))?;
+        self.popup
+            .update(cx, |popup, cx| popup.open("window-menu", words::WINDOW_MENU.into(), sheet, None, true, cx))?;
         self.of = Some(Of { window: id, offers, said, _follows: cx.observe(desktop, Self::follow) });
         Ok(())
     }

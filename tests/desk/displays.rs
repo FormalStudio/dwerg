@@ -2,6 +2,7 @@
 
 mod by_key;
 mod comes;
+mod gpus;
 mod hands;
 mod lid;
 mod managed;
@@ -10,6 +11,7 @@ mod random;
 mod said;
 mod shown;
 mod tried;
+mod turned;
 
 use std::time::Duration;
 
@@ -38,9 +40,9 @@ fn ms(milliseconds: u64) -> Duration {
     Duration::from_millis(milliseconds)
 }
 
-/// Two displays, and an app with a window on the second one, which has the focus. The pointer is on the first.
+/// Two displays on two GPUs, and an app with a window on the second one, which has the focus. The pointer is on the first.
 fn two() -> (Desk, App, Window) {
-    let desk = Desk::start(&["1280x800", "1280x800"]);
+    let desk = Desk::start(&["1280x800", "1280x800+gpu=1"]);
     plain(&desk);
     let mut app = app(&desk);
     let window = window_at(&desk, &mut app, "app", (100., 300.), (300, 200), BLUE);

@@ -17,6 +17,7 @@ use smithay::{
         },
     },
     reexports::drm::control::{Mode, connector, crtc},
+    utils::Transform,
 };
 
 use crate::{
@@ -239,6 +240,13 @@ impl Screen {
         }
     }
 
+    /// The frames from now on are for it turned like this.
+    pub fn turn(&mut self, transform: Transform) {
+        if self.info.transform != transform {
+            self.info = self.info.clone().turned(transform);
+        }
+    }
+
     /// Whether its rate is variable at the moment.
     pub fn varies(&self) -> bool {
         self.compositor.as_ref().is_some_and(|compositor| compositor.vrr_enabled())
@@ -308,6 +316,7 @@ impl Screen {
         let Some(compositor) = &mut self.compositor else {
             return Err(failed(&"the last frame is still being handed over"));
         };
+        compositor.set_output_mode_source(work::mode_source(self.info.mode(), self.info.transform));
         let game = frame.fullscreen.as_ref().is_some_and(|window| window.game);
         self.vrr.saw(game, false);
         if !busy && !asking {

@@ -27,6 +27,7 @@ org.gnome.desktop.interface icon-theme 'Adwaita'
 org.gnome.desktop.interface monospace-font-name 'Adwaita Mono 11'
 org.gnome.desktop.interface show-battery-percentage false
 org.gnome.desktop.interface text-scaling-factor 1.0
+org.gnome.desktop.notifications show-banners true
 org.gnome.desktop.peripherals.keyboard delay uint32 500
 org.gnome.desktop.peripherals.keyboard numlock-state false
 org.gnome.desktop.peripherals.keyboard remember-numlock-state true

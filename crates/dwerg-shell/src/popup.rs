@@ -2,7 +2,7 @@
 
 use std::rc::Rc;
 
-use dwerg_ui::gpui::{App, AppContext, Context, Entity, SharedString, Window, px};
+use dwerg_ui::gpui::{App, AppContext, Bounds, Context, DisplayId, Entity, Pixels, SharedString, Window, px};
 use nd_adwaita::shell::MENU_RADIUS;
 
 use crate::{
@@ -19,37 +19,71 @@ const FREE: i32 = 80;
 #[derive(Default)]
 pub struct Popup {
     open: Option<(Surface, Entity<Menu>)>,
+    /// Whether it is on its way out.
+    closes: bool,
+}
+
+/// What in a bar a popup hangs from.
+pub struct Under {
+    /// The bar.
+    pub bar: Surface,
+    /// Its display.
+    pub display: DisplayId,
+    /// The rectangle in it.
+    pub rect: Bounds<Pixels>,
 }
 
 impl Popup {
-    /// Opens it by the name that the compositor asked for, in place of the one that was there.
+    /// Opens it in place of the one that was there: under something in a bar, or by the name that the compositor asked for and
+    /// where that was. After a key its first row is the one in use, after a press none.
     pub fn open(
         &mut self,
         name: &str,
         label: SharedString,
         sheet: Sheet,
+        under: Option<Under>,
+        by_key: bool,
         cx: &mut Context<Self>,
     ) -> anyhow::Result<()> {
         self.remove(cx);
-        let options = SurfaceOptions { role: Role::Popup, name: name.into(), display: None, size: sheet.size() };
+        let display = under.as_ref().map(|under| under.display);
+        let options = SurfaceOptions { role: Role::Popup, name: name.into(), display, size: sheet.size() };
         let (closes, gone) = (cx.weak_entity(), cx.weak_entity());
         let listener = move |event, cx: &mut App| {
-            // Until then it can be seen.
-            if event == SurfaceEvent::Settled(State::Closed) {
-                gone.update(cx, |popup, cx| popup.remove(cx)).ok();
-            }
+            let heard = |popup: &mut Self, cx: &mut Context<Self>| match event {
+                SurfaceEvent::Closed(_) => {
+                    popup.closes = true;
+                    cx.notify();
+                }
+                // Until then it can be seen.
+                SurfaceEvent::Settled(State::Closed) => popup.remove(cx),
+                _ => {}
+            };
+            gone.update(cx, heard).ok();
         };
         let mut made = None;
         let surface = open_surface(cx, options, listener, |window, cx| {
             let close: menu::Close = Rc::new(move |_: &mut Window, cx: &mut App| {
                 closes.update(cx, |popup, _| popup.close()).ok();
             });
-            made.insert(cx.new(|cx| Menu::new(sheet, label, px(0.), close, true, window, cx))).clone()
+            made.insert(cx.new(|cx| Menu::new(sheet, label, px(0.), close, by_key, window, cx))).clone()
         })?;
         surface.role().set_radius(MENU_RADIUS.into());
-        surface.role().set_placement(Placement::Pointer);
+        match under {
+            Some(under) => {
+                surface.set_anchor(&under.bar, under.rect);
+                surface.open();
+            }
+            None => surface.role().set_placement(Placement::Pointer),
+        }
+        self.closes = false;
         self.open = made.map(|menu| (surface, menu));
         Ok(())
+    }
+
+    /// Whether it is open and stays so.
+    pub fn is_open(&self) -> bool {
+        self.open.is_some() && !self.closes
     }
 
     pub fn close(&self) {

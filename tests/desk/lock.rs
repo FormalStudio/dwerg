@@ -8,7 +8,7 @@ mod sleep;
 mod typing;
 
 use dwerg_comp::control::{Command, Swipe, Touch};
-use dwerg_protocol::client::{dwerg_lock_v1::DwergLockV1, dwerg_shell_v1::Role};
+use dwerg_protocol::client::{dwerg_desktop_v1::DwergDesktopV1, dwerg_lock_v1::DwergLockV1, dwerg_shell_v1::Role};
 use dwerg_test::{Client, Desk, Image};
 use wayland_client::{
     Proxy,
@@ -38,6 +38,31 @@ const SUPER: u32 = 125;
 
 fn lock(desk: &Desk) {
     desk.control(&Command::Lock(true));
+}
+
+#[test]
+fn the_shell_hears_of_the_lock_and_so_does_one_that_comes_later() {
+    let desk = Desk::start(&["640x480"]);
+    let told = |shell: &mut App, model: &DwergDesktopV1| {
+        shell.sync();
+        let told = shell.told(model).into_iter().filter(|event| event.starts_with("Locked")).map(ToString::to_string);
+        let told: Vec<_> = told.collect();
+        shell.forget();
+        told
+    };
+    let follow = || {
+        let mut shell = shell(&desk);
+        let model = shell.shell.as_ref().unwrap().get_desktop(&shell.handle, ());
+        let first = told(&mut shell, &model);
+        (shell, model, first)
+    };
+    let (mut first, model, heard) = follow();
+    assert_eq!(heard, ["Locked { on: 0 }"]);
+    lock(&desk);
+    assert_eq!(told(&mut first, &model), ["Locked { on: 1 }"]);
+    assert_eq!(follow().2, ["Locked { on: 1 }"]);
+    desk.control(&Command::Lock(false));
+    assert_eq!(told(&mut first, &model), ["Locked { on: 0 }"]);
 }
 
 fn point(desk: &Desk, x: f64, y: f64) {

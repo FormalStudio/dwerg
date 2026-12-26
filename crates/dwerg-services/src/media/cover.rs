@@ -4,6 +4,7 @@ use std::{
     fs::File,
     io::{self, BufRead, Cursor, Read},
     net::{IpAddr, Ipv4Addr, Ipv6Addr},
+    path::Path,
     sync::atomic::{AtomicBool, Ordering},
     time::Duration,
 };
@@ -71,12 +72,7 @@ pub fn load(address: &str) -> Result<Cover, NoCover> {
     let address = Url::parse(address).map_err(|_| NoCover::Address)?;
     let bytes = match address.scheme() {
         "file" => {
-            let path = address.to_file_path().map_err(|()| NoCover::Address)?;
-            // To open a pipe would wait for somebody who writes.
-            if !path.metadata()?.is_file() {
-                return Err(NoCover::Address);
-            }
-            all_of(File::open(path)?)?
+            return of_file(&address.to_file_path().map_err(|()| NoCover::Address)?);
         }
         // Private addresses are let through on purpose, for the covers of a music server at home. A player must learn nothing
         // of the answer: whether there was one is said in the shell's own log only.
@@ -84,6 +80,26 @@ pub fn load(address: &str) -> Result<Cover, NoCover> {
         _ => return Err(NoCover::Address),
     };
     Cover::read(Cursor::new(bytes))
+}
+
+/// Reads one from a file.
+pub fn of_file(path: &Path) -> Result<Cover, NoCover> {
+    // To open a pipe would wait for somebody who writes.
+    if !path.metadata()?.is_file() {
+        return Err(NoCover::Address);
+    }
+    Cover::read(Cursor::new(all_of(File::open(path)?)?))
+}
+
+/// Reads one from what a file of it has in it.
+pub fn of_bytes(bytes: &[u8]) -> Result<Cover, NoCover> {
+    Cover::read(Cursor::new(bytes))
+}
+
+/// Makes one of red, green, blue and how opaque, 8 bits each, row by row.
+pub fn of_pixels(width: u32, height: u32, rgba: &[u8]) -> Result<Cover, NoCover> {
+    let picture = RgbaImage::from_raw(width, height, rgba.to_vec()).filter(|_| width > 0 && height > 0);
+    Ok(Cover::of(&picture.ok_or(NoCover::Address)?.into()))
 }
 
 /// Gets it from the web, which can send it on, but not from there to what `is_near`.
@@ -163,18 +179,23 @@ fn all_of(source: impl Read) -> Result<Vec<u8>, NoCover> {
     if bytes.len() as u64 > MOST_BYTES { Err(NoCover::TooLarge) } else { Ok(bytes) }
 }
 
+/// Reads any picture, unless it has more pixels than there is a use for. It blocks.
+pub fn picture(bytes: impl BufRead + io::Seek) -> Result<DynamicImage, NoCover> {
+    let mut decoder = ImageReader::new(bytes).with_guessed_format()?.into_decoder()?;
+    let (width, height) = decoder.dimensions();
+    if u64::from(width) * u64::from(height) > MOST_PIXELS {
+        return Err(NoCover::TooLarge);
+    }
+    decoder.set_limits(Limits::default())?;
+    let turned = decoder.orientation()?;
+    let mut whole = DynamicImage::from_decoder(decoder)?;
+    whole.apply_orientation(turned);
+    Ok(whole)
+}
+
 impl Cover {
     fn read(bytes: impl BufRead + io::Seek) -> Result<Self, NoCover> {
-        let mut decoder = ImageReader::new(bytes).with_guessed_format()?.into_decoder()?;
-        let (width, height) = decoder.dimensions();
-        if u64::from(width) * u64::from(height) > MOST_PIXELS {
-            return Err(NoCover::TooLarge);
-        }
-        decoder.set_limits(Limits::default())?;
-        let turned = decoder.orientation()?;
-        let mut whole = DynamicImage::from_decoder(decoder)?;
-        whole.apply_orientation(turned);
-        Ok(Self::of(&whole))
+        Ok(Self::of(&picture(bytes)?))
     }
 
     fn of(whole: &DynamicImage) -> Self {

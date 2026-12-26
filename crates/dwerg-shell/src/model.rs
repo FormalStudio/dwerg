@@ -76,6 +76,8 @@ pub struct Window {
     pub hanging: bool,
     /// Whether it is a dialog that is one with its parent.
     pub attached: bool,
+    /// Whether it is taken for a game.
+    pub game: bool,
 }
 
 /// A keyboard layout.
@@ -165,6 +167,8 @@ pub struct Desktop {
     pub moving: bool,
     /// The question that waits for an answer.
     pub question: Option<Question>,
+    /// Whether the session is locked, and nobody sees what the shell shows.
+    pub locked: bool,
     /// Whether the user is asked for a password, and nothing else may ask then.
     proves: bool,
     /// Whether all of it has come once.
@@ -315,6 +319,7 @@ impl Desktop {
                     sticky: is(WindowState::Sticky),
                     hanging: is(WindowState::Hanging),
                     attached: is(WindowState::Attached),
+                    game: is(WindowState::Game),
                 };
                 if self.windows.insert(window, known).is_none() {
                     // The model comes in the order of the focus. Later, one that opens without it was never used.
@@ -371,6 +376,9 @@ impl Desktop {
             }
             DesktopEvent::QuestionGone { serial } => {
                 return self.question.take_if(|open| open.serial == serial).is_some();
+            }
+            DesktopEvent::Locked { on } => {
+                return std::mem::replace(&mut self.locked, on == 1) != self.locked;
             }
             DesktopEvent::Done => {
                 self.whole = true;
@@ -441,6 +449,11 @@ impl Desktop {
     /// The windows from the one used last to the one used longest ago.
     pub fn recent(&self) -> impl Iterator<Item = (u32, &Window)> {
         self.recent.iter().rev().filter_map(|id| Some((*id, self.windows.get(id)?)))
+    }
+
+    /// The game that is played: it covers a display and has the keyboard.
+    pub fn game(&self) -> Option<u32> {
+        self.focus.filter(|focus| self.windows.get(focus).is_some_and(|window| window.game && window.fullscreen))
     }
 
     /// The keyboard layout in use.
