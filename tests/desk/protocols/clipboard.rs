@@ -26,10 +26,10 @@ use crate::windows::{
     shell, window_at,
 };
 
-pub(super) const TEXT: &str = "text/plain;charset=utf-8";
+pub const TEXT: &str = "text/plain;charset=utf-8";
 
 /// An app with a data device, and a window at a place.
-pub(super) fn with_clipboard(desk: &Desk, name: &str, x: f64) -> (App, WlDataDeviceManager, WlDataDevice) {
+pub fn with_clipboard(desk: &Desk, name: &str, x: f64) -> (App, WlDataDeviceManager, WlDataDevice) {
     let mut app = app(desk);
     let manager: WlDataDeviceManager = app.bind();
     let device = manager.get_data_device(&app.seat, &app.handle, ());
@@ -38,7 +38,7 @@ pub(super) fn with_clipboard(desk: &Desk, name: &str, x: f64) -> (App, WlDataDev
     (app, manager, device)
 }
 
-pub(super) fn source(app: &mut App, manager: &WlDataDeviceManager, types: &[&str], content: &[u8]) -> WlDataSource {
+pub fn source(app: &mut App, manager: &WlDataDeviceManager, types: &[&str], content: &[u8]) -> WlDataSource {
     let source = manager.create_data_source(&app.handle, ());
     types.iter().for_each(|of| source.offer(of.to_string()));
     app.heard.copied.push((source.id(), content.to_vec()));
@@ -59,7 +59,7 @@ pub(super) fn paste(reader: &mut App, owner: &mut App, receive: impl FnOnce(&Own
 }
 
 /// What an app is told of the clipboard: the types it can have, or that there is nothing.
-pub(super) fn offered(app: &App, device: &WlDataDevice) -> Option<Vec<String>> {
+pub fn offered(app: &App, device: &WlDataDevice) -> Option<Vec<String>> {
     let selection = app.last(device, "Selection")?;
     let Some(Made::Offer(offer)) = app.made(device).pop().filter(|_| !selection.contains("None")) else { return None };
     let types = app.told(&offer).into_iter();

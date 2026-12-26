@@ -317,6 +317,7 @@ impl State {
                 panel.transform.stretch.0 = along(bar, BAR_WIDTH, 1.);
                 panel.transform.x = along(bar, on.width * (1. - BAR_WIDTH) / 2., 0.);
             }
+            self.keep_signs(output);
             let stops = STACK.map(|(at, seen)| (at, Motion::at(seen))).into();
             self.show_windows(output, &Value::Shared { progress: stack, stops });
             let mut edges = Vec::new();
@@ -516,6 +517,7 @@ impl State {
             if let Some(panel) = panel.and_then(|panel| self.scene.node_mut(panel)) {
                 panel.transform = Transform::default();
             }
+            self.keep_signs(screen.output);
             for (node, progress) in &screen.windows {
                 // A window that did something else in the meantime has its own motion.
                 let follows = |value: &Value| matches!(value, Value::Shared { progress: of, .. } if of == progress);

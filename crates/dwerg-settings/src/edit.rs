@@ -194,6 +194,17 @@ fn entries(text: &str, path: &mut Vec<Step>, old: &[Value], new: &[Value]) -> Op
         path.pop();
         return entries(&text, path, &[&old[..gone], &old[gone + 1..]].concat(), new);
     }
+    // One that only has another place takes its lines there, with the comments in them.
+    let is_right = |at: usize| new.get(at) == old.get(at);
+    let moves = (0..old.len()).filter(|at| !is_right(*at)).find_map(|at| {
+        let from = (at + 1..old.len()).find(|from| !is_right(*from) && old[*from] == new[at])?;
+        Some((at, from, swapped(text, path, at, from)?))
+    });
+    if let Some((at, from, text)) = moves {
+        let mut old = old.to_vec();
+        old.swap(at, from);
+        return entries(&text, path, &old, new);
+    }
     let mut text = text.to_owned();
     for (at, (old, new)) in old.iter().zip(new).enumerate() {
         path.push(Step::At(at));
@@ -204,6 +215,27 @@ fn entries(text: &str, path: &mut Vec<Step>, old: &[Value], new: &[Value]) -> Op
         text = append(&text, &parse(&text).ok()?, path, &new[old.len()..])?;
     }
     Some(text)
+}
+
+/// The text with two tables of a list in each other's place, the first one before the other. Nothing where something else
+/// is between the lines of one of them.
+fn swapped(text: &str, path: &[Step], one: usize, other: usize) -> Option<String> {
+    let text = if text.ends_with('\n') { text.to_owned() } else { [text, line_end(text)].concat() };
+    let parts = parts(&text, &parse(&text).ok()?);
+    let block = |at: usize| {
+        let path = [path, &[Step::At(at)]].concat();
+        let is_of = |part: &Part| part.path.starts_with(&path);
+        let (first, last) = (parts.iter().position(is_of)?, parts.iter().rposition(is_of)?);
+        let own = parts[first..=last].iter().all(is_of);
+        let Range { start, end } = lines(&text, parts[first].at.start..parts[last].at.end);
+        // What is written right over it is about it, except at the head of the file.
+        let above = text[..start].split_inclusive('\n').rev().take_while(|line| line.trim_start().starts_with('#'));
+        let above = start - above.map(str::len).sum::<usize>();
+        own.then_some(if above == 0 { start..end } else { above..end })
+    };
+    let (one, other) = (block(one)?, block(other)?);
+    let between = text.get(one.end..other.start)?;
+    Some([&text[..one.start], &text[other.clone()], between, &text[one], &text[other.end..]].concat())
 }
 
 /// The first of the old tables that is not among the new ones, of which there are fewer: the one without which the least
@@ -558,6 +590,27 @@ mod tests {
         assert!(none.ends_with("# The dock\n[dock]\nrunning = true\n"));
         let apart = "[[windows.rule]]\napp = 'a'\n[dock]\nrunning = true\n[windows.rule.match]\ntitle = 'x'\n";
         assert_eq!(rules(apart, Vec::clear), "[dock]\nrunning = true\n");
+    }
+
+    #[test]
+    fn a_table_that_moves_takes_its_comments_with_it() {
+        let [a, chat] =
+            ["[[windows.rule]]\napp = \"a\" # first\nspace = 1\n", "# Chat\n[[windows.rule]]\napp = \"b\"\n"];
+        let below = "[windows.rule.match]\ntitle = \"x\"\n";
+        let c = "[[windows.rule]]\napp = \"c\"\n";
+        assert_eq!(RULES, format!("# Mine\n{a}\n{chat}{below}\n{c}\n# The dock\n[dock]\nrunning = true\n"));
+        let up = rules(RULES, |all| all.swap(0, 1));
+        assert_eq!(up, format!("# Mine\n{chat}{below}\n{a}\n{c}\n# The dock\n[dock]\nrunning = true\n"));
+        let round = rules(RULES, |all| all.rotate_left(1));
+        assert_eq!(round, format!("# Mine\n{chat}{below}\n{c}\n{a}\n# The dock\n[dock]\nrunning = true\n"));
+        let inside = rules(&RULES.replace("# Chat", "  # Chat"), |all| all.swap(0, 1));
+        assert_eq!(inside, up.replace("# Chat", "  # Chat"));
+        // Without a line end after the last one, and with a change of the other.
+        let changed = rules(&format!("{chat}\n{}", c.trim_end()), |all| {
+            all.swap(0, 1);
+            all[1]["app"] = "d".into();
+        });
+        assert_eq!(changed, format!("# Chat\n{c}\n[[windows.rule]]\napp = \"d\"\n"), "the head of the file stays");
     }
 
     #[test]

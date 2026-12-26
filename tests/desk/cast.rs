@@ -16,7 +16,7 @@ use dwerg_test::{Desk, Image, budget};
 use wayland_client::Connection;
 
 use crate::protocols::{
-    capture::{card, draw_on},
+    capture::{card, draw_on, draw_with},
     cursor::{once, with_pointer},
 };
 use crate::windows::{
@@ -25,7 +25,7 @@ use crate::windows::{
     cost::used,
     rgba, shell, window_at,
 };
-use reader::{Picture, PipeWire, Reader};
+use reader::{Picture, PipeWire, Reader, UNNAMED};
 
 /// The shell, and the user before it.
 struct User {
@@ -240,6 +240,22 @@ fn a_reader_that_takes_the_memory_of_the_gpu_gets_it() {
         };
         assert!(reader.until(frames(&desk), is_it).is_of_gpu);
     }
+}
+
+/// With a DRM device only, which `dev/vm` has. What has no name in common is not agreed on, since NVIDIA draws into none.
+#[test]
+fn a_reader_on_another_gpu_gets_shared_memory() {
+    let Some((_, node)) = card() else { return };
+    let desk = Desk::start(&["322x240@60"]);
+    draw_with(&desk, node, vec![UNNAMED.cast_unsigned(), 0]);
+    let _pipewire = PipeWire::start(desk.dir());
+    let mut app = app(&desk);
+    window_at(&desk, &mut app, "app", (100., 50.), (120, 80), RED);
+    let casting = Casting::start(&desk, Choice::Display(1), Pointer::Hidden);
+    let reader = Reader::of_another_gpu(casting.nodes[0].id);
+    let picture = reader.until(frames(&desk), |picture| picture.image.is_some());
+    assert!(!picture.is_of_gpu);
+    assert_eq!(picture.image.unwrap(), opaque(desk.capture(1)));
 }
 
 /// PipeWire makes the buffers again while a picture is on its way into one of them, and the new ones are where the old ones

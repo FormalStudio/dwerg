@@ -11,7 +11,7 @@ use nd::{
 use crate::{
     Choose, Model, UseDefault, appearance,
     control::{self, Now, Set, control, open, press},
-    prefs, shortcuts, words,
+    keyboard, prefs, shortcuts, windows, words,
 };
 
 /// What a row says beside its setting.
@@ -29,6 +29,11 @@ pub struct Said {
     pub is_narrow: bool,
     /// Whether it is the one that was asked for.
     pub is_marked: bool,
+}
+
+/// Whether a setting is chosen on a page of its own, which its row opens.
+pub fn has_page(record: &Record) -> bool {
+    appearance::has_page(record) || shortcuts::has_page(record) || keyboard::has_page(record)
 }
 
 /// The row of a key. Its control has the key for an id, so a test and a screen reader find it.
@@ -62,10 +67,11 @@ pub fn row(said: Said, record: &'static Record, key: &str, model: &Entity<Model>
     row = row
         .beside(source.clone().map(|source| source.dot(key, &name, cx)))
         .menu(source.map(|source| move |menu| source.menu(menu)));
-    if (appearance::has_page(record) || shortcuts::has_page(record)) && !said.is_chosen {
+    if has_page(record) && !said.is_chosen {
         let open = Choose(key.to_owned().into());
         let press = open.clone();
-        let value = control::said(record, now.value);
+        let value =
+            if keyboard::has_page(record) { keyboard::said(key, state) } else { control::said(record, now.value) };
         let button = icon_button(key.to_owned(), Icon::ChevronRight)
             .tooltip(format!("{name}, {value}"))
             .disabled(is_waiting)
@@ -81,6 +87,14 @@ pub fn row(said: Said, record: &'static Record, key: &str, model: &Entity<Model>
     if key == "appearance.accent" {
         let accents = with_retry(appearance::accents(&now, &set, cx), key, model, cx);
         return if said.is_narrow { row.below(accents) } else { row.control(accents) }.build(cx);
+    }
+    if key == windows::BUTTONS {
+        let picture = windows::picture_of_buttons(state, cx);
+        let list = with_retry(windows::buttons(&now, state.file(), &set, state), key, model, cx);
+        if said.is_narrow {
+            return row.below(picture).control(list).build(cx);
+        }
+        return row.control(h_flex().gap(px(14.)).items_center().child(picture).child(list)).build(cx);
     }
     if let Some(press) = press(&now, &set) {
         row = row.on_press(move |_, cx| press(cx));

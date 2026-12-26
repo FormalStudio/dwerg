@@ -1,6 +1,7 @@
 //! X11 apps.
 
 pub mod client;
+mod clipboard;
 mod faults;
 mod sizes;
 mod typing;
