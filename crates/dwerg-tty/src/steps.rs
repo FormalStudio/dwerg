@@ -17,6 +17,8 @@ const EXACT: f64 = 0.012;
 const LONG: u32 = 40;
 /// A step that was refused is tried again after so many frames.
 const KEPT: u64 = 256;
+/// For how many frames a video is kept two refreshes apart at first, and at most.
+const CALM: (u32, u32) = (8, 512);
 
 /// What was measured on the panel of an M4 laptop, of 120 Hz, with a program that does nothing but flip. No document says it.
 ///
@@ -44,6 +46,17 @@ mod known {
         (2..128).filter(|step| !takes(hold, *step)).fold(0, |all, step| all | 1 << step)
     }
 
+    /// After how many steps it shows a frame again that came so many after the last, which it showed again after `hold`.
+    pub fn next(hold: u32, gap: u32) -> u32 {
+        let (mut last, mut again) = (0, hold);
+        while last < gap && last + again + 2 <= MOST {
+            last += again;
+            again += 1;
+        }
+        // One that comes together with the picture that is shown again counts from the time before that.
+        if last == gap { again } else { hold.min(gap) + 1 }
+    }
+
     fn takes(mut hold: u32, step: u32) -> bool {
         let mut last = 0;
         while hold + 2 <= MOST {
@@ -67,6 +80,11 @@ pub struct Steps {
     last: Option<Time>,
     /// How many steps it came after the one before it.
     gap: u32,
+    /// Which of the last frames came two refreshes or more after the one before them, the last one in the lowest bit.
+    skipped: u8,
+    /// For how many frames more none is wanted a single refresh after the one before, and for how many the next time.
+    calm: u32,
+    calmer: u32,
     halves: u8,
     /// Only of the panel that is known: after how many steps it shows the last frame again.
     hold: Option<u32>,
@@ -78,7 +96,17 @@ pub struct Steps {
 impl Steps {
     pub fn new(driver: &str, identity: &Identity) -> Self {
         let hold = known::is(driver, identity).then_some(3);
-        Self { last: None, gap: 0, halves: 0, hold, refusals: BTreeMap::new(), frames: 0 }
+        Self {
+            last: None,
+            gap: 0,
+            skipped: 0,
+            calm: 0,
+            calmer: CALM.0,
+            halves: 0,
+            hold,
+            refusals: BTreeMap::new(),
+            frames: 0,
+        }
     }
 
     /// Notes when a frame was seen, on a display with this shortest frame time. `planned` is when it was to be seen, if it was
@@ -90,9 +118,16 @@ impl Steps {
         let gap = steps(at).round() as u32;
         self.frames += 1;
         if let Some(hold) = &mut self.hold {
-            *hold = (*hold).min(gap) + 1;
+            *hold = known::next(*hold, gap);
         }
         let before = std::mem::replace(&mut self.gap, gap);
+        self.skipped = self.skipped << 1 | u8::from(gap >= 4);
+        self.calm = self.calm.saturating_sub(1);
+        if gap > LONG || (before, gap) == (2, 2) {
+            (self.calm, self.calmer) = (0, CALM.0);
+        } else if (before, gap) == (2, 6) {
+            (self.calm, self.calmer) = (self.calmer, (self.calmer * 2).min(CALM.1));
+        }
         if gap > LONG {
             return false;
         }
@@ -118,10 +153,11 @@ impl Steps {
         self.last = None;
     }
 
-    /// Whether the last frame came two refreshes or more after the one before it, as a video's do. At the full rate a frame
-    /// that is late by little is better shown between two refreshes than a whole one later.
+    /// Whether two of the last four frames came two refreshes or more after the one before them, as a video's do. One alone is
+    /// late at the full rate, and there it is better shown between two refreshes than a whole one later. A video in a browser has
+    /// single ones that come early, and has to be held to whole refreshes after them as well.
     pub fn skips(&self) -> bool {
-        self.gap >= 4
+        (self.skipped & 0b1111).count_ones() >= 2
     }
 
     /// Its steps, if it has them.
@@ -135,6 +171,20 @@ impl Steps {
             }
         };
         (self.halves == ENOUGH).then(|| latch::Steps { length: period / 2, refused: refused() })
+    }
+
+    /// Its steps for a program that [skips](Self::skips) refreshes: whole ones, and for a while none that is a single one.
+    ///
+    /// After two frames a single refresh apart, the panel that is known does not take the next one two refreshes later. A
+    /// video's then comes after three, the one behind it is early again, and it stays at one and three for good. Shown a
+    /// refresh later they are even. What draws at the full rate looks the same meanwhile, so a single refresh is tried again,
+    /// less and less often.
+    pub fn whole(&self, period: Duration) -> latch::Steps {
+        let mut steps = latch::Steps::whole(self.steps(period), period);
+        if self.calm > 0 {
+            steps.refused |= 1 << 2;
+        }
+        steps
     }
 
     /// What the display needs between the end of a frame's drawing and the moment it takes it.
@@ -190,6 +240,15 @@ mod tests {
         assert_eq!(refused(5, 42), [6, 11, 17, 21, 28, 31, 39, 41]);
         assert_eq!(refused(6, 12), [7, 11]);
         assert_eq!(refused(7, 12), [8, 11]);
+    }
+
+    /// From a video in a browser on that panel: all but 2 of 10,107 frames, and the 6 that were refused.
+    #[test]
+    fn a_frame_together_with_the_picture_that_is_shown_again_has_the_next_ones_count_on() {
+        let after = |gaps: &[u32]| gaps.iter().fold(3, |hold, gap| known::next(hold, *gap));
+        assert_eq!([after(&[2]), after(&[2, 3]), after(&[2, 5]), after(&[2, 6]), after(&[4, 4])], [3, 4, 4, 4, 5]);
+        assert_eq!(after(&[2, 7]), 5);
+        assert!(known::refused(after(&[2, 7])) >> 6 & 1 == 1);
     }
 
     /// Learns steps, and then has the same frame refused again and again at the fourth step after one that took three.
@@ -271,7 +330,7 @@ mod tests {
             let after = ((ready - last).as_nanos().div_ceil(step.as_nanos()) as u32).max(2);
             let after = after + (known::refused(hold) >> after & 1) as u32;
             let seen = last + step * after;
-            hold = hold.min(after) + 1;
+            hold = known::next(hold, after);
             wrong += u32::from(plan.shown_at.max(seen) - plan.shown_at.min(seen) > Duration::from_micros(100));
             if now < plan.draw_at && steps.steps(PERIOD).is_some() {
                 shortest = shortest.min(plan.shown_at - done);
@@ -282,18 +341,38 @@ mod tests {
         (wrong, shortest)
     }
 
-    /// The browser's own clock moves with the moments at which its frames are seen, so one uneven frame makes the next ones.
     #[test]
-    fn a_video_is_even_when_its_frames_come_a_little_early_or_late() {
+    fn a_video_stays_one_after_a_frame_that_came_early() {
+        let skips = |gaps: &[u32]| {
+            let (mut steps, mut at) = (laptop(), Time::ZERO);
+            steps.seen(at, None, PERIOD);
+            for gap in gaps {
+                at = at + PERIOD / 2 * *gap;
+                steps.seen(at, None, PERIOD);
+            }
+            steps.skips()
+        };
+        assert!(skips(&[4, 4, 2]));
+        assert!(skips(&[5, 4, 2, 5]));
+        assert!(!skips(&[2, 2, 4, 2]), "one late frame at the full rate");
+        assert!(!skips(&[4, 4, 4, 2, 2, 2]), "a page that is scrolled after a video");
+    }
+
+    /// After how many steps each frame is seen on that panel, after some that were. `ready` is told when the one before was seen,
+    /// counted from the last of those, and says when the next one is there.
+    fn gaps(before: &[u32], frames: u32, mut ready: impl FnMut(u32, Duration) -> Duration) -> Vec<u32> {
         let (mut steps, step) = (laptop(), PERIOD / 2);
         let (mut last, mut gaps) = (Duration::ZERO, Vec::new());
         steps.seen(Time::ZERO, None, PERIOD);
-        for n in 1..600_u32 {
-            // Up to 3 ms to either side of what would be the middle between two refreshes.
-            let late = Duration::from_micros(u64::from(n * 7919 % 6000));
-            let ready = PERIOD * 2 * n + late - Duration::from_micros(7000);
-            let known = steps.steps(PERIOD);
-            let known = if steps.skips() { Some(latch::Steps::whole(known, PERIOD)) } else { known };
+        // The first ones make the steps known.
+        for gap in [3, 3, 3, 3].iter().chain(before) {
+            last += step * *gap;
+            steps.seen(Time::from_start(last), None, PERIOD);
+        }
+        let begun = last;
+        for n in 1..=frames {
+            let known = if steps.skips() { Some(steps.whole(PERIOD)) } else { steps.steps(PERIOD) };
+            let ready = begun + ready(n, last - begun);
             let mut after = (ready.saturating_sub(last).as_nanos().div_ceil(step.as_nanos()) as u32).max(2);
             while known.is_some_and(|known| !known.takes(after.into())) {
                 after += 1;
@@ -302,7 +381,32 @@ mod tests {
             steps.seen(Time::from_start(last), None, PERIOD);
             gaps.push(after);
         }
-        assert!(gaps[8..].iter().all(|gap| *gap == 4), "{gaps:?}");
+        gaps
+    }
+
+    /// The browser's own clock moves with the moments at which its frames are seen, so one uneven frame makes the next ones.
+    #[test]
+    fn a_video_is_even_when_its_frames_come_a_little_early_or_late() {
+        // Up to 3 ms to either side of what would be the middle between two refreshes.
+        let late = |n: u32| Duration::from_micros(u64::from(n * 7919 % 6000));
+        let gaps = gaps(&[], 600, |n, _| PERIOD * 2 * n + late(n) - Duration::from_micros(7000));
+        let uneven = gaps[100..].iter().filter(|gap| **gap != 4).count();
+        assert!(uneven <= 12, "{uneven} of 500: {gaps:?}");
+    }
+
+    /// Seen in a browser on that panel: one refresh and three in turn, for as long as the video ran.
+    #[test]
+    fn a_video_does_not_stay_at_one_refresh_and_three() {
+        let gaps = gaps(&[4, 6, 2, 6, 2], 1100, |n, _| PERIOD * 2 * n - Duration::from_micros(3000));
+        let uneven = gaps.iter().filter(|gap| **gap != 4).count();
+        assert!(uneven <= 24, "{uneven} of 1100: {gaps:?}");
+        assert!(gaps.iter().all(|gap| gap % 2 == 0), "{gaps:?}");
+    }
+
+    #[test]
+    fn what_draws_at_the_full_rate_after_a_video_has_it_soon() {
+        let gaps = gaps(&[4, 6, 2, 6, 2, 6], 100, |_, last| last + PERIOD / 2);
+        assert!(gaps[20..].iter().all(|gap| *gap == 2), "{gaps:?}");
     }
 
     #[test]
