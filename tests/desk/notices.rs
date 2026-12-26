@@ -15,7 +15,11 @@ use dwerg_test::{Image, Report, Role, budget, golden, probe};
 use futures_lite::StreamExt;
 use zbus::{Connection, MatchRule, MessageStream, connection::Builder, message::Type, zvariant::Value};
 
-use crate::{stage::*, windows::ms};
+use crate::{
+    panel::tray::{App, RED, discs},
+    stage::*,
+    windows::ms,
+};
 
 const DARK: &str = "appearance.style = \"dark\"";
 const LIGHT: &str = "appearance.style = \"light\"";
@@ -417,6 +421,50 @@ fn a_list_that_is_wider_than_the_display_is_smaller_and_the_shell_rests() {
     golden!("2F", "calendar-narrow", Image::row(&pictures));
 }
 
+/// Each opens from its own place in the bar, whatever is open or on its way out.
+#[test]
+fn the_banner_and_the_list_keep_their_places_beside_the_menu_of_an_icon() {
+    let bus = Bus::start();
+    let environment = [NOW, &*format!("DBUS_SESSION_BUS_ADDRESS={}", bus.address)];
+    let desk = Desk::open(Scene { machine: &["tray=goes"], environment: &environment, ..scene() });
+    let bar = || desk.stage.bar(1, 32);
+    let _chat = App::join(&bus.address, "Chat", RED, true);
+    desk.stage.desk.until("the bar has the icon", |_| !discs(&bar(), 1, RED).is_empty());
+    let has_menu = |report: &Report| report.surfaces.iter().any(|surface| surface.name == "tray" && surface.open);
+    let press = |x: f64, code: u32| {
+        desk.stage.point(x, 0.);
+        desk.stage.click(code);
+    };
+    let icon = discs(&bar(), 1, RED)[0];
+    let open_menu = || {
+        press(icon, RIGHT_BUTTON);
+        desk.stage.desk.until("the menu of the icon", has_menu);
+    };
+    let middle = |of| {
+        let [x, y, width, _] = rect(&desk.stage, of);
+        (x + width / 2, y)
+    };
+
+    open_menu();
+    desk.show("Ana Prieto", "See you there!", &[], Hints::new());
+    assert_eq!(middle(banner).0, 960);
+    assert!(has_menu(&desk.stage.desk.report()), "a banner takes nothing away");
+    press(960., LEFT);
+    desk.stage.desk.until("the list opens", |report| list(report).open && !has_menu(report));
+    desk.stage.settle();
+    let place = middle(list);
+    assert_eq!(place, (960, 38));
+    desk.stage.key(ESCAPE);
+    desk.stage.settle();
+
+    // While the menu goes, and by the key, which no place comes with.
+    open_menu();
+    desk.stage.press(ESCAPE);
+    desk.stage.desk.until("the menu goes", |report| !has_menu(report));
+    desk.open_list();
+    assert_eq!(middle(list), place);
+}
+
 /// The clock goes and gets wider and narrower, and the list, which nobody sees, is not drawn for that.
 #[test]
 fn a_clock_with_seconds_does_not_draw_the_closed_list() {
@@ -713,35 +761,39 @@ fn one_that_is_not_kept_ends_with_its_banner() {
     assert!(desk.list_part(1).pixels == empty.pixels);
 }
 
-/// An installed app is as trusted as the icon theme, and many an icon has a picture in it. Whoever sends a notification is
-/// not.
+/// Many an icon has a picture in it. One that is elsewhere on the disk is not for whoever sends a notification to show.
 #[test]
-fn an_icon_with_a_picture_in_it_is_drawn_for_an_installed_app_only() {
+fn an_icon_is_drawn_with_the_picture_in_it_and_without_one_from_the_disk() {
     let folder = tempfile::tempdir().unwrap();
-    let file = folder.path().join("boat.svg");
     let red = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGN4IK0CAAL+ASBvuFoDAAAAAElFTkSuQmCC";
-    let picture = format!("<image width=\"16\" height=\"16\" xlink:href=\"data:image/png;base64,{red}\"/>");
-    let names = "xmlns=\"http://www.w3.org/2000/svg\" xmlns:xlink=\"http://www.w3.org/1999/xlink\"";
-    std::fs::write(&file, format!("<svg {names} width=\"16\" height=\"16\">{picture}</svg>")).unwrap();
-    let there = file.to_str().unwrap();
-    let missing = folder.path().join("none.svg");
-    let missing = missing.to_str().unwrap();
-    let [drawn, fallback] = [there, missing].map(|icon| {
+    let at = |name: &str| folder.path().join(name).to_str().unwrap().to_owned();
+    let drawing = |name: &str, inside: &str| {
+        let names = "xmlns=\"http://www.w3.org/2000/svg\" xmlns:xlink=\"http://www.w3.org/1999/xlink\"";
+        std::fs::write(at(name), format!("<svg {names} width=\"16\" height=\"16\">{inside}</svg>")).unwrap();
+        at(name)
+    };
+    let link = |to: &str| format!("<image width=\"16\" height=\"16\" xlink:href=\"{to}\"/>");
+    image::RgbImage::from_pixel(1, 1, image::Rgb([255, 0, 0])).save(at("red.png")).unwrap();
+    let there = drawing("boat.svg", &link(&format!("data:image/png;base64,{red}")));
+    let (elsewhere, nothing) = (drawing("linked.svg", &link(&at("red.png"))), drawing("empty.svg", ""));
+    let missing = at("none.svg");
+    let [drawn, fallback] = [&there, &missing].map(|icon| {
         let desk = Desk::open(Scene { apps: &[("Mail", icon)], ..scene() });
         desk.show("One", "", &[], Hints::new());
         let [x, y, ..] = rect(&desk.stage, banner);
         desk.stage.desk.capture(1).part((x as u32 + 13, y as u32 + 16, 16, 16))
     });
     assert!(drawn.pixels != fallback.pixels, "the app has its icon");
-    let [drawn, fallback] = [there, missing].map(|icon| {
+    let [drawn, fallback, linked, empty] = [&there, &missing, &elsewhere, &nothing].map(|icon| {
         let desk = Desk::open(Scene { apps: &[], ..scene() });
-        let said = ("Boats", 0_u32, icon, "One", "", &[""; 0][..], Hints::new(), -1_i32);
+        let said = ("Boats", 0_u32, icon.as_str(), "One", "", &[""; 0][..], Hints::new(), -1_i32);
         block_on(desk.app.call_method(Some(NAME), PATH, Some(NAME), "Notify", &said)).unwrap();
         desk.stage.desk.until("the banner opens", |report| banner(report).open);
         desk.stage.settle();
         desk.banner_part(1)
     });
-    assert!(drawn.pixels == fallback.pixels, "it could be anything");
+    assert!(drawn.pixels != fallback.pixels, "it is part of the file");
+    assert!(linked.pixels == empty.pixels, "it could be anything");
 }
 
 /// A picture on the bus can have many megabytes, and a card shows it at 48 pixels.

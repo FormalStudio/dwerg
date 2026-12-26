@@ -424,3 +424,27 @@ fn the_wallpaper_of_a_workspace_reaches_its_edges_at_every_size() {
         }
     }
 }
+
+/// When memory runs out, what can be made again is given back first, and the picture is the same after that.
+#[test]
+fn a_frame_that_finds_no_memory_gives_back_what_can_be_made_again() {
+    let shows = |options: &str| {
+        let desk = Desk::start(&[&format!("1280x800{options}")]);
+        hang(&desk, "halves.png", (1280, 800), |x, _| if x < 640 { [0, 0, 0, 255] } else { [255; 4] });
+        becomes(&desk, 1, (1000, 400), [255; 4]);
+        view(&desk, 1);
+        rest(&desk);
+        view(&desk, 0);
+        desk.advance(ms(15_000));
+        let before = desk.report().frames.len();
+        let again = desk.cost(|| {
+            view(&desk, 1);
+            rest(&desk);
+        });
+        (before, again.passes() - again.frames.len() as u32, desk.capture(1))
+    };
+    let (before, passes, picture) = shows("");
+    let (_, more, same) = shows(&format!("+fails={}x1", before + 1));
+    assert_eq!(more - passes, 6, "drawn small, halved, and two passes down and two up: it is blurred once more");
+    assert!(picture.pixels == same.pixels);
+}

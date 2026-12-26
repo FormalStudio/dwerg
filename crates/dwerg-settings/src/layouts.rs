@@ -42,6 +42,10 @@ table! {
         pub place: Option<Place> = None => Displays / Shown: "Arrangement" {
             range: Some((-100_000., 100_000.)), words: "position left right above below order", plugin: Plugin::Read,
         },
+        /// How it is turned, counter clockwise, and whether it is mirrored before. Without it, not at all.
+        pub transform: Option<Turn> = None => Displays / Shown: "Rotation" {
+            words: "rotate turn portrait landscape orientation upside down",
+        },
         /// When it waits for a picture that is late. Without it, always on a built-in panel and for games on a monitor.
         pub vrr: Option<Vary> = None => Displays / Shown: "Variable Refresh Rate" {
             words: "freesync g-sync adaptive sync tearing",
@@ -70,6 +74,26 @@ choices! {
         Mirror = "mirror": "Mirror",
         /// It is dark, as if it was not there.
         Off = "off": "Off",
+    }
+
+    /// How a display is turned, by the names that `wlr-randr` has for it.
+    pub enum Turn {
+        /// Not at all.
+        Normal = "normal": "Not Rotated",
+        /// By a quarter.
+        Quarter = "90": "90° Counterclockwise",
+        /// Upside down.
+        Half = "180": "180°",
+        /// By three quarters.
+        ThreeQuarters = "270": "90° Clockwise",
+        /// Mirrored from left to right.
+        Flipped = "flipped": "Flipped",
+        /// The same, and then by a quarter.
+        FlippedQuarter = "flipped-90": "Flipped, 90° Counterclockwise",
+        /// The same, and then upside down.
+        FlippedHalf = "flipped-180": "Flipped, 180°",
+        /// The same, and then by three quarters.
+        FlippedThreeQuarters = "flipped-270": "Flipped, 90° Clockwise",
     }
 
     /// When a display waits for a picture that is late.

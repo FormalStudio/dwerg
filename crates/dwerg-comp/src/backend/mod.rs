@@ -7,10 +7,11 @@ use dwerg_anim::Time;
 use dwerg_layout::{OutputId, Rect};
 use dwerg_render::{Counters, DeviceId, Image, Renderer};
 use dwerg_scene::{Frame, NodeId};
-use dwerg_settings::{Display, Use, Vary};
+use dwerg_settings::{Display, Turn, Use, Vary};
 use rustix::fs::Dev;
 use smithay::{
     backend::{allocator::format::FormatSet, drm::DrmDeviceFd},
+    utils::{Physical, Rectangle, Size, Transform},
     wayland::presentation::Refresh,
 };
 
@@ -46,9 +47,11 @@ pub struct OutputInfo {
     pub name: String,
     /// Which monitor it is.
     pub identity: Identity,
-    /// Width and height in device pixels.
+    /// Width and height in device pixels, as it is turned.
     pub size: (i32, i32),
-    /// Width and height in millimetres, or zero.
+    /// How it is turned. A backend that cannot turn its displays leaves them as they are.
+    pub transform: Transform,
+    /// Width and height in millimetres, or zero, before it is turned.
     pub millimetres: (i32, i32),
     /// The scale that suits it.
     pub scale: f64,
@@ -56,14 +59,64 @@ pub struct OutputInfo {
     pub refresh: i32,
     /// Whether it is the laptop's own.
     pub builtin: bool,
-    /// What of it cannot be seen, in device pixels.
+    /// What of it cannot be seen, in device pixels, as it is turned.
     pub notch: Option<Rect>,
+}
+
+/// Where a part of a panel of this size is when the display is turned.
+fn from_panel(transform: Transform, part: Rect, size: (f64, f64)) -> Rect {
+    // The way back from a mirrored one is the same way again.
+    turn(if transform.flipped() { transform.invert() } else { transform }, part, size)
+}
+
+fn turn(by: Transform, part: Rect, size: (f64, f64)) -> Rect {
+    let part = Rectangle::<f64, Physical>::new((part.x, part.y).into(), (part.width, part.height).into());
+    let turned = by.transform_rect_in(part, &size.into());
+    Rect::new(turned.loc.x, turned.loc.y, turned.size.w, turned.size.h)
+}
+
+/// How a display is turned of which this is said.
+pub fn transform(said: &Display) -> Transform {
+    match said.transform.unwrap_or(Turn::Normal) {
+        Turn::Normal => Transform::Normal,
+        Turn::Quarter => Transform::_90,
+        Turn::Half => Transform::_180,
+        Turn::ThreeQuarters => Transform::_270,
+        Turn::Flipped => Transform::Flipped,
+        Turn::FlippedQuarter => Transform::Flipped90,
+        Turn::FlippedHalf => Transform::Flipped180,
+        Turn::FlippedThreeQuarters => Transform::Flipped270,
+    }
 }
 
 impl OutputInfo {
     /// Whether everything on it has the same place and size as on the other one.
     pub(crate) fn is_like(&self, other: &Self) -> bool {
-        (self.size, self.scale, self.refresh, self.notch) == (other.size, other.scale, other.refresh, other.notch)
+        let all = |info: &Self| (info.size, info.transform, info.scale, info.refresh, info.notch);
+        all(self) == all(other)
+    }
+
+    /// Width and height of its mode, which are the same however it is turned.
+    pub fn mode(&self) -> (i32, i32) {
+        self.transform.transform_size(Size::<i32, Physical>::from(self.size)).into()
+    }
+
+    /// The same display when it is turned like this instead.
+    pub fn turned(self, transform: Transform) -> Self {
+        let (mode, before) = (self.mode(), self.transform.invert());
+        let float = |(width, height): (i32, i32)| (f64::from(width), f64::from(height));
+        let notch = self.notch.map(|notch| {
+            let on_panel = turn(before, notch, float(self.size));
+            from_panel(transform, on_panel, float(mode))
+        });
+        let size = transform.transform_size(Size::<i32, Physical>::from(mode)).into();
+        Self { size, notch, transform, ..self }
+    }
+
+    /// Where a point of its panel is as it is turned, both by their share of the whole.
+    pub(crate) fn on_turned(&self, (x, y): (f64, f64)) -> (f64, f64) {
+        let at = from_panel(self.transform, Rect::new(x, y, 0., 0.), (1., 1.));
+        (at.x, at.y)
     }
 }
 
@@ -283,7 +336,7 @@ pub trait Backend: std::any::Any {
     /// [`State::power_new`](crate::State::power_new).
     fn power_new(&mut self, _on: bool) {}
 
-    /// What the settings say of displays. Those of `mode`, `rate`, `use` and `vrr` are the backend's to do, for displays that
+    /// What the settings say of displays. Those of `mode`, `rate`, `use`, `transform` and `vrr` are the backend's to do, for displays that
     /// come and for those that are there. A mode that the display refuses is given up for its best one. Once before the first
     /// output is asked for, and whenever they change.
     fn set_displays(&mut self, _said: &[Display]) {}
@@ -344,15 +397,66 @@ pub trait Backend: std::any::Any {
         false
     }
 
+    /// The session ends, and its seat is given back after this.
+    fn end(&mut self) {}
+
     /// The outputs that really went on or off since the last call. One that is new counts as on before. When there is news of
     /// this the backend calls [`State::note_power`](crate::State::note_power).
     fn take_powered(&mut self) -> Vec<(OutputId, bool)> {
         Vec::new()
     }
 
-    /// What an output shows, read back. For tests and screenshots.
+    /// What an output shows, read back as it is turned. For tests and screenshots.
     fn capture(&mut self, output: OutputId) -> Result<Image, BackendError>;
 
     /// The time between two frames of an output, or the shortest one, as `wp_presentation` tells it.
     fn refresh(&self, output: OutputId) -> Refresh;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A display with a notch in the middle of its upper edge.
+    fn laptop() -> OutputInfo {
+        OutputInfo {
+            id: OutputId::new(1).unwrap(),
+            device: DeviceId(0),
+            name: "eDP-1".into(),
+            identity: Identity::default(),
+            size: (300, 200),
+            transform: Transform::Normal,
+            millimetres: (30, 20),
+            scale: 1.,
+            refresh: 60_000,
+            builtin: true,
+            notch: Some(Rect::new(100., 0., 50., 10.)),
+        }
+    }
+
+    /// By hand, as the protocol says it: mirrored from left to right, and then turned counter clockwise.
+    #[test]
+    fn a_turned_display_has_its_notch_and_its_touches_where_they_are_seen() {
+        let all = [
+            (Transform::Normal, (300, 200), Rect::new(100., 0., 50., 10.), (0.25, 0.)),
+            // The upper edge of the panel is on the right.
+            (Transform::_90, (200, 300), Rect::new(190., 100., 10., 50.), (1., 0.25)),
+            (Transform::_180, (300, 200), Rect::new(150., 190., 50., 10.), (0.75, 1.)),
+            (Transform::_270, (200, 300), Rect::new(0., 150., 10., 50.), (0., 0.75)),
+            (Transform::Flipped, (300, 200), Rect::new(150., 0., 50., 10.), (0.75, 0.)),
+            (Transform::Flipped90, (200, 300), Rect::new(0., 100., 10., 50.), (0., 0.25)),
+            (Transform::Flipped180, (300, 200), Rect::new(100., 190., 50., 10.), (0.25, 1.)),
+            (Transform::Flipped270, (200, 300), Rect::new(190., 150., 10., 50.), (1., 0.75)),
+        ];
+        for (transform, size, notch, touch) in all {
+            let turned = laptop().turned(transform);
+            assert_eq!((turned.size, turned.notch), (size, Some(notch)), "{transform:?}");
+            assert_eq!((turned.mode(), turned.millimetres), ((300, 200), (30, 20)), "{transform:?}");
+            assert_eq!(turned.on_turned((0.25, 0.)), touch, "{transform:?}");
+            for (next, size, notch, _) in all {
+                let again = turned.clone().turned(next);
+                assert_eq!((again.size, again.notch), (size, Some(notch)), "{transform:?}, then {next:?}");
+            }
+        }
+    }
 }

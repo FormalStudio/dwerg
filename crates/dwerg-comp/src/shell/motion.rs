@@ -392,8 +392,8 @@ impl State {
     }
 
     /// Has the shell make the menu of the desktop, for a workspace.
-    pub(crate) fn want_desktop_menu(&mut self, workspace: WorkspaceId, at: Point) {
-        self.want_popup_at(DESKTOP_MENU, at, Reason::Pointer);
+    pub(crate) fn want_desktop_menu(&mut self, workspace: WorkspaceId, at: Point, reason: Reason) {
+        self.want_popup_at(DESKTOP_MENU, at, reason);
         self.shell.desktops.iter().for_each(|to| to.desktop_menu(workspace.raw()));
     }
 

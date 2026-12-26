@@ -191,6 +191,11 @@ An item is a name: `workspaces`, `live`, `clock`, `now-playing`, `tray`, `indica
 that are not named elsewhere, so a new plugin appears without a change here. An item in no list is hidden, with one exception: camera, microphone and
 screen sharing are shown while they are in use, whatever the lists say. Around a notch, `center` is divided over its two sides.
 
+`tray` has the icons of apps in the order of their names, so that each login has them in the same places. Those over `bar.tray-max`, and those that would have no room beside the
+notch or the clock, are behind an arrow. An icon in one shade of grey takes the colour of the bar, and any other keeps its own. A click does what the app says, or opens its
+menu when the app knows no click; the right button and the menu key always open the menu. With `"off"`, or with `tray` in no list, apps are told that there is no place for icons,
+so that none hides its last window behind one.
+
 ### Dock and dash
 
 | Key | Type | Default | Level | From | Plugin |
@@ -358,7 +363,7 @@ whose light is not the machine's own. Steps that look even, and other displays o
 
 ### Displays
 
-`vrr` is `"always"`, `"games"` or `"off"`: by default the first on a built-in panel, and the second on a monitor. One record per output, as `ARCHITECTURE.md` has it, matched by make, model and serial, and by `connector` as well for two that are alike ([displays.md](displays.md#which-monitor-it-is)). `[[display]]` holds `primary` (switch), `use` (`"extend"`, `"mirror"`, `"off"`; the only display there is is always on), `scale`, `rate`, `mode`, `place`, `transform`, `vrr`, `hdr`, `brightness`,
+`vrr` is `"always"`, `"games"` or `"off"`: by default the first on a built-in panel, and the second on a monitor. `transform` is `"normal"`, `"90"`, `"180"` or `"270"`, counter clockwise as in `wlr-randr` and Hyprland, or one of these after a mirroring from left to right: `"flipped"`, `"flipped-90"`, `"flipped-180"`, `"flipped-270"`. `mode` stays what the panel has, `place` and everything else goes by the size as it is turned. One record per output, as `ARCHITECTURE.md` has it, matched by make, model and serial, and by `connector` as well for two that are alike ([displays.md](displays.md#which-monitor-it-is)). `[[display]]` holds `primary` (switch), `use` (`"extend"`, `"mirror"`, `"off"`; the only display there is is always on), `scale`, `rate`, `mode`, `place`, `transform`, `vrr`, `hdr`, `brightness`,
 `white-point`, `hdr-gain`, `safe-area`, `oled`, `profile` and `layout`, which is shown with the layouts under Windows and tiling. Of these `make`, `model`, `serial` and `connector` say which monitor it is for, and one with a connector alone is for whatever nothing else is said of. All shown except them, `safe-area` and `hdr-gain`. From S and O. Plugins may read `scale`, `rate` and `place` and set nothing: a new mode
 goes black for a moment, which is a dropped frame.
 
@@ -568,7 +573,7 @@ As proposed, package by package. They are in `ARCHITECTURE.md`, `ROADMAP.md` and
 | 2N | `appearance.radius`, a factor on every corner that is ours |
 | 2C | `windows.focus-new` by activation token, no "is ready" banner; quarters and `tiling.together`; the model of [tiling.md](tiling.md#the-model) in `dwerg-layout`; `switcher.*`; buttons passed on through XSETTINGS and the portal |
 | 2S | `tiling.layout` and its values per display and workspace, `tiling.widths`, `tiling.column-width`, `tiling.follow`, `gestures.three-horizontal = "sideways"` |
-| 2T | Of `[[display]]`: `scale`, `mode` (`"2560x1440"`), `rate` in hertz, `vrr`, `primary` (the first one that is there counts), `use`, `place` (`[1920, 0]`) closing up when one is missing. `write_display` gives back what the file said before, and writing that is the way back from a mode in which nothing can be seen, for the question of 3G. The record, its matching by monitor and `connector` come from 2S, `transform` from 2C with output management |
+| 2T | Of `[[display]]`: `scale`, `mode` (`"2560x1440"`), `rate` in hertz, `vrr`, `primary` (the first one that is there counts), `use`, `place` (`[1920, 0]`) closing up when one is missing. `write_display` gives back what the file said before, and writing that is the way back from a mode in which nothing can be seen, for the question of 3G. The record, its matching by monitor and `connector` come from 2S, `transform` from 2C with output management, where `wlr-randr` and `kanshi` set it as well |
 | 2E | `overview.at-login`; `session.autostart` as a view of the standard folder |
 | 2H | `now-playing.*` |
 | 2F | Banner place and time; `notifications.wake-screen`; Log Out always shown; `quick-settings.tiles` |

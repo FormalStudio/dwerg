@@ -12,7 +12,7 @@ use dwerg_shell::{
     model::Desktop,
     notifications::{Notifications, Times},
     now_playing::NowPlaying,
-    panel::{Clock, Shown, Status},
+    panel::{Clock, Shown, Status, Tray},
     sound::Sound,
     surface::{Role, State, Surface, SurfaceEvent, SurfaceOptions, open_surface},
 };
@@ -75,6 +75,7 @@ fn open(cx: &mut App) -> anyhow::Result<()> {
         sound: cx.new(|_| Sound::new(|_, _| {})),
         light: cx.new(|_| Light::new(PathBuf::new(), |_, _| Box::pin(async { Ok(()) }))),
         playing: cx.new(|_| NowPlaying::default()),
+        tray: cx.new(|cx| Tray::new(false, cx)),
     };
     Shell::start(Settings::default(), None, shown, cx);
     for (role, name, width, height) in KEPT {

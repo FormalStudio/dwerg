@@ -17,6 +17,7 @@ fs-dbus.workspace = true
 fs-kopuz.workspace = true
 fs-network.workspace = true
 fs-notifd.workspace = true
+fs-tray.workspace = true
 fs-upower.workspace = true
 futures-lite.workspace = true
 image.workspace = true

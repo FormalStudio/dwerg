@@ -14,7 +14,7 @@ use crate::{
 
 /// How far they go before it is known which way, and how far the pointer goes before a press is a drag.
 const DECIDES: f64 = 16.;
-const DRAGS: f64 = 8.;
+pub(crate) const DRAGS: f64 = 8.;
 /// How far they go for the overview, and for one workspace.
 const OVERVIEW: f64 = 300.;
 const WORKSPACE: f64 = 400.;
@@ -470,11 +470,17 @@ impl State {
                 Some(window) => Pressed::Window(window),
                 None => return false,
             },
-            None if self.workspace_pressed(hand, at) => return true,
+            None if self.menu_pressed(hand, at) => return true,
             None => Pressed::Behind(self.workspace_at(at)),
         };
         self.desktop.hands.grip.begin(hand, Moves::Press(Press { on, from: at }));
         true
+    }
+
+    /// Whether a hand went down on the overview and has not moved since.
+    pub(crate) fn presses_overview(&self, hand: Hand) -> bool {
+        let grip = &self.desktop.hands.grip;
+        grip.hand() == Some(hand) && matches!(grip.what(), Some(Moves::Press(_)))
     }
 
     /// The workspace whose wallpaper is seen at a point of the desktop.

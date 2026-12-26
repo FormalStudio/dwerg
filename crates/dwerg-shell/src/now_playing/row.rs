@@ -145,9 +145,7 @@ pub(super) fn open(
     let options = SurfaceOptions { role: Role::BarItem, name: super::NAME.into(), display: Some(display), size: first };
     let heard = row.downgrade();
     let listener = move |event, cx: &mut App| {
-        if event == SurfaceEvent::Arrived(0) {
-            heard.update(cx, Row::arrived).ok();
-        }
+        heard.update(cx, |row, cx| row.hear(event, cx)).ok();
     };
     let view = row.clone();
     let surface = open_surface(cx, options, listener, move |window, cx| {
@@ -257,6 +255,17 @@ impl Row {
             };
             row.update(cx, go).ok();
         })));
+    }
+
+    fn hear(&mut self, event: SurfaceEvent, cx: &mut Context<Self>) {
+        match event {
+            SurfaceEvent::Arrived(0) => self.arrived(cx),
+            SurfaceEvent::Update(serial) => {
+                self.surface.iter().for_each(|surface| surface.ready(serial));
+                cx.notify();
+            }
+            _ => {}
+        }
     }
 
     /// It has gone round once.

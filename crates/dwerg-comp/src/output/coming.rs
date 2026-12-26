@@ -165,7 +165,8 @@ impl State {
         }
         let alone =
             self.outputs.entries.get(&output).and_then(|entry| entry.coming.as_ref()).is_some_and(|it| it.alone);
-        self.has_wallpaper(output) && (alone || !self.has_shell() || self.shell_has(Role::Panel, output))
+        let no_bar = alone || !self.has_shell() || !self.bar_belongs(output);
+        self.has_wallpaper(output) && (no_bar || self.shell_has(Role::Panel, output))
     }
 
     /// Gives the backend the first picture of a display. While a lit one has a frame coming, that goes first: there is no more
@@ -240,7 +241,9 @@ impl State {
     /// It is for that display itself or for a mirror of it.
     pub(super) fn first_picture(&mut self, output: OutputId, onto: OutputId, panel: bool) -> Option<Frame> {
         if let Some(nodes) = self.locked_nodes(output) {
-            return self.sample(onto, self.now(), Some(&nodes));
+            let frame = self.sample(onto, self.now(), Some(&nodes));
+            frame.iter().for_each(|frame| self.bring_pictures(frame));
+            return frame;
         }
         let mut hidden = Vec::new();
         let is_shown = |layer: &Layer| *layer == Layer::Background || panel && *layer == Layer::Panel;
@@ -253,6 +256,7 @@ impl State {
             }
         }
         let frame = self.sample(onto, self.now(), None);
+        frame.iter().for_each(|frame| self.bring_pictures(frame));
         for id in hidden {
             if let Some(node) = self.scene.node_mut(id) {
                 node.visible = true;

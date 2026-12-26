@@ -524,6 +524,63 @@ fn a_recorder_of_the_older_kind_gets_a_piece_and_then_what_changes() {
     assert_eq!(app.error(), ("zwlr_screencopy_frame_v1".into(), 1));
 }
 
+/// The older protocol does not say how a picture is turned, and its programs turn what they get as the display says it is.
+#[test]
+fn a_recorder_of_the_older_kind_gets_a_turned_display_as_its_panel_has_it() {
+    let desk = Desk::start(&["640x480"]);
+    desk.control(&Command::Settings {
+        toml: "windows.round-corners = false\n[[display]]\nmodel = 'Headless 1'\ntransform = '90'".into(),
+    });
+    let mut other = app(&desk);
+    let window = window_at(&desk, &mut other, "app", (100., 50.), (80, 60), BLUE);
+    let mut upright = Stream::output(&desk, Options::empty());
+    let picture = opaque(upright.next(&desk));
+    assert_eq!((picture.width, picture.height), (480, 640));
+    assert!(picture == opaque(desk.capture(1)) && picture.bounds(rgba(BLUE)) == Some([100., 50., 80., 60.]));
+    assert_eq!(upright.changed(), [0, 0, 480, 640]);
+
+    let mut app = shell(&desk);
+    let manager: ZwlrScreencopyManagerV1 = app.bind();
+    let take = |app: &mut App, frame: &ZwlrScreencopyFrameV1, size: (u32, u32), damaged: &mut dyn FnMut()| {
+        app.sync();
+        let said = numbers(app.last(frame, "Buffer {").unwrap());
+        assert_eq!(said[1..3], [size.0 as i32, size.1 as i32]);
+        let buffer = Buffer::new(app, size, Format::Xrgb8888);
+        frame.copy_with_damage(&buffer.buffer);
+        app.sync();
+        damaged();
+        let is_there = (0..20).any(|_| {
+            desk.frame();
+            app.sync();
+            std::thread::sleep(Duration::from_millis(2));
+            app.last(frame, "Ready").is_some()
+        });
+        assert!(is_there);
+        opaque(buffer.image())
+    };
+    let whole_display = |app: &App| manager.capture_output(0, &app.output(0), &app.handle, ());
+    // What is 100 from the left is that far from the lower edge, and what is 50 from the upper one is that from the left.
+    let whole = whole_display(&app);
+    let panel = take(&mut app, &whole, (640, 480), &mut || {});
+    assert_eq!(panel.bounds(rgba(BLUE)), Some([50., 300., 60., 80.]));
+    let next = whole_display(&app);
+    let panel = take(&mut app, &next, (640, 480), &mut || {
+        other.paint(&window.surface, (80, 60), GREEN);
+        window.surface.commit();
+        other.sync();
+    });
+    assert_eq!(panel.bounds(rgba(GREEN)), Some([50., 300., 60., 80.]));
+    assert_eq!(numbers(app.last(&next, "Damage").unwrap()), [50, 300, 60, 80]);
+    // A piece of the window's upper left corner.
+    let piece = manager.capture_output_region(0, &app.output(0), 90, 30, 100, 40, &app.handle, ());
+    let panel = take(&mut app, &piece, (40, 100), &mut || {
+        other.paint(&window.surface, (80, 60), BLUE);
+        window.surface.commit();
+        other.sync();
+    });
+    assert_eq!(panel.bounds(rgba(BLUE)), Some([20., 10., 20., 80.]));
+}
+
 /// One that asks for more than there is, or leaves in the middle, costs nobody else anything.
 #[test]
 fn a_program_that_captures_without_an_end_is_refused() {

@@ -215,6 +215,14 @@ table! {
         pub displays: BarDisplays = BarDisplays::Primary => Bar / Shown: "Displays" {
             words: "top panel monitor screen all multiple",
         },
+        /// What is seen of the icons that apps have in it.
+        pub tray: BarTray = BarTray::Shown => Bar / Shown: "App Icons" {
+            words: "top panel tray status notifier indicator background",
+        },
+        /// How many of them are in it. The others are in a menu.
+        pub tray_max: u32 = 5 => Bar / Advanced: "Most App Icons" {
+            range: Some((0., 20.)), words: "top panel tray overflow",
+        },
         /// How full the battery is, as a number.
         pub battery_percentage: bool = false => Power / Shown: "Show Battery Percentage" { waits: Some(Waits::For("2M")),
             words: "bar top panel", gnome: &["org.gnome.desktop.interface show-battery-percentage"],
@@ -357,6 +365,16 @@ choices! {
         Primary = "primary": "Primary Display",
         /// Each one.
         All = "all": "All Displays",
+    }
+
+    /// Where the icons are that apps have in the bar.
+    pub enum BarTray {
+        /// In the bar, as many as it is to have.
+        Shown = "shown": "In the Bar",
+        /// All in a menu.
+        Menu = "menu": "In a Menu",
+        /// Nowhere, and apps are told so.
+        Off = "off": "Off",
     }
 
     /// The part of a display that is not there.

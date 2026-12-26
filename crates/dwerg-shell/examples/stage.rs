@@ -3,8 +3,9 @@
 //! volume, with a minus muted, `light=<folder>` is where the light of the built-in display is, and with `osd=60` what a
 //! key has done is shown for so many seconds. `players=goes` follows the players of the session, and with `players=still`
 //! the time of what they play stands still too, and the bars of the sound with it, at `bars=0,0.5,1,1,0.5,0`.
-//! `cider=10767` is where Cider listens. With `machine=<file>` it follows the services of the system bus, and that file is
-//! where the switches of its radios are. With `focus-bar` among the icons the bar has the keyboard, and with `focus-dash`
+//! `cider=10767` is where Cider listens. With `tray=goes` the bar has the icons of the apps on the session's bus. With
+//! `machine=<file>` it follows the services of the system bus, and that file is where the switches of its radios are. With
+//! `focus-bar` among the icons the bar has the keyboard, and with `focus-dash`
 //! the dash once the overview is open. It has been up for a day, as a shell of a test is not and that of a user is. With
 //! `STAGE_POLKIT_HELPER` and `STAGE_SYSTEM_BUS` polkit asks through it, and with `STAGE_SESSION_BUS` it takes notifications
 //! from there. `STAGE_NOW` is the time for everything but the clock's text, `STAGE_BANNER` how many milliseconds a banner
@@ -31,7 +32,7 @@ use dwerg_shell::{
     notifications::{Notifications, Times},
     now_playing::NowPlaying,
     osd,
-    panel::{Clock, Shown, Status},
+    panel::{Clock, Shown, Status, Tray},
     sound::Sound,
 };
 use dwerg_ui::gpui::{App, AppContext, Entity, SharedString};
@@ -113,13 +114,14 @@ fn main() {
     let (asks, icons): (Vec<&str>, _) = names.into_iter().partition(|name| name.starts_with("focus-"));
     let (mut devices, mut folder, mut players, mut bars) = (Vec::new(), PathBuf::new(), None, [0.; BANDS]);
     let mut switches = None;
-    let mut covers = None;
+    let (mut covers, mut has_tray) = (None, false);
     let mut channels = Channels::of_session();
     for (name, value) in machine.into_iter().filter_map(|given| given.split_once('=')) {
         match name {
             "light" => folder = value.into(),
             "machine" => switches = Some(PathBuf::from(value)),
             "players" => players = Some(value),
+            "tray" => has_tray = value == "goes",
             "covers" => covers = Some(value.into()),
             "cider" => channels.cider = value.parse().expect("a port"),
             "bars" => {
@@ -169,6 +171,7 @@ fn main() {
                 }
                 None => cx.new(|_| NowPlaying::default()),
             },
+            tray: cx.new(|cx| Tray::new(has_tray, cx)),
         };
         let shell = Shell::start(settings, Some(file), shown, cx);
         changes.reach(&shell, cx);

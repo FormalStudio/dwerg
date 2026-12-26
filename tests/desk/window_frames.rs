@@ -248,10 +248,12 @@ fn a_blurred_sidebar_is_a_part_of_the_window_from_the_first_frame_on() {
 fn the_gpu_reads_the_same() {
     let round: fn(i32, i32) -> u32 = |x, y| if outside((x, y), SIZE, [0., 20., 20., 0.]) < 0. { BLUE } else { 0 };
     for pixels in [round, |_, _| faint(BLUE, 0.8), PLAIN.pixels] {
-        let [memory, gpu] = [false, true].map(|by_gpu| {
-            let desk = Desk::start(&["480x320"]);
+        // In memory, with the only GPU, and with the second one, which has the display of the window.
+        let displays: [&[&str]; 3] = [&["480x320"], &["480x320"], &["480x320+gpu=1", "480x320"]];
+        let [memory, gpu, second] = [0, 1, 2].map(|way| {
+            let desk = Desk::start(displays[way]);
             let mut app = app(&desk);
-            if by_gpu {
+            if way > 0 {
                 desk.control(&Command::CornersByGpu { answers: true });
             }
             open(&desk, &mut app, &Drawn { pixels, ..PLAIN });
@@ -260,6 +262,7 @@ fn the_gpu_reads_the_same() {
             desk.capture(1)
         });
         assert!(memory == gpu);
+        assert!(memory == second);
         let at = |x: i32, y: i32| memory.at(x as u32, y as u32);
         assert_ne!(at(AT.0, AT.1), at(AT.0 + 100, AT.1 + 70), "its square corner is cut");
     }

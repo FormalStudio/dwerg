@@ -11,7 +11,7 @@ use dwerg_settings::{Click, Dock, PinChange, of_pin, write_pin};
 use dwerg_ui::gpui::{App, AppContext, Context, Entity, SharedString, Task};
 
 use crate::{
-    model::{Desktop, Overview},
+    model::{Desktop, Overview, Window},
     surface::activation_token,
     words,
 };
@@ -173,9 +173,9 @@ impl Apps {
         }
     }
 
-    /// The app of a player, by its desktop file or its window's class: its id, its name and its icon.
-    pub fn of_player(&self, player: &Player) -> Option<[SharedString; 3]> {
-        let app = self.installed.as_ref()?.of_window(player.desktop_entry()?)?;
+    /// The app of a player, by its desktop file, its window's class or its process: its id, its name and its icon.
+    pub fn of_player(&self, player: &Player, cx: &App) -> Option<[SharedString; 3]> {
+        let app = player_app(self.installed.as_ref()?, self.desktop.read(cx), names(player), player.app())?;
         Some([app.id.clone().into(), one_line(&app.name), app.icon.clone().into()])
     }
 
@@ -189,16 +189,10 @@ impl Apps {
 
     /// Goes to a player's window, or opens its app. Returns whether there is one or the other.
     pub fn raise(&self, player: &Player, cx: &mut App) -> bool {
-        let names = [player.desktop_entry().unwrap_or_default(), player.name()].map(str::to_lowercase);
-        let app = self.of_player(player).map(|[id, ..]| id);
+        let app = self.of_player(player, cx).map(|[id, ..]| id);
         let desktop = self.desktop.read(cx);
         // One without a desktop file, or whose sound comes from a daemon, still has a window of its name.
-        let is_named = |id: &str| {
-            let id = id.to_lowercase();
-            let end = id.rsplit('.').next().unwrap_or_default();
-            !end.is_empty() && names.iter().any(|name| *name == id || *name == end)
-        };
-        let named = desktop.recent().find(|(_, window)| is_named(&window.app_id)).map(|(number, _)| number);
+        let named = window_of(names(player), desktop).map(|(number, _)| number);
         let own = || self.entries.iter().find(|entry| Some(&entry.id) == app.as_ref())?.windows.first().copied();
         if let Some(window) = named.or_else(own) {
             desktop.activate(window);
@@ -409,6 +403,33 @@ fn entries(installed: &AllApps, pins: &[String], desktop: &Desktop) -> Vec<Entry
     entries
 }
 
+/// What a player calls its desktop file, and itself.
+fn names(player: &Player) -> [&str; 2] {
+    [player.desktop_entry().unwrap_or_default(), player.name()]
+}
+
+/// The window of a player that calls itself so, which is the one used last.
+fn window_of<'a>(names: [&str; 2], desktop: &'a Desktop) -> Option<(u32, &'a Window)> {
+    let names = names.map(str::to_lowercase);
+    let is_named = |id: &str| {
+        let id = id.to_lowercase();
+        let end = id.rsplit('.').next().unwrap_or_default();
+        !end.is_empty() && names.iter().any(|name| *name == id || *name == end)
+    };
+    desktop.recent().find(|(_, window)| is_named(&window.app_id))
+}
+
+/// The app of a player with these names, and with this one for the app that its process was started as.
+fn player_app<'a>(
+    installed: &'a AllApps,
+    desktop: &Desktop,
+    names: [&str; 2],
+    started: Option<&str>,
+) -> Option<&'a Installed> {
+    let by_window = || installed.of_window(&window_of(names, desktop)?.1.app_id);
+    installed.of_window(names[0]).or_else(by_window).or_else(|| installed.get(started?))
+}
+
 /// Stands for the app of a window that no desktop file fits.
 fn unknown(number: u32, app_id: &str, title: &str) -> Entry {
     let (id, name) = match app_id {
@@ -454,6 +475,18 @@ mod tests {
         assert_eq!(shown(&pins, true, &windows), [std::slice::from_ref(&files), &others].concat());
         assert_eq!(shown(&pins, false, &windows), [files]);
         assert_eq!(shown(&[], true, &[]), []);
+    }
+
+    #[test]
+    fn a_player_is_of_the_app_of_its_file_then_of_its_window_and_then_of_its_process() {
+        let (all, windows) = (installed(), with_windows(&["org.example.Files"]));
+        let of = |names, started| player_app(&all, &windows, names, started).map(|app| app.id.as_str());
+        let (files, notes) = (Some("org.example.Files"), Some("org.example.Notes"));
+        assert_eq!(of(["org.example.Notes", "Files"], files), notes);
+        assert_eq!(of(["", "files"], notes), files);
+        assert_eq!(of(["org.example.Gone", "A player"], notes), notes);
+        assert_eq!(of(["", ""], None), None);
+        assert_eq!(of(["", "Notes"], Some("org.example.Terminal")), None);
     }
 
     #[test]
