@@ -162,7 +162,7 @@ pub fn probe(card: &DrmDeviceFd, connector: connector::Handle, wish: impl Fn(&st
     // Of the monitors behind one cable, the way through the dock tells them apart.
     let path = blob("PATH").map(|bytes| String::from_utf8_lossy(&bytes).trim_end_matches('\0').to_owned());
     let identity = Identity {
-        maker: text(Info::make),
+        maker: maker(text(Info::make)),
         model: text(Info::model),
         serial: text(Info::serial),
         connector: path.unwrap_or_else(|| name.clone()),
@@ -300,6 +300,12 @@ fn asked_for(listed: &[Mode], best: Option<&Mode>, said: &Display) -> Option<Mod
     let off = |mode: &&Mode| said.rate.map_or(u64::MAX, |hertz| rate(mode).abs_diff((hertz * 1000.).round() as u64));
     let at_rate = of_size().min_by_key(off).filter(|mode| off(mode) < 500);
     at_rate.or_else(|| of_size().max_by_key(|mode| rate(mode))).copied()
+}
+
+/// A maker that no list has a name for, like AOC, comes as `PNP(AOC)`.
+fn maker(name: String) -> String {
+    let code = name.strip_prefix("PNP(").and_then(|rest| rest.strip_suffix(')'));
+    code.map(str::to_owned).unwrap_or(name)
 }
 
 /// A mode that no monitor lists, with the short blanks flat panels take.
@@ -449,6 +455,11 @@ mod tests {
         assert_eq!(cutout.within((1512, 982)), Some(Rect::new(664., 0., 184., 31.5)));
         assert_eq!(cutout.within((3024, 1890)), None, "a mode without its rows");
         assert_eq!(Cutout::parse("3024 1964"), None);
+    }
+
+    #[test]
+    fn a_maker_without_a_name_is_called_by_its_code() {
+        assert_eq!(["PNP(AOC)", "LG Electronics", ""].map(|name| maker(name.into())), ["AOC", "LG Electronics", ""]);
     }
 
     #[test]

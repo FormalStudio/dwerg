@@ -184,6 +184,8 @@ pub struct Wanted {
     pub output: OutputId,
     /// How early its next frame may be begun.
     pub begins: Begins,
+    /// It can be one of a video: no hand waits, nothing of the desktop moves, and no game or window that tears is seen.
+    pub video: bool,
     /// What that one is. Whether it comes after a rest is for the backend to know.
     pub kind: Kind,
 }

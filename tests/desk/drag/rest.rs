@@ -12,7 +12,7 @@ const BOTH: (u32, u32) = (450, 120);
 /// No window is there, on the desktop and in the overview.
 const NOWHERE: (f64, f64) = (250., 420.);
 
-fn settings(desk: &Desk, toml: &str) {
+pub fn settings(desk: &Desk, toml: &str) {
     desk.control(&Command::Settings { toml: toml.into() });
 }
 
@@ -76,6 +76,8 @@ fn one_that_the_user_goes_to_meanwhile_stays_in_front() {
     scene.desk.touch(Touch::Down { finger: 1, x: TO.0, y: TO.1 });
     scene.desk.touch(Touch::Up { finger: 1 });
     assert_eq!(used(&scene.desk), "to");
+    // The press is over, and does not bring it up once more.
+    assert_eq!(scene.front(300), rgba(GREEN));
     scene.drop();
     assert_eq!(scene.front(1000), rgba(GREEN));
 }

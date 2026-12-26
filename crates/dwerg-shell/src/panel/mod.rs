@@ -15,6 +15,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+use dwerg_services::audio::{Level, Way};
 use dwerg_settings::{Bar, BarDisplays, BarHide, BarLockKeys, Either, Settings};
 use dwerg_ui::{
     bar::{MARGIN, OPEN},
@@ -45,12 +46,15 @@ use crate::{
     held::{follow, held},
     light::Light,
     look::Look,
+    machine::Machine,
     model::{Desktop, LockKeys, Overview, Seen},
     notifications::{LIST, Notifications},
     now_playing::{self, Ground, NowPlaying, Seat},
+    osd,
     parts::{self, Part},
     picture,
     privacy::{InUse, Privacy},
+    quick::{self, tiles},
     sound::Sound,
     surface::{Role, Surface, SurfaceEvent, SurfaceOptions, open_surface},
     words,
@@ -63,16 +67,18 @@ const BESIDE: f32 = 9.;
 /// The wheel goes one workspace further and then waits this long.
 const STEP: Duration = Duration::from_millis(150);
 
-/// The icons of the system's state, in their order, by their names in the icon theme.
+/// The icons at the end of the bar, from which the quick settings open.
+#[derive(Default)]
 pub struct Status {
-    /// Each with what draws it where the theme lacks it.
-    pub icons: Vec<Glyph>,
+    /// Those that it has whatever the machine does, for a picture of it.
+    given: Option<Vec<Glyph>>,
+    pub(crate) seats: Seats,
 }
 
-impl Default for Status {
-    /// What is there without a service that says anything.
-    fn default() -> Self {
-        Self { icons: vec![Glyph::symbolic(Icon::Settings, "system-shutdown-symbolic")] }
+impl Status {
+    /// Has these icons for ever, each with what draws it where the theme lacks it.
+    pub fn of(icons: Vec<Glyph>) -> Self {
+        Self { given: Some(icons), ..Self::default() }
     }
 }
 
@@ -83,7 +89,9 @@ pub struct Shown {
     pub desktop: Entity<Desktop>,
     /// The time.
     pub clock: Entity<Clock>,
-    /// The state of the system.
+    /// The machine: its networks, its battery and what else it has.
+    pub machine: Entity<Machine>,
+    /// The icons of all that.
     pub status: Entity<Status>,
     /// The sound devices.
     pub sound: Entity<Sound>,
@@ -101,6 +109,28 @@ pub struct Shown {
     pub drives: Entity<Drives>,
 }
 
+impl Shown {
+    /// The icons of the machine's state, in their order.
+    fn icons(&self, cx: &App) -> Vec<Glyph> {
+        if let Some(given) = &self.status.read(cx).given {
+            return given.clone();
+        }
+        let look = Look::of(cx);
+        let heard = |level: Level| if level.muted { 0. } else { level.volume };
+        let speakers = self.sound.read(cx).device(Way::Out);
+        let sound = speakers.map(|device| osd::speaker(heard(device.level), look.desktop.is_rtl()));
+        tiles::status(self.machine.read(cx).known(), self.desktop.read(cx).awake.is_some(), sound)
+    }
+
+    /// Until when the user keeps the machine awake, in words.
+    pub(crate) fn awake_until(&self, cx: &App) -> Option<SharedString> {
+        let until = self.desktop.read(cx).awake?;
+        Some(until.map_or(words::UNTIL_TURNED_OFF.into(), |until| {
+            words::until(&self.clock.read(cx).after(until.saturating_duration_since(Instant::now())))
+        }))
+    }
+}
+
 /// The bar of one display.
 pub struct Panel {
     shown: Shown,
@@ -109,6 +139,8 @@ pub struct Panel {
     /// Whether the overview is on its way.
     moving: bool,
     news: News,
+    /// Of the machine, and whether what opens from them is open here.
+    icons: (Vec<Glyph>, bool),
     /// What the user has set.
     bar: Bar,
     /// What the workspaces are called, from the first one on.
@@ -118,7 +150,6 @@ pub struct Panel {
     /// The time and the state of the system. GPUI draws a window for each change of an entity that it was drawn from, so
     /// these are kept here for a bar that rests.
     time: Time,
-    icons: Vec<Glyph>,
     in_use: InUse,
     /// Whether the screen is shared.
     is_shared: bool,
@@ -161,6 +192,8 @@ struct Places {
     clock: Rc<Cell<Option<Bounds<Pixels>>>>,
     /// What plays.
     playing: Rc<Cell<Option<Bounds<Pixels>>>>,
+    /// The icons of the machine.
+    status: Rc<Cell<Option<Bounds<Pixels>>>>,
     /// The buttons of the icons of apps.
     tray: Rc<RefCell<HashMap<Item, Bounds<Pixels>>>>,
     /// That the screen is shared, and what else apps use.
@@ -238,6 +271,7 @@ pub fn open(display: DisplayId, shown: Shown, settings: &Settings, cx: &mut App)
 impl Panel {
     fn new(shown: Shown, display: DisplayId, settings: &Settings, cx: &mut Context<Self>) -> Self {
         cx.observe(&shown.desktop, |panel, desktop, cx| {
+            panel.look_at_machine(cx);
             let desktop = desktop.read(cx);
             let (seen, moving) = (desktop.seen(panel.display, cx), desktop.moving);
             let look = Look::of(cx);
@@ -264,11 +298,9 @@ impl Panel {
             panel.draw(cx);
         })
         .detach();
-        cx.observe(&shown.status, |panel, status, cx| {
-            panel.icons.clone_from(&status.read(cx).icons);
-            panel.draw(cx);
-        })
-        .detach();
+        cx.observe(&shown.status, |panel, _, cx| panel.look_at_machine(cx)).detach();
+        cx.observe(&shown.machine, |panel, _, cx| panel.look_at_machine(cx)).detach();
+        cx.observe(&shown.sound, |panel, _, cx| panel.look_at_machine(cx)).detach();
         cx.observe(&shown.privacy, |panel, privacy, cx| {
             panel.in_use = privacy.read(cx).said();
             panel.draw(cx);
@@ -316,7 +348,7 @@ impl Panel {
         let is_shared = !desktop.shares.is_empty();
         let news = News::new(shown.notices.read(cx), |on| on == display);
         let playing = Playing::new(shown.playing.read(cx), |on| on == display);
-        let (time, icons) = (shown.clock.read(cx).time.clone(), shown.status.read(cx).icons.clone());
+        let (time, icons) = (shown.clock.read(cx).time.clone(), (shown.icons(cx), false));
         let faces = shown.tray.read(cx).faces().to_vec();
         let in_use = shown.privacy.read(cx).said();
         let shown_drives = shown.drives.read(cx).are_there();
@@ -326,12 +358,12 @@ impl Panel {
             seen: Seen::default(),
             moving: false,
             news,
+            icons,
             bar,
             names: settings.workspaces.names.clone(),
             notch: None,
             playing,
             time,
-            icons,
             in_use,
             is_shared,
             faces,
@@ -354,6 +386,15 @@ impl Panel {
         panel.see(seen, moving);
         panel.make_focus(&[], cx);
         panel
+    }
+
+    fn look_at_machine(&mut self, cx: &mut Context<Self>) {
+        let is_open = self.shown.status.read(cx).seats.open_on().is_some_and(|on| self.is_here(on, cx));
+        let icons = (self.shown.icons(cx), is_open);
+        if self.icons != icons {
+            self.icons = icons;
+            self.draw(cx);
+        }
     }
 
     /// Whether what opens from a bar on that display opens from this one. Where only the primary display has a bar, it is
@@ -605,6 +646,9 @@ impl Panel {
         if item == Item::NowPlaying {
             self.shown.playing.update(cx, |playing, _| playing.pressed(self.display, by_key));
         }
+        if item == Item::Status {
+            self.shown.status.update(cx, |status, _| status.seats.press(self.display));
+        }
         if item == Item::Drives {
             if let Some(seat) = self.seat_of(item, by_key) {
                 self.shown.drives.update(cx, |drives, cx| drives.press(seat, cx));
@@ -629,7 +673,7 @@ impl Panel {
             Item::Clock | Item::Date | Item::Time => desktop.toggle(LIST),
             Item::NowPlaying => desktop.toggle(now_playing::NAME),
             Item::Input => desktop.next_layout(),
-            Item::Status => desktop.toggle("quick-settings"),
+            Item::Status => desktop.toggle(quick::NAME),
             Item::Sharing => desktop.end_shares(),
             Item::Drives | Item::LockKeys | Item::Privacy | Item::Tray | Item::App(_) | Item::Others => {}
         }
@@ -763,7 +807,11 @@ impl Panel {
                 let layout = self.seen.layout.as_ref()?;
                 (words::keyboard(&layout.name), style.bar_text(layout.short.clone()).into_any_element())
             }
-            Item::Status => (words::SYSTEM.into(), style.bar_icons(self.icons.iter().copied(), ink).into_any_element()),
+            Item::Status => {
+                let icons = style.bar_icons(self.icons.0.iter().copied(), ink).relative().h_full();
+                let icons = if drawn == Ink::Desktop { icons.child(place(&self.places.status)) } else { icons };
+                (words::SYSTEM.into(), icons.into_any_element())
+            }
             Item::App(id) => {
                 let face = self.faces.iter().find(|face| face.id == id)?;
                 let side = style.bar_app_side();
@@ -801,6 +849,7 @@ impl Panel {
         let opens = match item {
             Item::Clock | Item::Date | Item::Time => self.news.is_open,
             Item::NowPlaying => self.playing.as_ref().is_some_and(|playing| playing.is_open),
+            Item::Status => self.icons.1,
             Item::Drives => self.drives.1,
             _ => self.hangs == Some(item),
         };
@@ -996,11 +1045,19 @@ impl Panel {
         let seat = self.places.playing.get().filter(has_room);
         let seat = seat.map(|rect| Seat { bar: bar.clone(), rect, ground, gap });
         let is_pointed = seat.is_some() && self.places.pointed.get();
+        let status = self.places.status.get();
         let (shown, display) = (self.shown.clone(), self.display);
         // Nobody hears of a change that is made while GPUI draws.
         cx.defer(move |cx| {
             if let Some(clock) = clock {
                 shown.notices.update(cx, |notices, cx| notices.sit(display, &bar, clock, cx));
+            }
+            if let Some(rect) = status {
+                shown.status.update(cx, |status, cx| {
+                    if status.seats.sit(display, &bar, rect) {
+                        cx.notify();
+                    }
+                });
             }
             shown.playing.update(cx, |playing, cx| {
                 playing.sit(display, seat, cx);
