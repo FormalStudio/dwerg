@@ -359,8 +359,8 @@ fn the_bar_says_that_the_screen_is_shared_and_ends_it() {
 
 #[test]
 fn a_bar_that_hides_is_there_for_as_long_as_the_screen_is_shared() {
-    let settings = "bar.hide = \"always\"";
-    let mut asked = Asked::new(Scene { settings, ..scene() }, Kind::Display, false, Purpose::Cast);
+    let mut asked = Asked::new(scene(), Kind::Display, false, Purpose::Cast);
+    asked.stage.desk.control(&Command::Settings { toml: "bar.hide = \"always\"".into() });
     let bar = |asked: &Asked| {
         asked.stage.settle();
         asked.stage.bar(1, 32)
