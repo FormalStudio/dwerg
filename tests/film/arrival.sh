@@ -12,8 +12,8 @@ encode() {
 for name in "$@"; do
     color='scale=out_color_matrix=bt709:flags=accurate_rnd+full_chroma_int,format=yuv420p'
     sixty='settb=1/60,setpts=N'
-    encode "unlock-$name" -i "typing-$name.mkv" -i "unlock-$name.mkv" -filter_complex \
+    encode "unlock-$name" -i "typing-$name.mkv" -i "accepted-$name.mkv" -filter_complex \
         "[0:v]$sixty[type];[1:v]select='not(mod(n,4))',$sixty[open];[type][open]concat=n=2:v=1:a=0,tpad=start=45:stop=90:start_mode=clone:stop_mode=clone,$sixty,$color"
-    encode "unlock-$name-slow" -i "unlock-$name.mkv" -vf "$sixty,$color"
+    encode "unlock-$name-slow" -i "accepted-$name.mkv" -vf "$sixty,$color"
     encode "lock-$name" -i "leaving-$name.mkv" -vf "tpad=start=78:stop=150:start_mode=clone:stop_mode=clone,$sixty,$color"
 done

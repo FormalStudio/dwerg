@@ -118,16 +118,14 @@ fn columns(cards: &[Card; 2], y: u32, color: u32) -> Option<Vec<u32>> {
 }
 
 /// Moves a window from the second display to the first and back, and looks whether all of it is there wherever it stops.
-fn goes_over_both(from_gpu: bool, fault: Option<fn(u32) -> Command>, way: Option<Way>) {
+fn goes_over_both(from_gpu: bool, faults: &[fn(&[u32]) -> Command], way: Option<Way>) {
     const LEFT: u32 = 0x110;
     const SIZE: (i32, i32) = (600, 400);
     let cards = cards();
     let seat = start(&cards);
     seat.lit(2);
-    if let Some(fault) = fault {
-        // The numbers are given in the order in which the cards were opened.
-        seat.act(&fault(gpus(&seat)[1]));
-    }
+    // The numbers are given in the order in which the cards were opened.
+    faults.iter().for_each(|fault| seat.act(&fault(&gpus(&seat))));
     let mut app = seat.connect_as(Client::Sandboxed);
     seat.act(&Command::Pointer { x: 1024. + 500., y: 700. });
     let place = Some((1024. + 200., 200.));
@@ -194,26 +192,34 @@ fn goes_over_both(from_gpu: bool, fault: Option<fn(u32) -> Command>, way: Option
 #[test]
 #[ignore = "runs in the virtual machine, by dev/vm/run"]
 fn a_window_is_whole_while_it_goes_from_one_card_to_the_other() {
-    goes_over_both(false, None, None);
+    goes_over_both(false, &[], None);
 }
 
 #[test]
 #[ignore = "runs in the virtual machine, by dev/vm/run"]
 fn a_window_drawn_by_one_card_is_whole_while_it_goes_to_the_other() {
-    goes_over_both(true, None, Some(Way::Imported));
+    goes_over_both(true, &[], Some(Way::Imported));
 }
 
 #[test]
 #[ignore = "runs in the virtual machine, by dev/vm/run"]
 fn a_window_that_the_other_card_cannot_read_is_whole_while_it_goes_there() {
-    goes_over_both(true, Some(Command::Unread), Some(Way::Read));
+    goes_over_both(true, &[|gpus| Command::Unread(gpus[1])], Some(Way::Read));
 }
 
 #[test]
 #[ignore = "runs in the virtual machine, by dev/vm/run"]
 fn a_window_that_the_other_card_reads_wrongly_goes_there_through_a_buffer_of_ours() {
     // The rows of the window are 2400 bytes apart.
-    goes_over_both(true, Some(|gpu| Command::Misread(gpu, 1024)), Some(Way::Between));
+    goes_over_both(true, &[|gpus| Command::Misread(gpus[1], 1024)], Some(Way::Between));
+}
+
+/// The software drivers of the virtual cards stand in for NVIDIA's.
+#[test]
+#[ignore = "runs in the virtual machine, by dev/vm/run"]
+fn a_window_of_a_card_that_draws_for_no_other_goes_there_by_vulkan() {
+    let faults: [fn(&[u32]) -> Command; 2] = [|gpus| Command::Misread(gpus[1], 1024), |gpus| Command::Undrawn(gpus[0])];
+    goes_over_both(true, &faults, Some(Way::Vulkan));
 }
 
 #[test]
@@ -334,11 +340,10 @@ fn a_mode_that_is_set_on_one_card_takes_no_frame_from_the_other() {
     std::thread::sleep(Duration::from_millis(500));
     let missed = Flips::missed(1, || {
         for _ in 0..3 {
-            seat.act(&Command::Reset);
             cards[1].plug(1, false);
-            seat.lit(1);
+            seat.until_lit(1);
             cards[1].plug(1, true);
-            seat.lit(2);
+            seat.until_lit(2);
         }
     });
     painter.end();
