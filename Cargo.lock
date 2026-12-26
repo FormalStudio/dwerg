@@ -1892,9 +1892,13 @@ dependencies = [
  "blocking",
  "chrono",
  "fs-audio",
+ "fs-bluez",
+ "fs-dbus",
  "fs-kopuz",
+ "fs-network",
  "fs-notifd",
  "fs-tray",
+ "fs-upower",
  "futures-lite",
  "image",
  "openh264",
@@ -1908,9 +1912,11 @@ dependencies = [
  "tempfile",
  "thiserror 2.0.24",
  "tracing",
+ "tracing-subscriber",
  "ureq",
  "url",
  "zbus 5.19.0",
+ "zeroize",
 ]
 
 [[package]]
@@ -2536,6 +2542,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "fs-bluez"
+version = "0.2.0"
+source = "git+https://github.com/FormalStudio/FormalShell?rev=7fdfc1d4bd8b41e08c216265a27105aece065306#7fdfc1d4bd8b41e08c216265a27105aece065306"
+dependencies = [
+ "async-channel",
+ "async-io",
+ "fs-dbus",
+ "fs-types",
+ "futures-lite",
+ "zbus 5.19.0",
+]
+
+[[package]]
 name = "fs-dbus"
 version = "0.2.0"
 source = "git+https://github.com/FormalStudio/FormalShell?rev=7fdfc1d4bd8b41e08c216265a27105aece065306#7fdfc1d4bd8b41e08c216265a27105aece065306"
@@ -2553,6 +2572,18 @@ source = "git+https://github.com/FormalStudio/FormalShell?rev=7fdfc1d4bd8b41e08c
 dependencies = [
  "async-io",
  "futures-lite",
+]
+
+[[package]]
+name = "fs-network"
+version = "0.2.0"
+source = "git+https://github.com/FormalStudio/FormalShell?rev=7fdfc1d4bd8b41e08c216265a27105aece065306#7fdfc1d4bd8b41e08c216265a27105aece065306"
+dependencies = [
+ "async-io",
+ "fs-dbus",
+ "fs-types",
+ "futures-lite",
+ "zbus 5.19.0",
 ]
 
 [[package]]
@@ -2584,6 +2615,17 @@ version = "0.2.0"
 source = "git+https://github.com/FormalStudio/FormalShell?rev=7fdfc1d4bd8b41e08c216265a27105aece065306#7fdfc1d4bd8b41e08c216265a27105aece065306"
 dependencies = [
  "serde",
+]
+
+[[package]]
+name = "fs-upower"
+version = "0.2.0"
+source = "git+https://github.com/FormalStudio/FormalShell?rev=7fdfc1d4bd8b41e08c216265a27105aece065306#7fdfc1d4bd8b41e08c216265a27105aece065306"
+dependencies = [
+ "fs-dbus",
+ "fs-types",
+ "futures-lite",
+ "zbus 5.19.0",
 ]
 
 [[package]]
