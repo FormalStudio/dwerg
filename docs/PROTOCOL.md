@@ -177,6 +177,8 @@ often it tries. The shell writes what a button said to `settings.toml`, as `all-
 that file says of the app comes before the answer. A question that was closed with Escape is asked once more after the app has started again, and is a
 no for this session the second time. Neither is written.
 
+* The Settings app has all keys without a question, for it records shortcuts. It is known by its file, `/usr/bin/dwerg-settings`, that only root
+  can write to. A build that runs from elsewhere is asked about like any other app.
 * One question is open at a time, until its `answer` or `question_gone`. A dialog that closes for another reason (its output is
   gone, the shell crashed) is no answer: it opens again, and a new shell gets the open question after its first `done`.
 * It stays open for as long as the surface that asked is there. Apps that use SDL want all keys only while they have the keyboard, and the dialog

@@ -20,7 +20,7 @@ use super::{PATIENCE, TRIES, Told};
 use crate::{
     State,
     protocols::{blurred_parts, when_reached},
-    surface::tree_bounds,
+    surface::{points as points_of, tree_bounds},
 };
 
 /// Two in each corner and one in the middle of each edge.
@@ -154,10 +154,12 @@ impl Layer<'_> {
 /// the window's edge was laid without a look at the app's own shadow, and says nothing.
 fn solid(surface: &WlSurface, rect: Rect, window: Rect) -> Vec<Rect> {
     let place = |part: Rect| Rect { x: rect.x + part.x, y: rect.y + part.y, ..part };
+    let points = points_of(surface);
     let opaque = with_renderer_surface_state(surface, |state| {
         let regions = state.opaque_regions().unwrap_or_default().iter();
         let regions = regions.map(|r: &Rectangle<i32, Logical>| {
-            place(Rect::new(r.loc.x.into(), r.loc.y.into(), r.size.w.into(), r.size.h.into()))
+            let [x, y, width, height] = [r.loc.x, r.loc.y, r.size.w, r.size.h].map(|side| f64::from(side) / points);
+            place(Rect::new(x, y, width, height))
         });
         regions.collect::<Vec<_>>()
     });

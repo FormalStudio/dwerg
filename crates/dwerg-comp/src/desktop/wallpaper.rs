@@ -77,6 +77,7 @@ pub(super) struct Wallpaper {
     ground: Ground,
     /// The one while the settings name none.
     usual: Option<PathBuf>,
+    backgrounds: Option<PathBuf>,
     /// Where the pictures are kept as they are shown, or none for nowhere.
     cache: Option<PathBuf>,
     /// Counts the changes, so that a picture that comes late is known.
@@ -208,12 +209,13 @@ fn make(picture: &DynamicImage, way: Way, parts: &[Part]) -> Vec<(Part, Pixels)>
 }
 
 impl State {
-    /// Keeps the pictures in this folder as they are shown.
-    pub(crate) fn keep_wallpapers(&mut self, folder: Option<PathBuf>) {
-        self.desktop.wallpaper.cache = folder;
+    /// Where to keep scaled pictures and where to find the originals.
+    pub(crate) fn keep_wallpapers(&mut self, cache: Option<PathBuf>, backgrounds: Option<PathBuf>) {
+        self.desktop.wallpaper.cache = cache;
+        self.desktop.wallpaper.backgrounds = backgrounds;
     }
 
-    /// Has this picture behind the windows while the settings name none, or a plain colour.
+    /// Uses this picture in place of the installed one while the settings name none.
     pub fn set_wallpaper(&mut self, path: Option<PathBuf>) {
         self.desktop.wallpaper.usual = path;
         self.show_wallpaper();
@@ -224,7 +226,8 @@ impl State {
     pub(crate) fn show_wallpaper(&mut self) {
         let picture = self.settings.appearance.picture().cloned();
         let wallpaper = &mut self.desktop.wallpaper;
-        let picture = picture.or_else(|| wallpaper.usual.clone().map(Either::That));
+        let installed = || self.settings.appearance.style.wallpaper_in(wallpaper.backgrounds.as_deref()?);
+        let picture = picture.or_else(|| wallpaper.usual.clone().or_else(installed).map(Either::That));
         let ground = Ground::of(&self.settings);
         let way = Way { fit: self.settings.appearance.wallpaper_fit, ground };
         let picture = picture.map(|picture| (picture, way));

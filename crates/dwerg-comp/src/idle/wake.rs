@@ -49,7 +49,7 @@ impl State {
     }
 
     /// Whether the screensaver is all there is on an output.
-    fn is_black(&self, output: OutputId) -> bool {
+    pub(super) fn is_black(&self, output: OutputId) -> bool {
         let now = self.now();
         let settled = |node| match self.scene.node(node).map(|node| &node.opacity) {
             Some(Value::Own(opacity)) => opacity.is_settled(now),

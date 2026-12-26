@@ -117,6 +117,32 @@ fn the_desktop_comes_back_as_it_was() {
     assert!([1, 2].map(|output| locked.desk.capture(output)) == before);
 }
 
+/// A window whose workspace went to another display behind the lock comes in by the way of the unlock alone.
+#[test]
+fn a_display_that_goes_right_before_the_unlock_has_no_other_one_slide() {
+    let films = [1000, 0].map(|before| {
+        let locked = Locked::open("works");
+        let toml = "appearance.wallpaper = \"#203040\"\n[[display]]\nmodel = 'Headless 3'\nprimary = true";
+        locked.desk.control(&Command::Settings { toml: toml.into() });
+        locked.desk.control(&Command::Connect { output: "640x480".into() });
+        locked.desk.advance(ms(1000));
+        assert_eq!([1, 3].map(|output| red(&locked.desk.capture(output)) > 0), [false, true]);
+        leave(&locked);
+        locked.at_once("its process is there", |report| !report.surfaces.is_empty());
+        locked.desk.advance(ms(2000 - before));
+        locked.desk.control(&Command::Disconnect { output: 3 });
+        locked.desk.advance(ms(before));
+        come(&locked);
+        // A switch takes less.
+        let film: Vec<_> = (0..20).map(|_| next(&locked, 1)).collect();
+        locked.desk.advance(ms(1000));
+        assert!(red(&locked.desk.capture(1)) > 0);
+        film
+    });
+    let other = films[0].iter().zip(&films[1]).position(|(long, just)| long != just);
+    assert_eq!(other, None, "the first frame that is another one");
+}
+
 /// A moving edge can clear the middle in one frame. Follow all the red that is still in view.
 fn coverage(picture: &Image) -> u8 {
     let pixels = picture.pixels.as_chunks::<4>().0;
@@ -311,6 +337,39 @@ fn a_window_that_goes_fullscreen_on_the_way_back_comes_with_the_others() {
     locked.desk.advance(ms(1000));
     let picture = locked.desk.capture(1);
     assert!([(0, 0), (639, 0), (320, 240), (639, 479)].iter().all(|(x, y)| picture.at(*x, *y) == WINDOW));
+}
+
+/// How much of the field above the folds lies in stripes of one colour, a long run across a row.
+fn in_bands(picture: &Image) -> usize {
+    let field = picture.part((picture.width / 5, picture.height / 16, picture.width * 2 / 5, picture.height / 5));
+    let (pixels, _) = field.pixels.as_chunks::<4>();
+    let rows = pixels.chunks_exact(field.width as usize);
+    let spans = rows.flat_map(|row| row.chunk_by(|a, b| a == b));
+    let flat: usize = spans.map(<[_]>::len).filter(|length| *length >= 32).sum();
+    flat * 100 / pixels.len()
+}
+
+#[test]
+fn the_sky_above_the_folds_has_no_bands_at_the_lock() {
+    for style in ["light", "dark"] {
+        let desk = Desk::start(&["1920x1200*2"]);
+        let app = app(&desk);
+        let locked = Locked::with("silent", desk, app, Vec::new());
+        let file = dwerg_test::root().join(format!("packaging/backgrounds/loom-{style}.webp"));
+        locked.desk.control(&Command::Wallpaper { path: Some(file) });
+        locked.at_once("the wallpaper is there", |report| {
+            locked.desk.advance(ms(0));
+            report.wallpapers > 0
+        });
+        locked.desk.advance(ms(1000));
+        leave(&locked);
+        locked.desk.advance(ms(500));
+        let picture = locked.desk.capture(1);
+        let bands = in_bands(&picture);
+        assert!(bands < 10, "{style}: {bands}% of the sky in bands of at least 32 pixels");
+        locked.desk.advance(ms(17));
+        assert!(picture == locked.desk.capture(1));
+    }
 }
 
 /// Another wallpaper is there from the next frame on, as is black without one.
@@ -586,6 +645,23 @@ fn logout_waits_at_most_six_hundred_milliseconds_even_when_asked_twice() {
     while locked.desk.is_alive() {
         assert!(start.elapsed() < Duration::from_secs(30));
         std::thread::sleep(ms(10));
+    }
+}
+
+#[test]
+fn displays_that_go_off_before_a_log_out_is_refused_leave_the_session_locked() {
+    for (waits, stays) in [(100, false), (2000, true)] {
+        let locked = Locked::open("works");
+        locked.desk.control(&Command::Settings { toml: "[power]\nscreen-off = 10".into() });
+        tap(&locked.desk, A);
+        locked.desk.advance(ms(8500));
+        let _bar = log_out(&locked.desk);
+        locked.desk.advance(ms(700));
+        assert!(locked.desk.report().holding_session);
+        locked.desk.advance(ms(waits));
+        assert_eq!(locked.desk.report().outputs[0].on, !stays);
+        locked.desk.control(&Command::EndRefused);
+        assert_eq!(locked.desk.report().locked.0, stays);
     }
 }
 

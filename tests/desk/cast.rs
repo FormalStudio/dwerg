@@ -504,7 +504,7 @@ fn an_app_that_was_allowed_the_same_is_not_asked_again() {
     let desk = Desk::start(&["320x240@60"]);
     let _pipewire = PipeWire::start(desk.dir());
     let mut app = app(&desk);
-    window_at(&desk, &mut app, "app", (60., 50.), (120, 80), RED);
+    let window = window_at(&desk, &mut app, "app", (60., 50.), (120, 80), RED);
     let mut user = User::new(&desk);
     let both = [Choice::Display(1), Choice::Window(1)];
     let mut first = Casting::ask(&desk, Wish { several: true, ..wish(Pointer::Hidden) });
@@ -521,10 +521,29 @@ fn an_app_that_was_allowed_the_same_is_not_asked_again() {
     second.begins();
     assert!(!user.has_heard("ShareQuestion"));
     drop(second);
+    // One that was opened again is known by what it says.
+    let Known::Window { identifier, app_id, title } = known[1].clone() else { panic!("{known:?}") };
+    let reopened = [Known::Window { identifier: "gone".into(), app_id, title: title.clone() }];
+    let mut second = Casting::ask(&desk, again(&reopened));
+    second.begins();
+    drop(second);
+    // A browser says in the title of its window what its page is called.
+    window.toplevel.set_title("another page".into());
+    app.sync();
+    let mut second = Casting::ask(&desk, again(&known));
+    second.begins();
+    assert!(!user.has_heard("ShareQuestion"));
+    drop(second);
+    window.toplevel.set_title(String::new());
+    app.sync();
 
     // Two windows that say the same could both be meant.
     window_at(&desk, &mut app, "app", (10., 10.), (60, 40), BLUE);
-    let third = Casting::ask(&desk, again(&known));
+    let third = Casting::ask(&desk, again(&reopened));
+    user.answers(&[], Answer::Deny);
+    assert_eq!(third.next(), Event::Refused);
+    let of_another_app = Known::Window { identifier, app_id: "other".into(), title };
+    let third = Casting::ask(&desk, again(&[of_another_app]));
     user.answers(&[], Answer::Deny);
     assert_eq!(third.next(), Event::Refused);
     // Another monitor on the same connector is another display.

@@ -10,7 +10,7 @@ use std::{
 };
 
 use dwerg_bus::Places;
-use dwerg_comp::{ClockKind, Compositor, Options, backend::headless::Headless};
+use dwerg_comp::{ClockKind, Compositor, Options, backend::headless::Headless, bus::End};
 use zbus::{Connection, connection::Builder, interface, zvariant::OwnedValue};
 
 struct Daemon(Child);
@@ -53,7 +53,7 @@ fn listens(address: &str) -> (Connection, Receiver<String>) {
 }
 
 #[test]
-fn the_user_is_told_of_an_input_method_that_hangs_without_a_session_of_logind() {
+fn the_user_is_told_when_the_input_method_hangs_or_the_machine_cannot_shut_down() {
     let dir = tempfile::tempdir().unwrap();
     // SAFETY: this is the only thread there is yet.
     unsafe { std::env::set_var("XDG_RUNTIME_DIR", dir.path()) };
@@ -69,14 +69,20 @@ fn the_user_is_told_of_an_input_method_that_hangs_without_a_session_of_logind() 
     let options = Options { clock: ClockKind::Real, ..Options::default() };
     let outputs = ["640x480".parse().unwrap()];
     let mut compositor = Compositor::new(options, |_| Headless::open(&outputs, ClockKind::Real)).unwrap();
-    let places = Places { user: Some(address.clone()), ..Places::default() };
     let (_service, hears) = listens(&address);
+    // Both connections go to the private daemon. Nobody there offers logind.
+    let places = Places { user: Some(address.clone()), system: Some(address), session: None };
+    let next = || hears.recv_timeout(Duration::from_secs(60)).unwrap();
     compositor
         .connect_bus(|teller| {
             let mut bus = dwerg_bus::start(places, teller)?;
             bus.input_method_hangs();
+            assert_eq!(next(), "Input Method Not Responding");
+            bus.end_session(End::Restart);
+            assert_eq!(next(), "The computer could not be restarted");
+            bus.end_session(End::PowerOff);
+            assert_eq!(next(), "The computer could not be turned off");
             Ok(bus)
         })
         .unwrap();
-    assert_eq!(hears.recv_timeout(Duration::from_secs(60)).unwrap(), "Input Method Not Responding");
 }

@@ -2,6 +2,7 @@
 
 pub(crate) mod across;
 mod gpus;
+mod of_x11;
 pub(crate) mod upload;
 mod vulkan;
 mod ways;
@@ -52,6 +53,7 @@ use smithay::{
     xwayland::XWaylandClientData,
 };
 
+pub(crate) use self::of_x11::{OfX11, limits_of, of_x11, points, set_of_x11, size_in_x11};
 pub use self::ways::{Buffers, ByVulkan, Found, Took, Tried, Way};
 use self::{
     upload::{Piece, few},
@@ -94,14 +96,16 @@ pub(crate) struct Shown {
     source: Rect,
     /// From the corner of the root.
     rect: Rect,
+    /// Points of the surface for each of the desktop's.
+    points: f64,
 }
 
 impl Shown {
     /// A point of the picture as a point of the surface.
     pub fn at(&self, point: Point) -> Point {
-        let Self { source, rect, .. } = self;
-        let x = (point.x - source.x) * rect.width / source.width;
-        let y = (point.y - source.y) * rect.height / source.height;
+        let Self { source, rect, points, .. } = self;
+        let x = (point.x - source.x) * rect.width * points / source.width;
+        let y = (point.y - source.y) * rect.height * points / source.height;
         Point::new(x, y)
     }
 
@@ -277,8 +281,8 @@ impl Surfaces {
     /// The root of the tree a surface is in, with a point of the surface as a point of the root.
     pub(crate) fn in_root(&self, surface: &WlSurface, point: Point) -> Option<(WlSurface, Point)> {
         self.trees.iter().find_map(|tree| {
-            let rect = tree.surfaces.iter().find(|shown| shown.surface == *surface)?.rect;
-            Some((tree.root.clone(), Point::new(point.x + rect.x, point.y + rect.y)))
+            let Shown { rect, points, .. } = tree.surfaces.iter().find(|shown| shown.surface == *surface)?;
+            Some((tree.root.clone(), Point::new(point.x / points + rect.x, point.y / points + rect.y)))
         })
     }
 }
@@ -303,8 +307,9 @@ pub(crate) fn takes_input(surface: &WlSurface, point: Point) -> bool {
 
 /// All that a surface shows with its subsurfaces, from its corner.
 pub(crate) fn tree_bounds(root: &WlSurface) -> Rect {
-    let all = bbox_from_surface_tree(root, (0, 0));
-    Rect::new(all.loc.x.into(), all.loc.y.into(), all.size.w.into(), all.size.h.into())
+    let (all, points) = (bbox_from_surface_tree(root, (0, 0)), points(root));
+    let [x, y, width, height] = [all.loc.x, all.loc.y, all.size.w, all.size.h].map(|side| f64::from(side) / points);
+    Rect::new(x, y, width, height)
 }
 
 /// The size of that.
@@ -315,6 +320,9 @@ pub(crate) fn tree_size(root: &WlSurface) -> Size {
 /// The part of a window or popup that counts, in the coordinates of its root surface: without its shadow. None while it
 /// has no picture.
 pub(crate) fn geometry(root: &WlSurface) -> Option<Rect> {
+    if let Some(of) = of_x11(root) {
+        return of_x11::inner(root, of);
+    }
     surface_size(root)?;
     let all = bbox_from_surface_tree(root, (0, 0));
     let set = with_states(root, |states| states.cached_state.get::<SurfaceCachedState>().current().geometry);
@@ -352,10 +360,15 @@ fn is_blank(buffer: &WlBuffer) -> bool {
     pixel.is_ok_and(|pixel| pixel == Some([0; 4]))
 }
 
+/// The size of a surface's picture in the surface's points, or none while it has none.
+fn pixels_wide(surface: &WlSurface) -> Option<(i32, i32)> {
+    with_renderer_surface_state(surface, |state| state.surface_size()).flatten().map(Into::into)
+}
+
 /// The size of a surface's picture on the screen, or none while it has none.
 pub fn surface_size(surface: &WlSurface) -> Option<Size> {
-    let size = with_renderer_surface_state(surface, |state| state.surface_size()).flatten()?;
-    Some(Size::new(f64::from(size.w), f64::from(size.h)))
+    let (width, height) = pixels_wide(surface)?;
+    Some(of_x11::shrunk(Size::new(width.into(), height.into()), points(surface)))
 }
 
 /// Whether a surface of the tree waits for a frame callback, or a commit for the one before to have been seen.
@@ -505,7 +518,8 @@ impl State {
                 node.visible = whole || surface != *root;
             }
             grown |= old.remove(&surface).is_none();
-            surfaces.push(Shown { surface, node, content, commit, source, rect });
+            let points = points(&surface);
+            surfaces.push(Shown { surface, node, content, commit, source, rect, points });
         }
         for (node, content, _) in old.into_values() {
             self.scene.remove(node);
@@ -654,7 +668,7 @@ impl State {
         })
         .flatten()?;
         let source = Rect::new(view.src.loc.x, view.src.loc.y, view.src.size.w, view.src.size.h);
-        let size = Size::new(f64::from(view.dst.w), f64::from(view.dst.h));
+        let size = of_x11::shrunk(Size::new(f64::from(view.dst.w), f64::from(view.dst.h)), points(surface));
         Some(Imported { pictures, commit: whole.then_some(commit), damage, source, size })
     }
 
@@ -761,6 +775,7 @@ impl CompositorHandler for State {
     }
 
     fn new_surface(&mut self, surface: &WlSurface) {
+        self.scale_of_x11(surface);
         self.watch_commits(surface);
     }
 

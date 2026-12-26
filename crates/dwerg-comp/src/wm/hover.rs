@@ -27,7 +27,7 @@ impl State {
     }
 
     /// What is under a place: nothing, something of the desktop's own, or a window.
-    fn window_under(&self, at: Point) -> Option<Option<WindowId>> {
+    pub(crate) fn window_under(&self, at: Point) -> Option<Option<WindowId>> {
         Some(match self.found_at(at)? {
             Below::Surface(surface, _) => self.xdg.window(&self.xdg.base(&root_of(&surface))),
             Below::Border(window, _) | Below::Bar(window, _) => Some(window),
@@ -77,13 +77,40 @@ impl State {
         self.wm.crossed = false;
         self.apply(Command::Press(window));
         if self.settings.windows.raise != Either::This(Raise::Never) {
-            let timer = self.after(STAYS_DOWN, Self::raise_pressed);
+            let timer = self.after(STAYS_DOWN, Self::press_stays);
             self.wm.pressed = Some((window, timer));
+        }
+    }
+
+    fn press_stays(&mut self) {
+        let layout = self.desktop.layout();
+        let came_up = self.wm.pressed.as_ref().map(|(window, _)| layout.above(*window)).unwrap_or_default();
+        self.raise_pressed();
+        self.wm.came_up = came_up;
+    }
+
+    /// Something is dragged out of a window that was pressed, and it lies where it did, or it could cover the one that this
+    /// is for. Another hand can have pressed another one since.
+    pub(crate) fn press_drags(&mut self, from: Option<WindowId>) {
+        let is_from = |window| from.is_some_and(|from| self.desktop.layout().descends(from, window));
+        if self.wm.pressed.as_ref().is_some_and(|(window, _)| is_from(*window)) {
+            self.forget_press();
+        } else if self.wm.came_up.iter().any(|(window, _)| is_from(*window)) {
+            let came_up = std::mem::take(&mut self.wm.came_up);
+            self.put_back(came_up);
+        }
+    }
+
+    /// Puts windows under those that were over them.
+    pub(crate) fn put_back(&mut self, windows: impl IntoIterator<Item = (WindowId, Vec<WindowId>)>) {
+        for (window, under) in windows {
+            self.apply(Command::Lower { window, under });
         }
     }
 
     /// The window under the hand comes to the front.
     pub(crate) fn raise_pressed(&mut self) {
+        self.wm.came_up.clear();
         let Some(window) = self.forget_press() else { return };
         // Another window that has opened since stays in front of it.
         let layout = self.desktop.layout();
@@ -94,7 +121,7 @@ impl State {
     }
 
     /// The window that was pressed stays where it is.
-    pub(crate) fn forget_press(&mut self) -> Option<WindowId> {
+    fn forget_press(&mut self) -> Option<WindowId> {
         let (window, timer) = self.wm.pressed.take()?;
         self.cancel(timer);
         Some(window)

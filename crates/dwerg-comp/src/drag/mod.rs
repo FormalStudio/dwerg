@@ -6,22 +6,41 @@
 
 mod app;
 mod icon;
+mod rest;
 mod shell;
 mod source;
+mod tow;
 
 use dwerg_anim::{Carry, Curve, Hand, Motion, Pace, Spring, Style, Time, Way};
 use dwerg_layout::Point;
+use smithay::reexports::wayland_server::{DisplayHandle, Resource, protocol::wl_data_source::WlDataSource};
 
 pub(crate) use self::shell::Object;
 use self::{app::Parcel, shell::Thing};
 use crate::{State, TimerId, seat::Holder, shell::rests_at};
 
 /// All that is carried or was given and is not taken yet.
-#[derive(Default)]
 pub(crate) struct Drags {
     /// What is in a hand, or on its way out of it.
     held: Option<Drag>,
     given: Vec<app::Given>,
+    /// The sources that a hand has or had. Nothing more can be said of what they give.
+    begun: Vec<WlDataSource>,
+    rests: rest::Rests,
+    tows: tow::Tows,
+}
+
+impl Drags {
+    pub fn new(display: &DisplayHandle) -> Self {
+        let (given, begun, rests) = Default::default();
+        Self { held: None, given, begun, rests, tows: tow::Tows::new(display) }
+    }
+
+    fn begin(&mut self, source: &WlDataSource) {
+        self.begun.retain(Resource::is_alive);
+        self.begun.push(source.clone());
+        self.tows.begin(source);
+    }
 }
 
 /// Whose it is.
@@ -133,7 +152,10 @@ impl State {
     pub(crate) fn look_below_drag(&mut self) {
         match self.drag.held.as_ref().filter(|drag| drag.is_held()) {
             Some(Drag { party: Party::Shell(_), .. }) => self.look_below_thing(),
-            Some(Drag { party: Party::App(_), .. }) => self.look_below_parcel(),
+            Some(Drag { party: Party::App(_), .. }) => {
+                self.look_for_rest();
+                self.look_below_parcel();
+            }
             None => {}
         }
     }
@@ -142,7 +164,7 @@ impl State {
     pub(crate) fn drop_drag(&mut self) {
         let is_taken = match self.drag.held.as_ref().map(|drag| &drag.party) {
             Some(Party::Shell(_)) => self.drop_thing(),
-            Some(Party::App(_)) => self.give_parcel(),
+            Some(Party::App(_)) => self.drop_parcel(),
             None => return,
         };
         if !is_taken {

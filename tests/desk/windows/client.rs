@@ -141,6 +141,9 @@ use wayland_protocols::{
             xdg_toplevel::XdgToplevel,
             xdg_wm_base::{self, XdgWmBase},
         },
+        toplevel_drag::v1::client::{
+            xdg_toplevel_drag_manager_v1::XdgToplevelDragManagerV1, xdg_toplevel_drag_v1::XdgToplevelDragV1,
+        },
         xdg_output::zv1::client::{zxdg_output_manager_v1::ZxdgOutputManagerV1, zxdg_output_v1::ZxdgOutputV1},
     },
 };
@@ -799,6 +802,8 @@ keep! {
     XdgPopup,
     XdgPositioner,
     XdgToplevel,
+    XdgToplevelDragManagerV1,
+    XdgToplevelDragV1,
     ZwpTabletManagerV2,
     ZwpTabletToolV2 [zwp_tablet_tool_v2::Event::ProximityIn, zwp_tablet_tool_v2::Event::Down],
     ZwpTabletV2,

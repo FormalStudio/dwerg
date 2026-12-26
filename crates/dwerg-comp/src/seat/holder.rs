@@ -30,11 +30,7 @@ impl State {
             if !own(start.focus.as_ref().map(|(surface, _)| surface)) {
                 return None;
             }
-            return Some((
-                Holder::Button(start.button),
-                Point::new(start.location.x, start.location.y),
-                self.pointer(),
-            ));
+            return Some((Holder::Button(start.button), self.seats.pressed_at, self.pointer()));
         }
         if let Some((button, at, on)) = self.tool_of(serial) {
             return own(on).then(|| (Holder::Button(button), at, self.pointer()));

@@ -99,8 +99,8 @@ impl Screen {
                     .child(line.flex_initial().child(style.text(div(), Type::Body).flex_none().child(shown)))
                     .child(caret)
             });
-        let password = lock.waits_for().map(words::lock_waits).or_else(|| lock.notes.password.clone());
-        let notes = [caps.then(|| words::CAPS_LOCK.into()), password, lock.notes.finger.clone()];
+        let password = lock.waits_for().map(words::lock_waits).or_else(|| lock.note.clone());
+        let notes = [caps.then(|| words::CAPS_LOCK.into()), password, lock.reading.reader.note()];
         let note = |text| style.text(div(), Type::Body).text_center().max_w(style.em(500.)).child(text);
         div()
             .flex()

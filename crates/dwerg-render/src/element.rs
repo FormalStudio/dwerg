@@ -351,6 +351,11 @@ impl RenderElement<GlesRenderer> for Element {
                 uniforms.extend(map.uniforms());
                 uniforms.push(Uniform::new("light", *light));
                 uniforms.extend(second.as_ref().map_or_else(no_second, |second| second.uniforms(map, &shape.own)));
+                let step = match second {
+                    Some(Second::Blurred { share, .. }) if *share > 0. => *share * display_step(frame)?,
+                    _ => 0.,
+                };
+                uniforms.push(Uniform::new("blurred_step", step));
                 let second = second.as_ref().map(|second| match second {
                     Second::Small { texture, .. } => (texture, self.tools.blur.trilinear),
                     Second::Blurred { copy, .. } => (copy.lease.texture(), self.tools.blur.linear),
@@ -568,6 +573,16 @@ fn no_second() -> [Uniform<'static>; 7] {
     second([0.; 4], [0.; 2], [0.; 4], 0., 0.)
 }
 
+/// The framebuffer being drawn into can have a different depth from the texture of the blur.
+fn display_step(frame: &mut GlesFrame<'_, '_>) -> Result<f32, GlesError> {
+    frame.with_context(|gl| {
+        let mut bits = 0;
+        // SAFETY: the target is bound for the frame. RED_BITS writes one integer.
+        unsafe { gl.GetIntegerv(ffi::RED_BITS, &mut bits) };
+        if bits == 10 { 1. / 1023. } else { 1. / 255. }
+    })
+}
+
 /// Has a texture on the second unit during a draw.
 fn with_second(
     frame: &mut GlesFrame<'_, '_>,
@@ -603,6 +618,7 @@ pub(crate) fn copy(
     uniforms.extend(map.uniforms());
     uniforms.push(Uniform::new("light", 1.));
     uniforms.extend(no_second());
+    uniforms.push(Uniform::new("blurred_step", 0_f32));
     let whole = [Rectangle::from_size(to.size)];
     tools.counts.drew(&whole);
     let source = Rectangle::from_size(texture.size().to_f64());

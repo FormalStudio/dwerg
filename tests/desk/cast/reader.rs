@@ -265,6 +265,10 @@ unsafe fn picture(buffer: &sys::spa_buffer, (width, height): (u32, u32)) -> Pict
         }
         for meta in std::slice::from_raw_parts(buffer.metas, buffer.n_metas as usize) {
             match meta.type_ {
+                sys::SPA_META_Header => {
+                    let header = &*meta.data.cast::<sys::spa_meta_header>();
+                    assert_eq!(header.flags & sys::SPA_META_HEADER_FLAG_CORRUPTED, 0, "OBS would not look at it");
+                }
                 sys::SPA_META_VideoDamage => {
                     let count = meta.size as usize / size_of::<sys::spa_meta_region>();
                     let all = std::slice::from_raw_parts(meta.data.cast::<sys::spa_meta_region>(), count);

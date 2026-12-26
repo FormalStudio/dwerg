@@ -106,8 +106,18 @@ fn day_and_month(locale: Locale) -> &'static str {
 
 /// The locale of the session for dates, from its variables. GNOME's own names of what it does not know.
 pub fn locale(variable: impl Fn(&str) -> Option<String>) -> Locale {
+    region("LC_TIME", variable)
+}
+
+/// The separator between the whole and fractional parts of a number in the session.
+pub fn decimal_point(variable: impl Fn(&str) -> Option<String>) -> &'static str {
+    let locale = region("LC_NUMERIC", variable);
+    pure_rust_locales::locale_match!(locale => LC_NUMERIC::DECIMAL_POINT)
+}
+
+fn region(category: &str, variable: impl Fn(&str) -> Option<String>) -> Locale {
     let set = |name| variable(name).filter(|value| !value.is_empty());
-    let named = set("LC_ALL").or_else(|| set("LC_TIME")).or_else(|| set("LANG")).unwrap_or_default();
+    let named = set("LC_ALL").or_else(|| set(category)).or_else(|| set("LANG")).unwrap_or_default();
     let (name, modifier) = named.split_once('@').map_or((&*named, None), |(name, modifier)| (name, Some(modifier)));
     let name = name.split('.').next().unwrap_or_default();
     let exact = modifier.and_then(|modifier| Locale::try_from(&*format!("{name}@{modifier}")).ok());
@@ -202,6 +212,19 @@ mod tests {
         assert_eq!(of(&[("LANG", "nl_NL.UTF-8"), ("LC_ALL", "")]), Locale::nl_NL);
         assert_eq!(of(&[("LANG", "C.UTF-8")]), Locale::en_US);
         assert_eq!(of(&[]), Locale::en_US);
+    }
+
+    #[test]
+    fn numbers_have_their_own_region() {
+        let of = |variables: &[(&str, &str)]| {
+            decimal_point(|name| variables.iter().find(|(key, _)| *key == name).map(|(_, value)| (*value).to_owned()))
+        };
+        assert_eq!(of(&[("LANG", "es_ES.UTF-8")]), ",");
+        assert_eq!(of(&[("LC_TIME", "es_ES.UTF-8"), ("LANG", "en_US.UTF-8")]), ".");
+        assert_eq!(of(&[("LC_NUMERIC", "es_ES.UTF-8"), ("LANG", "en_US.UTF-8")]), ",");
+        assert_eq!(of(&[("LC_ALL", "C"), ("LC_NUMERIC", "es_ES.UTF-8")]), ".");
+        assert_eq!(of(&[("LC_NUMERIC", "unknown"), ("LANG", "es_ES.UTF-8")]), ".");
+        assert_eq!(of(&[]), ".");
     }
 
     #[test]

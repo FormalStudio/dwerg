@@ -48,6 +48,7 @@ use crate::{
         client::{App, Made},
         ms, rgba, shell, window_at,
     },
+    x11::client::x11_app,
 };
 
 const GLOBALS: [&str; 4] = [
@@ -372,6 +373,22 @@ fn a_window_is_shown_with_its_title_bar_and_the_pointer_on_that() {
     point(&desk, left + 20. * scale, top - 26. * scale);
     let [x, y, ..] = opaque(stream.next(&desk)).bounds(rgba(RED)).unwrap();
     assert!((x - 38.).abs() <= 2. && (y - 37.).abs() <= 2., "{x}, {y}");
+}
+
+/// X11 has the points of the larger scale on both displays.
+#[test]
+fn an_x11_window_is_shown_with_its_title_bar_in_the_pixels_of_its_display() {
+    for (outputs, scale) in [(["1280x960*2", "640x480"], 2), (["640x480", "1280x960*2"], 1)] {
+        let desk = Desk::start(&outputs);
+        let x11 = x11_app(&desk);
+        x11.show(x11.titled("app", (0, 0, 400, 208), BLUE));
+        desk.until("it is there", |report| !report.windows.is_empty());
+        desk.advance(ms(1000));
+        let image = opaque(Stream::window(&desk, Options::empty()).next(&desk));
+        assert_eq!((image.width, image.height), (200 * scale, 150 * scale), "{outputs:?}");
+        let [top, width, height] = [46 * scale, 200 * scale, 104 * scale].map(f64::from);
+        assert_eq!(image.bounds(rgba(BLUE)), Some([0., top, width, height]), "{outputs:?}");
+    }
 }
 
 #[test]

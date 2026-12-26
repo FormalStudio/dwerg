@@ -120,7 +120,7 @@ impl State {
             self.sync.drop_buffers(output);
         } else if let Some(entry) = self.outputs.entries.remove(&output) {
             self.take_apart(output);
-            self.retire(entry.output, entry.globals);
+            self.retire(entry.output, entry.globals.all());
         }
         self.look_at_start();
         self.follow_bars();

@@ -10,6 +10,7 @@
 mod logind;
 mod names;
 mod notice;
+mod words;
 
 use std::{
     cell::Cell,
@@ -71,6 +72,8 @@ struct Facts {
     log_out: Async<OwnedFd>,
     /// As often as it is written to, the input method did not answer.
     method_hangs: Async<OwnedFd>,
+    restart_refused: Async<OwnedFd>,
+    power_off_refused: Async<OwnedFd>,
 }
 
 struct Told(Arc<Facts>);
@@ -157,6 +160,8 @@ pub fn start(places: Places, teller: Teller) -> io::Result<Box<dyn Bus>> {
         suspend,
         power_off,
         method_hangs,
+        restart_refused: event()?,
+        power_off_refused: event()?,
     };
     let facts = Arc::new(facts);
     let told = Told(facts.clone());
@@ -196,13 +201,15 @@ async fn serve(places: &Places, facts: &Facts, teller: &Teller) {
         let logout = || async { woken(&facts.log_out).await.map(|()| false) };
         while let Ok(off) = first(off(), logout()).await {
             if off {
+                let restart = facts.restart.load(Ordering::Acquire);
                 let request = async {
                     let bus = connect(system()).await?;
-                    beside(&bus, logind::shut_down(&bus, facts.restart.load(Ordering::Acquire))).await
+                    beside(&bus, logind::shut_down(&bus, restart)).await
                 };
                 if let Err(error) = request.await {
                     tracing::warn!("the machine stays on: {error}");
                     teller.tell(News::EndRefused);
+                    wake(if restart { &facts.restart_refused } else { &facts.power_off_refused });
                 }
             } else if let Err(error) = log_out(user()).await {
                 tracing::warn!("the session manager could not be told to stop: {error}");

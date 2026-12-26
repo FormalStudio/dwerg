@@ -20,7 +20,10 @@ use rustix::{
 use tempfile::TempDir;
 use wayland_client::Connection;
 
-use crate::windows::client::App;
+use crate::{
+    input::inhibit::{ask, follower, has_all, open, wants_all},
+    windows::client::App,
+};
 
 const PRIVILEGED: &str = "dwerg_test_privileged_v1";
 const ROLES: &str = "dwerg_shell_v1";
@@ -209,6 +212,28 @@ fn lent_by(desk: &Desk, path: &Path, variables: &[(&str, &str)]) -> (Child, Unix
     });
     let connection = Connection::from_socket(files.unwrap().next().unwrap().into()).unwrap();
     (child, ours, App::new(connection))
+}
+
+/// Settings has all keys while it records a shortcut.
+#[test]
+fn the_settings_app_gets_all_keys_without_a_question() {
+    let installed = Path::new("/usr/bin/dwerg-settings");
+    assert!(!installed.exists(), "it would be written over");
+    let desk = Desk::start(&["640x480"]);
+    let mut shell = follower(&desk);
+    let (_dir, other) = copy_in(Path::new(ROOTS));
+    std::fs::copy(&other, installed).unwrap();
+    for (path, asked) in [(installed, vec![]), (&*other, ask(1, "org.dwerg.Settings"))] {
+        let (mut child, lender, mut app) = lent_by(&desk, path, &[]);
+        let window = open(&desk, &mut app, "org.dwerg.Settings");
+        let inhibitor = wants_all(&mut app, &window);
+        assert_eq!(shell.asked(), asked, "{path:?}");
+        assert_eq!(has_all(&mut app, &inhibitor), asked.is_empty(), "{path:?}");
+        drop((app, lender));
+        child.wait().unwrap();
+        desk.until("its window is gone", |report| report.windows.is_empty());
+    }
+    std::fs::remove_file(installed).unwrap();
 }
 
 #[test]

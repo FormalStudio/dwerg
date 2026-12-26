@@ -57,6 +57,24 @@ pub const DASH: &str = "Dash";
 pub const APPS: &str = "Apps";
 /// In the search entry while nothing is written there.
 pub const SEARCH_HINT: &str = "Type to search";
+pub const NO_APPS: &str = "No Apps";
+pub const PREVIOUS_PAGE: &str = "Previous Page";
+pub const NEXT_PAGE: &str = "Next Page";
+
+/// The page of the grid, for a screen reader.
+pub fn page(number: usize) -> SharedString {
+    format!("Page {number}").into()
+}
+
+/// The range of apps shown in search.
+pub fn range(start: usize, end: usize, total: usize) -> SharedString {
+    if start == end { format!("{start} of {total}").into() } else { format!("{start}–{end} of {total}").into() }
+}
+
+pub const OPEN_SETTINGS_FILE: &str = "Open Settings File";
+pub const SETTINGS: &str = "Settings";
+pub const COPY_RESULT: &str = "Copy Result";
+pub const NO_RESULTS: &str = "No Results";
 pub const CLEAR: &str = "Clear";
 /// An app that says neither its name nor its id.
 pub const UNKNOWN_APP: &str = "Unknown App";

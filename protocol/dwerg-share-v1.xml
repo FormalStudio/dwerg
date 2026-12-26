@@ -99,8 +99,11 @@
 
     <request name="restore_window">
       <description summary="a window that the user has allowed this app before">
-        It is there when exactly one window has this app id and this title.
+        It is the window with this identifier and this app id while that is there, whatever its title is by now. Without one
+        it is there when exactly one window has this app id and this title. An identifier is random, so that it fits no
+        window of a later session.
       </description>
+      <arg name="identifier" type="string" summary="as in ext_foreign_toplevel_handle_v1"/>
       <arg name="app_id" type="string"/>
       <arg name="title" type="string"/>
     </request>
@@ -134,6 +137,7 @@
     <event name="window">
       <description summary="a window is part of it"/>
       <arg name="index" type="uint"/>
+      <arg name="identifier" type="string" summary="as in ext_foreign_toplevel_handle_v1"/>
       <arg name="app_id" type="string"/>
       <arg name="title" type="string"/>
       <arg name="width" type="int" summary="logical"/>

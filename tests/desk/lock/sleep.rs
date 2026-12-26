@@ -182,6 +182,37 @@ fn the_power_button_does_what_the_settings_say() {
     assert_eq!(press("suspend"), (true, false));
 }
 
+/// The reader can be in the power button, so a finger comes with a press of it, before the session opens or after that.
+#[test]
+fn the_power_button_wakes_dark_displays_and_has_the_machine_sleep_only_after_that() {
+    let desk = Desk::start(&["640x480"]);
+    desk.control(&Command::LockProgram(vec!["true".into()]));
+    desk.control(&Command::Settings { toml: "[power]\nscreen-off = 10\nbutton = \"suspend\"".into() });
+    let is = || (desk.report().outputs[0].on, desk.report().locked.0);
+    let slept = || desk.report().fell_asleep;
+    desk.advance(ms(11_000));
+    assert_eq!(is(), (false, true));
+    tap(&desk, POWER);
+    assert_eq!((is(), slept()), ((true, true), 0), "it only lights them");
+    desk.advance(ms(1000));
+    tap(&desk, POWER);
+    let first = slept();
+    assert!(first > 0);
+    desk.advance(ms(11_000));
+    assert_eq!(is(), (false, true));
+    let mut screen = App::new(desk.connect_as(Client::Lock).connection.clone());
+    screen.shell.as_ref().unwrap().get_lock(&screen.handle, ()).unlock();
+    screen.is_dead();
+    assert_eq!(is(), (true, false), "a finger touches no key");
+    // Until then no key at all is heard after an unlock.
+    desk.advance(ms(600));
+    tap(&desk, POWER);
+    desk.advance(ms(9000));
+    assert_eq!((is(), slept()), ((true, false), first), "and nobody has to come back for them to stay on");
+    tap(&desk, POWER);
+    assert!(desk.report().locked.0 && slept() > first);
+}
+
 /// The session would be on the displays when the machine wakes.
 #[test]
 fn nobody_gets_in_from_when_the_machine_goes_to_sleep_until_it_wakes() {

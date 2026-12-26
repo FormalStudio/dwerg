@@ -55,8 +55,8 @@ pub struct Wish {
 pub enum Known {
     /// A display, by its monitor.
     Display { make: String, model: String, serial: String, connector: String },
-    /// A window.
-    Window { app_id: String, title: String },
+    /// A window, and what one that was opened again would have in common with it.
+    Window { identifier: String, app_id: String, title: String },
 }
 
 /// How the pointer is in it.

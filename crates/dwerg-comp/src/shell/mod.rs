@@ -45,6 +45,12 @@ use crate::{
     surface::{Laid, picture_size, surface_size},
 };
 
+impl RoleSurface {
+    fn has_results(&self) -> bool {
+        self.role == Role::Search && self.parts.iter().any(|p| p.kind == dwerg_surface_v1::Kind::Picture)
+    }
+}
+
 /// How a panel comes in on a display that was lit without it.
 const PANEL_FADE: Style = Style::new(200, Curve::EaseOutQuad);
 
@@ -60,6 +66,8 @@ struct RoleSurface {
     on: OutputId,
     /// Has the material and the corners, and holds the surface's tree. Made with the first picture.
     node: Option<NodeId>,
+    /// Under the search picture, including while its results are going away.
+    backdrop: Option<NodeId>,
     /// The size asked for, what was sent, and whether any of that was acknowledged.
     asked: (i32, i32),
     sent: Option<Sent>,
@@ -310,9 +318,21 @@ impl State {
         Some((s.object.clone(), target.id))
     }
 
+    fn searching(&self, on: OutputId) -> bool {
+        self.shell.surfaces.iter().any(|s| s.on == on && s.node.is_some() && s.has_results())
+    }
+
     /// Whether a surface lets the pointer through to what is behind it.
     pub(crate) fn shell_ignores_pointer(&self, root: &WlSurface) -> bool {
         let s = self.shell.index(root).map(|i| &self.shell.surfaces[i]);
+        // The cover extends beyond the search buffer. Nothing underneath it should take that press.
+        if self.desktop.view() != View::Desktop
+            && (self.xdg.window(root).is_some() || s.is_some_and(|s| matches!(s.role, Role::Labels | Role::GridPage)))
+            && let Some(output) = self.output_of(root)
+            && self.searching(output)
+        {
+            return true;
+        }
         // A preview in the overview takes a press as a whole.
         let is_seen_only = |role| {
             matches!(role, Role::Osd | Role::DragIcon)
@@ -444,18 +464,21 @@ impl State {
                 material: material(role),
                 shadows: place::shadow(role).into_iter().map(Into::into).collect(),
                 snap: if role == Role::DragIcon { Snap::Off } else { Snap::Edges },
-                clip: !matches!(role, Role::BarItem | Role::Labels | Role::DragIcon),
+                clip: !matches!(role, Role::BarItem | Role::Labels | Role::DragIcon | Role::Search),
                 visible: false,
                 ..Node::new(Rect::default(), Content::None)
             };
             let Some(node) = self.scene.insert(layer, node) else { return };
             self.shell.surfaces[i].node = Some(node);
+            if role == Role::Search {
+                let ground = Content::Color(Color::from_argb(0xff1b_1b1e).into());
+                let behind = Node { opacity: 0.0.into(), input: false, ..Node::new(Rect::default(), ground) };
+                self.shell.surfaces[i].backdrop = self.scene.insert(node, behind);
+            }
             self.show_tree(&root, node);
             self.remove_ghosts(i);
-            match role {
-                Role::Panel => self.raise(Role::BarItem, on),
-                Role::Dash | Role::Search | Role::GridPage => self.raise(Role::Labels, on),
-                _ => {}
+            if role == Role::Panel {
+                self.raise(Role::BarItem, on);
             }
         } else {
             self.update_tree(&root);
@@ -475,6 +498,14 @@ impl State {
         if cut {
             self.lay_parts(i);
             self.place_hanging(i);
+        }
+        if matches!(role, Role::Search | Role::GridPage | Role::Labels | Role::Dash) && (cut || first) {
+            if self.searching(on) {
+                self.raise(Role::Search, on);
+                self.raise(Role::Dash, on);
+            } else {
+                self.raise(Role::Labels, on);
+            }
         }
         if role == Role::Panel {
             self.reserve_bar(on);
@@ -526,6 +557,7 @@ impl State {
         self.tell_visibility(i, false);
         self.drop_pieces(i);
         self.shell.surfaces[i].laid = None;
+        self.shell.surfaces[i].backdrop = None;
         self.drop_tree(&root);
         self.scene.remove(node);
         if role == Role::Panel {
@@ -574,6 +606,23 @@ impl State {
         let changed = before != Some(rect.at_rest());
         let at_notch = |part: &parts::Part| matches!(part.attach, Attach::NotchLeft | Attach::NotchRight);
         let cut = moved && !s.pieces.is_empty() && s.parts.iter().any(at_notch);
+        // A result and the first frame of the cover must be in the same commit, in either direction.
+        if let Some(backdrop) = s.backdrop {
+            let now = self.moment();
+            let shown = s.has_results();
+            if let Some(behind) = self.scene.node_mut(backdrop) {
+                let corner = rect.at_rest();
+                behind.rect = Rect::new(-corner.x, -corner.y, output.width, output.height).into();
+                if let Value::Own(motion) = &mut behind.opacity {
+                    if self.settings.motion.reduced {
+                        motion.jump(shown.into());
+                    } else {
+                        let curve = if shown { Curve::EaseOutSine } else { Curve::EaseOutQuad };
+                        motion.to(now, shown.into(), Style::new(250, curve));
+                    }
+                }
+            }
+        }
         if let Some(node) = self.scene.node_mut(node) {
             node.rect = rect;
             node.radius = frame.and_then(|frame| frame.radius()).unwrap_or_else(|| radius.into());
@@ -905,7 +954,12 @@ impl State {
     pub(crate) fn shell_popup_layer(&self, root: &WlSurface, rect: Rect) -> Option<(NodeId, Point)> {
         let s = &self.shell.surfaces[self.shell.index(root)?];
         let (frame, by) = (self.scene.node(s.node?)?.rect.at_rest(), self.shell_shift(root, rect));
-        Some((self.desktop.layer(s.on, place::layer(s.role))?, Point::new(frame.x + by.x, frame.y + by.y)))
+        // A new picture can reorder the labels, results and dash while their menu is open.
+        let layer = match place::layer(s.role) {
+            Layer::Overview => Layer::Popup,
+            layer => layer,
+        };
+        Some((self.desktop.layer(s.on, layer)?, Point::new(frame.x + by.x, frame.y + by.y)))
     }
 
     /// How far a rectangle of a surface's picture is from where it would be without parts.
@@ -1116,6 +1170,7 @@ impl Dispatch2<DwergShellV1, State> for Bound {
                     fixed,
                     on,
                     node: None,
+                    backdrop: None,
                     asked: (0, 0),
                     sent: None,
                     acknowledged: false,
