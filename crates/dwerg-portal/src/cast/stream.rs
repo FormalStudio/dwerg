@@ -37,7 +37,8 @@ use super::{
 };
 
 /// PipeWire hands out no buffer that some reader still has, and one reader that hangs can have all of them. After this long
-/// without any they are taken back, or it would stop the pictures of all others too.
+/// without any they are taken back, or it would stop the pictures of all others too. It has them again after their next round,
+/// so from then on nobody waits for it.
 const PATIENCE: Duration = Duration::from_millis(500);
 
 /// Where the callbacks of a stream put what they hear.
@@ -86,6 +87,8 @@ pub(super) struct Stream {
     due: Instant,
     /// Since when there is no buffer, although one is needed.
     waits: Option<Instant>,
+    /// How many were free since they were last taken back, while a reader hangs.
+    hangs: Option<usize>,
     sequence: u64,
     /// The time of the last picture, for what is told without one.
     at: i64,
@@ -147,6 +150,7 @@ impl Stream {
             asked: None,
             due: Instant::now(),
             waits: None,
+            hangs: None,
             sequence: 0,
             at: 0,
             is_read: false,
@@ -251,7 +255,7 @@ impl Stream {
         // Whoever reads next begins with a whole picture.
         if self.is_read {
             self.due = Instant::now();
-            self.waits = None;
+            (self.waits, self.hangs) = (None, None);
         }
         !matches!(state, StreamState::Error(_)) && (self.node.is_none() || !matches!(state, StreamState::Unconnected))
     }
@@ -302,14 +306,20 @@ impl Stream {
 
     fn take(&mut self, now: Instant) -> Option<Raw> {
         let mut free = self.free();
-        if free.is_none() && now.duration_since(*self.waits.get_or_insert(now)) >= PATIENCE {
-            tracing::warn!("a reader of a cast gives no buffer back");
+        let mut waited = || now.duration_since(*self.waits.get_or_insert(now)) >= PATIENCE;
+        if free.is_none() && (self.hangs.is_some() || waited()) {
+            if self.hangs.replace(0).is_none() {
+                tracing::warn!("a reader of a cast gives no buffer back");
+            }
             self.pool.borrow().is_free(self.asked.as_ref().map(|asked| asked.into));
             free = self.free();
             self.waits = Some(now);
         }
         let raw = free?;
         self.waits = None;
+        // One that hangs has all of them after one round, so when they stay free for longer there is none.
+        let rounds = 2 * self.pool.borrow().count();
+        self.hangs = self.hangs.map(|free| free + 1).filter(|free| *free <= rounds);
         self.pool.borrow().is_ours(raw);
         Some(raw)
     }

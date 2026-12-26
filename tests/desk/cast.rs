@@ -223,14 +223,20 @@ fn a_second_reader_takes_nothing_from_the_first() {
             paint(&mut app, &window, (120, 80), RED);
             desk.frame();
         });
-        // More of them than there are buffers.
+        // Many times more of them than there are buffers. Says for how many it stood still.
         let mut goes_on = || {
-            for color in [GREEN, BLUE, RED].into_iter().cycle().take(9) {
-                paint(&mut app, &window, (120, 80), color);
-                reader.until(frames(&desk), has(color));
-            }
+            let colors = [GREEN, BLUE, RED].into_iter().cycle().take(60);
+            let stands_still = colors.filter(|color| {
+                let begun = Instant::now();
+                paint(&mut app, &window, (120, 80), *color);
+                reader.until(frames(&desk), has(*color));
+                begun.elapsed() > Duration::from_millis(500)
+            });
+            stands_still.count()
         };
-        goes_on();
+        let still = goes_on();
+        // Once, and not each time that all four buffers have been round, which is 15 times. A busy machine adds some.
+        assert!(still <= 10, "it stood still {still} times");
         // What it had goes back late.
         drop(second);
         goes_on();
