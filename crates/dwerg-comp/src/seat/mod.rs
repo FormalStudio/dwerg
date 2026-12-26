@@ -205,10 +205,16 @@ impl State {
         let origin = self.outputs.rect(output)?;
         let surfaces = self.surfaces.by_node();
         let takes = |node, point| {
-            let Some((root, shown)) = surfaces.get(&node) else { return self.framed_at(node, point).is_some() };
+            let Some((root, shown)) = surfaces.get(&node) else {
+                return self.framed_at(node, point).is_some_and(|below| match below {
+                    Below::Border(window, _) | Below::Bar(window, _) => !self.is_towed(window),
+                    Below::Surface(..) => true,
+                });
+            };
             let base = self.xdg.base(root);
             // One that is minimized is still seen on its way.
-            let is_there = self.xdg.window(&base).is_none_or(|id| self.desktop.layout().is_shown(id));
+            let is_there =
+                self.xdg.window(&base).is_none_or(|id| self.desktop.layout().is_shown(id) && !self.is_towed(id));
             takes_input(&shown.surface, shown.at(point))
                 && is_there
                 && self.modal_lets(&base)
@@ -297,6 +303,11 @@ impl State {
         self.seats.moved_below = true;
     }
 
+    /// Whether this hand has something that it can take through the overview. A window stays on the desktop.
+    fn carries(&self, holder: Holder) -> bool {
+        self.holds(holder) && !self.holds_window(holder)
+    }
+
     /// Whether a key, a button or a finger is down beside this key. The one that carries something has no part in it.
     pub(crate) fn holds_beside(&self, key: u32) -> bool {
         let seats = &self.seats;
@@ -304,15 +315,16 @@ impl State {
         let buttons = seats.pressed_buttons.iter().chain(&seats.swallowed_buttons);
         let fingers = seats.fingers.keys().chain(&seats.swallowed_fingers);
         keys.iter().any(|other| other.raw() != key + XKB_KEYS)
-            || buttons.copied().any(|button| !self.holds(Holder::Button(button)))
-            || fingers.copied().any(|finger| !self.holds(Holder::Finger(slot(finger))))
-            || seats.tablets.are_pressed() && !self.pointer_holds()
+            || buttons.copied().any(|button| !self.carries(Holder::Button(button)))
+            || fingers.copied().any(|finger| !self.carries(Holder::Finger(slot(finger))))
+            || seats.tablets.are_pressed() && (!self.pointer_holds() || self.pointer_has_window())
     }
 
     /// Whether a button is down that nothing is carried with.
     pub(crate) fn has_button_down(&self) -> bool {
         let seats = &self.seats;
-        !(seats.pressed_buttons.is_empty() && seats.swallowed_buttons.is_empty()) && !self.pointer_holds()
+        let is_down = !(seats.pressed_buttons.is_empty() && seats.swallowed_buttons.is_empty());
+        is_down && (!self.pointer_holds() || self.pointer_has_window())
     }
 
     /// Whether any button, finger or pen is down.

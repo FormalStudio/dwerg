@@ -19,7 +19,10 @@ use smithay::{
     reexports::{
         wayland_protocols::xdg::{
             decoration::zv1::server::zxdg_toplevel_decoration_v1::Mode,
-            shell::server::{xdg_surface, xdg_toplevel},
+            shell::server::{
+                xdg_surface,
+                xdg_toplevel::{self, XdgToplevel},
+            },
         },
         wayland_server::{
             DisplayHandle, Resource,
@@ -222,6 +225,11 @@ impl Xdg {
     /// The window of a surface.
     pub fn window(&self, surface: &WlSurface) -> Option<WindowId> {
         self.windows.iter().find(|(_, entry)| entry.toplevel.wl_surface() == surface).map(|(id, _)| *id)
+    }
+
+    /// The window of a toplevel.
+    pub(crate) fn of_toplevel(&self, toplevel: &XdgToplevel) -> Option<WindowId> {
+        self.window(self.state.get_toplevel(toplevel)?.wl_surface())
     }
 
     /// What a window has as a video.
@@ -554,7 +562,13 @@ impl State {
         let token = self.token_of_opening(id);
         let opens = self.may_open_in_front(&new, token.as_ref());
         // The layout gives it no focus on a workspace that nobody sees, and so it asks for attention.
-        let opens = if new.workspace.is_some_and(|on| self.is_out_of_sight(on)) { Opens::Behind } else { opens };
+        let opens = match new.workspace {
+            _ if self.opens_in_hand(id) => Opens::InFront,
+            // The one that took what was carried is used.
+            _ if self.corner_in_hand(id).is_some() => Opens::Behind,
+            Some(on) if self.is_out_of_sight(on) => Opens::Behind,
+            _ => opens,
+        };
         new.focus &= opens == Opens::InFront;
         // A dialog is seen on its window, if that is.
         let is_seen = |parent| self.xdg.surface(parent).is_some_and(|root| !self.shown_on(root).is_empty());
@@ -574,11 +588,12 @@ impl State {
             self.xdg.still.insert(id);
         }
         // Its app has chosen where it is.
-        if self.xdg.x11_window(id).is_some() && (new.place.is_some() || !new.standing.takes_focus()) {
+        if new.place.is_some() || self.xdg.x11_window(id).is_some() && !new.standing.takes_focus() {
             self.xdg.still.insert(id);
         }
         self.apply(Command::AddWindow(new));
         self.window_opens(id);
+        self.tow_opened(id);
         match opens {
             Opens::Later(by) if allowed => self.waits_for_front(id, by),
             _ if asks => self.ask_for_attention(id),
@@ -589,13 +604,16 @@ impl State {
     /// What the layout is told of a window that opens.
     fn new_window(&mut self, id: WindowId, size: Size) -> Option<NewWindow> {
         let entry = self.xdg.windows.get(&id)?;
-        let (state, output) = entry.wanted;
+        // It is moved with what its app gives, so no state and no rule says where it opens.
+        let in_hand = self.corner_in_hand(id);
+        let (state, output) = if in_hand.is_some() { Default::default() } else { entry.wanted };
         let said = entry.toplevel.x11().map(|window| window.said.clone());
         let place = said.as_ref().and_then(|said| {
             let own = Rect::new(said.place?.x, said.place?.y, size.width, size.height);
             let rect = self.place_for_x11(own, said.standing.takes_focus());
             Some(Point::new(rect.x, rect.y))
         });
+        let place = place.or(in_hand);
         let parent = match (&said, &entry.toplevel) {
             (Some(said), _) => said.parent.and_then(|parent| self.xdg.of_x11_window(parent)),
             (_, toplevel) => {
@@ -625,10 +643,12 @@ impl State {
             state,
             focus: said.as_ref().is_none_or(|said| said.focus),
             standing,
-            floats: None,
+            floats: in_hand.is_some().then_some(true),
             modal: said.map_or_else(|| entry.toplevel.xdg().is_some_and(is_modal), |said| said.modal),
         };
-        self.rule_window(&mut new);
+        if in_hand.is_none() {
+            self.rule_window(&mut new);
+        }
         #[cfg(feature = "test-control")]
         if let Some(wish) = self.xdg.wishes.get(&self.xdg.info(id).app_id) {
             (new.place, new.focus) = (wish.place, wish.focus);
@@ -715,6 +735,14 @@ impl State {
         let root = entry.toplevel.wl_surface().clone();
         entry.configure(&new.state, Told { tiled: Edges::default(), active: false, pulled: false, size, bar }, bounds);
         self.scale_for(&root);
+    }
+
+    /// The same for one that has heard of a first configure, when that is not right any more.
+    pub(crate) fn configure_again(&mut self, id: WindowId) {
+        let entry = self.xdg.windows.get(&id);
+        if entry.and_then(|entry| entry.toplevel.xdg()).is_some_and(ToplevelSurface::is_initial_configure_sent) {
+            self.configure_unmapped(id);
+        }
     }
 
     /// What a window can cover on an output, on the desktop.
@@ -861,6 +889,7 @@ impl XdgShellHandler for State {
         let Some(id) = self.xdg.window(toplevel.wl_surface()) else { return };
         self.stop_asking(id);
         self.bar_switched(id);
+        self.tow_lost(id);
         if self.xdg.windows.remove(&id).is_some_and(|entry| entry.mapped) {
             self.unmap_window(id, toplevel.wl_surface());
         }

@@ -54,10 +54,7 @@ impl State {
 
     fn place_below(&self, hand: Point) -> Option<Place> {
         if self.desktop.view() == View::Desktop {
-            let window = self.window_under(hand)??;
-            // The one it comes from would cover those that it can be for.
-            let is_own = self.window_of_parcel().is_some_and(|own| self.desktop.layout().descends(window, own));
-            return (!is_own).then_some(Place::Window(window));
+            return self.window_under(hand)?.map(Place::Window);
         }
         match self.found_at(hand) {
             Some(Below::Surface(surface, point)) => self.preview_of(&surface, point).map(Place::Preview),
@@ -95,10 +92,12 @@ impl State {
         }
     }
 
-    /// Brings a window to the front until the drag is over. It gets the focus only when something is dropped on it.
+    /// Brings a window to the front until the drag is over. It gets the focus only when something is dropped on it. The one
+    /// that the drag comes from stays where it is, or it would cover those that this can be for.
     fn raise_for_drag(&mut self, window: WindowId) {
         let layout = self.desktop.layout();
-        if layout.is_covered(window) {
+        let is_own = self.window_of_parcel().is_some_and(|own| layout.descends(window, own));
+        if !is_own && layout.is_covered(window) {
             let over = layout.above(window);
             self.drag.rests.raised.splice(0..0, over);
             self.apply(Command::Raise(window));

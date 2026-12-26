@@ -368,7 +368,7 @@ impl Compositor {
             seats: Seats::new(&dh, options.pointer, &access),
             input: Input::new(&dh, &access),
             desktop,
-            drag: Drags::default(),
+            drag: Drags::new(&dh),
             wm: Wm::default(),
             strips: Strips::default(),
             protocols: Protocols::new(&dh, &access, &settings),

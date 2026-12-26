@@ -9,6 +9,8 @@ const SUPER: u32 = 125;
 /// A point of the window it goes to that the one over that leaves free, and one that both have.
 const SEEN: (f64, f64) = (320., 200.);
 const BOTH: (u32, u32) = (450, 120);
+/// No window is there, on the desktop and in the overview.
+const NOWHERE: (f64, f64) = (250., 420.);
 
 fn settings(desk: &Desk, toml: &str) {
     desk.control(&Command::Settings { toml: toml.into() });
@@ -22,7 +24,7 @@ fn covered() -> (Scene, Side) {
 }
 
 /// The window in use.
-fn used(desk: &Desk) -> String {
+pub fn used(desk: &Desk) -> String {
     desk.report().windows.last().unwrap().1.clone()
 }
 
@@ -63,6 +65,19 @@ fn a_covered_window_comes_to_the_front_after_a_rest_and_goes_back() {
         assert!(has(&scene.from.told(&held), "Cancelled"));
         assert_eq!(used(&scene.desk), "from");
     }
+}
+
+#[test]
+fn one_that_the_user_goes_to_meanwhile_stays_in_front() {
+    let (mut scene, _over) = covered();
+    scene.lift();
+    point(&scene.desk, SEEN);
+    assert_eq!(scene.front(600), rgba(GREEN));
+    scene.desk.touch(Touch::Down { finger: 1, x: TO.0, y: TO.1 });
+    scene.desk.touch(Touch::Up { finger: 1 });
+    assert_eq!(used(&scene.desk), "to");
+    scene.drop();
+    assert_eq!(scene.front(1000), rgba(GREEN));
 }
 
 #[test]
@@ -150,6 +165,41 @@ fn the_window_it_comes_from_goes_back_behind_what_covered_it() {
     assert_eq!(front(1000), rgba(ORANGE));
 }
 
+/// The preview of the window it comes from is a way back to it, and no reason to have it in front.
+#[test]
+fn the_preview_of_the_window_it_comes_from_only_closes_the_overview() {
+    let mut scene = Scene::new();
+    let _over = Side::new(&scene.desk, "over", 150., ORANGE);
+    scene.lift();
+    point(&scene.desk, NOWHERE);
+    let desktop = scene.after(1000).bounds(rgba(GREEN));
+    scene.desk.control(&Command::Overview { view: 1 });
+    let overview = scene.after(1000);
+    assert_ne!(overview.bounds(rgba(GREEN)), desktop);
+    let [x, y, _, height] = overview.bounds(rgba(BLUE)).unwrap();
+    point(&scene.desk, (x + 20., y + height / 2.));
+    let both = |image: Image| image.at(175, 120);
+    let image = scene.after(2000);
+    assert_eq!(image.bounds(rgba(GREEN)), desktop, "the overview is closed");
+    assert_eq!(both(image), rgba(ORANGE));
+    key(&scene.desk, ESCAPE, true);
+    key(&scene.desk, ESCAPE, false);
+    assert_eq!(both(scene.after(1000)), rgba(ORANGE));
+}
+
+/// The pointer has something of one window, and a finger lies on another one.
+#[test]
+fn a_drag_keeps_no_window_down_that_another_hand_presses() {
+    let (mut scene, _over) = covered();
+    point(&scene.desk, FROM);
+    button(&scene.desk, LEFT, true);
+    scene.desk.touch(Touch::Down { finger: 1, x: SEEN.0, y: SEEN.1 });
+    let pointer = scene.from.app.pointer.clone();
+    scene.from.lifts(&pointer);
+    assert_eq!(scene.front(100), rgba(ORANGE));
+    assert_eq!(scene.front(150), rgba(GREEN));
+}
+
 #[test]
 fn a_drop_through_a_preview_arrives_at_the_same_point_of_the_window() {
     for (output, scale) in [("1280x800", 1.), ("1280x800*2", 2.), ("1280x800*1.5", 1.5)] {
@@ -199,6 +249,8 @@ fn a_pen_goes_through_the_overview_with_what_it_holds() {
 fn a_rest_on_a_preview_opens_its_window() {
     let (mut scene, _over) = covered();
     let held = scene.lift();
+    // It would go back through the preview of its own window.
+    point(&scene.desk, NOWHERE);
     scene.desk.control(&Command::Overview { view: 1 });
     let [x, y, width, height] = scene.preview(1.);
     point(&scene.desk, (x + width / 2., y + height / 2.));
