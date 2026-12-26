@@ -42,8 +42,8 @@ dwerg-session report
 
 GDM keeps what was chosen last. Choose your name, click the gear, choose **GNOME** and type your password. You need the gear only this once.
 
-What Dwerg writes is in `~/.config/dwerg` and `~/.local/state/dwerg`. If you set a font or a theme there, GNOME's apps get it for as long
-as the session lasts, and GNOME has its own again at the end.
+What Dwerg writes is in `~/.config/dwerg`, `~/.local/state/dwerg` and, from its settings app, `~/.local/share/dwerg-settings-app`. If you
+set a font or a theme there, GNOME's apps get it for as long as the session lasts, and GNOME has its own again at the end.
 
 ## When something is wrong
 

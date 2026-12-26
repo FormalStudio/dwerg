@@ -775,7 +775,7 @@ def a_first_login(m):
     m.check_gnome_is_answered()
     after = gnome()
     changed = {name for name in after["files"] | before["files"] if after["files"].get(name) != before["files"].get(name)}
-    changed = {name for name in changed - its_own if not name.startswith(("./.config/dwerg/", "./.local/state/dwerg/", "./.local/share/org.gnome.TextEditor/"))}
+    changed = {name for name in changed - its_own if not name.startswith(("./.config/dwerg/", "./.local/state/dwerg/", "./.local/share/dwerg-settings-app/", "./.local/share/org.gnome.TextEditor/"))}
     assert not changed, changed
     before["files"] = after["files"]
     for what in before:
