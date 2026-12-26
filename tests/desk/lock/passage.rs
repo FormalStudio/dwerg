@@ -3,12 +3,12 @@
 use std::time::Duration;
 
 use dwerg_comp::control::Command;
-use dwerg_test::{Cost, Image, budget};
+use dwerg_test::{Cost, Desk, Image, Role, budget, golden};
 
 use super::{A, ENTER, RED, SUPER, is_black, key, process::Locked, tap};
 use crate::{
     overview::wallpaper,
-    windows::{click, client::App, ms, window_at},
+    windows::{app, click, client::App, ms, shell, window_at},
 };
 
 /// `KEY_L` of `linux/input-event-codes.h`.
@@ -44,7 +44,7 @@ fn keys(app: &mut App) -> usize {
 
 /// Unlocks it once its process hears keys.
 fn come(locked: &Locked) {
-    locked.at_once("its process is there", |report| !report.surfaces.is_empty());
+    locked.at_once("its process is there", |report| report.surfaces.iter().any(|s| s.role == u32::from(Role::Lock)));
     tap(&locked.desk, ENTER);
     locked.at_once("it is unlocked", |report| !report.locked.0);
 }
@@ -117,16 +117,23 @@ fn the_desktop_comes_back_as_it_was() {
     assert!([1, 2].map(|output| locked.desk.capture(output)) == before);
 }
 
+/// A moving edge can clear the middle in one frame. Follow all the red that is still in view.
+fn coverage(picture: &Image) -> u8 {
+    let pixels = picture.pixels.as_chunks::<4>().0;
+    let total: u64 = pixels.iter().step_by(16).map(|[r, g, ..]| u64::from(r.saturating_sub(*g))).sum();
+    (total / pixels.len().div_ceil(16) as u64) as u8
+}
+
 #[test]
 fn it_turns_round_where_it_is() {
-    for wait in [40, 80, 160] {
+    for wait in [80, 160, 240] {
         let locked = Locked::open("works");
         leave(&locked);
         locked.desk.advance(ms(wait));
-        let mut before = red(&locked.desk.capture(1));
+        let mut before = coverage(&locked.desk.capture(1));
         come(&locked);
         for frame in 0..40 {
-            let now = red(&next(&locked, 1));
+            let now = coverage(&next(&locked, 1));
             assert!(before.abs_diff(now) < 90, "{wait} ms, frame {frame}: from {before} to {now}");
             before = now;
         }
@@ -135,10 +142,10 @@ fn it_turns_round_where_it_is() {
         locked.desk.advance(ms(1000));
         come(&locked);
         locked.desk.advance(ms(wait));
-        before = red(&locked.desk.capture(1));
+        before = coverage(&locked.desk.capture(1));
         leave(&locked);
         for frame in 0..40 {
-            let now = red(&next(&locked, 1));
+            let now = coverage(&next(&locked, 1));
             assert!(before.abs_diff(now) < 90, "back, {wait} ms, frame {frame}: from {before} to {now}");
             before = now;
         }
@@ -225,8 +232,16 @@ fn nothing_moves_in_front_of_a_fullscreen_window_or_with_reduced_motion() {
 }
 
 #[test]
-fn a_frame_of_it_costs_one_pass_more_than_the_overview() {
-    let locked = Locked::open("works");
+fn five_windows_on_each_display_stay_in_budget() {
+    let mut locked = Locked::open_on("works", ["640x480@60", "960x720@120*1.5"]);
+    for left in [0., 640.] {
+        for (x, y) in [(25., 35.), (370., 55.), (110., 130.), (290., 230.)] {
+            let at = (left + x, y);
+            let window = window_at(&locked.desk, &mut locked.app, "more", at, (230, 180), RED);
+            locked.windows.push(window);
+        }
+    }
+    locked.desk.advance(ms(1000));
     // The first one makes what is kept.
     for round in 0..2 {
         let leaves = locked.desk.cost(|| {
@@ -241,6 +256,9 @@ fn a_frame_of_it_costs_one_pass_more_than_the_overview() {
         locked.desk.advance(ms(1000));
         if round == 1 {
             let frames = leaves.frames.iter().chain(&comes.frames);
+            let late = frames.clone().filter(|frame| frame.seen_at > frame.shown_at).count() as u32;
+            let lost = missed(&leaves, ms(250)) + missed(&comes, ms(350));
+            budget!("arrival", "missed-frames", late + lost);
             budget!("arrival", "passes-in-a-frame", frames.map(|frame| frame.passes).max().unwrap() as u32);
         }
     }
@@ -268,9 +286,10 @@ fn a_window_that_does_something_leaves_with_the_others() {
             }
         }
         locked.app.sync();
-        steps.extend((0..14).map(|_| red(&next(&locked, 1))));
+        // From 40 ms through the first refresh after the 320 ms exit.
+        steps.extend((0..17).map(|_| red(&next(&locked, 1))));
         assert!(steps.is_sorted_by(|a, b| a >= b), "{what}: {steps:?}");
-        assert_eq!(steps[14], 0, "{what}: {steps:?}");
+        assert_eq!(steps.last(), Some(&0), "{what}: {steps:?}");
     }
 }
 
@@ -282,16 +301,49 @@ fn a_window_that_goes_fullscreen_on_the_way_back_comes_with_the_others() {
     locked.desk.advance(ms(1000));
     come(&locked);
     locked.desk.advance(ms(34));
-    let mut before = red(&locked.desk.capture(1));
+    let mut before = coverage(&locked.desk.capture(1));
     fullscreen(&mut locked, 0);
     for frame in 0..40 {
-        let now = red(&next(&locked, 1));
+        let now = coverage(&next(&locked, 1));
         assert!(before.abs_diff(now) < 90, "frame {frame}: from {before} to {now}");
         before = now;
     }
     locked.desk.advance(ms(1000));
     let picture = locked.desk.capture(1);
     assert!([(0, 0), (639, 0), (320, 240), (639, 479)].iter().all(|(x, y)| picture.at(*x, *y) == WINDOW));
+}
+
+/// How much of the field above the folds lies in stripes of one colour, a long run across a row.
+fn in_bands(picture: &Image) -> usize {
+    let field = picture.part((picture.width / 5, picture.height / 16, picture.width * 2 / 5, picture.height / 5));
+    let (pixels, _) = field.pixels.as_chunks::<4>();
+    let rows = pixels.chunks_exact(field.width as usize);
+    let spans = rows.flat_map(|row| row.chunk_by(|a, b| a == b));
+    let flat: usize = spans.map(<[_]>::len).filter(|length| *length >= 32).sum();
+    flat * 100 / pixels.len()
+}
+
+#[test]
+fn the_sky_above_the_folds_has_no_bands_at_the_lock() {
+    for style in ["light", "dark"] {
+        let desk = Desk::start(&["1920x1200*2"]);
+        let app = app(&desk);
+        let locked = Locked::with("silent", desk, app, Vec::new());
+        let file = dwerg_test::root().join(format!("packaging/backgrounds/loom-{style}.webp"));
+        locked.desk.control(&Command::Wallpaper { path: Some(file) });
+        locked.at_once("the wallpaper is there", |report| {
+            locked.desk.advance(ms(0));
+            report.wallpapers > 0
+        });
+        locked.desk.advance(ms(1000));
+        leave(&locked);
+        locked.desk.advance(ms(500));
+        let picture = locked.desk.capture(1);
+        let bands = in_bands(&picture);
+        assert!(bands < 10, "{style}: {bands}% of the sky in bands of at least 32 pixels");
+        locked.desk.advance(ms(17));
+        assert!(picture == locked.desk.capture(1));
+    }
 }
 
 /// Another wallpaper is there from the next frame on, as is black without one.
@@ -395,29 +447,98 @@ fn where_nothing_moves_it_is_over_with_the_pictures() {
     }
 }
 
-/// Each display has a step in every refresh of its own.
+/// Frames on one display cannot make up for a missed refresh on the other.
+fn missed(cost: &Cost, moving: Duration) -> u32 {
+    let mut lost = 0;
+    for (output, rate) in [(1, 60), (2, 120)] {
+        let steps = cost.frames.iter().filter(|frame| frame.output == output && frame.changed);
+        let shown: Vec<_> = steps.map(|frame| Duration::from_nanos(frame.shown_at)).collect();
+        let first = *shown.first().expect("the output moved");
+        let steps = shown.iter().filter(|at| **at - first < moving).count();
+        let expected = (moving.as_secs_f64() * f64::from(rate)).round() as u32;
+        lost += expected.saturating_sub(steps as u32);
+    }
+    lost
+}
+
 #[test]
-fn displays_of_60_and_120_hertz_miss_no_step() {
-    let locked = Locked::open_on("works", ["640x480@60", "640x480@120"]);
-    let misses = |cost: &Cost, moving: Duration| {
-        [(1, 60), (2, 120)].map(|(output, rate)| {
-            let steps = cost.frames.iter().filter(|frame| frame.output == output && frame.changed);
-            let shown: Vec<_> = steps.map(|frame| Duration::from_nanos(frame.shown_at)).collect();
-            let steps = shown.iter().filter(|at| **at - shown[0] < moving).count();
-            ((moving.as_secs_f64() * f64::from(rate)).round() as usize).saturating_sub(steps)
-        })
-    };
-    let leaves = locked.desk.cost(|| {
-        leave(&locked);
-        locked.desk.advance(ms(320));
+fn the_windows_come_from_their_own_edges_in_stacking_order() {
+    let desk = Desk::start(&["640x480", "640x480"]);
+    let mut bar = shell(&desk);
+    let panel = bar.part(Role::Panel, "", Some(0), (0, 32));
+    bar.fill(&panel, (640, 32), 0xff19_1b23);
+    let mut app = app(&desk);
+    let places = [((70., 90.), RED), ((400., 100.), 0xfffa_8445), ((240., 290.), 0xffef_4680)];
+    let windows = places
+        .into_iter()
+        .map(|(place, color)| window_at(&desk, &mut app, "secret", place, (180, 140), color))
+        .collect();
+    let locked = Locked::with("works", desk, app, windows);
+    wallpaper::hang(&locked.desk, "sky.png", (640, 480), |x, y| [20, 38 + (x / 8) as u8, 92 + (y / 4) as u8, 255]);
+    locked.at_once("the wallpaper is there", |report| {
+        locked.desk.advance(ms(0));
+        report.wallpapers > 0
     });
-    assert_eq!(misses(&leaves, ms(250)), [0, 0]);
     locked.desk.advance(ms(1000));
-    let comes = locked.desk.cost(|| {
-        come(&locked);
-        locked.desk.advance(ms(700));
+    let before = locked.desk.capture(1);
+    leave(&locked);
+    locked.desk.advance(ms(85));
+    golden!("lock", "leaving", locked.desk.capture(1));
+    locked.at_once("both lock pictures", |report| {
+        report.surfaces.iter().filter(|s| s.role == u32::from(Role::Lock) && s.picture.is_some()).count() == 2
     });
-    assert_eq!(misses(&comes, ms(350)), [0, 0]);
+    locked.desk.advance(ms(500));
+    tap(&locked.desk, A);
+    locked.desk.advance(ms(500));
+    assert!(locked.is_green());
+    let edges = |picture: &Image| {
+        let seen = |x, y| {
+            let [red, green, ..] = picture.at(x, y);
+            red.saturating_sub(green) > 30
+        };
+        [(0..480).any(|y| seen(1, y)), (0..480).any(|y| seen(638, y)), (0..640).any(|x| seen(x, 478))]
+    };
+    assert_eq!(edges(&locked.desk.capture(1)), [false; 3]);
+    come(&locked);
+    locked.desk.advance(ms(153));
+    let first = locked.desk.capture(1);
+    assert_eq!(edges(&first), [true, true, false]);
+    locked.desk.advance(ms(80));
+    let next = locked.desk.capture(1);
+    assert!(edges(&next)[2]);
+    golden!("lock", "coming", Image::row(&[first, next]));
+    leave(&locked);
+    locked.desk.advance(ms(85));
+    golden!("lock", "turning", locked.desk.capture(1));
+    locked.until("only the lock", |report| report.locked.1 && locked.is_green());
+    come(&locked);
+    locked.desk.advance(ms(1200));
+    assert!(before == locked.desk.capture(1));
+}
+
+#[test]
+fn the_layout_comes_back_without_asking_a_window_for_another_size() {
+    for (layout, count) in [("free", 0), ("free", 1), ("dwindle", 5), ("scrolling", 6)] {
+        let (desk, app, windows) = crate::tiling::arranged(layout, count);
+        let mut locked = Locked::with("works", desk, app, windows);
+        locked.desk.advance(ms(1000));
+        let before = locked.desk.capture(1);
+        let sizes =
+            |locked: &Locked| locked.windows.iter().map(|w| crate::tiling::sizes(&locked.app, w)).collect::<Vec<_>>();
+        let heard = sizes(&locked);
+        leave(&locked);
+        locked.until("only the lock", |report| report.locked.1 && locked.is_green());
+        locked.desk.advance(ms(500));
+        assert!(locked.is_green());
+        come(&locked);
+        locked.desk.advance(ms(1500));
+        locked.app.sync();
+        assert!(before == locked.desk.capture(1), "{layout}, {count} windows");
+        for (before, after) in heard.iter().zip(sizes(&locked)) {
+            let size = before.last().unwrap();
+            assert!(after[before.len()..].iter().all(|sent| sent == size), "{layout}: {after:?}");
+        }
+    }
 }
 
 /// The kernel can take its time with the first picture of a display, as with the first of two on a dock.
@@ -445,5 +566,105 @@ fn a_display_that_is_lit_only_after_the_motion_has_a_picture_of_the_lock() {
         come(&locked);
         locked.desk.advance(ms(1000));
         assert_eq!(locked.desk.capture(3).at(320, 240) == WINDOW, mirrors);
+    }
+}
+
+fn log_out(desk: &Desk) -> App {
+    let mut bar = shell(desk);
+    let model = bar.shell.as_ref().unwrap().get_desktop(&bar.handle, ());
+    model.end_session(dwerg_protocol::client::dwerg_desktop_v1::End::LogOut);
+    bar.sync();
+    bar
+}
+
+/// The 5 Hz display has drawn the last picture long before its next presentation.
+#[test]
+fn logout_waits_for_the_slower_display_and_keeps_its_picture_when_apps_go() {
+    let mut locked = Locked::open_on("works", ["640x480@120", "640x480@5"]);
+    locked.desk.advance(ms(1000));
+    keys(&mut locked.app);
+    let bar = log_out(&locked.desk);
+    assert!(locked.desk.report().locked.0);
+    tap(&locked.desk, A);
+    assert_eq!(keys(&mut locked.app), 0);
+    locked.at_once("both clocks", |r| r.surfaces.iter().filter(|s| s.picture.is_some()).count() >= 2);
+    let begin = locked.desk.report().now;
+    let report = locked.desk.until("the clock has reached both displays", |r| r.holding_session);
+    assert!((320_000_000..600_000_000).contains(&(report.now - begin)));
+    let last = report.frames.iter().rev().find(|frame| frame.output == 2 && frame.changed).unwrap();
+    assert!(last.seen_at <= report.now, "{last:?}");
+    assert!(locked.is_green());
+    let before = [1, 2].map(|output| locked.desk.capture(output));
+    drop((bar, locked.windows, locked.app));
+    locked.desk.advance(ms(2000));
+    assert_eq!(before, [1, 2].map(|output| locked.desk.capture(output)));
+}
+
+#[test]
+fn logout_waits_at_most_six_hundred_milliseconds_even_when_asked_twice() {
+    let mut locked = Locked::open("half");
+    let mut bar = log_out(&locked.desk);
+    locked.desk.advance(ms(300));
+    let model = bar.shell.as_ref().unwrap().get_desktop(&bar.handle, ());
+    model.end_session(dwerg_protocol::client::dwerg_desktop_v1::End::Restart);
+    bar.sync();
+    locked.desk.advance(ms(299));
+    assert!(!locked.desk.report().holding_session);
+    locked.desk.advance(ms(1));
+    assert!(locked.desk.report().holding_session);
+    locked.desk.advance(ms(9999));
+    assert!(locked.desk.is_alive());
+    locked.desk.advance(ms(1));
+    let start = std::time::Instant::now();
+    while locked.desk.is_alive() {
+        assert!(start.elapsed() < Duration::from_secs(30));
+        std::thread::sleep(ms(10));
+    }
+}
+
+/// Also on its way it is at its own edge, with nothing between the two.
+#[test]
+fn a_bar_that_hides_goes_and_comes_with_the_desktop_only_while_it_is_seen() {
+    const BAR: [u8; 4] = [0x19, 0x1b, 0x23, 255];
+    for (edge, last) in [("top", 0), ("bottom", 479)] {
+        let desk = Desk::start(&["640x480", "640x480"]);
+        let mut bar = shell(&desk);
+        let panel = bar.part(Role::Panel, "", Some(0), (0, 32));
+        bar.fill(&panel, (640, 32), 0xff19_1b23);
+        let mut app = app(&desk);
+        let windows = vec![window_at(&desk, &mut app, "secret", (0., 0.), (640, 480), RED)];
+        let locked = Locked::with("works", desk, app, windows);
+        let toml = format!("bar.hide = \"always\"\nbar.edge = \"{edge}\"");
+        locked.desk.control(&Command::Settings { toml });
+        locked.desk.advance(ms(1000));
+        let rows = |picture: &Image| {
+            let rows = (0..480).filter(|y| picture.at(320, *y) == BAR).count();
+            assert!(rows == 0 || picture.at(320, last) == BAR, "{edge}: {rows} rows away from it");
+            rows
+        };
+        let way = |there: usize| {
+            leave(&locked);
+            let mut goes = Vec::new();
+            while !locked.desk.report().locked.1 {
+                goes.push(rows(&next(&locked, 1)));
+            }
+            locked.until("only the lock", |report| report.locked.1 && locked.is_green());
+            come(&locked);
+            let comes: Vec<_> = (0..90).map(|_| rows(&next(&locked, 1))).collect();
+            assert_eq!((goes[0], comes[89]), (there, there), "{edge}: {goes:?} {comes:?}");
+            [goes, comes]
+        };
+        assert_eq!(way(0).concat().into_iter().max(), Some(0), "{edge}: it was hidden");
+
+        locked.desk.control(&Command::Pointer { x: 320., y: f64::from(last) });
+        for _ in 0..12 {
+            let y = if last == 0 { -10. } else { 10. };
+            locked.desk.control(&Command::PointerBy { x: 0., y });
+            locked.desk.advance(ms(8));
+        }
+        locked.desk.advance(ms(500));
+        for steps in way(32) {
+            assert!(steps.iter().any(|rows| (1..32).contains(rows)), "{edge}: {steps:?}");
+        }
     }
 }

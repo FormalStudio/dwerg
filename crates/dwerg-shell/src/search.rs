@@ -1,20 +1,24 @@
-//! The search entry of the overview. What it finds is not here: whoever looks for it reads [`Search::field`].
+//! The search entry of the overview.
 
 use dwerg_ui::{
     field::{Changed, Field},
     gpui::{
-        App, AppContext, Context, CursorStyle, DisplayId, Entity, EventEmitter, InteractiveElement, IntoElement,
-        KeyDownEvent, ParentElement, Render, Role as Name, StatefulInteractiveElement, Styled, Window, div,
-        prelude::FluentBuilder,
+        App, AppContext, Bounds, Context, CursorStyle, DisplayId, Entity, EventEmitter, InteractiveElement,
+        IntoElement, KeyDownEvent, ParentElement, Render, Role as Name, Size, StatefulInteractiveElement, Styled,
+        Window, div, point, prelude::FluentBuilder, px, size,
     },
 };
 use nd_adwaita::{Glyph, glyph};
 use nd_icons::Icon;
 
 use crate::{
+    apps::Apps,
+    grid::{self, Grid},
     look::Look,
     model::{Desktop, Overview},
-    surface::{Role, State, Surface, SurfaceEvent, SurfaceOptions, open_surface},
+    parts::{self, Driver, Kind, Part, Stop},
+    results::Results,
+    surface::{Role, Surface, SurfaceOptions, open_surface},
     words,
 };
 
@@ -26,31 +30,95 @@ pub struct Search {
     desktop: Entity<Desktop>,
     field: Entity<Field>,
     surface: Option<Surface>,
+    pub(crate) results: Results,
+    display: DisplayId,
+    expanded: bool,
+    grid: Option<Entity<Grid>>,
+    parts: Vec<Part>,
 }
 
 impl EventEmitter<Leaves> for Search {}
 
 /// Opens the search entry of a display.
-pub fn open(display: DisplayId, desktop: Entity<Desktop>, cx: &mut App) -> anyhow::Result<Entity<Search>> {
+pub fn open(
+    display: DisplayId,
+    desktop: Entity<Desktop>,
+    apps: Entity<Apps>,
+    cx: &mut App,
+) -> anyhow::Result<Entity<Search>> {
     let search = cx.new(|cx| {
         let field = cx.new(Field::new);
-        cx.subscribe(&field, |_, _, Changed, cx| cx.notify()).detach();
+        cx.subscribe(&field, |search: &mut Search, field, Changed, cx| {
+            let both = search.results.has_both_sections();
+            search.results.find(field.read(cx).text());
+            if both != search.results.has_both_sections() {
+                search.measure(cx);
+            }
+            cx.notify();
+        })
+        .detach();
+        cx.observe(&apps, |search, _, cx| {
+            let both = search.results.has_both_sections();
+            search.results.refresh(search.field.read(cx).text(), cx);
+            if both != search.results.has_both_sections() {
+                search.measure(cx);
+            }
+            if let Some(grid) = &search.grid {
+                grid.update(cx, |grid, cx| grid.replace(search.results.items(), cx));
+            }
+            cx.notify();
+        })
+        .detach();
         cx.observe(&field, |_, _, cx| cx.notify()).detach();
-        Search { desktop, field, surface: None }
+        cx.observe(&desktop, |search, desktop, cx| {
+            let desktop = desktop.read(cx);
+            let visible = desktop.overview != Overview::Closed || desktop.moving;
+            if desktop.overview == Overview::Apps && search.grid.is_none() {
+                let weak = cx.weak_entity();
+                cx.defer(move |cx| {
+                    let _ = weak.update(cx, |search, cx| {
+                        if search.grid.is_none() && search.desktop.read(cx).overview == Overview::Apps {
+                            match grid::open(search.display, cx.weak_entity(), search.results.items(), cx) {
+                                Ok(grid) => search.grid = Some(grid),
+                                Err(error) => tracing::error!("no grid: {error:#}"),
+                            }
+                        }
+                    });
+                });
+            }
+            if search.expanded != visible {
+                search.expanded = visible;
+                if !visible {
+                    search.field.update(cx, Field::clear);
+                    search.drop_grid(cx);
+                }
+                search.measure(cx);
+            }
+        })
+        .detach();
+        Search {
+            desktop: desktop.clone(),
+            field,
+            surface: None,
+            results: Results::new(apps, desktop, cx),
+            display,
+            expanded: false,
+            grid: None,
+            parts: Vec::new(),
+        }
     });
     let size = Look::of(cx).overview.entry_size();
     let options = SurfaceOptions { role: Role::Search, name: "".into(), display: Some(display), size };
-    let (view, heard) = (search.clone(), search.downgrade());
-    let listener = move |event, cx: &mut App| {
-        // While it closes it still shows what was looked for.
-        if event == SurfaceEvent::Settled(State::Closed) {
-            heard.update(cx, |search, cx| search.field.update(cx, Field::clear)).ok();
-        }
-    };
-    let surface = open_surface(cx, options, listener, move |window, cx| {
-        window.focus(&view.read(cx).field.read(cx).focus().clone(), cx);
-        view
-    })?;
+    let view = search.clone();
+    let surface = open_surface(
+        cx,
+        options,
+        |_, _| {},
+        move |window, cx| {
+            window.focus(&view.read(cx).field.read(cx).focus().clone(), cx);
+            view
+        },
+    )?;
     search.update(cx, |search, _| search.surface = Some(surface));
     Ok(search)
 }
@@ -64,8 +132,15 @@ impl Search {
     /// Has the size that the style gives it.
     pub fn measure(&self, cx: &mut App) {
         let Some(surface) = self.surface.clone() else { return };
+        let expanded = self.expanded;
+        let height = if self.results.has_both_sections() { 556. } else { 310. };
         cx.defer(move |cx| {
-            let wanted = Look::of(cx).overview.entry_size();
+            let style = &Look::of(cx).overview;
+            let wanted = if expanded {
+                size(px(1044.).max(style.entry_size().width), style.em(height))
+            } else {
+                style.entry_size()
+            };
             let done = surface.window().update(cx, |_, window, _| {
                 surface.fit(window, wanted);
             });
@@ -75,8 +150,29 @@ impl Search {
         });
     }
 
+    fn drop_grid(&mut self, cx: &mut App) {
+        if let Some(grid) = self.grid.take() {
+            cx.defer(move |cx| grid.update(cx, |grid, cx| grid.remove(cx)));
+        }
+    }
+
+    fn grid_key(&mut self, event: &KeyDownEvent, rtl: bool, cx: &mut Context<Self>) -> bool {
+        if !self.field.read(cx).text().is_empty() || self.desktop.read(cx).overview != Overview::Apps {
+            return false;
+        }
+        let Some(grid) = &self.grid else { return false };
+        if event.keystroke.key == "enter" {
+            if let Some(id) = grid.read(cx).chosen().map(|app| app.id.clone()) {
+                self.results.start(&id, event.keystroke.modifiers.control, cx);
+            }
+            return true;
+        }
+        grid.update(cx, |grid, cx| grid.key(event, rtl, cx))
+    }
+
     /// Takes it off its display.
     pub fn remove(&mut self, cx: &mut App) {
+        self.drop_grid(cx);
         let Some(surface) = self.surface.take() else { return };
         if let Err(error) = surface.window().update(cx, |_, window, _| window.remove_window()) {
             tracing::debug!("the search entry went with its display: {error}");
@@ -113,12 +209,42 @@ impl Render for Search {
             .aria_label(words::CLEAR)
             .cursor(CursorStyle::Arrow)
             .on_click(cx.listener(|search, _, _, cx| search.field.update(cx, Field::clear)));
-        div().size_full().on_key_down(cx.listener(|search, event, _, cx| search.key(event, cx))).child(
-            style
-                .entry()
-                .child(style.entry_icon(icon(Icon::Search, "system-search-symbolic")))
-                .child(line)
-                .when(written, |entry| entry.child(clear)),
-        )
+        let room = window.viewport_size();
+        let entry = style.entry_size();
+        let left = ((room.width - entry.width) / 2.).round();
+        let frame = Bounds::new(point(left, px(0.)), entry);
+        window.set_input_region(if written { None } else { Some(std::slice::from_ref(&frame)) });
+        let mut pieces = vec![];
+        if written {
+            let picture = Stop::picture(Bounds::new(point(px(0.), px(0.)), room));
+            pieces.push(Part::new(Kind::Picture, Driver::Overview, room, vec![(0, picture)]));
+        } else if room != entry {
+            pieces.push(Part::new(Kind::Frame, Driver::Overview, Size::default(), vec![(0, Stop::picture(frame))]));
+        }
+        if self.parts != pieces
+            && let Some(surface) = &self.surface
+        {
+            parts::set(surface.role(), &pieces);
+            self.parts = pieces;
+        }
+        let rtl = style.is_rtl();
+        let root = div()
+            .size_full()
+            .capture_key_down(cx.listener(move |search, event, _, cx| {
+                if search.grid_key(event, rtl, cx) || search.results.key(event, rtl, cx) {
+                    cx.stop_propagation();
+                }
+            }))
+            .on_key_down(cx.listener(|search, event, _, cx| search.key(event, cx)))
+            .child(
+                style
+                    .entry()
+                    .absolute()
+                    .left(left)
+                    .child(style.entry_icon(icon(Icon::Search, "system-search-symbolic")))
+                    .child(line)
+                    .when(written, |entry| entry.child(clear)),
+            );
+        root.when(written, |root| root.child(self.results.draw(entry.height + px(27.), &style, window, cx)))
     }
 }

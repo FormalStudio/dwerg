@@ -70,6 +70,8 @@ struct Entry {
     /// Logical.
     rect: Rect,
     reserved: Reserved,
+    /// What the bar covers, whether or not windows are kept out of there.
+    bar: Insets,
     output: Output,
     globals: Globals,
     /// It is not lit yet, or again if it is held.
@@ -83,7 +85,7 @@ impl Entry {
     fn as_laid_out(&self) -> LayoutOutput {
         let scale = self.info.scale;
         let notch = self.info.notch.map(|n| Rect::new(n.x / scale, n.y / scale, n.width / scale, n.height / scale));
-        LayoutOutput { id: self.info.id, rect: self.rect, reserved: self.reserved.sum(), notch }
+        LayoutOutput { id: self.info.id, rect: self.rect, reserved: self.reserved.sum(), bar: self.bar, notch }
     }
 }
 
@@ -94,6 +96,12 @@ struct Globals {
     own: GlobalId,
     /// For everybody else.
     others: Option<GlobalId>,
+}
+
+impl Globals {
+    fn all(self) -> impl Iterator<Item = GlobalId> {
+        self.others.into_iter().chain([self.own])
+    }
 }
 
 /// Whether it is the shell or the lock.
@@ -312,7 +320,10 @@ impl State {
             let Some(entry) = self.outputs.entries.get_mut(&id) else { continue };
             entry.apart = false;
             if entry.globals.others.is_none() {
-                let others = entry.output.create_global_with_filter::<Self, _>(&self.display, |client| !is_own(client));
+                let others = entry.output.create_global_with_filter::<Self, _>(&self.display, |client| {
+                    // Xwayland has outputs of its own.
+                    !is_own(client) && !crate::x11::is_xwayland(client)
+                });
                 entry.globals.others = Some(others);
                 self.outputs.fresh.insert(id);
             }
@@ -339,7 +350,7 @@ impl State {
         // One that goes over all of them is another one now.
         self.want_wallpaper();
         self.place_cursor();
-        left.into_iter().for_each(|(output, globals)| self.retire(output, globals));
+        left.into_iter().for_each(|(output, globals)| self.retire(output, globals.all()));
         if !self.outputs.ids().is_empty() {
             self.retire_last();
         }
@@ -359,7 +370,7 @@ impl State {
                 && let Some(entry) = self.outputs.entries.remove(&id)
             {
                 self.take_apart(id);
-                self.retire(entry.output, entry.globals);
+                self.retire(entry.output, entry.globals.all());
             }
         }
         if !self.is_held_up() {
@@ -449,10 +460,20 @@ impl State {
         let own = output.create_global_with_filter::<Self, _>(&self.display, is_own);
         self.add_output_nodes(id, size, scale);
         let globals = Globals { own, others: None };
-        let entry = Entry { info, rect, reserved: Reserved::default(), output, globals, coming: None, apart: false };
+        let entry = Entry {
+            info,
+            rect,
+            reserved: Reserved::default(),
+            bar: Insets::default(),
+            output,
+            globals,
+            coming: None,
+            apart: false,
+        };
         self.outputs.entries.insert(id, entry);
         self.measure_renderers();
         self.offer_sync();
+        self.share_found(id);
     }
 
     /// Keeps windows this far from the edges of an output, in place of what the same one asked for before.
@@ -469,20 +490,28 @@ impl State {
         }
     }
 
+    /// Says what the bar of an output covers, for all that keeps clear of one that windows go under.
+    pub(crate) fn cover_with_bar(&mut self, id: OutputId, bar: Insets) {
+        let Some(entry) = self.outputs.entries.get_mut(&id) else { return };
+        entry.bar = bar;
+        let Some(output) = self.desktop.layout().output(id).filter(|output| output.bar != bar) else { return };
+        self.apply(Command::SetOutput(LayoutOutput { bar, ..output.clone() }));
+    }
+
     /// Has the last output go some time after the next has come.
     fn retire_last(&mut self) {
         let Some((last, _)) = self.outputs.last.clone() else { return };
         self.after(LAST_STAYS, move |state| {
             if let Some((output, globals)) = state.outputs.last.take_if(|(output, _)| *output == last) {
-                state.retire(output, globals);
+                state.retire(output, globals.all());
             }
         });
     }
 
     /// Tells the clients that an output is gone, once everything on it is on another.
-    fn retire(&mut self, output: Output, Globals { own, others }: Globals) {
+    pub(crate) fn retire(&mut self, output: Output, globals: impl IntoIterator<Item = GlobalId>) {
         output.leave_all();
-        for global in others.into_iter().chain([own]) {
+        for global in globals {
             self.display.disable_global::<Self>(global.clone());
             self.after(GLOBAL_STAYS, move |state| state.display.remove_global::<Self>(global));
         }

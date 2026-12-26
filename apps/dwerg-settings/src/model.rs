@@ -77,6 +77,7 @@ pub struct Model {
     read_only: bool,
     changes: BTreeMap<String, Change>,
     refused: BTreeMap<String, Refused>,
+    pub(crate) wallpapers: BTreeMap<&'static str, PathBuf>,
     /// Pictures that can not be shown.
     unseen: BTreeSet<PathBuf>,
     last: u64,
@@ -117,6 +118,7 @@ impl Model {
             read_only: is_read_only(file),
             changes: BTreeMap::new(),
             refused: BTreeMap::new(),
+            wallpapers: BTreeMap::new(),
             unseen: BTreeSet::new(),
             last: 0,
             outputs: Vec::new(),

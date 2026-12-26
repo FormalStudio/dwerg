@@ -48,6 +48,7 @@ use crate::{
         client::{App, Made},
         ms, rgba, shell, window_at,
     },
+    x11::client::x11_app,
 };
 
 const GLOBALS: [&str; 4] = [
@@ -374,6 +375,22 @@ fn a_window_is_shown_with_its_title_bar_and_the_pointer_on_that() {
     assert!((x - 38.).abs() <= 2. && (y - 37.).abs() <= 2., "{x}, {y}");
 }
 
+/// X11 has the points of the larger scale on both displays.
+#[test]
+fn an_x11_window_is_shown_with_its_title_bar_in_the_pixels_of_its_display() {
+    for (outputs, scale) in [(["1280x960*2", "640x480"], 2), (["640x480", "1280x960*2"], 1)] {
+        let desk = Desk::start(&outputs);
+        let x11 = x11_app(&desk);
+        x11.show(x11.titled("app", (0, 0, 400, 208), BLUE));
+        desk.until("it is there", |report| !report.windows.is_empty());
+        desk.advance(ms(1000));
+        let image = opaque(Stream::window(&desk, Options::empty()).next(&desk));
+        assert_eq!((image.width, image.height), (200 * scale, 150 * scale), "{outputs:?}");
+        let [top, width, height] = [46 * scale, 200 * scale, 104 * scale].map(f64::from);
+        assert_eq!(image.bounds(rgba(BLUE)), Some([0., top, width, height]), "{outputs:?}");
+    }
+}
+
 #[test]
 fn a_window_of_another_size_is_asked_for_with_another_buffer() {
     let desk = Desk::start(&["640x480"]);
@@ -675,18 +692,34 @@ impl AsFd for Card {
 impl drm::Device for Card {}
 impl drm::control::Device for Card {}
 
+/// A device that is there with its number, or none outside `dev/vm`.
+pub fn card() -> Option<(File, u64)> {
+    let open = |number| File::options().read(true).write(true).open(format!("/dev/dri/card{number}"));
+    let card = (0..64).find_map(|number| open(number).ok());
+    if card.is_none() {
+        assert!(std::env::var_os("DWERG_DEVICE").is_none(), "no device");
+        eprintln!("not tested: no device");
+    }
+    card.map(|card| {
+        let node = rustix::fs::fstat(&card).unwrap().st_rdev;
+        (card, node)
+    })
+}
+
+/// Has the desk draw on this device.
+pub fn draw_on(desk: &Desk, node: u64) {
+    let codes = [DrmFourcc::Argb8888, DrmFourcc::Xrgb8888].map(|code| code as u32).to_vec();
+    let gpu = Gpu { node, integrated: true, codes, modifiers: vec![0] };
+    desk.control(&Command::Gpus { gpus: vec![gpu], plane: None });
+}
+
 /// With a DRM device only, which `dev/vm` has.
 #[test]
 fn a_recorder_gets_its_pictures_in_a_buffer_of_the_gpu() {
-    let open = |number| File::options().read(true).write(true).open(format!("/dev/dri/card{number}")).map(Card);
-    let Some(card) = (0..64).find_map(|number| open(number).ok()) else {
-        assert!(std::env::var_os("DWERG_DEVICE").is_none(), "no device");
-        return eprintln!("not tested: no device");
-    };
-    let node = rustix::fs::fstat(&card).unwrap().st_rdev;
+    let Some((card, node)) = card() else { return };
+    let card = Card(card);
     let desk = Desk::start(&["640x480"]);
-    let gpu = Gpu { node, integrated: true, codes: vec![DrmFourcc::Argb8888 as u32], modifiers: vec![0] };
-    desk.control(&Command::Gpus { gpus: vec![gpu], plane: None });
+    draw_on(&desk, node);
     let mut other = app(&desk);
     let window = window_at(&desk, &mut other, "app", (100., 50.), (80, 60), BLUE);
     desk.frame();

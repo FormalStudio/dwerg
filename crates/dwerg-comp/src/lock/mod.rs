@@ -4,6 +4,7 @@
 
 mod passage;
 mod process;
+mod session;
 mod sleep;
 
 use std::{
@@ -42,6 +43,7 @@ pub struct Lock {
     /// None while the session is not locked.
     covers: Option<Covers>,
     process: process::LockProcess,
+    ending: Option<session::Ending>,
     /// The connection that can end the lock: that of the last process there was.
     client: Option<ClientId>,
     objects: Vec<DwergLockV1>,
@@ -92,6 +94,9 @@ impl State {
     /// Locks the session, for a key, the time without one, or a sleep. Without a program that could unlock it again nothing
     /// is locked, since nobody would come back in.
     pub fn lock(&mut self) {
+        if let Some(end) = &mut self.lock.ending {
+            end.locked = true;
+        }
         if !self.has_lock() {
             return;
         }
@@ -110,17 +115,25 @@ impl State {
 
     /// The same for a user who asked for it, with the motion. The hands are taken from the session at once.
     pub(crate) fn lock_slowly(&mut self) {
+        if let Some(end) = &mut self.lock.ending {
+            end.locked = true;
+            return;
+        }
         if self.is_locked() || !self.has_lock() {
             return;
         }
         if !self.can_pass() {
             return self.lock();
         }
+        self.begin_leaving();
+        self.start_lock();
+    }
+
+    fn begin_leaving(&mut self) {
         let before = self.lock.passage.take();
         self.begin_lock();
         self.lock.passage = before;
-        self.leave_session();
-        self.start_lock();
+        self.leave_desktop();
     }
 
     /// Puts black over the session and takes the hands from it. False when it is so already.
@@ -130,6 +143,7 @@ impl State {
         }
         self.cut_passage();
         self.lock.comes = None;
+        self.stop_waiting_for_login();
         self.lock.covers = Some(Covers::default());
         self.tell_locked();
         self.lock_outputs();
@@ -154,7 +168,7 @@ impl State {
         self.overview_press_cancelled(|_| true);
         let (serial, time) = (SERIAL_COUNTER.next_serial(), self.input_time());
         if let Some(pointer) = self.seats.pointer_handle() {
-            // What an app has the pointer carry ends here, and its source hears of it.
+            // An app that was pressed on has the pointer until the button is up.
             pointer.unset_grab(self, serial, time);
         }
         self.lose_fingers();
@@ -194,8 +208,14 @@ impl State {
     /// None while it is not.
     pub(crate) fn locked_nodes(&self, output: OutputId) -> Option<Vec<NodeId>> {
         let layer = |layer| self.desktop.layer(output, layer);
-        let nodes = || [layer(Layer::Lock), self.cursor_node(output), layer(Layer::Saver)].into_iter().flatten();
-        self.is_locked().then(|| nodes().collect())
+        self.is_locked().then(|| {
+            let mut nodes: Vec<_> = layer(Layer::Lock).into_iter().collect();
+            if !self.is_ending() {
+                nodes.extend(self.cursor_node(output));
+                nodes.extend(layer(Layer::Saver));
+            }
+            nodes
+        })
     }
 
     /// Whether an output has yet to show the lock, and may not rest before it does.
@@ -219,6 +239,9 @@ impl State {
         }
         let Some(covers) = &mut self.lock.covers else { return };
         covers.shown.remove(&output);
+        if let Some(end) = &mut self.lock.ending {
+            end.shown.remove(&output);
+        }
         if covers.put_out.contains(&output) {
             self.after(REFUSES, move |state| {
                 if state.lock.covers.as_mut().is_some_and(|covers| covers.put_out.remove(&output)) {
@@ -276,6 +299,9 @@ impl State {
         if let Some(covers) = &mut self.lock.covers {
             covers.shown.retain(|output| outputs.contains(output));
         }
+        if let Some(end) = &mut self.lock.ending {
+            end.shown.retain(|output| outputs.contains(output));
+        }
         self.hang_lock_papers();
         self.watch_lock();
         self.watch_covers();
@@ -289,6 +315,7 @@ impl State {
             }
         }
         self.lets_sleep();
+        self.check_last_picture();
     }
 
     /// A process that may end the lock has connected. One that came before can not any more.
@@ -332,7 +359,7 @@ impl Dispatch2<DwergLockV1, State> for LockObject {
         _: &mut DataInit<'_, State>,
     ) {
         // One of an earlier lock can still be on its way out.
-        if !state.is_locked() || state.lock.client != Some(client.id()) {
+        if !state.is_locked() || state.lock.ending.is_some() || state.lock.client != Some(client.id()) {
             return;
         }
         match request {

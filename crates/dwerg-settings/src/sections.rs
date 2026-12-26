@@ -216,6 +216,15 @@ table! {
         pub displays: BarDisplays = BarDisplays::Primary => Bar / Shown: "Displays" {
             words: "top panel monitor screen all multiple",
         },
+        /// When it is out of the picture. The pointer brings it back when it is pushed against the edge, and so does the
+        /// overview.
+        pub hide: BarHide = BarHide::Never => Bar / Shown: "Hide Bar" {
+            words: "top panel autohide automatically intellihide",
+        },
+        /// The edge of the display that it is at.
+        pub edge: BarEdge = BarEdge::Top => Bar / Shown: "Bar Position" {
+            words: "top bottom panel taskbar edge",
+        },
         /// What is seen of the icons that apps have in it.
         pub tray: BarTray = BarTray::Shown => Bar / Shown: "App Icons" {
             words: "top panel tray status notifier indicator background",
@@ -305,6 +314,18 @@ table! {
         },
     }
 
+    /// What a hand does that rests with something in it.
+    pub struct Drag {
+        /// How long until a folder, an icon, a preview or a workspace opens.
+        pub spring_delay: Either<Never, u32> = Either::That(500) => Pointing / Shown: "Open Folders While Dragging" {
+            range: Some((300., 1000.)), unit: "ms", words: "spring loaded rest hover delay drop workspace overview",
+        },
+        /// How long until a window that is covered comes to the front.
+        pub raise_delay: Either<Never, u32> = Either::That(500) => Pointing / Advanced: "Raise Windows While Dragging" {
+            range: Some((300., 1000.)), unit: "ms", words: "rest hover delay drop front covered",
+        },
+    }
+
     /// Who may do what others may not.
     pub struct Privacy {
         /// Programs that may record the screen, type and read the clipboard, by the full path of their file.
@@ -353,6 +374,12 @@ choices! {
         Off = "off": "Off",
     }
 
+    /// No time at which something happens.
+    pub enum Never {
+        /// It does not.
+        Off = "off": "Off",
+    }
+
     /// Which displays have the bar.
     pub enum BarDisplays {
         /// Only the primary one.
@@ -369,6 +396,24 @@ choices! {
         Both = "both": "Both",
         /// Neither.
         Off = "off": "Off",
+    }
+
+    /// When the bar hides.
+    pub enum BarHide {
+        /// It is always there.
+        Never = "never": "Never",
+        /// While a window is where it would be.
+        Windows = "windows": "Under Windows",
+        /// Until it is called.
+        Always = "always": "Always",
+    }
+
+    /// The edge that the bar is at.
+    pub enum BarEdge {
+        /// Where GNOME has it.
+        Top = "top": "Top",
+        /// Under the windows.
+        Bottom = "bottom": "Bottom",
     }
 
     /// Where the icons are that apps have in the bar.
@@ -531,6 +576,21 @@ impl Fonts {
     /// How large the text of the interface is beside GNOME's 11 points.
     pub fn text_scale(&self) -> f64 {
         self.scale * Font::read(&self.interface).size.unwrap_or(11.) / 11.
+    }
+}
+
+/// Where the package installs the two pictures.
+pub const BACKGROUNDS: &str = "/usr/share/backgrounds/dwerg";
+
+impl Scheme {
+    /// The picture of this style, or none for the plain background.
+    pub fn wallpaper_in(self, folder: &Path) -> Option<PathBuf> {
+        let name = match self {
+            Self::Light => "loom-light.webp",
+            Self::Dark => "loom-dark.webp",
+        };
+        let file = folder.join(name);
+        file.is_file().then_some(file)
     }
 }
 

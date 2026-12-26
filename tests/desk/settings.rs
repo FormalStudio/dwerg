@@ -23,6 +23,26 @@ fn picture(dir: &Path, name: &str, color: [u8; 4]) -> String {
 }
 
 #[test]
+fn the_installed_wallpaper_follows_the_style_until_one_is_chosen() {
+    let desk = Desk::start(&["320x200"]);
+    let file = desk.dir().join("settings.toml");
+    let folder = desk.dir().join("backgrounds");
+    fs::create_dir_all(&folder).unwrap();
+    fs::write(&file, "appearance.background-colour = '#543210'").unwrap();
+    becomes(&desk, 1, AT, [0x54, 0x32, 0x10, 255]);
+    picture(&folder, "loom-light.webp", DAY);
+    picture(&folder, "loom-dark.webp", NIGHT);
+    fs::write(&file, "appearance.style = 'light'").unwrap();
+    becomes(&desk, 1, AT, DAY);
+    fs::write(&file, "appearance.style = 'dark'").unwrap();
+    becomes(&desk, 1, AT, NIGHT);
+    fs::write(&file, "appearance.style = 'dark'\nappearance.wallpaper = '#6f8396'").unwrap();
+    becomes(&desk, 1, AT, [0x6f, 0x83, 0x96, 255]);
+    fs::write(&file, "appearance.style = 'dark'").unwrap();
+    becomes(&desk, 1, AT, NIGHT);
+}
+
+#[test]
 fn the_wallpaper_changes_with_the_style_when_the_file_does() {
     let desk = Desk::start(&["320x200"]);
     let [day, night] = [("day.png", DAY), ("night.png", NIGHT)].map(|(name, color)| picture(desk.dir(), name, color));

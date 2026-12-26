@@ -1787,6 +1787,7 @@ dependencies = [
 name = "dwerg-comp"
 version = "0.1.0"
 dependencies = [
+ "ash",
  "calloop-wayland-source",
  "cosmic-text",
  "dwerg-anim",
@@ -1833,11 +1834,20 @@ version = "0.1.0"
 name = "dwerg-portal"
 version = "0.1.0"
 dependencies = [
+ "async-channel",
  "async-io",
+ "dwerg-protocol",
  "dwerg-settings",
+ "futures-lite",
+ "gbm",
+ "image",
+ "pipewire",
+ "rustix 1.1.7",
  "tempfile",
  "tracing",
  "tracing-subscriber",
+ "wayland-client",
+ "wayland-protocols",
  "zbus 5.19.0",
 ]
 
@@ -1889,6 +1899,7 @@ dependencies = [
  "image",
  "openh264",
  "pipewire",
+ "pure-rust-locales",
  "re_mp4",
  "rustix 1.1.7",
  "serde",
@@ -1959,6 +1970,7 @@ dependencies = [
  "anyhow",
  "async-io",
  "clap",
+ "dwerg-anim",
  "dwerg-protocol",
  "dwerg-services",
  "dwerg-settings",
@@ -1992,6 +2004,7 @@ dependencies = [
  "async-io",
  "drm",
  "dwerg-comp",
+ "dwerg-portal",
  "dwerg-protocol",
  "dwerg-render",
  "dwerg-settings",
@@ -1999,6 +2012,7 @@ dependencies = [
  "futures-lite",
  "image",
  "libc",
+ "pipewire",
  "png 0.18.1",
  "rustix 1.1.7",
  "serde",
@@ -2511,18 +2525,19 @@ dependencies = [
 [[package]]
 name = "fs-audio"
 version = "0.2.0"
-source = "git+https://github.com/FormalStudio/FormalShell?rev=22bb58b540d15aac8015f778110807082df95a74#22bb58b540d15aac8015f778110807082df95a74"
+source = "git+https://github.com/FormalStudio/FormalShell?rev=7fdfc1d4bd8b41e08c216265a27105aece065306#7fdfc1d4bd8b41e08c216265a27105aece065306"
 dependencies = [
  "async-channel",
  "fs-types",
  "pipewire",
  "serde_json",
+ "tracing",
 ]
 
 [[package]]
 name = "fs-dbus"
 version = "0.2.0"
-source = "git+https://github.com/FormalStudio/FormalShell?rev=22bb58b540d15aac8015f778110807082df95a74#22bb58b540d15aac8015f778110807082df95a74"
+source = "git+https://github.com/FormalStudio/FormalShell?rev=7fdfc1d4bd8b41e08c216265a27105aece065306#7fdfc1d4bd8b41e08c216265a27105aece065306"
 dependencies = [
  "async-io",
  "fs-types",
@@ -2533,7 +2548,7 @@ dependencies = [
 [[package]]
 name = "fs-kopuz"
 version = "0.2.0"
-source = "git+https://github.com/FormalStudio/FormalShell?rev=22bb58b540d15aac8015f778110807082df95a74#22bb58b540d15aac8015f778110807082df95a74"
+source = "git+https://github.com/FormalStudio/FormalShell?rev=7fdfc1d4bd8b41e08c216265a27105aece065306#7fdfc1d4bd8b41e08c216265a27105aece065306"
 dependencies = [
  "async-io",
  "futures-lite",
@@ -2542,7 +2557,7 @@ dependencies = [
 [[package]]
 name = "fs-notifd"
 version = "0.2.0"
-source = "git+https://github.com/FormalStudio/FormalShell?rev=22bb58b540d15aac8015f778110807082df95a74#22bb58b540d15aac8015f778110807082df95a74"
+source = "git+https://github.com/FormalStudio/FormalShell?rev=7fdfc1d4bd8b41e08c216265a27105aece065306#7fdfc1d4bd8b41e08c216265a27105aece065306"
 dependencies = [
  "async-channel",
  "enumflags2",
@@ -2553,7 +2568,7 @@ dependencies = [
 [[package]]
 name = "fs-tray"
 version = "0.2.0"
-source = "git+https://github.com/FormalStudio/FormalShell?rev=22bb58b540d15aac8015f778110807082df95a74#22bb58b540d15aac8015f778110807082df95a74"
+source = "git+https://github.com/FormalStudio/FormalShell?rev=7fdfc1d4bd8b41e08c216265a27105aece065306#7fdfc1d4bd8b41e08c216265a27105aece065306"
 dependencies = [
  "async-channel",
  "fs-dbus",
@@ -2565,7 +2580,7 @@ dependencies = [
 [[package]]
 name = "fs-types"
 version = "0.2.0"
-source = "git+https://github.com/FormalStudio/FormalShell?rev=22bb58b540d15aac8015f778110807082df95a74#22bb58b540d15aac8015f778110807082df95a74"
+source = "git+https://github.com/FormalStudio/FormalShell?rev=7fdfc1d4bd8b41e08c216265a27105aece065306#7fdfc1d4bd8b41e08c216265a27105aece065306"
 dependencies = [
  "serde",
 ]
@@ -7444,7 +7459,7 @@ dependencies = [
 [[package]]
 name = "smithay"
 version = "0.7.0"
-source = "git+https://github.com/FormalSnake/smithay.git?rev=6cd7a1f1fd81e80748a20fa966981d2f7f6d3d58#6cd7a1f1fd81e80748a20fa966981d2f7f6d3d58"
+source = "git+https://github.com/FormalSnake/smithay.git?rev=1377875986a6f268e38ff042d185a78cd576dee4#1377875986a6f268e38ff042d185a78cd576dee4"
 dependencies = [
  "appendlist",
  "bitflags 2.13.2",

@@ -4,7 +4,7 @@
 mod act;
 mod bindings;
 mod command;
-mod corner;
+pub(crate) mod corner;
 pub mod devices;
 mod event;
 mod gestures;

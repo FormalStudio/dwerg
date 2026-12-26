@@ -8,6 +8,7 @@
 //! | `bench` | 1E |
 //! | `binary`, `damage`, `frames`, `latch`, `shell` | the core owner |
 //! | `idle`, `lock` | 2K |
+//! | `cast`, `sharing` | 3B |
 //! | `emoji` | 2I |
 //! | `frame_ring` | 2A |
 //! | `memory` | 1G |
@@ -16,8 +17,10 @@
 //! | `input` | 2B |
 //! | `overview` | 1F |
 //! | `displays` | 2T |
+//! | `drag` | 2Q |
 //! | `costs`, `dash`, `panel`, `previews`, `search`, `stage` | 1D |
 //! | `protocols` | 2D |
+//! | `results` | 3C |
 //! | `settings` | 2G |
 //! | `settings_app` | 3G |
 //! | `roles`, `windows` | 1C |
@@ -33,10 +36,12 @@ mod access;
 mod auth;
 mod bench;
 mod binary;
+mod cast;
 mod costs;
 mod damage;
 mod dash;
 mod displays;
+mod drag;
 mod emoji;
 mod frame_ring;
 mod frames;
@@ -54,11 +59,13 @@ mod overview;
 mod panel;
 mod previews;
 mod protocols;
+mod results;
 mod roles;
 mod search;
 mod session;
 mod settings;
 mod settings_app;
+mod sharing;
 mod shell;
 mod stage;
 mod switcher;

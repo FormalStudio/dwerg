@@ -133,8 +133,8 @@ a shortcut from GNOME comes before a plugin's and before that of an action nobod
 | `gestures.four-horizontal` | action | `"workspaces"` | s | I | read |
 | `gestures.<three or four>-<pinch or hold>` | action | `"none"` | a | I | read |
 | `gestures.distance` | 0.5 to 2, a factor on a step | 1 | s | I | |
-| `drag.spring-delay` | 300 to 1000 ms, or `"off"`: a rest on a folder, icon or workspace opens it | 500 | s | O | |
-| `drag.raise-delay` | 300 to 1000 ms, or `"off"`: a rest on a covered window brings it up | 500 | a | O | |
+| `drag.spring-delay` | 300 to 1000 ms, or `"off"`: a rest on a folder, icon or workspace opens it | 500 | s | O | read |
+| `drag.raise-delay` | 300 to 1000 ms, or `"off"`: a rest on a covered window brings it up | 500 | a | O | read |
 
 * **Actions** are the ones of the key bindings, and `none`. Settings lists those that make sense. A plugin's action is `"plugin:<id>/<name>"`.
 * Two devices of a kind differ: a scroll speed for the built-in pad should not change the one on the desk. `[[input.device]]` overrides by name.
@@ -190,6 +190,11 @@ The tiles can be arranged because GNOME's own designers
 An item is a name: `workspaces`, `live`, `clock`, `now-playing`, `tray`, `indicators`, `input`, `status`, `drives`, or `"plugin:<id>/<panel>"`. `plugins` stands for all of a plugin's items
 that are not named elsewhere, so a new plugin appears without a change here. An item in no list is hidden, with one exception: camera, microphone and
 screen sharing are shown while they are in use, whatever the lists say. Around a notch, `center` is divided over its two sides.
+
+With `bar.edge = "bottom"` what hangs from the bar opens upward, the dash is above it, and the bar is one piece on a display with a notch as well: the strip beside the
+notch stays free. A bar that hides takes no room from the windows and comes over them. With `"windows"` it is there until a window is where it would be, and with `"always"` only
+when it is called: by a pointer pushed against its edge, which a game in fullscreen does not hear of, and by the overview. It stays while the pointer is on it, while something hangs
+from it and while it has the keyboard. The signs of the camera and the microphone go with it.
 
 `tray` has the icons of apps in the order of their names, so that each login has them in the same places. Those over `bar.tray-max`, and those that would have no room beside the
 notch or the clock, are behind an arrow. An icon in one shade of grey takes the colour of the bar, and any other keeps its own. A click does what the app says, or opens its

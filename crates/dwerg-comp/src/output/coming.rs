@@ -5,7 +5,7 @@
 use std::time::Duration;
 
 use dwerg_anim::Time;
-use dwerg_layout::{Insets, OutputId};
+use dwerg_layout::OutputId;
 use dwerg_scene::Frame;
 
 use dwerg_protocol::server::dwerg_shell_v1::Role;
@@ -120,7 +120,7 @@ impl State {
             self.sync.drop_buffers(output);
         } else if let Some(entry) = self.outputs.entries.remove(&output) {
             self.take_apart(output);
-            self.retire(entry.output, entry.globals);
+            self.retire(entry.output, entry.globals.all());
         }
         self.look_at_start();
         self.follow_bars();
@@ -163,9 +163,13 @@ impl State {
         if self.is_locked() {
             return self.shell_has(Role::Lock, output);
         }
+        // The first picture of a session has no bar. It waits for the bar in the light.
+        if self.ready.at_login() {
+            return self.has_wallpaper(output);
+        }
         let alone =
             self.outputs.entries.get(&output).and_then(|entry| entry.coming.as_ref()).is_some_and(|it| it.alone);
-        let no_bar = alone || !self.has_shell() || !self.bar_belongs(output);
+        let no_bar = alone || !self.has_shell() || !self.bar_belongs(output) || !self.bar_is_there(output);
         self.has_wallpaper(output) && (no_bar || self.shell_has(Role::Panel, output))
     }
 
@@ -240,6 +244,11 @@ impl State {
     /// Wallpaper and panel, or the lock. Never a window, also of a display that is held and has some.
     /// It is for that display itself or for a mirror of it.
     pub(super) fn first_picture(&mut self, output: OutputId, onto: OutputId, panel: bool) -> Option<Frame> {
+        if self.ready.at_login() {
+            let frame = self.login_picture(output, onto, self.now());
+            frame.iter().for_each(|frame| self.bring_pictures(frame));
+            return frame;
+        }
         if let Some(nodes) = self.locked_nodes(output) {
             let frame = self.sample(onto, self.now(), Some(&nodes));
             frame.iter().for_each(|frame| self.bring_pictures(frame));
@@ -271,15 +280,21 @@ impl State {
             self.cancel(timer);
         }
         self.want_wallpaper();
-        if !coming.told || coming.whole || !self.has_shell() || !self.bar_belongs(output) {
+        if self.ready.at_login()
+            || !coming.told
+            || coming.whole
+            || !self.has_shell()
+            || !self.bar_belongs(output)
+            || self.bar_hides()
+        {
             return;
         }
         // Another display says how high it is.
         let known = self.outputs.entries.values().filter_map(|entry| entry.reserved.0.get(&Reserver::Panel));
-        let height = known.map(|insets| insets.top).fold(0., f64::max);
-        let top = if height > 0. { height } else { PANEL };
+        let height = known.map(|insets| insets.top + insets.bottom).fold(0., f64::max);
+        let insets = self.bar_insets(if height > 0. { height } else { PANEL });
         if let Some(entry) = self.outputs.entries.get_mut(&output) {
-            entry.reserved.0.entry(Reserver::Panel).or_insert(Insets { top, ..Insets::default() });
+            entry.bar = *entry.reserved.0.entry(Reserver::Panel).or_insert(insets);
         }
         self.panel_comes_late(output);
     }
