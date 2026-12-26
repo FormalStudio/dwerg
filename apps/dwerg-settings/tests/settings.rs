@@ -7,8 +7,8 @@ use std::{fs, os::unix::fs::PermissionsExt, path::PathBuf, time::Duration};
 use async_channel::Receiver;
 use dwerg_settings::{Kind, Level, Page, Record, Waits, records};
 use dwerg_settings_app::{
-    Family, Find, Installed, Leave, Model, MoveLayout, News, PAGES, Put, Reader, RemoveLayout, Theme, UseDefault, View,
-    homes, place,
+    Family, Find, Installed, Leave, Model, MoveLayout, MoveRule, News, PAGES, Put, Reader, RemoveLayout, RemoveRule,
+    Theme, UseDefault, View, homes, place,
 };
 use nd::{
     prelude::*,
@@ -162,7 +162,13 @@ impl<'a> Settings<'a> {
     }
 
     fn programs(&self) -> usize {
-        self.model.read(self.cx).now("keys.command").and_then(Value::as_array).map_or(0, Vec::len)
+        self.model.read(self.cx).entries("keys.command").len()
+    }
+
+    fn pick(&mut self, id: &str, index: usize) {
+        let node = self.need(id);
+        self.cx.emit(node.id, SelectChanged { index });
+        self.cx.run_until_idle();
     }
 
     fn settle(&mut self) {
@@ -236,7 +242,11 @@ fn every_setting_has_a_control_on_its_page(cx: &mut TestApp) {
                 record.key.clone()
             };
             // Its place is a list and not a control.
-            let id = if key == "keys.command" { "add-command" } else { &key };
+            let id = match &*key {
+                "keys.command" => "add-command",
+                "windows.rule" => "add-rule",
+                key => key,
+            };
             match app.node(id) {
                 None => missing.push(key),
                 Some(node) => assert_eq!(node.enabled, !is_waiting(record), "{key}"),
@@ -288,7 +298,7 @@ fn use_control(app: &mut Settings<'_>, record: &Record) -> bool {
         Role::TextField => {
             let text = match &record.form.kind {
                 Kind::List(form) => match form.kind {
-                    Kind::Number => "0.25, 0.5",
+                    Kind::Number => "25%, 50%",
                     Kind::Shortcut => "Super+Ctrl+Alt+z",
                     Kind::File => "/usr/bin/one",
                     _ => "one, two",
@@ -307,7 +317,10 @@ fn use_control(app: &mut Settings<'_>, record: &Record) -> bool {
             };
             click(app.cx, app.window.id(), &format!("{}={}", record.key, choices[1].value));
         }
-        Role::Button if ["Edit in File…", "Open Shortcuts"].iter().any(|name| app.said(&record.key).contains(name)) =>
+        Role::Button
+            if ["Edit in File…", "Open Shortcuts", "Open Window Rules"]
+                .iter()
+                .any(|name| app.said(&record.key).contains(name)) =>
         {
             return false;
         }
@@ -445,9 +458,9 @@ fn a_file_of_another_program_is_not_written(cx: &mut TestApp) {
 #[nd::test]
 fn a_file_that_is_not_there_is_made_to_be_opened(cx: &mut TestApp) {
     let mut app = Settings::open(cx, "");
-    app.page(Page::Windows);
+    app.page(Page::Workspaces);
     fs::remove_file(&app.file).unwrap();
-    click(app.cx, app.window.id(), "windows.rule");
+    click(app.cx, app.window.id(), "workspaces.pin");
     app.wait("it is there", |app| app.file.exists());
     assert_eq!(app.file(), "");
 }
@@ -858,4 +871,147 @@ fn a_program_gets_a_shortcut_and_loses_it(cx: &mut TestApp) {
     app.settle();
     assert!(!app.file().contains("command"), "{}", app.file());
     assert!(app.node("command-0").is_none() && app.node("add-command").is_some());
+}
+
+#[nd::test]
+fn the_buttons_of_a_title_bar_are_put_in_order(cx: &mut TestApp) {
+    let mut app = Settings::open(cx, "# mine\n[windows]\nbuttons = 'minimise-close'\nbuttons-side = 'left'\n");
+    app.page(Page::Windows);
+    assert!(app.node("title-button-close").is_none(), "it is one of the sets");
+    // An own list begins as what is there.
+    app.pick("windows.buttons", 3);
+    app.settle();
+    let buttons = |app: &Settings<'_>| {
+        let table: Table = app.file().parse().unwrap();
+        table["windows"]["buttons"].to_string().replace(['[', ']', '"', '\''], "")
+    };
+    assert_eq!(buttons(&app), "close, minimise");
+    assert!(!app.need("close-left").enabled && !app.need("minimise-right").enabled);
+    assert!(!app.need("maximise-left").enabled, "it is not there");
+    for (press, wanted) in [
+        ("title-button-maximise", "close, minimise, maximise"),
+        ("maximise-left", "close, maximise, minimise"),
+        ("close-right", "maximise, close, minimise"),
+        ("title-button-close", "maximise, minimise"),
+    ] {
+        app.click(press);
+        app.settle();
+        assert_eq!(buttons(&app), wanted, "{press}");
+    }
+    app.pick("windows.buttons", 0);
+    app.settle();
+    assert!(buttons(&app) == "close" && app.file().starts_with("# mine"), "{}", app.file());
+}
+
+#[nd::test]
+fn a_rule_is_made_changed_moved_and_removed(cx: &mut TestApp) {
+    let mut app = Settings::open(cx, "# mine\n[[windows.rule]]\napp = 'foot' # small\nwidth = 700\n");
+    app.go_to("windows.rule");
+    assert!(app.said("rule-0").contains("Width 700 px"), "{}", app.said("rule-0"));
+    assert!(!app.text().contains("Later rules take priority."));
+    app.click("add-rule");
+    app.type_in("rule-app", "org.example.*");
+    assert!(!app.need("keep-rule").enabled, "it does nothing yet");
+    app.pick("windows.rule.state", 1);
+    app.pick("windows.rule.floating", 1);
+    app.pick("windows.rule.workspace", 1);
+    app.write("windows.rule.workspace-own", "3");
+    app.click("keep-rule");
+    app.settle();
+    let new = "[[windows.rule]]\napp = \"org.example.*\"\n";
+    assert!(app.file().starts_with("# mine\n[[windows.rule]]\napp = 'foot' # small\nwidth = 700\n"), "{}", app.file());
+    assert!(app.file().contains(new), "{}", app.file());
+    for said in ["Workspace 3", "Maximized", "Floating"] {
+        assert!(app.said("rule-1").contains(said), "{said}: {}", app.said("rule-1"));
+    }
+    assert!(app.text().contains("Later rules take priority."));
+
+    app.act(&MoveRule(1, 0));
+    assert!(app.said("rule-1").contains("foot"), "{}", app.file());
+    assert!(app.file().contains("app = 'foot' # small\nwidth = 700\n"), "{}", app.file());
+    app.click("rule-1");
+    app.pick("windows.rule.width", 1);
+    assert_eq!(app.need("windows.rule.width-own").value.as_deref(), Some("700"), "it was picked before");
+    app.type_in("rule-app", "");
+    app.type_in("rule-title", "Mail");
+    app.pick("windows.rule.width", 0);
+    assert!(!app.need("keep-rule").enabled, "nothing is left of it");
+    app.pick("windows.rule.on-top", 1);
+    app.click("keep-rule");
+    app.settle();
+    assert!(app.said("rule-1").contains("Any App, “Mail”"), "{}", app.said("rule-1"));
+    let table: Table = app.file().parse().unwrap();
+    assert_eq!(table["windows"]["rule"][1], Value::Table("app = '*'\ntitle = 'Mail'\non-top = true".parse().unwrap()));
+
+    app.act(&RemoveRule(0));
+    app.click("rule-0");
+    app.click("remove-rule");
+    app.settle();
+    assert!(!app.file().contains("rule") && app.node("rule-0").is_none(), "{}", app.file());
+}
+
+#[nd::test]
+fn an_open_rule_stays_the_same_one_when_the_file_changes(cx: &mut TestApp) {
+    let [one, two] = ["one", "two"].map(|name| format!("[[windows.rule]]\napp = '{name}'\nwidth = 700\n"));
+    let mut app = Settings::open(cx, &format!("{one}{two}"));
+    app.go_to("windows.rule");
+    app.click("rule-1");
+    app.edit(&two);
+    app.wait("the first one is gone", |this| this.model.read(this.cx).entries("windows.rule").len() == 1);
+    app.pick("windows.rule.on-top", 1);
+    app.click("keep-rule");
+    app.settle();
+    assert!(app.file().contains("'two'") && app.file().contains("on-top"), "{}", app.file());
+    assert_eq!(app.file().matches("[[windows.rule]]").count(), 1, "{}", app.file());
+    app.click("rule-0");
+    app.edit("");
+    app.wait("it is gone", |this| this.model.read(this.cx).entries("windows.rule").is_empty());
+    app.cx.run_until_idle();
+    assert!(app.node("remove-rule").is_none() && app.node("add-rule").is_some());
+}
+
+#[nd::test]
+fn a_rule_that_is_read_before_it_is_told_to_be_written_is_settled(cx: &mut TestApp) {
+    const KEY: &str = "windows.rule";
+    let rule = |name: &str, more: &str| format!("[[windows.rule]]\napp = '{name}'\n{more}\n");
+    let app = Settings::open(cx, &rule("one", "width = 700"));
+    // Somebody else changes the same rule and adds one, of which the app has not heard when it writes.
+    app.edit(&format!("{}{}", rule("one", "width = 800\nheight = 500"), rule("two", "")));
+    app.model.update(app.cx, |model, cx| {
+        let mut rules = model.entries(KEY);
+        rules[0]["width"] = 900.into();
+        model.set_entries(KEY, rules, cx);
+    });
+    let (mut read, mut written) = (None, None);
+    let is_last = |news: &News| match news {
+        News::Read { settings, .. } => settings.table()["windows"]["rule"][0]["width"].as_integer() == Some(900),
+        _ => false,
+    };
+    for _ in 0..500 {
+        while let Ok(news) = app.news.try_recv() {
+            match news {
+                News::Written { .. } => written = Some(news),
+                News::Read { .. } if is_last(&news) => read = Some(news),
+                _ => {}
+            }
+        }
+        if read.is_some() && written.is_some() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let news = [read.expect("the file is read"), written.expect("the change is written")];
+    app.model.update(app.cx, |model, cx| news.into_iter().for_each(|news| model.hear(news, cx)));
+    let model = app.model.read(app.cx);
+    assert!(model.is_settled(), "{}", app.file());
+    let names: Vec<_> = model.entries(KEY).iter().map(|rule| rule["app"].as_str().unwrap().to_owned()).collect();
+    assert_eq!(names, ["one", "two"], "{}", app.file());
+    assert_eq!(model.entries(KEY)[0]["height"].as_integer(), Some(500));
+}
+
+#[nd::test]
+fn sizes_are_read_in_percent(cx: &mut TestApp) {
+    let mut app = Settings::open(cx, "");
+    app.page(Page::Windows);
+    assert_eq!(app.need("tiling.widths").value.as_deref(), Some("33.33%, 50%, 66.67%, 100%"));
 }

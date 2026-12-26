@@ -11,7 +11,7 @@ use nd::{
 use crate::{
     Choose, Model, UseDefault, appearance,
     control::{self, Now, Set, control, open, press},
-    keyboard, prefs, shortcuts, words,
+    keyboard, prefs, shortcuts, windows, words,
 };
 
 /// What a row says beside its setting.
@@ -87,6 +87,14 @@ pub fn row(said: Said, record: &'static Record, key: &str, model: &Entity<Model>
     if key == "appearance.accent" {
         let accents = with_retry(appearance::accents(&now, &set, cx), key, model, cx);
         return if said.is_narrow { row.below(accents) } else { row.control(accents) }.build(cx);
+    }
+    if key == windows::BUTTONS {
+        let picture = windows::picture_of_buttons(state, cx);
+        let list = with_retry(windows::buttons(&now, state.file(), &set, state), key, model, cx);
+        if said.is_narrow {
+            return row.below(picture).control(list).build(cx);
+        }
+        return row.control(h_flex().gap(px(14.)).items_center().child(picture).child(list)).build(cx);
     }
     if let Some(press) = press(&now, &set) {
         row = row.on_press(move |_, cx| press(cx));

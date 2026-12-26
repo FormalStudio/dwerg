@@ -3,6 +3,7 @@
 //! not be asked to look at a clock.
 
 use std::{
+    cmp::Reverse,
     path::{Path, PathBuf},
     sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError},
     thread::{self, JoinHandle},
@@ -25,7 +26,94 @@ const AGAIN: Duration = Duration::from_secs(2);
 struct Change {
     key: String,
     number: u64,
+    /// What whoever made it knew to be there.
+    was: Option<Value>,
     value: Option<Value>,
+}
+
+impl Change {
+    /// What is written where `now` is in the file. Of a list of tables that somebody else has changed meanwhile, only what
+    /// the user has changed becomes theirs.
+    fn over(&self, now: Option<Value>) -> Option<Value> {
+        let is_list = |value: &Option<Value>| match value {
+            Some(Value::Array(all)) => all.iter().all(Value::is_table),
+            Some(_) => false,
+            None => true,
+        };
+        let is_emptied = self.value.as_ref().and_then(Value::as_array).is_some_and(Vec::is_empty);
+        if now == self.was || is_emptied || ![&now, &self.was, &self.value].into_iter().all(is_list) {
+            return self.value.clone();
+        }
+        let list = |value: &Option<Value>| value.as_ref().and_then(Value::as_array).cloned().unwrap_or_default();
+        let all = merged(&list(&self.was), &list(&self.value), list(&now));
+        (!all.is_empty()).then_some(Value::Array(all))
+    }
+}
+
+/// A list of tables that was `was` with what the user did to it, which is `mine`, and what somebody else did, which is
+/// `now`. Where both have changed the same, the user's counts. The order is somebody else's unless the user has changed
+/// it, and then what is only in theirs comes last.
+fn merged(was: &[Value], mine: &[Value], now: Vec<Value>) -> Vec<Value> {
+    let (to_mine, to_now) = (pairs(was, mine), pairs(was, &now));
+    let mut all = Vec::new();
+    for (at, one) in mine.iter().enumerate() {
+        let Some(old) = to_mine.iter().position(|to| *to == Some(at)) else {
+            // Both can have added the same.
+            if !now.contains(one) || was.contains(one) {
+                all.push((None, one.clone()));
+            }
+            continue;
+        };
+        match to_now[old] {
+            Some(there) => all.push((Some(there), with_changes(&was[old], one, now[there].clone()))),
+            None if *one != was[old] => all.push((None, one.clone())),
+            None => {}
+        }
+    }
+    let theirs = now.into_iter().enumerate().filter(|(at, _)| !to_now.contains(&Some(*at)));
+    all.extend(theirs.map(|(at, one)| (Some(at), one)));
+    if to_mine.iter().flatten().is_sorted() {
+        all.sort_by_key(|(at, _)| at.unwrap_or(usize::MAX));
+    }
+    all.into_iter().map(|(_, one)| one).collect()
+}
+
+/// Which of the new tables each of the old ones has become, where two of the same app and title belong together, and then
+/// the two that have the most in common.
+fn pairs(old: &[Value], new: &[Value]) -> Vec<Option<usize>> {
+    let same = |old: &Value, new: &Value| {
+        let (Some(old), Some(new)) = (old.as_table(), new.as_table()) else { return 0 };
+        old.iter().filter(|(name, value)| new.get(*name) == Some(*value)).count()
+    };
+    let is_about = |old: &Value, new: &Value| ["app", "title"].map(|name| old.get(name) == new.get(name));
+    let each = old.iter().enumerate().flat_map(|old| new.iter().enumerate().map(move |new| (old, new)));
+    let mut all: Vec<_> = each
+        .map(|((at, old), (to, new))| {
+            ((old != new, Reverse((is_about(old, new), same(old, new))), at.abs_diff(to)), at, to)
+        })
+        .filter(|((differ, Reverse((_, same)), _), ..)| !differ || *same > 0)
+        .collect();
+    all.sort();
+    let mut pairs = vec![None; old.len()];
+    for (_, at, to) in all {
+        if pairs[at].is_none() && !pairs.contains(&Some(to)) {
+            pairs[at] = Some(to);
+        }
+    }
+    pairs
+}
+
+/// A table with what differs between two others.
+fn with_changes(was: &Value, mine: &Value, mut now: Value) -> Value {
+    if let (Some(was), Some(mine), Some(now)) = (was.as_table(), mine.as_table(), now.as_table_mut()) {
+        for name in was.keys().chain(mine.keys()).filter(|name| was.get(*name) != mine.get(*name)) {
+            match mine.get(name) {
+                Some(value) => _ = now.insert(name.clone(), value.clone()),
+                None => _ = now.remove(name),
+            }
+        }
+    }
+    now
 }
 
 /// What displays are to have of their own from now on.
@@ -171,14 +259,15 @@ impl Writer {
             let tell = |news| _ = to.send_blocking(news);
             while let Some(next) = of.next() {
                 match next {
-                    Next::Write(Change { key, number, value }) => {
-                        let result = write(&file, &key, |_| value.clone()).map(drop);
+                    Next::Write(change) => {
+                        let result = write(&file, &change.key, |now| change.over(now));
+                        let Change { key, number, .. } = change;
                         if let Err(error) = &result {
                             tracing::warn!("{key} is not written: {error}");
                         }
                         let read_only = matches!(result, Err(NotWritten::ReadOnly(_)));
-                        let error = result.err().map(|error| error.to_string());
-                        tell(News::Written { key, number, error, read_only });
+                        let result = result.map_err(|error| error.to_string());
+                        tell(News::Written { key, number, result, read_only });
                     }
                     Next::Arrange(arranged) => {
                         let result = arrange(&file, kept.as_deref(), &arranged, &of, time);
@@ -211,11 +300,11 @@ impl Writer {
     }
 
     /// Writes a change, and leaves out one of the same key that has not been written yet.
-    pub fn send(&self, key: &str, number: u64, value: Option<Value>) {
+    pub fn send(&self, key: &str, number: u64, was: Option<Value>, value: Option<Value>) {
         let mut queue = self.shared.lock();
         match queue.changes.iter_mut().find(|change| change.key == key) {
             Some(change) => (change.number, change.value) = (number, value),
-            None => queue.changes.push(Change { key: key.to_owned(), number, value }),
+            None => queue.changes.push(Change { key: key.to_owned(), number, was, value }),
         }
         self.shared.wake.notify_one();
     }
@@ -307,5 +396,74 @@ fn back(question: Question, of: &Shared) {
 impl Drop for Writer {
     fn drop(&mut self) {
         self.finish();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn what_somebody_else_does_to_a_list_meanwhile_stays() {
+        let list = |names: &[&str]| {
+            let one = |name: &&str| Value::Table([("app".to_owned(), Value::from(*name))].into_iter().collect());
+            (!names.is_empty()).then(|| Value::Array(names.iter().map(one).collect()))
+        };
+        for (was, mine, theirs, after) in [
+            (&["a", "b"][..], &["b", "a"][..], &["a", "b"][..], &["b", "a"][..]),
+            (&["a", "b"], &["b", "a"], &["a", "b", "c"], &["b", "a", "c"]),
+            (&["a", "b"], &["a", "x"], &["b"], &["x"]),
+            (&["a"], &[], &["a", "c"], &["c"]),
+            (&[], &["x"], &["c"], &["c", "x"]),
+            (&[], &["x"], &["x"], &["x"]),
+        ] {
+            let change = Change { key: String::new(), number: 0, was: list(was), value: list(mine) };
+            assert_eq!(change.over(list(theirs)), list(after), "{was:?} {mine:?} {theirs:?}");
+        }
+        let plain = Change { key: String::new(), number: 0, was: Some(1.into()), value: Some(2.into()) };
+        assert_eq!(plain.over(Some(3.into())), Some(2.into()), "the last one counts");
+    }
+
+    #[test]
+    fn a_table_that_two_change_has_the_changes_of_both() {
+        let list = |text: &str| toml::from_str::<toml::Table>(text).unwrap().remove("r");
+        for (was, mine, theirs, after) in [
+            // The same value: the last one counts.
+            (
+                "r = [{ app = 'a', width = 700 }]",
+                "r = [{ app = 'a', width = 900 }]",
+                "r = [{ app = 'a', width = 800 }]",
+                "r = [{ app = 'a', width = 900 }]",
+            ),
+            (
+                "r = [{ app = 'a', width = 700 }]",
+                "r = [{ app = 'a' }]",
+                "r = [{ app = 'c' }, { app = 'a', width = 700, height = 5 }]",
+                "r = [{ app = 'c' }, { app = 'a', height = 5 }]",
+            ),
+            (
+                "r = [{ app = 'a', workspace = 1, display = 'x' }]",
+                "r = [{ app = 'a', workspace = 1, display = 'x', width = 9 }]",
+                "r = [{ app = 'b', workspace = 1, display = 'x' }, { app = 'a', workspace = 2, display = 'y' }]",
+                "r = [{ app = 'b', workspace = 1, display = 'x' }, { app = 'a', workspace = 2, display = 'y', width = 9 }]",
+            ),
+            ("r = []", "r = [{ app = 'a' }]", "r = [{ app = 'b' }]", "r = [{ app = 'b' }, { app = 'a' }]"),
+            // One that only looks like another is not taken for it.
+            (
+                "r = [{ app = 'b', float = true }, { app = 'a', float = true }]",
+                "r = [{ app = 'b', float = true }, { app = 'a', float = true, width = 1 }]",
+                "r = [{ app = 'a', float = true, height = 2 }]",
+                "r = [{ app = 'a', float = true, height = 2, width = 1 }]",
+            ),
+            (
+                "r = [{ app = 'a' }, { app = 'b' }]",
+                "r = [{ app = 'a' }, { app = 'b', width = 1 }]",
+                "r = [{ app = 'b' }, { app = 'a' }]",
+                "r = [{ app = 'b', width = 1 }, { app = 'a' }]",
+            ),
+        ] {
+            let change = Change { key: String::new(), number: 0, was: list(was), value: list(mine) };
+            assert_eq!(change.over(list(theirs)), list(after), "{was} {mine} {theirs}");
+        }
     }
 }

@@ -332,6 +332,33 @@ fn layouts_and_options_have_the_names_of_xkb() {
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
+/// The row of the first rule, on a page that was asked for the rules.
+const RULE: [f64; 2] = [600., 577.];
+
+#[test]
+fn layouts_buttons_and_rules_are_seen_as_they_are() {
+    let text = "[appearance]\nwallpaper = \"Hills.png\"\nwallpaper-dark = \"Hills at Night.png\"\n[tiling]\nlayout = 'scrolling'\n[windows]\nbuttons = ['minimise', 'close']\n[[windows.rule]]\napp = 'org.gnome.Nautilus'\nworkspace = 2\nstate = 'maximised'\n[[windows.rule]]\napp = '*'\ntitle = 'Mail*'\nfloating = true\n";
+    let mut wrong = Vec::new();
+    for (name, desktop, wanted, style, press) in [
+        ("buttons", DESKTOP, "windows", "light", None),
+        ("narrow", "480x760", "windows", "dark", None),
+        ("rules", DESKTOP, "windows.rule", "light", None),
+        ("rule", DESKTOP, "windows.rule", "dark", Some(RULE)),
+    ] {
+        let app = Settings::open_at(desktop, wanted, style, text);
+        // The mark goes by the real clock.
+        std::thread::sleep(Duration::from_secs(2));
+        app.picture();
+        if let Some(at) = press {
+            app.press(at);
+            app.picture();
+        }
+        let picture = if desktop == DESKTOP { app.without_its_scroll_bar() } else { app.picture() };
+        wrong.extend(golden::check("3G", &format!("settings-windows-{name}"), &picture).err());
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
 #[test]
 fn a_press_on_the_dot_does_not_press_its_row() {
     let text = "[keyboard]\nrepeat = false\n";
