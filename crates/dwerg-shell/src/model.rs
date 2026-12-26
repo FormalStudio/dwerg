@@ -3,16 +3,22 @@
 //! Everything that shows any of it reads the one [`Desktop`] entity, which changes in whole steps: observers hear of a
 //! change once, at the compositor's `done`.
 
-use std::collections::BTreeMap;
+use std::{
+    collections::BTreeMap,
+    time::{Duration, Instant},
+};
 
 pub use dwerg_protocol::client::dwerg_desktop_v1::{ShareKind, SharePurpose, SwitcherMode, WindowAction, WindowState};
 use dwerg_protocol::client::{
-    dwerg_desktop_v1::{Answer, Arrangement, DwergDesktopV1, OutputFlags, OverviewState, Question as About},
+    dwerg_desktop_v1::{
+        Answer, Arrangement, DwergDesktopV1, End as Leave, OutputFlags, OverviewState, Question as About,
+    },
     dwerg_input_method_v1::Modifiers,
 };
+use dwerg_services::machine::session::End;
 use dwerg_ui::gpui::{App, Context, DisplayId, Entity, EventEmitter, SharedString};
 use uuid::Uuid;
-use wayland_client::WEnum;
+use wayland_client::{Proxy, WEnum};
 
 use crate::{
     look::Look,
@@ -205,6 +211,8 @@ pub struct Desktop {
     pub shares: BTreeMap<u32, String>,
     /// Whether the session is locked, and nobody sees what the shell shows.
     pub locked: bool,
+    /// Until when the user keeps the machine awake: nothing while not at all, and without a time for good.
+    pub awake: Option<Option<Instant>>,
     /// Whether the user is asked for a password, and nothing else may ask then.
     proves: bool,
     /// Whether all of it has come once.
@@ -439,6 +447,14 @@ impl Desktop {
             DesktopEvent::Locked { on } => {
                 return std::mem::replace(&mut self.locked, on == 1) != self.locked;
             }
+            DesktopEvent::Awake { seconds } => {
+                self.awake = match seconds {
+                    0 => None,
+                    u32::MAX => Some(None),
+                    seconds => Some(Some(Instant::now() + Duration::from_secs(seconds.into()))),
+                };
+                return true;
+            }
             DesktopEvent::Done => {
                 self.whole = true;
                 return true;
@@ -584,6 +600,11 @@ impl Desktop {
         self.question.as_ref().filter(|_| !self.proves)
     }
 
+    /// Whether something else than the end of the session is asked now.
+    pub fn is_asking(&self) -> bool {
+        self.proves || self.question.is_some() || self.share_question.is_some()
+    }
+
     /// Whether the user is asked for a password from now on.
     pub fn set_proves(&mut self, proves: bool, cx: &mut Context<Self>) {
         self.proves = proves;
@@ -642,6 +663,31 @@ impl Desktop {
         }
     }
 
+    /// Keeps the machine awake for so long, or for good, or no more.
+    pub fn keep_awake(&self, wanted: Option<Option<Duration>>) {
+        let seconds = match wanted {
+            None => 0,
+            Some(None) => u32::MAX,
+            Some(Some(time)) => u32::try_from(time.as_secs()).unwrap_or(u32::MAX),
+        };
+        self.command(|desktop| desktop.keep_awake(seconds));
+    }
+
+    /// Locks the session, with the motion that a user sees who asked for it.
+    pub fn lock(&self) {
+        self.newer(3, DwergDesktopV1::lock);
+    }
+
+    /// Ends the session, which the user has said yes to.
+    pub fn end_session(&self, end: End) {
+        let how = match end {
+            End::LogOut => Leave::LogOut,
+            End::Restart => Leave::Restart,
+            End::PowerOff => Leave::PowerOff,
+        };
+        self.newer(2, |desktop| desktop.end_session(how));
+    }
+
     /// Opens or closes the overview.
     pub fn show(&self, overview: Overview) {
         let state = match overview {
@@ -655,6 +701,14 @@ impl Desktop {
     /// Opens or closes the popup of this name on the output in use, as its key does.
     pub fn toggle(&self, name: &str) {
         self.command(|desktop| desktop.toggle_surface(name.to_owned()));
+    }
+
+    /// The same for what a compositor from before the last update does not know. To send it that would end the connection.
+    fn newer(&self, since: u32, send: impl FnOnce(&DwergDesktopV1)) {
+        self.command(|desktop| match desktop.version() {
+            version if version >= since => send(desktop),
+            _ => tracing::warn!("the compositor is older than the shell, until the next login"),
+        });
     }
 
     fn command(&self, send: impl FnOnce(&DwergDesktopV1)) {

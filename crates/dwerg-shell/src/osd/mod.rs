@@ -18,7 +18,7 @@ use dwerg_ui::{
 };
 use nd_adwaita::{Glyph, button::STROKE, glyph};
 
-pub(crate) use self::key::{Key, On};
+pub(crate) use self::key::{BRIGHTNESS, KEYS, Key, On, microphone, speaker};
 use crate::{
     look::Look,
     parts::{self, Driver, Kind, Part, Stop},
@@ -46,7 +46,7 @@ const THICK: f32 = 6.;
 const NAMED: (f32, f32) = (14., 40.);
 const LINE: f32 = 19.;
 /// Between what is loud and what is louder than full.
-const GAP: f32 = 3.;
+pub(crate) const GAP: f32 = 3.;
 
 /// What it says.
 #[derive(Clone, Debug, PartialEq)]
@@ -206,6 +206,11 @@ impl Bar {
     }
 }
 
+/// The colour of what is louder than full.
+pub(crate) fn loud(style: &Style) -> Hsla {
+    rgb(if style.is_dark() { 0xc01c28 } else { 0xe01b24 }).into()
+}
+
 /// An empty bar's colour. In the light scheme GNOME makes it from the text of that, and it is lighter.
 fn track(style: &Style) -> Hsla {
     style.shell.on_osd.opacity(if style.is_dark() { 0.1 } else { 0.3 })
@@ -217,7 +222,7 @@ impl Render for Osd {
         let all = div().id("osd").size_full().bg(style.shell.osd);
         let Some(picture) = self.picture.clone() else { return all };
         let bar = Bar::new(&picture, &style);
-        let (ink, loud) = (style.shell.on_osd, rgb(if style.is_dark() { 0xc01c28 } else { 0xe01b24 }).into());
+        let (ink, loud) = (style.shell.on_osd, loud(&style));
         let (time, has_over) = (if style.time().is_some() { MOVES } else { 0 }, picture.most > 1.);
         let pieces = bar.parts(ink, loud, has_over);
         let osd = cx.entity();

@@ -18,15 +18,19 @@ use std::{
 };
 
 use dwerg_protocol::client::dwerg_lock_v1::{DwergLockV1, Event as LockEvent};
-use dwerg_services::clock::{ClockFormat, Ticks, locale};
+use dwerg_services::{
+    clock::{ClockFormat, Ticks, locale},
+    fingerprint::{self, Heard},
+};
 use dwerg_settings::{Hours, Settings};
-use dwerg_ui::gpui::{
-    AnyWindowHandle, App, AppContext, Context, DisplayId, Entity, KeyDownEvent, SharedString, Task, px, size,
+use dwerg_ui::{
+    fingerprint::{Fingerprint, Kind},
+    gpui::{AnyWindowHandle, App, AppContext, Context, DisplayId, Entity, KeyDownEvent, SharedString, Task, px, size},
 };
 
 pub use self::pam::{Proof, keep_private, serve};
 pub(crate) use self::{
-    pam::{own_id, set_private, user},
+    pam::{Private, own_id, user},
     secret::Secret,
 };
 use self::{
@@ -57,6 +61,8 @@ const GOES: Duration = Duration::from_secs(10);
 const WAIT: &str = "DWERG_LOCK_WAIT";
 /// The reader of a lock that was ended just now can still be taken, so it is asked once more after this.
 const READER: Duration = Duration::from_secs(2);
+/// How long fprintd may take to name the reader before it is called by what every reader is.
+const NAME: Duration = Duration::from_secs(1);
 
 /// How far the conversation about the password is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -81,6 +87,8 @@ struct Lock {
     screens: HashMap<DisplayId, AnyWindowHandle>,
     /// Whether the prompt is there and not only the time.
     prompt: bool,
+    /// Caps Lock is on. Only the window that has the keyboard hears of it, and every display says it.
+    caps: bool,
     /// What PAM asks for.
     question: SharedString,
     secret: Secret,
@@ -102,8 +110,15 @@ struct Lock {
     waits: Option<Task<()>>,
     /// Until when the user is told to wait, and what counts that down.
     told: Option<(Instant, Task<()>)>,
+    /// Whether the user lets a finger unlock it.
+    takes_fingers: bool,
     finger: Option<Talk>,
     reading: Reading,
+    /// What it is called, once that is known. Nothing is said of it before.
+    kind: Option<Kind>,
+    /// Hears of the reader from fprintd.
+    follows: Option<Task<()>>,
+    sign: Fingerprint,
     /// The reader is to wait for a finger once no try has to wait.
     due: bool,
     /// The compositor's end of it, once there is a surface.
@@ -127,6 +142,7 @@ pub fn start(settings: &Settings, cx: &mut App) {
         layout: cx.keyboard_layout().name().to_owned().into(),
         screens: HashMap::new(),
         prompt: false,
+        caps: false,
         question: words::PASSWORD.into(),
         secret: Secret::default(),
         sent: 0,
@@ -139,9 +155,13 @@ pub fn start(settings: &Settings, cx: &mut App) {
         left: None,
         waits: None,
         told: None,
+        takes_fingers: settings.lock.fingerprint,
         finger: None,
         reading: Reading::default(),
-        due: true,
+        kind: None,
+        follows: None,
+        sign: Fingerprint::default(),
+        due: settings.lock.fingerprint,
         way: None,
         over: None,
         alone: None,
@@ -174,6 +194,9 @@ pub fn start(settings: &Settings, cx: &mut App) {
         std::env::var(WAIT).ok().and_then(|wait| wait.parse().ok()).map_or(Duration::ZERO, Duration::from_millis);
     lock.update(cx, |lock, cx| {
         lock.tick(cx);
+        if lock.takes_fingers {
+            lock.name_reader_soon(cx);
+        }
         lock.wait(wait, cx);
     });
 }
@@ -547,25 +570,80 @@ impl Lock {
         cx.notify();
     }
 
+    /// What PAM says of the reader is not kept from the user for longer than this by an fprintd that does not say its name.
+    fn name_reader_soon(&self, cx: &mut Context<Self>) {
+        cx.spawn(async move |lock, cx| {
+            cx.background_executor().timer(NAME).await;
+            lock.update(cx, Self::reader_has_no_name).ok();
+        })
+        .detach();
+    }
+
+    fn reader_has_no_name(&mut self, cx: &mut Context<Self>) {
+        self.kind.get_or_insert_default();
+        cx.notify();
+    }
+
+    /// Hears from fprintd what the reader is called, and when a finger is on it. PAM says neither. An fprintd that was started
+    /// again has another device, so every conversation asks for it anew.
+    fn follow_reader(&mut self, cx: &mut Context<Self>) {
+        self.follows = Some(cx.spawn(async move |lock, cx| {
+            let mut to = cx.clone();
+            let hear = |heard| {
+                lock.update(&mut to, |lock, cx| lock.reader_said(heard, cx)).ok();
+            };
+            if let Err(error) = fingerprint::follow(hear).await {
+                tracing::info!("nothing is known of a fingerprint reader: {error}");
+            }
+            // PAM can still have one.
+            lock.update(cx, Self::reader_has_no_name).ok();
+        }));
+    }
+
+    fn reader_said(&mut self, heard: Heard, cx: &mut Context<Self>) {
+        match heard {
+            Heard::Name(name) => self.kind = Some(Kind::of(dwerg_settings::is_touch_id(&name))),
+            Heard::Touched(touched) => self.reading.touched(touched),
+        }
+        self.sign_shows(false, cx);
+    }
+
+    /// Draws what the reader has to say now. A finger that was wrong is shown again after another one.
+    fn sign_shows(&mut self, wrong_again: bool, cx: &mut Context<Self>) {
+        let sign = self.reading.reader.sign();
+        if wrong_again || sign != self.sign.sign() {
+            self.sign.shows(sign, &Look::of(cx).overview);
+        }
+        cx.notify();
+    }
+
     /// The machine has slept. A reader hears nothing of that, and its process may wait for ever for one that lost its power.
     /// A sleep is no way to more tries: what was wrong before it counts, and has the next one wait as any other.
     fn read_finger_anew(&mut self, cx: &mut Context<Self>) {
-        self.due = true;
+        self.due = self.takes_fingers;
+        let said = self.reading.reader.clone();
         self.finger_breaks_off(cx);
+        self.reading.wakes(said, self.waits.is_none());
+        self.sign_shows(false, cx);
         self.go_on(cx);
     }
 
     /// Has the reader wait for a finger. It gets no more than the one conversation, which has as many tries as its service
     /// allows.
     fn read_finger(&mut self, again: bool, cx: &mut Context<Self>) {
-        (self.finger, self.reading) = (None, Reading::default());
+        self.finger = None;
+        self.reading.next();
         let talk = Talk::start(Proof::Fingerprint).and_then(|talk| talk.send(&Order::Begin).map(|()| talk));
         let talk = match talk {
             Ok(talk) => talk,
-            Err(error) => return tracing::error!("no process for a fingerprint: {error}"),
+            Err(error) => {
+                tracing::error!("no process for a fingerprint: {error}");
+                return self.finger_breaks_off(cx);
+            }
         };
         let listener = talk.listen();
-        (self.finger, self.reading) = (Some(talk), Reading::begins());
+        self.finger = Some(talk);
+        self.follow_reader(cx);
         cx.spawn(async move |lock, cx| {
             let mut silent = true;
             loop {
@@ -604,8 +682,8 @@ impl Lock {
 
     /// False when that was the last of it.
     fn finger_said(&mut self, said: &Said, cx: &mut Context<Self>) -> bool {
-        self.reading.hears(said);
-        cx.notify();
+        let wrong_again = self.reading.hears(said);
+        self.sign_shows(wrong_again, cx);
         match said {
             Said::Tells(_) | Said::Warns(_) | Said::Waits(_) => return true,
             Said::Right => self.unlock(cx),
@@ -615,7 +693,8 @@ impl Lock {
     }
 
     fn finger_breaks_off(&mut self, cx: &mut Context<Self>) {
-        self.reading.breaks_off();
+        self.reading.goes();
+        self.sign_shows(false, cx);
         self.finger_ended(cx);
     }
 

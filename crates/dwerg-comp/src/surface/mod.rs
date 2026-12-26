@@ -635,7 +635,7 @@ impl State {
             return self.output_in_use();
         }
         if self.is_icon(root) {
-            return self.output_of_icon();
+            return self.output_of_icon(root);
         }
         let base = self.xdg.base(root);
         let of_window = || self.window_output(self.xdg.window(&base)?);
@@ -797,6 +797,7 @@ impl CompositorHandler for State {
         self.note_drawn(surface);
         self.commit_cursor(surface);
         self.commit_icon(surface);
+        self.pictures_handed_over(surface);
         if is_sync_subsurface(surface) {
             return;
         }

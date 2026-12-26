@@ -15,7 +15,10 @@ use std::{
 
 use dwerg_comp::{ClockKind, control::Command};
 use dwerg_test::{Desk, DeskOptions, Image, golden, program, root};
-use rustix::process::{Pid, Resource, Rlimit, Signal, kill_process, prlimit, test_kill_process};
+use rustix::{
+    io::Errno,
+    process::{Pid, Resource, Rlimit, Signal, kill_process, prlimit, test_kill_process},
+};
 use zbus::{
     fdo,
     zvariant::{OwnedValue, Value},
@@ -28,6 +31,7 @@ use crate::{
 };
 
 const BACKSPACE: u32 = 14;
+const CAPS_LOCK: u32 = 58;
 /// The keys of `linux/input-event-codes.h`, by row and from the first one.
 const ROWS: [(u32, &str); 3] = [(16, "qwertyuiop"), (30, "asdfghjkl"), (44, "zxcvbnm")];
 
@@ -43,7 +47,7 @@ struct Lock {
     desk: Desk,
     pid: u32,
     _app: App,
-    _home: tempfile::TempDir,
+    home: tempfile::TempDir,
 }
 
 fn install() {
@@ -93,16 +97,20 @@ impl Lock {
     }
 
     fn with_clock(shell: &Path, wait: Option<u32>, clock: ClockKind) -> Self {
-        Self::with_settings(shell, wait, clock, "", None)
+        Self::on("1920x1080", shell, wait, clock, "", None)
+    }
+
+    fn with_settings(shell: &Path, wait: Option<u32>, clock: ClockKind, settings: &str, bus: Option<&str>) -> Self {
+        Self::on("1920x1080", shell, wait, clock, settings, bus)
     }
 
     /// With the user's own settings, and with a bus in place of the one that the compositor would give it.
-    fn with_settings(shell: &Path, wait: Option<u32>, clock: ClockKind, settings: &str, bus: Option<&str>) -> Self {
+    fn on(display: &str, shell: &Path, wait: Option<u32>, clock: ClockKind, settings: &str, bus: Option<&str>) -> Self {
         install();
         let home = tempfile::tempdir().unwrap();
         fs::create_dir(home.path().join("dwerg")).unwrap();
         fs::write(home.path().join("dwerg/settings.toml"), settings).unwrap();
-        let outputs = vec!["1920x1080".into(), "1280x720".into()];
+        let outputs = vec![display.into(), "1280x720".into()];
         let desk = Desk::with(DeskOptions { outputs, clock, shell: Vec::new() });
         // A test that is held up between the two halves of a key would write a letter twice.
         desk.control(&Command::Settings { toml: "[keyboard]\nrepeat = false".into() });
@@ -116,7 +124,7 @@ impl Lock {
         command.extend([shell.display().to_string(), "--lock".into()]);
         desk.control(&Command::LockProgram(command));
         desk.control(&Command::AskLock);
-        let mut lock = Self { desk, pid: 0, _app: app, _home: home };
+        let mut lock = Self { desk, pid: 0, _app: app, home };
         lock.pid = lock.shows();
         lock
     }
@@ -257,7 +265,9 @@ fn a_wait_of_pams_own_is_as_long_as_it_says() {
 fn the_end_of_the_lock_is_no_way_around_the_wait() {
     waits("hold", 9, |lock| {
         let old = lock.pid;
-        kill_process(Pid::from_raw(old as i32).unwrap(), Signal::KILL).unwrap();
+        // The compositor ends it by itself where the machine is so busy that it does not answer in time.
+        let ended = kill_process(Pid::from_raw(old as i32).unwrap(), Signal::KILL);
+        assert!(matches!(ended, Ok(()) | Err(Errno::SRCH)), "{ended:?}");
         lock.desk.until("another one is there", |report| report.lock.is_some_and(|pid| pid != old));
         lock.pid = lock.shows();
     });
@@ -289,7 +299,7 @@ fn the_prompt_counts_a_wait_down() {
     lock.write("right");
     tap(&lock.desk, ENTER);
     let mut seen: Vec<Image> = Vec::new();
-    // What the reader says comes below the number, which is one more picture.
+    // What the reader says comes above the number, which is one more picture.
     lock.desk.until("the number has changed", |_| {
         let now = lock.desk.capture(1);
         let says = now.part((775, 637, 370, 60));
@@ -435,9 +445,10 @@ fn what_was_written_is_gone_after_escape_and_an_empty_entry_is_no_try() {
 #[test]
 fn a_click_on_any_display_brings_the_prompt() {
     let lock = Lock::start();
+    lock.waits_for_finger();
     let clock = lock.rest();
-    // The time, the date and the hint are at their shares of the height, and there is nothing but them and the layout.
-    let lines = [[151, 118], [298, 33], [561, 32]];
+    // The time, the date and the sign of the reader with its line are at their shares of the height, and there is nothing but them and the layout.
+    let lines = [[151, 118], [298, 33], [561, 47]];
     let lit = |y: u32| (0..1920).any(|x| clock.at(x, y) != BLACK);
     let of = |y: u32| lines.iter().position(|[top, height]| (*top..top + height).contains(&y));
     assert_eq!((40..1080).filter(|y| lit(*y)).map(of).collect::<BTreeSet<_>>(), [Some(0), Some(1), Some(2)].into());
@@ -475,6 +486,7 @@ fn a_finger_opens_it_and_a_wrong_one_does_not() {
     lock.opens();
     let lock = Lock::start();
     lock.waits_for_finger();
+    golden!("lock", "reader", prompt(&lock.rest()));
     lock.finger("wrong");
     lock.write("a");
     tap(&lock.desk, BACKSPACE);
@@ -507,6 +519,54 @@ fn why_a_reader_wants_the_password_stays_there_and_is_no_try() {
         assert!(prompt(&lock.desk.capture(1)) == first, "nobody has to wait after three");
     }
     golden!("lock", "wants-password", wants);
+    lock.write("right");
+    tap(&lock.desk, ENTER);
+    lock.opens();
+}
+
+#[test]
+fn a_short_display_has_room_for_every_note() {
+    let lock = Lock::on("640x420", &program("dwerg-shell"), None, ClockKind::Real, "", None);
+    lock.waits_for_finger();
+    lock.finger("after-boot");
+    lock.desk.control(&Command::Sleeps(true));
+    lock.desk.control(&Command::Sleeps(false));
+    lock.desk.until("another one begins", |_| lock.readers().len() == 2);
+    tap(&lock.desk, CAPS_LOCK);
+    lock.write("wrong");
+    tap(&lock.desk, ENTER);
+    lock.desk.until("PAM has answered", |_| {
+        // The line below the sign, its words and the one about Caps Lock. Only one of the displays has the keyboard.
+        [(1, 640, 358..374), (2, 1280, 523..539)].into_iter().all(|(output, width, mut line)| {
+            let now = lock.desk.capture(output);
+            line.any(|y| (0..width).any(|x| now.at(x, y) != BLACK))
+        })
+    });
+    let now = lock.rest();
+    let is_lit = |y| (0..640).any(|x| now.at(x, y) != BLACK);
+    assert!((60..198).any(is_lit) && !(198..210).any(is_lit), "the time has made room");
+    // The time goes on.
+    golden!("lock", "short", now.part((0, 204, 640, 216)));
+}
+
+/// Each lock reads the settings as they are then.
+#[test]
+fn no_finger_unlocks_it_when_the_user_wants_none() {
+    let mut lock = Lock::start();
+    lock.waits_for_finger();
+    let settings = lock.home.path().join("dwerg");
+    fs::write(settings.join("settings.toml"), "[lock]\nfingerprint = false").unwrap();
+    let old = lock.pid;
+    kill_process(Pid::from_raw(old as i32).unwrap(), Signal::KILL).unwrap();
+    lock.desk.until("another one is there", |report| report.lock.is_some_and(|pid| pid != old));
+    lock.pid = lock.shows();
+    lock.finger("right");
+    let clock = lock.rest();
+    assert!((593..1080).all(|y| (0..1920).all(|x| clock.at(x, y) == BLACK)), "the hint is there and no reader");
+    lock.desk.control(&Command::Sleeps(true));
+    lock.desk.control(&Command::Sleeps(false));
+    lock.rest();
+    assert!(lock.readers().is_empty() && !lock.is_open());
     lock.write("right");
     tap(&lock.desk, ENTER);
     lock.opens();
