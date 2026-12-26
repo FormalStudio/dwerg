@@ -98,8 +98,13 @@ impl State {
 
     /// Forgets a timer. One that is over is ignored.
     pub fn cancel(&mut self, id: TimerId) {
-        self.timers.waiting.retain(|(_, other), _| *other != id);
-        if let Some(token) = self.timers.sources.remove(&id) {
+        let Some(key) = self.timers.waiting.keys().find(|(_, other)| *other == id).copied() else { return };
+        self.timers.waiting.remove(&key);
+        // One that is due may be in the turn of the event loop that runs now, which warns when its source is gone. It
+        // finds nothing to do and drops itself.
+        if key.0 > self.now()
+            && let Some(token) = self.timers.sources.remove(&id)
+        {
             self.timers.handle.remove(token);
         }
     }
