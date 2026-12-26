@@ -1,0 +1,263 @@
+//! Every window is a rounded shape with a shadow and a hairline, whoever drew it (`docs/ARCHITECTURE.md`, "Window frames").
+//! What an app has drawn itself is left as it is, which [`read`] finds out. The app never notices.
+
+mod border;
+mod read;
+
+use std::{collections::BTreeMap, time::Duration};
+
+use dwerg_layout::{Edges, Rect, WindowId};
+use dwerg_scene::{Color, Content, Corners, Node, NodeId, Shadow, Value};
+use dwerg_settings::Scheme;
+use smithay::reexports::wayland_protocols::xdg::shell::server::xdg_toplevel;
+
+use self::{
+    border::REACH,
+    read::{Corner, Drawn, Key},
+};
+use crate::{State, TimerId, surface::geometry};
+
+/// A window with a side under this has no frame.
+const LEAST: f64 = 100.;
+
+/// How long a window can wait to be seen until it is known what its app drew.
+const PATIENCE: Duration = Duration::from_millis(50);
+
+/// How often a window without anything to see in it is looked at again.
+const TRIES: u8 = 30;
+
+/// The frames of all windows.
+#[derive(Default)]
+pub(crate) struct Framing {
+    windows: BTreeMap<WindowId, Framed>,
+    /// How often the corners of a window were read, which is the number of the last time as well.
+    pub reads: u64,
+    /// The GPU has to read them all, and whether it answers.
+    #[cfg(feature = "test-control")]
+    pub by_gpu: Option<bool>,
+}
+
+/// What is around a window. Its nodes go with the window's.
+struct Framed {
+    /// At the window's place and of its size, with the other two in it.
+    node: NodeId,
+    shadow: NodeId,
+    /// What clips the window's surfaces, which are in it.
+    content: NodeId,
+    drawn: Option<Drawn>,
+    /// The corners of the picture that are cut off now.
+    cut: Cut,
+    /// What `drawn` is of, or what is being read.
+    key: Option<Key>,
+    /// The number of the reading that is under way.
+    reading: Option<u64>,
+    /// When it is seen without an answer.
+    waits: Option<TimerId>,
+    /// It was made larger or smaller by hand since.
+    stale: bool,
+    tries: u8,
+}
+
+/// What an app was told of its window when it drew what is seen of it.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+struct Told {
+    /// It is maximised or fullscreen.
+    covers: bool,
+    /// Some side of it touches an edge or a neighbour.
+    tiled: bool,
+}
+
+/// What of a window's picture is not shown.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) struct Cut {
+    /// The radius of each corner that is cut off, or 0. From the upper left one, clockwise.
+    pub corners: [f64; 4],
+    /// What lies outside the window's geometry stays: the app's own shadow.
+    pub open: bool,
+}
+
+/// The frame of a window.
+#[derive(Debug, Default, PartialEq)]
+struct Look {
+    cut: Cut,
+    /// The shape that casts the shadow.
+    around: [f64; 4],
+    shadows: Vec<Shadow>,
+    hairline: Option<Color>,
+}
+
+/// By GNOME's measures: `window-frame-*` in `docs/research/gnome/geometry.json`. The one in front first.
+fn shadows(focused: bool) -> Vec<Shadow> {
+    let black = |blur, spread, a| Shadow { offset: 0., blur, spread, color: Color { a, ..Color::default() } };
+    let line = black(0., 1., 0.05);
+    if focused { vec![line, black(5., 2., 0.1), black(14., 5., 0.15)] } else { vec![line, black(10., 5., 0.08)] }
+}
+
+/// Around a window that is tiled.
+fn edge(dark: bool) -> Shadow {
+    let color = Color::from_argb(if dark { 0x26ff_ffff } else { 0x1f00_0006 });
+    Shadow { offset: 0., blur: 0., spread: 1., color }
+}
+
+fn rounded(radius: [f64; 4]) -> Corners<Value> {
+    let [top_left, top_right, bottom_right, bottom_left] = radius.map(Value::from);
+    Corners { top_left, top_right, bottom_right, bottom_left }
+}
+
+impl Look {
+    fn new(drawn: &Drawn, told: Told, radius: f64, focused: bool, dark: bool) -> Self {
+        let Drawn { corners, edges, whole } = drawn;
+        let cut = corners.map(|corner| if corner == Corner::Square { radius } else { 0. });
+        if !whole {
+            // The app has a shadow. Where a corner of it is cut off, there would be none in the notch.
+            if told.tiled || cut == [0.; 4] {
+                return Self::default();
+            }
+            let cut = Cut { corners: cut, open: true };
+            return Self { cut, around: cut.corners, shadows: shadows(focused), hairline: None };
+        }
+        if !edges || corners.contains(&Corner::Empty) {
+            return Self::default();
+        }
+        if told.tiled {
+            return Self { shadows: vec![edge(dark)], ..Self::default() };
+        }
+        let hairline = (*corners == [Corner::Square; 4]).then(|| Color::from_argb(0x12ff_ffff));
+        let cut = Cut { corners: cut, open: false };
+        Self { cut, around: [radius; 4], shadows: shadows(focused), hairline }
+    }
+}
+
+impl State {
+    /// The node that a window's surfaces are laid into, in a new frame when the window's node is a new one.
+    pub(crate) fn frame_of(&mut self, id: WindowId, inside: NodeId) -> Option<NodeId> {
+        let bare = || Node::new(Rect::default(), Content::None);
+        let node = self.scene.insert(inside, bare())?;
+        let (shadow, content) = (self.scene.insert(node, bare())?, self.scene.insert(node, bare())?);
+        let nodes = |framed: &mut Framed| (framed.node, framed.shadow, framed.content) = (node, shadow, content);
+        self.framing.windows.entry(id).and_modify(nodes).or_insert(Framed {
+            node,
+            shadow,
+            content,
+            drawn: None,
+            cut: Cut::default(),
+            key: None,
+            reading: None,
+            waits: None,
+            stale: false,
+            tries: 0,
+        });
+        Some(content)
+    }
+
+    pub(crate) fn forget_frame(&mut self, id: WindowId) {
+        if let Some(timer) = self.framing.windows.remove(&id).and_then(|framed| framed.waits) {
+            self.cancel(timer);
+        }
+    }
+
+    /// The settings are different.
+    pub(crate) fn frames_changed(&mut self) {
+        let windows: Vec<_> = self.framing.windows.keys().copied().collect();
+        windows.into_iter().for_each(|id| self.frame_window(id));
+    }
+
+    /// Whether a window gets anything around it that its app did not draw.
+    fn takes_frame(&self, id: WindowId, told: Told, size: Rect) -> bool {
+        let game = || self.xdg.surface(id).is_some_and(|root| self.is_game(root));
+        !told.covers && !self.xdg.is_bare(id) && size.width >= LEAST && size.height >= LEAST && !game()
+    }
+
+    /// Brings the frame of a window up to its last commit and to what the layout and the settings say of it.
+    pub(crate) fn frame_window(&mut self, id: WindowId) {
+        let Some(root) = self.xdg.surface(id).filter(|_| self.framing.windows.contains_key(&id)).cloned() else {
+            return;
+        };
+        let Some(size) = geometry(&root) else { return };
+        let told = self.told_when_drawn(id);
+        let radius = self.settings.corner_radius(&self.xdg.info(id).app_id);
+        let radius = radius.filter(|_| self.takes_frame(id, told, size));
+        if radius.is_some() {
+            self.look_at_corners(id, &root, size, told);
+        }
+        let focused = self.desktop.layout().focus() == Some(id);
+        let dark = self.settings.appearance.style == Scheme::Dark;
+        let Some(framed) = self.framing.windows.get(&id) else { return };
+        let look = framed.drawn.as_ref().zip(radius);
+        let look = look.map(|(drawn, radius)| Look::new(drawn, told, radius, focused, dark)).unwrap_or_default();
+        let cut = look.cut;
+        let visible = radius.is_none() || framed.drawn.is_some();
+        let own = Rect::new(0., 0., size.width, size.height);
+        if let Some(node) = self.scene.node_mut(framed.node) {
+            (node.rect, node.visible) = (own.into(), visible);
+        }
+        if let Some(node) = self.scene.node_mut(framed.shadow) {
+            (node.rect, node.confined) = (own.into(), cut.open);
+            node.radius = rounded(look.around);
+            node.reach = if look.shadows.is_empty() || cut.open { 0. } else { REACH };
+            node.shadows = look.shadows.into_iter().map(Into::into).collect();
+        }
+        if let Some(node) = self.scene.node_mut(framed.content) {
+            node.rect = own.into();
+            (node.clip, node.open) = (cut.corners != [0.; 4], cut.open);
+            node.radius = rounded(cut.corners);
+            node.hairline = look.hairline.map(|color| (color, 1.));
+        }
+        let before = self.framing.windows.get_mut(&id).map(|framed| std::mem::replace(&mut framed.cut, cut));
+        if before != Some(cut) {
+            self.lay_previews(&root);
+        }
+    }
+
+    /// The corners that are cut off a window, for what shows its picture elsewhere.
+    pub(crate) fn cut_of(&self, id: WindowId) -> Cut {
+        self.framing.windows.get(&id).map(|framed| framed.cut).unwrap_or_default()
+    }
+
+    /// The node that a window's surfaces are in, for what is drawn in their place.
+    pub(crate) fn window_content(&self, id: WindowId) -> Option<NodeId> {
+        self.framing.windows.get(&id).map(|framed| framed.content)
+    }
+
+    fn told_when_drawn(&self, id: WindowId) -> Told {
+        if self.xdg.x11_window(id).is_some() {
+            // Its app is told of a size, and never says which state it has drawn.
+            let layout = self.desktop.layout();
+            let state = layout.window(id).map(|window| window.state).unwrap_or_default();
+            return Told { covers: state.maximized || state.fullscreen, tiled: layout.tiled(id) != Edges::default() };
+        }
+        use xdg_toplevel::State::{Fullscreen, Maximized, TiledBottom, TiledLeft, TiledRight, TiledTop};
+        self.xdg.drawn_as(id, |states| {
+            let has = |all: &[xdg_toplevel::State]| all.iter().any(|state| states.contains(*state));
+            Told { covers: has(&[Maximized, Fullscreen]), tiled: has(&[TiledLeft, TiledRight, TiledTop, TiledBottom]) }
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const SQUARE: Drawn = Drawn { corners: [Corner::Square; 4], edges: true, whole: true };
+
+    #[test]
+    fn a_window_gets_what_its_app_did_not_draw() {
+        use Corner::{Empty, Rounded, Square};
+        let look = |drawn: &Drawn, tiled| Look::new(drawn, Told { covers: false, tiled }, 15., true, true);
+        let square = look(&SQUARE, false);
+        assert_eq!((square.cut.corners, square.cut.open, square.shadows.len()), ([15.; 4], false, 3));
+        assert!(square.hairline.is_some());
+
+        let own = look(&Drawn { corners: [Rounded; 4], ..SQUARE }, false);
+        assert_eq!((own.cut.corners, own.around, own.shadows.len(), own.hairline), ([0.; 4], [15.; 4], 3, None));
+
+        let gtk3 = look(&Drawn { corners: [Rounded, Rounded, Square, Square], whole: false, ..SQUARE }, false);
+        let cut = [0., 0., 15., 15.];
+        assert_eq!((gtk3.cut.corners, gtk3.around, gtk3.cut.open), (cut, cut, true));
+
+        assert_eq!(look(&Drawn { edges: false, ..SQUARE }, false), Look::default(), "it has a shadow of its own");
+        assert_eq!(look(&Drawn { corners: [Empty, Square, Square, Square], ..SQUARE }, false), Look::default());
+        let tiled = look(&SQUARE, true);
+        assert_eq!((tiled.cut.corners, tiled.shadows, tiled.hairline), ([0.; 4], vec![edge(true)], None));
+    }
+}

@@ -13,7 +13,7 @@ use wayland_protocols::wp::{
     viewporter::client::{wp_viewport::WpViewport, wp_viewporter::WpViewporter},
 };
 
-use crate::windows::{BLUE, app, client::App, ms, window_at};
+use crate::windows::{BLUE, app, client::App, ms, plain, window_at};
 
 /// Where a client has its pixels.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -296,6 +296,7 @@ fn a_change_costs_its_own_pixels_however_the_buffer_is_shown() {
 fn everything_as_damage_of_the_surface_is_all_of_the_buffer() {
     for memory in [Memory::Ordinary, Memory::Gpu] {
         let desk = Desk::start(&["640x480"]);
+        plain(&desk);
         let mut canvas = Canvas::new(&desk, memory, (400, 300));
         let window = window_at(&desk, &mut canvas.app, "app", (40., 40.), canvas.size, BLUE);
         for transform in TURNS {

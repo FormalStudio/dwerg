@@ -13,7 +13,7 @@ use dwerg_scene::{Color, ColorValue, Content, ContentId, Corners, Node, NodeId, 
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
 
 use super::{motion::rests_at, place};
-use crate::{State, TimerId, surface::Laid};
+use crate::{State, TimerId, frames::Cut, surface::Laid};
 
 /// A piece of a surface that the compositor places.
 #[derive(Clone, Debug, PartialEq)]
@@ -87,6 +87,8 @@ pub(super) struct Piece {
     holder: Option<NodeId>,
     /// The pictures of the window that a preview shows, and their nodes.
     window: Vec<(Laid, NodeId)>,
+    /// The corners that are cut off them.
+    cut: Cut,
 }
 
 impl Piece {
@@ -306,7 +308,8 @@ impl State {
             let Some(node) = self.scene.insert(into.unwrap_or(tree), node) else { continue };
             let target = WindowId::new(part.target).filter(|_| part.kind == Kind::Preview);
             let window = target.map(|window| self.lay_window(window, node, &along)).unwrap_or_default();
-            pieces.push(Piece { part: part.clone(), node, holder, window });
+            let cut = target.map(|window| self.cut_of(window)).unwrap_or_default();
+            pieces.push(Piece { part: part.clone(), node, holder, window, cut });
         }
         // Without a part to show, the picture is shown whole.
         let cut = parts.iter().any(|part| part.kind != Kind::Frame);
@@ -360,17 +363,29 @@ impl State {
         self.shell.surfaces[i].pieces.iter().find(|piece| piece.part.covers(point))
     }
 
-    /// The pictures of a window, as large as the rectangle of a part allows.
+    /// The pictures of a window, as large as the rectangle of a part allows, with the corners that it has on the desktop.
     fn lay_window(&mut self, window: WindowId, into: NodeId, along: &Along<'_>) -> Vec<(Laid, NodeId)> {
         let Some(root) = self.xdg.surface(window).cloned() else { return Vec::new() };
         let Some(whole) = crate::surface::geometry(&root) else { return Vec::new() };
-        let pictures = self.surfaces.laid(&root).0;
+        let (pictures, cut) = (self.surfaces.laid(&root).0, self.cut_of(window));
+        let shape = along.rect(|stop| {
+            let (corner, scale) = centred(whole.size(), stop.rect);
+            Rect::new(corner.x, corner.y, whole.width * scale, whole.height * scale)
+        });
+        let radius = cut.corners.map(|radius| along.value(|stop| radius * centred(whole.size(), stop.rect).1));
+        let [top_left, top_right, bottom_right, bottom_left] = radius;
+        let shape = Node {
+            clip: cut != Cut::default(),
+            open: cut.open,
+            radius: Corners { top_left, top_right, bottom_right, bottom_left },
+            ..Node::new(shape, Content::None)
+        };
+        let Some(into) = self.scene.insert(into, shape) else { return Vec::new() };
         let lay = |laid: Laid| {
             let rect = along.rect(|stop| {
-                let (corner, scale) = centred(whole.size(), stop.rect);
+                let scale = centred(whole.size(), stop.rect).1;
                 let (x, y) = (laid.rect.x - whole.x, laid.rect.y - whole.y);
-                let (width, height) = (laid.rect.width * scale, laid.rect.height * scale);
-                Rect::new(corner.x + x * scale, corner.y + y * scale, width, height)
+                Rect::new(x * scale, y * scale, laid.rect.width * scale, laid.rect.height * scale)
             });
             let content = Content::Picture { id: laid.content, source: laid.source.into() };
             Some((laid, self.scene.insert(into, Node::new(rect, content))?))
@@ -378,14 +393,15 @@ impl State {
         pictures.into_iter().filter_map(lay).collect()
     }
 
-    /// Lays the previews of a window again when it has other pictures or another size than they show.
+    /// Lays the previews of a window again when it has other pictures, another size or other corners than they show.
     pub(crate) fn lay_previews(&mut self, root: &WlSurface) {
         let Some(window) = self.xdg.window(root) else { return };
-        let now = self.surfaces.laid(root).0;
+        let (now, cut) = (self.surfaces.laid(root).0, self.cut_of(window));
         for i in 0..self.shell.surfaces.len() {
             let s = &self.shell.surfaces[i];
             let shows = |piece: &&Piece| piece.part.kind == Kind::Preview && piece.part.target == window.raw();
-            if s.pieces.iter().filter(shows).any(|piece| piece.window.iter().map(|(laid, _)| laid).ne(&now)) {
+            let is_old = |piece: &Piece| piece.cut != cut || piece.window.iter().map(|(laid, _)| laid).ne(&now);
+            if s.pieces.iter().filter(shows).any(is_old) {
                 self.lay_parts(i);
             }
         }

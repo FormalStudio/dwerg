@@ -4,11 +4,17 @@
 //! [`Players::press`] asks for. Behaviour, limits and times are those of the Now Playing extension for
 //! GNOME (`docs/design/now-playing/spec.md`).
 
+pub mod capture;
+mod cider;
 pub mod cover;
 mod kopuz;
 mod mpris;
+pub mod spectrum;
 
-use std::time::{Duration, Instant};
+use std::{
+    path::PathBuf,
+    time::{Duration, Instant},
+};
 
 use zbus::{
     Connection,
@@ -19,6 +25,22 @@ pub use mpris::follow;
 pub use zbus::Connection as Bus;
 
 use crate::text::one_line;
+
+/// Where the channels of the apps are that have one of their own.
+#[derive(Clone, Debug)]
+pub struct Channels {
+    /// The folder in which Kopuz has its socket, `XDG_RUNTIME_DIR`.
+    pub runtime: Option<PathBuf>,
+    /// The port that Cider listens at.
+    pub cider: u16,
+}
+
+impl Channels {
+    /// Those of the session that this process is in.
+    pub fn of_session() -> Self {
+        Self { runtime: std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from), cider: cider::PORT }
+    }
+}
 
 /// The part of a player's bus name that all have.
 const PREFIX: &str = "org.mpris.MediaPlayer2.";
@@ -103,6 +125,7 @@ enum News {
     Report(Report),
     Position(Duration),
     Kopuz(kopuz::News),
+    Cider(cider::News),
 }
 
 /// One player.
@@ -116,6 +139,7 @@ pub struct Player {
     /// Where it was in the track, and when.
     position: (Duration, Instant),
     kopuz: Option<kopuz::Link>,
+    cider: Option<cider::Link>,
 }
 
 impl Player {
@@ -128,6 +152,7 @@ impl Player {
             began: None,
             position: (Duration::ZERO, now),
             kopuz: None,
+            cider: None,
         }
     }
 
@@ -211,23 +236,43 @@ impl Player {
 
     /// Whether the track is one of the user's favourites, if the player can say.
     pub fn liked(&self) -> Option<bool> {
-        let liked = self.kopuz.as_ref()?.liked()?;
+        let liked = match &self.cider {
+            Some(cider) => cider.state.liked?,
+            None => self.kopuz.as_ref()?.liked()?,
+        };
         Some(liked && self.is_in_step())
     }
 
     /// Whether the order is random, if the player has that.
     pub fn shuffle(&self) -> Option<bool> {
-        self.own().map_or(self.report.shuffle, |state| Some(state.shuffle))
+        match &self.cider {
+            Some(cider) => cider.state.shuffle,
+            None => self.own().map_or(self.report.shuffle, |state| Some(state.shuffle)),
+        }
     }
 
     /// What comes after the last track, if the player can choose.
     pub fn repeat(&self) -> Option<Repeat> {
-        self.own().map_or(self.report.repeat, |state| state.repeat)
+        match &self.cider {
+            Some(cider) => cider.state.repeat,
+            None => self.own().map_or(self.report.repeat, |state| state.repeat),
+        }
     }
 
     /// The album at Apple Music, if the player knows it.
     pub fn apple_album(&self) -> Option<&AppleAlbum> {
-        self.own().filter(|_| self.is_in_step())?.apple_album.as_ref()
+        if !self.is_in_step() {
+            return None;
+        }
+        match &self.cider {
+            Some(cider) => cider.state.apple_album.as_ref(),
+            None => self.own()?.apple_album.as_ref(),
+        }
+    }
+
+    /// Whether the app says nothing of itself until the user lets the shell ask, and whether it asks the user just now.
+    pub fn wants_permission(&self) -> Option<bool> {
+        self.cider.as_ref().filter(|cider| cider.refuses).map(|cider| cider.asks)
     }
 
     fn own(&self) -> Option<&kopuz::State> {
@@ -236,7 +281,11 @@ impl Player {
 
     /// Whether what the app itself says is of the track on show, and not still of the one before.
     fn is_in_step(&self) -> bool {
-        self.own().is_some_and(|state| state.title == self.report.title)
+        let title = match &self.cider {
+            Some(cider) => Some(&cider.state.title),
+            None => self.own().map(|state| &state.title),
+        };
+        title == Some(&self.report.title)
     }
 
     fn hear(&mut self, news: News, now: Instant) {
@@ -265,11 +314,34 @@ impl Player {
                     link.favor(favorites);
                 }
             }
+            News::Cider(cider::News::Found(client)) => self.cider = Some(cider::Link::new(client)),
+            News::Cider(cider::News::Answer(answer, asked)) => {
+                if let Some(link) = &mut self.cider {
+                    link.hear(answer, asked);
+                }
+            }
+            News::Cider(cider::News::Asked) => {
+                if let Some(link) = &mut self.cider {
+                    link.asks = false;
+                }
+            }
         }
     }
 
     fn press(&mut self, press: Press, now: Instant) -> Option<What> {
         let is_in_step = self.is_in_step();
+        if let Some(cider) = &mut self.cider {
+            let order = match press {
+                Press::Like => is_in_step.then(|| cider.like(now)),
+                Press::Shuffle => Some(cider.shuffle(now)),
+                Press::Repeat => Some(cider.repeat(now)),
+                Press::Connect => Some(cider.ask(now)),
+                _ => None,
+            };
+            if let Some(order) = order {
+                return order.map(What::Cider);
+            }
+        }
         let link = self.kopuz.as_mut().filter(|link| link.state().is_some());
         match press {
             Press::PlayPause => self.can_toggle().then_some(What::Call("PlayPause")),
@@ -281,6 +353,7 @@ impl Player {
                 Some(What::SetPosition(track, i64::try_from(to.as_micros()).ok()?))
             }
             Press::Raise => self.identity.can_raise.then_some(What::Raise),
+            Press::Connect => None,
             Press::Like => link.filter(|_| is_in_step)?.like().map(What::Kopuz),
             Press::Shuffle => match link {
                 Some(link) => link.shuffle().map(What::Kopuz),
@@ -313,6 +386,8 @@ pub enum Press {
     Repeat,
     /// Its window.
     Raise,
+    /// Permission to ask the app for what MPRIS does not say, which the app asks the user for.
+    Connect,
 }
 
 /// What a player has to be told. [`carry_out`] tells it.
@@ -330,30 +405,30 @@ enum What {
     Raise,
     SayPosition,
     Kopuz(kopuz::Order),
+    Cider(cider::Order),
 }
 
 /// Tells a player. What comes back, if anything, is for [`Players::hear`].
-pub async fn carry_out(bus: &Connection, Command { player, what }: Command) -> Vec<Event> {
+pub async fn carry_out(bus: &Connection, Command { player, what }: Command, mut hear: impl FnMut(Event)) {
+    let mut tell = |news| hear(Event { player: player.clone(), news });
     let told = match what {
         What::Kopuz(order) => {
-            let news = order.carry_out().await.into_iter();
-            return news.map(|news| Event { player: player.clone(), news: News::Kopuz(news) }).collect();
+            return order.carry_out().await.into_iter().for_each(|news| tell(News::Kopuz(news)));
         }
+        What::Cider(order) => return order.carry_out(|news| tell(News::Cider(news))).await,
         What::Call(method) => mpris::call(bus, &player, mpris::PLAYER, method, &()).await,
         What::Raise => mpris::call(bus, &player, mpris::ROOT, "Raise", &()).await,
         What::SetPosition(track, to) => {
             mpris::call(bus, &player, mpris::PLAYER, "SetPosition", &(ObjectPath::from(track), to)).await
         }
         What::SayPosition => {
-            let news = mpris::position(bus, &player).await.map(News::Position);
-            return news.map(|news| Event { player, news }).into_iter().collect();
+            return mpris::position(bus, &player).await.map(News::Position).into_iter().for_each(tell);
         }
         What::Set(property, value) => mpris::set(bus, &player, property, value).await,
     };
     if let Err(error) = told {
         tracing::warn!("{player} does not do what it is told: {error}");
     }
-    Vec::new()
 }
 
 /// All players, and which of them is on show.

@@ -495,6 +495,7 @@ impl Backend for Headless {
 
     fn offers(&self) -> Vec<Offer> {
         let all: BTreeMap<_, _> = self.screens.iter().chain(&self.unused).collect();
+        let said = self.of_each(&self.said);
         let offer = |(id, screen): (&OutputId, &Screen)| {
             let now = (screen.info.size, screen.info.refresh);
             let place = screen.modes.iter().position(|mode| (mode.size, mode.refresh) == now);
@@ -506,7 +507,11 @@ impl Backend for Headless {
                 modes: screen.modes.clone(),
                 mode: place.filter(|_| self.screens.contains_key(id)),
                 can_vary: Some(screen.vrr),
-                vary: if screen.vrr { Vary::Always } else { Vary::Off },
+                vary: said.get(id).and_then(|said| said.vrr).unwrap_or(if screen.vrr {
+                    Vary::Always
+                } else {
+                    Vary::Off
+                }),
             }
         };
         all.into_iter().map(offer).collect()

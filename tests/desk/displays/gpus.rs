@@ -8,7 +8,7 @@ use super::{
     comes::{GREEN, PAPER, bar, come, pictures, stage},
     ms, on, two,
 };
-use crate::windows::{app, rgba, window_at};
+use crate::windows::{app, plain, rgba, window_at};
 
 /// How many pictures the second GPU has.
 fn guests(desk: &Desk) -> usize {
@@ -22,6 +22,7 @@ fn say(desk: &Desk, toml: &str) {
 #[test]
 fn a_window_over_a_border_is_drawn_by_both_gpus_and_leaves_the_one_that_does_not_show_it() {
     let desk = Desk::start(&["1280x800", "1280x800+gpu=1"]);
+    plain(&desk);
     let mut app = app(&desk);
     let window = window_at(&desk, &mut app, "app", (100., 300.), (300, 200), BLUE);
     desk.control(&Command::Pointer { x: 50., y: 50. });
@@ -65,6 +66,7 @@ fn window_moves(desk: &Desk, x: f64) {
 #[test]
 fn a_gpu_that_opens_later_has_the_wallpaper_the_panel_and_the_windows_it_shows() {
     let (desk, mut shell) = stage();
+    say(&desk, "appearance.wallpaper = \"#203040\"\nwindows.round-corners = false");
     let mut app = app(&desk);
     window_at(&desk, &mut app, "app", (1130., 300.), (300, 200), BLUE);
     assert_eq!(desk.report().pictures.len(), 1);
@@ -124,6 +126,7 @@ fn a_mirror_on_another_gpu_shows_all_that_the_primary_display_does() {
 #[test]
 fn a_gpu_that_cannot_read_a_window_gets_its_picture_from_the_other() {
     let desk = Desk::start(&["1280x800", "1280x800+gpu=1"]);
+    plain(&desk);
     desk.control(&Command::Unread(1));
     let mut app = app(&desk);
     // Its own display is the one of that GPU.

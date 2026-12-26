@@ -447,6 +447,9 @@ impl State {
             self.shell.surfaces[i].object.settled(dwerg_surface_v1::State::Closed);
         }
         if role == Role::Dialog {
+            if was_open {
+                self.still_writes();
+            }
             self.dim();
         }
         self.dismiss_popups_of(&root);

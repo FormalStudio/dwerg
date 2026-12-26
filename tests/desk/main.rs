@@ -22,6 +22,7 @@
 //! | `roles`, `windows` | 1C |
 //! | `tiling` | 2S |
 //! | `session` | 2E |
+//! | `window_frames` | 2N |
 //! | `hanging`, `switcher`, `window_menu`, `wm` | 2C |
 //! | `x11` | 2O |
 
@@ -60,6 +61,8 @@ mod stage;
 mod switcher;
 mod tiling;
 mod uploads;
+mod window_border;
+mod window_frames;
 mod window_menu;
 mod windows;
 mod wm;

@@ -80,13 +80,15 @@ pub struct Quad {
     pub paint: Paint,
 }
 
-/// A rectangle with round corners, in device pixels, outside of which nothing is drawn.
+/// A rectangle with round corners, in device pixels, that cuts off what is drawn.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Clip {
     /// The rectangle.
     pub rect: Rect,
     /// Of its corners.
     pub radius: Corners<f64>,
+    /// Whether what is outside the rectangle stays, so that only its corners are cut off.
+    pub open: bool,
 }
 
 /// What a quad shows.
@@ -159,7 +161,7 @@ impl Quad {
     pub(crate) fn is_on(&self, size: (i32, i32)) -> bool {
         let mut all = self.reach();
         let output = Rect::new(0., 0., f64::from(size.0), f64::from(size.1));
-        for within in self.clips.iter().map(|clip| clip.rect).chain([output]) {
+        for within in self.clips.iter().filter(|clip| !clip.open).map(|clip| clip.rect).chain([output]) {
             let (left, top, right, bottom) = sides(within);
             all = (all.0.max(left), all.1.max(top), all.2.min(right), all.3.min(bottom));
         }

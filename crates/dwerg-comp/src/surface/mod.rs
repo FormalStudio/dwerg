@@ -279,10 +279,15 @@ pub(crate) fn takes_input(surface: &WlSurface, point: Point) -> bool {
     })
 }
 
-/// The size of all that a surface shows with its subsurfaces.
+/// All that a surface shows with its subsurfaces, from its corner.
+pub(crate) fn tree_bounds(root: &WlSurface) -> Rect {
+    let all = bbox_from_surface_tree(root, (0, 0));
+    Rect::new(all.loc.x.into(), all.loc.y.into(), all.size.w.into(), all.size.h.into())
+}
+
+/// The size of that.
 pub(crate) fn tree_size(root: &WlSurface) -> Size {
-    let all = bbox_from_surface_tree(root, (0, 0)).size;
-    Size::new(all.w.into(), all.h.into())
+    tree_bounds(root).size()
 }
 
 /// The part of a window or popup that counts, in the coordinates of its root surface: without its shadow. None while it
@@ -502,6 +507,9 @@ impl State {
         let committed = trees.filter_map(|tree| std::mem::take(&mut tree.committed).then(|| tree.root.clone()));
         for root in committed.collect::<Vec<_>>() {
             self.update_tree(&root);
+            if let Some(id) = self.xdg.window(&root) {
+                self.frame_window(id);
+            }
             self.lay_previews(&root);
             if self.is_cursor(&root) {
                 self.place_cursor();

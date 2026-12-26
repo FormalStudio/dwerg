@@ -57,6 +57,28 @@ fn a_window_is_cut_at_the_corners_it_did_not_draw() {
     golden!("picture", "corners-cut", &stage.image());
 }
 
+/// A clip that takes the corners only: what is behind it is drawn in the notch, and the picture goes on beyond the sides.
+#[test]
+fn an_open_clip_takes_nothing_but_the_corners() {
+    for scale in [1., 1.25, 2.] {
+        let mut stage = Stage::new((120, 120), scale, 0xff00_ff00);
+        let frame =
+            Node { radius: 15.0.into(), clip: true, open: true, ..Node::new(at(20., 20., 80., 80.), Content::None) };
+        let frame = stage.insert(stage.root, frame);
+        stage.insert(frame, Node::new(at(-10., -10., 100., 100.), fill(0xffff_0000)));
+        let image = stage.image();
+        let at = |x: f64, y: f64| image.at((x * scale) as u32, (y * scale) as u32);
+        let (behind, picture) = (at(2., 2.), at(60., 60.));
+        assert_ne!(behind, picture);
+        for (x, y) in [(21., 21.), (98.5, 21.), (98.5, 98.5), (21., 98.5)] {
+            assert_eq!(at(x, y), behind, "in the notch at {x}, {y}, scale {scale}");
+        }
+        for (x, y) in [(60., 15.), (15., 60.), (60., 105.), (105., 60.), (15., 15.), (105., 105.), (27., 27.)] {
+            assert_eq!(at(x, y), picture, "at {x}, {y}, scale {scale}");
+        }
+    }
+}
+
 /// A part of a surface on its way between two declared states.
 #[test]
 fn a_part_between_two_states_keeps_its_corners() {

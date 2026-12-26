@@ -12,7 +12,7 @@ use crate::input::pen::{tablets, tool};
 use crate::windows::{
     BLUE, GREEN, app,
     client::{App, Part, Window},
-    ms, shell, window_at,
+    ms, plain, shell, window_at,
 };
 
 pub const ENTER: u32 = 28;
@@ -374,6 +374,7 @@ fn the_shell_hears_what_can_be_done_when_that_changes_and_nothing_toggles() {
 #[test]
 fn a_window_goes_to_the_workspace_or_display_beside_and_that_is_in_use_then() {
     let mut two = two(&["1280x800", "1280x800"]);
+    plain(&two.desk);
     let last = |desk: &Desk| desk.report().windows.last().map(|(number, ..)| *number);
     assert_eq!(last(&two.desk), Some(2));
     two.model.act_on_window(1, WindowAction::OutputRight);

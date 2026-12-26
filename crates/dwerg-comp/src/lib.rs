@@ -26,6 +26,7 @@
 //! | [`protocols`] | The clipboard, activation, the list of windows | 2D |
 //! | [`x11`] | Xwayland and its window manager | 2O |
 //! | `paste` | Text for an app without a text field | 2I |
+//! | `frames` | Corners, shadows and hairlines of windows | 2N |
 //! | [`strip`] | Windows that are laid out, and the strip that goes past an output | 2S |
 //! | `ring` | Where the time of the last frames went | 2A |
 //! | `ready` | Telling systemd that the desktop is there | 2E |
@@ -43,6 +44,7 @@ pub mod control;
 pub mod desktop;
 pub mod fifo;
 mod frame;
+mod frames;
 pub mod idle;
 pub mod input;
 pub mod latch;

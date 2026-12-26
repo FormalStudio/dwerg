@@ -5,7 +5,7 @@ use std::time::Duration;
 use dwerg_layout::{Command, Point, View, WindowId};
 use dwerg_settings::{Either, Focus, Raise};
 
-use crate::{State, surface::root_of};
+use crate::{State, seat::Below, surface::root_of};
 
 /// How long the pointer has to lie still, as in Mutter: a window that it only crosses is not used.
 const RESTS: Duration = Duration::from_millis(25);
@@ -28,7 +28,10 @@ impl State {
 
     /// What is under a place: nothing, something of the desktop's own, or a window.
     fn window_under(&self, at: Point) -> Option<Option<WindowId>> {
-        self.under(at).map(|(surface, _)| self.xdg.window(&self.xdg.base(&root_of(&surface))))
+        Some(match self.found_at(at)? {
+            Below::Surface(surface, _) => self.xdg.window(&self.xdg.base(&root_of(&surface))),
+            Below::Border(window, _) => Some(window),
+        })
     }
 
     fn pointer_rests(&mut self) {

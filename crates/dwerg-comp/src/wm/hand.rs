@@ -89,7 +89,7 @@ pub(crate) struct Before {
 }
 
 /// What the pointer looks like while it pulls.
-fn shape(sides: Edges) -> CursorIcon {
+pub(crate) fn shape(sides: Edges) -> CursorIcon {
     match (sides.left, sides.right, sides.top, sides.bottom) {
         (true, _, true, _) => CursorIcon::NwResize,
         (true, _, _, true) => CursorIcon::SwResize,
@@ -152,8 +152,16 @@ impl State {
 
     /// A button goes down on a window while the key for that is held: the left one takes the window, and the middle one the
     /// border that is next to the pointer. The right one opens its menu, or the user has these two the other way round.
+    /// The border around a window needs no key, and only the left button does something there.
     /// False when it is a press like any other.
     pub(crate) fn window_grabbed(&mut self, button: u32) -> bool {
+        let at = self.pointer();
+        if let Some((window, sides)) = self.border_below(at) {
+            if button == LEFT {
+                self.take_window(window, Some(sides), Holder::Button(button), at);
+            }
+            return true;
+        }
         let state = self.seats.keyboard_handle().map(|keyboard| keyboard.modifier_state()).unwrap_or_default();
         let windows = &self.settings.windows;
         let held = match windows.modifier {
@@ -162,7 +170,6 @@ impl State {
             Modifier::None => false,
         };
         let (menu, pulls) = if windows.modifier_resizes { (MIDDLE, RIGHT) } else { (RIGHT, MIDDLE) };
-        let at = self.pointer();
         let on = self.under(at).filter(|_| held && [LEFT, MIDDLE, RIGHT].contains(&button));
         let Some(window) = on.and_then(|(surface, _)| self.xdg.window(&self.xdg.base(&root_of(&surface)))) else {
             return false;
@@ -176,7 +183,7 @@ impl State {
         true
     }
 
-    fn take_window(&mut self, window: WindowId, sides: Option<Edges>, holder: Holder, from: Point) {
+    pub(crate) fn take_window(&mut self, window: WindowId, sides: Option<Edges>, holder: Holder, from: Point) {
         let window = if sides.is_some() { window } else { self.desktop.layout().whole_of(window) };
         let fullscreen = self.desktop.layout().window(window).is_none_or(|window| window.state.fullscreen);
         let busy = self.wm.hold.is_some() || self.is_modal();

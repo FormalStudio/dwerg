@@ -44,9 +44,9 @@ void main() {
     vec2 p = here();
     // `box` is what casts it: nothing is drawn where that is whole, and all of it under the edge of a round corner.
     float c = covered(p, box, radius) < 1.0 ? 1.0 : 0.0;
-    if (clips > 0.5) c = min(c, covered(p, clip_0, clip_0_radius));
-    if (clips > 1.5) c = min(c, covered(p, clip_1, clip_1_radius));
-    if (clips > 2.5) c = min(c, covered(p, clip_2, clip_2_radius));
+    if (clips > 0.5) c = min(c, cut(p, clip_0, clip_0_radius, open.x));
+    if (clips > 1.5) c = min(c, cut(p, clip_1, clip_1_radius, open.y));
+    if (clips > 2.5) c = min(c, cut(p, clip_2, clip_2_radius, open.z));
     c *= soft > 0.5 ? shadow(p) : covered(p, caster, caster_radius);
     gl_FragColor = color * (alpha * c);
 }

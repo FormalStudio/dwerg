@@ -128,6 +128,11 @@ pub enum Command {
     LockProgram(Vec<String>),
     /// Have the GPU not finish the pictures that programs ask for, or finish them.
     HoldCopies(bool),
+    /// Have the GPU read the corners of windows whose pictures are in memory as well.
+    CornersByGpu {
+        /// Whether it answers.
+        answers: bool,
+    },
     /// Use little power, or as much as there is again.
     SavePower(bool),
     /// Switch a display on or off.
@@ -518,6 +523,8 @@ pub struct Report {
     pub updates: u32,
     /// How many rectangles were gone through since the last reset in the regions that apps want blurred.
     pub rectangles: usize,
+    /// How often the corners of a window were read since the start.
+    pub corners: u64,
     /// How many bytes of the compositor's own pictures went to GPUs since the last reset: the most in one turn of the event
     /// loop, and all.
     pub sent: [usize; 2],
@@ -798,6 +805,7 @@ impl State {
                 self.set_lock_program(command.into_iter().map(Into::into).collect());
             }
             Command::HoldCopies(hold) => self.hold_copies(hold),
+            Command::CornersByGpu { answers } => self.framing.by_gpu = Some(answers),
             Command::SavePower(saving) => self.save_power(saving),
             Command::Power { output, on } => self.power(OutputId::new(output).ok_or("0 is no output")?, on),
             Command::PowerNew(on) => self.power_new(on),
@@ -1008,6 +1016,7 @@ impl State {
             commits: log.iter().flat_map(|log| &log.commits).map(|c| (c.0, c.1.clone(), c.2.raw())).collect(),
             updates: log.map_or(0, |log| log.updates),
             rectangles: log.map_or(0, |log| log.rectangles.get()),
+            corners: self.framing.reads,
             sent: log.map_or([0; 2], |log| [log.sent[1], log.sent[2]]),
             wallpapers: self.wallpapers(),
             actions: self.input.done.clone(),

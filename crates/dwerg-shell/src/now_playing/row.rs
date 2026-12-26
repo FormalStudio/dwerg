@@ -1,5 +1,5 @@
-//! What stands in the bar: the cover, the title and the bars of the sound, on a surface of their own, so that what moves
-//! there does not have the bar drawn again. The button under it is the bar's.
+//! What stands in the bar: the cover and the title, on a surface of their own, so that what moves there does not have the bar
+//! drawn again. The button under it is the bar's, and the bars of the sound beside it are in `spectrum.rs`.
 
 use std::time::Duration;
 
@@ -12,7 +12,7 @@ use dwerg_ui::{
     style::{Style, Type},
 };
 
-use super::{Frames, NowPlaying, Seat, framed, is_dark, tinted};
+use super::{Frames, NowPlaying, Seat, framed, spectrum};
 use crate::{
     look::Look,
     model::{Desktop, Overview},
@@ -25,10 +25,6 @@ const COVER: f32 = 20.;
 const GAP: f32 = 8.;
 /// The widest title.
 const TITLE: f32 = 168.;
-const BARS: (f32, f32) = (22., 18.);
-/// Between the middles of two bars, each as wide as a dot.
-const STEP: f32 = 4.;
-const DOT: f32 = 2.;
 /// Between the end of a title that goes round and its start.
 const BETWEEN: f32 = 36.67;
 const FADE: f32 = 24.;
@@ -55,11 +51,18 @@ struct Shape {
 impl Shape {
     fn new(title: &str, style: &Style, window: &Window) -> Self {
         let text = style.text_width(&SharedString::from(title.to_owned()), Type::Title, window).ceil();
-        let [cover, gap, most, bars] = [COVER, GAP, TITLE, BARS.0].map(|length| style.em(length));
-        let around = cover + gap * 2. + bars;
+        let [cover, gap, most, bars] = [COVER, GAP, TITLE, spectrum::ROOM.0].map(|length| style.em(length));
+        // Without a title there is one thing less to keep apart.
+        let around = cover + gap + bars + if title.is_empty() { px(0.) } else { gap };
         let round = (text > most).then(|| (text + style.em(BETWEEN)).ceil().min(LONGEST));
         let title = text.min(most);
-        Self { whole: size(around + most, style.bar_height()), row: around + title, title, round, rtl: style.is_rtl() }
+        Self {
+            whole: size(cover + gap * 2. + bars + most, style.bar_height()),
+            row: around + title,
+            title,
+            round,
+            rtl: style.is_rtl(),
+        }
     }
 
     /// Something of the row, by where it begins there.
@@ -73,7 +76,7 @@ impl Shape {
     }
 }
 
-/// How much room it needs in the bar.
+/// How much room it needs in the bar, with an empty title where none is shown.
 pub(crate) fn width(title: &str, style: &Style, window: &Window) -> Pixels {
     Shape::new(title, style, window).row
 }
@@ -81,6 +84,8 @@ pub(crate) fn width(title: &str, style: &Style, window: &Window) -> Pixels {
 /// What of the players there is to see here.
 #[derive(Clone, Default, PartialEq)]
 struct Seen {
+    is_there: bool,
+    /// Empty where it is not shown.
     title: SharedString,
     is_playing: bool,
     /// By a window, by the lock, or as its display is off.
@@ -172,10 +177,11 @@ impl Row {
         let seat = playing.seats.get(&self.display).cloned();
         let seen = match playing.current().filter(|_| seat.is_some()) {
             Some(player) => Seen {
-                title: if self.seen.title == player.title() {
-                    self.seen.title.clone()
-                } else {
-                    player.title().to_owned().into()
+                is_there: true,
+                title: match playing.wanted.show_title {
+                    true if self.seen.title == player.title() => self.seen.title.clone(),
+                    true => player.title().to_owned().into(),
+                    false => SharedString::default(),
                 },
                 is_playing: player.is_playing(),
                 is_covered,
@@ -195,7 +201,7 @@ impl Row {
                 self.seat = place;
             }
         }
-        let picture = picture(&shape, two_inks(cx), &style);
+        let picture = picture(&shape, &style, cx);
         if window.viewport_size() != picture {
             window.resize(picture);
         }
@@ -274,25 +280,18 @@ impl Row {
     /// The row in one ink, without a title that goes round.
     fn row(&self, shape: &Shape, ink: Hsla, style: &Style, window: &Window, cx: &mut App) -> Div {
         let grid = style.shell.look.grid;
-        let [side, gap] = [COVER, GAP].map(|length| style.em(length));
+        let side = style.em(COVER);
         let at = |from, wide: Pixels, high: Pixels| {
             let top = grid.round((shape.whole.height - high) / 2.);
             div().absolute().left(shape.at(from, wide)).top(top).w(wide).h(high)
         };
         let scale = window.scale_factor();
-        let (picture, accent) = self.playing.update(cx, |playing, _| (playing.picture(side, scale), playing.accent()));
+        let picture = self.playing.update(cx, |playing, _| playing.picture(side, scale));
         let frames = Frames { side, radius: style.em(4.), note: style.em(13.), behind: white().opacity(0.1), ink };
         let title = (shape.round.is_none()).then(|| {
             let title = shape.title(style);
             let line = div().absolute().left(title.left()).top_0().w(title.size.width).h_full().flex().items_center();
             style.text(line, Type::Title).text_color(ink).whitespace_nowrap().child(self.seen.title.clone())
-        });
-        let (wide, high) = (style.em(BARS.0), style.em(BARS.1));
-        let share = if is_dark(ink) { 0.27 } else { 1. };
-        let color = accent.map_or(ink, |accent| tinted(Some(accent), ink, share));
-        let dot = style.em(DOT);
-        let dots = (0..6).map(|bar| {
-            div().absolute().left(style.em(STEP) * bar as f32).top((high - dot) / 2.).size(dot).rounded_full().bg(color)
         });
         div()
             .absolute()
@@ -301,7 +300,6 @@ impl Row {
             .h(shape.whole.height)
             .child(at(px(0.), side, side).child(framed(picture, frames, style)))
             .children(title)
-            .child(at(side + gap * 2. + shape.title, wide, high).children(dots))
     }
 
     /// A title twice, one after the other, so that its end is followed by its start.
@@ -320,22 +318,16 @@ impl Row {
     }
 }
 
-/// Whether text has another colour in the overview than over the desktop.
-fn two_inks(cx: &App) -> bool {
-    let look = Look::of(cx);
-    look.desktop.bar.ink != look.overview.bar.ink
-}
-
 /// The size of the picture: the row, and under it the row in the other ink or the strip of a title that goes round.
-fn picture(shape: &Shape, two_inks: bool, style: &Style) -> Size<Pixels> {
+fn picture(shape: &Shape, style: &Style, cx: &App) -> Size<Pixels> {
     match shape.round {
         Some(round) => size(shape.whole.width.max(round + style.em(TITLE)), shape.whole.height * 2.),
-        None => size(shape.whole.width, shape.whole.height * if two_inks { 2. } else { 1. }),
+        None => parts::in_inks(shape.whole, cx),
     }
 }
 
 /// What the compositor puts together from the picture. Nothing when it is to be shown as it is.
-fn pieces(shape: &Shape, two_inks: bool, style: &Style) -> Vec<Part> {
+fn pieces(shape: &Shape, style: &Style, cx: &App) -> Vec<Part> {
     let whole = Bounds { origin: point(px(0.), px(0.)), size: shape.whole };
     let under = |source: Pixels| point(source, shape.whole.height);
     let frame = Part::new(Kind::Frame, Driver::Overview, Size::default(), vec![(0, Stop::picture(whole))]);
@@ -350,14 +342,7 @@ fn pieces(shape: &Shape, two_inks: bool, style: &Style) -> Vec<Part> {
             let row = Part::new(Kind::Picture, Driver::Overview, whole.size, vec![(0, Stop::picture(whole))]);
             vec![frame, row, Part::new(Kind::Picture, Driver::Track, title.size, stops)]
         }
-        None if two_inks => {
-            let above = Stop::picture(whole);
-            let below = Stop { source: under(px(0.)), ..above };
-            let row =
-                |closed, open| Part::new(Kind::Picture, Driver::Overview, whole.size, vec![(0, closed), (1, open)]);
-            vec![frame, row(below.faint(0.), below), row(above, above.faint(0.))]
-        }
-        None => Vec::new(),
+        None => parts::inks(shape.whole, cx),
     }
 }
 
@@ -366,11 +351,10 @@ impl Render for Row {
         let look = Look::of(cx);
         let style = look.desktop.on(window);
         let inks = [look.desktop.bar.ink, look.overview.bar.ink];
-        let two = two_inks(cx);
         let shape = Shape::new(&self.seen.title, &style, window);
         let high = shape.whole.height;
         let all = div().relative().size_full();
-        if self.seen.title.is_empty() {
+        if !self.seen.is_there {
             return all;
         }
         let all = match shape.round {
@@ -382,10 +366,10 @@ impl Render for Row {
             None => {
                 let [first, second] = inks;
                 all.child(self.row(&shape, first, &style, window, cx))
-                    .children(two.then(|| self.row(&shape, second, &style, window, cx).top(high)))
+                    .children(parts::has_two_inks(cx).then(|| self.row(&shape, second, &style, window, cx).top(high)))
             }
         };
-        let (row, pieces) = (cx.entity(), pieces(&shape, two, &style));
+        let (row, pieces) = (cx.entity(), pieces(&shape, &style, cx));
         all.child(
             canvas(|_, _, _| {}, move |_, (), _, cx| row.update(cx, |row, _| row.cut(pieces))).absolute().size_0(),
         )

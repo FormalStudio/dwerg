@@ -65,7 +65,8 @@ fn frames(output: OutputId) -> Vec<Frame> {
             for quad in &mut frame.quads {
                 let Rect { x, y, width, height } = quad.rect;
                 let clip = |by: f64| Rect::new(x + by, y + by, width - 2. * by, height - 2. * by);
-                quad.clips = (1..=clips).map(|by| Clip { rect: clip(by as f64), radius: 8.0.into() }).collect();
+                quad.clips =
+                    (1..=clips).map(|by| Clip { rect: clip(by as f64), radius: 8.0.into(), open: false }).collect();
             }
             frame
         }));
