@@ -241,6 +241,10 @@ fn a_launcher_does_not_take_the_keyboard_from_the_lock_the_shell_a_menu_or_a_gam
         }
         launcher(&mut runs, Layer::Overlay);
         assert!(tap(&desk, &mut other) && !tap(&desk, &mut runs), "{role:?}");
+        if role == Role::Dialog {
+            // One that only goes is still being written in.
+            part.role.close();
+        }
         part.role.destroy();
         part.surface.destroy();
         other.sync();
