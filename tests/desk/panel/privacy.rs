@@ -27,6 +27,13 @@ fn next(stage: &Stage, before: &Image) -> Image {
     stage.bar(1, 64)
 }
 
+/// Whether two bars are the same, and else which of their columns are not.
+#[track_caller]
+fn same(bar: &Image, other: &Image) {
+    let differs = |x: &u32| (0..64).any(|y| bar.at(*x, y) != other.at(*x, y));
+    assert_eq!((0..bar.width).filter(differs).collect::<Vec<_>>(), []);
+}
+
 /// A MacBook's light is in the picture of its own display, and it is for its own camera and microphone.
 #[test]
 fn what_the_machine_has_a_light_for_is_not_in_the_bar_and_another_microphone_is() {
@@ -83,9 +90,9 @@ fn the_camera_the_microphone_and_the_location_are_in_the_bar_while_they_are_used
     let three = next(&stage, &two);
     golden!("shell", "bar-in-use", Image::row(&[end(&one), end(&two), end(&three)]));
     block_on(geoclue.close()).unwrap();
-    assert!(next(&stage, &three) == two);
+    same(&next(&stage, &three), &two);
     drop(films);
-    assert!(next(&stage, &two) == one);
+    same(&next(&stage, &two), &one);
     drop(records);
-    assert!(next(&stage, &one) == none);
+    same(&next(&stage, &one), &none);
 }

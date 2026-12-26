@@ -152,7 +152,8 @@ impl Drives {
 
     fn eject(&mut self, drive: Drive, cx: &mut Context<Self>) {
         let Some(service) = self.service.clone() else { return };
-        let (id, seat) = (drive.id.as_str().to_owned(), self.open.clone());
+        // The menu closes with this, and it opens again with what went wrong. That can be known before it has closed.
+        let (id, seat) = (drive.id.as_str().to_owned(), self.open.take());
         self.ejected.insert(id.clone(), None);
         cx.spawn(async move |this, cx| {
             let Err(error) = service.eject(&drive).await else { return };

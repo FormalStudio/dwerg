@@ -148,8 +148,7 @@ impl Sound {
     /// itself. Only the meters of settings and mixers are believed, which look at a device all the time.
     pub fn microphones(&self) -> Option<Origin> {
         let is_meter = |node: &Node| node.props.get("stream.monitor").is_some_and(|value| value == "true");
-        let records = |node: &Node| node.node_type.source && node.is_stream() && !is_meter(node);
-        self.origin(|from, to| is_device(from, Way::In) && to.is_some_and(records))
+        self.origin(|from, to| is_device(from, Way::In) && !to.is_some_and(is_meter))
     }
 
     /// The cameras that apps have the picture of, if there are any. That of a shared screen is none.
@@ -421,19 +420,23 @@ mod tests {
             source(3, "bluez_input.00_11", &[("device.api", "bluez5")]),
             source(4, "filter", &[]),
         ];
-        let used = |microphones: &[u32]| {
+        let used_by = |class: &str, microphones: &[u32]| {
             let mut sound = Sound::default();
             devices.iter().cloned().for_each(|device| sound.hear(device));
-            sound.hear(node(9, &[("media.class", "Stream/Input/Audio")]));
+            sound.hear(node(9, &[("media.class", class)]));
             for id in microphones {
                 let link = Link { id: 10 + id, output_node: *id, input_node: 9, ..Link::default() };
                 sound.hear(Event::Link(Link { state: LinkState::Active, ..link }));
             }
             sound.microphones()
         };
+        let used = |microphones: &[u32]| used_by("Stream/Input/Audio", microphones);
         assert_eq!(used(&[]), None);
         assert_eq!(used(&[1]), Some(Origin::BuiltIn));
         assert_eq!(used(&[1, 4]), Some(Origin::BuiltIn), "a filter over it");
+        for class in ["Stream/Output/Audio", "Audio/Sink", "Other", ""] {
+            assert_eq!(used_by(class, &[1]), Some(Origin::BuiltIn), "{class:?} records all the same");
+        }
         for others in [&[2][..], &[3], &[4], &[1, 2], &[1, 3]] {
             assert_eq!(used(others), Some(Origin::Elsewhere), "{others:?}");
         }
