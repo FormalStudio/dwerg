@@ -210,13 +210,25 @@ def each_part_that_dies_ends_at_a_prompt(m):
             else:
                 m.write("wr")
             m.rest()
+            pending = when == "after" and part in PARTS[:3]
+            if pending:
+                daemon, since = m.pid(PARTS[4]), m.now()
             if when == "after":
                 m.write("ong")
                 m.enter()
             compositor = m.pid(PARTS[2])
             # The login process ends by itself after PAM's no, so it is found and killed at once.
             m.guest.root(f"pkill -KILL -o -f '^([^ ]*/)?{part}' || [ '{part} {when}' = '{PARTS[0]} after' ]")
-            if part == PARTS[0]:
+            # Stock greetd can panic when PAM answers a client that has gone. A prompt before that
+            # delayed reply belongs to the old service and cannot take the next login.
+            if pending:
+                m.rest(4000)
+            if pending and m.pid(PARTS[4]) != daemon:
+                assert m.stock, m.words()
+                m.said("unable to cancel session", since)
+                m.prompt(but=before)
+                lab.say("  stock greetd restarted after PAM's answer")
+            elif part == PARTS[0]:
                 m.rest()
                 assert m.pid(SCREEN) == before
             else:
@@ -393,6 +405,7 @@ def main():
     failed = []
     with lab.Guest(host, "--cold") as guest:
         machine = Machine(guest, False)
+        machine.stock = args.stock
         machine.install(programs)
         machine.replace_gdm(daemon)
         tests = [test for test in TESTS if not (args.stock and test in PATCHED)]
