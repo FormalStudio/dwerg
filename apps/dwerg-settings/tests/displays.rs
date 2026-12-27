@@ -364,6 +364,44 @@ fn each_display_can_have_a_layout_of_its_own(cx: &mut TestApp) {
 }
 
 #[nd::test]
+fn a_workspace_has_a_display_of_its_own(cx: &mut TestApp) {
+    let text = "[workspaces]\ncount = 3\ndisplays = 'separate'\n[[workspaces.pin]]\nworkspace = 2\noutput = 'Acme Gone'\n\
+                [[workspaces.pin]]\nworkspace = 2\noutput = 'DP-1'\n[[workspaces.pin]]\nworkspace = 3\noutput = 'Acme Gone'\n";
+    let mut app = Settings::open(cx, text, two(), LONG);
+    app.window.root().update(app.cx, |view, cx| view.open("workspaces.pin", cx));
+    app.cx.run_until_idle();
+    app.press("workspaces.pin");
+    app.cx.run_until_idle();
+    assert_eq!(app.value("workspace-display-0"), "Primary Display");
+    assert_eq!(app.value("workspace-display-1"), "Dell One");
+    assert_eq!(app.value("workspace-display-2"), "Acme Gone", "it is not there, and still said");
+    app.choose("workspace-display-1", 2);
+    app.wait_for("Dell Two");
+    assert!(!app.file().contains("DP-1") && app.file().matches("Acme Gone").count() == 2, "{}", app.file());
+    app.choose("workspace-display-1", 0);
+    app.wait("it is on the primary one", |app| app.file().matches("[[workspaces.pin]]").count() == 1);
+    app.choose("workspace-display-2", 1);
+    app.wait_for("Dell One");
+    assert!(app.file().contains("Acme Gone"), "that one can come back: {}", app.file());
+}
+
+#[nd::test]
+fn a_display_without_workspaces_leaves_them_to_the_next(cx: &mut TestApp) {
+    let text = "[workspaces]\ncount = 1\ndisplays = 'separate'\n[[workspaces.pin]]\nworkspace = 1\noutput = 'DP-1'\n\
+                [[workspaces.pin]]\nworkspace = 1\noutput = 'DP-2'\n[[workspaces.pin]]\nworkspace = 1\noutput = 'DP-3'\n\
+                [[display]]\nconnector = 'DP-2'\nuse = 'mirror'\n";
+    let mut outputs = two();
+    outputs[0].showing = None;
+    outputs.push(display("Three", "DP-3", 3840));
+    let mut app = Settings::open(cx, text, outputs, LONG);
+    app.window.root().update(app.cx, |view, cx| view.open("workspaces.pin", cx));
+    app.cx.run_until_idle();
+    app.press("workspaces.pin");
+    app.cx.run_until_idle();
+    assert_eq!(app.value("workspace-display-0"), "Dell Three");
+}
+
+#[nd::test]
 fn a_rule_names_a_display_by_what_it_is(cx: &mut TestApp) {
     let mut app = Settings::open(cx, "", two(), LONG);
     app.window.root().update(app.cx, |view, cx| view.open("windows.rule", cx));

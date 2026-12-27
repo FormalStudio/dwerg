@@ -11,8 +11,7 @@ use nd::{
 use crate::{
     Choose, Model, UseDefault, appearance, bar,
     control::{self, Now, Set, control, open, press},
-    keyboard, prefs, shortcuts, windows, words,
-    workspaces::NAMES,
+    keyboard, prefs, shortcuts, windows, words, workspaces,
 };
 
 /// What a row says beside its setting.
@@ -40,7 +39,7 @@ pub fn has_page(record: &Record) -> bool {
         || shortcuts::has_page(record)
         || keyboard::has_page(record)
         || bar::has_page(record)
-        || record.key == NAMES
+        || workspaces::has_page(record)
 }
 
 /// The row of a key. Its control has the key for an id, so a test and a screen reader find it.

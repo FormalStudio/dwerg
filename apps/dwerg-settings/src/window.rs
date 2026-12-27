@@ -30,8 +30,7 @@ use crate::{
     sound,
     strip::{self, Held, MoveItem},
     windows::{self, BUTTONS, EditRule, LAYOUT, MoveRule, RULES, RemoveRule, RuleDraft, UseDefaultLayout},
-    words,
-    workspaces::{self, NAMES},
+    words, workspaces,
 };
 
 /// How wide the window is at least for the pages beside the one that is shown.
@@ -937,7 +936,7 @@ impl View {
         if key == LAYOUTS {
             return self.layouts(record, id, is_narrow, cx);
         }
-        if key == NAMES {
+        if workspaces::has_page(record) {
             return prefs::page(id, is_narrow, workspaces::page(record, self.is_locked(cx), &self.model, cx));
         }
         if key == TILES {

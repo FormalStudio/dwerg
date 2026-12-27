@@ -25,7 +25,7 @@ pub const LAYOUT: &str = "tiling.layout";
 pub const BUTTONS: &str = "windows.buttons";
 pub const RULES: &str = "windows.rule";
 
-const LAYOUTS: [(&str, &str); 3] = [("free", "Free"), ("dwindle", "Split"), ("scrolling", "Scrolling")];
+pub const LAYOUTS: [(&str, &str); 3] = [("free", "Free"), ("dwindle", "Split"), ("scrolling", "Scrolling")];
 
 /// Takes away the layout that the display at a place in the list has of its own.
 #[derive(Clone, Debug, PartialEq, Action)]
@@ -95,7 +95,7 @@ fn of_layout(layout: TilingLayout) -> Option<Value> {
     Value::try_from(layout).ok()
 }
 
-fn layout_said(value: Option<&Value>) -> &'static str {
+pub fn layout_said(value: Option<&Value>) -> &'static str {
     let is_it = |(name, _): &&(&str, &str)| value.and_then(Value::as_str) == Some(name);
     LAYOUTS.iter().find(is_it).map_or("Use Default Layout", |(_, label)| label)
 }
@@ -468,7 +468,8 @@ impl RuleDraft {
             });
             let (label, value) = (field.about.label, self.does.get(name));
             let control = if name == "output" {
-                display(field, value, is_locked, &set, state)
+                let none = control::said(field, None);
+                display(&field.key, field.about.label, none, value.and_then(Value::as_str), is_locked, &set, state)
             } else {
                 let now = Now { record: field, name: label.into(), key: &field.key, value, disabled: is_locked };
                 control::control(&now, state.file(), &set)
@@ -491,13 +492,20 @@ impl RuleDraft {
     }
 }
 
-/// The displays there are, and the one of the rule where it is not among them.
-fn display(field: &Record, value: Option<&Value>, is_locked: bool, set: &Set, model: &Model) -> AnyElement {
+/// The displays there are after what stands for none, and the one it is now where it is not among them.
+pub fn display(
+    id: &str,
+    label: &str,
+    none: String,
+    now: Option<&str>,
+    is_locked: bool,
+    set: &Set,
+    model: &Model,
+) -> AnyElement {
     let monitors: Vec<_> = model.outputs().iter().map(|output| &output.monitor).collect();
-    let mut offered = vec![(control::said(field, None), None)];
+    let mut offered = vec![(none, None)];
     let all = names(model.outputs()).into_iter().zip(&monitors);
     offered.extend(all.map(|(name, monitor)| (name, Some(called(monitor, &monitors)))));
-    let now = value.and_then(Value::as_str);
     let picked = now.map(|now| monitors.iter().position(|monitor| monitor.is_called(now)).map(|at| at + 1));
     let picked = match picked {
         None => 0,
@@ -509,9 +517,9 @@ fn display(field: &Record, value: Option<&Value>, is_locked: bool, set: &Set, mo
     };
     let labels: Vec<_> = offered.iter().map(|(label, _)| label.clone()).collect();
     let set = set.clone();
-    select(field.key.clone(), labels)
+    select(id.to_owned(), labels)
         .selected(picked)
-        .label(field.about.label)
+        .label(label.to_owned())
         .disabled(is_locked)
         .on_change(move |to: &SelectChanged, _, cx| {
             if let Some((_, value)) = offered.get(to.index).filter(|_| to.index != picked) {

@@ -365,7 +365,7 @@ impl Displays {
 }
 
 /// What a display is for. The only one that is on stays on, whatever is said of it.
-fn used(display: &Display, at: usize, outputs: &[Output]) -> Use {
+pub fn used(display: &Display, at: usize, outputs: &[Output]) -> Use {
     let is_last = outputs.iter().enumerate().all(|(other, output)| (other == at) == output.showing.is_some());
     display.r#use.filter(|_| !is_last && outputs.len() > 1).unwrap_or(Use::Extend)
 }
