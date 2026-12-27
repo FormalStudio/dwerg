@@ -210,8 +210,7 @@ impl Machine {
                 };
                 sets.iter().any(|set| &set.path == path)
             };
-            self.refused.retain(|(ask, _)| keep(ask));
-            self.asked.retain(|(_, ask)| {
+            let outstanding = |ask: &Ask| {
                 let Ask::HeadphoneSetting(path, change) = ask else { return keep(ask) };
                 let Some(set) = sets.iter().find(|set| &set.path == path) else { return false };
                 // The service takes over the progress indicator on its first matching report.
@@ -233,7 +232,9 @@ impl Machine {
                             .iter()
                             .find(|old| &old.path == path)
                             .is_none_or(|old| old.advanced.unanswered != state.unanswered))
-            });
+            };
+            self.refused.retain(|(ask, _)| outstanding(ask));
+            self.asked.retain(|(_, ask)| outstanding(ask));
         }
         self.told.hear(told.clone());
         self.known.hear(told);

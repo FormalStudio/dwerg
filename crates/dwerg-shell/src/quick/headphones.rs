@@ -173,6 +173,13 @@ impl Quick {
         self.headphones.drag = None;
         self.mark_headphones(false, cx);
         let old = self.headphones.open.take().map(Does::Headphones);
+        let tiles = self.tiles(cx);
+        if !self.offers(super::Menu::Of(What::Bluetooth), &self.bands(&tiles), &tiles) {
+            self.open_menu(None, cx);
+            window.focus(&self.all, cx);
+            cx.notify();
+            return;
+        }
         let key = self.rows().iter().find(|row| Some(&row.does) == old.as_ref()).map(|row| Key::Row(row.does.number()));
         let target = key.unwrap_or(Key::Arrow(What::Bluetooth));
         window.focus(&self.hands.focus(target, cx), cx);

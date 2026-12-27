@@ -5,6 +5,7 @@ use std::{
     mem::{Discriminant, discriminant},
 };
 
+use dwerg_services::headphones::Noise;
 use dwerg_services::machine::{
     self as services, Ask, Known, Told,
     network::{ConnectionState, Failure},
@@ -51,6 +52,9 @@ pub struct Machine {
     /// The wireless network that was not joined, by its name, and why.
     refused: Option<(String, Failure)>,
     asked: Asked,
+    // At most one in flight per headset. Wheel events advance the destination
+    // even when the previous change has yet to reach the Bluetooth channel.
+    noise: HashMap<String, (Noise, Noise)>,
     send: Send,
     /// The way to the services themselves.
     services: Option<services::Machine>,
@@ -95,6 +99,7 @@ impl Machine {
             lit: None,
             refused: None,
             asked: Asked::default(),
+            noise: HashMap::new(),
             send: Box::new(send),
             services: None,
         }
@@ -113,7 +118,11 @@ impl Machine {
 
     /// Takes in what a service says.
     pub fn hear(&mut self, told: Told, cx: &mut Context<Self>) {
+        let headphones = matches!(told, Told::Headphones(_));
         self.record(told);
+        if headphones {
+            self.advance_noise(cx);
+        }
         cx.notify();
     }
 
@@ -126,8 +135,42 @@ impl Machine {
         self.keep_light();
     }
 
+    pub(crate) fn destination(&self, path: &str) -> Option<Noise> {
+        self.noise.get(path).map(|(_, target)| *target)
+    }
+
+    fn advance_noise(&mut self, cx: &mut Context<Self>) {
+        let mut next = Vec::new();
+        self.noise.retain(|path, (sent, target)| {
+            let Some(set) = self.known.headphones.iter().find(|set| set.path == *path) else { return false };
+            if set.control_held || set.mode.is_none() || set.worn == Some(false) || !set.modes.contains(target) {
+                return false;
+            }
+            if set.pending.is_some() {
+                return true;
+            }
+            if set.mode != Some(*sent) && !set.unanswered {
+                return true;
+            }
+            if sent != target && set.mode != Some(*target) {
+                next.push(Ask::Noise(path.clone(), *target));
+            }
+            false
+        });
+        for ask in next {
+            self.ask(ask, cx);
+        }
+    }
+
     /// Has it done. What is asked for counts from now on, unless it fails.
     pub fn ask(&mut self, ask: Ask, cx: &mut Context<Self>) {
+        if let Ask::Noise(path, mode) = &ask {
+            if let Some((_, target)) = self.noise.get_mut(path) {
+                *target = *mode;
+                return;
+            }
+            self.noise.insert(path.clone(), (*mode, *mode));
+        }
         self.known.expect(&ask);
         match &ask {
             Ask::Join(..) => self.refused = None,
@@ -141,7 +184,15 @@ impl Machine {
             let done = done.await;
             machine
                 .update(cx, |machine, cx| {
-                    if machine.done(&what, number, done) {
+                    if let Ask::Noise(path, _) = &what {
+                        match done {
+                            Ok(Some(told)) => machine.hear(told, cx),
+                            Err(_) => {
+                                machine.noise.remove(path);
+                            }
+                            Ok(None) => {}
+                        }
+                    } else if machine.done(&what, number, done) {
                         cx.notify();
                     }
                 })

@@ -155,4 +155,19 @@ fn the_headset_has_its_own_button_beside_quick_settings() {
     stage.desk.control(&Command::Wheel { x: 0, y: -120 });
     stage.settle();
     assert_eq!(std::fs::read_to_string(&log).unwrap(), "Adaptive");
+    for _ in 0..2 {
+        stage.desk.control(&Command::Wheel { x: 0, y: 120 });
+    }
+    stage.settle();
+    let second = std::fs::read_to_string(&log).unwrap();
+    assert_ne!(second, first);
+    assert_ne!(second, "Adaptive");
+    stage.key(ESCAPE);
+    stage.settle();
+    let closed = rect(stage)[3];
+    for key in [TAB, RIGHT, RIGHT, RIGHT, ENTER] {
+        stage.key(key);
+    }
+    stage.settle();
+    assert!(quick(&stage.desk.report()).open && rect(stage)[3] > closed);
 }

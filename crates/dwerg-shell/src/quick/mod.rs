@@ -330,7 +330,8 @@ pub(crate) fn step_noise(machine: &Entity<crate::machine::Machine>, selected: Op
     let Some(set) = connected(machine.read(cx).known(), selected).filter(|set| headphones::available(set)) else {
         return;
     };
-    let Some(index) = set.modes.iter().position(|mode| Some(*mode) == set.pending.or(set.mode)) else { return };
+    let from = machine.read(cx).destination(&set.path).or(set.pending).or(set.mode);
+    let Some(index) = set.modes.iter().position(|mode| Some(*mode) == from) else { return };
     let next = (index as i64 - i64::from(steps)).rem_euclid(set.modes.len() as i64) as usize;
     if index == next {
         return;
