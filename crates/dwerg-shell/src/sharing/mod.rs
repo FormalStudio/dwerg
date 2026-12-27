@@ -9,10 +9,11 @@ mod look;
 use dwerg_protocol::client::dwerg_desktop_v1::Answer;
 use dwerg_services::text;
 use dwerg_ui::gpui::{
-    App, AppContext, Bounds, Context, Entity, FocusHandle, InteractiveElement, IntoElement, KeyDownEvent, MouseButton,
-    MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Point, Render, ScrollHandle, SharedString,
-    Size, StatefulInteractiveElement, Styled, Window, canvas, div, px, size,
+    App, AppContext, Bounds, Context, Div, Entity, FocusHandle, InteractiveElement, IntoElement, KeyDownEvent,
+    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Point, Render, ScrollHandle,
+    SharedString, Size, Stateful, StatefulInteractiveElement, Styled, Window, canvas, div, px, size,
 };
+use dwerg_ui::{glide::Glide, style::Style};
 
 use crate::{
     apps::Apps,
@@ -44,11 +45,15 @@ pub struct Sharing {
     shown: Option<(ShareQuestion, SharedString)>,
     items: Vec<Item>,
     chosen: Chosen,
+    /// Whether the user wants the app to be remembered, and where the knob of that switch is, of a hundred.
+    remembers: bool,
+    knob: Glide<()>,
     /// Where the user began to mark, and how far that goes.
     mark: Option<(Point<Pixels>, Point<Pixels>)>,
     /// What is marked, on this display. It is told once the dialog is closed, or it would be in the picture.
     marked: Option<(u32, [f64; 4])>,
     all: FocusHandle,
+    switch: FocusHandle,
     /// No, and yes.
     buttons: [FocusHandle; 2],
     rows: Vec<FocusHandle>,
@@ -69,9 +74,12 @@ pub fn open(desktop: Entity<Desktop>, apps: Entity<Apps>, cx: &mut App) -> anyho
             shown: None,
             items: Vec::new(),
             chosen: Chosen::default(),
+            remembers: false,
+            knob: Glide::default(),
             mark: None,
             marked: None,
             all: cx.focus_handle(),
+            switch: cx.focus_handle().tab_stop(true),
             buttons: [(); 2].map(|()| cx.focus_handle().tab_stop(true)),
             rows: Vec::new(),
             scroll: ScrollHandle::new(),
@@ -119,6 +127,7 @@ impl Sharing {
         let serial = question.serial;
         if !is_same {
             (self.chosen, self.mark, self.marked) = (Chosen::default(), None, None);
+            (self.remembers, self.knob) = (false, Glide::default());
             self.read = Read::default();
             self.scroll = ScrollHandle::new();
             surface.role().set_radius(if marks(&question) { 0. } else { dialog::RADIUS.into() });
@@ -199,6 +208,9 @@ impl Sharing {
         }
         let (serial, chosen) = (question.serial, self.chosen.clone());
         self.desktop.update(cx, |desktop, cx| {
+            if self.remembers && answer == Answer::Allow {
+                desktop.remember_share(serial);
+            }
             for choice in chosen.all().iter().filter(|_| answer == Answer::Allow) {
                 match choice {
                     Choice::Display(output) => desktop.choose_display(serial, *output),
@@ -265,7 +277,30 @@ impl Sharing {
         }
         let lowest = outputs.map(|(_, height)| height).min().unwrap_or_default();
         let style = Look::of(cx).desktop.on(window);
-        size(WIDTH, look::height(&self.texts(), self.items.len(), px(lowest as f32), &style, window))
+        size(WIDTH, look::height(&self.texts(), self.items.len(), self.has_switch(), px(lowest as f32), &style, window))
+    }
+
+    fn has_switch(&self) -> bool {
+        self.shown.as_ref().is_some_and(|(question, _)| question.can_be_remembered)
+    }
+
+    /// The switch, if the question has it.
+    fn remember(&mut self, style: &Style, window: &Window, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
+        if !self.has_switch() {
+            return None;
+        }
+        let now = style.time();
+        let at = self.knob.sample((), px(if self.remembers { 100. } else { 0. }), now);
+        if now.is_some_and(|now| self.knob.moving(now)) {
+            window.request_animation_frame();
+        }
+        let presses = cx.listener(|sharing, _, _, cx| {
+            if sharing.read.is_taken() {
+                sharing.remembers = !sharing.remembers;
+                cx.notify();
+            }
+        });
+        Some(look::remember(at / px(100.), self.remembers, &self.switch, style, window).on_click(presses))
     }
 
     fn texts(&self) -> dialog::Texts {
@@ -292,7 +327,7 @@ impl Sharing {
         }
     }
 
-    fn list(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    fn list(&mut self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let style = Look::of(cx).desktop.on(window);
         let faces = look::Faces::default();
         let rows = self.items.iter().zip(&self.rows).enumerate().map(|(i, (item, focus))| {
@@ -306,6 +341,7 @@ impl Sharing {
         });
         let list = look::list(rows.collect::<Vec<_>>(), &self.scroll);
         let list = list.on_scroll(cx.listener(|_, _, _, cx| cx.notify()));
+        let remember = self.remember(&style, window, cx);
         let buttons = [false, true].map(|yes| {
             let answers = cx.listener(move |sharing, _, _, cx| {
                 if sharing.read.is_taken() {
@@ -324,7 +360,7 @@ impl Sharing {
                 sharing.update(cx, |sharing, _| sharing.cut(room, &seen));
             },
         );
-        look::card(self.texts(), list, buttons, &style).child(cut.absolute().size_0())
+        look::card(self.texts(), list, remember, buttons, &style).child(cut.absolute().size_0())
     }
 
     fn marking(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {

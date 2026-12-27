@@ -6,18 +6,19 @@ use std::{cell::RefCell, rc::Rc};
 use dwerg_ui::{
     gpui::{
         AnyElement, App, Bounds, Div, FocusHandle, InteractiveElement, IntoElement, ParentElement, Pixels,
-        Role as Name, ScrollHandle, SharedString, Stateful, StatefulInteractiveElement, Styled, Window, canvas, div,
-        px, transparent_black,
+        Role as Name, ScrollHandle, SharedString, Stateful, StatefulInteractiveElement, Styled, Toggled, Window,
+        canvas, div, px, transparent_black,
     },
     style::{Style, Type},
 };
-use nd_adwaita::{Glyph, Pointer, button::STROKE, glyph};
+use nd_adwaita::{Glyph, Pointer, button::STROKE, check, glyph};
 use nd_icons::Icon;
 
 use super::{Choice, Item};
 use crate::{
     dialog::{self, BUTTON_GAP, PADDING, SPACING, Texts, WIDTH},
     icon::AppIcon,
+    words,
 };
 
 const ROW: Pixels = px(64.);
@@ -28,6 +29,8 @@ const FACE: (Pixels, Pixels) = (px(80.), px(50.));
 const ICON: Pixels = px(24.);
 const LARGE: Pixels = px(40.);
 const MARK: Pixels = px(18.);
+/// The row of the switch under the list.
+const SWITCH: Pixels = px(42.);
 /// So many rows are seen at once where the display has room for them.
 const MOST: usize = 5;
 
@@ -47,8 +50,9 @@ impl Faces {
 }
 
 /// As high as all of it is, with as many whole rows as the display has room for.
-pub fn height(texts: &Texts, rows: usize, display: Pixels, style: &Style, window: &Window) -> Pixels {
-    let texts = dialog::height(texts, style, window) + SPACING;
+pub fn height(texts: &Texts, rows: usize, has_switch: bool, display: Pixels, style: &Style, window: &Window) -> Pixels {
+    let switch = if has_switch { SWITCH + SPACING } else { px(0.) };
+    let texts = dialog::height(texts, style, window) + SPACING + switch;
     let room = ((display - PADDING * 2. - texts + GAP) / (ROW + GAP)).floor();
     let rows = (rows.min(MOST) as f32).min(room).max(1.);
     texts + ROW * rows + GAP * (rows - 1.)
@@ -57,6 +61,7 @@ pub fn height(texts: &Texts, rows: usize, display: Pixels, style: &Style, window
 pub fn card(
     [title, name, text]: Texts,
     list: Stateful<Div>,
+    remember: Option<Stateful<Div>>,
     buttons: [Stateful<Div>; 2],
     style: &Style,
 ) -> Stateful<Div> {
@@ -77,12 +82,38 @@ pub fn card(
         .child(style.text(div(), Type::Title).flex_none().truncate().child(name))
         .child(style.text(div(), Type::Body).flex_none().child(text))
         .child(list)
+        .children(remember)
         .child(style.row().flex_none().gap(BUTTON_GAP).children(buttons))
 }
 
 pub fn list(rows: Vec<Stateful<Div>>, scroll: &ScrollHandle) -> Stateful<Div> {
     let rows = div().flex().flex_col().gap(GAP).children(rows);
     div().id("choices").role(Name::ListBox).flex_1().min_h_0().overflow_y_scroll().track_scroll(scroll).child(rows)
+}
+
+/// The switch that has the app remembered, with its knob `at` of the way across.
+pub fn remember(at: f32, is_on: bool, focus: &FocusHandle, style: &Style, window: &Window) -> Stateful<Div> {
+    let at = if style.is_rtl() { 1. - at } else { at };
+    let label = style.text(div(), Type::Body).flex_1().min_w_0().truncate().child(words::REMEMBER);
+    let label = if style.is_rtl() { label.text_right() } else { label.text_left() };
+    let ring = focus.is_focused(window).then(|| style.shell.focus_ring(false, RADIUS));
+    style
+        .row()
+        .id("remember")
+        .group("remember")
+        .role(Name::Switch)
+        .aria_label(words::REMEMBER)
+        .aria_toggled(if is_on { Toggled::True } else { Toggled::False })
+        .track_focus(focus)
+        .relative()
+        .flex_none()
+        .h(SWITCH)
+        .px(px(8.))
+        .gap(px(12.))
+        .rounded(RADIUS)
+        .child(label)
+        .child(check::switch(&style.shell.look, at, is_on, &Pointer::over("remember")))
+        .children(ring)
 }
 
 /// A button that can not be pressed yet.

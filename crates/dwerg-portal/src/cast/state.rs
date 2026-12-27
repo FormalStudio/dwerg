@@ -35,7 +35,7 @@ use wayland_protocols::wp::linux_dmabuf::zv1::client::{
 
 use dwerg_protocol::share::client::{
     dwerg_share_manager_v1::DwergShareManagerV1,
-    dwerg_share_v1::{self, DwergShareV1, Kind, Purpose, Refusal},
+    dwerg_share_v1::{self, DwergShareV1, Kind, Purpose, Refusal, Yes},
 };
 
 use super::{
@@ -84,6 +84,7 @@ pub(super) struct State {
     core: CoreRc,
     hears: Hears,
     chosen: Vec<Chosen>,
+    yes: Yes,
     /// One for each of those once it is granted. One that has ended leaves its place.
     streams: Vec<Option<Stream>>,
     tell: Tell,
@@ -115,13 +116,28 @@ impl State {
                 Known::Window { identifier, app_id } => share.restore_window(identifier, app_id),
             }
         }
+        if wish.lasts {
+            share.offer_to_remember();
+        }
         share.ask(Purpose::Cast);
         Ok((queue, Share { globals, handle, shm, dmabuf, share }))
     }
 
     pub fn new(of: Share, pointer: Wants, tell: Tell, timer: Rc<OwnedFd>, core: CoreRc, hears: Hears) -> Self {
         let (chosen, streams) = (Vec::new(), Vec::new());
-        Self { of, pointer, core, hears, chosen, streams, tell, has_started: false, is_over: false, timer }
+        Self {
+            of,
+            pointer,
+            core,
+            hears,
+            chosen,
+            yes: Yes::Once,
+            streams,
+            tell,
+            has_started: false,
+            is_over: false,
+            timer,
+        }
     }
 
     fn bind<I: Proxy + 'static>(&self) -> Result<I, BindError>
@@ -235,7 +251,7 @@ impl State {
             && let Some(nodes) = self.nodes()
         {
             self.has_started = true;
-            (self.tell)(Event::Started(nodes));
+            (self.tell)(Event::Started(nodes, self.yes));
         }
     }
 }
@@ -285,7 +301,10 @@ impl Dispatch<DwergShareV1, ()> for State {
                     at: None,
                 });
             }
-            Said::Granted => state.begin(),
+            Said::Granted { yes } => {
+                state.yes = yes.into_result().unwrap_or(Yes::Once);
+                state.begin();
+            }
             Said::Refused { why } => {
                 if why == WEnum::Value(Refusal::User) {
                     (state.tell)(Event::Refused);
