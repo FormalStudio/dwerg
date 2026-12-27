@@ -116,13 +116,48 @@ fn dragging_backwards_crops_the_frozen_picture_at_the_displays_native_scale() {
 }
 
 #[test]
-fn one_click_selects_the_window_without_asking_for_a_mode_first() {
+fn selection_ignores_windows_and_a_click_cannot_save_the_wrong_picture() {
+    let home = tempfile::tempdir().unwrap();
+    let desk = studio(home.path(), "1200x800");
+    let stage = &desk.stage;
+    let [x, y, w, h] = stage.desk.report().places[0].1;
+    begin(&desk);
+    stage.point(16., 100.);
+    stage.settle();
+    let idle = stage.desk.capture(1);
+    stage.point(x + w / 2., y + h / 2.);
+    stage.settle();
+    assert!(stage.desk.capture(1) == idle, "the pointer entering a window highlighted it in Selection");
+    stage.click(LEFT);
+    stage.settle();
+    assert!(selecting(&stage.desk.report()));
+    assert!(!home.path().join("clipboard").exists());
+    stage.key(4); // 3, Window
+    stage.settle();
+    let above_bar = (0, 0, 1200, 660);
+    assert!(stage.desk.capture(1).part(above_bar) != idle.part(above_bar));
+    stage.key(3); // 2, Selection
+    stage.point(x + 24., y + 34.);
+    stage.settle();
+    assert!(stage.desk.capture(1) == idle);
+    stage.button(true);
+    stage.point(x + 124., y + 114.);
+    let inside = (x as u32 + 28, y as u32 + 38, 92, 72);
+    assert!(stage.desk.capture(1).part(inside) == idle.part(inside), "the preview tinted the selected pixels");
+    stage.button(false);
+    let picture = saved(stage, home.path());
+    assert_eq!((picture.width, picture.height), (100, 80));
+}
+
+#[test]
+fn a_click_in_window_mode_takes_the_window() {
     let home = tempfile::tempdir().unwrap();
     let desk = studio(home.path(), "1200x800");
     let stage = &desk.stage;
     let [x, y, width, height] = stage.desk.report().places[0].1;
     let before = stage.desk.capture(1);
     begin(&desk);
+    stage.key(4); // 3, Window
     stage.point(x + width / 2., y + height / 2.);
     stage.click(LEFT);
     let picture = saved(stage, home.path());
@@ -183,6 +218,7 @@ fn selecting_a_partly_covered_window_leaves_the_other_one_out() {
     let red = [255, 0, 0, 255];
     assert!(stage.desk.capture(1).part(colour_at).bounds(red).is_some());
     begin(&desk);
+    stage.key(4); // 3, Window
     stage.app.borrow_mut().commit(rear, (400, 300), 0xff00ff00);
     stage.point(x + w / 4., y + h / 4.);
     stage.click(LEFT);

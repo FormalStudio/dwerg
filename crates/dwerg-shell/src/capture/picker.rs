@@ -1,4 +1,4 @@
-//! Click a window or the desktop, or drag an area, without choosing a tool first.
+//! Only Window mode may reveal a frozen window above the rest of the desktop.
 use super::{Frozen, Mode, Tool, crop};
 use crate::look::Look;
 use dwerg_ui::{
@@ -26,12 +26,15 @@ impl Frozen {
     fn drag(&self) -> Option<Bounds<Pixels>> {
         let (start, at) = (self.start?, self.pointer?);
         let rect = Bounds::from_corners(start.min(&at), start.max(&at));
-        (self.request.mode == Mode::Select && rect.size.width.max(rect.size.height) > px(4.))
-            .then(|| rect.intersect(&self.request.room))
+        (self.request.mode == Mode::Select
+            && rect.size.width.max(rect.size.height) > px(4.)
+            && rect.size.width > px(0.)
+            && rect.size.height > px(0.))
+        .then(|| rect.intersect(&self.request.room))
     }
 
     pub(super) fn window(&self) -> Option<(u32, Bounds<Pixels>)> {
-        if self.request.mode == Mode::Screen || self.drag().is_some() {
+        if self.request.mode != Mode::Window {
             return None;
         }
         if let Some(index) = self.selected {
@@ -39,10 +42,7 @@ impl Frozen {
         }
         match self.pointer {
             Some(at) => self.request.targets.iter().find(|(_, rect)| rect.contains(&at)).copied(),
-            None if self.request.mode == Mode::Window => {
-                self.request.targets.iter().find(|(id, _)| self.windows.contains_key(id)).copied()
-            }
-            _ => None,
+            None => self.request.targets.iter().find(|(id, _)| self.windows.contains_key(id)).copied(),
         }
     }
 
@@ -51,7 +51,11 @@ impl Frozen {
         if let Some((id, rect)) = self.window() {
             return self.windows.contains_key(&id).then(|| rect.intersect(&room));
         }
-        self.drag().or_else(|| (self.request.mode != Mode::Window).then_some(room))
+        match self.request.mode {
+            Mode::Screen => Some(room),
+            Mode::Select => self.drag(),
+            Mode::Window => None,
+        }
     }
 }
 
@@ -68,11 +72,18 @@ impl Tool {
                 cx.notify();
             }
             "escape" => self.finish(false, cx),
-            "enter" | "return" => self.finish(true, cx),
+            "enter" | "return" => {
+                // Enter without a drag is the keyboard shortcut for the whole display.
+                if shot.request.mode == Mode::Select && shot.start.is_none() {
+                    shot.choose(Mode::Screen);
+                }
+                self.finish(true, cx);
+            }
             "tab" | "right" | "down" | "left" | "up" => {
                 let back = event.keystroke.modifiers.shift || matches!(event.keystroke.key.as_str(), "left" | "up");
                 let count = shot.request.targets.len();
                 if !shot.windows.is_empty() {
+                    shot.start = None;
                     shot.request.mode = Mode::Window;
                     let first = shot.selected.map_or(if back { count - 1 } else { 0 }, |i| {
                         if back { (i + count - 1) % count } else { (i + 1) % count }
@@ -99,7 +110,6 @@ impl Render for Tool {
             .id("capture-canvas")
             .size_full()
             .relative()
-            .cursor_crosshair()
             .child(img(shot.preview.clone()).size_full())
             .on_mouse_down(
                 MouseButton::Left,
@@ -114,9 +124,16 @@ impl Render for Tool {
             )
             .on_mouse_move(cx.listener(|tool, event: &MouseMoveEvent, _, cx| {
                 if let Some(shot) = &mut tool.shot {
+                    // Moving a crosshair over a frozen desktop needs no redraw.
+                    if shot.request.mode != Mode::Window && shot.start.is_none() {
+                        return;
+                    }
+                    let before = shot.window();
                     shot.pointer = Some(event.position);
                     shot.selected = None;
-                    cx.notify();
+                    if shot.start.is_some() || before != shot.window() {
+                        cx.notify();
+                    }
                 }
             }))
             .on_mouse_up(
@@ -136,6 +153,7 @@ impl Render for Tool {
                 }),
             );
         let room = shot.request.room;
+        canvas = if shot.request.mode == Mode::Select { canvas.cursor_crosshair() } else { canvas.cursor_default() };
         if let Some((id, rect)) = shot.window()
             && let Some(image) = shot.windows.get(&id)
         {
@@ -144,11 +162,7 @@ impl Render for Tool {
             );
         }
         if shot.window().is_some() && shot.selection().is_none() {
-            let hint = if shot.request.mode == Mode::Window {
-                "Window unavailable"
-            } else {
-                "Window unavailable. Drag to select an area."
-            };
+            let hint = "Window unavailable";
             let chip = style
                 .text(div(), Type::Title)
                 .rounded(px(12.))
@@ -177,17 +191,30 @@ impl Render for Tool {
                 let size = image.size(0);
                 (size.width.into(), size.height.into())
             });
+            let dimensions = format!("{w} × {h}").into();
+            let width = style.text_width(&dimensions, Type::Number, window) + px(22.);
+            let height = style.em(15.) + px(12.);
+            let gap = px(8.);
+            let left = (rect.center().x - width / 2.).clamp(gap, (room.size.width - width - gap).max(gap));
+            let top = if rect.top() >= height + gap * 2. {
+                rect.top() - height - gap
+            } else if room.size.height - rect.bottom() >= height + gap * 2. {
+                rect.bottom() + gap
+            } else {
+                rect.top() + gap
+            };
             let chip = style
-                .text(div(), Type::Title)
+                .text(div(), Type::Number)
                 .absolute()
-                .left(rect.left().min((room.size.width - px(128.)).max(px(0.))))
-                .top((rect.top() - px(34.)).max(px(6.)))
-                .rounded(px(9.))
-                .px(px(10.))
-                .py(px(5.))
+                .left(left)
+                .top(top)
+                .rounded(height / 2.)
+                .px(px(11.))
+                .py(px(6.))
+                .shadow_sm()
                 .bg(panel)
                 .text_color(ink)
-                .child(format!("{w} × {h}"));
+                .child(dimensions);
             canvas = canvas
                 .child(
                     div()
@@ -202,32 +229,45 @@ impl Render for Tool {
                 .child(chip);
         }
         let modes = [
-            (Some(Mode::Screen), "Screen", Icon::Image, "video-display-symbolic"),
-            (Some(Mode::Select), "Selection", Icon::LocateFixed, "selection-mode-symbolic"),
-            (Some(Mode::Window), "Window", Icon::AppWindow, "window-new-symbolic"),
-            (None, "Cancel", Icon::X, "window-close-symbolic"),
+            (Some(Mode::Screen), "Screen", Glyph::symbolic(Icon::Image, "video-display-symbolic")),
+            (Some(Mode::Select), "Selection", Glyph::symbolic(Icon::Square, "edit-select-all-symbolic")),
+            (Some(Mode::Window), "Window", Glyph::of(Icon::AppWindow)),
+            (None, "Cancel", Glyph::symbolic(Icon::X, "window-close-symbolic")),
         ];
-        let mut bar =
-            div().occlude().flex().gap(px(4.)).p(px(6.)).bg(panel).text_color(ink).rounded(px(24.)).shadow_lg();
-        for (mode, label, icon, symbol) in modes {
+        let labels = room.size.width >= style.em(280.) + px(170.);
+        let height = if labels { style.em(19.) + px(19.) } else { px(38.) };
+        let mut bar = style
+            .row()
+            .occlude()
+            .gap(px(4.))
+            .p(px(6.))
+            .bg(panel)
+            .text_color(ink)
+            .border_1()
+            .border_color(ink.opacity(0.14))
+            .rounded(height / 2. + px(7.))
+            .shadow_lg();
+        for (mode, label, icon) in modes {
             if mode == Some(Mode::Window) && shot.windows.is_empty() {
                 continue;
             }
+            if mode.is_none() {
+                bar = bar.child(div().mx(px(3.)).w(px(1.)).h(px(20.)).bg(ink.opacity(0.2)));
+            }
             let active = mode == Some(shot.request.mode);
-            let mut button = div()
+            let fg = if active { style.shell.on_accent } else { ink };
+            let mut button = style
+                .row()
                 .id(label)
-                .role(Role::Button)
+                .role(if mode.is_some() { Role::RadioButton } else { Role::Button })
                 .aria_label(label)
+                .text_color(fg)
                 .cursor_default()
-                .flex()
-                .items_center()
                 .justify_center()
-                .h(px(38.))
-                .px(px(12.))
+                .h(height)
                 .gap(px(7.))
-                .rounded(px(19.))
-                .hover(|s| s.bg(ink.opacity(0.14)))
-                .child(glyph(Glyph::symbolic(icon, symbol), px(18.), ink, STROKE))
+                .rounded(height / 2.)
+                .child(glyph(icon, px(18.), fg, STROKE))
                 .on_click(cx.listener(move |tool, _, _, cx| {
                     if let Some(mode) = mode {
                         if let Some(shot) = &mut tool.shot {
@@ -238,12 +278,19 @@ impl Render for Tool {
                         tool.finish(false, cx);
                     }
                 }));
-            if active {
-                button = button.bg(ink.opacity(0.22));
+            if mode.is_some() {
+                button = button.aria_selected(active);
             }
-            if mode.is_some() && room.size.width >= px(460.) {
-                button = button.child(style.text(div(), Type::Title).child(label));
-            }
+            button = if active {
+                button.bg(style.shell.accent[0])
+            } else {
+                button.hover(|s| s.bg(ink.opacity(0.12))).active(|s| s.bg(ink.opacity(0.2)))
+            };
+            button = if mode.is_some() && labels {
+                button.px(px(12.)).child(style.text(div(), Type::Title).child(label))
+            } else {
+                button.w(height)
+            };
             bar = bar.child(button);
         }
         let toolbar = div().absolute().bottom(px(32.)).left_0().right_0().flex().justify_center().child(bar);
@@ -278,7 +325,7 @@ mod tests {
                 output: 1,
                 name: "test".into(),
                 room,
-                mode: Mode::Select,
+                mode: Mode::Window,
                 targets: vec![(1, room), (2, room)],
             },
             pixels,
@@ -288,6 +335,12 @@ mod tests {
             pointer: Some(point(px(30.), px(30.))),
             selected: None,
         };
+        assert_eq!(shot.selection(), None);
+        shot.choose(Mode::Select);
+        shot.pointer = Some(point(px(30.), px(30.)));
+        assert_eq!(shot.window(), None);
+        assert_eq!(shot.selection(), None);
+        shot.start = shot.pointer;
         assert_eq!(shot.selection(), None);
         shot.start = Some(point(px(10.), px(10.)));
         assert_eq!(shot.selection().map(|rect| rect.size), Some(size(px(20.), px(20.))));
