@@ -171,8 +171,9 @@ fn it_waits_for_good_when_an_app_would_lose_something() {
 #[test]
 fn an_app_that_is_busy_only_since_then_is_another_question() {
     let desk = Desk::open(Scene { apps: APPS, machine: &["ends=3"], ..Scene::default() }, laptop());
-    ask(&desk, "power-off");
-    let [.., before] = place(&desk.stage);
+    // Waiting until all rests could take longer than the dialog does.
+    desk.stage.desk.control(&Command::Toggle { name: "power-off".into() });
+    let before = height(&desk.stage.desk.until("the dialog opens", is_open));
     desk.machine.busy(Some(&[LETTER]));
     desk.stage.desk.until("it has the app in it", |report| height(report) > before);
     desk.stage.settle();
@@ -217,6 +218,34 @@ fn enter_and_escape_and_asking_once_more_take_it_back() {
         closes(&desk);
     }
     assert!(goes_on(&desk.stage));
+}
+
+/// Whoever writes when it opens would end the session with the next key.
+#[test]
+fn its_button_takes_nothing_until_it_can_have_been_read() {
+    let desk = Desk::open(Scene { machine: &[STILL, "reads=600"], ..Scene::default() }, laptop());
+    ask(&desk, "power-off");
+    desk.stage.key(RIGHT);
+    desk.stage.key(ENTER);
+    desk.stage.settle();
+    assert!(is_open(&desk.stage.desk.report()));
+    assert!(goes_on(&desk.stage));
+}
+
+/// The apps are asked first, and a no can come before they have all answered.
+#[test]
+fn a_no_is_also_for_what_was_about_to_be_asked() {
+    let desk = Desk::open(Scene { machine: &[STILL], ..Scene::default() }, laptop());
+    ask(&desk, "log-out");
+    // Nobody says anything, which is waited for a second.
+    desk.machine.busy(None);
+    desk.stage.desk.control(&Command::Toggle { name: "power-off".into() });
+    assert_eq!(desk.machine.next(), "who is busy");
+    desk.stage.key(ESCAPE);
+    closes(&desk);
+    sleep(ms(1500));
+    desk.stage.settle();
+    assert!(!is_open(&desk.stage.desk.report()));
 }
 
 /// Gives it a program for the lock, for as long as its folder is there.
