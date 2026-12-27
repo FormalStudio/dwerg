@@ -1057,6 +1057,49 @@ fn a_curtain_that_comes_back_hears_what_was_taken_back() {
     desk.until("it hears of it", |_| dwerg_curtain::look(&socket, me, None).is_ok());
 }
 
+/// With no display there is no last frame to wait for. Only the withdrawal can keep the session alive.
+#[test]
+fn logout_waits_for_the_curtain_to_forget_a_wallpaper_after_a_restart() {
+    let folder = tempfile::tempdir().unwrap();
+    let (socket, me) = (folder.path().join("socket"), rustix::process::getuid().as_raw());
+    remembers(folder.path(), "socket");
+    let papers = vec![dwerg_curtain::Paper { size: (1, 1), at: None }];
+    dwerg_curtain::looks(&socket, &Look { mark: 1, papers, ..Look::default() }, vec![vec![0; 3]]).unwrap();
+    let mut desk = Desk::with_curtain(&[], ClockKind::Real, "privacy.show-at-login = true\n", &socket);
+    fs::remove_file(&socket).unwrap();
+    desk.control(&Command::Settings { toml: "privacy.show-at-login = false\n".into() });
+    desk.control(&Command::Terminate);
+    // The unit waits a second before it starts a replacement.
+    std::thread::sleep(ms(1150));
+    remembers(folder.path(), "socket");
+    assert!(desk.ends());
+    let left = dwerg_curtain::look(&socket, me, None).unwrap().0;
+    assert!(left.papers.is_empty(), "the curtain kept the user's wallpaper");
+}
+
+#[test]
+fn logout_has_a_deadline_for_a_missing_curtain_and_skips_the_wait_for_gdm() {
+    for had_curtain in [false, true] {
+        let folder = tempfile::tempdir().unwrap();
+        let socket = folder.path().join("socket");
+        if had_curtain {
+            remembers(folder.path(), "socket");
+        }
+        let mut desk = Desk::with_curtain(&[], ClockKind::Virtual, "privacy.show-at-login = true\n", &socket);
+        if had_curtain {
+            fs::remove_file(&socket).unwrap();
+        }
+        desk.control(&Command::Settings { toml: "privacy.show-at-login = false\n".into() });
+        desk.control(&Command::Terminate);
+        if had_curtain {
+            assert!(desk.ends_within(ms(2500)));
+        } else {
+            // GDM: even with the clock stopped.
+            assert!(desk.ends());
+        }
+    }
+}
+
 /// Who keeps their wallpaper to themselves does not leave it on the displays either, also where the usual one is broken.
 #[test]
 fn the_last_picture_has_the_usual_wallpaper_where_the_login_screen_may_not_show_the_users() {
