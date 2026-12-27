@@ -149,6 +149,13 @@ fn an_app_is_asked_to_end_and_ended_when_it_cannot_be_asked() {
         assert_eq!(asked(), "", "it was asked and did so");
         served.close().await.unwrap();
 
+        let next = sandbox(folder, "5");
+        let served = serve(&next, true, false).await;
+        assert!(end(&app("org.example.Two_Notes", &["1"], None)).await);
+        assert!(next.lock().unwrap().try_wait().unwrap().is_none(), "it is another one");
+        served.close().await.unwrap();
+        ends(&next);
+
         let late = sandbox(folder, "4");
         let served = serve(&late, true, true).await;
         assert!(!end(&app("org.example.Two_Notes", &["4"], None)).await);

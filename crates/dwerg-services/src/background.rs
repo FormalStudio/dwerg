@@ -87,6 +87,11 @@ fn apps_of(told: Vec<HashMap<String, OwnedValue>>) -> Vec<App> {
 pub async fn end(app: &App) -> bool {
     let folder = std::env::var_os("XDG_RUNTIME_DIR").map(|folder| PathBuf::from(folder).join(".flatpak"));
     let Some(folder) = folder else { return false };
+    let gone = || !app.instances.iter().any(|instance| runs(&folder.join(instance)));
+    // Whoever has its name by now is another one, which can have a window.
+    if gone() {
+        return true;
+    }
     if let Err(error) = quit(&app.id).await {
         tracing::info!("an app without a window is not asked to end: {}", name_of(&error));
         // Not by the name of the app, which another one with a window can have by now.
@@ -97,7 +102,6 @@ pub async fn end(app: &App) -> bool {
             }
         }
     }
-    let gone = || !app.instances.iter().any(|instance| runs(&folder.join(instance)));
     for _ in 0..PATIENCE.as_millis() / LOOK.as_millis() {
         if gone() {
             return true;
