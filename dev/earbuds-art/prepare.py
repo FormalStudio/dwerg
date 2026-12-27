@@ -24,6 +24,7 @@ import json
 import os
 import re
 import sys
+import tempfile
 import urllib.request
 
 from PIL import Image, ImageDraw, ImageFilter, ImageFont
@@ -51,9 +52,12 @@ def original(cache, part):
             data = response.read()
         if hashlib.sha256(data).hexdigest() != part["sha256"]:
             raise SystemExit(f"earbuds-art: the picture at {part['url']} has changed")
-        with open(path + ".new", "wb") as file:
-            file.write(data)
-        os.replace(path + ".new", path)
+        # Several parts can use the same original. Only the final cache name is shared.
+        with tempfile.TemporaryDirectory(dir=cache) as folder:
+            pending = os.path.join(folder, "picture")
+            with open(pending, "wb") as file:
+                file.write(data)
+            os.replace(pending, path)
     return path
 
 
