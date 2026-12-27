@@ -324,12 +324,12 @@ fn its_pages_look_like_the_desktop_they_are_of() {
     let text = "[appearance]\nblur = 0.6\nwallpaper = \"Hills.png\"\nwallpaper-dark = \"Hills at Night.png\"\n[tiling]\ngap = 8.0\n[power]\nscreen-off = 600\n";
     let mut wrong = Vec::new();
     for style in ["light", "dark"] {
-        for page in ["appearance", "windows", "power"] {
+        for page in ["appearance", "windows", "power", "screensaver"] {
             let app = Settings::open(page, style, text);
             let name = format!("settings-{page}-{style}");
             wrong.extend(golden::check("3G", &name, &app.picture()).err());
         }
-        for page in ["appearance", "power"] {
+        for page in ["appearance", "power", "screensaver"] {
             let app = Settings::open_at("480x760", page, style, text);
             wrong.extend(golden::check("3G", &format!("settings-{page}-narrow-{style}"), &app.picture()).err());
         }

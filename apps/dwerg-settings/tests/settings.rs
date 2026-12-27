@@ -1466,7 +1466,8 @@ fn about_loads_the_system_without_editing_settings(cx: &mut TestApp) {
 #[nd::test]
 fn the_screensaver_keeps_its_words_when_the_style_changes(cx: &mut TestApp) {
     let mut app = Settings::open(cx, "");
-    app.page(Page::Power);
+    app.page(Page::Screensaver);
+    app.need("lock.on-screensaver");
     let field = app.need("power.screensaver-text");
     app.cx.emit(field.id, TextEditingEnded { text: "Hello, world!".into() });
     app.wait("banner text written", |app| app.file().contains("Hello, world!"));
@@ -1476,4 +1477,23 @@ fn the_screensaver_keeps_its_words_when_the_style_changes(cx: &mut TestApp) {
     assert!(app.file().contains("Hello, world!"));
     app.page(Page::Privacy);
     app.need("lock.on-screensaver");
+}
+
+#[nd::test]
+fn the_screensaver_is_found_with_or_without_a_space(cx: &mut TestApp) {
+    let mut app = Settings::open(cx, "");
+    for text in ["screen saver", "screensaver"] {
+        app.search(text);
+        app.need("power.screensaver-style");
+    }
+}
+
+#[nd::test]
+fn resetting_the_screensaver_includes_its_lock_switch_only(cx: &mut TestApp) {
+    let mut app = Settings::open(cx, "lock.on-screensaver = true\npower.screen-off = 600\n");
+    app.page(Page::Screensaver);
+    app.cx.set_global(Chrome(Rc::new(Yes)));
+    app.click("reset");
+    app.wait("lock reset", |app| !app.file().contains("on-screensaver"));
+    assert!(app.file().contains("screen-off = 600"));
 }

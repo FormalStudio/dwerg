@@ -121,6 +121,7 @@ impl Shown {
     /// Whether a setting is on it.
     fn has(&self, record: &Record) -> bool {
         match self {
+            Self::Page(id) if *id == Page::Screensaver.id() && record.key == "lock.on-screensaver" => true,
             Self::Page(id) => place(record.about.page).id == *id && !is_shortcut(record),
             Self::Shortcuts => is_shortcut(record),
             Self::App(_) => record.key.contains('*'),
@@ -935,6 +936,12 @@ impl View {
                     if is_playing {
                         groups.extend(self.token(cx));
                     }
+                }
+                if *id == Page::Screensaver.id()
+                    && let Some(lock) = record("lock.on-screensaver")
+                {
+                    let row = self.row(lock, &lock.key, is_narrow, cx);
+                    groups.push(prefs::group(Some("Screen Lock".into())).rows([row]));
                 }
                 if *id == place(Page::Privacy).id {
                     groups.push(shares::group(&self.model, cx));

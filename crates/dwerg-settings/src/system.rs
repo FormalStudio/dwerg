@@ -44,16 +44,16 @@ table! {
     /// Power.
     pub struct Power {
         /// Seconds without input before the screensaver, or the automatic time for this display.
-        pub screensaver: Option<u32> = None => Power / Shown: "Screensaver" {
-            note: "Automatic starts after 3 minutes on OLED displays and with the default screen timeout, or 5 minutes with a longer timeout.", range: DAY, zero: "Never", unit: "s", words: "oled burn-in idle", plugin: Plugin::Never,
+        pub screensaver: Option<u32> = None => Screensaver / Shown: "Screensaver" {
+            note: "Automatic starts after 3 minutes on OLED displays and with the default screen timeout, or 5 minutes with a longer timeout.", range: DAY, zero: "Never", unit: "s", words: "screen saver oled burn-in idle", plugin: Plugin::Never,
         },
         /// The picture shown while the screen stays on.
-        pub screensaver_style: ScreensaverStyle = ScreensaverStyle::Ascii => Power / Shown: "Style" {
-            words: "screensaver ascii clock ribbons blank", plugin: Plugin::Never,
+        pub screensaver_style: ScreensaverStyle = ScreensaverStyle::Ascii => Screensaver / Shown: "Style" {
+            words: "screensaver screen saver ascii clock ribbons blank", plugin: Plugin::Never,
         },
         /// Words to render as ASCII art. Shown even when the session is locked.
-        pub screensaver_text: String = "Dwerg".into() => Power / Shown: "Text" {
-            words: "screensaver ascii banner message", plugin: Plugin::Never,
+        pub screensaver_text: String = "Dwerg".into() => Screensaver / Shown: "Text" {
+            words: "screensaver screen saver ascii banner message", plugin: Plugin::Never,
         },
         /// The time without input, gamepads included, until a game no longer keeps a display on that is marked as OLED. By
         /// itself that is ten minutes.

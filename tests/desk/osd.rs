@@ -242,7 +242,15 @@ fn the_waves_and_sun_move_on_repeated_steps_and_come_to_rest() {
             let before = icon();
             stage.after_a_refresh();
             stage.press(key);
-            stage.desk.advance(ms(80));
+            // The ink may dim, but no frame should grow past the settled outline.
+            for _ in 0..4 {
+                stage.desk.advance(ms(20));
+                let frame = icon();
+                assert!(frame.pixels.iter().zip(&before.pixels).all(|(&now, &rest)| now <= rest.saturating_add(1)));
+                if key == BRIGHTER {
+                    assert!(frame.part((14, 14, 14, 14)) == before.part((14, 14, 14, 14)));
+                }
+            }
             let moving = icon();
             stage.desk.advance(ms(220));
             assert!(before == icon(), "the icon did not settle for {key}");

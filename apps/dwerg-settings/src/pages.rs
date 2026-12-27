@@ -24,7 +24,18 @@ pub struct Place {
 pub const PAGES: [(&str, &[Page]); 4] = [
     ("Connections", &[Page::Network, Page::Bluetooth]),
     ("Devices", &[Page::Displays, Page::Sound, Page::Power, Page::Pointing, Page::Keyboard]),
-    ("Desktop", &[Page::Appearance, Page::Bar, Page::Windows, Page::Workspaces, Page::Notifications, Page::Apps]),
+    (
+        "Desktop",
+        &[
+            Page::Appearance,
+            Page::Screensaver,
+            Page::Bar,
+            Page::Windows,
+            Page::Workspaces,
+            Page::Notifications,
+            Page::Apps,
+        ],
+    ),
     ("System", &[Page::Privacy, Page::Fingerprint, Page::Accessibility, Page::Region, Page::About]),
 ];
 
@@ -39,6 +50,7 @@ pub fn place(page: Page) -> Place {
         Page::Pointing => ("input-mouse-symbolic", Icon::Hand),
         Page::Keyboard => ("input-keyboard-symbolic", Icon::Code),
         Page::Appearance => ("preferences-desktop-appearance-symbolic", Icon::Image),
+        Page::Screensaver => ("preferences-desktop-screensaver-symbolic", Icon::Clock),
         Page::Bar => ("preferences-desktop-apps-symbolic", Icon::PanelBottom),
         Page::Windows => ("focus-windows-symbolic", Icon::AppWindow),
         Page::Workspaces => ("preferences-desktop-multitasking-symbolic", Icon::Copy),
@@ -134,11 +146,13 @@ fn groups(page: Page) -> Vec<Together> {
         Page::Sound => &[("Volume", &["sound.maximum"]), ("Sounds", &["appearance.event-sounds", "appearance.sounds"])],
         Page::Power => &[
             ("Screen", &["power.screen-off", "power.dim"]),
-            ("Screensaver", &["power.screensaver", "power.screensaver-style", "power.screensaver-text"]),
             ("Automatic Suspend", &["power.suspend-battery", "power.suspend-plugged"]),
             ("Power Button and Lid", &["power.button", "power.lid"]),
             ("Battery", &["power.saver-on-low-battery", "bar.battery-percentage"]),
         ],
+        Page::Screensaver => {
+            &[("Start", &["power.screensaver"]), ("Appearance", &["power.screensaver-style", "power.screensaver-text"])]
+        }
         Page::Pointing => &[
             (
                 "Touchpad",
