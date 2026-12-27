@@ -342,23 +342,34 @@ TESTS = [
 PATCHED = [an_expired_password_is_changed, a_module_that_hangs_can_be_left]
 
 
-def greetd(is_stock):
+def greetd(is_stock, built):
     """The release with our patches or without them, for the guest."""
-    folder = run.WORK / ("greetd-stock" if is_stock else "greetd")
+    cache = run.WORK / ("greetd-stock" if is_stock else "greetd")
     patches = [] if is_stock else sorted((REPO / "packaging/greetd").glob("*.patch"))
+    # Cargo sees the same package and version in both trees and can reuse the other's binary.
+    folder = cache / ("source-" + hashlib.sha256(b"".join(patch.read_bytes() for patch in patches)).hexdigest()[:16])
+    target = folder / "build"
+    program = target / run.TARGET / "debug/greetd"
+    if built:
+        if not program.is_file():
+            raise SystemExit("run without --built first for this version of greetd")
+        return program
     source = folder / "greetd-0.10.3"
-    marker = folder / hashlib.sha256(b"".join(patch.read_bytes() for patch in patches)).hexdigest()[:16]
+    marker = folder / "ready"
     if not marker.exists():
         folder.mkdir(parents=True, exist_ok=True)
-        archive = folder / "greetd.tar.gz"
-        subprocess.run(["curl", "-sfL", "--retry", "3", "-o", archive, GREETD], check=True)
+        archive = cache / "greetd.tar.gz"
+        if not archive.exists() or hashlib.sha256(archive.read_bytes()).hexdigest() != GREETD_SUM:
+            subprocess.run(["curl", "-sfL", "--retry", "3", "-o", archive, GREETD], check=True)
         if hashlib.sha256(archive.read_bytes()).hexdigest() != GREETD_SUM:
             raise SystemExit("greetd's source is not what it was")
         subprocess.run(["tar", "-x", "--recursive-unlink", "-f", archive, "-C", folder], check=True)
         for patch in patches:
             subprocess.run(["patch", "-p1", "-d", source, "-i", patch], check=True)
         marker.touch()
-    return source
+    run.cross(f"cargo build --locked --manifest-path /src/{source.relative_to(REPO)}/Cargo.toml "
+              f"--target-dir /src/{target.relative_to(REPO)} --package greetd")
+    return program
 
 
 def main():
@@ -377,14 +388,13 @@ def main():
             run.libraries(guest)
     programs = run.WORK / f"build/{run.TARGET}/debug"
     if not args.built:
-        source = greetd(args.stock).relative_to(REPO)
         session.build()
-        run.cross(f"cargo build --locked --manifest-path /src/{source}/Cargo.toml --package greetd")
+    daemon = greetd(args.stock, args.built)
     failed = []
     with lab.Guest(host, "--cold") as guest:
         machine = Machine(guest, False)
         machine.install(programs)
-        machine.replace_gdm(programs / "greetd")
+        machine.replace_gdm(daemon)
         tests = [test for test in TESTS if not (args.stock and test in PATCHED)]
         for test in (t for t in tests if not args.tests or any(part in t.__name__ for part in args.tests)):
             begin = time.time()

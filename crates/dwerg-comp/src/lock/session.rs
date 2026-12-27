@@ -38,6 +38,7 @@ impl State {
         self.lock.ending.is_some()
     }
 
+    #[cfg(feature = "test-control")]
     pub(crate) fn holding_session(&self) -> bool {
         self.lock.ending.as_ref().is_some_and(|end| end.then.is_none())
     }
