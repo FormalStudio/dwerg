@@ -4,7 +4,7 @@ use dwerg_comp::control::{Command, Level};
 use dwerg_test::{Desk, Image, golden};
 use wayland_protocols::{
     ext::background_effect::v1::client::ext_background_effect_manager_v1::ExtBackgroundEffectManagerV1,
-    xdg::shell::client::xdg_toplevel::ResizeEdge,
+    wp::viewporter::client::wp_viewporter::WpViewporter, xdg::shell::client::xdg_toplevel::ResizeEdge,
 };
 
 use crate::windows::{
@@ -60,10 +60,20 @@ struct Drawn {
     blurred: Option<Part>,
     /// A second surface in it.
     part: Option<Part>,
+    /// How large its picture is shown, when that is not one point for each pixel.
+    shown: Option<(i32, i32)>,
 }
 
-const PLAIN: Drawn =
-    Drawn { name: "plain", size: SIZE, pixels: |_, _| BLUE, geometry: None, opaque: None, blurred: None, part: None };
+const PLAIN: Drawn = Drawn {
+    name: "plain",
+    size: SIZE,
+    pixels: |_, _| BLUE,
+    geometry: None,
+    opaque: None,
+    blurred: None,
+    part: None,
+    shown: None,
+};
 const WIDE: (i32, i32) = (SIZE.0 + 2 * MARGIN, SIZE.1 + 2 * MARGIN);
 const INSET: Option<Part> = Some((MARGIN, MARGIN, SIZE.0, SIZE.1));
 
@@ -98,6 +108,10 @@ fn open(desk: &Desk, app: &mut App, drawn: &Drawn) -> Window {
         role.set_position(x, y);
         app.paint(&part, (width, height), RED);
         part.commit();
+    }
+    if let Some((width, height)) = drawn.shown {
+        let view = app.bind::<WpViewporter>().get_viewport(&window.surface, &app.handle, ());
+        view.set_destination(width, height);
     }
     window.surface.attach(Some(&app.buffer(drawn.size, drawn.pixels)), 0, 0);
     window.surface.damage_buffer(0, 0, i32::MAX, i32::MAX);
@@ -164,6 +178,17 @@ fn a_window_gets_the_corners_and_the_shadow_that_its_app_did_not_draw() {
         ),
         (
             Drawn {
+                name: "a little round",
+                size: WIDE,
+                pixels: |x, y| shadowed(x, y, [4.; 4]),
+                geometry: INSET,
+                ..PLAIN
+            },
+            NONE,
+            NONE,
+        ),
+        (
+            Drawn {
                 name: "a circle",
                 pixels: |x, y| if outside((x, y), SIZE, [75.; 4]) < 0. { BLUE } else { 0 },
                 ..PLAIN
@@ -225,6 +250,106 @@ fn only_the_corner_is_cut_from_a_window_with_its_own_shadow() {
     assert!(!changed.is_empty() && changed.iter().all(|(x, y)| corner.0.contains(x) && corner.1.contains(y)));
     let bare = after.at(10, 10);
     assert!(after.at(left, bottom - 1)[0] < bare[0], "no light speck");
+}
+
+/// The upper, right and lower edge of this window are in the middle of a pixel, which an app counts to its window or to the
+/// shadow around it. A browser does both: its tabs begin a pixel above the rest.
+#[test]
+fn no_corner_is_left_of_a_window_whose_edges_are_between_pixels() {
+    fn filled(x: i32, y: i32, (top, right, bottom): (i32, i32, i32)) -> u32 {
+        let is_tab = x < 240 && y >= top;
+        let is_in = (20..right).contains(&x) && y < bottom && (y >= 13 || is_tab);
+        if is_in { BLUE } else { faint(0, 0.2) }
+    }
+    let less: fn(i32, i32) -> u32 = |x, y| filled(x, y, (12, 272, 202));
+    let more: fn(i32, i32) -> u32 = |x, y| filled(x, y, (13, 273, 203));
+    for (pixels, (left, top, right, bottom)) in [(less, (125, 99, 377, 289)), (more, (125, 100, 378, 290))] {
+        let desk = Desk::start(&["600x400*1.25"]);
+        let mut app = app(&desk);
+        let shown = Some((236, 184));
+        open(&desk, &mut app, &Drawn { size: (295, 230), shown, pixels, geometry: Some((16, 10, 202, 152)), ..PLAIN });
+        let [before, after] = both(&desk);
+        let blue = before.at(250, 200);
+        for (x, y) in (0..600).flat_map(|x| (0..400).map(move |y| (x, y))) {
+            let is_blue = |image: &Image| image.at(x as u32, y as u32) == blue;
+            let by = outside((x - left, y - top), (right - left, bottom - top), [15. * 1.25; 4]);
+            if is_blue(&before) && by.abs() > 1.5 {
+                assert_eq!(is_blue(&after), by < 0., "at {x}, {y} of {left}, {top} to {right}, {bottom}");
+            }
+        }
+        let above = top as u32 - 1;
+        assert!((0..600).all(|x| before.at(x, above) == after.at(x, above)), "the app's shadow stays");
+    }
+}
+
+/// The app draws at twice the size, and its picture is 297.5 pixels wide on the display, which makes 298 of it. That moves
+/// the right edge of the window into the pixel after it.
+#[test]
+fn no_corner_is_left_of_a_window_that_is_drawn_for_a_whole_scale() {
+    let desk = Desk::start(&["600x400*1.25"]);
+    let mut app = app(&desk);
+    let pixels: fn(i32, i32) -> u32 =
+        |x, y| if (32..434).contains(&x) && (24..328).contains(&y) { BLUE } else { faint(0, 0.2) };
+    let (shown, geometry) = (Some((238, 184)), Some((16, 12, 201, 152)));
+    open(&desk, &mut app, &Drawn { size: (476, 368), shown, pixels, geometry, ..PLAIN });
+    let [before, after] = both(&desk);
+    let (last, top, bottom) = (376, 100, 289);
+    for y in [top, bottom] {
+        assert_ne!(before.at(last, y), after.at(last, y), "the corner in row {y} is cut in its last column too");
+    }
+    assert_eq!(before.at(last, 200), after.at(last, 200), "the edge between them is the app's");
+    assert!((0..400).all(|y| before.at(last + 1, y) == after.at(last + 1, y)), "the app's shadow stays");
+}
+
+/// The picture that is there first has nothing where the one for the new scale has its upper edge.
+#[test]
+fn a_window_is_read_again_when_its_app_has_drawn_it_for_another_scale() {
+    let desk = Desk::start(&["600x400"]);
+    let mut app = app(&desk);
+    fn filled((x, y): (i32, i32), (left, top, right, bottom): Part) -> u32 {
+        if (left..right).contains(&x) && (top..bottom).contains(&y) { BLUE } else { faint(0, 0.2) }
+    }
+    let (geometry, pixels): (_, fn(i32, i32) -> u32) =
+        (Some((16, 11, 202, 152)), |x, y| filled((x, y), (16, 11, 218, 163)));
+    let window = open(&desk, &mut app, &Drawn { size: (236, 184), pixels, geometry, ..PLAIN });
+    desk.control(&Command::Settings { toml: "[[display]]\nconnector = \"HEADLESS-1\"\nscale = 1.25".into() });
+    desk.frame();
+    app.sync();
+    let view = app.bind::<WpViewporter>().get_viewport(&window.surface, &app.handle, ());
+    view.set_destination(236, 184);
+    app.paint_with(&window.surface, (295, 230), |x, y| filled((x, y), (20, 13, 273, 204)));
+    window.surface.commit();
+    app.sync();
+    desk.frame();
+    let after = desk.capture(1);
+    let blue = after.at(250, 200);
+    assert_eq!(after.at(250, 99), blue, "the pixel that its upper edge goes through is its own");
+    assert_ne!(after.at(126, 99), blue, "nothing of it is left over the notch");
+}
+
+/// The right edge is at 271.25 pixels first, and then at 272.5: the app has it on the pixel before, and then on the one after.
+#[test]
+fn a_window_is_read_again_when_its_app_makes_it_another_part_of_a_pixel_wider() {
+    let desk = Desk::start(&["600x400*1.25"]);
+    let mut app = app(&desk);
+    let window = open(&desk, &mut app, &Drawn { size: (237, 184), geometry: Some((17, 12, 200, 152)), ..PLAIN });
+    let view = app.bind::<WpViewporter>().get_viewport(&window.surface, &app.handle, ());
+    let mut draw = |width: i32, picture: i32, right: i32| {
+        window.xdg.set_window_geometry(17, 12, width, 152);
+        view.set_destination(width + 37, 184);
+        app.paint_with(&window.surface, (picture, 230), |x, y| {
+            if (21..right).contains(&x) && (15..205).contains(&y) { BLUE } else { faint(0, 0.2) }
+        });
+        window.surface.commit();
+        app.sync();
+        desk.frame();
+        desk.capture(1)
+    };
+    draw(200, 296, 271);
+    let after = draw(201, 298, 273);
+    let blue = after.at(250, 200);
+    assert_eq!(after.at(376, 200), blue, "the pixel that its right edge goes through is its own");
+    assert_ne!(after.at(376, 100), blue, "nothing of it is left beside the notch");
 }
 
 /// An app with a sidebar that is seen through, which has the blur up to the edge.
