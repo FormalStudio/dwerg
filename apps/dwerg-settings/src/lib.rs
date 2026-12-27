@@ -1,6 +1,8 @@
 //! The Settings app: a page for each kind of setting, made from the records of `dwerg-settings`. It writes the user's
 //! file and nothing else, and sees its own changes the way everybody does, by reading that file.
 
+mod about;
+mod about_data;
 mod appearance;
 mod bar;
 mod battery;

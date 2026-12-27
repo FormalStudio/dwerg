@@ -1,3 +1,5 @@
+<p align="center"><img src="docs/images/dwerg.png" width="104" alt=""></p>
+
 <h1 align="center">Dwerg</h1>
 
 <p align="center">A Linux desktop that looks calm and moves fast.</p>

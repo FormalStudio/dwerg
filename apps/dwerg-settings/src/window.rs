@@ -221,6 +221,7 @@ pub struct View {
     rule: RuleDraft,
     displays: Entity<Displays>,
     pub(crate) battery_range: usize,
+    system: Option<crate::about::System>,
     /// Where in the bar an item is dragged to.
     held: Entity<Held>,
     joining: Joining,
@@ -321,6 +322,9 @@ impl View {
             !waits.unwrap_or(false)
         });
         let shown = Shown::Page(place(first).id);
+        if first == Page::About {
+            Self::read_system(cx);
+        }
         if shown.names_apps() {
             Self::read_programs(cx);
         }
@@ -344,6 +348,7 @@ impl View {
             rule,
             displays,
             battery_range: 0,
+            system: None,
             held,
             joining,
             code,
@@ -462,6 +467,9 @@ impl View {
         self.clear(window, cx);
         if self.shown == Shown::Page(Page::Network.id()) {
             self.scan(self.scans, cx);
+        }
+        if self.shown == Shown::Page(Page::About.id()) {
+            Self::read_system(cx);
         }
         if self.shown.names_apps() {
             Self::read_programs(cx);
@@ -653,6 +661,16 @@ impl View {
         }
     }
 
+    fn read_system(cx: &mut Context<Self>) {
+        let this = cx.weak_entity();
+        nd::system::spawn(async { crate::about::System::read() }, move |system, cx| {
+            let _ = this.update(cx, |this, cx| {
+                this.system = Some(system);
+                cx.notify();
+            });
+        });
+    }
+
     fn read_programs(cx: &mut Context<Self>) {
         let this = cx.weak_entity();
         nd::system::spawn(async { Program::all() }, move |programs, cx| {
@@ -817,6 +835,7 @@ impl View {
                         });
                         groups.extend(bluetooth::groups(&self.code, &does, &self.model, cx));
                     }
+                    Some(Page::About) => groups.extend(crate::about::groups(self.system.as_ref(), is_narrow, cx)),
                     Some(Page::Power) => {
                         let battery = self.model.read(cx).battery();
                         if let Some(battery) = battery {
@@ -1370,7 +1389,7 @@ impl View {
     fn found(&self, text: &str, is_narrow: bool, cx: &mut Context<Self>) -> AnyElement {
         let mut found = search(text);
         found.retain(|record| record.about.more.waits.is_none() && is_there(record.about.page, self.model.read(cx)));
-        let live: Vec<_> = [Page::Network, Page::Bluetooth, Page::Sound]
+        let live: Vec<_> = [Page::Network, Page::Bluetooth, Page::Sound, Page::About]
             .into_iter()
             .filter(|page| is_there(*page, self.model.read(cx)) && is_found(*page, text))
             .collect();

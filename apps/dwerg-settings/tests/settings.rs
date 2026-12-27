@@ -1409,3 +1409,19 @@ fn the_swipe_help_tracks_the_layout_and_keeps_custom_bindings(cx: &mut TestApp) 
     app.wait("custom swipe", |app| action(app, "gestures.three-vertical") == Some("none".into()));
     assert_eq!(action(&app, "gestures.four-vertical"), Some("workspaces".into()));
 }
+
+#[nd::test]
+fn about_loads_the_system_without_editing_settings(cx: &mut TestApp) {
+    let mut app = Settings::open(cx, "# untouched\n");
+    app.go_to("about");
+    app.wait("system details", |app| {
+        nd::system::run_pending(app.cx);
+        app.node("Windowing System").is_some()
+    });
+    assert!(app.need("Windowing System").name.contains("Wayland"));
+    let text = app.text();
+    for label in ["Dwerg", "Version", "Hardware", "Software"] {
+        assert!(text.contains(label), "{label}");
+    }
+    assert_eq!(fs::read_to_string(&app.file).unwrap(), "# untouched\n");
+}

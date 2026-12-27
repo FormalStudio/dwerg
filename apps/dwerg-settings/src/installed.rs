@@ -230,6 +230,28 @@ fn cursor(file: &Path, size: u32) -> Option<ImageSource> {
     Some(ImageSource::bytes(format!("{}@{size}", file.display()), png.into_inner()))
 }
 
+/// os-release LOGO is an icon name. Some distributions install it outside the theme tree.
+pub(crate) fn distribution_icon(name: &str) -> Option<PathBuf> {
+    let folders = theme_folders("icons");
+    for folder in &folders {
+        for theme in ["hicolor", "Adwaita"] {
+            let at = folder.join(theme);
+            if let Some(path) = icon(&folders, &at, &index(&at), name, 1) {
+                return Some(path);
+            }
+        }
+        for directory in [folder.clone(), folder.with_file_name("pixmaps")] {
+            for suffix in ["svg", "png"] {
+                let file = directory.join(format!("{name}.{suffix}"));
+                if file.is_file() {
+                    return Some(file);
+                }
+            }
+        }
+    }
+    None
+}
+
 #[cfg(test)]
 #[allow(clippy::unwrap_used, reason = "a test ends at the first thing that is wrong")]
 mod tests {

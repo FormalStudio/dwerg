@@ -25,7 +25,7 @@ pub const PAGES: [(&str, &[Page]); 4] = [
     ("Connections", &[Page::Network, Page::Bluetooth]),
     ("Devices", &[Page::Displays, Page::Sound, Page::Power, Page::Pointing, Page::Keyboard]),
     ("Desktop", &[Page::Appearance, Page::Bar, Page::Windows, Page::Workspaces, Page::Notifications, Page::Apps]),
-    ("System", &[Page::Privacy, Page::Fingerprint, Page::Accessibility, Page::Region]),
+    ("System", &[Page::Privacy, Page::Fingerprint, Page::Accessibility, Page::Region, Page::About]),
 ];
 
 /// Where a page is. A new one does not build before it has a line here.
@@ -47,6 +47,7 @@ pub fn place(page: Page) -> Place {
         Page::Privacy => ("preferences-system-privacy-symbolic", Icon::Lock),
         Page::Fingerprint => ("auth-fingerprint-symbolic", Icon::Lock),
         Page::Accessibility => ("preferences-desktop-accessibility-symbolic", Icon::User),
+        Page::About => ("help-about-symbolic", Icon::Circle),
         Page::Region => ("preferences-system-time-symbolic", Icon::Clock),
     };
     Place { id: page.id(), title: page.title(), icon: Icon::symbolic(symbol, icon) }
@@ -84,6 +85,7 @@ pub fn working() -> impl Iterator<Item = &'static Record> {
 /// Whether this machine has anything that a page is for.
 pub(crate) fn is_there(page: Page, model: &Model) -> bool {
     match page {
+        Page::About => true,
         Page::Network => model.machine().has_networks(),
         Page::Bluetooth => model.machine().known().bluetooth.exists,
         Page::Fingerprint => model.reader().is_some(),
@@ -94,6 +96,9 @@ pub(crate) fn is_there(page: Page, model: &Model) -> bool {
 /// What is on a page that is no setting, and so has no words of its own to be found by.
 fn words(page: Page) -> &'static str {
     match page {
+        Page::About => {
+            "about dwerg version system information hardware computer device name model processor cpu memory ram storage disk graphics gpu architecture linux distribution os kernel wayland software"
+        }
         Page::Network => "wi-fi wifi wireless network internet wired ethernet vpn password airplane mode",
         Page::Bluetooth => "bluetooth wireless devices headphones pair connect",
         Page::Sound => "sound volume output input device speakers headphones microphone mute apps",
@@ -195,6 +200,7 @@ fn groups(page: Page) -> Vec<Together> {
         Page::Privacy => &[("Screen Lock", &["lock."]), ("Permissions", &["privacy."])],
         Page::Fingerprint => &[("Screen Lock", &["lock.fingerprint"])],
         Page::Accessibility => &[("Motion", &["motion.reduced"])],
+        Page::About => &[],
         Page::Region => &[("Date and Time", &["clock."])],
     };
     groups.iter().map(|&(title, keys)| Together { title, keys }).collect()

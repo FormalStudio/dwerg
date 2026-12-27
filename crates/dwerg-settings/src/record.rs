@@ -300,6 +300,7 @@ pub enum Page {
     Fingerprint,
     Accessibility,
     Region,
+    About,
 }
 
 impl Page {
@@ -323,6 +324,7 @@ impl Page {
             Self::Fingerprint => "fingerprint",
             Self::Accessibility => "accessibility",
             Self::Region => "region",
+            Self::About => "about",
         }
     }
 
@@ -346,6 +348,7 @@ impl Page {
             Self::Fingerprint => "Fingerprint & Password",
             Self::Accessibility => "Accessibility",
             Self::Region => "Date, Language and Region",
+            Self::About => "About",
         }
     }
 }
