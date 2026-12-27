@@ -23,8 +23,8 @@ use dwerg_ui::{
     dots::Dots,
     gpui::{
         AnyElement, App, AppContext, Bounds, ClickEvent, Context, DisplayId, Div, Entity, FocusHandle, Hsla,
-        InteractiveElement, IntoElement, KeyDownEvent, ParentElement, Pixels, Render, Role as Name, ScrollDelta,
-        ScrollEvent, SharedString, StatefulInteractiveElement, Styled, Window, canvas, div, fill, point,
+        InteractiveElement, IntoElement, KeyDownEvent, MouseMoveEvent, ParentElement, Pixels, Render, Role as Name,
+        ScrollDelta, ScrollEvent, SharedString, StatefulInteractiveElement, Styled, Window, canvas, div, fill, point,
         prelude::FluentBuilder, px, size,
     },
     style::{Style, Type},
@@ -194,6 +194,8 @@ pub struct Panel {
     keyboard: bool,
     surface: Option<Surface>,
     stepped: Option<Instant>,
+    /// A motion can deliver many events before the compositor acknowledges a popup.
+    entered: Option<Item>,
     /// The workspaces in view with the overview closed and with it open, see [`Pieces::views`].
     views: [usize; 2],
     places: Places,
@@ -435,6 +437,7 @@ impl Panel {
             keyboard: false,
             surface: None,
             stepped: None,
+            entered: None,
             views: [0; 2],
             places: Places::default(),
             parts: Vec::new(),
@@ -698,6 +701,30 @@ impl Panel {
         cx.notify();
     }
 
+    fn open_here(&self, item: Item) -> bool {
+        match item {
+            Item::Clock | Item::Date | Item::Time => self.news.is_open,
+            Item::NowPlaying => self.playing.as_ref().is_some_and(|playing| playing.is_open),
+            Item::Status => self.icons.1,
+            Item::Drives => self.drives.1,
+            _ => self.hangs == Some(item),
+        }
+    }
+
+    /// Follow the pointer only between menus on this bar. An app icon can launch an app, and
+    /// pressing the sharing indicator would stop a share. Those always take a real press.
+    fn enter(&mut self, item: Item, event: &MouseMoveEvent, cx: &mut App) {
+        if self.entered.replace(item) == Some(item) || event.pressed_button.is_some() || self.keyboard || self.rests {
+            return;
+        }
+        const MENUS: [Item; 5] = [Item::Clock, Item::Status, Item::NowPlaying, Item::Drives, Item::Others];
+        let menu = if matches!(item, Item::Date | Item::Time) { Item::Clock } else { item };
+        let browsing = self.hangs.is_some() || MENUS.into_iter().any(|button| self.open_here(button));
+        if MENUS.contains(&menu) && !self.open_here(menu) && browsing {
+            self.press(item, false, cx);
+        }
+    }
+
     /// Does what a click on the item does.
     fn press(&self, item: Item, by_key: bool, cx: &mut App) {
         if matches!(item, Item::Clock | Item::Date | Item::Time) {
@@ -922,13 +949,7 @@ impl Panel {
             Item::Tray => return None,
         };
         let lit = item == Item::Workspaces && self.seen.overview != Overview::Closed;
-        let opens = match item {
-            Item::Clock | Item::Date | Item::Time => self.news.is_open,
-            Item::NowPlaying => self.playing.as_ref().is_some_and(|playing| playing.is_open),
-            Item::Status => self.icons.1,
-            Item::Drives => self.drives.1,
-            _ => self.hangs == Some(item),
-        };
+        let opens = self.open_here(item);
         let open = lit || opens;
         let is_tray = matches!(item, Item::App(_) | Item::Others);
         let [a, b] = [Ink::Desktop, Ink::Overview].map(|ink| held(&self.fades, (item, ink), window));
@@ -937,9 +958,12 @@ impl Panel {
             self.places.pointed.set(held.hovered);
         }
         let time = style.time();
-        // A button with a menu open stays lit in place. A wrapped player stands alone at the notch.
-        let fixed = open || item == Item::NowPlaying && self.wrapped().is_some();
-        let hover = (held.hovered && !fixed).then(|| style.bar_fill(ink, false, held));
+        // Keep the slide at the open button even after its own fill has taken over. The next
+        // motion then starts here, with just one layer of ink at rest.
+        let wrapped = item == Item::NowPlaying && self.wrapped().is_some();
+        let fixed = open || wrapped;
+        let hover = (held.hovered && !lit && !wrapped)
+            .then(|| if opens { Hsla { a: 0., ..ink } } else { style.bar_fill(ink, false, held) });
         let held = if fixed { held } else { Held::default() };
         let to = if lit { style.bar_fill_over(ink, true, held) } else { style.bar_fill(ink, opens, held) };
         let (fill, moving) =
@@ -956,6 +980,9 @@ impl Panel {
                 let button = button.role(Name::Button).aria_label(name);
                 button.when(!matches!(item, Item::Input | Item::Sharing), |button| button.aria_expanded(open))
             })
+            .on_mouse_move(cx.listener(move |panel, event, _, cx| {
+                panel.enter(item, event, cx);
+            }))
             .on_click(cx.listener(move |panel, event: &ClickEvent, _, cx| {
                 let by_key = matches!(event, ClickEvent::Keyboard(_));
                 if panel.keyboard && !by_key {
@@ -1188,6 +1215,7 @@ impl Render for Panel {
         let panel = cx.entity();
         div()
             .id("bar")
+            .on_mouse_exit(cx.listener(|panel, _, _, _| panel.entered = None))
             .when(!self.rests, |bar| bar.role(Name::Toolbar).aria_label(words::TOP_BAR))
             .on_key_down(cx.listener(move |panel, event, window, cx| panel.key(event, rtl, window, cx)))
             .relative()

@@ -417,8 +417,8 @@ fn the_banner_and_the_list_keep_their_places_beside_the_menu_of_an_icon() {
     desk.show("Ana Prieto", "See you there!", &[], Hints::new());
     assert_eq!(middle(banner).0, 960);
     assert!(has_menu(&desk.stage.desk.report()), "a banner takes nothing away");
-    press(960., LEFT);
-    desk.stage.desk.until("the list opens", |report| list(report).open && !has_menu(report));
+    desk.stage.point(960., 0.);
+    desk.stage.desk.until("the list opens on hover", |report| list(report).open && !has_menu(report));
     desk.stage.settle();
     let place = middle(list);
     assert_eq!(place, (960, 38));

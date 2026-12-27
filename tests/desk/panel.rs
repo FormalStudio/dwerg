@@ -415,3 +415,30 @@ fn a_local_plugin_can_be_installed_edited_and_removed_while_the_bar_is_open() {
     cli("remove", "greeting");
     stage.rest(|_| bar() == empty);
 }
+
+#[test]
+fn the_open_menu_follows_the_pointer_only_between_panel_buttons() {
+    let settings = r#"bar.left = ["workspaces"]
+bar.center = ["clock"]
+bar.right = ["status"]
+bar.displays = "all""#;
+    let stage = Scene { outputs: &["960x640", "960x640"], settings, ..Scene::default() }.open();
+    let open = |name| stage.desk.report().surfaces.iter().any(|s| s.open && s.name == name);
+    stage.point(480., 12.);
+    assert!(!open("calendar"));
+    stage.click(LEFT);
+    assert!(open("calendar"));
+    stage.point(20., 12.);
+    assert!(open("calendar"), "crossing Workspaces must not open the overview");
+    stage.point(1900., 12.);
+    assert!(open("calendar"), "the second display has no open menu");
+    stage.point(940., 12.);
+    assert!(open("quick-settings") && !open("calendar"));
+    stage.point(925., 12.);
+    assert!(open("quick-settings"), "motion within one button never toggles its menu");
+    stage.point(480., 12.);
+    assert!(open("calendar") && !open("quick-settings"));
+    stage.key(ESCAPE);
+    stage.point(940., 12.);
+    assert!(!open("quick-settings") && !open("calendar"));
+}

@@ -91,6 +91,57 @@ impl Entrance {
     }
 }
 
+/// The two pictures of a menu changing into another share one moving outline. Sample the
+/// current outline on interruption, including when a button is crossed during the first opening.
+#[derive(Clone, Copy)]
+struct Transfer {
+    from: Rect,
+    to: Rect,
+}
+
+impl Transfer {
+    fn between(old: &Node, new: &Node, now: Time) -> Option<Self> {
+        let at = |v: &Value| match v {
+            Value::Own(motion) => motion.sample(now).value,
+            _ => v.at_rest(),
+        };
+        let t = &old.transform;
+        let r = old.rect.at_rest();
+        let width = r.width * at(&t.scale) * at(&t.stretch.0);
+        let height = r.height * at(&t.scale) * at(&t.stretch.1);
+        let x = r.x + at(&t.x) + t.origin.x * (r.width - width);
+        let y = r.y + at(&t.y) + t.origin.y * (r.height - height);
+        let to = new.rect.at_rest();
+        (width > 0. && height > 0. && to.width > 0. && to.height > 0.)
+            .then_some(Self { from: Rect::new(x, y, width, height), to })
+    }
+
+    fn animate(self, node: &mut Node, now: Time, open: bool) -> Time {
+        let style = Style::new(150, Curve::EaseOutQuad);
+        let travel = |from, to| {
+            let mut motion = Motion::at(from);
+            motion.to(now, to, style);
+            Value::Own(motion)
+        };
+        let r = node.rect.at_rest();
+        let Self { from, to } = self;
+        let t = &mut node.transform;
+        t.origin = Point::default();
+        t.scale = 1.0.into();
+        t.x = travel(from.x - r.x, to.x - r.x);
+        t.y = travel(from.y - r.y, to.y - r.y);
+        t.stretch =
+            (travel(from.width / r.width, to.width / r.width), travel(from.height / r.height, to.height / r.height));
+        let opacity = match &node.opacity {
+            Value::Own(motion) if node.visible => motion.sample(now).value,
+            _ => 0.,
+        };
+        node.opacity = travel(opacity, open.into());
+        node.visible = true;
+        now + style.duration
+    }
+}
+
 /// The first moment from `now` on at which something that comes to rest is at rest.
 pub(crate) fn rests_at(now: Time, rests: impl Fn(Time) -> bool) -> Time {
     let after = |ms: u64| now + Duration::from_millis(ms);
@@ -151,6 +202,10 @@ impl State {
 
     /// Opens or closes a surface now, or opens it with its first picture when it has none yet.
     pub(super) fn set_open(&mut self, i: usize, open: bool, reason: Reason) {
+        self.open_with_transfer(i, open, reason, None);
+    }
+
+    fn open_with_transfer(&mut self, i: usize, open: bool, reason: Reason, transfer: Option<Transfer>) {
         self.forget_opening(i);
         let s = &mut self.shell.surfaces[i];
         if s.open == open || !opens(s.role) {
@@ -170,9 +225,7 @@ impl State {
             s.opening = Some(Opening { reason, timer: None });
             return;
         }
-        if open {
-            self.prepare(i, reason);
-        }
+        let transfer = if open { self.prepare(i, reason) } else { transfer };
         let is_locked = self.is_locked();
         let s = &mut self.shell.surfaces[i];
         s.open = open;
@@ -194,7 +247,7 @@ impl State {
             self.dismiss_popups_of(&root);
             self.stop_typing(i);
         }
-        let rests = self.start_motion(i, open);
+        let rests = self.start_motion(i, open, transfer);
         if self.shell.surfaces[i].role == Role::Dialog {
             if open {
                 self.empty_hands();
@@ -215,12 +268,8 @@ impl State {
     }
 
     /// Makes room for a surface that opens, and finds its place.
-    fn prepare(&mut self, i: usize, reason: Reason) {
+    fn prepare(&mut self, i: usize, reason: Reason) -> Option<Transfer> {
         let role = self.shell.surfaces[i].role;
-        if matches!(role, Role::Popup | Role::Dialog) {
-            let why = if role == Role::Popup { Reason::Replaced } else { Reason::Desktop };
-            self.close_popups(Some(i), why);
-        }
         let of_point = self.shell.surfaces[i].at.and_then(|at| self.output_at(at));
         let to = match role {
             Role::Switcher => self.output_of_switcher(i),
@@ -239,24 +288,48 @@ impl State {
         }
         self.shell.surfaces[i].spot = self.spot(i);
         self.place_again(i);
+        if !matches!(role, Role::Popup | Role::Dialog) {
+            return None;
+        }
+        let why = if role == Role::Popup { Reason::Replaced } else { Reason::Desktop };
+        self.replace_popup(Some(i), why)
+    }
+
+    fn menu_transfer(&self, old: usize, new: usize) -> Option<Transfer> {
+        let (old, new) = (&self.shell.surfaces[old], &self.shell.surfaces[new]);
+        let under = |s: &RoleSurface| s.role == Role::Popup && matches!(s.spot, Some(Spot::Under(_)));
+        if self.settings.motion.reduced || old.on != new.on || !under(old) || !under(new) {
+            return None;
+        }
+        Transfer::between(self.scene.node(old.node?)?, self.scene.node(new.node?)?, self.now())
     }
 
     /// Closes the popup that is open or about to open, and leaves out one.
     pub(super) fn close_popups(&mut self, but: Option<usize>, reason: Reason) {
+        self.replace_popup(but, reason);
+    }
+
+    fn replace_popup(&mut self, but: Option<usize>, reason: Reason) -> Option<Transfer> {
+        let mut transfer = None;
         for i in (0..self.shell.surfaces.len()).filter(|i| Some(*i) != but) {
-            if self.shell.surfaces[i].role == Role::Popup {
-                self.set_open(i, false, reason);
+            let previous = &self.shell.surfaces[i];
+            if previous.role == Role::Popup {
+                let change = but.filter(|_| previous.open).and_then(|next| self.menu_transfer(i, next));
+                transfer = transfer.or(change);
+                self.open_with_transfer(i, false, reason, change);
             }
         }
+        transfer
     }
 
     /// Sets the values of a surface moving in or out, and says when they are there.
-    fn start_motion(&mut self, i: usize, open: bool) -> Time {
+    fn start_motion(&mut self, i: usize, open: bool, transfer: Option<Transfer>) -> Time {
         let now = self.now();
         let s = &mut self.shell.surfaces[i];
         let before = s.motion.take();
         let Some(id) = s.node else { return now };
         let rect = self.scene.node(id).map(|node| node.rect.at_rest()).unwrap_or_default();
+        let anchored = s.role == Role::Popup && matches!(s.spot, Some(Spot::Under(_)));
         let Entrance { fade, travel, scale, up, origin } = Entrance::of(s, rect, open);
         let still = self.settings.motion.reduced;
         let (scale, up) = if still { (1., 0.) } else { (scale, up) };
@@ -267,6 +340,23 @@ impl State {
             self.scene.restack(id, None);
         }
         let Some(node) = self.scene.node_mut(id) else { return now };
+        if let Some(transfer) = transfer {
+            return transfer.animate(node, now, open);
+        }
+        // Escape or a new click can interrupt a transfer with no replacement. Keep the
+        // sampled outline, but finish at this menu's own size, including a same-edge resize.
+        if anchored
+            && !still
+            && before.is_some()
+            && node.transform.origin == Point::default()
+            && let Some(remaining) = Transfer::between(node, node, now)
+        {
+            return remaining.animate(node, now, open);
+        }
+        if anchored {
+            node.transform.x = 0.0.into();
+            node.transform.stretch = (1.0.into(), 1.0.into());
+        }
         node.visible = true;
         node.transform.origin = origin;
         let ends = [(0., 1.), (scale, 1.), (-up, 0.)];
@@ -299,6 +389,10 @@ impl State {
         s.object.settled(dwerg_surface_v1::State::Closed);
         if let Some(node) = s.node.and_then(|node| self.scene.node_mut(node)) {
             node.visible = false;
+            if s.role == Role::Popup {
+                node.transform.x = 0.0.into();
+                node.transform.stretch = (1.0.into(), 1.0.into());
+            }
         }
         self.tell_visibility(i, false);
         self.follow(i);

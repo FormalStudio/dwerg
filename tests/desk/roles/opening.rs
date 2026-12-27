@@ -552,3 +552,50 @@ fn a_dash_has_a_material_of_its_own() {
     rest(&desk);
     assert_eq!(desk.capture(1).at(320, 480 - 12 - 30), rgba(0xff38_383b));
 }
+
+#[test]
+fn the_open_menu_changes_place_and_size_as_one_picture() {
+    let desk = Desk::start(&["960x640@1000"]);
+    let mut shell = shell(&desk);
+    let bar = shell.part(Role::Panel, "", Some(0), (0, 32));
+    shell.fill(&bar, (960, 32), GREEN);
+    let small = shell.part(Role::Popup, "small", None, (160, 120));
+    small.role.set_anchor(&bar.role, 120., 0., 40., 32.);
+    shell.fill(&small, (160, 120), WHITE);
+    let large = shell.part(Role::Popup, "large", None, (320, 320));
+    large.role.set_anchor(&bar.role, 740., 0., 40., 32.);
+    shell.fill(&large, (320, 320), WHITE);
+    open(&mut shell, &small);
+    rest(&desk);
+    let span = || {
+        let image = desk.capture(1);
+        let lit = |x, y| image.at(x, y)[0] > 120;
+        let xs: Vec<_> = (0..960).filter(|x| lit(*x, 95)).collect();
+        let center = xs[xs.len() / 2];
+        let height = (32..640).filter(|y| lit(center, *y)).count();
+        (xs[0], xs.len(), height)
+    };
+    let start = span();
+    open(&mut shell, &large);
+    desk.advance(ms(50));
+    let middle = span();
+    open(&mut shell, &small);
+    desk.advance(ms(30));
+    let back = span();
+    rest(&desk);
+    assert_eq!(span(), start);
+    open(&mut shell, &large);
+    rest(&desk);
+    let end = span();
+    assert!(start.0 < back.0 && back.0 < middle.0 && middle.0 < end.0, "{start:?} {back:?} {middle:?} {end:?}");
+    assert!(start.1 < middle.1 && middle.1 < end.1);
+    assert!(start.2 < middle.2 && middle.2 < end.2);
+
+    reduce_motion(&desk);
+    open(&mut shell, &small);
+    desk.advance(ms(50));
+    let picture = desk.capture(1);
+    assert!(picture.at(480, 95)[0] < 120, "no travel across the display with reduced motion");
+    rest(&desk);
+    assert_eq!(span(), start);
+}

@@ -309,6 +309,12 @@ fn a_click_reaches_the_app_and_the_other_button_opens_its_menu() {
     bar.stage.key(ESCAPE);
     bar.menu(false);
     chat.hears(&["closed 0"]);
+
+    bar.click(640., 12., LEFT);
+    bar.stage.point(chat_at, 12.);
+    bar.stage.point(sync_at, 12.);
+    assert!(bar.stage.desk.report().surfaces.iter().any(|s| s.open && s.name == "calendar"));
+    assert!(chat.heard().is_empty() && sync.heard().is_empty(), "hover sends no activation or menu request");
 }
 
 #[test]
