@@ -277,9 +277,14 @@ fn an_app_goes_on_without_a_window_and_none_is_said_to_have_none() {
     let (_, results) = answer.body().deserialize::<Results>().unwrap();
     assert_eq!(u32::try_from(&results["result"]).unwrap(), 1);
 
+    let refused = |answer: zbus::Result<_>| match answer {
+        Err(zbus::Error::MethodError(name, ..)) => name.to_string(),
+        other => panic!("{other:?}"),
+    };
     let state = block_on(frontend.bus.call_method(Some(BACKEND), PATH, Some(BACKGROUND), "GetAppState", &()));
-    assert!(state.is_err(), "the frontend would end an app that is not in it");
+    // The frontend would end an app that is not in an answer.
+    assert_eq!(refused(state), "org.freedesktop.DBus.Error.Failed");
 
     let other = block_on(Builder::address(&*frontend.address).unwrap().build()).unwrap();
-    assert!(ask(&other, "NotifyBackground", &question).is_err());
+    assert_eq!(refused(ask(&other, "NotifyBackground", &question)), "org.freedesktop.DBus.Error.AccessDenied");
 }

@@ -18,6 +18,10 @@ bus.signal_subscribe(
     "org.freedesktop.portal.Desktop", "org.freedesktop.portal.Request", "Response",
     f"/org/freedesktop/portal/desktop/request/{sender}/{token}", None, Gio.DBusSignalFlags.NONE, answered,
 )
+bus.call_sync(
+    "org.freedesktop.portal.Desktop", "/org/freedesktop/portal/desktop", "org.freedesktop.host.portal.Registry",
+    "Register", GLib.Variant("(sa{sv})", ("org.example.Alarm", {})), None, Gio.DBusCallFlags.NONE, 20000, None,
+)
 options = {"handle_token": GLib.Variant("s", token), "reason": GLib.Variant("s", "An alarm is set")}
 bus.call_sync(
     "org.freedesktop.portal.Desktop", "/org/freedesktop/portal/desktop", "org.freedesktop.portal.Background",
