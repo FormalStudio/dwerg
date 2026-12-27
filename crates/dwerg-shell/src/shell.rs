@@ -320,12 +320,14 @@ impl Shell {
                 })
                 .collect::<Vec<_>>();
             for (display, builtin, name) in targets {
-                let Some(osd) = self.osds.get(&display) else { continue };
+                let osd = self.osds.get(&display);
                 if builtin {
-                    if let Some(level) = self.shown.light.update(cx, |light, cx| light.step(up, cx)) {
+                    if let Some(level) = self.shown.light.update(cx, |light, cx| light.step(up, cx))
+                        && let Some(osd) = osd
+                    {
                         osd.update(cx, |osd, cx| osd.brightness(level, cx));
                     }
-                } else {
+                } else if let Some(osd) = osd {
                     let root = self.shown.light.read(cx).simulated_root();
                     osd.update(cx, |osd, cx| osd.external(name, root, up, cx));
                 }

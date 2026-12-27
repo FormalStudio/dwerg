@@ -230,7 +230,7 @@ fn the_waves_follow_the_meter_and_the_sun_keeps_a_fixed_centre() {
     let folder = tempfile::tempdir().unwrap();
     light(folder.path(), 201);
     let of = format!("light={}", folder.path().display());
-    let machine = ["speakers=50", &of, "osd=600"];
+    let machine = ["speakers=40", &of, "osd=600"];
     for reduced in [false, true] {
         let settings = if reduced { "motion.reduced = true" } else { "" };
         let stage = Scene { outputs: &["1280x800+notch=200x32"], machine: &machine, settings, ..scene() }.open();
@@ -242,6 +242,7 @@ fn the_waves_follow_the_meter_and_the_sun_keeps_a_fixed_centre() {
             stage.after_a_refresh();
             stage.press(key);
             let mut last = before.clone();
+            let mut early = None;
             for index in 0..15 {
                 stage.desk.advance(ms(20));
                 let frame = icon();
@@ -262,7 +263,13 @@ fn the_waves_follow_the_meter_and_the_sun_keeps_a_fixed_centre() {
                         frame.pixels.iter().zip(&last.pixels).all(|(&now, &prev)| now >= prev),
                         "waves flickered at {index}"
                     );
-                    if index == 2 {
+                    if index == 1 {
+                        early = Some(frame.clone());
+                    }
+                    if index == 7 {
+                        let early = early.take().unwrap();
+                        assert!(early != before, "the waves did not brighten");
+                        assert_eq!(early == frame, reduced, "the waves jumped to their target");
                         stage.press(key);
                     }
                 }
@@ -374,7 +381,8 @@ fn brightness_follows_the_pointer_and_shift_changes_both_even_when_a_write_is_lo
 cd "$(dirname "$0")" || exit 1
 [ "$2" = 6 ] || exit 1
 case "$5" in
-getvcp) echo "VCP 10 C $(cat level) 200" ;;
+getvcp) if ! test -f awake; then touch awake; exit 1; fi
+        echo "VCP 10 C $(cat level) 200" ;;
 setvcp) if test -f dropped; then echo "$7" >level; else touch dropped; fi ;;
 esac
 "#,
@@ -394,7 +402,8 @@ brightness-down-here = ["XF86MonBrightnessDown"]"#;
     stage.desk.control(&Command::Settings { toml: settings.into() });
     stage.desk.control(&Command::Pointer { x: 1500., y: 120. });
     stage.press(DARKER);
-    stage.desk.until("retry on the external display", |_| level("level") == "90");
+    stage.press(DARKER);
+    stage.desk.until("retry on the external display", |_| level("level") == "80");
     assert_eq!(level("inside/brightness"), "201");
     assert!(osds(&stage.desk.report()).iter().all(|osd| osd.open == (osd.output == 2)));
     stage.desk.control(&Command::Pointer { x: 100., y: 120. });
@@ -405,7 +414,7 @@ brightness-down-here = ["XF86MonBrightnessDown"]"#;
         stage.press(DARKER);
     }
     hold(&stage, SHIFT, false);
-    stage.desk.until("both displays", |_| level("inside/brightness") == "161" && level("level") == "60");
+    stage.desk.until("both displays", |_| level("inside/brightness") == "161" && level("level") == "50");
 }
 
 /// A lock in a hurry has no motion that would hide it.

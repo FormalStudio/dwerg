@@ -44,7 +44,15 @@ impl Osd {
                         Some(root) => Monitor::find_in(&connector, &root.join("drm"), &root.join("ddcutil")),
                         None => Monitor::find(&connector),
                     }?;
-                    Some((monitor.clone(), monitor.read()?))
+                    // A monitor waking from standby may need another read. Keep the
+                    // same identity and the queued key presses across the retry.
+                    for delay in [0, 50, 150] {
+                        std::thread::sleep(Duration::from_millis(delay));
+                        if let Some(level) = monitor.read() {
+                            return Some((monitor, level));
+                        }
+                    }
+                    None
                 })
                 .await;
             let Some((monitor, initial)) = probe else {
