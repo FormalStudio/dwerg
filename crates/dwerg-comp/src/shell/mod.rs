@@ -917,7 +917,7 @@ impl State {
     }
 
     /// What is open by itself closes when the session is locked. A dialog stays for afterwards. What an OSD says can be
-    /// about the session, so nothing is left of it, and only the next key's is seen over the lock.
+    /// about the session, so nothing is left of it, and only what is drawn by a shell that knows of the lock is seen over it.
     pub(crate) fn close_for_lock(&mut self) {
         self.close_popups(None, Reason::Desktop);
         self.shell_pressed(None);
@@ -925,6 +925,7 @@ impl State {
             if self.shell.surfaces[i].role == Role::Osd {
                 self.shell.surfaces[i].over_lock = false;
                 self.set_open(i, false, Reason::Desktop);
+                self.ask(i);
             }
         }
     }
@@ -1239,7 +1240,11 @@ impl Dispatch2<DwergShellV1, State> for Bound {
                     size_requests: 0,
                 });
                 state.scale_for(&surface);
-                state.open_if_wanted(state.shell.surfaces.len() - 1);
+                let i = state.shell.surfaces.len() - 1;
+                if role == Role::Osd && state.is_locked() {
+                    state.ask(i);
+                }
+                state.open_if_wanted(i);
             }
             dwerg_shell_v1::Request::GetDesktop { id } => {
                 let desktop = init.init(id, desktop::Object);

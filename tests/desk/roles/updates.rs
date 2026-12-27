@@ -2,6 +2,7 @@
 
 use std::time::Duration;
 
+use dwerg_comp::control::Command;
 use dwerg_test::{Desk, Role, budget};
 
 use super::{rest, toggle};
@@ -59,7 +60,7 @@ fn stale(desk: &Desk, before: [u8; 4], at: (u32, u32), time: Duration) -> u32 {
 
 /// Frames from now until the new picture is seen, a frame that has begun to fade in included.
 fn frames_until_seen(desk: &Desk, before: [u8; 4], (x, y): (u32, u32)) -> u32 {
-    desk.control(&dwerg_comp::control::Command::Reset);
+    desk.control(&Command::Reset);
     for _ in 0..200 {
         desk.advance(ms(1));
         if desk.capture(1).at(x, y) != before {
@@ -96,6 +97,38 @@ fn neither_opens_with_a_picture_from_before_the_key() {
     assert_eq!(desk.capture(1).at(SWITCHER.0, SWITCHER.1), rgba(NEW));
     budget!("protocols", "serial-to-frame", first.max(second));
     budget!("protocols", "stale-frames", old);
+}
+
+/// What the shell drew for a key just before the lock is not for whoever sees that.
+#[test]
+fn over_the_lock_an_osd_only_opens_once_the_shell_has_heard_of_it() {
+    let desk = Desk::start(&["640x480"]);
+    let (mut shell, osd) = osd(&desk);
+    let seen = || {
+        desk.advance(ms(300));
+        (desk.report().surfaces[0].open, desk.capture(1).at(OSD.0, OSD.1))
+    };
+    osd.role.open();
+    shell.fill(&osd, SIZE, OLD);
+    assert_eq!(seen(), (true, rgba(OLD)));
+    desk.control(&Command::Lock(true));
+    assert_eq!(seen(), (false, rgba(0xff00_0000)));
+    osd.role.open();
+    shell.fill(&osd, SIZE, OLD);
+    assert_eq!(seen(), (false, rgba(0xff00_0000)));
+    osd.role.open();
+    answer(&mut shell, &osd);
+    assert_eq!(seen(), (true, rgba(NEW)));
+    // One that is made meanwhile, as for a display that has just come, is no exception.
+    osd.role.destroy();
+    osd.surface.destroy();
+    let osd = shell.part(Role::Osd, "volume", Some(0), SIZE);
+    osd.role.open();
+    shell.fill(&osd, SIZE, OLD);
+    assert_eq!(seen(), (false, rgba(0xff00_0000)));
+    osd.role.open();
+    answer(&mut shell, &osd);
+    assert_eq!(seen(), (true, rgba(NEW)));
 }
 
 #[test]

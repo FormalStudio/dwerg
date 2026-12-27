@@ -63,9 +63,9 @@ pub(crate) struct Picture {
 }
 
 impl Picture {
-    /// It is over the lock, where it is nobody's business what the user's devices are called.
-    pub(crate) fn is_seen_by_anybody(&mut self) {
-        self.name = None;
+    /// The same for over the lock, where it is nobody's business what the user's devices are called.
+    pub(crate) fn for_anybody(self) -> Self {
+        Self { name: None, ..self }
     }
 }
 
@@ -97,7 +97,8 @@ pub(crate) fn open(display: DisplayId, cx: &mut App) -> anyhow::Result<Entity<Os
     let options = SurfaceOptions { role: Role::Osd, name: "".into(), display: Some(display), size };
     let (view, heard) = (osd.clone(), osd.downgrade());
     let listener = move |event, cx: &mut App| {
-        let hear = |osd: &mut Osd, _: &mut Context<Osd>| match event {
+        let hear = |osd: &mut Osd, cx: &mut Context<Osd>| match event {
+            SurfaceEvent::Update(serial) => osd.is_locked_away(serial, cx),
             SurfaceEvent::Closed(_) => osd.is_open = false,
             SurfaceEvent::Settled(State::Closed) => osd.is_seen = osd.is_open,
             _ => {}
@@ -127,6 +128,15 @@ impl Osd {
             })
             .ok();
         });
+    }
+
+    /// The session is locked. What it said is not for whoever sees the lock, also when nobody has seen it yet, and
+    /// `serial` tells the compositor from which picture on that is so.
+    fn is_locked_away(&mut self, serial: u32, cx: &mut Context<Self>) {
+        self.picture = self.picture.take().map(Picture::for_anybody);
+        (self.owes, self.is_open, self.is_seen) = (false, false, false);
+        self.surface.iter().for_each(|surface| surface.ready(serial));
+        cx.notify();
     }
 
     /// Has the size that the style gives it.

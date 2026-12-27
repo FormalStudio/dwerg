@@ -303,7 +303,24 @@ fn with_shift_only_the_display_in_use_gets_brighter() {
     }
 }
 
-/// The keys work on, but nobody is told what the devices are called, and nothing is left of what was shown before.
+/// A lock in a hurry has no motion that would hide it.
+#[test]
+fn nothing_of_it_stays_when_the_session_is_locked_at_once() {
+    let stage = scene().open();
+    press(&stage, UP_KEY);
+    let place = part(&stage, 1);
+    let folder = tempfile::tempdir().unwrap();
+    let lock = [program("dwerg-lock"), folder.path().into()].map(|path| path.display().to_string());
+    stage.desk.control(&Command::LockProgram(lock.into()));
+    stage.desk.control(&Command::Lock(true));
+    for _ in 0..4 {
+        stage.desk.advance(ms(17));
+        let seen = stage.desk.capture(1).part(place);
+        assert!(seen.pixels.chunks(4).all(|pixel| pixel == [0, 0, 0, 255]), "something is left of it");
+    }
+}
+
+/// The keys work on, but nobody is told what the devices are called.
 #[test]
 fn over_the_lock_the_next_key_is_shown_without_the_name_of_the_device() {
     for (name, settings, output, scale) in [
@@ -328,7 +345,6 @@ fn over_the_lock_the_next_key_is_shown_without_the_name_of_the_device() {
         stage.desk.until("the lock is seen", |report| report.locked.1 && is_lock());
         let empty = stage.desk.capture(1);
         assert!(!is_open(&stage));
-        assert!(empty.part(part) == empty.part((0, 0, part.2, part.3)), "something is left of it");
         press(&stage, UP_KEY);
         stage.desk.until("it is over the lock", |_| is_open(&stage));
         stage.desk.advance(ms(400));
