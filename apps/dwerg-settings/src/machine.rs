@@ -202,7 +202,11 @@ impl Machine {
             // can reuse its path before a D-Bus reply reaches us.
             let keep = |ask: &Ask| {
                 let path = match ask {
-                    Ask::Noise(path, _) | Ask::HeadphoneSetting(path, _) => path,
+                    Ask::Noise(path, mode) => {
+                        return sets.iter().any(|set| {
+                            &set.path == path && !set.control_held && set.mode.is_some_and(|current| current != *mode)
+                        });
+                    }
                     Ask::Device(device, false) if self.told.headphones.iter().any(|it| it.path == device.path) => {
                         &device.path
                     }

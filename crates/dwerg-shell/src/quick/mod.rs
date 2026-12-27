@@ -727,7 +727,9 @@ impl Quick {
                 .iter()
                 .find(|it| it.path == path)
                 .filter(|it| {
-                    headphones::available(it) && it.modes.contains(&mode) && it.pending.or(it.mode) != Some(mode)
+                    headphones::available(it)
+                        && it.modes.contains(&mode)
+                        && machine.destination(&path).or(it.pending).or(it.mode) != Some(mode)
                 })
                 .map(|_| Ask::Noise(path, mode)),
             Does::Device(path) => {

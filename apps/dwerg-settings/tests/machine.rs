@@ -660,6 +660,19 @@ fn advanced_headphone_changes_wait_for_echo_and_forget_old_connections(cx: &mut 
     app.hear(report(&set));
     assert!(!app.said(personal).contains("did not answer"));
     let noise = "headphones-noise-/buds";
+    for mode in [None, Some(Noise::Cancelling)] {
+        let list = app.node(noise).unwrap();
+        app.cx.emit(list.id, SelectChanged { index: 1 });
+        app.cx.run_until_idle();
+        let (number, _) = app.asked();
+        app.hear(News::Done(number, Err(Failure::Other)));
+        assert!(app.said(noise).contains("did not answer"));
+        set.mode = mode;
+        app.hear(report(&set));
+        set.mode = Some(Noise::Adaptive);
+        app.hear(report(&set));
+        assert!(!app.said(noise).contains("did not answer"));
+    }
     let list = app.node(noise).unwrap();
     app.cx.emit(list.id, SelectChanged { index: 1 });
     app.cx.run_until_idle();
