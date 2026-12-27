@@ -291,6 +291,7 @@ impl Screen {
             output: self.info.id,
             device: self.info.device,
             pace,
+            since: wanted.since,
             pending,
             free,
             thread,
