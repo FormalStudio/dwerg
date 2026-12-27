@@ -1,5 +1,6 @@
-//! The light behind the built-in display. The kernel says how bright it is, and logind sets it for the session in use,
-//! since only root may write there.
+//! The built-in backlight is set through logind. External monitors use [DDC/CI](ddc).
+
+pub mod ddc;
 
 use std::{
     fs, io,

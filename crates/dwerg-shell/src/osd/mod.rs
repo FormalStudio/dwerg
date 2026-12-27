@@ -3,6 +3,7 @@
 //! The shell opens it itself, with the commit that has the new picture and the new place of the bar, so there is no frame
 //! with an old one. The compositor moves the bar and the icon.
 
+mod external;
 mod icon;
 mod key;
 
@@ -19,7 +20,7 @@ use dwerg_ui::{
 };
 use nd_adwaita::{Glyph, button::STROKE, glyph};
 
-pub(crate) use self::key::{BRIGHTNESS, KEYS, Key, On, microphone, speaker};
+pub(crate) use self::key::{BRIGHTNESS, KEYS, Key, microphone, speaker};
 use crate::{
     look::Look,
     parts::{self, Driver, Kind, Part, Stop},
@@ -83,6 +84,7 @@ pub struct Osd {
     /// Held keys let one pulse finish before the next begins.
     pulsing: Option<Glyph>,
     closes: Task<()>,
+    monitor: Option<external::Pending>,
 }
 
 /// Makes the one of a display, closed.
@@ -96,6 +98,7 @@ pub(crate) fn open(display: DisplayId, cx: &mut App) -> anyhow::Result<Entity<Os
         owes: false,
         pulsing: None,
         closes: Task::ready(()),
+        monitor: None,
     });
     let size = icon::buffer(&Look::of(cx).desktop);
     let options = SurfaceOptions { role: Role::Osd, name: "".into(), display: Some(display), size };
@@ -120,8 +123,15 @@ fn whole(style: &Style) -> Size<Pixels> {
 }
 
 impl Osd {
+    pub(crate) fn brightness(&mut self, level: f64, cx: &mut Context<Self>) {
+        self.show(Picture { icon: BRIGHTNESS, of: crate::words::BRIGHTNESS, level, most: 1., name: None }, cx);
+    }
+
     /// Shows this for a while, from now on.
     pub(crate) fn show(&mut self, picture: Picture, cx: &mut Context<Self>) {
+        if let Some(job) = &mut self.monitor {
+            job.show = false;
+        }
         self.picture = Some(picture);
         self.owes = true;
         cx.notify();
@@ -138,6 +148,9 @@ impl Osd {
     /// The session is locked. What it said is not for whoever sees the lock, also when nobody has seen it yet, and
     /// `serial` tells the compositor from which picture on that is so.
     fn is_locked_away(&mut self, serial: u32, cx: &mut Context<Self>) {
+        if let Some(job) = &mut self.monitor {
+            job.show = false;
+        }
         self.picture = None;
         self.pulsing = None;
         (self.owes, self.is_open, self.is_seen) = (false, false, false);
@@ -173,7 +186,7 @@ impl Osd {
         }
         // It opens with the bar in its place, and only what can be seen moves.
         role.set_track(0, picture.level, if self.is_seen { time } else { 0 }, Curve::EaseOutQuad);
-        if time != 0 && self.pulsing != Some(picture.icon) {
+        if time != 0 && picture.of != crate::words::VOLUME && self.pulsing != Some(picture.icon) {
             role.set_track(icon::TRACK, 0., 0, Curve::Linear);
             role.set_track(icon::TRACK, f64::from(icon::END), icon::DURATION, Curve::Linear);
             self.pulsing = Some(picture.icon);

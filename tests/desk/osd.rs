@@ -224,10 +224,9 @@ fn its_motion_is_smooth_and_can_be_turned_round() {
     golden!("2F", "osd-motion", below(&[opens, empties, turns]));
 }
 
-/// A second step within one volume band has the same drawing at rest, as do all brightness
-/// steps. With the pill already open this isolates the motion of the icon from the opening fade.
+/// The waves brighten with the bar and stay there. Repeating a key cannot start a second pulse.
 #[test]
-fn the_waves_and_sun_move_on_repeated_steps_and_come_to_rest() {
+fn the_waves_follow_the_meter_and_the_sun_keeps_a_fixed_centre() {
     let folder = tempfile::tempdir().unwrap();
     light(folder.path(), 201);
     let of = format!("light={}", folder.path().display());
@@ -242,27 +241,34 @@ fn the_waves_and_sun_move_on_repeated_steps_and_come_to_rest() {
             let before = icon();
             stage.after_a_refresh();
             stage.press(key);
-            // The ink may dim, but no frame should grow past the settled outline.
-            for _ in 0..4 {
+            let mut last = before.clone();
+            for index in 0..15 {
                 stage.desk.advance(ms(20));
                 let frame = icon();
-                assert!(frame.pixels.iter().zip(&before.pixels).all(|(&now, &rest)| now <= rest.saturating_add(1)));
                 if key == BRIGHTER {
+                    assert!(frame.pixels.iter().zip(&before.pixels).all(|(&now, &rest)| now <= rest.saturating_add(1)));
                     assert!(frame.part((15, 15, 12, 12)) == before.part((15, 15, 12, 12)));
-                    // The upper-left ray crosses both boundaries of the old quarter grid.
-                    let ray = |image: &Image| image.part((5, 5, 10, 10));
-                    assert!(ray(&before).pixels.as_chunks::<4>().0.contains(&WHITE));
-                    assert!(ray(&frame) == ray(&before), "the last ray must stay whole");
+                    if index < 4 {
+                        let ray = |image: &Image| image.part((5, 5, 10, 10));
+                        assert!(ray(&before).pixels.as_chunks::<4>().0.contains(&WHITE));
+                        assert!(ray(&frame) == ray(&before), "the last ray must stay whole");
+                    }
+                    if index == 3 {
+                        assert_eq!(frame == before, reduced);
+                    }
+                } else {
+                    assert!(frame.part((5, 5, 15, 32)) == before.part((5, 5, 15, 32)));
+                    assert!(
+                        frame.pixels.iter().zip(&last.pixels).all(|(&now, &prev)| now >= prev),
+                        "waves flickered at {index}"
+                    );
+                    if index == 2 {
+                        stage.press(key);
+                    }
                 }
+                last = frame;
             }
-            let moving = icon();
-            stage.desk.advance(ms(220));
-            assert!(before == icon(), "the icon did not settle for {key}");
-            assert_eq!(before == moving, reduced, "the icon for {key}, reduced motion {reduced}");
-            if key == UP_KEY {
-                let horn = |image: &Image| image.part((5, 5, 15, 32));
-                assert!(horn(&before) == horn(&moving), "only the waves should move");
-            }
+            assert_eq!(before == last, key == BRIGHTER);
         }
     }
 }
@@ -325,7 +331,7 @@ fn part_on(stage: &Stage, output: u32) -> (u32, u32, u32, u32) {
     (x - 20, y - 20, width + 40, height + 40)
 }
 
-/// The window in use is on the other display, whose brightness is not this machine's to change yet.
+/// A monitor without DDC cannot redirect the local action to the laptop.
 #[test]
 fn with_shift_only_the_display_in_use_gets_brighter() {
     let folder = tempfile::tempdir().unwrap();
@@ -344,6 +350,62 @@ fn with_shift_only_the_display_in_use_gets_brighter() {
         stage.desk.until("the light is as it should be", |_| now() == then);
         light(folder.path(), 201);
     }
+}
+
+#[test]
+fn brightness_follows_the_pointer_and_shift_changes_both_even_when_a_write_is_lost() {
+    use std::{
+        fs,
+        os::unix::fs::{PermissionsExt, symlink},
+    };
+    let folder = tempfile::tempdir().unwrap();
+    let root = folder.path();
+    light(root, 201);
+    let output = root.join("drm/card1-HEADLESS-2");
+    fs::create_dir_all(&output).unwrap();
+    fs::write(output.join("status"), "connected").unwrap();
+    fs::write(output.join("edid"), "monitor").unwrap();
+    symlink("../../../i2c-6", output.join("ddc")).unwrap();
+    fs::write(root.join("level"), "100").unwrap();
+    let tool = root.join("ddcutil");
+    fs::write(
+        &tool,
+        r#"#!/bin/sh
+cd "$(dirname "$0")" || exit 1
+[ "$2" = 6 ] || exit 1
+case "$5" in
+getvcp) echo "VCP 10 C $(cat level) 200" ;;
+setvcp) if test -f dropped; then echo "$7" >level; else touch dropped; fi ;;
+esac
+"#,
+    )
+    .unwrap();
+    fs::set_permissions(tool, fs::Permissions::from_mode(0o755)).unwrap();
+    let of = format!("light={}", root.display());
+    let settings = r#"[keys]
+brightness-up = ["Shift+XF86MonBrightnessUp"]
+brightness-down = ["Shift+XF86MonBrightnessDown"]
+brightness-up-here = ["XF86MonBrightnessUp"]
+brightness-down-here = ["XF86MonBrightnessDown"]"#;
+    let stage =
+        Scene { outputs: &["1280x800+notch=200x32", "1920x1080"], machine: &[&of, "osd=6000"], settings, ..scene() }
+            .open();
+    let level = |path| fs::read_to_string(root.join(path)).unwrap().trim().to_owned();
+    stage.desk.control(&Command::Settings { toml: settings.into() });
+    stage.desk.control(&Command::Pointer { x: 1500., y: 120. });
+    stage.press(DARKER);
+    stage.desk.until("retry on the external display", |_| level("level") == "90");
+    assert_eq!(level("inside/brightness"), "201");
+    assert!(osds(&stage.desk.report()).iter().all(|osd| osd.open == (osd.output == 2)));
+    stage.desk.control(&Command::Pointer { x: 100., y: 120. });
+    stage.press(BRIGHTER);
+    stage.desk.until("the built-in panel", |_| level("inside/brightness") == "221");
+    hold(&stage, SHIFT, true);
+    for _ in 0..3 {
+        stage.press(DARKER);
+    }
+    hold(&stage, SHIFT, false);
+    stage.desk.until("both displays", |_| level("inside/brightness") == "161" && level("level") == "60");
 }
 
 /// A lock in a hurry has no motion that would hide it.

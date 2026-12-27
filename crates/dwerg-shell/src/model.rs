@@ -224,7 +224,7 @@ pub struct Desktop {
 
 /// A key that opens no surface was pressed: its name in the settings' key bindings.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Action(pub String);
+pub struct Action(pub String, pub Option<u32>);
 
 impl EventEmitter<Action> for Desktop {}
 pub(crate) enum Target {
@@ -326,7 +326,8 @@ impl Desktop {
                     let mode = crate::capture::Mode::named(&name);
                     cx.emit(Target::Frozen(output, serial, mode));
                 }
-                DesktopEvent::Action { name } => cx.emit(Action(name)),
+                DesktopEvent::Action { name } => cx.emit(Action(name, None)),
+                DesktopEvent::ActionOn { name, output } => cx.emit(Action(name, Some(output))),
                 DesktopEvent::LayoutQuestion { serial, count } => cx.emit(LayoutQuestion { serial, count }),
                 DesktopEvent::ExtraBrightness { available, enabled } => {
                     cx.emit(ExtraBrightness((available == 1).then_some(enabled == 1)));

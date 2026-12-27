@@ -393,8 +393,9 @@ Dwerg does not: a pointer that passes near is no reason to stay. A critical one 
 **The volume keys** do what GNOME's do. A step up from muted only lets the sound be heard again, the last step down mutes, and what was silent and
 muted comes back at 25%. With Shift a step is 2%. `sound.maximum` is for the keys: what something else made louder stays, and the keys only go down
 from there. While the maximum is above 100 the bar has a mark at 100, and red after it. The name of the device is shown when there are several.
-**The brightness keys** go through a twentieth of the built-in display's light. With Shift they are for the display in use only, and do nothing on one
-whose light is not the machine's own. Steps that look even, and other displays over their cable, are 3E's.
+**The brightness keys** change each supported display by a twentieth of its own range. By default Shift limits the
+change to the display under the pointer. The two bindings can be swapped in Keyboard and Shortcuts. External
+monitors use DDC/CI through `ddcutil`. The shell checks the result and retries dropped writes independently on each display.
 
 ### Displays
 

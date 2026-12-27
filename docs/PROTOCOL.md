@@ -6,6 +6,12 @@ in [`ARCHITECTURE.md`](ARCHITECTURE.md), "The role protocol". Measures and motio
 
 The shell supplies a picture and a role. The compositor decides where it is, what is behind it, how it opens and who gets the keys.
 
+## Brightness keys
+
+Version 8 sends local brightness keys as `action_on(name, output)` with the display under the pointer at key press.
+Earlier versions use `action(name)` and the focused display. All-display keys continue to use `action`.
+External monitors need ddcutil and a readable DDC bus for their DRM connector.
+
 ## Screenshots
 
 Version 5 adds `capture_targets(output)` on the desktop. It returns listed, visible windows in front-to-back order as `capture_target` with output-local logical bounds, then `capture_ready(output)`. The locked desktop sends only the terminator. This request gives no access to pixels. The shell uses its existing image-copy access for one frame after Quick Settings closes. The separate `capture_window(window)` request gives the shell an image source for a listed, visible window while unlocked. A frozen window preview and the saved window use that source, leaving out windows above it. Missing images block clicks through to windows underneath. Screen and area captures use the frozen display. App requests keep using the portal.

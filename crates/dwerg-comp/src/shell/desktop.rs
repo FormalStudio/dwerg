@@ -164,7 +164,17 @@ impl State {
 
     /// A key of the shell's was pressed.
     pub(crate) fn tell_action(&self, name: &str) {
-        self.shell.desktops.iter().for_each(|to| to.action(name.to_owned()));
+        let local = matches!(name, "brightness-up-here" | "brightness-down-here");
+        for to in &self.shell.desktops {
+            if local
+                && to.version() >= 8
+                && let Some(output) = self.output_in_use()
+            {
+                to.action_on(name.to_owned(), output.raw());
+            } else {
+                to.action(name.to_owned());
+            }
+        }
     }
 
     /// Another keyboard layout is in use, or there are other ones.

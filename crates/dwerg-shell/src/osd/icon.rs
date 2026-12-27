@@ -29,7 +29,7 @@ pub(super) fn frame(style: &Style) -> Part {
     Part::new(Kind::Frame, Driver::Track, Size::default(), vec![(0, Stop::picture(area))])
 }
 
-/// Keep the theme's glyph at its native size. Light the waves from the horn outwards
+/// Keep the theme's glyph at its native size. Match the waves to the level
 /// and pass a glint around the sun, leaving its centre and the speaker body still.
 pub(super) fn add(parts: &mut Vec<Part>, icon: Bounds<Pixels>, style: &Style, picture: &Picture) -> Bounds<Pixels> {
     let source = Bounds { origin: point(start(style), icon.top()), size: icon.size };
@@ -55,13 +55,18 @@ pub(super) fn add(parts: &mut Vec<Part>, icon: Bounds<Pixels>, style: &Style, pi
         parts.push(part);
     };
     if picture.of == words::VOLUME {
-        let rtl = style.is_rtl();
-        tile(if rtl { 0.5 } else { 0. }, 0., 0.5, 1., None);
+        // A wave follows the same eased level as the meter. Holding a key can
+        // retarget that motion, but never restarts a pulse or dims the horn.
         if picture.level == 0. {
-            tile(if rtl { 0. } else { 0.5 }, 0., 0.5, 1., Some(3));
+            tile(0., 0., 1., 1., None);
         } else {
-            tile(if rtl { 0.25 } else { 0.5 }, 0., 0.25, 1., Some(0));
-            tile(if rtl { 0. } else { 0.75 }, 0., 0.25, 1., Some(5));
+            let rtl = style.is_rtl();
+            tile(if rtl { 0.5 } else { 0. }, 0., 0.5, 1., None);
+            tile(if rtl { 0. } else { 0.5 }, 0., 0.5, 1., None);
+            let Some(waves) = parts.last_mut() else { return source };
+            let ink = waves.stops[0].1;
+            waves.track = 0;
+            waves.stops = vec![(0, ink.faint(0.7)), (1, ink)];
         }
     } else if picture.of == words::BRIGHTNESS {
         // A diagonal ray reaches ten pixels into a 32px glyph, but the

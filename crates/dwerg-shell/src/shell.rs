@@ -19,7 +19,7 @@ use crate::{
     model::{Action, Desktop, MenuOf, MenuOfDesktop, SaveLayout, Wanted},
     notifications::{self, Banner},
     now_playing,
-    osd::{self, Key, On, Osd},
+    osd::{self, Key, Osd},
     panel::{self, Panel, Shown},
     previews::{self, Previews},
     question::{self, Ask},
@@ -135,7 +135,10 @@ impl Shell {
         let wanted = shell.clone();
         cx.subscribe(&desktop, move |_, Wanted(name), cx| wanted.update(cx, |shell, cx| shell.make(name, cx))).detach();
         let asked = shell.clone();
-        cx.subscribe(&desktop, move |_, Action(name), cx| asked.update(cx, |shell, cx| shell.act(name, cx))).detach();
+        cx.subscribe(&desktop, move |_, Action(name, output), cx| {
+            asked.update(cx, |shell, cx| shell.act(name, *output, cx))
+        })
+        .detach();
         let asked = shell.clone();
         cx.subscribe(&desktop, move |_, of: &MenuOf, cx| asked.update(cx, |shell, cx| shell.open_window_menu(*of, cx)))
             .detach();
@@ -277,7 +280,7 @@ impl Shell {
     }
 
     /// Does what a key that opens no surface is for.
-    fn act(&self, action: &str, cx: &mut App) {
+    fn act(&self, action: &str, output: Option<u32>, cx: &mut App) {
         match action {
             "screenshot" | "screenshot-screen" | "screenshot-window" => {
                 use crate::capture::Mode;
@@ -295,18 +298,43 @@ impl Shell {
             }
             _ => {
                 if let Some(key) = Key::of(action) {
-                    self.press(key, cx);
+                    self.press(key, output, cx);
                 }
             }
         }
     }
 
     /// Does what a key for the sound or the brightness is for, and shows it.
-    fn press(&self, key: Key, cx: &mut App) {
-        let Some((picture, on)) = key.press(&self.shown, &self.settings.sound, cx) else { return };
+    fn press(&self, key: Key, output: Option<u32>, cx: &mut App) {
+        if let Key::Light { up, here } = key {
+            let desktop = self.shown.desktop.read(cx);
+            let targets = desktop
+                .outputs
+                .iter()
+                .filter_map(|(&id, monitor)| {
+                    let display = desktop.display(monitor, cx)?;
+                    if here && !output.map_or_else(|| desktop.in_use(cx) == Some(display), |at| at == id) {
+                        return None;
+                    }
+                    Some((display, monitor.built_in, monitor.name.clone()))
+                })
+                .collect::<Vec<_>>();
+            for (display, builtin, name) in targets {
+                let Some(osd) = self.osds.get(&display) else { continue };
+                if builtin {
+                    if let Some(level) = self.shown.light.update(cx, |light, cx| light.step(up, cx)) {
+                        osd.update(cx, |osd, cx| osd.brightness(level, cx));
+                    }
+                } else {
+                    let root = self.shown.light.read(cx).simulated_root();
+                    osd.update(cx, |osd, cx| osd.external(name, root, up, cx));
+                }
+            }
+            return;
+        }
+        let Some(picture) = key.press(&self.shown, &self.settings.sound, cx) else { return };
         let picture = if self.shown.desktop.read(cx).locked { picture.for_anybody() } else { picture };
-        let on = self.osds.iter().filter(|(display, _)| on == On::All || on == On::Display(**display));
-        on.for_each(|(_, osd)| osd.update(cx, |osd, cx| osd.show(picture.clone(), cx)));
+        self.osds.values().for_each(|osd| osd.update(cx, |osd, cx| osd.show(picture.clone(), cx)));
     }
 
     /// Makes what the compositor is to open and does not find.

@@ -76,6 +76,11 @@ impl Default for Light {
 }
 
 impl Light {
+    /// Tests supply an isolated DRM tree alongside the simulated backlight.
+    pub(crate) fn simulated_root(&self) -> Option<PathBuf> {
+        (self.all != std::path::Path::new(LIGHTS)).then(|| self.all.clone())
+    }
+
     /// The best of the lights in a folder, with what sets it.
     pub fn new(all: PathBuf, write: impl Fn(Backlight, u32) -> Written + 'static) -> Self {
         Self {

@@ -1,6 +1,6 @@
 use dwerg_services::audio::{Device, Way, Wish};
 use dwerg_settings::Sound as Wanted;
-use dwerg_ui::gpui::{App, DisplayId};
+use dwerg_ui::gpui::App;
 use nd_adwaita::Glyph;
 use nd_icons::Icon;
 
@@ -36,15 +36,6 @@ pub(crate) enum Turn {
     Mute,
 }
 
-/// Where it is shown what a key has done.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum On {
-    /// Sound is everywhere.
-    All,
-    /// The display that got brighter or darker.
-    Display(DisplayId),
-}
-
 impl Key {
     /// The key of an action, by its name in the settings.
     pub fn of(action: &str) -> Option<Self> {
@@ -68,7 +59,7 @@ impl Key {
     }
 
     /// Does it, and says what there is to show. Nothing without a device that it is for.
-    pub fn press(self, shown: &Shown, wanted: &Wanted, cx: &mut App) -> Option<(Picture, On)> {
+    pub fn press(self, shown: &Shown, wanted: &Wanted, cx: &mut App) -> Option<Picture> {
         match self {
             Self::Sound(way, turn) => {
                 let step = f64::from(wanted.volume_step) / 100.;
@@ -83,24 +74,13 @@ impl Key {
                 let before = chimes::loudness(shown, cx);
                 let device = shown.sound.update(cx, |sound, cx| sound.change(way, wish, most, cx))?;
                 chimes::hear_volume(before, shown, cx);
-                Some((of_sound(way, device, most, Look::of(cx).desktop.is_rtl()), On::All))
+                Some(of_sound(way, device, most, Look::of(cx).desktop.is_rtl()))
             }
             Self::Keys(up) => {
                 let level = shown.machine.update(cx, |machine, cx| machine.step_keys(up, cx))?;
-                Some((Picture { icon: KEYS, of: words::KEYBOARD_LIGHT, level, most: 1., name: None }, On::All))
+                Some(Picture { icon: KEYS, of: words::KEYBOARD_LIGHT, level, most: 1., name: None })
             }
-            Self::Light { up, here } => {
-                let desktop = shown.desktop.read(cx);
-                let display = desktop.built_in(cx)?;
-                if here && desktop.in_use(cx) != Some(display) {
-                    return None;
-                }
-                let level = shown.light.update(cx, |light, cx| light.step(up, cx))?;
-                Some((
-                    Picture { icon: BRIGHTNESS, of: words::BRIGHTNESS, level, most: 1., name: None },
-                    On::Display(display),
-                ))
-            }
+            Self::Light { .. } => None, // Routed per output by Shell::press.
         }
     }
 }
