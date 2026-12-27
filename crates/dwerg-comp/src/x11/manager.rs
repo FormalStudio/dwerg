@@ -354,6 +354,16 @@ impl State {
         note(told);
     }
 
+    /// The process that a window is of, as Xwayland knows it: what the window says is a number inside of its sandbox.
+    pub(crate) fn x11_process(&mut self, window: WindowId) -> Option<u32> {
+        let window = self.xdg.x11_window(window)?;
+        let process = self.in_x11(|state| {
+            let known = state.x11.manager().and_then(|manager| manager.windows.get(&window))?;
+            known.surface.get_client_pid().ok()
+        });
+        process.flatten().filter(|process| *process != 0)
+    }
+
     /// The free parts of all outputs.
     fn free_areas(&self) -> Vec<Rect> {
         let layout = self.desktop.layout();

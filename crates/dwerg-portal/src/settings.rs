@@ -23,7 +23,7 @@ use zbus::{
 use crate::{background::Background, screencast::ScreenCast, screenshot::Screenshot};
 
 const NAME: &str = "org.freedesktop.impl.portal.desktop.dwerg";
-const PATH: &str = "/org/freedesktop/portal/desktop";
+pub(crate) const PATH: &str = "/org/freedesktop/portal/desktop";
 const APPEARANCE: &str = "org.freedesktop.appearance";
 
 type Namespaces = HashMap<String, HashMap<String, OwnedValue>>;
@@ -176,7 +176,11 @@ pub async fn serve() -> zbus::Result<()> {
     let gtk = GtkProxy::builder(&bus).cache_properties(CacheProperties::No).build().await?;
     let mut others = gtk.receive_setting_changed().await?;
     bus.object_server().at(PATH, Backend { now, gtk }).await?;
-    bus.object_server().at(PATH, Background).await?;
+    let background = Background::default();
+    bus.object_server().at(PATH, background.clone()).await?;
+    if let Err(error) = background.follow(bus.clone()) {
+        tracing::error!("it is not known which apps have windows: {error}");
+    }
     let casts = ScreenCast::default();
     bus.object_server().at(PATH, casts.clone()).await?;
     bus.executor().spawn(casts.follow_frontend(bus.clone()), "the frontend").detach();

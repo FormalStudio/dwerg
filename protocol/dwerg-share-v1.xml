@@ -18,7 +18,7 @@
   </description>
 
   <interface name="dwerg_share_manager_v1" version="1">
-    <description summary="makes shares"/>
+    <description summary="makes shares, and says which apps have windows"/>
 
     <request name="destroy" type="destructor">
       <description summary="let go of the global">
@@ -30,6 +30,26 @@
       <description summary="begin with one for an app"/>
       <arg name="id" type="new_id" interface="dwerg_share_v1"/>
     </request>
+
+    <request name="follow_apps">
+      <description summary="hear which sandboxed apps have windows">
+        A list follows at once, and another one whenever it changes: an app for each, and apps. The frontend of the portal ends
+        an app that has none and may not go on without.
+      </description>
+    </request>
+
+    <event name="app">
+      <description summary="an app in the list that is told">
+        The name is the one the sandbox gave it, whatever its windows call themselves.
+      </description>
+      <arg name="app_id" type="string"/>
+    </event>
+
+    <event name="apps">
+      <description summary="the end of a list, which replaces the one before"/>
+      <arg name="is_whole" type="uint"
+           summary="0 when it is not known of a window whose it is, so that an app that is not in the list can have one"/>
+    </event>
   </interface>
 
   <interface name="dwerg_share_v1" version="1">

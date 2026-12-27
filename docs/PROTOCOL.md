@@ -228,6 +228,10 @@ different:
   asking follows nothing, and what can be followed is always in the bar.
 * A cast that is restored is granted while the session is locked. Its first picture comes after the unlock.
 
+The same global tells the portal which sandboxed apps have windows (`follow_apps`), so that its frontend can end one that has none and may not go on
+without. An app is known by its sandbox, or by the scope that Flatpak runs it in, for one that came through Xwayland or whose Flatpak is older. With a
+window whose app cannot be known the list is not whole, and the portal says that it does not know: an app that is not in its answer can be ended.
+
 ## An app that does not answer
 
 The compositor asks an app with `xdg_wm_base.ping` when the user presses something in a window, types into it or closes it, at most once a second. After

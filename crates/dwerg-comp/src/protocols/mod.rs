@@ -2,6 +2,7 @@
 //! blur behind a window, a parent in another app, how displays are arranged, and which buffers to share. Who may see the ones that are not for everybody is [`access`](crate::access)'s to say.
 
 mod activation;
+mod apps;
 mod blur;
 mod capture;
 mod displays;
@@ -31,6 +32,7 @@ pub struct Protocols {
     effects: blur::Effects,
     displays: displays::Displays,
     shares: share::Shares,
+    apps: apps::Apps,
     /// Windows that an app names for another one, as for the portal, whose dialog then belongs to it.
     foreign: XdgForeignState,
 }
@@ -46,6 +48,7 @@ impl Protocols {
             effects: blur::Effects::new(display, &settings.appearance),
             displays: displays::Displays::new(display, access),
             shares: share::Shares::new(display, access),
+            apps: apps::Apps::default(),
             foreign: XdgForeignState::new::<State>(display),
         }
     }
