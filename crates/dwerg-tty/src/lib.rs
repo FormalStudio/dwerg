@@ -472,7 +472,8 @@ impl Tty {
                     card: fd,
                     first,
                     lock,
-                    panel: screen.sunlight.panel.is_some(),
+                    panel: screen.sunlight.panel.is_some()
+                        || card.unrestored.is_some_and(|panel| panel.connector == connector),
                 }
             }
             Step::Darken { connector, unseen: id } => {
@@ -732,14 +733,11 @@ impl Tty {
                 }
                 self.cards.get_mut(&on).into_iter().for_each(Card::forget_buffers);
             }
-            Done::PutOut { result } => {
+            Done::PutOut { result, unrestored } => {
                 self.report.has_set(on, now());
                 let going = self.cards.get_mut(&on).and_then(|card| {
-                    let screen = card.going.take()?;
-                    if result.is_err() && screen.sunlight.active.is_some() {
-                        card.unrestored = screen.sunlight.panel.or(card.unrestored);
-                    }
-                    Some(screen)
+                    card.unrestored = unrestored.or(card.unrestored);
+                    card.going.take()
                 });
                 let name = going.map(|screen| screen.info.name).unwrap_or_default();
                 if let Err(error) = &result {

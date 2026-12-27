@@ -162,6 +162,7 @@ pub enum Done {
         took: Duration,
     },
     PutOut {
+        unrestored: Option<Panel>,
         result: Result<(), Refusal>,
     },
     Opened(Result<Box<Opened>, (DeviceFd, BackendError)>),
@@ -360,7 +361,7 @@ impl Work {
                 Done::Darkened { connector, crtc, compositor, result, took }
             }
             Self::PutOut { crtc, compositor, picture, card, restore } => {
-                let ((), result) = with_parts((), |()| {
+                let (unrestored, result) = with_parts(restore, |pending| {
                     // Dropping it switches the pipe off and waits until the kernel has. It says nothing of a failure.
                     drop(compositor);
                     drop(picture);
@@ -369,13 +370,17 @@ impl Work {
                         Ok(pipe) if pipe.mode().is_some() => Err(Refusal::Driver("its pipe is still on".into())),
                         _ => {
                             if let Some(panel) = restore {
-                                panel.restore(&card).map_err(|error| Refusal::Driver(error.to_string()))?;
+                                // A dark pipe is safe to lock even if its colour properties need another reset.
+                                match panel.restore(&card) {
+                                    Ok(()) => *pending = None,
+                                    Err(error) => tracing::warn!(%error, "the departing panel kept its HDR metadata"),
+                                }
                             }
                             Ok(())
                         }
                     }
                 });
-                Done::PutOut { result }
+                Done::PutOut { result, unrestored }
             }
             Self::Open { fd } => {
                 let kept = fd.clone();
