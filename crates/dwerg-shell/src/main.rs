@@ -104,7 +104,7 @@ fn main() -> ExitCode {
             privacy: Privacy::start(&sound, &desktop, cx),
             desktop: desktop.clone(),
             clock: Clock::start(&settings.clock, cx),
-            machine: Machine::start(Default::default(), cx),
+            machine: Machine::start(dwerg_services::machine::Machine::desktop(), cx),
             status: Status::start(arguments.no_plugins, cx),
             sound,
             chimes: cx.new(|_| Chimes::new(Some(Player::of_session(|name| std::env::var(name).ok())))),

@@ -1,5 +1,8 @@
 //! Draws the quick settings, from where [`super::layout`] has put them.
 
+mod headphones;
+pub(super) use headphones::Art;
+
 use std::f32::consts::PI;
 
 use dwerg_ui::{
@@ -451,7 +454,7 @@ impl Draw<'_, '_> {
         let before = self.quick.places.borrow().len();
         for (at, line) in of.lines.iter().enumerate() {
             let place = Bounds { origin: point(px(0.), top), size: size(body.wide, self.em(line.high())) };
-            self.line(line, body, place, row * 1000 + 100 + at * 3, &mut rows);
+            self.line(line, body, place, row * 1000 + 100 + at * 5, &mut rows);
             top += place.size.height;
         }
         // One that closes takes no keys any more.
@@ -539,6 +542,12 @@ impl Draw<'_, '_> {
         let ink = self.style.shell.text;
         let inset = self.em(ROW_ICON);
         match line {
+            Line::Headphones(row, set) => all.push(self.headset_row(row, set, room, place, order)),
+            Line::Noise(set) => {
+                let track =
+                    Bounds { origin: place.origin + point(px(0.), self.em(6.)), size: size(room.wide, self.em(40.)) };
+                self.noise(set, room, track, order, true, all);
+            }
             Line::Row(row) => all.push(self.row(row, room, place, order).into_any_element()),
             Line::Rule => {
                 let hair = self.style.shell.look.grid.hair();

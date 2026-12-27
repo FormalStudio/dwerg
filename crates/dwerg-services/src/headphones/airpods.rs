@@ -1,0 +1,364 @@
+//! Apple's accessory control channel, one L2CAP record at a time.
+//!
+//! Product IDs and modes follow docs/research/earbuds.md. Wire values from the
+//! Pro 2 AAP packet captures listed there and the Linux Bluetooth socket ABI.
+
+use std::{
+    io,
+    os::fd::OwnedFd,
+    time::{Duration, Instant},
+};
+
+use async_channel::Receiver;
+use async_io::{Async, Timer};
+use futures_lite::future::or;
+use rustix::net::{self, AddressFamily, RecvFlags, SendFlags, SocketAddrAny, SocketFlags, SocketType};
+use serde::{Deserialize, Serialize};
+
+/// Noise controls, with their AACP setting values.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[repr(u8)]
+pub enum Noise {
+    /// Neither cancelling nor passing through ambient sound.
+    Off = 1,
+    /// Active noise cancellation.
+    Cancelling = 2,
+    /// Pass through ambient sound.
+    Transparency = 3,
+    /// Adjust the amount of ambient sound automatically.
+    Adaptive = 4,
+}
+
+/// Identity from the device's vendor/product pair, independent of its editable name.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Model {
+    /// Product name without the owner's alias.
+    pub name: &'static str,
+    /// Set name from the headphone artwork catalog.
+    pub art: &'static str,
+    /// Controls in display order, from most to least ambient sound.
+    pub modes: &'static [Noise],
+    /// One headset battery rather than two buds and a case.
+    pub single: bool,
+}
+
+/// Recognize a BlueZ Device1.Modalias. Unsupported products use the generic Bluetooth view.
+pub fn model(modalias: &str) -> Option<Model> {
+    let alias = modalias.to_ascii_lowercase();
+    let value = alias.strip_prefix("bluetooth:").unwrap_or(&alias).strip_prefix("v004cp")?;
+    let (id, suffix) = value.split_at_checked(4)?;
+    if !suffix.is_empty()
+        && !(suffix.len() == 5 && suffix.starts_with('d') && suffix[1..].bytes().all(|c| c.is_ascii_hexdigit()))
+    {
+        return None;
+    }
+    use Noise::*;
+    const BASIC: &[Noise] = &[Transparency, Off, Cancelling];
+    const FULL: &[Noise] = &[Transparency, Off, Adaptive, Cancelling];
+    const PRO_3: &[Noise] = &[Transparency, Adaptive, Cancelling];
+    let (name, art, modes, single): (_, _, &[Noise], _) = match id {
+        "2002" => ("AirPods 1", "airpods_1", &[], false),
+        "200f" => ("AirPods 2", "airpods_2", &[], false),
+        "2013" => ("AirPods 3", "airpods_3", &[], false),
+        "2019" => ("AirPods 4", "airpods_4", &[], false),
+        "201b" => ("AirPods 4 (ANC)", "airpods_4_anc", FULL, false),
+        "2036" => ("AirPods 5", "airpods_5", FULL, false),
+        "2030" => ("AirPods 5 with Wireless Charging Case", "airpods_5_wireless", FULL, false),
+        "200e" => ("AirPods Pro 1", "airpods_pro_1", BASIC, false),
+        "2014" | "2024" => ("AirPods Pro 2", "airpods_pro_2", FULL, false),
+        "2027" | "2028" => ("AirPods Pro 3", "airpods_pro_3", PRO_3, false),
+        // Modalias does not distinguish colours. Use the first set of each model.
+        "200a" => ("AirPods Max 1", "airpods_max_1_silver", BASIC, true),
+        "201f" => ("AirPods Max 1 (USB-C)", "airpods_max_1_usb_c_midnight", BASIC, true),
+        "202d" => ("AirPods Max 2", "airpods_max_2_midnight", FULL, true),
+        _ => return None,
+    };
+    Some(Model { name, art, modes, single })
+}
+
+/// A reading from the control channel, accurate to one percent.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Level {
+    /// Remaining charge, from 0 to 100.
+    pub percent: u8,
+    /// The accessory reports charging.
+    pub charging: bool,
+}
+
+/// Confirmed readings for a single connection. Writing a request never changes these.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct State {
+    /// Left earbud.
+    pub left: Option<Level>,
+    /// Right earbud.
+    pub right: Option<Level>,
+    /// Last case reading, retained when the lid closes.
+    pub case: Option<Level>,
+    /// AirPods Max headset.
+    pub single: Option<Level>,
+    /// Last noise mode confirmed by the device.
+    pub noise: Option<Noise>,
+    /// Whether at least one ear is wearing the device.
+    pub worn: Option<bool>,
+}
+
+impl State {
+    fn report(&mut self, packet: &[u8]) -> bool {
+        let [4, 0, 4, 0, opcode, 0, payload @ ..] = packet else { return false };
+        match (opcode, payload) {
+            (4, [count, records @ ..]) if (1..=4).contains(count) && records.len() == usize::from(*count) * 5 => {
+                // Commit all components together. A truncated update must not mix two samples.
+                let mut next = *self;
+                let mut seen = 0;
+                for record in records.as_chunks::<5>().0 {
+                    let &[component, 1, percent, status, 1] = record else { return false };
+                    let slot = match component {
+                        1 => &mut next.single,
+                        2 => &mut next.right,
+                        4 => &mut next.left,
+                        8 => &mut next.case,
+                        _ => return false,
+                    };
+                    if seen & component != 0 {
+                        return false;
+                    }
+                    seen |= component;
+                    match status {
+                        1 | 2 | 5 if percent <= 100 => *slot = Some(Level { percent, charging: status != 2 }),
+                        0 | 4 if component != 8 => *slot = None,
+                        0 | 4 => {}
+                        _ => return false,
+                    }
+                }
+                *self = next;
+            }
+            // The mic can switch the primary and secondary earbud at any time.
+            (6, [a @ 0..=2, b @ 0..=2]) => self.worn = Some(*a == 0 || *b == 0),
+            (9, [0x0d, value, 0, 0, 0]) => {
+                self.noise = Some(match value {
+                    1 => Noise::Off,
+                    2 => Noise::Cancelling,
+                    3 => Noise::Transparency,
+                    4 => Noise::Adaptive,
+                    _ => return false,
+                })
+            }
+            _ => return false,
+        }
+        true
+    }
+}
+
+fn destination(address: &str) -> io::Result<SocketAddrAny> {
+    // Linux sockaddr_l2: native family, LE PSM, reversed address, then zero
+    // CID, BR/EDR address type and final padding. Protocol zero is L2CAP.
+    let mut bytes = [0u8; 14];
+    bytes[..2].copy_from_slice(&AddressFamily::BLUETOOTH.as_raw().to_ne_bytes());
+    bytes[2..4].copy_from_slice(&0x1001u16.to_le_bytes());
+    let invalid = || io::Error::new(io::ErrorKind::InvalidInput, "invalid Bluetooth address");
+    let mut parts = address.split(':');
+    for byte in bytes[4..10].iter_mut().rev() {
+        let hex =
+            parts.next().filter(|s| s.len() == 2 && s.bytes().all(|c| c.is_ascii_hexdigit())).ok_or_else(invalid)?;
+        *byte = u8::from_str_radix(hex, 16).map_err(|_| invalid())?;
+    }
+    if parts.next().is_some() || bytes[4..10] == [0; 6] {
+        return Err(invalid());
+    }
+    let mut storage = std::mem::MaybeUninit::<net::addr::SocketAddrStorage>::uninit();
+    // SAFETY: the aligned sockaddr storage holds all 14 initialized bytes of sockaddr_l2.
+    unsafe {
+        storage.as_mut_ptr().cast::<[u8; 14]>().write(bytes);
+        Ok(SocketAddrAny::new(storage, 14))
+    }
+}
+
+/// A nonblocking AACP session. Dropping it releases the control channel.
+pub struct Channel(Async<OwnedFd>);
+
+impl Channel {
+    /// Connect to a paired device on PSM 0x1001 and request pushed reports.
+    pub async fn connect(address: &str) -> io::Result<Self> {
+        let peer = destination(address)?;
+        let fd = net::socket_with(
+            AddressFamily::BLUETOOTH,
+            SocketType::SEQPACKET,
+            SocketFlags::CLOEXEC | SocketFlags::NONBLOCK,
+            None,
+        )?;
+        let socket = Async::new(fd)?;
+        match net::connect(socket.get_ref(), &peer) {
+            Err(rustix::io::Errno::INPROGRESS) => {
+                socket.writable().await?;
+                net::sockopt::socket_error(socket.get_ref())??;
+            }
+            result => result?,
+        }
+        Self::start(socket).await
+    }
+
+    async fn start(socket: Async<OwnedFd>) -> io::Result<Self> {
+        let channel = Self(socket);
+        // Handshake, host capabilities (including Adaptive), then notifications.
+        channel.send(&[0, 0, 4, 0, 1, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0]).await?;
+        channel.send(&[4, 0, 4, 0, 0x4d, 0, 0xff, 0, 0, 0, 0, 0, 0, 0]).await?;
+        channel.send(&[4, 0, 4, 0, 0x0f, 0, 0xff, 0xff, 0xff, 0xff]).await?;
+        Ok(channel)
+    }
+
+    async fn send(&self, packet: &[u8]) -> io::Result<()> {
+        let sent = self.0.write_with(|fd| Ok(net::send(fd, packet, SendFlags::NOSIGNAL)?)).await?;
+        if sent != packet.len() {
+            return Err(io::ErrorKind::WriteZero.into());
+        }
+        Ok(())
+    }
+
+    /// Wait for one recognized push. Other notifications and incomplete records never change the snapshot.
+    async fn receive(&self, state: &mut State) -> io::Result<bool> {
+        let mut bytes = [0; 512];
+        loop {
+            let (n, _) = self.0.read_with(|fd| Ok(net::recv(fd, &mut bytes[..], RecvFlags::empty())?)).await?;
+            if n == 0 {
+                return Err(io::ErrorKind::UnexpectedEof.into());
+            }
+            if state.report(&bytes[..n]) {
+                return Ok(bytes[4] == 9);
+            }
+            futures_lite::future::yield_now().await;
+        }
+    }
+
+    /// Send only a supported mode. Confirmation arrives later through receive.
+    pub async fn set_noise(&self, model: Model, noise: Noise) -> io::Result<()> {
+        if !model.modes.contains(&noise) {
+            return Err(io::ErrorKind::Unsupported.into());
+        }
+        self.send(&[4, 0, 4, 0, 9, 0, 0x0d, noise as u8, 0, 0, 0]).await
+    }
+}
+
+const CONNECT: Duration = Duration::from_secs(5);
+const CONFIRM: Duration = Duration::from_secs(2);
+const RETRIES: [Duration; 2] = [Duration::from_secs(1), Duration::from_secs(4)];
+
+async fn until<T>(deadline: Instant, work: impl Future<Output = io::Result<T>>) -> io::Result<T> {
+    or(
+        async {
+            Timer::at(deadline).await;
+            Err(io::ErrorKind::TimedOut.into())
+        },
+        work,
+    )
+    .await
+}
+
+/// Dropping this future closes the socket, including any connect in progress.
+/// If another program keeps control, the coordinator retries on the next panel opening.
+pub(super) async fn serve(
+    address: &str,
+    model: Model,
+    commands: Receiver<Noise>,
+    report: impl Fn(State, Option<Noise>, bool),
+) {
+    run(|| Channel::connect(address), model, commands, report, RETRIES, CONNECT).await;
+}
+
+async fn run<F: Future<Output = io::Result<Channel>>>(
+    mut connect: impl FnMut() -> F,
+    model: Model,
+    commands: Receiver<Noise>,
+    report: impl Fn(State, Option<Noise>, bool),
+    retries: [Duration; 2],
+    timeout: Duration,
+) {
+    let mut state = State::default();
+    let mut failures = 0;
+    while !commands.is_closed() {
+        // A PSM may accept a socket but never give it control. Include the
+        // first useful report in the deadline, rather than trusting connect.
+        let opening = async {
+            let channel = connect().await?;
+            channel.receive(&mut state).await?;
+            Ok(channel)
+        };
+        match until(Instant::now() + timeout, opening).await {
+            Ok(channel) => {
+                // A gesture made while we had no channel must never be replayed.
+                while commands.try_recv().is_ok() {}
+                report(state, None, false);
+                if channel.follow(model, &commands, &mut state, &report, CONFIRM).await.is_ok() {
+                    return;
+                }
+                failures = 0;
+                state.worn = None;
+                report(state, None, false);
+            }
+            Err(_) => {
+                let Some(&delay) = retries.get(failures) else {
+                    report(state, None, true);
+                    return;
+                };
+                failures += 1;
+                Timer::after(delay).await;
+            }
+        }
+    }
+}
+
+impl Channel {
+    async fn follow(
+        &self,
+        model: Model,
+        commands: &Receiver<Noise>,
+        state: &mut State,
+        report: &impl Fn(State, Option<Noise>, bool),
+        confirm: Duration,
+    ) -> io::Result<()> {
+        enum Event {
+            Report(io::Result<bool>),
+            Command(Option<Noise>),
+            Expired,
+        }
+        let mut wanted: Option<(Noise, Instant)> = None;
+        loop {
+            let deadline = async {
+                if let Some((_, until)) = wanted {
+                    Timer::at(until).await;
+                    Event::Expired
+                } else {
+                    std::future::pending().await
+                }
+            };
+            let next = or(async { Event::Command(commands.recv().await.ok()) }, async {
+                Event::Report(self.receive(state).await)
+            });
+            match or(deadline, next).await {
+                Event::Command(None) => return Ok(()),
+                Event::Command(Some(mode)) => {
+                    if !model.modes.contains(&mode) || state.worn == Some(false) {
+                        report(*state, wanted.map(|w| w.0), false);
+                        continue;
+                    }
+                    let expires = Instant::now() + confirm;
+                    wanted = Some((mode, expires));
+                    report(*state, Some(mode), false);
+                    until(expires, self.set_noise(model, mode)).await?;
+                    continue;
+                }
+                Event::Report(answer) => {
+                    // An unrelated battery report, or a late echo of a
+                    // superseded request, does not acknowledge the new mode.
+                    if (answer? && state.noise == wanted.map(|w| w.0)) || state.worn == Some(false) {
+                        wanted = None;
+                    }
+                }
+                Event::Expired => wanted = None,
+            }
+            report(*state, wanted.map(|w| w.0), false);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests;

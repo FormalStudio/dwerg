@@ -17,6 +17,7 @@ pub mod chimes;
 pub mod clock;
 pub mod drives;
 pub mod fingerprint;
+pub mod headphones;
 mod keyring;
 pub mod machine;
 pub mod media;

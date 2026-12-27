@@ -114,9 +114,12 @@ impl Tile {
             What::Bluetooth => {
                 let bluetooth = Some(&known.bluetooth).filter(|bluetooth| bluetooth.exists)?;
                 let mut connected = bluetooth.devices.iter().filter(|device| device.connected);
+                let headset =
+                    connected.clone().find(|device| known.headphones.iter().any(|set| set.path == device.path));
                 let line = match (connected.next(), connected.count()) {
                     _ if !bluetooth.is_on => None,
                     (None, _) => None,
+                    (Some(_), _) if let Some(set) = headset => Some(set.label().to_owned().into()),
                     (Some(one), 0) => Some(one.label().to_owned().into()),
                     (Some(_), others) => Some(words::connected(others + 1)),
                 };

@@ -7,6 +7,7 @@ use std::{
 
 use dwerg_services::{
     audio::{Choice, Playing, Way},
+    headphones::{Headset, Noise},
     machine::{
         Known,
         bluetooth::DeviceState,
@@ -58,6 +59,10 @@ pub enum Does {
     Tunnel(String),
     /// Connects a Bluetooth device or ends that, by its path.
     Device(String),
+    /// Open controls for this connected device.
+    Headphones(String),
+    /// Set a supported noise mode.
+    Noise(String, Noise),
     /// Has the machine run by a profile, by its name.
     Profile(&'static str),
     /// Keeps the machine awake for so many minutes, or for good.
@@ -109,7 +114,7 @@ pub struct Row {
 }
 
 impl Row {
-    fn new(does: Does, icon: Option<Glyph>, label: impl Into<SharedString>) -> Self {
+    pub(super) fn new(does: Does, icon: Option<Glyph>, label: impl Into<SharedString>) -> Self {
         Self { does, icon, is_locked: false, label: label.into(), detail: None, mark: Mark::None }
     }
 
@@ -125,6 +130,8 @@ impl Row {
 /// What a menu has under its title, one after the other.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Line {
+    Headphones(Row, Box<Headset>),
+    Noise(Box<Headset>),
     Row(Row),
     Rule,
     /// Something to read.
@@ -149,6 +156,8 @@ impl Line {
         match self {
             Self::Row(_) | Self::Words(_) | Self::Level(_) => 37.,
             Self::Rule => 19.,
+            Self::Headphones(..) => 52.,
+            Self::Noise(_) => 58.,
             Self::App(_) | Self::Away { .. } => 48.,
             Self::Password => 45.,
         }
@@ -157,7 +166,8 @@ impl Line {
     /// What can be pressed in it.
     pub fn rows(self) -> Vec<Row> {
         match self {
-            Self::Row(row) => vec![row],
+            Self::Row(row) | Self::Headphones(row, _) => vec![row],
+            Self::Noise(headset) => super::headphones::modes(&headset),
             Self::Away { opens, quits, .. } => vec![opens, quits],
             _ => Vec::new(),
         }
@@ -306,7 +316,22 @@ fn bluetooth(known: &Known) -> Vec<Line> {
         };
         Line::Row(Row { detail, ..row.mark(mark) })
     };
-    bluetooth.devices.iter().map(row).collect()
+    let mut lines = Vec::new();
+    for device in &bluetooth.devices {
+        if device.state == DeviceState::Connected
+            && let Some(set) = known.headphones.iter().find(|set| set.path == device.path)
+        {
+            let mut open = Row::new(Does::Headphones(device.path.clone()), None, device.label().to_owned());
+            open.detail = device.battery.map(|battery| words::percent(battery.as_percent().round() as u8));
+            lines.push(Line::Headphones(open, Box::new(set.clone())));
+            if !set.modes.is_empty() {
+                lines.push(Line::Noise(Box::new(set.clone())));
+            }
+        } else {
+            lines.push(row(device));
+        }
+    }
+    lines
 }
 
 /// BlueZ has names of the icon theme for what it knows, which are the only ones that anything is drawn from.
@@ -429,7 +454,8 @@ mod tests {
             Line::App(app) => format!("{} {}", app.name, app.level.volume),
             Line::Password => "?".into(),
             Line::Level(level) => format!("{level:?}"),
-            Line::Away { opens, .. } => opens.label.to_string(),
+            Line::Away { opens, .. } | Line::Headphones(opens, _) => opens.label.to_string(),
+            Line::Noise(set) => format!("{:?}", set.modes),
         };
         lines.iter().map(label).collect()
     }

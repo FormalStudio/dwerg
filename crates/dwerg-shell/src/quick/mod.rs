@@ -6,6 +6,7 @@
 
 mod draw;
 mod facts;
+mod headphones;
 mod layout;
 mod menu;
 pub(crate) mod tiles;
@@ -65,6 +66,13 @@ const RADIUS: f32 = 36.;
 static SCANS: OnceLock<Duration> = OnceLock::new();
 const SCAN: f64 = 4.;
 
+static PRODUCTS: OnceLock<PathBuf> = OnceLock::new();
+
+/// Use the package's product pictures before installation, on the test stage.
+pub fn headphone_pictures(directory: PathBuf) {
+    PRODUCTS.get_or_init(|| directory);
+}
+
 /// Sets the time between Wi-Fi scans before the first scan, for the stage.
 pub fn scan_every(interval: Duration) {
     assert!(!interval.is_zero());
@@ -82,6 +90,9 @@ const SNAP: f64 = 0.04;
 enum Key {
     /// Opens the Settings app.
     Settings,
+    HeadphonesBack,
+    HeadphonesSettings,
+    Disconnect,
     Battery,
     Screenshot,
     /// Locks the session.
@@ -166,6 +177,7 @@ pub(crate) struct Quick {
     /// The size that the picture is to have. The compositor gives another one in whole pixels, or for less room.
     asked: Option<Size<Pixels>>,
     menu: Option<Menu>,
+    headphones: headphones::Panel,
     whole: Glide<Whole>,
     hands: Hands<Key>,
     all: FocusHandle,
@@ -247,6 +259,7 @@ pub(crate) fn open(
             room: size(Pixels::MAX, Pixels::MAX),
             asked: None,
             menu: None,
+            headphones: headphones::Panel::default(),
             whole: Glide::default(),
             hands: Hands::default(),
             all: cx.focus_handle(),
@@ -331,6 +344,7 @@ impl Quick {
                     self.capture.update(cx, |tool, cx| tool.begin(mode, display, cx));
                 }
                 (self.menu, self.every) = (None, false);
+                self.headphones = headphones::Panel::default();
                 self.scrolls.borrow_mut().clear();
                 self.hands
                     .keep(|key| !matches!(key, Key::Row(_) | Key::Level(Level::App(_)) | Key::Mute(Level::App(_))));
@@ -386,6 +400,7 @@ impl Quick {
     /// Ends what is only done while somebody looks.
     fn stop(&mut self, cx: &mut Context<Self>) {
         (self.scans, self.scanned, self.drag) = (None, None, None);
+        self.headphones.drag = None;
         self.forget_join(cx);
     }
 
@@ -422,6 +437,7 @@ impl Quick {
     fn open_menu(&mut self, menu: Option<Menu>, cx: &mut Context<Self>) {
         self.stop(cx);
         self.menu = menu;
+        self.headphones = headphones::Panel::default();
         match menu {
             Some(Menu::Power) => {
                 self.ask(Ask::Able, cx);
@@ -498,6 +514,17 @@ impl Quick {
                 self.close();
                 self.shown.desktop.read(cx).lock();
             }
+            Key::HeadphonesBack => self.back_to_devices(window, cx),
+            Key::HeadphonesSettings => {
+                self.close();
+                self.apps.update(cx, |apps, cx| apps.setting("bluetooth", false, cx));
+            }
+            Key::Disconnect => {
+                if let Some((device, _)) = self.headset() {
+                    self.ask(Ask::Device(device.clone(), false), cx);
+                    self.back_to_devices(window, cx);
+                }
+            }
             Key::Screenshot => self.screenshot(crate::capture::Mode::Select, cx),
             Key::Battery => {
                 self.close();
@@ -517,6 +544,17 @@ impl Quick {
             Key::Row(number) => {
                 let rows = self.rows();
                 let Some(at) = rows.iter().position(|row| row.does.number() == number) else { return };
+                if let Does::Headphones(path) = &rows[at].does {
+                    self.headphones.open = Some(path.clone());
+                    self.headphones.drag = None;
+                    window.focus(&self.hands.focus(Key::HeadphonesBack, cx), cx);
+                    cx.notify();
+                    return;
+                }
+                // Pointer selection is committed once, on release, even after leaving the starting segment.
+                if matches!(rows[at].does, Does::Noise(..)) && !by_key {
+                    return;
+                }
                 let is_more = rows[at].does == Does::More;
                 self.choose(rows[at].clone(), cx);
                 // It gives its place to the first of those that it shows.
@@ -613,6 +651,15 @@ impl Quick {
                 let tunnel = known.tunnels.iter().find(|one| one.path.as_str() == path);
                 tunnel.map(|tunnel| Ask::Tunnel(tunnel.clone(), is_free))
             }
+            Does::Headphones(_) => return,
+            Does::Noise(path, mode) => known
+                .headphones
+                .iter()
+                .find(|it| it.path == path)
+                .filter(|it| {
+                    headphones::available(it) && it.modes.contains(&mode) && it.pending.or(it.mode) != Some(mode)
+                })
+                .map(|_| Ask::Noise(path, mode)),
             Does::Device(path) => {
                 let device = known.bluetooth.devices.iter().find(|one| one.path == path);
                 device.map(|device| Ask::Device(device.clone(), is_free))
@@ -777,6 +824,7 @@ impl Quick {
                 self.forget_join(cx);
                 window.focus(&self.all, cx);
             }
+            (_, "escape") if self.headphones.open.is_some() => self.back_to_devices(window, cx),
             (_, "escape") => match self.menu {
                 Some(menu) => {
                     self.open_menu(None, cx);
@@ -817,6 +865,9 @@ impl Quick {
 
     /// Scrolls the menu to the row that has the keyboard.
     fn reveal(&self, window: &Window, cx: &App) {
+        if self.headphones.open.is_some() {
+            return;
+        }
         let (Some(menu), Some(key)) = (self.menu, self.hands.focused(window)) else { return };
         let style = self.style(window, cx);
         let mut top = px(0.);
@@ -847,13 +898,16 @@ impl Quick {
         let whole = self.style(window, cx).em(layout::WIDE);
         let at = if rtl { point(whole - event.position.x, event.position.y) } else { event.position };
         let is_on = |(_, place): &(Key, Bounds<Pixels>)| place.contains(&at);
-        if self.menu.is_some() && !self.places.borrow().iter().any(is_on) {
+        if self.headphones.open.is_none() && self.menu.is_some() && !self.places.borrow().iter().any(is_on) {
             self.open_menu(None, cx);
         }
     }
 
     /// The rows of the menu that is open.
     fn rows(&self) -> Vec<Row> {
+        if let Some((_, set)) = self.headset() {
+            return headphones::modes(set);
+        }
         let lines = self.menu.map(|menu| self.lines(menu)).unwrap_or_default();
         lines.into_iter().flat_map(Line::rows).collect()
     }
@@ -905,6 +959,7 @@ impl Quick {
         let wide = style.em(layout::WIDE);
         let rows = Layout::least(&self.bands(&self.tiles(cx)), |length| style.em(length));
         let high = rows + style.em(layout::GAP) + style.em(draw::LEAST);
+        let high = self.headset().map_or(high, |(_, set)| high.max(style.em(headphones::height(set))));
         style.fitted(wide, self.room.width.min(wide * (self.room.height / high)))
     }
 
@@ -967,8 +1022,35 @@ impl Render for Quick {
         if self.menu.is_some_and(|menu| !self.offers(menu, &bands, &tiles)) {
             self.stop(cx);
             self.menu = None;
+            if self.headphones.open.is_some() {
+                self.headphones = headphones::Panel::default();
+                window.focus(&self.all, cx);
+            }
         }
         self.places.borrow_mut().clear();
+        if self.headphones.open.is_some() && self.headset().is_none() {
+            self.back_to_devices(window, cx);
+        }
+        let panel = self.headset().map(|(_, set)| em(headphones::height(set)));
+        let bluetooth = self.menu == Some(Menu::Of(What::Bluetooth));
+        if bluetooth {
+            // Wearing detection can disable the selected mode while the keyboard is on it.
+            if let Some(Key::Row(number)) = self.hands.focused(window)
+                && !self.rows().iter().any(|row| row.does.number() == number)
+            {
+                let key =
+                    if self.headphones.open.is_some() { Key::HeadphonesBack } else { Key::Arrow(What::Bluetooth) };
+                window.focus(&self.hands.focus(key, cx), cx);
+            }
+            let sets = &self.facts.machine.headphones;
+            self.headphones.follow(sets, time, window);
+            self.headphones.art.retain(|name, _| sets.iter().any(|set| &set.model == name));
+            for set in sets {
+                if let Some(art) = window.use_asset::<draw::Art>(&set.model, cx) {
+                    self.headphones.art.insert(set.model.clone(), art);
+                }
+            }
+        }
 
         // What there is room for under the other rows.
         let room = self.room.height - Layout::least(&bands, em) - em(layout::GAP);
@@ -1003,8 +1085,9 @@ impl Render for Quick {
         let most = self.room.height.max(px(1.));
         // While a menu moves the picture is as high as the popup gets, and it is cut.
         let open = self.menu.and_then(|menu| cards.get(&menu));
-        let wanted = open.map_or(least, |card| least + em(layout::GAP) + card.wanted).min(most);
-        let high = layout.high.min(most);
+        let wanted =
+            panel.unwrap_or_else(|| open.map_or(least, |card| least + em(layout::GAP) + card.wanted)).min(most);
+        let high = panel.unwrap_or(layout.high).min(most);
         let picture =
             size(em(layout::WIDE), if high == wanted { wanted } else { wanted.max(high).max(now.height.min(most)) });
         if self.asked.replace(picture) != Some(picture) {
@@ -1024,13 +1107,19 @@ impl Render for Quick {
         let edge = div().absolute().top_0().left_0().w_full().h(high).rounded(radius);
         let edge = edge.border(style.shell.look.grid.hair()).border_color(style.shell.border);
         let draw = Draw { quick: self, style: &style, paint: style.quick(), window, cx };
-        let rows = draw.rows(&layout, &tiles);
-        let dim = (dim > 0.).then(|| div().absolute().inset_0().bg(draw.paint.dim(dim)));
-        let cards = layout.cards.iter().filter_map(|(menu, row, place)| {
-            let looks = *menu == Menu::Of(What::Wifi) && !is_scanned;
-            Some(draw.card(*menu, *row, *place, cards.get(menu)?, looks))
-        });
-        let cards: Vec<_> = cards.collect();
+        let content = if let Some((device, set)) = self.headset() {
+            draw.headphones(device, set)
+        } else {
+            let mut rows = draw.rows(&layout, &tiles);
+            if dim > 0. {
+                rows.push(div().absolute().inset_0().bg(draw.paint.dim(dim)).into_any_element());
+            }
+            rows.extend(layout.cards.iter().filter_map(|(menu, row, place)| {
+                let looks = *menu == Menu::Of(What::Wifi) && !is_scanned;
+                Some(draw.card(*menu, *row, *place, cards.get(menu)?, looks))
+            }));
+            rows
+        };
         let rtl = style.is_rtl();
         div()
             .id("quick-settings")
@@ -1046,9 +1135,8 @@ impl Render for Quick {
             .size_full()
             .bg(style.shell.surface)
             .child(edge)
-            .children(rows)
-            .children(dim)
-            .children(cards)
+            .children(content)
+            .children(bluetooth.then(|| draw.noise_events()))
             .child(cut.absolute().size_0())
     }
 }

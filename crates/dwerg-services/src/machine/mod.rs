@@ -9,6 +9,7 @@ use std::{
     rc::Rc,
 };
 
+use crate::headphones::{self, Headset, Noise};
 use futures_lite::future::zip;
 use zbus::Connection;
 use zeroize::Zeroizing;
@@ -44,6 +45,8 @@ pub enum Told {
     Tunnels(Vec<Tunnel>),
     /// Bluetooth and its devices.
     Bluetooth(Bluetooth),
+    /// Per-device controls on the active desktop.
+    Headphones(Vec<Headset>),
     /// What airplane mode turns off.
     Radios(Radios),
     /// What the power menu can have it do.
@@ -73,6 +76,8 @@ pub enum Ask {
     Tunnel(Tunnel, bool),
     /// Turns Bluetooth on or off.
     Bluetooth(bool),
+    /// Change the noise mode on this device.
+    Noise(String, Noise),
     /// Connects a device, or ends that.
     Device(bluetooth::Device, bool),
     /// Looks for devices that are not paired, or stops that. They are in [`Bluetooth::near`] meanwhile. Whoever shows them
@@ -108,6 +113,8 @@ pub struct Known {
     pub tunnels: Vec<Tunnel>,
     /// See [`Told::Bluetooth`].
     pub bluetooth: Bluetooth,
+    /// Connected headphones.
+    pub headphones: Vec<Headset>,
     /// See [`Told::Radios`].
     pub radios: Radios,
     /// See [`Told::Able`].
@@ -134,6 +141,7 @@ impl Known {
             Told::Profiles(it) => self.profiles = it,
             Told::Network(it) => self.network = it,
             Told::Tunnels(it) => self.tunnels = it,
+            Told::Headphones(it) => self.headphones = it,
             Told::Bluetooth(it) => self.bluetooth = it,
             Told::Radios(it) => self.radios = it,
             Told::Able(it) => self.able = it,
@@ -173,6 +181,7 @@ impl Known {
 pub struct Machine {
     switches: Rc<Path>,
     bluetooth: Rc<RefCell<Option<Control>>>,
+    headphones: Option<headphones::Control>,
     bus: Option<Connection>,
 }
 
@@ -187,7 +196,12 @@ impl Machine {
     /// One whose radios have their switches there, and whose services are all on this bus in place of the machine's and the
     /// user's.
     pub fn new(switches: PathBuf, bus: Option<Connection>) -> Self {
-        Self { switches: switches.into(), bluetooth: Rc::default(), bus }
+        Self { switches: switches.into(), bluetooth: Rc::default(), headphones: None, bus }
+    }
+
+    /// Own the accessory channels in the shell only, never in Settings.
+    pub fn desktop() -> Self {
+        Self { headphones: Some(headphones::Control::default()), ..Self::default() }
     }
 
     async fn system(&self) -> zbus::Result<Connection> {
@@ -229,8 +243,25 @@ impl Machine {
         let network = network::follow(bus, |it| tell(Told::Network(it)));
         let tunnels = network::follow_tunnels(bus, |it| tell(Told::Tunnels(it)));
         let begin = |control| drop(self.bluetooth.borrow_mut().replace(control));
+        let (tx, rx) = async_channel::bounded(1);
+        let accessories = async {
+            if let Some(control) = &self.headphones {
+                let _ = headphones::follow(bus, control, rx, |items| tell(Told::Headphones(items))).await;
+            }
+        };
+        let mut last = None;
         let bluetooth = async {
-            let followed = bluetooth::follow(bus, begin, |it| tell(Told::Bluetooth(it))).await;
+            let followed = bluetooth::follow(bus, begin, |it| {
+                if self.headphones.is_some() {
+                    let connected = headphones::connected(&it);
+                    if last.as_ref() != Some(&connected) {
+                        let _ = tx.force_send(connected.clone());
+                        last = Some(connected);
+                    }
+                }
+                tell(Told::Bluetooth(it));
+            })
+            .await;
             followed.map_err(|error| match error {
                 fs_bluez::Error::Bus(error) => error,
                 _ => zbus::Error::Failure("BlueZ has no adapter".into()),
@@ -239,7 +270,7 @@ impl Machine {
         let power = zip(until_the_end("the battery", battery), until_the_end("power profiles", profiles));
         let power = zip(power, until_the_end("the light of the keys", keys));
         let networks = zip(until_the_end("networks", network), until_the_end("private networks", tunnels));
-        zip(zip(power, networks), until_the_end("Bluetooth", bluetooth)).await;
+        zip(zip(power, networks), zip(until_the_end("Bluetooth", bluetooth), accessories)).await;
     }
 
     /// Does what is asked, and says what there is to be told of it.
@@ -257,6 +288,11 @@ impl Machine {
             Ask::Forget(network) => network::forget(&bus().await?, &network).await.map_err(failed)?,
             Ask::Wired(device, on) => network::use_wired(&bus().await?, &device, on).await.map_err(failed)?,
             Ask::Tunnel(tunnel, on) => network::use_tunnel(&bus().await?, &tunnel, on).await.map_err(failed)?,
+            Ask::Noise(path, mode) => {
+                if !self.headphones.as_ref().is_some_and(|control| control.set(&path, mode)) {
+                    return Err(Failure::Other);
+                }
+            }
             Ask::Bluetooth(on) => self.turn_bluetooth(on).await?,
             Ask::Device(device, on) => {
                 self.control()?.connect(&device, on).await.map_err(refused)?;

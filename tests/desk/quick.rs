@@ -16,6 +16,7 @@ pub mod monitor;
 
 mod away;
 mod capture;
+mod headphones;
 
 pub const DARK: &str = "appearance.style = \"dark\"";
 pub const LIGHT: &str = "appearance.style = \"light\"";

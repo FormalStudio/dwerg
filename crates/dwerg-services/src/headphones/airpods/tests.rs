@@ -1,0 +1,255 @@
+#![allow(clippy::unwrap_used, reason = "a missing fixture fails the test")]
+
+use super::*;
+
+#[test]
+fn product_and_vendor_decide_the_switch() {
+    use Noise::*;
+    let pro = model("bluetooth:v004Cp2027d0100").unwrap();
+    assert_eq!(pro.name, "AirPods Pro 3");
+    assert_eq!(pro.art, "airpods_pro_3");
+    assert_eq!(pro.modes, [Transparency, Adaptive, Cancelling]);
+    assert_eq!(model("v004cp2028"), Some(pro));
+    assert_eq!(model("v004Cp2014"), model("v004cp2024"));
+    assert_eq!(model("v004Cp201b").unwrap().modes, [Transparency, Off, Adaptive, Cancelling]);
+    assert_eq!(model("v004Cp200A").unwrap().modes, [Transparency, Off, Cancelling]);
+    for product in ["2002", "200F", "2013", "2019"] {
+        assert!(model(&format!("v004Cp{product}")).unwrap().modes.is_empty());
+    }
+    for product in ["200a", "201F", "202d"] {
+        assert!(model(&format!("bluetooth:v004Cp{product}d0001")).unwrap().single);
+    }
+    for bad in ["AirPods Pro 3", "v1234p2027", "v004Cp202700", "v004Cp2027dxxxx", "v004CpAAAA", "v004Cp123é"] {
+        assert_eq!(model(bad), None);
+    }
+}
+
+#[test]
+fn l2cap_uses_the_bluetooth_byte_order_and_classic_channel() {
+    let peer = destination("12:34:56:ab:cd:EF").unwrap();
+    assert_eq!(peer.address_family(), AddressFamily::BLUETOOTH);
+    assert_eq!(peer.addr_len(), 14);
+    // SAFETY: destination initialized all 14 bytes of the address.
+    let bytes = unsafe { std::slice::from_raw_parts(peer.as_ptr().cast::<u8>(), 14) };
+    assert_eq!(&bytes[2..], &[1, 16, 0xef, 0xcd, 0xab, 0x56, 0x34, 0x12, 0, 0, 0, 0]);
+    for bad in ["", "12:34:56:78:9a", "+2:34:56:78:9a:bc", "12:34:56:78:9a:bc:", "00:00:00:00:00:00"] {
+        assert!(destination(bad).is_err());
+    }
+}
+
+#[test]
+fn partial_or_invalid_packets_never_mix_the_previous_readings_with_new_ones() {
+    let mut state = State::default();
+    let max = [4, 0, 4, 0, 4, 0, 1, 1, 1, 0, 2, 1];
+    assert!(state.report(&max));
+    assert_eq!(state.single, Some(Level { percent: 0, charging: false }));
+    let before = state;
+    let valid = [4, 0, 4, 0, 4, 0, 2, 2, 1, 54, 2, 1, 4, 1, 42, 1, 1];
+    for n in 0..valid.len() {
+        assert!(!state.report(&valid[..n]));
+    }
+    for (index, bad) in [(0, 0), (5, 1), (6, 8), (12, 2), (12, 9), (13, 0), (14, 101), (15, 123), (16, 0)] {
+        let mut invalid = valid;
+        invalid[index] = bad;
+        assert!(!state.report(&invalid));
+        assert_eq!(state, before);
+    }
+    assert!(state.report(&valid));
+    assert_eq!(state.left, Some(Level { percent: 42, charging: true }));
+}
+
+#[test]
+fn a_control_session_reports_buds_case_and_mode_without_confirming_its_own_writes() {
+    async_io::block_on(async {
+        let (host, pods) =
+            net::socketpair(AddressFamily::UNIX, SocketType::SEQPACKET, SocketFlags::CLOEXEC, None).unwrap();
+        let channel = Channel::start(Async::new(host).unwrap()).await.unwrap();
+        let packet = |expected: &[u8]| {
+            let mut buffer = [0; 32];
+            let (n, _) = net::recv(&pods, &mut buffer[..], RecvFlags::DONTWAIT).unwrap();
+            assert_eq!(&buffer[..n], expected);
+        };
+        packet(&[0, 0, 4, 0, 1, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+        packet(&[4, 0, 4, 0, 77, 0, 255, 0, 0, 0, 0, 0, 0, 0]);
+        packet(&[4, 0, 4, 0, 15, 0, 255, 255, 255, 255]);
+
+        let mut state = State::default();
+        let push = |data: &[u8]| assert_eq!(net::send(&pods, data, SendFlags::NOSIGNAL).unwrap(), data.len());
+        // Pro 2 AAP battery capture. Right reports first.
+        push(&[4, 0, 4, 0, 4, 0, 3, 2, 1, 100, 2, 1, 4, 1, 99, 1, 1, 8, 1, 17, 2, 1]);
+        push(&[4, 0, 4, 0, 6, 0, 0, 2]);
+        push(&[4, 0, 4, 0, 9, 0, 13, 3, 0, 0, 0]);
+        for _ in 0..3 {
+            channel.receive(&mut state).await.unwrap();
+        }
+        assert_eq!(state.right, Some(Level { percent: 100, charging: false }));
+        assert_eq!(state.left, Some(Level { percent: 99, charging: true }));
+        assert_eq!(state.case, Some(Level { percent: 17, charging: false }));
+        assert_eq!(state.worn, Some(true));
+        assert_eq!(state.noise, Some(Noise::Transparency));
+        let pro3 = model("v004Cp2027").unwrap();
+        assert_eq!(channel.set_noise(pro3, Noise::Off).await.unwrap_err().kind(), io::ErrorKind::Unsupported);
+        channel.set_noise(pro3, Noise::Adaptive).await.unwrap();
+        packet(&[4, 0, 4, 0, 9, 0, 13, 4, 0, 0, 0]);
+        assert_eq!(state.noise, Some(Noise::Transparency));
+        push(&[4, 0, 4, 0, 9, 0, 13, 99, 0, 0, 0]);
+        push(&[4, 0, 4, 0, 9, 0, 13, 4, 0, 0, 0]);
+        channel.receive(&mut state).await.unwrap();
+        assert_eq!(state.noise, Some(Noise::Adaptive));
+        push(&[4, 0, 4, 0, 6, 0, 2, 1]);
+        push(&[4, 0, 4, 0, 4, 0, 2, 2, 1, 0, 4, 1, 8, 1, 0, 4, 1]);
+        channel.receive(&mut state).await.unwrap();
+        channel.receive(&mut state).await.unwrap();
+        assert_eq!(state.worn, Some(false));
+        assert_eq!(state.right, None);
+        assert_eq!(state.case.unwrap().percent, 17);
+        push(&[4, 0, 4, 0, 4, 0, 1, 4, 1, 3]);
+        drop(pods);
+        assert_eq!(channel.receive(&mut state).await.unwrap_err().kind(), io::ErrorKind::UnexpectedEof);
+        assert_eq!(state.left.unwrap().percent, 99);
+    });
+}
+
+fn pair() -> (Channel, Channel) {
+    let (a, b) = net::socketpair(AddressFamily::UNIX, SocketType::SEQPACKET, SocketFlags::CLOEXEC, None).unwrap();
+    (Channel(Async::new(a).unwrap()), Channel(Async::new(b).unwrap()))
+}
+
+#[test]
+fn an_older_mode_and_a_battery_report_cannot_confirm_a_later_request() {
+    use Noise::*;
+    let (channel, peer) = pair();
+    let (send, commands) = async_channel::unbounded();
+    let (updates, replies) = async_channel::unbounded();
+    let model = model("v004cp2028").unwrap();
+    let mut state = State { noise: Some(Transparency), ..State::default() };
+    let report = |confirmed: State, pending, held: bool| {
+        assert!(!held);
+        updates.try_send((confirmed, pending)).unwrap();
+    };
+    let simulate = async {
+        let mut observed = State::default();
+        for mode in [Adaptive, Cancelling] {
+            send.send(mode).await.unwrap();
+            let (confirmed, pending) = replies.recv().await.unwrap();
+            assert_eq!(confirmed.noise, Some(Transparency));
+            assert_eq!(pending, Some(mode));
+            assert!(peer.receive(&mut observed).await.unwrap());
+            assert_eq!(observed.noise, Some(mode));
+        }
+        peer.set_noise(model, Adaptive).await.unwrap();
+        peer.send(&[4, 0, 4, 0, 4, 0, 1, 4, 1, 42, 2, 1]).await.unwrap();
+        for _ in 0..2 {
+            let (confirmed, pending) = replies.recv().await.unwrap();
+            assert_eq!(confirmed.noise, Some(Adaptive));
+            assert_eq!(pending, Some(Cancelling));
+        }
+        peer.set_noise(model, Cancelling).await.unwrap();
+        let (confirmed, pending) = replies.recv().await.unwrap();
+        assert_eq!(confirmed.noise, Some(Cancelling));
+        assert_eq!(pending, None);
+        send.close();
+    };
+    async_io::block_on(until(Instant::now() + Duration::from_secs(3), async {
+        let listen = channel.follow(model, &commands, &mut state, &report, CONFIRM);
+        futures_lite::future::zip(listen, simulate).await.0
+    }))
+    .unwrap();
+}
+
+#[test]
+fn an_unanswered_request_expires_and_taking_buds_out_blocks_controls() {
+    use Noise::*;
+    assert_eq!(CONFIRM, Duration::from_secs(2));
+    let (channel, peer) = pair();
+    let (send, commands) = async_channel::unbounded();
+    let (updates, replies) = async_channel::unbounded();
+    let model = model("v004cp2027").unwrap();
+    let mut state = State { noise: Some(Adaptive), ..State::default() };
+    let report = |confirmed: State, pending, _| updates.try_send((confirmed, pending)).unwrap();
+    let simulate = async {
+        send.send(Transparency).await.unwrap();
+        assert_eq!(replies.recv().await.unwrap().1, Some(Transparency));
+        let (confirmed, pending) = replies.recv().await.unwrap();
+        assert_eq!(confirmed.noise, Some(Adaptive));
+        assert_eq!(pending, None);
+        let mut seen = State::default();
+        peer.receive(&mut seen).await.unwrap();
+        assert_eq!(seen.noise, Some(Transparency));
+        peer.send(&[4, 0, 4, 0, 6, 0, 1, 2]).await.unwrap();
+        assert_eq!(replies.recv().await.unwrap().0.worn, Some(false));
+        send.send(Cancelling).await.unwrap();
+        assert_eq!(replies.recv().await.unwrap().1, None);
+        assert_eq!(net::recv(peer.0.get_ref(), &mut [0u8; 16][..], RecvFlags::DONTWAIT), Err(rustix::io::Errno::AGAIN));
+        send.close();
+    };
+    async_io::block_on(until(Instant::now() + Duration::from_secs(3), async {
+        let listen = channel.follow(model, &commands, &mut state, &report, Duration::from_millis(10));
+        futures_lite::future::zip(listen, simulate).await.0
+    }))
+    .unwrap();
+}
+
+#[test]
+fn control_is_held_after_three_unsuccessful_attempts_including_a_silent_peer() {
+    use std::cell::Cell;
+    assert_eq!(RETRIES, [Duration::from_secs(1), Duration::from_secs(4)]);
+    let attempts = Cell::new(0);
+    let held = Cell::new(false);
+    let (channel, _silent) = pair();
+    let mut first = Some(channel);
+    let connect = || {
+        attempts.set(attempts.get() + 1);
+        std::future::ready(first.take().ok_or_else(|| io::ErrorKind::ConnectionRefused.into()))
+    };
+    let (_send, commands) = async_channel::unbounded();
+    let report = |_, pending: Option<Noise>, occupied| {
+        assert_eq!(pending, None);
+        held.set(occupied);
+    };
+    async_io::block_on(run(
+        connect,
+        model("v004cp2027").unwrap(),
+        commands,
+        report,
+        [Duration::ZERO; 2],
+        Duration::from_millis(10),
+    ));
+    assert_eq!(attempts.get(), 3);
+    assert!(held.get());
+}
+
+#[test]
+fn a_link_lost_with_a_pending_write_reconnects_without_replaying_it() {
+    let (first, old) = pair();
+    let (second, new) = pair();
+    let mut sockets = [first, second].into_iter();
+    let connect = || std::future::ready(Ok(sockets.next().unwrap()));
+    let (send, commands) = async_channel::unbounded();
+    let (updates, replies) = async_channel::unbounded();
+    let model = model("v004cp2027").unwrap();
+    let report = |confirmed: State, pending, held: bool| {
+        assert!(!held);
+        updates.try_send((confirmed.noise, pending)).unwrap();
+    };
+    let simulate = async move {
+        old.set_noise(model, Noise::Adaptive).await.unwrap();
+        assert_eq!(replies.recv().await.unwrap(), (Some(Noise::Adaptive), None));
+        send.send(Noise::Cancelling).await.unwrap();
+        assert_eq!(replies.recv().await.unwrap(), (Some(Noise::Adaptive), Some(Noise::Cancelling)));
+        old.receive(&mut State::default()).await.unwrap();
+        drop(old);
+        assert_eq!(replies.recv().await.unwrap(), (Some(Noise::Adaptive), None));
+        send.send(Noise::Transparency).await.unwrap();
+        new.set_noise(model, Noise::Cancelling).await.unwrap();
+        assert_eq!(replies.recv().await.unwrap(), (Some(Noise::Cancelling), None));
+        assert_eq!(net::recv(new.0.get_ref(), &mut [0u8; 16][..], RecvFlags::DONTWAIT), Err(rustix::io::Errno::AGAIN));
+        send.close();
+    };
+    async_io::block_on(until(Instant::now() + Duration::from_secs(3), async {
+        let session = run(connect, model, commands, report, RETRIES, CONNECT);
+        futures_lite::future::zip(session, simulate).await;
+        Ok(())
+    }))
+    .unwrap();
+}

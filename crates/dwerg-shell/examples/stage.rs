@@ -56,6 +56,67 @@ use nd_adwaita::Glyph;
 use nd_gpui::gpui_platform;
 use nd_icons::Icon;
 
+/// A private, already connected pair of buds. Nothing here opens the real Bluetooth service.
+fn headphones(log: PathBuf, cx: &mut App) -> Entity<Machine> {
+    use dwerg_services::{
+        headphones::{Headset, Level, Noise},
+        machine::{
+            Ask, Told,
+            bluetooth::{Bluetooth, Device, DeviceState},
+        },
+    };
+
+    dwerg_shell::headphone_pictures(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../packaging/earbuds"));
+    let path = "/stage/buds".to_owned();
+    let device = Device {
+        path: path.clone(),
+        alias: "AirPods Pro 3".into(),
+        icon: "audio-headset".into(),
+        paired: true,
+        connected: true,
+        state: DeviceState::Connected,
+        ..Device::default()
+    };
+    let bluetooth = Bluetooth { is_on: true, exists: true, devices: vec![device], ..Bluetooth::default() };
+    let set = Headset {
+        path,
+        model: "airpods_pro_3".into(),
+        left: Some(Level { percent: 84, charging: false }),
+        right: Some(Level { percent: 16, charging: false }),
+        case: Some(Level { percent: 64, charging: true }),
+        single: None,
+        pending: None,
+        mode: Some(Noise::Adaptive),
+        modes: vec![Noise::Transparency, Noise::Adaptive, Noise::Cancelling],
+        worn: Some(std::env::var_os("STAGE_BUDS_OUT").is_none()),
+        control_held: false,
+    };
+    cx.new(|cx| {
+        let demo = set.clone();
+        let radio = bluetooth.clone();
+        let mut machine = Machine::new(move |ask, _| {
+            let change = match ask {
+                Ask::Noise(path, mode) if path == demo.path => {
+                    std::fs::write(&log, format!("{mode:?}")).expect("record the mode");
+                    Some(Told::Headphones(vec![Headset { mode: Some(mode), ..demo.clone() }]))
+                }
+                Ask::Device(device, false) if device.path == demo.path => {
+                    std::fs::write(&log, "disconnect").expect("record the disconnection");
+                    let mut radio = radio.clone();
+                    radio.devices[0].connected = false;
+                    radio.devices[0].state = DeviceState::Disconnected;
+                    Some(Told::Bluetooth(radio))
+                }
+                _ => None,
+            };
+            Task::ready(Ok(change))
+        });
+        machine.hear(Told::Bluetooth(bluetooth), cx);
+        machine.hear(Told::Headphones(vec![set]), cx);
+        machine
+    })
+}
+
 /// The number of the app that is heard.
 const APP: u32 = 90;
 
@@ -218,6 +279,7 @@ fn main() {
                 }),
             },
             machine: match switches {
+                _ if let Some(log) = variable("STAGE_HEADPHONES") => headphones(log.into(), cx),
                 Some(switches) => Machine::start(services::Machine::new(switches, None), cx),
                 None => cx.new(|_| Machine::new(|_, _| Task::ready(Ok(None)))),
             },
