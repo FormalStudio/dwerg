@@ -214,9 +214,8 @@ def each_part_that_dies_ends_at_a_prompt(m):
                 m.write("ong")
                 m.enter()
             compositor = m.pid(PARTS[2])
-            pid = m.pid(part)
-            assert pid, f"no {part}"
-            m.guest.root(f"kill -KILL {pid}")
+            # The login process ends by itself after PAM's no, so it is found and killed at once.
+            m.guest.root(f"pkill -KILL -o -f '^([^ ]*/)?{part}' || [ '{part} {when}' = '{PARTS[0]} after' ]")
             if part == PARTS[0]:
                 m.rest()
                 assert m.pid(SCREEN) == before
@@ -291,6 +290,17 @@ def a_module_that_hangs_can_be_left(m):
         m.guest.root(f"[ ! -e /root/dwerg-login ] || mv /root/dwerg-login {file}; pkill -x sleep || true")
 
 
+def one_that_is_stopped_as_it_starts_leaves_nothing(m):
+    """At any moment of its start. A compositor that stays would have the displays, or keep its session from ending."""
+    for wait in (0, 0.05, 0.1, 0.2, 0.4, 0.8, 1.5, 3):
+        m.guest.root(f"systemctl reset-failed; systemctl restart dwerg-greeter; sleep {wait}; systemctl stop dwerg-greeter")
+        deadline = time.time() + 10
+        while left := m.guest.root("pgrep -a -f '^([^ ]*/)?(dwerg|dwerg-shell|dwerg-session) (--greeter|greet)' || true").strip():
+            assert time.time() < deadline, f"stopped {wait} s after its start, and this stays: {left}\n{m.words()}"
+            time.sleep(0.1)
+    m.begin()
+
+
 def the_login_screen_sees_nothing_of_a_user(m):
     m.guest.root("mkdir -p /home/lab/.config/dwerg; echo x >/home/lab/.config/dwerg/settings.toml; chown -R lab: /home/lab/.config/dwerg; chmod 700 /home/lab")
     try:
@@ -323,7 +333,7 @@ def one_that_never_works_ends_at_gdm(m):
 
 
 TESTS = [
-    the_password_decides, no_picture_is_black_from_a_login_to_the_next, an_expired_password_is_changed, the_login_screen_sees_nothing_of_a_user, each_part_that_dies_ends_at_a_prompt,
+    the_password_decides, no_picture_is_black_from_a_login_to_the_next, an_expired_password_is_changed, one_that_is_stopped_as_it_starts_leaves_nothing, the_login_screen_sees_nothing_of_a_user, each_part_that_dies_ends_at_a_prompt,
     a_desktop_that_does_not_start_says_so, a_module_that_hangs_can_be_left, one_that_never_works_ends_at_gdm,
 ]
 

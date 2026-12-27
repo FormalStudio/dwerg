@@ -25,7 +25,7 @@ use rustix::process::{Pid, Signal, kill_process};
 mod logind;
 
 use self::logind::Logind;
-use super::{A, ENTER, ESCAPE, button, point, screen::ROWS, tap};
+use super::{A, ENTER, ESCAPE, button, passage::log_out, point, screen::ROWS, tap};
 use crate::{notices::Bus, overview::wallpaper::hang, windows::ms};
 
 const BACKSPACE: u32 = 14;
@@ -88,6 +88,50 @@ fn a_login_screen_that_dies_comes_again_and_lets_nobody_in() {
     comes(&desk);
     assert_eq!(std::fs::read_to_string(dir.path().join("starts")).unwrap().lines().count(), 2);
     assert!(desk.is_alive());
+}
+
+/// Whoever has started it does so again, and gives up after some of those.
+#[test]
+fn a_login_screen_whose_program_always_ends_or_is_not_there_ends_with_a_failure() {
+    for shows in ["false", "/nowhere/dwerg-shell"] {
+        let dir = tempfile::tempdir().unwrap();
+        let mut desk = process::Command::new(program("dwerg-desk"));
+        desk.arg(dir.path().join("control")).args(["unused", "real", "640x480", "--greeter", shows]);
+        let mut desk = desk.env("XDG_RUNTIME_DIR", dir.path()).stderr(process::Stdio::null()).spawn().unwrap();
+        let begin = Instant::now();
+        let ended = loop {
+            if let Some(status) = desk.try_wait().unwrap() {
+                break Some(status);
+            }
+            if begin.elapsed() > Duration::from_secs(60) {
+                desk.kill().unwrap();
+                break None;
+            }
+            std::thread::sleep(ms(5));
+        };
+        assert_eq!(ended.map(|status| status.code()), Some(Some(1)), "{shows}");
+    }
+}
+
+/// Before it has opened anything, too, and also when it is told of the end by nobody.
+#[test]
+fn a_login_screen_ends_with_whoever_has_started_it() {
+    for waits in ["0", "0.02", "1"] {
+        let dir = tempfile::tempdir().unwrap();
+        let line = "\"$0\" \"$1/control\" unused real 640x480 --greeter cat & echo $! >\"$1/pid\"; sleep $2";
+        let mut starts = process::Command::new("sh");
+        starts.args(["-c", line]).arg(program("dwerg-desk")).arg(dir.path()).arg(waits);
+        assert!(starts.env("XDG_RUNTIME_DIR", dir.path()).stderr(process::Stdio::null()).status().unwrap().success());
+        let desk = fs::read_to_string(dir.path().join("pid")).unwrap();
+        let folder = Path::new("/proc").join(desk.trim());
+        // Nobody may wait for it in the test's container, where its name stays.
+        let runs = || fs::read_to_string(folder.join("cmdline")).is_ok_and(|line| line.contains("dwerg-desk"));
+        let begin = Instant::now();
+        while runs() {
+            assert!(begin.elapsed() < Duration::from_secs(60), "it stays, after {waits} s");
+            std::thread::sleep(ms(5));
+        }
+    }
 }
 
 /// greetd as far as the login screen needs it: `right` lets anybody in.
@@ -866,7 +910,7 @@ fn curtain_of(folder: &Path, users: [u32; 2]) -> String {
             font: None,
             displays: String::new(),
             has_face: true,
-            papers: vec![(1920, 1080)],
+            papers: vec![dwerg_curtain::Paper { size: (1920, 1080), at: None }],
         };
         let face = colour.map(|part| part + 0x50);
         dwerg_curtain::looks(&socket, &look, vec![pixels(FACE, FACE, face), pixels(1920, 1080, colour)]).unwrap();
@@ -943,7 +987,8 @@ fn a_session_leaves_what_the_login_screen_shows_of_its_user() {
     desk.advance(ms(6000));
     desk.until("it is there", |_| look(None).is_some());
     let (first, pixels) = look(Some(Part::Paper(1))).unwrap();
-    assert_eq!((first.papers.as_slice(), first.is_24_hours), (&[(640, 480), (800, 600)][..], Some(true)));
+    let sizes: Vec<_> = first.papers.iter().map(|paper| paper.size).collect();
+    assert_eq!((sizes.as_slice(), first.is_24_hours), (&[(640, 480), (800, 600)][..], Some(true)));
     let font = first.font.unwrap();
     assert_eq!((font.0.as_str(), font.1), ("Adwaita Sans", 1_500_000));
     assert_eq!(first.displays, displays);
@@ -951,4 +996,26 @@ fn a_session_leaves_what_the_login_screen_shows_of_its_user() {
     desk.control(&Command::Settings { toml: format!("privacy.show-at-login = false\n{settings}") });
     desk.advance(ms(6000));
     desk.until("nothing of it is left", |_| look(None).is_some_and(|(look, _)| look.papers.is_empty()));
+}
+
+/// Who keeps their wallpaper to themselves does not leave it on the displays either.
+#[test]
+fn the_last_picture_has_the_usual_wallpaper_where_the_login_screen_may_not_show_the_users() {
+    let folder = tempfile::tempdir().unwrap();
+    remembers(folder.path(), "socket");
+    for shown in [true, false] {
+        let settings = format!("appearance.wallpaper = \"#0000c8\"\nprivacy.show-at-login = {shown}\n");
+        let desk = Desk::with_curtain(&["640x480"], ClockKind::Virtual, &settings, &folder.path().join("socket"));
+        desk.control(&Command::LockProgram(vec!["cat".into()]));
+        desk.advance(ms(1000));
+        let blue = || desk.capture(1).at(320, 470)[2] == 200;
+        assert!(blue());
+        let _bar = log_out(&desk);
+        desk.advance(ms(2100));
+        assert!(desk.report().holding_session);
+        assert_eq!(blue(), shown);
+        desk.control(&Command::EndRefused);
+        desk.advance(ms(1000));
+        assert!(blue(), "the session goes on with its own");
+    }
 }

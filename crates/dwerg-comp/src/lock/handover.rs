@@ -4,12 +4,16 @@
 use std::{
     io,
     path::{Path, PathBuf},
+    time::Duration,
 };
 
 use dwerg_settings::Settings;
 use smithay::reexports::calloop::channel::{Event, channel};
 
-use crate::State;
+use crate::{Error, State, TimerId};
+
+/// How often it looks whether the cards have been asked for their displays.
+const SEARCHES: Duration = Duration::from_millis(100);
 
 /// What this compositor has to do with the one before it and the one after it.
 #[derive(Default)]
@@ -24,8 +28,10 @@ pub(super) struct Handover {
     usual_paper: bool,
     /// The last picture of this one stays.
     stays: bool,
-    /// Its displays were never given to it.
-    unseen: bool,
+    /// Why it ends, if nobody could use it.
+    failure: Option<Error>,
+    /// When it looks again whether all displays have a picture.
+    looks: Option<TimerId>,
 }
 
 /// What the user who logged in last has said of displays, for the login screen: the one before it had them like that, and the
@@ -56,8 +62,7 @@ impl State {
             let Event::Msg(error) = event else { return };
             if state.backend.is_away() {
                 tracing::error!(%error, "the displays are not given to this session");
-                state.lock.handover.unseen = true;
-                state.stop();
+                state.fails(Error::Unseen);
             }
         };
         self.handle.insert_source(told, heard).map_err(|error| io::Error::other(error.to_string()))?;
@@ -115,15 +120,22 @@ impl State {
     /// Lets go of the picture that was there before, once each display has one of this session.
     pub(crate) fn look_for_first_picture(&mut self) {
         let is_there = |output| self.is_off(output) || !self.outputs.is_new(output);
-        if !self.lock.handover.comes
-            || self.backend.brings_more()
-            || !self.outputs.with_coming().into_iter().all(is_there)
-        {
+        if !self.lock.handover.comes || !self.outputs.with_coming().into_iter().all(is_there) {
+            return;
+        }
+        if self.backend.is_searching() || self.backend.brings_more() {
+            // A card without a display tells nobody that it has none.
+            if self.lock.handover.looks.is_none() {
+                self.lock.handover.looks = Some(self.after(SEARCHES, |state| {
+                    state.lock.handover.looks = None;
+                    state.look_for_first_picture();
+                }));
+            }
             return;
         }
         self.lock.handover.comes = false;
-        if std::mem::take(&mut self.lock.handover.usual_paper) {
-            self.show_wallpaper();
+        if !self.is_ending() {
+            self.show_own_paper();
         }
         let Some(socket) = self.lock.handover.socket.clone() else { return };
         let told = std::thread::Builder::new().name("seen".into()).spawn(move || {
@@ -152,8 +164,27 @@ impl State {
         self.lock.handover.stays
     }
 
-    /// Whether it ends because nobody could see it.
-    pub(crate) fn was_unseen(&self) -> bool {
-        self.lock.handover.unseen
+    /// Ends it, and whoever has started it hears that it was no use.
+    pub(super) fn fails(&mut self, why: Error) {
+        self.lock.handover.failure = Some(why);
+        self.stop();
+    }
+
+    pub(crate) fn failure(&mut self) -> Option<Error> {
+        self.lock.handover.failure.take()
+    }
+
+    /// Has the last picture be one that the login screen may show too. Says whether that is another one.
+    pub(super) fn hide_paper(&mut self) -> bool {
+        let hides = self.lock.handover.socket.is_some() && !self.shows_at_login();
+        self.lock.handover.usual_paper = hides;
+        self.show_wallpaper();
+        hides
+    }
+
+    /// The session goes on.
+    pub(super) fn show_own_paper(&mut self) {
+        self.lock.handover.usual_paper = false;
+        self.show_wallpaper();
     }
 }

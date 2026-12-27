@@ -300,7 +300,7 @@ mod tests {
     use std::{io::Write, time::Duration};
 
     use super::*;
-    use crate::{Look, Nowhere, Part, held::tests::at};
+    use crate::{Look, Nowhere, Paper, Part, held::tests::at};
 
     const GREETER: u32 = 900;
 
@@ -492,7 +492,11 @@ mod tests {
         let me = rustix::process::getuid().as_raw();
         let keeper = Keeper::new(dir.path().into(), me, me..=me, "a".into(), Nowhere);
         std::thread::spawn(move || serve(&listener, keeper));
-        let look = Look { mark: 5, papers: vec![(1920, 1080), (8, 2)], ..Look::default() };
+        let look = Look {
+            mark: 5,
+            papers: [(1920, 1080), (8, 2)].map(|size| Paper { size, at: None }).into(),
+            ..Look::default()
+        };
         let pictures = vec![vec![7; 1920 * 1080 * 3], vec![9; 48]];
         assert!(!crate::has(&socket, 5).unwrap());
         crate::looks(&socket, &look, pictures.clone()).unwrap();

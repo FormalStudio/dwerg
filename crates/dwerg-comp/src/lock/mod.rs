@@ -17,7 +17,6 @@ use dwerg_anim::Time;
 use dwerg_layout::OutputId;
 use dwerg_protocol::server::dwerg_lock_v1::{self, DwergLockV1};
 use dwerg_scene::{Color, NodeId};
-use rustix::process::Signal;
 use smithay::{
     input::pointer::CursorImageStatus,
     reexports::wayland_server::{
@@ -121,8 +120,6 @@ impl State {
         if !self.lock.process.is_known() {
             return Err(Error::Greeter);
         }
-        // greetd ends the process that started this one when it does not go by itself.
-        rustix::process::set_parent_process_death_signal(Some(Signal::TERM)).map_err(std::io::Error::from)?;
         self.lock.greets = true;
         self.lock();
         Ok(())

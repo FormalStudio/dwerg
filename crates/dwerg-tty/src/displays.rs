@@ -246,6 +246,8 @@ struct Card<S> {
     takes_over: bool,
     /// What it has left there that is still lit.
     left: Vec<Left>,
+    /// All of its connectors were asked once, or it stirs all the time.
+    met_all: bool,
     /// The connectors that were asked since the card was taken, however often it has stirred.
     met: BTreeSet<u32>,
     /// Nothing of that is to stay, since the driver has refused something beside it.
@@ -310,6 +312,7 @@ impl<S> Default for Card<S> {
             foreign: true,
             takes_over: false,
             left: Vec::new(),
+            met_all: false,
             met: BTreeSet::new(),
             frees: false,
             gone: false,
@@ -730,6 +733,16 @@ impl<S: Pipe> Displays<S> {
             Place::Preparing => true,
             Place::Refused => false,
         })
+    }
+
+    /// Whether a card of the start is still being opened, or was not asked yet for all of its displays.
+    pub fn are_searched(&self) -> bool {
+        !self.opening.is_empty() || self.cards.values().any(|card| !card.gone && !card.met_all)
+    }
+
+    /// A card that could not be opened.
+    pub fn stays_closed(&mut self, device: DeviceId) {
+        self.opening.remove(&device);
     }
 
     /// What there is to say since the last call of those that are not [`known`](Self::known).
@@ -1160,6 +1173,8 @@ impl<S: Pipe> Displays<S> {
         if card.gone {
             return Vec::new();
         }
+        let is_new = found.iter().any(|(connector, _)| !card.met.contains(&u32::from(*connector)));
+        card.met_all |= !others || (card.look && !is_new);
         card.met.extend(found.iter().map(|(connector, _)| u32::from(*connector)));
         if !card.look {
             card.look = others;

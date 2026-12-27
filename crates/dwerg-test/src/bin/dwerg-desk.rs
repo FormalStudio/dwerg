@@ -47,7 +47,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         control: Some(control),
         ..Default::default()
     };
-    let backend = if is_away { Headless::open_away(clock) } else { Headless::open(&outputs, clock) };
-    Compositor::new(options, |_| backend)?.run()?;
+    // It opens the renderer, which the compositor has to prepare for first.
+    let open = || if is_away { Headless::open_away(clock) } else { Headless::open(&outputs, clock) };
+    Compositor::new(options, |_| open())?.run()?;
     Ok(())
 }

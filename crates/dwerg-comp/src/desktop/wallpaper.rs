@@ -15,7 +15,7 @@ use std::{
 use dwerg_anim::{Curve, Motion, Style};
 use dwerg_layout::{OutputId, Rect};
 use dwerg_render::DeviceId;
-use dwerg_scene::{Blur, Color, Content, ContentId, Node, NodeId, Value};
+use dwerg_scene::{Blur, Color, Content, ContentId, Node, NodeId, Time, Value};
 use dwerg_settings::{Either, Fit, Picture, Settings};
 use image::{
     DynamicImage, ImageDecoder, ImageError, ImageReader, Limits,
@@ -324,7 +324,9 @@ impl State {
     fn part_of(&self, output: OutputId) -> Option<Part> {
         let info = self.outputs.info(output)?;
         let fit = self.desktop.wallpaper.picture.as_ref().map(|(_, way)| way.fit);
-        let place = matches!(fit, Some(Fit::Tile | Fit::Span)).then(|| {
+        // A guest's can be the parts of one picture, which are told apart by where they are.
+        let has_parts = matches!(fit, Some(Fit::Tile | Fit::Span)) || self.desktop.wallpaper.curtain.guest.is_some();
+        let place = has_parts.then(|| {
             // One on its way has the part that is its own once it is lit.
             let mut on: Vec<_> = self.outputs.ids();
             on.extend(Some(output).filter(|id| !on.contains(id)));
@@ -492,6 +494,15 @@ impl State {
         let wallpaper = &self.desktop.wallpaper;
         let comes = |paper| wallpaper.asked || wallpaper.wanted.contains(&paper);
         !wallpaper.has_picture() || self.paper_for(output).is_none_or(|paper| !comes(paper))
+    }
+
+    /// Whether an output shows its picture, or the plain colour, and nothing of what was there before.
+    pub(crate) fn paper_is_there(&self, output: OutputId, at: Time) -> bool {
+        let is_settled = |holder: NodeId| {
+            let last = self.scene.children(holder).last().and_then(|node| self.scene.node(*node));
+            last.is_none_or(|node| !matches!(&node.opacity, Value::Own(opacity) if !opacity.is_settled(at)))
+        };
+        self.has_wallpaper(output) && self.desktop.holders(output).into_iter().all(is_settled)
     }
 
     /// How far the picture of an output has come in over the one before or the plain colour, or none while there is only

@@ -552,6 +552,7 @@ impl Tty {
             Ok(card) => card,
             Err((fd, error)) => {
                 tracing::error!(%error, "a GPU cannot be used");
+                self.displays.stays_closed(device);
                 let is_another = self.places.iter().any(|place| place.lost == Some(device));
                 self.closed(device, fd.try_into());
                 // The same one is not tried again before something is different on it.
@@ -1212,6 +1213,10 @@ impl Backend for Tty {
 
     fn brings_more(&self) -> bool {
         self.displays.bring_more()
+    }
+
+    fn is_searching(&self) -> bool {
+        self.displays.are_searched()
     }
 
     fn is_away(&self) -> bool {

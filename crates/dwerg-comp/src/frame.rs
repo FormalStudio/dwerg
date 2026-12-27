@@ -344,7 +344,7 @@ impl State {
         self.bring_pictures(&frame);
         let since_input = self.input.waiting.since(drawn_at);
         let owes_lock = self.owes_lock(output);
-        let last_picture = self.last_picture(shows);
+        let last_picture = self.last_picture(shows, shown_at);
         let Some(progress) = self.frames.outputs.get_mut(&output) else { return };
         let Submitted { submission, counters, way } = match self.backend.submit(&frame) {
             Ok(done) => done,

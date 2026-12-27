@@ -74,6 +74,9 @@ pub enum Error {
     /// Nobody could see it.
     #[error("the displays were not given to it")]
     Unseen,
+    /// The program of the login screen cannot show it.
+    #[error("the program of the login screen ends each time")]
+    NoGreeter,
 }
 
 /// How the compositor starts.
@@ -321,6 +324,10 @@ impl Compositor {
         backend: impl FnOnce(&LoopHandle<'static, State>) -> Result<Box<dyn Backend>, BackendError>,
     ) -> Result<Self, Error> {
         process::use_small_pages()?;
+        if options.greeter {
+            // greetd ends the process that started this one when it does not go by itself.
+            process::end_with_parent()?;
+        }
         let failed = |error: &dyn std::fmt::Display| Error::Loop(error.to_string());
         let event_loop = EventLoop::<State>::try_new().map_err(|e| failed(&e))?;
         let handle = event_loop.handle();
@@ -452,13 +459,17 @@ impl Compositor {
 
     /// Runs until [`State::stop`].
     pub fn run(mut self) -> Result<(), Error> {
+        // The loop forgets that it was stopped before it began.
+        if let Some(error) = self.state.failure() {
+            return Err(error);
+        }
         self.state.flush();
         let ended = self.event_loop.run(None, &mut self.state, State::flush);
         if !self.state.picture_stays() {
             self.state.backend.end();
         }
         ended.map_err(|e| Error::Loop(e.to_string()))?;
-        if self.state.was_unseen() { Err(Error::Unseen) } else { Ok(()) }
+        self.state.failure().map_or(Ok(()), Err)
     }
 }
 

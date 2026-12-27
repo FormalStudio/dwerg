@@ -14,7 +14,7 @@ use std::{
     time::Duration,
 };
 
-use dwerg_curtain::{FACE, Look, PAPERS, Part as Of};
+use dwerg_curtain::{FACE, Look, PAPERS, Paper, Part as Of};
 use dwerg_settings::{Either, Fit, Hours, Picture};
 use image::RgbImage;
 
@@ -89,15 +89,15 @@ impl Own {
             let part = Part { size: (FACE as i32, FACE as i32), place: None };
             Some(bare(&place::fill(&picture, Fit::Fill, &part, [0; 3])))
         });
-        let (mut sizes, mut pictures) = (Vec::new(), Vec::new());
+        let (mut papers, mut pictures) = (Vec::new(), Vec::new());
         let has_face = face.is_some();
         pictures.extend(face);
         if let Some((picture, way, parts)) = &self.paper {
             match find(picture, *way, parts, self.cache.clone()) {
                 Ok(Found { mut kept, source }) => {
                     kept.extend(source.iter().flat_map(|by| by.missing.iter().map(|part| (*part, by.make(part)))));
-                    for (_, pixels) in kept {
-                        sizes.push(pixels.size);
+                    for (part, pixels) in kept {
+                        papers.push(Paper { size: pixels.size, at: part.place.map(|place| place.at) });
                         pictures.push(bare(&pixels.data));
                     }
                 }
@@ -111,20 +111,24 @@ impl Own {
             font: Some(self.font.clone()),
             displays: self.displays.clone(),
             has_face,
-            papers: sizes,
+            papers,
         };
         dwerg_curtain::looks(socket, &look, pictures)
     }
 }
 
-/// The best of these sizes for a display: its own, or else the largest of those that lose the least at the edges.
-fn best(papers: &[(u32, u32)], (width, height): (i32, i32)) -> Option<usize> {
+/// The best of these for a display: the one of its own size, and of its own place where a picture goes over all displays, or
+/// else the largest of those that lose the least at the edges.
+fn best(papers: &[Paper], part: &Part) -> Option<usize> {
+    let (width, height) = part.size;
     let shape = |(width, height): (f64, f64)| (width / height).ln();
     let own = shape((width.into(), height.into()));
     let loses = |size: (u32, u32)| ((shape((size.0.into(), size.1.into())) - own).abs() * 100.).round() as u64;
     let is_own = |size: (u32, u32)| size == (width as u32, height as u32);
-    let all = papers.iter().copied().enumerate();
-    all.min_by_key(|(_, size)| (!is_own(*size), loses(*size), u64::MAX - u64::from(size.0) * u64::from(size.1)))
+    let is_there = |paper: &Paper| paper.at == part.place.map(|place| place.at);
+    let all = papers.iter().enumerate();
+    let area = |size: (u32, u32)| u64::from(size.0) * u64::from(size.1);
+    all.min_by_key(|(_, it)| (!is_own(it.size), loses(it.size), u64::MAX - area(it.size), !is_there(it)))
         .map(|(at, _)| at)
 }
 
@@ -133,7 +137,7 @@ pub(super) fn of_guest(socket: &Path, user: u32, parts: &[Part]) -> std::io::Res
     let none = || std::io::Error::new(std::io::ErrorKind::NotFound, "it has no wallpaper");
     let (look, _) = dwerg_curtain::look(socket, user, None)?;
     let make = |part: &Part| {
-        let (at, wants) = (best(&look.papers, part.size).ok_or_else(none)?, (part.size.0 as u32, part.size.1 as u32));
+        let (at, wants) = (best(&look.papers, part).ok_or_else(none)?, (part.size.0 as u32, part.size.1 as u32));
         // It can have been left again since then, and each answer says what it is.
         let (look, pixels) = dwerg_curtain::look(socket, user, Some(Of::Paper(at)))?;
         let (width, height) = look.size(Of::Paper(at)).ok_or_else(none)?;
@@ -163,6 +167,10 @@ impl State {
 
     fn tell_look(&mut self) {
         self.desktop.wallpaper.curtain.tells = None;
+        // It can have been asked for before this was known to be the login screen.
+        if self.is_login_screen() {
+            return;
+        }
         let Some(socket) = self.desktop.wallpaper.curtain.socket.clone() else { return };
         let own = self.own_look();
         let Curtain { told: last, turn, .. } = &self.desktop.wallpaper.curtain;
@@ -273,7 +281,8 @@ mod tests {
         };
         own.clone().tell(&socket).unwrap();
         let (look, face) = dwerg_curtain::look(&socket, me, Some(Of::Face)).unwrap();
-        assert_eq!((look.region.as_str(), look.papers.as_slice()), ("es_ES", &[(40, 20), (16, 16)][..]));
+        let sizes: Vec<_> = look.papers.iter().map(|paper| paper.size).collect();
+        assert_eq!((look.region.as_str(), sizes.as_slice()), ("es_ES", &[(40, 20), (16, 16)][..]));
         assert_eq!((&face[..3], &face[face.len() - 3..]), (&[255, 0, 0][..], &[0, 0, 255][..]));
         // Its own size, another one of the same shape, and one of another shape.
         let wanted = [part((40, 20)), part((20, 10)), part((10, 30))];
@@ -312,10 +321,27 @@ mod tests {
 
     #[test]
     fn a_display_gets_its_own_size_or_the_one_that_loses_least() {
-        let papers = [(1920, 1080), (3840, 2160), (1080, 1920)];
+        let papers = [(1920, 1080), (3840, 2160), (1080, 1920)].map(|size| Paper { size, at: None });
         for (display, at) in [((1920, 1080), 0), ((2560, 1440), 1), ((1200, 1920), 2), ((1920, 1200), 1)] {
-            assert_eq!(best(&papers, display), Some(at), "{display:?}");
+            assert_eq!(best(&papers, &part(display)), Some(at), "{display:?}");
         }
-        assert_eq!(best(&[], (1920, 1080)), None);
+        assert_eq!(best(&[], &part((1920, 1080))), None);
+    }
+
+    /// One picture over two displays of one size, of which each has its half again.
+    #[test]
+    fn displays_of_one_size_get_the_parts_of_their_places() {
+        let dir = tempfile::tempdir().unwrap();
+        let (socket, me) = curtain(dir.path());
+        let file = dir.path().join("picture.png");
+        picture(80, 20).save(&file).unwrap();
+        let place = |x| Some(place::Place { at: (x, 0), size: (40, 20), desktop: (80, 20), scale: 120 });
+        let parts = [0, 40].map(|x| Part { size: (40, 20), place: place(x) });
+        let paper = Some((Either::That(file), way(Fit::Span), parts.to_vec()));
+        Own { paper, font: (String::new(), 1_000_000), ..Own::default() }.tell(&socket).unwrap();
+        for (part, colour) in parts.iter().zip([[255, 0, 0], [0, 0, 255]]) {
+            let kept = of_guest(&socket, me, &[*part]).unwrap().kept;
+            assert_eq!((kept[0].0, &kept[0].1.data[..3]), (*part, &colour[..]));
+        }
     }
 }

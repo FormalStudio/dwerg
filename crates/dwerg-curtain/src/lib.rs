@@ -29,7 +29,7 @@ mod record;
 
 pub use held::{Kernel, Nowhere, SESSION, Terminals};
 pub use keeper::{Keeper, serve};
-pub use record::{FACE, Look, PAPERS, Part};
+pub use record::{FACE, Look, PAPERS, Paper, Part};
 
 /// The name of our own desktop's file, without its ending. Only this one says when it is to be seen.
 pub const DESKTOP: &str = "dwerg";
@@ -192,14 +192,18 @@ pub fn show(socket: &Path) -> io::Result<()> {
 }
 
 /// The same, for as long as the service or the terminals can take. `first` is the login screen's. A session that somebody has
-/// left for another terminal meanwhile is seen when they come back, and one that no curtain is there for has its terminal
-/// already or gets it from somebody else.
+/// left for another terminal meanwhile is seen when they come back, and one that is started by somebody else has its terminal
+/// from them. A service that has died comes back within that time.
 pub fn come(socket: &Path, first: bool) -> io::Result<()> {
-    let until = Instant::now() + COMES;
+    come_from(socket, first, COMES, held::active)
+}
+
+fn come_from(socket: &Path, first: bool, patience: Duration, active: impl Fn() -> io::Result<u32>) -> io::Result<()> {
+    let until = Instant::now() + patience;
     loop {
         let Err(error) = show(socket) else { return Ok(()) };
-        let is_left = || held::active().is_ok_and(|now| !held::is_of_a_login(now));
-        if !first && (error.kind() == io::ErrorKind::NotFound || is_left()) {
+        let is_left = || active().is_ok_and(|now| !held::is_of_a_login(now));
+        if !first && is_left() {
             return Ok(());
         }
         if Instant::now() > until {
@@ -298,4 +302,31 @@ fn receive<T: DeserializeOwned>(stream: &mut impl Read) -> io::Result<T> {
         return Err(io::Error::new(io::ErrorKind::InvalidData, "it says too much"));
     }
     Ok(serde_json::from_slice(&all)?)
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, reason = "a test ends at the first thing that is wrong")]
+mod tests {
+    use super::{held::OURS, *};
+
+    /// It can have died with the picture of the login screen, whose terminal nobody else leaves for the session.
+    #[test]
+    fn a_session_waits_for_a_service_that_is_away_unless_it_was_started_by_somebody_else() {
+        let dir = tempfile::tempdir().unwrap();
+        let socket = dir.path().join("socket");
+        let comes = |terminal| come_from(&socket, false, 2 * AGAIN, || Ok(terminal));
+        assert_eq!(comes(OURS).unwrap_err().kind(), io::ErrorKind::NotFound);
+        comes(2).unwrap();
+        let comes_back = std::thread::spawn({
+            let socket = socket.clone();
+            move || {
+                std::thread::sleep(2 * AGAIN);
+                let (mut stream, _) = std::os::unix::net::UnixListener::bind(socket).unwrap().accept().unwrap();
+                stream.read_to_end(&mut Vec::new()).unwrap();
+                stream.write_all(&serde_json::to_vec(&()).unwrap()).unwrap();
+            }
+        });
+        come_from(&socket, false, COMES, || Ok(OURS)).unwrap();
+        comes_back.join().unwrap();
+    }
 }

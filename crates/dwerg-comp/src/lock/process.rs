@@ -20,7 +20,7 @@ use rustix::{
 };
 use smithay::reexports::calloop::{Interest, Mode, PostAction, generic::Generic};
 
-use crate::{State, access::Kind, process, shell_process::may_be_killed, time::TimerId};
+use crate::{Error, State, access::Kind, process, shell_process::may_be_killed, time::TimerId};
 
 /// After so many ends within this time it is started only so often. Any program of the user can end it, and may not keep
 /// the machine busy or the user out by that.
@@ -114,6 +114,9 @@ impl State {
         self.end_lock_process();
         if let Err(error) = self.spawn_lock() {
             tracing::error!(%error, "the lock's program could not be started");
+            if self.is_login_screen() {
+                return self.fails(Error::NoGreeter);
+            }
             self.start_lock_later(WAIT);
         }
     }
@@ -353,6 +356,10 @@ impl State {
         ends.retain(|end| now - *end < MINUTE);
         ends.push(now);
         let count = ends.len();
+        if count >= LIMIT && self.is_login_screen() {
+            // Another start may do better, and another login screen after some of those.
+            return self.fails(Error::NoGreeter);
+        }
         if count == LIMIT {
             self.say(WORDS);
         }

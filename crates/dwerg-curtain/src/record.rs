@@ -45,8 +45,16 @@ pub struct Look {
     pub displays: String,
     /// Whether there is a picture of the user, which is [`FACE`] wide and high.
     pub has_face: bool,
-    /// How large the wallpapers are. None where the user keeps them to themselves.
-    pub papers: Vec<(u32, u32)>,
+    /// The wallpapers. None where the user keeps them to themselves.
+    pub papers: Vec<Paper>,
+}
+
+/// The wallpaper of a display.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Paper {
+    pub size: (u32, u32),
+    /// Where the display is on the desktop, for one that has its part of a picture over all of them.
+    pub at: Option<(i32, i32)>,
 }
 
 /// The line.
@@ -78,7 +86,7 @@ impl Look {
     fn checked(self) -> io::Result<Self> {
         let is_paper = |size: &(u32, u32)| size.0 > 0 && size.1 > 0 && u64::from(size.0) * u64::from(size.1) <= PIXELS;
         let is_letter = |letter: u8| letter.is_ascii_alphanumeric() || b"_.@-".contains(&letter);
-        if self.papers.len() > PAPERS || !self.papers.iter().all(is_paper) {
+        if self.papers.len() > PAPERS || !self.papers.iter().map(|paper| &paper.size).all(is_paper) {
             Err(wrong("its wallpapers are too large or too many"))
         } else if self.displays.len() > DISPLAYS {
             Err(wrong("it says too much of displays"))
@@ -97,7 +105,7 @@ impl Look {
 
     /// How many bytes its pixels are.
     fn pixels(&self) -> u64 {
-        self.face() + self.papers.iter().map(|size| length(*size)).sum::<u64>()
+        self.face() + self.papers.iter().map(|paper| length(paper.size)).sum::<u64>()
     }
 
     /// Where the pixels of a picture begin behind the line, and how many bytes they are.
@@ -105,8 +113,8 @@ impl Look {
         match part {
             Part::Face => self.has_face.then(|| (0, self.face())),
             Part::Paper(at) => {
-                let before = self.papers.iter().take(at).map(|size| length(*size)).sum::<u64>();
-                Some((self.face() + before, length(*self.papers.get(at)?)))
+                let before = self.papers.iter().take(at).map(|paper| length(paper.size)).sum::<u64>();
+                Some((self.face() + before, length(self.papers.get(at)?.size)))
             }
         }
     }
@@ -115,7 +123,7 @@ impl Look {
     pub fn size(&self, part: Part) -> Option<(u32, u32)> {
         match part {
             Part::Face => self.has_face.then_some((FACE, FACE)),
-            Part::Paper(at) => self.papers.get(at).copied(),
+            Part::Paper(at) => self.papers.get(at).map(|paper| paper.size),
         }
     }
 
@@ -215,10 +223,14 @@ mod tests {
         (dir, records)
     }
 
+    fn paper(size: (u32, u32)) -> Paper {
+        Paper { size, at: None }
+    }
+
     fn look() -> Look {
         let font = Some(("Inter".into(), 1_500_000));
         let displays = "[[display]]\nscale = 1.5\n".into();
-        let papers = vec![(4, 2), (3, 3)];
+        let papers = vec![Paper { size: (4, 2), at: Some((-4, 0)) }, paper((3, 3))];
         Look { region: "de_DE.UTF-8".into(), font, displays, has_face: true, papers, ..Look::default() }
     }
 
@@ -270,9 +282,9 @@ mod tests {
         refused(vec![b'['; 1 << 20]);
         refused(serde_json::to_vec(&Head { version: VERSION + 1, look: look() }).unwrap());
         for other in [
-            Look { papers: vec![(1, 1); 4], ..Look::default() },
-            Look { papers: vec![(0, 9)], ..Look::default() },
-            Look { papers: vec![(u32::MAX, u32::MAX)], ..Look::default() },
+            Look { papers: vec![paper((1, 1)); 4], ..Look::default() },
+            Look { papers: vec![paper((0, 9))], ..Look::default() },
+            Look { papers: vec![paper((u32::MAX, u32::MAX))], ..Look::default() },
             Look { region: "../../etc".into(), ..Look::default() },
             Look { font: Some(("a".repeat(65), 1_000_000)), ..Look::default() },
             Look { font: Some(("Inter".into(), 1_000_000_000)), ..Look::default() },

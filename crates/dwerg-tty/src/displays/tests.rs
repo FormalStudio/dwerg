@@ -1037,6 +1037,44 @@ fn all_cards_of_the_start_are_taken_over_however_long_they_take_to_open() {
     }
 }
 
+/// The last picture of the login screen stays until no display of the start is still to be found.
+#[test]
+fn the_displays_are_searched_until_each_card_of_the_start_has_said_all() {
+    let mut displays = on_one_card();
+    displays.opens(SECOND);
+    assert!(displays.next(FIRST).is_some());
+    displays.cleared(FIRST, Ok(Vec::new()));
+    let look = |displays: &mut Displays<Fake>, device, sockets: &[usize], others| {
+        assert!(matches!(displays.next(device), Some(Step::Look { .. })));
+        let found = sockets.iter().map(|at| (handle(*at), Found::Nothing)).collect();
+        displays.looked(device, found, others);
+    };
+    look(&mut displays, FIRST, &[0], true);
+    look(&mut displays, FIRST, &[1], false);
+    assert!(displays.are_searched(), "the second card is still being opened");
+    displays.add_card(SECOND);
+    assert!(displays.are_searched(), "nobody has asked it");
+    assert!(displays.next(SECOND).is_some());
+    displays.cleared(SECOND, Ok(Vec::new()));
+    look(&mut displays, SECOND, &[0], true);
+    assert!(displays.are_searched(), "one of its connectors was asked");
+    look(&mut displays, SECOND, &[1], false);
+    assert!(!displays.are_searched());
+}
+
+#[test]
+fn a_card_that_cannot_be_opened_is_not_waited_for() {
+    let mut displays = on_one_card();
+    displays.opens(SECOND);
+    assert!(displays.next(FIRST).is_some());
+    displays.cleared(FIRST, Ok(Vec::new()));
+    assert!(displays.next(FIRST).is_some());
+    displays.looked(FIRST, Vec::new(), false);
+    assert!(displays.are_searched());
+    displays.stays_closed(SECOND);
+    assert!(!displays.are_searched());
+}
+
 #[test]
 fn a_session_that_begins_away_from_the_seat_takes_over_when_it_gets_there() {
     let mut displays = on_one_card();

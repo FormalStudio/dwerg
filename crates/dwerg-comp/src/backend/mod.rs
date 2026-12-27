@@ -404,6 +404,11 @@ pub trait Backend: std::any::Any {
         false
     }
 
+    /// Whether a GPU that was there at the start was not asked yet for all of its displays.
+    fn is_searching(&self) -> bool {
+        false
+    }
+
     /// Whether another session has the displays. The first picture on one that comes back is a new one.
     fn is_away(&self) -> bool {
         false

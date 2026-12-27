@@ -4,11 +4,14 @@ use std::{collections::BTreeSet, time::Duration};
 
 use dwerg_layout::OutputId;
 use dwerg_protocol::server::dwerg_desktop_v1::End;
+use dwerg_scene::Time;
 
 use crate::{State, TimerId};
 
 /// No display or clock process may keep the session from ending.
 const LAST_FRAME: Duration = Duration::from_millis(600);
+/// The same where another wallpaper has to be read and come first.
+const OTHER_PAPER: Duration = Duration::from_secs(2);
 /// Even when the manager cannot be reached.
 const HOLD: Duration = Duration::from_secs(10);
 
@@ -41,9 +44,10 @@ impl State {
             return;
         }
         let locked = self.is_locked();
-        let timer = self.after(LAST_FRAME, Self::hold_session);
         // Whoever stops the login screen starts nothing after it.
         let followed = !self.is_login_screen();
+        let hides = followed && self.hide_paper();
+        let timer = self.after(if hides { OTHER_PAPER } else { LAST_FRAME }, Self::hold_session);
         let (then, shown) = (Some(Box::new(then) as Then), BTreeSet::new());
         self.lock.ending = Some(Ending { then, timer, shown, bare: BTreeSet::new(), followed, locked });
         if locked {
@@ -100,8 +104,9 @@ impl State {
 
     /// Whether what is drawn now can be the last picture, and if so whether the clock is in it. One queued before the exit,
     /// even one of an earlier lock, cannot count.
-    pub(crate) fn last_picture(&self, output: OutputId) -> Option<bool> {
-        (self.is_ending() && !self.is_leaving()).then(|| self.has_lock_picture(output))
+    pub(crate) fn last_picture(&self, output: OutputId, at: Time) -> Option<bool> {
+        (self.is_ending() && !self.is_leaving() && self.paper_is_there(output, at))
+            .then(|| self.has_lock_picture(output))
     }
 
     pub(crate) fn last_picture_seen(&mut self, output: OutputId, is_whole: bool) {
@@ -141,6 +146,7 @@ impl State {
         }
         let Some(end) = self.lock.ending.take() else { return };
         self.cancel(end.timer);
+        self.show_own_paper();
         self.start_shell_again();
         if end.locked || self.sleep.is_some() {
             self.start_lock();

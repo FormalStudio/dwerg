@@ -9,7 +9,7 @@ use std::{
 use crate::Failure;
 
 /// One that lived for so long was there, and may have died of something that does not come again.
-const LIVED: Duration = Duration::from_secs(10);
+const LIVED: Duration = Duration::from_secs(30);
 /// So many in a row that did not are the last. The unit counts the ends of greetd, and starts GDM in its place.
 const TRIES: u32 = 3;
 const WAIT: Duration = Duration::from_millis(500);
