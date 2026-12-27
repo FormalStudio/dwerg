@@ -14,6 +14,8 @@ pub(super) struct Brightness {
     panel: Option<OutputId>,
     on: bool,
     fade: Option<Fade>,
+    retries: usize,
+    retry: Option<crate::TimerId>,
 }
 
 struct Fade {
@@ -22,6 +24,18 @@ struct Fade {
 }
 
 impl Brightness {
+    // Hardware retaining PQ is not permission to boost a new shell's backlight.
+    fn refused(&mut self, retained: bool) -> Option<Duration> {
+        self.fade = None;
+        self.on &= retained;
+        if !retained || self.on || self.retry.is_some() {
+            return None;
+        }
+        let delay = *[50, 200, 800, 3200].get(self.retries)?;
+        self.retries += 1;
+        Some(Duration::from_millis(delay))
+    }
+
     fn level(&self, at: Duration) -> (f32, bool) {
         let target = if self.on { 1. } else { 0. };
         let Some(fade) = &self.fade else { return (target, false) };
@@ -63,7 +77,11 @@ impl State {
         let panel = self.backend.extra_brightness_output();
         let b = &mut self.shell.brightness;
         if b.panel != panel {
-            if let Some(old) = b.panel {
+            let old = b.panel;
+            if let Some(timer) = b.retry.take() {
+                self.cancel(timer);
+            }
+            if let Some(old) = old {
                 self.backend.set_extra_brightness(old, None);
                 self.redraw(old);
             }
@@ -72,9 +90,14 @@ impl State {
         }
     }
 
-    pub(super) fn boost_panel(&mut self, on: bool) {
+    pub(crate) fn boost_panel(&mut self, on: bool) {
+        let on = on && !self.is_ending();
+        if let Some(timer) = self.shell.brightness.retry.take() {
+            self.cancel(timer);
+        }
+        self.shell.brightness.retries = 0;
         if let Some(panel) = self.shell.brightness.panel {
-            let instant = self.settings.motion.reduced || self.shell.desktops.is_empty();
+            let instant = self.settings.motion.reduced || self.shell.desktops.is_empty() || self.is_ending();
             let at = self.now().since_start();
             self.shell.brightness.set(on, at, instant);
             // An instant return to SDR has no fade to drive its last frame.
@@ -108,8 +131,22 @@ impl State {
     pub(crate) fn panel_refused(&mut self, output: OutputId, retained: bool) {
         let b = &mut self.shell.brightness;
         if b.panel == Some(output) {
-            b.fade = None;
-            b.on = retained;
+            let retry = b.refused(retained);
+            if retained && !b.on {
+                // Keep the correct encoding at normal white until the next modeset.
+                self.backend.set_extra_brightness(output, Some(600.));
+            }
+            if let Some(wait) = retry {
+                let timer = self.after(wait, move |state| {
+                    state.shell.brightness.retry = None;
+                    if state.backend.set_extra_brightness(output, None) {
+                        state.redraw(output);
+                    } else {
+                        state.panel_refused(output, true);
+                    }
+                });
+                self.shell.brightness.retry = Some(timer);
+            }
             self.tell_brightness();
         }
     }
@@ -118,6 +155,20 @@ impl State {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn refusing_sdr_never_enables_a_replacement_shell_and_retries_stop() {
+        let mut b = Brightness::default();
+        for delay in [50, 200, 800, 3200] {
+            assert_eq!(b.refused(true), Some(Duration::from_millis(delay)));
+            assert!(!b.on);
+        }
+        assert_eq!(b.refused(true), None);
+        b.set(true, Duration::ZERO, false);
+        assert_eq!(b.refused(false), None);
+        assert!(!b.on);
+        assert_eq!(b.level(Duration::ZERO), (0., false));
+    }
 
     #[test]
     fn ease_the_gain_before_converting_to_linear_white() {

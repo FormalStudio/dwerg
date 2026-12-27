@@ -981,13 +981,18 @@ impl Tty {
         for place in &self.places {
             let Now::Open(device) = place.now else { continue };
             let Some(card) = self.cards.get(&device) else { continue };
-            if self.displays.screens().all(|screen| screen.info.device != device) {
+            let mut screens = self
+                .displays
+                .screens()
+                .chain(self.displays.departing())
+                .chain(card.going.iter())
+                .filter(|screen| screen.info.device == device)
+                .peekable();
+            if screens.peek().is_none() {
                 continue;
             }
-            let panel = self.displays.screens().find_map(|screen| {
-                (screen.info.device == device && (screen.sunlight.active.is_some() || screen.switching))
-                    .then_some(screen.sunlight.panel)
-                    .flatten()
+            let panel = screens.find_map(|screen| {
+                (screen.sunlight.active.is_some() || screen.switching).then_some(screen.sunlight.panel).flatten()
             });
             if panel.is_none() && place.has_console() {
                 continue;

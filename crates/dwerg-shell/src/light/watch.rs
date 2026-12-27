@@ -3,6 +3,7 @@
 
 use std::{
     io::{self, Read, Write},
+    os::unix::process::CommandExt,
     path::Path,
     process::{Child, Command, Stdio},
     time::Duration,
@@ -12,8 +13,23 @@ use dwerg_services::brightness::{Backlight, LIGHTS};
 
 use super::PANEL;
 
+fn survive_scope_stop(command: &mut Command) -> &mut Command {
+    // The shell and its watcher get TERM together at logout. EOF must still reach the watcher.
+    // SAFETY: only async-signal-safe calls in the forked child. Both ignored dispositions survive exec.
+    unsafe {
+        command.pre_exec(|| {
+            for signal in [libc::SIGTERM, libc::SIGHUP] {
+                if libc::signal(signal, libc::SIG_IGN) == libc::SIG_ERR {
+                    return Err(io::Error::last_os_error());
+                }
+            }
+            Ok(())
+        })
+    }
+}
+
 pub(super) fn start(saved: u32) -> io::Result<Child> {
-    Command::new(std::env::current_exe()?)
+    survive_scope_stop(&mut Command::new(std::env::current_exe()?))
         .arg("--watch-backlight")
         .arg(saved.to_string())
         .env_remove("WAYLAND_SOCKET")
@@ -57,6 +73,22 @@ fn restore(light: &Backlight, saved: u32) -> io::Result<bool> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_watcher_survives_scope_stop_until_its_pipe_closes() -> io::Result<()> {
+        let mut child =
+            survive_scope_stop(&mut Command::new("cat")).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn()?;
+        // SAFETY: this is our own unreaped child, and we send no pointers.
+        unsafe {
+            libc::kill(child.id() as i32, libc::SIGTERM);
+            libc::kill(child.id() as i32, libc::SIGHUP);
+        }
+        child.stdin.take().unwrap().write_all(b"end")?;
+        let result = child.wait_with_output()?;
+        assert!(result.status.success());
+        assert_eq!(result.stdout, b"end");
+        Ok(())
+    }
 
     #[test]
     fn only_a_broken_connection_and_an_unchanged_apple_panel_need_a_restore() -> anyhow::Result<()> {
