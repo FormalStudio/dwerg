@@ -248,7 +248,11 @@ fn the_waves_and_sun_move_on_repeated_steps_and_come_to_rest() {
                 let frame = icon();
                 assert!(frame.pixels.iter().zip(&before.pixels).all(|(&now, &rest)| now <= rest.saturating_add(1)));
                 if key == BRIGHTER {
-                    assert!(frame.part((14, 14, 14, 14)) == before.part((14, 14, 14, 14)));
+                    assert!(frame.part((15, 15, 12, 12)) == before.part((15, 15, 12, 12)));
+                    // The upper-left ray crosses both boundaries of the old quarter grid.
+                    let ray = |image: &Image| image.part((5, 5, 10, 10));
+                    assert!(ray(&before).pixels.as_chunks::<4>().0.contains(&WHITE));
+                    assert!(ray(&frame) == ray(&before), "the last ray must stay whole");
                 }
             }
             let moving = icon();

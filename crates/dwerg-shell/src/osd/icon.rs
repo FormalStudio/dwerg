@@ -64,17 +64,20 @@ pub(super) fn add(parts: &mut Vec<Part>, icon: Bounds<Pixels>, style: &Style, pi
             tile(if rtl { 0. } else { 0.75 }, 0., 0.25, 1., Some(5));
         }
     } else if picture.of == words::BRIGHTNESS {
-        tile(0.25, 0.25, 0.5, 0.5, None);
-        for (i, (x, y)) in [(1, 0), (2, 0), (2, 1), (2, 2), (1, 2), (0, 2), (0, 1), (0, 0)].into_iter().enumerate() {
-            let axis = |index| match index {
-                0 => (0., 0.25),
-                1 => (0.25, 0.5),
-                _ => (0.75, 0.25),
-            };
-            let (left, width) = axis(x);
-            let (top, height) = axis(y);
-            tile(left, top, width, height, Some(i as u32));
-        }
+        // A diagonal ray reaches ten pixels into a 32px glyph, but the
+        // centre starts at eight. Leave a stepped opening around the disc.
+        let mut sun = |x: f32, y: f32, w: f32, h: f32, at| tile(x / 32., y / 32., w / 32., h / 32., at);
+        sun(10., 0., 12., 7., Some(0));
+        sun(22., 0., 10., 10., Some(1));
+        sun(25., 10., 7., 12., Some(2));
+        sun(22., 22., 10., 10., Some(3));
+        sun(10., 25., 12., 7., Some(4));
+        sun(0., 22., 10., 10., Some(5));
+        sun(0., 10., 7., 12., Some(6));
+        sun(0., 0., 10., 10., Some(7));
+        sun(10., 7., 12., 3., None);
+        sun(7., 10., 18., 12., None);
+        sun(10., 22., 12., 3., None);
     } else {
         tile(0., 0., 1., 1., Some(3));
     }
