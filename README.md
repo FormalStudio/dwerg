@@ -65,7 +65,7 @@ so you can finish the gesture and take your time drawing a rectangle.
 | Choose a window | <kbd>⌘</kbd> <kbd>Control</kbd> <kbd>5</kbd> | <kbd>Alt</kbd> <kbd>Print</kbd> |
 
 On other keyboards without Print, use <kbd>Super</kbd> in place of <kbd>⌘</kbd>.
-You can also open the picker with the camera button in Control Center.
+You can also open the picker with the camera button in Quick Settings.
 
 ## Keep a window to yourself
 
