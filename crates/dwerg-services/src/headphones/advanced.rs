@@ -62,6 +62,9 @@ impl Advanced {
         if self.pending.map(Setting::wire) == Some((id, value)) {
             self.pending = None;
         }
+        if self.unanswered.map(Setting::wire) == Some((id, value)) {
+            self.unanswered = None;
+        }
         true
     }
 }

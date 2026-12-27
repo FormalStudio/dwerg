@@ -299,10 +299,7 @@ async fn run<F: Future<Output = io::Result<Channel>>>(
                 failures = 0;
                 state.worn = None;
                 state.noise = None;
-                state.advanced = Advanced {
-                    unanswered: state.advanced.pending.or(state.advanced.unanswered),
-                    ..Advanced::default()
-                };
+                state.advanced = Advanced::default();
                 report(state, None, false);
             }
             Err(_) => {

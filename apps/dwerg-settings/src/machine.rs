@@ -211,7 +211,29 @@ impl Machine {
                 sets.iter().any(|set| &set.path == path)
             };
             self.refused.retain(|(ask, _)| keep(ask));
-            self.asked.retain(|(_, ask)| keep(ask));
+            self.asked.retain(|(_, ask)| {
+                let Ask::HeadphoneSetting(path, change) = ask else { return keep(ask) };
+                let Some(set) = sets.iter().find(|set| &set.path == path) else { return false };
+                // The service takes over the progress indicator on its first matching report.
+                // Another device's update can arrive before that report.
+                use dwerg_services::headphones::Setting;
+                let state = set.advanced;
+                let reading = match change {
+                    Setting::Adaptive(_) => state.adaptive.map(Setting::Adaptive),
+                    Setting::Personalised(_) => state.personalised.map(Setting::Personalised),
+                    Setting::OneBud(_) => state.one_bud.map(Setting::OneBud),
+                };
+                !set.control_held
+                    && state.pending.is_none()
+                    && reading.is_some_and(|value| value != *change)
+                    && !(state.unanswered == Some(*change)
+                        && self
+                            .told
+                            .headphones
+                            .iter()
+                            .find(|old| &old.path == path)
+                            .is_none_or(|old| old.advanced.unanswered != state.unanswered))
+            });
         }
         self.told.hear(told.clone());
         self.known.hear(told);
@@ -236,6 +258,10 @@ impl Machine {
     /// Hears what came of something. Of two for the same thing the later one says how it is.
     pub(crate) fn done(&mut self, number: u64, done: Result<Option<Told>, Failure>) {
         let Some(at) = self.asked.iter().position(|(asked, _)| *asked == number) else { return };
+        // D-Bus acceptance only queues a write. The pending snapshot may still be in flight.
+        if matches!(self.asked[at].1, Ask::HeadphoneSetting(..)) && matches!(done, Ok(None)) {
+            return;
+        }
         let (_, ask) = self.asked.remove(at);
         match done {
             Ok(Some(told)) => self.hear(told),

@@ -332,7 +332,7 @@ fn each_advanced_write_waits_for_its_own_setting_and_value() {
 }
 
 #[test]
-fn an_unanswered_advanced_write_preserves_the_reading_until_another_attempt() {
+fn an_unanswered_advanced_write_accepts_a_late_confirmation() {
     use crate::headphones::Setting;
     let (channel, peer) = pair();
     let (send, commands) = async_channel::unbounded();
@@ -350,13 +350,48 @@ fn an_unanswered_advanced_write_preserves_the_reading_until_another_attempt() {
         assert_eq!(replies.recv().await.unwrap(), expired);
         peer.send(&[4, 0, 4, 0, 6, 0, 1, 2]).await.unwrap();
         assert_eq!(replies.recv().await.unwrap(), expired);
-        send.send(Command::Setting(change)).await.unwrap();
-        assert_eq!(replies.recv().await.unwrap(), Advanced { pending: Some(change), ..initial });
+        peer.send(&[4, 0, 4, 0, 9, 0, 0x1b, 1, 0, 0, 0]).await.unwrap();
+        assert_eq!(replies.recv().await.unwrap(), Advanced { one_bud: Some(true), ..initial });
         send.close();
     };
     async_io::block_on(until(Instant::now() + Duration::from_secs(3), async {
         let listen = channel.follow(model, &commands, &mut state, &report, Duration::from_millis(10));
         futures_lite::future::zip(listen, simulate).await.0
+    }))
+    .unwrap();
+}
+
+#[test]
+fn a_reconnection_clears_the_previous_advanced_request() {
+    let (first, old) = pair();
+    let (second, new) = pair();
+    let mut sockets = [first, second].into_iter();
+    let connect = || std::future::ready(Ok(sockets.next().unwrap()));
+    let (send, commands) = async_channel::unbounded();
+    let (updates, replies) = async_channel::unbounded();
+    let model = model("v004cp2027").unwrap();
+    let report = |confirmed: State, _, held: bool| {
+        assert!(!held);
+        updates.try_send(confirmed.advanced).unwrap();
+    };
+    let simulate = async move {
+        old.send(&[4, 0, 4, 0, 9, 0, 0x1b, 2, 0, 0, 0]).await.unwrap();
+        assert_eq!(replies.recv().await.unwrap().one_bud, Some(false));
+        let change = crate::headphones::Setting::OneBud(true);
+        send.send(Command::Setting(change)).await.unwrap();
+        assert_eq!(replies.recv().await.unwrap().pending, Some(change));
+        old.receive(model, &mut State::default()).await.unwrap();
+        drop(old);
+        assert_eq!(replies.recv().await.unwrap(), Advanced::default());
+        new.send(&[4, 0, 4, 0, 9, 0, 0x1b, 1, 0, 0, 0]).await.unwrap();
+        assert_eq!(replies.recv().await.unwrap(), Advanced { one_bud: Some(true), ..Default::default() });
+        assert_eq!(net::recv(new.0.get_ref(), &mut [0u8; 16][..], RecvFlags::DONTWAIT), Err(rustix::io::Errno::AGAIN));
+        send.close();
+    };
+    async_io::block_on(until(Instant::now() + Duration::from_secs(3), async {
+        let session = run(connect, model, commands, report, RETRIES, CONNECT);
+        futures_lite::future::zip(session, simulate).await;
+        Ok(())
     }))
     .unwrap();
 }
