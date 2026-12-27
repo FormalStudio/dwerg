@@ -13,7 +13,7 @@ use dwerg_comp::control::Command;
 use dwerg_test::Desk;
 use x11rb::protocol::{
     Event,
-    xproto::{AtomEnum, ConfigureWindowAux, ConnectionExt as _},
+    xproto::{AtomEnum, ChangeWindowAttributesAux, ConfigureWindowAux, ConnectionExt as _},
 };
 
 use crate::windows::{BLUE, GREEN, LEFT, RED, app, ms, rgba, window_at};
@@ -187,43 +187,95 @@ fn a_window_that_changes_before_its_first_picture_opens_as_it_is_by_then() {
     }
 }
 
-#[test]
-fn a_menu_that_moves_before_its_first_picture_opens_there() {
-    let desk = Desk::start(&["800x600"]);
-    let app = x11_app(&desk);
-    for (title, color) in [("one", BLUE), ("two", GREEN), ("three", RED)] {
-        let menu = app.menu(title, (10, 10, 150, 80), color);
-        app.configure(menu, &at(300, 200));
-        desk.until(title, |_| seen(&desk, color) == Some([300., 200., 150., 80.]));
-        app.connection.destroy_window(menu).unwrap();
-        app.sync();
-    }
+/// Shows a menu on which nothing is drawn until `changes` is done, so that Xwayland has no picture to give.
+fn held_menu(desk: &Desk, app: &X11App, title: &str, place: Place, color: u32, changes: impl FnOnce(u32)) -> u32 {
+    let menu = app.bare(title, place, color);
+    let nothing = ChangeWindowAttributesAux::new().background_pixmap(x11rb::NONE);
+    app.connection.change_window_attributes(menu, &nothing).unwrap();
+    app.show(menu);
+    // Until the desktop has its surface, which nothing tells.
+    std::thread::sleep(ms(100));
+    desk.settle();
+    assert_eq!(desk.report().places.iter().filter(|(_, at)| *at == floats(place)).count(), 0, "it has a picture");
+    changes(menu);
+    app.sync();
+    desk.settle();
+    let color = ChangeWindowAttributesAux::new().background_pixel(color & 0xff_ffff);
+    app.connection.change_window_attributes(menu, &color).unwrap();
+    app.connection.clear_area(false, menu, 0, 0, 0, 0).unwrap();
+    app.sync();
+    menu
 }
 
-/// The picture that opens a window can be older than the size it has by then, and so can the one after that.
 #[test]
-fn a_window_that_changes_around_its_first_picture_keeps_the_last_size() {
+fn a_menu_that_changes_before_its_first_picture_opens_as_it_is_by_then() {
     let desk = Desk::start(&["800x600"]);
     let app = x11_app(&desk);
-    for wait in 0..16 {
-        let title = format!("after {wait}");
-        let bare = wait % 2 == 1;
-        let window = if bare {
-            app.menu(&title, (20, 20, 50, 50), BLUE)
-        } else {
-            let window = app.window(&title, (20, 20, 50, 50), BLUE);
-            app.show(window);
-            window
-        };
-        for side in [90, 130, 170] {
-            std::thread::sleep(ms(wait / 2));
-            app.configure(window, &at(100, 60).width(side).height(side));
+    held_menu(&desk, &app, "moved", (10, 10, 150, 80), BLUE, |menu| app.configure(menu, &at(300, 200)));
+    desk.until("it has moved", |_| seen(&desk, BLUE) == Some([300., 200., 150., 80.]));
+    held_menu(&desk, &app, "larger", (10, 10, 50, 50), GREEN, |menu| {
+        app.configure(menu, &at(20, 30).width(90).height(70));
+    });
+    desk.until("it is larger", |_| seen(&desk, GREEN) == Some([20., 30., 90., 70.]));
+    let menu = held_menu(&desk, &app, "with a shadow", (500, 400, 120, 90), RED, |menu| {
+        app.numbers(menu, app.atom("_GTK_FRAME_EXTENTS"), AtomEnum::CARDINAL, &[20, 20, 10, 30]);
+        app.sync();
+    });
+    let is_there = |_: &_| seen(&desk, RED) == Some([500., 400., 120., 90.]);
+    desk.until("it is where it was", is_there);
+    app.numbers(menu, app.atom("_GTK_FRAME_EXTENTS"), AtomEnum::CARDINAL, &[5, 5, 15, 5]);
+    app.sync();
+    desk.advance(ms(500));
+    desk.until("it still is", is_there);
+}
+
+/// The size of a window in X11 is that without its border.
+#[test]
+fn a_menu_with_a_border_is_as_large_as_that() {
+    let desk = Desk::start(&["800x600"]);
+    let app = x11_app(&desk);
+    let menu = app.bare("menu", (100, 60, 80, 50), BLUE);
+    app.configure(menu, &ConfigureWindowAux::new().border_width(3));
+    let border = ChangeWindowAttributesAux::new().border_pixel(BLUE & 0xff_ffff);
+    app.connection.change_window_attributes(menu, &border).unwrap();
+    app.show(menu);
+    let is = |what, place| desk.until(what, |_| seen(&desk, BLUE) == Some(place));
+    is("it opens", [100., 60., 86., 56.]);
+    app.configure(menu, &at(200, 90));
+    is("it moves", [200., 90., 86., 56.]);
+    app.configure(menu, &at(150, 70).width(120).height(90));
+    is("it is larger", [150., 70., 126., 96.]);
+}
+
+/// Every picture can be older than the size that a window has by then. One of a game that filled the display does not make it
+/// fullscreen again.
+#[test]
+fn a_window_that_changes_around_its_first_pictures_keeps_the_last_size() {
+    let desk = Desk::start(&["800x600"]);
+    let app = x11_app(&desk);
+    for round in 0..16 {
+        let (wait, kind) = (ms(round / 4 * 3), round % 4);
+        let title = format!("round {round}.exe");
+        let place = (20, 20, 50, 50);
+        let window = if kind == 0 { app.bare(&title, place, BLUE) } else { app.window(&title, place, BLUE) };
+        app.show(window);
+        let sizes = if kind < 2 { [(90, 90), (130, 130), (170, 170)] } else { [(90, 90), (50, 50), (90, 90)] };
+        for (width, height) in sizes {
+            std::thread::sleep(wait);
+            app.configure(window, &at(100, 60).width(width).height(height));
+            desk.frame();
         }
-        let is_there = |_: &_| seen(&desk, BLUE) == Some([100., 60., 170., 170.]);
+        if kind == 3 {
+            app.configure(window, &at(0, 0).width(800).height(600));
+            desk.frame();
+        }
+        std::thread::sleep(wait);
+        app.configure(window, &at(100, 60).width(50).height(50));
+        let is_there = |_: &_| seen(&desk, BLUE) == Some([100., 60., 50., 50.]);
         desk.until(&title, is_there);
         desk.advance(ms(1000));
         desk.until(&title, is_there);
-        assert_eq!(app.place(window), (100, 60, 170, 170), "{title}");
+        assert_eq!(app.place(window), (100, 60, 50, 50), "{title}");
         app.connection.destroy_window(window).unwrap();
         app.sync();
         desk.until("it is gone", |_| seen(&desk, BLUE).is_none());

@@ -591,10 +591,7 @@ impl XwmHandler for State {
             if self.laid_x11_window(&window).is_none() {
                 return self.x11_window_opens_anew(&window);
             }
-            let rect = without_shadow(&window, rect);
-            let (to, scale) = self.place_of_x11(&window, rect, false);
-            self.x11_window_puts_itself(id, &window, (to, rect), scale);
-            self.x11_window_moved(id, to);
+            self.x11_window_moved(id, &window);
         } else if let Some(surface) = window.wl_surface().filter(|surface| self.is_icon(surface)) {
             let (to, _) = self.place_of_x11(&window, rect, false);
             self.picture_moved(&surface, Point::new(to.x, to.y));
@@ -615,6 +612,12 @@ impl XwmHandler for State {
             WmWindowProperty::FrameExtents => {
                 self.set_x11_limits(id, Manager::limits(&window));
                 self.set_x11_bar(id, said_by(&window, Point::default(), false, false).barred);
+                // What is around the shadow stays where it is in X11.
+                if self.laid_x11_window(&window).is_none() {
+                    self.x11_window_opens_anew(&window);
+                } else if window.is_override_redirect() {
+                    self.x11_window_moved(id, &window);
+                }
             }
             WmWindowProperty::MotifHints => {
                 self.set_x11_bar(id, said_by(&window, Point::default(), false, false).barred)
@@ -748,14 +751,16 @@ impl State {
     }
 
     /// The place on the desktop of a window that has moved itself.
-    fn x11_window_moved(&mut self, id: WindowId, to: Rect) {
+    fn x11_window_moved(&mut self, id: WindowId, window: &X11Surface) {
+        let rect = without_shadow(window, window.last_configure());
+        let (to, scale) = self.place_of_x11(window, rect, false);
+        self.x11_window_puts_itself(id, window, (to, rect), scale);
         let now = self.desktop.layout().window(id).map(|window| window.rect.size());
         if now == Some(to.size()) {
             self.xdg.set_x11_next(id, None);
             self.apply_for_an_app(Command::SetRect { window: id, rect: to });
-        } else {
-            // Its picture of that size comes a moment later, and until then the old one stays where it is.
-            self.xdg.set_x11_next(id, Some(to));
+        } else if let Some(surface) = self.xdg.set_x11_next(id, Some(to)) {
+            self.commit_window(&surface);
         }
     }
 }

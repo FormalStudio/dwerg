@@ -132,11 +132,12 @@ impl Xdg {
         self.windows.get(&window).is_some_and(|entry| entry.wanted.0.fullscreen)
     }
 
-    /// Where a window has gone that still has a picture of another size.
-    pub(crate) fn set_x11_next(&mut self, window: WindowId, next: Option<Rect>) {
-        if let Some(window) = self.x11_mut(window) {
-            window.next = next;
-        }
+    /// Where a window has gone that still has a picture of another size, which stays where it is until the next one comes. Gives
+    /// its surface if that came before.
+    pub(crate) fn set_x11_next(&mut self, window: WindowId, next: Option<Rect>) -> Option<WlSurface> {
+        let window = self.x11_mut(window)?;
+        window.next = next;
+        window.has_size().then(|| window.surface.clone())
     }
 }
 
@@ -152,6 +153,12 @@ impl State {
 
     pub(crate) fn set_x11_limits(&mut self, id: WindowId, limits: Limits) {
         let Some(surface) = self.xdg.surface(id).cloned() else { return };
+        // Without another shadow it has another size.
+        if let Some(size) = self.x11_size(id)
+            && let Some(given) = self.xdg.x11_mut(id).and_then(|window| window.given.as_mut())
+        {
+            given.size = size;
+        }
         if let Some(of) = of_x11(&surface) {
             set_of_x11(&surface, OfX11 { limits, ..of });
             self.x11_window_looks_new(&surface);

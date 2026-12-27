@@ -404,10 +404,8 @@ impl Entry {
     fn has_answered(&self) -> bool {
         let toplevel = match &self.toplevel {
             Toplevel::Xdg(toplevel) => toplevel,
-            // Xwayland draws a window with the size that it was given.
-            Toplevel::X11(window) => {
-                return self.resize.is_none() || window.has_size();
-            }
+            // Every other picture is one from before, also when nothing was asked: the app can have resized itself twice.
+            Toplevel::X11(window) => return window.given.is_none() || window.has_size(),
         };
         let answered = toplevel.with_cached_state(|state| state.last_acked.as_ref().map(|acked| acked.serial));
         self.resize.is_none_or(|asked| answered.is_some_and(|answered| answered.is_no_older_than(&asked)))
@@ -477,7 +475,10 @@ impl State {
             entry.mapped = true;
             self.map_window(id, own.size());
         } else {
-            self.fit_borderless(id, own.size());
+            let is_old = entry.toplevel.x11().is_some() && !entry.has_answered();
+            if !is_old {
+                self.fit_borderless(id, own.size());
+            }
             let Some(geometry) = self.window_geometry(id) else { return };
             let Some(entry) = self.xdg.windows.get_mut(&id) else { return };
             let answered = entry.has_answered();
