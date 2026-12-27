@@ -22,7 +22,7 @@ use smithay::{
     },
     xwayland::{
         X11Surface, X11Wm, XwmHandler,
-        xwm::{Reorder, ResizeEdge, WmInputModel, WmWindowProperty, XwmId},
+        xwm::{Reorder, ResizeEdge, WmInputModel, WmWindowProperty, XwmDndSource, XwmId},
     },
 };
 
@@ -32,6 +32,7 @@ use crate::control::X11Fault;
 use smithay::wayland::compositor::with_states;
 
 use super::{
+    drag::is_picture,
     place::reachable,
     said::{Said, said_by},
     screen::Screen,
@@ -113,6 +114,14 @@ impl Manager {
         let of = |window: u32| window & !self.wm.connection().setup().resource_id_mask;
         let client = of(window.window_id());
         self.windows.iter().any(|(number, known)| known.plays_on == on && of(*number) == client)
+    }
+
+    pub fn window(&self, number: u32) -> Option<&X11Surface> {
+        self.windows.get(&number).map(|known| &known.surface)
+    }
+
+    pub fn windows(&self) -> impl Iterator<Item = &X11Surface> {
+        self.windows.values().map(|known| &known.surface)
     }
 
     pub fn is_focused(&self) -> bool {
@@ -225,7 +234,12 @@ impl State {
 
     /// Where a window is on the desktop that has this place in X11, and the points of X11 for each of the desktop's there.
     /// `used` when it is one of the windows that the desktop places.
-    fn place_of_x11(&mut self, window: &X11Surface, rect: Rectangle<i32, Logical>, used: bool) -> (Rect, f64) {
+    pub(super) fn place_of_x11(
+        &mut self,
+        window: &X11Surface,
+        rect: Rectangle<i32, Logical>,
+        used: bool,
+    ) -> (Rect, f64) {
         let on = self.x11.screens.games_at(rect).map(|(display, _)| display.id);
         // What a game opens there is a part of its picture.
         let is_its = on.is_some() && !used && self.x11.manager().is_some_and(|manager| manager.plays(window, on));
@@ -329,7 +343,7 @@ impl State {
         reachable(own, &self.free_areas())
     }
 
-    fn unmap_x11_window(&mut self, window: &X11Surface) {
+    pub(super) fn unmap_x11_window(&mut self, window: &X11Surface) {
         // The X server takes the keyboard from it, and it can come back under the same number.
         if let Some(manager) = self.x11.manager() {
             manager.focused.take_if(|focused| *focused == window.window_id());
@@ -371,6 +385,9 @@ impl XWaylandShellHandler for State {
 
     fn surface_associated(&mut self, _: XwmId, surface: WlSurface, window: X11Surface) {
         self.unmap_x11_window(&window);
+        if is_picture(&window) && self.wants_x11_picture() {
+            return self.hang_x11_picture(&window, surface);
+        }
         let (said, scale) = self.say_x11_window(&window);
         let of = OfX11 { scale, limits: Manager::limits(&window) };
         let id = self.xdg.add_x11_window(surface.clone(), window.window_id(), said, of);
@@ -391,6 +408,10 @@ impl XwmHandler for State {
     fn dispatch(&mut self, xwm: XwmId, work: impl FnOnce(&mut Self)) {
         if self.x11.manager().is_some_and(|manager| manager.wm.id() == xwm) {
             self.in_x11(work);
+        }
+        if self.x11_drags() {
+            // It can have said what it has.
+            self.refresh_pointer();
         }
     }
 
@@ -424,6 +445,11 @@ impl XwmHandler for State {
 
     fn selection_taken(&mut self, _: XwmId, of: SelectionTarget) {
         self.x11_copies(of);
+    }
+
+    fn xdnd_requested(&mut self, _: XwmId, source: XwmDndSource) -> Option<XwmDndSource> {
+        self.x11_drag_begins(source);
+        None
     }
 
     fn cleared_selection(&mut self, _: XwmId, of: SelectionTarget) {
@@ -531,6 +557,9 @@ impl XwmHandler for State {
             let (to, scale) = self.place_of_x11(&window, rect, false);
             self.x11_window_puts_itself(id, &window, (to, rect), scale);
             self.x11_window_moved(id, to);
+        } else if let Some(surface) = window.wl_surface().filter(|surface| self.is_icon(surface)) {
+            let (to, _) = self.place_of_x11(&window, rect, false);
+            self.picture_moved(&surface, Point::new(to.x, to.y));
         }
     }
 

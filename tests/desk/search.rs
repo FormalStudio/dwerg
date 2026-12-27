@@ -82,28 +82,49 @@ fn what_is_typed_in_the_overview_is_in_the_entry() {
 #[test]
 fn the_keyboard_goes_from_the_entry_to_the_dash_and_back_with_a_letter() {
     let stage = scene().open();
+    // The usual pointer position is over a result when the entry expands.
+    stage.point(20., 100.);
     stage.overview(1);
-    let rest = stage.desk.capture(1);
-    stage.key(TAB);
-    assert!(stage.desk.capture(1) != rest, "the first item of the dash has the ring");
-    stage.write(&[N, O]);
-    let from_dash = stage.desk.capture(1);
-    stage.key(ESCAPE);
-    stage.write(&[N, O]);
-    assert!(stage.desk.capture(1) == from_dash, "the letters are in the entry and the ring is gone");
+    let desk = &stage.desk;
+    let rest = desk.capture(1);
+    let empty = desk.report().caret.expect("the entry has the keyboard");
 
-    stage.key(ESCAPE);
-    stage.key(TAB);
+    // Get the reference from the entry itself, before the dash borrows the keyboard.
+    stage.write(&[N, O]);
+    let written = desk.capture(1);
+    let end = desk.report().caret.expect("the caret after both letters");
+    assert!(end[0] > empty[0]);
+    let clear = || {
+        stage.press(ESCAPE);
+        stage.rest(|r| r.caret == Some(empty));
+    };
+    let tab = || {
+        stage.press(TAB);
+        stage.rest(|r| r.caret.is_none());
+    };
+    clear();
+    tab();
+    let dash = |picture: &Image| crop(picture, picture.height - 100, 100);
+    assert!(dash(&desk.capture(1)) != dash(&rest), "the first item of the dash has the ring");
+
+    // Either key can already be in flight when the compositor hands focus back.
+    stage.press(N);
+    stage.press(O);
+    stage.rest(|r| r.caret == Some(end));
+    assert!(desk.capture(1) == written, "the letters are in the entry and the ring is gone");
+
+    clear();
+    tab();
     stage.key(ENTER);
     stage.starts("Browser");
     stage.overview(1);
-    assert!(stage.desk.capture(1) == rest, "no ring the next time");
+    assert!(desk.capture(1) == rest, "no ring the next time");
     stage.write(&[N, O]);
-    assert!(stage.desk.capture(1) == from_dash);
-    stage.key(ESCAPE);
+    assert!(desk.capture(1) == written);
+    clear();
     stage.key(ESCAPE);
     stage.overview(1);
-    assert!(stage.desk.capture(1) == rest);
+    assert!(desk.capture(1) == rest);
 }
 
 #[test]

@@ -2,6 +2,7 @@
 
 pub mod client;
 mod clipboard;
+mod drag;
 mod faults;
 mod sizes;
 mod typing;
