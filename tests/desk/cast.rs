@@ -221,7 +221,30 @@ fn a_second_reader_takes_nothing_from_the_first() {
 /// An app can keep a picture for long, such as one that it shows while it is paused. It fails when it gets that again.
 #[test]
 fn a_reader_that_hangs_costs_no_other_the_buffer_it_keeps() {
-    goes_on_beside_another(Reader::that_keeps, true, &waits());
+    goes_on_beside_another(|node| Reader::that_keeps(node, 8), true, &waits());
+}
+
+/// It takes two and keeps one, and the compositor has the other, so there is none for the pointer before the next picture.
+#[test]
+fn a_pointer_that_moves_costs_no_reader_the_buffer_it_keeps() {
+    let desk = with_pointer(&["320x240@60"]);
+    let _pipewire = PipeWire::start(desk.dir());
+    let mut app = app(&desk);
+    let window = window_at(&desk, &mut app, "app", (100., 50.), (120, 80), RED);
+    let casting = Casting::start(&desk, Choice::Display(1), Pointer::Told);
+    let reader = Reader::that_keeps(casting.nodes[0].id, 2);
+    reader.until(frames(&desk), has(RED));
+    for (color, x) in [(GREEN, 20), (BLUE, 30)] {
+        desk.control(&Command::Pointer { x: f64::from(x), y: 10. });
+        // Longer than the portal waits for a reader that hangs.
+        for _ in 0..70 {
+            desk.frame();
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        paint(&mut app, &window, (120, 80), color);
+        let picture = reader.until(frames(&desk), has(color));
+        assert_eq!(picture.pointer.map(|(at, _)| at), Some((x, 10)));
+    }
 }
 
 /// How often the portal has waited for its readers, which it says itself. On a busy machine each picture can take as long.

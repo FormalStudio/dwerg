@@ -132,7 +132,7 @@ enum Gives {
     /// It says of each that it has one.
     None,
     /// All but the first, which it never gets again.
-    AllButFirst,
+    AllButFirst(i32),
 }
 
 /// It reads until it is dropped.
@@ -162,9 +162,9 @@ impl Reader {
         Self::with(node, vec![format(None, None)], Gives::None)
     }
 
-    /// One that keeps the first buffer for as long as it reads.
-    pub fn that_keeps(node: u32) -> Self {
-        Self::with(node, vec![format(None, None)], Gives::AllButFirst)
+    /// One that keeps the first buffer for as long as it reads, and takes so many at most.
+    pub fn that_keeps(node: u32, most: i32) -> Self {
+        Self::with(node, vec![format(None, None)], Gives::AllButFirst(most))
     }
 
     /// The same with buffers in memory of a GPU, and nothing when there are none.
@@ -303,7 +303,8 @@ fn read(
                 meta(sys::SPA_META_VideoDamage, size_of::<sys::spa_meta_region>() * 16),
                 meta(sys::SPA_META_Cursor, 48 + 256 * 256 * 4),
             ];
-            let mut wants: Vec<_> = wants.iter().map(|bytes| Pod::from_bytes(bytes).unwrap()).collect();
+            let most = if let Gives::AllButFirst(most) = does { Some(at_most(most)) } else { None };
+            let mut wants: Vec<_> = wants.iter().chain(&most).map(|bytes| Pod::from_bytes(bytes).unwrap()).collect();
             stream.update_params(&mut wants).unwrap();
         })
         .add_buffer(move |_, (), _| _ = agreed.fetch_add(1, Ordering::SeqCst))
@@ -325,7 +326,7 @@ fn read(
                     ends.upgrade().iter().for_each(|main| main.quit());
                     return;
                 }
-                if does == Gives::AllButFirst && kept.get().is_null() {
+                if matches!(does, Gives::AllButFirst(_)) && kept.get().is_null() {
                     kept.set(raw);
                 } else {
                     unsafe { stream.queue_raw_buffer(raw) };
@@ -402,6 +403,16 @@ unsafe fn image(from: *const u8, (width, height): (u32, u32), opaque: bool) -> I
         }
     }
     Image { width, height, pixels }
+}
+
+fn at_most(max: i32) -> Vec<u8> {
+    let counts = ChoiceEnum::Range { default: max, min: 1, max };
+    let count = Value::Choice(ChoiceValue::Int(Choice(ChoiceFlags::empty(), counts)));
+    write(Object {
+        type_: SpaTypes::ObjectParamBuffers.as_raw(),
+        id: ParamType::Buffers.as_raw(),
+        properties: vec![Property::new(sys::SPA_PARAM_BUFFERS_buffers, count)],
+    })
 }
 
 fn meta(kind: u32, bytes: usize) -> Vec<u8> {

@@ -236,14 +236,15 @@ impl Pool {
     /// none.
     ///
     /// A program fails when it gets a buffer that it still has. What it keeps is one that went out long ago, so this is the
-    /// one that went out last of those that the fewest have. PipeWire itself has the very last until the next goes out.
+    /// one that went out last of those that the fewest have, and never the only one, which there is with a reader that takes
+    /// two. The very last stays too, which can be on its way still, or on somebody's screen.
     pub fn take_back(&mut self, but: Option<Raw>) -> bool {
         let last = self.last_sent();
         let others = self.buffers.iter_mut().filter(|buffer| Some(buffer.raw) != but && buffer.sent != last);
-        let had = others.filter_map(|buffer| Some((had(buffer)?, buffer)));
-        let Some((readers, buffer)) = had.min_by_key(|(readers, buffer)| (*readers, Reverse(buffer.sent))) else {
-            return false;
-        };
+        let mut had: Vec<_> = others.filter_map(|buffer| Some((had(buffer)?, buffer))).collect();
+        had.sort_by_key(|(readers, buffer)| (*readers, Reverse(buffer.sent)));
+        let [(readers, buffer), _, ..] = &mut had[..] else { return false };
+        let readers = *readers;
         if !gives_up(buffer, readers) {
             return false;
         }
