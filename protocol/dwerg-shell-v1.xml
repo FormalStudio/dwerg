@@ -1321,6 +1321,11 @@
       <arg name="available" type="uint"/>
       <arg name="enabled" type="uint"/>
     </event>
+    <request name="capture_window" since="5">
+      <description summary="one listed window without any other window covering it"/>
+      <arg name="window" type="uint"/>
+      <arg name="source" type="new_id" interface="ext_image_capture_source_v1"/>
+    </request>
     <request name="capture_targets" since="5">
       <description summary="ask once for the visible window bounds on an output">
         The shell uses these for hit testing its frozen screenshot. Gives no pixels.

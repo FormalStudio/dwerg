@@ -20,10 +20,12 @@ const _: [&str; 5] = [
 #[cfg(feature = "server")]
 #[allow(missing_docs, non_camel_case_types, non_upper_case_globals, unused, clippy::all)]
 pub mod server {
+    use wayland_protocols::ext::image_capture_source::v1::server::ext_image_capture_source_v1;
     use wayland_protocols::xdg::shell::server::xdg_popup;
     use wayland_server::{self, protocol::*};
 
     pub mod __interfaces {
+        use wayland_protocols::ext::image_capture_source::v1::server::__interfaces::*;
         use wayland_protocols::xdg::shell::server::__interfaces::*;
         use wayland_server::protocol::__interfaces::*;
         wayland_scanner::generate_interfaces!("../../protocol/dwerg-shell-v1.xml");
@@ -38,10 +40,12 @@ pub mod server {
 #[allow(missing_docs, non_camel_case_types, non_upper_case_globals, unused, clippy::all)]
 pub mod client {
     use wayland_client::{self, protocol::*};
+    use wayland_protocols::ext::image_capture_source::v1::client::ext_image_capture_source_v1;
     use wayland_protocols::xdg::shell::client::xdg_popup;
 
     pub mod __interfaces {
         use wayland_client::protocol::__interfaces::*;
+        use wayland_protocols::ext::image_capture_source::v1::client::__interfaces::*;
         use wayland_protocols::xdg::shell::client::__interfaces::*;
         wayland_scanner::generate_interfaces!("../../protocol/dwerg-shell-v1.xml");
     }

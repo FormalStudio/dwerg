@@ -131,3 +131,62 @@ fn one_click_selects_the_window_without_asking_for_a_mode_first() {
     let inside = (20, 80, 120, 80);
     assert!(picture.part(inside) == before.part((x + 20, y + 80, 120, 80)), "the window was cropped elsewhere");
 }
+
+#[test]
+fn print_opens_the_same_picker_and_screen_mode_ignores_the_window_under_the_pointer() {
+    let home = tempfile::tempdir().unwrap();
+    let desk = studio(home.path(), "1200x800");
+    let stage = &desk.stage;
+    stage.key(99); // Print
+    stage.rest(selecting);
+    stage.key(2); // 1, Screen
+    let [x, y, width, height] = stage.desk.report().places[0].1;
+    stage.point(x + width / 2., y + height / 2.);
+    stage.click(LEFT);
+    let picture = saved(stage, home.path());
+    assert_eq!((picture.width, picture.height), (1200, 800));
+}
+
+#[test]
+fn the_toolbar_never_starts_a_selection_and_cancel_never_saves() {
+    let home = tempfile::tempdir().unwrap();
+    let desk = studio(home.path(), "1200x800");
+    let stage = &desk.stage;
+    begin(&desk);
+    for x in [468., 570., 682., 762.] {
+        stage.point(x, 743.);
+        stage.button(true);
+        assert!(selecting(&stage.desk.report()));
+        stage.button(false);
+        if x < 762. {
+            assert!(selecting(&stage.desk.report()));
+        }
+    }
+    stage.rest(|r| !selecting(r));
+    stage.settle();
+    assert!(!home.path().join("clipboard").exists());
+    assert!(!home.path().join("Pictures/Screenshots").exists());
+}
+
+#[test]
+fn selecting_a_partly_covered_window_leaves_the_other_one_out() {
+    let home = tempfile::tempdir().unwrap();
+    let desk = studio(home.path(), "1200x800");
+    let stage = &desk.stage;
+    let [x, y, w, h] = stage.desk.report().places[0].1;
+    let rear = &stage.windows[0].surface;
+    stage.app.borrow_mut().commit(rear, (400, 300), 0xff0252d8);
+    crate::windows::wish(&stage.desk, "org.example.Front", (x + w / 2., y + h / 2.));
+    let _front = stage.app.borrow_mut().window("org.example.Front", (400, 300), 0xffff0000);
+    stage.settle();
+    let colour_at = ((x + w * 0.75) as u32, (y + h * 0.75) as u32, 1, 1);
+    let red = [255, 0, 0, 255];
+    assert!(stage.desk.capture(1).part(colour_at).bounds(red).is_some());
+    begin(&desk);
+    stage.app.borrow_mut().commit(rear, (400, 300), 0xff00ff00);
+    stage.point(x + w / 4., y + h / 4.);
+    stage.click(LEFT);
+    let picture = saved(stage, home.path());
+    assert!(picture.bounds(red).is_none());
+    assert!(picture.part(((w * 0.75) as u32, (h * 0.75) as u32, 1, 1)).bounds([2, 82, 216, 255]).is_some());
+}

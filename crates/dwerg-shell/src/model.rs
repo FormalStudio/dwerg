@@ -725,6 +725,10 @@ impl Desktop {
         self.command(|desktop| desktop.show_overview(state));
     }
 
+    pub(crate) fn capture_desktop(&self) -> Option<DwergDesktopV1> {
+        self.commands.clone().filter(|desktop| desktop.version() >= 5)
+    }
+
     pub(crate) fn capture_targets(&self, output: u32) -> bool {
         if self.commands.as_ref().is_none_or(|desktop| desktop.version() < 5) {
             return false;

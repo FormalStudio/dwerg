@@ -28,13 +28,14 @@ struct Request {
     name: String,
     room: Bounds<Pixels>,
     mode: Mode,
-    targets: Vec<Bounds<Pixels>>,
+    targets: Vec<(u32, Bounds<Pixels>)>,
 }
 
 struct Frozen {
     request: Request,
     pixels: RgbaImage,
     preview: Arc<RenderImage>,
+    windows: std::collections::BTreeMap<u32, Arc<RenderImage>>,
     start: Option<Point<Pixels>>,
     pointer: Option<Point<Pixels>>,
     selected: Option<usize>,
@@ -49,6 +50,7 @@ pub(crate) struct Tool {
     shot: Option<Frozen>,
     surface: Option<Surface>,
     generation: u64,
+    delivery: Option<dwerg_ui::gpui::Task<()>>,
 }
 
 pub(crate) fn new(desktop: Entity<Desktop>, notices: Entity<Notifications>, cx: &mut App) -> Entity<Tool> {
@@ -73,6 +75,7 @@ pub(crate) fn new(desktop: Entity<Desktop>, notices: Entity<Notifications>, cx: 
             shot: None,
             surface: None,
             generation: 0,
+            delivery: None,
         }
     })
 }
@@ -90,7 +93,7 @@ impl Request {
 impl Tool {
     pub(crate) fn begin(&mut self, mode: Mode, on: Option<DisplayId>, cx: &mut Context<Self>) {
         let model = self.desktop.read(cx);
-        if self.reading || self.waiting.is_some() || self.surface.is_some() || model.locked {
+        if self.reading || self.waiting.is_some() || self.surface.is_some() || self.shot.is_some() || model.locked {
             return;
         }
         let Some(display) = on.or_else(|| model.in_use(cx)) else { return };
@@ -109,7 +112,7 @@ impl Tool {
                 if self.desktop.read(cx).windows.contains_key(&id) {
                     let rect =
                         Bounds { origin: point(px(x as f32), px(y as f32)), size: size(px(w as f32), px(h as f32)) };
-                    pending.targets.push(rect.intersect(&pending.room));
+                    pending.targets.push((id, rect));
                 }
                 return;
             }
@@ -121,7 +124,17 @@ impl Tool {
         self.reading = true;
         let generation = self.generation;
         let name = request.name.clone();
-        let pixels = cx.background_spawn(async move { freeze::take(source, &name, false) });
+        let desktop = self.desktop.read(cx).capture_desktop();
+        let windows = request.targets.iter().filter(|_| request.mode != Mode::Screen).map(|(id, _)| *id).collect();
+        let pixels = cx.background_spawn(async move {
+            let (pixels, windows) = freeze::take(source, &name, desktop, windows)?;
+            let preview = (request.mode != Mode::Screen).then(|| drawable(pixels.clone()));
+            let windows = windows
+                .into_iter()
+                .map(|(id, image)| (id, drawable(image)))
+                .collect::<std::collections::BTreeMap<_, _>>();
+            anyhow::Ok((pixels, windows, preview))
+        });
         cx.spawn(async move |tool, cx| {
             let result = pixels.await;
             tool.update(cx, |tool, cx| {
@@ -132,8 +145,29 @@ impl Tool {
                 if !request.valid(tool.desktop.read(cx), cx) || tool.desktop.read(cx).locked {
                     return;
                 }
-                match result.and_then(|image| tool.show(request, image, cx)) {
-                    Ok(()) => {}
+                match result {
+                    Ok((pixels, windows, preview)) => {
+                        if let Some(preview) = preview {
+                            let mut request = request;
+                            if windows.is_empty() {
+                                request.mode = Mode::Select;
+                            }
+                            tool.show(
+                                Frozen {
+                                    request,
+                                    pixels,
+                                    preview,
+                                    windows,
+                                    start: None,
+                                    pointer: None,
+                                    selected: None,
+                                },
+                                cx,
+                            )
+                        } else {
+                            tool.deliver(pixels, cx);
+                        }
+                    }
                     Err(error) => {
                         tracing::warn!("screenshot: {error:#}");
                         tool.failed(cx);
@@ -149,11 +183,8 @@ impl Tool {
         self.notices.update(cx, |notices, cx| notices.screenshot(None, cx));
     }
 
-    fn show(&mut self, request: Request, pixels: RgbaImage, cx: &mut Context<Self>) -> anyhow::Result<()> {
-        if request.mode == Mode::Screen {
-            self.deliver(pixels, cx);
-            return Ok(());
-        }
+    fn show(&mut self, shot: Frozen, cx: &mut Context<Self>) {
+        let request = &shot.request;
         let options = SurfaceOptions {
             role: Role::Dialog,
             name: "screenshot".into(),
@@ -168,36 +199,40 @@ impl Tool {
         };
         let view = cx.entity();
         let focus = self.focus.clone();
-        let surface = surface::open_surface(cx, options, listener, move |window, cx| {
-            focus.focus(window, cx);
-            view
-        })?;
-        let preview = drawable(pixels.clone());
-        self.shot = Some(Frozen { request, pixels, preview, start: None, pointer: None, selected: None });
-        surface.role().set_radius(0.);
-        self.surface = Some(surface.clone());
-        cx.notify();
-        let weak = cx.weak_entity();
+        let generation = self.generation;
+        self.shot = Some(shot);
+        // Opening a GPUI window renders its root synchronously. Finish this entity update first.
         cx.defer(move |cx| {
-            surface
-                .window()
-                .update(cx, |_, window, _| {
-                    window.on_next_frame(move |_, cx| {
-                        weak.update(cx, |tool, _| {
-                            if tool.shot.is_some() {
-                                surface.open();
-                            }
-                        })
-                        .ok();
-                    });
-                })
-                .ok();
+            if view.read(cx).generation != generation || view.read(cx).shot.is_none() {
+                return;
+            }
+            let root = view.clone();
+            let surface = surface::open_surface(cx, options, listener, move |window, cx| {
+                focus.focus(window, cx);
+                root
+            });
+            view.update(cx, |tool, cx| match surface {
+                Ok(surface) => {
+                    surface.role().set_radius(0.);
+                    surface.open();
+                    tool.surface = Some(surface);
+                }
+                Err(error) => {
+                    tracing::warn!("screenshot picker: {error:#}");
+                    tool.remove(cx);
+                    tool.failed(cx);
+                }
+            });
         });
-        Ok(())
     }
 
     fn remove(&mut self, cx: &mut App) {
-        self.shot = None;
+        if let Some(shot) = self.shot.take() {
+            cx.drop_image(shot.preview, None);
+            for image in shot.windows.into_values() {
+                cx.drop_image(image, None);
+            }
+        }
         if let Some(surface) = self.surface.take() {
             surface.window().update(cx, |_, window, _| window.remove_window()).ok();
         }
@@ -207,16 +242,41 @@ impl Tool {
         let Some(shot) = self.shot.as_ref() else { return };
         if save {
             let Some(rect) = shot.selection() else { return };
-            let [x, y, w, h] = crop(rect, shot.request.room, shot.pixels.dimensions());
-            self.deliver(image::imageops::crop_imm(&shot.pixels, x, y, w, h).to_image(), cx);
+            let pixels = if let Some((id, _)) = shot.window() {
+                let Some(image) = shot.windows.get(&id) else { return };
+                let size = image.size(0);
+                let Some(mut pixels) = image
+                    .as_bytes(0)
+                    .and_then(|bytes| RgbaImage::from_raw(size.width.into(), size.height.into(), bytes.to_vec()))
+                else {
+                    return;
+                };
+                pixels.pixels_mut().for_each(|pixel| pixel.0.swap(0, 2));
+                pixels
+            } else {
+                let [x, y, w, h] = crop(rect, shot.request.room, shot.pixels.dimensions());
+                image::imageops::crop_imm(&shot.pixels, x, y, w, h).to_image()
+            };
+            self.deliver(pixels, cx);
         }
         self.surface.iter().for_each(Surface::close);
-        self.shot = None;
+        if let Some(shot) = self.shot.take() {
+            cx.defer(move |cx| {
+                cx.drop_image(shot.preview, None);
+                for image in shot.windows.into_values() {
+                    cx.drop_image(image, None);
+                }
+            });
+        }
     }
 
-    fn deliver(&self, pixels: RgbaImage, cx: &mut Context<Self>) {
+    fn deliver(&mut self, pixels: RgbaImage, cx: &mut Context<Self>) {
         let notices = self.notices.clone();
-        cx.spawn(async move |_, cx| {
+        let previous = self.delivery.take();
+        self.delivery = Some(cx.spawn(async move |_, cx| {
+            if let Some(previous) = previous {
+                previous.await;
+            }
             let thumb = cx
                 .background_spawn(async move {
                     let side = pixels.width().min(pixels.height());
@@ -239,8 +299,7 @@ impl Tool {
                 }
             };
             notices.update(cx, |notices, cx| notices.screenshot(result, cx));
-        })
-        .detach();
+        }));
     }
 }
 

@@ -207,7 +207,13 @@ pub(crate) fn open(
         .detach();
         cx.observe(&shown.sound, |quick, _, cx| quick.look(cx)).detach();
         cx.observe(&shown.light, |quick, _, cx| quick.look(cx)).detach();
-        cx.observe(&shown.desktop, |quick, _, cx| quick.look(cx)).detach();
+        cx.observe(&shown.desktop, |quick, desktop, cx| {
+            if desktop.read(cx).locked {
+                quick.after_close = None;
+            }
+            quick.look(cx);
+        })
+        .detach();
         cx.observe(&shown.notices, |quick, _, cx| quick.look(cx)).detach();
         cx.observe(&shown.clock, |quick, _, cx| quick.look(cx)).detach();
         cx.observe(&shown.background, |quick, _, cx| quick.look(cx)).detach();
@@ -292,6 +298,7 @@ impl Quick {
                 cx.notify();
             }
             SurfaceEvent::Opened(_) => {
+                self.after_close = None;
                 (self.is_open, self.is_seen) = (true, true);
                 let in_use = self.shown.desktop.read(cx).in_use(cx);
                 self.shown.status.update(cx, |status, cx| {

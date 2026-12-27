@@ -255,9 +255,22 @@ impl Dispatch2<DwergDesktopV1, State> for Object {
         object: &DwergDesktopV1,
         request: Request,
         _: &DisplayHandle,
-        _: &mut DataInit<'_, State>,
+        init: &mut DataInit<'_, State>,
     ) {
         match request {
+            Request::CaptureWindow { window, source } => {
+                use smithay::wayland::image_capture_source::{ImageCaptureSource, ImageCaptureSourceData};
+                let image = ImageCaptureSource::new();
+                image.add_instance(&init.init(source, ImageCaptureSourceData { source: image.clone() }));
+                let layout = state.desktop.layout();
+                if !state.is_locked()
+                    && let Some(id) = WindowId::new(window)
+                    && layout.is_visible(id)
+                    && state.listed(Some(id)) != 0
+                {
+                    image.user_data().insert_if_missing_threadsafe(|| Of::Window(id));
+                }
+            }
             Request::CaptureTargets { output } => {
                 let layout = state.desktop.layout();
                 if !state.is_locked()

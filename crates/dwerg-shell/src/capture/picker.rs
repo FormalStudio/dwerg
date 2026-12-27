@@ -13,27 +13,44 @@ use nd_adwaita::{Glyph, button::STROKE, glyph};
 use nd_icons::Icon;
 
 impl Frozen {
+    fn choose(&mut self, mode: Mode) {
+        if mode == Mode::Window && self.windows.is_empty() {
+            return;
+        }
+        self.request.mode = mode;
+        self.start = None;
+        self.pointer = None;
+        self.selected = None;
+    }
+
+    fn drag(&self) -> Option<Bounds<Pixels>> {
+        let (start, at) = (self.start?, self.pointer?);
+        let rect = Bounds::from_corners(start.min(&at), start.max(&at));
+        (self.request.mode == Mode::Select && rect.size.width.max(rect.size.height) > px(4.))
+            .then(|| rect.intersect(&self.request.room))
+    }
+
+    pub(super) fn window(&self) -> Option<(u32, Bounds<Pixels>)> {
+        if self.request.mode == Mode::Screen || self.drag().is_some() {
+            return None;
+        }
+        if let Some(index) = self.selected {
+            return self.request.targets.get(index).copied();
+        }
+        match self.pointer {
+            Some(at) => self.request.targets.iter().find(|(_, rect)| rect.contains(&at)).copied(),
+            None if self.request.mode == Mode::Window => {
+                self.request.targets.iter().find(|(id, _)| self.windows.contains_key(id)).copied()
+            }
+            _ => None,
+        }
+    }
+
     pub(super) fn selection(&self) -> Option<Bounds<Pixels>> {
         let room = self.request.room;
-        if self.request.mode == Mode::Screen {
-            return Some(room);
-        }
-        if let Some(target) = self.selected {
-            return self.request.targets.get(target).copied();
-        }
-        let Some(at) = self.pointer else {
-            return if self.request.mode == Mode::Window { self.request.targets.first().copied() } else { Some(room) };
-        };
-        if let Some(start) = self.start
-            && self.request.mode == Mode::Select
-        {
-            let rect = Bounds::from_corners(start.min(&at), start.max(&at));
-            if rect.size.width.max(rect.size.height) > px(4.) {
-                return Some(rect.intersect(&room));
-            }
-        }
-        let window = self.request.targets.iter().find(|r| r.contains(&at)).copied();
-        window.or_else(|| (self.request.mode == Mode::Select).then_some(room))
+        self.drag()
+            .or_else(|| self.window().map(|(_, rect)| rect.intersect(&room)))
+            .or_else(|| (self.request.mode != Mode::Window).then_some(room))
     }
 }
 
@@ -41,19 +58,27 @@ impl Tool {
     fn key(&mut self, event: &KeyDownEvent, cx: &mut Context<Self>) {
         let Some(shot) = self.shot.as_mut() else { return };
         match event.keystroke.key.as_str() {
+            key @ ("1" | "2" | "3") => {
+                shot.choose(match key {
+                    "1" => Mode::Screen,
+                    "2" => Mode::Select,
+                    _ => Mode::Window,
+                });
+                cx.notify();
+            }
             "escape" => self.finish(false, cx),
             "enter" | "return" => self.finish(true, cx),
             "tab" | "right" | "down" | "left" | "up" => {
                 let back = event.keystroke.modifiers.shift || matches!(event.keystroke.key.as_str(), "left" | "up");
                 let count = shot.request.targets.len();
-                if count > 0 {
+                if !shot.windows.is_empty() {
                     shot.request.mode = Mode::Window;
-                    shot.selected = Some(match shot.selected {
-                        None if back => count - 1,
-                        None => 0,
-                        Some(i) if back => (i + count - 1) % count,
-                        Some(i) => (i + 1) % count,
+                    let first = shot.selected.map_or(if back { count - 1 } else { 0 }, |i| {
+                        if back { (i + count - 1) % count } else { (i + 1) % count }
                     });
+                    shot.selected = (0..count)
+                        .map(|k| if back { (first + count - k) % count } else { (first + k) % count })
+                        .find(|i| shot.windows.contains_key(&shot.request.targets[*i].0));
                     cx.notify();
                 }
             }
@@ -100,7 +125,9 @@ impl Render for Tool {
                         && shot.start.is_some()
                     {
                         shot.pointer = Some(event.position);
-                        if shot.selection().is_some() {
+                        if shot.selection().is_some()
+                            && shot.window().is_none_or(|(id, _)| shot.windows.contains_key(&id))
+                        {
                             tool.finish(true, cx);
                         } else {
                             shot.start = None;
@@ -110,6 +137,13 @@ impl Render for Tool {
                 }),
             );
         let room = shot.request.room;
+        if let Some((id, rect)) = shot.window()
+            && let Some(image) = shot.windows.get(&id)
+        {
+            canvas = canvas.child(
+                img(image.clone()).absolute().left(rect.left()).top(rect.top()).w(rect.size.width).h(rect.size.height),
+            );
+        }
         if let Some(rect) = shot.selection()
             && rect != room
         {
@@ -123,6 +157,10 @@ impl Render for Tool {
                 canvas = canvas.child(div().absolute().left(x).top(y).w(w).h(h).bg(black));
             }
             let [_, _, w, h] = crop(rect, room, shot.pixels.dimensions());
+            let (w, h) = shot.window().and_then(|(id, _)| shot.windows.get(&id)).map_or((w, h), |image| {
+                let size = image.size(0);
+                (size.width.into(), size.height.into())
+            });
             let chip = style
                 .text(div(), Type::Title)
                 .absolute()
@@ -153,8 +191,12 @@ impl Render for Tool {
             (Some(Mode::Window), "Window", Icon::AppWindow, "window-new-symbolic"),
             (None, "Cancel", Icon::X, "window-close-symbolic"),
         ];
-        let mut bar = div().flex().gap(px(4.)).p(px(6.)).bg(panel).text_color(ink).rounded(px(24.)).shadow_lg();
+        let mut bar =
+            div().occlude().flex().gap(px(4.)).p(px(6.)).bg(panel).text_color(ink).rounded(px(24.)).shadow_lg();
         for (mode, label, icon, symbol) in modes {
+            if mode == Some(Mode::Window) && shot.windows.is_empty() {
+                continue;
+            }
             let active = mode == Some(shot.request.mode);
             let mut button = div()
                 .id(label)
@@ -173,10 +215,7 @@ impl Render for Tool {
                 .on_click(cx.listener(move |tool, _, _, cx| {
                     if let Some(mode) = mode {
                         if let Some(shot) = &mut tool.shot {
-                            shot.request.mode = mode;
-                            shot.start = None;
-                            shot.pointer = None;
-                            shot.selected = None;
+                            shot.choose(mode);
                             cx.notify();
                         }
                     } else {
