@@ -10,6 +10,7 @@ mod cider;
 mod control;
 mod displays;
 mod fingers;
+mod gestures;
 mod installed;
 mod instance;
 mod keyboard;

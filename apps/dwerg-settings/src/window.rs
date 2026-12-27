@@ -21,6 +21,7 @@ use crate::{
     control::{Now, open, said},
     displays::{self, Displays},
     fingers::{self, AddFinger},
+    gestures,
     keyboard::{self, LAYOUTS, MoveLayout, OPTIONS, RemoveLayout},
     network::{self, Joining, PASSWORD, Wish},
     pages::{homes, is_found, is_there, page, place, title, working},
@@ -36,6 +37,8 @@ use crate::{
 
 /// How wide the window is at least for the pages beside the one that is shown.
 const TWO_PANES: f32 = 740.;
+/// How long the pointer rests on a gesture before that has the picture.
+const RESTS: Duration = Duration::from_millis(200);
 const SIDEBAR: Pixels = px(260.);
 /// How long a setting that was asked for is marked.
 const MARKED: Duration = Duration::from_millis(1500);
@@ -235,6 +238,14 @@ pub struct View {
     had_token: bool,
     /// Whether the window closes as soon as the key is in the keyring.
     closes: bool,
+    /// The gesture that has the picture, once one was pointed at or changed.
+    gesture: Option<String>,
+    /// What each gesture did when that was last looked at.
+    gestures: Vec<Option<Value>>,
+    /// How often the pointer came to the row of a gesture, or left one.
+    hovers: u64,
+    /// How wide the window is.
+    width: f32,
     /// How often the page of the networks was opened, for what is to end with it.
     scans: u64,
     /// A page or a setting that is to be shown.
@@ -264,6 +275,7 @@ impl View {
                 }
                 _ => {}
             }
+            this.look_at_gestures(cx);
             cx.notify();
         };
         cx.observe(&model, seen).detach();
@@ -342,6 +354,10 @@ impl View {
             kept: None,
             had_token: false,
             closes: false,
+            gesture: None,
+            gestures: Vec::new(),
+            hovers: 0,
+            width: 0.,
             scans: 0,
             wanted: None,
             marked: (None, 0),
@@ -394,6 +410,9 @@ impl View {
         if record.about.level == Level::Advanced {
             self.open.insert(self.shown.clone());
         }
+        if gestures::is_gesture(wanted) {
+            self.gesture = Some(wanted.to_owned());
+        }
         self.mark(wanted, window, cx);
     }
 
@@ -431,6 +450,8 @@ impl View {
         self.token.update(cx, |token, cx| token.set_text("", window, cx));
         self.kept = self.kept.filter(|kept| *kept == Kept::Saving);
         self.shown = shown;
+        self.gesture = None;
+        self.hovers += 1;
         self.scans += 1;
         self.part = Part::Page;
         self.left.clear();
@@ -827,13 +848,19 @@ impl View {
                     if pictures.iter().any(|record| record.key == LAYOUT) {
                         rows.extend(windows::layouts_of_displays(self.is_locked(cx), &self.model, cx));
                     }
+                    let is_of_gestures = here.iter().any(|record| gestures::is_gesture(&record.key));
                     for record in here {
-                        rows.push(self.row(record, &record.key, is_narrow, cx));
+                        let row = self.row(record, &record.key, is_narrow, cx);
+                        let is_gesture = gestures::is_gesture(&record.key);
+                        rows.push(if is_gesture { self.row_of_gesture(row, &record.key, cx) } else { row });
                         if record.key == BUTTONS {
                             rows.extend(windows::own_buttons(self.is_locked(cx), &self.model, cx));
                         }
                     }
                     let mut group = prefs::group((!title.is_empty()).then(|| title.into())).rows(rows);
+                    if let Some(picture) = is_of_gestures.then(|| self.gesture(cx)).flatten() {
+                        group = group.above(picture);
+                    }
                     for record in pictures {
                         let draw = match &*record.key {
                             LAYOUT => windows::layouts,
@@ -874,7 +901,11 @@ impl View {
                     groups.push(self.of_apps("Apps", row, cx));
                 }
                 let of_all = on(Level::Advanced).filter(|record| !record.key.contains('*'));
-                advanced.extend(of_all.map(|record| self.row(record, &record.key, is_narrow, cx)));
+                advanced.extend(of_all.map(|record| {
+                    let row = self.row(record, &record.key, is_narrow, cx);
+                    let is_gesture = gestures::is_gesture(&record.key);
+                    if is_gesture { self.row_of_gesture(row, &record.key, cx) } else { row }
+                }));
             }
         }
         if !advanced.is_empty() {
@@ -919,6 +950,58 @@ impl View {
         let label = words::short(record, self.model.read(cx)).to_owned();
         let is_marked = self.marked() == Some(key);
         row(Said { label, is_narrow, is_marked, ..Said::default() }, record, key, &self.model, cx)
+    }
+
+    /// Shows the gesture that was just given something else to do.
+    fn look_at_gestures(&mut self, cx: &App) {
+        let model = self.model.read(cx);
+        let all: Vec<_> = working().filter(|record| gestures::is_gesture(&record.key)).collect();
+        let now: Vec<_> = all.iter().map(|record| model.now(&record.key).cloned()).collect();
+        let was = std::mem::replace(&mut self.gestures, now);
+        let changed = all.iter().zip(&was).zip(&self.gestures).filter(|((_, was), now)| was != now);
+        let changed: Vec<_> = changed.map(|((record, _), _)| record.key.clone()).collect();
+        // A reset is of all.
+        if let [key] = &changed[..] {
+            self.gesture = Some(key.clone());
+            self.hovers += 1;
+        }
+    }
+
+    /// The picture of the gesture that is shown, or else of the first one that does something.
+    fn gesture(&self, cx: &App) -> Option<AnyElement> {
+        let model = self.model.read(cx);
+        let is_open = self.open.contains(&self.shown);
+        let is_there =
+            |record: &&Record| (record.about.level == Level::Shown || is_open) && words::has_effect(&record.key, model);
+        let all = working().filter(|record| gestures::is_gesture(&record.key)).filter(is_there);
+        let all: Vec<_> = all.collect();
+        let shown = all.iter().find(|record| self.gesture.as_ref() == Some(&record.key));
+        let record = shown.or_else(|| all.iter().find(|record| gestures::does_something(record, model)));
+        let record = record.or(all.first())?;
+        let room = if self.is_narrow { self.width - 36. } else { self.width - f32::from(SIDEBAR) - 48. };
+        gestures::picture(record, room, &self.model, cx)
+    }
+
+    /// The row of a gesture, which has the picture once the pointer rests on it.
+    fn row_of_gesture(&self, row: AnyElement, key: &str, cx: &Context<Self>) -> AnyElement {
+        let (this, key) = (cx.weak_entity(), key.to_owned());
+        let over = move |is_over: &bool, _: &mut Window, cx: &mut App| {
+            let (is_over, late, key) = (*is_over, this.clone(), key.clone());
+            let hover = this.update(cx, |this, _| {
+                this.hovers += 1;
+                this.hovers
+            });
+            let Some(hover) = hover.filter(|_| is_over) else { return };
+            nd::system::after(RESTS, move |cx| {
+                let _ = late.update(cx, |this, cx| {
+                    if this.hovers == hover {
+                        this.gesture = Some(key);
+                        cx.notify();
+                    }
+                });
+            });
+        };
+        div().w_full().on_hover(over).child(row).into_any_element()
     }
 
     /// Makes something of a setting that is no row.
@@ -1486,7 +1569,7 @@ impl Render for View {
         {
             window.scroll_into_view(cx, &format!("{key}-row"));
         }
-        self.is_narrow = is_narrow;
+        (self.is_narrow, self.width) = (is_narrow, size.width);
         let part = is_narrow.then_some(self.part);
         let is_list = part == Some(Part::List) && !is_searching;
         self.follow_bluetooth(window, cx);
