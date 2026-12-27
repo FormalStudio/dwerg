@@ -65,6 +65,12 @@ impl Clock {
         Self { stands: Some(time), ..Self::still(text) }
     }
 
+    /// Moves one that stands still on by this much.
+    pub fn pass(&mut self, time: Duration, cx: &mut Context<Self>) {
+        self.stands = Some(self.now() + time);
+        cx.notify();
+    }
+
     /// The time that it is.
     pub(crate) fn now(&self) -> Moment {
         self.stands.unwrap_or_else(dwerg_services::clock::now)

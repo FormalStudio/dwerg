@@ -13,6 +13,7 @@
 //! keyboard, and with `focus-dash` the dash once the overview is open. It has been up for a day, as a shell of a test is
 //! not and that of a user is. With `STAGE_POLKIT_HELPER` and `STAGE_SYSTEM_BUS` polkit asks through it, and with
 //! `STAGE_SESSION_BUS` it takes notifications from there. `STAGE_NOW` is the time for everything but the clock's text,
+//! and it is `STAGE_LATER` minutes later when the surface `later` is asked for,
 //! `STAGE_BANNER` how many milliseconds a banner stays, and `STAGE_AWAY` after how many a game counts as over. All that
 //! moves in the shell goes by the seconds in the file `STAGE_TIME` as soon as that is there.
 //! With `STAGE_COVER` the cover is that movie, and each step of the clock brings six heights of the bars to the socket
@@ -226,6 +227,16 @@ fn main() {
             background: cx.new(|cx| Background::new(has_background, cx)),
         };
         let twice = variable("STAGE_RESIZE_TWICE").map(|_| settings.clone());
+        if let Some(minutes) = variable("STAGE_LATER") {
+            let (clock, time) =
+                (shown.clock.clone(), Duration::from_secs(60 * minutes.parse::<u64>().expect("minutes")));
+            cx.subscribe(&desktop, move |_, dwerg_shell::model::Wanted(name), cx| {
+                if name == "later" {
+                    clock.update(cx, |clock, cx| clock.pass(time, cx));
+                }
+            })
+            .detach();
+        }
         let shell = Shell::start(settings, Some(file), shown, cx);
         changes.reach(&shell, cx);
         if let Some(original) = twice {
