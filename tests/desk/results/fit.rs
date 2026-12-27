@@ -27,6 +27,7 @@ fn settings_follow_the_single_app_in_search() {
     stage.overview(1);
     query(&stage, "sett");
     let picture = stage.desk.capture(1);
+    golden!("3C", "search-single-app", picture.part((792, 60, 1440, 1024)));
     // The app ends at 253. The first row should start within 24 of it.
     assert!(ink(&picture, 500, 265, 160, 46), "the first setting is too far below the app");
 }
@@ -48,6 +49,7 @@ fn the_last_row_leaves_the_page_dots_clear() {
     let stage = laptop(&apps);
     stage.overview(2);
     let picture = stage.desk.capture(1);
+    golden!("3C", "grid-last-row", picture.part((640, 1320, 1744, 644)));
     // Six columns by four rows. The long name is in the first column of the last row.
     assert!(ink(&picture, 710, 820, 92, 40), "no page dots");
     assert!(ink(&picture, 350, 770, 125, 53), "the label disappeared");
