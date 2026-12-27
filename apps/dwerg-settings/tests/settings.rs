@@ -660,6 +660,8 @@ fn what_was_searched_for_is_there_again_after_a_choice(cx: &mut TestApp) {
     click(app.cx, app.window.id(), "back");
     assert!(app.node("appearance.style").is_none(), "it is no page, but what was found");
     assert!(app.said("appearance.cursor").contains("Other"));
+    app.type_in("search", "");
+    assert!(app.node("search").is_some(), "clearing the restored query keeps the field open");
 }
 
 #[nd::test]
@@ -1035,7 +1037,10 @@ fn a_program_gets_a_shortcut_and_loses_it(cx: &mut TestApp) {
     assert!(!app.need("keep-command").enabled, "a quote is open");
     app.type_in("command-program", "foot --maximized");
     app.type_in("typed-shortcut", "Super+Enter");
+    app.click("find");
+    app.need("search");
     app.click("keep-command");
+    assert!(app.node("keep-command").is_none());
     app.settle();
     let commands = |app: &Settings<'_>| app.file().parse::<Table>().unwrap()["keys"]["command"].clone();
     let wanted = "name = 'Terminal'\nshortcut = 'Super+Return'\ncommand = 'foot --maximized'";
@@ -1102,7 +1107,10 @@ fn a_rule_is_made_changed_moved_and_removed(cx: &mut TestApp) {
     app.pick("windows.rule.floating", 1);
     app.pick("windows.rule.workspace", 1);
     app.write("windows.rule.workspace-own", "3");
+    app.click("find");
+    app.need("search");
     app.click("keep-rule");
+    assert!(app.node("keep-rule").is_none());
     app.settle();
     let new = "[[windows.rule]]\napp = \"org.example.*\"\n";
     assert!(app.file().starts_with("# mine\n[[windows.rule]]\napp = 'foot' # small\nwidth = 700\n"), "{}", app.file());

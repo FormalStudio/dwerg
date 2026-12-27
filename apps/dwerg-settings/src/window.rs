@@ -706,9 +706,13 @@ impl View {
     }
 
     fn back(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.leave(window, cx) {
-            return;
+        if !self.leave(window, cx) {
+            self.finish_page(window, cx);
         }
+    }
+
+    /// Saving or removing an item always closes its editor, even with an empty search open.
+    fn finish_page(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(above) = self.shown.above() {
             let left = std::mem::take(&mut self.left);
             if let Shown::Choice(key) = &self.shown
@@ -717,6 +721,9 @@ impl View {
                 window.scroll_into_view(cx, &format!("{key}-row"));
             }
             self.show(above, window, cx);
+            if !left.is_empty() {
+                self.part = Part::Finding;
+            }
             self.searched.update(cx, |searched, cx| searched.set_text(left, window, cx));
         } else {
             self.part = Part::List;
@@ -1065,7 +1072,8 @@ impl View {
     /// One of the user's own shortcuts.
     fn command(&self, at: usize, is_narrow: bool, cx: &mut Context<Self>) -> AnyElement {
         let this = cx.weak_entity();
-        let leave = move |window: &mut Window, cx: &mut App| _ = this.update(cx, |this, cx| this.back(window, cx));
+        let leave =
+            move |window: &mut Window, cx: &mut App| _ = this.update(cx, |this, cx| this.finish_page(window, cx));
         let parts = self.draft.page(at, is_narrow, self.is_locked(cx), leave, &self.model, cx);
         prefs::page(format!("{:?}", self.shown), is_narrow, parts)
     }
@@ -1073,7 +1081,8 @@ impl View {
     /// One of the rules for windows.
     fn rule(&self, at: usize, is_narrow: bool, cx: &mut Context<Self>) -> AnyElement {
         let this = cx.weak_entity();
-        let leave = move |window: &mut Window, cx: &mut App| _ = this.update(cx, |this, cx| this.back(window, cx));
+        let leave =
+            move |window: &mut Window, cx: &mut App| _ = this.update(cx, |this, cx| this.finish_page(window, cx));
         let this = cx.weak_entity();
         let put: windows::PutPart = Rc::new(move |name, value, cx| {
             let _ = this.update(cx, |this, cx| {
@@ -1091,7 +1100,8 @@ impl View {
     /// The step in which a finger is added.
     fn finger(&self, cx: &mut Context<Self>) -> AnyElement {
         let this = cx.weak_entity();
-        let leave = move |window: &mut Window, cx: &mut App| _ = this.update(cx, |this, cx| this.back(window, cx));
+        let leave =
+            move |window: &mut Window, cx: &mut App| _ = this.update(cx, |this, cx| this.finish_page(window, cx));
         fingers::step(&self.model, leave, cx)
     }
 
@@ -1248,7 +1258,7 @@ impl View {
         if let (Shown::Choice(key), Some(font)) = (&self.shown, self.font.take()) {
             self.model.update(cx, |model, cx| model.set(key, Some(font.to_string().into()), cx));
         }
-        self.back(window, cx);
+        self.finish_page(window, cx);
     }
 
     /// A row for each app that is looked for: those that are installed, and those that something is set for.
@@ -1491,7 +1501,7 @@ impl View {
                 .disabled(self.is_locked(cx) || !self.draft.is_right(cx))
                 .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                     this.draft.keep(at, &this.model, cx);
-                    this.back(window, cx);
+                    this.finish_page(window, cx);
                 }));
             return vec![keep];
         }
@@ -1501,7 +1511,7 @@ impl View {
                 .disabled(self.is_locked(cx) || !self.rule.is_right(cx))
                 .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                     this.rule.keep(at, &this.model, cx);
-                    this.back(window, cx);
+                    this.finish_page(window, cx);
                 }));
             return vec![keep];
         }
@@ -1536,7 +1546,7 @@ impl View {
                         .tooltip("Search Settings")
                         .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.find(cx)));
                     let label = text("Settings").text_size(px(15.)).font_weight(FontWeight::BOLD);
-                    toolbar.leading(find).leading(h_flex().w(SIDEBAR - px(96.)).justify_center().child(label))
+                    toolbar.leading(find).leading(label.w(SIDEBAR - px(96.)).text_center())
                 };
                 let toolbar = toolbar.navigation(toolbar_sidebar_toggle());
                 let is_below = self.shown.above().is_some() && !self.is_searching(cx);
