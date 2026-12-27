@@ -527,7 +527,7 @@ fn a_slider_that_goes_past_full_stays_there_for_a_while() {
         desk.click(x, 83.);
         desk.filled(83.)
     };
-    let [before, first, last, after] = [252., 258., 264., 272.].map(at);
+    let [before, first, last, after] = [256., 265., 273., 283.].map(at);
     assert!(before < first && first == last && last < after, "{before} {first} {last} {after}");
 }
 
@@ -756,10 +756,10 @@ fn a_network_that_is_being_joined_turns() {
         std::fs::write(&next, seconds).unwrap();
         std::fs::rename(&next, time.path().join("time")).unwrap();
     };
-    hold("90000");
     let variable = format!("STAGE_TIME={}", time.path().join("time").display());
     let desk = Desk::open(Scene { environment: &[&variable], ..Scene::default() }, laptop());
     desk.show();
+    hold("90000");
     desk.machine.joins(Joins::Hangs);
     let [x, y, ..] = rect(&desk.stage).map(|side| side as f64);
     // It draws with every frame from then on, so there is no end to wait for.
