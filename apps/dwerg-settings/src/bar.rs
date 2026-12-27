@@ -56,6 +56,8 @@ pub struct Program {
     /// The name of its desktop file, which is what the settings have.
     pub id: String,
     pub name: String,
+    /// What its windows say that they are of.
+    pub class: String,
     /// The file of its icon.
     pub icon: Option<PathBuf>,
 }
@@ -68,11 +70,27 @@ impl Program {
         let mut all: Vec<_> = apps
             .iter()
             .filter(|app| app.shown)
-            .map(|app| Self { id: app.id.clone(), name: app.name.clone(), icon: nd::icons::app_icon(&app.icon, 32, 2) })
+            .map(|app| Self {
+                id: app.id.clone(),
+                name: app.name.clone(),
+                class: class(&app.id, &app.class),
+                icon: nd::icons::app_icon(&app.icon, 32, 2),
+            })
             .collect();
         all.sort_by_cached_key(|app| (app.name.to_lowercase(), app.id.clone()));
         all
     }
+
+    /// Whether every word of a text is in one of its names.
+    pub(crate) fn has(&self, text: &str) -> bool {
+        let own = format!("{} {} {}", self.name, self.id, self.class).to_lowercase();
+        text.to_lowercase().split_whitespace().all(|word| own.contains(word))
+    }
+}
+
+/// The class in a desktop file is that of X11, which many write with a capital where Wayland has the id.
+fn class(id: &str, class: &str) -> String {
+    if class.is_empty() || class.eq_ignore_ascii_case(id) { id } else { class }.to_owned()
 }
 
 /// Whether it is one of the two lists that are chosen here.
@@ -265,11 +283,7 @@ pub fn others(
     cx: &App,
 ) -> Option<AnyElement> {
     let pins = names(PINNED, model.read(cx).now(PINNED));
-    let is_wanted = |app: &&Program| {
-        let text = format!("{} {}", app.name, app.id).to_lowercase();
-        !pins.iter().any(|pin| of_pin(pin) == app.id)
-            && wanted.to_lowercase().split_whitespace().all(|word| text.contains(word))
-    };
+    let is_wanted = |app: &&Program| !pins.iter().any(|pin| of_pin(pin) == app.id) && app.has(wanted);
     let row = |app: &Program| {
         let (model, id) = (model.clone(), app.id.clone());
         let add = icon_button(format!("add-pin-{id}"), Icon::Plus)
@@ -288,6 +302,15 @@ pub fn others(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn windows_are_of_the_id_unless_the_file_has_another_name() {
+        for (id, said, is) in
+            [("code", "Code", "code"), ("idea", "jetbrains-idea", "jetbrains-idea"), ("foot", "", "foot")]
+        {
+            assert_eq!(class(id, said), is);
+        }
+    }
 
     #[test]
     fn only_an_app_has_two_names() {

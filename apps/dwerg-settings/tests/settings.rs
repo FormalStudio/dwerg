@@ -173,7 +173,7 @@ impl<'a> Settings<'a> {
 
     /// Pins the only app that is installed.
     fn add_pin(&mut self) {
-        let program = Program { id: "a.Files".into(), name: "Files".into(), icon: None };
+        let program = Program { id: "a.Files".into(), name: "Files".into(), class: "a.Files".into(), icon: None };
         self.window.root().update(self.cx, |view, cx| view.offer_programs(vec![program], cx));
         self.cx.run_until_idle();
         self.click("add-pin-a.Files");
@@ -694,7 +694,7 @@ fn pinned_apps_are_added_ordered_and_removed(cx: &mut TestApp) {
     assert!(app.said("dock.pinned").contains("2 Apps"), "{}", app.said("dock.pinned"));
     app.click("dock.pinned");
     assert!(app.said("pin-1").contains("gone") && !app.text().contains("Not Installed"), "nothing is read yet");
-    let program = |id: &str, name: &str| Program { id: id.into(), name: name.into(), icon: None };
+    let program = |id: &str, name: &str| Program { id: id.into(), name: name.into(), class: id.into(), icon: None };
     let programs = vec![program("a.Files", "Files"), program("a.Mail", "Mail"), program("a.Web", "Web")];
     app.window.root().update(app.cx, |view, cx| view.offer_programs(programs, cx));
     app.cx.run_until_idle();
@@ -1094,6 +1094,35 @@ fn a_rule_is_made_changed_moved_and_removed(cx: &mut TestApp) {
 }
 
 #[nd::test]
+fn a_rule_is_for_an_app_that_is_found_by_its_name(cx: &mut TestApp) {
+    let mut app = Settings::open(cx, "[[windows.rule]]\napp = 'jetbrains-idea'\nwidth = 700\n");
+    let program = |id: &str, name: &str, class: &str| Program {
+        id: id.into(),
+        name: name.into(),
+        class: class.into(),
+        icon: None,
+    };
+    let programs = vec![program("idea", "IntelliJ IDEA", "jetbrains-idea"), program("foot", "Terminal", "foot")];
+    app.go_to("windows.rule");
+    app.window.root().update(app.cx, |view, cx| view.offer_programs(programs, cx));
+    app.cx.run_until_idle();
+    assert!(app.said("rule-0").contains("IntelliJ IDEA"), "{}", app.said("rule-0"));
+    app.click("add-rule");
+    assert!(app.node("choose-foot").is_none(), "nothing is typed");
+    app.type_in("rule-app", "jetbrains-i");
+    assert!(app.node("choose-idea").is_some(), "its windows are called that");
+    app.type_in("rule-app", "intell");
+    assert!(app.node("choose-idea").is_some() && app.node("choose-foot").is_none());
+    app.click("choose-idea");
+    assert_eq!(app.need("rule-app").value.as_deref(), Some("jetbrains-idea"));
+    assert!(app.node("choose-idea").is_none(), "it is chosen");
+    app.pick("windows.rule.state", 1);
+    app.click("keep-rule");
+    app.settle();
+    assert_eq!(app.file().matches("jetbrains-idea").count(), 2, "{}", app.file());
+}
+
+#[nd::test]
 fn an_open_rule_stays_the_same_one_when_the_file_changes(cx: &mut TestApp) {
     let [one, two] = ["one", "two"].map(|name| format!("[[windows.rule]]\napp = '{name}'\nwidth = 700\n"));
     let mut app = Settings::open(cx, &format!("{one}{two}"));
@@ -1162,7 +1191,7 @@ fn sizes_are_read_in_percent(cx: &mut TestApp) {
 #[nd::test]
 fn every_app_that_is_installed_can_be_set(cx: &mut TestApp) {
     let mut app = Settings::open(cx, "[apps.\"org.example.Gone\"]\ngame = true\n");
-    let program = |id: &str, name: &str| Program { id: id.into(), name: name.into(), icon: None };
+    let program = |id: &str, name: &str| Program { id: id.into(), name: name.into(), class: id.into(), icon: None };
     let programs = vec![program("org.example.Files", "Files"), program("org.example.Paint", "Paint")];
     app.page(Page::Notifications);
     app.window.root().update(app.cx, |view, cx| view.offer_programs(programs, cx));
