@@ -264,7 +264,13 @@ mod tests {
         picture(80, 40).save(&file).unwrap();
         let sizes = [part((40, 20)), part((16, 16))];
         let paper = (Either::That(file.clone()), way(Fit::Fill), sizes.to_vec());
-        let own = Own { region: "es_ES".into(), face: Some(file), paper: Some(paper), ..Own::default() };
+        let own = Own {
+            region: "es_ES".into(),
+            face: Some(file),
+            paper: Some(paper),
+            font: (String::new(), 1_000_000),
+            ..Own::default()
+        };
         own.clone().tell(&socket).unwrap();
         let (look, face) = dwerg_curtain::look(&socket, me, Some(Of::Face)).unwrap();
         assert_eq!((look.region.as_str(), look.papers.as_slice()), ("es_ES", &[(40, 20), (16, 16)][..]));
@@ -291,7 +297,8 @@ mod tests {
         let file = dir.path().join("picture.png");
         picture(80, 40).save(&file).unwrap();
         let paper = (Either::That(file.clone()), way(Fit::Fill), vec![part((8, 4))]);
-        let own = Own { is_24_hours: Some(true), paper: Some(paper), ..Own::default() };
+        let own =
+            Own { is_24_hours: Some(true), paper: Some(paper), font: (String::new(), 1_000_000), ..Own::default() };
         let left = || fs::metadata(dir.path().join(me.to_string())).unwrap().ino();
         own.clone().tell(&socket).unwrap();
         let first = left();
