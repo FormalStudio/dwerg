@@ -183,6 +183,7 @@ fn who_is_asked_for_a_password_can_leave(cx: &mut TestApp) {
 fn a_search_ends_the_step(cx: &mut TestApp) {
     let mut app = Settings::open(cx, Fprintd::start(APPLE, 5, &[]));
     app.add(INDEX);
+    app.press("find");
     let search = app.node("search").unwrap().id;
     app.cx.perform(search, &SemanticAction::SetValue("wallpaper".into())).unwrap();
     app.cx.run_until_idle();

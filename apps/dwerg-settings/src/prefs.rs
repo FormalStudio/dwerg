@@ -8,7 +8,7 @@ use nd::{
 };
 
 /// How wide the column is at most.
-const COLUMN: Pixels = px(600.);
+const COLUMN: Pixels = px(568.);
 
 type Handler = Box<dyn Fn(&mut Window, &mut App)>;
 type Build = Box<dyn Fn(ContextMenu) -> ContextMenu>;
@@ -16,8 +16,9 @@ type Build = Box<dyn Fn(ContextMenu) -> ContextMenu>;
 /// The groups of a page under each other, which scroll. The id is that of the page, so that another one starts at its top.
 pub fn page(id: String, is_narrow: bool, groups: Vec<AnyElement>) -> AnyElement {
     let side = if is_narrow { px(18.) } else { px(24.) };
-    let column = v_flex().w_full().max_w(COLUMN).mx_auto().gap(px(24.)).children(groups);
-    let inside = v_flex().w_full().flex_none().px(side).pt(px(18.)).pb(px(32.)).child(column);
+    let column = v_flex().w_full().max_w(COLUMN).mx_auto().gap(px(30.)).children(groups);
+    let inside =
+        v_flex().w_full().flex_none().px(side).pt(if is_narrow { px(18.) } else { px(30.) }).pb(px(32.)).child(column);
     div().id(id).flex_1().min_h_0().w_full().overflow_y_scroll().child(inside).into_any_element()
 }
 
@@ -25,7 +26,15 @@ pub fn page(id: String, is_narrow: bool, groups: Vec<AnyElement>) -> AnyElement 
 pub fn still_page(id: String, is_narrow: bool, parts: Vec<AnyElement>) -> AnyElement {
     let side = if is_narrow { px(18.) } else { px(24.) };
     let column = v_flex().size_full().max_w(COLUMN).mx_auto().gap(px(18.)).children(parts);
-    div().id(id).flex_1().min_h_0().w_full().px(side).pt(px(18.)).child(column).into_any_element()
+    div()
+        .id(id)
+        .flex_1()
+        .min_h_0()
+        .w_full()
+        .px(side)
+        .pt(if is_narrow { px(18.) } else { px(30.) })
+        .child(column)
+        .into_any_element()
 }
 
 /// Rows in a box, under a heading.
@@ -99,7 +108,7 @@ impl Group {
         let title = self.title.map(|title| {
             let picture = self.icon.map(|picture| icon(picture, 18.).text_color(theme.text.accent));
             let title = text(title)
-                .text_size(px(16.))
+                .text_size(px(15.))
                 .line_height(px(20.))
                 .font_weight(FontWeight::BOLD)
                 .text_color(theme.text.primary);
@@ -114,7 +123,7 @@ impl Group {
             h_flex()
                 .gap(px(8.))
                 .items_center()
-                .mb(px(9.))
+                .mb(px(11.))
                 .children(picture)
                 .children(number)
                 .child(title)
@@ -127,7 +136,7 @@ impl Group {
             spread_radius: px(spread),
             inset: false,
         };
-        let line = || div().h(px(1.)).mx(px(16.)).flex_none().bg(theme.separator.opacity(0.75)).into_any_element();
+        let line = || div().h(px(1.)).mx(px(16.)).flex_none().bg(theme.separator.opacity(0.50)).into_any_element();
         let has_rows = !self.rows.is_empty();
         let mut rows = Vec::new();
         for row in self.rows {
@@ -140,9 +149,9 @@ impl Group {
         let outline = if theme.is_dark() { 0.18 } else { 0.07 };
         let list = v_flex()
             .w_full()
-            .rounded(px(12.))
+            .rounded(px(14.))
             .bg(theme.surface.raised)
-            .shadow(vec![shade(outline, 0., 0., 1.), shade(0.06, 1., 2., 0.)])
+            .shadow(vec![shade(outline, 0., 0., 1.), shade(0.045, 2., 5., 0.)])
             .children(rows);
         let below = self
             .below

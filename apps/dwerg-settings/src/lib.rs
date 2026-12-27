@@ -45,7 +45,7 @@ pub use model::{Adding, Model, News};
 use nd::prelude::*;
 pub use network::PASSWORD;
 pub use outputs::{Mode, Output, Showing};
-pub use pages::{PAGES, Place, homes, place, working};
+pub use pages::{PAGES, Place, homes, place, short_title, working};
 pub use reader::{End, Hint, Reader, Step};
 pub use shares::{Recorded, Share};
 pub use shortcuts::{EditCommand, TakeAway};

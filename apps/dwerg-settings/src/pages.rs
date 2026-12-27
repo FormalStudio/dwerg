@@ -20,7 +20,7 @@ pub struct Place {
     pub icon: Icon,
 }
 
-/// The first visible group sits directly under the search field. The rest have named separators.
+/// A thin divider separates groups that have visible pages.
 pub const PAGES: [(&str, &[Page]); 4] = [
     ("Connections", &[Page::Network, Page::Bluetooth]),
     ("Devices", &[Page::Displays, Page::Sound, Page::Power, Page::Pointing, Page::Keyboard]),
@@ -50,6 +50,20 @@ pub fn place(page: Page) -> Place {
         Page::Region => ("preferences-system-time-symbolic", Icon::Clock),
     };
     Place { id: page.id(), title: page.title(), icon: Icon::symbolic(symbol, icon) }
+}
+
+/// Compact navigation label, retaining device-specific titles where appropriate.
+pub fn short_title(page: Page, full: &'static str) -> &'static str {
+    match page {
+        Page::Keyboard => "Keyboard",
+        Page::Workspaces => "Workspaces",
+        Page::Windows => "Windows",
+        Page::Bar => "Bar & Dock",
+        Page::Privacy => "Privacy",
+        Page::Region => "Time & Region",
+        Page::Pointing => "Touchpad & Mouse",
+        _ => full,
+    }
 }
 
 /// What a page is called on this machine.

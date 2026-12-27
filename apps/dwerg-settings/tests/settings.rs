@@ -109,6 +109,10 @@ impl<'a> Settings<'a> {
     }
 
     fn search(&mut self, text: &str) {
+        if self.node("search").is_none() {
+            click(self.cx, self.window.id(), "find");
+            self.cx.run_until_idle();
+        }
         let node = self.need("search");
         self.cx.emit(node.id, TextChanged { text: text.into() });
         self.cx.run_until_idle();
@@ -577,7 +581,7 @@ fn every_setting_has_one_home_and_is_found(cx: &mut TestApp) {
 fn a_narrow_window_has_the_list_or_a_page(cx: &mut TestApp) {
     let mut app = Settings::open(cx, "");
     let window = app.window.id();
-    assert!(app.node("pages").is_some() && app.node("find").is_none());
+    assert!(app.node("pages").is_some() && app.node("find").is_some() && app.node("search").is_none());
     app.cx.resize_window(window, nd::test::Size { width: 480., height: 760. });
     app.cx.run_until_idle();
     assert!(app.node("pages").is_none() && app.node("appearance.style").is_some());
@@ -665,12 +669,17 @@ fn every_setting_can_be_asked_for_by_its_key(cx: &mut TestApp) {
         app.go_to(page.id());
         // This machine has no Wi-Fi to name it after.
         let title = if *page == Page::Network { "Network" } else { page.title() };
-        assert!(app.text().contains(title) && app.marked().is_none(), "{page:?}");
+        assert!(
+            app.text().contains(dwerg_settings_app::short_title(*page, title)) && app.marked().is_none(),
+            "{page:?}"
+        );
     }
     for record in working().filter(|record| record.about.level != Level::File) {
         app.go_to(&record.key);
-        let selected =
-            app.need("pages").iter().any(|node| node.selected == Some(true) && node.name == record.about.page.title());
+        let selected = app.need("pages").iter().any(|node| {
+            node.selected == Some(true)
+                && node.name == dwerg_settings_app::short_title(record.about.page, record.about.page.title())
+        });
         assert!(selected, "{} is on another page", record.key);
         if record.key.contains('*') {
             assert_eq!(app.marked(), None, "{} has no row without an app", record.key);

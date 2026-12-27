@@ -39,7 +39,7 @@ use crate::{
 const TWO_PANES: f32 = 740.;
 /// How long the pointer rests on a gesture before that has the picture.
 const RESTS: Duration = Duration::from_millis(200);
-const SIDEBAR: Pixels = px(260.);
+const SIDEBAR: Pixels = px(244.);
 /// How long a setting that was asked for is marked.
 const MARKED: Duration = Duration::from_millis(1500);
 
@@ -686,7 +686,7 @@ impl View {
 
     fn find(&mut self, cx: &mut Context<Self>) {
         self.end_step(cx);
-        if self.part == Part::Page {
+        if self.part == Part::Page || !self.is_narrow {
             self.part = Part::Finding;
         }
         self.is_to_find = true;
@@ -742,7 +742,7 @@ impl View {
                 continue;
             }
             if !nodes.is_empty() {
-                nodes.push(source_separator(format!("group-{group}"), group));
+                nodes.push(source_separator(format!("group-{group}"), ""));
             }
             nodes.extend(visible.map(|page| {
                 let place = place(page);
@@ -753,7 +753,7 @@ impl View {
                     }
                     _ => place.icon,
                 };
-                source_node(place.id, title(page, model)).icon(icon)
+                source_node(place.id, crate::pages::short_title(page, title(page, model))).icon(icon)
             }));
         }
         source_list("pages").nodes(nodes).selected_opt(selected.map(Into::into)).on_select(cx.listener(
@@ -1529,8 +1529,16 @@ impl View {
         match part {
             // Keep the search field aligned with the selection, even when the sidebar slides closed.
             None => {
-                let field = div().w(SIDEBAR - px(12.)).child(self.field(cx));
-                let toolbar = toolbar.sidebar_end(field).navigation(toolbar_sidebar_toggle());
+                let toolbar = if self.part == Part::Finding || self.is_searching(cx) {
+                    toolbar.sidebar_end(div().w(SIDEBAR - px(24.)).child(self.field(cx)))
+                } else {
+                    let find = icon_button("find", Icon::symbolic("system-search-symbolic", Icon::Search))
+                        .tooltip("Search Settings")
+                        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.find(cx)));
+                    let label = text("Settings").text_size(px(15.)).font_weight(FontWeight::BOLD);
+                    toolbar.leading(find).leading(h_flex().w(SIDEBAR - px(96.)).justify_center().child(label))
+                };
+                let toolbar = toolbar.navigation(toolbar_sidebar_toggle());
                 let is_below = self.shown.above().is_some() && !self.is_searching(cx);
                 let toolbar = if is_below { toolbar.navigation(back(cx)) } else { toolbar };
                 if ends.is_empty() {
@@ -1683,7 +1691,9 @@ impl Render for View {
                 _ if is_searching => None,
                 shown => shown.page(),
             };
-            window.sidebar(sidebar().min_w(SIDEBAR).child(self.list(selected, cx)))
+            window.sidebar(
+                sidebar().min_w(SIDEBAR).child(div().size_full().px(px(4.)).pt(px(4.)).child(self.list(selected, cx))),
+            )
         };
         let window = match displays::question(&self.model, cx) {
             Some(question) => window.overlay(question),

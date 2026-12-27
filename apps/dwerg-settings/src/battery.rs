@@ -41,15 +41,16 @@ fn summary(b: &Battery, green: Hsla, narrow: bool, cx: &App) -> AnyElement {
     let ink = cx.theme().text.secondary;
     let fill = if level <= 15. && b.state == State::Discharging { rgb(0xe54940).into() } else { green };
     let icon = canvas(move |_, p, _| {
-        p.stroke_rect(rect(1., 1., 60., 31.), px(7.), px(2.), ink);
-        p.fill_rounded_rect(rect(63., 12., 3., 9.), px(1.5), ink);
+        p.stroke_rect(rect(1., 1., 75., 38.), px(10.), px(2.), ink.opacity(0.65));
+        p.fill_rounded_rect(rect(79., 14., 3., 12.), px(1.5), ink.opacity(0.65));
         if level > 0. {
-            p.fill_rounded_rect(rect(5., 5., 52. * level / 100., 23.), px(3.), fill);
+            let width = (67. * level / 100.).max(2.);
+            p.fill_rounded_rect(rect(5., 5., width, 30.), px(6_f32.min(width / 2.)), fill);
         }
     })
     .id("battery-gauge")
-    .w(px(67.))
-    .h(px(33.))
+    .w(px(83.))
+    .h(px(40.))
     .flex_none();
     let mut detail = status(b);
     if let Some(w) = b.watts.filter(|w| *w > 0.) {
@@ -58,16 +59,18 @@ fn summary(b: &Battery, green: Hsla, narrow: bool, cx: &App) -> AnyElement {
     let percent = format!("{level:.0}%");
     let info = v_flex()
         .flex_1()
-        .child(text(percent.clone()).text_size(px(26.)).font_weight(FontWeight::BOLD))
+        .min_w_0()
+        .gap(px(3.))
+        .child(text(percent.clone()).text_size(px(32.)).line_height(px(38.)).font_weight(FontWeight::BOLD))
         .child(text(detail.clone()).text_size(px(13.)).text_color(ink));
     h_flex()
         .role(Role::Group, format!("{percent}, {detail}"))
         .items_center()
-        .gap(px(if narrow { 12. } else { 18. }))
-        .px(px(18.))
-        .py(px(16.))
-        .child(icon)
+        .gap(px(if narrow { 10. } else { 20. }))
+        .px(px(20.))
+        .py(px(18.))
         .child(info)
+        .child(icon)
         .into_any_element()
 }
 
@@ -97,9 +100,19 @@ fn graph(b: &Battery, span: i64, narrow: bool, charge: bool, color: Hsla, cx: &A
     let peak = values.iter().flatten().map(|v| v.0).fold(0., f32::max);
     let limit = if charge { 100. } else { (peak / 4.).ceil().max(1.) * 4. };
     let ink = cx.theme().text.secondary;
-    let line = cx.theme().separator;
+    let line = cx.theme().separator.opacity(0.55);
     let title = text(label).text_size(px(14.)).font_weight(FontWeight::BOLD);
-    let mut group = v_flex().w_full().gap(px(8.)).child(title);
+    let mut heading = h_flex().items_center().justify_between().child(title);
+    if charge && values.iter().flatten().any(|(_, charging)| *charging) {
+        heading = heading.child(
+            h_flex()
+                .items_center()
+                .gap(px(6.))
+                .child(div().w(px(12.)).h(px(3.)).rounded(px(1.5)).bg(color))
+                .child(text("Charging").text_size(px(12.)).text_color(ink)),
+        );
+    }
+    let mut group = v_flex().w_full().gap(px(8.)).child(heading);
     if values.iter().all(Option::is_none) {
         return group.child(text("No readings for this period").text_color(ink)).into_any_element();
     }
@@ -108,13 +121,26 @@ fn graph(b: &Battery, span: i64, narrow: bool, charge: bool, color: Hsla, cx: &A
         for y in [0., 36., 72.] {
             p.fill_rect(rect(0., y, w, 1.), line);
         }
+        let divisions = if narrow {
+            2
+        } else if span == DAY {
+            4
+        } else {
+            5
+        };
+        for i in 1..divisions {
+            let x = w * i as f32 / divisions as f32;
+            for y in (0..72).step_by(5) {
+                p.fill_rect(rect(x, y as f32, 1., 2.), line);
+            }
+        }
         let step = w / values.len() as f32;
         for (i, sample) in values.iter().enumerate() {
             let Some((value, charging)) = sample else { continue };
             let height = (value / limit * 72.).clamp(1., 72.);
             let x = i as f32 * step;
-            let width = (step - 1.5).max(1.);
-            p.fill_rounded_rect(rect(x, 72. - height, width, height), px(1.5), color);
+            let width = (step * 0.74).max(1.);
+            p.fill_rounded_rect(rect(x + (step - width) / 2., 72. - height, width, height), px(1.5), color);
             if *charging && charge {
                 p.fill_rect(rect(x, 76., step, 3.), color);
             }
@@ -156,13 +182,29 @@ pub fn groups(b: &Battery, range: usize, narrow: bool, cx: &Context<View>) -> Ve
     let blue: Hsla = rgb(if cx.theme().is_dark() { 0x56acff } else { 0x2785e6 }).into();
     let mut rows = vec![summary(b, green, narrow, cx)];
     let metric = |id: &'static str, name: &'static str, value: String| {
-        prefs::row(id.to_owned(), name).control(text(value).text_color(cx.theme().text.secondary)).build(cx)
+        v_flex()
+            .id(id)
+            .role(Role::Group, format!("{name}, {value}"))
+            .flex_1()
+            .min_w_0()
+            .gap(px(4.))
+            .child(text(name).text_size(px(13.)).text_color(cx.theme().text.secondary))
+            .child(text(value).text_size(px(15.)).font_weight(FontWeight::BOLD))
     };
-    if let Some(h) = b.health {
-        rows.push(metric("battery-health", "Battery Health", format!("{h:.0}% maximum capacity")));
-    }
-    if let Some(c) = b.cycles {
-        rows.push(metric("battery-cycles", "Cycle Count", c.to_string()));
+    if b.health.is_some() || b.cycles.is_some() {
+        let facts = if narrow { v_flex() } else { h_flex() };
+        rows.push(
+            facts
+                .w_full()
+                .px(px(20.))
+                .py(px(14.))
+                .gap(px(12.))
+                .children(
+                    b.health.map(|h| metric("battery-health", "Battery Health", format!("{h:.0}% maximum capacity"))),
+                )
+                .children(b.cycles.map(|c| metric("battery-cycles", "Cycle Count", c.to_string())))
+                .into_any_element(),
+        );
     }
     let period = segmented("battery-period", ["Last 24 Hours", "Last 10 Days"])
         .selected(range)
@@ -172,22 +214,13 @@ pub fn groups(b: &Battery, range: usize, narrow: bool, cx: &Context<View>) -> Ve
             cx.notify();
         }));
     let span = if range == 0 { DAY } else { 10 * DAY };
-    let mut history = v_flex()
+    let history = v_flex()
         .w_full()
-        .p(px(16.))
-        .gap(px(16.))
+        .p(px(if narrow { 14. } else { 20. }))
+        .gap(px(20.))
         .child(h_flex().justify_center().child(period))
-        .child(graph(b, span, narrow, true, green, cx));
-    if b.charge_history.iter().any(|s| s.charging && s.at > b.now - span) {
-        history = history.child(
-            h_flex()
-                .items_center()
-                .gap(px(6.))
-                .child(div().w(px(14.)).h(px(3.)).bg(green))
-                .child(text("Charging").text_size(px(12.)).text_color(cx.theme().text.secondary)),
-        );
-    }
-    history = history.child(graph(b, span, narrow, false, blue, cx));
+        .child(graph(b, span, narrow, true, green, cx))
+        .child(graph(b, span, narrow, false, blue, cx));
     vec![prefs::group(None).rows(rows), prefs::group(None).rows([history.into_any_element()])]
 }
 

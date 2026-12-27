@@ -31,26 +31,26 @@ use crate::{
 const DESKTOP: &str = "1040x760";
 /// The left button, and the dot of "Turn Screen Off After" on that desktop.
 const LEFT: u32 = 0x110;
-const DOT: [f64; 2] = [526., 221.];
+const DOT: [f64; 2] = [533., 189.];
 /// The colour of a switch that is on, and the button of the network "Lighthouse" on that desktop.
 const ACCENT: [u8; 3] = [0x35, 0x84, 0xe4];
-const LIGHTHOUSE: [f64; 2] = [886., 405.];
+const LIGHTHOUSE: [f64; 2] = [862., 381.];
 /// The button "Pair" of the first device that is not paired.
-const PAIR: [f64; 2] = [902., 405.];
+const PAIR: [f64; 2] = [878., 381.];
 /// The rows of "Close Window" and of the user's own shortcut, once the list has gone to them.
 const CLOSE_WINDOW: [f64; 2] = [600., 733.];
 const TERMINAL: [f64; 2] = [600., 385.];
 /// The rows of the layouts and of the options on the page of the keyboard.
-const LAYOUTS: [f64; 2] = [600., 166.];
-const OPTIONS: [f64; 2] = [600., 327.];
+const LAYOUTS: [f64; 2] = [600., 134.];
+const OPTIONS: [f64; 2] = [600., 295.];
 /// The dot of "Repeat Keys", where there is one layout.
-const REPEAT_DOT: [f64; 2] = [464., 326.];
+const REPEAT_DOT: [f64; 2] = [472., 302.];
 /// "Apply" in the header, and the button that closes the window.
-const APPLY: [f64; 2] = [994., 69.];
+const APPLY: [f64; 2] = [948., 23.];
 const CLOSE: [f64; 2] = [1017., 23.];
 const WALLPAPERS: &str = "[appearance]\nwallpaper = \"Hills.png\"\nwallpaper-dark = \"Hills at Night.png\"\n";
 /// The middle of the small wallpaper before its name.
-const THUMBNAIL: [usize; 2] = [405, 480];
+const THUMBNAIL: [usize; 2] = [412, 448];
 
 /// The portal, which says whether apps are dark, 1 for that and 2 for light, and whether they need more contrast.
 struct Portal {
@@ -354,8 +354,8 @@ fn a_wallpaper_is_seen_in_the_row_that_names_it() {
 fn a_page_on_which_something_is_chosen_shows_what_there_is() {
     let mut wrong = Vec::new();
     for (name, style, clicks, row) in [
-        ("wallpaper", "light", 0, 492.),
-        ("font", "dark", 0, 671.),
+        ("wallpaper", "light", 0, 456.),
+        ("font", "dark", 0, 645.),
         ("icons", "light", 5, 638.),
         ("cursor", "dark", 5, 693.),
     ] {
@@ -410,7 +410,7 @@ fn the_bar_the_dock_and_the_workspaces_have_their_pages() {
         ("dark", DESKTOP, "bar", "dark", None),
         ("narrow", NARROW, "bar", "dark", None),
         ("tiles", DESKTOP, "quick-settings.tiles", "light", Some([600., 733.])),
-        ("names", DESKTOP, "workspaces.names", "light", Some([600., 221.])),
+        ("names", DESKTOP, "workspaces.names", "light", Some([600., 189.])),
         ("cider", DESKTOP, "cider", "light", None),
         ("cider-narrow", NARROW, "cider", "dark", None),
         ("apps", DESKTOP, "dock.pinned", "dark", Some([600., 733.])),
@@ -439,9 +439,9 @@ fn the_bar_the_dock_and_the_workspaces_have_their_pages() {
 }
 
 /// The clock in the bar of the page, the free room after the first items, and the shelf of the hidden ones.
-const CLOCK: [f64; 2] = [650., 166.];
-const FREE: [f64; 2] = [520., 166.];
-const SHELF: [f64; 2] = [650., 245.];
+const CLOCK: [f64; 2] = [642., 134.];
+const FREE: [f64; 2] = [520., 134.];
+const SHELF: [f64; 2] = [642., 213.];
 
 #[test]
 fn items_of_the_bar_are_dragged_and_have_a_menu() {
@@ -459,7 +459,7 @@ fn items_of_the_bar_are_dragged_and_have_a_menu() {
     app.drag(CLOCK, FREE);
     app.desk.until("the clock is at the start", |_| has("left = [\"workspaces\", \"clock\"]") && has("center = []"));
     // It is the second one there.
-    app.drag([434., 166.], SHELF);
+    app.drag([442., 134.], SHELF);
     app.desk.until("the clock is hidden", |_| has("left = [\"workspaces\"]"));
     app.picture();
     wrong.extend(golden::check("3G", "settings-bar-hidden", &app.without_its_scroll_bar()).err());
@@ -610,7 +610,7 @@ const REFUSES: &str = "1040x760+drops=1024x768";
 /// Has another mode on the page of the displays, up to the button that applies it.
 fn with_another_mode(app: &Settings) {
     app.picture();
-    app.press([870., 166.]);
+    app.press([870., 134.]);
     app.picture();
     for code in [DOWN, ENTER] {
         for pressed in [true, false] {
@@ -677,7 +677,7 @@ fn a_window_that_closes_takes_the_displays_back() {
 }
 
 /// The button that adds a finger on that desktop and on a narrow one, and the first finger in its menu.
-const ADD: [f64; 2] = [917., 165.];
+const ADD: [f64; 2] = [893., 133.];
 const FIRST: [f64; 2] = [30., 25.];
 const APPLE: &str = "Apple secure enclave fingerprint sensor";
 
@@ -781,8 +781,8 @@ fn the_pages_of_the_system_have_what_is_theirs() {
         ("notifications", DESKTOP, "light", None),
         ("accessibility", DESKTOP, "dark", None),
         ("workspaces", DESKTOP, "light", None),
-        ("workspaces", DESKTOP, "light", Some(("displays", [600., 331.]))),
-        ("workspaces", DESKTOP, "dark", Some(("layouts", [600., 386.]))),
+        ("workspaces", DESKTOP, "light", Some(("displays", [600., 299.]))),
+        ("workspaces", DESKTOP, "dark", Some(("layouts", [600., 354.]))),
         ("apps", DESKTOP, "light", None),
     ] {
         let folder = tempfile::tempdir().unwrap();

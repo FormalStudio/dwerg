@@ -69,6 +69,9 @@ impl<'a> Settings<'a> {
     }
 
     fn type_in(&mut self, id: &str, text: &str) {
+        if id == "search" && self.node(id).is_none() {
+            self.press("find");
+        }
         let node = self.node(id).unwrap();
         self.cx.emit(node.id, TextChanged { text: text.into() });
         self.cx.run_until_idle();
