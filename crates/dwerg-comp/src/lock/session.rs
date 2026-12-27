@@ -27,7 +27,7 @@ pub(super) struct Ending {
     pub(super) bare: BTreeSet<OutputId>,
     /// Somebody comes after this who takes the displays over.
     followed: bool,
-    /// It is over, and only a display is late.
+    /// It is over, and a display or the curtain is late.
     is_over: bool,
     /// A refusal must never open a session that was locked or asked to lock meanwhile.
     pub(super) locked: bool,
@@ -104,12 +104,14 @@ impl State {
         if self.may_be_followed() || !self.leaves_picture() {
             return self.finish_now();
         }
-        let timer = self.after(LATE, Self::finish_now);
-        let Some(end) = &mut self.lock.ending else { return };
-        if std::mem::replace(&mut end.is_over, true) {
-            return self.cancel(timer);
+        let Some(end) = self.lock.ending.as_mut().filter(|end| !end.is_over) else { return };
+        end.is_over = true;
+        let before = end.timer;
+        let wait = LATE.max(self.withdraw_at_logout());
+        let timer = self.after(wait, Self::finish_now);
+        if let Some(end) = &mut self.lock.ending {
+            end.timer = timer;
         }
-        let before = std::mem::replace(&mut end.timer, timer);
         self.cancel(before);
     }
 

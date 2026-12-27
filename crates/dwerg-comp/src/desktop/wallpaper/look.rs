@@ -26,9 +26,9 @@ use crate::{State, TimerId, desktop::upload::Pixels};
 const RESTS: Duration = Duration::from_secs(5);
 /// How long after a failure it is tried again.
 const AGAIN: Duration = Duration::from_secs(30);
-/// The curtain is back so soon after it has ended, or it is not installed.
-const BACK: Duration = Duration::from_secs(1);
-const TRIES: u32 = 5;
+/// The service restarts after one second. Give it another second to answer before logout.
+const BACK: Duration = Duration::from_millis(250);
+const TRIES: u32 = 9;
 
 /// Where the curtain listens, and what goes there.
 #[derive(Debug, Default)]
@@ -36,7 +36,9 @@ pub(super) struct Curtain {
     pub socket: Option<PathBuf>,
     tells: Option<TimerId>,
     turn: Turn,
-    /// Whether it has all that changed, or is not there to have anything.
+    /// A session from GDM can have the socket's name without ever having a curtain.
+    pub(super) was_there: bool,
+    /// Only the curtain can confirm that it has all that changed.
     is_told: bool,
     /// The user whose wallpaper the login screen shows.
     pub guest: Option<u32>,
@@ -208,7 +210,9 @@ impl State {
         let (tell, told) = channel();
         let heard = self.handle.insert_source(told, |event, (), state: &mut Self| {
             let curtain = &mut state.desktop.wallpaper.curtain;
-            if matches!(event, Event::Msg(number) if number == curtain.turn.number) && curtain.tells.is_none() {
+            let Event::Msg(number) = event else { return };
+            curtain.was_there = true;
+            if number == curtain.turn.number && curtain.tells.is_none() {
                 curtain.is_told = true;
                 state.check_last_picture();
             }
@@ -216,6 +220,7 @@ impl State {
         if let Err(error) = heard {
             return tracing::warn!(%error, "the login screen has nothing new of this user");
         }
+        let withdrawing = !self.is_look_private();
         let turn = self.desktop.wallpaper.curtain.turn.next();
         let told = std::thread::Builder::new().name("look".into()).spawn(move || {
             let mut away = 0;
@@ -225,15 +230,16 @@ impl State {
                     Ok(false) => return,
                     Err(error) => {
                         tracing::info!(%error, "the login screen has nothing new of this user");
-                        if matches!(error.kind(), ErrorKind::NotFound | ErrorKind::ConnectionRefused) {
-                            // Without one nobody waits for it at a logout.
-                            tell.send(turn.number).ok();
+                        let missing = matches!(error.kind(), ErrorKind::NotFound | ErrorKind::ConnectionRefused);
+                        if missing || withdrawing {
                             away += 1;
-                            if away == TRIES {
+                            if away < TRIES {
+                                std::thread::sleep(BACK);
+                                continue;
+                            }
+                            if missing && !withdrawing {
                                 return;
                             }
-                            std::thread::sleep(BACK);
-                            continue;
                         }
                     }
                 }
@@ -249,7 +255,17 @@ impl State {
 
     /// Whether the login screen cannot show anything that this user keeps to themselves.
     pub(crate) fn is_look_private(&self) -> bool {
-        self.is_login_screen() || self.shows_at_login() || self.desktop.wallpaper.curtain.is_told
+        let curtain = &self.desktop.wallpaper.curtain;
+        self.is_login_screen() || self.shows_at_login() || !curtain.was_there || curtain.is_told
+    }
+
+    /// A withdrawal can already be on the slow retry when the session ends.
+    pub(crate) fn withdraw_at_logout(&mut self) -> Duration {
+        if self.is_look_private() {
+            return Duration::ZERO;
+        }
+        self.look_changed();
+        BACK * TRIES
     }
 
     /// Whether the login screen has the wallpaper of this user.
