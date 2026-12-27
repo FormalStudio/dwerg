@@ -560,6 +560,14 @@ impl Planes {
 }
 
 impl Arranged {
+    /// Only pointers and plates are offered to overlay planes. Look for an XRGB client
+    /// behind one of them, leaving a fullscreen client with nothing over it alone.
+    pub fn xrgb_under_overlay(&self, renderer: &mut Renderer) -> bool {
+        let mut pieces = self.pieces.iter();
+        pieces.any(|piece| matches!(piece, Piece::Plate(..) | Piece::Pointer(..)))
+            && pieces.any(|piece| fit(piece, renderer).is_some_and(|(format, _)| super::work::needs_alpha(format.code)))
+    }
+
     /// What became of the pointer, for the report.
     pub fn pointer(&self, states: &RenderElementStates) -> Option<String> {
         let piece = self.pieces.first().filter(|_| self.pointed)?;

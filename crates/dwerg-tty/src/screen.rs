@@ -139,6 +139,7 @@ pub struct Screen {
     /// The last picture that was drawn into the display's own buffers.
     drawn: Option<CommitCounter>,
     planes: Planes,
+    apple: bool,
     /// What its lowest plane takes.
     pub scanout: FormatSet,
     pub vrr: Vrr,
@@ -202,6 +203,17 @@ impl Pipe for Screen {
     }
 }
 
+/// Keep the cursor on its own plane when we can draw the desktop with explicit alpha.
+/// If only an XRGB swapchain is available, draw the cursor into it too.
+fn apple_planes(mut flags: FrameFlags, primary: smithay::backend::allocator::Fourcc, client_xrgb: bool) -> FrameFlags {
+    if work::needs_alpha(primary) {
+        flags.remove(FrameFlags::ALLOW_OVERLAY_PLANE_SCANOUT | FrameFlags::ALLOW_CURSOR_PLANE_SCANOUT);
+    } else if client_xrgb {
+        flags.remove(FrameFlags::ALLOW_PRIMARY_PLANE_SCANOUT_ANY | FrameFlags::ALLOW_PRIMARY_PLANE_SCANOUT);
+    }
+    flags
+}
+
 impl Screen {
     pub fn new(
         info: OutputInfo,
@@ -237,6 +249,7 @@ impl Screen {
             number: 0,
             drawn: None,
             planes,
+            apple: driver == "apple",
             scanout,
             vrr,
             sunlight: Sunlight::default(),
@@ -374,6 +387,9 @@ impl Screen {
             (false, true) => few,
             (false, false) => few | FrameFlags::ALLOW_OVERLAY_PLANE_SCANOUT,
         };
+        if self.apple {
+            flags = apple_planes(flags, compositor.format(), arranged.xrgb_under_overlay(renderer));
+        }
         flags.set(FrameFlags::SKIP_TESTS, busy);
         #[expect(clippy::disallowed_methods, reason = "counted below")]
         let result = compositor
@@ -592,6 +608,23 @@ impl Screen {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_single_plane_may_show_eight_bit_xrgb_on_apple() {
+        use smithay::backend::allocator::Fourcc;
+        let above = FrameFlags::ALLOW_OVERLAY_PLANE_SCANOUT | FrameFlags::ALLOW_CURSOR_PLANE_SCANOUT;
+        let direct = FrameFlags::ALLOW_PRIMARY_PLANE_SCANOUT_ANY;
+        let all = above | direct;
+        for code in [Fourcc::Argb8888, Fourcc::Abgr8888, Fourcc::Xrgb2101010] {
+            assert_eq!(apple_planes(all, code, false), all);
+            assert_eq!(apple_planes(all, code, true), above);
+            assert_eq!(apple_planes(FrameFlags::empty(), code, true), FrameFlags::empty());
+        }
+        for code in [Fourcc::Xrgb8888, Fourcc::Xbgr8888] {
+            assert_eq!(apple_planes(all, code, true), direct);
+            assert_eq!(apple_planes(all, code, false), direct);
+        }
+    }
 
     #[test]
     fn a_fence_from_before_the_frame_was_reached_when_it_was_handed_over() {
