@@ -233,7 +233,7 @@ fn keys(table: &Table, before: &str) -> Vec<String> {
 fn every_setting_has_a_control_on_its_page(cx: &mut TestApp) {
     let mut app = Settings::open(
         cx,
-        "[keyboard]\nlayouts = [\"us\", \"es\"]\n[tiling]\nlayout = \"scrolling\"\n[apps.\"org.example.Notes\"]\ngame = true\n",
+        "[workspaces]\ncount = 4\ndisplays = \"separate\"\n[keyboard]\nlayouts = [\"us\", \"es\"]\n[tiling]\nlayout = \"scrolling\"\n[apps.\"org.example.Notes\"]\ngame = true\n",
     );
     let mut missing = Vec::new();
     let pages: Vec<Page> = PAGES.iter().flat_map(|(_, pages)| *pages).copied().collect();
@@ -355,6 +355,12 @@ fn use_control(app: &mut Settings<'_>, record: &Record) -> bool {
                 None if record.key == "quick-settings.tiles" => app.click("tile-dark-style"),
                 None if record.key == "dock.pinned" => app.add_pin(),
                 None if record.key == "workspaces.names" => app.name_workspace(0, "Web"),
+                None if record.key == "workspaces.layout" => {
+                    let node = app.need("workspace-layout-0");
+                    app.cx.emit(node.id, SelectChanged { index: 2 });
+                }
+                // It takes a display, of which there is none here.
+                None if record.key == "workspaces.pin" => return false,
                 None if record.key == "keyboard.options" => app.click("option-caps:escape"),
                 None if record.key == "keyboard.layouts" => app.add_layout("es"),
                 None if record.key.starts_with("fonts.") => {
@@ -399,10 +405,7 @@ fn a_control_writes_its_own_key_and_the_menu_takes_it_back(cx: &mut TestApp) {
         assert!(app.node(&format!("{key}-origin")).is_none(), "{key} is the default again");
     }
     // Lists of tables, which get pages of their own.
-    assert_eq!(
-        only_in_the_file,
-        ["display", "windows.rule", "workspaces.pin", "workspaces.layout", "keys.command", "input.device"]
-    );
+    assert_eq!(only_in_the_file, ["display", "windows.rule", "workspaces.pin", "keys.command", "input.device"]);
 }
 
 #[nd::test]
@@ -480,9 +483,9 @@ fn a_file_of_another_program_is_not_written(cx: &mut TestApp) {
 #[nd::test]
 fn a_file_that_is_not_there_is_made_to_be_opened(cx: &mut TestApp) {
     let mut app = Settings::open(cx, "");
-    app.page(Page::Workspaces);
+    app.page(Page::Pointing);
     fs::remove_file(&app.file).unwrap();
-    click(app.cx, app.window.id(), "workspaces.pin");
+    click(app.cx, app.window.id(), "input.device");
     app.wait("it is there", |app| app.file.exists());
     assert_eq!(app.file(), "");
 }
@@ -727,6 +730,31 @@ fn each_workspace_has_a_field_for_its_name(cx: &mut TestApp) {
     app.name_workspace(4, "");
     app.name_workspace(3, "");
     assert_eq!(app.file(), "[workspaces]\nnames = ['Web', 'Code']\n");
+}
+
+#[nd::test]
+fn a_workspace_has_a_layout_while_there_is_a_fixed_number(cx: &mut TestApp) {
+    let mut app = Settings::open(cx, "[workspaces]\nnames = ['Web']\n");
+    app.page(Page::Workspaces);
+    assert!(app.node("workspaces.layout").is_none() && app.node("workspaces.pin").is_none(), "{}", app.text());
+    app.edit(
+        "[workspaces]\ncount = 3\nnames = ['Web']\n[[workspaces.layout]]\nworkspace = 3\nlayout = 'dwindle'\n\
+         [[workspaces.layout]]\nworkspace = 3\nlayout = 'free'\n",
+    );
+    app.wait("the layouts count", |app| app.node("workspaces.layout").is_some());
+    app.click("workspaces.layout");
+    assert!(app.need("workspace-0-row").subtree_text().contains("Web") && app.node("workspace-3-row").is_none());
+    assert_eq!(app.need("workspace-layout-2").value.as_deref(), Some("Split"), "the first one counts");
+    for (at, index) in [(1, 3), (2, 1), (1, 2), (2, 0)] {
+        let node = app.need(&format!("workspace-layout-{at}"));
+        app.cx.emit(node.id, SelectChanged { index });
+        app.settle();
+    }
+    let file = app.file();
+    assert_eq!(file.matches("[[workspaces.layout]]").count(), 1, "{file}");
+    assert!(file.contains("workspace = 2") && file.contains("layout = \"dwindle\""), "{file}");
+    app.click("back");
+    assert!(app.said("workspaces.layout").contains("1 Workspace"), "{}", app.said("workspaces.layout"));
 }
 
 #[nd::test]

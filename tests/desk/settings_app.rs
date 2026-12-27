@@ -725,15 +725,19 @@ fn a_device_that_is_paired_asks_the_user_in_its_row() {
 
 #[test]
 fn the_pages_of_the_system_have_what_is_theirs() {
-    let text = "[privacy]\nallowed-programs = ['/usr/bin/wl-paste']\n[apps.'org.example.Paint']\nnotifications = 'list'\n[[workspaces.pin]]\nworkspace = 2\noutput = 'DP-1'\n";
+    let text = "[privacy]\nallowed-programs = ['/usr/bin/wl-paste']\n[apps.'org.example.Paint']\nnotifications = 'list'\n\
+                [workspaces]\ncount = 5\ndisplays = 'separate'\nnames = ['Web', 'Mail']\n\
+                [[workspaces.pin]]\nworkspace = 2\noutput = 'DP-1'\n[[workspaces.layout]]\nworkspace = 3\nlayout = 'dwindle'\n";
     let mut wrong = Vec::new();
-    for (page, desktop, style) in [
-        ("privacy", DESKTOP, "light"),
-        ("privacy", "480x760", "dark"),
-        ("notifications", DESKTOP, "light"),
-        ("accessibility", DESKTOP, "dark"),
-        ("workspaces", DESKTOP, "light"),
-        ("apps", DESKTOP, "light"),
+    for (page, desktop, style, press) in [
+        ("privacy", DESKTOP, "light", None),
+        ("privacy", "480x760", "dark", None),
+        ("notifications", DESKTOP, "light", None),
+        ("accessibility", DESKTOP, "dark", None),
+        ("workspaces", DESKTOP, "light", None),
+        ("workspaces", DESKTOP, "light", Some(("displays", [600., 331.]))),
+        ("workspaces", DESKTOP, "dark", Some(("layouts", [600., 386.]))),
+        ("apps", DESKTOP, "light", None),
     ] {
         let folder = tempfile::tempdir().unwrap();
         fs::create_dir(folder.path().join("dwerg")).unwrap();
@@ -741,8 +745,13 @@ fn the_pages_of_the_system_have_what_is_theirs() {
         let app = Settings::with(Desk::start(&[desktop]), folder, Fprintd::start("", 0, &[]), 0, page, style, text);
         // The apps are read by a thread, which no frame waits for.
         std::thread::sleep(Duration::from_secs(1));
-        let narrow = if desktop == DESKTOP { "" } else { "-narrow" };
-        wrong.extend(golden::check("3G", &format!("settings-{page}{narrow}-{style}"), &app.picture()).err());
+        let mut more = if desktop == DESKTOP { String::new() } else { "-narrow".into() };
+        if let Some((name, at)) = press {
+            app.picture();
+            app.press(at);
+            more = format!("-{name}");
+        }
+        wrong.extend(golden::check("3G", &format!("settings-{page}{more}-{style}"), &app.picture()).err());
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }

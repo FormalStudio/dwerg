@@ -4,14 +4,7 @@ use dwerg_settings::{Kind, PICTURES, Record};
 use nd::{native::Role, prelude::*};
 use toml::Value;
 
-use crate::{
-    appearance::is_wallpaper,
-    bar, keyboard,
-    prefs::faced,
-    shortcuts::spoken,
-    strip,
-    workspaces::{self, NAMES},
-};
+use crate::{appearance::is_wallpaper, bar, keyboard, prefs::faced, shortcuts::spoken, strip, workspaces};
 
 /// What a name in the file, or a number in it, means to a person.
 #[derive(Clone, Debug, PartialEq)]
@@ -464,8 +457,8 @@ pub fn said(record: &Record, value: Option<&Value>) -> String {
     if strip::is_list(&record.key) {
         return strip::said(value);
     }
-    if record.key == NAMES {
-        return workspaces::said(value);
+    if workspaces::has_page(record) {
+        return workspaces::said(&record.key, value);
     }
     let Some(value) = value else { return nothing(record).into() };
     if let Shape::Choose(entries, _) = shape(record)
