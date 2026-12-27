@@ -1,6 +1,8 @@
 //! Headphone controls owned only by the active desktop session.
+mod advanced;
 mod airpods;
 pub(crate) mod bridge;
+pub use advanced::{Advanced, Setting};
 pub use airpods::{Level, Noise};
 
 use crate::machine::bluetooth::Bluetooth;
@@ -43,10 +45,19 @@ pub struct Headset {
     pub control_held: bool,
     /// The last change received no confirmation.
     pub unanswered: bool,
+    /// Preferences confirmed on the current connection.
+    #[serde(default)]
+    pub advanced: Advanced,
 }
 
 type Devices = BTreeMap<String, String>;
-type Commands = BTreeMap<String, Sender<Noise>>;
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Command {
+    Noise(Noise),
+    Setting(Setting),
+}
+
+type Commands = BTreeMap<String, (Sender<Command>, Advanced)>;
 #[derive(Default, Clone)]
 pub(crate) struct Control {
     commands: Rc<RefCell<Commands>>,
@@ -59,8 +70,18 @@ impl Control {
         }
     }
 
-    pub(crate) fn set(&self, path: &str, mode: Noise) -> bool {
-        self.commands.borrow().get(path).is_some_and(|tx| tx.try_send(mode).is_ok())
+    pub(crate) fn set(&self, path: &str, command: Command) -> bool {
+        let mut commands = self.commands.borrow_mut();
+        let Some((tx, state)) = commands.get_mut(path) else { return false };
+        if let Command::Setting(setting) = command {
+            if !state.accepts(setting) || tx.try_send(command).is_err() {
+                return false;
+            }
+            // Reserve the slot until the channel publishes its next report.
+            state.pending = Some(setting);
+            return true;
+        }
+        tx.try_send(command).is_ok()
     }
 }
 
@@ -196,8 +217,11 @@ async fn watch(
                         let Some(model) = or(restart, identify).await else { continue };
                         control.retries.borrow_mut().remove(&path);
                         let (tx, rx) = async_channel::bounded(1);
-                        control.commands.borrow_mut().insert(path.clone(), tx);
+                        control.commands.borrow_mut().insert(path.clone(), (tx, Advanced::default()));
                         let report = |state: airpods::State, pending, control_held| {
+                            if let Some((_, settings)) = control.commands.borrow_mut().get_mut(&path) {
+                                *settings = state.advanced;
+                            }
                             known.borrow_mut().insert(
                                 path.clone(),
                                 Headset {
@@ -211,6 +235,7 @@ async fn watch(
                                     mode: state.noise,
                                     modes: model.modes.to_vec(),
                                     unanswered: state.unanswered,
+                                    advanced: state.advanced,
                                     pending,
                                     control_held,
                                 },

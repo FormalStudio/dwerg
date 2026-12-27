@@ -82,6 +82,7 @@ fn headphones(log: PathBuf, cx: &mut App) -> Entity<Machine> {
     let set = Headset {
         path,
         model: "airpods_pro_3".into(),
+        advanced: Default::default(),
         left: Some(Level { percent: 84, charging: false }),
         right: Some(Level { percent: 16, charging: false }),
         case: Some(Level { percent: 64, charging: true }),

@@ -78,6 +78,8 @@ pub enum Ask {
     Bluetooth(bool),
     /// Change the noise mode on this device.
     Noise(String, Noise),
+    /// Change one reported preference on this headset.
+    HeadphoneSetting(String, headphones::Setting),
     /// Retry failed channels when the user opens Bluetooth.
     RetryHeadphones,
     /// Connects a device, or ends that.
@@ -302,8 +304,19 @@ impl Machine {
             }
             Ask::Noise(path, mode) => {
                 let sent = match &self.headphones {
-                    Some(control) => control.set(&path, mode),
+                    Some(control) => control.set(&path, headphones::Command::Noise(mode)),
                     None => headphones::bridge::set(&self.session().await.map_err(failed)?, &path, mode)
+                        .await
+                        .map_err(failed)?,
+                };
+                if !sent {
+                    return Err(Failure::Other);
+                }
+            }
+            Ask::HeadphoneSetting(path, setting) => {
+                let sent = match &self.headphones {
+                    Some(control) => control.set(&path, headphones::Command::Setting(setting)),
+                    None => headphones::bridge::configure(&self.session().await.map_err(failed)?, &path, setting)
                         .await
                         .map_err(failed)?,
                 };

@@ -103,11 +103,13 @@ fn settings_hears_the_active_desktop_and_uses_its_channel_across_handover() {
                 let (retry, again) = async_channel::bounded(1);
                 let (send, changes) = async_channel::bounded(1);
                 let path = "/org/bluez/hci0/dev_1".to_owned();
-                control.commands.borrow_mut().insert(path.clone(), commands);
+                let advanced = Advanced { adaptive: Some(12), ..Advanced::default() };
+                control.commands.borrow_mut().insert(path.clone(), (commands, advanced));
                 control.retries.borrow_mut().insert(path.clone(), retry);
                 let run = async {
                     let mut device = Headset {
                         model: "airpods_pro_2".into(),
+                        advanced,
                         path: path.clone(),
                         left: Some(Level { percent, charging: false }),
                         mode: Some(Noise::Off),
@@ -124,7 +126,16 @@ fn settings_hears_the_active_desktop_and_uses_its_channel_across_handover() {
                     assert_eq!(devices, [device.clone()]);
                     assert!(settings.run(Ask::Noise(path.clone(), Noise::Adaptive)).await.is_err());
                     settings.run(Ask::Noise(path.clone(), Noise::Cancelling)).await.unwrap();
-                    assert_eq!(modes.recv().await.unwrap(), Noise::Cancelling);
+                    assert_eq!(modes.recv().await.unwrap(), Command::Noise(Noise::Cancelling));
+                    for setting in [Setting::Adaptive(101), Setting::OneBud(true)] {
+                        assert!(settings.run(Ask::HeadphoneSetting(path.clone(), setting)).await.is_err());
+                    }
+                    let level = Setting::Adaptive(80);
+                    settings.run(Ask::HeadphoneSetting(path.clone(), level)).await.unwrap();
+                    assert_eq!(modes.recv().await.unwrap(), Command::Setting(level));
+                    // Even before Settings receives the pending state, a second write cannot
+                    // replace this one.
+                    assert!(settings.run(Ask::HeadphoneSetting(path.clone(), level)).await.is_err());
                     settings.run(Ask::RetryHeadphones).await.unwrap();
                     again.recv().await.unwrap();
                     device.mode = Some(Noise::Cancelling);

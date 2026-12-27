@@ -197,6 +197,22 @@ impl Machine {
     }
 
     pub(crate) fn hear(&mut self, told: Told) {
+        if let Told::Headphones(sets) = &told {
+            // Commands and their errors belong to one connection. A later one
+            // can reuse its path before a D-Bus reply reaches us.
+            let keep = |ask: &Ask| {
+                let path = match ask {
+                    Ask::Noise(path, _) | Ask::HeadphoneSetting(path, _) => path,
+                    Ask::Device(device, false) if self.told.headphones.iter().any(|it| it.path == device.path) => {
+                        &device.path
+                    }
+                    _ => return true,
+                };
+                sets.iter().any(|set| &set.path == path)
+            };
+            self.refused.retain(|(ask, _)| keep(ask));
+            self.asked.retain(|(_, ask)| keep(ask));
+        }
         self.told.hear(told.clone());
         self.known.hear(told);
         // It can be older than what is still on its way.
@@ -287,7 +303,8 @@ impl Machine {
 fn is_same(one: &Ask, other: &Ask) -> bool {
     match (one, other) {
         (Ask::Device(one, _), Ask::Device(other, _)) | (Ask::Remove(one), Ask::Remove(other)) => one.path == other.path,
-        (Ask::Noise(one, _), Ask::Noise(other, _)) => one == other,
+        (Ask::Noise(one, _), Ask::Noise(other, _))
+        | (Ask::HeadphoneSetting(one, _), Ask::HeadphoneSetting(other, _)) => one == other,
         (Ask::Forget(one), Ask::Forget(other)) => one.ssid == other.ssid,
         (Ask::Tunnel(one, _), Ask::Tunnel(other, _)) => one.path == other.path,
         (Ask::Wired(one, _), Ask::Wired(other, _)) => one == other,

@@ -9,6 +9,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+use super::{Advanced, Command};
 use async_channel::Receiver;
 use async_io::{Async, Timer};
 use futures_lite::future::or;
@@ -106,12 +107,13 @@ pub struct State {
     pub noise: Option<Noise>,
     /// A request expired before the headphones confirmed it.
     pub unanswered: bool,
+    pub advanced: Advanced,
     /// Whether at least one ear is wearing the device.
     pub worn: Option<bool>,
 }
 
 impl State {
-    fn report(&mut self, packet: &[u8]) -> bool {
+    fn report(&mut self, model: Model, packet: &[u8]) -> bool {
         let [4, 0, 4, 0, opcode, 0, payload @ ..] = packet else { return false };
         match (opcode, payload) {
             (4, [count, records @ ..]) if (1..=4).contains(count) && records.len() == usize::from(*count) * 5 => {
@@ -146,6 +148,7 @@ impl State {
                 let Some(mode) = Noise::from_code(*value) else { return false };
                 self.noise = Some(mode);
             }
+            (9, [id, value, 0, 0, 0]) => return self.advanced.report(model, *id, *value),
             _ => return false,
         }
         true
@@ -218,15 +221,15 @@ impl Channel {
     }
 
     /// Wait for one recognized push. Other notifications and incomplete records never change the snapshot.
-    async fn receive(&self, state: &mut State) -> io::Result<bool> {
+    async fn receive(&self, model: Model, state: &mut State) -> io::Result<bool> {
         let mut bytes = [0; 512];
         loop {
             let (n, _) = self.0.read_with(|fd| Ok(net::recv(fd, &mut bytes[..], RecvFlags::empty())?)).await?;
             if n == 0 {
                 return Err(io::ErrorKind::UnexpectedEof.into());
             }
-            if state.report(&bytes[..n]) {
-                return Ok(bytes[4] == 9);
+            if state.report(model, &bytes[..n]) {
+                return Ok(bytes[4] == 9 && bytes[6] == 0x0d);
             }
             futures_lite::future::yield_now().await;
         }
@@ -261,7 +264,7 @@ async fn until<T>(deadline: Instant, work: impl Future<Output = io::Result<T>>) 
 pub(super) async fn serve(
     address: &str,
     model: Model,
-    commands: Receiver<Noise>,
+    commands: Receiver<Command>,
     report: impl Fn(State, Option<Noise>, bool),
 ) {
     run(|| Channel::connect(address), model, commands, report, RETRIES, CONNECT).await;
@@ -270,7 +273,7 @@ pub(super) async fn serve(
 async fn run<F: Future<Output = io::Result<Channel>>>(
     mut connect: impl FnMut() -> F,
     model: Model,
-    commands: Receiver<Noise>,
+    commands: Receiver<Command>,
     report: impl Fn(State, Option<Noise>, bool),
     retries: [Duration; 2],
     timeout: Duration,
@@ -282,7 +285,7 @@ async fn run<F: Future<Output = io::Result<Channel>>>(
         // first useful report in the deadline, rather than trusting connect.
         let opening = async {
             let channel = connect().await?;
-            channel.receive(&mut state).await?;
+            channel.receive(model, &mut state).await?;
             Ok(channel)
         };
         match until(Instant::now() + timeout, opening).await {
@@ -296,6 +299,10 @@ async fn run<F: Future<Output = io::Result<Channel>>>(
                 failures = 0;
                 state.worn = None;
                 state.noise = None;
+                state.advanced = Advanced {
+                    unanswered: state.advanced.pending.or(state.advanced.unanswered),
+                    ..Advanced::default()
+                };
                 report(state, None, false);
             }
             Err(_) => {
@@ -314,20 +321,21 @@ impl Channel {
     async fn follow(
         &self,
         model: Model,
-        commands: &Receiver<Noise>,
+        commands: &Receiver<Command>,
         state: &mut State,
         report: &impl Fn(State, Option<Noise>, bool),
         confirm: Duration,
     ) -> io::Result<()> {
         enum Event {
             Report(io::Result<bool>),
-            Command(Option<Noise>),
+            Command(Option<Command>),
             Expired,
         }
         let mut wanted: Option<(Noise, Instant)> = None;
+        let mut setting_until: Option<Instant> = None;
         loop {
             let deadline = async {
-                if let Some((_, until)) = wanted {
+                if let Some(until) = wanted.map(|w| w.1).into_iter().chain(setting_until).min() {
                     Timer::at(until).await;
                     Event::Expired
                 } else {
@@ -335,11 +343,24 @@ impl Channel {
                 }
             };
             let next = or(async { Event::Command(commands.recv().await.ok()) }, async {
-                Event::Report(self.receive(state).await)
+                Event::Report(self.receive(model, state).await)
             });
             match or(deadline, next).await {
                 Event::Command(None) => return Ok(()),
-                Event::Command(Some(mode)) => {
+                Event::Command(Some(Command::Setting(setting))) => {
+                    if !state.advanced.accepts(setting) {
+                        continue;
+                    }
+                    state.advanced.unanswered = None;
+                    state.advanced.pending = Some(setting);
+                    let expires = Instant::now() + confirm;
+                    setting_until = Some(expires);
+                    report(*state, wanted.map(|w| w.0), false);
+                    let (id, value) = setting.wire();
+                    until(expires, self.send(&[4, 0, 4, 0, 9, 0, id, value, 0, 0, 0])).await?;
+                    continue;
+                }
+                Event::Command(Some(Command::Noise(mode))) => {
                     if !model.modes.contains(&mode) || state.worn == Some(false) {
                         report(*state, wanted.map(|w| w.0), false);
                         continue;
@@ -357,10 +378,20 @@ impl Channel {
                     if (answer? && state.noise == wanted.map(|w| w.0)) || state.worn == Some(false) {
                         wanted = None;
                     }
+                    if state.advanced.pending.is_none() {
+                        setting_until = None;
+                    }
                 }
                 Event::Expired => {
-                    state.unanswered = true;
-                    wanted = None;
+                    let now = Instant::now();
+                    if wanted.is_some_and(|(_, at)| at <= now) {
+                        state.unanswered = true;
+                        wanted = None;
+                    }
+                    if setting_until.is_some_and(|at| at <= now) {
+                        state.advanced.unanswered = state.advanced.pending.take();
+                        setting_until = None;
+                    }
                 }
             }
             report(*state, wanted.map(|w| w.0), false);

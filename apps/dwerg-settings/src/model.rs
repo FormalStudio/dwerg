@@ -185,6 +185,7 @@ pub struct Model {
     still_shares: Option<String>,
     forgets: Option<Sender<shares::Order>>,
     machine: Machine,
+    pub(crate) adaptive: crate::headphones::Drafts,
     battery: Option<Battery>,
     bindings: Bindings,
     writer: Arc<Writer>,
@@ -234,6 +235,7 @@ impl Model {
             still_shares: None,
             forgets: None,
             machine: Machine::default(),
+            adaptive: Default::default(),
             battery: None,
             bindings: Bindings::default(),
             writer,
@@ -310,7 +312,12 @@ impl Model {
                 self.asks = asked.filter(|asked| asked.id > self.answered);
             }
             News::Battery(battery) => self.battery = battery,
-            News::Told(told) => self.machine.hear(told),
+            News::Told(told) => {
+                if let Told::Headphones(sets) = &told {
+                    self.adaptive.retain(sets);
+                }
+                self.machine.hear(told);
+            }
             News::Done(number, done) => self.machine.done(number, done),
             News::Sound(event) => self.machine.hear_sound(event),
             News::Reader(reader) => self.reader = reader,

@@ -40,21 +40,22 @@ fn l2cap_uses_the_bluetooth_byte_order_and_classic_channel() {
 #[test]
 fn partial_or_invalid_packets_never_mix_the_previous_readings_with_new_ones() {
     let mut state = State::default();
+    let model = model("v004cp2014").unwrap();
     let max = [4, 0, 4, 0, 4, 0, 1, 1, 1, 0, 2, 1];
-    assert!(state.report(&max));
+    assert!(state.report(model, &max));
     assert_eq!(state.single, Some(Level { percent: 0, charging: false }));
     let before = state;
     let valid = [4, 0, 4, 0, 4, 0, 2, 2, 1, 54, 2, 1, 4, 1, 42, 1, 1];
     for n in 0..valid.len() {
-        assert!(!state.report(&valid[..n]));
+        assert!(!state.report(model, &valid[..n]));
     }
     for (index, bad) in [(0, 0), (5, 1), (6, 8), (12, 2), (12, 9), (13, 0), (14, 101), (15, 123), (16, 0)] {
         let mut invalid = valid;
         invalid[index] = bad;
-        assert!(!state.report(&invalid));
+        assert!(!state.report(model, &invalid));
         assert_eq!(state, before);
     }
-    assert!(state.report(&valid));
+    assert!(state.report(model, &valid));
     assert_eq!(state.left, Some(Level { percent: 42, charging: true }));
 }
 
@@ -73,6 +74,7 @@ fn a_control_session_reports_buds_case_and_mode_without_confirming_its_own_write
         packet(&[4, 0, 4, 0, 77, 0, 255, 0, 0, 0, 0, 0, 0, 0]);
         packet(&[4, 0, 4, 0, 15, 0, 255, 255, 255, 255]);
 
+        let pro2 = model("v004cp2014").unwrap();
         let mut state = State::default();
         let push = |data: &[u8]| assert_eq!(net::send(&pods, data, SendFlags::NOSIGNAL).unwrap(), data.len());
         // Pro 2 AAP battery capture. Right reports first.
@@ -80,7 +82,7 @@ fn a_control_session_reports_buds_case_and_mode_without_confirming_its_own_write
         push(&[4, 0, 4, 0, 6, 0, 0, 2]);
         push(&[4, 0, 4, 0, 9, 0, 13, 3, 0, 0, 0]);
         for _ in 0..3 {
-            channel.receive(&mut state).await.unwrap();
+            channel.receive(pro2, &mut state).await.unwrap();
         }
         assert_eq!(state.right, Some(Level { percent: 100, charging: false }));
         assert_eq!(state.left, Some(Level { percent: 99, charging: true }));
@@ -94,18 +96,18 @@ fn a_control_session_reports_buds_case_and_mode_without_confirming_its_own_write
         assert_eq!(state.noise, Some(Noise::Transparency));
         push(&[4, 0, 4, 0, 9, 0, 13, 99, 0, 0, 0]);
         push(&[4, 0, 4, 0, 9, 0, 13, 4, 0, 0, 0]);
-        channel.receive(&mut state).await.unwrap();
+        channel.receive(pro2, &mut state).await.unwrap();
         assert_eq!(state.noise, Some(Noise::Adaptive));
         push(&[4, 0, 4, 0, 6, 0, 2, 1]);
         push(&[4, 0, 4, 0, 4, 0, 2, 2, 1, 0, 4, 1, 8, 1, 0, 4, 1]);
-        channel.receive(&mut state).await.unwrap();
-        channel.receive(&mut state).await.unwrap();
+        channel.receive(pro2, &mut state).await.unwrap();
+        channel.receive(pro2, &mut state).await.unwrap();
         assert_eq!(state.worn, Some(false));
         assert_eq!(state.right, None);
         assert_eq!(state.case.unwrap().percent, 17);
         push(&[4, 0, 4, 0, 4, 0, 1, 4, 1, 3]);
         drop(pods);
-        assert_eq!(channel.receive(&mut state).await.unwrap_err().kind(), io::ErrorKind::UnexpectedEof);
+        assert_eq!(channel.receive(pro2, &mut state).await.unwrap_err().kind(), io::ErrorKind::UnexpectedEof);
         assert_eq!(state.left.unwrap().percent, 99);
     });
 }
@@ -130,11 +132,11 @@ fn an_older_mode_and_a_battery_report_cannot_confirm_a_later_request() {
     let simulate = async {
         let mut observed = State::default();
         for mode in [Adaptive, Cancelling] {
-            send.send(mode).await.unwrap();
+            send.send(Command::Noise(mode)).await.unwrap();
             let (confirmed, pending) = replies.recv().await.unwrap();
             assert_eq!(confirmed.noise, Some(Transparency));
             assert_eq!(pending, Some(mode));
-            assert!(peer.receive(&mut observed).await.unwrap());
+            assert!(peer.receive(model, &mut observed).await.unwrap());
             assert_eq!(observed.noise, Some(mode));
         }
         peer.set_noise(model, Adaptive).await.unwrap();
@@ -168,18 +170,18 @@ fn an_unanswered_request_expires_and_taking_buds_out_blocks_controls() {
     let mut state = State { noise: Some(Adaptive), ..State::default() };
     let report = |confirmed: State, pending, _| updates.try_send((confirmed, pending)).unwrap();
     let simulate = async {
-        send.send(Transparency).await.unwrap();
+        send.send(Command::Noise(Transparency)).await.unwrap();
         assert_eq!(replies.recv().await.unwrap().1, Some(Transparency));
         let (confirmed, pending) = replies.recv().await.unwrap();
         assert_eq!(confirmed.noise, Some(Adaptive));
         assert!(confirmed.unanswered);
         assert_eq!(pending, None);
         let mut seen = State::default();
-        peer.receive(&mut seen).await.unwrap();
+        peer.receive(model, &mut seen).await.unwrap();
         assert_eq!(seen.noise, Some(Transparency));
         peer.send(&[4, 0, 4, 0, 6, 0, 1, 2]).await.unwrap();
         assert_eq!(replies.recv().await.unwrap().0.worn, Some(false));
-        send.send(Cancelling).await.unwrap();
+        send.send(Command::Noise(Cancelling)).await.unwrap();
         assert_eq!(replies.recv().await.unwrap().1, None);
         assert_eq!(net::recv(peer.0.get_ref(), &mut [0u8; 16][..], RecvFlags::DONTWAIT), Err(rustix::io::Errno::AGAIN));
         send.close();
@@ -236,12 +238,12 @@ fn a_link_lost_with_a_pending_write_reconnects_without_replaying_it() {
     let simulate = async move {
         old.set_noise(model, Noise::Adaptive).await.unwrap();
         assert_eq!(replies.recv().await.unwrap(), (Some(Noise::Adaptive), None));
-        send.send(Noise::Cancelling).await.unwrap();
+        send.send(Command::Noise(Noise::Cancelling)).await.unwrap();
         assert_eq!(replies.recv().await.unwrap(), (Some(Noise::Adaptive), Some(Noise::Cancelling)));
-        old.receive(&mut State::default()).await.unwrap();
+        old.receive(model, &mut State::default()).await.unwrap();
         drop(old);
         assert_eq!(replies.recv().await.unwrap(), (None, None));
-        send.send(Noise::Transparency).await.unwrap();
+        send.send(Command::Noise(Noise::Transparency)).await.unwrap();
         new.set_noise(model, Noise::Cancelling).await.unwrap();
         assert_eq!(replies.recv().await.unwrap(), (Some(Noise::Cancelling), None));
         assert_eq!(net::recv(new.0.get_ref(), &mut [0u8; 16][..], RecvFlags::DONTWAIT), Err(rustix::io::Errno::AGAIN));
@@ -251,6 +253,110 @@ fn a_link_lost_with_a_pending_write_reconnects_without_replaying_it() {
         let session = run(connect, model, commands, report, RETRIES, CONNECT);
         futures_lite::future::zip(session, simulate).await;
         Ok(())
+    }))
+    .unwrap();
+}
+
+#[test]
+fn advanced_controls_require_both_a_capable_model_and_a_valid_report() {
+    use crate::headphones::Setting;
+    let mut state = State::default();
+    let pro = model("v004cp2014").unwrap();
+    let plain = model("v004cp2019").unwrap();
+    let max = model("v004cp201f").unwrap();
+    let setting = |id, value| [4, 0, 4, 0, 9, 0, id, value, 0, 0, 0];
+    assert!(!state.advanced.accepts(Setting::Adaptive(75)));
+    assert!(!state.report(plain, &setting(0x2e, 75)));
+    assert!(!state.report(plain, &setting(0x1b, 1)));
+    assert!(!state.report(max, &setting(0x1b, 1)));
+    assert!(!state.report(max, &setting(0x26, 2)));
+    for (id, value) in [(0x2e, 101), (0x1b, 0), (0x26, 3), (0x1b, 255), (0x26, 0)] {
+        assert!(!state.report(pro, &setting(id, value)));
+    }
+    assert!(!state.report(pro, &setting(0x2e, 75)[..10]));
+    assert_eq!(state.advanced, Advanced::default());
+    assert!(state.report(plain, &setting(0x26, 1)));
+    assert_eq!(state.advanced.personalised, Some(true));
+    assert!(state.report(pro, &setting(0x2e, 0)));
+    assert!(state.advanced.accepts(Setting::Adaptive(100)));
+    assert!(!state.advanced.accepts(Setting::Adaptive(101)));
+    assert!(!state.advanced.accepts(Setting::OneBud(false)));
+}
+
+#[test]
+fn each_advanced_write_waits_for_its_own_setting_and_value() {
+    use crate::headphones::Setting;
+    let (channel, peer) = pair();
+    let (send, commands) = async_channel::unbounded();
+    let (updates, replies) = async_channel::unbounded();
+    let model = model("v004cp2028").unwrap();
+    let mut state = State::default();
+    let report = |confirmed: State, _, _| updates.try_send(confirmed.advanced).unwrap();
+    let simulate = async {
+        let packet = |id, value| [4, 0, 4, 0, 9, 0, id, value, 0, 0, 0];
+        for (setting, id, old, new) in [
+            (Setting::Adaptive(100), 0x2e, 22, 100),
+            (Setting::OneBud(false), 0x1b, 1, 2),
+            (Setting::Personalised(true), 0x26, 2, 1),
+        ] {
+            peer.send(&packet(id, old)).await.unwrap();
+            let previous = replies.recv().await.unwrap();
+            assert!(previous.accepts(setting));
+            send.send(Command::Setting(setting)).await.unwrap();
+            let pending = Advanced { pending: Some(setting), ..previous };
+            assert_eq!(replies.recv().await.unwrap(), pending);
+            let mut raw = [0; 24];
+            let (n, _) = peer.0.read_with(|fd| Ok(net::recv(fd, &mut raw[..], RecvFlags::empty())?)).await.unwrap();
+            assert_eq!(&raw[..n], packet(id, new));
+            for other in [packet(0x0d, 2), packet(id, old)] {
+                peer.send(&other).await.unwrap();
+                assert_eq!(replies.recv().await.unwrap(), pending);
+            }
+            peer.send(&packet(id, new)).await.unwrap();
+            let confirmed = replies.recv().await.unwrap();
+            assert_eq!(confirmed.pending, None);
+            assert_eq!(confirmed.unanswered, None);
+            match setting {
+                Setting::Adaptive(value) => assert_eq!(confirmed.adaptive, Some(value)),
+                Setting::OneBud(on) => assert_eq!(confirmed.one_bud, Some(on)),
+                Setting::Personalised(on) => assert_eq!(confirmed.personalised, Some(on)),
+            }
+        }
+        send.close();
+    };
+    async_io::block_on(until(Instant::now() + Duration::from_secs(3), async {
+        let listen = channel.follow(model, &commands, &mut state, &report, CONFIRM);
+        futures_lite::future::zip(listen, simulate).await.0
+    }))
+    .unwrap();
+}
+
+#[test]
+fn an_unanswered_advanced_write_preserves_the_reading_until_another_attempt() {
+    use crate::headphones::Setting;
+    let (channel, peer) = pair();
+    let (send, commands) = async_channel::unbounded();
+    let (updates, replies) = async_channel::unbounded();
+    let model = model("v004cp2014").unwrap();
+    let mut state = State::default();
+    let report = |confirmed: State, _, _| updates.try_send(confirmed.advanced).unwrap();
+    let simulate = async {
+        let change = Setting::OneBud(true);
+        peer.send(&[4, 0, 4, 0, 9, 0, 0x1b, 2, 0, 0, 0]).await.unwrap();
+        let initial = replies.recv().await.unwrap();
+        send.send(Command::Setting(change)).await.unwrap();
+        assert_eq!(replies.recv().await.unwrap().pending, Some(change));
+        let expired = Advanced { unanswered: Some(change), ..initial };
+        assert_eq!(replies.recv().await.unwrap(), expired);
+        peer.send(&[4, 0, 4, 0, 6, 0, 1, 2]).await.unwrap();
+        assert_eq!(replies.recv().await.unwrap(), expired);
+        send.send(Command::Setting(change)).await.unwrap();
+        assert_eq!(replies.recv().await.unwrap(), Advanced { pending: Some(change), ..initial });
+        send.close();
+    };
+    async_io::block_on(until(Instant::now() + Duration::from_secs(3), async {
+        let listen = channel.follow(model, &commands, &mut state, &report, Duration::from_millis(10));
+        futures_lite::future::zip(listen, simulate).await.0
     }))
     .unwrap();
 }

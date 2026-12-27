@@ -115,7 +115,7 @@ fn words(page: Page) -> &'static str {
         }
         Page::Network => "wi-fi wifi wireless network internet wired ethernet vpn password airplane mode",
         Page::Headphones => {
-            "headphones airpods earbuds noise control cancelling cancellation anc adaptive transparency battery charging case microphone"
+            "headphones airpods earbuds noise control cancelling cancellation anc adaptive transparency battery charging case microphone level personalised personalized volume one airpod"
         }
         Page::Bluetooth => "bluetooth wireless devices headphones pair connect",
         Page::Sound => "sound volume output input device speakers headphones microphone mute apps",

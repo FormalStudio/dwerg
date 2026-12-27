@@ -564,6 +564,9 @@ fn headphones_appear_with_their_own_readings_and_actions(cx: &mut TestApp) {
     set.worn = None;
     app.hear(report(&set));
     assert!(app.node(noise).is_none());
+    assert!(app.node("headphones-noise-/buds-retry").is_none());
+    set.control_held = true;
+    app.hear(report(&set));
     app.press("headphones-noise-/buds-retry");
     assert!(matches!(app.asked().1, Ask::RetryHeadphones));
     app.press("headphones-/buds");
@@ -590,4 +593,97 @@ fn headphones_only_offer_supported_modes_and_audio_routes(cx: &mut TestApp) {
     app.cx.emit(list.id, SelectChanged { index: 0 });
     app.cx.run_until_idle();
     assert_eq!(app.commands(), [Command::SetDefaultSink(Some("bt".into()))]);
+}
+
+#[nd::test]
+fn advanced_headphone_changes_wait_for_echo_and_forget_old_connections(cx: &mut TestApp) {
+    use dwerg_services::headphones::{Advanced, Headset, Noise, Setting};
+    let mut app = Settings::open(cx);
+    let mut set = Headset {
+        path: "/buds".into(),
+        mode: Some(Noise::Adaptive),
+        modes: vec![Noise::Adaptive, Noise::Cancelling],
+        advanced: Advanced { one_bud: Some(false), personalised: Some(true), ..Default::default() },
+        ..Default::default()
+    };
+    let report = |set: &Headset| News::Told(Told::Headphones(vec![set.clone()]));
+    app.hear(report(&set));
+    app.page(Page::Headphones);
+    assert!(matches!(app.asked().1, Ask::RetryHeadphones));
+    let one = "headphones-one-bud-/buds";
+    let personal = "headphones-personalised-/buds";
+    assert!(app.node("headphones-adaptive-/buds").is_none());
+    assert_eq!(app.node(one).unwrap().checked, Some(false));
+    assert_eq!(app.node(personal).unwrap().checked, Some(true));
+    app.press(one);
+    let (number, ask) = app.asked();
+    assert!(matches!(ask, Ask::HeadphoneSetting(path, Setting::OneBud(true)) if path == "/buds"));
+    assert!(!app.node(personal).unwrap().enabled);
+    set.advanced.pending = Some(Setting::OneBud(true));
+    app.hear(report(&set));
+    app.hear(News::Done(number, Ok(None)));
+    assert_eq!(app.node(one).unwrap().checked, Some(false), "pending is not a reading");
+    assert!(!app.node(one).unwrap().enabled && app.said(one).contains("Changing"));
+    set.advanced.pending = None;
+    set.advanced.one_bud = Some(true);
+    app.hear(report(&set));
+    assert_eq!(app.node(one).unwrap().checked, Some(true));
+    app.press(personal);
+    let (number, ask) = app.asked();
+    assert!(matches!(ask, Ask::HeadphoneSetting(path, Setting::Personalised(false)) if path == "/buds"));
+    app.hear(News::Done(number, Err(Failure::Other)));
+    assert!(app.said(personal).contains("did not answer"));
+    let noise = "headphones-noise-/buds";
+    let list = app.node(noise).unwrap();
+    app.cx.emit(list.id, SelectChanged { index: 1 });
+    app.cx.run_until_idle();
+    let (number, _) = app.asked();
+    app.hear(News::Told(Told::Headphones(Vec::new())));
+    app.hear(report(&set));
+    app.hear(News::Done(number, Err(Failure::Other)));
+    assert!(!app.said(personal).contains("did not answer") && !app.said(noise).contains("did not answer"));
+}
+
+#[nd::test]
+fn adaptive_level_sends_the_last_value_and_cancels_on_disconnect(cx: &mut TestApp) {
+    use dwerg_services::headphones::{Advanced, Headset, Noise, Setting};
+    let mut app = Settings::open(cx);
+    let mut set = Headset {
+        path: "/buds".into(),
+        mode: Some(Noise::Adaptive),
+        modes: vec![Noise::Adaptive, Noise::Cancelling],
+        advanced: Advanced { adaptive: Some(40), ..Default::default() },
+        ..Default::default()
+    };
+    let report = |set: &Headset| News::Told(Told::Headphones(vec![set.clone()]));
+    app.hear(report(&set));
+    app.page(Page::Headphones);
+    assert!(matches!(app.asked().1, Ask::RetryHeadphones));
+    let id = "headphones-adaptive-/buds";
+    let slide = |app: &mut Settings<'_>, value| {
+        let slider = app.node(id).unwrap();
+        app.cx.emit(slider.id, SliderChanged { value });
+        app.cx.run_until_idle();
+    };
+    slide(&mut app, 58.);
+    slide(&mut app, 65.);
+    app.hear(News::Told(Told::Headphones(Vec::new())));
+    app.hear(report(&set));
+    slide(&mut app, 42.);
+    slide(&mut app, 83.);
+    for _ in 0..300 {
+        nd::system::run_pending(app.cx);
+        app.cx.run_until_idle();
+        if !app.requests.is_empty() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    let (_, ask) = app.asked();
+    assert!(matches!(ask, Ask::HeadphoneSetting(path, Setting::Adaptive(83)) if path == "/buds"));
+    assert!(app.requests.is_empty());
+    assert!(!app.node(id).unwrap().enabled);
+    set.mode = Some(Noise::Cancelling);
+    app.hear(report(&set));
+    assert!(app.node(id).is_none());
 }

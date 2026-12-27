@@ -1,5 +1,8 @@
 //! Live accessory controls. The desktop owns the Bluetooth channel. A pending
 //! change stays distinct from a mode the headphones have confirmed.
+mod advanced;
+pub(crate) use advanced::Drafts;
+
 use std::path::PathBuf;
 
 use dwerg_services::{
@@ -25,6 +28,7 @@ pub fn groups(model: &Entity<Model>, cx: &App) -> Vec<prefs::Group> {
         if !set.modes.is_empty() {
             rows.push(noise(set, model, cx));
         }
+        rows.extend(advanced::rows(set, model, cx));
         groups.push(prefs::group(None).above(readings(set, cx)).rows(rows));
     }
     groups.extend(sound::devices(model, cx));
@@ -92,7 +96,10 @@ fn noise(set: &Headset, model: &Entity<Model>, cx: &App) -> AnyElement {
     let row = prefs::row(format!("{id}-row"), "Noise Control");
     let selected = set.modes.iter().position(|&mode| Some(mode) == set.mode);
     if selected.is_none() || set.control_held {
-        let status = if set.control_held { "Another app controls these headphones" } else { "Connecting…" };
+        if !set.control_held {
+            return row.help(["Connecting…".to_owned()]).build(cx);
+        }
+        let status = "Another app controls these headphones";
         let model = model.clone();
         let retry = button(format!("{id}-retry"), "Retry").on_click(move |_: &ClickEvent, _, cx| {
             model.update(cx, |model, cx| model.ask(Ask::RetryHeadphones, cx));
