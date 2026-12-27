@@ -17,6 +17,7 @@ use nd::{
     prelude::*,
     test::{Role, SemanticAction, SemanticNode, TestApp, by_test_id, click},
 };
+use rustix::process::{DumpableBehavior, dumpable_behavior};
 use toml::{Table, Value};
 use yes::Yes;
 
@@ -173,7 +174,7 @@ impl<'a> Settings<'a> {
 
     /// Pins the only app that is installed.
     fn add_pin(&mut self) {
-        let program = Program { id: "a.Files".into(), name: "Files".into(), icon: None };
+        let program = Program { id: "a.Files".into(), name: "Files".into(), class: "a.Files".into(), icon: None };
         self.window.root().update(self.cx, |view, cx| view.offer_programs(vec![program], cx));
         self.cx.run_until_idle();
         self.click("add-pin-a.Files");
@@ -694,7 +695,7 @@ fn pinned_apps_are_added_ordered_and_removed(cx: &mut TestApp) {
     assert!(app.said("dock.pinned").contains("2 Apps"), "{}", app.said("dock.pinned"));
     app.click("dock.pinned");
     assert!(app.said("pin-1").contains("gone") && !app.text().contains("Not Installed"), "nothing is read yet");
-    let program = |id: &str, name: &str| Program { id: id.into(), name: name.into(), icon: None };
+    let program = |id: &str, name: &str| Program { id: id.into(), name: name.into(), class: id.into(), icon: None };
     let programs = vec![program("a.Files", "Files"), program("a.Mail", "Mail"), program("a.Web", "Web")];
     app.window.root().update(app.cx, |view, cx| view.offer_programs(programs, cx));
     app.cx.run_until_idle();
@@ -1094,6 +1095,68 @@ fn a_rule_is_made_changed_moved_and_removed(cx: &mut TestApp) {
 }
 
 #[nd::test]
+fn a_key_for_cider_is_typed_where_cider_is_installed(cx: &mut TestApp) {
+    // Nobody answers there, so that no key gets into the keyring of whoever runs this.
+    // SAFETY: nextest gives each test a process, and nothing in this one reads the environment yet.
+    unsafe { std::env::set_var("DBUS_SESSION_BUS_ADDRESS", "unix:path=/nowhere/bus") };
+    let is_private = || dumpable_behavior().unwrap() == DumpableBehavior::NotDumpable;
+    let mut app = Settings::open(cx, "");
+    app.page(Page::Bar);
+    assert!(app.node("cider-token").is_none() && !is_private());
+    app.go_to("cider");
+    assert!(app.node("cider-token").is_some(), "the shell has asked for it");
+    assert!(!app.need("save-cider-token").enabled, "nothing is typed");
+    assert!(is_private(), "before anything is typed");
+    app.page(Page::Power);
+    assert!(!is_private());
+    let cider = Program { id: "sh.cider.Cider".into(), name: "Cider".into(), class: "cider".into(), icon: None };
+    app.window.root().update(app.cx, |view, cx| view.offer_programs(vec![cider], cx));
+    app.page(Page::Bar);
+    app.type_in("cider-token", "made by hand");
+    assert!(app.need("save-cider-token").enabled);
+    assert!(!format!("{:?}", app.need("cider-token")).contains("made by hand"), "no other program is told");
+    app.page(Page::Power);
+    app.page(Page::Bar);
+    assert!(!app.need("save-cider-token").enabled, "it went with its page");
+    app.type_in("cider-token", "made by hand");
+    app.click("save-cider-token");
+    assert!(!app.need("save-cider-token").enabled && is_private(), "it is on its way");
+    assert_eq!(app.file(), "", "no file has it");
+    let window = app.window.id();
+    assert!(!app.cx.request_close(window), "the key gets there first");
+    assert!(app.cx.request_close(window), "the user does not want to wait");
+}
+
+#[nd::test]
+fn a_rule_is_for_an_app_that_is_found_by_its_name(cx: &mut TestApp) {
+    let mut app = Settings::open(cx, "[[windows.rule]]\napp = 'jetbrains-idea'\nwidth = 700\n");
+    let program = |id: &str, name: &str, class: &str| Program {
+        id: id.into(),
+        name: name.into(),
+        class: class.into(),
+        icon: None,
+    };
+    let programs = vec![program("idea", "IntelliJ IDEA", "jetbrains-idea"), program("foot", "Terminal", "foot")];
+    app.go_to("windows.rule");
+    app.window.root().update(app.cx, |view, cx| view.offer_programs(programs, cx));
+    app.cx.run_until_idle();
+    assert!(app.said("rule-0").contains("IntelliJ IDEA"), "{}", app.said("rule-0"));
+    app.click("add-rule");
+    assert!(app.node("choose-foot").is_none(), "nothing is typed");
+    app.type_in("rule-app", "jetbrains-i");
+    assert!(app.node("choose-idea").is_some(), "its windows are called that");
+    app.type_in("rule-app", "intell");
+    assert!(app.node("choose-idea").is_some() && app.node("choose-foot").is_none());
+    app.click("choose-idea");
+    assert_eq!(app.need("rule-app").value.as_deref(), Some("jetbrains-idea"));
+    assert!(app.node("choose-idea").is_none(), "it is chosen");
+    app.pick("windows.rule.state", 1);
+    app.click("keep-rule");
+    app.settle();
+    assert_eq!(app.file().matches("jetbrains-idea").count(), 2, "{}", app.file());
+}
+
+#[nd::test]
 fn an_open_rule_stays_the_same_one_when_the_file_changes(cx: &mut TestApp) {
     let [one, two] = ["one", "two"].map(|name| format!("[[windows.rule]]\napp = '{name}'\nwidth = 700\n"));
     let mut app = Settings::open(cx, &format!("{one}{two}"));
@@ -1162,7 +1225,7 @@ fn sizes_are_read_in_percent(cx: &mut TestApp) {
 #[nd::test]
 fn every_app_that_is_installed_can_be_set(cx: &mut TestApp) {
     let mut app = Settings::open(cx, "[apps.\"org.example.Gone\"]\ngame = true\n");
-    let program = |id: &str, name: &str| Program { id: id.into(), name: name.into(), icon: None };
+    let program = |id: &str, name: &str| Program { id: id.into(), name: name.into(), class: id.into(), icon: None };
     let programs = vec![program("org.example.Files", "Files"), program("org.example.Paint", "Paint")];
     app.page(Page::Notifications);
     app.window.root().update(app.cx, |view, cx| view.offer_programs(programs, cx));

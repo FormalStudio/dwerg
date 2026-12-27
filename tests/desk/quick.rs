@@ -121,6 +121,9 @@ fn rect(stage: &Stage) -> Rect {
     quick(&stage.desk.report()).rect.unwrap().map(|side| side.round() as i64)
 }
 
+/// On a slow machine a test takes until the next scan, which has a circle go round beside the title of the networks.
+const UNTURNED: &str = "appearance.style = \"dark\"\nmotion.reduced = true";
+
 /// Without the Settings app there is no button for it.
 const SETTINGS: &[(&str, &str)] = &[("org.dwerg.Settings", "folder")];
 
@@ -227,6 +230,66 @@ fn each_tile_does_its_part_and_shows_what_came_of_it() {
         hears(what);
     }
     golden!("2F", "quick-tiles", Image::row(&pictures));
+}
+
+/// The switch goes between the balanced profile and the last other one, also when that is not the first.
+#[test]
+fn the_switch_for_the_power_mode_goes_back_to_the_one_before() {
+    let machine = laptop();
+    machine.profiles("performance", &["power-saver", "balanced", "performance"]);
+    let desk = Desk::open(Scene::default(), machine);
+    desk.show();
+    for what in ["ActiveProfile balanced", "ActiveProfile performance"] {
+        desk.tile(PROFILE, false);
+        assert_eq!(desk.machine.next(), what);
+        desk.stage.settle();
+    }
+}
+
+/// The tile stands for the first of them only while none is in use.
+#[test]
+fn the_tile_ends_the_private_network_that_is_in_use() {
+    let machine = laptop();
+    machine.tunnel("Workshop");
+    let desk = Desk::open(Scene::default(), machine);
+    desk.show();
+    desk.tile(TUNNEL, true);
+    desk.click(80., TILES + 48. + 12. + 13. + 54. + 37. + 18.);
+    assert_eq!(desk.machine.next(), "join Workshop");
+    desk.stage.settle();
+    desk.tile(TUNNEL, false);
+    assert_eq!(desk.machine.next(), "leave Workshop");
+}
+
+#[test]
+fn a_press_beside_everything_closes_the_menu_alone() {
+    let desk = Desk::open(Scene::default(), laptop());
+    desk.show();
+    desk.tile(BLUETOOTH, true);
+    assert!(rect(&desk.stage)[3] > 396);
+    // Between the edge and the tiles.
+    desk.click(8., TILES + 24.);
+    assert!(quick(&desk.stage.desk.report()).open);
+    assert_eq!(rect(&desk.stage)[3], 396);
+}
+
+/// A scan takes power, and slows down what comes over the network.
+#[test]
+fn nobody_looks_for_networks_once_it_is_closed() {
+    let scene = Scene { machine: &["scans=1"], settings: UNTURNED, ..Scene::default() };
+    let desk = Desk::open(scene, laptop());
+    desk.show();
+    desk.tile(WIFI, true);
+    // Observe both the immediate scan and the timer firing before closing the menu.
+    assert_eq!(desk.machine.next(), "scan");
+    assert_eq!(desk.machine.next(), "scan");
+    desk.stage.desk.control(&Command::Toggle { name: "quick-settings".into() });
+    desk.stage.desk.until("they close", |report| !quick(report).open);
+    desk.stage.settle();
+    desk.machine.asked();
+    // Allow an in-flight request above, then wait for three full intervals.
+    std::thread::sleep(ms(3000));
+    assert_eq!(desk.machine.asked(), [""; 0]);
 }
 
 /// It looks on as soon as it is pressed, and off again once the machine has said no.
@@ -339,7 +402,7 @@ fn a_machine_without_much_has_few_tiles() {
 
 #[test]
 fn a_network_is_joined_with_the_password_that_is_written() {
-    let desk = Desk::open(Scene::default(), laptop());
+    let desk = Desk::open(Scene { settings: UNTURNED, ..Scene::default() }, laptop());
     desk.show();
     desk.tile(WIFI, true);
     let row = |number: f64| TILES + 48. + 12. + 13. + 54. + 37. * number + 18.;
@@ -425,6 +488,22 @@ fn a_password_goes_with_the_network_that_it_was_written_for() {
     assert!(desk.is_private());
 }
 
+/// One that is known stays known when it is out of reach, and nobody can write its password then.
+#[test]
+fn a_network_out_of_reach_asks_for_no_password() {
+    let machine = laptop();
+    // It is the first row.
+    let bay = machine.network("Bay", 95, 0x100, true);
+    let desk = Desk::open(Scene::default(), machine);
+    desk.show();
+    desk.tile(WIFI, true);
+    desk.machine.joins(Joins::Fails(NO_SECRETS));
+    desk.click(80., TILES + 48. + 12. + 13. + 54. + 18.);
+    desk.stage.desk.until("its password is asked for", |_| desk.is_private());
+    desk.machine.becomes(&bay, "Quay");
+    desk.stage.desk.until("that is over", |_| !desk.is_private());
+}
+
 /// Everything is smaller where a menu would have no room under the rows.
 #[test]
 fn on_a_low_display_with_larger_text_there_is_room_for_a_menu() {
@@ -446,7 +525,7 @@ fn a_menu_is_no_higher_than_the_display_and_fades_where_it_goes_on() {
     for number in 1..=20 {
         machine.network(&format!("Pier {number}"), 40 - number, 0, false);
     }
-    let scene = Scene { outputs: &["1280x720"], ..Scene::default() };
+    let scene = Scene { outputs: &["1280x720"], settings: UNTURNED, ..Scene::default() };
     let desk = Desk::open(scene, machine);
     desk.show();
     desk.tile(WIFI, true);
@@ -708,21 +787,14 @@ fn the_button_beside_it_locks() {
 /// A menu opens, turns round halfway, and opens again.
 #[test]
 fn a_menu_moves_and_can_be_turned_round() {
-    let time = tempfile::tempdir().unwrap();
-    let hold = |milliseconds: u32| {
-        // The shell may read it at any moment.
-        let next = time.path().join("next");
-        std::fs::write(&next, (90_000. + f64::from(milliseconds) / 1000.).to_string()).unwrap();
-        std::fs::rename(&next, time.path().join("time")).unwrap();
-    };
-    let variable = format!("STAGE_TIME={}", time.path().join("time").display());
-    let desk = Desk::open(Scene { environment: &[&variable], ..Scene::default() }, laptop());
+    let held = Held::new();
+    let desk = Desk::open(Scene { environment: &[&held.variable()], ..Scene::default() }, laptop());
     desk.show();
-    hold(0);
+    held.hold(0);
     let [x, y, ..] = rect(&desk.stage).map(|side| side as u32);
     // The shell draws with every frame for as long as anything moves, so there is no end to wait for.
     let at = |milliseconds: u32| {
-        hold(milliseconds);
+        held.hold(milliseconds);
         desk.stage.desk.advance(ms(60));
         desk.stage.desk.capture(1).part((x - 12, y - 12, 420, 640))
     };
@@ -749,17 +821,10 @@ fn a_menu_moves_and_can_be_turned_round() {
 /// The circle at a network that is being joined goes round.
 #[test]
 fn a_network_that_is_being_joined_turns() {
-    let time = tempfile::tempdir().unwrap();
-    let hold = |seconds: &str| {
-        // The shell may read it at any moment.
-        let next = time.path().join("next");
-        std::fs::write(&next, seconds).unwrap();
-        std::fs::rename(&next, time.path().join("time")).unwrap();
-    };
-    let variable = format!("STAGE_TIME={}", time.path().join("time").display());
-    let desk = Desk::open(Scene { environment: &[&variable], ..Scene::default() }, laptop());
+    let held = Held::new();
+    let desk = Desk::open(Scene { environment: &[&held.variable()], ..Scene::default() }, laptop());
     desk.show();
-    hold("90000");
+    held.hold(0);
     desk.machine.joins(Joins::Hangs);
     let [x, y, ..] = rect(&desk.stage).map(|side| side as f64);
     // It draws with every frame from then on, so there is no end to wait for.
@@ -771,25 +836,25 @@ fn a_network_that_is_being_joined_turns() {
         }
         desk.stage.desk.advance(ms(60));
     };
-    let at = |seconds: &str| {
-        hold(seconds);
+    let at = |milliseconds: u32| {
+        held.hold(milliseconds);
         desk.stage.desk.advance(ms(60));
         desk.part(1, 720)
     };
     press([19. + 157., TILES + 24.]);
-    at("90003");
+    at(3000);
     press([80., TILES + 48. + 12. + 13. + 54. + 18.]);
     desk.stage.desk.control(&Command::Pointer { x: 300., y: 700. });
     let joins = || desk.machine.asked().iter().any(|asked| asked == "join Harbour");
     desk.stage.desk.until("it is asked for", |_| joins());
     // It goes round once a second. What comes with it, as the words, is there at a time of its own.
-    let mut last = at("90006");
-    let is_all = (90_007..90_040).any(|second| {
-        let again = at(&second.to_string());
+    let mut last = at(6000);
+    let is_all = (7..40).any(|second| {
+        let again = at(second * 1000);
         std::mem::replace(&mut last, again) == last
     });
     assert!(is_all, "more than the circle moves");
-    assert!(at("90040.25") != last, "the circle stands still");
+    assert!(at(40_250) != last, "the circle stands still");
 }
 
 /// It opens on the next frames, with what the machine has said while it was closed.

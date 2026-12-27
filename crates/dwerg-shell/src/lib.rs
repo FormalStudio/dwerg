@@ -42,6 +42,7 @@ mod previews;
 pub mod privacy;
 mod question;
 mod quick;
+mod reader;
 mod results;
 mod search;
 pub mod settings;
@@ -53,4 +54,5 @@ mod switcher;
 mod window_menu;
 mod words;
 
+pub use quick::scan_every;
 pub use shell::Shell;

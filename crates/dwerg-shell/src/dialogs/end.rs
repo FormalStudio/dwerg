@@ -39,6 +39,12 @@ pub fn stay_for(time: Option<Duration>) {
 
 /// How long the button that ends the session takes nothing after what is said has changed.
 const READ: Duration = Duration::from_millis(500);
+static READS: OnceLock<Duration> = OnceLock::new();
+
+/// Has the button take nothing for this long instead, for a test on a machine of any speed. Only before the first press.
+pub fn read_for(time: Duration) {
+    READS.get_or_init(|| time);
+}
 
 // Lengths of GNOME's dialog.
 const OVER: Pixels = px(36.);
@@ -329,7 +335,7 @@ impl Ends {
     }
 
     fn go(&mut self, cx: &mut Context<Self>) {
-        let is_read = self.since.is_some_and(|since| since.elapsed() >= READ);
+        let is_read = self.since.is_some_and(|since| since.elapsed() >= *READS.get_or_init(|| READ));
         if let Some(end) = self.shows.as_ref().filter(|_| is_read && self.is_open).map(|shows| shows.end) {
             self.look(end, true, cx);
         }

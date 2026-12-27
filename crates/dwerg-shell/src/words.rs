@@ -185,7 +185,7 @@ pub const LOCK_HINT: &str = "Click or press a key";
 pub const PASSWORD: &str = "Password";
 pub const CAPS_LOCK: &str = "Caps lock is on";
 pub const LOCK_WRONG: &str = "Sorry, that didn’t work. Please try again.";
-pub const LOCK_STOPPED: &str = "Your password couldn’t be checked. Please try again.";
+pub const LOCK_STOPPED: &str = "Your password couldn’t be checked. Try again.";
 
 /// The login screen.
 pub const LOGIN: &str = "Log in";

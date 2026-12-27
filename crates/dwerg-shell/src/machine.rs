@@ -113,13 +113,17 @@ impl Machine {
 
     /// Takes in what a service says.
     pub fn hear(&mut self, told: Told, cx: &mut Context<Self>) {
+        self.record(told);
+        cx.notify();
+    }
+
+    fn record(&mut self, told: Told) {
         self.told.hear(told.clone());
         self.known.hear(told);
         if let Some(active) = self.known.profiles.as_ref().map(|profiles| profiles.active) {
             self.keep_profile(active);
         }
         self.keep_light();
-        cx.notify();
     }
 
     /// Has it done. What is asked for counts from now on, unless it fails.
@@ -135,28 +139,35 @@ impl Machine {
         let done = (self.send)(ask, cx);
         cx.spawn(async move |machine, cx| {
             let done = done.await;
-            machine.update(cx, |machine, cx| machine.done(&what, number, done, cx)).ok();
+            machine
+                .update(cx, |machine, cx| {
+                    if machine.done(&what, number, done) {
+                        cx.notify();
+                    }
+                })
+                .ok();
         })
         .detach();
         cx.notify();
     }
 
     /// Something that was asked is done, or is not.
-    fn done(&mut self, ask: &Ask, number: u64, done: Done, cx: &mut Context<Self>) {
+    fn done(&mut self, ask: &Ask, number: u64, done: Done) -> bool {
         // Of two the later one says how it is.
         if !self.asked.is_last(ask, number) {
-            return;
+            return false;
         }
         match done {
-            Ok(told) => told.into_iter().for_each(|told| self.hear(told, cx)),
+            Ok(None) => return false,
+            Ok(Some(told)) => self.record(told),
             Err(why) => {
                 self.known.give_up(ask, &self.told);
                 if let Ask::Join(network, _) = ask {
                     self.refused = Some((network.ssid.clone(), why));
                 }
-                cx.notify();
             }
         }
+        true
     }
 
     /// Why a wireless network was not joined, since it was last tried.
@@ -216,6 +227,23 @@ impl Machine {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_late_failure_keeps_the_newer_keyboard_brightness() {
+        use dwerg_services::machine::power::Keys;
+
+        let mut machine = Machine::new(|_, _| unreachable!());
+        machine.record(Told::Keys(Some(Keys { now: 1, most: 4 })));
+        let first = machine.asked.begin(&Ask::Keys(2));
+        machine.known.expect(&Ask::Keys(2));
+        let next = machine.asked.begin(&Ask::Keys(3));
+        machine.known.expect(&Ask::Keys(3));
+
+        assert!(!machine.done(&Ask::Keys(2), first, Err(Failure::Other)));
+        assert_eq!(machine.known().keys.unwrap().now, 3);
+        assert!(machine.done(&Ask::Keys(3), next, Err(Failure::Other)));
+        assert_eq!(machine.known().keys.unwrap().now, 1);
+    }
 
     #[test]
     fn only_the_last_of_a_kind_counts() {

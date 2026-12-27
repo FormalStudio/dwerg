@@ -86,7 +86,7 @@ pipewire = "0.10.1"
 png = "0.18"
 pure-rust-locales = "0.8.2"
 re_mp4 = "0.6"
-rustix = { version = "1", features = ["event", "fs", "mm", "net", "param", "pipe", "process", "stdio", "thread", "time"] }
+rustix = { version = "1", features = ["event", "fs", "mm", "net", "param", "pipe", "process", "stdio", "system", "thread", "time"] }
 resvg = { version = "0.46", default-features = false }
 roxmltree = "0.21"
 serde = { version = "1", features = ["derive"] }

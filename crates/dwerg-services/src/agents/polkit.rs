@@ -30,6 +30,12 @@ const AGENT: &str = "org.freedesktop.PolicyKit1.AuthenticationAgent";
 const PATH: &str = "/org/dwerg/PolicyKit1/AuthenticationAgent";
 /// How the bus answers for somebody who is not there and whom it can not start.
 const ABSENT: [&str; 2] = ["org.freedesktop.DBus.Error.ServiceUnknown", "org.freedesktop.DBus.Error.NameHasNoOwner"];
+/// How fprintd-aurora's `password-switch.md` calls an agent that can end a scan for a password. The number is that of the
+/// process that opens the helper's socket.
+const SWITCH: &str = "net.reactivated.Fprint.PasswordSwitch";
+const SWITCHES: &str = "/net/reactivated/Fprint/PasswordSwitch";
+/// What it says before the token of a scan, in a line that is for the agent and not for the user.
+const TOKEN: &str = "fprintd:password-switch:";
 /// How long to wait before each time that something is tried once more. After the last one nothing is, since a timer
 /// would wake the machine for ever.
 pub const AGAIN: [Duration; 3] = [Duration::from_secs(1), Duration::from_secs(3), Duration::from_secs(9)];
@@ -128,6 +134,11 @@ impl Agent {
             .await?;
         let display: OwnedValue = display.body().deserialize()?;
         let (session, _): (String, zbus::zvariant::OwnedObjectPath) = display.try_into()?;
+        // One that may not have it, or that fprintd does not know, has the reader's time run out first.
+        let name = format!("{SWITCH}.Agent.p{}", std::process::id());
+        if let Err(error) = bus.request_name(name).await {
+            tracing::debug!("fprintd does not learn that a password can end a scan: {error}");
+        }
         let agent = Self { bus, session };
         let mut events = Events { agent: agent.clone(), messages, owner: None, refused: 0, again: None };
         events.register(POLKIT).await?;
@@ -149,6 +160,11 @@ impl Agent {
     /// The helper has told polkitd that it is them.
     pub async fn done(&self, request: Request) -> zbus::Result<()> {
         self.bus.reply(&request.call.header(), &()).await
+    }
+
+    /// Ends the scan of this token, which has PAM go on to the password.
+    pub async fn use_password(&self, scan: &Scan) -> zbus::Result<()> {
+        self.bus.emit_signal(None::<&str>, format!("{SWITCHES}/{}", scan.0), SWITCH, "UsePassword", &()).await
     }
 
     /// Nobody proves it. polkitd says so to the program.
@@ -261,6 +277,10 @@ impl Events {
     }
 }
 
+/// A finger that is waited for, by the token that fprintd-aurora gives it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Scan(String);
+
 /// What the helper says.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Said {
@@ -273,6 +293,8 @@ pub enum Said {
     },
     /// Something to know, like that a finger is waited for.
     Tells(String),
+    /// A password can end this scan, with [`Agent::use_password`].
+    Scans(Scan),
     /// Something that went wrong, from PAM.
     Warns(String),
     /// It is them, and polkitd knows.
@@ -348,7 +370,13 @@ fn said(line: &[u8]) -> Said {
     match kind {
         "PAM_PROMPT_ECHO_OFF" => Said::Asks { question: text, echo: false },
         "PAM_PROMPT_ECHO_ON" => Said::Asks { question: text, echo: true },
-        "PAM_TEXT_INFO" => Said::Tells(text),
+        "PAM_TEXT_INFO" => match text.strip_prefix(TOKEN).map(str::trim) {
+            // It becomes a part of an object's path.
+            Some(token) if !token.is_empty() && token.bytes().all(|it| it.is_ascii_alphanumeric() || it == b'_') => {
+                Said::Scans(Scan(token.into()))
+            }
+            _ => Said::Tells(text),
+        },
         "PAM_ERROR_MSG" => Said::Warns(text),
         "SUCCESS" => Said::Right,
         _ => Said::Wrong,
@@ -394,6 +422,10 @@ mod tests {
         assert_eq!(said(b"PAM_PROMPT_ECHO_OFF Password: "), asks("Password: ", false));
         assert_eq!(said(b"PAM_PROMPT_ECHO_ON Contrase\\303\\261a:"), asks("Contraseña:", true));
         assert_eq!(said(b"PAM_TEXT_INFO a \\\"finger\\\"\\n\\\\1234"), Said::Tells("a \"finger\"\n\\1234".into()));
+        let scan = |token: &str| Said::Scans(Scan(token.into()));
+        assert_eq!(said(b"PAM_TEXT_INFO fprintd:password-switch:a1_B"), scan("a1_B"));
+        assert!(matches!(said(b"PAM_TEXT_INFO fprintd:password-switch:../a"), Said::Tells(_)));
+        assert!(matches!(said(b"PAM_TEXT_INFO fprintd:password-switch:"), Said::Tells(_)));
         assert_eq!(said(b"PAM_ERROR_MSG no\\1234\\"), Said::Warns("noS4".into()));
         assert_eq!((said(b"SUCCESS"), said(b"FAILURE"), said(b"SUCCESSOR")), (Said::Right, Said::Wrong, Said::Wrong));
     }

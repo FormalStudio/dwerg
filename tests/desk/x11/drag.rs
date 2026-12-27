@@ -190,6 +190,17 @@ impl Xdnd {
         self.app.sync();
     }
 
+    /// Answers that it lives, once it is asked that.
+    fn is_alive(&self, desk: &Desk) {
+        let name = self.app.atom("_NET_WM_PING");
+        let words = self.next("a question", |event| match event {
+            Event::ClientMessage(asked) => Some(asked.data.as_data32()).filter(|words| words[0] == name),
+            _ => None,
+        });
+        self.app.message(self.app.root, self.app.atom("WM_PROTOCOLS"), words);
+        hear(desk, self);
+    }
+
     fn accepts(&self, from: u32, action: &str) {
         self.says(from, "XdndStatus", [self.window, 1, 0, 0, self.app.atom(action)]);
     }
@@ -595,6 +606,32 @@ fn an_x11_app_that_never_says_how_a_drop_went_is_given_up() {
     x11.app.connection.convert_selection(x11.window, selection, target, into, time).unwrap();
     hear(&desk, &x11);
     assert!(from.told(&held).is_empty());
+}
+
+#[test]
+fn an_x11_app_that_answers_has_the_time_it_needs_for_a_drop() {
+    let desk = Desk::start(&["640x480"]);
+    let x11 = Xdnd::at(&desk, "x11", 300, true);
+    x11.app.atoms(x11.window, "WM_PROTOCOLS", &["_NET_WM_PING"]);
+    let mut from = Side::new(&desk, "from", 0., GREEN);
+    let hand = from.app.pointer.clone();
+    point(&desk, LEFT);
+    button(&desk, true);
+    let held = from.lifts(&hand);
+    x11.app.events();
+    point(&desk, RIGHT);
+    let source = x11.told("XdndEnter")[0];
+    x11.accepts(source, COPY);
+    hear(&desk, &x11);
+    button(&desk, false);
+    x11.told("XdndDrop");
+    for _ in 0..4 {
+        x11.is_alive(&desk);
+        desk.advance(ms(10_000));
+        assert!(!has(&from.told(&held), "Cancelled"));
+    }
+    desk.advance(ms(10_000));
+    assert!(has(&from.told(&held), "Cancelled"), "it has not answered the last time");
 }
 
 #[test]
