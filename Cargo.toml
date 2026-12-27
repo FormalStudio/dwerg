@@ -148,7 +148,7 @@ dwerg-render = ["dwerg-scene", "smithay", "thiserror", "tracing"]
 dwerg-protocol = ["bitflags", "wayland-backend", "wayland-client", "wayland-protocols", "wayland-scanner", "wayland-server"]
 dwerg-comp = [
   "dwerg-anim", "dwerg-curtain", "dwerg-layout", "dwerg-scene", "dwerg-render", "dwerg-protocol", "dwerg-settings",
-  "smithay", "ash", "calloop-wayland-source", "cosmic-text", "image", "input", "jxl-oxide", "libc", "nd-icons",
+  "smithay", "ash", "calloop-wayland-source", "chrono", "cosmic-text", "image", "input", "jxl-oxide", "libc", "nd-icons",
   "resvg", "rustix", "serde", "serde_json", "tempfile", "thiserror", "tracing", "wayland-client", "wayland-protocols", "xcursor",
 ]
 dwerg-tty = [
