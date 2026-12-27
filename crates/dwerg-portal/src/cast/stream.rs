@@ -327,6 +327,7 @@ impl Stream {
         };
         if waited {
             self.waits = Some(now);
+            tracing::debug!("a cast has waited for its readers");
         }
         if is_some && self.hangs.replace(0).is_none() {
             tracing::warn!("a reader of a cast gives no buffer back");

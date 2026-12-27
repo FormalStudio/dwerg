@@ -5,7 +5,10 @@ mod reader;
 
 use std::{
     os::unix::net::UnixStream,
-    sync::mpsc::{self, Receiver},
+    sync::{
+        Arc,
+        mpsc::{self, Receiver},
+    },
     time::{Duration, Instant},
 };
 
@@ -209,6 +212,10 @@ fn a_reader_whose_link_fails_takes_nothing_from_another() {
 /// Whether the other one reads as well, or takes all buffers and hangs.
 #[test]
 fn a_second_reader_takes_nothing_from_the_first() {
+    let log = tempfile::NamedTempFile::new().unwrap();
+    let writes = Arc::new(log.reopen().unwrap());
+    tracing_subscriber::fmt().with_env_filter("dwerg_portal=debug").with_writer(writes).init();
+    let waits = || std::fs::read_to_string(log.path()).unwrap().matches("has waited for its readers").count();
     for hangs in [false, true] {
         let desk = Desk::start(&["320x240@60"]);
         let _pipewire = PipeWire::start(desk.dir());
@@ -218,27 +225,27 @@ fn a_second_reader_takes_nothing_from_the_first() {
         let node = casting.nodes[0].id;
         let reader = casting.reader();
         reader.until(frames(&desk), has(RED));
-        // Four buffers have been round in fewer, so one that is waited for each time is among them. A busy machine is slow
-        // now and then, but not at every fourth.
+        // Many times more of them than there are buffers. The portal says itself when it waited, since on a busy machine
+        // each of them can take as long.
         let goes_on = |app: &mut App| {
-            let mut in_a_row = 0;
-            for color in [GREEN, BLUE, RED].into_iter().cycle().take(100) {
-                let begun = Instant::now();
+            for color in [GREEN, BLUE, RED].into_iter().cycle().take(40) {
                 paint(app, &window, (120, 80), color);
                 reader.until(frames(&desk), has(color));
-                in_a_row = if begun.elapsed() < Duration::from_millis(500) { in_a_row + 1 } else { 0 };
-                if in_a_row == 6 {
-                    return;
-                }
             }
-            panic!("it stands still again and again, hangs: {hangs}");
         };
+        let before = waits();
         let second = if hangs { Reader::that_hangs(node) } else { casting.reader() };
         second.next(|| {
             paint(&mut app, &window, (120, 80), RED);
             desk.frame();
         });
         goes_on(&mut app);
+        // Once, and not each time that all four buffers have been round.
+        let waited = waits() - before;
+        assert!(
+            if hangs { (1..=3).contains(&waited) } else { waited <= 3 },
+            "it waited {waited} times, hangs: {hangs}"
+        );
         // What it had goes back late.
         drop(second);
         goes_on(&mut app);
