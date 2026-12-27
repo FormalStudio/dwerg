@@ -163,6 +163,11 @@ impl State {
         let row = layout.placement_at(output, self.desktop.view(), active, Picker::Gnome).workspaces;
         let between = row.windows(2).find_map(|two| {
             let [(_, left), (next, right)] = two else { return None };
+            if right.y > left.y + left.height {
+                let (from, to) = (left.y + left.height, right.y);
+                let there = (from..to).contains(&at.y) && (left.x..left.x + left.width).contains(&at.x);
+                return there.then(|| Over::Between(*next, output, Point::new(left.center().x, (from + to) / 2.)));
+            }
             let (from, to) = (left.x + left.width, right.x);
             let there = (from..to).contains(&at.x) && (left.y..left.y + left.height).contains(&at.y);
             there.then(|| Over::Between(*next, output, Point::new((from + to) / 2., left.y + left.height / 2.)))
@@ -172,8 +177,11 @@ impl State {
 
     /// Shows that there will be a new workspace.
     fn show_line(&mut self, output: OutputId, at: Point) {
-        let height = LARGEST;
-        let rect = Rect::new((at.x - LINE / 2.).round(), (at.y - height / 2.).round(), LINE, height);
+        let vertical = self.desktop.vertical(output)
+            && !(self.desktop.view() == dwerg_layout::View::Apps
+                && self.desktop.layout().primary_output() == Some(output));
+        let (width, height) = if vertical { (LARGEST, LINE) } else { (LINE, LARGEST) };
+        let rect = Rect::new((at.x - width / 2.).round(), (at.y - height / 2.).round(), width, height);
         let line = Node {
             radius: Corners::from(LINE / 2.),
             ..Node::new(rect, Content::Color(accent::of(&self.settings.appearance).into()))

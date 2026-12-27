@@ -241,6 +241,9 @@ started from it.
 | `workspaces.count` | `"dynamic"`, or 1 to 36 | `"dynamic"` | s | S O | |
 | `workspaces.names` | list | none | s | O | |
 | `workspaces.displays` | `"primary"`, `"together"`, `"separate"` | `"primary"` | s | S I O | |
+| `workspaces.free-direction` | `"horizontal"`, `"vertical"` | `"horizontal"` | s | O | |
+| `workspaces.dwindle-direction` | `"horizontal"`, `"vertical"` | `"horizontal"` | s | O | |
+| `workspaces.scrolling-direction` | `"horizontal"`, `"vertical"` | `"vertical"` | s | O | |
 | `[[workspaces.pin]]` | workspace number, display by its connector or by maker and model. It counts with `"separate"` and a fixed count, and of several for one number the first whose display is there | none | s, under each display | O | |
 | `overview.at-login` | switch | false **new** | s | I X | |
 | `overview.hot-corner` | `"off"`, or a corner | `"top-left"` | s | S | |

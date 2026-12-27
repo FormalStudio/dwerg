@@ -95,6 +95,8 @@ pub enum Step {
 /// The settings `tiling.*`, and which layout a workspace has.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Tiling {
+    /// Layout names whose workspaces switch vertically.
+    pub vertical: Vec<&'static str>,
     /// `tiling.layout`.
     pub layout: &'static dyn Layout,
     /// `layout` in `[[display]]`.
@@ -136,6 +138,7 @@ impl Tiling {
 impl Default for Tiling {
     fn default() -> Self {
         Self {
+            vertical: vec!["scrolling"],
             layout: &Free,
             displays: Vec::new(),
             workspaces: Vec::new(),

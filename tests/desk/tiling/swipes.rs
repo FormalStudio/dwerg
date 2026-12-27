@@ -59,6 +59,67 @@ pub(super) fn strip(outputs: &[&str], count: usize, focus: u32) -> Tiles {
     tiles
 }
 
+/// The horizontal alternative lets a second swipe leave the strip at its end.
+pub(super) fn horizontal(count: usize, focus: u32) -> Tiles {
+    let toml = r#"
+        tiling.layout = "scrolling"
+        windows.round-corners = false
+        workspaces.scrolling-direction = "horizontal"
+    "#;
+    let mut tiles = Tiles::with(&["1280x800@60"], toml, count);
+    tiles.use_window(focus);
+    tiles.desk.control(&Command::Pointer { x: 640., y: 400. });
+    tiles.rest();
+    tiles
+}
+
+#[test]
+fn a_sideways_swipe_stays_on_the_strip_and_an_upright_one_changes_workspace() {
+    let mut tiles = strip(&["1280x800@60"], 4, 1);
+    swipe(&tiles, 2., 200);
+    tiles.rest();
+    assert_eq!(left(&tiles, 4), 640.);
+    // The next pull is still the strip's, without vertical movement even while held.
+    fingers(&tiles.desk);
+    tiles.desk.swipe_by((-0.4 * WIDTH, 0.), ms(80));
+    tiles.desk.advance(ms(32));
+    let report = tiles.desk.report();
+    let at = report.frames.last().unwrap().places.iter().find(|(id, _)| *id == 4).unwrap().1;
+    assert!(at[0] < 640. && at[1] == 0., "{at:?}");
+    lift(&tiles.desk);
+    assert!(is_in_front(&mut tiles));
+    assert_eq!(left(&tiles, 4), 640.);
+
+    fingers(&tiles.desk);
+    tiles.desk.swipe_by((0., -0.4 * WIDTH), ms(80));
+    tiles.desk.advance(ms(16));
+    let report = tiles.desk.report();
+    let at = report.frames.last().unwrap().places.iter().find(|(id, _)| *id == 4).unwrap().1;
+    assert!(at[0] == 640. && at[1] < 0., "{at:?}");
+    lift(&tiles.desk);
+    assert!(!is_in_front(&mut tiles));
+    // The empty workspace has no columns to move, but still must not switch sideways.
+    swipe(&tiles, -0.4, 80);
+    assert!(!is_in_front(&mut tiles));
+    tiles.desk.swipe(Swipe::Begin { fingers: 4 });
+    tiles.desk.swipe_by((0., 0.4 * WIDTH), ms(80));
+    lift(&tiles.desk);
+    assert!(is_in_front(&mut tiles));
+    assert_eq!(left(&tiles, 4), 640.);
+}
+
+#[test]
+fn a_strip_that_fits_does_not_turn_sideways_swipes_into_vertical_switches() {
+    let mut tiles = strip(&["1280x800@60"], 2, 1);
+    swipe(&tiles, 0.4, 80);
+    assert!(is_in_front(&mut tiles));
+    tiles.desk.control(&Command::Settings {
+        toml: "tiling.layout = \"scrolling\"\ngestures.three-horizontal = \"workspaces\"".into(),
+    });
+    swipe(&tiles, 0.4, 80);
+    assert!(!is_in_front(&mut tiles), "an explicit binding overrides the default");
+}
+
 #[test]
 fn a_strip_is_where_the_fingers_are_and_stops_at_a_column() {
     let mut tiles = strip(&["1280x800@60", "1280x800@60"], 8, 1);
@@ -98,7 +159,7 @@ fn a_strip_is_where_the_fingers_are_and_stops_at_a_column() {
 
 #[test]
 fn the_end_gives_way_and_the_next_swipe_goes_to_the_workspace() {
-    let mut tiles = strip(&["1280x800@60"], 4, 2);
+    let mut tiles = horizontal(4, 2);
     // Three widths over one that is left.
     fingers(&tiles.desk);
     tiles.desk.swipe_by((-3. * WIDTH, 0.), ms(400));
@@ -123,7 +184,7 @@ fn the_end_gives_way_and_the_next_swipe_goes_to_the_workspace() {
 
 #[test]
 fn a_second_flick_is_caught_or_goes_to_the_workspace() {
-    let mut tiles = strip(&["1280x800@60"], 5, 3);
+    let mut tiles = horizontal(5, 3);
     swipe(&tiles, 1., 60);
     assert_eq!(left(&tiles, 5), 640., "it goes to the end");
     tiles.desk.advance(ms(50));
@@ -132,7 +193,7 @@ fn a_second_flick_is_caught_or_goes_to_the_workspace() {
     swipe(&tiles, -0.4, 60);
     assert!(is_in_front(&mut tiles));
 
-    let tiles = strip(&["1280x800@60"], 8, 3);
+    let tiles = horizontal(8, 3);
     swipe(&tiles, 0.3, 120);
     assert_eq!(left(&tiles, 5), 0.);
     tiles.desk.advance(ms(50));
@@ -154,7 +215,7 @@ fn a_second_flick_is_caught_or_goes_to_the_workspace() {
 
 #[test]
 fn a_strip_that_fits_leaves_the_swipe_to_the_workspaces() {
-    let mut tiles = strip(&["1280x800@60"], 2, 1);
+    let mut tiles = horizontal(2, 1);
     swipe(&tiles, 0.4, 80);
     assert!(!is_in_front(&mut tiles));
     swipe(&tiles, -0.4, 80);
@@ -210,7 +271,10 @@ fn the_strip_under_the_pointer_moves_and_nothing_follows_it_on_a_second_display(
 
 #[test]
 fn only_the_wallpaper_shows_before_the_first_workspace_and_after_the_last() {
-    let toml = format!("tiling.layout = \"scrolling\"\nwindows.round-corners = false\n{}", WALLPAPER.0);
+    let toml = format!(
+        "tiling.layout = \"scrolling\"\nworkspaces.scrolling-direction = \"horizontal\"\nwindows.round-corners = false\n{}",
+        WALLPAPER.0
+    );
     let mut tiles = Tiles::with(&["1280x800@60"], &toml, 2);
     tiles.desk.control(&Command::Pointer { x: 640., y: 400. });
     tiles.rest();

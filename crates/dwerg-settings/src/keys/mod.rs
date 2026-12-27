@@ -736,10 +736,32 @@ pub enum Gesture {
     Overview,
     /// The switch between workspaces follows them.
     Workspaces,
-    /// On a scrolling workspace its strip follows them, else and beyond its end the switch between workspaces.
+    /// Scroll columns. At the ends, continue to another workspace only if workspaces run sideways.
     Sideways,
     /// Something that is done when they are lifted.
     Run(Action),
+}
+
+impl crate::Settings {
+    /// Up/down and sideways, in that order. Pass `scrolling` only when the strip itself can be used
+    /// (on the desktop, outside the overview). Only an axis left at its default follows the layout.
+    pub fn swipe_gestures(&self, fingers: u32, vertical: bool, scrolling: bool) -> [Gesture; 2] {
+        let g = &self.gestures;
+        let (mut pair, up, across) = match fingers {
+            3 => ([g.three_vertical, g.three_horizontal], "gestures.three-vertical", "gestures.three-horizontal"),
+            4 => ([g.four_vertical, g.four_horizontal], "gestures.four-vertical", "gestures.four-horizontal"),
+            _ => return [Gesture::None; 2],
+        };
+        if vertical {
+            if *self.origin(up) == crate::Origin::Default {
+                pair[0] = Gesture::Workspaces;
+            }
+            if *self.origin(across) == crate::Origin::Default {
+                pair[1] = if scrolling && fingers == 3 { Gesture::Sideways } else { Gesture::Overview };
+            }
+        }
+        pair
+    }
 }
 
 impl Gesture {
@@ -851,6 +873,28 @@ mod tests {
     fn read(text: &str) -> (Settings, Vec<String>) {
         let (settings, mistakes) = Settings::from_layers([(Origin::User, text.to_owned())], &Settings::default());
         (settings, mistakes.into_iter().map(|mistake| mistake.key).collect())
+    }
+
+    #[test]
+    fn only_unassigned_swipes_follow_the_workspace_direction() {
+        use Gesture::{None, Overview, Sideways, Workspaces};
+        let settings = Settings::default();
+        assert_eq!(settings.swipe_gestures(3, false, true), [Overview, Sideways]);
+        assert_eq!(settings.swipe_gestures(4, false, false), [Overview, Workspaces]);
+        assert_eq!(settings.swipe_gestures(3, true, true), [Workspaces, Sideways]);
+        assert_eq!(settings.swipe_gestures(3, true, false), [Workspaces, Overview]);
+        assert_eq!(settings.swipe_gestures(4, true, true), [Workspaces, Overview]);
+        let (said, mistakes) = read(
+            r#"
+            [gestures]
+            three-vertical = "overview"
+            four-horizontal = "workspaces"
+            four-vertical = "none"
+        "#,
+        );
+        assert!(mistakes.is_empty());
+        assert_eq!(said.swipe_gestures(3, true, false), [Overview, Overview]);
+        assert_eq!(said.swipe_gestures(4, true, true), [None, Workspaces]);
     }
 
     #[test]

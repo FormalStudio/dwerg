@@ -1388,3 +1388,18 @@ fn an_exact_app_correction_can_be_set_and_removed(cx: &mut TestApp) {
     assert!(file["apps"]["browser"].get("touchpad-scroll-speed").is_none());
     assert_eq!(file["apps"]["browser"]["scroll-speed"].as_float(), Some(1.1));
 }
+
+#[nd::test]
+fn the_swipe_help_tracks_the_layout_and_keeps_custom_bindings(cx: &mut TestApp) {
+    let mut app = Settings::open(cx, "tiling.layout = \"scrolling\"");
+    app.page(Page::Pointing);
+    assert!(app.text().contains("Swipe up with three fingers to switch workspaces."));
+    let action = |app: &Settings<'_>, key: &str| app.model.read(app.cx).now(key).cloned();
+    assert_eq!(action(&app, "gestures.three-horizontal"), Some("sideways".into()));
+    assert_eq!(action(&app, "gestures.four-horizontal"), Some("overview".into()));
+    app.edit("tiling.layout = \"scrolling\"\nworkspaces.scrolling-direction = \"horizontal\"");
+    app.wait("horizontal defaults", |app| action(app, "gestures.three-vertical") == Some("overview".into()));
+    app.edit("workspaces.free-direction = \"vertical\"\ngestures.three-vertical = \"none\"");
+    app.wait("custom swipe", |app| action(app, "gestures.three-vertical") == Some("none".into()));
+    assert_eq!(action(&app, "gestures.four-vertical"), Some("workspaces".into()));
+}

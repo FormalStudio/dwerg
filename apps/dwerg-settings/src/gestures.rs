@@ -98,6 +98,7 @@ pub fn does_something(record: &Record, model: &Model) -> bool {
 pub fn help(record: &Record, model: &Model) -> &'static str {
     let Some((_, motion)) = hand(&record.key) else { return "" };
     match does(record, motion, model) {
+        Does::Strip if model.vertical_workspaces() => "Swipe up or down to switch workspaces.",
         Does::Strip => "At either end, swipe again to switch workspaces.",
         Does::Runs(_) if !motion.is_swipe() => "Lift your fingers to run this action.",
         _ => "",
@@ -284,10 +285,14 @@ fn desktop(does: &Does, scale: f32, model: &Entity<Model>, cx: &App) -> Div {
             // Each has its windows from its own left.
             let leaves = [[52., 22., 150., 87.], [119., 46., 142., 78.]];
             let comes = [[22., 18., 119., 108.], [152., 18., 112., 108.]];
-            let workspace = |x: f32, windows: [[f32; 4]; 2]| {
-                wallpaper([x, 0., DESKTOP[0], DESKTOP[1]], 0.).children(windows.map(|at| window(at, DESKTOP)))
+            let workspace = |x: f32, y: f32, windows: [[f32; 4]; 2]| {
+                wallpaper([x, y, DESKTOP[0], DESKTOP[1]], 0.).children(windows.map(|at| window(at, DESKTOP)))
             };
-            vec![behind(), workspace(-164., leaves), workspace(132., comes)]
+            if model.read(cx).vertical_workspaces() {
+                vec![behind(), workspace(0., -76., leaves), workspace(0., 78., comes)]
+            } else {
+                vec![behind(), workspace(-164., 0., leaves), workspace(132., 0., comes)]
+            }
         }
         Does::Strip => {
             let columns = [-108., 64., 236.].map(|x| window([x, 13., 158., 118.], DESKTOP));

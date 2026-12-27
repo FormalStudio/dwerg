@@ -822,7 +822,9 @@ fn the_app_grid_stays_above_the_dash_in_both_directions() {
     let settings = "dock.pinned = []\nappearance.style = \"dark\"";
     let stage = Scene { outputs: &["1280x720"], apps: &apps, settings, ..Scene::default() }.open();
     stage.overview(2);
-    let pink = |image: &Image| image.pixels.chunks_exact(4).filter(|p| p[0] > 170 && p[1] < 90 && p[2] > 170).count();
+    let pink = |image: &Image| {
+        image.pixels.as_chunks::<4>().0.iter().filter(|p| p[0] > 170 && p[1] < 90 && p[2] > 170).count()
+    };
     assert!(pink(&stage.desk.capture(1)) > 1000, "the grid must actually draw the test icons");
     for tick in (0..=20).chain((0..20).rev()) {
         let at = 1. + f64::from(tick) / 20.;

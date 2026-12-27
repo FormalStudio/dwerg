@@ -80,7 +80,7 @@ pub use sections::{
 pub use startups::{Startup, Startups};
 pub use system::{
     Dynamic, Lid, Lock, Night, NightLight, Notifications, Position, Power, PowerButton, Sound, Times, UntilClosed,
-    Workspaces, Workspread,
+    WorkspaceDirection, Workspaces, Workspread,
 };
 pub use trial::{Trial, take_back};
 pub use watch::Watch;

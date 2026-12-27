@@ -1,7 +1,7 @@
 //! Fingers on the touchpad that move a strip.
 //!
-//! The strip and the workspaces lie on one line. A swipe that begins where the strip ends, and goes on outward, is one
-//! between workspaces, and any other one moves the strip and stops at its end.
+//! With workspaces side by side, a fresh outward swipe at a strip end goes to the next workspace.
+//! With workspaces stacked vertically, even at the ends the fingers only move the strip.
 
 use dwerg_anim::{Release, Spring, Tracker, TrackerConfig};
 use dwerg_layout::{Command, OutputId, Scroll, WorkspaceId};
@@ -26,6 +26,8 @@ pub(crate) struct Swipe {
 /// What a swipe that begins sideways moves.
 pub(crate) enum Sideways {
     Strip(Box<Swipe>),
+    /// A vertical stack has no sideways neighbour, even on an empty workspace.
+    Empty,
     /// The workspaces of this output, or of the one that is used for a swipe between them anywhere.
     Workspaces(Option<OutputId>),
 }
@@ -36,7 +38,11 @@ impl Swipe {
     }
 
     /// The tracker's value, with how far that is past the end of the strip.
-    fn split(&self) -> (f64, f64) {
+    fn split(&self, vertical: bool) -> (f64, f64) {
+        // Keep the rubber band on the strip itself when the workspaces move on the other axis.
+        if vertical {
+            return (self.view(), 0.);
+        }
         let ends = self.strip.stops.first().zip(self.strip.stops.last());
         let (first, last) = ends.map_or((0., 0.), |(first, last)| (*first, *last));
         let view = self.view();
@@ -50,14 +56,15 @@ impl State {
     pub(crate) fn sideways_taken(&mut self, ahead: bool, distance: f64) -> Sideways {
         let output = self.output_in_use().filter(|_| !self.desktop.has_overview());
         let layout = self.desktop.layout();
+        let vertical = output.is_some_and(|output| self.desktop.vertical(output));
         let on = output.and_then(|output| Some((output, layout.active_workspace(output)?)));
         let Some((output, workspace, strip)) = on.and_then(|(output, on)| Some((output, on, layout.strip(on)?))) else {
-            return Sideways::Workspaces(None);
+            return if vertical { Sideways::Empty } else { Sideways::Workspaces(None) };
         };
         // Where it is going to rest, and not where it is.
         let end = if ahead { strip.stops.last() } else { strip.stops.first() };
         let is_there = end.is_none_or(|end| (strip.view - end).abs() < 0.5);
-        if is_there && layout.workspaces(output).count() > 1 {
+        if !vertical && is_there && layout.workspaces(output).count() > 1 {
             return Sideways::Workspaces(Some(output));
         }
         let config = TrackerConfig { stops: Vec::new(), distance, fling: FLING, long: true };
@@ -71,7 +78,7 @@ impl State {
             woken: None,
         };
         let shown = self.strip_seen(workspace).unwrap_or(strip.view);
-        let Some(mut swipe) = self.swipe_from(swipe, shown) else { return Sideways::Workspaces(None) };
+        let Some(mut swipe) = self.swipe_from(swipe, shown) else { return Sideways::Empty };
         self.show_swipe(&mut swipe);
         Sideways::Strip(Box::new(swipe))
     }
@@ -113,12 +120,11 @@ impl State {
         }
         // With reduced motion it is not under the fingers.
         let seen = self.strip_seen(swipe.workspace).filter(|_| !self.settings.motion.reduced);
-        let view = seen.map_or_else(|| swipe.view(), |seen| seen + swipe.split().1);
+        let view = seen.map_or_else(|| swipe.view(), |seen| seen + swipe.split(self.desktop.vertical(swipe.output)).1);
         self.swipe_from(swipe, view)
     }
 
-    /// Has the strip where the fingers are. Past its end the workspace gives way with everything on it, and what is beside
-    /// it can be seen.
+    /// With horizontal workspaces, pulling past the end reveals the neighbour.
     pub(crate) fn show_swipe(&mut self, swipe: &mut Swipe) {
         if self.settings.motion.reduced {
             // Until now it may have been.
@@ -127,7 +133,7 @@ impl State {
             }
             return;
         }
-        let (view, past) = swipe.split();
+        let (view, past) = swipe.split(self.desktop.vertical(swipe.output));
         let ahead = (view - swipe.width, view + swipe.width);
         let woken = swipe.woken.unwrap_or((f64::INFINITY, f64::NEG_INFINITY));
         if ahead.0 < woken.0 || ahead.1 > woken.1 {
@@ -145,7 +151,7 @@ impl State {
     pub(crate) fn strip_let_go(&mut self, swipe: Swipe, cancelled: bool) {
         let now = self.hand_time();
         let Some(swipe) = self.swipe_with_changes(swipe) else { return };
-        let (_, past) = swipe.split();
+        let (_, past) = swipe.split(self.desktop.vertical(swipe.output));
         let Swipe { output, workspace, tracker, width, .. } = swipe;
         // The spring of a cancelled one is for the place where it began, and the strip may have been on its way then.
         let release =

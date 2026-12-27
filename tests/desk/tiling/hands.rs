@@ -8,7 +8,7 @@ use wayland_protocols::wp::pointer_gestures::zv1::client::zwp_pointer_gestures_v
 use wayland_protocols_wlr::layer_shell::v1::client::zwlr_layer_shell_v1::Layer;
 
 use super::{
-    swipes::{WIDTH, fingers, is_in_front, left, lift, strip, swipe},
+    swipes::{WIDTH, fingers, horizontal, is_in_front, left, lift, strip, swipe},
     *,
 };
 use crate::guests::layers::overlay;
@@ -127,7 +127,7 @@ fn a_strip_goes_on_as_fast_as_the_fingers_were() {
 
 #[test]
 fn a_workspace_takes_its_tiles_along_as_fast_as_the_fingers_were() {
-    let mut tiles = strip(&["1280x800@60"], 4, 1);
+    let mut tiles = horizontal(4, 1);
     tiles.desk.swipe(Swipe::Begin { fingers: 4 });
     on_by(&tiles, 20., 4, 2);
     let mut ways = on_by(&tiles, 20., 3, 2);
@@ -198,7 +198,7 @@ fn what_changes_while_the_end_is_pulled_moves_nothing_at_once() {
 
 #[test]
 fn a_switch_from_a_pulled_end_slides() {
-    let mut tiles = strip(&["1280x800@60"], 6, 4);
+    let mut tiles = horizontal(6, 4);
     fingers(&tiles.desk);
     tiles.desk.swipe_by((-WIDTH * 2., 0.), ms(400));
     tiles.desk.advance(ms(200));
@@ -219,7 +219,7 @@ fn a_switch_from_a_pulled_end_slides() {
 
 #[test]
 fn a_strip_under_fingers_leaves_with_its_workspace_step_by_step() {
-    let mut tiles = strip(&["1280x800@60"], 8, 3);
+    let mut tiles = horizontal(8, 3);
     fingers(&tiles.desk);
     on_by(&tiles, 10., 4, 4);
     tiles.model.activate_workspace(tiles.next_workspace());
@@ -238,7 +238,7 @@ fn a_strip_under_fingers_leaves_with_its_workspace_step_by_step() {
 
 #[test]
 fn the_end_that_is_pulled_during_a_switch_gives_way_from_where_it_is_seen() {
-    let mut tiles = strip(&["1280x800@60"], 5, 3);
+    let mut tiles = horizontal(5, 3);
     tiles.model.activate_workspace(tiles.next_workspace());
     tiles.shell.sync();
     tiles.rest();

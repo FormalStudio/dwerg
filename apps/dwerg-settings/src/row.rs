@@ -151,7 +151,7 @@ struct Source {
 
 impl Source {
     fn of(record: &Record, key: &str, model: &Model, is_locked: bool) -> Option<Self> {
-        let default = || format!("Default · {}", control::said(record, record.default.as_ref()));
+        let default = || format!("Default · {}", control::said(record, model.default_value(record)));
         let (from, spoken) = match model.origin(key) {
             Origin::Default => return None,
             Origin::Plugin(name) => (format!("Set by {name}"), format!("set by {name}")),

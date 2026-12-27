@@ -259,6 +259,34 @@ fn a_drag_on_the_wallpaper_switches_and_a_short_one_goes_back() {
 }
 
 #[test]
+fn dragging_the_wallpaper_follows_the_configured_vertical_axis() {
+    let desk = Desk::start(&["1280x800"]);
+    desk.control(&Command::Settings { toml: "workspaces.free-direction = \"vertical\"".into() });
+    let mut app = app(&desk);
+    app.window((500, 400), RED);
+    rest(&desk);
+    view(&desk, 1);
+    rest(&desk);
+    let mut shell = shell(&desk);
+    let model = shell.shell.as_ref().unwrap().get_desktop(&shell.handle, ());
+    assert_eq!(in_front(&mut shell, &model), 0);
+    let drag = |x, y| {
+        point(&desk, 1100., 700.);
+        button(&desk, true);
+        desk.advance(ms(16));
+        point(&desk, x, y);
+        desk.advance(ms(200));
+        button(&desk, false);
+        rest(&desk);
+    };
+    drag(200., 700.);
+    assert_eq!(in_front(&mut shell, &model), 0);
+    drag(1100., 100.);
+    assert_eq!(in_front(&mut shell, &model), 1);
+    assert!(!told(&mut shell, &model).iter().any(|event| event.contains("Closed")));
+}
+
+#[test]
 fn a_click_on_the_workspace_beside_the_one_in_front_switches_to_it() {
     let (desk, _app) = half_open();
     rest(&desk);

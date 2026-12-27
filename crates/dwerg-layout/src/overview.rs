@@ -101,6 +101,23 @@ impl Desktop {
     ///
     /// The order of the previews does not depend on which window is in front, so using one does not mix them up.
     pub fn placement_at(&self, output: OutputId, view: View, active: WorkspaceId, picker: Picker) -> Placement {
+        self.placement_along(output, view, active, picker, self.vertical(active))
+    }
+
+    /// The switch follows the layout of the workspace it starts on.
+    pub fn vertical(&self, id: WorkspaceId) -> bool {
+        self.layout(id).is_some_and(|layout| self.rules().tiling.vertical.contains(&layout.name()))
+    }
+
+    /// Keep the original axis while the newly activated workspace slides into place.
+    pub fn placement_along(
+        &self,
+        output: OutputId,
+        view: View,
+        active: WorkspaceId,
+        picker: Picker,
+        vertical: bool,
+    ) -> Placement {
         let Some(on) = self.output(output) else { return Placement::default() };
         let row: Vec<_> = self.workspaces(output).collect();
         let Some(index) = row.iter().position(|w| w.id == active) else { return Placement::default() };
@@ -134,14 +151,22 @@ impl Desktop {
             let shown = stacked.into_iter().filter(|id| self.is_shown(*id));
             let windows = shown.map(|id| (id, local(self.windows[&id].rect)));
             if view == View::Desktop {
-                let by = beside * (screen.width + DESKTOP_GAP);
-                placement.workspaces.push((workspace.id, Rect { x: by, ..screen }));
-                placement.windows.extend(windows.map(|(id, rect)| (id, Rect { x: rect.x + by, ..rect })));
+                let (x, y) = if vertical {
+                    (0., beside * (screen.height + DESKTOP_GAP))
+                } else {
+                    (beside * (screen.width + DESKTOP_GAP), 0.)
+                };
+                placement.workspaces.push((workspace.id, Rect { x, y, ..screen }));
+                placement.windows.extend(windows.map(|(id, rect)| (id, Rect { x: rect.x + x, y: rect.y + y, ..rect })));
                 continue;
             }
             // Over the app grid all workspaces are in the picture, whichever is active.
             let from_middle = if grid { i as f64 - (row.len() - 1) as f64 / 2. } else { beside };
-            let slot = Rect { x: room.x + from_middle * (room.width + GAP), ..room };
+            let slot = if vertical && !grid {
+                Rect { y: room.y + beside * (room.height + GAP), ..room }
+            } else {
+                Rect { x: room.x + from_middle * (room.width + GAP), ..room }
+            };
             let scale = if i == index { 1. } else { INACTIVE };
             let small = slot.centered(Size::new(slot.width * scale, slot.height * scale));
             let windows = windows.filter(|(id, _)| self.windows[id].standing.is_listed());

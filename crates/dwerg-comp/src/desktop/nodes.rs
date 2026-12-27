@@ -54,6 +54,8 @@ pub(super) struct Screen {
     known: Vec<WorkspaceId>,
     /// The workspace in front, as it was laid out last.
     front: Option<WorkspaceId>,
+    /// Retained through the slide, even if the destination has a different layout.
+    vertical: bool,
     /// A finger has the switch.
     pub held: bool,
     /// How far it was from the workspace in front when something on that began to push it.
@@ -201,21 +203,30 @@ struct Plan {
     windows: BTreeMap<WindowId, Rect>,
     /// From one workspace to the next, or none when all are in the picture whichever is in front.
     step: Option<f64>,
+    vertical: bool,
     /// How large one beside that in front is.
     beside: f64,
 }
 
 impl Plan {
-    fn new(layout: &Desktop, output: OutputId, view: View, active: WorkspaceId) -> Self {
-        let placement = layout.placement_at(output, view, active, PICKER);
+    fn new(layout: &Desktop, output: OutputId, view: View, active: WorkspaceId, vertical: bool) -> Self {
+        let placement = layout.placement_along(output, view, active, PICKER, vertical);
         let place =
             |id: WorkspaceId| placement.workspaces.iter().find(|(other, _)| *other == id).map(|(_, rect)| *rect);
         let front = place(active).unwrap_or_default();
         let other = placement.workspaces.iter().map(|(id, _)| *id).find(|id| *id != active);
         let beside = other.and_then(place).map_or(1., |rect| rect.width / front.width.max(1.));
         let grid = view == View::Apps && layout.primary_output() == Some(output);
-        let row: Vec<_> = placement.workspaces.iter().map(|(_, rect)| rect.center().x).collect();
-        let step = row.windows(2).next().map_or(front.width * 1.05, |two| two[1] - two[0]);
+        let vertical = vertical && !grid;
+        let row: Vec<_> = placement
+            .workspaces
+            .iter()
+            .map(|(_, rect)| if vertical { rect.center().y } else { rect.center().x })
+            .collect();
+        let step = row
+            .windows(2)
+            .next()
+            .map_or((if vertical { front.height } else { front.width }) * 1.05, |two| two[1] - two[0]);
         let of = |window: WindowId| layout.window(window).map(|window| window.workspace);
         let mut spaces = BTreeMap::new();
         let mut windows = BTreeMap::new();
@@ -229,7 +240,7 @@ impl Plan {
             let large = rect.mapped(small, Rect { x: 0., y: 0., ..large });
             windows.insert(window, large);
         }
-        Self { front, spaces, windows, step: (!grid).then_some(step), beside }
+        Self { front, spaces, windows, step: (!grid).then_some(step), vertical, beside }
     }
 }
 
@@ -307,6 +318,7 @@ impl DesktopState {
             dots,
             known: Vec::new(),
             front: None,
+            vertical: false,
             held: false,
             pushed: 0.,
             release: None,
@@ -564,6 +576,10 @@ impl DesktopState {
         // Displays that come and go exchange their workspaces, which is no switch from one to the next.
         let exchanged = self.jumps && screen.front != Some(active);
         let new = exchanged || screen.shape.is_none_or(|shape| shape.0.size() != on.rect.size());
+        if new || !self.slides(scene, screen, now) && screen.release.is_none() {
+            let from = if new { active } else { screen.front.filter(|id| ids.contains(id)).unwrap_or(active) };
+            screen.vertical = self.layout.vertical(from);
+        }
         (screen.shape, screen.front) = (Some(shape), Some(active));
 
         let sample = |scene: &Scene, id| scene.progress(id).map(|motion| motion.sample(now)).unwrap_or_default();
@@ -601,7 +617,8 @@ impl DesktopState {
         let jumps = self.jumps || self.still || new;
 
         let views: &[View] = if self.play { &[View::Desktop, View::Windows, View::Apps] } else { &[View::Desktop] };
-        let plans: Vec<_> = views.iter().map(|view| Plan::new(&self.layout, output, *view, active)).collect();
+        let plans: Vec<_> =
+            views.iter().map(|view| Plan::new(&self.layout, output, *view, active, screen.vertical)).collect();
         let front = at(&order);
 
         let mut gone = std::mem::take(&mut screen.spaces);
@@ -707,10 +724,11 @@ impl DesktopState {
                 (0..plans.len()).map(move |view| Aim::Fixed(of(&place(view)))).collect::<Vec<_>>()
             };
             let mut x = aims(|rect| rect.x);
+            let mut y = aims(|rect| rect.y);
             if sticky {
-                x[0] = Aim::row(order.len(), |at| home.x + (at - index as f64) * step);
+                let (axis, start) = if plans[0].vertical { (&mut y, home.y) } else { (&mut x, home.x) };
+                axis[0] = Aim::row(order.len(), |at| start + (at - index as f64) * step);
             }
-            let y = aims(|rect| rect.y);
             let scale: Vec<_> =
                 (0..plans.len()).map(|view| Aim::Fixed(place(view).width / size.width.max(1.))).collect();
 
@@ -975,10 +993,15 @@ impl DesktopState {
         behind.map(|(output, _)| *output).collect()
     }
 
+    /// The direction a new gesture on this output follows.
+    pub(crate) fn vertical(&self, output: OutputId) -> bool {
+        self.layout.active_workspace(output).is_some_and(|id| self.layout.vertical(id))
+    }
+
     /// From one workspace to the next on an output, as it is shown at rest.
     pub(super) fn step(&self, output: OutputId) -> f64 {
         let active = self.layout.active_workspace(output);
-        let plan = active.map(|active| Plan::new(&self.layout, output, self.view, active));
+        let plan = active.map(|active| Plan::new(&self.layout, output, self.view, active, self.vertical(output)));
         // Over the app grid all workspaces are in the picture, and the smallest step is that of their row.
         plan.map_or(1., |plan| plan.step.unwrap_or(plan.front.width).max(1.))
     }
@@ -1030,6 +1053,7 @@ fn place(plans: &[Plan], id: WorkspaceId, index: f64, count: usize, was: Option<
         Number::new(plans.iter().enumerate().map(|(view, plan)| of(view, plan)).collect())
     };
     let x = |view: usize, plan: &Plan| match plan.step {
+        Some(_) if plan.vertical => Aim::Fixed(plan.front.x),
         Some(step) => Aim::row(count, |at| plan.front.x + (index - at) * step),
         None => {
             let known = plan.spaces.get(&id).map(|rect| Aim::Fixed(rect.x));
@@ -1044,7 +1068,10 @@ fn place(plans: &[Plan], id: WorkspaceId, index: f64, count: usize, was: Option<
     };
     Place {
         x: aims(&x),
-        y: aims(&|_, plan| Aim::Fixed(plan.front.y)),
+        y: aims(&|_, plan| match plan.step {
+            Some(step) if plan.vertical => Aim::row(count, |at| plan.front.y + (index - at) * step),
+            _ => Aim::Fixed(plan.front.y),
+        }),
         width: aims(&|_, plan| Aim::Fixed(plan.front.width)),
         height: aims(&|_, plan| Aim::Fixed(plan.front.height)),
         scale: aims(&scale),

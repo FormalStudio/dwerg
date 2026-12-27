@@ -155,6 +155,18 @@ table! {
 
     /// Workspaces.
     pub struct Workspaces {
+        /// How workspaces move when leaving a free workspace.
+        pub free_direction: WorkspaceDirection = WorkspaceDirection::Horizontal => Workspaces / Shown: "Free" {
+            words: "switch direction axis horizontal vertical floating swipe",
+        },
+        /// How workspaces move when leaving a split workspace.
+        pub dwindle_direction: WorkspaceDirection = WorkspaceDirection::Horizontal => Workspaces / Shown: "Split" {
+            words: "switch direction axis horizontal vertical dwindle tiling swipe",
+        },
+        /// Keep sideways movement for columns by default.
+        pub scrolling_direction: WorkspaceDirection = WorkspaceDirection::Vertical => Workspaces / Shown: "Scrolling" {
+            words: "switch direction axis horizontal vertical tiling swipe",
+        },
         /// How many there are, or `dynamic` for one more than are in use.
         pub count: Either<Dynamic, u32> = Either::This(Dynamic::Dynamic) => Workspaces / Shown: "Number of Workspaces" {
             range: Some((1., 36.)), words: "virtual desktops fixed dynamic",
@@ -187,6 +199,14 @@ table! {
 }
 
 choices! {
+    /// The axis along which the next workspace comes into view.
+    pub enum WorkspaceDirection {
+        /// Left and right.
+        Horizontal = "horizontal": "Horizontal",
+        /// Up and down.
+        Vertical = "vertical": "Vertical",
+    }
+
     /// Which displays have workspaces.
     pub enum Workspread {
         /// The primary one. Every other one has a single workspace that stays.

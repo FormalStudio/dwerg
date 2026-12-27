@@ -241,7 +241,7 @@ impl State {
             self.settings_said_displays(&before.display);
         }
         self.frames_changed();
-        if before.motion.reduced != self.settings.motion.reduced {
+        if before.motion.reduced != self.settings.motion.reduced || before.workspaces != self.settings.workspaces {
             // What is on its way or under a hand is at its place then.
             self.arrange();
         }

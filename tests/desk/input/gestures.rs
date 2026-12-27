@@ -41,6 +41,23 @@ fn is_open(desk: &Desk) -> bool {
 }
 
 #[test]
+fn the_overview_stays_reachable_with_workspaces_above_one_another() {
+    let desk = Desk::start(&["640x480"]);
+    for layout in ["free", "dwindle", "scrolling"] {
+        settings(&desk, &format!("tiling.layout = \"{layout}\"\nworkspaces.{layout}-direction = \"vertical\""));
+        swipe(&desk, 4, (-250., 0.));
+        assert!(is_open(&desk), "{layout}");
+        if layout != "scrolling" {
+            swipe(&desk, 3, (-250., 0.));
+            assert!(is_open(&desk), "{layout}");
+        }
+    }
+    settings(&desk, "tiling.layout = \"scrolling\"\ngestures.three-vertical = \"overview\"");
+    swipe(&desk, 3, (0., -250.));
+    assert!(is_open(&desk), "keep an explicitly configured upwards swipe");
+}
+
+#[test]
 fn each_gesture_does_what_the_settings_say() {
     let desk = Desk::start(&["640x480"]);
     let toml = "[gestures]\nthree-vertical = \"quick-settings\"\nthree-horizontal = \"close\"\nthree-pinch = \"apps\"\n\

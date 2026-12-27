@@ -139,12 +139,15 @@ impl State {
     pub(crate) fn desktop_swipe_begun(&mut self, fingers: u32) -> bool {
         // The end of the last one may never have come.
         self.desktop_swipe_ended(true);
-        let gestures = &self.settings.gestures;
-        let does = match fingers {
-            3 => [gestures.three_vertical, gestures.three_horizontal],
-            4 => [gestures.four_vertical, gestures.four_horizontal],
-            _ => [Gesture::None; 2],
-        };
+        let output = self.output_in_use();
+        let vertical = output.is_some_and(|output| self.desktop.vertical(output));
+        let layout = self.desktop.layout();
+        let scrolling = !self.desktop.has_overview()
+            && output
+                .and_then(|output| layout.active_workspace(output))
+                .and_then(|id| layout.layout(id))
+                .is_some_and(|layout| layout.name() == "scrolling");
+        let does = self.settings.swipe_gestures(fingers, vertical, scrolling);
         let takes = does != [Gesture::None; 2] && !self.is_modal();
         if takes {
             self.desktop.hands.grip.begin(Hand::Touchpad, Moves::Begins(fingers, Point::default(), does));
@@ -204,6 +207,7 @@ impl State {
                 let output = if gesture == Gesture::Sideways && !upright {
                     match self.sideways_taken(ahead, distance) {
                         Sideways::Strip(swipe) => return Moves::Strip(*swipe),
+                        Sideways::Empty => return Moves::Nothing,
                         Sideways::Workspaces(output) => output,
                     }
                 } else {
@@ -508,7 +512,8 @@ impl State {
             Moves::Press(Press { on: Pressed::Behind(on), from }) => {
                 let output = on.map(|(output, _)| output).or_else(|| self.output_at(from));
                 let step = output.map(|output| self.desktop.step(output)).unwrap_or(WORKSPACE);
-                match self.switch_taken(output, false, step, from) {
+                let upright = output.is_some_and(|output| self.desktop.vertical(output));
+                match self.switch_taken(output, upright, step, from) {
                     Some(motion) => self.drag_switch(motion, to),
                     None => Moves::Nothing,
                 }
@@ -532,7 +537,7 @@ impl State {
     fn drag_switch(&mut self, motion: Moves, to: Point) -> Moves {
         match motion {
             Moves::Switch(switch) => {
-                let by = switch.last.x - to.x;
+                let by = if switch.upright { switch.last.y - to.y } else { switch.last.x - to.x };
                 self.switch_moved(Switch { last: to, ..switch }, by)
             }
             other => other,

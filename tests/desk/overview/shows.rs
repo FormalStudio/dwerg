@@ -358,3 +358,44 @@ fn the_dismissed_grid_does_not_take_a_click_on_a_preview() {
     point(&desk, 640., 330.);
     assert!(!click(&mut shell), "the fading grid took the press");
 }
+
+#[test]
+fn the_next_workspace_moves_along_the_axis_of_the_layout_we_leave() {
+    for (layout, direction, vertical) in [
+        ("scrolling", "", true),
+        ("scrolling", "horizontal", false),
+        ("free", "", false),
+        ("free", "vertical", true),
+        ("dwindle", "", false),
+        ("dwindle", "vertical", true),
+    ] {
+        let desk = Desk::start(&["1280x800"]);
+        let mut toml = format!("tiling.layout = '{layout}'\nworkspaces.count = 2\n");
+        if !direction.is_empty() {
+            toml.push_str(&format!("workspaces.{layout}-direction = '{direction}'\n"));
+        }
+        // Switching to a different layout must not change direction midway.
+        let other = if vertical { "free" } else { "scrolling" };
+        if direction.is_empty() && layout != "dwindle" {
+            toml.push_str(&format!("[[workspaces.layout]]\nworkspace = 2\nlayout = '{other}'"));
+        }
+        desk.control(&Command::Settings { toml });
+        let mut app = app(&desk);
+        app.window((600, 400), RED);
+        rest(&desk);
+        let at = || desk.capture(1).bounds(rgba(RED)).unwrap();
+        let [x, y, w, h] = at();
+        key(&desk, SUPER, true);
+        key(&desk, TWO, true);
+        key(&desk, TWO, false);
+        key(&desk, SUPER, false);
+        desk.advance(ms(40));
+        let [left, top, width, height] = at();
+        let dx = x + w - left - width;
+        let dy = y + h - top - height;
+        assert!(
+            if vertical { dy > 10. && dx.abs() < 1. } else { dx > 10. && dy.abs() < 1. },
+            "{layout} {direction}: {dx}, {dy}"
+        );
+    }
+}

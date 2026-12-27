@@ -180,7 +180,14 @@ fn groups(page: Page) -> Vec<Together> {
             ("Switch Between", &["switcher.alt-tab", "switcher.super-tab", "switcher.workspace"]),
             ("Window Rules", &["windows.rule"]),
         ],
-        Page::Workspaces => &[("Workspaces", &["workspaces."]), ("Overview", &["overview."])],
+        Page::Workspaces => &[
+            ("Workspaces", &["workspaces."]),
+            (
+                "Workspace Switching",
+                &["workspaces.free-direction", "workspaces.dwindle-direction", "workspaces.scrolling-direction"],
+            ),
+            ("Overview", &["overview."]),
+        ],
         Page::Notifications => {
             &[("Banners", &["notifications.do-not-disturb", "notifications.position", "notifications.time"])]
         }

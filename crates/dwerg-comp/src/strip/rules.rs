@@ -24,7 +24,12 @@ fn layout(name: TilingLayout) -> &'static dyn Layout {
 /// Only what the settings say is another one.
 fn rules(settings: &Settings, displays: Vec<(OutputId, &'static dyn Layout)>, now: &Rules) -> Rules {
     let said = &settings.tiling;
+    let w = &settings.workspaces;
     let tiling = Tiling {
+        vertical: [("free", w.free_direction), ("dwindle", w.dwindle_direction), ("scrolling", w.scrolling_direction)]
+            .into_iter()
+            .filter_map(|(name, direction)| (direction == dwerg_settings::WorkspaceDirection::Vertical).then_some(name))
+            .collect(),
         layout: layout(said.layout),
         together: said.together,
         displays,

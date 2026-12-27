@@ -574,8 +574,42 @@ impl Model {
         }
     }
 
+    /// Gesture controls describe the configured layout. A workspace can still
+    /// override that layout at runtime without changing these preferences.
+    pub(crate) fn vertical_workspaces(&self) -> bool {
+        let key = match self.now("tiling.layout").and_then(Value::as_str) {
+            Some("scrolling") => "workspaces.scrolling-direction",
+            Some("dwindle") => "workspaces.dwindle-direction",
+            _ => "workspaces.free-direction",
+        };
+        self.now(key).and_then(Value::as_str) == Some("vertical")
+    }
+
+    pub(crate) fn default_value<'a>(&self, record: &'a Record) -> Option<&'a Value> {
+        use std::sync::LazyLock;
+        static DEFAULTS: LazyLock<Settings> = LazyLock::new(Settings::default);
+        static OVERVIEW: LazyLock<Value> = LazyLock::new(|| "overview".into());
+        static SWITCH: LazyLock<Value> = LazyLock::new(|| "workspaces".into());
+        let (fingers, axis) = match record.key.as_str() {
+            "gestures.three-vertical" => (3, 0),
+            "gestures.three-horizontal" => (3, 1),
+            "gestures.four-vertical" => (4, 0),
+            "gestures.four-horizontal" => (4, 1),
+            _ => return record.default.as_ref(),
+        };
+        let scrolling = self.now("tiling.layout").and_then(Value::as_str) == Some("scrolling");
+        match DEFAULTS.swipe_gestures(fingers, self.vertical_workspaces(), scrolling)[axis] {
+            dwerg_settings::keys::Gesture::Overview => Some(&OVERVIEW),
+            dwerg_settings::keys::Gesture::Workspaces => Some(&SWITCH),
+            _ => record.default.as_ref(),
+        }
+    }
+
     /// The value of a key of a record.
     pub fn value<'a>(&'a self, record: &'a Record, key: &str) -> Option<&'a Value> {
+        if key.starts_with("gestures.") && *self.origin(key) == Origin::Default {
+            return self.default_value(record);
+        }
         match self.changes.get(key) {
             Some(change) => change.value.as_ref().or_else(|| self.beneath(record, key).1),
             None => value_in(&self.table, key),
@@ -591,7 +625,7 @@ impl Model {
     pub fn beneath<'a>(&'a self, record: &'a Record, key: &str) -> (&'a Origin, Option<&'a Value>) {
         match self.settings.beneath(key) {
             Some((origin, value)) => (origin, Some(value)),
-            None => (&Origin::Default, record.default.as_ref()),
+            None => (&Origin::Default, self.default_value(record)),
         }
     }
 
