@@ -6,6 +6,7 @@
 
 #![allow(clippy::unwrap_used, clippy::print_stderr, reason = "a test ends at the first thing that is wrong")]
 
+mod background;
 mod compose;
 mod emoji;
 mod look;

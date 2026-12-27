@@ -24,6 +24,7 @@ const BACKEND: &str = "org.freedesktop.impl.portal.desktop.dwerg";
 const PATH: &str = "/org/freedesktop/portal/desktop";
 const CAST: &str = "org.freedesktop.impl.portal.ScreenCast";
 const PICTURE: &str = "org.freedesktop.impl.portal.Screenshot";
+const BACKGROUND: &str = "org.freedesktop.impl.portal.Background";
 const APP: &str = "org.example.Call";
 
 type Results = (u32, HashMap<String, OwnedValue>);
@@ -262,4 +263,23 @@ fn an_app_gets_a_picture_and_a_colour() {
     let said = <(f64, f64, f64)>::try_from(said["color"].try_clone().unwrap()).unwrap();
     let [red, green, blue, _] = rgba(GREEN).map(|part| f64::from(part) / 255.);
     assert_eq!((end, said), (0, (red, green, blue)));
+}
+
+#[test]
+fn an_app_goes_on_without_a_window_and_none_is_said_to_have_none() {
+    let desk = Desk::start(&["320x240@60"]);
+    let frontend = Frontend::start(&desk);
+    let ask = |bus: &Bus, method, body: &(ObjectPath<'_>, &str, &str)| {
+        block_on(bus.call_method(Some(BACKEND), PATH, Some(BACKGROUND), method, body))
+    };
+    let question = (path("notify"), APP, "Call");
+    let answer = ask(&frontend.bus, "NotifyBackground", &question).unwrap();
+    let (_, results) = answer.body().deserialize::<Results>().unwrap();
+    assert_eq!(u32::try_from(&results["result"]).unwrap(), 1);
+
+    let state = block_on(frontend.bus.call_method(Some(BACKEND), PATH, Some(BACKGROUND), "GetAppState", &()));
+    assert!(state.is_err(), "the frontend would end an app that is not in it");
+
+    let other = block_on(Builder::address(&*frontend.address).unwrap().build()).unwrap();
+    assert!(ask(&other, "NotifyBackground", &question).is_err());
 }
