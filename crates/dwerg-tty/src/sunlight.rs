@@ -14,7 +14,7 @@ pub const TEN_BIT: [Fourcc; 4] = [Fourcc::Xrgb2101010, Fourcc::Xbgr2101010, Four
 /// The properties of the built-in panel. Its driver need not expose a link depth control.
 #[derive(Clone, Copy, Debug)]
 pub struct Panel {
-    pub connector: connector::Handle,
+    connector: connector::Handle,
     metadata: property::Handle,
     space: property::Handle,
     rgb: u64,
@@ -25,7 +25,7 @@ fn eligible(driver: &str, monitor: &Monitor) -> bool {
     driver == "apple"
         && monitor.builtin
         && monitor.identity.model == "Apple Panel"
-        && monitor.hdr.is_some_and(|hdr| hdr.pq && hdr.brightest >= 1599.)
+        && monitor.hdr.is_some_and(|hdr| hdr.pq && hdr.brightest >= 1600.)
 }
 
 impl Panel {
@@ -93,7 +93,7 @@ fn metadata() -> [u8; 32] {
     let mut bytes = [0; 32];
     bytes[4] = 2; // SMPTE ST 2084
     let values = [35400_u16, 14600, 8500, 39850, 6550, 2300, 15635, 16450, 1600, 0, 1600, 1600];
-    for (pair, value) in bytes[6..30].chunks_exact_mut(2).zip(values) {
+    for (pair, value) in bytes[6..30].as_chunks_mut::<2>().0.iter_mut().zip(values) {
         pair.copy_from_slice(&value.to_ne_bytes());
     }
     bytes

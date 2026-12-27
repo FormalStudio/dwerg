@@ -864,6 +864,7 @@ impl Tty {
             screen.early = Some((at, sequence));
             return;
         }
+        let switching = screen.switching;
         let Some((flight, at)) = screen.landed(at) else { return };
         if !stays {
             return;
@@ -871,6 +872,10 @@ impl Tty {
         let (output, connector) = (screen.info.id, screen.connector);
         let call = std::mem::take(&mut screen.call);
         if flight.asked_for {
+            // Return to the swapchain even on a still desktop with animations turned off.
+            if switching {
+                news.redraw.push(output);
+            }
             let period = screen.clock.period();
             self.report.seen(&screen.info.name, flight.began, flight.shown_at, at, period, call);
             let clock = Kind::Vsync | Kind::HwClock | Kind::HwCompletion;
