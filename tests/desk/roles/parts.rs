@@ -79,6 +79,65 @@ fn a_part_moves_without_a_commit_and_the_shell_hears_when_it_is_there() {
     assert_eq!([at(&desk, 50, 50), at(&desk, 150, 50)], [rgba(RED), rgba(BLUE)], "whole again");
 }
 
+/// A commit takes along all that was said until then, also what another one said that does not count yet.
+#[test]
+fn what_is_added_counts_with_its_commit_and_goes_with_the_parts_before_it() {
+    let left = |part: &DwergSurfaceV1| {
+        part.add_part(Kind::Picture, Attach::Surface, 0, Driver::Track, 1, 40., 40.);
+        stop(part, 0, (20., 20.), (0., 0., 40., 40.));
+    };
+    let right = |part: &DwergSurfaceV1| {
+        part.add_part(Kind::Picture, Attach::Surface, 0, Driver::Track, 1, 40., 40.);
+        stop(part, 0, (120., 20.), (160., 0., 40., 40.));
+    };
+    let both = [rgba(RED), rgba(BLUE)];
+    let desk = Desk::start(&["640x480"]);
+    let mut shell = shell(&desk);
+    let seen = || [at(&desk, 20, 20), at(&desk, 180, 20)];
+    let surface = shell.surface();
+    let made = shell.shell.as_ref().unwrap();
+    let role = made.get_surface(&surface, Role::Popup, "calendar".into(), None, &shell.handle, ());
+    role.set_size(200, 100);
+    left(&role);
+    surface.commit();
+    shell.sync();
+    let popup = Part { surface, role };
+    let paint = |shell: &App| shell.paint_with(&popup.surface, (200, 100), |x, _| if x < 100 { RED } else { BLUE });
+    right(&popup.role);
+    paint(&shell);
+    popup.role.open();
+    popup.surface.commit();
+    shell.sync();
+    rest(&desk);
+    assert_eq!(seen(), both, "the first commit has no picture");
+
+    popup.role.clear_parts();
+    popup.surface.commit();
+    shell.sync();
+    desk.control(&Command::Ready { size: (200, 100), ready: false });
+    left(&popup.role);
+    popup.role.set_size(100, 60);
+    paint(&shell);
+    popup.surface.commit();
+    right(&popup.role);
+    popup.surface.commit();
+    popup.role.clear_parts();
+    popup.role.set_size(50, 30);
+    shell.sync();
+    desk.frame();
+    assert_eq!(seen(), [at(&desk, 60, 60), at(&desk, 140, 60)], "it is whole for as long as they wait");
+    desk.control(&Command::Ready { size: (200, 100), ready: true });
+    desk.frame();
+    assert_eq!(seen(), both);
+    assert_ne!(at(&desk, 60, 60), rgba(RED));
+    shell.sync();
+    let asked = |shell: &App| shell.last(&popup.role, "Configure").unwrap().to_owned();
+    assert!(asked(&shell).contains("width: 100, height: 60"), "{}", asked(&shell));
+    popup.surface.commit();
+    shell.sync();
+    assert!(asked(&shell).contains("width: 50, height: 30"), "{}", asked(&shell));
+}
+
 /// How often the shell heard that a track is there.
 fn arrivals(shell: &mut App, part: &Part) -> usize {
     shell.sync();

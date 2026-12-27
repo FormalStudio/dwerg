@@ -160,6 +160,11 @@ impl State {
         if open && matches!(s.role, Role::Popup | Role::Switcher) && self.is_modal() {
             return;
         }
+        // It was drawn before the shell heard of the lock.
+        let s = &self.shell.surfaces[i];
+        if open && s.role == Role::Osd && s.update.is_some() && self.is_locked() {
+            return;
+        }
         let s = &mut self.shell.surfaces[i];
         if open && s.node.is_none() {
             s.opening = Some(Opening { reason, timer: None });
@@ -168,8 +173,10 @@ impl State {
         if open {
             self.prepare(i, reason);
         }
+        let is_locked = self.is_locked();
         let s = &mut self.shell.surfaces[i];
         s.open = open;
+        s.over_lock |= open && is_locked && s.role == Role::Osd;
         let object = s.object.clone();
         if open {
             #[cfg(feature = "test-control")]
