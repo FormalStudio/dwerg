@@ -18,6 +18,9 @@ use crate::{
     surface::{root_of, surface_size, tree_bounds},
 };
 
+/// A hand that is slower rests, in points in a second.
+const RESTS: f64 = 5.;
+
 pub(super) struct Icon {
     surface: WlSurface,
     /// Its corner, from the hotspot.
@@ -71,6 +74,11 @@ impl Icon {
             opacity: Motion::at(1.),
             is_gone: false,
         }
+    }
+
+    /// One that an app has put by the hand itself, with its corner there. What it shows is looked for later.
+    fn put(surface: WlSurface, corner: Point) -> Self {
+        Self { corner, bounds: Rect::default(), ..Self::new(surface) }
     }
 
     /// The picture of a thing, which covers this much where that lies.
@@ -214,6 +222,37 @@ impl State {
             drag.carry = carry;
             self.forget_verdict();
         }
+    }
+
+    /// Whether an X11 app drags something and has shown no picture of that yet.
+    pub(crate) fn wants_x11_picture(&self) -> bool {
+        self.x11_drags() && self.parcel().is_some_and(|parcel| parcel.pictures.is_empty())
+    }
+
+    /// Has the picture of a drag hang from the hand, which it is put by with its corner here on the desktop.
+    pub(crate) fn hang_picture(&mut self, surface: WlSurface, corner: Point) {
+        let Some(hand) = self.drag.held.as_ref().map(Drag::hand) else { return };
+        let Some(parcel) = self.parcel_mut() else { return };
+        parcel.pictures.push(Icon::put(surface.clone(), Point::new(corner.x - hand.x, corner.y - hand.y)));
+        self.commit_icon(&surface);
+        self.redraw_all();
+    }
+
+    /// An app has moved the picture after the hand by itself. That comes late, so it says where the picture hangs only when
+    /// the hand rests.
+    pub(crate) fn picture_moved(&mut self, surface: &WlSurface, corner: Point) {
+        let now = self.now();
+        let Some(drag) = self.drag.held.as_ref().filter(|drag| drag.is_held()) else { return };
+        let ((x, y), hand) = (drag.carry.hand().speed(now), drag.hand());
+        if x.hypot(y) > RESTS {
+            return;
+        }
+        let Some(number) = self.icon_of(surface) else { return };
+        if let Some(icon) = self.icon_mut(number) {
+            icon.corner = Point::new(corner.x - hand.x, corner.y - hand.y);
+        }
+        self.commit_icon(surface);
+        self.redraw_all();
     }
 
     /// The motion of what an app gives, from its beginning: lifted from where it lies, or hung into the hand.

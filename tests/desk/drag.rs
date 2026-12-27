@@ -47,15 +47,15 @@ fn all() -> DndAction {
 }
 
 /// An app with a window that takes part in drags.
-struct Side {
-    app: App,
+pub struct Side {
+    pub app: App,
     manager: WlDataDeviceManager,
     device: WlDataDevice,
     window: Window,
 }
 
 impl Side {
-    fn new(desk: &Desk, name: &str, x: f64, color: u32) -> Self {
+    pub fn new(desk: &Desk, name: &str, x: f64, color: u32) -> Self {
         let mut app = app(desk);
         let manager: WlDataDeviceManager = app.bind();
         let device = manager.get_data_device(&app.seat, &app.handle, ());
@@ -66,7 +66,7 @@ impl Side {
     }
 
     /// What it was told of drags since it was asked the last time, by the names of the events.
-    fn drags(&mut self) -> Vec<String> {
+    pub fn drags(&mut self) -> Vec<String> {
         self.app.sync();
         let told = self.app.order(&[self.device.id()]).into_iter();
         // The clipboard comes with the focus of the keyboard.
@@ -75,7 +75,7 @@ impl Side {
         told
     }
 
-    fn offer(&mut self) -> WlDataOffer {
+    pub fn offer(&mut self) -> WlDataOffer {
         self.app.sync();
         let made = self.app.made(&self.device).pop();
         let Some(Made::Offer(offer)) = made else { panic!("nothing is offered: {made:?}") };
@@ -83,7 +83,7 @@ impl Side {
     }
 
     /// Takes what is over it, and would like to do this with it.
-    fn takes(&mut self, preferred: DndAction) -> WlDataOffer {
+    pub fn takes(&mut self, preferred: DndAction) -> WlDataOffer {
         let offer = self.offer();
         offer.accept(0, Some(TEXT.into()));
         offer.set_actions(all(), preferred);
@@ -99,7 +99,7 @@ impl Side {
     }
 
     /// Has the hand that went down last on it carry a red picture of 40 by 40, whose middle is under the hand.
-    fn lifts(&mut self, by: &impl Proxy) -> Held {
+    pub fn lifts(&mut self, by: &impl Proxy) -> Held {
         let source = self.manager.create_data_source(&self.app.handle, ());
         source.offer(TEXT.into());
         source.set_actions(all());
@@ -116,7 +116,7 @@ impl Side {
     }
 
     /// What the source of a drag was told since the last time, without the pipes.
-    fn told(&mut self, held: &Held) -> Vec<String> {
+    pub fn told(&mut self, held: &Held) -> Vec<String> {
         self.app.sync();
         let told = self.app.told(&held.source).into_iter().map(str::to_owned).collect();
         self.app.forget();
@@ -124,7 +124,7 @@ impl Side {
     }
 }
 
-struct Held {
+pub struct Held {
     source: WlDataSource,
     icon: WlSurface,
 }
@@ -197,7 +197,7 @@ fn around((x, y): (f64, f64)) -> Option<[f64; 4]> {
     Some([x - 20., y - 20., 40., 40.])
 }
 
-fn has(told: &[String], what: &str) -> bool {
+pub fn has(told: &[String], what: &str) -> bool {
     told.iter().any(|event| event.contains(what))
 }
 

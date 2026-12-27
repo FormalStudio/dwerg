@@ -4,7 +4,10 @@
 use std::{
     io,
     os::fd::{AsFd, OwnedFd},
-    sync::{Arc, Mutex, PoisonError},
+    sync::{
+        Arc, Mutex, PoisonError,
+        atomic::{AtomicU32, Ordering::Relaxed},
+    },
     time::{Duration, Instant},
 };
 
@@ -32,6 +35,8 @@ pub(super) struct Watch {
     timer: Arc<OwnedFd>,
     /// When the main thread went into the module.
     visit: Arc<Mutex<Option<Instant>>>,
+    /// How many visits there are in each other. The outermost counts.
+    depth: AtomicU32,
 }
 
 fn after(wait: Duration) -> Itimerspec {
@@ -49,17 +54,23 @@ impl Watch {
         std::thread::Builder::new()
             .name("x11-watch".into())
             .spawn(move || look_after(&process, &its_timer, main, &its_visit))?;
-        Ok(Self { timer, visit })
+        Ok(Self { timer, visit, depth: AtomicU32::new(0) })
     }
 
     /// The main thread goes into the module.
     pub fn begin(&self) {
+        if self.depth.fetch_add(1, Relaxed) > 0 {
+            return;
+        }
         *self.visit.lock().unwrap_or_else(PoisonError::into_inner) = Some(Instant::now());
         self.set(STOPPED);
     }
 
     /// It is out again.
     pub fn end(&self) {
+        if self.depth.fetch_sub(1, Relaxed) > 1 {
+            return;
+        }
         self.set(Duration::ZERO);
         *self.visit.lock().unwrap_or_else(PoisonError::into_inner) = None;
     }
