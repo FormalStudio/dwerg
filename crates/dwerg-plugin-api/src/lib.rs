@@ -53,7 +53,8 @@ fn invalid(message: &str) -> io::Error {
     io::Error::new(ErrorKind::InvalidData, message)
 }
 
-fn check_id(id: &str) -> io::Result<()> {
+/// Check a plugin ID before using it as a single installation directory name.
+pub fn check_id(id: &str) -> io::Result<()> {
     if id.len() > 128
         || !id.starts_with(|c: char| c.is_ascii_alphanumeric())
         || !id.bytes().all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))

@@ -116,17 +116,30 @@ impl State {
         let layout = self.desktop.layout();
         let mut before = std::mem::take(&mut self.shell.layout.spaces);
         let mut ask = Vec::new();
+        let mut cancel = Vec::new();
         for output in layout.outputs() {
             for workspace in layout.workspaces(output.id) {
                 let on = workspace.id;
-                let Some(revision) = layout.layout_question(on) else { continue };
-                let Some(ids) = slots(layout, on) else { continue };
-                let space = before.remove(&on).unwrap_or_default();
+                let mut space = before.remove(&on).unwrap_or_default();
+                let (Some(revision), Some(ids)) = (layout.layout_question(on), slots(layout, on)) else {
+                    if let Some(pending) = space.pending.take() {
+                        cancel.push(pending.timer);
+                    }
+                    // Temporary ineligibility must not clear a suspension.
+                    if space.failures != 0 {
+                        space.answered = None;
+                        self.shell.layout.spaces.insert(on, space);
+                    }
+                    continue;
+                };
                 if space.pending.is_none() && space.answered != Some(revision) && space.failures < 3 {
                     ask.push((on, revision, ids));
                 }
                 self.shell.layout.spaces.insert(on, space);
             }
+        }
+        for timer in cancel {
+            self.cancel(timer);
         }
         for space in before.into_values() {
             if let Some(pending) = space.pending {
@@ -171,17 +184,18 @@ impl State {
         self.cancel(pending.timer);
         self.layout_may_have_changed();
         let layout = self.desktop.layout();
-        if self.layout_is_held()
-            || !self.shell.layout.active(&self.settings.tiling.plugin)
-            || layout.layout_question(on) != Some(pending.revision)
-            || slots(layout, on).as_ref() != Some(&pending.slots)
-        {
+        if self.layout_is_held() || !self.shell.layout.active(&self.settings.tiling.plugin) {
             return;
         }
-        let answer = tree
-            .filter(|_| self.now() < pending.until)
-            .and_then(|text| parse(text, &pending.slots))
-            .filter(|tree| layout.keeps_tiles(on, tree));
+        // A slow host also misses its deadline when another window has opened in the meantime.
+        if self.now() >= pending.until || tree.is_none_or(str::is_empty) {
+            self.shell.layout.spaces.entry(on).or_default().failures += 1;
+            return;
+        }
+        if layout.layout_question(on) != Some(pending.revision) || slots(layout, on).as_ref() != Some(&pending.slots) {
+            return;
+        }
+        let answer = tree.and_then(|text| parse(text, &pending.slots)).filter(|tree| layout.keeps_tiles(on, tree));
         let space = self.shell.layout.spaces.entry(on).or_default();
         let Some(arrangement) = answer else {
             space.failures += 1;

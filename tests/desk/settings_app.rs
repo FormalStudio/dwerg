@@ -833,3 +833,41 @@ fn the_plugins_page_controls_an_installed_panel_plugin() {
         switch(enabled);
     }
 }
+
+#[test]
+fn the_plugins_page_selects_a_layout_and_restores_the_builtin() {
+    let folder = tempfile::tempdir().unwrap();
+    fs::create_dir(folder.path().join("dwerg")).unwrap();
+    let data = folder.path().join("share");
+    let source = dwerg_test::root().join("plugins/balanced").canonicalize().unwrap();
+    for (action, value) in [("install", source.to_str().unwrap()), ("enable", "balanced")] {
+        assert!(
+            Command::new(program("dwerg-plugin"))
+                .env("XDG_DATA_HOME", &data)
+                .args([action, value])
+                .status()
+                .unwrap()
+                .success()
+        );
+    }
+    let app = Settings::with(Desk::start(&[DESKTOP]), folder, Fprintd::start("", 0, &[]), 0, "plugins", "dark", "");
+    app.desk.until("the enabled Balanced plugin is listed", |_| {
+        let frame = app.desk.capture(1);
+        frame.at(853, 312)[0] > 170 && frame.at(832, 312)[0] < 170
+    });
+    for (arrow, chosen) in [(DOWN, true), (crate::stage::UP, false)] {
+        app.press([864., 177.]);
+        app.picture();
+        for code in [arrow, ENTER] {
+            for pressed in [true, false] {
+                app.desk.control(&control::Command::Key { code, pressed });
+            }
+        }
+        app.picture();
+        until_the_file(&app, "the layout choice is saved", |text| {
+            let Ok(file) = toml::from_str::<toml::Table>(text) else { return false };
+            let id = file.get("tiling").and_then(|t| t.get("plugin")).and_then(toml::Value::as_str);
+            id.unwrap_or_default() == if chosen { "balanced" } else { "" }
+        });
+    }
+}

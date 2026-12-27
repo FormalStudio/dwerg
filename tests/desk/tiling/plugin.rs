@@ -155,3 +155,29 @@ fn two_workspaces_can_answer_in_reverse_order_without_changing_focus() {
     assert_eq!(place(&t.desk, 3), [0., 0., 1280., 400.]);
     assert_eq!(t.desk.report().windows.last().unwrap().0, focus);
 }
+
+#[test]
+fn deadlines_count_even_when_windows_keep_opening() {
+    let mut t = desk();
+    for count in 2..=4 {
+        next(&mut t, count);
+        t.open();
+        t.desk.advance(ms(100));
+    }
+    assert!(questions(&mut t).is_empty());
+}
+
+#[test]
+fn a_temporary_change_of_layout_does_not_revive_a_stalled_provider() {
+    let mut t = desk();
+    next(&mut t, 2);
+    t.desk.advance(ms(300));
+    assert_eq!(questions(&mut t).len(), 2);
+    for layout in ["free", "dwindle"] {
+        t.desk.control(&Command::Settings { toml: CHOSEN.replace("dwindle", layout) });
+        t.answer();
+        assert!(questions(&mut t).is_empty());
+    }
+    t.model.layout_provider("example".into());
+    next(&mut t, 2);
+}

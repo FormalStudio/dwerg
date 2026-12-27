@@ -35,13 +35,21 @@ type Host = fn() -> io::Result<PathBuf>;
 pub(super) struct Broker {
     host: Option<Host>,
     watch: Option<Task<()>>,
-    source: Option<Arc<str>>,
+    layout_watch: Option<Task<()>>,
+    active: Option<Arc<Provider>>,
 }
 
-#[derive(Default)]
-struct Installed {
-    labels: String,
-    source: Option<Arc<str>>,
+struct Provider {
+    script: String,
+    watch: Arc<Async<OwnedFd>>,
+}
+
+impl Provider {
+    // Check on publication and delivery as well as dispatch. A queued file event can
+    // precede the UI callback that withdraws this registration.
+    fn current(&self) -> bool {
+        poll(&mut [PollFd::new(&*self.watch, PollFlags::IN)], Some(&Timespec::default())) == Ok(0)
+    }
 }
 
 const LAYOUT_TIME: Duration = Duration::from_millis(100);
@@ -71,27 +79,54 @@ impl Status {
             })
             .detach();
             self.watch_plugins(id, desktop, cx);
+            self.watch_labels(cx);
         }
     }
 
-    /// Replace the single watch when the user chooses another provider. Dropping its task also
-    /// discards a pending scan of the old selection.
+    /// Never queue a provider change behind a panel host. Each registration has its own watch.
     pub(crate) fn watch_plugins(&mut self, id: &str, desktop: &Entity<Desktop>, cx: &mut Context<Self>) {
-        let Some(host) = self.broker.host else { return };
+        self.broker.layout_watch = None;
         self.provider("", None, desktop.read(cx));
+        if self.broker.host.is_none() || api::check_id(id).is_err() {
+            return;
+        }
         let (desktop, id) = (desktop.clone(), id.to_owned());
+        let worker = cx.background_executor().clone();
+        self.broker.layout_watch = Some(cx.spawn(async move |status, cx| {
+            let result: io::Result<()> = async {
+                loop {
+                    let chosen = id.clone();
+                    let (watch, provider) = worker.spawn(async move { layout(&api::root()?, &chosen) }).await?;
+                    if let Some(active) = provider.filter(|p| p.current()) {
+                        status.update(cx, |status, cx| status.provider(&id, Some(active), desktop.read(cx))).ok();
+                    }
+                    let changed = watch.readable().await;
+                    if status.update(cx, |status, cx| status.provider("", None, desktop.read(cx))).is_err() {
+                        return Ok(());
+                    }
+                    changed?;
+                    // Withdraw immediately, including when a quick off/on leaves identical bytes.
+                    Timer::after(Duration::from_millis(40)).await;
+                }
+            }
+            .await;
+            if let Err(error) = result {
+                tracing::warn!("cannot watch layout plugin: {error}");
+            }
+        }));
+    }
+
+    fn watch_labels(&mut self, cx: &mut Context<Self>) {
+        let Some(host) = self.broker.host else { return };
         let worker = cx.background_executor().clone();
         self.broker.watch = Some(cx.spawn(async move |status, cx| {
             let result: io::Result<()> = async {
                 loop {
-                    let chosen = id.clone();
-                    let (watch, installed) =
-                        worker.spawn(async move { scan(&api::root()?, &host()?, &chosen) }).await?;
+                    let (watch, labels) = worker.spawn(async move { scan(&api::root()?, &host()?) }).await?;
                     if status
                         .update(cx, |status, cx| {
-                            status.provider(&id, installed.source, desktop.read(cx));
-                            if *status.plugins != *installed.labels {
-                                status.plugins = installed.labels.into();
+                            if *status.plugins != *labels {
+                                status.plugins = labels.into();
                                 cx.notify();
                             }
                         })
@@ -109,7 +144,6 @@ impl Status {
                 tracing::warn!("cannot watch plugins: {error}");
                 status
                     .update(cx, |status, cx| {
-                        status.provider("", None, desktop.read(cx));
                         status.plugins = Default::default();
                         cx.notify();
                     })
@@ -118,36 +152,35 @@ impl Status {
         }));
     }
 
-    fn provider(&mut self, id: &str, source: Option<Arc<str>>, desktop: &Desktop) {
-        if self.broker.source == source {
-            return;
-        }
-        // Even the same ID needs a fresh question when its script changes.
-        if self.broker.source.is_some() {
+    fn provider(&mut self, id: &str, active: Option<Arc<Provider>>, desktop: &Desktop) {
+        if self.broker.active.take().is_some() {
             desktop.layout_provider("");
         }
-        if source.is_some() {
+        if active.is_some() {
             desktop.layout_provider(id);
         }
-        self.broker.source = source;
+        self.broker.active = active;
     }
 
     fn answer(&self, desktop: Entity<Desktop>, question: &LayoutQuestion, cx: &mut Context<Self>) {
         let (&LayoutQuestion { serial, count }, started) = (question, Instant::now());
-        let (Some(host), Some(script)) = (self.broker.host, self.broker.source.clone()) else {
+        let (Some(host), Some(provider)) = (self.broker.host, self.broker.active.clone().filter(|p| p.current()))
+        else {
             return desktop.read(cx).layout_answer(serial, String::new());
         };
-        let source = script.clone();
+        let source = provider.clone();
         let reply = cx.background_executor().spawn(async move {
             let host = host()?;
-            run_host(&host, &script, Some(count), started)
+            run_host(&host, &provider.script, Some(count), started)
         });
         cx.spawn(async move |status, cx| {
             let result = reply.await;
             status
                 .update(cx, |status, cx| {
                     // A disabled, edited or replaced provider cannot submit a late answer.
-                    if status.broker.source.as_ref().is_some_and(|active| Arc::ptr_eq(active, &source)) {
+                    if source.current()
+                        && status.broker.active.as_ref().is_some_and(|active| Arc::ptr_eq(active, &source))
+                    {
                         desktop.read(cx).layout_answer(serial, result.unwrap_or_default());
                     }
                 })
@@ -157,7 +190,7 @@ impl Status {
     }
 }
 
-fn scan(root: &Path, host: &Path, chosen: &str) -> io::Result<(Async<OwnedFd>, Installed)> {
+fn watch(root: &Path) -> io::Result<(OwnedFd, WatchFlags)> {
     let fd = init(CreateFlags::NONBLOCK | CreateFlags::CLOEXEC)?;
     let flags = WatchFlags::ONLYDIR
         | WatchFlags::DONT_FOLLOW
@@ -181,25 +214,36 @@ fn scan(root: &Path, host: &Path, chosen: &str) -> io::Result<(Async<OwnedFd>, I
     for dir in missing.into_iter().rev() {
         match add_watch(&fd, dir, flags) {
             Ok(_) => {}
-            Err(Errno::NOENT) => return Ok((Async::new(fd)?, Installed::default())),
+            Err(Errno::NOENT) => break,
             Err(error) => return Err(error.into()),
         }
     }
+    Ok((fd, flags))
+}
+
+type LayoutScan = (Arc<Async<OwnedFd>>, Option<Arc<Provider>>);
+
+fn layout(root: &Path, id: &str) -> io::Result<LayoutScan> {
+    api::check_id(id)?;
+    let (fd, _) = watch(&root.join(id))?;
+    let watch = Arc::new(Async::new(fd)?);
+    let provider = api::read(root, id)
+        .ok()
+        .filter(|p| p.enabled && p.manifest.layout)
+        .map(|p| Arc::new(Provider { watch: watch.clone(), script: p.script }));
+    Ok((watch, provider))
+}
+
+fn scan(root: &Path, host: &Path) -> io::Result<(Async<OwnedFd>, String)> {
+    let (fd, flags) = watch(root)?;
     let mut labels = Vec::new();
-    let mut source = None;
     for id in api::list(root)? {
         // Watch incomplete and disabled entries too, so repairs and enabling are live.
         if add_watch(&fd, root.join(&id), flags).is_err() {
             continue;
         }
         let Ok(plugin) = api::read(root, &id) else { continue };
-        if !plugin.enabled {
-            continue;
-        }
-        if plugin.manifest.layout {
-            if id == chosen {
-                source = Some(Arc::from(plugin.script));
-            }
+        if !plugin.enabled || plugin.manifest.layout {
             continue;
         }
         match run(host, &plugin.script) {
@@ -208,7 +252,7 @@ fn scan(root: &Path, host: &Path, chosen: &str) -> io::Result<(Async<OwnedFd>, I
             Err(error) => tracing::warn!("plugin {id} has no label: {error}"),
         }
     }
-    Ok((Async::new(fd)?, Installed { labels: labels.join("   "), source }))
+    Ok((Async::new(fd)?, labels.join("   ")))
 }
 
 fn run(host: &Path, script: &str) -> io::Result<String> {
@@ -283,7 +327,7 @@ mod tests {
         fs::write(package.join("main.js"), "morning").unwrap();
         let root = dir.path().join("dwerg/plugins");
         let labels = |expected: &str| {
-            let (watch, Installed { labels: label, .. }) = scan(&root, Path::new("/bin/cat"), "").unwrap();
+            let (watch, label) = scan(&root, Path::new("/bin/cat")).unwrap();
             assert_eq!(label, expected);
             let mut events = [PollFd::new(&watch, PollFlags::IN)];
             assert_eq!(poll(&mut events, Some(&Timespec::default())).unwrap(), 0);
@@ -329,16 +373,62 @@ mod tests {
         let root = dir.path().join("plugins");
         api::install(&root, &package).unwrap();
         let look = |id| {
-            let (_, installed) = scan(&root, Path::new("/bin/cat"), id).unwrap();
-            assert!(installed.labels.is_empty());
-            installed.source
+            assert!(scan(&root, Path::new("/bin/cat")).unwrap().1.is_empty());
+            layout(&root, id).unwrap().1.map(|p| p.script.clone())
         };
         assert!(look("split").is_none());
         api::set_enabled(&root, "split", true).unwrap();
         assert!(look("other").is_none());
         assert_eq!(look("split").as_deref(), Some("not a panel label"));
+        let (_, active) = layout(&root, "split").unwrap();
+        let active = active.unwrap();
+        assert!(active.current());
         api::set_enabled(&root, "split", false).unwrap();
         assert!(look("split").is_none());
+        api::set_enabled(&root, "split", true).unwrap();
+        assert!(!active.current());
+        assert!(layout(&root, "split").unwrap().1.unwrap().current());
+    }
+
+    #[test]
+    fn disabling_a_layout_invalidates_it_while_a_label_is_still_running() {
+        let dir = tempfile::tempdir().unwrap();
+        let package = dir.path().join("package");
+        let root = dir.path().join("plugins");
+        fs::create_dir(&package).unwrap();
+        for (id, split) in [("split", true), ("time", false)] {
+            let manifest = format!("id='{id}'\nname='{id}'\nversion='1'\nlayout={split}");
+            fs::write(package.join("manifest.toml"), manifest).unwrap();
+            fs::write(package.join("main.js"), "label").unwrap();
+            api::install(&root, &package).unwrap();
+            api::set_enabled(&root, id, true).unwrap();
+        }
+        let host = dir.path().join("host");
+        fs::write(
+            &host,
+            r#"#!/bin/sh
+: > "$0.started"
+while [ ! -f "$0.release" ]; do sleep 0.01; done
+exec /bin/cat
+"#,
+        )
+        .unwrap();
+        fs::set_permissions(&host, fs::Permissions::from_mode(0o700)).unwrap();
+        let (_, active) = layout(&root, "split").unwrap();
+        let active = active.unwrap();
+        std::thread::scope(|scope| {
+            let labels = scope.spawn(|| scan(&root, &host).unwrap().1);
+            let start = Instant::now();
+            while !host.with_extension("started").exists() {
+                assert!(start.elapsed() < Duration::from_secs(2));
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            api::set_enabled(&root, "split", false).unwrap();
+            assert!(!active.current());
+            assert!(layout(&root, "split").unwrap().1.is_none());
+            fs::write(host.with_extension("release"), "").unwrap();
+            assert_eq!(labels.join().unwrap(), "label");
+        });
     }
 
     #[test]
