@@ -6,6 +6,7 @@
 //! changed on costs nothing. It happens after the frame of the display it belongs to and never holds that up.
 
 mod ext;
+mod shortcut;
 mod wlr;
 
 use std::{borrow::Cow, cell::Cell, os::fd::OwnedFd, rc::Rc};
@@ -50,6 +51,7 @@ const ORDERS: [Format; 2] = [Format::Xrgb8888, Format::Argb8888];
 
 pub(super) struct Captures {
     ext: ext::Globals,
+    frozen: Option<shortcut::Snapshot>,
     streams: Vec<Stream>,
     /// Counts down, since the renderer keeps what it drew for a stream apart by the number of an output.
     next: u32,
@@ -65,6 +67,7 @@ impl Captures {
         wlr::offer(display, access);
         Self {
             ext: ext::Globals::new(display, access),
+            frozen: None,
             streams: Vec::new(),
             next: u32::MAX,
             copies: 0,
@@ -260,6 +263,7 @@ impl State {
     /// and when it ends.
     pub(crate) fn lock_captures(&mut self) {
         if self.is_locked() {
+            self.protocols.captures.frozen = None;
             for stream in &mut self.protocols.captures.streams {
                 stream.owner.point(None);
                 stream.fail_copies();
@@ -390,6 +394,7 @@ impl State {
 
     /// Ends the streams of something that is gone.
     pub(crate) fn end_captures(&mut self, of: Of) {
+        self.protocols.captures.frozen.take_if(|shot| Of::Output(shot.output) == of);
         self.end_streams(|stream| stream.of == of);
         self.share_lost(of);
     }
@@ -453,6 +458,9 @@ impl State {
                 && stream.wanted.first().is_some_and(|ask| self.is_shell(&ask.client))
                 && !self.casting()
                 && self.outputs.lit_mirrors().next().is_none();
+            if self.copy_snapshot(stream, local, &mut begun) {
+                continue;
+            }
             let picture = if !local
                 && stream.of == Of::Output(output)
                 && stream.shows != Shows::PointerOnly

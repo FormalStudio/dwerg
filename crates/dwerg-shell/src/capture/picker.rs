@@ -321,6 +321,7 @@ mod tests {
         let preview = super::super::drawable(pixels.clone());
         let mut shot = Frozen {
             request: super::super::Request {
+                serial: None,
                 display: DisplayId::from(1),
                 output: 1,
                 name: "test".into(),

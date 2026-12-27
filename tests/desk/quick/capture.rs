@@ -248,3 +248,48 @@ fn print_keeps_a_private_window_locally_and_the_portal_never_gets_the_frozen_cop
     let shot = saved(stage, home.path());
     assert_eq!(shot.bounds(crate::windows::rgba(ink)), Some(bounds));
 }
+
+#[test]
+fn the_shortcut_freezes_a_swipe_before_the_fingers_move_again() {
+    use dwerg_test::Swipe;
+    let home = tempfile::tempdir().unwrap();
+    let desk = studio(home.path(), "1200x800");
+    let stage = &desk.stage;
+    let screen = &stage.desk;
+    screen.control(&Command::Settings { toml: "keys.screenshot-screen = [\"F9\"]".into() });
+    let surface = &stage.windows[0].surface;
+    stage.app.borrow_mut().commit(surface, (400, 300), 0xff0252d8);
+    stage.settle();
+    let area = (0, 130, 1200, 500);
+    let at_rest = screen.capture(1).part(area);
+    screen.swipe(Swipe::Begin { fingers: 3 });
+    screen.swipe_by((0., -150.), ms(160));
+    screen.advance(ms(100));
+    let held = screen.capture(1).part(area);
+    assert!(at_rest != held, "the swipe did not move the desktop");
+    screen.control(&Command::Key { code: 67, pressed: true }); // F9
+    screen.swipe(Swipe::Move { x: 0., y: 120. });
+    screen.swipe(Swipe::End { cancelled: true });
+    screen.control(&Command::Key { code: 67, pressed: false });
+    stage.app.borrow_mut().commit(surface, (400, 300), 0xffff0000);
+    let picture = saved(stage, home.path());
+    assert!(picture.part(area) == held, "the screenshot followed the gesture past the press");
+}
+
+#[test]
+fn the_keyboard_without_print_opens_the_same_selection_and_preserves_the_press() {
+    let home = tempfile::tempdir().unwrap();
+    let desk = studio(home.path(), "1200x800");
+    let stage = &desk.stage;
+    let surface = &stage.windows[0].surface;
+    stage.app.borrow_mut().commit(surface, (400, 300), 0xff0252d8);
+    stage.settle();
+    let before = stage.desk.capture(1);
+    crate::input::press(&stage.desk, &[125, 29, 5]); // Super+Ctrl+4
+    stage.app.borrow_mut().commit(surface, (400, 300), 0xffff0000);
+    stage.rest(selecting);
+    stage.key(ENTER);
+    let picture = saved(stage, home.path());
+    assert_eq!(picture.bounds([2, 82, 216, 255]), before.bounds([2, 82, 216, 255]));
+    assert!(picture.bounds([2, 82, 216, 255]).is_some());
+}

@@ -276,11 +276,7 @@ impl Shell {
         match action {
             "screenshot" | "screenshot-screen" | "screenshot-window" => {
                 use crate::capture::Mode;
-                let mode = match action {
-                    "screenshot-screen" => Mode::Screen,
-                    "screenshot-window" => Mode::Window,
-                    _ => Mode::Select,
-                };
+                let mode = Mode::named(action);
                 if let Some(quick) = &self.quick {
                     quick.update(cx, |quick, cx| quick.screenshot(mode, cx));
                 }

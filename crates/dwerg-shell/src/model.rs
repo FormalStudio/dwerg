@@ -228,6 +228,7 @@ pub struct Action(pub String);
 
 impl EventEmitter<Action> for Desktop {}
 pub(crate) enum Target {
+    Frozen(u32, u32, crate::capture::Mode),
     Window(u32, [f64; 4]),
     Ready(u32),
 }
@@ -313,6 +314,10 @@ impl Desktop {
                     cx.emit(Target::Window(window, [x, y, width, height]))
                 }
                 DesktopEvent::CaptureReady { output } => cx.emit(Target::Ready(output)),
+                DesktopEvent::Frozen { name, output, serial } => {
+                    let mode = crate::capture::Mode::named(&name);
+                    cx.emit(Target::Frozen(output, serial, mode));
+                }
                 DesktopEvent::Action { name } => cx.emit(Action(name)),
                 DesktopEvent::ExtraBrightness { available, enabled } => {
                     cx.emit(ExtraBrightness((available == 1).then_some(enabled == 1)));
@@ -512,7 +517,7 @@ impl Desktop {
         self.display(self.outputs.values().find(|output| output.primary)?, cx)
     }
 
-    fn display(&self, output: &Output, cx: &App) -> Option<DisplayId> {
+    pub(crate) fn display(&self, output: &Output, cx: &App) -> Option<DisplayId> {
         let uuid = output.uuid();
         cx.displays().iter().find(|display| display.uuid().ok() == Some(uuid)).map(|display| display.id())
     }

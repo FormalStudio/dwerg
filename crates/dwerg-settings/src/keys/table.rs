@@ -120,10 +120,11 @@ pub(super) static ROWS: &[Row] = &[
     told("focus-notification", "Go to the Notification", OverPopups, &["Super+n"])
         .gnome(Gnome::whole(shell!("focus-active-notification"))),
     row(Lock, "lock", "Lock Screen", Always, &["Super+l"]).gnome(Gnome::whole(media!("screensaver"))),
-    told("screenshot", "Take a Screenshot", OverPopups, &["Print"]).gnome(Gnome::whole(shell!("show-screenshot-ui"))),
-    told("screenshot-window", "Take a Screenshot of a Window", OverPopups, &["Alt+Print"])
+    told("screenshot", "Take a Screenshot", OverPopups, &["Print", "Super+Ctrl+4"])
+        .gnome(Gnome::whole(shell!("show-screenshot-ui"))),
+    told("screenshot-window", "Take a Screenshot of a Window", OverPopups, &["Alt+Print", "Super+Ctrl+5"])
         .gnome(Gnome::whole(shell!("screenshot-window"))),
-    told("screenshot-screen", "Take a Screenshot at Once", OverPopups, &["Shift+Print"])
+    told("screenshot-screen", "Take a Screenshot at Once", OverPopups, &["Shift+Print", "Super+Ctrl+3"])
         .gnome(Gnome::whole(shell!("screenshot"))),
     told("record", "Record the Screen", OverPopups, &["Ctrl+Alt+Shift+r"])
         .gnome(Gnome::whole(shell!("show-screen-recording-ui")))

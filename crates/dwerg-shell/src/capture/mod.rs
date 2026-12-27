@@ -22,7 +22,18 @@ pub(crate) enum Mode {
     Window,
 }
 
+impl Mode {
+    pub(crate) fn named(action: &str) -> Self {
+        match action {
+            "screenshot-screen" => Self::Screen,
+            "screenshot-window" => Self::Window,
+            _ => Self::Select,
+        }
+    }
+}
+
 struct Request {
+    serial: Option<u32>,
     display: DisplayId,
     output: u32,
     name: String,
@@ -92,6 +103,10 @@ impl Request {
 
 impl Tool {
     pub(crate) fn begin(&mut self, mode: Mode, on: Option<DisplayId>, cx: &mut Context<Self>) {
+        self.start(mode, on, None, cx);
+    }
+
+    fn start(&mut self, mode: Mode, on: Option<DisplayId>, serial: Option<u32>, cx: &mut Context<Self>) {
         let model = self.desktop.read(cx);
         if self.reading || self.waiting.is_some() || self.surface.is_some() || self.shot.is_some() || model.locked {
             return;
@@ -99,13 +114,21 @@ impl Tool {
         let Some(display) = on.or_else(|| model.in_use(cx)) else { return };
         let Some((output, info)) = model.output(display, cx) else { return };
         let room = Bounds { origin: Point::default(), size: size(px(info.size.0 as f32), px(info.size.1 as f32)) };
-        self.waiting = Some(Request { display, output, name: info.name.clone(), room, mode, targets: Vec::new() });
+        self.waiting =
+            Some(Request { serial, display, output, name: info.name.clone(), room, mode, targets: Vec::new() });
         if !model.capture_targets(output) {
             self.target(&Target::Ready(output), cx);
         }
     }
 
     fn target(&mut self, target: &Target, cx: &mut Context<Self>) {
+        if let Target::Frozen(output, serial, mode) = *target {
+            let model = self.desktop.read(cx);
+            if let Some(display) = model.outputs.get(&output).and_then(|info| model.display(info, cx)) {
+                self.start(mode, Some(display), Some(serial), cx);
+            }
+            return;
+        }
         let Some(pending) = self.waiting.as_mut() else { return };
         match *target {
             Target::Window(id, [x, y, w, h]) => {
@@ -127,7 +150,7 @@ impl Tool {
         let desktop = self.desktop.read(cx).capture_desktop();
         let windows = request.targets.iter().filter(|_| request.mode != Mode::Screen).map(|(id, _)| *id).collect();
         let pixels = cx.background_spawn(async move {
-            let (pixels, windows) = freeze::take(source, &name, desktop, windows)?;
+            let (pixels, windows) = freeze::take(source, &name, desktop, windows, request.serial)?;
             let preview = (request.mode != Mode::Screen).then(|| drawable(pixels.clone()));
             let windows = windows
                 .into_iter()

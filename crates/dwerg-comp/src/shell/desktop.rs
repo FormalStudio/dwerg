@@ -259,6 +259,12 @@ impl Dispatch2<DwergDesktopV1, State> for Object {
         init: &mut DataInit<'_, State>,
     ) {
         match request {
+            Request::CaptureFrozen { serial, source } => {
+                use smithay::wayland::image_capture_source::{ImageCaptureSource, ImageCaptureSourceData};
+                let image = ImageCaptureSource::new();
+                image.add_instance(&init.init(source, ImageCaptureSourceData { source: image.clone() }));
+                state.frozen_source(serial, &image);
+            }
             Request::CaptureWindow { window, source } => {
                 use smithay::wayland::image_capture_source::{ImageCaptureSource, ImageCaptureSourceData};
                 let image = ImageCaptureSource::new();

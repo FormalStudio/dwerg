@@ -385,3 +385,25 @@ fn a_command_in_its_scope_runs_once() {
     desk.until("that is said", |_| desk.log().contains("whose program is not there"));
     assert!(!desk.log().contains("no scope of its own"));
 }
+
+#[test]
+fn screenshot_keys_follow_live_bindings_with_and_without_print() {
+    let desk = Desk::start(&["640x480"]);
+    for (codes, name) in [
+        (&[99][..], "screenshot"),
+        (&[42, 99], "screenshot-screen"),
+        (&[56, 99], "screenshot-window"),
+        (&[SUPER, CTRL, 4], "screenshot-screen"),
+        (&[SUPER, CTRL, 5], "screenshot"),
+        (&[SUPER, CTRL, 6], "screenshot-window"),
+    ] {
+        press(&desk, codes);
+        assert_eq!(done(&desk), [name]);
+    }
+    settings(&desk, "[keys]\nscreenshot = [\"F9\"]");
+    press(&desk, &[99]);
+    press(&desk, &[SUPER, CTRL, 5]);
+    assert!(done(&desk).is_empty());
+    press(&desk, &[67]);
+    assert_eq!(done(&desk), ["screenshot"]);
+}

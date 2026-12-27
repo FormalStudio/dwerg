@@ -94,6 +94,7 @@ pub(super) fn take(
     name: &str,
     desktop: Option<DwergDesktopV1>,
     windows: Vec<u32>,
+    serial: Option<u32>,
 ) -> Result<Pictures> {
     let mut queue = connection.new_event_queue::<Shot>();
     let handle = queue.handle();
@@ -113,7 +114,7 @@ pub(super) fn take(
         budget: Budget { remaining: WINDOW_BYTES, scratch: 0 },
         deadline: Instant::now() + Duration::from_secs(3),
     };
-    let result = shot.capture(&globals, &shm, &mut queue, desktop, windows);
+    let result = shot.capture(&globals, &shm, &mut queue, desktop, windows, serial);
     drop(shot);
     for output in outputs {
         output.release();
@@ -151,13 +152,23 @@ impl Shot {
         queue: &mut EventQueue<Self>,
         desktop: Option<DwergDesktopV1>,
         windows: Vec<u32>,
+        serial: Option<u32>,
     ) -> Result<Pictures> {
         self.sync(queue)?;
         let output = self.output.as_ref().context("the display is gone")?;
         let handle = queue.handle();
-        let outputs: ExtOutputImageCaptureSourceManagerV1 = globals.bind(&handle, 1..=1, ())?;
-        let source = outputs.create_source(output, &handle, ());
-        outputs.destroy();
+        let source = if let Some(serial) = serial {
+            desktop.as_ref().filter(|d| d.version() >= 6).context("no frozen display")?.capture_frozen(
+                serial,
+                &handle,
+                (),
+            )
+        } else {
+            let outputs: ExtOutputImageCaptureSourceManagerV1 = globals.bind(&handle, 1..=1, ())?;
+            let source = outputs.create_source(output, &handle, ());
+            outputs.destroy();
+            source
+        };
         let copies: Result<ExtImageCopyCaptureManagerV1, _> = globals.bind(&handle, 1..=1, ());
         let copies = copies.inspect_err(|_| source.destroy())?;
         let mut seen = BTreeSet::new();

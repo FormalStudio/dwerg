@@ -34,6 +34,7 @@ impl State {
                 _ => View::Desktop,
             }),
             Action::Surface(name) => self.toggle_surface(name, Reason::Key),
+            Action::Tell(name @ ("screenshot" | "screenshot-window" | "screenshot-screen")) => self.take_snapshot(name),
             Action::Tell(name) => self.tell_action(name),
             Action::Close => {
                 if let Some(window) = self.window_in_use() {
