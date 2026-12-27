@@ -824,7 +824,9 @@ def a_first_login(m):
     shows_a_window(False)
     assert m.user(LOCKED) == "b false", m.user(LOCKED)
     in_a_terminal(f"{say['report']} >/tmp/report")
-    m.until("there is a report", "grep -q ' frames, ' /tmp/report")
+    m.until("there is a report", "[ -s /tmp/report ]")
+    told = m.user("cat /tmp/report")
+    assert " frames, " in told, told
     m.user("pkill -x kgx")
     # Another one would hand its window to the one that is ending.
     m.until("the terminal is gone", "! pgrep -u lab -x kgx")
