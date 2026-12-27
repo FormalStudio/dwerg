@@ -172,6 +172,8 @@ impl State {
         s.open = open;
         let object = s.object.clone();
         if open {
+            #[cfg(feature = "test-control")]
+            self.note_picture(i);
             self.start_typing(i);
             object.opened(reason);
             self.tell_visibility(i, true);

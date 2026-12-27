@@ -117,6 +117,40 @@ recording on Windows, for the same report. None of them takes a lock: start thos
 `spikes/two-gpus/game-on-screens.sh` does. A flip says that the screen got a frame, not that the game drew it, so read its numbers
 next to the game's.
 
+## On an M4 laptop
+
+It runs Arch Linux ARM with 16 KB pages, a 120 Hz panel of 3024x1964 and at times a monitor. Dwerg runs there on a terminal of its own.
+
+**Never beside a GNOME session that is logged in.** Start from GDM's screen with nobody logged in on the seat. On 26 December 2026 at
+23:22:36 a run gave the seat back to GNOME, and GNOME ended two seconds later, with every program in it:
+
+* The seat's change of owner had WirePlumber set up its devices again. In that moment `pipewire-pulse` logged
+  `mod.protocol-pulse: card 222 port 0 profiles inconsistent (0 < 1)`, three times.
+* Three programs that read sound cards through libpulse died with SIGSEGV in the callback for that answer: `gsd-media-keys`,
+  `gnome-shell` (in `libgvc.so`) and one other. The rest of the session died with the shell.
+* The journal has 224 switches back to that terminal since 24 December. This is the only crash that is known to come from one.
+
+Dwerg reads PipeWire itself and not through libpulse, so it is not on this path.
+
+**Sleep.** The machine's `rtc0` has no alarm; `rtc1` has one and wakes it, also from deep sleep. Keep an alarm set for as long as a test can
+send it to sleep, from a unit outside `user.slice`, which systemd freezes meanwhile. Of six deep sleeps before these tests one did not come back,
+and the next start was by hand or by the watchdog. On 26 December, with a video and WebGL on the panel and a monitor beside it:
+
+| | Times | After it |
+| --- | --- | --- |
+| Light sleep (`s2idle`) | 2 | same displays, modes and processes, at most 1 frame missed in 4 s |
+| Deep sleep | 2 | the same, 4 and 6 frames missed in 4 s; a fullscreen video is still scanned out by itself, with variable refresh |
+| Lid shut without a monitor | 1 | sleeps; shut after the wake it sleeps again after 30 s; the panel is lit when it opens |
+
+One deep sleep lasted 88 s with the alarm set for 20, for a reason that is not known. Sleep with the lock was not tried, because that build had no
+program for it.
+
+**With nobody logged in, GDM puts the machine to sleep after 15 minutes,** and ssh is gone while ping still gets an answer from the Wi-Fi's
+firmware. A wake packet to its Wi-Fi address wakes it. Hold sleep for as long as you work there:
+`sudo systemd-run --collect --unit dwerg-awake systemd-inhibit --what=sleep:idle --mode=block sleep 9h`.
+
+GDM's shell adds 5 of 600 to the panel's brightness each time it gets the seat back, so a run notes the value and writes it back.
+
 ## Copies between the two GPUs
 
 What virtual displays cannot say of the ways in [ARCHITECTURE.md](ARCHITECTURE.md#two-gpus), for one sitting on the g815, from the root of a checkout on the skaibox. The Intel has `DP-2` and the NVIDIA the HDMI screen.
