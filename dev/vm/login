@@ -213,6 +213,7 @@ def each_part_that_dies_ends_at_a_prompt(m):
             if when == "after":
                 m.write("ong")
                 m.enter()
+            compositor = m.pid(PARTS[2])
             pid = m.pid(part)
             assert pid, f"no {part}"
             m.guest.root(f"kill -KILL {pid}")
@@ -220,6 +221,9 @@ def each_part_that_dies_ends_at_a_prompt(m):
                 m.rest()
                 assert m.pid(SCREEN) == before
             else:
+                # The one that ends may still start a prompt of its own.
+                while part in PARTS[2:] and m.pid(PARTS[2]) == compositor:
+                    time.sleep(0.05)
                 m.prompt(but=before)
             assert not m.sessions(), f"the end of {part} {when} the password let somebody in"
             lab.say(f"  {part}, {when} the password: a prompt")
@@ -324,10 +328,15 @@ TESTS = [
 ]
 
 
-def greetd():
-    """The release with our patches, for the guest."""
-    folder = run.WORK / "greetd"
-    source, patches = folder / "greetd-0.10.3", sorted((REPO / "packaging/greetd").glob("*.patch"))
+# What greetd's own release does not do.
+PATCHED = [an_expired_password_is_changed, a_module_that_hangs_can_be_left]
+
+
+def greetd(is_stock):
+    """The release with our patches or without them, for the guest."""
+    folder = run.WORK / ("greetd-stock" if is_stock else "greetd")
+    patches = [] if is_stock else sorted((REPO / "packaging/greetd").glob("*.patch"))
+    source = folder / "greetd-0.10.3"
     marker = folder / hashlib.sha256(b"".join(patch.read_bytes() for patch in patches)).hexdigest()[:16]
     if not marker.exists():
         folder.mkdir(parents=True, exist_ok=True)
@@ -347,6 +356,7 @@ def main():
     parser.add_argument("tests", nargs="*")
     parser.add_argument("--host", default="studio")
     parser.add_argument("--built", action="store_true", help="take the programs of the last run")
+    parser.add_argument("--stock", action="store_true", help="with greetd as distributions have it, without our patches")
     args = parser.parse_args()
     OUT.mkdir(parents=True, exist_ok=True)
     host = lab.Host(args.host)
@@ -357,7 +367,7 @@ def main():
             run.libraries(guest)
     programs = run.WORK / f"build/{run.TARGET}/debug"
     if not args.built:
-        source = greetd().relative_to(REPO)
+        source = greetd(args.stock).relative_to(REPO)
         session.build()
         run.cross(f"cargo build --locked --manifest-path /src/{source}/Cargo.toml --package greetd")
     failed = []
@@ -365,7 +375,8 @@ def main():
         machine = Machine(guest, False)
         machine.install(programs)
         machine.replace_gdm(programs / "greetd")
-        for test in (t for t in TESTS if not args.tests or any(part in t.__name__ for part in args.tests)):
+        tests = [test for test in TESTS if not (args.stock and test in PATCHED)]
+        for test in (t for t in tests if not args.tests or any(part in t.__name__ for part in args.tests)):
             begin = time.time()
             try:
                 machine.begin()

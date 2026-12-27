@@ -86,7 +86,8 @@ A session begins by one way only, greetd's `start_session` after PAM's yes. No e
 
 **The unit is our own,** `dwerg-greeter.service`, which runs greetd with `/etc/dwerg/greetd.toml`: greetd's own unit and settings can be in
 use for another greeter. Both PAM services are named there by the key `service`, which greetd 0.10.3 reads and its manual does not mention.
-A greetd that is not installed is a failure too, so GDM comes.
+A greetd that is not installed is a failure too, so GDM comes. Without GDM three failures leave the machine with
+no login screen, so GDM stays installed.
 
 **What greetd needs of us.** 0.10.3 waits for a PAM module with the lock that all else needs too, so one that hangs blocked the
 next try, the end of the login screen and a new one until somebody ended the module as root, which `dev/vm/login` showed. It also panicked when a client left just
