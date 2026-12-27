@@ -645,16 +645,16 @@ impl Auth {
     }
 
     /// The place under the entry, which is kept so that nothing moves when there is something to say: for a line, or for the
-    /// reader's sign and what is said of it, which is more than a line where the text is large. A line of PAM's own that is
-    /// too long goes on in the space above the buttons.
+    /// reader's sign and a line. Where the text is large that is two of them. A line of PAM's own that is too long goes on in
+    /// the space above the buttons.
     fn below(&self, style: &Style, window: &Window) -> Pixels {
         let high = |text| style.text_height(&text, Type::Body, WIDTH - PADDING * 2., window);
         let line = high("A".into());
-        if !self.has_reader {
-            return line;
-        }
-        let says = Says::ALL.map(|says| high(self.kind.words(says).into()));
-        style.em(SIGN) + style.em(SIGN_GAP) + says.into_iter().fold(line, Pixels::max).min(line * 2.)
+        let own = [words::LOCK_WRONG, words::LOCK_STOPPED, words::CAPS_LOCK];
+        let says = Says::ALL.map(|says| self.kind.words(says));
+        let says = own.iter().chain(says.iter().filter(|_| self.has_reader));
+        let words = says.fold(line, |most, words| most.max(high((*words).into()))).min(line * 2.);
+        if self.has_reader { style.em(SIGN) + style.em(SIGN_GAP) + words } else { words }
     }
 
     /// What there is to say, of the password or of the reader, for which there is one line. The password comes first. Only
