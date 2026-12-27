@@ -8,9 +8,17 @@ pub(crate) mod card;
 mod queue;
 mod store;
 
-use std::{collections::VecDeque, rc::Rc, sync::Arc, time::Duration};
+use std::{
+    collections::VecDeque,
+    rc::{Rc, Weak},
+    sync::Arc,
+    time::Duration,
+};
 
-use dwerg_services::notices::{Act, End, Event, Id, Notice, Notices, Picture, Urgency};
+use dwerg_services::{
+    chimes::Chime,
+    notices::{Act, End, Event, Id, Notice, Notices, Picture, Urgency},
+};
 use dwerg_settings::{AppNotices, Settings};
 use dwerg_ui::gpui::{
     App, AppContext, Bounds, Context, DisplayId, Entity, EventEmitter, FutureExt, Pixels, RenderImage, SharedString,
@@ -77,6 +85,8 @@ pub struct Notifications {
     reads: bool,
     store: Store,
     queue: Queue,
+    /// The one that had the banner when that was last looked at for its sound.
+    rang: Weak<Notice>,
     /// Whether the banner's surface is in use, which it is until it has closed.
     is_busy: bool,
     is_listed: bool,
@@ -115,6 +125,11 @@ pub(crate) struct Moved;
 
 impl EventEmitter<Moved> for Notifications {}
 
+/// One with a sound has got its banner, or has another one while it has it.
+pub(crate) struct Rings(pub Chime);
+
+impl EventEmitter<Rings> for Notifications {}
+
 impl Notifications {
     /// Without any.
     pub fn new(desktop: Entity<Desktop>, times: Times, cx: &mut Context<Self>) -> Self {
@@ -129,6 +144,7 @@ impl Notifications {
             reads: false,
             store: Store::default(),
             queue: Queue::default(),
+            rang: Weak::new(),
             is_busy: false,
             is_listed: false,
             seats: Seats::default(),
@@ -315,6 +331,20 @@ impl Notifications {
             }
         }
         self.is_busy = self.queue.now.is_some();
+        self.ring(cx);
+    }
+
+    /// Has the sound of the one with the banner played once, unless a banner would not be shown for it now.
+    fn ring(&mut self, cx: &mut Context<Self>) {
+        let Some(kept) = self.queue.now.as_ref().filter(|now| self.rang.as_ptr() != Rc::as_ptr(&now.notice)) else {
+            return;
+        };
+        let chime = kept.notice.chime.clone();
+        let is_heard = self.around(cx).verdict(kept, self.rule(&kept.notice, cx)) == Verdict::Banner;
+        self.rang = Rc::downgrade(&kept.notice);
+        if let Some(chime) = chime.filter(|_| is_heard) {
+            cx.emit(Rings(chime));
+        }
     }
 
     /// The one that has a banner.
@@ -541,6 +571,7 @@ impl Notifications {
                     is_passing: true,
                     stays: false,
                     progress: None,
+                    chime: None,
                     at: dwerg_services::clock::now(),
                 };
                 let kept = Kept { number: self.last, notice: Rc::new(notice), picture: None };

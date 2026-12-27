@@ -157,6 +157,10 @@ fn notice(from: Notification) -> Notice {
         is_passing: from.transient,
         stays: from.resident,
         progress: from.value.map(|value| value.as_fraction()),
+        chime: match from.suppress_sound {
+            true => None,
+            false => crate::chimes::Chime::wanted(from.sound_file.as_deref(), from.sound_name.as_deref()),
+        },
         at: crate::clock::now(),
     }
 }

@@ -16,8 +16,8 @@ use std::{
 };
 
 use async_io::{Async, Timer};
-pub use fs_audio::{AudioState, Command, Defaults, Event, Node, Visual};
-use fs_audio::{Graph, LinkState};
+use fs_audio::Graph;
+pub use fs_audio::{AudioState, Command, Defaults, Event, Link, LinkState, Node, Visual};
 use rustix::{
     fd::OwnedFd,
     fs::inotify::{CreateFlags, WatchFlags, add_watch, init},
@@ -215,15 +215,18 @@ impl Sound {
     pub fn playing(&self, now: Instant) -> Vec<Playing> {
         let playing = |node: &Node| {
             let app = node.app();
-            // The desktop's own sounds have the volume of the device.
-            let is_ours = node.props.get("media.role").is_some_and(|role| role == "event" || role == "Notification");
             let icons = [app.icon_name, app.id, app.binary].into_iter().flatten().collect();
-            let level = self.level(node, now).filter(|_| !is_ours)?;
+            let level = self.level(node, now).filter(|_| !is_ours(node))?;
             Some(Playing { id: node.id, name: node.label().to_owned(), icons, level })
         };
         let mut all: Vec<_> = self.streams().filter_map(|(node, _)| playing(node)).collect();
         all.sort_by_key(|app| (app.name.to_lowercase(), app.id));
         all
+    }
+
+    /// Whether something of an app is heard now.
+    pub fn is_heard(&self) -> bool {
+        self.streams().any(|(node, is_heard)| is_heard && !is_ours(node))
     }
 
     /// Whether an app records from a microphone.
@@ -290,6 +293,11 @@ impl Sound {
         let theirs = || Level { volume: whole(loudest(&audio.volumes)), muted: audio.muted };
         Some(ours.map_or_else(theirs, |(level, _)| *level))
     }
+}
+
+/// The desktop's own sounds, which have the volume of the device.
+fn is_ours(node: &Node) -> bool {
+    node.props.get("media.role").is_some_and(|role| role == "event" || role == "Notification")
 }
 
 fn is_device(node: &Node, way: Way) -> bool {

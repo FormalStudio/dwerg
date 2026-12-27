@@ -12,7 +12,7 @@ use std::{collections::HashMap, fmt, sync::Arc};
 use chrono::{DateTime, Local};
 use zbus::{Connection, connection::Builder, zvariant::OwnedValue};
 
-use crate::{bus, media::cover};
+use crate::{bus, chimes::Chime, media::cover};
 
 /// How many buttons of a notice there are at most.
 pub const BUTTONS: usize = 3;
@@ -140,6 +140,8 @@ pub struct Notice {
     pub stays: bool,
     /// How far something is, from 0 to 1.
     pub progress: Option<f64>,
+    /// What is to be heard with it.
+    pub chime: Option<Chime>,
     /// When it came.
     pub at: DateTime<Local>,
 }

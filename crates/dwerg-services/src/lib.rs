@@ -13,6 +13,7 @@ pub mod background;
 pub mod brightness;
 pub mod bus;
 pub mod calendar;
+pub mod chimes;
 pub mod clock;
 pub mod drives;
 pub mod fingerprint;

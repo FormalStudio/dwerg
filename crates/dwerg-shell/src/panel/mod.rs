@@ -43,6 +43,7 @@ use tray::{Face, Seat as TraySeat, split};
 
 use crate::{
     background::Background,
+    chimes::Chimes,
     focus,
     held::{follow, held},
     light::Light,
@@ -96,6 +97,8 @@ pub struct Shown {
     pub status: Entity<Status>,
     /// The sound devices.
     pub sound: Entity<Sound>,
+    /// The desktop's own sounds.
+    pub chimes: Entity<Chimes>,
     /// The light of the built-in display.
     pub light: Entity<Light>,
     /// What apps use of the camera, the microphone and the location.

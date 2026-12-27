@@ -75,7 +75,7 @@ impl Desk {
     }
 
     /// Opens it and waits until the machine is known.
-    fn show(&self) {
+    pub fn show(&self) {
         self.stage.desk.control(&Command::Toggle { name: "quick-settings".into() });
         self.stage.desk.until("the quick settings open", |report| quick(report).open);
         self.stage.settle();
@@ -122,7 +122,7 @@ fn quick(report: &Report) -> &Surface {
     report.surfaces.iter().find(|surface| surface.name == "quick-settings").expect("quick settings")
 }
 
-fn rect(stage: &Stage) -> Rect {
+pub fn rect(stage: &Stage) -> Rect {
     quick(&stage.desk.report()).rect.unwrap().map(|side| side.round() as i64)
 }
 

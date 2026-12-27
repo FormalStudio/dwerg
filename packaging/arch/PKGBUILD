@@ -23,6 +23,8 @@ optdepends=(
     'gcr-4: the ssh agent that GNOME uses'
     'gdm: a login screen'
     'gnome-keyring: a place for passwords'
+    'pipewire-audio: the sounds of the volume keys and of notifications'
+    'sound-theme-freedesktop: these sounds'
     'trove: a file chooser, in place of the one of GTK'
     'wireplumber: sound, with pipewire'
 )

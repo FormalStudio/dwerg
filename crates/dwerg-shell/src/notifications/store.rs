@@ -151,6 +151,7 @@ pub(super) mod tests {
             is_passing: false,
             stays: false,
             progress: None,
+            chime: None,
             at: dwerg_services::clock::now(),
         };
         Kept { number, notice: notice.into(), picture: None }

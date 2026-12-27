@@ -6,6 +6,7 @@
 //! `scans=1` repeats the Wi-Fi scan every second while the menu is open.
 //! `players=goes` follows the players of the session, and with `players=still`
 //! the time of what they play stands still too, and the bars of the sound with it, at `bars=0,0.5,1,1,0.5,0`.
+//! With `app=<file>` an app is heard for as long as that file is there.
 //! `cider=10767` is where Cider listens. With `tray=goes` the bar has the icons of the apps on the session's bus. With
 //! `sound=goes` the devices are PipeWire's, and with `location=goes` GeoClue on the system's bus is asked, and UDisks with
 //! `drives=goes`. With `background=goes` the portal on the session's bus says which apps have no window. `displays=<folder>` is where the kernel lists them. With `machine=<file>` it follows the services of the
@@ -15,6 +16,7 @@
 //! `STAGE_SESSION_BUS` it takes notifications from there. `STAGE_NOW` is the time for everything but the clock's text,
 //! `STAGE_BANNER` how many milliseconds a banner stays, and `STAGE_AWAY` after how many a game counts as over. All that
 //! moves in the shell goes by the seconds in the file `STAGE_TIME` as soon as that is there.
+//! `STAGE_CHIMES` is a folder with the program `player` for the desktop's own sounds, and with their themes in `sounds`.
 //! With `STAGE_COVER` the cover is that movie, and each step of the clock brings six heights of the bars to the socket
 //! beside its file, with the extension `.beat`.
 
@@ -27,7 +29,8 @@ use std::{
 
 use dwerg_services::{
     agents::polkit::Places,
-    audio::{AudioState, Command, Defaults, Event, Node, Visual},
+    audio::{AudioState, Command, Defaults, Event, Link, LinkState, Node, Visual},
+    chimes::Player,
     machine as services,
     media::{Channels, film::Film, spectrum::BANDS},
 };
@@ -35,6 +38,7 @@ use dwerg_settings::{Origin, Settings};
 use dwerg_shell::{
     Shell,
     background::Background,
+    chimes::Chimes,
     dialogs,
     light::Light,
     machine::Machine,
@@ -51,6 +55,9 @@ use nd_adwaita::Glyph;
 use nd_gpui::gpui_platform;
 use nd_icons::Icon;
 
+/// The number of the app that is heard.
+const APP: u32 = 90;
+
 /// A device by its name and volume, with the number of its place.
 fn device(id: usize, name: &str, volume: &str) -> Node {
     let class = if name == "microphone" { "Audio/Source" } else { "Audio/Sink" };
@@ -63,8 +70,9 @@ fn device(id: usize, name: &str, volume: &str) -> Node {
     node
 }
 
-/// Devices that do what they are told at once. The first one of each kind is in use.
-fn sound(devices: Vec<Node>, cx: &mut App) -> Entity<Sound> {
+/// Devices that do what they are told at once. The first one of each kind is in use. An app can be heard for as long as the
+/// file is there.
+fn sound(devices: Vec<Node>, app: Option<PathBuf>, cx: &mut App) -> Entity<Sound> {
     let first = |sink| devices.iter().find(|node| node.node_type.sink == sink).map(|node| node.name.clone());
     let defaults = Defaults {
         sink: first(true).unwrap_or_default(),
@@ -89,8 +97,30 @@ fn sound(devices: Vec<Node>, cx: &mut App) -> Entity<Sound> {
     sound.update(cx, |sound, cx| {
         devices.into_iter().for_each(|node| sound.hear(Event::Node(node), cx));
         sound.hear(Event::Defaults(defaults), cx);
+        let Some(file) = app else { return };
+        let props = [("media.class", "Stream/Output/Audio"), ("application.name", "Music")];
+        let app = Node::from_props(APP, props.map(|(key, value)| (key.into(), value.into())).into());
+        sound.hear(Event::Node(app), cx);
+        cx.spawn(async move |sound, cx| {
+            let mut was = None;
+            loop {
+                let is_there = file.exists();
+                if was.replace(is_there) != Some(is_there) {
+                    let state = if is_there { LinkState::Active } else { LinkState::Paused };
+                    let link = Link { id: APP, output_node: APP, input_node: 40, state, ..Link::default() };
+                    sound.update(cx, |sound, cx| sound.hear(Event::Link(link), cx)).ok();
+                }
+                async_io::Timer::after(Duration::from_millis(20)).await;
+            }
+        })
+        .detach();
     });
     sound
+}
+
+/// A program that is played with in place of PipeWire's, and the themes beside it.
+fn player(folder: PathBuf) -> Player {
+    Player::new(folder.join("player"), vec![folder.join("sounds")])
 }
 
 /// A light that takes a moment to change, as the real one does. With a file `refuses` beside it that is not allowed.
@@ -146,7 +176,7 @@ fn main() {
     let (mut devices, mut folder, mut players, mut bars) = (Vec::new(), PathBuf::new(), None, [0.; BANDS]);
     let (mut covers, mut has_tray, mut has_sound, mut has_location) = (None, false, false, false);
     let (mut displays, mut has_drives, mut has_background, mut switches) = (PathBuf::new(), false, false, None);
-    let mut channels = Channels::of_session();
+    let (mut channels, mut app) = (Channels::of_session(), None);
     for (name, value) in machine.into_iter().filter_map(|given| given.split_once('=')) {
         match name {
             "light" => folder = value.into(),
@@ -156,6 +186,7 @@ fn main() {
             "drives" => has_drives = value == "goes",
             "background" => has_background = value == "goes",
             "sound" => has_sound = value == "goes",
+            "app" => app = Some(PathBuf::from(value)),
             "location" => has_location = value == "goes",
             "displays" => displays = value.into(),
             "covers" => covers = Some(value.into()),
@@ -175,7 +206,7 @@ fn main() {
     gpui_platform::application().run(move |cx: &mut App| {
         let (settings, changes) = dwerg_shell::settings::read(&file, None);
         let desktop = cx.new(|_| Desktop::default());
-        let sound = if has_sound { Sound::start(cx) } else { sound(devices, cx) };
+        let sound = if has_sound { Sound::start(cx) } else { sound(devices, app, cx) };
         let privacy = cx.new(|cx| Privacy::new(&sound, &desktop, displays, cx));
         if has_location {
             privacy.update(cx, |privacy, cx| privacy.follow_location(cx));
@@ -206,6 +237,7 @@ fn main() {
                 false => Status::of(icons.into_iter().map(|name| Glyph::symbolic(Icon::Settings, name)).collect()),
             }),
             sound,
+            chimes: cx.new(|_| Chimes::new(variable("STAGE_CHIMES").map(PathBuf::from).map(player))),
             light: cx.new(|_| light(folder)),
             notices,
             playing: match players {

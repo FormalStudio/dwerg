@@ -9,6 +9,7 @@
 pub mod apps;
 pub mod background;
 mod calendar;
+pub mod chimes;
 mod choices;
 pub mod dash;
 mod desktop_menu;

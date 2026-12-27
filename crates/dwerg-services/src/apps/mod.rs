@@ -20,13 +20,18 @@ pub use watch::Watch;
 
 /// The folders with desktop files, the one that wins first.
 pub fn folders(variable: impl Fn(&str) -> Option<String>) -> Vec<PathBuf> {
+    data_folders("applications", variable)
+}
+
+/// The folders with data of this kind, by the XDG Base Directory Specification.
+pub(crate) fn data_folders(kind: &str, variable: impl Fn(&str) -> Option<String>) -> Vec<PathBuf> {
     let set = |name| variable(name).filter(|value| !value.is_empty());
     let home = set("XDG_DATA_HOME").or_else(|| set("HOME").map(|home| format!("{home}/.local/share")));
     let shared = set("XDG_DATA_DIRS").unwrap_or_else(|| "/usr/local/share:/usr/share".into());
     let all = home.into_iter().map(PathBuf::from).chain(std::env::split_paths(&shared));
     let mut seen = HashSet::new();
     all.filter(|folder| folder.is_absolute())
-        .map(|folder| folder.join("applications"))
+        .map(|folder| folder.join(kind))
         .filter(|f| seen.insert(f.clone()))
         .collect()
 }

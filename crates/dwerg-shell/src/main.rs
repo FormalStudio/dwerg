@@ -3,10 +3,11 @@
 use std::process::ExitCode;
 
 use clap::Parser;
-use dwerg_services::{agents::polkit::Places, media::Channels};
+use dwerg_services::{agents::polkit::Places, chimes::Player, media::Channels};
 use dwerg_shell::{
     Shell,
     background::Background,
+    chimes::Chimes,
     dialogs,
     light::Light,
     lock,
@@ -95,6 +96,7 @@ fn main() -> ExitCode {
             machine: Machine::start(Default::default(), cx),
             status: cx.new(|_| Status::default()),
             sound,
+            chimes: cx.new(|_| Chimes::new(Some(Player::of_session(|name| std::env::var(name).ok())))),
             light: cx.new(|_| Light::default()),
             notices,
             playing: NowPlaying::start(Channels::of_session(), covers, cx),

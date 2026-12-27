@@ -12,7 +12,7 @@
 //! | `emoji` | 2I |
 //! | `frame_ring` | 2A |
 //! | `memory` | 1G |
-//! | `notices`, `osd` | 2F |
+//! | `chimes`, `notices`, `osd` | 2F |
 //! | `now_playing` | 2H |
 //! | `input` | 2B |
 //! | `overview` | 1F |
@@ -37,6 +37,7 @@ mod auth;
 mod bench;
 mod binary;
 mod cast;
+mod chimes;
 mod costs;
 mod damage;
 mod dash;

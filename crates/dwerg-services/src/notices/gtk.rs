@@ -128,6 +128,7 @@ fn notice(app: Arc<str>, id: Arc<str>, said: &Said) -> Notice {
         is_passing: hints.contains(&"transient"),
         stays: false,
         progress: None,
+        chime: None,
         at: crate::clock::now(),
     }
 }

@@ -82,6 +82,12 @@ impl Shell {
             notices.know(apps.clone(), cx);
             notices.set(&settings, cx);
         });
+        let chimes = shown.chimes.clone();
+        chimes.update(cx, |chimes, _| chimes.set(&settings));
+        cx.subscribe(&shown.notices, move |_, notifications::Rings(chime), cx| {
+            chimes.update(cx, |chimes, cx| chimes.play(chime.clone(), cx));
+        })
+        .detach();
         let hanging = cx.new(|cx| Hanging::new(desktop.clone(), apps.clone(), cx));
         let (playing, sound) = (shown.playing.clone(), shown.sound.clone());
         playing.update(cx, |playing, cx| playing.set(&settings.now_playing, cx));
@@ -228,6 +234,7 @@ impl Shell {
         if let Some(quick) = &self.quick {
             quick.update(cx, |quick, cx| quick.set(&settings.quick_settings.tiles, settings.sound.maximum, cx));
         }
+        self.shown.chimes.update(cx, |chimes, _| chimes.set(settings));
         self.shown.notices.update(cx, |notices, cx| notices.set(settings, cx));
         self.shown.playing.update(cx, |playing, cx| playing.set(&settings.now_playing, cx));
         self.apps.update(cx, |apps, cx| apps.set_dock(&settings.dock, cx));

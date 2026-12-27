@@ -13,7 +13,7 @@ pub(crate) mod tiles;
 use std::{cell::RefCell, collections::HashMap, path::PathBuf, sync::OnceLock, time::Duration};
 
 use dwerg_services::{
-    audio::{Way as Sounds, Wish},
+    audio::{Level as Loudness, Way as Sounds, Wish},
     machine::{
         Ask,
         network::{ConnectionState, Failure, Security, WifiNetwork},
@@ -41,6 +41,7 @@ use self::{
 };
 use crate::{
     apps::Apps,
+    chimes,
     dialogs::end as ends,
     face, focus,
     lock::{self, Private, Secret},
@@ -170,6 +171,8 @@ pub(crate) struct Quick {
     places: RefCell<Vec<(Key, Bounds<Pixels>)>>,
     /// The slider that the pointer has, and where.
     drag: Option<(Level, f64)>,
+    /// How loud it was before that.
+    held_at: Option<Loudness>,
     joins: Option<Joins>,
     password: Secret,
     /// Whether all networks are shown.
@@ -238,6 +241,7 @@ pub(crate) fn open(
             scrolls: RefCell::default(),
             places: RefCell::default(),
             drag: None,
+            held_at: None,
             joins: None,
             password: Secret::default(),
             every: false,
@@ -651,7 +655,14 @@ impl Quick {
     fn change(&mut self, level: Level, wish: Wish, cx: &mut Context<Self>) {
         let most = self.most;
         match level {
-            Level::Out => drop(self.shown.sound.update(cx, |sound, cx| sound.change(Sounds::Out, wish, most, cx))),
+            Level::Out => {
+                let before = chimes::loudness(&self.shown, cx);
+                self.shown.sound.update(cx, |sound, cx| sound.change(Sounds::Out, wish, most, cx));
+                // One that is held is heard when it is let go.
+                if self.drag.is_none() {
+                    chimes::hear_volume(before, &self.shown, cx);
+                }
+            }
             Level::In => drop(self.shown.sound.update(cx, |sound, cx| sound.change(Sounds::In, wish, 1., cx))),
             Level::App(app) => self.shown.sound.update(cx, |sound, cx| sound.change_app(app, wish, cx)),
             Level::Keys => self.shown.machine.update(cx, |machine, cx| {
@@ -688,6 +699,9 @@ impl Quick {
         let most = self.most(level);
         let to = share * most;
         let to = if most > 1. && (to - 1.).abs() < SNAP { 1. } else { (to * 100.).round() / 100. };
+        if self.drag.is_none() {
+            self.held_at = chimes::loudness(&self.shown, cx);
+        }
         let before = self.drag.replace((level, to / most));
         if before != self.drag {
             self.change(level, Wish::To(to), cx);
@@ -696,7 +710,10 @@ impl Quick {
     }
 
     fn drop_slider(&mut self, cx: &mut Context<Self>) {
-        if self.drag.take().is_some() {
+        if let Some((level, _)) = self.drag.take() {
+            if level == Level::Out {
+                chimes::hear_volume(self.held_at, &self.shown, cx);
+            }
             cx.notify();
         }
     }

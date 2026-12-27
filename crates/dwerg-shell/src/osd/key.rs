@@ -5,7 +5,7 @@ use nd_adwaita::Glyph;
 use nd_icons::Icon;
 
 use super::Picture;
-use crate::{look::Look, panel::Shown, words};
+use crate::{chimes, look::Look, panel::Shown, words};
 
 /// How much a key with Shift changes the volume.
 const LITTLE: f64 = 0.02;
@@ -80,7 +80,9 @@ impl Key {
                     Turn::Mute => Wish::Mute,
                 };
                 let most = f64::from(wanted.maximum) / 100.;
+                let before = chimes::loudness(shown, cx);
                 let device = shown.sound.update(cx, |sound, cx| sound.change(way, wish, most, cx))?;
+                chimes::hear_volume(before, shown, cx);
                 Some((of_sound(way, device, most, Look::of(cx).desktop.is_rtl()), On::All))
             }
             Self::Keys(up) => {
