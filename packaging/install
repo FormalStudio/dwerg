@@ -9,6 +9,11 @@ for program in dwerg dwerg-plugin dwerg-plugin-host dwerg-curtain dwerg-shell dw
     install -Dm755 "$from/$program" "$root/usr/bin/$program"
 done
 install -Dm755 "$from/dwerg-portal" "$root/usr/lib/xdg-desktop-portal-dwerg"
+# Examples are available to copy through Settings, outside the user's active plugin directory.
+for example in greeting balanced; do
+    source_dir="$here/../plugins/$example"
+    install -Dm644 -t "$root/usr/share/dwerg/examples/$example" "$source_dir/manifest.toml" "$source_dir/main.js"
+done
 install -Dm644 -t "$root/usr/share/backgrounds/dwerg" "$here"/backgrounds/*.webp
 install -Dm644 -t "$root/usr/share/dbus-1/services" "$here"/dbus/*
 install -Dm644 -t "$root/usr/lib/systemd/user" "$here"/systemd/*

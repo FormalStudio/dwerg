@@ -1,5 +1,10 @@
 # Dwerg plugins
 
+Open **Settings → Apps → Plugins → Choose Folder…**. The Dwerg package includes two
+folders under `/usr/share/dwerg/examples`. Choose `greeting` for a menu bar label or
+`balanced` for a Split layout. Turn on the installed copy, then select **Balanced**
+as the layout provider if you chose that example. Changes take effect without logging out.
+
 ## Menu bar
 
 Install the sample from the root of this checkout. Installation leaves it off until you enable it.
