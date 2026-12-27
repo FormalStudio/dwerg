@@ -646,7 +646,7 @@ impl Auth {
     /// that the reader wants it is more important than Caps Lock, until some of it is written.
     fn notes(&self, style: &Style, window: &Window) -> impl IntoElement {
         let wants = matches!(self.reading.reader, Reader::Says(Says::WantsPassword(_) | Says::Wrong { again: false }));
-        let caps = window.capslock().on && !(wants && !self.entered && self.note.is_none());
+        let caps = window.capslock().on && !(wants && self.secret.text().is_empty() && self.note.is_none());
         let note = caps.then(|| words::CAPS_LOCK.into()).or_else(|| self.note.clone());
         let words = self.reading.reader.words(self.kind);
         let ink = Ink { rest: style.shell.text_second, full: style.shell.text };
