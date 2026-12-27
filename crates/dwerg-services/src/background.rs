@@ -83,17 +83,27 @@ fn apps_of(told: Vec<HashMap<String, OwnedValue>>) -> Vec<App> {
     apps
 }
 
-/// Asks an app to end, and has Flatpak end one that cannot be asked. Returns whether it is gone.
-pub async fn end(app: &App) -> bool {
+/// What came of a request to quit.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Outcome {
+    /// The original instances are gone.
+    Gone,
+    /// The app may still be saving.
+    Waiting,
+    /// There was no way to ask. Only a separate user action may force it to quit.
+    Unavailable,
+}
+
+/// Ask normally unless the user explicitly chose Force Quit for these instances.
+pub async fn end(app: &App, force: bool) -> Outcome {
     let folder = std::env::var_os("XDG_RUNTIME_DIR").map(|folder| PathBuf::from(folder).join(".flatpak"));
-    let Some(folder) = folder else { return false };
+    let Some(folder) = folder else { return Outcome::Waiting };
     let gone = || !app.instances.iter().any(|instance| runs(&folder.join(instance)));
     // Whoever has its name by now is another one, which can have a window.
     if gone() {
-        return true;
+        return Outcome::Gone;
     }
-    if let Err(error) = quit(&app.id).await {
-        tracing::info!("an app without a window is not asked to end: {}", name_of(&error));
+    if force {
         // Not by the name of the app, which another one with a window can have by now.
         for instance in app.instances.iter().filter(|instance| runs(&folder.join(instance))) {
             let instance = instance.clone();
@@ -101,14 +111,17 @@ pub async fn end(app: &App) -> bool {
                 tracing::warn!("an app without a window is not ended: {error}");
             }
         }
+    } else if let Err(error) = quit(&app.id).await {
+        tracing::info!("an app without a window is not asked to end: {}", name_of(&error));
+        return if gone() { Outcome::Gone } else { Outcome::Unavailable };
     }
     for _ in 0..PATIENCE.as_millis() / LOOK.as_millis() {
         if gone() {
-            return true;
+            return Outcome::Gone;
         }
         async_io::Timer::after(LOOK).await;
     }
-    gone()
+    if gone() { Outcome::Gone } else { Outcome::Waiting }
 }
 
 /// An error is one of an app that has not been asked. One that is late with its answer can be saving something.

@@ -102,6 +102,19 @@ enum Key {
     Password,
 }
 
+impl Key {
+    /// The button that a menu is opened with.
+    fn opens(menu: Menu) -> Self {
+        match menu {
+            Menu::Power => Self::Power,
+            Menu::Out => Self::More(Level::Out),
+            Menu::In => Self::More(Level::In),
+            Menu::Of(what) => Self::Arrow(what),
+            Menu::Away => Self::Away,
+        }
+    }
+}
+
 /// A length that goes to where it belongs.
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 enum Whole {
@@ -578,7 +591,13 @@ impl Quick {
                 self.close();
                 return self.apps.update(cx, |apps, cx| apps.open(&app, cx));
             }
-            Does::Quit(app) => return self.shown.background.update(cx, |apps, cx| apps.end(&app, cx)),
+            Does::Quit { id, instances, force } => {
+                let current = Facts::of(&self.shown, self.apps.read(cx), cx);
+                if current.away.iter().any(|app| app.id == id && app.instances == instances && !app.leaves) {
+                    self.shown.background.update(cx, |apps, cx| apps.end(&id, &instances, force, cx));
+                }
+                return;
+            }
             Does::Suspend => {
                 self.close();
                 Some(Ask::Suspend)
@@ -708,14 +727,7 @@ impl Quick {
             (_, "escape") => match self.menu {
                 Some(menu) => {
                     self.open_menu(None, cx);
-                    let from = match menu {
-                        Menu::Power => Key::Power,
-                        Menu::Out => Key::More(Level::Out),
-                        Menu::In => Key::More(Level::In),
-                        Menu::Of(what) => Key::Arrow(what),
-                        Menu::Away => Key::Away,
-                    };
-                    window.focus(&self.hands.focus(from, cx), cx);
+                    window.focus(&self.hands.focus(Key::opens(menu), cx), cx);
                 }
                 None => self.close(),
             },
@@ -730,8 +742,15 @@ impl Quick {
             }
             (Some(Key::Level(level)), _) if self.slide(level, key, rtl, cx) => {}
             (Some(from), _) if let Some(way) = way => {
-                let next = layout::next(from, way, &self.places.borrow());
-                next.into_iter().for_each(|next| window.focus(&self.hands.focus(next, cx), cx));
+                let places = self.places.borrow();
+                // A row can go while it has the keyboard, like that of an app that ends.
+                let is_there = places.iter().any(|(key, _)| *key == from);
+                match if is_there { Some(from) } else { self.menu.map(Key::opens) } {
+                    Some(from) => layout::next(from, way, &places)
+                        .into_iter()
+                        .for_each(|next| window.focus(&self.hands.focus(next, cx), cx)),
+                    None => window.focus_next(cx),
+                }
             }
             (None, "up") => window.focus_prev(cx),
             (None, "down") => window.focus_next(cx),

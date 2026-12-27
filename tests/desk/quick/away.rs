@@ -118,6 +118,9 @@ fn an_app_that_is_ended_goes_and_one_that_stays_is_there_again() {
     let below = quits();
     desk.stage.click(LEFT);
     desk.stage.point(300., 700.);
+    grows(&desk, menu + 37);
+    assert!(!asked.exists(), "a normal quit must never force the app to quit");
+    desk.click(150., FIRST + 42.);
     desk.stage.desk.until("Flatpak is asked", |_| fs::read_to_string(&asked).is_ok_and(|it| it == "kill 1\n"));
     desk.stage.desk.until("it is on its way", |_| ![&before, &below].contains(&&quits()));
     desk.stage.desk.until("it is there again", |_| quits() == before);
@@ -133,4 +136,27 @@ fn an_app_that_is_ended_goes_and_one_that_stays_is_there_again() {
     desk.click(100., FIRST);
     desk.stage.desk.until("the popup is closed", |report| !quick(report).open);
     desk.stage.desk.until("the app is opened", |_| desk.stage.folder().join("Radio").exists());
+}
+
+#[test]
+fn the_keyboard_goes_on_from_the_row_of_an_app_that_went() {
+    let settings = format!("{DARK}\nmotion.reduced = true");
+    let (desk, monitor) = open(Scene { settings: &settings, ..Scene::default() }, &[CALL, RADIO]);
+    grows(&desk, 52);
+    let menu = |apps: i64| grows(&desk, 52 + 12 + 80 + 37 + 48 * apps);
+    desk.click(200., MIDDLE);
+    menu(2);
+    // It leaves the keyboard on what opened the menu.
+    desk.stage.key(ESCAPE);
+    grows(&desk, 52);
+    desk.stage.key(ENTER);
+    menu(2);
+    for key in [DOWN, RIGHT] {
+        desk.stage.key(key);
+    }
+    block_on(monitor.tell(&[RADIO]));
+    menu(1);
+    desk.stage.key(DOWN);
+    desk.stage.key(ENTER);
+    desk.stage.desk.until("the other one is opened", |_| desk.stage.folder().join("Radio").exists());
 }

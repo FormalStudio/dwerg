@@ -21,6 +21,8 @@ pub(super) struct Away {
     pub app: Found,
     /// By which the portal knows it.
     pub id: String,
+    pub instances: Vec<String>,
+    pub offer: bool,
     /// What it says that it does.
     pub says: Option<SharedString>,
     /// It was asked to end, and has not yet.
@@ -52,9 +54,16 @@ impl Facts {
     pub fn of(shown: &Shown, apps: &Apps, cx: &App) -> Self {
         let (machine, sound) = (shown.machine.read(cx), shown.sound.read(cx));
         let known = sound.known();
-        let away = shown.background.read(cx).apps().filter_map(|(app, leaves)| {
+        let away = shown.background.read(cx).apps().filter_map(|(app, leaves, offer)| {
+            let found = apps.find(Some(&app.id), "")?;
+            // The portal can take several seconds to notice a new window.
+            if shown.desktop.read(cx).windows.iter().any(|(id, window)| {
+                window.app_id == app.id || apps.of_window(*id).is_some_and(|entry| entry.id == found.id)
+            }) {
+                return None;
+            }
             let says = app.message.as_deref().map(one_line);
-            Some(Away { app: apps.find(Some(&app.id), "")?, id: app.id.clone(), says, leaves })
+            Some(Away { app: found, id: app.id.clone(), instances: app.instances.clone(), offer, says, leaves })
         });
         let mut away: Vec<_> = away.collect();
         away.sort_by_cached_key(|away| away.app.name.to_lowercase());

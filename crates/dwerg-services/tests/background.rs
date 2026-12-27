@@ -15,7 +15,7 @@ use std::{
 };
 
 use async_io::{Timer, block_on};
-use dwerg_services::background::{App, end, follow};
+use dwerg_services::background::{App, Outcome, end, follow};
 use futures_lite::future::or;
 use monitor::Monitor;
 use players::Bus;
@@ -115,7 +115,7 @@ impl Actions {
 
 /// `flatpak` is one that writes down what it is for, and ends the process of the instance 2.
 #[test]
-fn an_app_is_asked_to_end_and_ended_when_it_cannot_be_asked() {
+fn only_an_explicit_force_quit_can_kill_an_instance() {
     let bus = Bus::start();
     let folder = tempfile::tempdir().unwrap();
     let folder = folder.path();
@@ -145,20 +145,20 @@ fn an_app_is_asked_to_end_and_ended_when_it_cannot_be_asked() {
         };
         let one = sandbox(folder, "1");
         let served = serve(&one, true, false).await;
-        assert!(end(&app("org.example.Two_Notes", &["1"], None)).await);
+        assert_eq!(end(&app("org.example.Two_Notes", &["1"], None), false).await, Outcome::Gone);
         assert_eq!(asked(), "", "it was asked and did so");
         served.close().await.unwrap();
 
         let next = sandbox(folder, "5");
         let served = serve(&next, true, false).await;
-        assert!(end(&app("org.example.Two_Notes", &["1"], None)).await);
+        assert_eq!(end(&app("org.example.Two_Notes", &["1"], None), false).await, Outcome::Gone);
         assert!(next.lock().unwrap().try_wait().unwrap().is_none(), "it is another one");
         served.close().await.unwrap();
         ends(&next);
 
         let late = sandbox(folder, "4");
         let served = serve(&late, true, true).await;
-        assert!(!end(&app("org.example.Two_Notes", &["4"], None)).await);
+        assert_eq!(end(&app("org.example.Two_Notes", &["4"], None), false).await, Outcome::Waiting);
         assert_eq!(asked(), "", "it was asked and can be at it still");
         served.close().await.unwrap();
         ends(&late);
@@ -166,17 +166,25 @@ fn an_app_is_asked_to_end_and_ended_when_it_cannot_be_asked() {
         let two = sandbox(folder, "2");
         reaps(two.clone());
         let served = serve(&two, false, false).await;
-        assert!(end(&app("org.example.Two_Notes", &["1", "2"], None)).await);
+        let target = app("org.example.Two_Notes", &["1", "2"], None);
+        let before = asked();
+        assert_eq!(end(&target, false).await, Outcome::Unavailable);
+        assert_eq!(asked(), before, "no automatic kill after the request fails");
+        assert_eq!(end(&target, true).await, Outcome::Gone);
         assert_eq!(asked(), "kill 2\n", "it has nothing to be asked for, and the other one is gone");
         served.close().await.unwrap();
 
         let two = sandbox(folder, "2");
         reaps(two);
-        assert!(end(&app("org.example.Call", &["2"], None)).await);
+        let target = app("org.example.Call", &["2"], None);
+        let before = asked();
+        assert_eq!(end(&target, false).await, Outcome::Unavailable);
+        assert_eq!(asked(), before, "no automatic kill after the request fails");
+        assert_eq!(end(&target, true).await, Outcome::Gone);
         assert!(asked().ends_with("kill 2\nkill 2\n"), "nobody has its name");
 
         let three = sandbox(folder, "3");
-        assert!(!end(&app("org.example.Call", &["3"], None)).await, "it runs on");
+        assert_eq!(end(&app("org.example.Call", &["3"], None), true).await, Outcome::Waiting);
         ends(&three);
     });
 }

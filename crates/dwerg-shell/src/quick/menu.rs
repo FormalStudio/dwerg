@@ -73,7 +73,7 @@ pub enum Does {
     /// Opens an app, by the id of its desktop file.
     Open(SharedString),
     /// Has an app without a window end, by the id of its sandbox.
-    Quit(String),
+    Quit { id: String, instances: Vec<String>, force: bool },
 }
 
 impl Does {
@@ -375,12 +375,18 @@ fn away(all: &[Away]) -> Vec<Line> {
     let line = |away: &Away| {
         let opens = Row::new(Does::Open(away.app.id.clone()), None, away.app.name.clone());
         let opens = Row { detail: away.says.clone(), ..opens };
-        let quits = Row::new(Does::Quit(away.id.clone()), None, words::quit(&away.app.name));
+        let quit = |force| Does::Quit { id: away.id.clone(), instances: away.instances.clone(), force };
+        let quits = Row::new(quit(false), None, words::quit(&away.app.name));
         let quits = quits.mark(if away.leaves { Mark::Busy } else { Mark::None });
-        Line::Away { icon: away.app.icon.clone(), opens, quits }
+        let normal = Line::Away { icon: away.app.icon.clone(), opens, quits };
+        let force = away.offer.then(|| {
+            let label = format!("{} {}", words::FORCE_QUIT, away.app.name);
+            Line::Row(Row::new(quit(true), None, label))
+        });
+        std::iter::once(normal).chain(force)
     };
     let above = (!all.is_empty()).then(|| Line::Words(words::WITHOUT_WINDOW.into()));
-    above.into_iter().chain(all.iter().map(line)).collect()
+    above.into_iter().chain(all.iter().flat_map(line)).collect()
 }
 
 fn power(able: &Able) -> Vec<Line> {
