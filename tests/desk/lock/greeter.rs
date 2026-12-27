@@ -197,9 +197,16 @@ fn write(desk: &Desk, text: &str) {
     }
 }
 
+const BELOW: (u32, u32, u32, u32) = (0, 440, 1920, 640);
+
+/// The picture below the time.
+fn below(desk: &Desk) -> Image {
+    desk.capture(1).part(BELOW)
+}
+
 /// The picture below the time, once nothing changes any more.
 fn rest(desk: &Desk) -> Image {
-    rest_of(desk, (0, 440, 1920, 640))
+    rest_of(desk, BELOW)
 }
 
 fn rest_of(desk: &Desk, part: (u32, u32, u32, u32)) -> Image {
@@ -306,6 +313,7 @@ fn names(greetd: &Greetd) -> Vec<serde_json::Value> {
 #[test]
 fn whoever_is_let_in_gets_the_session_and_nobody_else_does() {
     let (_dir, greetd, mut desk) = shipped(&["dwerg"], &[]);
+    desk.until("it says what to do once the time was there alone for a moment", |_| has_prompt(&below(&desk)));
     golden!("greeter", "rest", rest(&desk));
     tap(&desk, ENTER);
     golden!("greeter", "name", rest(&desk));
@@ -484,8 +492,7 @@ fn whoever_logged_in_last_is_asked_first_and_gets_the_desktop_they_had() {
 /// Until the button that has the keyboard is there, which has a ring in the accent's colour.
 fn says_it_failed(desk: &Desk) -> Image {
     desk.until("it is said that the desktop did not start", |_| {
-        let below = desk.capture(1).part((0, 440, 1920, 640));
-        below.pixels.chunks(4).any(|pixel| pixel[2] > 128 && pixel[0] < pixel[2] / 2)
+        below(desk).pixels.chunks(4).any(|pixel| pixel[2] > 128 && pixel[0] < pixel[2] / 2)
     });
     rest(desk)
 }
@@ -668,4 +675,15 @@ fn a_long_list_goes_with_its_thumb() {
     button(&desk, false);
     golden!("greeter", "many-end", rest(&desk));
     assert!(names(&greetd).is_empty(), "nobody is chosen by it");
+}
+
+#[test]
+fn what_is_pressed_and_written_while_things_move_counts_at_once() {
+    let (_dir, greetd, mut desk) = shipped(&["dwerg"], &PEOPLE);
+    [ENTER, DOWN, DOWN, DOWN, ENTER].into_iter().for_each(|key| tap(&desk, key));
+    write(&desk, "right");
+    tap(&desk, ENTER);
+    assert!(desk.ends());
+    assert_eq!(names(&greetd), ["leo"]);
+    assert_eq!(greetd.asked("post_auth_message_response")[0]["response"], "right");
 }

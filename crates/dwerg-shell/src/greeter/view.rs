@@ -1,11 +1,14 @@
 //! What a display shows of the login screen: the time everywhere, and the prompt on one of them.
 
+use std::time::Duration;
+
 use dwerg_ui::{
+    caret_popup::scaled,
     gpui::{
-        App, AppContext, Context, DisplayId, Div, Entity, FocusHandle, FontWeight, Hsla, InteractiveElement,
-        IntoElement, KeyDownEvent, MouseButton, ParentElement, Pixels, Render, Role as Name, ScrollDelta, ScrollEvent,
-        ScrollHandle, SharedString, Size, Stateful, StatefulInteractiveElement, Styled, Window, black, deferred, div,
-        prelude::FluentBuilder, px, relative, rgb, white,
+        AnyElement, App, AppContext, Context, DisplayId, Div, Entity, FocusHandle, FontWeight, Hsla,
+        InteractiveElement, IntoElement, KeyDownEvent, MouseButton, ParentElement, Pixels, Point, Render, Role as Name,
+        ScrollDelta, ScrollEvent, ScrollHandle, SharedString, Size, Stateful, StatefulInteractiveElement, Styled, Task,
+        TouchPhase, Window, black, deferred, div, point, prelude::FluentBuilder, px, relative, rgb, white,
     },
     style::{Style, Type},
 };
@@ -13,15 +16,16 @@ use nd_adwaita::{Glyph, Pointer, glyph};
 use nd_icons::Icon;
 
 use super::{
-    Greeter, Person, Stage, Who,
+    Asks, Greeter, Person, Stage, Who,
     corner::Open,
     list::{List, ROWS},
-    reader::first_line,
+    motion::{self, Change, Circle, Fade, Flight, Kind, Middle, Rows, Seen, picture},
+    reader::{Page, first_line},
     thumb::Grab,
     tip::{self, Of, Tip},
 };
 use crate::{
-    lock::view::{Entry, clock, dots, hint, notes, places},
+    lock::view::{BUSY, Entry, clock, dots, hint, places},
     look::Look,
     menu::{Menu, Row, Sheet},
     words,
@@ -44,6 +48,10 @@ pub(super) const EDGE: Pixels = px(24.);
 const CHOICE: f32 = 140.;
 const CHOICE_FAILED: f32 = 80.;
 const ROW_RADIUS: Pixels = px(20.);
+/// How large the picture in a row is.
+const ROW_FACE: f32 = 48.;
+/// What is seen beside the rows while they scroll: the ring of one at the edge.
+const BESIDE: Pixels = px(4.);
 
 /// The login screen on one display.
 pub struct Screen {
@@ -53,6 +61,8 @@ pub struct Screen {
     focus: FocusHandle,
     submit: FocusHandle,
     switch: FocusHandle,
+    /// Nothing that can be used.
+    gone: FocusHandle,
     pub(super) desktop: FocusHandle,
     pub(super) layout: FocusHandle,
     pub(super) access: FocusHandle,
@@ -71,7 +81,84 @@ pub struct Screen {
     pub(super) menu: Option<(Open, Entity<Menu>)>,
     /// Lines that a wheel has turned and that are no whole row yet.
     turned: f32,
+    /// Nobody has done anything for a moment, and is told what to do.
+    hints: bool,
+    idle: Option<Task<()>>,
+    middle: Middle,
+    /// What was there last, for as long as it can be seen on its way out.
+    past: Past,
+    flight: Option<Flight>,
+    rows: Option<Rows>,
+    pub(super) menus: Fade<Open, Entity<Menu>>,
+    pub(super) tips: Fade<Of, ()>,
+    notes: Fade<Notes, ()>,
+    busy: Fade<(), ()>,
+    corner: Fade<(), ()>,
+    veil: Fade<(), ()>,
 }
+
+/// What the prompt is about, without anything that is written in it.
+#[derive(Clone)]
+struct Form {
+    who: Who,
+    title: SharedString,
+    question: SharedString,
+    stage: Stage,
+    sent: usize,
+    note: Option<SharedString>,
+    is_expired: bool,
+    failed: Option<usize>,
+    /// Whether there is a choice of desktop, and the one that is opened.
+    choice: Option<Option<usize>>,
+}
+
+impl Form {
+    fn of(greeter: &Greeter) -> Self {
+        Self {
+            who: greeter.who.clone(),
+            title: greeter.title(),
+            question: greeter.question.clone(),
+            stage: greeter.stage,
+            sent: greeter.sent,
+            note: greeter.note.clone(),
+            is_expired: greeter.expired,
+            failed: greeter.failed.flatten(),
+            choice: greeter.choice().map(|(_, at)| at),
+        }
+    }
+
+    fn person(&self) -> Option<&Person> {
+        if let Who::Listed(person) = &self.who { Some(person) } else { None }
+    }
+
+    /// Whether it takes nothing.
+    fn is_busy(&self) -> bool {
+        matches!(self.stage, Stage::Looks | Stage::Opens)
+    }
+
+    fn is_secret(&self) -> bool {
+        self.who != Who::Unlisted && self.stage != Stage::Asks { echo: true }
+    }
+}
+
+#[derive(Default)]
+struct Past {
+    form: Option<Form>,
+    list: Option<List>,
+    message: Option<SharedString>,
+    asks: Option<Asks>,
+}
+
+/// What is to be known below the entry.
+#[derive(Clone, Debug, Default, PartialEq)]
+struct Notes {
+    lines: Vec<SharedString>,
+    /// The last one goes on, and all of it can be read.
+    more: Option<SharedString>,
+}
+
+/// How long nobody does anything before the hint comes.
+const HINTS: Duration = Duration::from_secs(4);
 
 /// What everything here is drawn on.
 pub(super) struct Paper<'a> {
@@ -79,12 +166,25 @@ pub(super) struct Paper<'a> {
     pub window: &'a Window,
     /// The user needs more contrast than there is.
     contrast: bool,
+    /// What has the keyboard in place of everything in something that is only on its way out.
+    gone: Option<&'a FocusHandle>,
+    /// How large a card is on its way.
+    pub scale: f32,
 }
 
 impl Paper<'_> {
     /// A fill that lets the wallpaper through, where the user can do with that.
     pub fn behind(&self, fill: Hsla) -> Hsla {
         if self.contrast { Hsla::from(rgb(SOLID)).blend(fill) } else { fill }
+    }
+
+    /// What takes the keyboard for a control.
+    pub fn focus<'b>(&'b self, control: &'b FocusHandle) -> &'b FocusHandle {
+        self.gone.unwrap_or(control)
+    }
+
+    pub fn is_live(&self) -> bool {
+        self.gone.is_none()
     }
 
     /// Round whatever has the keyboard.
@@ -122,7 +222,7 @@ impl Screen {
                 }
             })
             .detach();
-            Self {
+            let mut screen = Self {
                 greeter,
                 display,
                 focus,
@@ -142,7 +242,22 @@ impl Screen {
                 tip: Tip::default(),
                 menu: None,
                 turned: 0.,
-            }
+                hints: false,
+                idle: None,
+                gone: cx.focus_handle(),
+                middle: Middle::default(),
+                past: Past::default(),
+                flight: None,
+                rows: None,
+                menus: Fade::default(),
+                tips: Fade::default(),
+                notes: Fade::default(),
+                busy: Fade::default(),
+                corner: Fade::default(),
+                veil: Fade::default(),
+            };
+            screen.rests(cx);
+            screen
         })
     }
 
@@ -177,12 +292,54 @@ impl Screen {
             let sheet = self.access_sheet(window, cx);
             menu.update(cx, |menu, cx| menu.set(sheet, window, cx));
         }
+        self.rests(cx);
         cx.notify();
     }
 
-    fn paper<'a>(&self, style: &'a Style, window: &'a Window, cx: &App) -> Paper<'a> {
-        Paper { style, window, contrast: self.greeter.read(cx).access.high_contrast }
+    /// Has the hint come once the time was there alone for a moment.
+    fn rests(&mut self, cx: &mut Context<Self>) {
+        let greeter = self.greeter.read(cx);
+        if greeter.prompt || greeter.over.is_some() {
+            (self.hints, self.idle) = (false, None);
+        } else if self.idle.is_none() {
+            self.idle = Some(cx.spawn(async move |screen, cx| {
+                cx.background_executor().timer(HINTS).await;
+                screen
+                    .update(cx, |screen, cx| {
+                        screen.hints = true;
+                        cx.notify();
+                    })
+                    .ok();
+            }));
+        }
     }
+
+    /// The first row that is shown and the one in use, in rows.
+    fn rows_now(&self, list: &List) -> (f64, f64) {
+        let now = motion::now();
+        self.rows.as_ref().map_or((list.first as f64, list.at as f64), |rows| (rows.first(now), rows.fill(now)))
+    }
+
+    /// The picture of a row, if all of that is seen.
+    fn circle_of(&self, person: &Person, list: &List, style: &Style, window: &Window, cx: &App) -> Option<Circle> {
+        let at = self.greeter.read(cx).people.iter().position(|other| other.id == person.id)?;
+        let room = self.room(window, cx);
+        let above = at as f64 - self.rows_now(list).0;
+        if above < 0. || above > (room.rows - 1) as f64 {
+            return None;
+        }
+        let wide = window.viewport_size().width;
+        let x = (wide - room.wide) / 2. + style.em(12.) + px(ROW_FACE / 2.);
+        let x = if style.is_rtl() { wide - x } else { x };
+        let y = room.top + (room.row + GAP) * above as f32 + room.row / 2.;
+        Some(Circle { x, y, across: px(ROW_FACE) })
+    }
+}
+
+/// The picture above the name, which begins here.
+fn circle_above(below: Pixels, style: &Style, window: &Window) -> Circle {
+    let across = px(face(window));
+    Circle { x: window.viewport_size().width / 2., y: below - style.em(12.) - across / 2., across }
 }
 
 /// The initials of somebody, or a sign for whoever is not known.
@@ -216,6 +373,21 @@ fn onward(style: &Style) -> impl IntoElement + use<> {
         Glyph::symbolic(Icon::ChevronRight, "go-next-symbolic")
     };
     glyph(sign, style.em(16.), white(), nd_adwaita::button::STROKE)
+}
+
+/// A menu or a name in its place, on its way in or out about a point of it.
+pub(super) fn opening(
+    id: &'static str,
+    place: Div,
+    inner: impl IntoElement,
+    about: Point<f32>,
+    share: f32,
+    is_there: bool,
+    style: &Style,
+) -> AnyElement {
+    let place = place.when(share < 1., |place| place.opacity(share));
+    let place = place.child(scaled(motion::size(share, style.time().is_none()), about, inner));
+    if is_there { place.into_any_element() } else { picture(id, place).into_any_element() }
 }
 
 /// How large the picture of whoever logs in is.
@@ -301,7 +473,17 @@ impl Screen {
         room(window.viewport_size(), clock, self.greeter.read(cx).people.len(), &style)
     }
 
-    fn person(&self, at: usize, list: &List, room: &Room, style: &Style, cx: &mut Context<Self>) -> Stateful<Div> {
+    /// A row, whose top is this far from that of the list, and that is seen this well.
+    fn person(
+        &self,
+        at: usize,
+        list: &List,
+        room: &Room,
+        [top, share]: [f32; 2],
+        paper: &Paper,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let style = paper.style;
         let people = &self.greeter.read(cx).people;
         let person = &people[at];
         let is_at = at == list.at;
@@ -316,40 +498,59 @@ impl Screen {
             .role(Name::ListBoxOption)
             .aria_label(if twins { format!("{}, {}", person.name, person.login) } else { person.name.clone() })
             .aria_selected(is_at)
-            .relative()
-            .flex_none()
+            .absolute()
+            .left_0()
+            .top(px(top))
+            .when(share < 1., |row| row.opacity(share))
             .w(room.wide)
             .h(room.row)
             .px(style.em(12.))
             .gap(style.em(14.))
             .rounded(ROW_RADIUS)
             .cursor_default()
-            .child(portrait(Some(person), 48., style))
+            .child(if self.flight.as_ref().is_some_and(|flight| flight.of == person.id) {
+                div().flex_none().size(px(ROW_FACE)).into_any_element()
+            } else {
+                portrait(Some(person), ROW_FACE, style).into_any_element()
+            })
             .child(if style.is_rtl() { names.text_right() } else { names })
             .child(div().flex_none().size(style.em(16.)).children(arrow))
             .on_click(cx.listener(move |screen, _, _, cx| {
                 screen.greeter.update(cx, |greeter, cx| greeter.choose(at, cx));
             }));
         if is_at {
-            row.bg(black().opacity(0.44)).child(style.shell.focus_ring(false, ROW_RADIUS))
+            row.child(style.shell.focus_ring(false, ROW_RADIUS))
         } else {
             row.hover(|row| row.bg(black().opacity(0.2))).active(|row| row.bg(black().opacity(0.5)))
         }
     }
 
-    fn people(&self, list: &List, style: &Style, window: &Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let paper = &self.paper(style, window, cx);
+    fn people(&self, list: &List, paper: &Paper, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let (style, window) = (paper.style, paper.window);
         let count = self.greeter.read(cx).people.len();
         let room = self.room(window, cx);
         let mut list = list.clone();
         list.first = list.first.min(count.saturating_sub(room.rows));
-        let shown = list.first..count.min(list.first + room.rows);
-        let rows: Vec<_> = shown.map(|at| self.person(at, &list, &room, style, cx)).collect();
+        let (first, fill) = self.rows_now(&list);
+        // From the top of the list, and how much of a row there is in it.
+        let place = |at: f64| {
+            let above = at - first;
+            let share = (1. + above).min(room.rows as f64 - above).clamp(0., 1.) as f32;
+            [f32::from(room.row + GAP) * above as f32, share]
+        };
+        let shown = first.floor() as usize..count.min((first + room.rows as f64).ceil() as usize);
+        let rows: Vec<_> = shown.map(|at| self.person(at, &list, &room, place(at as f64), paper, cx)).collect();
         let high = room.row * room.rows as f32 + GAP * room.rows.saturating_sub(1) as f32;
+        let [top, share] = place(fill);
+        let fill = div().absolute().left_0().top(px(top)).w(room.wide).h(room.row).rounded(ROW_RADIUS);
+        let fill = (share > 0.).then(|| fill.bg(black().opacity(0.44 * share)));
+        let around = |inner: Div| inner.absolute().top(BESIDE).left(BESIDE).w(room.wide).h(high);
+        let rows = around(div()).children(fill).children(rows);
+        let rows = div().absolute().inset(-BESIDE).when(first.fract() != 0., |rows| rows.overflow_hidden()).child(rows);
         // How much there is, beside the rows.
         let hidden = count.saturating_sub(room.rows);
         let thumb = (hidden > 0).then(|| {
-            let (share, at) = (room.rows as f32 / count as f32, list.first as f32 / hidden as f32);
+            let (share, at) = (room.rows as f32 / count as f32, first as f32 / hidden as f32);
             Self::thumb(high, share, at, style.is_rtl(), cx)
         });
         let list = div()
@@ -357,24 +558,24 @@ impl Screen {
             .role(Name::ListBox)
             .aria_label(words::USERS)
             .relative()
+            .w(room.wide)
             .h(high)
-            .flex()
-            .flex_col()
-            .gap(GAP)
-            .children(rows)
+            .child(rows)
             .children(thumb)
             .on_scroll(cx.listener(|screen, event: &ScrollEvent, window, cx| {
                 let room = screen.room(window, cx);
                 let lines = match event.delta {
                     ScrollDelta::Lines(lines) => lines.y * 3.,
-                    ScrollDelta::Pixels(pixels) => pixels.y / (room.row + GAP),
+                    ScrollDelta::Pixels(pixels) => {
+                        return screen.fingers(-pixels.y / (room.row + GAP), event.touch_phase, room.rows, cx);
+                    }
                 };
                 screen.turned -= lines;
                 let whole = screen.turned.trunc();
                 screen.turned -= whole;
                 screen.greeter.update(cx, |greeter, cx| greeter.scroll(whole as isize, room.rows, cx));
             }));
-        let other = pill("unlisted", words::NOT_LISTED.into(), [None, None], &self.switch, paper);
+        let other = pill("unlisted", words::NOT_LISTED.into(), [None, None], paper.focus(&self.switch), paper);
         let other = other.on_click(cx.listener(|screen, _, window, cx| {
             window.focus(&screen.focus, cx);
             screen.greeter.update(cx, Greeter::unlisted);
@@ -392,30 +593,51 @@ impl Screen {
             .child(other)
     }
 
+    /// Fingers on a touchpad move the list by so many rows.
+    fn fingers(&mut self, by: f32, phase: TouchPhase, shown: usize, cx: &mut Context<Self>) {
+        let most = self.greeter.read(cx).people.len().saturating_sub(shown);
+        let Some(rows) = &mut self.rows else { return };
+        let first = rows.drag(f64::from(by), most, motion::now());
+        if phase == TouchPhase::Ended {
+            rows.let_go();
+        }
+        self.greeter.update(cx, |greeter, cx| {
+            if let Who::Choosing(list) = &greeter.who {
+                greeter.scroll(first as isize - list.first as isize, shown, cx);
+            }
+        });
+        cx.notify();
+    }
+
     /// The desktop that is opened, and the others when it is pressed.
-    fn desktop(&self, below: Pixels, style: &Style, window: &Window, cx: &mut Context<Self>) -> Option<Div> {
-        let paper = &self.paper(style, window, cx);
+    fn desktop(&self, form: &Form, below: Pixels, paper: &Paper, cx: &mut Context<Self>) -> Option<Div> {
+        let (style, window) = (paper.style, paper.window);
         let greeter = self.greeter.read(cx);
-        let (_, at) = greeter.choice()?;
+        let at = form.choice?;
         let label: SharedString =
             at.map_or(words::CHOOSE_DESKTOP.into(), |at| greeter.desktops[at].name.clone().into());
         let icons = [None, Some(Glyph::symbolic(Icon::ChevronDown, "pan-down-symbolic"))];
         let says = if at.is_some() { words::desktop(&label) } else { label.clone() };
-        let pill = pill("desktop", label, icons, &self.desktop, paper)
+        let pill = pill("desktop", label, icons, paper.focus(&self.desktop), paper)
             .aria_label(says)
             .aria_expanded(self.menu_of(Open::Desktop).is_some())
             .on_click(cx.listener(move |screen, _, window, cx| screen.choose_desktop(below, window, cx)));
-        let menu = self.menu_of(Open::Desktop).map(|menu| {
+        let now = motion::now();
+        let menus = self.menus.seen(now).filter(|(open, ..)| **open == Open::Desktop && paper.is_live());
+        let menu = menus.map(|(_, menu, share, is_there)| {
             let size = menu.read(cx).size();
             let high = style.em(38.) + px(6.);
             // Where there is more room.
             let is_above = window.viewport_size().height - below - high < size.height + px(12.);
             let place = div().absolute().left(relative(0.5)).ml(size.width / -2.).occlude();
             let place = if is_above { place.bottom(high) } else { place.top(high) };
+            let about = point(0.5, if is_above { 1. } else { 0. });
             // A press beside it closes it, and one on it is not beside it.
             let place = place.on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
-            deferred(place.on_key_down(|_, _, cx| cx.stop_propagation()).child(menu.clone()))
+            let place = place.on_key_down(|_, _, cx| cx.stop_propagation());
+            deferred(opening("desktops", place, menu.clone(), about, share, is_there, style))
         });
+        let menu: Vec<_> = menu.collect();
         Some(div().relative().child(pill).children(menu))
     }
 
@@ -451,43 +673,37 @@ impl Screen {
 
 impl Screen {
     /// In place of the prompt, after a desktop that did not start.
-    fn failed(
-        &self,
-        below: Pixels,
-        style: &Style,
-        window: &Window,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement + use<> {
-        let paper = &self.paper(style, window, cx);
+    fn failed(&self, form: &Form, below: Pixels, paper: &Paper, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let (style, window) = (paper.style, paper.window);
         let greeter = self.greeter.read(cx);
-        let failed = greeter.failed.flatten();
+        let failed = form.failed;
         let name = failed.map(|failed| greeter.desktops[failed].name.clone());
         let says = name.map_or(words::NO_SESSION.into(), |name| words::did_not_start(&name));
         let others: Vec<_> = (0..greeter.desktops.len()).filter(|other| Some(*other) != failed).collect();
-        let person = if let Who::Listed(person) = &greeter.who { Some(person) } else { None };
+        let person = form.person();
         let has_others = greeter.people.len() > 1;
-        let title = div().relative().child(style.text(div(), Type::Title).child(greeter.title()));
+        let title = div().relative().child(style.text(div(), Type::Title).child(form.title.clone()));
         let above = div().absolute().bottom(relative(1.)).left_0().w_full().pb(style.em(12.)).flex().justify_center();
         let title = title.child(above.child(portrait(person, face(window), style)));
         let again = |screen: &mut Self, into, window: &mut Window, cx: &mut Context<Self>| {
             window.focus(&screen.focus, cx);
             screen.greeter.update(cx, |greeter, cx| greeter.begin_again(into, cx));
         };
-        let same = pill("again", words::TRY_AGAIN.into(), [None, None], &self.submit, paper);
+        let same = pill("again", words::TRY_AGAIN.into(), [None, None], paper.focus(&self.submit), paper);
         let same = same.on_click(cx.listener(move |screen, _, window, cx| again(screen, None, window, cx)));
         let other = match others[..] {
             [other] => {
                 let label = words::use_desktop(&self.greeter.read(cx).desktops[other].name);
-                let pill = light_pill("other", label, &self.desktop, paper);
+                let pill = light_pill("other", label, paper.focus(&self.desktop), paper);
                 let into = Some(other);
                 Some(pill.on_click(cx.listener(move |screen, _, window, cx| again(screen, into, window, cx))))
             }
             _ => None,
         };
-        let choice = self.desktop(below + style.em(CHOICE_FAILED), style, window, cx);
+        let choice = self.desktop(form, below + style.em(CHOICE_FAILED), paper, cx);
         let icon = Glyph::symbolic(Icon::User, "system-switch-user-symbolic");
         let switch = has_others.then(|| {
-            let pill = pill("switch", words::SWITCH_USER.into(), [Some(icon), None], &self.switch, paper);
+            let pill = pill("switch", words::SWITCH_USER.into(), [Some(icon), None], paper.focus(&self.switch), paper);
             pill.on_click(cx.listener(|screen, _, window, cx| {
                 window.focus(&screen.focus, cx);
                 screen.greeter.update(cx, Greeter::switch);
@@ -505,62 +721,90 @@ impl Screen {
             .children(switch)
     }
 
-    fn prompt(
-        &self,
-        below: Pixels,
-        style: &Style,
-        window: &Window,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement + use<> {
-        let paper = &self.paper(style, window, cx);
-        let greeter = self.greeter.read(cx);
-        let written = greeter.secret.text();
-        let names = greeter.who == Who::Unlisted;
-        let is_secret = !names && greeter.stage != Stage::Asks { echo: true };
-        let is_busy = matches!(greeter.stage, Stage::Looks | Stage::Opens);
-        let shown = match greeter.stage {
-            _ if !is_secret => written.to_owned(),
-            // What was sent stays there until it is known to be wrong.
-            Stage::Looks | Stage::Opens if written.is_empty() => dots(greeter.sent),
-            _ => dots(written.chars().count()),
-        };
-        let icon =
-            if names { (Icon::User, "avatar-default-symbolic") } else { (Icon::Lock, "system-lock-screen-symbolic") };
-        let question = greeter.question.clone();
+    /// Whether the question has no room in the entry, and how wide what is below that can be.
+    fn is_long(form: &Form, style: &Style, window: &Window) -> (bool, Pixels) {
         // The arrow has room of its own in it.
         let line = style.entry_size().width - style.em(24. + 37.) - px(34.);
         let one = style.text_height(&"A".into(), Type::Body, line, window);
-        let is_long = !names && style.text_height(&question, Type::Body, line, window) > one * 1.5;
-        let wide = style.em(500.).min(window.viewport_size().width - px(32.));
-        let says = match (is_long, greeter.note.clone()) {
+        let is_long =
+            form.who != Who::Unlisted && style.text_height(&form.question, Type::Body, line, window) > one * 1.5;
+        (is_long, style.em(500.).min(window.viewport_size().width - px(32.)))
+    }
+
+    /// What is to be known below the entry, which something is written in or not.
+    fn notes_of(form: &Form, is_written: bool, style: &Style, window: &Window) -> Notes {
+        let (is_long, wide) = Self::is_long(form, style, window);
+        let question = &form.question;
+        let says: Option<SharedString> = match (is_long, form.note.clone()) {
             (true, Some(note)) => Some(format!("{question}\n{note}").into()),
             (true, None) => Some(question.clone()),
             (false, note) => note,
         };
-        let more = says.as_ref().and_then(|says| first_line(says, wide, style, window));
+        let line = says.as_ref().and_then(|says| first_line(says, wide, style, window));
+        let more = says.clone().filter(|_| line.is_some());
         // Which of several passwords it is has to be known also while it is written.
-        let step = (greeter.expired && !written.is_empty()).then(|| question.clone());
+        let step = (form.is_expired && is_written).then(|| question.clone());
+        let caps = (window.capslock().on && form.is_secret()).then(|| words::CAPS_LOCK.into());
+        let expired = form.is_expired.then(|| words::EXPIRED.into());
+        let lines = [step, expired, caps, line.or(says)].into_iter().flatten().collect();
+        Notes { lines, more }
+    }
+
+    fn note_lines(notes: &Notes, wide: Pixels, style: &Style) -> Div {
+        let last = notes.lines.len().saturating_sub(1);
+        let lines = notes.lines.iter().enumerate().map(|(at, line)| {
+            let line = style.text(div(), Type::Body).text_center().max_w(wide).child(line.clone());
+            if at == last && notes.more.is_some() { line.truncate() } else { line }
+        });
+        div().flex().flex_col().items_center().children(lines.collect::<Vec<_>>())
+    }
+
+    fn prompt(&self, form: &Form, below: Pixels, paper: &Paper, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let (style, window) = (paper.style, paper.window);
+        let greeter = self.greeter.read(cx);
+        let written = if paper.is_live() { greeter.secret.text() } else { "" };
+        let names = form.who == Who::Unlisted;
+        let (is_secret, is_busy) = (form.is_secret(), form.is_busy());
+        let shown = match form.stage {
+            _ if !is_secret => written.to_owned(),
+            // What was sent stays there until it is known to be wrong.
+            Stage::Looks | Stage::Opens if written.is_empty() => dots(form.sent),
+            _ => dots(written.chars().count()),
+        };
+        let icon =
+            if names { (Icon::User, "avatar-default-symbolic") } else { (Icon::Lock, "system-lock-screen-symbolic") };
+        let (is_long, wide) = Self::is_long(form, style, window);
         let question = match is_long {
             true if is_secret => words::PASSWORD.into(),
             true => words::ANSWER.into(),
-            false => question,
+            false => form.question.clone(),
         };
-        let entry = Entry { question, shown, is_secret, is_busy, icon };
-        let person = if let Who::Listed(person) = &greeter.who { Some(person) } else { None };
-        let title = div().relative().child(style.text(div(), Type::Title).child(greeter.title()));
+        let now = motion::now();
+        let share = 1. - (1. - BUSY) * self.busy.most(now);
+        let entry = Entry { question, shown, is_secret, share, icon };
+        let person = form.person();
+        let title = div().relative().child(style.text(div(), Type::Title).child(form.title.clone()));
         // It hangs from the name, which stays where the lock has it.
-        let face_of = portrait(person, face(window), style);
+        let flies = person.is_some_and(|person| self.flight.as_ref().is_some_and(|flight| flight.of == person.id));
+        let face_of = (!flies).then(|| portrait(person, face(window), style));
         let above = div().absolute().bottom(relative(1.)).left_0().w_full().pb(style.em(12.)).flex().justify_center();
-        let caps = (window.capslock().on && is_secret).then(|| words::CAPS_LOCK.into());
-        let has_more = more.is_some();
-        let notes = notes([step, greeter.expired.then(|| words::EXPIRED.into()), caps], style).min_h(style.em(60.));
-        let note = |text| style.text(div(), Type::Body).text_center().max_w(wide).child(text);
-        let notes = match more {
-            Some(line) => notes.child(note(line).truncate()),
-            None => notes.children(says.clone().map(note)),
+        let still = Self::notes_of(form, false, style, window);
+        let shown: Vec<_> = if paper.is_live() {
+            self.notes.seen(now).map(|(notes, (), share, is_there)| (notes, share, is_there)).collect()
+        } else {
+            vec![(&still, 1., true)]
         };
-        let read = says.filter(|_| has_more).map(|says| {
-            let pill = pill("read", words::READ_MESSAGE.into(), [None, None], &self.read, paper);
+        let read = shown.iter().find(|(.., is_there)| *is_there).and_then(|(notes, ..)| notes.more.clone());
+        // What goes takes no room from what comes.
+        let lines = shown.into_iter().map(|(notes, share, is_there)| {
+            let lines = Self::note_lines(notes, wide, style).when(share < 1., |lines| lines.opacity(share));
+            if is_there { lines } else { lines.absolute().top_0().left(relative(0.5)).ml(wide / -2.).w(wide) }
+        });
+        let notes = div().relative().flex().flex_col().items_center().min_h(style.em(60.));
+        let notes = notes.children(lines.collect::<Vec<_>>());
+        let read = read.map(|says| {
+            let focus = paper.focus(&self.read);
+            let pill = pill("read", words::READ_MESSAGE.into(), [None, None], focus, paper);
             // The next try begins with a press beside it, and the message is gone with that.
             let pill = pill.on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
             pill.on_click(cx.listener(move |screen, _, _, cx| screen.read_all(says.clone(), cx)))
@@ -568,36 +812,38 @@ impl Screen {
         let several = greeter.people.len() > 1;
         let back = |label| (label, Glyph::symbolic(Icon::ArrowLeft, "go-previous-symbolic"));
         let other = |label| (label, Glyph::symbolic(Icon::User, "system-switch-user-symbolic"));
-        let switch = match &greeter.who {
-            _ if is_busy || greeter.expired => None,
+        let switch = match &form.who {
+            _ if is_busy || form.is_expired => None,
             Who::Listed(_) => Some(other(if several { words::SWITCH_USER } else { words::OTHER_USER })),
             Who::Unlisted if greeter.people.is_empty() => None,
             Who::Unlisted | Who::Named(_) => Some(back(words::BACK)),
             Who::Choosing(_) => None,
         };
-        let is_back = !matches!(greeter.who, Who::Listed(_));
+        let is_back = !matches!(form.who, Who::Listed(_));
         let does = match () {
-            () if greeter.expired && greeter.question == words::CONFIRM_PASSWORD => words::CHANGE_PASSWORD,
-            () if greeter.expired || names => words::GO_ON,
+            () if form.is_expired && form.question == words::CONFIRM_PASSWORD => words::CHANGE_PASSWORD,
+            () if form.is_expired || names => words::GO_ON,
             () => words::LOGIN,
         };
-        let cancel = (greeter.expired && !is_busy).then(|| {
-            let pill = pill("cancel", words::CANCEL.into(), [None, None], &self.switch, paper);
+        let cancel = (form.is_expired && !is_busy).then(|| {
+            let pill = pill("cancel", words::CANCEL.into(), [None, None], paper.focus(&self.switch), paper);
             pill.on_click(cx.listener(|screen, _, window, cx| {
                 window.focus(&screen.focus, cx);
                 screen.greeter.update(cx, Greeter::cancel);
             }))
         });
-        let name = (self.tip.of() == Some(Of::Submit)).then(|| {
+        let tip = self.tips.seen(now).find(|(of, ..)| **of == Of::Submit && paper.is_live());
+        let name = tip.map(|(_, (), share, is_there)| {
             let (name, wide) = tip::tip(&does.into(), style, window);
             let place = div().absolute().left(relative(0.5)).ml(wide / -2.);
-            deferred(place.top(relative(1.)).mt(tip::AWAY).child(name))
+            let place = place.top(relative(1.)).mt(tip::AWAY);
+            deferred(opening("name", place, name, point(0.5, 0.), share, is_there, style))
         });
         let submit = div()
             .id("submit")
             .role(Name::Button)
             .aria_label(does)
-            .track_focus(&self.submit)
+            .track_focus(paper.focus(&self.submit))
             .flex()
             .flex_none()
             .items_center()
@@ -618,14 +864,14 @@ impl Screen {
         // It goes to the end of the entry, which leaves room there.
         let submit = if style.is_rtl() { submit.ml(px(-9.)) } else { submit.mr(px(-9.)) };
         let switch = switch.map(|(label, icon)| {
-            let pill = pill("switch", label.into(), [Some(icon), None], &self.switch, paper);
+            let pill = pill("switch", label.into(), [Some(icon), None], paper.focus(&self.switch), paper);
             pill.on_click(cx.listener(move |screen, _, window, cx| {
                 window.focus(&screen.focus, cx);
                 let does = if is_back { Greeter::back } else { Greeter::switch };
                 screen.greeter.update(cx, does);
             }))
         });
-        let desktop = self.desktop(below + style.em(CHOICE), style, window, cx);
+        let desktop = self.desktop(form, below + style.em(CHOICE), paper, cx);
         let actions = style
             .row()
             .justify_center()
@@ -639,7 +885,7 @@ impl Screen {
             .flex_col()
             .items_center()
             .gap(style.em(12.))
-            .child(title.child(above.child(face_of)))
+            .child(title.child(above.children(face_of)))
             .child(entry.show(style).when(paper.contrast, |entry| entry.border_1().border_color(white())).child(submit))
             .child(div().flex().flex_col().items_center().child(notes).child(actions))
     }
@@ -648,6 +894,9 @@ impl Screen {
         let is_at = |button: &FocusHandle| button.is_focused(window);
         let on_button = [&self.submit, &self.read, &self.switch, &self.desktop].into_iter().any(is_at);
         let greeter = self.greeter.read(cx);
+        if greeter.ending.is_some() {
+            return;
+        }
         if greeter.asks.is_some() {
             return match event.keystroke.key.as_str() {
                 "tab" => window.focus(if is_at(&self.cancel) { &self.confirm } else { &self.cancel }, cx),
@@ -703,37 +952,205 @@ impl Screen {
     }
 }
 
+/// What a display shows now.
+struct Now {
+    kind: Option<Kind>,
+    form: Form,
+    page: Option<Page>,
+    has_corner: bool,
+}
+
+impl Screen {
+    /// Has everything go to where it is to be now.
+    fn moves(&mut self, now: &Now, style: &Style, window: &Window, cx: &App) {
+        let time = motion::now();
+        let greeter = self.greeter.read(cx);
+        let is_still = style.time().is_none();
+        let is_written = !greeter.secret.text().is_empty();
+        let is_over = greeter.over.is_some() || greeter.ending.is_some();
+        let (_, below) = places(window.viewport_size().height, face(window), style);
+        let list = if let Who::Choosing(list) = &greeter.who { Some(list) } else { None };
+        if let Some(list) = list.filter(|_| now.kind == Some(Kind::People)) {
+            let room = self.room(window, cx);
+            let first = list.first.min(greeter.people.len().saturating_sub(room.rows));
+            let was_there = self.middle.has(Kind::People);
+            let rows = self.rows.take().filter(|_| was_there).unwrap_or_else(|| Rows::new(first, list.at));
+            let rows = self.rows.insert(rows);
+            rows.go(first, list.at, is_still, time);
+        }
+
+        // One picture goes between a row and the form. It is where it was drawn last until it is on its way.
+        let above = circle_above(below, style, window);
+        let of = match now.kind {
+            Some(Kind::Form) => now.form.person(),
+            Some(Kind::People) => self.past.form.as_ref().and_then(Form::person),
+            _ => None,
+        };
+        let row = list.or(self.past.list.as_ref());
+        let row = of.zip(row).and_then(|(of, list)| self.circle_of(of, list, style, window, cx));
+        let change = Change { to: now.kind, is_over, is_written, is_still };
+        let before = self.middle.there();
+        self.middle.go(change, time);
+        let begins = match (before, now.kind) {
+            _ if is_still => None,
+            (Some(Kind::People), Some(Kind::Form)) => row,
+            (Some(Kind::Form), Some(Kind::People)) => row.map(|_| above),
+            _ => None,
+        };
+        if let Some((of, from, to)) = of.zip(begins).zip(now.kind).map(|((of, from), to)| (of, from, to)) {
+            let mut flight = self.flight.take().filter(|flight| flight.of == of.id);
+            flight.get_or_insert_with(|| Flight::new(of.id, from, to)).to = to;
+            self.flight = flight;
+        }
+        if let Some(flight) = &mut self.flight {
+            match (flight.to, row) {
+                (Kind::Form, _) => flight.go(above, time),
+                (_, Some(row)) => flight.go(row, time),
+                _ => {}
+            }
+            let is_lost = flight.to == Kind::People && now.kind == Some(Kind::People) && row.is_none();
+            if flight.has_landed(time) || is_still || is_lost || !self.middle.has(flight.to) {
+                self.flight = None;
+            }
+        }
+
+        let menu = self.menu.clone().filter(|_| !is_over);
+        let opens = if is_over { motion::GOES } else { motion::OPENS };
+        self.menus.go(menu, opens, is_still && !is_over, time);
+        let tip = self.tip.of().filter(|_| self.menu.is_none() && !is_over);
+        self.tips.go(tip.map(|of| (of, ())), opens, is_still && !is_over, time);
+        self.corner.go(now.has_corner.then_some(((), ())), motion::CORNER, is_still, time);
+        self.veil.go(greeter.ending.is_some().then_some(((), ())), motion::VEIL, false, time);
+        if now.kind == Some(Kind::Form) {
+            let notes = Self::notes_of(&now.form, is_written, style, window);
+            let notes = (!notes.lines.is_empty()).then_some((notes, ()));
+            self.notes.go(notes, motion::NOTES, is_still, time);
+            self.busy.go(now.form.is_busy().then_some(((), ())), motion::BUSY, is_still, time);
+        }
+        match now.kind {
+            Some(Kind::Form | Kind::Failed) => self.past.form = Some(now.form.clone()),
+            Some(Kind::People) => self.past.list = list.cloned(),
+            Some(Kind::Page) => self.past.message = greeter.reads.clone(),
+            Some(Kind::Question) => self.past.asks = greeter.asks,
+            Some(Kind::Hint) | None => {}
+        }
+    }
+
+    fn is_moving(&self) -> bool {
+        let now = motion::now();
+        self.middle.is_moving(now)
+            || self.flight.is_some()
+            || self.rows.as_ref().is_some_and(|rows| rows.is_moving(now))
+            || self.menus.is_moving(now)
+            || self.tips.is_moving(now)
+            || self.notes.is_moving(now)
+            || self.busy.is_moving(now)
+            || self.corner.is_moving(now)
+            || self.veil.is_moving(now)
+    }
+
+    /// One of the things in the middle, which can be on its way.
+    fn thing(
+        &self,
+        kind: Kind,
+        (seen, is_there): (Seen, bool),
+        page: Option<Page>,
+        paper: &Paper,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let (_, below) = places(paper.window.viewport_size().height, face(paper.window), paper.style);
+        let at = |top| div().absolute().top(top).left_0().w_full().flex().justify_center();
+        let paper = &Paper { gone: (!is_there).then_some(&self.gone), scale: seen.scale, ..*paper };
+        let form = self.past.form.as_ref();
+        let thing = match kind {
+            Kind::Hint => at(below).child(hint(paper.style)).into_any_element(),
+            Kind::People => self.people(self.past.list.as_ref()?, paper, cx).into_any_element(),
+            Kind::Form => at(below).child(self.prompt(form?, below, paper, cx)).into_any_element(),
+            Kind::Failed => at(below).child(self.failed(form?, below, paper, cx)).into_any_element(),
+            Kind::Page => {
+                let page = page.filter(|_| is_there);
+                let page = page.or_else(|| Some(Page::new(self.past.message.as_ref()?, paper.style, paper.window)));
+                self.reader(page?, paper, cx).into_any_element()
+            }
+            Kind::Question => self.question(self.past.asks?, paper, cx).into_any_element(),
+        };
+        let place = div().absolute().top(seen.below).left_0().size_full();
+        let place = place.when(seen.share < 1., |place| place.opacity(seen.share)).child(thing);
+        let id = match kind {
+            Kind::Hint => "hint",
+            Kind::People => "list",
+            Kind::Form => "form",
+            Kind::Failed => "failure",
+            Kind::Page => "page",
+            Kind::Question => "end",
+        };
+        Some(if is_there { place.into_any_element() } else { picture(id, place).into_any_element() })
+    }
+
+    /// The picture between a row and the form.
+    fn flying(&self, paper: &Paper, cx: &App) -> Option<Div> {
+        let flight = self.flight.as_ref()?;
+        let now = motion::now();
+        let person = self.greeter.read(cx).people.iter().find(|person| person.id == flight.of)?;
+        // It goes with what it goes to when that is left.
+        let goes = self.middle.seen(now).into_iter().find(|(kind, ..)| *kind == flight.to);
+        let share = goes.filter(|(.., is_there)| !is_there).map_or(1., |(_, seen, _)| seen.share);
+        let (across, at) = (face(paper.window), flight.at(now));
+        let picture = scaled(at.across / px(across), point(0.5, 0.5), portrait(Some(person), across, paper.style));
+        let place = div().absolute().left(at.x - px(across / 2.)).top(at.y - px(across / 2.)).size(px(across));
+        Some(place.when(share < 1., |place| place.opacity(share)).child(picture))
+    }
+}
+
 impl Render for Screen {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let style = Look::of(cx).overview.on(window);
         let display = self.display;
-        let (above, below) = places(window.viewport_size().height, face(window), &style);
-        let at = |top| div().absolute().top(top).left_0().w_full().flex().justify_center();
+        let (above, _) = places(window.viewport_size().height, face(window), &style);
+        let page = self.page(window, cx);
         let greeter = self.greeter.read(cx);
         let owns = greeter.owner == Some(display);
-        let has_failed = greeter.failed.is_some();
-        let list = if let Who::Choosing(list) = &greeter.who { Some(list.clone()) } else { None };
-        let asks = greeter.asks.filter(|_| owns);
-        let has_corner = owns && greeter.can_leave();
-        let page = self.page(window, cx).filter(|_| owns);
-        let paper = self.paper(&style, window, cx);
-        let inside = match (greeter.prompt, list) {
-            _ if asks.is_some() => asks.map(|asks| self.question(asks, &paper, cx).into_any_element()),
-            _ if page.is_some() => page.map(|page| self.reader(page, &paper, cx).into_any_element()),
-            (true, Some(list)) if owns => Some(self.people(&list, &style, window, cx).into_any_element()),
-            (true, _) if owns && has_failed => {
-                Some(at(below).child(self.failed(below, &style, window, cx)).into_any_element())
-            }
-            (true, None) if owns => Some(at(below).child(self.prompt(below, &style, window, cx)).into_any_element()),
+        let kind = match () {
             // The last frame is the time alone, which the session begins with.
-            (false, _) if owns && greeter.over.is_none() => Some(at(below).child(hint(&style)).into_any_element()),
-            _ => None,
+            () if !owns || greeter.over.is_some() || greeter.ending.is_some() => None,
+            () if greeter.asks.is_some() => Some(Kind::Question),
+            () if page.is_some() => Some(Kind::Page),
+            () if !greeter.prompt => self.hints.then_some(Kind::Hint),
+            () if matches!(greeter.who, Who::Choosing(_)) => Some(Kind::People),
+            () if greeter.failed.is_some() => Some(Kind::Failed),
+            () => Some(Kind::Form),
         };
-        let corner = has_corner.then(|| self.corner(&paper, cx).into_any_element());
-        let greeter = self.greeter.read(cx);
+        let has_corner = owns && greeter.can_leave() && greeter.ending.is_none();
+        let (is_first, contrast) = (greeter.has_modal(), greeter.access.high_contrast);
+        let now = Now { kind, form: Form::of(greeter), page, has_corner };
+        self.moves(&now, &style, window, cx);
+        if self.is_moving() {
+            window.request_animation_frame();
+        }
+
+        let paper = Paper { style: &style, window, contrast, gone: None, scale: 1. };
+        let mut page = now.page;
+        let (mut middle, time) = (Vec::new(), motion::now());
+        for (kind, seen, is_there) in self.middle.seen(time) {
+            let page = if kind == Kind::Page { page.take() } else { None };
+            middle.extend(self.thing(kind, (seen, is_there), page, &paper, cx));
+        }
+        middle.extend(self.flying(&paper, cx).map(IntoElement::into_any_element));
+        let corner = self.corner.most(time);
+        let corner = (corner > 0. || now.has_corner).then(|| {
+            let paper = Paper { gone: (!now.has_corner).then_some(&self.gone), ..paper };
+            let row = self.corner(&paper, cx);
+            let row = div().absolute().top_0().left_0().w_full().opacity(corner).child(row);
+            if now.has_corner { row.into_any_element() } else { picture("corner", row).into_any_element() }
+        });
+        let veil = self.veil.most(time);
+        let veil = (veil > 0.).then(|| div().absolute().inset_0().occlude().bg(black().opacity(veil)));
+        let corner = Vec::from_iter(corner);
         // The keyboard goes through them in this order, and what has to be answered first is over the corner.
-        let [first, last] = if greeter.has_modal() { [corner, inside] } else { [inside, corner] };
-        let now = dwerg_services::clock::now();
+        let [first, last] = if is_first { [corner, middle] } else { [middle, corner] };
+        let greeter = self.greeter.read(cx);
+        let at = |top| div().absolute().top(top).left_0().w_full().flex().justify_center();
+        let time = dwerg_services::clock::now();
         div()
             .id("login")
             .role(Name::Group)
@@ -763,10 +1180,11 @@ impl Render for Screen {
             .size_full()
             .relative()
             .text_color(white())
-            .when(greeter.access.high_contrast, |all| all.bg(black().opacity(0.45)))
-            .children(above.map(|above| at(above).child(clock(&greeter.format, &now, &style))))
+            .when(contrast, |all| all.bg(black().opacity(0.45)))
+            .children(above.map(|above| at(above).child(clock(&greeter.format, &time, &style))))
             .children(first)
             .children(last)
+            .children(veil)
     }
 }
 

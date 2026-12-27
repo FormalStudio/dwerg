@@ -4,10 +4,11 @@ use std::rc::Rc;
 
 use dwerg_services::machine::off::Off;
 use dwerg_ui::{
+    caret_popup::scaled,
     gpui::{
         App, AppContext, Context, Div, Entity, FocusHandle, InteractiveElement, IntoElement, MouseButton,
         ParentElement, Pixels, Role as Name, SharedString, Stateful, StatefulInteractiveElement, Styled, Window,
-        deferred, div, px, white,
+        deferred, div, point, px, white,
     },
     style::{Style, Type},
 };
@@ -15,9 +16,9 @@ use nd_adwaita::{Glyph, Pointer, glyph};
 use nd_icons::Icon;
 
 use super::{
-    Asks, Greeter,
+    Asks, Greeter, motion,
     tip::{self, Of},
-    view::{Paper, Screen},
+    view::{Paper, Screen, opening},
 };
 use crate::{
     dialog,
@@ -191,7 +192,7 @@ impl Screen {
             "access",
             words::ACCESSIBILITY,
             Glyph::symbolic(Icon::User, "preferences-desktop-accessibility-symbolic"),
-            &self.access,
+            paper.focus(&self.access),
             self.menu_of(Open::Access).is_some(),
             paper,
         );
@@ -200,7 +201,7 @@ impl Screen {
         let power = has_power.then(|| {
             let sign = Glyph::symbolic(Icon::Settings, "system-shutdown-symbolic");
             let is_open = self.menu_of(Open::Power).is_some();
-            control("power", words::POWER, sign, &self.power, is_open, paper)
+            control("power", words::POWER, sign, paper.focus(&self.power), is_open, paper)
                 .on_click(opens(Open::Power))
                 .on_hover(hovers(Of::Power))
         });
@@ -215,13 +216,20 @@ impl Screen {
             let says = words::keyboard_layout(name);
             let tag = tag.h(high).flex().items_center().justify_center();
             let opens = opens(Open::Layout);
-            pressed(tag.id("layout"), says, &self.layout, is_open, paper)
+            pressed(tag.id("layout"), says, paper.focus(&self.layout), is_open, paper)
                 .on_click(opens)
                 .on_hover(hovers(Of::Layout))
                 .into_any_element()
         });
         // Its end is where that of its control is.
-        let menu = self.menu.as_ref().filter(|(open, _)| *open != Open::Desktop).map(|(open, menu)| {
+        let now = motion::now();
+        // From the middle of a control to the end of what belongs to it, as a share of how wide that is.
+        let about = |to_end: Pixels, wide: Pixels| {
+            let share = (to_end / wide).clamp(0., 1.);
+            point(if style.is_rtl() { share } else { 1. - share }, 0.)
+        };
+        let menus = self.menus.seen(now).filter(|(open, ..)| **open != Open::Desktop);
+        let menu = menus.map(|(open, menu, share, is_there)| {
             let after = match open {
                 Open::Layout => 1 + usize::from(has_power),
                 Open::Access => usize::from(has_power),
@@ -230,9 +238,17 @@ impl Screen {
             let beside = (SIDE + (high + GAP) * after as f32).max(FREE);
             let place = div().absolute().top(TOP + high + BELOW).occlude();
             let place = if style.is_rtl() { place.left(beside) } else { place.right(beside) };
-            deferred(place.on_key_down(|_, _, cx| cx.stop_propagation()).child(menu.clone()))
+            let place = place.on_key_down(|_, _, cx| cx.stop_propagation());
+            let about = about(high / 2., menu.read(cx).size().width);
+            let id = match open {
+                Open::Layout => "layouts",
+                Open::Access => "choices",
+                Open::Power | Open::Desktop => "ends",
+            };
+            deferred(opening(id, place, menu.clone(), about, share, is_there, style))
         });
-        let name = self.tip.of().filter(|_| self.menu.is_none()).and_then(|of| {
+        let menu: Vec<_> = menu.collect();
+        let name = self.tips.seen(now).filter_map(|(of, (), share, is_there)| {
             let power = usize::from(has_power);
             let (name, after, wide): (SharedString, _, _) = match of {
                 Of::Submit => return None,
@@ -246,9 +262,16 @@ impl Screen {
             };
             let (name, long) = tip::tip(&name, style, paper.window);
             let beside = (SIDE + (high + GAP) * after as f32 + (wide - long) / 2.).max(FREE);
-            let place = div().absolute().top(TOP + high + tip::AWAY).child(name);
-            Some(deferred(if style.is_rtl() { place.left(beside) } else { place.right(beside) }))
+            let place = div().absolute().top(TOP + high + tip::AWAY);
+            let place = if style.is_rtl() { place.left(beside) } else { place.right(beside) };
+            let id = match of {
+                Of::Submit | Of::Layout => "layout-name",
+                Of::Access => "access-name",
+                Of::Power => "power-name",
+            };
+            Some(deferred(opening(id, place, name, point(0.5, 0.), share, is_there, style)))
         });
+        let name: Vec<_> = name.collect();
         let row = div().absolute().top(TOP).flex().items_center().gap(GAP).h(high);
         let row = if style.is_rtl() { row.left(SIDE).flex_row_reverse() } else { row.right(SIDE) };
         div()
@@ -265,7 +288,8 @@ impl Screen {
             )
             .children(name)
             .children(
-                menu.map(|menu| div().on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation()).child(menu)),
+                menu.into_iter()
+                    .map(|menu| div().on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation()).child(menu)),
             )
     }
 
@@ -278,8 +302,8 @@ impl Screen {
         };
         let cancel = cx.listener(|screen, _, _, cx| screen.greeter.update(cx, Greeter::asks_no_more));
         let begin = cx.listener(|screen, _, _, cx| screen.greeter.update(cx, Greeter::end));
-        let cancel = dialog::button(words::CANCEL, &self.cancel, style, window, cancel);
-        let begin = dialog::danger(does, &self.confirm, style, window, begin);
+        let cancel = dialog::button(words::CANCEL, paper.focus(&self.cancel), style, window, cancel);
+        let begin = dialog::danger(does, paper.focus(&self.confirm), style, window, begin);
         let size = window.viewport_size();
         let text = |kind, text: SharedString| style.text(div(), kind).text_center().child(text);
         let refused = asks.is_refused.then(|| text(Type::Body, refused.into()).id("refused").role(Name::Alert));
@@ -297,6 +321,6 @@ impl Screen {
         let top = size.height * (MIDDLE * 2. - 1.);
         let place = div().absolute().top(top).bottom_0().left_0().w_full().flex().items_center().justify_center();
         // Nothing behind it can be pressed.
-        div().absolute().inset_0().occlude().child(place.child(card))
+        div().absolute().inset_0().occlude().child(place.child(scaled(paper.scale, point(0.5, 0.5), card)))
     }
 }

@@ -2,6 +2,7 @@
 
 use dwerg_services::text::one_line;
 use dwerg_ui::{
+    caret_popup::scaled,
     gpui::{
         Context, InteractiveElement, IntoElement, MouseButton, ParentElement, Pixels, Role as Name, ScrollHandle,
         SharedString, StatefulInteractiveElement, Styled, Window, div, point, prelude::FluentBuilder, px,
@@ -63,7 +64,7 @@ pub(super) struct Page {
 }
 
 impl Page {
-    fn new(text: &str, style: &Style, window: &Window) -> Self {
+    pub fn new(text: &str, style: &Style, window: &Window) -> Self {
         let size = window.viewport_size();
         let wide = style.em(540.).min(size.width - px(32.));
         let line = style.em(22.);
@@ -150,7 +151,7 @@ impl Screen {
             .id("message")
             .role(Name::Document)
             .aria_label(words::SYSTEM_MESSAGE)
-            .track_focus(&self.text)
+            .track_focus(paper.focus(&self.text))
             .relative()
             .flex()
             .flex_col()
@@ -161,7 +162,7 @@ impl Screen {
         let high = style.em(38.);
         let fills = [0.1, 0.13, 0.16].map(|share| style.shell.text.opacity(share));
         let [rest, hover, press] = fills;
-        let close = style.text(div().id("close"), Type::Title).role(Name::Button).track_focus(&self.close);
+        let close = style.text(div().id("close"), Type::Title).role(Name::Button).track_focus(paper.focus(&self.close));
         let close = Pointer::Own
             .style(close.bg(rest), move |s| s.bg(hover), move |s| s.bg(press))
             .relative()
@@ -189,7 +190,11 @@ impl Screen {
             .child(div().flex().when(!is_rtl, |row| row.justify_end()).child(close));
         let place = div().absolute().top(page.top).left_0().w_full().flex().justify_center();
         // Nothing behind it can be pressed.
-        div().absolute().inset_0().occlude().on_mouse_down(MouseButton::Left, |_, _, _| {}).child(place.child(card))
+        div().absolute().inset_0().occlude().on_mouse_down(MouseButton::Left, |_, _, _| {}).child(place.child(scaled(
+            paper.scale,
+            point(0.5, 0.5),
+            card,
+        )))
     }
 }
 

@@ -6,6 +6,7 @@
 
 mod corner;
 mod list;
+mod motion;
 mod people;
 mod reader;
 mod sessions;
@@ -51,6 +52,10 @@ const LARGE: f64 = 1.5;
 /// How long the compositor can take to end. libwayland throws away what a client said last when it has gone by the time that
 /// it is read, so this process may not end sooner by itself.
 const GOES: Duration = Duration::from_secs(10);
+/// The machine has not ended when this process is still there after so long.
+const ENDS: Duration = Duration::from_secs(60);
+/// So that the frame with the time alone is seen before the compositor ends: two of 60 Hz.
+const LAST: Duration = Duration::from_millis(34);
 
 /// How pam_unix begins to say that a password is too old, and what it says before it asks for a new one. In English always, since
 /// greetd never sets a locale.
@@ -112,6 +117,8 @@ struct Greeter {
     /// How the machine may be ended from here.
     ends: Vec<Off>,
     asks: Option<Asks>,
+    /// The machine ends now, as far as is known.
+    ending: Option<Task<()>>,
     /// The message that is read in place of the prompt.
     reads: Option<SharedString>,
     /// Its desktop never showed anything, and the user has not said yet what comes next. Which one it was, if it is still there.
@@ -166,6 +173,7 @@ pub fn start(cx: &mut App) {
         remembers: None,
         ends: Vec::new(),
         asks: None,
+        ending: None,
         reads: None,
         failed: None,
         who: Who::Unlisted,
@@ -380,19 +388,24 @@ impl Greeter {
     /// The user has said so.
     fn end(&mut self, cx: &mut Context<Self>) {
         let Some(asks) = self.asks else { return };
+        if self.ending.is_some() {
+            return;
+        }
         let begun = cx.background_spawn(asks.end.begin());
-        cx.spawn(async move |greeter, cx| {
-            if let Err(error) = begun.await {
-                tracing::warn!("logind does not do {:?}: {error}", asks.end);
-                greeter
-                    .update(cx, |greeter, cx| {
-                        greeter.asks = greeter.asks.map(|asks| Asks { is_refused: true, ..asks });
-                        cx.notify();
-                    })
-                    .ok();
+        self.ending = Some(cx.spawn(async move |greeter, cx| {
+            match begun.await {
+                Ok(()) => cx.background_executor().timer(ENDS).await,
+                Err(error) => tracing::warn!("logind does not do {:?}: {error}", asks.end),
             }
-        })
-        .detach();
+            greeter
+                .update(cx, |greeter, cx| {
+                    greeter.asks = greeter.asks.map(|asks| Asks { is_refused: true, ..asks });
+                    greeter.ending = None;
+                    cx.notify();
+                })
+                .ok();
+        }));
+        cx.notify();
     }
 
     /// Is to look like this from now on, also the next time.
@@ -873,6 +886,7 @@ impl Greeter {
         };
         (self.prompt, self.alone) = (false, None);
         let (way, login) = (way.clone(), self.login());
+        let fades = cx.background_executor().timer(motion::LET_IN.duration + LAST);
         self.over = Some(cx.spawn(async move |_, cx| {
             // It has to be known before the session is there, and is waited for only so long.
             if let Some(login) = login {
@@ -882,6 +896,7 @@ impl Greeter {
                     tracing::warn!("this login is not remembered: {error}");
                 }
             }
+            fades.await;
             way.unlock();
             surface::wayland_flush(&way);
             cx.background_executor().timer(GOES).await;

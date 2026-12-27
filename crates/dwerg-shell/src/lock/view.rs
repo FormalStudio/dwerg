@@ -97,14 +97,17 @@ fn reader(lock: &Lock, style: &Style) -> Option<impl IntoElement + use<>> {
     Some(div().flex().flex_col().items_center().gap(style.em(4.)).child(sign).child(status))
 }
 
+/// How well the entry is seen while an answer is looked at.
+pub(crate) const BUSY: f32 = 0.5;
+
 /// The line that is written in.
 pub(crate) struct Entry {
     pub question: SharedString,
     /// What is written, or a dot for each letter of a secret.
     pub shown: String,
     pub is_secret: bool,
-    /// It is looked at, and takes nothing.
-    pub is_busy: bool,
+    /// How well it is seen: less while it is looked at, and takes nothing.
+    pub share: f32,
     pub icon: (Icon, &'static str),
 }
 
@@ -126,7 +129,7 @@ impl Entry {
             .id("password")
             .role(if self.is_secret { Name::PasswordInput } else { Name::TextInput })
             .aria_label(self.question)
-            .when(self.is_busy, |entry| entry.opacity(0.5))
+            .when(self.share < 1., |entry| entry.opacity(self.share))
             .child(style.entry_icon(glyph(
                 Glyph::symbolic(self.icon.0, self.icon.1),
                 style.em(16.),
@@ -168,7 +171,7 @@ fn prompt(lock: &Lock, style: &Style) -> impl IntoElement + use<> {
         question: lock.question.clone(),
         shown,
         is_secret: true,
-        is_busy: lock.stage == Stage::Looks,
+        share: if lock.stage == Stage::Looks { BUSY } else { 1. },
         icon: (Icon::Lock, "system-lock-screen-symbolic"),
     };
     let password = lock.waits_for().map(words::lock_waits).or_else(|| lock.note.clone());
