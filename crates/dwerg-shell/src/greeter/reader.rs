@@ -13,9 +13,9 @@ use nd_adwaita::Pointer;
 
 use super::{
     Greeter,
-    view::{EDGE, MIDDLE, Paper, Screen, above, face},
+    view::{EDGE, MIDDLE, Paper, Screen},
 };
-use crate::{dialog, lock::view::places, words};
+use crate::{dialog, words};
 
 /// The most lines a note has.
 const LINES: f32 = 2.;
@@ -64,7 +64,7 @@ pub(super) struct Page {
 }
 
 impl Page {
-    pub fn new(text: &str, style: &Style, window: &Window) -> Self {
+    pub fn new(text: &str, above: Pixels, style: &Style, window: &Window) -> Self {
         let size = window.viewport_size();
         let wide = style.em(540.).min(size.width - px(32.));
         let line = style.em(22.);
@@ -73,8 +73,7 @@ impl Page {
         let lines = |text| style.text_height(text, Type::Body, wide - dialog::PADDING * 2., window) / usual;
         let whole = paragraphs.iter().map(|text| line * lines(text).round() + BETWEEN).sum::<Pixels>() - BETWEEN;
         let around = dialog::PADDING * 2. + style.em(25.) + BELOW * 2. + style.em(38.);
-        let (clock, _) = places(size.height, face(window), style);
-        let (above, below) = (above(clock, style), size.height - EDGE);
+        let below = size.height - EDGE;
         let shown = whole.min((below - above - around).max(line));
         let high = around + shown;
         let top = (size.height * MIDDLE - high / 2.).min(below - high).max(above);
@@ -89,7 +88,9 @@ impl Page {
 impl Screen {
     pub(super) fn page(&self, window: &Window, cx: &Context<Self>) -> Option<Page> {
         let style = crate::look::Look::of(cx).overview.on(window);
-        self.greeter.read(cx).reads.as_ref().map(|text| Page::new(text, &style, window))
+        let greeter = self.greeter.read(cx);
+        let above = greeter.time(window, &style).below();
+        greeter.reads.as_ref().map(|text| Page::new(text, above, &style, window))
     }
 
     /// Opens all of a text.

@@ -148,6 +148,7 @@ impl State {
             }
         }
         self.enter_session();
+        self.clock_goes();
         self.stop_waiting_for_login();
         if self.settings.overview.at_login {
             self.show(View::Windows);

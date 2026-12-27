@@ -217,6 +217,13 @@ impl Desk {
         Self::start_with(options, Some(notify), "")
     }
 
+    /// Starts one after the login screen, as the main process of a session: another one has the displays, and there is none of
+    /// its own before [`Come`](control::Command::Come). `lock` is the program of the lock.
+    pub fn after_greeter(notify: &Path, curtain: &Path, lock: &Path) -> Self {
+        let options = DeskOptions { outputs: Vec::new(), clock: ClockKind::Virtual, shell: Vec::new() };
+        Self::begin(options, Some(notify), "", "--", &[("DWERG_CURTAIN", curtain), ("DWERG_DESK_LOCK", lock)])
+    }
+
     /// Starts one with a clock that goes on, which keeps wallpapers as large as a display in this folder.
     pub fn with_cache(outputs: &[&str], folder: &Path) -> Self {
         let outputs = outputs.iter().map(ToString::to_string).collect();
@@ -230,9 +237,9 @@ impl Desk {
     }
 
     /// Starts one that leaves with this curtain what the login screen shows of its user.
-    pub fn with_curtain(outputs: &[&str], settings: &str, curtain: &Path) -> Self {
+    pub fn with_curtain(outputs: &[&str], clock: ClockKind, settings: &str, curtain: &Path) -> Self {
         let outputs = outputs.iter().map(ToString::to_string).collect();
-        let options = DeskOptions { outputs, clock: ClockKind::Virtual, shell: Vec::new() };
+        let options = DeskOptions { outputs, clock, shell: Vec::new() };
         Self::begin(options, None, settings, "--", &[("DWERG_CURTAIN", curtain)])
     }
 

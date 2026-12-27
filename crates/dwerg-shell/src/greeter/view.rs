@@ -25,7 +25,7 @@ use super::{
     tip::{self, Of, Tip},
 };
 use crate::{
-    lock::view::{BUSY, Entry, clock, dots, hint, places},
+    lock::view::{BUSY, Entry, clock, dots, hint, places, portrait as face},
     look::Look,
     menu::{Menu, Row, Sheet},
     words,
@@ -95,6 +95,8 @@ pub struct Screen {
     busy: Fade<(), ()>,
     corner: Fade<(), ()>,
     veil: Fade<(), ()>,
+    /// What makes the wallpaper darker for more contrast.
+    wash: Fade<(), ()>,
 }
 
 /// What the prompt is about, without anything that is written in it.
@@ -255,6 +257,7 @@ impl Screen {
                 busy: Fade::default(),
                 corner: Fade::default(),
                 veil: Fade::default(),
+                wash: Fade::default(),
             };
             screen.rests(cx);
             screen
@@ -395,11 +398,6 @@ pub(super) fn opening(
 }
 
 /// How large the picture of whoever logs in is.
-pub(super) fn face(window: &Window) -> f32 {
-    let room = window.viewport_size();
-    if room.height < px(860.) || room.width < px(520.) { 72. } else { 96. }
-}
-
 /// Something that can be pressed, over the wallpaper.
 fn pill(
     id: &'static str,
@@ -452,16 +450,34 @@ fn filled(
         .children(ring)
 }
 
-/// Where something can begin that is below the time.
-pub(super) fn above(clock: Option<Pixels>, style: &Style) -> Pixels {
-    clock.map_or(px(0.), |clock| clock + style.em(180.)) + EDGE
+/// The time, as the session of whoever logs in has it: large text and what else is for this screen alone does not change it.
+pub(super) struct Time {
+    /// Where it begins, unless there is no room for it.
+    at: Option<Pixels>,
+    style: Style,
+}
+
+impl Time {
+    /// Where something can begin that is below it.
+    pub fn below(&self) -> Pixels {
+        self.at.map_or(px(0.), |at| at + self.style.em(180.)) + EDGE
+    }
+}
+
+impl Greeter {
+    pub(super) fn time(&self, window: &Window, style: &Style) -> Time {
+        let theirs = self.clock.on(window);
+        let place = |style| places(window.viewport_size().height, face(window), style).0;
+        // Larger text below it begins higher.
+        let at = place(&theirs).zip(place(style)).map(|(theirs, ours)| theirs.min(ours));
+        Time { at, style: theirs }
+    }
 }
 
 /// Room for as many whole rows as there can be, in the middle of what is below the time.
-fn room(size: Size<Pixels>, clock: Option<Pixels>, count: usize, style: &Style) -> Room {
+fn room(size: Size<Pixels>, above: Pixels, count: usize, style: &Style) -> Room {
     let row = (style.em(19.) * 2. + px(12.)).ceil().max(px(72.));
     let footer = FOOTER + style.em(38.);
-    let above = above(clock, style);
     let below = size.height - EDGE;
     let fits = ((below - above - footer + GAP) / (row + GAP)).floor().max(1.) as usize;
     let rows = count.min(fits).min(ROWS);
@@ -473,8 +489,8 @@ fn room(size: Size<Pixels>, clock: Option<Pixels>, count: usize, style: &Style) 
 impl Screen {
     pub(super) fn room(&self, window: &Window, cx: &App) -> Room {
         let style = Look::of(cx).overview.on(window);
-        let (clock, _) = places(window.viewport_size().height, face(window), &style);
-        room(window.viewport_size(), clock, self.greeter.read(cx).people.len(), &style)
+        let greeter = self.greeter.read(cx);
+        room(window.viewport_size(), greeter.time(window, &style).below(), greeter.people.len(), &style)
     }
 
     /// A row, whose top is this far from that of the list, and that is seen this well.
@@ -1025,6 +1041,8 @@ impl Screen {
         self.tips.go(tip.map(|of| (of, ())), opens, is_still && !is_over, time);
         self.corner.go(now.has_corner.then_some(((), ())), motion::CORNER, is_still, time);
         self.veil.go(greeter.ending.is_some().then_some(((), ())), motion::VEIL, false, time);
+        let wash = (greeter.access.high_contrast && !is_over).then_some(((), ()));
+        self.wash.go(wash, motion::GOES, false, time);
         if now.kind == Some(Kind::Form) {
             let notes = Self::notes_of(&now.form, is_written, style, window);
             let notes = (!notes.lines.is_empty()).then_some((notes, ()));
@@ -1051,6 +1069,7 @@ impl Screen {
             || self.busy.is_moving(now)
             || self.corner.is_moving(now)
             || self.veil.is_moving(now)
+            || self.wash.is_moving(now)
     }
 
     /// One of the things in the middle, which can be on its way.
@@ -1073,7 +1092,9 @@ impl Screen {
             Kind::Failed => at(below).child(self.failed(form?, below, paper, cx)).into_any_element(),
             Kind::Page => {
                 let page = page.filter(|_| is_there);
-                let page = page.or_else(|| Some(Page::new(self.past.message.as_ref()?, paper.style, paper.window)));
+                let above = self.greeter.read(cx).time(paper.window, paper.style).below();
+                let page =
+                    page.or_else(|| Some(Page::new(self.past.message.as_ref()?, above, paper.style, paper.window)));
                 self.reader(page?, paper, cx).into_any_element()
             }
             Kind::Question => self.question(self.past.asks?, paper, cx).into_any_element(),
@@ -1110,7 +1131,6 @@ impl Render for Screen {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let style = Look::of(cx).overview.on(window);
         let display = self.display;
-        let (above, _) = places(window.viewport_size().height, face(window), &style);
         let page = self.page(window, cx);
         let greeter = self.greeter.read(cx);
         let owns = greeter.owner == Some(display);
@@ -1147,14 +1167,14 @@ impl Render for Screen {
             let row = div().absolute().top_0().left_0().w_full().opacity(corner).child(row);
             if now.has_corner { row.into_any_element() } else { picture("corner", row).into_any_element() }
         });
-        let veil = self.veil.most(time);
+        let (veil, wash) = (self.veil.most(time), self.wash.most(time));
         let veil = (veil > 0.).then(|| div().absolute().inset_0().occlude().bg(black().opacity(veil)));
         let corner = Vec::from_iter(corner);
         // The keyboard goes through them in this order, and what has to be answered first is over the corner.
         let [first, last] = if is_first { [corner, middle] } else { [middle, corner] };
         let greeter = self.greeter.read(cx);
         let at = |top| div().absolute().top(top).left_0().w_full().flex().justify_center();
-        let time = dwerg_services::clock::now();
+        let (time, clocks) = (dwerg_services::clock::now(), greeter.time(window, &style));
         div()
             .id("login")
             .role(Name::Group)
@@ -1177,8 +1197,8 @@ impl Render for Screen {
             .size_full()
             .relative()
             .text_color(white())
-            .when(contrast, |all| all.bg(black().opacity(0.45)))
-            .children(above.map(|above| at(above).child(clock(&greeter.format, &time, &style))))
+            .when(wash > 0., |all| all.bg(black().opacity(0.45 * wash)))
+            .children(clocks.at.map(|above| at(above).child(clock(&greeter.format, &time, &clocks.style))))
             .children(first)
             .children(last)
             .children(veil)
@@ -1195,7 +1215,7 @@ mod tests {
     fn the_list_is_in_the_middle_and_shows_whole_rows() {
         let style = Style::new(&dwerg_ui::style::StyleOptions::default());
         let of = |high: f32, count| {
-            let room = room(size(px(1920.), px(high)), Some(px(high * 0.14)), count, &style);
+            let room = room(size(px(1920.), px(high)), px(high * 0.14) + style.em(180.) + EDGE, count, &style);
             (f32::from(room.top), room.rows)
         };
         assert_eq!(of(1200., 2), (573., 2));

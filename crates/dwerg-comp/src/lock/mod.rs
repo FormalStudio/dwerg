@@ -29,7 +29,10 @@ use smithay::{
     wayland::Dispatch2,
 };
 
-pub(crate) use self::sleep::{LidSwitch, Night};
+pub(crate) use self::{
+    handover::displays_of_last,
+    sleep::{LidSwitch, Night},
+};
 use crate::{Error, State, TimerId, backend::OutputInfo, desktop::Layer};
 
 /// A display that has not shown the lock by then is switched off, since the session is on it still, and is lit again after as
@@ -167,6 +170,7 @@ impl State {
         }
         self.cut_passage();
         self.lock.comes = None;
+        self.give_up_clock();
         self.stop_waiting_for_login();
         self.lock.covers = Some(Covers::default());
         self.lock.used = self.output_in_use();
@@ -279,6 +283,7 @@ impl State {
         covers.shown.remove(&output);
         if let Some(end) = &mut self.lock.ending {
             end.shown.remove(&output);
+            end.bare.remove(&output);
         }
         if covers.put_out.contains(&output) {
             self.after(REFUSES, move |state| {
@@ -339,6 +344,7 @@ impl State {
         }
         if let Some(end) = &mut self.lock.ending {
             end.shown.retain(|output| outputs.contains(output));
+            end.bare.retain(|output| outputs.contains(output));
         }
         self.hang_lock_papers();
         self.watch_lock();

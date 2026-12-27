@@ -18,8 +18,8 @@ pub(super) struct Ending {
     then: Option<Then>,
     timer: TimerId,
     pub(super) shown: BTreeSet<OutputId>,
-    /// The picture has been on every display.
-    seen: bool,
+    /// The displays that have shown nothing but the wallpaper since it began, with the clock or before that came.
+    pub(super) bare: BTreeSet<OutputId>,
     /// Somebody comes after this who takes the displays over.
     followed: bool,
     /// A refusal must never open a session that was locked or asked to lock meanwhile.
@@ -45,7 +45,7 @@ impl State {
         // Whoever stops the login screen starts nothing after it.
         let followed = !self.is_login_screen();
         let (then, shown) = (Some(Box::new(then) as Then), BTreeSet::new());
-        self.lock.ending = Some(Ending { then, timer, shown, seen: false, followed, locked });
+        self.lock.ending = Some(Ending { then, timer, shown, bare: BTreeSet::new(), followed, locked });
         if locked {
             self.cut_passage();
             self.lock.comes = None;
@@ -65,7 +65,7 @@ impl State {
         }
         let timer = self.after(LAST_FRAME, Self::hold_session);
         let (then, shown) = (Some(Box::new(Self::finish_session) as Then), BTreeSet::new());
-        self.lock.ending = Some(Ending { then, timer, shown, seen: false, followed: true, locked: true });
+        self.lock.ending = Some(Ending { then, timer, shown, bare: BTreeSet::new(), followed: true, locked: true });
         self.restart_frames();
         self.check_last_picture();
     }
@@ -91,23 +91,26 @@ impl State {
     /// The clock may still be opening its display if the wait for it ran out.
     fn finish_session(&mut self) {
         self.end_lock_process();
-        if self.lock.ending.as_ref().is_some_and(|end| end.seen && end.followed) {
+        let is_bare = |end: &Ending| self.outputs.lit().iter().all(|id| self.is_off(*id) || end.bare.contains(id));
+        if self.lock.ending.as_ref().is_some_and(|end| end.followed && is_bare(end)) {
             self.leave_picture();
         }
         self.stop();
     }
 
-    /// A picture queued before the exit, even one of an earlier lock, cannot count.
-    pub(crate) fn last_picture(&self, output: OutputId) -> bool {
-        self.lock.ending.as_ref().is_some_and(|end| end.then.is_some())
-            && !self.is_leaving()
-            && self.has_lock_picture(output)
+    /// Whether what is drawn now can be the last picture, and if so whether the clock is in it. One queued before the exit,
+    /// even one of an earlier lock, cannot count.
+    pub(crate) fn last_picture(&self, output: OutputId) -> Option<bool> {
+        (self.is_ending() && !self.is_leaving()).then(|| self.has_lock_picture(output))
     }
 
-    pub(crate) fn last_picture_seen(&mut self, output: OutputId) {
+    pub(crate) fn last_picture_seen(&mut self, output: OutputId, is_whole: bool) {
         if let Some(end) = &mut self.lock.ending {
-            end.shown.insert(output);
-            self.check_last_picture();
+            end.bare.insert(output);
+            if is_whole {
+                end.shown.insert(output);
+                self.check_last_picture();
+            }
         }
     }
 
@@ -115,9 +118,6 @@ impl State {
         let Some(end) = self.lock.ending.as_ref().filter(|end| end.then.is_some()) else { return };
         let lit = self.outputs.lit();
         if lit.iter().all(|id| self.is_off(*id) || end.shown.contains(id)) {
-            if let Some(end) = &mut self.lock.ending {
-                end.seen = true;
-            }
             self.hold_session();
         }
     }

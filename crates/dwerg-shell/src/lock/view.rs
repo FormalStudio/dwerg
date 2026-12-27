@@ -33,6 +33,12 @@ pub(crate) fn places(height: Pixels, face: f32, style: &Style) -> (Option<Pixels
     ((clock >= px(0.)).then_some(clock), below)
 }
 
+/// The side of the picture above the name at the login screen.
+pub(crate) fn portrait(window: &Window) -> f32 {
+    let room = window.viewport_size();
+    if room.height < px(860.) || room.width < px(520.) { 72. } else { 96. }
+}
+
 /// The lock on one display.
 pub struct Screen {
     lock: Entity<Lock>,
@@ -197,7 +203,9 @@ impl Render for Screen {
         let style = Look::of(cx).overview.on(window);
         self.share_caps(window, cx);
         let lock = self.lock.read(cx);
-        let (above, below) = places(window.viewport_size().height, 0., &style);
+        // The time is where the login screen has it, which comes next or was there before.
+        let face = if lock.picture.is_some() { portrait(window) } else { 0. };
+        let (above, below) = places(window.viewport_size().height, face, &style);
         let at = |top| div().absolute().top(top).left_0().w_full().flex().justify_center();
         let now = lock.picture.unwrap_or_else(dwerg_services::clock::now);
         let clock = above.map(|above| at(above).child(clock(&lock.format, &now, &style)));

@@ -151,7 +151,8 @@ struct Progress {
     count: Option<(Time, u64)>,
     /// The last frame shows the lock, and the display did not keep an older one instead.
     under_lock: bool,
-    last_picture: bool,
+    /// It can be the last one of a session that ends, and whether the clock is in it.
+    last_picture: Option<bool>,
     /// The time that the last frame shows.
     shown_at: Time,
     /// The nodes that something is seen of in the last frame.
@@ -361,7 +362,7 @@ impl State {
         progress.stage = Stage::Drawn;
         // The first one after the lock always looks different. What is not shown now is held back behind an older one.
         let changed = matches!(submission, Submission::Timed(_) | Submission::Queued);
-        progress.last_picture = last_picture && submission != Submission::Held;
+        progress.last_picture = last_picture.filter(|_| submission != Submission::Held);
         progress.under_lock = locked.is_some() && (changed || !owes_lock);
         progress.shown_at = shown_at;
         let moves = std::mem::replace(&mut progress.moving, frame.moving || carried || drifts) || progress.moving;
@@ -777,8 +778,8 @@ impl State {
         if presented.seen {
             self.is_ready();
             self.look_for_first_picture();
-            if last {
-                self.last_picture_seen(output);
+            if let Some(is_whole) = last {
+                self.last_picture_seen(output, is_whole);
             }
         }
         // Another output may have waited for this one, when the GPU had no room for both.
@@ -790,7 +791,7 @@ impl State {
         for output in self.outputs.lit() {
             let progress = self.frames.outputs.entry(output).or_default();
             (progress.dirty, progress.failed, progress.under_lock) = (true, 0, false);
-            progress.last_picture = false;
+            progress.last_picture = None;
             if let Stage::Failed(again) = progress.stage {
                 progress.stage = Stage::None;
                 self.cancel(again);

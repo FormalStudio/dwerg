@@ -27,8 +27,9 @@ use dwerg_services::{
     machine::off::Off,
 };
 use dwerg_settings::{Origin, Settings};
-use dwerg_ui::gpui::{
-    AnyWindowHandle, App, AppContext, Context, DisplayId, Entity, KeyDownEvent, SharedString, Task, px, size,
+use dwerg_ui::{
+    gpui::{AnyWindowHandle, App, AppContext, Context, DisplayId, Entity, KeyDownEvent, SharedString, Task, px, size},
+    style::{Style, StyleOptions},
 };
 use wayland_client::Proxy;
 
@@ -103,6 +104,8 @@ enum Stage {
 
 struct Greeter {
     format: ClockFormat,
+    /// The style of the time.
+    clock: Style,
     /// The keyboard's layouts, each with its short and its whole name, and the one in use.
     layouts: Vec<[SharedString; 2]>,
     layout: usize,
@@ -169,6 +172,7 @@ pub fn start(cx: &mut App) {
     let region = set("LC_ALL").or_else(|| set("LC_TIME")).or_else(|| set("LANG"));
     let greeter = cx.new(|_| Greeter {
         format: format(&region.unwrap_or_default(), None),
+        clock: clock("", 1.),
         layouts: Vec::new(),
         layout: 0,
         screens: HashMap::new(),
@@ -218,6 +222,13 @@ pub fn start(cx: &mut App) {
         greeter.look_up(cx);
         Greeter::look_at_ends(cx);
     });
+}
+
+/// The style of the time in this font, or the usual one where it has no name, with text of this size.
+fn clock(font: &str, text_scale: f32) -> Style {
+    let usual = StyleOptions::default();
+    let font = if font.is_empty() { usual.font.clone() } else { font.to_owned().into() };
+    Style::new(&StyleOptions { dark: true, font, text_scale, ..usual })
 }
 
 /// The clock as somebody has it. The date is a line of its own.
@@ -546,6 +557,9 @@ impl Greeter {
         };
         if let Who::Listed(Person { look: Some(theirs), .. }) = &who {
             self.format = format(&theirs.look.region, theirs.look.is_24_hours);
+            if let Some((font, millionths)) = &theirs.look.font {
+                self.clock = clock(font, *millionths as f32 / 1e6);
+            }
         }
         let desktop = theirs.and_then(|theirs| self.desktops.iter().position(|desktop| desktop.id == *theirs));
         (self.who, self.desktop) = (who, desktop.unwrap_or(0));

@@ -14,7 +14,7 @@ use tempfile::NamedTempFile;
 /// Another number for each change of what is in it. One of another number is as if there were none.
 const VERSION: u32 = 1;
 /// The line of numbers is no longer.
-const HEAD: u64 = 4 * 1024;
+const HEAD: u64 = 16 * 1024;
 /// So many displays have a wallpaper of their own size.
 pub const PAPERS: usize = 3;
 /// The side of the picture of a user.
@@ -23,8 +23,12 @@ pub const FACE: u32 = 256;
 const PIXELS: u64 = 7680 * 4320;
 /// Red, green and blue.
 const DEPTH: u64 = 3;
-/// The longest name of a region.
-const REGION: usize = 64;
+/// The longest name of a region, and of a font.
+const NAME: usize = 64;
+/// How large text can be, in millionths of the usual size.
+const SCALES: RangeInclusive<u32> = 200_000..=10_000_000;
+/// The most that is said of displays.
+const DISPLAYS: usize = 8 * 1024;
 
 /// All but the pixels.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -35,6 +39,10 @@ pub struct Look {
     pub region: String,
     /// The hours of the clock, or the region's.
     pub is_24_hours: Option<bool>,
+    /// The font of the clock, or none for the usual one, and how large it is in millionths of the usual size.
+    pub font: Option<(String, u32)>,
+    /// How the displays are arranged, as in the user's settings.
+    pub displays: String,
     /// Whether there is a picture of the user, which is [`FACE`] wide and high.
     pub has_face: bool,
     /// How large the wallpapers are. None where the user keeps them to themselves.
@@ -72,7 +80,11 @@ impl Look {
         let is_letter = |letter: u8| letter.is_ascii_alphanumeric() || b"_.@-".contains(&letter);
         if self.papers.len() > PAPERS || !self.papers.iter().all(is_paper) {
             Err(wrong("its wallpapers are too large or too many"))
-        } else if self.region.len() > REGION || !self.region.bytes().all(is_letter) {
+        } else if self.displays.len() > DISPLAYS {
+            Err(wrong("it says too much of displays"))
+        } else if self.font.as_ref().is_some_and(|(font, scale)| font.len() > NAME || !SCALES.contains(scale)) {
+            Err(wrong("it names no font"))
+        } else if self.region.len() > NAME || !self.region.bytes().all(is_letter) {
             Err(wrong("it names no region"))
         } else {
             Ok(self)
@@ -204,7 +216,10 @@ mod tests {
     }
 
     fn look() -> Look {
-        Look { region: "de_DE.UTF-8".into(), has_face: true, papers: vec![(4, 2), (3, 3)], ..Look::default() }
+        let font = Some(("Inter".into(), 1_500_000));
+        let displays = "[[display]]\nscale = 1.5\n".into();
+        let papers = vec![(4, 2), (3, 3)];
+        Look { region: "de_DE.UTF-8".into(), font, displays, has_face: true, papers, ..Look::default() }
     }
 
     /// As it is sent, with these many bytes of each picture.
@@ -259,6 +274,9 @@ mod tests {
             Look { papers: vec![(0, 9)], ..Look::default() },
             Look { papers: vec![(u32::MAX, u32::MAX)], ..Look::default() },
             Look { region: "../../etc".into(), ..Look::default() },
+            Look { font: Some(("a".repeat(65), 1_000_000)), ..Look::default() },
+            Look { font: Some(("Inter".into(), 1_000_000_000)), ..Look::default() },
+            Look { displays: "#".repeat(9000), ..Look::default() },
         ] {
             refused(sent(&other, [0; 3]));
         }

@@ -1,7 +1,7 @@
 # The greeter (3A): plan
 
 Read for this: greetd at `9cba565` (0.10.3 and 29 commits), logind and `pam_systemd` of systemd's main, the kernel's
-`vt_ioctl.c`, `drm_file.c` and `drm_framebuffer.c` of main and `drm_fb_helper.c` of 6.18. Step 1 has been run, the rest has not.
+`vt_ioctl.c`, `drm_file.c` and `drm_framebuffer.c` of main and `drm_fb_helper.c` of 6.18. Steps 1 to 4 are built.
 
 ## The problem that shapes it
 
@@ -48,17 +48,25 @@ PAM service, for the session from the greeter through greetd's `start_session`.
   Aurora's service (`aurora-touchid-rearm` 1-10) takes that first password only from `gdm-password`, `sddm`, `plasmalogin` and
   `login`: after its first finger such an account writes its password at the lock once more.
 * **What the greeter knows of a user** is written by the session and sent to the curtain, which takes the uid from the socket and
-  not from the message, and keeps it in `/var/lib/dwerg/greeter/<uid>`: picture (256 x 256), region and hours of the clock, and the wallpaper
-  as large as each display, 3 at most. It is sent 5 s after the last change of any of it, and not when the curtain has it already. Pictures are bare pixels with a fixed head, so the greeter decodes no file format and only compares a
+  not from the message, and keeps it in `/var/lib/dwerg/greeter/<uid>`: picture (256 x 256), region and hours of the clock, its font and
+  size, what the settings say of displays, and the wallpaper as large as each display, 3 at most. It is sent 5 s after the last change of any of it, and not when the curtain has it already. Pictures are bare pixels with a fixed head, so the greeter decodes no file format and only compares a
   length. A record that is too large, damaged or of another version is as if there were none.
   Only the curtain can read the folder, and it answers only the greeter's user.
 * **It leaves the user's home,** and others can see the wallpaper on the login screen. `privacy.show-at-login` turns that off, and the greeter and the
   hand-over then have the default wallpaper, so the motion stays whole. It is off by default for a home that is encrypted by itself
   (systemd-homed, fscrypt), and the setting says why.
-* **The hand-over** is a record with a version: per display its connector, mode, scale and turn, the number of the
-  wallpaper with its crop, blur, shade and scale, the theme, the place and format of the clock, and the time. Numbers and enumerations
-  only, 16 KiB at most, given to the uid it is for and only once. No picture, no text that was typed.
-* **The held file** has the last frame, which is wallpaper and clock. The compositor sends it only after such a frame was seen, and
+* **Nothing is handed over from the greeter to the session.** Both draw the same picture from the same things: the greeter has them from
+  the session before, in that record, and the session has them itself. So the greeter's compositor starts with the displays as whoever
+  logged in last has them (scale, turn, mode), and the time is in the font and size of whoever logs in. The session's first picture is the
+  wallpaper out of focus with the time, which the lock's program draws (`DWERG_LOCK_PICTURE`) without a lock. The last picture of
+  before stays until that is there, 1 s at most. Large text at the greeter does not change the time. Where a user keeps their wallpaper to
+  themselves the session begins with the usual one, and theirs comes over it.
+* **Two that differ:** somebody else than last time, with other displays in the settings, and a name typed by hand, whose record the
+  greeter does not look for.
+* **Who may say what to the curtain:** the greeter's user says who is let in, asks for records, and leaves and takes the displays. A session
+  does the latter only as the user who was let in last, once for each login, and only while one of the three terminals of a login is seen.
+  One user has 8 of its 16 places at most, so nobody keeps the greeter from being heard.
+* **The held file** has the last frame, which is wallpaper and clock, or the wallpaper alone where the clock took too long. The compositor sends it only after such a frame was seen, and
   otherwise not at all, so a crash with windows on the display never leaves them there.
 
 ## When something ends
@@ -71,7 +79,7 @@ PAM service, for the session from the greeter through greetd's `start_session`.
 | `dwerg-session greet` or greetd | greetd ends with it, and systemd starts greetd after 1 s |
 | greetd 3 times in 5 min | systemd gives up on it, and the unit's `OnFailure=gdm.service` starts GDM. Three compositors can take half a minute to die, so greetd's own 30 s would never count to it |
 | the session before its first frame | its end starts the greeter, which says that the desktop did not start and offers the other sessions |
-| the curtain | black in place of the picture. systemd starts it again |
+| the curtain | black in place of the picture. systemd starts it again. A session that asks in vain to be seen for 3 s ends, and with the greeter that cannot be seen either GDM comes |
 
 A session begins by one way only, greetd's `start_session` after PAM's yes. No end of a process is one. GDM stays installed, and
 `systemctl enable --force gdm` is the way back.
@@ -144,6 +152,9 @@ its card from logind's `TakeDevice`. It reads the CRC of every frame of a vkms d
 one's; each part killed before, during and after the password, each ending at a prompt; greetd killed 3 times, ending at GDM; a hanging
 module; damaged, foreign and too large records; the greeter's user reads nothing in a home; the frame log of login and logout without
 a frame that is neither picture; and Dwerg to GNOME and back through the greeter.
+
+**Where the colours can jump:** the first commit after GDM or another compositor first takes away its gamma, colour matrix and HDR, in a
+commit of its own just before ours. With a night light in GNOME that is one frame without it.
 
 **For the first run on a real machine,** since the VM cannot show it: whether the driver keeps the picture through the change (NVIDIA above
 all), and the same with VRR left on. `dwerg-session report` will say it for each machine.

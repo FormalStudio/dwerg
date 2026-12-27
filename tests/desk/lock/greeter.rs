@@ -5,7 +5,7 @@ use std::{
     io::{self, Read, Write},
     os::{
         fd::OwnedFd,
-        unix::net::{UnixListener, UnixStream},
+        unix::net::{UnixDatagram, UnixListener, UnixStream},
     },
     path::Path,
     process,
@@ -13,7 +13,7 @@ use std::{
         Arc, Mutex,
         atomic::{AtomicU32, Ordering},
     },
-    time::{Duration, Instant},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
 use dwerg_comp::{ClockKind, control::Command};
@@ -26,7 +26,7 @@ mod logind;
 
 use self::logind::Logind;
 use super::{A, ENTER, ESCAPE, button, point, screen::ROWS, tap};
-use crate::{notices::Bus, windows::ms};
+use crate::{notices::Bus, overview::wallpaper::hang, windows::ms};
 
 const BACKSPACE: u32 = 14;
 const TAB: u32 = 15;
@@ -426,6 +426,108 @@ fn the_last_picture_stays_for_the_session_and_not_when_the_login_screen_is_stopp
     }
 }
 
+/// The clock can take longer than the end of a session. The wallpaper is a better picture than none.
+#[test]
+fn a_session_leaves_its_picture_also_before_the_clock_is_in_it() {
+    let folder = tempfile::tempdir().unwrap();
+    let terminals = Seen(Arc::new(AtomicU32::new(7)));
+    remembers_at(folder.path(), "socket", terminals.clone());
+    let mut desk = Desk::with_curtain(&["640x480"; 2], ClockKind::Real, "", &folder.path().join("socket"));
+    // It shows nothing.
+    desk.control(&Command::LockProgram(vec!["cat".into()]));
+    desk.control(&Command::Terminate);
+    assert!(desk.ends());
+    assert_eq!(terminals.active().unwrap(), 9);
+}
+
+/// A session after a login screen that has left its picture, and its folder.
+fn arrives() -> (tempfile::TempDir, UnixDatagram, Desk) {
+    let dir = tempfile::tempdir().unwrap();
+    remembers_at(dir.path(), "curtain", Seen(Arc::new(AtomicU32::new(9))));
+    let notify = dir.path().join("notify");
+    let systemd = UnixDatagram::bind(&notify).unwrap();
+    let desk = Desk::after_greeter(&notify, &dir.path().join("curtain"), &program("dwerg-shell"));
+    (dir, systemd, desk)
+}
+
+fn is_ready(desk: &Desk) -> bool {
+    desk.advance(Duration::from_nanos(1));
+    desk.report().first_pictures.contains(&(1, true))
+}
+
+/// The time and the wallpaper stand still from one process to the next, and only then the desktop comes.
+#[test]
+fn a_session_begins_with_the_last_picture_of_the_login_screen() {
+    let hills = |x: u32, y: u32| [(x / 8) as u8, (y / 5) as u8, if x > 900 { 200 } else { 40 }, 255];
+    // Without the corner, which leaves with the prompt.
+    let time = (0, 0, 1800, 480);
+    let minute = || SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs() / 60;
+    let begin = Instant::now();
+    loop {
+        let now = minute();
+        let (_folder, _greetd, before) = shipped(&["dwerg"], &[]);
+        hang(&before, "hills.png", (1920, 1080), hills);
+        before.until("the wallpaper is there", |report| report.wallpapers > 0);
+        let last = rest_of(&before, time);
+
+        let (_dir, _systemd, desk) = arrives();
+        hang(&desk, "hills.png", (1920, 1080), hills);
+        desk.control(&Command::Come { output: "1920x1080".into() });
+        while !is_ready(&desk) {
+            assert!(begin.elapsed() < Duration::from_secs(120), "it has no first picture");
+            std::thread::sleep(ms(5));
+        }
+        let report = desk.report();
+        assert!(!report.locked.0, "nothing is locked");
+        assert!(report.lock.is_some(), "the clock is there");
+        desk.control(&Command::Lit { output: 1 });
+        desk.frame();
+        let first = desk.capture(1).part(time);
+        if now != minute() {
+            continue;
+        }
+        assert!(first.pixels.chunks(4).any(|pixel| pixel[..3] == [255; 3]), "there is no clock");
+        // Two processes round the blur and the letters alike.
+        assert!(first == last, "it is another picture");
+        // It waits one second for the bar, and the clock is gone long before the wallpaper is sharp.
+        desk.advance(ms(950));
+        assert!(desk.capture(1).part(time) == first);
+        desk.advance(ms(300));
+        assert!(!desk.capture(1).part(time).pixels.chunks(4).any(|pixel| pixel[..3] == [255; 3]), "the clock stays");
+        desk.until("its process ends", |report| report.lock.is_none());
+        return;
+    }
+}
+
+#[test]
+fn a_session_without_the_clock_of_the_login_screen_comes_all_the_same() {
+    // One that has nothing to show, and one that ends.
+    for lock in ["cat", "false"] {
+        let dir = tempfile::tempdir().unwrap();
+        remembers_at(dir.path(), "curtain", Seen(Arc::new(AtomicU32::new(9))));
+        let notify = dir.path().join("notify");
+        let _systemd = UnixDatagram::bind(&notify).unwrap();
+        let desk = Desk::after_greeter(&notify, &dir.path().join("curtain"), Path::new(lock));
+        desk.control(&Command::Come { output: "640x480".into() });
+        desk.advance(ms(1100));
+        assert!(is_ready(&desk), "{lock}");
+        desk.control(&Command::Lit { output: 1 });
+        let report = desk.until("nothing is left of it", |report| report.lock.is_none());
+        assert!(!report.locked.0);
+    }
+}
+
+/// Whoever locks in that moment gets the lock, and not the clock that can end nothing.
+#[test]
+fn a_session_that_is_locked_while_it_comes_has_a_lock_of_its_own() {
+    let (_dir, _systemd, desk) = arrives();
+    desk.control(&Command::Come { output: "640x480".into() });
+    let clock = desk.report().lock;
+    desk.control(&Command::AskLock);
+    let is_other = |report: &Report| report.locked.0 && report.lock.is_some() && report.lock != clock;
+    desk.until("the lock is there", is_other);
+}
+
 const PEOPLE: [&str; 5] = [
     "root:x:0:0::/root:/bin/sh",
     "leo:x:1003:1003:Leo Costa:/home/leo:/bin/sh",
@@ -761,6 +863,8 @@ fn curtain_of(folder: &Path, users: [u32; 2]) -> String {
             mark: 1,
             region: "es_ES.UTF-8".into(),
             is_24_hours: Some(false),
+            font: None,
+            displays: String::new(),
             has_face: true,
             papers: vec![(1920, 1080)],
         };
@@ -801,14 +905,38 @@ fn everybody_has_their_own_wallpaper_and_picture() {
     golden!("greeter", "look", rest(&desk));
 }
 
+/// Turned as in the last session, or whoever has a display on its side would read the login screen on its side.
+#[test]
+fn the_displays_are_as_whoever_logged_in_last_has_them() {
+    let folder = tempfile::tempdir().unwrap();
+    remembers(folder.path(), "socket");
+    let socket = folder.path().join("socket");
+    let me = rustix::process::getuid().as_raw();
+    let login = Login { name: "leo".into(), id: Some(me), desktop: "dwerg".into() };
+    dwerg_curtain::tell(&socket, &dwerg_curtain::Order::Opens(login)).unwrap();
+    // Nothing but the displays is taken from it.
+    let displays = "motion.reduced = true\n[[display]]\nmodel = \"Headless 1\"\nscale = 1.5\ntransform = \"90\"\n";
+    let look = Look { displays: displays.into(), ..Look::default() };
+    dwerg_curtain::looks(&socket, &look, Vec::new()).unwrap();
+    let desk = Desk::greeter(&["1920x1080", "1280x720"], ClockKind::Real, vec!["cat".into()], &socket);
+    let report = desk.report();
+    let has = |output: u32| {
+        let picture = desk.capture(output);
+        (picture.width, picture.height, report.outputs.iter().find(|it| it.number == output).unwrap().scale)
+    };
+    assert_eq!([1, 2].map(has), [(1080, 1920, 1.5), (1280, 720, 1.)]);
+}
+
 /// The side of the session.
 #[test]
 fn a_session_leaves_what_the_login_screen_shows_of_its_user() {
     let folder = tempfile::tempdir().unwrap();
     remembers(folder.path(), "socket");
     let (socket, me) = (folder.path().join("socket"), rustix::process::getuid().as_raw());
-    let settings = "appearance.wallpaper = \"#336699\"\nclock.format = \"24h\"\n";
-    let desk = Desk::with_curtain(&["640x480", "800x600", "640x480"], settings, &socket);
+    let settings = "appearance.wallpaper = \"#336699\"\nclock.format = \"24h\"\nfonts.scale = 1.5\n";
+    let displays = "[[display]]\nconnector = \"HEADLESS-2\"\nscale = 1.25\n";
+    let settings = &format!("{settings}{displays}");
+    let desk = Desk::with_curtain(&["640x480", "800x600", "640x480"], ClockKind::Virtual, settings, &socket);
     let look = |part| dwerg_curtain::look(&socket, me, part).ok();
     desk.advance(ms(1000));
     assert!(look(None).is_none(), "nothing rests yet");
@@ -816,8 +944,11 @@ fn a_session_leaves_what_the_login_screen_shows_of_its_user() {
     desk.until("it is there", |_| look(None).is_some());
     let (first, pixels) = look(Some(Part::Paper(1))).unwrap();
     assert_eq!((first.papers.as_slice(), first.is_24_hours), (&[(640, 480), (800, 600)][..], Some(true)));
+    let font = first.font.unwrap();
+    assert_eq!((font.0.as_str(), font.1), ("Adwaita Sans", 1_500_000));
+    assert_eq!(first.displays, displays);
     assert_eq!((pixels.len(), &pixels[..3]), (800 * 600 * 3, &[0x33, 0x66, 0x99][..]));
-    desk.control(&Command::Settings { toml: format!("{settings}privacy.show-at-login = false") });
+    desk.control(&Command::Settings { toml: format!("privacy.show-at-login = false\n{settings}") });
     desk.advance(ms(6000));
     desk.until("nothing of it is left", |_| look(None).is_some_and(|(look, _)| look.papers.is_empty()));
 }

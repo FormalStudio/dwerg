@@ -305,6 +305,8 @@ pub struct Headless {
     powered: Vec<(OutputId, bool)>,
     /// Whether large pictures are read in a thread. Then a commit with one counts at no certain moment.
     pub apart: bool,
+    /// Another session has the displays until the first one comes.
+    starts_away: bool,
 }
 
 impl Headless {
@@ -312,7 +314,20 @@ impl Headless {
 
     /// Outputs named `HEADLESS-1` and so on.
     pub fn open(outputs: &[HeadlessOutput], clock: ClockKind) -> Result<Box<dyn Backend>, BackendError> {
-        let mut headless = Self {
+        let mut headless = Self::new(clock)?;
+        for output in outputs {
+            headless.connect(output)?;
+        }
+        Ok(Box::new(headless))
+    }
+
+    /// One that starts while another session has the displays. They [`come`](Self::come) later.
+    pub fn open_away(clock: ClockKind) -> Result<Box<dyn Backend>, BackendError> {
+        Ok(Box::new(Self { starts_away: true, ..Self::new(clock)? }))
+    }
+
+    fn new(clock: ClockKind) -> Result<Self, BackendError> {
+        Ok(Self {
             renderers: BTreeMap::from([(Self::FIRST, Renderer::software()?)]),
             screens: BTreeMap::new(),
             lost: BTreeMap::new(),
@@ -328,11 +343,8 @@ impl Headless {
             lights_new: true,
             powered: Vec::new(),
             apart: false,
-        };
-        for output in outputs {
-            headless.connect(output)?;
-        }
-        Ok(Box::new(headless))
+            starts_away: false,
+        })
     }
 
     /// Adds an output, before [`State::set_outputs`](crate::State::set_outputs).
@@ -539,6 +551,10 @@ impl Backend for Headless {
     /// It has none, and a curtain that has none either takes this for one.
     fn cards(&self) -> Vec<OwnedFd> {
         File::open("/dev/null").into_iter().map(Into::into).collect()
+    }
+
+    fn is_away(&self) -> bool {
+        self.starts_away && self.coming.is_empty() && self.screens.is_empty()
     }
 
     fn uploads_apart(&self) -> bool {

@@ -35,7 +35,7 @@ use crate::{
     idle::Idle,
     input::Input,
     layers::Layers,
-    lock::{LidSwitch, Lock, Night},
+    lock::{LidSwitch, Lock, Night, displays_of_last},
     output::Outputs,
     process,
     protocols::Protocols,
@@ -356,6 +356,7 @@ impl Compositor {
         let access = Access::new(&dh);
         let (settings, watch) = match &options.settings {
             Some(file) => settings::follow(file, options.kept, &handle).map_err(|e| failed(&e))?,
+            None if options.greeter => (displays_of_last(options.curtain.as_deref()), Default::default()),
             None => Default::default(),
         };
         let settings = Arc::new(settings);

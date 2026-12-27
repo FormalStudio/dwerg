@@ -148,7 +148,7 @@ impl State {
     }
 
     /// With its own connection, which is all that makes it the lock.
-    fn spawn_lock(&mut self) -> io::Result<()> {
+    pub(super) fn spawn_lock(&mut self) -> io::Result<()> {
         let lock = &self.lock.process;
         let Some((program, arguments)) = lock.command.split_first() else { return Ok(()) };
         let mut command = match &lock.file {
@@ -156,9 +156,9 @@ impl State {
             None => Command::new(program),
         };
         command.arg0(program);
-        if self.lock.ending.is_some() {
+        if self.is_ending() || self.brings_clock() {
             command.env("DWERG_LOCK_PICTURE", "1");
-            // A question about colors would start the portals again, which end with the session just now.
+            // A question about colors would start the portals, which begin after the desktop and end before it.
             command.env("DBUS_SESSION_BUS_ADDRESS", "disabled:");
         } else {
             command.env_remove("DWERG_LOCK_PICTURE");
@@ -340,6 +340,10 @@ impl State {
             return;
         }
         self.end_lock_process();
+        if self.brings_clock() {
+            tracing::warn!(?status, "the clock of the login screen goes at once");
+            self.give_up_clock();
+        }
         if !self.is_locked() {
             return;
         }

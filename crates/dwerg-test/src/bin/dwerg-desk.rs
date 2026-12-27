@@ -1,7 +1,8 @@
 //! The compositor with its test control socket, as [`Desk`](dwerg_test::Desk) starts it:
 //! `dwerg-desk <control socket> <wayland socket> <real|virtual> <output>... [-- <shell> <argument>...]`, or
-//! `--greeter <program> <argument>...` at the end for the login screen. The settings are `settings.toml` beside the control
+//! `--greeter <program> <argument>...` at the end for the login screen. The settings of a session are `settings.toml` beside the control
 //! socket, and wallpapers are kept in `DWERG_DESK_WALLPAPERS` if that is set, and the look of the user in `DWERG_CURTAIN`.
+//! With `DWERG_DESK_LOCK` it has this program for its lock, and starts while another session has the displays.
 
 use std::{ffi::OsString, path::PathBuf};
 
@@ -27,13 +28,17 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             outputs.push(argument.to_string_lossy().parse()?);
         }
     }
-    let settings = Some(control.with_file_name("settings.toml"));
+    let greeter = !lock.is_empty();
+    let after_greeter = std::env::var_os("DWERG_DESK_LOCK");
+    let is_away = after_greeter.is_some();
+    lock.extend(after_greeter.into_iter().flat_map(|program| [program, "--lock".into()]));
+    let settings = (!greeter).then(|| control.with_file_name("settings.toml"));
     let backgrounds = Some(control.with_file_name("backgrounds"));
     let options = Options {
         socket: Some(socket),
         clock,
         shell,
-        greeter: !lock.is_empty(),
+        greeter,
         lock,
         settings,
         backgrounds,
@@ -42,6 +47,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         control: Some(control),
         ..Default::default()
     };
-    Compositor::new(options, |_| Headless::open(&outputs, clock))?.run()?;
+    let backend = if is_away { Headless::open_away(clock) } else { Headless::open(&outputs, clock) };
+    Compositor::new(options, |_| backend)?.run()?;
     Ok(())
 }

@@ -270,12 +270,15 @@ impl State {
     /// Shows the picture that the settings have for the style of now. It is there as soon as it is read, and until then
     /// what was there is.
     pub(crate) fn show_wallpaper(&mut self) {
-        let picture = self.settings.appearance.picture().cloned();
+        // The login screen has no settings.
+        let usual = self.has_usual_paper().then(Settings::default);
+        let settings = usual.as_ref().unwrap_or(&self.settings);
+        let picture = settings.appearance.picture().cloned();
         let wallpaper = &mut self.desktop.wallpaper;
-        let installed = || self.settings.appearance.style.wallpaper_in(wallpaper.backgrounds.as_deref()?);
+        let installed = || settings.appearance.style.wallpaper_in(wallpaper.backgrounds.as_deref()?);
         let picture = picture.or_else(|| wallpaper.usual.clone().or_else(installed).map(Either::That));
-        let ground = Ground::of(&self.settings);
-        let way = Way { fit: self.settings.appearance.wallpaper_fit, ground };
+        let ground = Ground::of(settings);
+        let way = Way { fit: settings.appearance.wallpaper_fit, ground };
         let picture = picture.map(|picture| (picture, way));
         if wallpaper.picture == picture && wallpaper.ground == ground {
             return;
@@ -491,16 +494,15 @@ impl State {
         !wallpaper.has_picture() || self.paper_for(output).is_none_or(|paper| !comes(paper))
     }
 
-    /// How far the picture of an output has come in over the plain colour, or none while there is only that.
-    pub(crate) fn paper_comes(&self, output: OutputId) -> Option<Motion> {
+    /// How far the picture of an output has come in over the one before or the plain colour, or none while there is only
+    /// that.
+    pub(crate) fn paper_comes(&self, output: OutputId) -> Option<(Option<ContentId>, Motion)> {
         let holder = *self.desktop.holders(output).first()?;
         let mut nodes = self.scene.children(holder).iter().rev().filter_map(|node| self.scene.node(*node));
         let last = nodes.next().filter(|node| paper_of(node).is_some())?;
-        let is_first = nodes.next().is_none_or(|below| paper_of(below).is_none());
-        match &last.opacity {
-            Value::Own(opacity) if is_first => Some(*opacity),
-            _ => Some(Motion::at(1.)),
-        }
+        let before = nodes.next().and_then(paper_of);
+        let Value::Own(opacity) = &last.opacity else { return Some((before, Motion::at(1.))) };
+        Some((before, *opacity))
     }
 
     /// Fades a picture in on an output, in all its workspaces, or fades the one there out. On one that is dark it is there at

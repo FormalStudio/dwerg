@@ -17,7 +17,6 @@ use std::{
 use dwerg_curtain::{FACE, Look, PAPERS, Part as Of};
 use dwerg_settings::{Either, Fit, Hours, Picture};
 use image::RgbImage;
-use rustix::fs::{AtFlags, CWD, StatxAttributes, StatxFlags, statfs, statx};
 
 use super::{Cache, Found, MEMORY, Part, Way, find, place, read};
 use crate::{State, TimerId, desktop::upload::Pixels};
@@ -41,26 +40,15 @@ pub(super) struct Curtain {
 }
 
 /// All that a session's look is made from.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 struct Own {
     region: String,
     is_24_hours: Option<bool>,
+    font: (String, u32),
+    displays: String,
     face: Option<PathBuf>,
     paper: Option<(Picture, Way, Vec<Part>)>,
     cache: Option<Cache>,
-}
-
-/// File systems that have something else below them, which may be encrypted: eCryptfs, and FUSE with gocryptfs and others.
-const OVER_OTHERS: [u32; 2] = [0xf15f, 0x6573_5546];
-
-/// Whether nothing of a home folder may be outside of it: it is encrypted by itself, so that others who can read the disk read
-/// nothing of it. One that says nothing of it is taken for such.
-fn is_encrypted(home: &Path, is_homed: bool) -> bool {
-    let attributes = statx(CWD, home, AtFlags::empty(), StatxFlags::BASIC_STATS).map(|is| is.stx_attributes);
-    let is_over_another = statfs(home).map(|is| OVER_OTHERS.contains(&(is.f_type as u32)));
-    is_homed
-        || attributes.map_or(true, |all| all.contains(StatxAttributes::ENCRYPTED))
-        || is_over_another.unwrap_or(true)
 }
 
 /// Which file it is, as it is now.
@@ -77,7 +65,7 @@ impl Own {
     /// What the curtain knows this one by. It is another one after an update that changes how it is made.
     fn mark(&self) -> u64 {
         let mut mark = DefaultHasher::new();
-        (env!("CARGO_PKG_VERSION"), &self.region, self.is_24_hours).hash(&mut mark);
+        (env!("CARGO_PKG_VERSION"), &self.region, self.is_24_hours, &self.font, &self.displays).hash(&mut mark);
         self.face.iter().for_each(|face| hash_file(face, &mut mark));
         if let Some((picture, way, parts)) = &self.paper {
             (way, parts).hash(&mut mark);
@@ -116,7 +104,15 @@ impl Own {
                 Err(error) => tracing::warn!(%error, "the login screen gets no wallpaper"),
             }
         }
-        let look = Look { mark, region: self.region.clone(), is_24_hours: self.is_24_hours, has_face, papers: sizes };
+        let look = Look {
+            mark,
+            region: self.region.clone(),
+            is_24_hours: self.is_24_hours,
+            font: Some(self.font.clone()),
+            displays: self.displays.clone(),
+            has_face,
+            papers: sizes,
+        };
         dwerg_curtain::looks(socket, &look, pictures)
     }
 }
@@ -196,12 +192,16 @@ impl State {
         }
     }
 
+    /// Whether the login screen has the wallpaper of this user.
+    pub(crate) fn shows_at_login(&self) -> bool {
+        let shown = self.settings.privacy.show_at_login;
+        shown.unwrap_or_else(|| dwerg_settings::shows_at_login(|name| env::var_os(name)))
+    }
+
     fn own_look(&self) -> Own {
         let text = |name: &str| env::var(name).ok().filter(|value| !value.is_empty());
         let home = env::home_dir();
-        let shows = self.settings.privacy.show_at_login.unwrap_or_else(|| {
-            home.as_deref().is_some_and(|home| !is_encrypted(home, env::var_os("SYSTEMD_HOME").is_some()))
-        });
+        let (shows, fonts) = (self.shows_at_login(), &self.settings.fonts);
         let outputs = self.outputs.lit();
         let mut parts = Vec::new();
         for part in outputs.iter().filter_map(|output| self.part_of(*output)) {
@@ -214,6 +214,8 @@ impl State {
         Own {
             region: text("LC_ALL").or_else(|| text("LC_TIME")).or_else(|| text("LANG")).unwrap_or_default(),
             is_24_hours: self.settings.clock.format.map(|hours| hours == Hours::Day),
+            font: (fonts.family().unwrap_or_default(), (fonts.text_scale() * 1e6).round() as u32),
+            displays: self.settings.displays(),
             face: text("USER").and_then(|name| dwerg_settings::face(&name, home.as_deref().filter(|_| shows))),
             paper: paper.map(|(picture, way)| (picture, way, parts)),
             cache: wallpaper.cache.clone().map(|folder| Cache { folder, displays: outputs.len() }),
@@ -262,7 +264,7 @@ mod tests {
         picture(80, 40).save(&file).unwrap();
         let sizes = [part((40, 20)), part((16, 16))];
         let paper = (Either::That(file.clone()), way(Fit::Fill), sizes.to_vec());
-        let own = Own { region: "es_ES".into(), is_24_hours: None, face: Some(file), paper: Some(paper), cache: None };
+        let own = Own { region: "es_ES".into(), face: Some(file), paper: Some(paper), ..Own::default() };
         own.clone().tell(&socket).unwrap();
         let (look, face) = dwerg_curtain::look(&socket, me, Some(Of::Face)).unwrap();
         assert_eq!((look.region.as_str(), look.papers.as_slice()), ("es_ES", &[(40, 20), (16, 16)][..]));
@@ -283,21 +285,13 @@ mod tests {
     }
 
     #[test]
-    fn a_home_that_says_nothing_of_itself_counts_as_encrypted() {
-        let dir = tempfile::tempdir().unwrap();
-        assert!(is_encrypted(&dir.path().join("none"), false));
-        assert!(is_encrypted(dir.path(), true));
-        assert!(!is_encrypted(dir.path(), false));
-    }
-
-    #[test]
     fn what_is_there_already_is_not_sent_again() {
         let dir = tempfile::tempdir().unwrap();
         let (socket, me) = curtain(dir.path());
         let file = dir.path().join("picture.png");
         picture(80, 40).save(&file).unwrap();
         let paper = (Either::That(file.clone()), way(Fit::Fill), vec![part((8, 4))]);
-        let own = Own { region: String::new(), is_24_hours: Some(true), face: None, paper: Some(paper), cache: None };
+        let own = Own { is_24_hours: Some(true), paper: Some(paper), ..Own::default() };
         let left = || fs::metadata(dir.path().join(me.to_string())).unwrap().ino();
         own.clone().tell(&socket).unwrap();
         let first = left();

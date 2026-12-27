@@ -20,6 +20,8 @@ const AGAIN: Duration = Duration::from_millis(150);
 /// The same for the first display of a session, whose bar or lock is in its first picture. The shell has only just been
 /// started, and there is nothing else to look at. A login waits for its bar in the light.
 const FIRST: Duration = Duration::from_secs(5);
+/// The same for the clock that was at the login screen, whose last picture stays meanwhile.
+const CLOCK: Duration = Duration::from_secs(1);
 /// How long a first picture waits at most for the next frame of a display that is lit.
 pub(super) const BEHIND: Duration = Duration::from_millis(50);
 /// The height of a panel that nobody has seen yet.
@@ -64,6 +66,7 @@ impl State {
         let before = self.outputs.entries.get_mut(&id).and_then(|entry| entry.coming.take());
         let until = match &before {
             Some(coming) => coming.until.max(now + self.outputs.held.wait(AGAIN)),
+            None if is_plain && self.brings_clock() => now + self.outputs.held.wait(CLOCK),
             None => now + self.outputs.held.wait(if first { FIRST } else { WAIT }),
         };
         if let Some(timer) = before.and_then(|coming| coming.timer) {
@@ -167,7 +170,7 @@ impl State {
         }
         // The first picture of a session has no bar. It waits for the bar in the light.
         if self.ready.at_login() {
-            return self.has_wallpaper(output);
+            return self.has_wallpaper(output) && (!self.brings_clock() || self.shell_has(Role::Lock, output));
         }
         let alone =
             self.outputs.entries.get(&output).and_then(|entry| entry.coming.as_ref()).is_some_and(|it| it.alone);
@@ -208,6 +211,10 @@ impl State {
     }
 
     fn light_now(&mut self, output: OutputId) {
+        if self.brings_clock() && self.ready.at_login() && !self.has_lock_picture(output) {
+            tracing::warn!("the clock of the login screen comes too late");
+            self.give_up_clock();
+        }
         let there = self.shell_has(Role::Panel, output) && self.other_mode(output).is_none();
         let whole = !self.has_shell() || there;
         // The timer of one that was locked meanwhile may go on.
