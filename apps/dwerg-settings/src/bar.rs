@@ -1,0 +1,297 @@
+//! The bar and the dock: the edge of the bar as pictures, and the lists of tiles and of pinned apps.
+
+use std::{path::PathBuf, rc::Rc};
+
+use dwerg_services::apps::{Apps, Session, folders};
+use dwerg_settings::{PinChange, Record, of_pin};
+use nd::{
+    components::{ContextMenu, MenuItem},
+    prelude::*,
+    theme::{Palette, Preset, Scheme},
+};
+use toml::Value;
+
+use crate::{
+    Model,
+    appearance::Backdrop,
+    control::{Now, Set, pictures},
+    prefs,
+    row::{dot, trouble},
+    windows::window,
+};
+
+pub const EDGE: &str = "bar.edge";
+pub const PINNED: &str = "dock.pinned";
+pub const TILES: &str = "quick-settings.tiles";
+
+/// What the tiles of the shell are called.
+const NAMES: [(&str, &str); 10] = [
+    ("wired", "Wired"),
+    ("wi-fi", "Wi-Fi"),
+    ("vpn", "VPN"),
+    ("bluetooth", "Bluetooth"),
+    ("power-mode", "Power Mode"),
+    ("dark-style", "Dark Style"),
+    ("do-not-disturb", "Do Not Disturb"),
+    ("keep-awake", "Keep Awake"),
+    ("keyboard-light", "Keyboard Light"),
+    ("airplane-mode", "Airplane Mode"),
+];
+
+/// Tiles that the shell has not yet. They keep their places in the list.
+const WAITING: [&str; 2] = ["night-light", "window-layout"];
+
+/// Moves a pinned app by one place, or takes it away.
+#[derive(Clone, Debug, PartialEq, Action)]
+#[action(namespace = settings, no_json)]
+pub enum Pin {
+    Up(String),
+    Down(String),
+    Take(String),
+}
+
+/// An app that is installed.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Program {
+    /// The name of its desktop file, which is what the settings have.
+    pub id: String,
+    pub name: String,
+    /// The file of its icon.
+    pub icon: Option<PathBuf>,
+}
+
+impl Program {
+    /// Those that can be started, by their names. It reads many files.
+    pub fn all() -> Vec<Self> {
+        let variable = |name: &str| std::env::var(name).ok();
+        let apps = Apps::read(&folders(variable), &Session::new(variable));
+        let mut all: Vec<_> = apps
+            .iter()
+            .filter(|app| app.shown)
+            .map(|app| Self { id: app.id.clone(), name: app.name.clone(), icon: nd::icons::app_icon(&app.icon, 32, 2) })
+            .collect();
+        all.sort_by_cached_key(|app| (app.name.to_lowercase(), app.id.clone()));
+        all
+    }
+}
+
+/// Whether it is one of the two lists that are chosen here.
+pub fn has_page(record: &Record) -> bool {
+    matches!(&*record.key, PINNED | TILES)
+}
+
+/// How many there are in a list.
+pub fn said(key: &str, value: Option<&Value>) -> String {
+    let what = if key == PINNED { "App" } else { "Tile" };
+    match names(key, value).iter().filter(|name| key == PINNED || !WAITING.contains(&&***name)).count() {
+        0 => "None".into(),
+        1 => format!("1 {what}"),
+        many => format!("{many} {what}s"),
+    }
+}
+
+/// The names in the list of a key, once each. An app has two: with its ending and without.
+fn names(key: &str, value: Option<&Value>) -> Vec<String> {
+    let is_same = |one: &str, other: &str| if key == PINNED { of_pin(one) == of_pin(other) } else { one == other };
+    let mut names: Vec<String> = Vec::new();
+    for name in value.and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str) {
+        if !names.iter().any(|other| is_same(other, name)) {
+            names.push(name.into());
+        }
+    }
+    names
+}
+
+fn put(key: &str, names: Vec<String>, model: &mut Model, cx: &mut Context<Model>) {
+    model.set(key, Some(Value::Array(names.into_iter().map(Value::String).collect())), cx);
+}
+
+/// The edges as pictures of a display beside each other.
+pub fn edges(now: &Now<'_>, is_narrow: bool, set: &Set, model: &Entity<Model>, cx: &App) -> AnyElement {
+    let state = model.read(cx);
+    let is_dark = cx.theme().is_dark();
+    let palette = Palette::baked_for(Preset::Adwaita, if is_dark { Scheme::Dark } else { Scheme::Light });
+    pictures(now, if is_narrow { 90. } else { 144. }, set, cx, |edge| {
+        let mark = |width: f32| div().w(px(width)).h(px(3.)).rounded_full().bg(gpui::white().opacity(0.85));
+        let bar = h_flex()
+            .absolute()
+            .left(px(0.))
+            .right(px(0.))
+            .h(px(11.))
+            .px(px(6.))
+            .items_center()
+            .justify_between()
+            .bg(gpui::black())
+            .children([mark(12.), mark(22.), mark(16.)]);
+        let (bar, top) = if edge == "bottom" { (bar.bottom(px(0.)), 0.14) } else { (bar.top(px(0.)), 0.22) };
+        let backdrop = Backdrop::of_style(is_dark, state).draw(px(9.), model);
+        let inside = div().absolute().inset_0().overflow_hidden().rounded(px(9.));
+        div()
+            .relative()
+            .size_full()
+            .child(backdrop)
+            .child(inside.child(window(&palette, 0.2, top, 0.6, 0.62)).child(bar))
+    })
+}
+
+/// A row for each tile, those that are shown first and in their order.
+pub fn tiles(record: &Record, is_locked: bool, model: &Entity<Model>, cx: &App) -> Vec<AnyElement> {
+    let state = model.read(cx);
+    let written = names(TILES, state.now(TILES));
+    let on: Vec<_> = written.iter().filter(|id| !WAITING.contains(&&***id)).cloned().collect();
+    let off = NAMES.iter().map(|(id, _)| (*id).to_owned()).filter(|id| !on.contains(id));
+    let all: Vec<_> = on.iter().cloned().chain(off).collect();
+    let put = |names: Vec<String>| {
+        let model = model.clone();
+        move |cx: &mut App| model.update(cx, |model, cx| put(TILES, names.clone(), model, cx))
+    };
+    let row = |(at, id): (usize, &String)| {
+        // A plugin can bring one that has no name here.
+        let label = NAMES.iter().find(|(name, _)| name == id).map_or(&**id, |(_, label)| label).to_owned();
+        let is_on = at < on.len();
+        let step = |way: &str, icon: Icon, to: Option<usize>| {
+            let to = to.filter(|to| is_on && *to < on.len());
+            let mut names = written.clone();
+            let place = |id: &String| written.iter().position(|name| name == id);
+            if let Some((from, to)) = to.and_then(|to| Some((place(id)?, place(&on[to])?))) {
+                names.swap(from, to);
+            }
+            let put = put(names);
+            icon_button(format!("tile-{id}-{}", way.to_lowercase()), icon)
+                .tooltip(format!("Move {label} {way}"))
+                .disabled(is_locked || to.is_none())
+                .on_click(move |_: &ClickEvent, _, cx| put(cx))
+        };
+        let up = step("Up", Icon::symbolic("go-up-symbolic", Icon::ChevronUp), at.checked_sub(1));
+        let down = step("Down", Icon::symbolic("go-down-symbolic", Icon::ChevronDown), Some(at + 1));
+        let mut names = written.clone();
+        if is_on {
+            names.retain(|name| name != id);
+        } else {
+            names.push(id.clone());
+        }
+        let turn = Rc::new(put(names));
+        let press = turn.clone();
+        let control = switch(format!("tile-{id}"))
+            .label(format!("Show {label}"))
+            .checked(is_on)
+            .disabled(is_locked)
+            .on_toggle(move |_: &Toggled, _, cx| turn(cx));
+        let row = prefs::row(format!("tile-{id}-row"), label)
+            .control(h_flex().flex_none().gap(px(6.)).items_center().child(up).child(down).child(control));
+        if is_locked { row } else { row.on_press(move |_, cx| press(cx)) }.build(cx)
+    };
+    let rows: Vec<_> = all.iter().enumerate().map(row).collect();
+    let mut parts: Vec<_> = trouble(TILES, model, cx).into_iter().collect();
+    parts.push(prefs::group(Some("Tiles".into())).beside(dot(record, state, cx)).rows(rows).build(cx));
+    parts
+}
+
+pub fn change_pins(what: &Pin, model: &mut Model, cx: &mut Context<Model>) {
+    let pins = names(PINNED, model.now(PINNED));
+    let (Pin::Up(id) | Pin::Down(id) | Pin::Take(id)) = what;
+    // The list may have changed since the menu was opened.
+    let Some(at) = pins.iter().position(|pin| of_pin(pin) == of_pin(id)) else { return };
+    let before = |other: usize| PinChange::Put { id: id.clone(), before: pins.get(other).cloned() };
+    let change = match what {
+        Pin::Up(_) if at == 0 => return,
+        Pin::Up(_) => before(at - 1),
+        Pin::Down(_) => before(at + 2),
+        Pin::Take(_) => PinChange::Take(id.clone()),
+    };
+    put_pins(&change, model, cx);
+}
+
+fn put_pins(change: &PinChange, model: &mut Model, cx: &mut Context<Model>) {
+    let pins = names(PINNED, model.now(PINNED));
+    let new = change.of(&pins);
+    if new != pins {
+        put(PINNED, new, model, cx);
+    }
+}
+
+fn picture(app: &Program) -> Option<AnyElement> {
+    let picture = image(ImageSource::path(app.icon.as_ref()?)).still().contain().size_full();
+    Some(div().flex_none().size(px(32.)).child(picture).into_any_element())
+}
+
+/// The pinned apps in their order. They have no more than their ids until the installed ones are read.
+pub fn pins(
+    record: &Record,
+    programs: Option<&[Program]>,
+    is_locked: bool,
+    model: &Entity<Model>,
+    cx: &App,
+) -> Vec<AnyElement> {
+    let state = model.read(cx);
+    let pins = names(PINNED, state.now(PINNED));
+    let row = |(at, id): (usize, &String)| {
+        let program = programs.and_then(|programs| programs.iter().find(|app| app.id == of_pin(id)));
+        let label = program.map_or(id, |app| &app.name).clone();
+        let last = pins.len() - 1;
+        let of = id.clone();
+        let menu = move |menu: ContextMenu| {
+            menu.entry(MenuItem::action("Move Up", Pin::Up(of.clone())).enabled(at > 0))
+                .entry(MenuItem::action("Move Down", Pin::Down(of.clone())).enabled(at < last))
+                .separator()
+                .entry(MenuItem::action("Remove", Pin::Take(of.clone())))
+        };
+        let button = prefs::menu_button(format!("pin-{at}"), format!("{label}, options"), Icon::Ellipsis, menu)
+            .disabled(is_locked);
+        let is_missing = programs.is_some() && program.is_none();
+        prefs::row(format!("pin-{at}-row"), label)
+            .before(program.and_then(picture))
+            .dimmed(is_missing)
+            .note(is_missing.then_some("Not Installed"))
+            .control(button)
+            .build(cx)
+    };
+    let mut rows: Vec<_> = pins.iter().enumerate().map(row).collect();
+    if rows.is_empty() {
+        rows.push(prefs::row("no-pins".into(), "No Apps").dimmed(true).build(cx));
+    }
+    let mut parts: Vec<_> = trouble(PINNED, model, cx).into_iter().collect();
+    parts.push(prefs::group(Some("In the Dock".into())).beside(dot(record, state, cx)).rows(rows).build(cx));
+    parts
+}
+
+/// The apps that are not pinned, by a name that somebody looks for, if there is any.
+pub fn others(
+    programs: &[Program],
+    wanted: &str,
+    is_locked: bool,
+    model: &Entity<Model>,
+    cx: &App,
+) -> Option<AnyElement> {
+    let pins = names(PINNED, model.read(cx).now(PINNED));
+    let is_wanted = |app: &&Program| {
+        let text = format!("{} {}", app.name, app.id).to_lowercase();
+        !pins.iter().any(|pin| of_pin(pin) == app.id)
+            && wanted.to_lowercase().split_whitespace().all(|word| text.contains(word))
+    };
+    let row = |app: &Program| {
+        let (model, id) = (model.clone(), app.id.clone());
+        let add = icon_button(format!("add-pin-{id}"), Icon::Plus)
+            .tooltip(format!("Add {}", app.name))
+            .disabled(is_locked)
+            .on_click(move |_: &ClickEvent, _, cx| {
+                let pin = PinChange::Put { id: id.clone(), before: None };
+                model.update(cx, |model, cx| put_pins(&pin, model, cx));
+            });
+        prefs::row(format!("add-pin-{}-row", app.id), app.name.clone()).before(picture(app)).control(add).build(cx)
+    };
+    let rows: Vec<_> = programs.iter().filter(is_wanted).map(row).collect();
+    (!rows.is_empty()).then(|| prefs::group(Some("Other Apps".into())).rows(rows).build(cx))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_an_app_has_two_names() {
+        let list = Value::from(vec!["wi-fi", "wi-fi.desktop", "wi-fi"]);
+        assert_eq!(names(PINNED, Some(&list)), ["wi-fi"]);
+        assert_eq!(names(TILES, Some(&list)), ["wi-fi", "wi-fi.desktop"]);
+    }
+}

@@ -1,6 +1,6 @@
 //! What is said of a setting on its page, where that depends on what is set.
 
-use dwerg_settings::{Applies, Record, Waits};
+use dwerg_settings::{Applies, Record};
 use toml::Value;
 
 use crate::{Model, keyboard, windows};
@@ -34,9 +34,6 @@ pub fn under(record: &Record, trouble: Option<String>, model: &Model) -> Vec<Str
         return lost;
     }
     let more = &record.about.more;
-    if let Some(Waits::Partly(_, place)) = more.waits {
-        return vec![format!("Not yet {place}")];
-    }
     let is = |value: Option<&str>| model.now(&record.key).and_then(Value::as_str) == value;
     let has_modifier = || model.now("windows.modifier").and_then(Value::as_str) != Some("none");
     let note = match &*record.key {

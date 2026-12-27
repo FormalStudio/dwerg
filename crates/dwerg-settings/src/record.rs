@@ -216,15 +216,12 @@ pub struct More {
 pub enum Waits {
     /// Until then it does nothing.
     For(&'static str),
-    /// Until then it does nothing there: `on the desktop`.
-    Partly(&'static str, &'static str),
 }
 
 impl std::fmt::Display for Waits {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::For(package) => write!(f, "not yet: {package}"),
-            Self::Partly(package, what) => write!(f, "not yet {what}: {package}"),
         }
     }
 }
@@ -650,8 +647,7 @@ pub fn reference() -> String {
             Applies::NextLogin => "at the next login",
         };
         let seen = match about.more.waits {
-            Some(waits @ Waits::For(_)) => waits.to_string(),
-            Some(waits) => format!("{seen}, {waits}"),
+            Some(waits) => waits.to_string(),
             None => seen.into(),
         };
         text += &format!("| `{key}` | {wanted} | {default} | {seen} | {help} |\n");

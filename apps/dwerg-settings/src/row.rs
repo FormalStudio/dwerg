@@ -2,16 +2,17 @@
 
 use std::rc::Rc;
 
-use dwerg_settings::{Level, Origin, Record, Waits};
+use dwerg_settings::{Level, Origin, Record};
 use nd::{
     components::{ContextMenu, MenuItem},
     prelude::*,
 };
 
 use crate::{
-    Choose, Model, UseDefault, appearance,
+    Choose, Model, UseDefault, appearance, bar,
     control::{self, Now, Set, control, open, press},
     keyboard, prefs, shortcuts, windows, words,
+    workspaces::NAMES,
 };
 
 /// What a row says beside its setting.
@@ -33,15 +34,18 @@ pub struct Said {
 
 /// Whether a setting is chosen on a page of its own, which its row opens.
 pub fn has_page(record: &Record) -> bool {
-    appearance::has_page(record) || shortcuts::has_page(record) || keyboard::has_page(record)
+    appearance::has_page(record)
+        || shortcuts::has_page(record)
+        || keyboard::has_page(record)
+        || bar::has_page(record)
+        || record.key == NAMES
 }
 
 /// The row of a key. Its control has the key for an id, so a test and a screen reader find it.
 pub fn row(said: Said, record: &'static Record, key: &str, model: &Entity<Model>, cx: &App) -> AnyElement {
     let state = model.read(cx);
     let is_locked = state.broken().is_some_and(|(_, is_locked)| is_locked);
-    let is_waiting = matches!(record.about.more.waits, Some(Waits::For(_)));
-    let is_idle = is_waiting || !words::has_effect(key, state);
+    let is_idle = !words::has_effect(key, state);
     let name = match &said.of {
         Some(of) => format!("{}, {of}", record.about.label),
         None => record.about.label.to_owned(),
@@ -50,12 +54,7 @@ pub fn row(said: Said, record: &'static Record, key: &str, model: &Entity<Model>
         .help(words::under(record, state.trouble(key), state))
         .dimmed(is_idle)
         .marked(said.is_marked)
-        .note(
-            said.of
-                .into_iter()
-                .chain(is_waiting.then(|| "Not yet".to_owned()))
-                .reduce(|of, wait| format!("{of} · {wait}")),
-        );
+        .note(said.of);
     if record.about.level == Level::File && said.is_found {
         let file = state.file().to_owned();
         let button = button(key.to_owned(), "Open in File…").on_click(move |_: &ClickEvent, _, _| open(&file));
@@ -63,7 +62,7 @@ pub fn row(said: Said, record: &'static Record, key: &str, model: &Entity<Model>
     }
     let set = set(key, model);
     let now = Now { record, name: name.clone(), key, value: state.value(record, key), disabled: is_locked || is_idle };
-    let source = Source::of(record, key, state, is_locked || is_waiting);
+    let source = Source::of(record, key, state, is_locked);
     row = row
         .beside(source.clone().map(|source| source.dot(key, &name, cx)))
         .menu(source.map(|source| move |menu| source.menu(menu)));
@@ -74,14 +73,9 @@ pub fn row(said: Said, record: &'static Record, key: &str, model: &Entity<Model>
             if keyboard::has_page(record) { keyboard::said(key, state) } else { control::said(record, now.value) };
         let button = icon_button(key.to_owned(), Icon::ChevronRight)
             .tooltip(format!("{name}, {value}"))
-            .disabled(is_waiting)
             .on_click(move |_: &ClickEvent, window, cx| _ = cx.dispatch_action(window.id(), &open));
         let picture = appearance::is_wallpaper(key).then(|| appearance::thumbnail(key, said.is_narrow, model, cx));
-        let value = if is_waiting { "Not yet".into() } else { value };
         let row = row.before(picture).note(Some(value)).control(with_retry(button, key, model, cx));
-        if is_waiting {
-            return row.build(cx);
-        }
         return row.on_press(move |window, cx| _ = cx.dispatch_action(window.id(), &press)).build(cx);
     }
     if key == "appearance.accent" {
