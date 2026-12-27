@@ -246,7 +246,8 @@ impl State {
                 node.rect = cover.into();
                 if let Some(saver) = self.idle.art.get(&output)
                     && let Some((picture, _)) = saver.art
-                    && let Some(art) = self.scene.node_mut(picture) {
+                    && let Some(art) = self.scene.node_mut(picture)
+                {
                     art.rect = saver.rect(cover, art.rect.at_rest()).into();
                 }
             }
