@@ -56,7 +56,7 @@ for each layout in Settings.
 ## Catch a gesture halfway
 
 Press <kbd>Print</kbd> while you're swiping. The picture freezes under your fingers. Take your time drawing
-a rectangle, or press <kbd>Shift</kbd> <kbd>Print</kbd> to capture the whole screen in one go.
+a rectangle. For the whole screen, start with <kbd>Shift</kbd> <kbd>Print</kbd> instead.
 
 ## Keep a window to yourself
 
