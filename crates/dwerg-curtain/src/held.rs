@@ -19,7 +19,7 @@ const GREETER: u32 = 7;
 /// That of the sessions it starts.
 pub const SESSION: u32 = 8;
 /// Ours, as `packaging/system/dwerg-curtain.service` has it.
-const OURS: u32 = 9;
+pub const OURS: u32 = 9;
 /// Where systems have a login in text.
 const FIRST: u32 = 1;
 

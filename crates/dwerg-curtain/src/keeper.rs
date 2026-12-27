@@ -17,13 +17,15 @@ use tempfile::NamedTempFile;
 
 use crate::{
     Access, CHANGE, DESKTOP, Known, Last, Login, MOST, Order, PATIENCE, PICTURES, Talk,
-    held::{Held, Side, Terminals, cards, ends},
+    held::{Held, OURS, Side, Terminals, cards, ends},
     record::Records,
     send,
 };
 
 /// So many are heard at the same time. Anybody on the machine can connect.
 const AT_ONCE: usize = 16;
+/// And so many of one user, who can send files that take as long as they like to close.
+const OF_ONE: usize = 8;
 /// Of so many people it is known which desktop they opened last.
 const PEOPLE: usize = 256;
 
@@ -54,6 +56,37 @@ pub struct Keeper {
     held: Arc<Mutex<Held<Arc<dyn Terminals>>>>,
     /// Who sends pictures at the moment. Each user does so once at a time, and keeps no other one from it.
     sends: Sends,
+}
+
+/// How many each user has at the moment who is heard.
+#[derive(Clone, Default)]
+struct Heard(Arc<Mutex<BTreeMap<u32, usize>>>);
+
+/// One who is heard, until this is dropped.
+struct Hearing(Heard, u32);
+
+impl Heard {
+    /// None where there are too many already.
+    fn hear(&self, user: u32) -> Option<Hearing> {
+        let mut all = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        if all.values().sum::<usize>() >= AT_ONCE || all.get(&user).is_some_and(|count| *count >= OF_ONE) {
+            return None;
+        }
+        *all.entry(user).or_default() += 1;
+        Some(Hearing(self.clone(), user))
+    }
+}
+
+impl Drop for Hearing {
+    fn drop(&mut self) {
+        let mut all = self.0.0.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(count) = all.get_mut(&self.1) {
+            *count -= 1;
+            if *count == 0 {
+                all.remove(&self.1);
+            }
+        }
+    }
 }
 
 type Sends = Arc<Mutex<BTreeSet<u32>>>;
@@ -100,8 +133,10 @@ impl Keeper {
         let records = Records::new(folder.clone(), people);
         let terminals: Arc<dyn Terminals> = Arc::new(terminals);
         let mut held = Held::new(terminals.clone());
-        if kept.as_ref().is_some_and(|kept: &Kept| kept.boot == boot && !kept.shown) {
-            // The service before this one has ended in the middle of a login.
+        // The service before this one has ended in the middle of a login. Any other time a session of before, which may never
+        // have said that it was shown, would take the displays from the login screen.
+        let is_between = terminals.active().is_ok_and(|terminal| terminal == OURS);
+        if is_between && kept.as_ref().is_some_and(|kept: &Kept| kept.boot == boot && !kept.shown) {
             held.expect();
         }
         let held = Arc::new(Mutex::new(held));
@@ -173,16 +208,15 @@ impl Keeper {
 
 /// Answers whoever connects. Does not return while the socket works.
 pub fn serve(listener: &UnixListener, keeper: Keeper) -> io::Result<()> {
-    let keeper = Arc::new(Mutex::new(keeper));
+    let (keeper, all) = (Arc::new(Mutex::new(keeper)), Heard::default());
     for stream in listener.incoming() {
         let stream = stream?;
-        // This one and the one that listens have it as well.
-        if Arc::strong_count(&keeper) > AT_ONCE {
-            continue;
-        }
+        let Ok(from) = socket_peercred(&stream).map(|peer| peer.uid.as_raw()) else { continue };
+        let Some(hearing) = all.hear(from) else { continue };
         let keeper = keeper.clone();
         let heard = std::thread::Builder::new().spawn(move || {
-            if let Err(error) = answer(stream, &keeper) {
+            let _hearing = hearing;
+            if let Err(error) = answer(stream, from, &keeper) {
                 tracing::debug!(%error, "somebody was not answered");
             }
         });
@@ -193,8 +227,7 @@ pub fn serve(listener: &UnixListener, keeper: Keeper) -> io::Result<()> {
     Ok(())
 }
 
-fn answer(stream: UnixStream, keeper: &Mutex<Keeper>) -> io::Result<()> {
-    let from = socket_peercred(&stream)?.uid.as_raw();
+fn answer(stream: UnixStream, from: u32, keeper: &Mutex<Keeper>) -> io::Result<()> {
     let mut stream = Talk::new(stream, PATIENCE);
     stream.files = keeper.lock().unwrap_or_else(PoisonError::into_inner).side(from).ok().map(|_| Vec::new());
     let mut stream = BufReader::new(stream);
@@ -404,6 +437,33 @@ mod tests {
         crate::tell(&socket, &Order::Opens(other)).unwrap();
         crate::hold(&socket, vec![kept]).unwrap();
         assert_eq!(terminals.active().unwrap(), 8, "it does not ask for that");
+    }
+
+    #[test]
+    fn nobody_keeps_all_others_from_being_heard() {
+        let all = Heard::default();
+        let mut first: Vec<_> = (0..OF_ONE).map(|_| all.hear(1000).unwrap()).collect();
+        assert!(all.hear(1000).is_none());
+        let greeter = all.hear(GREETER).unwrap();
+        first.pop();
+        assert!(all.hear(1000).is_some(), "one of theirs has ended");
+        let _others: Vec<_> = (1..OF_ONE as u32 + 1).map(|user| all.hear(user).unwrap()).collect();
+        assert!(all.hear(2000).is_none(), "there are too many in all");
+        drop(greeter);
+        assert!(all.hear(2000).is_some());
+    }
+
+    #[test]
+    fn one_that_starts_again_expects_a_session_only_in_the_middle_of_a_login() {
+        let dir = tempfile::tempdir().unwrap();
+        keeper(dir.path(), "a").opens(GREETER, login(Some(1000))).unwrap();
+        for (terminal, boot, expected) in [(9, "a", true), (7, "a", false), (8, "a", false), (9, "b", false)] {
+            let terminals = at(terminal);
+            let next = Keeper::new(dir.path().into(), GREETER, 1000..=60_000, boot.into(), terminals.clone());
+            let shows = next.held.lock().unwrap().show(Side::Session);
+            assert_eq!(shows.is_ok(), expected, "{terminal} {boot}");
+            assert_eq!(terminals.active().unwrap(), if expected { 8 } else { terminal });
+        }
     }
 
     #[test]
