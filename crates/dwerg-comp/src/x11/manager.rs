@@ -464,7 +464,14 @@ impl State {
     /// A window that has answered to a press asks for the hand.
     fn x11_window_taken(&mut self, window: &X11Surface, sides: Option<Edges>) {
         let Some(id) = self.laid_x11_window(window) else { return };
-        if let Some((surface, serial)) = self.xdg.surface(id).cloned().zip(self.pressed().map(|pressed| pressed.last)) {
+        // The X11 request carries no Wayland serial. A key may have gone down while
+        // the client waited for the pointer to cross its drag threshold. Prefer the
+        // held button or finger, retaining the last press for a pen.
+        let serial = self
+            .press_on(|client| self.x11.is_server(client))
+            .map(|(serial, _)| serial)
+            .or_else(|| self.pressed().map(|pressed| pressed.last));
+        if let Some((surface, serial)) = self.xdg.surface(id).cloned().zip(serial) {
             self.window_taken(&surface, serial, sides);
         }
     }

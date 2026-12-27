@@ -27,8 +27,6 @@ use super::{
 };
 use crate::State;
 
-/// The size of the pointer on a display of scale 1.
-const CURSOR: f64 = 24.;
 /// How much of the resources is read, in words of the protocol.
 const MOST_RESOURCES: u32 = 16_384;
 
@@ -37,6 +35,9 @@ const MOST_RESOURCES: u32 = 16_384;
 pub(super) struct Screen {
     primary: Option<String>,
     scale: f64,
+    cursor: u32,
+    theme: String,
+    arrow: bool,
     /// Each output with its free part, the primary one first.
     parts: Vec<(Rect, Rect)>,
 }
@@ -111,8 +112,8 @@ impl Manager {
     }
 
     /// One size of text holds for all displays, and toolkits read it in one of these two places.
-    fn tell_scale(&mut self, scale: f64) -> Result<(), Box<dyn std::error::Error>> {
-        let (dots, cursor) = (96. * scale, (CURSOR * scale).round() as i32);
+    fn tell_scale(&mut self, scale: f64, cursor: i32, theme: &str) -> Result<(), Box<dyn std::error::Error>> {
+        let dots = 96. * scale;
         let whole = scale.floor().max(1.);
         let settings = [
             ("Xft/DPI", (dots * 1024.).round() as i32),
@@ -121,19 +122,26 @@ impl Manager {
             ("Gdk/UnscaledDPI", (dots * 1024. / whole).round() as i32),
             ("Gtk/CursorThemeSize", cursor),
         ];
-        self.wm.set_xsettings(settings.into_iter().map(|(name, value)| (name.to_owned(), value.into())))?;
+        let sizes = settings.into_iter().map(|(name, value)| (name.to_owned(), value.into()));
+        self.wm.set_xsettings(sizes.chain([("Gtk/CursorThemeName".into(), theme.to_owned().into())]))?;
         let (connection, root) = (self.wm.connection(), self.root());
         let (name, kind) = (AtomEnum::RESOURCE_MANAGER, AtomEnum::STRING);
         let before = connection.get_property(false, root, name, kind, 0, MOST_RESOURCES)?.reply()?.value;
         // The user's own lines, as xrdb leaves them there, stay.
-        let own =
-            |line: &&[u8]| !line.starts_with(b"Xft.dpi:") && !line.starts_with(b"Xcursor.size:") && !line.is_empty();
+        let own = |line: &&[u8]| {
+            !line.starts_with(b"Xft.dpi:")
+                && !line.starts_with(b"Xcursor.size:")
+                && !line.starts_with(b"Xcursor.theme:")
+                && !line.is_empty()
+        };
         let mut lines: Vec<u8> = Vec::new();
         for line in before.split(|byte| *byte == b'\n').filter(own) {
             lines.extend_from_slice(line);
             lines.push(b'\n');
         }
-        lines.extend_from_slice(format!("Xft.dpi:\t{}\nXcursor.size:\t{cursor}\n", dots.round()).as_bytes());
+        lines.extend_from_slice(
+            format!("Xft.dpi:\t{}\nXcursor.size:\t{cursor}\nXcursor.theme:\t{theme}\n", dots.round()).as_bytes(),
+        );
         connection.change_property8(PropMode::REPLACE, root, name, kind, &lines)?;
         Ok(connection.flush()?)
     }
@@ -171,16 +179,41 @@ impl State {
         let parts = parts.map(|(own, free)| (own.to_f64(), free.to_f64()));
         let parts = parts.map(|(own, free)| (rect_of(own), rect_of(free))).collect();
         let primary = screens.primary().and_then(|screen| self.x11.outputs.of(screen.of, screen.holds)).cloned();
-        let screen = Screen { primary: primary.as_ref().map(Output::name), scale: screens.scale, parts };
+        let scale = screens.scale;
+        let cursor = (self.cursor_size() * scale).round().max(1.) as u32;
+        let theme = self
+            .settings
+            .appearance
+            .cursor
+            .as_deref()
+            .filter(|name| !name.is_empty() && !name.contains(['\n', '\r', '\\', '\0']))
+            .unwrap_or("default")
+            .to_owned();
+        let arrow = self.seats.desktop_arrow(cursor).is_some();
+        let screen = Screen { primary: primary.as_ref().map(Output::name), scale, parts, cursor, theme, arrow };
         if self.x11.manager().is_none_or(|manager| manager.screen == screen) {
             return;
         }
         self.in_x11(|state| {
             let Some(manager) = state.x11.manager() else { return };
-            if manager.screen.scale != screen.scale
-                && let Err(error) = manager.tell_scale(screen.scale)
+            let changed = manager.screen.cursor != cursor || manager.screen.theme != screen.theme;
+            if (changed || manager.screen.scale != scale)
+                && let Err(error) = manager.tell_scale(scale, cursor as i32, &screen.theme)
             {
                 tracing::debug!(%error, "X11 was not told the size of text");
+            }
+            if (changed || !manager.screen.arrow)
+                && let Some(image) = state.seats.desktop_arrow(cursor)
+                && image.width <= 512
+                && image.height <= 512
+                && image.xhot < image.width
+                && image.yhot < image.height
+            {
+                let size = (image.width as u16, image.height as u16);
+                let hot = (image.xhot as u16, image.yhot as u16);
+                if let Err(error) = manager.wm.set_cursor(&image.pixels_rgba, size.into(), hot.into()) {
+                    tracing::debug!(%error, "X11 kept its previous pointer");
+                }
             }
             if let Err(error) = manager.tell_free(&screen.parts) {
                 tracing::debug!(%error, "X11 was not told what is free");
@@ -190,6 +223,9 @@ impl State {
                 tracing::debug!(%error, "X11 has no primary display");
             }
             manager.screen = screen;
+            if !arrow {
+                state.request_arrow(cursor);
+            }
         });
     }
 

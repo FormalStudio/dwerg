@@ -66,6 +66,25 @@ fn the_first_app_finds_the_size_of_text() {
 }
 
 #[test]
+fn an_app_inherits_the_desktop_pointer_and_its_changes() {
+    use x11rb::protocol::xfixes::ConnectionExt as _;
+    let desk = Desk::start(&TWICE);
+    let app = x11_app(&desk);
+    let window = app.window("pointer", (0, 0, 200, 100), BLUE);
+    app.configure(window, &at(100, 100));
+    open(&desk, &app, window, "pointer");
+    pointer(&desk, 80., 70.);
+    app.connection.xfixes_query_version(5, 0).unwrap().reply().unwrap();
+    let width = || app.connection.xfixes_get_cursor_image().unwrap().reply().unwrap().width;
+    desk.until("the inherited pointer is drawn for scale two", |_| width() >= 40);
+    desk.control(&Command::Settings { toml: "appearance.cursor-size = 32\nappearance.cursor = 'Adwaita'".into() });
+    desk.until("the app can read the selected pointer theme and size", |_| {
+        let resources = app.property_text(app.root, "RESOURCE_MANAGER");
+        resources.contains("Xcursor.size:\t64\n") && resources.contains("Xcursor.theme:\tAdwaita\n")
+    });
+}
+
+#[test]
 fn a_display_of_a_smaller_scale_is_there_at_both_sizes() {
     let desk = Desk::start(&TWICE);
     let app = x11_app(&desk);

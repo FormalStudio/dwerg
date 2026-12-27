@@ -452,6 +452,27 @@ fn a_window_moves_and_resizes_by_its_app_and_by_the_hand() {
 }
 
 #[test]
+fn an_x11_title_bar_keeps_the_button_grab_across_a_key_press() {
+    let desk = Desk::start(&["800x600"]);
+    let app = x11_app(&desk);
+    let window = app.window("own bar", (0, 0, 300, 240), BLUE);
+    app.configure(window, &at(50, 60));
+    open(&desk, &app, window, "own bar");
+    pointer(&desk, 100., 78.);
+    button(&desk, true);
+    // A client may wait for a threshold before handing the drag to the window manager.
+    pointer(&desk, 112., 83.);
+    key(&desk, KEY_A);
+    app.connection.ungrab_pointer(x11rb::CURRENT_TIME).unwrap();
+    app.ask(window, "_NET_WM_MOVERESIZE", [112, 83, 8, 1, 1]);
+    pointer(&desk, 180., 110.);
+    desk.advance(ms(50));
+    button(&desk, false);
+    desk.advance(ms(500));
+    assert_eq!(place(&desk, "own bar"), (130, 92, 300, 240));
+}
+
+#[test]
 fn a_window_is_maximised_fullscreen_minimised_and_closed() {
     let desk = Desk::start(&["800x600"]);
     let app = x11_app(&desk);

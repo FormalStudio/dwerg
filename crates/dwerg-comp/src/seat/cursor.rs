@@ -17,7 +17,7 @@ use smithay::{
         allocator::Fourcc,
         renderer::{ImportMem, element::memory::MemoryBuffer},
     },
-    input::pointer::{CursorImageStatus, CursorImageSurfaceData},
+    input::pointer::{CursorIcon, CursorImageStatus, CursorImageSurfaceData},
     reexports::wayland_server::protocol::wl_surface::WlSurface,
     utils::Transform,
     wayland::compositor::{SurfaceAttributes, with_states},
@@ -108,6 +108,13 @@ fn step(delays: &[u32], after: Duration) -> (usize, Option<Duration>) {
         }
     }
     (0, None)
+}
+
+impl super::Seats {
+    /// An X11 client that sets no cursor inherits the root window's first frame.
+    pub(crate) fn desktop_arrow(&self, size: u32) -> Option<&Image> {
+        Some(&self.cursor.shapes.get(&(CursorIcon::Default, size))?.as_ref()?.first()?.image)
+    }
 }
 
 impl State {
@@ -295,6 +302,14 @@ impl State {
             size: Size::new(width / scale, height / scale),
             hotspot: Point::new(f64::from(image.xhot) / scale, f64::from(image.yhot) / scale),
         }))
+    }
+
+    pub(crate) fn request_arrow(&mut self, size: u32) {
+        let key = (CursorIcon::Default, size);
+        if !self.seats.cursor.shapes.contains_key(&key) {
+            self.seats.cursor.shapes.insert(key, None);
+            self.read_cursor(key);
+        }
     }
 
     fn read_cursor(&mut self, key: Key) {
