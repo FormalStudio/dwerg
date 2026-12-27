@@ -91,6 +91,7 @@ fn headphones(log: PathBuf, cx: &mut App) -> Entity<Machine> {
         modes: vec![Noise::Transparency, Noise::Adaptive, Noise::Cancelling],
         worn: Some(std::env::var_os("STAGE_BUDS_OUT").is_none()),
         control_held: false,
+        unanswered: false,
     };
     cx.new(|cx| {
         let demo = set.clone();

@@ -443,6 +443,7 @@ impl Quick {
                 self.ask(Ask::Able, cx);
             }
             Some(Menu::Of(What::Wifi)) => self.scan(cx),
+            Some(Menu::Of(What::Bluetooth)) => self.ask(Ask::RetryHeadphones, cx),
             _ => {}
         }
         cx.notify();

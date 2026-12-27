@@ -29,6 +29,8 @@ pub(super) fn status(set: &Headset) -> Option<&'static str> {
         Some("Connecting…")
     } else if set.worn == Some(false) && !set.modes.is_empty() {
         Some("Put in an earbud to change noise control")
+    } else if set.unanswered {
+        Some("The headphones did not answer")
     } else {
         None
     }

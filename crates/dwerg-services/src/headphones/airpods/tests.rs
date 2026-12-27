@@ -172,6 +172,7 @@ fn an_unanswered_request_expires_and_taking_buds_out_blocks_controls() {
         assert_eq!(replies.recv().await.unwrap().1, Some(Transparency));
         let (confirmed, pending) = replies.recv().await.unwrap();
         assert_eq!(confirmed.noise, Some(Adaptive));
+        assert!(confirmed.unanswered);
         assert_eq!(pending, None);
         let mut seen = State::default();
         peer.receive(&mut seen).await.unwrap();
@@ -239,7 +240,7 @@ fn a_link_lost_with_a_pending_write_reconnects_without_replaying_it() {
         assert_eq!(replies.recv().await.unwrap(), (Some(Noise::Adaptive), Some(Noise::Cancelling)));
         old.receive(&mut State::default()).await.unwrap();
         drop(old);
-        assert_eq!(replies.recv().await.unwrap(), (Some(Noise::Adaptive), None));
+        assert_eq!(replies.recv().await.unwrap(), (None, None));
         send.send(Noise::Transparency).await.unwrap();
         new.set_noise(model, Noise::Cancelling).await.unwrap();
         assert_eq!(replies.recv().await.unwrap(), (Some(Noise::Cancelling), None));

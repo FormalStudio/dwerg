@@ -78,6 +78,8 @@ pub enum Ask {
     Bluetooth(bool),
     /// Change the noise mode on this device.
     Noise(String, Noise),
+    /// Retry failed channels when the user opens Bluetooth.
+    RetryHeadphones,
     /// Connects a device, or ends that.
     Device(bluetooth::Device, bool),
     /// Looks for devices that are not paired, or stops that. They are in [`Bluetooth::near`] meanwhile. Whoever shows them
@@ -288,6 +290,11 @@ impl Machine {
             Ask::Forget(network) => network::forget(&bus().await?, &network).await.map_err(failed)?,
             Ask::Wired(device, on) => network::use_wired(&bus().await?, &device, on).await.map_err(failed)?,
             Ask::Tunnel(tunnel, on) => network::use_tunnel(&bus().await?, &tunnel, on).await.map_err(failed)?,
+            Ask::RetryHeadphones => {
+                if let Some(control) = &self.headphones {
+                    control.retry();
+                }
+            }
             Ask::Noise(path, mode) => {
                 if !self.headphones.as_ref().is_some_and(|control| control.set(&path, mode)) {
                     return Err(Failure::Other);

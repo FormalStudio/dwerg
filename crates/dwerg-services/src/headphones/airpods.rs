@@ -98,6 +98,8 @@ pub struct State {
     pub single: Option<Level>,
     /// Last noise mode confirmed by the device.
     pub noise: Option<Noise>,
+    /// A request expired before the headphones confirmed it.
+    pub unanswered: bool,
     /// Whether at least one ear is wearing the device.
     pub worn: Option<bool>,
 }
@@ -292,6 +294,7 @@ async fn run<F: Future<Output = io::Result<Channel>>>(
                 }
                 failures = 0;
                 state.worn = None;
+                state.noise = None;
                 report(state, None, false);
             }
             Err(_) => {
@@ -340,6 +343,7 @@ impl Channel {
                         report(*state, wanted.map(|w| w.0), false);
                         continue;
                     }
+                    state.unanswered = false;
                     let expires = Instant::now() + confirm;
                     wanted = Some((mode, expires));
                     report(*state, Some(mode), false);
@@ -353,7 +357,10 @@ impl Channel {
                         wanted = None;
                     }
                 }
-                Event::Expired => wanted = None,
+                Event::Expired => {
+                    state.unanswered = true;
+                    wanted = None;
+                }
             }
             report(*state, wanted.map(|w| w.0), false);
         }
