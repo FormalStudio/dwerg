@@ -11,7 +11,7 @@ use crate::{
     font::Font,
     gnome,
     keys::{HotCorner, SCROLL},
-    record::{Applies, Colour, Either, Plugin, Waits, choices, table},
+    record::{Applies, Colour, Either, Plugin, choices, table},
 };
 
 fn list(items: &[&str]) -> Vec<String> {
@@ -28,7 +28,7 @@ table! {
         },
         /// The colour of what is chosen, turned on or suggested: one of GNOME's, one like `#4385be`, the wallpaper's or
         /// the theme's.
-        pub accent: Either<Accent, Colour> = Either::This(Accent::Blue) => Appearance / Shown: "Accent Color" { waits: Some(Waits::Partly("2P", "on the desktop")),
+        pub accent: Either<Accent, Colour> = Either::This(Accent::Blue) => Appearance / Shown: "Accent Color" {
             words: "highlight colour", gnome: &["org.gnome.desktop.interface accent-color"],
             // The names that only Dwerg has are none of GNOME's.
             import: Some(|said| said[0].filter(|name| !["wallpaper", "theme"].map(Some).contains(&name.as_str())).cloned()),
@@ -196,15 +196,15 @@ table! {
     /// The top bar.
     pub struct Bar {
         /// Its items from the edge where a line of text begins.
-        pub left: Vec<String> = list(&["workspaces"]) => Bar / Shown: "Start" {
+        pub left: Vec<String> = list(&["workspaces"]) => Bar / Shown: "Start of the Bar" {
             words: "top panel items left", plugin: Plugin::Read,
         },
         /// Its items in the middle.
-        pub center: Vec<String> = list(&["clock"]) => Bar / Shown: "Middle" {
+        pub center: Vec<String> = list(&["clock"]) => Bar / Shown: "Middle of the Bar" {
             words: "top panel items centre", plugin: Plugin::Read,
         },
         /// Its items up to the edge where a line of text ends.
-        pub right: Vec<String> = list(&["now-playing", "plugins", "tray", "indicators", "input", "status"]) => Bar / Shown: "End" {
+        pub right: Vec<String> = list(&["now-playing", "plugins", "tray", "indicators", "input", "status"]) => Bar / Shown: "End of the Bar" {
             words: "top panel items right", plugin: Plugin::Read,
         },
         /// How high it is, in logical pixels, and never too low for its text. As the notch it is as high as that on a
@@ -606,6 +606,17 @@ impl Scheme {
 }
 
 impl Appearance {
+    /// Red, green and blue of the accent.
+    pub fn accent_rgb(&self) -> [u8; 3] {
+        match &self.accent {
+            Either::This(accent) => accent.rgb(),
+            Either::That(colour) => {
+                let [red, green, blue, _] = colour.rgba();
+                [red, green, blue]
+            }
+        }
+    }
+
     /// What is behind the windows in the style that there is now, or nothing for Dwerg's own.
     pub fn picture(&self) -> Option<&Picture> {
         let dark = self.wallpaper_dark.as_ref().filter(|_| self.style == Scheme::Dark);

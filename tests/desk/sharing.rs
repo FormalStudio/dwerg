@@ -61,11 +61,19 @@ fn keys(stage: &Stage, keys: &[u32]) {
 
 impl Asked {
     fn new(scene: Scene, kinds: Kind, several: bool, purpose: Purpose) -> Self {
+        Self::with(scene, kinds, several, purpose, false)
+    }
+
+    /// The same with one that can be remembered.
+    fn with(scene: Scene, kinds: Kind, several: bool, purpose: Purpose, lasts: bool) -> Self {
         let stage = scene.open();
         let mut portal = App::new(stage.desk.connect_as(Client::Portal).connection.clone());
         let share = portal.bind::<DwergShareManagerV1>().create_share(&portal.handle, ());
         share.set_app("org.example.Call".into());
         share.set_kinds(kinds, several.into());
+        if lasts {
+            share.offer_to_remember();
+        }
         share.ask(purpose);
         portal.sync();
         wait(&stage, true);
@@ -111,7 +119,26 @@ fn the_app_gets_what_is_chosen_and_nothing_before_that() {
     wait(&asked.stage, false);
     let told = asked.told();
     assert!(told[0].starts_with("Display { index: 0") && told[1].contains("title: \"Pictures\""), "{told:?}");
-    assert_eq!(told[2..], ["Granted"]);
+    assert_eq!(told[2..], ["Granted { yes: Value(Once) }"]);
+}
+
+/// The switch comes after the list, and before the buttons.
+#[test]
+fn the_app_is_remembered_with_the_switch_on() {
+    for (style, language, switch, yes) in
+        [("light", "en_US.UTF-8", &[TAB][..], "Once"), ("dark", "ar_EG.UTF-8", &[TAB, SPACE], "Remembered")]
+    {
+        let settings = format!("appearance.style = {style:?}");
+        let scene = Scene { settings: &settings, language, ..scene() };
+        let mut asked = Asked::with(scene, Kind::Display, false, Purpose::Cast, true);
+        keys(&asked.stage, &[TAB, SPACE]);
+        keys(&asked.stage, switch);
+        asked.stage.settle();
+        golden!("sharing", &format!("dialog-remember-{style}"), asked.stage.desk.capture(1));
+        keys(&asked.stage, &[TAB, TAB, ENTER]);
+        wait(&asked.stage, false);
+        assert_eq!(asked.told().last().copied(), Some(&*format!("Granted {{ yes: Value({yes}) }}")));
+    }
 }
 
 #[test]

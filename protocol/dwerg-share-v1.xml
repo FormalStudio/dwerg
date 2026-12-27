@@ -62,6 +62,12 @@
       <entry name="impossible" value="1" summary="it is not there, or the session is locked"/>
     </enum>
 
+    <enum name="yes">
+      <entry name="unasked" value="0" summary="it was allowed before, or is no question"/>
+      <entry name="once" value="1" summary="the user has allowed it"/>
+      <entry name="remembered" value="2" summary="the user has, and wants the app to be remembered after its end"/>
+    </enum>
+
     <enum name="error">
       <entry name="already_asked" value="0" summary="it was asked for before"/>
       <entry name="invalid_value" value="1" summary="not one of the entries"/>
@@ -105,6 +111,12 @@
       </description>
       <arg name="identifier" type="string" summary="as in ext_foreign_toplevel_handle_v1"/>
       <arg name="app_id" type="string"/>
+    </request>
+
+    <request name="offer_to_remember">
+      <description summary="the app wants to be remembered after its end">
+        For a cast. The user can say so with the answer, and granted has it. Without this nobody is asked about it.
+      </description>
     </request>
 
     <request name="ask">
@@ -155,6 +167,7 @@
 
     <event name="granted">
       <description summary="it can begin"/>
+      <arg name="yes" type="uint" enum="yes"/>
     </event>
 
     <event name="refused">

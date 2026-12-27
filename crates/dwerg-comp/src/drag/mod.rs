@@ -10,6 +10,7 @@ mod items;
 mod rest;
 mod shell;
 mod source;
+mod target;
 mod tow;
 
 use std::time::Duration;
@@ -142,13 +143,18 @@ impl Drag {
 }
 
 impl State {
-    /// Has a hand carry something from now on. What it holds has to be known before, as nothing hears of that hand any more.
+    /// Has a hand carry something from now on. What it holds has to be known before, as nothing hears of that hand any more
+    /// but an X11 app that drags by itself.
     fn lift(&mut self, drag: Drag) {
         let holder = drag.holder;
         self.cancel_drag();
         self.end_drag();
         self.drag.held = Some(drag);
-        self.take_hand(holder);
+        if self.x11_drags() {
+            self.refresh_pointer();
+        } else {
+            self.take_hand(holder);
+        }
         self.redraw_all();
     }
 
@@ -166,6 +172,12 @@ impl State {
     /// Whether this button or finger holds something.
     pub(crate) fn holds(&self, holder: Holder) -> bool {
         self.drag.held.as_ref().is_some_and(|drag| drag.holder == holder && drag.is_held())
+    }
+
+    /// Whether what is held comes from an X11 app, which goes on hearing of the hand.
+    pub(crate) fn x11_drags(&self) -> bool {
+        let held = self.drag.held.as_ref().filter(|drag| drag.is_held());
+        held.and_then(Drag::parcel).is_some_and(|parcel| parcel.of_x11)
     }
 
     /// Whether a button of the pointer holds something.

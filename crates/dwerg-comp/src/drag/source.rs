@@ -8,6 +8,7 @@ use std::{
 
 use smithay::{
     input::dnd::{DndAction, Source, SourceMetadata},
+    reexports::wayland_server::protocol::wl_data_device_manager::DndAction as Actions,
     utils::IsAlive,
 };
 
@@ -32,6 +33,12 @@ impl Dragged {
 
     pub fn end(&self) -> Option<End> {
         *self.end.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// What it can do.
+    pub fn actions(&self) -> Actions {
+        let can = self.metadata().map(|it| it.dnd_actions).unwrap_or_default();
+        can.into_iter().fold(Actions::empty(), |all, one| all | Actions::from(one))
     }
 
     /// Says whether it had not ended before.

@@ -8,7 +8,7 @@ use dwerg_layout::{Command, OutputId, Picker, Point, Rect, WindowId, WorkspaceId
 use dwerg_scene::{Content, Corners, Node, NodeId, Value};
 use smithay::input::pointer::{CursorIcon, CursorImageStatus};
 
-use crate::{State, TimerId, accent::ACCENT, desktop::Layer};
+use crate::{State, TimerId, accent, desktop::Layer};
 
 /// The longer side of a window in the hand, unless it is smaller already, and how much of it is seen.
 const LARGEST: f64 = 256.;
@@ -174,7 +174,10 @@ impl State {
     fn show_line(&mut self, output: OutputId, at: Point) {
         let height = LARGEST;
         let rect = Rect::new((at.x - LINE / 2.).round(), (at.y - height / 2.).round(), LINE, height);
-        let line = Node { radius: Corners::from(LINE / 2.), ..Node::new(rect, Content::Color(ACCENT.into())) };
+        let line = Node {
+            radius: Corners::from(LINE / 2.),
+            ..Node::new(rect, Content::Color(accent::of(&self.settings.appearance).into()))
+        };
         let line = self.desktop.layer(output, Layer::Overview).and_then(|layer| self.scene.insert(layer, line));
         if let Some(lift) = &mut self.wm.lift {
             lift.line = line;

@@ -231,7 +231,7 @@ impl Dispatch<DwergShareV1, ()> for State {
                 state.displays.push(Display { at: (x, y), size: (width, height) });
             }
             Area { x, y, width, height } => state.area = Some([x, y, width, height]),
-            Granted => state.answer = Some(Answer::Yes),
+            Granted { .. } => state.answer = Some(Answer::Yes),
             Refused { why: WEnum::Value(Refusal::User) } => state.answer = Some(Answer::No),
             Refused { .. } => state.answer = Some(Answer::Impossible),
             Gone { .. } | Ended => state.is_stopped = true,

@@ -10,7 +10,7 @@ use nd_adwaita::{Grid, shell::Shell};
 use nd_gpui::gpui::{Div, Font, FontWeight, Hsla, Pixels, SharedString, Styled, TextRun, Window, div, font, px, rgb};
 use nd_theme::{
     Metrics, OsTheme, Preset, Scheme, SystemFonts, TextStyle, TextStyles, ThemeRefinement, ThemeRegistry,
-    color::{parse_hex, with_alpha},
+    color::{contrast, parse_hex, with_alpha},
     matugen::DWERG_MAP,
 };
 use unicode_bidi::{BidiClass, Direction, bidi_class, get_base_direction};
@@ -93,6 +93,8 @@ pub struct StyleOptions {
     pub font: SharedString,
     /// Whether lines run from right to left.
     pub rtl: bool,
+    /// Red, green and blue of what is chosen or turned on, unless the theme names it.
+    pub accent: [u8; 3],
     /// The theme's, for the scheme that `dark` says.
     pub colours: Colours,
 }
@@ -105,6 +107,7 @@ impl Default for StyleOptions {
             text_scale: 1.,
             font: "Adwaita Sans".into(),
             rtl: false,
+            accent: [0x35, 0x84, 0xe4],
             colours: Colours::default(),
         }
     }
@@ -167,10 +170,20 @@ impl Style {
             },
             ..OsTheme::default()
         });
+        let accent = {
+            let [red, green, blue] = options.accent;
+            Hsla::from(rgb(u32::from_be_bytes([0, red, green, blue])))
+        };
         let theme = DWERG_MAP.iter().fold(ThemeRefinement::new(), |theme, (token, key)| {
             // An app's popover is white in light and its text not quite black. The shell has them the other way round. What
             // lies over a picture is lighter in an app.
             let shell = || match *token {
+                "accent" => Some(accent),
+                // White as in libadwaita, also where black would have more contrast, down to a light colour of the user's.
+                "on-accent" if options.colours.get("accent").is_none() => {
+                    let white = nd_gpui::gpui::white();
+                    Some(if contrast(white, accent) >= 2.5 { white } else { nd_gpui::gpui::black() })
+                }
                 "osd" => Some(rgb(0x2e2e33).into()),
                 "surface" if !options.dark => Some(rgb(0xfafafb).into()),
                 "text" if !options.dark => Some(rgb(0x222226).into()),
@@ -328,7 +341,7 @@ fn text_styles(scale: f32) -> TextStyles {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use nd_theme::color::{close, contrast, to_hex};
+    use nd_theme::color::{close, to_hex};
 
     fn style(dark: bool, colours: Colours) -> Style {
         Style::new(&StyleOptions { dark, colours, ..StyleOptions::default() })
@@ -354,6 +367,17 @@ mod tests {
         let gnome = self::style(true, Colours::default());
         assert!(!close(style.shell.track, gnome.shell.track));
         assert!(contrast(style.shell.text_second, style.shell.card) >= 4.5);
+    }
+
+    #[test]
+    fn the_accent_is_the_users_unless_the_theme_names_one() {
+        let style = |accent, colours| Style::new(&StyleOptions { accent, colours, ..StyleOptions::default() }).shell;
+        let seen = |shell: Shell| [shell.accent[0], shell.look.accent, shell.on_accent].map(to_hex);
+        assert_eq!(seen(style([0x91, 0x41, 0xac], Colours::default())), ["#9141ac", "#9141ac", "#ffffff"]);
+        assert_eq!(seen(style([0xc8, 0x88, 0x00], Colours::default()))[2], "#ffffff");
+        assert_eq!(seen(style([0xff, 0xee, 0x88], Colours::default()))[2], "#000000");
+        let (theme, _) = Colours::read([("accent", "#4385be")]);
+        assert_eq!(seen(style([0x91, 0x41, 0xac], theme))[0], "#4385be");
     }
 
     #[test]

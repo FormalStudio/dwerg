@@ -77,7 +77,10 @@ impl State {
         if has_window {
             self.window_dragged(to);
         }
-        if carries || has_window {
+        if carries && self.x11_drags() {
+            // The app looks for what is there when it hears of this.
+            self.look_below_pointer();
+        } else if carries || has_window {
             return;
         }
         if self.seats.swallowed_fingers.contains(&finger) {
@@ -148,6 +151,11 @@ impl State {
     pub(crate) fn finger_of(&self, serial: Serial) -> Option<(TouchSlot, Point, Option<&WlSurface>)> {
         let mut fingers = self.seats.fingers.iter();
         fingers.find(|(_, down)| down.serial == serial).map(|(finger, down)| (slot(*finger), down.at, down.on.as_ref()))
+    }
+
+    /// A finger that is down on such a surface, by its serial.
+    pub(crate) fn finger_on(&self, is_it: impl Fn(&WlSurface) -> bool) -> Option<(Serial, WlSurface)> {
+        self.seats.fingers.values().find_map(|down| Some((down.serial, down.on.clone().filter(&is_it)?)))
     }
 
     /// This many fingers, three or more, began to move together on the touchpad.
