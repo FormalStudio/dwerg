@@ -226,7 +226,10 @@ impl Sound {
 
     /// Whether something of an app is heard now.
     pub fn is_heard(&self) -> bool {
-        self.streams().any(|(node, is_heard)| is_heard && !is_ours(node))
+        let now = Instant::now();
+        self.streams().any(|(node, active)| {
+            active && !is_ours(node) && self.level(node, now).is_none_or(|level| !level.muted && level.volume > 0.)
+        })
     }
 
     /// Whether an app records from a microphone.
@@ -505,6 +508,28 @@ mod tests {
         sound.hear(Event::Link(link(20, LinkState::Paused)));
         assert_eq!(streams(&sound), [(20, false), (21, false)]);
         assert_eq!(sound.streams().next().unwrap().0.app().pid, Some(400));
+    }
+
+    #[test]
+    fn a_muted_app_and_the_desktops_own_sounds_leave_room_for_volume_feedback() {
+        let mut sound = sound(&[0.5], false);
+        let props = [("media.class", "Stream/Output/Audio"), ("media.role", "Notification")];
+        let mut app = Node::from_props(20, props.map(|(key, value)| (key.into(), value.into())).into());
+        app.audio = Some(AudioState { channels: vec![0], volumes: vec![Visual::new(1.)], muted: false });
+        sound.hear(Event::Node(app.clone()));
+        sound.hear(Event::Link(Link {
+            id: 1,
+            output_node: 20,
+            input_node: 7,
+            state: LinkState::Active,
+            ..Link::default()
+        }));
+        assert!(!sound.is_heard());
+        app.props.insert("media.role".into(), "Music".into());
+        sound.hear(Event::Node(app));
+        assert!(sound.is_heard());
+        sound.change_app(20, Wish::Mute, Instant::now());
+        assert!(!sound.is_heard());
     }
 
     #[test]

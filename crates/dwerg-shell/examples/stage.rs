@@ -6,7 +6,7 @@
 //! `scans=1` repeats the Wi-Fi scan every second while the menu is open.
 //! `players=goes` follows the players of the session, and with `players=still`
 //! the time of what they play stands still too, and the bars of the sound with it, at `bars=0,0.5,1,1,0.5,0`.
-//! With `app=<file>` an app is heard for as long as that file is there.
+//! With `app=playing` or `app=paused` an app has a stream to the first device.
 //! `cider=10767` is where Cider listens. With `tray=goes` the bar has the icons of the apps on the session's bus. With
 //! `sound=goes` the devices are PipeWire's, and with `location=goes` GeoClue on the system's bus is asked, and UDisks with
 //! `drives=goes`. With `background=goes` the portal on the session's bus says which apps have no window. `displays=<folder>` is where the kernel lists them. With `machine=<file>` it follows the services of the
@@ -71,9 +71,8 @@ fn device(id: usize, name: &str, volume: &str) -> Node {
     node
 }
 
-/// Devices that do what they are told at once. The first one of each kind is in use. An app can be heard for as long as the
-/// file is there.
-fn sound(devices: Vec<Node>, app: Option<PathBuf>, cx: &mut App) -> Entity<Sound> {
+/// Devices that do what they are told at once. The first one of each kind is in use.
+fn sound(devices: Vec<Node>, app: Option<LinkState>, cx: &mut App) -> Entity<Sound> {
     let first = |sink| devices.iter().find(|node| node.node_type.sink == sink).map(|node| node.name.clone());
     let defaults = Defaults {
         sink: first(true).unwrap_or_default(),
@@ -98,23 +97,12 @@ fn sound(devices: Vec<Node>, app: Option<PathBuf>, cx: &mut App) -> Entity<Sound
     sound.update(cx, |sound, cx| {
         devices.into_iter().for_each(|node| sound.hear(Event::Node(node), cx));
         sound.hear(Event::Defaults(defaults), cx);
-        let Some(file) = app else { return };
+        let Some(state) = app else { return };
         let props = [("media.class", "Stream/Output/Audio"), ("application.name", "Music")];
         let app = Node::from_props(APP, props.map(|(key, value)| (key.into(), value.into())).into());
         sound.hear(Event::Node(app), cx);
-        cx.spawn(async move |sound, cx| {
-            let mut was = None;
-            loop {
-                let is_there = file.exists();
-                if was.replace(is_there) != Some(is_there) {
-                    let state = if is_there { LinkState::Active } else { LinkState::Paused };
-                    let link = Link { id: APP, output_node: APP, input_node: 40, state, ..Link::default() };
-                    sound.update(cx, |sound, cx| sound.hear(Event::Link(link), cx)).ok();
-                }
-                async_io::Timer::after(Duration::from_millis(20)).await;
-            }
-        })
-        .detach();
+        let link = Link { id: APP, output_node: APP, input_node: 40, state, ..Link::default() };
+        sound.hear(Event::Link(link), cx);
     });
     sound
 }
@@ -187,7 +175,7 @@ fn main() {
             "drives" => has_drives = value == "goes",
             "background" => has_background = value == "goes",
             "sound" => has_sound = value == "goes",
-            "app" => app = Some(PathBuf::from(value)),
+            "app" => app = Some(if value == "playing" { LinkState::Active } else { LinkState::Paused }),
             "location" => has_location = value == "goes",
             "displays" => displays = value.into(),
             "covers" => covers = Some(value.into()),

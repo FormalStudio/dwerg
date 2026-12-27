@@ -49,9 +49,7 @@ impl Player {
     }
 
     /// All that was played, by the files of the themes, once the last of it is over.
-    fn played(&self, stage: &Stage) -> Vec<String> {
-        // What is not to be heard gets the time to be.
-        std::thread::sleep(ms(300));
+    fn played(&self) -> Vec<String> {
         let said = std::fs::read_to_string(self.at("said")).unwrap_or_default();
         let sounds = self.at("sounds");
         let lines = said.lines().map(|line| {
@@ -64,26 +62,28 @@ impl Player {
             let file = Path::new(line.strip_prefix("--media-role=Notification ").unwrap());
             file.strip_prefix(&sounds).unwrap_or(file).to_str().unwrap().to_owned()
         });
-        let lines = lines.collect();
-        stage.settle();
-        lines
+        lines.collect()
     }
 
     /// Waits for this many, which are all that there are.
     fn plays(&self, stage: &Stage, sounds: &[&str]) {
         let begin = Instant::now();
-        while self.played(stage).len() < sounds.len() && begin.elapsed().as_secs() < 30 {}
-        assert_eq!(self.played(stage), sounds);
+        loop {
+            stage.settle();
+            let heard = self.played();
+            if heard.len() >= sounds.len() || begin.elapsed().as_secs() >= 30 {
+                assert_eq!(heard, sounds);
+                return;
+            }
+        }
     }
 }
 
 #[test]
 fn a_volume_key_is_heard_when_it_has_changed_something_that_can_be() {
     let player = Player::new();
-    let app = player.at("app");
-    let app_at = format!("app={}", app.display());
     let stage = Scene {
-        machine: &["speakers=90", "microphone=50", &app_at],
+        machine: &["speakers=90", "microphone=50", "app=paused"],
         environment: &[&player.environment()],
         ..Scene::default()
     }
@@ -100,16 +100,20 @@ fn a_volume_key_is_heard_when_it_has_changed_something_that_can_be() {
     press(DOWN_KEY, 3);
     press(MUTE, 4);
     press(MIC_MUTE, 4);
-    std::fs::write(&app, "").unwrap();
-    std::thread::sleep(ms(300));
-    press(DOWN_KEY, 4);
-    std::fs::remove_file(&app).unwrap();
-    std::thread::sleep(ms(300));
-    press(DOWN_KEY, 5);
     // Behind the lock the keys do the same.
     stage.desk.control(&Command::Lock(true));
     stage.desk.settle();
-    press(DOWN_KEY, 6);
+    press(DOWN_KEY, 5);
+}
+
+#[test]
+fn an_app_that_is_playing_already_tells_the_volume() {
+    let player = Player::new();
+    let stage =
+        Scene { machine: &["speakers=90", "app=playing"], environment: &[&player.environment()], ..Scene::default() }
+            .open();
+    stage.press(DOWN_KEY);
+    player.plays(&stage, &[]);
 }
 
 #[test]
@@ -131,7 +135,7 @@ fn one_sound_at_a_time_and_none_when_they_are_off() {
     player.plays(&stage, &[VOLUME]);
     stage.press(DOWN_KEY);
     player.plays(&stage, &[VOLUME; 2]);
-    stage.edit_settings("event-sounds = true", "event-sounds = false");
+    stage.follow("appearance.event-sounds = false\nappearance.style = \"dark\"");
     stage.press(DOWN_KEY);
     player.plays(&stage, &[VOLUME; 2]);
 }
@@ -217,7 +221,7 @@ fn a_notification_without_a_banner_is_not_heard() {
     let sends = |title, hints| send(&app, "Mail", title, "", &[], hints);
     sends("One", named("bell"));
     player.plays(&stage, &[]);
-    stage.edit_settings("disturb = true", "disturb = false");
+    stage.follow("notifications.do-not-disturb = false\nappearance.style = \"dark\"");
     stage.desk.control(&Command::Lock(true));
     stage.desk.settle();
     sends("Two", named("bell"));

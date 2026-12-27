@@ -30,7 +30,12 @@ const LONGEST: Duration = Duration::from_secs(10);
 /// How many themes one can have below it, and how much of a file is read that says so.
 const THEMES: usize = 16;
 const INDEX: u64 = 64 << 10;
-const NAMED: usize = 4096;
+const PATH_LIMIT: usize = 4096;
+
+/// A theme and a sound are each a single file name.
+fn is_name(name: &str) -> bool {
+    !matches!(name, "" | "." | "..") && name.len() <= 255 && !name.contains('/')
+}
 
 /// One of them.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -44,10 +49,16 @@ pub enum Chime {
 impl Chime {
     /// What a notification asks for. A name is no path, and a path is a whole one.
     pub fn wanted(file: Option<&str>, name: Option<&str>) -> Option<Self> {
-        let path = file.map(|file| Path::new(file.strip_prefix("file://").unwrap_or(file)));
-        let path = path.filter(|path| path.is_absolute() && path.as_os_str().len() <= NAMED);
-        let is_name = |name: &&str| !name.is_empty() && name.len() <= NAMED && !name.contains('/');
-        path.map(|path| Self::File(path.into())).or_else(|| Some(Self::Named(name.filter(is_name)?.into())))
+        let path = file.filter(|file| file.len() <= PATH_LIMIT).and_then(|file| {
+            if Path::new(file).is_absolute() {
+                Some(PathBuf::from(file))
+            } else if file.starts_with("file://") {
+                url::Url::parse(file).ok()?.to_file_path().ok()
+            } else {
+                None
+            }
+        });
+        path.map(|path| Self::File(path.into())).or_else(|| name.filter(|s| is_name(s)).map(|s| Self::Named(s.into())))
     }
 }
 
@@ -103,16 +114,21 @@ fn run(program: &Path, file: &Path) -> io::Result<()> {
 /// The file of a sound, as the Sound Theme Specification has it looked for: in the theme and in those below it, and then by
 /// a shorter name. None when nobody has it, or the theme wants it not to be heard.
 fn find(name: &str, theme: &str, folders: &[PathBuf]) -> Option<PathBuf> {
-    let mut themes = Vec::from([(theme.to_owned(), Index::read(theme, folders))]);
-    let mut at = 0;
-    while at < themes.len() && themes.len() < THEMES {
-        for below in themes[at].1.below.clone() {
-            if themes.iter().all(|(theme, _)| *theme != below) {
-                let index = Index::read(&below, folders);
-                themes.push((below, index));
-            }
+    if !is_name(name) {
+        return None;
+    }
+    let mut themes = Vec::new();
+    let mut pending = vec![theme.to_owned()];
+    while let Some(theme) = pending.pop() {
+        if !is_name(&theme) || themes.iter().any(|(seen, _)| seen == &theme) {
+            continue;
         }
-        at += 1;
+        let index = Index::read(&theme, folders);
+        pending.extend(index.below.iter().rev().cloned());
+        themes.push((theme, index));
+        if themes.len() == THEMES {
+            break;
+        }
     }
     if themes.iter().all(|(theme, _)| theme != BASE) {
         themes.push((BASE.into(), Index::read(BASE, folders)));
@@ -154,8 +170,8 @@ impl Index {
             lines.take_while(|line| !line.starts_with('[')).filter_map(|it| it.split_once('=')).collect();
         let list = |key: &str| -> Vec<String> {
             let value = lines.iter().find(|(name, _)| name.trim() == key).map_or("", |(_, value)| value);
-            let is_inside = |name: &&str| !name.is_empty() && !name.split('/').any(|part| part == "..");
-            value.split(',').map(str::trim).filter(is_inside).map(str::to_owned).collect()
+            let is_inside = |name: &&str| name.split('/').all(is_name);
+            value.split(',').map(str::trim).filter(is_inside).take(THEMES).map(str::to_owned).collect()
         };
         let within = Some(list("Directories")).filter(|within| !within.is_empty());
         Self { below: list("Inherits"), within: within.unwrap_or_else(|| vec!["stereo".into()]) }
@@ -209,9 +225,28 @@ mod tests {
     }
 
     #[test]
+    fn a_theme_and_its_fallbacks_stay_in_the_sound_folders() {
+        let folder = tempfile::tempdir().unwrap();
+        let root = folder.path();
+        let folders = [root.join("sounds")];
+        write(root, "other/stereo/bell.wav", "");
+        write(root, "sounds/sea/index.theme", "[Sound Theme]\nInherits=../other\nDirectories=../../other/stereo\n");
+        assert_eq!(find("bell", "../other", &folders), None);
+        assert_eq!(find("bell", "sea", &folders), None);
+        assert_eq!(find("bell", &root.join("other").to_string_lossy(), &folders), None);
+        write(root, "sounds/sea/index.theme", "[Sound Theme]\nInherits=lake,river\n");
+        write(root, "sounds/lake/index.theme", "[Sound Theme]\nInherits=sea,pond\n");
+        write(root, "sounds/pond/stereo/bell.wav", "");
+        write(root, "sounds/river/stereo/bell.wav", "");
+        assert_eq!(find("bell", "sea", &folders), Some(root.join("sounds/pond/stereo/bell.wav")));
+    }
+
+    #[test]
     fn a_notification_names_a_file_or_a_sound_and_nothing_else() {
         let wanted = Chime::wanted;
         assert_eq!(wanted(Some("file:///a/b.oga"), Some("bell")), Some(Chime::File(Path::new("/a/b.oga").into())));
+        assert_eq!(wanted(Some("file:///a/b%20c.oga"), None), Some(Chime::File(Path::new("/a/b c.oga").into())));
+        assert_eq!(wanted(Some("https://localhost/b.oga"), Some("bell")), Some(Chime::Named("bell".into())));
         assert_eq!(wanted(Some("b.oga"), Some("bell")), Some(Chime::Named("bell".into())));
         assert_eq!(wanted(None, Some("../../bell")), None);
         assert_eq!(wanted(Some(""), Some("")), None);

@@ -76,6 +76,7 @@ fn open(cx: &mut App) -> anyhow::Result<()> {
         machine: cx.new(|_| Machine::new(|_, _| Task::ready(Ok(None)))),
         status: cx.new(|_| Status::default()),
         sound,
+        chimes: cx.new(|_| Default::default()),
         light: cx.new(|_| Light::new(PathBuf::new(), |_, _| Box::pin(async { Ok(()) }))),
         playing: cx.new(|_| NowPlaying::default()),
         tray: cx.new(|cx| Tray::new(false, cx)),
