@@ -341,6 +341,7 @@ table! {
     pub struct Privacy {
         /// Programs that may record the screen, type and read the clipboard, by the full path of their file.
         pub allowed_programs: Vec<PathBuf> = Vec::new() => Privacy / Shown: "Allowed Programs" {
+            note: "These programs can record the screen, type and read the clipboard.",
             words: "record screen type clipboard permission", plugin: Plugin::Never, opens: true,
         },
     }
