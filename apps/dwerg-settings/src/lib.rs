@@ -1,5 +1,5 @@
-//! The Settings app: a page for each kind of setting, made from the records of `dwerg-settings`. It writes the user's
-//! file and nothing else, and sees its own changes the way everybody does, by reading that file.
+//! The Settings app: a page for each kind of setting, made from the records of `dwerg-settings`. It reads back changes to
+//! the user's settings file. Local plugins are managed separately in the user's data directory.
 
 mod about;
 mod about_data;
@@ -21,6 +21,7 @@ mod model;
 mod network;
 mod outputs;
 mod pages;
+mod plugins;
 mod prefs;
 mod reader;
 mod row;

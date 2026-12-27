@@ -248,6 +248,6 @@ fn the_running_dock_changes_icon_themes_in_both_directions() {
     {
         stage.follow(&settings(name));
         let image = stage.desk.capture(1);
-        assert!(image.pixels.chunks_exact(4).filter(|pixel| *pixel == colour).count() > 200, "{name}");
+        assert!(image.pixels.as_chunks::<4>().0.iter().filter(|pixel| **pixel == colour).count() > 200, "{name}");
     }
 }

@@ -25,6 +25,7 @@ use crate::{
     keyboard::{self, LAYOUTS, MoveLayout, OPTIONS, RemoveLayout},
     network::{self, Joining, PASSWORD, Wish},
     pages::{homes, is_found, is_there, page, place, title, working},
+    plugins::{self, Plugins},
     prefs,
     row::{Said, dot, has_page, row, set, trouble},
     shares,
@@ -87,6 +88,8 @@ pub enum Shown {
     Page(&'static str),
     /// The page of an app, by the app's id.
     App(String),
+    /// Local shell plugins.
+    Plugins,
     /// The page on which a setting is chosen, by its key.
     Choice(&'static str),
     /// The step in which a finger is added.
@@ -106,6 +109,7 @@ impl Shown {
             Self::Finger => fingers::title(Page::Fingerprint, model.reader()).into(),
             Self::App(app) => model.name_of(app).into(),
             Self::Shortcuts => "Keyboard Shortcuts".into(),
+            Self::Plugins => "Plugins".into(),
             Self::Command(at) if *at < model.bindings().commands.len() => "Your Own Shortcut".into(),
             Self::Command(_) => "New Shortcut".into(),
             Self::Rule(at) if *at < model.entries(RULES).len() => "Window Rule".into(),
@@ -121,7 +125,7 @@ impl Shown {
             Self::Shortcuts => is_shortcut(record),
             Self::App(_) => record.key.contains('*'),
             Self::Choice(key) => record.key == *key,
-            Self::Finger | Self::Command(_) | Self::Rule(_) => false,
+            Self::Plugins | Self::Finger | Self::Command(_) | Self::Rule(_) => false,
         }
     }
 
@@ -137,7 +141,7 @@ impl Shown {
         let page = |page: Page| Some(Self::Page(place(page).id));
         match self {
             Self::Page(_) => None,
-            Self::App(_) => page(Page::Apps),
+            Self::App(_) | Self::Plugins => page(Page::Apps),
             Self::Choice(key) if key.starts_with(KEYS) => Some(Self::Shortcuts),
             Self::Choice(key) => record(key).and_then(|record| page(record.about.page)),
             Self::Finger => page(Page::Fingerprint),
@@ -222,6 +226,7 @@ pub struct View {
     displays: Entity<Displays>,
     pub(crate) battery_range: usize,
     system: Option<crate::about::System>,
+    plugins: Entity<Plugins>,
     /// Where in the bar an item is dragged to.
     held: Entity<Held>,
     joining: Joining,
@@ -303,6 +308,8 @@ impl View {
         cx.observe(&names, |this, _, _| this.layout = None).detach();
         let displays = cx.new(|cx| Displays::new(model.clone(), cx));
         cx.observe(&displays, |_, _, cx| cx.notify()).detach();
+        let plugins = cx.new(|_| Plugins::default());
+        cx.observe(&plugins, |_, _, cx| cx.notify()).detach();
         let held = cx.new(|_| Held::default());
         cx.observe(&held, |_, _, cx| cx.notify()).detach();
         // Whether the file can be written changes without a word of it in the file, and a reader says not when it is there.
@@ -349,6 +356,7 @@ impl View {
             displays,
             battery_range: 0,
             system: None,
+            plugins,
             held,
             joining,
             code,
@@ -385,6 +393,9 @@ impl View {
     fn go_to(&mut self, wanted: &str, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(page) = page(wanted) {
             return self.show(Shown::Page(page.id()), window, cx);
+        }
+        if wanted == "plugins" {
+            return self.show(Shown::Plugins, window, cx);
         }
         if wanted == TOKEN {
             self.show(Shown::Page(place(Page::Bar).id), window, cx);
@@ -447,7 +458,8 @@ impl View {
         if shown == Shown::Shortcuts && !matches!(self.shown, Shown::Choice(_) | Shown::Command(_)) {
             self.keys.update(cx, |keys, cx| keys.set_text("", window, cx));
         }
-        let is_of_apps = |shown: &Shown| matches!(shown, Shown::App(_)) || *shown == Shown::Page(Page::Apps.id());
+        let is_of_apps =
+            |shown: &Shown| matches!(shown, Shown::App(_) | Shown::Plugins) || *shown == Shown::Page(Page::Apps.id());
         if !is_of_apps(&self.shown) || !is_of_apps(&shown) {
             self.names.update(cx, |names, cx| names.set_text("", window, cx));
         }
@@ -470,6 +482,9 @@ impl View {
         }
         if self.shown == Shown::Page(Page::About.id()) {
             Self::read_system(cx);
+        }
+        if self.shown == Shown::Plugins {
+            self.plugins.update(cx, Plugins::refresh);
         }
         if self.shown.names_apps() {
             Self::read_programs(cx);
@@ -799,6 +814,7 @@ impl View {
         };
         match &self.shown {
             Shown::Choice(key) => return self.choice(key, is_narrow, cx),
+            Shown::Plugins => groups.extend(plugins::groups(&self.plugins, cx)),
             Shown::Finger => return self.finger(cx),
             Shown::Command(at) => return self.command(*at, is_narrow, cx),
             Shown::Rule(at) => return self.rule(*at, is_narrow, cx),
@@ -1394,6 +1410,10 @@ impl View {
             .filter(|page| is_there(*page, self.model.read(cx)) && is_found(*page, text))
             .collect();
         let mut pages: Vec<Page> = live.clone();
+        let show_plugins = plugins::matches(text);
+        if show_plugins {
+            pages.push(Page::Apps);
+        }
         for record in &found {
             if !pages.contains(&record.about.page) {
                 pages.push(record.about.page);
@@ -1419,7 +1439,10 @@ impl View {
                 .control(open)
                 .build(cx)
             });
-            prefs::group(Some(name.into())).icon(place.icon).rows(to_page).rows(rows).build(cx)
+            let plugins = (page == Page::Apps && show_plugins).then(|| {
+                prefs::row("plugins-row".into(), "Plugins").control(self.plugins_button("Open", cx)).build(cx)
+            });
+            prefs::group(Some(name.into())).icon(place.icon).rows(to_page).rows(plugins).rows(rows).build(cx)
         });
         let groups = groups.collect();
         prefs::page(format!("found-{text}"), is_narrow, groups)
@@ -1490,10 +1513,21 @@ impl View {
         })
     }
 
+    fn plugins_button(&self, label: &'static str, cx: &Context<Self>) -> Button {
+        button("plugins", label).tooltip("Manage Plugins").on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+            let query = this.searched.read(cx).text().to_string();
+            this.show(Shown::Plugins, window, cx);
+            this.left = query;
+        }))
+    }
+
     /// What is done with all of what is shown, at the end of the header.
     fn ends(&self, cx: &mut Context<Self>) -> Vec<Button> {
         if self.is_searching(cx) {
             return Vec::new();
+        }
+        if self.shown == Shown::Page(Page::Apps.id()) {
+            return vec![self.plugins_button("Plugins", cx)];
         }
         if matches!(self.shown, Shown::Choice(key) if appearance::is_font(key)) {
             let select = button("select-font", "Select")
@@ -1701,7 +1735,10 @@ impl Render for View {
                 if this.leave(window, cx) {
                     return;
                 }
-                if matches!(this.shown, Shown::Choice(_) | Shown::Finger | Shown::Command(_) | Shown::Rule(_)) {
+                if matches!(
+                    this.shown,
+                    Shown::Choice(_) | Shown::Plugins | Shown::Finger | Shown::Command(_) | Shown::Rule(_)
+                ) {
                     this.back(window, cx);
                 } else {
                     cx.propagate();

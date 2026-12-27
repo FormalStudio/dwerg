@@ -16,6 +16,7 @@ async-channel.workspace = true
 async-executor.workspace = true
 async-io.workspace = true
 dwerg-services.workspace = true
+dwerg-plugin-api.workspace = true
 dwerg-settings.workspace = true
 dwerg-ui.workspace = true
 fontdb.workspace = true

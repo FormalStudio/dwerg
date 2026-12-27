@@ -1273,6 +1273,26 @@ fn sizes_are_read_in_percent(cx: &mut TestApp) {
 }
 
 #[nd::test]
+fn plugins_open_from_apps_search_and_a_direct_request(cx: &mut TestApp) {
+    let mut app = Settings::open(cx, "");
+    app.page(Page::Apps);
+    app.click("plugins");
+    assert!(app.node("install-plugin").is_some());
+    app.click("back");
+    assert!(app.node("search-names").is_some());
+    for term in ["plugins", "extensions", "install plugin"] {
+        app.search(term);
+        assert!(app.node("plugins-row").is_some());
+        app.click("plugins");
+        assert!(app.node("install-plugin").is_some());
+        app.click("back");
+        assert!(app.node("plugins-row").is_some());
+    }
+    app.go_to("plugins");
+    assert!(app.node("install-plugin").is_some());
+}
+
+#[nd::test]
 fn every_app_that_is_installed_can_be_set(cx: &mut TestApp) {
     let mut app = Settings::open(cx, "[apps.\"org.example.Gone\"]\ngame = true\n");
     let program = |id: &str, name: &str| Program { id: id.into(), name: name.into(), class: id.into(), icon: None };

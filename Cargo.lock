@@ -1993,6 +1993,7 @@ dependencies = [
  "async-channel",
  "async-executor",
  "async-io",
+ "dwerg-plugin-api",
  "dwerg-services",
  "dwerg-settings",
  "dwerg-ui",

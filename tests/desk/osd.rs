@@ -462,5 +462,5 @@ fn the_icon_fits_beside_a_pill_as_wide_as_the_available_room() {
     let [x, y, width, _] = rect(&stage);
     assert_eq!(width, 744);
     let icon = stage.desk.capture(1).part((x as u32 + 57, y as u32 + 46, 96, 96));
-    assert!(icon.pixels.chunks_exact(4).filter(|pixel| *pixel == WHITE).count() > 100);
+    assert!(icon.pixels.as_chunks::<4>().0.iter().filter(|pixel| **pixel == WHITE).count() > 100);
 }
