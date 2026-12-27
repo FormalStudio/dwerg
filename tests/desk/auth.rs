@@ -127,6 +127,8 @@ const NO_MATCH: &str = "PAM_ERROR_MSG Failed to match fingerprint";
 const LOCKED_OUT: &str = "PAM_ERROR_MSG Too many failed fingerprint attempts. Use your password.";
 const SCAN: &str = "PAM_TEXT_INFO fprintd:password-switch:";
 const PROMPT: &str = "PAM_PROMPT_ECHO_OFF Password: ";
+/// It says nothing more, and is gone.
+const GOES: &str = "";
 
 /// fprintd with one reader.
 struct Reader {
@@ -244,11 +246,11 @@ fn speak(mut wire: UnixStream, heard: &Sender<[String; 3]>, next: impl Fn() -> O
     let mut lines = BufReader::new(wire.try_clone().unwrap()).lines();
     let mut line = || lines.next()?.ok();
     let (Some(user), Some(cookie)) = (line(), line()) else { return };
-    while let Some(said) = next() {
+    while let Some(said) = next().filter(|said| said != GOES) {
         if wire.write_all(format!("{said}\n").as_bytes()).is_err() || ["SUCCESS", "FAILURE"].contains(&&*said) {
             return;
         }
-        if said == PROMPT {
+        if said.starts_with("PAM_PROMPT") {
             let Some(answer) = line() else { return };
             heard.send([user.clone(), cookie.clone(), answer]).ok();
         }
@@ -787,12 +789,27 @@ fn a_password_written_during_the_scan_is_for_a_password_alone() {
     assert_eq!(asked.heard()[2], "s");
 }
 
+/// A finger does nothing any more, and nothing says that it would.
+#[test]
+fn a_helper_that_goes_takes_the_reader_with_it() {
+    let asked = Asked::start_reading(reader(true), "dark", "800x600");
+    asked.helper.says(&[PLACE, GOES]);
+    let _answer = asked.ask("1");
+    asked.wait(true);
+    asked.all_is_said();
+    let gone = asked.picture();
+    asked.touches(true);
+    std::thread::sleep(Duration::from_millis(300));
+    assert!(asked.picture() == gone);
+    golden!("auth", "finger-dark-gone", gone);
+}
+
 /// The dialog has room for the longest line from the beginning, also where the text is large.
 #[test]
 fn large_words_about_a_finger_have_room() {
     let settings = "appearance.style = \"dark\"\nfonts.scale = 1.5";
     let asked = Asked::start_all(Polkit::Starts, Some(reader(false)), settings, "1200x900", &[]);
-    asked.helper.says(&["PAM_ERROR_MSG A password first, please.", PROMPT]);
+    asked.helper.says(&[PLACE, "PAM_ERROR_MSG A password first, please.", PROMPT]);
     let _answer = asked.ask("1");
     asked.wait(true);
     asked.all_is_said();
