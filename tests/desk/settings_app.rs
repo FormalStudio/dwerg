@@ -486,15 +486,19 @@ const RULE: [f64; 2] = [600., 577.];
 
 #[test]
 fn layouts_buttons_and_rules_are_seen_as_they_are() {
-    let text = "[appearance]\nwallpaper = \"Hills.png\"\nwallpaper-dark = \"Hills at Night.png\"\n[tiling]\nlayout = 'scrolling'\n[windows]\nbuttons = ['minimise', 'close']\n[[windows.rule]]\napp = 'org.gnome.Nautilus'\nworkspace = 2\nstate = 'maximised'\n[[windows.rule]]\napp = '*'\ntitle = 'Mail*'\nfloating = true\n";
+    let text = "[appearance]\nwallpaper = \"Hills.png\"\nwallpaper-dark = \"Hills at Night.png\"\n[tiling]\nlayout = 'scrolling'\n[windows]\nbuttons = ['minimise', 'close']\n[[windows.rule]]\napp = 'org.example.Letters'\nworkspace = 2\nstate = 'maximised'\n[[windows.rule]]\napp = '*'\ntitle = 'Mail*'\nfloating = true\n[[windows.rule]]\napp = 'paint'\non-top = true\n";
     let mut wrong = Vec::new();
     for (name, desktop, wanted, style, press) in [
         ("buttons", DESKTOP, "windows", "light", None),
         ("narrow", "480x760", "windows", "dark", None),
         ("rules", DESKTOP, "windows.rule", "light", None),
         ("rule", DESKTOP, "windows.rule", "dark", Some(RULE)),
+        ("rule-app", DESKTOP, "windows.rule", "light", Some([RULE[0], RULE[1] + 110.])),
     ] {
-        let app = Settings::open_at(desktop, wanted, style, text);
+        let folder = tempfile::tempdir().unwrap();
+        fs::create_dir(folder.path().join("dwerg")).unwrap();
+        programs(folder.path());
+        let app = Settings::with(Desk::start(&[desktop]), folder, Fprintd::start("", 0, &[]), 0, wanted, style, text);
         // The mark goes by the real clock.
         std::thread::sleep(Duration::from_secs(2));
         app.picture();

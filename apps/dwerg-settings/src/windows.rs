@@ -14,6 +14,7 @@ use toml::{Table, Value};
 use crate::{
     Model,
     appearance::Backdrop,
+    bar::{Program, picture},
     control::{self, Now, Set, pictures},
     displays::names,
     prefs,
@@ -326,7 +327,9 @@ pub fn rules(is_marked: bool, is_locked: bool, model: &Entity<Model>, cx: &App) 
     let mut rows = Vec::new();
     for (at, rule) in entries.iter().filter_map(Value::as_table).enumerate() {
         let text = |name: &str| rule.get(name).and_then(Value::as_str);
+        let program = text("app").and_then(|app| programs(state).iter().find(|one| one.class == app));
         let app = text("app").map_or("No App", |app| if app == "*" { "Any App" } else { app });
+        let app = program.map_or(app, |program| &program.name);
         let name = text("title").map_or_else(|| app.to_owned(), |title| format!("{app}, “{title}”"));
         let menu = move |menu: ContextMenu| {
             menu.entry(MenuItem::action("Move Up", MoveRule(at, at.saturating_sub(1))).enabled(at > 0))
@@ -338,7 +341,8 @@ pub fn rules(is_marked: bool, is_locked: bool, model: &Entity<Model>, cx: &App) 
             prefs::menu_button(format!("rule-{at}-options"), format!("{name}, options"), Icon::Ellipsis, menu)
                 .disabled(is_locked);
         let help = Some(summary(rule, state)).filter(|said| !said.is_empty());
-        let row = opens(format!("rule-{at}"), name, at, Some(options), false).help(help);
+        let row =
+            opens(format!("rule-{at}"), name, at, Some(options), false).help(help).before(program.and_then(picture));
         rows.push(row.menu((!is_locked).then_some(menu)).build(cx));
     }
     rows.push(opens("add-rule".into(), "Add Rule…".into(), entries.len(), None, is_locked).build(cx));
@@ -348,6 +352,40 @@ pub fn rules(is_marked: bool, is_locked: bool, model: &Entity<Model>, cx: &App) 
         Some(trouble) => group.above(trouble),
         None => group,
     }
+}
+
+fn programs(model: &Model) -> &[Program] {
+    model.programs().unwrap_or_default()
+}
+
+/// The most apps that are offered for what is typed.
+const OFFERED: usize = 5;
+
+/// The apps that what is typed can be meant for, each of which a press writes down as the rule needs it.
+fn offered(typed: &Entity<TextFieldState>, is_locked: bool, model: &Model, cx: &App) -> Option<prefs::Group> {
+    let text = typed.read(cx).text().trim().to_owned();
+    if is_locked || text.is_empty() || programs(model).iter().any(|app| app.class == text) {
+        return None;
+    }
+    let row = |app: &Program| {
+        let put = {
+            let (typed, class) = (typed.clone(), app.class.clone());
+            Rc::new(move |window: &mut Window, cx: &mut App| {
+                typed.update(cx, |typed, cx| typed.set_text(class.clone(), window, cx));
+            })
+        };
+        let press = put.clone();
+        let choose = button(format!("choose-{}", app.id), "Choose")
+            .tooltip(format!("Choose: {}", app.name))
+            .on_click(move |_: &ClickEvent, window, cx| put(window, cx));
+        prefs::row(format!("choose-{}-row", app.id), app.name.clone())
+            .before(picture(app))
+            .control(choose)
+            .on_press(move |window, cx| press(window, cx))
+            .build(cx)
+    };
+    let rows: Vec<_> = programs(model).iter().filter(|app| app.has(&text)).take(OFFERED).map(row).collect();
+    (!rows.is_empty()).then(|| prefs::group(Some("Installed Apps".into())).rows(rows))
 }
 
 fn opens(id: String, name: String, at: usize, options: Option<Button>, disabled: bool) -> prefs::Row {
@@ -452,12 +490,13 @@ impl RuleDraft {
             prefs::row(format!("{id}-row"), label).control(input).build(cx)
         };
         let matches = [
-            typed("rule-app", "App", "org.gnome.Nautilus", &self.app),
+            typed("rule-app", "App", "Name or ID", &self.app),
             typed("rule-title", "Window Title", "Any Title", &self.title),
         ];
         let mut parts: Vec<_> = trouble(RULES, model, cx).into_iter().collect();
         let group = prefs::group(Some("Match Windows".into())).rows(matches);
         parts.push(group.below(Some("Use * to match any text.")).build(cx));
+        parts.extend(offered(&self.app, is_locked, state, cx).map(|group| group.build(cx)));
         let rows = fields().iter().filter(|field| !is_match(field)).map(|field| {
             let name = name_of(field);
             let put = put.clone();

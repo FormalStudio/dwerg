@@ -123,7 +123,9 @@ impl Shown {
 
     /// Whether it says what installed apps are called.
     fn names_apps(&self) -> bool {
-        [Page::Apps, Page::Notifications, Page::Privacy].iter().any(|page| *self == Self::Page(page.id()))
+        [Page::Apps, Page::Notifications, Page::Privacy, Page::Windows]
+            .iter()
+            .any(|page| *self == Self::Page(page.id()))
     }
 
     /// What it was opened from.
@@ -273,8 +275,7 @@ impl View {
         let code = field("Code");
         let (name, command) = (field("Terminal"), field("foot --maximized"));
         let draft = Draft { name, command, shortcut: field("Super+Shift+A"), was: None };
-        let rule =
-            RuleDraft { app: field("org.gnome.Nautilus"), title: field("Any Title"), does: Table::new(), was: None };
+        let rule = RuleDraft { app: field("Name or ID"), title: field("Any Title"), does: Table::new(), was: None };
         // One that is chosen may be in the list no longer.
         cx.observe(&names, |this, _, _| this.layout = None).detach();
         let displays = cx.new(|cx| Displays::new(model.clone(), cx));
