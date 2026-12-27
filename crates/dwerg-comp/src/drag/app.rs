@@ -9,7 +9,7 @@ use dwerg_settings::keys::Modifiers;
 use smithay::{
     input::{
         Seat,
-        dnd::{DndAction, DndFocus, GrabType, OfferData, Source},
+        dnd::{DndAction, GrabType, Source},
         pointer::{CursorIcon, CursorImageStatus},
     },
     reexports::wayland_server::{
@@ -20,8 +20,8 @@ use smithay::{
             wl_surface::WlSurface,
         },
     },
-    utils::{IsAlive, SERIAL_COUNTER, Serial},
-    wayland::selection::data_device::{WaylandDndGrabHandler, WlOfferData},
+    utils::{IsAlive, Serial},
+    wayland::selection::data_device::WaylandDndGrabHandler,
 };
 
 use super::{
@@ -29,6 +29,7 @@ use super::{
     icon::Icon,
     items::{Landing, Load},
     source::{Dragged, End},
+    target::{Offer, Target},
 };
 use crate::{
     State, TimerId,
@@ -47,6 +48,8 @@ const MIDDLE: u32 = 0x112;
 /// Something that one app gives to another.
 pub(super) struct Parcel {
     source: Arc<Dragged>,
+    /// It comes from an X11 app, which goes on with the drag by itself and has a sign of its own at the pointer.
+    pub of_x11: bool,
     /// The first is under the hand and on the others.
     pub pictures: Vec<Icon>,
     /// The things, when the source has said something of them.
@@ -61,21 +64,12 @@ pub(super) struct Parcel {
     /// How many bytes of the names of its types each app was told that has answered none of it since. A window that changes
     /// below the hand is told them again and again, and one that does not read would be ended for it.
     told: Vec<(ClientId, usize)>,
-    /// What is held down on the keyboard.
+    /// What is held down on the keyboard, and what the source can do, which one of X11 changes on the way.
     keys: Modifiers,
+    can: Actions,
     verdict: Verdict,
     /// Until a target that does not answer counts as nothing.
     thinks: Option<TimerId>,
-}
-
-/// What is under the hand.
-struct Target {
-    surface: WlSurface,
-    at: Point,
-    /// None for a drag that has no source and is the app's own affair.
-    offer: Option<WlOfferData<Dragged>>,
-    /// Whether its app is told.
-    hears: bool,
 }
 
 /// What a target makes of it.
@@ -105,7 +99,7 @@ impl Verdict {
 /// Something that was dropped and that the target has not said yet to have.
 pub(super) struct Given {
     source: Arc<Dragged>,
-    offer: WlOfferData<Dragged>,
+    offer: Offer,
     /// The window it was dropped on, whose app can be asked whether it is alive.
     window: Option<WindowId>,
     /// The things, once nothing of them flies any more. Their source still has to hear when they were not taken after all.
@@ -152,6 +146,8 @@ impl State {
 
     /// Has the hand that went down with a serial carry what an app gives, with the pictures that it has said or with one. The
     /// source hears at once when it can not. `own` is that source when it is one of Wayland.
+    ///
+    /// One of X11 can say later what it has, and show its picture later.
     pub(crate) fn start_app_drag(
         &mut self,
         source: Box<dyn Source>,
@@ -172,8 +168,12 @@ impl State {
             Some((load, ground)) => load.pictures(*ground),
             None => icon.map(Icon::new).into_iter().collect(),
         };
+        let of_x11 = self.is_of_x11(&*source);
+        let source = Dragged::new(source);
         let parcel = Parcel {
-            source: Arc::new(Dragged::new(source)),
+            can: source.actions(),
+            source: Arc::new(source),
+            of_x11,
             pictures,
             load: lifts.map(|(load, _)| load),
             landing: None,
@@ -194,14 +194,16 @@ impl State {
             drag.opacity = Motion::at(0.);
             drag.opacity.to(now, 1., Style::new(100, Curve::Linear));
         }
-        self.sign(holder, CursorIcon::Default);
+        if !of_x11 {
+            self.sign(holder, CursorIcon::Default);
+        }
         self.lift(drag);
         self.tow();
     }
 
     /// Has the pointer say what becomes of what it holds. One that holds nothing says what it did before.
     fn sign(&mut self, holder: Holder, icon: CursorIcon) {
-        if matches!(holder, Holder::Button(_)) {
+        if matches!(holder, Holder::Button(_)) && !self.x11_drags() {
             self.set_cursor(CursorImageStatus::Named(icon));
         }
     }
@@ -219,39 +221,33 @@ impl State {
         let Some(hand) = self.drag.held.as_ref().map(Drag::hand) else { return };
         let Some(source) = self.parcel().map(|parcel| parcel.source.clone()) else { return };
         let types = source.metadata().map(|it| it.mime_types);
-        // One of X11 can say after the start what it has.
-        let below = self.under(hand).filter(|_| types.as_ref().is_none_or(|types| !types.is_empty()));
+        // One of X11 says what it has when it is over none of its own, and the windows of X11 are left to it.
+        let own = |state: &Self, surface: &WlSurface| {
+            state.parcel().is_some_and(|parcel| parcel.of_x11) && state.x11_number(surface).is_some()
+        };
+        let has = types.as_ref().is_none_or(|types| !types.is_empty());
+        let below = self.under(hand).filter(|(surface, _)| has || own(self, surface));
         let over = self.parcel().and_then(|parcel| parcel.over.as_ref()).map(|target| (&target.surface, target.at));
         if over == below.as_ref().map(|(surface, at)| (surface, *at)) {
             return;
         }
         let same = over.map(|(surface, _)| surface) == below.as_ref().map(|(surface, _)| surface);
-        let seat = self.seats.seat().clone();
         if same {
-            let (at, time) = (below.map(|(_, at)| at).unwrap_or_default(), self.input_time());
-            return self.with_target(|state, target| {
-                target.at = at;
-                if target.hears {
-                    let Target { surface, offer, .. } = target;
-                    DndFocus::motion(surface, state, offer.as_mut(), &seat, (at.x, at.y).into(), time);
-                }
-            });
+            let at = below.map(|(_, at)| at).unwrap_or_default();
+            return self.with_target(|state, target| target.moved(state, at));
         }
         self.leave_target();
         if let Some((surface, at)) = below {
             let hears = match (&types, surface.client()) {
+                _ if own(self, &surface) => true,
                 (Some(types), Some(to)) => self.can_be_told(to.id(), size_of_names(types)),
                 _ => source.is_client_local(&surface),
             };
-            let (serial, display) = (SERIAL_COUNTER.next_serial(), self.display.clone());
-            let offer = if hears {
-                DndFocus::enter(&surface, self, &display, source, &seat, (at.x, at.y).into(), &serial)
-            } else {
-                None
-            };
+            let target = Target::enter(self, source, surface, at, hears);
             if let Some(parcel) = self.parcel_mut() {
-                parcel.over = Some(Target { surface, at, offer, hears });
+                parcel.over = Some(target);
             }
+            self.target_acts();
         }
         self.look_at_verdict();
     }
@@ -272,11 +268,8 @@ impl State {
     /// The hand is not over the target any more, or nothing is carried there.
     fn leave_target(&mut self) {
         let Some(mut target) = self.parcel_mut().and_then(|parcel| parcel.over.take()) else { return };
-        let seat = self.seats.seat().clone();
-        if target.hears {
-            DndFocus::leave(&target.surface, self, target.offer.as_mut(), &seat);
-        }
-        let answered = target.offer.as_ref().is_some_and(WlOfferData::is_answered);
+        target.leave(self);
+        let answered = target.offer.as_ref().is_some_and(Offer::is_answered);
         if let Some(offer) = target.offer {
             offer.disable();
         }
@@ -284,7 +277,21 @@ impl State {
         if let Some(parcel) = self.parcel_mut() {
             parcel.told.retain(|(told, _)| !answered || Some(told) != app.as_ref());
             parcel.source.accepted(None);
+            if parcel.of_x11 {
+                // It keeps this for a target that names none.
+                parcel.source.choose_action(DndAction::None);
+            }
         }
+    }
+
+    /// Has the target do what the keys ask for.
+    fn target_acts(&mut self) {
+        let Some(source) = self.parcel().map(|parcel| parcel.source.clone()) else { return };
+        self.with_target(|state, target| {
+            if let Some(offer) = &target.offer {
+                offer.choose_action(state, &source);
+            }
+        });
     }
 
     /// Shows what the target has said, when that is something else than before.
@@ -350,12 +357,14 @@ impl State {
         if !parcel.source.alive() {
             return self.parcel_dissolves();
         }
-        if others {
-            self.with_target(|state, target| {
-                if let Some(offer) = &target.offer {
-                    offer.choose_action(state);
-                }
-            });
+        let can = parcel.source.actions();
+        let changes = std::mem::replace(&mut parcel.can, can) != can;
+        if changes {
+            // It is told of them with the place.
+            self.with_target(|state, target| target.moved(state, target.at));
+        }
+        if others || changes {
+            self.target_acts();
         }
         let links = self.tell_link();
         self.look_at_verdict();
@@ -421,14 +430,11 @@ impl State {
             Some(offer) => offer.validated(),
             None => target.hears,
         };
-        let Some(Target { surface, mut offer, .. }) = parcel.over.take_if(takes) else { return false };
-        let seat = self.seats.seat().clone();
-        DndFocus::drop(&surface, self, offer.as_mut(), &seat);
-        if let Some(offer) = &offer {
-            OfferData::drop(offer);
-        }
+        let Some(mut target) = parcel.over.take_if(takes) else { return false };
+        target.drop(self);
         source.drop_performed();
-        DndFocus::leave(&surface, self, offer.as_mut(), &seat);
+        target.leave(self);
+        let Target { surface, offer, .. } = target;
         let offers = offer.as_ref().map_or(Vec::new(), |offer| offer.wl_offers().to_vec());
         if let Some(offer) = offer {
             let window = self.xdg.window(&self.base_of(&surface));

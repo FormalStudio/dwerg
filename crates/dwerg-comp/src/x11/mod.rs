@@ -11,6 +11,7 @@
 mod arrange;
 mod clipboard;
 mod display;
+mod drag;
 mod manager;
 mod place;
 mod said;
