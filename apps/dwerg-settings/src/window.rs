@@ -17,6 +17,7 @@ use crate::{
     Family, Installed, Model, PAGES, appearance,
     bar::{self, EDGE, PINNED, Pin, Program, TILES, picture},
     bluetooth::{self, Pairs},
+    cider::{self, Kept, TOKEN},
     control::{Now, open, said},
     displays::{self, Displays},
     fingers::{self, AddFinger},
@@ -123,7 +124,7 @@ impl Shown {
 
     /// Whether it says what installed apps are called.
     fn names_apps(&self) -> bool {
-        [Page::Apps, Page::Notifications, Page::Privacy, Page::Windows]
+        [Page::Apps, Page::Bar, Page::Notifications, Page::Privacy, Page::Windows]
             .iter()
             .any(|page| *self == Self::Page(page.id()))
     }
@@ -226,6 +227,13 @@ pub struct View {
     discovers: bool,
     /// Whether the app is kept from being read.
     is_private: bool,
+    /// The key for Cider that is typed, and what has become of the last one.
+    token: Entity<TextFieldState>,
+    kept: Option<Kept>,
+    /// Whether one was typed. The field keeps what was in it, to undo.
+    had_token: bool,
+    /// Whether the window closes as soon as the key is in the keyring.
+    closes: bool,
     /// How often the page of the networks was opened, for what is to end with it.
     scans: u64,
     /// A page or a setting that is to be shown.
@@ -272,10 +280,11 @@ impl View {
         };
         let (families, keys, names) = (field("Search Fonts"), field("Search Shortcuts"), field("Search"));
         let joining = Joining { to: None, password: field("Password") };
-        let code = field("Code");
+        let (code, token) = (field("Code"), field("App Token"));
         let (name, command) = (field("Terminal"), field("foot --maximized"));
         let draft = Draft { name, command, shortcut: field("Super+Shift+A"), was: None };
         let rule = RuleDraft { app: field("Name or ID"), title: field("Any Title"), does: Table::new(), was: None };
+        cx.observe(&token, |this, token, cx| this.had_token |= !token.read(cx).text().is_empty()).detach();
         // One that is chosen may be in the list no longer.
         cx.observe(&names, |this, _, _| this.layout = None).detach();
         let displays = cx.new(|cx| Displays::new(model.clone(), cx));
@@ -289,6 +298,14 @@ impl View {
                 model.look(cx);
                 model.look_for_reader();
             });
+        });
+        // The app ends with its window, and a key that is on its way to the keyring would not get there. Who closes it
+        // twice does not want to wait for that.
+        let this = cx.weak_entity();
+        window.on_should_close(move |_, cx| {
+            let waits = this
+                .update(cx, |this, _| this.kept == Some(Kept::Saving) && !std::mem::replace(&mut this.closes, true));
+            !waits.unwrap_or(false)
         });
         let shown = Shown::Page(place(first).id);
         if shown.names_apps() {
@@ -319,6 +336,10 @@ impl View {
             pairs: Pairs::default(),
             discovers: false,
             is_private: false,
+            token,
+            kept: None,
+            had_token: false,
+            closes: false,
             scans: 0,
             wanted: None,
             marked: (None, 0),
@@ -342,6 +363,10 @@ impl View {
         if let Some(page) = page(wanted) {
             return self.show(Shown::Page(page.id()), window, cx);
         }
+        if wanted == TOKEN {
+            self.show(Shown::Page(place(Page::Bar).id), window, cx);
+            return self.mark(wanted, window, cx);
+        }
         let model = self.model.read(cx);
         let of_app = |record: &Record| {
             let is_it = |app: &&str| record.key.contains('*') && record.key_of(app) == wanted;
@@ -364,10 +389,15 @@ impl View {
         if record.key.contains('*') && !matches!(self.shown, Shown::App(_)) {
             return;
         }
-        self.asked = Some(wanted.to_owned());
         if record.about.level == Level::Advanced {
             self.open.insert(self.shown.clone());
         }
+        self.mark(wanted, window, cx);
+    }
+
+    /// Brings a row into view and marks it for a while.
+    fn mark(&mut self, wanted: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.asked = Some(wanted.to_owned());
         window.scroll_into_view(cx, &format!("{wanted}-row"));
         let mark = self.marked.1 + 1;
         self.marked = (Some(wanted.to_owned()), mark);
@@ -396,6 +426,8 @@ impl View {
             self.names.update(cx, |names, cx| names.set_text("", window, cx));
         }
         self.stop_joining(window, cx);
+        self.token.update(cx, |token, cx| token.set_text("", window, cx));
+        self.kept = self.kept.filter(|kept| *kept == Kept::Saving);
         self.shown = shown;
         self.scans += 1;
         self.part = Part::Page;
@@ -453,6 +485,8 @@ impl View {
         let is_private = self.joining.to.is_some()
             || machine.wants_password().is_some()
             || machine.known().bluetooth.pairing.is_some()
+            || self.had_token
+            || self.sees(Page::Bar, cx) && self.takes_token(cx)
             || machine.is_asked(|ask| matches!(ask, Ask::Join(..) | Ask::Pair(_)));
         if is_private == std::mem::replace(&mut self.is_private, is_private) {
             return;
@@ -500,6 +534,42 @@ impl View {
         self.joining.to = None;
         self.joining.password.update(cx, |password, cx| password.set_text("", window, cx));
         self.model.update(cx, Model::forget_refused);
+    }
+
+    /// Whether a key for Cider can be typed: it is installed, or the shell asks for the key.
+    fn takes_token(&self, cx: &App) -> bool {
+        self.asked.as_deref() == Some(TOKEN) || cider::is_installed(self.model.read(cx))
+    }
+
+    /// Where the key for Cider is typed.
+    fn token(&self, cx: &mut Context<Self>) -> Option<prefs::Group> {
+        if !self.takes_token(cx) {
+            return None;
+        }
+        let this = cx.weak_entity();
+        let save = move |window: &mut Window, cx: &mut App| {
+            let _ = this.update(cx, |this, cx| this.save_token(window, cx));
+        };
+        Some(cider::group(&self.token, self.kept, self.marked() == Some(TOKEN), save, cx))
+    }
+
+    /// Puts the key for Cider that is typed in the keyring.
+    fn save_token(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let key = Zeroizing::new(self.token.read(cx).text().trim().to_owned());
+        self.token.update(cx, |token, cx| token.set_text("", window, cx));
+        self.kept = Some(Kept::Saving);
+        let (this, window) = (cx.weak_entity(), window.id());
+        nd::system::spawn(cider::keep(key), move |is_kept, cx| {
+            let closes = this.update(cx, |this, cx| {
+                this.kept = Some(if is_kept { Kept::Saved } else { Kept::Refused });
+                cx.notify();
+                std::mem::take(&mut this.closes) && is_kept
+            });
+            if closes.unwrap_or(false) {
+                cx.close_window(window);
+            }
+        });
+        cx.notify();
     }
 
     /// Joins or leaves a network.
@@ -725,6 +795,7 @@ impl View {
                 groups.extend(displays);
                 for (title, mut records) in page(id).map(homes).unwrap_or_default() {
                     records.retain(|record| !is_shortcut(record));
+                    let is_playing = records.iter().any(|record| record.key.starts_with("now-playing."));
                     let is_asked = |record: &Record| self.asked.as_ref() == Some(&record.key);
                     let is_here = |record: &&Record| is_asked(record) || words::is_shown(record, self.model.read(cx));
                     let here = records.into_iter().filter(is_here);
@@ -771,6 +842,9 @@ impl View {
                         group = group.beside(dot(record, self.model.read(cx), cx)).above(pictures.into_any_element());
                     }
                     groups.push(group);
+                    if is_playing {
+                        groups.extend(self.token(cx));
+                    }
                 }
                 if *id == place(Page::Privacy).id {
                     groups.push(shares::group(&self.model, cx));
@@ -1409,6 +1483,9 @@ impl Render for View {
         let is_typed = self.joining.to.is_some() || !self.joining.password.read(cx).text().is_empty();
         if is_typed && (is_list || is_searching) {
             self.stop_joining(window, cx);
+        }
+        if (is_list || is_searching) && !self.token.read(cx).text().is_empty() {
+            self.token.update(cx, |token, cx| token.set_text("", window, cx));
         }
         let title = match &self.shown {
             _ if is_searching => "Search Results".into(),

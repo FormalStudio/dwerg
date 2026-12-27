@@ -215,6 +215,10 @@ fn modes(players: &Players) -> (Option<bool>, Option<bool>, Option<Repeat>) {
     (player.liked(), player.shuffle(), player.repeat())
 }
 
+fn wants_key(players: &Players) -> bool {
+    players.current().is_some_and(|player| players.wants_key(player.bus_name()))
+}
+
 fn permission(players: &Players) -> Option<bool> {
     players.current()?.wants_permission()
 }
@@ -356,8 +360,9 @@ fn cider_asks_the_user_for_permission() {
         until(players, |players| permission(players) == Some(false)).await;
         assert_eq!(modes(&players.borrow()), (None, None, None));
         // One that is too old for that.
+        assert!(!wants_key(&players.borrow()));
         press(own, players, Press::Connect).await;
-        assert_eq!(permission(&players.borrow()), Some(false));
+        assert_eq!((permission(&players.borrow()), wants_key(&players.borrow())), (Some(false), true));
 
         cider.change(|cider| cider.asks = true);
         let command = players.borrow_mut().press(Press::Connect, Instant::now()).unwrap();
@@ -368,6 +373,38 @@ fn cider_asks_the_user_for_permission() {
         let (attributes, key) = safe.lock().unwrap().kept.clone().unwrap();
         assert_eq!((&*attributes["app"], &*attributes["xdg:schema"]), ("cider", "dev.formalsnake.NowPlaying"));
         assert_eq!(key, "a new key");
+    });
+}
+
+#[test]
+fn a_key_that_the_user_has_made_opens_cider() {
+    let bus = Bus::start();
+    let cider = Cider::start(PLAYING.title);
+    cider.change(|cider| (cider.key, cider.asks) = (Some("made by hand"), false));
+    let safe = Kept::default();
+    follow_with(&bus, cider.1, async |own, players| {
+        let _keyring = keyring(&bus.address, &safe).await;
+        let (_connection, _) = bus.play("cider", PLAYING).await;
+        until(players, |players| permission(players) == Some(false)).await;
+        press(own, players, Press::Connect).await;
+        assert!(wants_key(&players.borrow()));
+        let set = |asks: bool| {
+            let mut safe = safe.lock().unwrap();
+            (safe.asks_to_keep, safe.is_refused) = (asks, asks);
+        };
+        set(true);
+        assert!(media::keep_cider_key(own, "made by hand").await.is_err(), "the user does not allow it");
+        set(false);
+        // It is Cider that was asked, whoever is on show by now.
+        let asked = players.borrow().current().unwrap().bus_name().to_owned();
+        let (_other, _) = bus.play("mock", PLAYING).await;
+        players.borrow_mut().select(Some("org.mpris.MediaPlayer2.mock".into()));
+        until(players, |players| players.current().is_some_and(|player| player.bus_name() != asked)).await;
+        assert!(players.borrow().wants_key(&asked) && !wants_key(&players.borrow()));
+        players.borrow_mut().select(Some(asked));
+        media::keep_cider_key(own, "made by hand").await.unwrap();
+        press(own, players, Press::Connect).await;
+        assert_eq!((permission(&players.borrow()), wants_key(&players.borrow())), (None, false));
     });
 }
 
