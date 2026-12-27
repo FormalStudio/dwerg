@@ -6,7 +6,7 @@ use dwerg_settings::{Display, Place, Use, of_monitors};
 use crate::{State, backend::OutputInfo};
 
 /// The scales that `wp_fractional_scale` can tell of: so many to one.
-const STEPS: f64 = 120.;
+pub(crate) const STEPS: f64 = 120.;
 
 /// The point of a display that is where `at` is on another one.
 pub(crate) fn same_place(at: Point, from: Rect, to: Rect) -> Point {
