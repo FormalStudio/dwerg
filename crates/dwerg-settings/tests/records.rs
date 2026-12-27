@@ -98,13 +98,12 @@ fn a_setting_waits_for_a_package_only_until_that_is_done() {
     assert_eq!(packages(rows), BTreeMap::from([("WP", false), ("2K", true), ("3E", false)]));
     let packages = packages(include_str!("../../../docs/ROADMAP.md"));
     for Record { key, about, .. } in records() {
-        if let Some(Waits::For(package) | Waits::Partly(package, _)) = about.more.waits {
+        if let Some(Waits::For(package)) = about.more.waits {
             assert_eq!(packages.get(package), Some(&false), "{key} waits for {package}");
         }
     }
     let reference = dwerg_settings::reference();
     assert!(reference.contains("| not yet: 3E | "), "{reference}");
-    assert!(reference.contains("| at once, not yet on the desktop: 2P | "));
 }
 
 #[test]

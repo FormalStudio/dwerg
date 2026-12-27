@@ -3,7 +3,8 @@
 //!
 //! An output with a fixed rate has a deadline. A frame that is late there is seen a whole refresh later. A display with a
 //! variable rate has none: it takes a frame at any moment once its shortest frame time has passed. So the fixed ones are
-//! planned first, backwards from their deadlines, and the variable ones get what is left.
+//! planned first, backwards from their deadlines, and the variable ones get what is left. One that would wait too long for
+//! that goes first instead.
 //!
 //! What a frame costs is not known before it is drawn. [`Costs`] expects the slowest of the last ones.
 
@@ -25,6 +26,10 @@ pub const MARGIN: Duration = Duration::from_millis(1);
 
 /// How many deadlines of an output with a fixed rate the others have to leave room for.
 const AHEAD: u32 = 3;
+
+/// How long a frame of a variable display waits for room between those of the fixed ones. While one of those moves there is a
+/// new frame of it each time, so without an end the variable display would stand still for as long as that lasts.
+const PATIENCE: Duration = Duration::from_millis(8);
 
 /// When a display can take the next frame.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -86,6 +91,8 @@ pub struct Job {
     pub device: DeviceId,
     /// When it can be shown.
     pub pace: Pace,
+    /// Since when there is something new to show.
+    pub since: Time,
     /// The frame before it, when that was not seen yet. Then this one is not in the answer.
     pub pending: Option<Pending>,
     /// When there is a buffer to draw into: its last flip.
@@ -234,7 +241,8 @@ pub struct Busy {
 /// the same time.
 ///
 /// A frame for a variable display that does not fit where it wants to be is drawn earlier, and still shown on time. When
-/// there is no room before it either, it is drawn and shown later. It never moves a frame of a fixed display.
+/// there is no room before it either, it is drawn and shown later. It moves a frame of a fixed display only when it would have
+/// to wait longer than [`PATIENCE`].
 ///
 /// A frame that costs more than a whole refresh gets the first deadline that it could meet alone, however far that is.
 /// What it costs is only learned again by drawing it, so without a plan its output would stand still for good.
@@ -260,6 +268,40 @@ pub fn plan(now: Time, busy: &Busy, jobs: &[Job]) -> Vec<Schedule> {
 
 /// Plans frames of which none gives way to another, into what is left.
 fn together(now: i64, left: Taken, jobs: &[&Job]) -> (Taken, Plans) {
+    let mut first = Vec::new();
+    loop {
+        match around(now, &left, jobs, &first) {
+            Ok(planned) => return planned,
+            Err(starves) => first.push(starves),
+        }
+    }
+}
+
+/// Plans these frames around those of the variable displays that go first, or says which one has to be among them as well.
+fn around(now: i64, left: &Taken, jobs: &[&Job], first: &[OutputId]) -> Result<(Taken, Plans), OutputId> {
+    let mut variable: Vec<(i64, Option<Steps>, &Job)> = Vec::new();
+    for job in jobs {
+        if let Pace::Variable { from, steps } = job.pace {
+            variable.push((nanoseconds(from), steps.filter(|steps| !steps.length.is_zero()), job));
+        }
+    }
+    variable.sort_by_key(|(from, ..)| *from);
+    let latest = |job: &Job, work: Work, shown_at: i64| shown_at - length(job.margin) - work.all();
+    let wants = |from: i64, job: &Job| {
+        let earliest = now.max(nanoseconds(job.free));
+        (if job.at_once { earliest } else { latest(job, Work::of(job), from) }, earliest)
+    };
+    let waits_until = |from: i64, job: &Job| from.max(nanoseconds(job.since)) + length(PATIENCE);
+
+    let (mut left, mut begin) = (left.clone(), BTreeMap::new());
+    for (from, _, job) in variable.iter().filter(|(.., job)| first.contains(&job.output)) {
+        let (wanted, earliest) = wants(*from, job);
+        // Not before its time is up, so that it stays there in the next plan.
+        let draw_at = left.after(Work::of(job), waits_until(*from, job).max(wanted).max(earliest));
+        left.add(Work::of(job), draw_at);
+        begin.insert(job.output, draw_at);
+    }
+
     // Two frames that are due at almost the same moment have room for both margins or for one after the other. A smaller
     // margin may lose a frame, and no room does.
     let (mut taken, mut plans, mut all) = fixed(now, &left, jobs, 2);
@@ -269,20 +311,24 @@ fn together(now: i64, left: Taken, jobs: &[&Job]) -> (Taken, Plans) {
         }
     }
 
-    let mut variable: Vec<(i64, Option<Steps>, &Job)> = Vec::new();
-    for job in jobs {
-        if let Pace::Variable { from, steps } = job.pace {
-            variable.push((nanoseconds(from), steps.filter(|steps| !steps.length.is_zero()), job));
-        }
-    }
-    variable.sort_by_key(|(from, ..)| *from);
     for (from, steps, job) in variable {
-        let work = Work::of(job);
-        let earliest = now.max(nanoseconds(job.free));
-        let latest = |shown_at: i64| shown_at - length(job.margin) - work.all();
-        let wanted = if job.at_once { earliest } else { latest(from) };
-        let mut draw_at =
-            taken.before(work, wanted, earliest).unwrap_or_else(|| taken.after(work, wanted.max(earliest)));
+        let (wanted, earliest) = wants(from, job);
+        let goes_first = begin.get(&job.output).copied();
+        let place = |work: Work| {
+            let draw_at = taken.before(work, wanted, earliest);
+            (draw_at.unwrap_or_else(|| taken.after(work, wanted.max(earliest))), work)
+        };
+        let too_late = |draw_at: i64| draw_at > waits_until(from, job).max(wanted).max(earliest);
+        let (mut draw_at, work) = goes_first.map_or_else(
+            || {
+                let slowest = place(Work::of(job));
+                if too_late(slowest.0) { place(Work::usual(job)) } else { slowest }
+            },
+            |draw_at| (draw_at, Work::of(job)),
+        );
+        if goes_first.is_none() && too_late(draw_at) {
+            return Err(job.output);
+        }
         let mut shown_at = from.max(draw_at + length(job.usual) + length(job.needs));
         if let Some(steps) = steps {
             let step = length(steps.length);
@@ -292,14 +338,16 @@ fn together(now: i64, left: Taken, jobs: &[&Job]) -> (Taken, Plans) {
                 after += 1;
             }
             shown_at = from + after * step;
-            if !job.at_once {
-                draw_at = taken.before(work, latest(shown_at), draw_at).unwrap_or(draw_at);
+            if !job.at_once && goes_first.is_none() {
+                draw_at = taken.before(work, latest(job, work, shown_at), draw_at).unwrap_or(draw_at);
             }
         }
-        taken.add(work, draw_at);
+        if goes_first.is_none() {
+            taken.add(work, draw_at);
+        }
         plans.insert(job.output, (draw_at, shown_at));
     }
-    (taken, plans)
+    Ok((taken, plans))
 }
 
 /// When the frame of each output is begun and seen.
@@ -452,6 +500,7 @@ mod tests {
             output,
             device,
             pace,
+            since: Time::ZERO,
             pending: None,
             free: Time::ZERO,
             thread: ms(1.),
@@ -614,6 +663,49 @@ mod tests {
             let gpu = |s: &Schedule| (s.draw_at + ms(1.), s.draw_at + ms(3.));
             let ((a, b), (c, d)) = (gpu(&plans[0]), gpu(&plans[1]));
             assert!(b <= c || d <= a, "{phase}: both are on the GPU");
+        }
+    }
+
+    /// Both move, and what a frame of the panel costs has no room between those of the monitor.
+    #[test]
+    fn a_variable_display_goes_first_when_it_waited_for_long_enough() {
+        for (gpu, most) in [(ms(2.5), 9.), (ms(4.), 26.)] {
+            let (panel, monitor) = (ms(1000. / 120.), ms(1000. / 144.));
+            let (mut now, mut busy) = (at(100.), Busy::default());
+            let mut last = [now; 2];
+            let mut seen: [Vec<Time>; 2] = Default::default();
+            while now < at(1100.) {
+                let shared =
+                    |output| Job { thread: ms(0.5), gpu: ms(4.), at_once: true, ..job(output, GPU, fixed(0.)) };
+                let refresh = (now.max(last[1]) - at(100.)).as_nanos() / monitor.as_nanos() + 1;
+                let next = at(100.) + monitor * refresh as u32;
+                let jobs = [
+                    Job {
+                        pace: Pace::Variable { from: last[0] + panel, steps: None },
+                        since: last[0],
+                        free: last[0],
+                        usual: ms(0.5) + gpu,
+                        ..shared(1)
+                    },
+                    Job {
+                        pace: Pace::Fixed { next, period: monitor },
+                        free: last[1],
+                        gpu: ms(3.),
+                        usual: ms(3.5),
+                        ..shared(2)
+                    },
+                ];
+                let plans = plan(now, &busy, &jobs);
+                let next = plans.iter().min_by_key(|plan| plan.draw_at).unwrap();
+                let i = usize::from(next.output == jobs[1].output);
+                (now, last[i]) = (next.draw_at, next.shown_at);
+                let thread = now + ms(0.5);
+                busy = Busy { thread, devices: [(GPU, thread + [gpu, ms(3.)][i])].into() };
+                seen[i].push(next.shown_at);
+            }
+            let longest = |of: &[Time]| of.windows(2).map(|pair| pair[1] - pair[0]).max().unwrap();
+            assert!(longest(&seen[0]) < ms(most), "{gpu:?}, the panel: {:?} {}", longest(&seen[0]), seen[0].len());
+            assert!(longest(&seen[1]) < ms(14.), "{gpu:?}, the monitor: {:?} {}", longest(&seen[1]), seen[1].len());
         }
     }
 

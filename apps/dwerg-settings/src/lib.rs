@@ -2,6 +2,7 @@
 //! file and nothing else, and sees its own changes the way everybody does, by reading that file.
 
 mod appearance;
+mod bar;
 mod bluetooth;
 mod control;
 mod displays;
@@ -19,13 +20,17 @@ mod reader;
 mod row;
 mod shortcuts;
 mod sound;
+mod strip;
 mod window;
 mod windows;
 mod words;
+mod workspaces;
 mod writer;
 
 use std::{cell::OnceCell, rc::Rc};
 
+pub use bar::{Pin, Program};
+pub use bluetooth::CODE;
 use dwerg_settings::{Level, Page, records};
 pub use fingers::AddFinger;
 pub use installed::{Family, Installed, Theme};
@@ -35,9 +40,10 @@ pub use model::{Adding, Model, News};
 use nd::prelude::*;
 pub use network::PASSWORD;
 pub use outputs::{Mode, Output, Showing};
-pub use pages::{PAGES, Place, homes, place};
+pub use pages::{PAGES, Place, homes, place, working};
 pub use reader::{End, Hint, Reader, Step};
 pub use shortcuts::{EditCommand, TakeAway};
+pub use strip::MoveItem;
 pub use window::{Choose, Find, Leave, Put, Shown, UseDefault, UseDisplayDefault, View};
 pub use windows::{EditRule, MoveRule, RemoveRule, UseDefaultLayout};
 pub use writer::Asked;

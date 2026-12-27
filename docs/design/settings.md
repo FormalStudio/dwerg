@@ -12,8 +12,8 @@ the settings are in [gnome-complaints.md](../research/gnome-complaints.md), what
 4. **One record per setting, in code** (`dwerg-settings`): key, type and range, default, level, page, label, search words, GNOME's name
    for the import, unit, when a change is seen, and what a plugin may do (`set`, `read`, `never`). The file's checks, the Settings app's controls, its search, the reference for users and the
    permission dialog are all made from that record. A setting that is missing in one of them cannot exist.
-5. **No control pretends.** A setting that nothing acts on yet says so in its record (`waits`), with the package that will, for all of it or for a part. The
-   reference shows it, and Settings shows such a control greyed out with "Not yet". A test fails when the package is done and the record still waits.
+5. **No control pretends.** A setting that nothing acts on yet says so in its record (`waits`), with the package that will, and the
+   reference shows it. Settings has it nowhere until it works. A test fails when the package is done and the record still waits.
 
 ## Where a value comes from
 
@@ -473,7 +473,7 @@ the search reads both.
 | State | What the row has |
 | --- | --- |
 | Set by the user or a plugin | A dot in the accent colour beside the name, 7 px in a target of 34. It opens a menu, as a secondary click on the row and Shift+F10 do: who set it, the default, and "Use Default", or "Remove My Override" where a plugin's value comes back |
-| Nothing uses it yet | "Not yet" before a control that is turned off. Where a part works, the line says what does not: "Not yet on the desktop" |
+| Nothing uses it yet | There is no row, and no search finds it |
 | Without effect as things are set | Greyed out, and its value stays: dimming when the screen never turns off |
 | Refused | The reason in place of the line, and "Try Again" |
 | The file is locked or broken | One banner over the page with the reason and "Open File". Every control is off, and nothing is written |

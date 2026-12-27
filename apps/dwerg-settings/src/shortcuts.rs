@@ -385,7 +385,15 @@ fn judged(
         Ok(shortcut) => {
             let bindings = model.bindings();
             let others = bindings.others(shortcut, to);
-            others.into_iter().map(|by| format!("“{}” has it, and loses it.", bindings.name(by))).collect()
+            let is_shown = |by: &Owner| match by {
+                Owner::Action(action) => record_of(*action).is_some_and(|record| record.about.more.waits.is_none()),
+                Owner::Command(_) => true,
+            };
+            others
+                .into_iter()
+                .filter(is_shown)
+                .map(|by| format!("“{}” has it, and loses it.", bindings.name(by)))
+                .collect()
         }
     };
     (help, read.is_ok())

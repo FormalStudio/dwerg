@@ -207,8 +207,8 @@ pub fn accents(now: &Now<'_>, set: &Set, cx: &App) -> AnyElement {
         h_flex().h(px(38.)).items_center().child(well)
     });
     let source = others.iter().find(|choice| choice.value == value).map(|choice| choice.label);
-    let mut items: Vec<_> = others.iter().map(|choice| (choice.label, choice.value.to_owned())).collect();
-    items.push(("Choose Color…", hex(accent(now.value))));
+    // The two others are blue until there are colours from a picture and from a theme.
+    let items = [("Choose Color…", hex(accent(now.value)))];
     let key = SharedString::from(now.key.to_owned());
     let more = menu_button(format!("{}-more", now.key), Icon::Ellipsis, move |menu, _, _| {
         items.iter().fold(menu, |menu, (label, value)| menu.item(*label, Put(key.clone(), value.clone().into())))

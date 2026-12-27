@@ -263,7 +263,7 @@ impl Row {
         let label = text(self.label.clone()).text_color(ink);
         // The room for a press on what is beside the label does not move the label.
         let first = h_flex().items_center().child(div().min_w_0().child(label)).children(self.beside);
-        let mut words = v_flex()
+        let words = v_flex()
             .flex_1()
             .min_w_0()
             .min_h(px(if self.before.is_some() { 66. } else { 54. }))
@@ -273,8 +273,17 @@ impl Row {
             .child(first)
             .children(self.help.into_iter().map(small))
             .children(self.below);
+        let mut beside_control = h_flex()
+            .flex_1()
+            .min_w_0()
+            .items_center()
+            .gap(px(12.))
+            .children(self.before)
+            .children(self.icon.map(|of| icon(of, 16.).text_color(ink)))
+            .child(words)
+            .children(self.note.map(|note| div().max_w(relative(0.55)).child(small(note).truncate())));
         if let Some(press) = self.press {
-            words = words.on_tap(move |_, window, cx| press(window, cx));
+            beside_control = beside_control.on_tap(move |_, window, cx| press(window, cx));
         }
         let mark = mark(cx).inset(px(4.));
         let mut row = h_flex()
@@ -287,10 +296,7 @@ impl Row {
             .gap(px(12.))
             .px(px(16.))
             .children(self.is_marked.then_some(mark))
-            .children(self.before)
-            .children(self.icon.map(|of| icon(of, 16.).text_color(ink)))
-            .child(words)
-            .children(self.note.map(|note| div().max_w(relative(0.5)).child(small(note).truncate())))
+            .child(beside_control)
             .children(self.control);
         if let Some(menu) = self.menu {
             row = row.context_menu(move |new, _, _| menu(new));
