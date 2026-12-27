@@ -28,7 +28,10 @@ use smithay::{
         Client, DataInit, DisplayHandle, New, Resource, WEnum, protocol::wl_surface::WlSurface,
     },
     utils::{SERIAL_COUNTER, Serial},
-    wayland::{Dispatch2, GlobalDispatch2, compositor::give_role},
+    wayland::{
+        Dispatch2, GlobalDispatch2,
+        compositor::{Cacheable, give_role, with_states},
+    },
 };
 
 pub(crate) use motion::rests_at;
@@ -92,7 +95,6 @@ struct RoleSurface {
     at: Option<Point>,
     /// What it was made for.
     wanted: Option<motion::Wanted>,
-    pending: Pending,
     parts: Vec<parts::Part>,
     pieces: Vec<parts::Piece>,
     /// The picture that the pieces were cut from.
@@ -122,7 +124,7 @@ impl Sent {
     }
 }
 
-/// What takes effect with the next commit.
+/// What takes effect with the next commit, which can be long after that when its buffer is not ready.
 #[derive(Default)]
 struct Pending {
     open: bool,
@@ -132,6 +134,26 @@ struct Pending {
     tracks: Vec<parts::SetTrack>,
     targets: Option<Vec<parts::Target>>,
     ready: Option<Serial>,
+}
+
+impl Cacheable for Pending {
+    fn commit(&mut self, _: &DisplayHandle) -> Self {
+        std::mem::take(self)
+    }
+
+    fn merge_into(self, into: &mut Self, _: &DisplayHandle) {
+        into.open |= self.open;
+        into.resize |= self.resize;
+        into.radius = self.radius.or(into.radius);
+        into.parts = self.parts.or(into.parts.take());
+        into.tracks.extend(self.tracks);
+        into.targets = self.targets.or(into.targets.take());
+        into.ready = self.ready.or(into.ready);
+    }
+}
+
+fn pending<T>(surface: &WlSurface, change: impl FnOnce(&mut Pending) -> T) -> T {
+    with_states(surface, |states| change(states.cached_state.get::<Pending>().pending()))
 }
 
 /// The last picture of a surface that is always open, after the shell died.
@@ -386,11 +408,11 @@ impl State {
             return true;
         }
         if s.sent.is_none() {
-            s.pending.resize = false;
+            with_states(root, |states| states.cached_state.get::<Pending>().current().resize = false);
             self.configure(i);
             return true;
         }
-        let pending = std::mem::take(&mut s.pending);
+        let pending = with_states(root, |states| std::mem::take(states.cached_state.get::<Pending>().current()));
         if let Some(parts) = pending.parts {
             if parts.iter().any(|part| part.stops.is_empty()) {
                 s.object.post_error(dwerg_surface_v1::Error::InvalidPart, "a part without a stop");
@@ -410,6 +432,10 @@ impl State {
         let is_bar = matches!(s.role, Role::Panel | Role::BarItem);
         if answers {
             s.update = None;
+            // The last one is from before the lock, and would stay on a GPU that cannot have the new one.
+            if s.role == Role::Osd && !s.over_lock && self.is_locked() {
+                self.forget_pictures_of(root);
+            }
         }
         if pending.resize {
             self.configure(i);
@@ -923,11 +949,15 @@ impl State {
         self.shell_pressed(None);
         for i in 0..self.shell.surfaces.len() {
             if self.shell.surfaces[i].role == Role::Osd {
-                self.shell.surfaces[i].over_lock = false;
                 self.set_open(i, false, Reason::Desktop);
                 self.ask(i);
             }
         }
+    }
+
+    /// What is open over it goes on as over the session, and the next lock is not for that.
+    pub(crate) fn opened_from_lock(&mut self) {
+        self.shell.surfaces.iter_mut().for_each(|s| s.over_lock = false);
     }
 
     fn is_over_lock(&self, s: &RoleSurface) -> bool {
@@ -1226,7 +1256,6 @@ impl Dispatch2<DwergShellV1, State> for Bound {
                     spot: None,
                     at: None,
                     wanted: None,
-                    pending: Pending::default(),
                     parts: Vec::new(),
                     pieces: Vec::new(),
                     laid: None,

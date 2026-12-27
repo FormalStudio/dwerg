@@ -348,9 +348,11 @@ fn over_the_lock_the_next_key_is_shown_without_the_name_of_the_device() {
         press(&stage, UP_KEY);
         stage.desk.until("it is over the lock", |_| is_open(&stage));
         stage.desk.advance(ms(400));
-        golden!("2F", &format!("osd-lock-{name}"), stage.desk.capture(1).part(part));
+        let louder = stage.desk.capture(1);
+        golden!("2F", &format!("osd-lock-{name}"), louder.part(part));
         press(&stage, MUTE);
-        assert!(stage.desk.capture(1) != empty);
+        let muted = stage.desk.capture(1);
+        assert!(muted != empty && muted != louder);
         stage.desk.control(&Command::Lock(false));
         stage.desk.until("it is unlocked", |report| !report.locked.0);
     }

@@ -463,6 +463,14 @@ impl State {
         self.update_tree(root);
     }
 
+    /// Has no GPU show anything of a tree before it is imported again.
+    pub(crate) fn forget_pictures_of(&mut self, root: &WlSurface) {
+        let Some(tree) = self.surfaces.tree(root) else { return };
+        tree.surfaces.iter_mut().for_each(|shown| shown.commit = None);
+        let contents: Vec<_> = tree.surfaces.iter().map(|shown| shown.content).collect();
+        contents.into_iter().for_each(|content| self.remove_picture(content));
+    }
+
     pub(crate) fn update_tree(&mut self, root: &WlSurface) {
         let Some(tree) = self.surfaces.tree(root) else { return };
         let whole = tree.pieces.is_none();

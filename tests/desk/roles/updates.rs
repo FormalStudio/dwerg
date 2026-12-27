@@ -40,6 +40,12 @@ fn answer(shell: &mut App, part: &Part) {
     shell.fill(part, SIZE, NEW);
 }
 
+/// The serial of the last update, also when a configure came after that.
+fn update(shell: &App, part: &Part) -> u32 {
+    let told = shell.last(&part.role, "Update").unwrap();
+    told.chars().filter(char::is_ascii_digit).collect::<String>().parse().unwrap()
+}
+
 /// How far a pixel is from its value without a surface, to the red and to the green.
 fn tint(desk: &Desk, before: [u8; 4], (x, y): (u32, u32)) -> (i32, i32) {
     let now = desk.capture(1).at(x, y);
@@ -127,8 +133,48 @@ fn over_the_lock_an_osd_only_opens_once_the_shell_has_heard_of_it() {
     shell.fill(&osd, SIZE, OLD);
     assert_eq!(seen(), (false, rgba(0xff00_0000)));
     osd.role.open();
-    answer(&mut shell, &osd);
+    osd.role.ready(update(&shell, &osd));
+    shell.fill(&osd, SIZE, NEW);
     assert_eq!(seen(), (true, rgba(NEW)));
+}
+
+/// A picture that the GPU still draws when the session is locked comes with nothing that was said after it.
+#[test]
+fn over_the_lock_an_osd_never_opens_with_a_picture_that_came_late() {
+    const LATE: (i32, i32) = (200, 42);
+    let desk = Desk::start(&["640x480"]);
+    let (mut shell, osd) = osd(&desk);
+    let seen = || {
+        desk.advance(ms(300));
+        (desk.report().surfaces[0].open, desk.capture(1).at(OSD.0, OSD.1))
+    };
+    for size in [LATE, SIZE] {
+        desk.control(&Command::Ready { size, ready: false });
+    }
+    shell.fill(&osd, LATE, OLD);
+    desk.control(&Command::Lock(true));
+    shell.sync();
+    osd.role.open();
+    answer(&mut shell, &osd);
+    assert_eq!(desk.report().waiting, 2);
+    desk.control(&Command::Ready { size: LATE, ready: true });
+    assert_eq!(seen(), (false, rgba(0xff00_0000)));
+    desk.control(&Command::Ready { size: SIZE, ready: true });
+    assert_eq!(seen(), (true, rgba(NEW)));
+}
+
+#[test]
+fn over_the_lock_an_osd_shows_nothing_when_its_new_picture_cannot_be_read() {
+    let desk = Desk::start(&["640x480"]);
+    let (mut shell, osd) = osd(&desk);
+    desk.control(&Command::Lock(true));
+    desk.control(&Command::Unread(0));
+    shell.sync();
+    osd.role.open();
+    answer(&mut shell, &osd);
+    desk.advance(ms(300));
+    assert!(desk.report().surfaces[0].open);
+    assert_eq!(desk.capture(1).bounds(rgba(OLD)), None);
 }
 
 #[test]

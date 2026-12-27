@@ -191,6 +191,7 @@ impl State {
         covers.late.into_values().for_each(|timer| self.cancel(timer));
         covers.put_out.into_iter().for_each(|output| self.light_again(output));
         self.tell_bus(|bus| bus.locked(false));
+        self.opened_from_lock();
         self.tell_locked();
         self.finish_lock_surfaces();
         self.drop_lock_papers();
