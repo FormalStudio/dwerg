@@ -369,27 +369,3 @@ fn ends_by_its_sign(scene: Scene) -> Image {
     assert_eq!(orange(&asked.stage.bar(1, 32)), [0; 0], "the sign stays");
     there
 }
-
-#[test]
-fn a_bar_that_hides_is_there_for_as_long_as_the_screen_is_shared() {
-    let mut asked = Asked::new(scene(), Kind::Display, false, Purpose::Cast);
-    asked.stage.desk.control(&Command::Settings { toml: "bar.hide = \"always\"".into() });
-    let bar = |asked: &Asked| {
-        asked.stage.settle();
-        asked.stage.bar(1, 32)
-    };
-    keys(&asked.stage, &[ESCAPE]);
-    wait(&asked.stage, false);
-    let hidden = bar(&asked);
-    asked.share = asked.portal.bind::<DwergShareManagerV1>().create_share(&asked.portal.handle, ());
-    asked.share.ask(Purpose::Cast);
-    asked.portal.sync();
-    wait(&asked.stage, true);
-    keys(&asked.stage, &[TAB, SPACE, TAB, TAB, TAB, TAB, ENTER]);
-    wait(&asked.stage, false);
-    assert_eq!(asked.told().last().copied(), Some("Granted { yes: Value(Once) }"));
-    assert!(bar(&asked) != hidden, "nothing says that it is shared");
-    asked.share.destroy();
-    asked.portal.sync();
-    assert!(bar(&asked) == hidden, "it stays");
-}

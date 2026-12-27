@@ -126,7 +126,6 @@ impl State {
         self.desktop.view() != View::Desktop
             || self.desktop.has_overview()
             || self.bar_is_used(output)
-            || self.is_sharing()
             || is_under && (is_there || is_called)
             || self.settings.bar.hide == BarHide::Windows && !self.has_window_at_bar(output)
     }
