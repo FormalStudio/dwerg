@@ -316,7 +316,12 @@ fn the_panels_draw_first_at_login_and_after_a_crash() {
         report.shell.unwrap()
     };
     let pid = check(None);
+    // It still draws a while after its first pictures, and none of those may count for the next one.
+    let shell = Pid::from_raw(pid as i32).unwrap();
+    kill_process(shell, Signal::STOP).unwrap();
+    let mut last = desk.report().commits.len();
+    desk.until("what it sent is taken in", |report| std::mem::replace(&mut last, report.commits.len()) == last);
     desk.control(&Command::Reset);
-    kill_process(Pid::from_raw(pid as i32).unwrap(), Signal::KILL).unwrap();
+    kill_process(shell, Signal::KILL).unwrap();
     check(Some(pid));
 }
