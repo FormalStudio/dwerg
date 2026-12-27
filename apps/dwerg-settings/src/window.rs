@@ -1440,7 +1440,7 @@ impl View {
                 .build(cx)
             });
             let plugins = (page == Page::Apps && show_plugins).then(|| {
-                prefs::row("plugins-row".into(), "Plugins").control(self.plugins_button("Open", cx)).build(cx)
+                prefs::row("plugins-row".into(), "Plugins").control(self.plugins_button("Open Plugins", cx)).build(cx)
             });
             prefs::group(Some(name.into())).icon(place.icon).rows(to_page).rows(plugins).rows(rows).build(cx)
         });

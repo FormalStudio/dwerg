@@ -801,3 +801,35 @@ fn the_pages_of_the_system_have_what_is_theirs() {
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
+
+#[test]
+fn the_plugins_page_controls_an_installed_panel_plugin() {
+    let folder = tempfile::tempdir().unwrap();
+    fs::create_dir(folder.path().join("dwerg")).unwrap();
+    let data = folder.path().join("share");
+    assert!(
+        Command::new(program("dwerg-plugin"))
+            .env("XDG_DATA_HOME", &data)
+            .arg("install")
+            .arg(dwerg_test::root().join("plugins/greeting").canonicalize().unwrap())
+            .status()
+            .unwrap()
+            .success()
+    );
+    let active = data.join("dwerg/plugins/greeting/enabled");
+    let app = Settings::with(Desk::start(&[DESKTOP]), folder, Fprintd::start("", 0, &[]), 0, "plugins", "dark", "");
+    let switch = |enabled: bool| {
+        app.desk.until("the switch reflects the installed plugin", |_| {
+            let frame = app.desk.capture(1);
+            let white = |x| frame.at(x, 245)[0] > 170;
+            white(853) == enabled && white(832) != enabled
+        });
+    };
+    switch(false);
+    assert!(!active.exists());
+    for enabled in [true, false] {
+        app.press([841., 245.]);
+        app.desk.until("the plugin marker changes", |_| active.exists() == enabled);
+        switch(enabled);
+    }
+}

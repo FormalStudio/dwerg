@@ -688,3 +688,15 @@ As proposed, package by package. They are in `ARCHITECTURE.md`, `ROADMAP.md` and
 | 4B | After weather: sensors, an app menu, a face for GSConnect |
 | `COVERAGE.md` | Tweaks, Extensions and Extension Manager: 3G. Rows for bar at the bottom, separate workspaces and scroll speed |
 | `crates/dwerg-settings` | The layers have one test each: a plugin turned off leaves no trace, your value wins, a handover returns your value, a bad value in a plugin's layer hurts only that plugin |
+
+### Capturing a gesture
+
+| Capture | Full keyboard | Keyboard without Print |
+| --- | --- | --- |
+| Select an area | Print | Super+Ctrl+4 |
+| Save the screen immediately | Shift+Print | Super+Ctrl+3 |
+| Choose a window | Alt+Print | Super+Ctrl+5 |
+
+The display freezes on key-down for screen and area captures. You can finish the gesture and then
+draw the rectangle. Window mode asks for each window separately so an overlapping app stays out of
+the result. Quick Settings closes before capture. Change the bindings in Keyboard and Shortcuts.

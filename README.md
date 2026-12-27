@@ -167,10 +167,9 @@ own wallpaper, Loom, goes dark when you do.
 
 Everything you can set is in one Settings app and in one text file you can put in your dotfiles.
 
-Want something nobody thought of? Write a plugin in JavaScript or TypeScript. It can add to the desktop, replace a part of
-it, or bring its own window manager.
-
-And yes, we do have a use case.
+Put a few words of your own in the menu bar. Open **Settings → Apps → Plugins**, choose the
+[example folder](plugins/greeting) and switch on Greeting. Edit the [installed JavaScript](plugins/README.md)
+and save it to see the label change while you work.
 
 ## What it's made of
 

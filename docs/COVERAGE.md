@@ -138,7 +138,7 @@ which that list does not have.
 
 | Feature | Need | Package |
 | --- | --- | --- |
-| Shell extensions in JavaScript | skip | **no**, plugins 4A |
+| GNOME Shell extension compatibility | skip | **no**, [Dwerg panel plugins](../plugins/README.md) use their own API |
 | Looking Glass | skip | **no** |
 | Welcome tour | skip | **no** |
 | Parental controls | skip | **no** |
