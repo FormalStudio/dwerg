@@ -89,6 +89,83 @@ fn the_dash_at_every_scale() {
 }
 
 #[test]
+fn the_icons_keep_their_colours_when_the_pointer_crosses_the_dash() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut files = Vec::new();
+    let colours = std::array::from_fn::<_, 12, _>(|i| [32 + i as u8 * 17, 220 - i as u8 * 13, 61 + i as u8 * 9]);
+    for (i, [r, g, b]) in colours.into_iter().enumerate() {
+        let name = format!("App{i}");
+        let mut path = folder.path().join(&name);
+        if i % 2 == 0 {
+            path.set_extension("svg");
+            let svg = format!(
+                r#"<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" fill="rgb({r},{g},{b})">
+                <rect x="4" y="4" width="56" height="56" opacity="0.5"/>
+                <rect x="12" y="12" width="40" height="40"/></svg>"#
+            );
+            std::fs::write(&path, svg).unwrap();
+        } else {
+            path.set_extension("png");
+            image::RgbaImage::from_fn(64, 64, |x, y| {
+                let alpha = match x.min(y).min(63 - x).min(63 - y) {
+                    0..=3 => 0,
+                    4..=11 => 128,
+                    _ => 255,
+                };
+                image::Rgba([r, g, b, alpha])
+            })
+            .save(&path)
+            .unwrap();
+        }
+        files.push((name, path));
+    }
+    let apps: Vec<_> = files.iter().map(|(name, path)| (name.as_str(), path.to_str().unwrap())).collect();
+    let ids: Vec<_> = apps.iter().map(|(name, _)| format!("org.example.{name}")).collect();
+    let settings = format!("dock.pinned = {ids:?}\nappearance.style = \"dark\"");
+    for (output, scale) in [("1280x720", 1), ("2560x1440@60*2", 2)] {
+        let stage =
+            Scene { outputs: &[output], settings: &settings, apps: &apps, windows: &[], ..Scene::default() }.open();
+        stage.overview(1);
+        // Twelve pins and the grid button, 80 apart. The middle of each tile is 62 above the bottom.
+        let centre = |i: usize| 160 + i as u32 * 80;
+        let icons = || {
+            let foot = stage.foot(1, 124 * scale);
+            (0..colours.len())
+                .map(|i| foot.part(((centre(i) - 32) * scale, 30 * scale, 64 * scale, 64 * scale)))
+                .collect::<Vec<_>>()
+        };
+        let before = icons();
+        for hovered in [5, 6] {
+            stage.point(centre(hovered).into(), 658.);
+            let during = icons();
+            stage.point(20., 500.);
+            let after = icons();
+            for (i, [r, g, b]) in colours.into_iter().enumerate() {
+                let context = format!("{output}, icon {i}, pointer over {hovered}");
+                let inside = before[i].part((16 * scale, 16 * scale, 32 * scale, 32 * scale));
+                for pixel in inside.pixels.as_chunks::<4>().0 {
+                    assert_eq!(*pixel, [r, g, b, 255], "{context}");
+                }
+                if i == hovered {
+                    assert!(during[i].part((16 * scale, 16 * scale, 32 * scale, 32 * scale)) == inside, "{context}");
+                    // The highlight shows through the transparent margin and the half-opaque edge.
+                    for x in [2, 8] {
+                        assert_ne!(
+                            before[i].at(x * scale, 32 * scale),
+                            during[i].at(x * scale, 32 * scale),
+                            "{context}"
+                        );
+                    }
+                } else {
+                    assert!(during[i] == before[i], "a neighbour changed at {context}");
+                }
+                assert!(after[i] == before[i], "the icon did not return at {context}");
+            }
+        }
+    }
+}
+
+#[test]
 fn a_dash_with_very_many_apps_and_one_with_none() {
     let names: Vec<_> = (0..40).map(|i| format!("App{i}")).collect();
     // The third has an icon that nothing has.
