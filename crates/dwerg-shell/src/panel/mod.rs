@@ -79,7 +79,7 @@ pub struct Status {
     broker: plugins::Broker,
     pub(crate) seats: Seats,
     pub(crate) request_headphones: Option<bool>,
-    pub(crate) showing_headphones: bool,
+    pub(crate) showing_headphones: Option<String>,
 }
 
 impl Status {
@@ -135,13 +135,14 @@ impl Shown {
 
     fn headset(&self, cx: &App) -> Option<(String, Option<u8>)> {
         let known = self.machine.read(cx).known();
-        let set = quick::connected(known)?;
+        let set = quick::connected(known, self.status.read(cx).showing_headphones.as_deref())?;
         let device = known.bluetooth.devices.iter().find(|it| it.path == set.path)?;
         let low = [set.left, set.right, set.single, set.case]
             .into_iter()
             .flatten()
             .map(|level| level.percent)
             .min()
+            .or_else(|| device.battery.map(|b| b.as_percent().round() as u8))
             .filter(|n| *n <= 20);
         Some((device.alias.to_string(), low))
     }
@@ -211,6 +212,8 @@ pub struct Panel {
     keyboard: bool,
     surface: Option<Surface>,
     stepped: Option<Instant>,
+    noise_step: Option<Instant>,
+    wheel_lines: f32,
     /// A motion can deliver many events before the compositor acknowledges a popup.
     entered: Option<Item>,
     pending_menu: Option<Item>,
@@ -457,6 +460,8 @@ impl Panel {
             keyboard: false,
             surface: None,
             stepped: None,
+            noise_step: None,
+            wheel_lines: 0.,
             entered: None,
             pending_menu: None,
             views: [0; 2],
@@ -471,7 +476,7 @@ impl Panel {
     fn look_at_machine(&mut self, cx: &mut Context<Self>) {
         let is_open = self.shown.status.read(cx).seats.open_on().is_some_and(|on| self.is_here(on, cx));
         let headset = self.shown.headset(cx);
-        let headset_open = is_open && headset.is_some() && self.shown.status.read(cx).showing_headphones;
+        let headset_open = is_open && headset.is_some() && self.shown.status.read(cx).showing_headphones.is_some();
         let icons = (self.shown.icons(cx), is_open && !headset_open);
         if self.headset != headset || self.headset_open != headset_open {
             self.change(cx, |panel| {
@@ -980,7 +985,8 @@ impl Panel {
                 let icon = Glyph::symbolic(Icon::Volume2, "audio-headphones-symbolic");
                 let face =
                     style.bar_icons([icon], ink).children(low.map(|n| style.bar_text_of_icon(words::percent(n))));
-                (name.clone().into(), face.into_any_element())
+                let label = low.map_or_else(|| name.clone().into(), |n| words::with(name, &words::percent(n)));
+                (label, face.into_any_element())
             }
             Item::Status => {
                 let icons = style.bar_icons(self.icons.0.iter().copied(), ink).relative().h_full();
@@ -1084,14 +1090,25 @@ impl Panel {
             })
             .when(item == Item::Headphones, |button| {
                 button.on_scroll(cx.listener(|panel, event: &ScrollEvent, _, cx| {
-                    let by = match event.delta {
-                        ScrollDelta::Lines(lines) => lines.y + lines.x,
-                        ScrollDelta::Pixels(pixels) => (pixels.y + pixels.x).as_f32(),
+                    let steps = match event.delta {
+                        ScrollDelta::Lines(lines) => {
+                            // GPUI sends three lines per Wayland v120 notch, including partial notches.
+                            panel.wheel_lines += lines.y + lines.x;
+                            let steps = (panel.wheel_lines / 3.).trunc() as i32;
+                            panel.wheel_lines -= steps as f32 * 3.;
+                            steps
+                        }
+                        ScrollDelta::Pixels(pixels) => {
+                            let delta = (pixels.y + pixels.x).as_f32();
+                            if delta == 0. || panel.noise_step.is_some_and(|last| last.elapsed() < STEP) {
+                                return;
+                            }
+                            panel.noise_step = Some(Instant::now());
+                            delta.signum() as i32
+                        }
                     };
-                    if by != 0. && panel.stepped.is_none_or(|last| last.elapsed() >= STEP) {
-                        panel.stepped = Some(Instant::now());
-                        quick::step_noise(&panel.shown.machine, by < 0., cx);
-                    }
+                    let selected = panel.shown.status.read(cx).showing_headphones.clone();
+                    quick::step_noise(&panel.shown.machine, selected.as_deref(), steps, cx);
                 }))
             })
             .when(item == Item::Workspaces, |button| {

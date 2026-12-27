@@ -311,7 +311,10 @@ fn has_settings(apps: &Apps) -> bool {
     apps.find(Some(SETTINGS), "").is_some()
 }
 
-pub(crate) fn connected(known: &dwerg_services::machine::Known) -> Option<&dwerg_services::headphones::Headset> {
+pub(crate) fn connected<'a>(
+    known: &'a dwerg_services::machine::Known,
+    selected: Option<&str>,
+) -> Option<&'a dwerg_services::headphones::Headset> {
     known
         .headphones
         .iter()
@@ -320,20 +323,25 @@ pub(crate) fn connected(known: &dwerg_services::machine::Known) -> Option<&dwerg
                 device.path == set.path && device.state == dwerg_services::machine::bluetooth::DeviceState::Connected
             })
         })
-        .max_by_key(|set| set.worn == Some(true))
+        .max_by_key(|set| (Some(set.path.as_str()) == selected, set.worn == Some(true)))
 }
 
-pub(crate) fn step_noise(machine: &Entity<crate::machine::Machine>, forward: bool, cx: &mut App) {
-    let Some(set) = connected(machine.read(cx).known()).filter(|set| headphones::available(set)) else { return };
+pub(crate) fn step_noise(machine: &Entity<crate::machine::Machine>, selected: Option<&str>, steps: i32, cx: &mut App) {
+    let Some(set) = connected(machine.read(cx).known(), selected).filter(|set| headphones::available(set)) else {
+        return;
+    };
     let Some(index) = set.modes.iter().position(|mode| Some(*mode) == set.pending.or(set.mode)) else { return };
-    let n = set.modes.len();
-    let next = if forward { (index + 1) % n } else { (index + n - 1) % n };
+    let next = (index as i64 - i64::from(steps)).rem_euclid(set.modes.len() as i64) as usize;
+    if index == next {
+        return;
+    }
     let ask = Ask::Noise(set.path.clone(), set.modes[next]);
     machine.update(cx, |machine, cx| machine.ask(ask, cx));
 }
 
 impl Quick {
     fn mark_headphones(&self, shown: bool, cx: &mut App) {
+        let shown = self.headphones.open.clone().filter(|_| shown);
         self.shown.status.update(cx, |status, cx| {
             if status.showing_headphones != shown {
                 status.showing_headphones = shown;
@@ -347,12 +355,20 @@ impl Quick {
             return;
         }
         let Some(wants) = self.shown.status.update(cx, |status, _| status.request_headphones.take()) else { return };
-        let path = connected(&self.facts.machine).filter(|_| wants).map(|set| set.path.clone());
+        let path = connected(&self.facts.machine, None).filter(|_| wants).map(|set| set.path.clone());
         self.open_menu(path.as_ref().map(|_| Menu::Of(What::Bluetooth)), cx);
         self.headphones.open = path;
         let shown = self.headphones.open.is_some();
         self.mark_headphones(shown, cx);
-        let handle = if shown { self.hands.focus(Key::HeadphonesBack, cx) } else { self.all.clone() };
+        let handle = if shown {
+            let mode = self.headset().and_then(|(_, set)| {
+                let mode = set.pending.or(set.mode)?;
+                headphones::available(set).then(|| Key::Row(Does::Noise(set.path.clone(), mode).number()))
+            });
+            self.hands.focus(mode.unwrap_or(Key::HeadphonesBack), cx)
+        } else {
+            self.all.clone()
+        };
         self.focus_on(handle, cx);
     }
 
@@ -384,7 +400,7 @@ impl Quick {
                 self.shown.status.update(cx, |status, cx| {
                     status.seats.closed();
                     status.request_headphones = None;
-                    status.showing_headphones = false;
+                    status.showing_headphones = None;
                     cx.notify();
                 });
             }
@@ -1072,7 +1088,7 @@ impl Render for Quick {
             let target = if self.facts.away.is_empty() { self.all.clone() } else { self.hands.focus(Key::Away, cx) };
             window.focus(&target, cx);
         }
-        if self.menu.is_some_and(|menu| !self.offers(menu, &bands, &tiles)) {
+        if self.headset().is_none() && self.menu.is_some_and(|menu| !self.offers(menu, &bands, &tiles)) {
             self.stop(cx);
             self.menu = None;
             if self.headphones.open.is_some() {

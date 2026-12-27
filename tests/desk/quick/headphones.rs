@@ -128,7 +128,7 @@ fn the_headset_has_its_own_button_beside_quick_settings() {
     let log = folder.path().join("request");
     let path = format!("STAGE_HEADPHONES={}", log.display());
     let scene = Scene {
-        settings: "motion.reduced = true\nbar.left = ['tray', 'status']\nbar.center = []\nbar.right = []",
+        settings: "motion.reduced = true\nquick-settings.tiles = ['wi-fi']\nbar.left = ['tray', 'status']\nbar.center = []\nbar.right = []",
         apps: SETTINGS,
         environment: &[&path],
         ..Scene::default()
@@ -148,4 +148,11 @@ fn the_headset_has_its_own_button_beside_quick_settings() {
     stage.settle();
     assert_eq!(rect(stage)[3], 413);
     assert!(!log.exists());
+    stage.desk.control(&Command::Wheel { x: 0, y: 120 });
+    stage.settle();
+    let first = std::fs::read_to_string(&log).unwrap();
+    assert_ne!(first, "Adaptive");
+    stage.desk.control(&Command::Wheel { x: 0, y: -120 });
+    stage.settle();
+    assert_eq!(std::fs::read_to_string(&log).unwrap(), "Adaptive");
 }
