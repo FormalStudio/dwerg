@@ -184,8 +184,8 @@ dwerg-portal = [
   "dwerg-protocol", "dwerg-settings", "async-channel", "async-io", "futures-lite", "gbm", "image", "pipewire", "rustix",
   "tracing", "tracing-subscriber", "wayland-client", "wayland-protocols", "zbus",
 ]
-dwerg-plugin-api = ["serde"]
-dwerg-plugin-host = ["dwerg-plugin-api"]
+dwerg-plugin-api = ["rustix", "serde", "toml"]
+dwerg-plugin-host = ["landlock", "libc", "rquickjs", "seccompiler"]
 dwerg-wlcs = ["dwerg-comp", "dwerg-layout", "dwerg-settings", "smithay", "tracing-subscriber", "wayland-sys", "wlcs"]
 dwerg-test = [
   "dwerg-comp", "dwerg-curtain", "dwerg-render", "dwerg-protocol", "drm", "png", "rustix", "serde", "serde_json", "tempfile", "toml",

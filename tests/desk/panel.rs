@@ -380,3 +380,38 @@ fn a_workspace_with_a_name_has_it_after_the_dots() {
     stage.follow("appearance.style = \"dark\"");
     assert!(begin() == plain);
 }
+
+#[test]
+fn a_local_plugin_can_be_installed_edited_and_removed_while_the_bar_is_open() {
+    let stage = Scene { environment: &["STAGE_PLUGINS=1"], ..Scene::default() }.open();
+    let cli = |action: &str, value: &str| {
+        assert!(
+            std::process::Command::new(dwerg_test::program("dwerg-plugin"))
+                .env("XDG_DATA_HOME", stage.folder())
+                .args([action, value])
+                .status()
+                .unwrap()
+                .success()
+        );
+    };
+    let bar = || stage.bar(1, 32);
+    let empty = bar();
+    cli("install", dwerg_test::root().join("plugins/greeting").canonicalize().unwrap().to_str().unwrap());
+    assert!(bar() == empty);
+    cli("enable", "greeting");
+    stage.rest(|_| bar() != empty);
+    let first = bar();
+    std::fs::write(stage.folder().join("dwerg/plugins/greeting/main.js"), "function panel() { return 'Edited'; }")
+        .unwrap();
+    stage.rest(|_| {
+        let now = bar();
+        now != first && now != empty
+    });
+    let second = bar();
+    cli("disable", "greeting");
+    stage.rest(|_| bar() == empty);
+    cli("enable", "greeting");
+    stage.rest(|_| bar() == second);
+    cli("remove", "greeting");
+    stage.rest(|_| bar() == empty);
+}

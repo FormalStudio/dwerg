@@ -221,10 +221,14 @@ fn main() {
                 Some(switches) => Machine::start(services::Machine::new(switches, None), cx),
                 None => cx.new(|_| Machine::new(|_, _| Task::ready(Ok(None)))),
             },
-            status: cx.new(|_| match icons.is_empty() {
-                true => Status::default(),
-                false => Status::of(icons.into_iter().map(|name| Glyph::symbolic(Icon::Settings, name)).collect()),
-            }),
+            status: if variable("STAGE_PLUGINS").is_some() {
+                Status::with_host(false, || Ok(std::env::current_exe()?.with_file_name("../dwerg-plugin-host")), cx)
+            } else {
+                cx.new(|_| match icons.is_empty() {
+                    true => Status::default(),
+                    false => Status::of(icons.into_iter().map(|name| Glyph::symbolic(Icon::Settings, name)).collect()),
+                })
+            },
             sound,
             chimes: cx.new(|_| Chimes::new(variable("STAGE_CHIMES").map(PathBuf::from).map(player))),
             light: cx.new(|_| light(folder)),

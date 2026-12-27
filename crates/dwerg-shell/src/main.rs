@@ -105,7 +105,7 @@ fn main() -> ExitCode {
             desktop: desktop.clone(),
             clock: Clock::start(&settings.clock, cx),
             machine: Machine::start(Default::default(), cx),
-            status: cx.new(|_| Status::default()),
+            status: Status::start(arguments.no_plugins, cx),
             sound,
             chimes: cx.new(|_| Chimes::new(Some(Player::of_session(|name| std::env::var(name).ok())))),
             light: cx.new(|_| Light::default()),

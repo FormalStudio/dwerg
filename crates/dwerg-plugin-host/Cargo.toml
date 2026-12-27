@@ -6,5 +6,15 @@ rust-version.workspace = true
 license.workspace = true
 publish.workspace = true
 
+[[test]]
+name = "sandbox"
+harness = false
+
+[dependencies]
+landlock = "0.4"
+libc.workspace = true
+rquickjs = "0.15"
+seccompiler = "0.5"
+
 [lints]
 workspace = true

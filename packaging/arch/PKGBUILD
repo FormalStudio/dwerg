@@ -47,7 +47,7 @@ build() {
     [ -z "${DWERG_PROGRAMS-}" ] || return 0
     cd "$_root"
     DWERG_VERSION=$pkgver CARGO_PROFILE_RELEASE_STRIP=debuginfo CARGO_TARGET_DIR=$srcdir/target \
-        cargo build --release --locked --package dwerg --package dwerg-curtain --package dwerg-shell --package dwerg-session --package dwerg-settings \
+        cargo build --release --locked --package dwerg --package dwerg-plugin-api --package dwerg-plugin-host --package dwerg-curtain --package dwerg-shell --package dwerg-session --package dwerg-settings \
         --package dwerg-settings-app --package dwerg-portal
 }
 

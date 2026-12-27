@@ -218,7 +218,7 @@ Keeping a popup mapped buys the first frame and costs its buffers, 10 to 14 MB o
 | `dwerg-shell --login` | one, a process for each try at greetd | from the first key |
 | `dwerg-portal` | main, D-Bus, one that sleeps until `settings.toml` changes, and one for each cast with PipeWire and a Wayland connection of its own. The compositor writes a cast's pictures straight into PipeWire's buffers, so nothing of PipeWire is in the compositor | from the first app that asks to the end of the session, since apps ask once and are told of changes after that |
 | `Xwayland` | its own | from the first X11 client to a while after the last |
-| `dwerg-plugin-host` | one, a process per plugin in a sandbox without network, files or bus | while that plugin is on |
+| `dwerg-plugin-host` | one, a process per plugin in a sandbox without network, files or bus | while evaluating a panel label |
 
 **Why one compositor thread.** The spike's frame takes 0.27 ms of processor time on that thread, and `formalwm`'s
 takes 0.75 ms of GPU time idle and 1.46 ms while a window is dragged under quick settings, on the integrated Intel chip of the
@@ -287,8 +287,8 @@ crates/
   dwerg-session    the systemd session, its end, restore, report          settings (which programs start with it), zbus
   dwerg-curtain    what outlives the change between login and session      libc, rustix, serde, serde_json, tempfile
   dwerg-portal     the portal backend                                     protocol, settings, async-channel, futures-lite, gbm, image, pipewire, rustix, wayland-client, wayland-protocols, zbus
-  dwerg-plugin-api the tree, the diff, the manifest, the wire             serde
-  dwerg-plugin-host  QuickJS and its sandbox, one process per plugin      plugin-api
+  dwerg-plugin-api local installation and manifests                     rustix, serde, toml
+  dwerg-plugin-host  QuickJS and its sandbox, one process per evaluation   landlock, libc, rquickjs, seccompiler
   dwerg-test       virtual clock, scripted clients, golden images, gates  comp, render
   dwerg-wlcs       the compositor as Mir's conformance suite loads it     comp, layout, settings, wlcs
 apps/

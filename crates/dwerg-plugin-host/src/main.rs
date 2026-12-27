@@ -1,7 +1,62 @@
-//! One process for one plugin: QuickJS in a sandbox without network, files or bus. Must never know GPUI or Wayland; it
-//! speaks `dwerg-plugin-api` to the shell over the socket it was started with.
+//! One process per panel plugin. The shell sends main.js on stdin and gets one UTF-8 label on stdout.
 
-fn main() -> std::process::ExitCode {
-    eprintln!("dwerg-plugin-host comes with WP 4A");
-    std::process::ExitCode::FAILURE
+mod sandbox;
+
+use std::io::{self, Read, Write};
+use std::process::ExitCode;
+use std::time::Duration;
+
+use rquickjs::{Context, Runtime};
+
+const MAX_SOURCE: u64 = 64 * 1024;
+const MAX_CHARS: usize = 32;
+const BUDGET: Duration = Duration::from_millis(100);
+
+fn main() -> ExitCode {
+    // Never print a guest exception. Even formatting one can run more JavaScript.
+    match run() {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(_) => ExitCode::FAILURE,
+    }
+}
+
+fn run() -> Result<(), Box<dyn std::error::Error>> {
+    sandbox::limit_process()?;
+    let mut source = String::new();
+    io::stdin().lock().take(MAX_SOURCE + 1).read_to_string(&mut source)?;
+    if source.len() > MAX_SOURCE as usize || source.contains('\0') {
+        return Err("invalid main.js".into());
+    }
+    sandbox::restrict()?;
+
+    let deadline = cpu_time()? + BUDGET;
+    let runtime = Runtime::new()?;
+    runtime.set_memory_limit(32 * 1024 * 1024);
+    runtime.set_max_stack_size(256 * 1024);
+    runtime.set_interrupt_handler(Some(Box::new(move || !matches!(cpu_time(), Ok(now) if now < deadline))));
+    let context = Context::full(&runtime)?;
+    let label = context.with(|ctx| {
+        // Separate global evaluations also find a top-level const panel. No module loader or host functions.
+        ctx.eval::<(), _>(source)?;
+        ctx.eval::<String, _>("panel()")
+    })?;
+    if cpu_time()? >= deadline
+        || label.chars().count() > MAX_CHARS
+        || label.chars().any(|c| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}'))
+    {
+        return Err("invalid panel response".into());
+    }
+    let mut out = io::stdout().lock();
+    out.write_all(label.as_bytes())?;
+    out.flush()?;
+    Ok(())
+}
+
+fn cpu_time() -> io::Result<Duration> {
+    let mut time = libc::timespec { tv_sec: 0, tv_nsec: 0 };
+    // SAFETY: time is writable and the kernel fills it on success.
+    if unsafe { libc::clock_gettime(libc::CLOCK_THREAD_CPUTIME_ID, &mut time) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(Duration::new(time.tv_sec as u64, time.tv_nsec as u32))
 }

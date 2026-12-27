@@ -15,6 +15,8 @@ pub enum Item {
     Time,
     /// What plays, while something does. It opens the panel of Now Playing.
     NowPlaying,
+    /// Short labels from enabled panel plugins.
+    Plugins,
     /// The icons that apps have there. The bar has an [`Item::App`] for each in its place.
     Tray,
     /// The icon of an app, by its number.
@@ -65,8 +67,7 @@ impl Items {
                     "tray" => Item::Tray,
                     "drives" => Item::Drives,
                     "indicators" => Item::Privacy,
-                    // Plugins put their own items there.
-                    "plugins" => continue,
+                    "plugins" => Item::Plugins,
                     other => {
                         tracing::warn!("the bar has no item {other:?}");
                         continue;
@@ -132,6 +133,20 @@ mod tests {
         assert_eq!(items.all().collect::<Vec<_>>(), all);
         let bar = Bar { left: list(&["indicators", "clock"]), ..bar };
         assert_eq!(Items::new(&bar, false).start, [Item::Sharing, Item::Privacy, Item::Clock]);
+    }
+
+    #[test]
+    fn plugins_go_before_the_tray_by_default_and_can_move_or_be_hidden() {
+        let mut bar = Bar::default();
+        let items = Items::new(&bar, false);
+        assert!(items.end.windows(2).any(|pair| pair == [Item::Plugins, Item::Tray]));
+        bar.left.insert(0, "plugins".into());
+        let items = Items::new(&bar, true);
+        assert_eq!(items.start.first(), Some(&Item::Plugins));
+        assert!(!items.end.contains(&Item::Plugins));
+        bar.left.remove(0);
+        bar.right.retain(|name| name != "plugins");
+        assert!(!Items::new(&bar, false).all().any(|item| item == Item::Plugins));
     }
 
     #[test]

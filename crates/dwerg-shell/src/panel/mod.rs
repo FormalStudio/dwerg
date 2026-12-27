@@ -4,6 +4,7 @@ mod drives;
 mod items;
 mod notch;
 mod pieces;
+mod plugins;
 mod seat;
 mod time;
 mod tray;
@@ -74,6 +75,8 @@ const STEP: Duration = Duration::from_millis(150);
 pub struct Status {
     /// Those that it has whatever the machine does, for a picture of it.
     given: Option<Vec<Glyph>>,
+    plugins: SharedString,
+    _watch: Option<dwerg_ui::gpui::Task<()>>,
     pub(crate) seats: Seats,
 }
 
@@ -155,6 +158,7 @@ pub struct Panel {
     icons: (Vec<Glyph>, bool),
     /// How full the battery is, when the bar is to say so.
     charge: Option<u8>,
+    plugins: SharedString,
     /// What the user has set.
     bar: Bar,
     /// What the workspaces are called, from the first one on.
@@ -402,6 +406,7 @@ impl Panel {
         let in_use = shown.privacy.read(cx).said();
         let shown_drives = shown.drives.read(cx).are_there();
         let mut panel = Self {
+            plugins: shown.status.read(cx).plugins.clone(),
             shown,
             display,
             seen: Seen::default(),
@@ -443,7 +448,9 @@ impl Panel {
         let is_open = self.shown.status.read(cx).seats.open_on().is_some_and(|on| self.is_here(on, cx));
         let icons = (self.shown.icons(cx), is_open);
         let charge = self.shown.charge(&self.bar, cx);
-        if self.icons != icons || self.charge != charge {
+        let plugins = &self.shown.status.read(cx).plugins;
+        if self.icons != icons || self.charge != charge || &self.plugins != plugins {
+            self.plugins = plugins.clone();
             (self.icons, self.charge) = (icons, charge);
             self.draw(cx);
         }
@@ -467,7 +474,7 @@ impl Panel {
 
     /// All that the keyboard goes through.
     fn all(&self) -> Vec<Item> {
-        let is_button = |item: &Item| !matches!(item, Item::LockKeys | Item::Privacy);
+        let is_button = |item: &Item| !matches!(item, Item::Plugins | Item::LockKeys | Item::Privacy);
         self.list(&self.items.all().filter(is_button).collect::<Vec<_>>())
     }
 
@@ -728,7 +735,13 @@ impl Panel {
             Item::Input => desktop.next_layout(),
             Item::Status => desktop.toggle(quick::NAME),
             Item::Sharing => desktop.end_shares(),
-            Item::Drives | Item::LockKeys | Item::Privacy | Item::Tray | Item::App(_) | Item::Others => {}
+            Item::Drives
+            | Item::Plugins
+            | Item::LockKeys
+            | Item::Privacy
+            | Item::Tray
+            | Item::App(_)
+            | Item::Others => {}
         }
     }
 
@@ -788,6 +801,14 @@ impl Panel {
         let news = self.news.has_some.then_some(ink);
         let spoken = |clock: SharedString| if news.is_some() { words::with_news(&clock) } else { clock };
         let (name, content): (SharedString, AnyElement) = match item {
+            Item::Plugins => {
+                if self.plugins.is_empty() {
+                    return None;
+                }
+                let text = style.bar_text(self.plugins.clone()).max_w(style.em(200.)).truncate();
+                let text = style.text(text, Type::Title).text_color(ink);
+                return Some((self.sign(item, drawn, self.plugins.clone(), text), None));
+            }
             Item::LockKeys => {
                 let LockKeys { caps, num } = self.seen.lock_keys;
                 let num = num && self.bar.lock_keys == BarLockKeys::Both;
