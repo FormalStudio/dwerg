@@ -18,6 +18,7 @@ use std::{
 
 use dwerg_protocol::client::dwerg_lock_v1::{DwergLockV1, Event as LockEvent};
 use dwerg_services::{
+    bus::name_of,
     clock::{ClockFormat, Ticks, locale},
     fingerprint::{self, Heard},
 };
@@ -589,7 +590,7 @@ impl Lock {
                 lock.update(&mut to, |lock, cx| lock.reader_said(heard, cx)).ok();
             };
             if let Err(error) = fingerprint::follow(hear).await {
-                tracing::info!("nothing is known of a fingerprint reader: {error}");
+                tracing::info!("nothing is known of a fingerprint reader: {}", name_of(&error));
             }
             // PAM can still have one.
             lock.update(cx, Self::reader_has_no_name).ok();

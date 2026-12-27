@@ -11,6 +11,7 @@ use std::{
 
 use dwerg_services::{
     agents::polkit::{AGAIN, Agent, Answers, Attempt, Event, Places, Request, Said, Scan},
+    bus::name_of,
     fingerprint::{self, Heard},
 };
 use dwerg_ui::{
@@ -332,7 +333,7 @@ impl Auth {
                         auth.kind = name.map_or(auth.kind, |name| Kind::of(dwerg_settings::is_touch_id(&name)));
                     }
                     Some(Err(error)) => {
-                        tracing::debug!("no fingerprint reader: {error}");
+                        tracing::debug!("no fingerprint reader: {}", name_of(&error));
                         auth.has_reader = false;
                     }
                     None => {}
@@ -431,6 +432,9 @@ impl Auth {
     fn failed(&mut self, error: &io::Error, cx: &mut Context<Self>) {
         tracing::error!("polkit's helper: {error}");
         self.secret.clear();
+        (self.follows, self.scan) = (None, None);
+        self.reading.goes();
+        self.sign_shows(false, cx);
         self.note = Some(words::LOCK_STOPPED.into());
         (self.stage, self.entered, self.attempt) = (Stage::Begins, false, None);
         cx.notify();
@@ -454,7 +458,7 @@ impl Auth {
                 auth.update(&mut to, hears).ok();
             };
             if let Err(error) = fingerprint::follow(hear).await {
-                tracing::info!("nothing is known of a fingerprint reader: {error}");
+                tracing::info!("nothing is known of a fingerprint reader: {}", name_of(&error));
             }
         }));
     }
@@ -504,6 +508,11 @@ impl Auth {
                 }
             }
             Said::Asks { question, echo } => {
+                if echo {
+                    // What was written before was meant for a password, and this is shown.
+                    self.secret.clear();
+                    self.entered = false;
+                }
                 self.reading.gives_way();
                 (self.follows, self.scan) = (None, None);
                 self.sign_shows(false, cx);
@@ -636,10 +645,16 @@ impl Auth {
     }
 
     /// The place under the entry, which is kept so that nothing moves when there is something to say: for a line, or for the
-    /// reader's sign and a line. A line that is too long goes on in the space above the buttons.
+    /// reader's sign and what is said of it, which is more than a line where the text is large. A line of PAM's own that is
+    /// too long goes on in the space above the buttons.
     fn below(&self, style: &Style, window: &Window) -> Pixels {
-        let line = style.text_height(&"A".into(), Type::Body, WIDTH, window);
-        if self.has_reader { style.em(SIGN) + style.em(SIGN_GAP) + line } else { line }
+        let high = |text| style.text_height(&text, Type::Body, WIDTH - PADDING * 2., window);
+        let line = high("A".into());
+        if !self.has_reader {
+            return line;
+        }
+        let says = Says::ALL.map(|says| high(self.kind.words(says).into()));
+        style.em(SIGN) + style.em(SIGN_GAP) + says.into_iter().fold(line, Pixels::max).min(line * 2.)
     }
 
     /// What there is to say, of the password or of the reader, for which there is one line. The password comes first. Only

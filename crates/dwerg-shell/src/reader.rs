@@ -102,6 +102,8 @@ impl Reading {
                 self.missed |= text == NO_MATCH || self.asked && why.is_some();
                 self.reader = match why {
                     Some(why) => Reader::Says(Says::WantsPassword(why)),
+                    // What else there is to say does not change that.
+                    None if matches!(self.reader, Reader::Says(Says::WantsPassword(_))) => return false,
                     None if text == NO_MATCH => Reader::Says(Says::Wrong { again: true }),
                     None => Reader::Hints(text.clone().into()),
                 };
@@ -315,6 +317,7 @@ mod tests {
         assert_eq!(given(&[tells(PLACE), warns("Verification timed out")]), Reader::Rests);
         assert_eq!(given(&[tells(PLACE), warns(NO_MATCH)]), Reader::Says(Says::Wrong { again: false }));
         assert_eq!(given(&[warns(REASONS[0].0)]), wants(Why::AfterBoot));
+        assert_eq!(given(&[tells(PLACE), warns(REASONS[1].0), warns("Account locked")]), wants(Why::LockedOut));
     }
 
     #[test]

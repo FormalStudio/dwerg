@@ -771,6 +771,34 @@ fn without_the_switch_the_password_is_sent_as_soon_as_it_is_asked_for() {
     answer.recv_timeout(LONG).unwrap().unwrap();
 }
 
+/// PAM can want something else next, which is shown as it is written.
+#[test]
+fn a_password_written_during_the_scan_is_for_a_password_alone() {
+    let asked = Asked::start_reading(reader(true), "dark", "800x600");
+    asked.helper.says(&[PLACE]);
+    let _answer = asked.ask("1");
+    asked.wait(true);
+    asked.write(&RIGHT);
+    asked.write(&[ENTER]);
+    asked.helper.says(&["PAM_PROMPT_ECHO_ON Code: "]);
+    asked.all_is_said();
+    assert!(asked.heard.try_recv().is_err());
+    asked.write(&[31, ENTER]);
+    assert_eq!(asked.heard()[2], "s");
+}
+
+/// The dialog has room for the longest line from the beginning, also where the text is large.
+#[test]
+fn large_words_about_a_finger_have_room() {
+    let settings = "appearance.style = \"dark\"\nfonts.scale = 1.5";
+    let asked = Asked::start_all(Polkit::Starts, Some(reader(false)), settings, "1200x900", &[]);
+    asked.helper.says(&["PAM_ERROR_MSG A password first, please.", PROMPT]);
+    let _answer = asked.ask("1");
+    asked.wait(true);
+    asked.all_is_said();
+    golden!("auth", "finger-dark-large", asked.picture());
+}
+
 /// Without a finger that it knows the dialog is what it is without a reader, and one that hangs keeps nobody waiting.
 #[test]
 fn there_is_a_place_for_the_sign_only_where_a_finger_will_do() {
