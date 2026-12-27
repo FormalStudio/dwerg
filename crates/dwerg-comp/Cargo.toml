@@ -16,6 +16,7 @@ ash.workspace = true
 calloop-wayland-source.workspace = true
 cosmic-text.workspace = true
 dwerg-anim.workspace = true
+dwerg-curtain.workspace = true
 dwerg-layout.workspace = true
 dwerg-protocol = { workspace = true, features = ["server"] }
 dwerg-render.workspace = true

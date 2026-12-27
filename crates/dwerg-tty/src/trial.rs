@@ -7,8 +7,8 @@ use std::io;
 use smithay::{
     backend::drm::DrmDeviceFd,
     reexports::drm::control::{
-        AtomicCommitFlags, Device as _, Mode, PlaneType, RawResourceHandle, atomic::AtomicModeReq, connector, crtc,
-        framebuffer, plane, property,
+        self, AtomicCommitFlags, Device as _, Mode, PlaneType, RawResourceHandle, atomic::AtomicModeReq, connector,
+        crtc, framebuffer, plane, property,
     },
 };
 
@@ -40,7 +40,15 @@ impl Drop for Question<'_> {
     }
 }
 
-impl Question<'_> {
+impl<'a> Question<'a> {
+    pub fn new(card: &'a DrmDeviceFd) -> Self {
+        Self { card, request: AtomicModeReq::new(), blobs: Vec::new(), pictures: Vec::new() }
+    }
+
+    pub fn commit(mut self, flags: AtomicCommitFlags) -> io::Result<()> {
+        self.card.atomic_commit(flags, std::mem::take(&mut self.request))
+    }
+
     fn set(
         &mut self,
         of: RawResourceHandle,
@@ -54,13 +62,12 @@ impl Question<'_> {
         Ok(())
     }
 
-    fn show(&mut self, want: &Want) -> io::Result<()> {
-        let of = names(self.card, want.connector)?;
-        let pipe = want.mode.map_or(0, |(crtc, _)| u32::from(crtc).into());
-        self.set(want.connector.into(), &of, "CRTC_ID", pipe)
+    pub fn connect(&mut self, connector: connector::Handle, to: Option<crtc::Handle>) -> io::Result<()> {
+        let of = names(self.card, connector)?;
+        self.set(connector.into(), &of, "CRTC_ID", to.map_or(0, |crtc| u32::from(crtc).into()))
     }
 
-    fn pipe(&mut self, crtc: crtc::Handle, mode: Option<Mode>) -> io::Result<()> {
+    pub fn pipe(&mut self, crtc: crtc::Handle, mode: Option<Mode>) -> io::Result<()> {
         let of = names(self.card, crtc)?;
         let mode = match mode {
             Some(mode) => {
@@ -76,7 +83,7 @@ impl Question<'_> {
         self.set(crtc.into(), &of, "ACTIVE", (mode != 0).into())
     }
 
-    fn empty(&mut self, plane: plane::Handle) -> io::Result<()> {
+    pub fn empty(&mut self, plane: plane::Handle) -> io::Result<()> {
         let of = names(self.card, plane)?;
         self.set(plane.into(), &of, "FB_ID", 0)?;
         self.set(plane.into(), &of, "CRTC_ID", 0)
@@ -130,14 +137,22 @@ where
     Ok(set.iter().filter_map(name).collect())
 }
 
-struct Plane {
-    handle: plane::Handle,
-    is_primary: bool,
-    now: Option<crtc::Handle>,
+pub struct Plane {
+    pub handle: plane::Handle,
+    pub is_primary: bool,
+    pub now: Option<crtc::Handle>,
     pipes: Vec<crtc::Handle>,
 }
 
-fn planes(card: &DrmDeviceFd) -> io::Result<Vec<Plane>> {
+/// The pipe that a connector is on.
+pub fn pipe_of(card: &DrmDeviceFd, connector: connector::Handle) -> io::Result<Option<crtc::Handle>> {
+    let of = names(card, connector)?;
+    let set = card.get_properties(connector)?;
+    let pipe = set.iter().find(|(id, _)| of.iter().any(|(other, name)| other == *id && name == "CRTC_ID"));
+    Ok(pipe.and_then(|(_, value)| control::from_u32(u32::try_from(*value).ok()?)))
+}
+
+pub fn planes(card: &DrmDeviceFd) -> io::Result<Vec<Plane>> {
     let all = card.resource_handles()?;
     let plane = |handle| {
         let info = card.get_plane(handle)?;
@@ -154,12 +169,12 @@ fn planes(card: &DrmDeviceFd) -> io::Result<Vec<Plane>> {
 /// Asks the driver. With `plain` the displays that stay have only their own picture, as they do when another one needs the
 /// room.
 pub fn ask(card: &DrmDeviceFd, wants: &[Want], plain: bool) -> io::Result<()> {
-    let mut question = Question { card, request: AtomicModeReq::new(), blobs: Vec::new(), pictures: Vec::new() };
+    let mut question = Question::new(card);
     let on: Vec<_> = wants.iter().filter_map(|want| want.mode).collect();
     let is_on = |crtc: &crtc::Handle| on.iter().any(|(other, _)| other == crtc);
     let off: Vec<_> = wants.iter().filter_map(|want| want.now).filter(|crtc| !is_on(crtc)).collect();
     for want in wants {
-        question.show(want)?;
+        question.connect(want.connector, want.mode.map(|(crtc, _)| crtc))?;
     }
     for crtc in &off {
         question.pipe(*crtc, None)?;
@@ -185,8 +200,7 @@ pub fn ask(card: &DrmDeviceFd, wants: &[Want], plain: bool) -> io::Result<()> {
             question.empty(plane.handle)?;
         }
     }
-    let request = std::mem::take(&mut question.request);
-    card.atomic_commit(AtomicCommitFlags::TEST_ONLY | AtomicCommitFlags::ALLOW_MODESET, request)
+    question.commit(AtomicCommitFlags::TEST_ONLY | AtomicCommitFlags::ALLOW_MODESET)
 }
 
 /// The first frame in the new colour space. The previous frame may have used scanout, scaling,
@@ -220,14 +234,6 @@ pub fn colour(
     }
     card.atomic_commit(AtomicCommitFlags::ALLOW_MODESET | AtomicCommitFlags::TEST_ONLY, question.request.clone())?;
     Ok(question)
-}
-
-impl Question<'_> {
-    /// Only after checking again whether the session was locked during the test.
-    pub fn commit(mut self) -> io::Result<()> {
-        let request = std::mem::take(&mut self.request);
-        self.card.atomic_commit(AtomicCommitFlags::ALLOW_MODESET | AtomicCommitFlags::PAGE_FLIP_EVENT, request)
-    }
 }
 
 /// Switches every pipe of a card off, for a session that leaves. What was on them is not seen any more when it is back from

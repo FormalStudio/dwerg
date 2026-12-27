@@ -1,0 +1,28 @@
+[Unit]
+Description=What stays between Dwerg's login screen and its sessions
+Before=dwerg-greeter.service
+
+[Service]
+ExecStart=/usr/bin/dwerg-curtain
+# On a terminal without text the last picture stays until there is another one. It is this service's own, so it needs no right
+# to change to the next. The login screen has 7, and its sessions have 8.
+TTYPath=/dev/tty9
+StandardInput=tty
+StandardOutput=journal
+StandardError=journal
+User=dwerg-curtain
+RuntimeDirectory=dwerg
+StateDirectory=dwerg/greeter
+StateDirectoryMode=0700
+Restart=on-failure
+RestartSec=1
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+DevicePolicy=closed
+DeviceAllow=/dev/tty9 rw
+PrivateNetwork=yes
+RestrictAddressFamilies=AF_UNIX
+MemoryMax=64M

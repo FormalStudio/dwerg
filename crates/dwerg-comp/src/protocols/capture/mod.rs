@@ -8,12 +8,12 @@
 mod ext;
 mod wlr;
 
-use std::{cell::Cell, os::fd::OwnedFd, rc::Rc};
+use std::{borrow::Cow, cell::Cell, os::fd::OwnedFd, rc::Rc};
 
 use dwerg_anim::Time;
 use dwerg_layout::{OutputId, Point, Rect, WindowId};
 use dwerg_render::{Counters, DeviceId, Offscreen, Reading};
-use dwerg_scene::{Color, Corners, Frame, NodeId, Paint, Quad};
+use dwerg_scene::{Audience, Color, Corners, Frame, NodeId, Paint, Quad};
 use rustix::fs::Dev;
 use smithay::{
     backend::{
@@ -442,10 +442,32 @@ impl State {
         let before = self.drawn_for(output);
         let mut begun = Vec::new();
         let mut streams = std::mem::take(&mut self.protocols.captures.streams);
+        let mut shared = None;
         for stream in &mut streams {
-            if self.captured_with(stream.of) == Some(output) {
-                self.draw_stream(stream, frame, &mut begun);
+            if self.captured_with(stream.of) != Some(output) {
+                continue;
             }
+            // Print uses the shell's own ext session. A portal source is always for others.
+            let local = stream.share.is_none()
+                && matches!(stream.owner, Owner::Session(_))
+                && stream.wanted.first().is_some_and(|ask| self.is_shell(&ask.client))
+                && !self.casting()
+                && self.outputs.lit_mirrors().next().is_none();
+            let picture = if !local
+                && stream.of == Of::Output(output)
+                && stream.shows != Shows::PointerOnly
+                && !stream.wanted.is_empty()
+            {
+                let picture = shared.get_or_insert_with(|| self.shared_frame(frame));
+                let Some(other) = picture.as_deref() else {
+                    stream.fail_all();
+                    continue;
+                };
+                other
+            } else {
+                frame
+            };
+            self.draw_stream(stream, picture, local, &mut begun);
         }
         self.protocols.captures.streams = streams;
         #[cfg(feature = "test-control")]
@@ -457,6 +479,21 @@ impl State {
         }
         self.end_streams(Stream::is_over);
         self.drawn_for(output) - before
+    }
+
+    /// Sample at the display's exact time, once even if several clients ask for this frame.
+    fn shared_frame<'a>(&self, frame: &'a Frame) -> Option<Cow<'a, Frame>> {
+        // The login frame contains only the wallpaper, even when apps are already mapped.
+        if self.ready.at_login() {
+            return Some(Cow::Borrowed(frame));
+        }
+        let changes = self.replacements();
+        if changes.is_empty() {
+            return Some(Cow::Borrowed(frame));
+        }
+        let mut other = self.scene.sample_for(frame.output, frame.time, Audience::Others(&changes))?;
+        other.cursor = frame.cursor;
+        Some(Cow::Owned(other))
     }
 
     /// What everything cost so far that was drawn with the GPU of an output.
@@ -482,8 +519,8 @@ impl State {
         }
     }
 
-    fn draw_stream(&mut self, stream: &mut Stream, frame: &Frame, begun: &mut Vec<Begun>) {
-        let Some(mut picture) = self.stream_frame(stream, frame) else { return };
+    fn draw_stream(&mut self, stream: &mut Stream, frame: &Frame, local: bool, begun: &mut Vec<Begun>) {
+        let Some(mut picture) = self.stream_frame(stream, frame, local) else { return };
         picture.output = stream.number;
         let upright = Size::from(picture.size);
         let transform = self.stream_transform(stream);
@@ -615,8 +652,8 @@ impl State {
 
     /// What a stream shows at the time of a frame of its display, or none when that is nothing. Tells where the pointer is
     /// in it.
-    fn stream_frame(&self, stream: &Stream, frame: &Frame) -> Option<Frame> {
-        let pointer = self.pointer_picture(frame);
+    fn stream_frame(&self, stream: &Stream, frame: &Frame, local: bool) -> Option<Frame> {
+        let pointer = self.pointer_picture(frame).filter(|_| local || !self.private_pointer());
         let at = pointer.as_ref().and_then(|_| self.pointer_in(stream.of));
         let mut picture = match stream.of {
             _ if stream.shows == Shows::PointerOnly => {
@@ -637,6 +674,18 @@ impl State {
                 let mut picture = Frame { fullscreen: None, ..frame.clone() };
                 picture.quads.retain(|quad| !nodes.contains(&quad.node));
                 return Some(picture);
+            }
+            Of::Window(window) if !local && self.private_window(window) => {
+                let size = self.captured_size(stream.of)?;
+                return Some(Frame {
+                    size: (size.w, size.h),
+                    background: self.private_cover(),
+                    quads: Vec::new(),
+                    groups: Vec::new(),
+                    fullscreen: None,
+                    cursor: None,
+                    ..*frame
+                });
             }
             Of::Window(window) => self.window_frame(window, frame)?,
         };

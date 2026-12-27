@@ -1,6 +1,7 @@
 //! The wallpaper: decoded and scaled on the worker, once for each size of a display, and faded in over what was there.
 
 mod kept;
+mod look;
 mod place;
 
 use std::{
@@ -14,7 +15,7 @@ use std::{
 use dwerg_anim::{Curve, Motion, Style};
 use dwerg_layout::{OutputId, Rect};
 use dwerg_render::DeviceId;
-use dwerg_scene::{Blur, Color, Content, ContentId, Node, NodeId, Value};
+use dwerg_scene::{Blur, Color, Content, ContentId, Node, NodeId, Time, Value};
 use dwerg_settings::{Either, Fit, Picture, Settings};
 use image::{
     DynamicImage, ImageDecoder, ImageError, ImageReader, Limits,
@@ -25,6 +26,7 @@ use jxl_oxide::{AllocTracker, EnumColourEncoding, JxlImage, JxlThreadPool, Rende
 
 use self::{
     kept::{Cache, Kept},
+    look::Curtain,
     place::Part,
 };
 use super::upload::Pixels;
@@ -89,6 +91,14 @@ pub(super) struct Wallpaper {
     /// The ones before, until nothing of them is seen.
     old: Vec<ContentId>,
     asked: bool,
+    curtain: Curtain,
+}
+
+impl Wallpaper {
+    /// Whether there can be something other than the plain colour.
+    fn has_picture(&self) -> bool {
+        self.picture.is_some() || self.curtain.guest.is_some()
+    }
 }
 
 /// The wallpaper that a node shows.
@@ -240,7 +250,14 @@ impl Keep {
 
 impl State {
     /// Where to keep scaled pictures and where to find the originals.
-    pub(crate) fn keep_wallpapers(&mut self, cache: Option<PathBuf>, backgrounds: Option<PathBuf>) {
+    pub(crate) fn keep_wallpapers(
+        &mut self,
+        cache: Option<PathBuf>,
+        backgrounds: Option<PathBuf>,
+        curtain: Option<PathBuf>,
+    ) {
+        self.desktop.wallpaper.curtain.socket = curtain;
+        self.notice_curtain();
         self.desktop.wallpaper.cache = cache;
         self.desktop.wallpaper.backgrounds = backgrounds;
     }
@@ -254,22 +271,31 @@ impl State {
     /// Shows the picture that the settings have for the style of now. It is there as soon as it is read, and until then
     /// what was there is.
     pub(crate) fn show_wallpaper(&mut self) {
-        let picture = self.settings.appearance.picture().cloned();
+        // The login screen has no settings.
+        let usual = self.has_usual_paper().then(Settings::default);
+        let settings = usual.as_ref().unwrap_or(&self.settings);
+        let picture = settings.appearance.picture().cloned();
         let wallpaper = &mut self.desktop.wallpaper;
-        let installed = || self.settings.appearance.style.wallpaper_in(wallpaper.backgrounds.as_deref()?);
+        let installed = || settings.appearance.style.wallpaper_in(wallpaper.backgrounds.as_deref()?);
         let picture = picture.or_else(|| wallpaper.usual.clone().or_else(installed).map(Either::That));
-        let ground = Ground::of(&self.settings);
-        let way = Way { fit: self.settings.appearance.wallpaper_fit, ground };
+        let ground = Ground::of(settings);
+        let way = Way { fit: settings.appearance.wallpaper_fit, ground };
         let picture = picture.map(|picture| (picture, way));
         if wallpaper.picture == picture && wallpaper.ground == ground {
             return;
         }
         (wallpaper.picture, wallpaper.ground) = (picture, ground);
+        self.renew_wallpaper();
+    }
+
+    /// Has another picture made in place of what is there.
+    fn renew_wallpaper(&mut self) {
+        let wallpaper = &mut self.desktop.wallpaper;
         wallpaper.change += 1;
         wallpaper.wanted.clear();
         let before = std::mem::take(&mut wallpaper.papers);
         wallpaper.old.extend(before.into_values());
-        if wallpaper.picture.is_none() {
+        if !wallpaper.has_picture() {
             let outputs = self.outputs.with_coming();
             outputs.into_iter().for_each(|output| self.hang(output, None));
         }
@@ -284,7 +310,8 @@ impl State {
 
     /// Has the pictures made that a display needs and that are not there, once for all displays that came together.
     pub(crate) fn want_wallpaper(&mut self) {
-        if self.desktop.wallpaper.picture.is_some() && !std::mem::replace(&mut self.desktop.wallpaper.asked, true) {
+        self.look_changed();
+        if self.desktop.wallpaper.has_picture() && !std::mem::replace(&mut self.desktop.wallpaper.asked, true) {
             self.at(self.now(), State::load_wallpaper);
         }
     }
@@ -298,7 +325,9 @@ impl State {
     fn part_of(&self, output: OutputId) -> Option<Part> {
         let info = self.outputs.info(output)?;
         let fit = self.desktop.wallpaper.picture.as_ref().map(|(_, way)| way.fit);
-        let place = matches!(fit, Some(Fit::Tile | Fit::Span)).then(|| {
+        // A guest's can be the parts of one picture, which are told apart by where they are.
+        let has_parts = matches!(fit, Some(Fit::Tile | Fit::Span)) || self.desktop.wallpaper.curtain.guest.is_some();
+        let place = has_parts.then(|| {
             // One on its way has the part that is its own once it is lit.
             let mut on: Vec<_> = self.outputs.ids();
             on.extend(Some(output).filter(|id| !on.contains(id)));
@@ -324,17 +353,32 @@ impl State {
         }
         let displays = self.outputs.with_coming().len();
         let wallpaper = &mut self.desktop.wallpaper;
-        let Some((picture, way)) = wallpaper.picture.clone().filter(|_| !missing.is_empty()) else { return };
+        if missing.is_empty() || !wallpaper.has_picture() {
+            return;
+        }
+        let usual = wallpaper.picture.clone();
         wallpaper.wanted.extend(&missing);
         let mut parts: Vec<_> = missing.iter().map(|(_, part)| *part).collect();
         parts.sort_unstable();
         parts.dedup();
         let change = wallpaper.change;
         let cache = wallpaper.cache.clone().map(|folder| Cache { folder, displays });
+        let curtain = &wallpaper.curtain;
+        let guest = curtain.socket.clone().zip(curtain.guest);
         self.work(
-            move || find(&picture, way, &parts, cache).map_err(|error| (picture, error)),
+            move || {
+                let guest = guest.and_then(|(socket, user)| {
+                    let found = look::of_guest(&socket, user, &parts);
+                    found.inspect_err(|error| tracing::info!(%error, user, "the usual wallpaper is shown")).ok()
+                });
+                let find = |(picture, way): (Picture, Way)| {
+                    find(&picture, way, &parts, cache).map_err(|error| (picture, error))
+                };
+                guest.map(Ok).or_else(|| usual.map(find))
+            },
             move |state, found| match found {
-                Ok(Found { kept, source }) => {
+                None => state.show_none(change),
+                Some(Ok(Found { kept, source })) => {
                     for (part, pixels) in kept {
                         state.send_papers(change, &missing, part, &Arc::new(pixels));
                     }
@@ -342,7 +386,7 @@ impl State {
                         state.make_papers(change, &missing, &source);
                     }
                 }
-                Err((picture, error)) => {
+                Some(Err((picture, error))) => {
                     tracing::warn!(?picture, %error, "the wallpaper could not be read");
                     state.show_ground(change);
                 }
@@ -389,18 +433,29 @@ impl State {
         self.desktop.wallpaper.ground.color()
     }
 
-    /// Has the plain colour of now where no picture is, after one that could not be read.
+    /// Has the plain colour of now where no picture is, after one that could not be read. It also takes the place of one that
+    /// may not be seen any more.
     fn show_ground(&mut self, change: u64) {
+        let hides = self.has_usual_paper() || self.is_login_screen();
         let wallpaper = &mut self.desktop.wallpaper;
         if change != wallpaper.change {
             return;
         }
         // No display waits for it any more.
         wallpaper.wanted.clear();
-        if wallpaper.papers.is_empty() && wallpaper.old.is_empty() {
+        if hides || (wallpaper.papers.is_empty() && wallpaper.old.is_empty()) {
             self.outputs.with_coming().into_iter().for_each(|output| self.hang(output, None));
         }
         self.look_at_all_soon();
+    }
+
+    /// Has the plain colour in place of the wallpaper of somebody else, where there is no usual one.
+    fn show_none(&mut self, change: u64) {
+        if change == self.desktop.wallpaper.change {
+            self.desktop.wallpaper.wanted.clear();
+            self.outputs.with_coming().into_iter().for_each(|output| self.hang(output, None));
+            self.look_at_all_soon();
+        }
     }
 
     /// How many pictures are kept for the displays.
@@ -441,19 +496,27 @@ impl State {
     pub(crate) fn has_wallpaper(&self, output: OutputId) -> bool {
         let wallpaper = &self.desktop.wallpaper;
         let comes = |paper| wallpaper.asked || wallpaper.wanted.contains(&paper);
-        wallpaper.picture.is_none() || self.paper_for(output).is_none_or(|paper| !comes(paper))
+        !wallpaper.has_picture() || self.paper_for(output).is_none_or(|paper| !comes(paper))
     }
 
-    /// How far the picture of an output has come in over the plain colour, or none while there is only that.
-    pub(crate) fn paper_comes(&self, output: OutputId) -> Option<Motion> {
+    /// Whether an output shows its picture, or the plain colour, and nothing of what was there before.
+    pub(crate) fn paper_is_there(&self, output: OutputId, at: Time) -> bool {
+        let is_settled = |holder: NodeId| {
+            let last = self.scene.children(holder).last().and_then(|node| self.scene.node(*node));
+            last.is_none_or(|node| !matches!(&node.opacity, Value::Own(opacity) if !opacity.is_settled(at)))
+        };
+        self.has_wallpaper(output) && self.desktop.holders(output).into_iter().all(is_settled)
+    }
+
+    /// How far the picture of an output has come in over the one before or the plain colour, or none while there is only
+    /// that.
+    pub(crate) fn paper_comes(&self, output: OutputId) -> Option<(Option<ContentId>, Motion)> {
         let holder = *self.desktop.holders(output).first()?;
         let mut nodes = self.scene.children(holder).iter().rev().filter_map(|node| self.scene.node(*node));
         let last = nodes.next().filter(|node| paper_of(node).is_some())?;
-        let is_first = nodes.next().is_none_or(|below| paper_of(below).is_none());
-        match &last.opacity {
-            Value::Own(opacity) if is_first => Some(*opacity),
-            _ => Some(Motion::at(1.)),
-        }
+        let before = nodes.next().and_then(paper_of);
+        let Value::Own(opacity) = &last.opacity else { return Some((before, Motion::at(1.))) };
+        Some((before, *opacity))
     }
 
     /// Fades a picture in on an output, in all its workspaces, or fades the one there out. On one that is dark it is there at
@@ -509,6 +572,10 @@ impl State {
             children[..hidden].iter().for_each(|node| self.scene.remove(*node));
         }
         self.drop_papers();
+        // The last picture counts once the one before is out of it, and nothing else may move then.
+        if self.is_ending() {
+            self.redraw_all();
+        }
     }
 
     /// Lets go of the pictures that no output has.

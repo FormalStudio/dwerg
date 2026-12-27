@@ -420,6 +420,7 @@ With `oled` on, the page offers `bar.hide = "windows"` beside it: a bar that nev
 | `session.autostart` | list of app or command, with a delay | what is in `~/.config/autostart` | s | T | never |
 | `session.confirm-logout` | switch | true | a | G | never |
 | `privacy.allowed-programs` | list of paths | none | s | O | never |
+| `privacy.show-at-login` | switch, for the wallpaper and the picture from the home folder on the login screen | true, false for a home folder that is encrypted by itself | s | S | never |
 
 What holds the displays holds the machine as well: a fullscreen window, a film, a call. Behind the lock only a program that
 asked for the machine itself and "keep awake" in the quick settings do, so a film that was left open does not empty the

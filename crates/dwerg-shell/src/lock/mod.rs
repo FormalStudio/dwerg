@@ -5,11 +5,12 @@
 //! A password and a fingerprint are two PAM conversations, each in a process of its own ([`pam`]) that is started once in a
 //! lock. The one for the password begins when somebody wants to write one, and the reader waits for a finger all the time.
 
+pub mod login;
 mod pam;
 mod secret;
-mod talk;
-mod view;
-mod wire;
+pub(crate) mod talk;
+pub(crate) mod view;
+pub(crate) mod wire;
 
 use std::{
     collections::HashMap,

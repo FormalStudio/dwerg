@@ -60,6 +60,8 @@ pub enum Kind {
     Item,
     /// One of several, of which one is on.
     OneOf,
+    /// Turned on and off, with the menu staying there.
+    Switch,
     /// The title of those below it.
     Heading,
     /// A menu in this one, which is on while its rows are below it.
@@ -76,6 +78,11 @@ impl Row {
     /// One of several, and whether it is the one.
     pub fn one_of(label: impl Into<SharedString>, on: bool, run: impl Fn(&mut App) + 'static) -> Self {
         Self { on: Some(on), kind: Kind::OneOf, ..Self::new(label, run) }
+    }
+
+    /// One that is turned on and off, and whether it is on.
+    pub fn switch(label: impl Into<SharedString>, on: bool, run: impl Fn(&mut App) + 'static) -> Self {
+        Self { on: Some(on), kind: Kind::Switch, ..Self::new(label, run) }
     }
 
     /// A title.
@@ -148,7 +155,7 @@ impl Sheet {
 
 /// Whether there is a row that is turned on and off, so that all leave room for a mark.
 fn has_marks(lines: &[Option<Row>]) -> bool {
-    lines.iter().flatten().any(|row| row.kind != Kind::Menu && row.on.is_some())
+    lines.iter().flatten().any(|row| !matches!(row.kind, Kind::Menu | Kind::Switch) && row.on.is_some())
 }
 
 /// Whether there is a row with a picture, so that all leave room for one.
@@ -165,8 +172,8 @@ pub struct Menu {
     of: fn(&Look) -> &Style,
     style: Style,
     size: Size<Pixels>,
-    /// What is round it in its window, for a shadow of its own.
-    margin: Pixels,
+    /// What is round it in a window of its own, for a shadow. None in the window of something else.
+    margin: Option<Pixels>,
     close: Close,
     focus: Vec<FocusHandle>,
     /// The menu's own, while no row has it.
@@ -205,7 +212,7 @@ pub fn open(
         WindowOptions { focus: true, ..surface::window(kind, surface::viewport(with_margin(sheet.size, SHADOW))) };
     cx.open_window(options, |window, cx| {
         let close: Close = Rc::new(|window, _| window.remove_window());
-        cx.new(|cx| Menu::new(sheet, name, SHADOW, close, by_key, window, cx))
+        cx.new(|cx| Menu::new(sheet, name, Some(SHADOW), close, by_key, window, cx))
     })
 }
 
@@ -217,8 +224,12 @@ fn can_be_chosen(line: &Option<Row>) -> bool {
 fn measure(lines: &[Option<Row>], room: Pixels, style: &Style, window: &Window) -> Size<Pixels> {
     let picture = style.em(PICTURE + BESIDE);
     let wide = |row: &Row| {
-        let arrow = if row.kind == Kind::Menu { picture } else { px(0.) };
-        style.text_width(&row.label, Type::Body, window) + style.em(DEPTH) * f32::from(row.depth) + arrow
+        let end = match row.kind {
+            Kind::Menu => picture,
+            Kind::Switch => style.shell.look.switch_width + style.em(DEPTH),
+            _ => px(0.),
+        };
+        style.text_width(&row.label, Type::Body, window) + style.em(DEPTH) * f32::from(row.depth) + end
     };
     let widest = lines.iter().flatten().map(wide).fold(px(0.), Pixels::max);
     let widest = widest + if has_pictures(lines) { picture } else { px(0.) };
@@ -235,9 +246,14 @@ fn with_margin(menu: Size<Pixels>, margin: Pixels) -> Size<Pixels> {
 
 /// Where each line ends, from the top of the first.
 fn heights(lines: &[Option<Row>], style: &Style) -> Vec<Pixels> {
-    let [row, line] = [style.shell.look.line_height, style.shell.look.grid.hair()].map(|high| high + ROW.height * 2.);
+    let look = &style.shell.look;
     let ends = lines.iter().scan(px(0.), |end, one| {
-        *end += if one.is_some() { row } else { line };
+        let high = match one.as_ref().map(|row| &row.kind) {
+            Some(Kind::Switch) => look.line_height.max(look.switch_height),
+            Some(_) => look.line_height,
+            None => look.grid.hair(),
+        };
+        *end += high + ROW.height * 2.;
         Some(*end)
     });
     ends.collect()
@@ -256,12 +272,12 @@ fn around(style: &Style) -> Pixels {
 }
 
 impl Menu {
-    /// With this much free round it in the window. When it is opened as if by a key its first row is the one in use, else
-    /// none is. The menu of a window always is, as that of GNOME.
+    /// With this much free round it in its window, or in the window of something else. When it is opened as if by a key its
+    /// first row is the one in use, else none is. The menu of a window always is, as that of GNOME.
     pub fn new(
         sheet: Sheet,
         name: SharedString,
-        margin: Pixels,
+        margin: Option<Pixels>,
         close: Close,
         by_key: bool,
         window: &mut Window,
@@ -314,12 +330,18 @@ impl Menu {
         self.resize(before, window, cx);
     }
 
+    pub fn size(&self) -> Size<Pixels> {
+        self.size
+    }
+
     fn resize(&mut self, before: Size<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
         self.jumps = true;
-        // An anchored menu uses an XDG positioner instead of a shell role.
-        let room = |size| surface::viewport(with_margin(size, self.margin));
-        if room(before) != room(self.size) {
-            window.resize(room(self.size));
+        if let Some(margin) = self.margin {
+            // An anchored menu uses an XDG positioner instead of a shell role.
+            let room = |size| surface::viewport(with_margin(size, margin));
+            if room(before) != room(self.size) {
+                window.resize(room(self.size));
+            }
         }
         self.reveal();
         cx.notify();
@@ -428,9 +450,15 @@ impl Menu {
             };
             glyph(arrow, side, ink, nd_adwaita::button::STROKE)
         });
+        let switch = (row.kind == Kind::Switch).then(|| {
+            let on = row.on == Some(true);
+            let at = if on != style.is_rtl() { 1. } else { 0. };
+            nd_adwaita::check::switch(&style.shell.look, at, on, &Pointer::REST)
+        });
         let fill = |element| {
             let element = style.shell.menu_row(element, &Pointer::REST).gap_0();
-            let element = element.children(deeper).children(mark).children(picture).child(label).children(arrow);
+            let element = element.children(deeper).children(mark).children(picture).child(label);
+            let element = element.children(arrow).children(switch);
             if style.is_rtl() { element.flex_row_reverse() } else { element }
         };
         if row.kind == Kind::Heading {
@@ -445,10 +473,15 @@ impl Menu {
             return fill(element).opacity(FAINT);
         }
         let (run, close) = (row.run.clone(), self.close.clone());
-        let (is_menu, menu) = (row.kind == Kind::Menu, row.menu.clone().map(|menu| (menu, close.clone())));
+        let (stays, menu) =
+            (matches!(row.kind, Kind::Menu | Kind::Switch), row.menu.clone().map(|menu| (menu, close.clone())));
         let element = div()
             .id(line)
-            .role(if row.kind == Kind::OneOf { Name::MenuItemRadio } else { Name::MenuItem })
+            .role(match row.kind {
+                Kind::OneOf => Name::MenuItemRadio,
+                Kind::Switch => Name::MenuItemCheckBox,
+                _ => Name::MenuItem,
+            })
             .aria_label(row.label.clone())
             .track_focus(&self.focus[line])
             .cursor_default()
@@ -465,7 +498,7 @@ impl Menu {
                 }
             }))
             .on_click(move |_, window, cx| {
-                if !is_menu {
+                if !stays {
                     close(window, cx);
                 }
                 run(cx);
@@ -479,7 +512,7 @@ impl Menu {
                 })
             });
         let element = match row.kind {
-            Kind::OneOf => element.aria_toggled((row.on == Some(true)).into()),
+            Kind::OneOf | Kind::Switch => element.aria_toggled((row.on == Some(true)).into()),
             Kind::Menu => element.aria_expanded(row.on == Some(true)),
             _ => element,
         };
@@ -503,7 +536,9 @@ impl Menu {
 
 impl Render for Menu {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        window.set_input_region(Some(&[Bounds { origin: point(self.margin, self.margin), size: self.size }]));
+        if let Some(margin) = self.margin {
+            window.set_input_region(Some(&[Bounds { origin: point(margin, margin), size: self.size }]));
+        }
         let style = &self.style;
         let row = |(line, row): (usize, &Option<Row>)| match row {
             Some(row) => self.row(line, row, window, cx).into_any_element(),
@@ -533,7 +568,7 @@ impl Render for Menu {
             .aria_label(self.name.clone())
             .track_focus(&self.all)
             .on_key_down(cx.listener(|menu, event, window, cx| menu.key(event, window, cx)))
-            .p(self.margin)
+            .p(self.margin.unwrap_or_default())
             .child(menu.child(scrolled).children(self.shade(true)).children(self.shade(false)))
     }
 }

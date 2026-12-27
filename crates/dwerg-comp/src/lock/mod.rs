@@ -2,6 +2,7 @@
 //! outputs show the lock's own surfaces over black and nothing else, and hands reach nothing but those. It ends when the
 //! lock's process says so on the socket it inherited, and with nothing else (`docs/design/displays.md`, "The lock").
 
+mod handover;
 mod passage;
 mod process;
 mod session;
@@ -27,8 +28,11 @@ use smithay::{
     wayland::Dispatch2,
 };
 
-pub(crate) use self::sleep::{LidSwitch, Night};
-use crate::{State, TimerId, backend::OutputInfo, desktop::Layer};
+pub(crate) use self::{
+    handover::displays_of_last,
+    sleep::{LidSwitch, Night},
+};
+use crate::{Error, State, TimerId, backend::OutputInfo, desktop::Layer};
 
 /// A display that has not shown the lock by then is switched off, since the session is on it still, and is lit again after as
 /// long: a driver that takes no frame can still take a mode.
@@ -44,6 +48,7 @@ pub struct Lock {
     covers: Option<Covers>,
     process: process::LockProcess,
     ending: Option<session::Ending>,
+    handover: handover::Handover,
     /// The connection that can end the lock: that of the last process there was.
     client: Option<ClientId>,
     objects: Vec<DwergLockV1>,
@@ -53,6 +58,10 @@ pub struct Lock {
     papers: BTreeMap<OutputId, NodeId>,
     /// The lock came with a motion, and so do its surfaces, from this moment on.
     comes: Option<Time>,
+    /// There is no session behind it: this is the login screen.
+    greets: bool,
+    /// Where the pointer was when it began, or somebody pressed since. The keyboard is with its surface.
+    used: Option<OutputId>,
     /// When somebody came back last: the machine woke, a dark display was lit, or the lock ended.
     back: Option<Time>,
 }
@@ -85,10 +94,16 @@ impl State {
         self.lock.covers.as_ref().is_some_and(|covers| {
             let outputs = self.outputs.lit();
             let covered = |output: &OutputId| covers.shown.contains(output) || self.is_off(*output);
-            // A panel behind its lid is no output of the desktop any more, and can still be on.
-            let behind_lid = |info: &OutputInfo| !outputs.contains(&info.id) && self.backend.shows(info.id);
-            outputs.iter().all(covered) && !self.backend.outputs().iter().any(behind_lid) && !self.backend.shows_gone()
+            outputs.iter().all(covered) && !self.shows_elsewhere()
         })
+    }
+
+    /// Whether a panel that is no output of the desktop any more can still have an old picture.
+    fn shows_elsewhere(&self) -> bool {
+        let outputs = self.outputs.lit();
+        // One behind its lid can still be on.
+        let behind_lid = |info: &OutputInfo| !outputs.contains(&info.id) && self.backend.shows(info.id);
+        self.backend.outputs().iter().any(behind_lid) || self.backend.shows_gone()
     }
 
     /// Locks the session, for a key, the time without one, or a sleep. Without a program that could unlock it again nothing
@@ -104,6 +119,21 @@ impl State {
         if self.begin_lock() {
             self.start_lock_after_black();
         }
+    }
+
+    /// Begins as the login screen, which is a lock that nothing is behind.
+    pub(crate) fn greet(&mut self) -> Result<(), Error> {
+        if !self.lock.process.is_known() {
+            return Err(Error::Greeter);
+        }
+        self.lock.greets = true;
+        self.lock();
+        Ok(())
+    }
+
+    /// Whether nobody has a session here, and somebody is to be let into one.
+    pub(crate) fn is_login_screen(&self) -> bool {
+        self.lock.greets
     }
 
     fn has_lock(&self) -> bool {
@@ -143,8 +173,10 @@ impl State {
         }
         self.cut_passage();
         self.lock.comes = None;
+        self.give_up_clock();
         self.stop_waiting_for_login();
         self.lock.covers = Some(Covers::default());
+        self.lock.used = self.output_in_use();
         self.tell_locked();
         self.lock_outputs();
         self.lock_captures();
@@ -220,6 +252,19 @@ impl State {
         })
     }
 
+    /// The output whose surface of the lock has the keyboard, if there is one.
+    pub(crate) fn output_of_lock(&self) -> Option<OutputId> {
+        self.lock.used
+    }
+
+    /// Somebody presses on the lock.
+    pub(crate) fn lock_pressed(&mut self, output: Option<OutputId>) {
+        if self.lock.used != output {
+            self.lock.used = output;
+            self.refresh_focus();
+        }
+    }
+
     /// Whether an output has yet to show the lock, and may not rest before it does.
     pub(crate) fn owes_lock(&self, output: OutputId) -> bool {
         self.lock.covers.as_ref().is_some_and(|covers| !covers.shown.contains(&output))
@@ -243,6 +288,7 @@ impl State {
         covers.shown.remove(&output);
         if let Some(end) = &mut self.lock.ending {
             end.shown.remove(&output);
+            end.bare.remove(&output);
         }
         if covers.put_out.contains(&output) {
             self.after(REFUSES, move |state| {
@@ -303,6 +349,7 @@ impl State {
         }
         if let Some(end) = &mut self.lock.ending {
             end.shown.retain(|output| outputs.contains(output));
+            end.bare.retain(|output| outputs.contains(output));
         }
         self.hang_lock_papers();
         self.watch_lock();
@@ -343,7 +390,19 @@ impl State {
         if self.shows_lock() {
             object.covered();
         }
+        self.send_layouts_to_lock(&object);
         self.lock.objects.push(object);
+    }
+
+    /// All of the layouts, or which one is in use.
+    pub(crate) fn tell_lock_of_layouts(&self, others: bool) {
+        for object in &self.lock.objects {
+            if others {
+                self.send_layouts_to_lock(object);
+            } else if object.version() >= dwerg_lock_v1::EVT_ACTIVE_LAYOUT_SINCE {
+                object.active_layout(self.layout_in_use());
+            }
+        }
     }
 }
 
@@ -371,6 +430,15 @@ impl Dispatch2<DwergLockV1, State> for LockObject {
             dwerg_lock_v1::Request::Wrong => {
                 let wait = state.lock_refused();
                 object.wait(wait.as_millis() as u32);
+            }
+            dwerg_lock_v1::Request::SetLayout { index } => state.set_layout(index),
+            dwerg_lock_v1::Request::ShowUser { user } if state.lock.greets => {
+                state.show_guest(Some(user).filter(|user| *user > 0));
+            }
+            // The session comes also when the machine is about to sleep: whoever opens it has been told to.
+            // Its connection ends with it, which libwayland cannot do in the middle of a request on it.
+            dwerg_lock_v1::Request::Unlock if state.lock.greets => {
+                state.handle.insert_idle(State::open_session);
             }
             dwerg_lock_v1::Request::Unlock => {
                 if state.sleep.is_some() {

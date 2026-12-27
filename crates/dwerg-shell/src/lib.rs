@@ -20,6 +20,7 @@ mod displays;
 mod emoji;
 mod face;
 mod focus;
+pub mod greeter;
 mod grid;
 mod hanging;
 mod held;

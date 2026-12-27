@@ -184,6 +184,28 @@ impl drm::Device for Device {}
 impl drm::control::Device for Device {}
 
 impl Device {
+    /// Lights each display with this colour and a white cursor, as a session does that then lets go of the card and leaves its
+    /// last picture there. It is seen for as long as this file is open.
+    pub fn leave_lit(&self, color: u32) {
+        self.acquire_master_lock().unwrap();
+        let all = self.resource_handles().unwrap();
+        for (crtc, connector) in all.crtcs().iter().zip(all.connectors()) {
+            let mode = self.get_connector(*connector, true).unwrap().modes()[0];
+            let (width, height) = mode.size();
+            let mut picture = self.create_dumb_buffer((width.into(), height.into()), Fourcc::Xrgb8888, 32).unwrap();
+            for pixel in self.map_dumb_buffer(&mut picture).unwrap().as_chunks_mut().0 {
+                *pixel = color.to_le_bytes();
+            }
+            let shown = self.add_framebuffer(&picture, 24, 32).unwrap();
+            self.set_crtc(*crtc, Some(shown), (0, 0), &[*connector], Some(mode)).unwrap();
+            let mut cursor = self.create_dumb_buffer((64, 64), Fourcc::Argb8888, 32).unwrap();
+            self.map_dumb_buffer(&mut cursor).unwrap().fill(0xff);
+            #[expect(deprecated, reason = "the new way needs a plane, and this one finds it")]
+            self.set_cursor(*crtc, Some(&cursor)).unwrap();
+        }
+        self.release_master_lock().unwrap();
+    }
+
     /// The colour at the middle of the upper edge of what a pipe shows now, a few pixels down, and the one at its middle.
     pub fn shown(&self, pipe: usize) -> Option<[u32; 2]> {
         self.look(pipe, |(width, height), pixel| [pixel(width / 2, 5), pixel(width / 2, height / 2)])

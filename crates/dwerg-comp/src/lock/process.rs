@@ -20,7 +20,7 @@ use rustix::{
 };
 use smithay::reexports::calloop::{Interest, Mode, PostAction, generic::Generic};
 
-use crate::{State, access::Kind, process, shell_process::may_be_killed, time::TimerId};
+use crate::{Error, State, access::Kind, process, shell_process::may_be_killed, time::TimerId};
 
 /// After so many ends within this time it is started only so often. Any program of the user can end it, and may not keep
 /// the machine busy or the user out by that.
@@ -71,7 +71,9 @@ pub(super) struct LockProcess {
     asked: bool,
     /// How often one was ended in this lock for being too slow.
     slow: u32,
-    /// When it ended, within the last minute.
+    /// It has been on every display.
+    was_there: bool,
+    /// When it ended, within the last minute, and at the login screen since it was last there.
     ends: Vec<Time>,
     /// Until when the try takes that is under way.
     tries: Option<Time>,
@@ -114,6 +116,9 @@ impl State {
         self.end_lock_process();
         if let Err(error) = self.spawn_lock() {
             tracing::error!(%error, "the lock's program could not be started");
+            if self.is_login_screen() {
+                return self.fails(Error::NoGreeter);
+            }
             self.start_lock_later(WAIT);
         }
     }
@@ -148,7 +153,7 @@ impl State {
     }
 
     /// With its own connection, which is all that makes it the lock.
-    fn spawn_lock(&mut self) -> io::Result<()> {
+    pub(super) fn spawn_lock(&mut self) -> io::Result<()> {
         let lock = &self.lock.process;
         let Some((program, arguments)) = lock.command.split_first() else { return Ok(()) };
         let mut command = match &lock.file {
@@ -156,9 +161,9 @@ impl State {
             None => Command::new(program),
         };
         command.arg0(program);
-        if self.lock.ending.is_some() {
+        if self.is_ending() || self.brings_clock() {
             command.env("DWERG_LOCK_PICTURE", "1");
-            // A question about colors would start the portals again, which end with the session just now.
+            // A question about colors would start the portals, which begin after the desktop and end before it.
             command.env("DBUS_SESSION_BUS_ADDRESS", "disabled:");
         } else {
             command.env_remove("DWERG_LOCK_PICTURE");
@@ -190,6 +195,7 @@ impl State {
             tracing::warn!(%error, "the lock is as protected from the end of memory as the compositor");
         }
         self.lock.process.running = Some(running);
+        self.lock.process.was_there = false;
         self.insert_client(ours, Kind::Lock);
         self.watch_lock();
         Ok(())
@@ -278,6 +284,7 @@ impl State {
             return;
         }
         if self.lock_is_whole() {
+            self.lock.process.was_there = true;
             self.be_patient(None);
         } else if self.lock.process.patience.is_none() {
             self.wait_for_lock(self.longer(COMES), "a display has nothing of it");
@@ -340,15 +347,25 @@ impl State {
             return;
         }
         self.end_lock_process();
+        if self.brings_clock() {
+            tracing::warn!(?status, "the clock of the login screen goes at once");
+            self.give_up_clock();
+        }
         if !self.is_locked() {
             return;
         }
         tracing::error!(?status, "the lock's process ended, and the session stays locked");
-        let now = self.now();
-        let ends = &mut self.lock.process.ends;
-        ends.retain(|end| now - *end < MINUTE);
+        let (now, is_login_screen) = (self.now(), self.is_login_screen());
+        let LockProcess { ends, was_there, .. } = &mut self.lock.process;
+        // The patience with one that shows nothing grows past the minute, and at the login screen nobody has seen any then.
+        if *was_there || !is_login_screen {
+            ends.retain(|end| now - *end < MINUTE);
+        }
         ends.push(now);
         let count = ends.len();
+        if count >= LIMIT && is_login_screen {
+            return self.fails(Error::NoGreeter);
+        }
         if count == LIMIT {
             self.say(WORDS);
         }

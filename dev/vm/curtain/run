@@ -1,0 +1,86 @@
+#!/usr/bin/env python3
+"""Whether a picture stays on the display from the greeter to the session and back, with greetd between the two and the curtain
+holding it. In the lab's virtual machine, on a display of vkms, whose checksums say what was scanned out.
+
+  dev/vm/curtain/run [case...]"""
+import importlib.machinery
+import importlib.util
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+REPO = HERE.parent.parent.parent
+CASES = {
+    "curtain": "", "cursor": "cursor", "dwerg": "cursor dwerg", "closefb": "closefb no-curtain", "none": "no-curtain",
+}
+SETUP = """set -e
+systemctl stop gdm; systemctl reset-failed; mkdir -p /run/spike/log; chmod 777 /run/spike /run/spike/log
+tar -x -C / -f /run/spike/greetd.pkg.tar.xz usr/bin/greetd
+for user in dwerg-greeter dwerg-curtain; do useradd -r -M -d / -s /usr/bin/nologin $user; done
+usermod -aG video dwerg-greeter
+printf 'auth required pam_permit.so\\naccount required pam_permit.so\\nsession required pam_env.so conffile=/dev/null envfile=/run/spike/greeter.env readenv=1\\nsession required pam_systemd.so\\n' >/etc/pam.d/dwerg-greeter
+printf 'auth include system-local-login\\naccount include system-local-login\\nsession include system-local-login\\n' >/etc/pam.d/dwerg-login
+printf 'XDG_VTNR=7\\nXDG_SESSION_TYPE=wayland\\n' >/run/spike/greeter.env
+modprobe drm_shmem_helper; insmod /run/spike/vkms.ko create_default_dev=0
+cd /sys/kernel/config/vkms; mkdir d; cd d; mkdir crtcs/0 planes/0 planes/1 encoders/0 connectors/0
+echo 1 >planes/0/type; echo 2 >planes/1/type
+for plane in 0 1; do ln -s $PWD/crtcs/0 planes/$plane/possible_crtcs/pipe; done
+ln -s $PWD/crtcs/0 encoders/0/possible_crtcs/pipe; ln -s $PWD/encoders/0 connectors/0/possible_encoders/encoder
+before=$(ls /dev/dri); echo 1 >enabled; sleep 1
+for card in /dev/dri/card*; do case "$before" in *${card##*/}*) ;; *) echo ${card##*card} >/run/spike/card;; esac; done
+echo "card $(cat /run/spike/card), fb: $(cat /proc/fb | tr '\\n' ' ')"
+(while sleep 0.02; do [ -e /run/spike/please ] && { read n </run/spike/please; rm /run/spike/please; chvt $n; }; done) >/dev/null 2>&1 &
+"""
+ROUND = """cd /run/spike; rm -rf log/*; touch log/desk log/curtain log/dwerg; chmod 666 log/*; rm -f curtain /run/greetd.run; card=$(cat card)
+printf '[terminal]\\nvt = "none"\\n[general]\\nservice = "dwerg-login"\\n[default_session]\\nservice = "dwerg-greeter"\\nuser = "dwerg-greeter"\\ncommand = "python3 /run/spike/desk.py greeter %s {how}"\\n' $card >greetd.toml
+systemctl reset-failed 2>/dev/null
+[ {held} = 0 ] || systemd-run -q --unit spike-curtain -p User=dwerg-curtain -p TTYPath=/dev/tty9 \\
+    -p StandardInput=tty -p StandardOutput=journal -p StandardError=journal python3 /run/spike/curtain.py
+sleep 0.7
+python3 watch.py $card 11 log/watch & watch=$!
+sleep 0.3
+systemd-run -q --unit spike-greetd greetd --config /run/spike/greetd.toml
+wait $watch
+systemctl stop spike-greetd spike-curtain 2>/dev/null; sleep 0.5; chvt 1
+sort -s -n -k1,1 log/desk log/curtain log/watch 2>/dev/null | cut -c1-260
+grep -vE 'DEBUG|TRACE' log/dwerg | cut -c1-220 | head -30; journalctl -b --no-pager -o cat -u spike-greetd -u spike-curtain --since -14s | grep -vE '^config|^Start|^Stop|Deactivated|pam_unix' | tail -12
+"""
+
+
+def load(name, path):
+    loader = importlib.machinery.SourceFileLoader(name, str(path))
+    module = importlib.util.module_from_spec(importlib.util.spec_from_loader(name, loader))
+    sys.dont_write_bytecode = True
+    loader.exec_module(module)
+    return module
+
+
+def main():
+    tools = load("lab", REPO / "dev/lab/lab")
+
+    class Guest(tools.Guest):
+        def push(self):
+            deadline = time.time() + 90
+            while subprocess.run([*self.ssh, "true"], capture_output=True).returncode:
+                if time.time() > deadline:
+                    raise SystemExit("the guest does not answer")
+                time.sleep(1)
+
+    host = tools.Host("studio")
+    host.sync()
+    with Guest(host, "--cold") as guest:
+        module = REPO / "target/vm" / guest.root("uname -r").strip() / "vkms.ko"
+        files = [module, REPO / "target/spike/greetd.pkg.tar.xz", REPO / "target/spike/dwerg-tty-desk", *HERE.glob("*.py")]
+        bundle = subprocess.run(["tar", "-c", "--mode=0755", *(a for f in files for a in ("-C", str(f.parent), f.name))],
+                                stdout=subprocess.PIPE, check=True).stdout
+        subprocess.run([*guest.ssh, "mkdir -p /run/spike && tar -x -C /run/spike"], input=bundle, check=True)
+        print(guest.root(SETUP), flush=True)
+        for name in sys.argv[1:] or CASES:
+            how = CASES[name]
+            print(f"\n===== {name}", flush=True)
+            subprocess.run([*guest.ssh, ROUND.format(how=how, held=int("no-curtain" not in how))])
+
+
+main()

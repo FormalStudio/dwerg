@@ -50,6 +50,7 @@ futures-lite.workspace = true
 image.workspace = true
 libc.workspace = true
 dwerg-portal.workspace = true
+dwerg-curtain.workspace = true
 dwerg-settings.workspace = true
 pipewire.workspace = true
 x11rb.workspace = true

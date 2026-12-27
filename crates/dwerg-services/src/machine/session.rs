@@ -18,11 +18,13 @@ use crate::bus::name_of;
     default_path = "/org/freedesktop/login1",
     gen_blocking = false
 )]
-trait Manager {
+pub(super) trait Manager {
     fn can_suspend(&self) -> zbus::Result<String>;
     fn can_reboot(&self) -> zbus::Result<String>;
     fn can_power_off(&self) -> zbus::Result<String>;
     fn suspend(&self, interactive: bool) -> zbus::Result<()>;
+    fn reboot(&self, interactive: bool) -> zbus::Result<()>;
+    fn power_off(&self, interactive: bool) -> zbus::Result<()>;
 
     /// What, who, why, the mode, the user and the process of each.
     #[allow(clippy::type_complexity, reason = "it is what logind says")]

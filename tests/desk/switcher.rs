@@ -321,3 +321,24 @@ fn it_has_the_room_of_a_display_that_came_later() {
     let after = wide();
     assert!(before > 1200 && (700..=776).contains(&after), "{before} and {after}");
 }
+
+#[test]
+fn the_switcher_keeps_private_thumbnails_and_their_titles_local() {
+    let stage = scene().open();
+    stage.desk.control(&Command::Settings {
+        toml: "switcher.alt-tab = 'windows'\napps.'org.example.Notes'.private = true".into(),
+    });
+    let ink = crate::private::INK;
+    stage.app.borrow_mut().commit(&stage.windows[0].surface, (400, 300), ink);
+    stage.settle();
+    let shared = || crate::sharing::picture(&stage.desk, dwerg_portal::picture::Want::All, || {}).unwrap().unwrap();
+    let before = shared();
+    hold(&stage, &[TAB]);
+    let [left, top, width, _] = place(&stage.desk.report());
+    let local = stage.desk.capture(1);
+    assert_eq!(local.at((left + width - 13 - 79) as u32, (top + 13 + 6 + 30) as u32), crate::windows::rgba(ink));
+    let during = shared();
+    assert_eq!(during.bounds(crate::windows::rgba(ink)), None);
+    assert!(during == before);
+    let_go(&stage);
+}

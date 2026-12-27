@@ -16,6 +16,7 @@ use std::{
 use rustix::{
     io::FdFlags,
     param::clock_ticks_per_second,
+    process::{Signal, getppid, set_parent_process_death_signal},
     thread::disable_transparent_huge_pages,
     time::{ClockId, clock_gettime},
 };
@@ -26,6 +27,12 @@ use crate::shell_process::gpu;
 /// threads takes some of 2 MB, which is more than twice the memory all in all.
 pub(crate) fn use_small_pages() -> io::Result<()> {
     Ok(disable_transparent_huge_pages(true)?)
+}
+
+/// Ends this process with the one that started it, which can have ended already.
+pub(crate) fn end_with_parent() -> io::Result<()> {
+    set_parent_process_death_signal(Some(Signal::TERM))?;
+    if getppid().is_none_or(|parent| parent.is_init()) { Err(io::ErrorKind::BrokenPipe.into()) } else { Ok(()) }
 }
 
 /// The clock that says when a process started.

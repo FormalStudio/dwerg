@@ -22,6 +22,7 @@
 
 mod check;
 mod edit;
+mod encrypted;
 mod finger;
 mod font;
 mod gnome;
@@ -43,11 +44,17 @@ mod watch;
 mod windows;
 mod write;
 
-use std::{collections::BTreeMap, ffi::OsString, ops::Deref, path::PathBuf};
+use std::{
+    collections::BTreeMap,
+    ffi::OsString,
+    ops::Deref,
+    path::{Path, PathBuf},
+};
 
 pub use toml::Value;
 
 pub use check::Mistake;
+pub use encrypted::shows_at_login;
 pub use finger::is_touch_id;
 pub use font::Font;
 pub use gnome::FromGnome;
@@ -88,6 +95,13 @@ pub fn cache_folder(variable: impl Fn(&str) -> Option<OsString>) -> Option<PathB
     let set = |name| variable(name).map(PathBuf::from).filter(|folder| folder.is_absolute());
     let folder = set("XDG_CACHE_HOME").or_else(|| Some(set("HOME")?.join(".cache")))?;
     Some(folder.join("dwerg"))
+}
+
+/// The picture of a user, by the name they log in with. Only one's own home folder can be read.
+pub fn face(login: &str, home: Option<&Path>) -> Option<PathBuf> {
+    // Where AccountsService keeps the pictures, readable for everybody.
+    let kept = Path::new("/var/lib/AccountsService/icons").join(login);
+    [Some(kept), home.map(|home| home.join(".face"))].into_iter().flatten().find(|file| file.is_file())
 }
 
 /// The user's file, whether it is there or not. `variable` is the environment.
@@ -221,6 +235,21 @@ impl Settings {
                 (last.clone(), mistakes)
             }
         }
+    }
+
+    /// What the user has said of displays, for [`of_displays`](Self::of_displays).
+    pub fn displays(&self) -> String {
+        let said = self.layer(&Origin::User).and_then(|user| user.get(layouts::DISPLAYS)).cloned();
+        let all: toml::Table = said.into_iter().map(|said| (layouts::DISPLAYS.to_owned(), said)).collect();
+        toml::to_string(&all).unwrap_or_default()
+    }
+
+    /// The defaults with what somebody else has said of displays, and with nothing else that this text has.
+    pub fn of_displays(said: &str) -> Self {
+        let mut all: toml::Table = said.parse().unwrap_or_default();
+        all.retain(|key, _| key == layouts::DISPLAYS);
+        let text = toml::to_string(&all).unwrap_or_default();
+        Self::from_layers([(Origin::User, text)], &Self::default()).0
     }
 
     fn layer(&self, origin: &Origin) -> Option<&toml::Table> {

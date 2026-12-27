@@ -214,6 +214,8 @@ Keeping a popup mapped buys the first frame and costs its buffers, 10 to 14 MB o
 | `dwerg-shell` | GPUI's main thread, its pool, one for D-Bus, one for PipeWire volume | restarted when it fails |
 | `dwerg-shell --lock` | the same binary, only the lock | while locked |
 | `dwerg-shell --authenticate` | one, a process for each of the lock's two PAM conversations | the reader's while locked, the password's from the first key |
+| `dwerg --greeter`, `dwerg-shell --greeter` | the same two binaries as the login screen, under a user of its own | until somebody is let in |
+| `dwerg-shell --login` | one, a process for each try at greetd | from the first key |
 | `dwerg-portal` | main, D-Bus, one that sleeps until `settings.toml` changes, and one for each cast with PipeWire and a Wayland connection of its own. The compositor writes a cast's pictures straight into PipeWire's buffers, so nothing of PipeWire is in the compositor | from the first app that asks to the end of the session, since apps ask once and are told of changes after that |
 | `Xwayland` | its own | from the first X11 client to a while after the last |
 | `dwerg-plugin-host` | one, a process per plugin in a sandbox without network, files or bus | while that plugin is on |
@@ -276,13 +278,14 @@ crates/
   dwerg-bus        logind for the compositor, on a thread of its own      comp, async-io, rustix, zbus
   dwerg            the binary, which picks a backend and starts the bus   comp, settings, tty, bus
   dwerg-ui         controls only a shell has: panel items, dots, tiles    nd-gpui, nd-adwaita, nd-gesture, unicode-bidi, unicode-segmentation
-  dwerg-shell      panel, dash, popups, lock, greeter                     anim, ui, protocol, services, settings, nd-icons, image, resvg
+  dwerg-shell      panel, dash, popups, lock, greeter                     anim, ui, protocol, services, settings, nd-icons, image, resvg, serde, serde_json
   dwerg-services   audio, players, network, power, tray, notifications    FormalShell's fs-* crates, zbus, async-io, async-channel, blocking, chrono, futures-lite, image, openh264, pipewire, pure-rust-locales, re_mp4, serde_json, sha1_smol, ureq, url, zeroize
   dwerg-settings   records, layers, the files, watched by both processes  serde, shlex, toml, tempfile, rustix,
                                                                    libc
   dwerg-theme      palettes from a picture or a theme, files for toolkits nd-theme, material-colors
   dwerg-headphones the protocols of AirPods, Nothing and CMF              made by 2J
   dwerg-session    the systemd session, its end, restore, report          settings (which programs start with it), zbus
+  dwerg-curtain    what outlives the change between login and session      libc, rustix, serde, serde_json, tempfile
   dwerg-portal     the portal backend                                     protocol, settings, async-channel, futures-lite, gbm, image, pipewire, rustix, wayland-client, wayland-protocols, zbus
   dwerg-plugin-api the tree, the diff, the manifest, the wire             serde
   dwerg-plugin-host  QuickJS and its sandbox, one process per plugin      plugin-api
@@ -1185,6 +1188,11 @@ GDM starts `dwerg-session`, which is **the login for as long as it lives**, and 
 * **NVIDIA's pool of freed buffers** is off for the compositor and the shell, by a file in NVIDIA's own folder for such profiles.
 
 `dev/vm/session` runs all of this with GDM and GNOME in turns.
+
+**The login screen** is Dwerg's compositor, locked from the start and with nothing behind it (`dwerg --greeter`), for whoever chooses it over GDM. It has the lock's machinery: one connection that can end it, black until that draws, and another process when one dies. The end of the lock is the end of the compositor. No app can connect to it, it starts no Xwayland, and it reads no settings but those of displays, which the session before has left.
+greetd has PAM and starts both sessions, by a unit and settings of ours (`packaging/system/dwerg-greeter.service`, `greetd.toml`), so another use of greetd is left alone. The greeter's user, `dwerg-greeter`, is the boundary: it has no file of anybody's and no right but greetd's socket. Only greetd's `start_session` after PAM's yes begins a session, so no end of a process lets anybody in.
+**The curtain** (`dwerg-curtain`) is what outlives the change from the login screen to a session and back: a service with a user, a terminal and a socket of its own. It holds the last picture, as the file of the card, until the next one has shown a picture on each display, and changes the terminal in between. It also keeps who logged in last, whether their desktop came (the session says `Shown`), what somebody needs to use the login screen (large text, contrast, less motion), and what each session leaves of its user's look.
+`dwerg-session greet` starts the compositor again when it dies. After three short lives in a row it ends, and after the third such end systemd starts GDM instead. `dev/vm/login` runs this with a real greetd, and [greeter.md](research/greeter.md) has the plan for the rest.
 
 ## When something crashes
 

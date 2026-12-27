@@ -1,4 +1,5 @@
-//! What the lock and the process of a PAM conversation say to each other, over a socket pair: a letter, a length and a text.
+//! What the lock or the login screen and the process of its conversation say to each other, over a socket pair: a letter, a
+//! length and a text.
 
 use std::{
     io::{self, Read, Write},
@@ -18,6 +19,10 @@ pub enum Order {
     Begin,
     /// The answer to what was asked.
     Answer(Zeroizing<String>),
+    /// Log this user in. Only at the login screen.
+    User(String),
+    /// Open the session of who was let in, as [`super::login::Session`] writes it. Only at the login screen.
+    Open(String),
 }
 
 /// From the conversation.
@@ -31,7 +36,7 @@ pub enum Said {
     Warns(String),
     /// It is not the user, and that is said only after so long.
     Waits(Duration),
-    /// It is the user.
+    /// It is the user. After [`Order::Open`] the session begins once the login screen has gone.
     Right,
     /// It is not, or it was not found out.
     Wrong,
@@ -60,6 +65,8 @@ impl Order {
         match self {
             Self::Begin => pack(b'b', ""),
             Self::Answer(text) => pack(b'a', text),
+            Self::User(name) => pack(b'u', name),
+            Self::Open(session) => pack(b'o', session),
         }
     }
 
@@ -74,6 +81,8 @@ impl Order {
         match letter {
             b'b' => Ok(Self::Begin),
             b'a' => Ok(Self::Answer(Zeroizing::new(text.to_owned()))),
+            b'u' => Ok(Self::User(text.to_owned())),
+            b'o' => Ok(Self::Open(text.to_owned())),
             _ => Err(io::ErrorKind::InvalidData.into()),
         }
     }
@@ -144,6 +153,10 @@ mod tests {
         assert!(matches!(Order::read(&**Order::Begin.pack()), Ok(Order::Begin)));
         let answer = Order::Answer(Zeroizing::new("ß".into())).pack();
         assert!(matches!(Order::read(&**answer), Ok(Order::Answer(text)) if *text == "ß"));
+        let user = Order::User("kai".into()).pack();
+        assert!(matches!(Order::read(&**user), Ok(Order::User(name)) if name == "kai"));
+        let open = Order::Open("{}".into()).pack();
+        assert!(matches!(Order::read(&**open), Ok(Order::Open(session)) if session == "{}"));
     }
 
     #[test]

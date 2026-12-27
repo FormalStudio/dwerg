@@ -166,6 +166,33 @@
         begun anew.
       </description>
     </event>
+
+    <request name="set_layout" since="4">
+      <description summary="switch the keyboard layout"/>
+      <arg name="index" type="uint"/>
+    </request>
+
+    <event name="layout" since="4">
+      <description summary="one keyboard layout">
+        As that of dwerg_desktop_v1. A compositor that was started before this was in the package sends none.
+      </description>
+      <arg name="index" type="uint"/>
+      <arg name="short_name" type="string"/>
+      <arg name="name" type="string"/>
+    </event>
+
+    <event name="active_layout" since="4">
+      <description summary="the keyboard layout in use"/>
+      <arg name="index" type="uint"/>
+    </event>
+
+    <request name="show_user" since="4">
+      <description summary="somebody is about to log in">
+        Their own wallpaper is behind the login screen from now on, if their session has left one there and it is known by the
+        curtain, or else the usual one. Only the login screen says so.
+      </description>
+      <arg name="user" type="uint" summary="the number of the user, or 0 for nobody"/>
+    </request>
   </interface>
 
   <interface name="dwerg_surface_v1" version="5">

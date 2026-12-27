@@ -123,6 +123,8 @@ pub enum Command {
     Sleeps(bool),
     /// Hear that logind lets nobody end the session.
     EndRefused,
+    /// What a SIGTERM does.
+    Terminate,
     /// Close or open the lid.
     Lid(bool),
     /// The session begins with the lid closed or open.
@@ -830,6 +832,7 @@ impl State {
             Command::ShowPointer => self.show_cursor(true),
             Command::AskLock => self.lock(),
             Command::EndRefused => self.end_refused(),
+            Command::Terminate => self.terminate(),
             Command::Lid(closed) => self.lid_moved(closed),
             Command::LidBegan(closed) => self.lid_began(closed),
             Command::Sleeps(true) => self.goes_to_sleep(0),

@@ -5,9 +5,9 @@ use std::time::{Duration, Instant};
 use dwerg_services::text::one_line;
 use dwerg_ui::{
     gpui::{
-        App, ClickEvent, Div, FocusHandle, InteractiveElement, IntoElement, ParentElement, Pixels, Role as Name,
+        App, ClickEvent, Div, FocusHandle, Hsla, InteractiveElement, IntoElement, ParentElement, Pixels, Role as Name,
         ScrollEvent, ScrollHandle, SharedString, Size, Stateful, StatefulInteractiveElement, Styled, Window, div,
-        linear_color_stop, linear_gradient, px, size,
+        linear_color_stop, linear_gradient, px, rgb, size, white,
     },
     style::{Style, Type},
 };
@@ -147,7 +147,31 @@ pub fn button(
     window: &Window,
     does: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
 ) -> Stateful<Div> {
-    let [rest, hover, press] = [0.1, 0.13, 0.16].map(|share| style.shell.text.opacity(share));
+    let fills = [0.1, 0.13, 0.16].map(|share| style.shell.text.opacity(share));
+    filled(label, focus, fills, style, window, does)
+}
+
+/// One that ends something for good.
+pub fn danger(
+    label: &'static str,
+    focus: &FocusHandle,
+    style: &Style,
+    window: &Window,
+    does: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> Stateful<Div> {
+    let red: Hsla = rgb(0xc0_1c_28).into();
+    let fills = [0., 0.07, 0.11].map(|share| red.blend(white().opacity(share)));
+    filled(label, focus, fills, style, window, does).text_color(white())
+}
+
+fn filled(
+    label: &'static str,
+    focus: &FocusHandle,
+    [rest, hover, press]: [Hsla; 3],
+    style: &Style,
+    window: &Window,
+    does: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> Stateful<Div> {
     let ring = focus.is_focused(window).then(|| style.shell.focus_ring(false, BUTTON_RADIUS));
     let button = style.text(div().id(label), Type::Title).role(Name::Button).aria_label(label).track_focus(focus);
     Pointer::Own

@@ -728,7 +728,12 @@ impl Write for Written {
 fn a_log_says_nothing_of_where_somebody_is() {
     let written = Written::default();
     let log = written.clone();
-    tracing_subscriber::fmt().with_max_level(tracing::Level::TRACE).with_writer(move || log.clone()).init();
+    // A timestamp's fractional seconds can contain either of the four-digit pairing codes.
+    tracing_subscriber::fmt()
+        .without_time()
+        .with_max_level(tracing::Level::TRACE)
+        .with_writer(move || log.clone())
+        .init();
     let fake = Fake::start();
     fake.wifi();
     fake.network("Harbour", 80, 0x100, false);

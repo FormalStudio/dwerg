@@ -188,6 +188,54 @@ pub const CAPS_LOCK: &str = "Caps lock is on";
 pub const LOCK_WRONG: &str = "Sorry, that didn’t work. Please try again.";
 pub const LOCK_STOPPED: &str = "Your password couldn’t be checked. Try again.";
 
+/// The login screen.
+pub const LOGIN: &str = "Log in";
+pub const USERNAME: &str = "Username";
+pub const USERS: &str = "Users";
+pub const SWITCH_USER: &str = "Switch user";
+pub const OTHER_USER: &str = "Other user";
+pub const NOT_LISTED: &str = "Not listed?";
+pub const BACK: &str = "Back";
+pub const GO_ON: &str = "Next";
+pub const DESKTOP: &str = "Desktop";
+pub const NO_USERNAME: &str = "Enter a username.";
+pub const LOGIN_CHECKS: &str = "Checking…";
+pub const ANSWER: &str = "Answer";
+pub const READ_MESSAGE: &str = "Read message";
+pub const SYSTEM_MESSAGE: &str = "System message";
+pub const EXPIRED: &str = "Your password has expired.";
+pub const CURRENT_PASSWORD: &str = "Current password";
+pub const NEW_PASSWORD: &str = "New password";
+pub const CONFIRM_PASSWORD: &str = "Confirm new password";
+pub const CHANGE_PASSWORD: &str = "Change password";
+pub const NO_SESSION: &str = "The desktop couldn’t start.";
+pub const TRY_AGAIN: &str = "Try again";
+pub const ACCESSIBILITY: &str = "Accessibility";
+pub const KEYBOARD_LAYOUT: &str = "Keyboard layout";
+pub fn keyboard_layout(name: &str) -> SharedString {
+    format!("Keyboard layout, {name}").into()
+}
+pub const LARGE_TEXT: &str = "Large text";
+pub const HIGH_CONTRAST: &str = "High contrast";
+pub const REDUCE_MOTION: &str = "Reduce motion";
+pub const POWER: &str = "Power";
+pub const RESTART_TITLE: &str = "Restart the computer?";
+pub const RESTART_REFUSED: &str = "The computer couldn’t restart.";
+pub const POWER_OFF_TITLE: &str = "Power off the computer?";
+pub const POWER_OFF_REFUSED: &str = "The computer couldn’t power off.";
+pub const CHOOSE_DESKTOP: &str = "Choose desktop";
+pub fn did_not_start(desktop: &str) -> SharedString {
+    format!("{desktop} couldn’t start.").into()
+}
+pub fn use_desktop(desktop: &str) -> SharedString {
+    format!("Use {desktop}").into()
+}
+
+/// The desktop that a login opens.
+pub fn desktop(name: &str) -> SharedString {
+    format!("{DESKTOP}, {name}").into()
+}
+
 /// Until the next password is looked at.
 pub fn lock_waits(seconds: u64) -> SharedString {
     format!("Try again in {seconds} {}", if seconds == 1 { "second" } else { "seconds" }).into()

@@ -344,10 +344,19 @@ table! {
             note: "These programs can record the screen, type and read the clipboard.",
             words: "record screen type clipboard permission", plugin: Plugin::Never, opens: true,
         },
+        /// Whether the login screen shows the user's wallpaper, and their picture from the home folder, to whoever stands in
+        /// front of it. Without it that is so unless the home folder is encrypted by itself: nothing may leave it then.
+        pub show_at_login: Option<bool> = None => Privacy / Shown: "Wallpaper on the Login Screen" {
+            words: "greeter picture background encrypted home",
+        },
     }
 
     /// What differs for one app: `[apps."steam_app_620"]`.
     pub struct App {
+        /// Hide this app in shared pictures. Without a choice, hide password managers and apps that ask for it.
+        pub private: Option<bool> = None => Apps / Shown: "Hide While Sharing" {
+            words: "private screen capture recording", plugin: Plugin::Never,
+        },
         /// Whether its windows are games. Without it that is told from what is known of them.
         pub game: Option<bool> = None => Apps / Advanced: "Is a Game" { words: "gaming fullscreen" },
         /// Whether its windows get round corners where they draw square ones. Without it, as all windows.

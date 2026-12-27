@@ -1,12 +1,12 @@
 //! The compositor's binary: reads the command line, picks a backend and runs `dwerg-comp` with it. Must never hold any
 //! behaviour of its own, so that the tests, which start `dwerg-desk` instead, miss nothing.
 
-use std::{ffi::OsString, path::PathBuf};
+use std::{ffi::OsString, path::PathBuf, process::ExitCode};
 
 use clap::{Parser, ValueEnum};
 use dwerg_bus::Places;
 use dwerg_comp::{
-    ClockKind, Compositor, Options,
+    ClockKind, Compositor, Error, Options,
     backend::{
         headless::{Headless, HeadlessOutput},
         nested,
@@ -35,6 +35,10 @@ struct Arguments {
     /// The program that shows the lock when it is started with `--lock`, before `--shell`.
     #[arg(long, default_value = "dwerg-shell")]
     lock: OsString,
+    /// Be the login screen, which `--lock` shows when it is started with `--greeter`. It has no session, and ends once somebody is
+    /// let in.
+    #[arg(long)]
+    greeter: bool,
 }
 
 #[derive(Clone, Copy, ValueEnum)]
@@ -47,30 +51,29 @@ enum Backend {
     Headless,
 }
 
-fn main() -> Result<(), Box<dyn std::error::Error>> {
+fn main() -> Result<ExitCode, Box<dyn std::error::Error>> {
     dwerg_tty::hold_signals()?;
     tracing_subscriber::fmt()
         .with_env_filter(tracing_subscriber::EnvFilter::from_default_env())
         .with_writer(std::io::stderr)
         .init();
-    let Arguments { backend, output, socket, wallpaper, shell, lock } = Arguments::parse();
+    let Arguments { backend, output, socket, wallpaper, shell, lock, greeter } = Arguments::parse();
     let pointer = !matches!(backend, Backend::Nested);
-    let settings = dwerg_settings::user_file(|name| std::env::var_os(name));
-    let kept = dwerg_settings::kept_file(|name| std::env::var_os(name));
-    let wallpapers =
-        dwerg_settings::cache_folder(|name| std::env::var_os(name)).map(|folder| folder.join("wallpapers"));
-    let lock = vec![lock, "--lock".into()];
-    let backgrounds = Some(PathBuf::from(dwerg_settings::BACKGROUNDS));
+    // The login screen is nobody's, so there is no file with settings for it.
+    let variable = |name: &str| if greeter { None } else { std::env::var_os(name) };
     let options = Options {
         socket,
         pointer,
         wallpaper,
-        backgrounds,
-        settings,
-        kept,
-        wallpapers,
-        shell,
-        lock,
+        backgrounds: Some(PathBuf::from(dwerg_settings::BACKGROUNDS)),
+        settings: dwerg_settings::user_file(variable),
+        kept: dwerg_settings::kept_file(variable),
+        wallpapers: dwerg_settings::cache_folder(variable).map(|folder| folder.join("wallpapers")),
+        // One in a window is a guest of a session that has its own look.
+        curtain: matches!(backend, Backend::Tty).then(dwerg_curtain::socket),
+        shell: if greeter { Vec::new() } else { shell },
+        lock: vec![lock, if greeter { "--greeter" } else { "--lock" }.into()],
+        greeter,
         ..Default::default()
     };
     let mut compositor = Compositor::new(options, |handle| match backend {
@@ -85,6 +88,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     } else {
         dwerg_tty::listen_for_exit(&compositor.state().handle())?;
     }
-    compositor.run()?;
-    Ok(())
+    let ended = compositor.run();
+    if let Err(error @ Error::NoGreeter) = &ended {
+        eprintln!("{error}");
+        return Ok(dwerg_curtain::NO_GREETER.into());
+    }
+    ended?;
+    Ok(ExitCode::SUCCESS)
 }

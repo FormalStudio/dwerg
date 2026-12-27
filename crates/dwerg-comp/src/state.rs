@@ -35,7 +35,7 @@ use crate::{
     idle::Idle,
     input::Input,
     layers::Layers,
-    lock::{LidSwitch, Lock, Night},
+    lock::{LidSwitch, Lock, Night, displays_of_last},
     output::Outputs,
     process,
     protocols::Protocols,
@@ -68,6 +68,15 @@ pub enum Error {
     /// The event loop.
     #[error("the event loop: {0}")]
     Loop(String),
+    /// A login screen that no program shows would let nobody in.
+    #[error("the program of the login screen is not there")]
+    Greeter,
+    /// Nobody could see it.
+    #[error("the displays were not given to it")]
+    Unseen,
+    /// The program of the login screen cannot show it.
+    #[error("the program of the login screen ends each time")]
+    NoGreeter,
 }
 
 /// How the compositor starts.
@@ -81,6 +90,9 @@ pub struct Options {
     pub shell: Vec<OsString>,
     /// The program that shows the lock and can end it, with its arguments. Without one the session is never locked.
     pub lock: Vec<OsString>,
+    /// Whether this is the login screen: locked from the start, with `lock` in front of it. There is no session behind it, so no
+    /// app can connect, and the compositor ends once `lock` has let somebody in.
+    pub greeter: bool,
     /// Whether to draw the pointer. A backend in a window of another compositor has that one's.
     pub pointer: bool,
     /// Where the installed wallpapers are. None for a plain background.
@@ -93,6 +105,8 @@ pub struct Options {
     pub kept: Option<PathBuf>,
     /// Where wallpapers are kept as large as a display, or none to make them each time.
     pub wallpapers: Option<PathBuf>,
+    /// Where the curtain listens, which keeps what the login screen shows of a user. None to neither tell nor ask it.
+    pub curtain: Option<PathBuf>,
     /// The path of the test control socket.
     #[cfg(feature = "test-control")]
     pub control: Option<PathBuf>,
@@ -165,6 +179,7 @@ pub struct State {
     pub(crate) wm: Wm,
     pub(crate) strips: Strips,
     pub(crate) protocols: Protocols,
+    pub(crate) private: crate::private::Private,
     pub(crate) ready: Ready,
 }
 
@@ -213,6 +228,7 @@ impl State {
         }
         self.share_lid();
         self.show_wallpaper();
+        self.look_changed();
         self.blur_changed();
         self.look_at_idle();
         self.show_backdrops();
@@ -309,6 +325,10 @@ impl Compositor {
         backend: impl FnOnce(&LoopHandle<'static, State>) -> Result<Box<dyn Backend>, BackendError>,
     ) -> Result<Self, Error> {
         process::use_small_pages()?;
+        if options.greeter {
+            // greetd ends the process that started this one when it does not go by itself.
+            process::end_with_parent()?;
+        }
         let failed = |error: &dyn std::fmt::Display| Error::Loop(error.to_string());
         let event_loop = EventLoop::<State>::try_new().map_err(|e| failed(&e))?;
         let handle = event_loop.handle();
@@ -316,17 +336,22 @@ impl Compositor {
         let dh = display.handle();
         dh.set_default_max_buffer_size(MOST_UNREAD);
 
-        let socket = match &options.socket {
-            Some(name) => ListeningSocketSource::with_name(name),
-            None => ListeningSocketSource::new_auto(),
-        }
-        .map_err(|e| Error::Socket(e.to_string()))?;
-        let name = socket.socket_name().to_string_lossy().into_owned();
-        let meet = |stream, (): &mut (), state: &mut State| {
-            let program = state.access.recognise(&stream);
-            state.insert_client(stream, Kind::App(program));
+        let name = if options.greeter {
+            String::new()
+        } else {
+            let socket = match &options.socket {
+                Some(name) => ListeningSocketSource::with_name(name),
+                None => ListeningSocketSource::new_auto(),
+            }
+            .map_err(|e| Error::Socket(e.to_string()))?;
+            let name = socket.socket_name().to_string_lossy().into_owned();
+            let meet = |stream, (): &mut (), state: &mut State| {
+                let program = state.access.recognise(&stream);
+                state.insert_client(stream, Kind::App(program));
+            };
+            handle.insert_source(socket, meet).map_err(|e| failed(&e))?;
+            name
         };
-        handle.insert_source(socket, meet).map_err(|e| failed(&e))?;
         handle
             .insert_source(Generic::new(display, Interest::READ, Mode::Level), |_, display, state| {
                 // SAFETY: the display is not dropped while the source holds it.
@@ -339,6 +364,7 @@ impl Compositor {
         let access = Access::new(&dh);
         let (settings, watch) = match &options.settings {
             Some(file) => settings::follow(file, options.kept, &handle).map_err(|e| failed(&e))?,
+            None if options.greeter => (displays_of_last(options.curtain.as_deref()), Default::default()),
             None => Default::default(),
         };
         let settings = Arc::new(settings);
@@ -371,6 +397,7 @@ impl Compositor {
             drag: Drags::new(&dh),
             wm: Wm::default(),
             strips: Strips::default(),
+            private: crate::private::Private::new(&handle)?,
             protocols: Protocols::new(&dh, &access, &settings),
             access,
             ready: Ready::of_this_unit(),
@@ -384,21 +411,27 @@ impl Compositor {
         state.grant();
         state.window_rules_changed();
         state.input_changed(None);
-        state.keep_wallpapers(options.wallpapers, options.backgrounds);
+        state.keep_wallpapers(options.wallpapers, options.backgrounds, options.curtain.clone());
         state.set_wallpaper(options.wallpaper);
         // The clock did not begin with the session, and every wait would be over already.
         state.touched();
         state.set_outputs(state.backend.outputs());
-        if state.settings.overview.at_login && !state.ready.at_login() {
+        if state.settings.overview.at_login && !options.greeter && !state.ready.at_login() {
             state.begin_in_overview();
         }
         #[cfg(feature = "test-control")]
         if let Some(path) = &options.control {
             state.open_control(path)?;
         }
-        state.open_x11();
         state.set_lock_program(options.lock);
-        state.set_lock_display(&name);
+        // GPUI draws nothing without a name, also for one that has its connection already.
+        state.set_lock_display(if options.greeter { "none" } else { &name });
+        if options.greeter {
+            state.greet()?;
+        } else {
+            state.open_x11();
+        }
+        state.come(options.curtain)?;
         state.start_shell(&options.shell, &name)?;
         state.be_ready_soon();
         Ok(Self { event_loop, state, socket: name, _settings: watch })
@@ -409,7 +442,7 @@ impl Compositor {
         self.state.connect_bus(bus)
     }
 
-    /// The name of the Wayland socket.
+    /// The name of the Wayland socket, which the login screen does not have.
     pub fn socket(&self) -> &str {
         &self.socket
     }
@@ -428,10 +461,17 @@ impl Compositor {
 
     /// Runs until [`State::stop`].
     pub fn run(mut self) -> Result<(), Error> {
+        // The loop forgets that it was stopped before it began.
+        if let Some(error) = self.state.failure() {
+            return Err(error);
+        }
         self.state.flush();
         let ended = self.event_loop.run(None, &mut self.state, State::flush);
-        self.state.backend.end();
-        ended.map_err(|e| Error::Loop(e.to_string()))
+        if !self.state.picture_stays() {
+            self.state.backend.end();
+        }
+        ended.map_err(|e| Error::Loop(e.to_string()))?;
+        self.state.failure().map_or(Ok(()), Err)
     }
 }
 

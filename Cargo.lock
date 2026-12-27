@@ -1761,6 +1761,7 @@ dependencies = [
  "clap",
  "dwerg-bus",
  "dwerg-comp",
+ "dwerg-curtain",
  "dwerg-settings",
  "dwerg-tty",
  "tracing-subscriber",
@@ -1792,6 +1793,7 @@ dependencies = [
  "calloop-wayland-source",
  "cosmic-text",
  "dwerg-anim",
+ "dwerg-curtain",
  "dwerg-layout",
  "dwerg-protocol",
  "dwerg-render",
@@ -1813,6 +1815,19 @@ dependencies = [
  "wayland-client",
  "wayland-protocols",
  "xcursor",
+]
+
+[[package]]
+name = "dwerg-curtain"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "rustix 1.1.7",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tracing",
+ "tracing-subscriber",
 ]
 
 [[package]]
@@ -1926,6 +1941,7 @@ version = "0.1.0"
 dependencies = [
  "async-io",
  "clap",
+ "dwerg-curtain",
  "dwerg-settings",
  "futures-lite",
  "serde",
@@ -1988,6 +2004,7 @@ dependencies = [
  "async-io",
  "clap",
  "dwerg-anim",
+ "dwerg-curtain",
  "dwerg-protocol",
  "dwerg-services",
  "dwerg-settings",
@@ -2003,6 +2020,8 @@ dependencies = [
  "pam-sys2",
  "resvg",
  "rustix 1.1.7",
+ "serde",
+ "serde_json",
  "tempfile",
  "tracing",
  "tracing-subscriber",
@@ -2021,6 +2040,7 @@ dependencies = [
  "async-io",
  "drm",
  "dwerg-comp",
+ "dwerg-curtain",
  "dwerg-portal",
  "dwerg-protocol",
  "dwerg-render",

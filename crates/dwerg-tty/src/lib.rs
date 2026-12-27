@@ -21,6 +21,7 @@ mod screen;
 mod signals;
 mod steps;
 mod sunlight;
+mod takeover;
 mod trial;
 mod vrr;
 mod work;
@@ -164,7 +165,12 @@ pub fn open(handle: &LoopHandle<'static, State>) -> Result<Box<dyn Backend>, Bac
 
     let wishes = std::env::var("DWERG_MODES").map(|text| wishes(&text)).unwrap_or_default();
     let mut displays = Displays::default();
-    displays.add_card(MAIN, false);
+    displays.add_card(MAIN);
+    let is_active = session.is_active();
+    if !is_active {
+        tracing::info!("the session is not on the seat yet");
+        displays.wait();
+    }
     let mut tty = Tty {
         session,
         places,
@@ -178,6 +184,9 @@ pub fn open(handle: &LoopHandle<'static, State>) -> Result<Box<dyn Backend>, Bac
         report,
         lost: BTreeMap::new(),
     };
+    if !is_active {
+        tty.let_go();
+    }
     tty.open_cards();
     // Nothing is lit yet, so there is nothing to tell of it.
     tty.begin(&mut News::default());
@@ -432,13 +441,14 @@ impl Tty {
         let Some(step) = self.displays.next(on) else { return false };
         let fd = card.fd.clone();
         let work = match step {
-            Step::Clear => {
+            Step::Clear { takes_over } => {
                 let Some(device) = card.device.take() else {
-                    self.displays.cleared(on, &Err(Refusal::Taken));
+                    self.displays.cleared(on, Err(Refusal::Taken));
                     return false;
                 };
-                Work::Clear { device }
+                Work::Clear { device, takes_over }
             }
+            Step::Free(pipes) => Work::Free { card: fd, pipes },
             Step::Look { known, asked } => Work::Look { card: fd, known, asked, wishes: self.wishes.clone() },
             Step::Test(wants) => Work::Test { card: fd, wants },
             Step::Prepare(what) => {
@@ -539,6 +549,7 @@ impl Tty {
             match open_file(&mut self.session, &place.path) {
                 Ok(fd) => {
                     self.opened.0 += 1;
+                    self.displays.opens(self.opened);
                     place.now = Now::Away(self.opened);
                     process::gpu_opens();
                     Work::Open { fd }.start(self.opened, self.tell.clone());
@@ -558,6 +569,7 @@ impl Tty {
             Ok(card) => card,
             Err((fd, error)) => {
                 tracing::error!(%error, "a GPU cannot be used");
+                self.displays.stays_closed(device);
                 let is_another = self.places.iter().any(|place| place.lost == Some(device));
                 self.closed(device, fd.try_into());
                 // The same one is not tried again before something is different on it.
@@ -568,8 +580,7 @@ impl Tty {
             }
         };
         self.cards.insert(device, card);
-        // Another session can have had it since its file was opened.
-        self.displays.add_card(device, true);
+        self.displays.add_card(device);
         news.gpus = true;
         if let Some(place) = self.places.iter_mut().find(|place| place.now == Now::Away(device)) {
             tracing::info!(path = %place.path.display(), ?device, "a GPU is open");
@@ -679,8 +690,14 @@ impl Tty {
                 if let Err(error @ Refusal::Driver(_)) = &result {
                     tracing::error!(%error, "what another session has left on the displays stays");
                 }
-                let lost = self.displays.cleared(on, &result);
+                let lost = self.displays.cleared(on, result);
                 news.presented.extend(lost.into_iter().map(|id| (id, unseen())));
+            }
+            Done::Freed { result } => {
+                if let Err(error) = &result {
+                    tracing::error!(%error, "the last picture of another session stays");
+                }
+                self.displays.freed(on);
             }
             Done::Looked { found, others } => {
                 let took: Vec<_> = found.iter().map(|(connector, _, took)| (*connector, *took)).collect();
@@ -1305,8 +1322,21 @@ impl Backend for Tty {
         self.displays.bring_more()
     }
 
+    fn is_searching(&self) -> bool {
+        self.displays.are_searched()
+    }
+
     fn is_away(&self) -> bool {
         self.displays.paused()
+    }
+
+    fn cards(&self) -> Vec<OwnedFd> {
+        let shows = |device| self.displays.screens().any(|screen| screen.info.device == device);
+        let shown = self.cards.iter().filter(|(device, _)| shows(**device));
+        let copy = |(_, card): (_, &Card)| card.fd.as_fd().try_clone_to_owned();
+        shown
+            .filter_map(|card| copy(card).inspect_err(|error| tracing::warn!(%error, "a card is not left")).ok())
+            .collect()
     }
 
     fn end(&mut self) {

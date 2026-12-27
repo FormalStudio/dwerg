@@ -349,6 +349,24 @@ impl TitleBar {
 const RADIUS: f64 = 15.;
 
 impl Settings {
+    /// The desktop id of an app, as named by its window or by its launcher.
+    pub fn private_app(&self, id: &str, requested: bool) -> bool {
+        const PASSWORDS: &[&str] = &[
+            "com.onepassword.OnePassword",
+            "org.keepassxc.KeePassXC",
+            "com.bitwarden.desktop",
+            "me.proton.Pass",
+            "org.gnome.World.Secrets",
+            "org.gnome.seahorse.Application",
+            "org.kde.kwalletmanager",
+            "org.kde.kwalletmanager5",
+        ];
+        self.apps
+            .get(id)
+            .and_then(|app| app.private)
+            .unwrap_or_else(|| requested || PASSWORDS.iter().any(|name| id.eq_ignore_ascii_case(name)))
+    }
+
     /// What title bars are drawn with. Two that are equal look the same.
     pub fn title_bar(&self) -> TitleBar {
         let dark = self.appearance.style == Scheme::Dark;

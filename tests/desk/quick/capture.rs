@@ -190,3 +190,23 @@ fn selecting_a_partly_covered_window_leaves_the_other_one_out() {
     assert!(picture.bounds(red).is_none());
     assert!(picture.part(((w * 0.75) as u32, (h * 0.75) as u32, 1, 1)).bounds([2, 82, 216, 255]).is_some());
 }
+
+#[test]
+fn print_keeps_a_private_window_locally_and_the_portal_never_gets_the_frozen_copy() {
+    let home = tempfile::tempdir().unwrap();
+    let desk = studio(home.path(), "1200x800");
+    let stage = &desk.stage;
+    stage.desk.control(&Command::Settings { toml: "apps.'org.example.Notes'.private = true".into() });
+    let ink = crate::private::INK;
+    stage.app.borrow_mut().commit(&stage.windows[0].surface, (400, 300), ink);
+    stage.settle();
+    let local = stage.desk.capture(1);
+    let bounds = local.bounds(crate::windows::rgba(ink)).unwrap();
+    stage.key(99);
+    stage.rest(selecting);
+    let shared = crate::sharing::picture(&stage.desk, dwerg_portal::picture::Want::All, || {}).unwrap().unwrap();
+    assert_eq!(shared.bounds(crate::windows::rgba(ink)), None);
+    stage.key(ENTER);
+    let shot = saved(stage, home.path());
+    assert_eq!(shot.bounds(crate::windows::rgba(ink)), Some(bounds));
+}

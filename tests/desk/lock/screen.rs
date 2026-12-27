@@ -33,7 +33,7 @@ use crate::{
 const BACKSPACE: u32 = 14;
 const CAPS_LOCK: u32 = 58;
 /// The keys of `linux/input-event-codes.h`, by row and from the first one.
-const ROWS: [(u32, &str); 3] = [(16, "qwertyuiop"), (30, "asdfghjkl"), (44, "zxcvbnm")];
+pub(super) const ROWS: [(u32, &str); 3] = [(16, "qwertyuiop"), (30, "asdfghjkl"), (44, "zxcvbnm")];
 
 /// Near the end of the entry on the first display, where nothing is written.
 const ENTRY: (u32, u32) = (1130, 611);

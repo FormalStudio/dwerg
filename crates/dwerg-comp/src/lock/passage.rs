@@ -153,17 +153,23 @@ impl State {
         Some(Node { shade, transform, ..Node::new(Rect::new(0., 0., on.width, on.height), content) })
     }
 
-    /// The same as far as it has come in on the desktop: over the plain colour, or not there yet.
+    /// The same as far as it has come in on the desktop: over the one before or the plain colour, or not there yet.
     fn coming_paper(&self, output: OutputId, paper: Node) -> Vec<Node> {
         if !matches!(paper.content, Content::Wallpaper { .. }) {
             return vec![paper];
         }
         let comes = self.paper_comes(output);
-        if comes.is_some_and(|comes| comes.is_settled(self.now()) && comes.target() == 1.) {
+        if comes.is_some_and(|(_, comes)| comes.is_settled(self.now()) && comes.target() == 1.) {
             return vec![paper];
         }
-        let ground = Node { content: Content::Color(self.ground().into()), ..paper.clone() };
-        let Some(comes) = comes else { return vec![ground] };
+        let content = match (&paper.content, comes) {
+            (Content::Wallpaper { source, blur, blurred, .. }, Some((Some(id), _))) => {
+                Content::Wallpaper { id, source: *source, blur: *blur, blurred: blurred.clone() }
+            }
+            _ => Content::Color(self.ground().into()),
+        };
+        let ground = Node { content, ..paper.clone() };
+        let Some((_, comes)) = comes else { return vec![ground] };
         let opacity = match &paper.opacity {
             Value::Shared { progress, .. } => {
                 Value::Shared { progress: *progress, stops: vec![(0., comes), (1., Motion::at(0.))] }
@@ -176,10 +182,11 @@ impl State {
     /// The first modeset and frames waiting for the bar must show the same picture.
     pub(crate) fn login_picture(&mut self, output: OutputId, onto: OutputId, at: Time) -> Option<Frame> {
         let layer = self.desktop.layer(output, Layer::Lock)?;
+        let clock = if self.brings_clock() { self.scene.children(layer).to_vec() } else { Vec::new() };
         let papers = self.coming_paper(output, self.lock_paper(output, None)?);
-        let nodes: Vec<_> = papers.into_iter().filter_map(|paper| self.scene.insert(layer, paper)).collect();
-        let frame = self.sample(onto, at, Some(&nodes));
-        nodes.into_iter().for_each(|node| self.scene.remove(node));
+        let papers: Vec<_> = papers.into_iter().filter_map(|paper| self.scene.insert(layer, paper)).collect();
+        let frame = self.sample(onto, at, Some(&[&*papers, &*clock].concat()));
+        papers.into_iter().for_each(|node| self.scene.remove(node));
         frame
     }
 

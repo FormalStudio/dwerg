@@ -42,7 +42,7 @@ use smithay::{
         calloop::channel::Sender,
         drm::{
             Device as _,
-            control::{Device as _, Mode, connector, crtc, dumbbuffer::DumbBuffer, framebuffer},
+            control::{AtomicCommitFlags, Device as _, Mode, connector, crtc, dumbbuffer::DumbBuffer, framebuffer},
         },
     },
     utils::{Clock, DeviceFd, Monotonic, Rectangle, Transform},
@@ -53,7 +53,8 @@ use crate::{
     gpus::{self, Closing, Opened},
     monitor::{self, Found, Wish},
     sunlight::{Panel, TEN_BIT},
-    trial::{self, Want},
+    takeover::{self, Left},
+    trial::{self, Want, planes},
     vrr::{Display, Vrr},
 };
 
@@ -79,8 +80,11 @@ fn primary_formats(apple: bool, wide: bool) -> impl Iterator<Item = Fourcc> {
 
 /// Something for the `display` thread.
 pub enum Work {
-    /// Takes the card back from another session, and clears away what that has left on the displays.
-    Clear { device: Box<DrmDevice> },
+    /// Takes the card from another session, and clears away what that has left on the displays. With `takes_over` what is lit
+    /// stays so.
+    Clear { device: Box<DrmDevice>, takes_over: bool },
+    /// Switches pipes off that another session has left lit, and that no display of this one gets.
+    Free { card: DrmDeviceFd, pipes: Vec<crtc::Handle> },
     /// Asks what hangs on the connectors.
     Look {
         card: DrmDeviceFd,
@@ -146,6 +150,10 @@ pub struct Ready {
 pub enum Done {
     Cleared {
         device: Box<DrmDevice>,
+        /// With what stays lit.
+        result: Result<Vec<Left>, Refusal>,
+    },
+    Freed {
         result: Result<(), Refusal>,
     },
     /// With how long each took to answer, and whether there are others to ask.
@@ -312,9 +320,14 @@ impl Work {
 
     fn run(self) -> Done {
         match self {
-            Self::Clear { device } => {
-                let (device, result, _) = rested(device, |device| clear(device));
+            Self::Clear { device, takes_over } => {
+                let (device, result, _) = rested(device, |device| clear(device, takes_over));
                 Done::Cleared { device, result }
+            }
+            Self::Free { card, pipes } => {
+                let free = || takeover::free(&card, &pipes).map_err(|error| error.to_string());
+                let ((), result, _) = rested((), |()| answer(&card, free));
+                Done::Freed { result }
             }
             Self::Look { card, known, asked, wishes } => {
                 let (_, found) = with_parts((), |()| Ok(look(&card, &known, &asked, &wishes)));
@@ -348,7 +361,7 @@ impl Work {
                     if let Err(error) = compositor.reset_state() {
                         tracing::error!(%error, "the state of a display is not known");
                     }
-                    if let Err(error) = monitor::reset(&card, connector) {
+                    if let Err(error) = monitor::reset(&card, connector, crtc) {
                         if panel {
                             return Err(if ours(&card) { Refusal::Driver(error.to_string()) } else { Refusal::Taken });
                         }
@@ -407,13 +420,21 @@ impl Work {
     }
 }
 
-fn clear(device: &mut DrmDevice) -> Result<(), Refusal> {
+fn clear(device: &mut DrmDevice, takes_over: bool) -> Result<Vec<Left>, Refusal> {
     let card = device.device_fd().clone();
+    if takes_over {
+        let ready = if device.is_active() { Ok(()) } else { device.activate(false) };
+        let left = ready.map_err(|error| error.to_string());
+        match left.and_then(|()| takeover::take(&card).map_err(|error| error.to_string())) {
+            Ok(left) => return Ok(left),
+            Err(error) => tracing::info!(%error, "nothing of another session stays lit"),
+        }
+    }
     let cleared = if device.is_active() { device.reset_state() } else { device.activate(true) };
     if let Err(error) = cleared {
         return Err(if ours(&card) { Refusal::Driver(error.to_string()) } else { Refusal::Taken });
     }
-    Ok(())
+    Ok(Vec::new())
 }
 
 /// What a mode is set with. The kernel has it until the next picture is seen.
@@ -538,8 +559,12 @@ fn light(
         fb,
         fence: None,
     };
-    let plane = PlaneState { handle: surface.plane(), config: Some(config) };
-    surface.commit([plane], true).map_err(|error| error.to_string())?;
+    // What another session has on more planes goes with its picture.
+    let more = planes(surface.device_fd()).map_err(|error| error.to_string())?;
+    let more = more.into_iter().filter(|plane| plane.now == Some(surface.crtc()) && plane.handle != surface.plane());
+    let more = more.map(|plane| PlaneState { handle: plane.handle, config: None });
+    let own = PlaneState { handle: surface.plane(), config: Some(config) };
+    surface.commit(more.chain([own]), true).map_err(|error| error.to_string())?;
     Ok(picture)
 }
 
@@ -581,7 +606,10 @@ pub fn flip(
                         let request = trial::colour(&card, panel, crtc, compositor.plane(), mode, fb, white.is_some())
                             .map_err(|error| Refusal::Driver(error.to_string()))?;
                         lock.pass(drawn_under, || {
-                            request.commit().map_err(|error| Refusal::Driver(error.to_string()))
+                            // Only after it was asked again whether the session was locked during the test.
+                            request
+                                .commit(AtomicCommitFlags::ALLOW_MODESET | AtomicCommitFlags::PAGE_FLIP_EVENT)
+                                .map_err(|error| Refusal::Driver(error.to_string()))
                         })?;
                         Ok(Some((picture, white)))
                     }
@@ -647,6 +675,9 @@ fn prepare(from: &mut Preparation) -> Result<Box<Ready>, Refusal> {
                     return Err(Refusal::Room);
                 }
                 refused = error;
+                if what.beside {
+                    break;
+                }
             }
         }
     }

@@ -19,6 +19,7 @@
 //! | `displays` | 2T |
 //! | `drag` | 2Q |
 //! | `costs`, `dash`, `panel`, `previews`, `search`, `stage` | 1D |
+//! | `private` | 3N |
 //! | `protocols` | 2D |
 //! | `results` | 3C |
 //! | `settings` | 2G |
@@ -63,6 +64,7 @@ mod osd;
 mod overview;
 mod panel;
 mod previews;
+mod private;
 mod protocols;
 mod quick;
 mod results;

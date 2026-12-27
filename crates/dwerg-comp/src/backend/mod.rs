@@ -3,6 +3,8 @@
 pub mod headless;
 pub mod nested;
 
+use std::os::fd::OwnedFd;
+
 use dwerg_anim::Time;
 use dwerg_layout::{OutputId, Rect};
 use dwerg_render::{Counters, DeviceId, Image, Renderer};
@@ -417,12 +419,22 @@ pub trait Backend: std::any::Any {
         false
     }
 
+    /// Whether a GPU that was there at the start was not asked yet for all of its displays.
+    fn is_searching(&self) -> bool {
+        false
+    }
+
     /// Whether another session has the displays. The first picture on one that comes back is a new one.
     fn is_away(&self) -> bool {
         false
     }
 
-    /// The session ends, and its seat is given back after this.
+    /// The files of the graphics cards that show something. What is on the displays stays there for as long as somebody has them.
+    fn cards(&self) -> Vec<OwnedFd> {
+        Vec::new()
+    }
+
+    /// The session ends, and its seat is given back after this. Not when its last picture is to stay.
     fn end(&mut self) {}
 
     /// The outputs that really went on or off since the last call. One that is new counts as on before. When there is news of

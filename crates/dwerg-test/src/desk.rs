@@ -199,24 +199,69 @@ impl Desk {
         Self::start_with(options, None, "")
     }
 
+    /// Starts the login screen, which this program shows. The looks of users are where this curtain listens.
+    pub fn greeter(outputs: &[&str], clock: ClockKind, program: Vec<OsString>, curtain: &Path) -> Self {
+        let outputs = outputs.iter().map(ToString::to_string).collect();
+        Self::begin(
+            DeskOptions { outputs, clock, shell: program },
+            None,
+            "",
+            "--greeter",
+            &[("DWERG_CURTAIN", curtain)],
+        )
+    }
+
     /// Starts as the main process of a session, with the test at the other end of the notification socket.
     pub fn at_login(output: &str, notify: &Path) -> Self {
         let options = DeskOptions { outputs: vec![output.into()], clock: ClockKind::Virtual, shell: Vec::new() };
         Self::start_with(options, Some(notify), "")
     }
 
+    /// Starts one after the login screen, as the main process of a session: another one has the displays, and there is none of
+    /// its own before [`Come`](control::Command::Come). `lock` is the program of the lock.
+    pub fn after_greeter(notify: &Path, curtain: &Path, lock: &Path) -> Self {
+        let options = DeskOptions { outputs: Vec::new(), clock: ClockKind::Virtual, shell: Vec::new() };
+        Self::begin(options, Some(notify), "", "--", &[("DWERG_CURTAIN", curtain), ("DWERG_DESK_LOCK", lock)])
+    }
+
     /// Starts one with a clock that goes on, which keeps wallpapers as large as a display in this folder.
     pub fn with_cache(outputs: &[&str], folder: &Path) -> Self {
         let outputs = outputs.iter().map(ToString::to_string).collect();
-        Self::start_as(DeskOptions { outputs, clock: ClockKind::Real, shell: Vec::new() }, None, "", Some(folder))
+        Self::begin(
+            DeskOptions { outputs, clock: ClockKind::Real, shell: Vec::new() },
+            None,
+            "",
+            "--",
+            &[("DWERG_DESK_WALLPAPERS", folder)],
+        )
+    }
+
+    /// Starts one that leaves with this curtain what the login screen shows of its user.
+    pub fn with_curtain(outputs: &[&str], clock: ClockKind, settings: &str, curtain: &Path) -> Self {
+        let outputs = outputs.iter().map(ToString::to_string).collect();
+        let options = DeskOptions { outputs, clock, shell: Vec::new() };
+        Self::begin(options, None, settings, "--", &[("DWERG_CURTAIN", curtain)])
+    }
+
+    /// Starts with the given XDG data folder for the compositor's installed apps.
+    pub fn with_data(outputs: &[&str], data: &Path) -> Self {
+        let outputs = outputs.iter().map(ToString::to_string).collect();
+        let options = DeskOptions { outputs, clock: ClockKind::Virtual, shell: Vec::new() };
+        Self::begin(options, None, "", "--", &[("XDG_DATA_HOME", data), ("XDG_DATA_DIRS", data)])
     }
 
     /// Like the session itself, with settings in place before the first frame.
     pub fn start_with(options: DeskOptions, notify: Option<&Path>, settings: &str) -> Self {
-        Self::start_as(options, notify, settings, None)
+        Self::begin(options, notify, settings, "--", &[])
     }
 
-    fn start_as(options: DeskOptions, notify: Option<&Path>, settings: &str, cache: Option<&Path>) -> Self {
+    fn begin(
+        options: DeskOptions,
+        notify: Option<&Path>,
+        settings: &str,
+        what: &str,
+        places: &[(&str, &Path)],
+    ) -> Self {
         let dir = tempfile::tempdir().unwrap();
         let log = File::create(dir.path().join("log")).unwrap();
         let clock = if options.clock == ClockKind::Virtual { "virtual" } else { "real" };
@@ -227,12 +272,13 @@ impl Desk {
         if let Some(notify) = notify {
             command.env("NOTIFY_SOCKET", notify);
         }
-        if let Some(cache) = cache {
-            command.env("DWERG_DESK_WALLPAPERS", cache);
-        }
-        command.arg(dir.path().join("control")).args([SOCKET, clock]).args(&options.outputs);
+        command
+            .envs(places.iter().copied())
+            .arg(dir.path().join("control"))
+            .args([SOCKET, clock])
+            .args(&options.outputs);
         if !options.shell.is_empty() {
-            command.arg("--").args(&options.shell);
+            command.arg(what).args(&options.shell);
         }
         // A program that a test puts there is found before the system's.
         let system = std::env::var_os("PATH").unwrap_or_default();
@@ -464,6 +510,35 @@ impl Desk {
     /// What the compositor wrote to its log so far.
     pub fn log(&self) -> String {
         std::fs::read_to_string(self.dir.path().join("log")).unwrap_or_default()
+    }
+
+    /// Waits for the end of the compositor, and says whether it ended well.
+    pub fn ends(&mut self) -> bool {
+        let begin = Instant::now();
+        loop {
+            if let Some(status) = self.child.try_wait().unwrap() {
+                return status.success();
+            }
+            assert!(begin.elapsed() < patience(), "the compositor does not end");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    /// The same for one that ends by itself while the clock goes on for so long. It may be gone before it answers.
+    pub fn ends_within(&mut self, by: Duration) -> bool {
+        let mut left = by.as_nanos() as u64;
+        while left > 0 && self.is_alive() {
+            self.settle();
+            let (stream, _) = &mut *self.control.borrow_mut();
+            let command = serde_json::to_string(&control::Command::Advance { nanoseconds: left }).unwrap();
+            let mut line = String::new();
+            if writeln!(stream.get_mut(), "{command}").and_then(|()| stream.read_line(&mut line)).is_err() {
+                break;
+            }
+            let Ok(Reply::Advanced { left: after }) = serde_json::from_str(&line) else { break };
+            left = after;
+        }
+        self.ends()
     }
 
     /// Whether the compositor still runs.

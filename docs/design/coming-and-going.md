@@ -78,7 +78,8 @@ back with its input. A session that was locked or asked to lock stays locked.
 ## From one process to the next
 
 * **Greeter to session** (3A and greetd): the greeter plays "accepted" for the prompt and stops on wallpaper and clock. It leaves its picture on the display when it gives the display away. The session takes the mode
-  that is set, draws the same picture and goes on from there. Both have the wallpaper from the same file and draw it with the same code.
+  that is set, draws the same picture and goes on from there. Both draw it with the same code. The large clock is the lock's program with nothing but the time
+  (`crates/dwerg-comp/src/lock/handover.rs`), and it fades as at an unlock.
 * **GDM to session**, until our greeter is there: starts from the wallpaper out of focus, without a large clock.
 * **Session to greeter:** the last picture of leaving stays on the display until the greeter has its first, which is the same.
 * A driver that does not keep the picture shows black for that time. `dwerg-session report` says so with the driver's name.

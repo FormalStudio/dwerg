@@ -163,7 +163,7 @@ pub fn open(fd: DeviceFd) -> Result<Opened, (DeviceFd, BackendError)> {
 
 fn make(fd: DrmDeviceFd) -> Result<Opened, BackendError> {
     let failed = |what: &str, error: &dyn std::fmt::Display| BackendError::Unavailable(format!("{what}: {error}"));
-    let (device, flips) = DrmDevice::new(fd.clone(), true).map_err(|e| failed("the GPU", &e))?;
+    let (device, flips) = DrmDevice::new(fd.clone(), false).map_err(|e| failed("the GPU", &e))?;
     if !device.is_atomic() {
         return Err(failed("the GPU", &"its driver has no atomic commits"));
     }

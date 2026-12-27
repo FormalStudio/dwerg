@@ -618,7 +618,7 @@ fn a_display_that_is_lit_only_after_the_motion_has_a_picture_of_the_lock() {
     }
 }
 
-fn log_out(desk: &Desk) -> App {
+pub(super) fn log_out(desk: &Desk) -> App {
     let mut bar = shell(desk);
     let model = bar.shell.as_ref().unwrap().get_desktop(&bar.handle, ());
     model.end_session(dwerg_protocol::client::dwerg_desktop_v1::End::LogOut);

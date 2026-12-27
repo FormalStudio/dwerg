@@ -1,0 +1,109 @@
+diff -ur a/greetd/src/server.rs b/greetd/src/server.rs
+--- a/greetd/src/server.rs
++++ b/greetd/src/server.rs
+@@ -1,7 +1,11 @@
+-use std::{path::Path, rc::Rc};
++use std::{os::unix::io::AsRawFd, path::Path, rc::Rc};
+ 
+-use nix::unistd::{chown, getpid, Gid, Uid};
++use nix::{
++    errno::Errno,
++    unistd::{chown, getpid, Gid, Uid},
++};
+ use tokio::{
++    io::Interest,
+     net::{UnixListener, UnixStream},
+     signal::unix::{signal, SignalKind},
+     task,
+@@ -66,6 +70,32 @@
+     }
+ }
+ 
++/// Returns once the other end is closed. One that sends something meanwhile is not watched any further.
++async fn closed(s: &UnixStream) {
++    while s.readable().await.is_ok() {
++        // Also what makes the next wait a wait: readiness stays from the last read otherwise.
++        let peeked = s.try_io(Interest::READABLE, || {
++            let mut byte = 0u8;
++            // SAFETY: it writes one byte at most, into one that lives longer than the call.
++            let read = unsafe {
++                libc::recv(
++                    s.as_raw_fd(),
++                    &mut byte as *mut u8 as *mut libc::c_void,
++                    1,
++                    libc::MSG_PEEK | libc::MSG_DONTWAIT,
++                )
++            };
++            Ok(Errno::result(read)?)
++        });
++        match peeked {
++            Ok(0) => return,
++            Ok(_) => std::future::pending().await,
++            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => (),
++            Err(_) => return,
++        }
++    }
++}
++
+ async fn client_handler(ctx: &Context, mut s: UnixStream) -> Result<(), Error> {
+     loop {
+         let req = match Request::read_from(&mut s).await {
+@@ -74,19 +104,30 @@
+             Err(e) => return Err(e.into()),
+         };
+ 
+-        let resp = match req {
+-            Request::CreateSession { username } => match ctx.create_session(username).await {
+-                Ok(()) => client_get_question(ctx).await,
+-                res => wrap_result(res),
+-            },
+-            Request::PostAuthMessageResponse { response } => {
+-                match ctx.post_response(response).await {
++        let asks = matches!(
++            req,
++            Request::CreateSession { .. } | Request::PostAuthMessageResponse { .. }
++        );
++        let handled = async {
++            match req {
++                Request::CreateSession { username } => match ctx.create_session(username).await {
+                     Ok(()) => client_get_question(ctx).await,
+                     res => wrap_result(res),
++                },
++                Request::PostAuthMessageResponse { response } => {
++                    match ctx.post_response(response).await {
++                        Ok(()) => client_get_question(ctx).await,
++                        res => wrap_result(res),
++                    }
+                 }
++                Request::StartSession { cmd, env } => wrap_result(ctx.start(cmd, env).await),
++                Request::CancelSession => wrap_result(ctx.cancel().await),
+             }
+-            Request::StartSession { cmd, env } => wrap_result(ctx.start(cmd, env).await),
+-            Request::CancelSession => wrap_result(ctx.cancel().await),
++        };
++        // A client that goes away leaves a PAM module that hangs, and the lock of the context has to be free then.
++        let resp = tokio::select! {
++            resp = handled => resp,
++            _ = closed(&s), if asks => return Err("client left in the middle of a request".into()),
+         };
+ 
+         resp.write_to(&mut s).await?;
+diff -ur a/greetd/src/session/interface.rs b/greetd/src/session/interface.rs
+--- a/greetd/src/session/interface.rs
++++ b/greetd/src/session/interface.rs
+@@ -179,8 +179,13 @@
+ 
+     /// Cancel the session.
+     pub async fn cancel(&mut self) -> Result<(), Error> {
+-        self.last_msg = None;
+-        ParentToSessionChild::Cancel.send(&mut self.sock).await?;
++        // A worker that owes an answer is in a PAM module, which can take forever and reads no message.
++        let is_busy = self.last_msg.take().is_none();
++        // One that has ended hears nothing, and there is nothing left to cancel.
++        let is_there = ParentToSessionChild::Cancel.send(&mut self.sock).await.is_ok();
++        if is_busy && is_there {
++            let _ = nix::sys::signal::kill(self.task, Signal::SIGTERM);
++        }
+         Ok(())
+     }
+ 

@@ -592,6 +592,7 @@ impl State {
         if new.place.is_some() || self.xdg.x11_window(id).is_some() && !new.standing.takes_focus() {
             self.xdg.still.insert(id);
         }
+        self.identify_window(id);
         self.apply(Command::AddWindow(new));
         self.window_opens(id);
         self.tow_opened(id);
@@ -714,6 +715,7 @@ impl State {
             self.window_in_sight(root, true);
         }
         self.let_go_of(id);
+        self.tool_window_unmapped(root);
         self.dismiss_popups_of(root);
         self.leave_window(id);
         self.window_closes(id, root);
@@ -721,6 +723,7 @@ impl State {
         crate::surface::finish_frames(root, now.since_start());
         self.forget_frame(id);
         self.apply(Command::RemoveWindow(id));
+        self.private.forget(id);
     }
 
     /// The first configure of a window, or another one for what it asked for before its first picture.
@@ -898,6 +901,11 @@ impl XdgShellHandler for State {
     }
 
     fn app_id_changed(&mut self, toplevel: ToplevelSurface) {
+        if let Some(window) =
+            self.xdg.window(toplevel.wl_surface()).filter(|id| self.desktop.layout().window(*id).is_some())
+        {
+            self.identify_window(window);
+        }
         self.window_changed(toplevel.wl_surface());
     }
 

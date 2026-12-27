@@ -1,10 +1,14 @@
 //! The first frame, and the console afterwards.
 
-use std::time::Duration;
+use std::{
+    sync::atomic::{AtomicBool, Ordering},
+    time::{Duration, Instant},
+};
 
 use dwerg_test::budget;
 
 use crate::{
+    power::pipes,
     seat::{Awake, Flips, OTHER, OURS, Painter, Seat, run, shows_text, terminal, until},
     vkms::{Card, Plane},
 };
@@ -39,6 +43,40 @@ fn a_crash_and_a_kill_give_the_console_back() {
         seat.end(signal);
         console_is_back();
     }
+}
+
+#[test]
+#[ignore = "runs in the virtual machine, by dev/vm/run"]
+fn what_another_session_has_left_lit_stays_until_this_one_has_a_picture() {
+    let card = Card::new(3, &[Plane::Cursor]);
+    run("chvt", &[&OURS.to_string()]);
+    let before = card.open();
+    before.leave_lit(0x20_4080);
+    assert_eq!(card.planes(), 6);
+    // Nobody takes this one over.
+    card.plug(2, false);
+    let is_over = AtomicBool::new(false);
+    let seat = std::thread::scope(|scope| {
+        let watch = scope.spawn(|| {
+            let (begin, mut looks) = (Instant::now(), 0);
+            while !is_over.load(Ordering::Relaxed) && begin.elapsed() < Duration::from_secs(60) {
+                assert_eq!(pipes(&card)[..2], [true, true], "a display went dark after {looks} looks");
+                looks += 1;
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            looks
+        });
+        let seat = Seat::start(&card, "");
+        seat.lit(2);
+        is_over.store(true, Ordering::Relaxed);
+        assert!(watch.join().unwrap() > 100, "nobody has looked");
+        seat
+    });
+    until("the display that is gone is off", || (pipes(&card) == [true, true, false]).then_some(()));
+    let of_this = std::fs::read_to_string("/proc/self/comm").unwrap();
+    let left = format!("allocated by = {}", of_this.trim());
+    until("nothing is left of what was there", || (!card.state().contains(&left)).then_some(()));
+    seat.end("TERM");
 }
 
 #[test]

@@ -15,6 +15,7 @@ use zeroize::Zeroizing;
 
 pub mod bluetooth;
 pub mod network;
+pub mod off;
 pub mod power;
 pub mod radios;
 pub mod session;

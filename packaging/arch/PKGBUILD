@@ -21,14 +21,18 @@ optdepends=(
     'dwerg-clearstem: firmer small letters in GTK apps'
     'fprintd: a finger that opens the lock'
     'gcr-4: the ssh agent that GNOME uses'
-    'gdm: a login screen'
+    'gdm: the default login screen and fallback for the Dwerg greeter'
+    'greetd: run the optional Dwerg login screen'
     'gnome-keyring: a place for passwords'
     'pipewire-audio: the sounds of the volume keys and of notifications'
     'sound-theme-freedesktop: these sounds'
     'trove: a file chooser, in place of the one of GTK'
     'wireplumber: sound, with pipewire'
 )
-backup=(etc/nvidia/nvidia-application-profiles-rc.d/50-dwerg.json etc/pam.d/dwerg etc/pam.d/dwerg-fingerprint)
+backup=(
+    etc/dwerg/greetd.toml etc/dwerg/greeter-env.conf etc/nvidia/nvidia-application-profiles-rc.d/50-dwerg.json
+    etc/pam.d/dwerg etc/pam.d/dwerg-fingerprint etc/pam.d/dwerg-greeter etc/pam.d/dwerg-login
+)
 # Cargo leaves the function names in, without which a crash says nothing.
 options=(!strip !debug !lto)
 install=dwerg.install
@@ -43,7 +47,7 @@ build() {
     [ -z "${DWERG_PROGRAMS-}" ] || return 0
     cd "$_root"
     DWERG_VERSION=$pkgver CARGO_PROFILE_RELEASE_STRIP=debuginfo CARGO_TARGET_DIR=$srcdir/target \
-        cargo build --release --locked --package dwerg --package dwerg-shell --package dwerg-session --package dwerg-settings \
+        cargo build --release --locked --package dwerg --package dwerg-curtain --package dwerg-shell --package dwerg-session --package dwerg-settings \
         --package dwerg-settings-app --package dwerg-portal
 }
 

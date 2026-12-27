@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use dwerg_anim::Time;
 use dwerg_layout::OutputId;
-use dwerg_scene::{Frame, NodeId};
+use dwerg_scene::{Audience, Frame, NodeId};
 use dwerg_settings::Use;
 
 use super::{
@@ -35,7 +35,7 @@ impl Outputs {
     }
 
     /// Those that are lit.
-    pub(super) fn lit_mirrors(&self) -> impl Iterator<Item = OutputId> {
+    pub(crate) fn lit_mirrors(&self) -> impl Iterator<Item = OutputId> {
         self.mirrors.iter().filter(|(_, mirror)| mirror.stage == Stage::Lit).map(|(id, _)| *id)
     }
 
@@ -65,7 +65,9 @@ impl State {
         match (self.outputs.mirror(output), nodes) {
             (Some(info), _) => {
                 let nodes = nodes.map(|nodes| (nodes, PLAIN));
-                self.scene.sample_onto(self.outputs.shown_by(output), at, nodes, (output, info.size))
+                let changes = nodes.is_none().then(|| self.replacements());
+                let audience = changes.as_ref().map_or(Audience::User, Audience::Others);
+                self.scene.sample_onto(self.outputs.shown_by(output), at, nodes, (output, info.size), audience)
             }
             (None, Some(nodes)) => self.scene.sample_from(output, at, nodes, PLAIN),
             (None, None) => self.scene.sample(output, at),
