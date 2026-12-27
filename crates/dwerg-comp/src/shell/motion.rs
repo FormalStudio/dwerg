@@ -235,6 +235,12 @@ impl State {
             #[cfg(feature = "test-control")]
             self.note_picture(i);
             self.start_typing(i);
+            let s = &self.shell.surfaces[i];
+            if s.role == Role::Popup {
+                for desktop in self.shell_models().iter().filter(|d| d.version() >= 8) {
+                    desktop.popup_on(s.on.raw());
+                }
+            }
             object.opened(reason);
             self.tell_visibility(i, true);
         } else {
@@ -315,11 +321,29 @@ impl State {
             let previous = &self.shell.surfaces[i];
             if previous.role == Role::Popup {
                 let change = but.filter(|_| previous.open).and_then(|next| self.menu_transfer(i, next));
-                transfer = transfer.or(change);
+                transfer = transfer.or(change.map(|motion| (i, motion)));
                 self.open_with_transfer(i, false, reason, change);
             }
         }
-        transfer
+        // The first menu may still be fading out when a third is reached. Keep
+        // every outgoing picture on the same outline without sending Closed twice.
+        if let (Some(next), Some((source, change))) = (but, transfer) {
+            for i in 0..self.shell.surfaces.len() {
+                let s = &self.shell.surfaces[i];
+                if i == source || i == next || s.open || s.motion.is_none() || self.menu_transfer(i, next).is_none() {
+                    continue;
+                }
+                let Some(node) = s.node.and_then(|id| self.scene.node(id)) else { continue };
+                if !node.visible || node.transform.origin != Point::default() {
+                    continue;
+                }
+                let object = s.object.clone();
+                let end = self.start_motion(i, false, Some(change));
+                let timer = self.at(end, move |state| state.settle(&object));
+                self.shell.surfaces[i].motion = Some(timer);
+            }
+        }
+        transfer.map(|(_, motion)| motion)
     }
 
     /// Sets the values of a surface moving in or out, and says when they are there.

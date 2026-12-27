@@ -422,7 +422,8 @@ fn the_open_menu_follows_the_pointer_only_between_panel_buttons() {
 bar.center = ["clock"]
 bar.right = ["status"]
 bar.displays = "all""#;
-    let stage = Scene { outputs: &["960x640", "960x640"], settings, ..Scene::default() }.open();
+    let stage = Scene { outputs: &["960x640", "960x640"], windows: &[], settings, ..Scene::default() }.open();
+    stage.desk.control(&Command::Settings { toml: settings.into() });
     let open = |name| stage.desk.report().surfaces.iter().any(|s| s.open && s.name == name);
     stage.point(480., 12.);
     assert!(!open("calendar"));
@@ -438,6 +439,24 @@ bar.displays = "all""#;
     assert!(open("quick-settings"), "motion within one button never toggles its menu");
     stage.point(480., 12.);
     assert!(open("calendar") && !open("quick-settings"));
+    // Send both moves before waiting for a shell refresh.
+    for x in [940., 480.] {
+        stage.desk.control(&Command::Pointer { x, y: 12. });
+    }
+    stage.settle();
+    assert!(open("calendar") && !open("quick-settings"));
+    stage.key(ESCAPE);
+    stage.point(1440., 12.);
+    stage.desk.control(&Command::Key { code: 125, pressed: true });
+    stage.press(47); // Super+V
+    stage.desk.control(&Command::Key { code: 125, pressed: false });
+    stage.desk.until("calendar on the second display", |report| {
+        report.surfaces.iter().any(|s| s.name == "calendar" && s.open && s.output == 2)
+    });
+    stage.point(940., 12.);
+    assert!(open("calendar"));
+    stage.point(1900., 12.);
+    assert!(open("quick-settings") && !open("calendar"));
     stage.key(ESCAPE);
     stage.point(940., 12.);
     assert!(!open("quick-settings") && !open("calendar"));

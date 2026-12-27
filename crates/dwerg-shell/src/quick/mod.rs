@@ -317,7 +317,7 @@ impl Quick {
             SurfaceEvent::Opened(_) => {
                 self.after_close = None;
                 (self.is_open, self.is_seen) = (true, true);
-                let in_use = self.shown.desktop.read(cx).in_use(cx);
+                let in_use = self.shown.desktop.read(cx).popup_display(cx);
                 self.shown.status.update(cx, |status, cx| {
                     status.seats.opened(in_use);
                     cx.notify();

@@ -40,6 +40,9 @@ pub struct Tray {
     /// How many icons there have been.
     count: u32,
     popup: Entity<Popup>,
+    // Keep the app menu alive until More Icons has replaced it and the compositor settles it.
+    previous: Entity<Popup>,
+    alternate: bool,
     open: Option<Open>,
     /// Counts what was asked for, so that only the last menu opens.
     asked: u32,
@@ -117,13 +120,27 @@ impl Tray {
     /// Without an icon. With `is_host` apps can put theirs here, while the settings have a place for them.
     pub fn new(is_host: bool, cx: &mut Context<Self>) -> Self {
         let popup = cx.new(|_| Popup::default());
-        cx.observe(&popup, |tray, popup, cx| {
-            if !popup.read(cx).is_open() {
-                tray.leave(None, cx);
-            }
-        })
-        .detach();
-        Self { is_host, host: None, icons: None, faces: Vec::new(), count: 0, popup, open: None, asked: 0 }
+        let previous = cx.new(|_| Popup::default());
+        for menu in [&popup, &previous] {
+            cx.observe(menu, |tray, popup, cx| {
+                if tray.popup == popup && !popup.read(cx).is_open() {
+                    tray.leave(None, cx);
+                }
+            })
+            .detach();
+        }
+        Self {
+            is_host,
+            host: None,
+            icons: None,
+            faces: Vec::new(),
+            count: 0,
+            popup,
+            previous,
+            alternate: false,
+            open: None,
+            asked: 0,
+        }
     }
 
     /// Follows the settings. An app that finds a place for its icon can hide behind it, so without room for icons in the bar
@@ -296,13 +313,23 @@ impl Tray {
 
     /// Opens the menu of the icons that are not in the bar, or closes it.
     pub fn open_others(&mut self, others: Vec<u32>, seat: Seat, cx: &mut Context<Self>) {
-        if self.closes(&seat, cx) {
+        if self.open_on(seat.display) == Some(seat.item) {
+            self.closes(&seat, cx);
             return;
         }
+        self.asked += 1;
+        let asked = self.asked;
         let tray = cx.weak_entity();
         // The bar's window has the press now, and the menu is measured in it.
         cx.defer(move |cx| {
             let show = |tray: &mut Self, cx: &mut Context<Self>| {
+                if tray.asked != asked {
+                    return;
+                }
+                if tray.popup.read(cx).is_open() {
+                    std::mem::swap(&mut tray.popup, &mut tray.previous);
+                    tray.alternate = !tray.alternate;
+                }
                 tray.show(Of::Others(others), words::MORE_ICONS.into(), seat, cx);
             };
             tray.update(cx, show).ok();
@@ -317,7 +344,9 @@ impl Tray {
         self.open = Some(Open { of, seat });
         let rows = self.rows(cx);
         let opened = window.update(cx, |_, window, cx| sheet(rows, &desktop, window, cx)).and_then(|sheet| {
-            self.popup.update(cx, |popup, cx| popup.open("tray", name, sheet, Some(under), by_key, cx))
+            self.popup.update(cx, |popup, cx| {
+                popup.open(if self.alternate { "tray-alt" } else { "tray" }, name, sheet, Some(under), by_key, cx)
+            })
         });
         if let Err(error) = opened {
             tracing::error!("no menu in the bar: {error:#}");

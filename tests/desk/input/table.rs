@@ -78,6 +78,9 @@ fn comes_of(action: Action) -> (String, &'static [&'static str]) {
         Action::Tell(name @ ("screenshot" | "screenshot-window" | "screenshot-screen")) => {
             of(&format!("Frozen {{ name: \"{name}\", output: 1, serial: "))
         }
+        Action::Tell(name @ ("brightness-up-here" | "brightness-down-here")) => {
+            of(&format!("ActionOn {{ name: \"{name}\", output: 1 }}"))
+        }
         Action::Tell(name) => of(&format!("Action {{ name: \"{name}\"")),
         Action::Close => of("Close"),
         Action::Unmaximise | Action::Restore => ("Window {".into(), &["Alt+F10"]),

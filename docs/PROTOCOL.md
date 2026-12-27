@@ -12,6 +12,11 @@ Version 8 sends local brightness keys as `action_on(name, output)` with the disp
 Earlier versions use `action(name)` and the focused display. All-display keys continue to use `action`.
 External monitors need ddcutil and a readable DDC bus for their DRM connector.
 
+## Bar menus
+
+Version 8 sends `popup_on(output)` immediately before a popup opens. The shell uses the compositor's choice to
+light the right button and follow pointer motion on that display, including when a shortcut opened the menu.
+
 ## Screenshots
 
 Version 5 adds `capture_targets(output)` on the desktop. It returns listed, visible windows in front-to-back order as `capture_target` with output-local logical bounds, then `capture_ready(output)`. The locked desktop sends only the terminator. This request gives no access to pixels. The shell uses its existing image-copy access for one frame after Quick Settings closes. The separate `capture_window(window)` request gives the shell an image source for a listed, visible window while unlocked. A frozen window preview and the saved window use that source, leaving out windows above it. Missing images block clicks through to windows underneath. Screen and area captures use the frozen display. App requests keep using the portal.

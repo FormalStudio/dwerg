@@ -208,7 +208,7 @@ impl NowPlaying {
     fn opened(&mut self, by_key: bool, desktop: &Entity<Desktop>, cx: &mut Context<Self>) -> bool {
         let (display, by_key) = match self.pressed.take() {
             Some((display, by_key)) => (Some(display), by_key),
-            None => (desktop.read(cx).in_use(cx), by_key),
+            None => (desktop.read(cx).popup_display(cx), by_key),
         };
         self.open = display;
         self.tell(self.players.ask_position(), cx).detach();

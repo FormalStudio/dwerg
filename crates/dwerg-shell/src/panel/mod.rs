@@ -196,6 +196,7 @@ pub struct Panel {
     stepped: Option<Instant>,
     /// A motion can deliver many events before the compositor acknowledges a popup.
     entered: Option<Item>,
+    pending_menu: Option<Item>,
     /// The workspaces in view with the overview closed and with it open, see [`Pieces::views`].
     views: [usize; 2],
     places: Places,
@@ -438,6 +439,7 @@ impl Panel {
             surface: None,
             stepped: None,
             entered: None,
+            pending_menu: None,
             views: [0; 2],
             places: Places::default(),
             parts: Vec::new(),
@@ -528,6 +530,15 @@ impl Panel {
     /// signs.
     fn draw(&mut self, cx: &mut Context<Self>) {
         let rests = self.is_to_rest(cx);
+        if self.pending_menu.is_some_and(|item| self.open_here(item)) {
+            self.pending_menu = None;
+            if !rests
+                && !self.keyboard
+                && let Some(item) = self.entered
+            {
+                self.browse(item, cx);
+            }
+        }
         let signs = !rests && !self.is_seen && self.bar.hide != BarHide::Never;
         let signs = signs.then_some((self.is_shared, self.in_use));
         let rested = std::mem::replace(&mut self.rests, rests);
@@ -714,13 +725,24 @@ impl Panel {
     /// Follow the pointer only between menus on this bar. An app icon can launch an app, and
     /// pressing the sharing indicator would stop a share. Those always take a real press.
     fn enter(&mut self, item: Item, event: &MouseMoveEvent, cx: &mut App) {
-        if self.entered.replace(item) == Some(item) || event.pressed_button.is_some() || self.keyboard || self.rests {
+        if event.pressed_button.is_some() || self.keyboard || self.rests {
+            self.entered = None;
+            return;
+        }
+        if self.entered.replace(item) != Some(item) && self.pending_menu.is_none() {
+            self.browse(item, cx);
+        }
+    }
+
+    fn browse(&mut self, item: Item, cx: &mut App) {
+        if !self.all().contains(&item) {
             return;
         }
         const MENUS: [Item; 5] = [Item::Clock, Item::Status, Item::NowPlaying, Item::Drives, Item::Others];
         let menu = if matches!(item, Item::Date | Item::Time) { Item::Clock } else { item };
         let browsing = self.hangs.is_some() || MENUS.into_iter().any(|button| self.open_here(button));
         if MENUS.contains(&menu) && !self.open_here(menu) && browsing {
+            self.pending_menu = Some(menu);
             self.press(item, false, cx);
         }
     }
@@ -984,6 +1006,7 @@ impl Panel {
                 panel.enter(item, event, cx);
             }))
             .on_click(cx.listener(move |panel, event: &ClickEvent, _, cx| {
+                panel.pending_menu = None;
                 let by_key = matches!(event, ClickEvent::Keyboard(_));
                 if panel.keyboard && !by_key {
                     panel.set_keyboard(false, cx);

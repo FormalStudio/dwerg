@@ -179,6 +179,8 @@ pub struct Displays {
 pub struct Desktop {
     /// The displays.
     pub outputs: BTreeMap<u32, Output>,
+    /// The compositor's actual choice, including the fallback when no window has focus.
+    popup_on: Option<u32>,
     /// The workspaces of all displays.
     pub workspaces: BTreeMap<u32, Workspace>,
     /// How each of them has its windows.
@@ -326,6 +328,7 @@ impl Desktop {
                     let mode = crate::capture::Mode::named(&name);
                     cx.emit(Target::Frozen(output, serial, mode));
                 }
+                DesktopEvent::PopupOn { output } => desktop.popup_on = Some(output),
                 DesktopEvent::Action { name } => cx.emit(Action(name, None)),
                 DesktopEvent::ActionOn { name, output } => cx.emit(Action(name, Some(output))),
                 DesktopEvent::LayoutQuestion { serial, count } => cx.emit(LayoutQuestion { serial, count }),
@@ -535,6 +538,10 @@ impl Desktop {
     /// The display that is one with the machine.
     pub fn built_in(&self, cx: &App) -> Option<DisplayId> {
         self.display(self.outputs.values().find(|output| output.built_in)?, cx)
+    }
+
+    pub(crate) fn popup_display(&self, cx: &App) -> Option<DisplayId> {
+        self.popup_on.and_then(|id| self.display(self.outputs.get(&id)?, cx)).or_else(|| self.in_use(cx))
     }
 
     /// The display of the focused window, or else the primary one.

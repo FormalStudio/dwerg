@@ -247,7 +247,9 @@ impl Bar {
 
     /// Waits for the menu that a click opens, which its app is asked for first.
     fn menu(&self, open: bool) {
-        self.stage.desk.until("the menu", |report| report.surfaces.iter().any(|s| s.name == "tray" && s.open) == open);
+        self.stage.desk.until("the menu", |report| {
+            report.surfaces.iter().any(|s| matches!(s.name.as_str(), "tray" | "tray-alt") && s.open) == open
+        });
         self.stage.settle();
     }
 
@@ -371,6 +373,15 @@ fn what_is_too_much_for_the_bar_is_in_a_menu() {
     bar.stage.key(MENU);
     apps[6].hears(&["opened 0"]);
     bar.menu(true);
+    bar.stage.key(ESCAPE);
+    bar.menu(false);
+
+    bar.click(there[0], 0., RIGHT_BUTTON);
+    bar.menu(true);
+    bar.stage.point(more, 12.);
+    bar.stage.desk.until("More Icons takes over from the app menu", |report| {
+        report.surfaces.iter().any(|s| s.name == "tray-alt" && s.open)
+    });
     bar.stage.key(ESCAPE);
     bar.menu(false);
 

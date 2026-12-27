@@ -591,6 +591,21 @@ fn the_open_menu_changes_place_and_size_as_one_picture() {
     assert!(start.1 < middle.1 && middle.1 < end.1);
     assert!(start.2 < middle.2 && middle.2 < end.2);
 
+    let third = shell.part(Role::Popup, "third", None, (230, 160));
+    third.role.set_anchor(&bar.role, 440., 0., 40., 32.);
+    shell.fill(&third, (230, 160), WHITE);
+    open(&mut shell, &small);
+    desk.advance(ms(20));
+    open(&mut shell, &third);
+    desk.advance(ms(50));
+    let frame = desk.capture(1);
+    let columns: Vec<_> = (0..960).filter(|x| frame.at(*x, 95)[0] > 45).collect();
+    assert!(columns.windows(2).all(|pair| pair[1] == pair[0] + 1), "the first popup split off");
+    assert!(columns.len() < 280, "three menus should still share one outline");
+    rest(&desk);
+    open(&mut shell, &large);
+    rest(&desk);
+
     reduce_motion(&desk);
     open(&mut shell, &small);
     desk.advance(ms(50));

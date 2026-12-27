@@ -1413,5 +1413,11 @@
       <arg name="name" type="string"/>
       <arg name="output" type="uint"/>
     </event>
+    <event name="popup_on" since="8">
+      <description summary="the chosen display of the popup that opens next">
+        Sent immediately before opened, after the compositor has chosen a bar.
+      </description>
+      <arg name="output" type="uint"/>
+    </event>
   </interface>
 </protocol>

@@ -212,7 +212,7 @@ impl Calendar {
             }
             SurfaceEvent::Opened(_) => {
                 (self.is_open, self.is_seen) = (true, true);
-                let in_use = self.desktop.read(cx).in_use(cx);
+                let in_use = self.desktop.read(cx).popup_display(cx);
                 self.notices.update(cx, |notices, cx| {
                     notices.seats.opened(in_use);
                     notices.set_listed(true, cx);
