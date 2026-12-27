@@ -42,7 +42,6 @@ wayland-client.workspace = true
 wayland-protocols = { workspace = true, features = ["client", "staging", "unstable"] }
 wayland-protocols-misc = { workspace = true, features = ["client"] }
 wayland-protocols-wlr = { workspace = true, features = ["client"] }
-x11rb.workspace = true
 
 [dev-dependencies]
 async-io.workspace = true
@@ -53,6 +52,7 @@ libc.workspace = true
 dwerg-portal.workspace = true
 dwerg-settings.workspace = true
 pipewire.workspace = true
+x11rb.workspace = true
 zbus.workspace = true
 
 [lints]

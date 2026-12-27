@@ -112,7 +112,7 @@ fn an_x11_app_that_is_stopped_is_asked_and_ended_alone() {
     let stage =
         Scene { outputs: &["1280x720"], apps: &[("Notes", "text-editor")], windows: &[], ..Scene::default() }.open();
     let display = stage.desk.report().x11.unwrap();
-    let mut app = App::runs(&stage, Process::new(program("dwerg-x11-window")).arg(&display));
+    let mut app = App::runs(&stage, Process::new(program("examples/x11_window")).arg(&display));
     let (other, _) = x11rb::connect(Some(&display)).unwrap();
     stage.point(640., 360.);
     use_it(&stage);
@@ -143,7 +143,7 @@ fn only_the_connection_ends_of_an_x11_app_on_another_machine() {
     let stage =
         Scene { outputs: &["1280x720"], apps: &[("Notes", "text-editor")], windows: &[], ..Scene::default() }.open();
     let display = stage.desk.report().x11.unwrap();
-    let mut app = App::runs(&stage, Process::new(program("dwerg-x11-window")).args([&display, "elsewhere"]));
+    let mut app = App::runs(&stage, Process::new(program("examples/x11_window")).args([&display, "elsewhere"]));
     stage.point(640., 360.);
     app.signal("-STOP");
     use_it(&stage);
