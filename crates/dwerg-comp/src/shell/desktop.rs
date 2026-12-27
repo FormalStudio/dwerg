@@ -255,9 +255,39 @@ impl Dispatch2<DwergDesktopV1, State> for Object {
         object: &DwergDesktopV1,
         request: Request,
         _: &DisplayHandle,
-        _: &mut DataInit<'_, State>,
+        init: &mut DataInit<'_, State>,
     ) {
         match request {
+            Request::CaptureWindow { window, source } => {
+                use smithay::wayland::image_capture_source::{ImageCaptureSource, ImageCaptureSourceData};
+                let image = ImageCaptureSource::new();
+                image.add_instance(&init.init(source, ImageCaptureSourceData { source: image.clone() }));
+                let layout = state.desktop.layout();
+                if !state.is_locked()
+                    && let Some(id) = WindowId::new(window)
+                    && layout.is_visible(id)
+                    && state.listed(Some(id)) != 0
+                {
+                    image.user_data().insert_if_missing_threadsafe(|| Of::Window(id));
+                }
+            }
+            Request::CaptureTargets { output } => {
+                let layout = state.desktop.layout();
+                if !state.is_locked()
+                    && let Some(area) = OutputId::new(output).and_then(|id| state.outputs.rect(id))
+                {
+                    let visible = |w: &dwerg_layout::Window| {
+                        w.standing.is_listed() && layout.is_visible(w.id) && w.rect.meets(area)
+                    };
+                    for id in layout.stacked_among(visible).into_iter().rev() {
+                        if let Some(w) = layout.window(id) {
+                            let r = w.rect;
+                            object.capture_target(id.raw(), r.x - area.x, r.y - area.y, r.width, r.height);
+                        }
+                    }
+                }
+                object.capture_ready(output);
+            }
             Request::ActivateWindow { window } => {
                 if let Some(window) = WindowId::new(window).filter(|window| !state.switch_goes_to(*window)) {
                     state.show(View::Desktop);

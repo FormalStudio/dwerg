@@ -451,7 +451,15 @@ struct Known {
     listener: Listener<SurfaceEvent>,
 }
 
+pub(crate) fn capture_source(cx: &App) -> Option<crate::capture::Source> {
+    let link = cx.global::<Link>().0.borrow();
+    let wayland = link.wayland.as_ref()?;
+    Some((wayland.connection.clone(), wayland.globals.clone(), wayland.shm.clone()?))
+}
+
 struct Wayland {
+    globals: Arc<wayland_client::globals::GlobalList>,
+    shm: Option<wayland_client::protocol::wl_shm::WlShm>,
     shell: DwergShellV1,
     activation: Option<XdgActivationV1>,
     idle: Option<(ExtIdleNotifierV1, WlSeat)>,
@@ -632,6 +640,8 @@ fn connect(connection: &Connection) -> anyhow::Result<Wayland> {
     let idle = globals.bind(&queue, 2..=2, ()).ok().zip(globals.bind(&queue, 1..=1, ()).ok());
     wake_gpui(connection)?;
     Ok(Wayland {
+        shm: globals.bind(&queue, 1..=1, ()).ok(),
+        globals: Arc::new(globals),
         shell,
         activation,
         idle,
@@ -661,7 +671,7 @@ fn hear(
 /// Has the compositor answer, which GPUI wakes for. What Mesa read from the socket while it made a swapchain is sorted into
 /// every queue of the connection by whoever looks at one first. When that is not GPUI, it does not know of its events and
 /// sleeps until the next one, and no window is drawn before that.
-fn wake_gpui(connection: &Connection) -> anyhow::Result<()> {
+pub(crate) fn wake_gpui(connection: &Connection) -> anyhow::Result<()> {
     connection.send_request(&connection.display(), wl_display::Request::Sync {}, Some(Arc::new(Answer)))?;
     Ok(connection.flush()?)
 }
@@ -888,6 +898,7 @@ delegate_noop!(Heard: DwergShellV1);
 delegate_noop!(Heard: XdgActivationV1);
 delegate_noop!(Heard: ExtIdleNotifierV1);
 delegate_noop!(Heard: ignore WlSeat);
+delegate_noop!(Heard: ignore wayland_client::protocol::wl_shm::WlShm);
 
 #[cfg(test)]
 mod tests {

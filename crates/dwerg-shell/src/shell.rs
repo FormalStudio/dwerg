@@ -274,6 +274,17 @@ impl Shell {
     /// Does what a key that opens no surface is for.
     fn act(&self, action: &str, cx: &mut App) {
         match action {
+            "screenshot" | "screenshot-screen" | "screenshot-window" => {
+                use crate::capture::Mode;
+                let mode = match action {
+                    "screenshot-screen" => Mode::Screen,
+                    "screenshot-window" => Mode::Window,
+                    _ => Mode::Select,
+                };
+                if let Some(quick) = &self.quick {
+                    quick.update(cx, |quick, cx| quick.screenshot(mode, cx));
+                }
+            }
             "focus-bar" => self.focus_bar(cx),
             "focus-dash" => self.focus_dash(cx),
             "focus-notification" => {

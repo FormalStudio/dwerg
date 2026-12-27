@@ -82,6 +82,8 @@ const SNAP: f64 = 0.04;
 enum Key {
     /// Opens the Settings app.
     Settings,
+    Battery,
+    Screenshot,
     /// Locks the session.
     Lock,
     /// Opens the menu of the power button.
@@ -187,6 +189,8 @@ pub(crate) struct Quick {
     is_away: bool,
     /// Whether the Settings app is there to be opened.
     has_settings: bool,
+    capture: Entity<crate::capture::Tool>,
+    after_close: Option<(crate::capture::Mode, Option<dwerg_ui::gpui::DisplayId>)>,
 }
 
 /// Makes it, closed.
@@ -206,7 +210,13 @@ pub(crate) fn open(
         .detach();
         cx.observe(&shown.sound, |quick, _, cx| quick.look(cx)).detach();
         cx.observe(&shown.light, |quick, _, cx| quick.look(cx)).detach();
-        cx.observe(&shown.desktop, |quick, _, cx| quick.look(cx)).detach();
+        cx.observe(&shown.desktop, |quick, desktop, cx| {
+            if desktop.read(cx).locked {
+                quick.after_close = None;
+            }
+            quick.look(cx);
+        })
+        .detach();
         cx.observe(&shown.notices, |quick, _, cx| quick.look(cx)).detach();
         cx.observe(&shown.clock, |quick, _, cx| quick.look(cx)).detach();
         cx.observe(&shown.background, |quick, _, cx| quick.look(cx)).detach();
@@ -223,6 +233,8 @@ pub(crate) fn open(
         Quick {
             facts: Facts::of(&shown, apps.read(cx), cx),
             is_away: false,
+            capture: crate::capture::new(shown.desktop.clone(), shown.notices.clone(), cx),
+            after_close: None,
             has_settings: has_settings(apps.read(cx)),
             shown,
             apps,
@@ -290,6 +302,7 @@ impl Quick {
                 cx.notify();
             }
             SurfaceEvent::Opened(_) => {
+                self.after_close = None;
                 (self.is_open, self.is_seen) = (true, true);
                 let in_use = self.shown.desktop.read(cx).in_use(cx);
                 self.shown.status.update(cx, |status, cx| {
@@ -314,6 +327,9 @@ impl Quick {
             // Until then it can be seen, and it opens with what it was drawn with last.
             SurfaceEvent::Settled(State::Closed) if !self.is_open => {
                 self.is_seen = false;
+                if let Some((mode, display)) = self.after_close.take() {
+                    self.capture.update(cx, |tool, cx| tool.begin(mode, display, cx));
+                }
                 (self.menu, self.every) = (None, false);
                 self.scrolls.borrow_mut().clear();
                 self.hands
@@ -351,6 +367,15 @@ impl Quick {
         if (&self.order, self.most) != (&set.0, set.1) {
             (self.order, self.most) = set;
             cx.notify();
+        }
+    }
+
+    pub(crate) fn screenshot(&mut self, mode: crate::capture::Mode, cx: &mut Context<Self>) {
+        if self.is_seen {
+            self.after_close = Some((mode, self.shown.status.read(cx).seats.open_on()));
+            self.close();
+        } else {
+            self.capture.update(cx, |tool, cx| tool.begin(mode, None, cx));
         }
     }
 
@@ -472,6 +497,11 @@ impl Quick {
             Key::Lock => {
                 self.close();
                 self.shown.desktop.read(cx).lock();
+            }
+            Key::Screenshot => self.screenshot(crate::capture::Mode::Select, cx),
+            Key::Battery => {
+                self.close();
+                self.apps.update(cx, |apps, cx| apps.setting("power", false, cx));
             }
             Key::Settings => {
                 self.close();

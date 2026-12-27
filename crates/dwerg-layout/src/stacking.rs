@@ -141,7 +141,7 @@ impl Desktop {
     /// Within a level the one raised last is in front, and a dialog is on the level of its parent at least. Those that a
     /// layout gave a place are under all others. A fullscreen window is over those that stay on top as long as nothing
     /// else was used after it.
-    pub(crate) fn stacked_among(&self, on: impl Fn(&Window) -> bool) -> Vec<WindowId> {
+    pub fn stacked_among(&self, on: impl Fn(&Window) -> bool) -> Vec<WindowId> {
         let mut order: Vec<WindowId> =
             self.raised.iter().copied().filter(|id| self.windows.get(id).is_some_and(&on)).collect();
         let fullscreen = self.fullscreen_among(on);

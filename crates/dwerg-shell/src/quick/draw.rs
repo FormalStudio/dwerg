@@ -195,13 +195,9 @@ impl Draw<'_, '_> {
             let long = self.style.text_width(&percent, Type::Title, self.window).ceil();
             let place =
                 Bounds { origin: point(self.em(AROUND), top), size: size(self.em(TEXT) + long + self.em(AFTER), side) };
+            let fill = |held| self.paint.tile(false, held);
             let pill = self
-                .place(room, place)
-                .id("battery")
-                .role(Name::Label)
-                .aria_label(words::battery(battery))
-                .rounded(side / 2.)
-                .bg(self.paint.tile(false, Default::default()))
+                .button(Key::Battery, order, words::battery(battery), room, place, side / 2., fill)
                 .child(self.icon(battery_icon(battery), ICON.1, ICON.0, side, place.size.width, ink));
             let text = Bounds { origin: point(self.em(TEXT), px(0.)), size: size(long, side) };
             let text = self.style.text(at(text, place.size.width, self.style), Type::Title);
@@ -212,13 +208,15 @@ impl Draw<'_, '_> {
             (Key::Lock, words::LOCK, Glyph::symbolic(Icon::Lock, "system-lock-screen-symbolic")),
             (Key::Power, words::POWER_MENU, Glyph::symbolic(Icon::Circle, "system-shutdown-symbolic")),
         ];
-        let buttons = self.quick.has_settings.then_some(settings).into_iter().chain(buttons).collect::<Vec<_>>();
+        let shot = (Key::Screenshot, "Take Screenshot", Glyph::symbolic(Icon::Image, "camera-photo-symbolic"));
+        let buttons =
+            [shot].into_iter().chain(self.quick.has_settings.then_some(settings)).chain(buttons).collect::<Vec<_>>();
         let last = buttons.len() - 1;
         for (at, (key, label, icon)) in buttons.into_iter().enumerate() {
             let from_end = self.em(AROUND) + side + (side + self.em(GAP)) * (last - at) as f32;
             let place = Bounds { origin: point(self.em(WIDE) - from_end, top), size: size(side, side) };
             let fill = |held| self.paint.tile(false, held);
-            let button = self.button(key, order + at, label.into(), room, place, side / 2., fill);
+            let button = self.button(key, order + 1 + at, label.into(), room, place, side / 2., fill);
             let button = button.flex().items_center().justify_center().child(self.glyph(icon, ICON.1, ink));
             let is_open = self.quick.menu == Some(Menu::Power);
             all.push(button.when(key == Key::Power, |button| button.aria_expanded(is_open)).into_any_element());

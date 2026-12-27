@@ -227,6 +227,11 @@ pub struct Desktop {
 pub struct Action(pub String);
 
 impl EventEmitter<Action> for Desktop {}
+pub(crate) enum Target {
+    Window(u32, [f64; 4]),
+    Ready(u32),
+}
+impl EventEmitter<Target> for Desktop {}
 
 /// The compositor's answer, including loss of the built-in panel.
 pub(crate) struct ExtraBrightness(pub Option<bool>);
@@ -304,6 +309,10 @@ impl Desktop {
         let heard = model.clone();
         let commands = surface::desktop(cx, move |event, cx| {
             heard.update(cx, |desktop, cx| match event {
+                DesktopEvent::CaptureTarget { window, x, y, width, height } => {
+                    cx.emit(Target::Window(window, [x, y, width, height]))
+                }
+                DesktopEvent::CaptureReady { output } => cx.emit(Target::Ready(output)),
                 DesktopEvent::Action { name } => cx.emit(Action(name)),
                 DesktopEvent::ExtraBrightness { available, enabled } => {
                     cx.emit(ExtraBrightness((available == 1).then_some(enabled == 1)));
@@ -714,6 +723,18 @@ impl Desktop {
             Overview::Apps => OverviewState::Apps,
         };
         self.command(|desktop| desktop.show_overview(state));
+    }
+
+    pub(crate) fn capture_desktop(&self) -> Option<DwergDesktopV1> {
+        self.commands.clone().filter(|desktop| desktop.version() >= 5)
+    }
+
+    pub(crate) fn capture_targets(&self, output: u32) -> bool {
+        if self.commands.as_ref().is_none_or(|desktop| desktop.version() < 5) {
+            return false;
+        }
+        self.command(|desktop| desktop.capture_targets(output));
+        true
     }
 
     pub(crate) fn set_extra_brightness(&self, enabled: bool) {

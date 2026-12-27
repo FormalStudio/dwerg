@@ -492,6 +492,38 @@ fn a_file_that_is_not_there_is_made_to_be_opened(cx: &mut TestApp) {
 }
 
 #[nd::test]
+fn the_picture_follows_the_gesture_that_is_changed(cx: &mut TestApp) {
+    let mut app = Settings::open(cx, "");
+    app.page(Page::Pointing);
+    app.wait("the first one", |app| app.text().contains("Swipe up with three fingers to open the overview."));
+    app.edit("gestures.four-horizontal = \"none\"\n");
+    app.wait("the changed one", |app| app.text().contains("Swiping left or right with four fingers does nothing."));
+    app.edit("gestures.four-horizontal = \"workspaces\"\ntouchpad.natural-scroll = false\n");
+    app.wait("the other way", |app| app.text().contains("Swipe right with four fingers to switch workspaces."));
+    app.page(Page::Windows);
+    app.page(Page::Pointing);
+    app.wait("the first one again", |app| app.text().contains("Swipe down with three fingers to open the overview."));
+    app.edit("touchpad.three-finger-drag = true\n");
+    app.wait("three fingers drag", |app| app.text().contains("Swipe up with four fingers to open the overview."));
+    assert!(!app.text().contains("Lift your fingers"));
+    app.open_advanced();
+    app.edit("touchpad.three-finger-drag = true\ngestures.four-hold = \"lock\"\n");
+    app.wait("one that is lifted", |app| app.text().contains("Lift your fingers to run this action."));
+    assert!(app.text().contains("Rest four fingers on the touchpad, then lift them."));
+    assert!(!app.need("gestures.three-vertical").enabled);
+    app.go_to("gestures.three-vertical");
+    assert!(app.text().contains("Swipe up with four fingers to open the overview."), "one that is off is not shown");
+    assert!(app.need("gestures.four-vertical").enabled);
+}
+
+#[nd::test]
+fn the_picture_is_of_a_gesture_that_does_something(cx: &mut TestApp) {
+    let mut app = Settings::open(cx, "gestures.three-vertical = \"none\"\n");
+    app.page(Page::Pointing);
+    assert!(app.text().contains("Swipe left with three fingers to scroll through windows."), "{}", app.text());
+}
+
+#[nd::test]
 fn what_does_nothing_yet_is_nowhere(cx: &mut TestApp) {
     let mut app = Settings::open(cx, "power.saver-on-low-battery = false\n");
     for record in records().iter().filter(|record| record.about.more.waits.is_some()) {
@@ -510,6 +542,7 @@ fn a_search_finds_what_is_only_in_the_file_too(cx: &mut TestApp) {
         ("minimize button", "windows.buttons"),
         ("tokens", "appearance.colours"),
         ("song", "now-playing.show-title"),
+        ("scroll windows", "gestures.three-horizontal"),
     ] {
         app.search(text);
         assert!(app.node(key).is_some(), "{text}: {}", app.text());

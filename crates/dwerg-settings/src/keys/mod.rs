@@ -775,7 +775,7 @@ impl Setting for Gesture {
             NOTHING,
             Choice { value: "overview", label: "Overview" },
             Choice { value: "workspaces", label: "Switch Workspaces" },
-            Choice { value: "sideways", label: "Move Along the Strip, Then Switch Workspaces" },
+            Choice { value: "sideways", label: "Scroll Windows" },
         ];
         // The overview that follows the fingers has the name of the action.
         let others = actions().filter(|action| follow.iter().all(|one| one.value != action.value));
@@ -787,36 +787,36 @@ table! {
     /// What three and four fingers on a touchpad do.
     pub struct Gestures {
         /// Three fingers up or down.
-        pub three_vertical: Gesture = Gesture::Overview => Pointing / Shown: "Three Fingers up or Down" {
+        pub three_vertical: Gesture = Gesture::Overview => Pointing / Shown: "Three Fingers Up or Down" {
             words: "swipe touchpad", plugin: Plugin::Read,
         },
         /// Three fingers to the left or the right.
         pub three_horizontal: Gesture = Gesture::Sideways => Pointing / Shown: "Three Fingers Sideways" {
-            words: "swipe touchpad left right", plugin: Plugin::Read,
+            words: "swipe touchpad left right scroll windows move along the strip then switch workspaces", plugin: Plugin::Read,
         },
         /// Three fingers that come together or go apart.
-        pub three_pinch: Gesture = Gesture::None => Pointing / Advanced: "Three Fingers Together" {
-            words: "pinch spread touchpad", plugin: Plugin::Read,
+        pub three_pinch: Gesture = Gesture::None => Pointing / Advanced: "Three-Finger Pinch" {
+            words: "together spread touchpad", plugin: Plugin::Read,
         },
         /// Three fingers that rest.
-        pub three_hold: Gesture = Gesture::None => Pointing / Advanced: "Three Fingers Resting" {
-            words: "hold touchpad", plugin: Plugin::Read,
+        pub three_hold: Gesture = Gesture::None => Pointing / Advanced: "Three-Finger Hold" {
+            words: "resting touchpad", plugin: Plugin::Read,
         },
         /// Four fingers up or down.
-        pub four_vertical: Gesture = Gesture::Overview => Pointing / Shown: "Four Fingers up or Down" {
+        pub four_vertical: Gesture = Gesture::Overview => Pointing / Shown: "Four Fingers Up or Down" {
             words: "swipe touchpad", plugin: Plugin::Read,
         },
         /// Four fingers to the left or the right.
         pub four_horizontal: Gesture = Gesture::Workspaces => Pointing / Shown: "Four Fingers Sideways" {
-            words: "swipe touchpad left right", plugin: Plugin::Read,
+            words: "swipe touchpad left right scroll windows move along the strip then switch workspaces", plugin: Plugin::Read,
         },
         /// Four fingers that come together or go apart.
-        pub four_pinch: Gesture = Gesture::None => Pointing / Advanced: "Four Fingers Together" {
-            words: "pinch spread touchpad", plugin: Plugin::Read,
+        pub four_pinch: Gesture = Gesture::None => Pointing / Advanced: "Four-Finger Pinch" {
+            words: "together spread touchpad", plugin: Plugin::Read,
         },
         /// Four fingers that rest.
-        pub four_hold: Gesture = Gesture::None => Pointing / Advanced: "Four Fingers Resting" {
-            words: "hold touchpad", plugin: Plugin::Read,
+        pub four_hold: Gesture = Gesture::None => Pointing / Advanced: "Four-Finger Hold" {
+            words: "resting touchpad", plugin: Plugin::Read,
         },
         /// How far the fingers go for one step, as a factor on GNOME's way.
         pub distance: f64 = 1. => Pointing / Shown: "Gesture Distance" {
