@@ -39,6 +39,7 @@ impl Look {
             text_scale: settings.fonts.text_scale() as f32,
             font: settings.fonts.family().map_or(usual.font, Into::into),
             rtl: is_rtl(&clock::locale(|name| std::env::var(name).ok()).to_string()),
+            accent: settings.appearance.accent_rgb(),
             colours,
         };
         let wrong = wrong.into_iter().map(Into::into).collect();
