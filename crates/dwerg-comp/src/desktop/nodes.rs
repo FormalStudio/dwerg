@@ -576,9 +576,9 @@ impl DesktopState {
         // Displays that come and go exchange their workspaces, which is no switch from one to the next.
         let exchanged = self.jumps && screen.front != Some(active);
         let new = exchanged || screen.shape.is_none_or(|shape| shape.0.size() != on.rect.size());
-        if new || !self.slides(scene, screen, now) && screen.release.is_none() {
-            let from = if new { active } else { screen.front.filter(|id| ids.contains(id)).unwrap_or(active) };
-            screen.vertical = self.layout.vertical(from);
+        // The source may have already been trimmed from the dynamic workspace list.
+        if new || (screen.front == Some(active) && !self.slides(scene, screen, now) && screen.release.is_none()) {
+            screen.vertical = self.layout.vertical(active);
         }
         (screen.shape, screen.front) = (Some(shape), Some(active));
 
@@ -662,6 +662,7 @@ impl DesktopState {
             }
             if let Some(node) = scene.node_mut(space.back) {
                 node.rect.x = space.place.x.held_at_ends(i == 0, i + 1 == order.len()).value(follows.0, follows.1);
+                node.rect.y = space.place.y.held_at_ends(i == 0, i + 1 == order.len()).value(follows.0, follows.1);
             }
             if let Some(node) = scene.node_mut(space.back)
                 && is_new

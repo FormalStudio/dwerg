@@ -518,3 +518,73 @@ fn reduced_motion_that_comes_or_goes_under_the_fingers_leaves_nothing_half_way()
 fn settled_at(view: u32) -> String {
     settled(if view == 0 { CLOSED } else { WINDOWS })
 }
+
+#[test]
+fn the_wallpaper_covers_both_ends_of_a_vertical_switch() {
+    let desk = Desk::start(&["800x600"]);
+    desk.control(&Command::Settings { toml: "workspaces.count = 2\nworkspaces.free-direction = 'vertical'".into() });
+    let paper = [240, 240, 240, 255];
+    super::wallpaper::hang(&desk, "paper.png", (800, 600), |_, _| paper);
+    super::wallpaper::becomes(&desk, 1, (400, 300), paper);
+    for (dy, y) in [(240., 2), (-240., 597)] {
+        if dy < 0. {
+            super_and(&desk, TWO);
+            rest(&desk);
+        }
+        fingers(&desk);
+        desk.swipe_by((0., dy), ms(200));
+        desk.advance(ms(32));
+        assert_eq!(desk.capture(1).at(400, y), paper);
+        lift(&desk);
+        rest(&desk);
+    }
+}
+
+#[test]
+fn a_swipe_on_a_single_workspace_display_follows_the_primary_axis() {
+    let desk = Desk::start(&["800x600", "640x480"]);
+    desk.control(&Command::Settings {
+        toml: "workspaces.count = 2\n[[workspaces.layout]]\nworkspace = 1\nlayout = 'scrolling'".into(),
+    });
+    let mut app = app(&desk);
+    app.window((300, 200), RED);
+    rest(&desk);
+    point(&desk, 1000., 240.);
+    assert!(desk.capture(1).bounds(rgba(RED)).is_some());
+    fingers(&desk);
+    desk.swipe_by((0., -300.), ms(200));
+    lift(&desk);
+    rest(&desk);
+    assert!(desk.capture(1).bounds(rgba(RED)).is_none());
+}
+
+#[test]
+fn leaving_an_empty_dynamic_workspace_retains_its_direction() {
+    let desk = Desk::start(&["800x600"]);
+    let mut shell = shell(&desk);
+    let model = shell.shell.as_ref().unwrap().get_desktop(&shell.handle, ());
+    shell.sync();
+    model.set_workspace_layout(1, Some("scrolling".into()));
+    shell.sync();
+    let mut app = app(&desk);
+    let first = app.window((300, 240), BLUE);
+    rest(&desk);
+    super_and(&desk, TWO);
+    rest(&desk);
+    app.window((600, 400), RED);
+    rest(&desk);
+    super_and(&desk, 2); // Super+1
+    rest(&desk);
+    first.toplevel.destroy();
+    first.xdg.destroy();
+    first.surface.destroy();
+    app.sync();
+    rest(&desk);
+    assert!(desk.capture(1).bounds(rgba(RED)).is_none());
+    super_and(&desk, TWO);
+    desk.advance(ms(100));
+    let [x, y, ..] = desk.capture(1).bounds(rgba(RED)).unwrap();
+    rest(&desk);
+    let [left, top, ..] = desk.capture(1).bounds(rgba(RED)).unwrap();
+    assert!((x - left).abs() < 1. && y > top + 5., "{x} {y} to {left} {top}");
+}

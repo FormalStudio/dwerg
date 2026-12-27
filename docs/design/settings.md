@@ -132,6 +132,13 @@ a shortcut from GNOME comes before a plugin's and before that of an action nobod
 | `[[input.device]]` | a name, and any key above | none | s, under each device | I O | never |
 | `apps."<id>".scroll-speed` | 0.05 to 5 | 1 | a | O | |
 | `apps."<id>".touchpad-scroll-speed`, `apps."<id>".mouse-scroll-speed` | 0.05 to 5 | inherit the shared app factor | a | O | |
+
+The direction of the workspace you leave sets the default gestures. With vertical switching, three or four fingers
+up and down switch workspaces. Sideways swipes open the overview, except that three fingers on a scrolling desktop
+move the columns and stop at either end. A gesture set explicitly takes precedence on its axis.
+
+| Key | Type | Default for horizontal switching | Level | From | Plugin |
+| --- | --- | --- | --- | --- | --- |
 | `gestures.three-vertical`, `gestures.four-vertical` | action | `"overview"` | s | I | read |
 | `gestures.three-horizontal` | action | `"sideways"`: the strip under the pointer on a scrolling workspace, and from its end or in another layout the workspaces | s | I | read |
 | `gestures.four-horizontal` | action | `"workspaces"` | s | I | read |

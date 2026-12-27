@@ -1394,6 +1394,12 @@ fn the_swipe_help_tracks_the_layout_and_keeps_custom_bindings(cx: &mut TestApp) 
     let mut app = Settings::open(cx, "tiling.layout = \"scrolling\"");
     app.page(Page::Pointing);
     assert!(app.text().contains("Swipe up with three fingers to switch workspaces."));
+    let hint = "Swipe up or down to switch workspaces.";
+    assert!(app.text().contains(hint));
+    app.edit("tiling.layout = 'scrolling'\ngestures.three-vertical = 'none'\ngestures.four-vertical = 'overview'");
+    app.wait("no vertical switch", |app| !app.text().contains(hint));
+    app.edit("tiling.layout = 'scrolling'");
+    app.wait("vertical switch restored", |app| app.text().contains(hint));
     let action = |app: &Settings<'_>, key: &str| app.model.read(app.cx).now(key).cloned();
     assert_eq!(action(&app, "gestures.three-horizontal"), Some("sideways".into()));
     assert_eq!(action(&app, "gestures.four-horizontal"), Some("overview".into()));

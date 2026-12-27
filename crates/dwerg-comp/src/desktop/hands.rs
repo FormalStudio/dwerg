@@ -140,7 +140,7 @@ impl State {
         // The end of the last one may never have come.
         self.desktop_swipe_ended(true);
         let output = self.output_in_use();
-        let vertical = output.is_some_and(|output| self.desktop.vertical(output));
+        let vertical = self.switch_output(output).or(output).is_some_and(|output| self.desktop.vertical(output));
         let layout = self.desktop.layout();
         let scrolling = !self.desktop.has_overview()
             && output
@@ -317,12 +317,18 @@ impl State {
         Moves::Overview { tracker, upright, reach, way: Some((to, up, farthest)) }
     }
 
+    fn switch_output(&self, output: Option<OutputId>) -> Option<OutputId> {
+        let several = |output: &OutputId| self.desktop.layout.workspaces(*output).count() > 1;
+        output
+            .or_else(|| self.output_in_use())
+            .filter(several)
+            .or_else(|| self.desktop.layout.primary_output().filter(several))
+    }
+
     /// The switch between workspaces is under a finger or the pointer from now on: that of an output, or of the one in use,
     /// or the primary one when that has a single workspace.
     fn switch_taken(&mut self, output: Option<OutputId>, upright: bool, distance: f64, last: Point) -> Option<Moves> {
-        let several = |output: &OutputId| self.desktop.layout.workspaces(*output).count() > 1;
-        let primary = || self.desktop.layout.primary_output().filter(several);
-        let output = output.or_else(|| self.output_in_use()).filter(several).or_else(primary)?;
+        let output = self.switch_output(output)?;
         let shown = self.moment();
         let screen = self.desktop.screens.get_mut(&output)?;
         screen.held = true;
@@ -511,6 +517,7 @@ impl State {
             Moves::Press(press) if (to.x - press.from.x).hypot(to.y - press.from.y) < DRAGS => Moves::Press(press),
             Moves::Press(Press { on: Pressed::Behind(on), from }) => {
                 let output = on.map(|(output, _)| output).or_else(|| self.output_at(from));
+                let output = self.switch_output(output);
                 let step = output.map(|output| self.desktop.step(output)).unwrap_or(WORKSPACE);
                 let upright = output.is_some_and(|output| self.desktop.vertical(output));
                 match self.switch_taken(output, upright, step, from) {

@@ -98,7 +98,16 @@ pub fn does_something(record: &Record, model: &Model) -> bool {
 pub fn help(record: &Record, model: &Model) -> &'static str {
     let Some((_, motion)) = hand(&record.key) else { return "" };
     match does(record, motion, model) {
-        Does::Strip if model.vertical_workspaces() => "Swipe up or down to switch workspaces.",
+        Does::Strip if model.vertical_workspaces() => {
+            if ["gestures.three-vertical", "gestures.four-vertical"]
+                .iter()
+                .any(|key| model.now(key).and_then(|v| v.as_str()) == Some("workspaces"))
+            {
+                "Swipe up or down to switch workspaces."
+            } else {
+                ""
+            }
+        }
         Does::Strip => "At either end, swipe again to switch workspaces.",
         Does::Runs(_) if !motion.is_swipe() => "Lift your fingers to run this action.",
         _ => "",
