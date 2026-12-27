@@ -1260,3 +1260,35 @@ fn every_app_that_is_installed_can_be_set(cx: &mut TestApp) {
     assert!(!app.text().contains("Changed") && app.node("app-org.example.Gone").is_none(), "{}", app.text());
     assert!(app.node("app-org.example.Paint").is_some());
 }
+
+#[nd::test]
+fn the_battery_page_uses_only_readings_for_the_selected_period(cx: &mut TestApp) {
+    use dwerg_settings_app::battery_data::{self, State};
+    let mut app = Settings::open(cx, "");
+    app.go_to("power");
+    assert!(app.node("battery-period").is_none());
+    let mut battery = battery_data::example();
+    battery.charge_history.retain(|sample| sample.at < battery.now - 86_400);
+    battery.rate_history.clear();
+    app.model.update(app.cx, |model, cx| model.hear(News::Battery(Some(battery.clone())), cx));
+    app.cx.run_until_idle();
+    let text = app.text();
+    for reading in ["9 hr 30 min remaining", "92% maximum capacity", "163"] {
+        assert!(text.contains(reading), "{text}");
+    }
+    assert_eq!(text.matches("No readings for this period").count(), 2);
+    app.pick("battery-period", 1);
+    assert_eq!(app.text().matches("No readings for this period").count(), 1);
+    battery.health = None;
+    battery.cycles = None;
+    battery.state = State::Charging;
+    battery.seconds = Some(1200);
+    app.model.update(app.cx, |model, cx| model.hear(News::Battery(Some(battery)), cx));
+    app.cx.run_until_idle();
+    let text = app.text();
+    assert!(text.contains("20 min until full"), "{text}");
+    assert!(!text.contains("Cycle Count") && !text.contains("maximum capacity"));
+    app.model.update(app.cx, |model, cx| model.hear(News::Battery(None), cx));
+    app.cx.run_until_idle();
+    assert!(app.node("battery-period").is_none());
+}

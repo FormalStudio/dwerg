@@ -22,6 +22,7 @@ use toml::{Table, Value};
 use crate::{
     Output, Program,
     appearance::is_wallpaper,
+    battery_data::Battery,
     fingers,
     machine::{self, Machine, Request, Voice},
     outputs,
@@ -34,6 +35,8 @@ use crate::{
 /// What the threads beside the one that draws have to say.
 #[derive(Debug)]
 pub enum News {
+    /// Charge, health and history for the system battery.
+    Battery(Option<Battery>),
     /// The file says something else now.
     Read {
         /// What is in effect.
@@ -182,6 +185,7 @@ pub struct Model {
     still_shares: Option<String>,
     forgets: Option<Sender<shares::Order>>,
     machine: Machine,
+    battery: Option<Battery>,
     bindings: Bindings,
     writer: Arc<Writer>,
     _watch: Option<Watch>,
@@ -230,6 +234,7 @@ impl Model {
             still_shares: None,
             forgets: None,
             machine: Machine::default(),
+            battery: None,
             bindings: Bindings::default(),
             writer,
             _watch: watch,
@@ -304,6 +309,7 @@ impl Model {
                 }
                 self.asks = asked.filter(|asked| asked.id > self.answered);
             }
+            News::Battery(battery) => self.battery = battery,
             News::Told(told) => self.machine.hear(told),
             News::Done(number, done) => self.machine.done(number, done),
             News::Sound(event) => self.machine.hear_sound(event),
@@ -329,6 +335,11 @@ impl Model {
     /// The displays that are connected.
     pub fn outputs(&self) -> &[Output] {
         &self.outputs
+    }
+
+    /// Charge, health and history, once UPower has reported a system battery.
+    pub fn battery(&self) -> Option<&Battery> {
+        self.battery.as_ref()
     }
 
     /// The networks, Bluetooth and sound.

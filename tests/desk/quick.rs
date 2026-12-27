@@ -11,6 +11,11 @@ use crate::{stage::*, windows::ms};
 pub mod fake;
 use fake::{Fake, Joins, NO_ADDRESS, NO_SECRETS};
 
+#[path = "../../crates/dwerg-services/tests/monitor/mod.rs"]
+pub mod monitor;
+
+mod away;
+
 pub const DARK: &str = "appearance.style = \"dark\"";
 pub const LIGHT: &str = "appearance.style = \"light\"";
 const NOW: &str = "STAGE_NOW=2026-12-24T10:10:00Z";

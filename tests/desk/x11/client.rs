@@ -1,6 +1,12 @@
 //! A scripted X11 app.
 
+use std::{
+    os::{fd::OwnedFd, unix::process::CommandExt},
+    process::Command,
+};
+
 use dwerg_test::Desk;
+use rustix::net::{AddressFamily, SocketAddrUnix, SocketType, connect, socket};
 use x11rb::{
     connection::Connection as _,
     protocol::{
@@ -10,7 +16,7 @@ use x11rb::{
             PropMode, WindowClass,
         },
     },
-    rust_connection::RustConnection,
+    rust_connection::{DefaultStream, RustConnection},
     wrapper::ConnectionExt as _,
 };
 
@@ -34,12 +40,31 @@ pub fn display(desk: &Desk) -> String {
 pub fn x11_app(desk: &Desk) -> X11App {
     plain(desk);
     let (connection, screen) = RustConnection::connect(Some(&display(desk))).unwrap();
-    let screen = &connection.setup().roots[screen];
-    let (root, visual) = (screen.root, screen.root_visual);
-    X11App { connection, root, visual }
+    X11App::on(connection, screen)
+}
+
+/// One whose process has ended, with the connection in the hands of another, as a launcher leaves it.
+#[allow(clippy::disallowed_methods, reason = "this process is no compositor that has to protect what it starts")]
+pub fn x11_app_of_nobody(desk: &Desk) -> X11App {
+    let number = display(desk);
+    let place = SocketAddrUnix::new(format!("/tmp/.X11-unix/X{}", number.trim_start_matches(':'))).unwrap();
+    let stream: OwnedFd = socket(AddressFamily::UNIX, SocketType::STREAM, None).unwrap();
+    let own = stream.try_clone().unwrap();
+    let mut launcher = Command::new("true");
+    // SAFETY: it only makes one system call, with what was allocated before.
+    unsafe { launcher.pre_exec(move || Ok(connect(&own, &place)?)) };
+    assert!(launcher.status().unwrap().success());
+    let (stream, _) = DefaultStream::from_unix_stream(stream.into()).unwrap();
+    X11App::on(RustConnection::connect_to_stream(stream, 0).unwrap(), 0)
 }
 
 impl X11App {
+    fn on(connection: RustConnection, screen: usize) -> Self {
+        let screen = &connection.setup().roots[screen];
+        let (root, visual) = (screen.root, screen.root_visual);
+        Self { connection, root, visual }
+    }
+
     pub fn atom(&self, name: &str) -> Atom {
         self.connection.intern_atom(false, name.as_bytes()).unwrap().reply().unwrap().atom
     }

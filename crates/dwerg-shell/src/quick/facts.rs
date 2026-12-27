@@ -10,7 +10,24 @@ use dwerg_services::{
 use dwerg_ui::gpui::{App, SharedString};
 
 use super::layout::Level;
-use crate::panel::Shown;
+use crate::{
+    apps::{Apps, Found, one_line},
+    panel::Shown,
+};
+
+/// An app without a window.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct Away {
+    pub app: Found,
+    /// By which the portal knows it.
+    pub id: String,
+    pub instances: Vec<String>,
+    pub offer: bool,
+    /// What it says that it does.
+    pub says: Option<SharedString>,
+    /// It was asked to end, and has not yet.
+    pub leaves: bool,
+}
 
 #[derive(Clone, Default, PartialEq)]
 pub(super) struct Facts {
@@ -29,12 +46,27 @@ pub(super) struct Facts {
     pub awake: Option<Option<Instant>>,
     pub awake_until: Option<SharedString>,
     pub is_quiet: bool,
+    /// The installed apps that run without a window, by their names.
+    pub away: Vec<Away>,
 }
 
 impl Facts {
-    pub fn of(shown: &Shown, cx: &App) -> Self {
+    pub fn of(shown: &Shown, apps: &Apps, cx: &App) -> Self {
         let (machine, sound) = (shown.machine.read(cx), shown.sound.read(cx));
         let known = sound.known();
+        let away = shown.background.read(cx).apps().filter_map(|(app, leaves, offer)| {
+            let found = apps.find(Some(&app.id), "")?;
+            // The portal can take several seconds to notice a new window.
+            if shown.desktop.read(cx).windows.iter().any(|(id, window)| {
+                window.app_id == app.id || apps.of_window(*id).is_some_and(|entry| entry.id == found.id)
+            }) {
+                return None;
+            }
+            let says = app.message.as_deref().map(one_line);
+            Some(Away { app: found, id: app.id.clone(), instances: app.instances.clone(), offer, says, leaves })
+        });
+        let mut away: Vec<_> = away.collect();
+        away.sort_by_cached_key(|away| away.app.name.to_lowercase());
         Self {
             machine: machine.known().clone(),
             refused: machine.refused().cloned(),
@@ -48,6 +80,7 @@ impl Facts {
             awake: shown.desktop.read(cx).awake,
             awake_until: shown.awake_until(cx),
             is_quiet: shown.notices.read(cx).is_quiet(),
+            away,
         }
     }
 
@@ -75,7 +108,8 @@ impl Facts {
     /// What is to be seen beside the tiles while no menu is open.
     pub fn front(&self) -> impl PartialEq + use<> {
         let levels = [Level::Out, Level::In, Level::Light].map(|of| self.level(of));
-        (self.machine.battery, levels, self.is_recording, self.has_more(Level::Out), self.has_more(Level::In))
+        let more = [Level::Out, Level::In].map(|of| self.has_more(of));
+        (self.machine.battery, levels, self.is_recording, more, self.away.len())
     }
 
     /// Whether a slider has a menu.

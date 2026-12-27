@@ -486,6 +486,7 @@ impl State {
         self.look_at_methods();
         self.tell_names();
         self.tell_lists();
+        self.tell_apps();
         self.tell_x11_screen();
         self.outputs.are_told();
         if let Err(error) = self.display.flush_clients() {

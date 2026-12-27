@@ -380,6 +380,14 @@ impl State {
         note(told);
     }
 
+    /// The process at the other end of a window's connection, which is right for a sandboxed app too: what the window says is a
+    /// number inside of its sandbox.
+    pub(crate) fn x11_process_number(&mut self, window: WindowId) -> Option<u32> {
+        let window = self.xdg.x11_window(window)?;
+        let known = self.x11.manager()?.windows.get(&window)?;
+        known.peer.as_ref().map(|(number, _)| *number)
+    }
+
     /// Asks a window whether its app lives, if that is one that answers.
     pub(crate) fn ask_x11_window(&mut self, window: u32) -> bool {
         let asked = self.in_x11(|state| {

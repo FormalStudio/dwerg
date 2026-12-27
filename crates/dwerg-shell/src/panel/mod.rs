@@ -42,6 +42,7 @@ pub use tray::Tray;
 use tray::{Face, Seat as TraySeat, split};
 
 use crate::{
+    background::Background,
     focus,
     held::{follow, held},
     light::Light,
@@ -107,6 +108,8 @@ pub struct Shown {
     pub tray: Entity<Tray>,
     /// The drives that can be taken out.
     pub drives: Entity<Drives>,
+    /// The apps without a window.
+    pub background: Entity<Background>,
 }
 
 impl Shown {

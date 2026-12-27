@@ -97,18 +97,24 @@ impl Group {
     pub fn build(self, cx: &App) -> AnyElement {
         let theme = cx.theme();
         let title = self.title.map(|title| {
-            let picture = self.icon.map(|picture| icon(picture, 16.).text_color(theme.text.primary));
-            let title = text(title).font_weight(FontWeight::BOLD);
+            let picture = self.icon.map(|picture| icon(picture, 18.).text_color(theme.text.accent));
+            let title = text(title)
+                .text_size(px(16.))
+                .line_height(px(20.))
+                .font_weight(FontWeight::BOLD)
+                .text_color(theme.text.primary);
             let number = self.number.map(|number| {
-                let ink = theme.text.on_accent;
-                let number = text(number.to_string()).text_size(px(13.)).font_weight(FontWeight::BOLD).text_color(ink);
+                let number = text(number.to_string())
+                    .text_size(px(13.))
+                    .font_weight(FontWeight::BOLD)
+                    .text_color(theme.accent_container.fg);
                 let chip = h_flex().min_w(px(24.)).h(px(20.)).px(px(6.)).justify_center().items_center();
-                chip.rounded(px(5.)).bg(theme.accent).child(number)
+                chip.rounded(px(6.)).bg(theme.accent_container.bg).child(number)
             });
             h_flex()
-                .gap(px(10.))
+                .gap(px(8.))
                 .items_center()
-                .mb(px(10.))
+                .mb(px(9.))
                 .children(picture)
                 .children(number)
                 .child(title)
@@ -121,7 +127,7 @@ impl Group {
             spread_radius: px(spread),
             inset: false,
         };
-        let line = || div().h(px(1.)).mx(px(16.)).flex_none().bg(theme.separator).into_any_element();
+        let line = || div().h(px(1.)).mx(px(16.)).flex_none().bg(theme.separator.opacity(0.75)).into_any_element();
         let has_rows = !self.rows.is_empty();
         let mut rows = Vec::new();
         for row in self.rows {
@@ -130,11 +136,13 @@ impl Group {
             }
             rows.push(row);
         }
+        // The hairline follows the list's outline without taking space from the controls.
+        let outline = if theme.is_dark() { 0.18 } else { 0.07 };
         let list = v_flex()
             .w_full()
             .rounded(px(12.))
             .bg(theme.surface.raised)
-            .shadow(vec![shade(0.03, 0., 0., 1.), shade(0.07, 1., 3., 1.), shade(0.03, 2., 6., 2.)])
+            .shadow(vec![shade(outline, 0., 0., 1.), shade(0.06, 1., 2., 0.)])
             .children(rows);
         let below = self
             .below
@@ -259,7 +267,9 @@ impl Row {
     pub fn build(self, cx: &App) -> AnyElement {
         let theme = cx.theme();
         let ink = if self.is_dimmed { theme.text.secondary } else { theme.text.primary };
-        let small = |line: SharedString| text(line).text_size(px(13.)).text_color(theme.text.secondary);
+        let small =
+            |line: SharedString| text(line).text_size(px(13.)).line_height(px(17.)).text_color(theme.text.secondary);
+        let interactive = self.press.is_some() && !self.is_dimmed;
         let label = text(self.label.clone()).text_color(ink);
         // The room for a press on what is beside the label does not move the label.
         let first = h_flex().items_center().child(div().min_w_0().child(label)).children(self.beside);
@@ -279,9 +289,12 @@ impl Row {
             .items_center()
             .gap(px(12.))
             .children(self.before)
-            .children(self.icon.map(|of| icon(of, 16.).text_color(ink)))
+            .children(self.icon.map(|of| icon(of, 16.).text_color(theme.text.secondary)))
             .child(words)
-            .children(self.note.map(|note| div().max_w(relative(0.55)).child(small(note).truncate())));
+            .children(self.note.map(|note| {
+                let value = text(note).text_size(px(14.)).text_color(theme.text.secondary).truncate();
+                div().max_w(relative(0.55)).child(value)
+            }));
         if let Some(press) = self.press {
             beside_control = beside_control.on_tap(move |_, window, cx| press(window, cx));
         }
@@ -298,6 +311,10 @@ impl Row {
             .children(self.is_marked.then_some(mark))
             .child(beside_control)
             .children(self.control);
+        if interactive {
+            let hover = theme.text.primary.opacity(0.055);
+            row = row.rounded(px(10.)).hover(move |style| style.bg(hover));
+        }
         if let Some(menu) = self.menu {
             row = row.context_menu(move |new, _, _| menu(new));
         }

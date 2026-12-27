@@ -436,29 +436,38 @@ impl Dispatch2<DwergShareManagerV1, State> for Object {
         &self,
         state: &mut State,
         _: &Client,
-        _: &DwergShareManagerV1,
+        manager: &DwergShareManagerV1,
         request: dwerg_share_manager_v1::Request,
         _: &DisplayHandle,
         init: &mut DataInit<'_, State>,
     ) {
-        if let dwerg_share_manager_v1::Request::CreateShare { id } = request {
-            let shares = &mut state.protocols.shares;
-            shares.last += 1;
-            shares.all.push(Share {
-                number: shares.last,
-                object: init.init(id, Self),
-                app_id: String::new(),
-                kinds: Kind::Display | Kind::Window,
-                several: false,
-                purpose: None,
-                restores: Vec::new(),
-                of: Vec::new(),
-                area: None,
-                can_be_remembered: false,
-                is_remembered: false,
-                is_granted: false,
-            });
+        use dwerg_share_manager_v1::Request;
+        match request {
+            Request::CreateShare { id } => {
+                let shares = &mut state.protocols.shares;
+                shares.last += 1;
+                shares.all.push(Share {
+                    number: shares.last,
+                    object: init.init(id, Self),
+                    app_id: String::new(),
+                    kinds: Kind::Display | Kind::Window,
+                    several: false,
+                    purpose: None,
+                    restores: Vec::new(),
+                    of: Vec::new(),
+                    area: None,
+                    can_be_remembered: false,
+                    is_remembered: false,
+                    is_granted: false,
+                });
+            }
+            Request::FollowApps => state.follow_apps(manager),
+            _ => {}
         }
+    }
+
+    fn destroyed(&self, state: &mut State, _: ClientId, manager: &DwergShareManagerV1) {
+        state.protocols.apps.forget(manager);
     }
 }
 

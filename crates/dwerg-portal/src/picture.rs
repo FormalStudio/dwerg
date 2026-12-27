@@ -197,7 +197,7 @@ fn join(displays: &[Display], mut pictures: Vec<RgbaImage>) -> Option<RgbaImage>
     Some(whole)
 }
 
-delegate_noop!(State: DwergShareManagerV1);
+delegate_noop!(State: ignore DwergShareManagerV1);
 delegate_noop!(State: ExtImageCaptureSourceV1);
 delegate_noop!(State: ExtImageCopyCaptureManagerV1);
 delegate_noop!(State: WlShmPool);

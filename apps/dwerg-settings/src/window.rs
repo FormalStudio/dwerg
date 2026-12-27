@@ -217,6 +217,7 @@ pub struct View {
     draft: Draft,
     rule: RuleDraft,
     displays: Entity<Displays>,
+    pub(crate) battery_range: usize,
     /// Where in the bar an item is dragged to.
     held: Entity<Held>,
     joining: Joining,
@@ -330,6 +331,7 @@ impl View {
             draft,
             rule,
             displays,
+            battery_range: 0,
             held,
             joining,
             code,
@@ -712,22 +714,26 @@ impl View {
 
     fn list(&self, selected: Option<&'static str>, cx: &mut Context<Self>) -> impl IntoElement {
         let model = self.model.read(cx);
-        let name = |place: &crate::Place| page(place.id).map_or(place.title, |page| title(page, model));
         let mut nodes = Vec::new();
         for (group, pages) in PAGES {
-            let places: Vec<_> = pages.iter().filter(|page| is_there(**page, model)).map(|page| place(*page)).collect();
-            let node = |place: &crate::Place| source_node(place.id, name(place)).icon(place.icon);
-            match &places[..] {
-                [] => {}
-                [place] if place.title == group => {
-                    nodes.extend([source_separator(format!("group-{group}"), ""), node(place)]);
-                }
-                places => {
-                    let id = format!("group-{group}");
-                    nodes.push(source_section(id.clone(), group));
-                    nodes.extend(places.iter().map(|place| node(place).parent(id.clone())));
-                }
+            let mut visible = pages.iter().copied().filter(|page| is_there(*page, model)).peekable();
+            if visible.peek().is_none() {
+                continue;
             }
+            if !nodes.is_empty() {
+                nodes.push(source_separator(format!("group-{group}"), group));
+            }
+            nodes.extend(visible.map(|page| {
+                let place = place(page);
+                let icon = match page {
+                    Page::Power if model.battery().is_some() => Icon::symbolic("battery-symbolic", Icon::Settings),
+                    Page::Network if !model.machine().has_wifi() => {
+                        Icon::symbolic("network-wired-symbolic", Icon::Globe)
+                    }
+                    _ => place.icon,
+                };
+                source_node(place.id, title(page, model)).icon(icon)
+            }));
         }
         source_list("pages").nodes(nodes).selected_opt(selected.map(Into::into)).on_select(cx.listener(
             |this, to: &SourceSelected, window, cx| {
@@ -782,6 +788,12 @@ impl View {
                             let _ = this.update(cx, |this, cx| this.answer(wish, window, cx));
                         });
                         groups.extend(bluetooth::groups(&self.code, &does, &self.model, cx));
+                    }
+                    Some(Page::Power) => {
+                        let battery = self.model.read(cx).battery();
+                        if let Some(battery) = battery {
+                            groups.extend(crate::battery::groups(battery, self.battery_range, is_narrow, cx));
+                        }
                     }
                     Some(Page::Sound) => groups.extend(sound::groups(&self.model, cx)),
                     _ => {}
@@ -1426,15 +1438,15 @@ impl View {
     fn toolbar(&self, part: Option<Part>, title: SharedString, cx: &mut Context<Self>) -> Toolbar {
         let ends = self.ends(cx);
         let back = |cx: &mut Context<Self>| {
-            icon_button("back", Icon::ArrowLeft)
+            icon_button("back", Icon::symbolic("go-previous-symbolic", Icon::ArrowLeft))
                 .tooltip("Back")
                 .on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.back(window, cx)))
         };
         let toolbar = toolbar().title(title);
         match part {
-            // The field is no search button of the header, which it is there without something around it.
+            // Keep the search field aligned with the selection, even when the sidebar slides closed.
             None => {
-                let field = div().ml(px(6.)).w(SIDEBAR - px(24.)).child(self.field(cx));
+                let field = div().w(SIDEBAR - px(12.)).child(self.field(cx));
                 let toolbar = toolbar.sidebar_end(field).navigation(toolbar_sidebar_toggle());
                 let is_below = self.shown.above().is_some() && !self.is_searching(cx);
                 let toolbar = if is_below { toolbar.navigation(back(cx)) } else { toolbar };
@@ -1446,7 +1458,7 @@ impl View {
             Some(Part::List) => toolbar,
             Some(Part::Finding) => toolbar.navigation(back(cx)),
             Some(Part::Page) => {
-                let find = icon_button("find", Icon::Search)
+                let find = icon_button("find", Icon::symbolic("system-search-symbolic", Icon::Search))
                     .tooltip("Search Settings")
                     .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.find(cx)));
                 let toolbar = toolbar.navigation(back(cx)).flexible_space();
@@ -1495,18 +1507,20 @@ impl Render for View {
         if std::mem::take(&mut self.is_to_find) {
             focus("search", window);
         }
-        let mut column = v_flex().size_full();
+        let ground = if is_list { cx.theme().surface.sidebar } else { cx.theme().surface.base };
+        let mut column = v_flex().size_full().bg(ground);
         if let Some((trouble, _)) = self.model.read(cx).broken() {
             let file = self.model.read(cx).file().to_owned();
             column = column.child(banner("broken", trouble).action("Open File").on_action(move |_, _, _| open(&file)));
         }
         if matches!(part, Some(Part::List | Part::Finding)) || is_narrow && is_searching {
-            column = column.child(div().w_full().flex_none().px(px(12.)).py(px(6.)).child(self.field(cx)));
+            let inset = if is_list { 6. } else { 18. };
+            column = column.child(div().w_full().flex_none().px(px(inset)).py(px(6.)).child(self.field(cx)));
         }
         let content = if is_searching {
             self.found(&text, is_narrow, cx)
         } else if is_list {
-            div().flex_1().min_h_0().child(self.list(None, cx)).into_any_element()
+            div().flex_1().w_full().min_h_0().child(self.list(None, cx)).into_any_element()
         } else {
             self.page(is_narrow, cx)
         };

@@ -349,6 +349,23 @@ pub const ENTERPRISE: &str = "This network has to be set up first";
 pub const NOT_JOINED: &str = "The network did not answer";
 pub const BLUETOOTH_OFF: &str = "Bluetooth is turned off";
 pub const NO_DEVICES: &str = "No devices are paired";
+pub const BACKGROUND_APPS: &str = "Background Apps";
+/// Over the apps in that menu.
+pub const WITHOUT_WINDOW: &str = "Apps that run without a window";
+
+/// Ends an app.
+pub fn quit(app: &str) -> SharedString {
+    format!("{QUIT} {app}").into()
+}
+
+/// What the row with those apps says.
+pub fn background_apps(count: usize) -> SharedString {
+    match count {
+        0 => "No Background Apps".into(),
+        1 => "1 Background App".into(),
+        _ => format!("{count} Background Apps").into(),
+    }
+}
 
 pub fn profile(profile: Profile) -> &'static str {
     match profile {
