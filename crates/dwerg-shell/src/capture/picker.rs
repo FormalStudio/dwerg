@@ -177,6 +177,13 @@ impl Render for Tool {
         if let Some(rect) = shot.selection()
             && rect != room
         {
+            let [_, _, w, h] = crop(rect, room, shot.pixels.dimensions());
+            // GPUI rounds absolute offsets and lengths separately. Share snapped edges so the
+            // four pieces of shade never overlap or leave a bright row beside the crosshair.
+            let scale = window.scale_factor();
+            let snap = |p: Pixels| px((p.as_f32() * scale).round() / scale);
+            let rect = Bounds::from_corners(rect.origin.map(snap), rect.bottom_right().map(snap));
+            let room = room.map(snap);
             let black = rgba(0x00000066);
             for (x, y, w, h) in [
                 (px(0.), px(0.), room.size.width, rect.top()),
@@ -186,7 +193,6 @@ impl Render for Tool {
             ] {
                 canvas = canvas.child(div().absolute().left(x).top(y).w(w).h(h).bg(black));
             }
-            let [_, _, w, h] = crop(rect, room, shot.pixels.dimensions());
             let (w, h) = shot.window().and_then(|(id, _)| shot.windows.get(&id)).map_or((w, h), |image| {
                 let size = image.size(0);
                 (size.width.into(), size.height.into())

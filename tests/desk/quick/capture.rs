@@ -344,3 +344,25 @@ fn a_mirror_lit_during_readback_refuses_the_local_frozen_picture() {
     assert!(!home.path().join("clipboard").exists());
     assert!(!home.path().join("Pictures/Screenshots").exists());
 }
+
+#[test]
+fn the_shade_beside_a_selection_stays_even_while_dragging() {
+    for output in ["1200x800", "1800x1200*1.5", "2400x1600*2"] {
+        let home = tempfile::tempdir().unwrap();
+        let desk = studio(home.path(), output);
+        let stage = &desk.stage;
+        begin(&desk);
+        stage.point(300.75, 300.75);
+        stage.button(true);
+        stage.point(600., 500.);
+        let image = stage.desk.capture(1);
+        let region = (image.width * 3 / 5, image.height / 2, image.width / 4, image.height / 10);
+        let even = image.part(region);
+        for y in [425.375, 425.625, 426.25, 426.5] {
+            stage.point(600., y);
+            assert!(stage.desk.capture(1).part(region) == even, "uneven shade at {output}, {y}");
+        }
+        stage.key(ESCAPE);
+        stage.button(false);
+    }
+}
