@@ -2,7 +2,9 @@
 
 #![allow(clippy::unwrap_used, clippy::panic, reason = "a test ends at the first thing that is wrong")]
 
-use std::{fs, os::unix::fs::PermissionsExt, path::PathBuf, time::Duration};
+mod yes;
+
+use std::{fs, os::unix::fs::PermissionsExt, path::PathBuf, rc::Rc, time::Duration};
 
 use async_channel::Receiver;
 use dwerg_settings::{Kind, Level, Page, Record, records};
@@ -11,10 +13,12 @@ use dwerg_settings_app::{
     RemoveLayout, RemoveRule, Theme, UseDefault, View, homes, place, working,
 };
 use nd::{
+    components::services::Chrome,
     prelude::*,
     test::{Role, SemanticAction, SemanticNode, TestApp, by_test_id, click},
 };
 use toml::{Table, Value};
+use yes::Yes;
 
 /// The app, its file, and what its threads say, which here nobody else passes on.
 struct Settings<'a> {
@@ -1125,4 +1129,43 @@ fn sizes_are_read_in_percent(cx: &mut TestApp) {
     let mut app = Settings::open(cx, "");
     app.page(Page::Windows);
     assert_eq!(app.need("tiling.widths").value.as_deref(), Some("33.33%, 50%, 66.67%, 100%"));
+}
+
+#[nd::test]
+fn every_app_that_is_installed_can_be_set(cx: &mut TestApp) {
+    let mut app = Settings::open(cx, "[apps.\"org.example.Gone\"]\ngame = true\n");
+    let program = |id: &str, name: &str| Program { id: id.into(), name: name.into(), icon: None };
+    let programs = vec![program("org.example.Files", "Files"), program("org.example.Paint", "Paint")];
+    app.page(Page::Notifications);
+    app.window.root().update(app.cx, |view, cx| view.offer_programs(programs, cx));
+    app.cx.run_until_idle();
+    let key = "apps.\"org.example.Paint\".notifications";
+    assert!(app.said(key).contains("Paint") && app.node("apps.\"org.example.Gone\".notifications").is_some());
+    app.type_in("search-names", "pai");
+    assert!(app.node(key).is_some() && app.node("apps.\"org.example.Files\".notifications").is_none());
+    let node = app.need(key);
+    app.cx.emit(node.id, SelectChanged { index: 1 });
+    app.settle();
+    assert!(app.file().contains("[apps.\"org.example.Paint\"]"), "{}", app.file());
+
+    app.page(Page::Apps);
+    assert!(app.node("app-org.example.Files").is_some(), "what was looked for is gone with its page");
+    let said = app.need("app-org.example.Paint-row").subtree_text();
+    assert!(said.contains("Paint") && said.contains("Changed"), "{said}");
+    app.type_in("search-names", "files");
+    app.click("app-org.example.Files");
+    app.click("back");
+    assert!(app.node("app-org.example.Paint").is_none(), "the list is as it was");
+    app.click("app-org.example.Files");
+    app.page(Page::Notifications);
+    assert!(app.node(key).is_some(), "what was looked for is of the other list");
+    app.page(Page::Apps);
+
+    app.cx.set_global(Chrome(Rc::new(Yes)));
+    app.click("reset");
+    app.settle();
+    let file = app.file();
+    assert!(!file.contains("notifications") && !file.contains("game"), "what it says is changed is reset: {file}");
+    assert!(!app.text().contains("Changed") && app.node("app-org.example.Gone").is_none(), "{}", app.text());
+    assert!(app.node("app-org.example.Paint").is_some());
 }

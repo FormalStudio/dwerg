@@ -7,7 +7,7 @@ use std::{
     time::Duration,
 };
 
-use async_channel::Receiver;
+use async_channel::{Receiver, Sender};
 use dwerg_services::{
     audio::{self, Way, Wish},
     machine::{Ask, Told, network::Failure},
@@ -20,12 +20,13 @@ use nd::prelude::*;
 use toml::{Table, Value};
 
 use crate::{
-    Output,
+    Output, Program,
     appearance::is_wallpaper,
     fingers,
     machine::{self, Machine, Request, Voice},
     outputs,
     reader::{self, End, Hint, Order, Orders, Reader, Step},
+    shares::{self, Share},
     shortcuts::Bindings,
     writer::{Arranged, Asked, TIME, Writer},
 };
@@ -71,6 +72,10 @@ pub enum News {
     Adding(u64, Step),
     /// A finger is no longer in the reader, or is for this reason.
     Removed(String, Option<End>),
+    /// These apps may record the screen without asking.
+    Shares(Vec<Share>),
+    /// This one still may, by its id, though it was to ask again.
+    StillShares(String),
 }
 
 /// A finger that is being added.
@@ -171,6 +176,11 @@ pub struct Model {
     removing: Option<String>,
     not_removed: Option<(String, End)>,
     fingers: Option<Orders>,
+    /// The apps that are installed, once they are read.
+    programs: Option<Vec<Program>>,
+    shares: Vec<Share>,
+    still_shares: Option<String>,
+    forgets: Option<Sender<shares::Order>>,
     machine: Machine,
     bindings: Bindings,
     writer: Arc<Writer>,
@@ -215,6 +225,10 @@ impl Model {
             removing: None,
             not_removed: None,
             fingers: None,
+            programs: None,
+            shares: Vec::new(),
+            still_shares: None,
+            forgets: None,
             machine: Machine::default(),
             bindings: Bindings::default(),
             writer,
@@ -294,6 +308,8 @@ impl Model {
             News::Done(number, done) => self.machine.done(number, done),
             News::Sound(event) => self.machine.hear_sound(event),
             News::Reader(reader) => self.reader = reader,
+            News::Shares(shares) => self.shares = shares,
+            News::StillShares(id) => self.still_shares = Some(id),
             News::Adding(number, step) => {
                 let Some(adding) = self.adding.as_mut().filter(|adding| adding.number == number) else { return };
                 adding.hear(step, &fingers::style(cx.reduce_motion()));
@@ -352,6 +368,30 @@ impl Model {
     /// Has the sound go to a device, or come from it.
     pub fn use_device(&mut self, way: Way, id: u32, cx: &mut Context<Self>) {
         self.machine.use_device(way, id);
+        cx.notify();
+    }
+
+    /// Hears of the apps that may record the screen from now on.
+    pub fn follow_shares(&mut self) {
+        self.forgets = Some(shares::follow(self.writer.news()));
+    }
+
+    /// The apps that may record the screen without asking.
+    pub fn shares(&self) -> &[Share] {
+        &self.shares
+    }
+
+    /// The one that still may though it was to ask again, by its id.
+    pub(crate) fn still_shares(&self) -> Option<&str> {
+        self.still_shares.as_deref()
+    }
+
+    /// Has an app ask again.
+    pub(crate) fn forget_share(&mut self, id: &str, cx: &mut Context<Self>) {
+        self.still_shares = None;
+        if let Some(forgets) = &self.forgets {
+            forgets.try_send(shares::Order::Forget(id.to_owned())).ok();
+        }
         cx.notify();
     }
 
@@ -605,7 +645,39 @@ impl Model {
     /// The names under which the user has something of `apps`.
     pub fn apps(&self) -> Vec<&str> {
         let apps = self.table.get("apps").and_then(Value::as_table);
-        apps.into_iter().flat_map(Table::keys).map(String::as_str).collect()
+        // What is reset leaves its heading in the file.
+        let has_any = |(_, app): &(&String, &Value)| app.as_table().is_none_or(|app| !app.is_empty());
+        apps.into_iter().flatten().filter(has_any).map(|(id, _)| id.as_str()).collect()
+    }
+
+    /// Takes the apps that are installed.
+    pub(crate) fn offer_programs(&mut self, programs: Vec<Program>, cx: &mut Context<Self>) {
+        self.programs = Some(programs);
+        cx.notify();
+    }
+
+    /// The apps that are installed, by their names, once they are read.
+    pub fn programs(&self) -> Option<&[Program]> {
+        self.programs.as_deref()
+    }
+
+    /// An app that is installed, by its id.
+    pub(crate) fn program(&self, id: &str) -> Option<&Program> {
+        self.programs()?.iter().find(|app| app.id == id)
+    }
+
+    /// What an app is called, which is its id where it is not installed.
+    pub(crate) fn name_of(&self, id: &str) -> String {
+        self.program(id).map_or(id, |app| &app.name).to_owned()
+    }
+
+    /// The names and ids of the apps that are installed or that something is set for, by their names.
+    pub(crate) fn all_apps(&self) -> Vec<(String, String)> {
+        let installed = self.programs().unwrap_or_default().iter().map(|app| (app.name.clone(), app.id.clone()));
+        let others = self.apps().into_iter().filter(|app| self.program(app).is_none());
+        let mut all: Vec<_> = installed.chain(others.map(|app| (app.to_owned(), app.to_owned()))).collect();
+        all.sort_by_cached_key(|(name, id)| (name.to_lowercase(), id.clone()));
+        all
     }
 
     /// The app that a key is of, for a record of apps.

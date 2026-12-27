@@ -20,6 +20,8 @@ use crate::{
 pub struct Said {
     /// Its label.
     pub label: String,
+    /// The icon of the app that it is of.
+    pub picture: Option<AnyElement>,
     /// What it is of, where that is not plain: the name of an app.
     pub of: Option<String>,
     /// Whether what is only in the file has a way to it in place of a control.
@@ -51,6 +53,7 @@ pub fn row(said: Said, record: &'static Record, key: &str, model: &Entity<Model>
         None => record.about.label.to_owned(),
     };
     let mut row = prefs::row(format!("{key}-row"), said.label)
+        .before(said.picture)
         .help(words::under(record, state.trouble(key), state))
         .dimmed(is_idle)
         .marked(said.is_marked)
