@@ -7,6 +7,7 @@ use std::{path::PathBuf, time::Duration};
 use dwerg_settings::Settings;
 use dwerg_shell::{
     Shell,
+    background::Background,
     light::Light,
     machine::Machine,
     model::Desktop,
@@ -79,6 +80,7 @@ fn open(cx: &mut App) -> anyhow::Result<()> {
         playing: cx.new(|_| NowPlaying::default()),
         tray: cx.new(|cx| Tray::new(false, cx)),
         drives: cx.new(|cx| Drives::new(false, cx)),
+        background: cx.new(|cx| Background::new(false, cx)),
     };
     Shell::start(Settings::default(), None, shown, cx);
     for (role, name, width, height) in KEPT {

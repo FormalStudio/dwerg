@@ -1,5 +1,5 @@
-//! Where everything in the popup is: a row of buttons, the sliders and two columns of tiles, with a menu under the row it
-//! opens from. All lengths are GNOME's at a font of 11 pt.
+//! Where everything in the popup is: a row of buttons, the sliders, two columns of tiles and a row for the apps without a
+//! window, with a menu under the row it opens from. All lengths are GNOME's at a font of 11 pt.
 
 use dwerg_ui::gpui::{Bounds, Pixels, point, px, size};
 
@@ -15,6 +15,8 @@ pub const GAP: f32 = 12.;
 pub const ROUND: f32 = 38.;
 pub const LEVEL: f32 = 28.;
 pub const TILE: (f32, f32) = (176., 48.);
+/// The row for the apps without a window.
+pub const AWAY: f32 = 40.;
 
 /// A slider of the popup.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -40,14 +42,16 @@ pub enum Band {
     Level(Level),
     /// One or two tiles.
     Tiles(Vec<What>),
+    /// How many apps run without a window.
+    Away,
 }
 
 impl Band {
-    /// All of them.
-    pub fn all(levels: impl IntoIterator<Item = Level>, tiles: &[What]) -> Vec<Self> {
+    /// All of them, with the last one while an app `is_away`.
+    pub fn all(levels: impl IntoIterator<Item = Level>, tiles: &[What], is_away: bool) -> Vec<Self> {
         let levels = levels.into_iter().map(Self::Level);
         let tiles = tiles.chunks(2).map(|two| Self::Tiles(two.to_vec()));
-        [Self::Head].into_iter().chain(levels).chain(tiles).collect()
+        [Self::Head].into_iter().chain(levels).chain(tiles).chain(is_away.then_some(Self::Away)).collect()
     }
 
     fn high(&self) -> f32 {
@@ -55,6 +59,7 @@ impl Band {
             Self::Head => ROUND,
             Self::Level(_) => LEVEL,
             Self::Tiles(_) => TILE.1,
+            Self::Away => AWAY,
         }
     }
 
@@ -65,6 +70,7 @@ impl Band {
             Self::Level(Level::Out) => vec![Menu::Out],
             Self::Level(Level::In) => vec![Menu::In],
             Self::Level(_) => Vec::new(),
+            Self::Away => vec![Menu::Away],
             Self::Tiles(tiles) => tiles.iter().map(|what| Menu::Of(*what)).collect(),
         }
     }
@@ -149,7 +155,7 @@ mod tests {
     const TILES: [What; 5] = [What::Wifi, What::Bluetooth, What::Profile, What::Dark, What::Quiet];
 
     fn bands() -> Vec<Band> {
-        Band::all([Level::Out, Level::Light], &TILES)
+        Band::all([Level::Out, Level::Light], &TILES, false)
     }
 
     /// `docs/research/gnome/geometry.json`: `quick-settings` and `quick-settings-menu`.
@@ -160,6 +166,7 @@ mod tests {
         assert_eq!(tops, [19., 69., 109., 149., 209., 269.]);
         assert_eq!((layout.high, layout.cards.len()), (px(336.), 0));
         assert_eq!(Layout::least(&bands(), px), px(336.));
+        assert_eq!(Layout::least(&Band::all([Level::Out, Level::Light], &TILES, true), px), px(336. + 12. + 40.));
 
         let open = |menu| if menu == Menu::Of(What::Bluetooth) { (px(247.), 1.) } else { (px(100.), 0.) };
         let layout = Layout::new(bands(), open, px);

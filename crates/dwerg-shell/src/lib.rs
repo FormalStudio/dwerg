@@ -7,6 +7,7 @@
 #![warn(missing_docs)]
 
 pub mod apps;
+pub mod background;
 mod calendar;
 mod choices;
 pub mod dash;

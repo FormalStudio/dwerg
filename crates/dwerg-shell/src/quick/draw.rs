@@ -17,7 +17,7 @@ use nd_icons::Icon;
 
 use super::{
     Key, Quick, Unfolded,
-    layout::{AROUND, Band, GAP, INSIDE, LEVEL, Layout, Level, ROUND, TILE, WIDE},
+    layout::{AROUND, AWAY, Band, GAP, INSIDE, LEVEL, Layout, Level, ROUND, TILE, WIDE},
     menu::{Line, Mark, Menu, Row},
     tiles::{Tile, What, battery_icon},
 };
@@ -57,6 +57,8 @@ const LOCK: (f32, f32, f32) = (29., 20., 8.);
 const LABEL: (f32, f32) = (37., 42.);
 /// Between a name and the mark after it.
 const MARK: f32 = 7.;
+/// Of an app without a window: its icon, its name after that, and what is beside the button that ends it.
+const APP: (f32, f32, f32) = (32., 56., 6.);
 /// The least of a menu that is worth a look: its title and two rows.
 pub(super) const LEAST: f32 = HEADER.0 + HEADER.1 * 2. + 74.;
 
@@ -169,6 +171,7 @@ impl Draw<'_, '_> {
                     let from = point(self.em(AROUND), *top);
                     self.level(*level, room, from, self.em(INSIDE), order, &mut all);
                 }
+                Band::Away => all.push(self.away(*top, order).into_any_element()),
                 Band::Tiles(two) => {
                     for (column, what) in two.iter().enumerate() {
                         let left = self.em(AROUND) + (self.em(TILE.0) + self.em(GAP)) * column as f32;
@@ -268,13 +271,35 @@ impl Draw<'_, '_> {
         let fill = |held| self.paint.arrow(tile.is_on, held);
         let label = words::menu_of(&tile.title);
         let button = self.button(Key::Arrow(tile.what), order + 1, label, room, place, radius, fill);
-        let chevron = match rtl {
-            false => Glyph::symbolic(Icon::ChevronRight, "go-next-symbolic"),
-            true => Glyph::symbolic(Icon::ChevronLeft, "go-previous-symbolic"),
-        };
+        let chevron = self.chevron();
         let button = half(button, false).flex().items_center().justify_center();
         let is_open = self.quick.menu == Some(Menu::Of(tile.what));
         all.push(button.aria_expanded(is_open).child(self.glyph(chevron, ICON.1, ink)).into_any_element());
+    }
+
+    /// How many apps run without a window, which opens their menu.
+    fn away(&self, top: Pixels, order: usize) -> Stateful<Div> {
+        let room = Room { wide: self.em(WIDE), from: point(px(0.), px(0.)) };
+        let place = Bounds { origin: point(self.em(AROUND), top), size: size(self.em(INSIDE), self.em(AWAY)) };
+        let (wide, high, ink) = (place.size.width, place.size.height, self.style.shell.text);
+        let says = words::background_apps(self.quick.facts.away.len());
+        let flat = |held| self.paint.flat(held);
+        let button = self.button(Key::Away, order, says.clone(), room, place, high / 2., flat);
+        let long = self.em(INSIDE - ICON.0 * 2. - ICON.1 - GAP);
+        let text = Bounds { origin: point(self.em(ICON.0), px(0.)), size: size(long, high) };
+        let text = self.style.text(at(text, wide, self.style), Type::Title).flex().items_center().text_color(ink);
+        let text = if self.style.is_rtl() { text.justify_end() } else { text };
+        let chevron = self.icon(self.chevron(), ICON.1, INSIDE - ICON.0 - ICON.1, high, wide, ink);
+        let is_open = self.quick.menu == Some(Menu::Away);
+        button.aria_expanded(is_open).child(text.child(div().truncate().child(all_of(&says)))).child(chevron)
+    }
+
+    /// What says that something opens a menu.
+    fn chevron(&self) -> Glyph {
+        match self.style.is_rtl() {
+            false => Glyph::symbolic(Icon::ChevronRight, "go-next-symbolic"),
+            true => Glyph::symbolic(Icon::ChevronLeft, "go-previous-symbolic"),
+        }
     }
 
     /// A slider with the button that mutes, and one for its menu.
@@ -310,10 +335,7 @@ impl Draw<'_, '_> {
             let place = Bounds { origin: from + point(wide - side, px(0.)), size: size(side, side) };
             let label = words::menu_of(&self.quick.level(level, false).map(|(.., name)| name).unwrap_or_default());
             let button = self.button(Key::More(level), order + 2, label, room, place, side / 2., flat);
-            let chevron = match self.style.is_rtl() {
-                false => Glyph::symbolic(Icon::ChevronRight, "go-next-symbolic"),
-                true => Glyph::symbolic(Icon::ChevronLeft, "go-previous-symbolic"),
-            };
+            let chevron = self.chevron();
             let is_open = self.quick.menu == Some(if level == Level::In { Menu::In } else { Menu::Out });
             let button = button.flex().items_center().justify_center().aria_expanded(is_open);
             all.push(button.child(self.glyph(chevron, ICON.1, ink)).into_any_element());
@@ -474,6 +496,7 @@ impl Draw<'_, '_> {
             Menu::Power => (Glyph::symbolic(Icon::Circle, "system-shutdown-symbolic"), false),
             Menu::Out => (Glyph::symbolic(Icon::Volume2, "audio-speakers-symbolic"), false),
             Menu::In => (Glyph::symbolic(Icon::MicVocal, "audio-input-microphone-symbolic"), false),
+            Menu::Away => (Glyph::of(Icon::AppWindow), false),
             Menu::Of(what) => tile(what).map_or((Glyph::of(Icon::Circle), false), |tile| (tile.icon, tile.is_on)),
         };
         let (circle, side) = CIRCLE;
@@ -560,7 +583,60 @@ impl Draw<'_, '_> {
                 self.level(*level, room, from, place.size.width - self.em(12.), order, all);
             }
             Line::Password => all.push(self.password(room, place, order).into_any_element()),
+            Line::Away { icon, opens, quits } => self.app(icon, opens, quits, room, place, order, all),
         }
+    }
+
+    /// An app without a window: its name with what it says under it, and the button that ends it.
+    #[allow(clippy::too_many_arguments, reason = "all of it is needed to draw one app")]
+    fn app(
+        &self,
+        icon: &SharedString,
+        opens: &Row,
+        quits: &Row,
+        room: Room,
+        place: Bounds<Pixels>,
+        order: usize,
+        all: &mut Vec<AnyElement>,
+    ) {
+        let ink = self.style.shell.text;
+        let (side, from, beside) = (self.em(APP.0), self.em(APP.1), self.em(APP.2));
+        let (round, high) = (self.em(LEVEL), place.size.height);
+        let wide = place.size.width - round - beside * 2.;
+        let label = opens.detail.as_ref().map_or_else(|| opens.label.clone(), |says| words::with(&opens.label, says));
+        let own = Bounds { size: size(wide, high), ..place };
+        let fill = |held| self.paint.row(held);
+        let button = self.button(Key::Row(opens.does.number()), order, label, room, own, self.em(ROW_RADIUS), fill);
+        let mark = Bounds { origin: point(self.em(ROW_ICON), self.middle(side, high)), size: size(side, side) };
+        let icon = AppIcon::new(icon, side, self.window, self.cx).ink(ink).by_anyone().draw();
+        let lines = self.em(LINES.0) + if opens.detail.is_some() { self.em(LINES.1) } else { px(0.) };
+        let top = self.middle(lines, high);
+        let line = |top: Pixels, high: Pixels, step, colour, text: &SharedString| {
+            let place = Bounds { origin: point(from, top), size: size(wide - from - beside, high) };
+            let line = self.style.text(at(place, wide, self.style), step).text_color(colour);
+            let line = if self.style.is_rtl() { line.text_right() } else { line };
+            line.child(div().truncate().child(all_of(text)))
+        };
+        let says = opens.detail.as_ref().map(|says| {
+            line(top + self.em(LINES.0), self.em(LINES.1), Type::Caption, self.style.shell.text_second, says)
+        });
+        let button = button
+            .child(at(mark, wide, self.style).child(icon))
+            .child(line(top, self.em(LINES.0), Type::Title, ink, &opens.label))
+            .children(says);
+        all.push(button.into_any_element());
+        let end = place.origin + point(wide + beside, self.middle(round, high));
+        let end = Bounds { origin: end, size: size(round, round) };
+        let flat = |held| self.paint.flat(held);
+        let key = Key::Row(quits.does.number());
+        let button = self.button(key, order + 1, quits.label.clone(), room, end, round / 2., flat);
+        let button = button.flex().items_center().justify_center();
+        all.push(match quits.mark {
+            Mark::Busy => button.child(self.spinner(ICON.1)).into_any_element(),
+            _ => button
+                .child(self.glyph(Glyph::symbolic(Icon::X, "window-close-symbolic"), ICON.1, ink))
+                .into_any_element(),
+        });
     }
 
     fn row(&self, row: &Row, room: Room, place: Bounds<Pixels>, order: usize) -> Stateful<Div> {
