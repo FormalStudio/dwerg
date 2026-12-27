@@ -1083,7 +1083,7 @@ fn a_picture_that_was_replaced_is_gone() {
     let check = |shade| {
         desk.stage.settle();
         let image = desk.banner_part(2);
-        let matches = image.pixels.chunks_exact(4).filter(|pixel| *pixel == colour(shade)).count();
+        let matches = image.pixels.as_chunks::<4>().0.iter().filter(|pixel| **pixel == colour(shade)).count();
         assert!(matches > 100, "the banner should show picture {shade}, got {matches} matching pixels");
     };
     // What the shell began with is gone by then.
