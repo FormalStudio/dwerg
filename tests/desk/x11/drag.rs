@@ -9,6 +9,7 @@ use std::{
 
 use dwerg_comp::control::{Command, Touch};
 use dwerg_test::Desk;
+use rustix::process::Signal;
 use wayland_client::protocol::wl_data_device_manager::DndAction;
 use x11rb::{
     CURRENT_TIME,
@@ -26,7 +27,7 @@ use x11rb::{
 use super::{
     at, button,
     client::{X11App, x11_app},
-    faults::xwayland,
+    faults::{signal, xwayland},
     open, pointer,
 };
 use crate::{
@@ -330,8 +331,85 @@ fn x11_apps_give_to_each_other_by_themselves() {
     button(&desk, false);
     let release = |event| matches!(event, Event::ButtonRelease(_)).then_some(());
     x11.next("the button is let go", release);
+    assert_eq!(x11.below(), Some(other.window), "it looks once more");
     x11.says(other.window, "XdndDrop", [x11.window, 0, DROPPED, 0, 0]);
     assert_eq!(other.told("XdndDrop")[2], DROPPED);
+
+    // A target that closes below the hand does not hide what is beside it.
+    x11.lifts(&desk);
+    point(&desk, (300., 200.));
+    assert_eq!(x11.below(), Some(other.window));
+    other.app.connection.destroy_window(other.window).unwrap();
+    hear(&desk, &other);
+    point(&desk, (530., 200.));
+    x11.enters(&desk, &["UTF8_STRING"]);
+}
+
+#[test]
+fn a_target_that_only_moves_takes_nothing_that_can_only_be_copied() {
+    let desk = Desk::start(&["640x480"]);
+    let x11 = Xdnd::new(&desk);
+    let mut to = Side::new(&desk, "to", 300., GREEN);
+    x11.lifts(&desk);
+    point(&desk, RIGHT);
+    let below = x11.enters(&desk, &["UTF8_STRING"]);
+    let offer = to.offer();
+    offer.accept(0, Some(TEXT.into()));
+    offer.set_actions(DndAction::Move, DndAction::Move);
+    to.app.sync();
+    assert!(!x11.moves(below, COPY).0);
+    x11.moves(below, MOVE);
+    assert_eq!(x11.status(), x11.takes_it(MOVE));
+}
+
+/// The app that drags hears of the drop last, and its data is asked for until then.
+#[test]
+fn a_target_can_ask_and_be_done_before_the_x11_app_has_dropped() {
+    let desk = Desk::start(&["640x480"]);
+    let x11 = Xdnd::new(&desk);
+    let mut to = Side::new(&desk, "to", 300., GREEN);
+    x11.lifts(&desk);
+    point(&desk, RIGHT);
+    let below = x11.enters(&desk, &["UTF8_STRING"]);
+    let offer = to.takes(DndAction::Copy);
+    button(&desk, false);
+    let (mut out, into) = pipe().unwrap();
+    offer.receive(TEXT.into(), into.as_fd());
+    drop(into);
+    offer.finish();
+    to.app.sync();
+    x11.says(below, "XdndDrop", [x11.window, 0, DROPPED, 0, 0]);
+    let asked = x11.asked();
+    x11.answers(&asked, b"given");
+    let mut content = Vec::new();
+    out.read_to_end(&mut content).unwrap();
+    assert_eq!(content, b"given");
+    assert_eq!(x11.told("XdndFinished"), [below, 1, x11.app.atom(COPY), 0, 0]);
+}
+
+#[test]
+fn what_is_asked_of_a_drag_waits_for_no_xwayland() {
+    let desk = Desk::start(&["640x480"]);
+    let x11 = Xdnd::new(&desk);
+    let mut to = Side::new(&desk, "to", 300., GREEN);
+    x11.lifts(&desk);
+    point(&desk, RIGHT);
+    let below = x11.enters(&desk, &["image/png"]);
+    let offer = to.offer();
+    offer.accept(0, Some("image/png".into()));
+    offer.set_actions(DndAction::Copy, DndAction::Copy);
+    to.app.sync();
+    button(&desk, false);
+    x11.says(below, "XdndDrop", [x11.window, 0, DROPPED, 0, 0]);
+    desk.settle();
+    let process = xwayland(&desk).unwrap();
+    signal(process, Signal::STOP);
+    let (_out, into) = pipe().unwrap();
+    offer.receive("image/png".into(), into.as_fd());
+    to.app.sync();
+    signal(process, Signal::CONT);
+    assert_eq!(x11.asked().target, x11.app.atom("image/png"));
+    assert_eq!(xwayland(&desk), Some(process));
 }
 
 #[test]
@@ -489,6 +567,28 @@ fn an_x11_app_that_takes_nothing_or_fails_gives_it_back() {
 }
 
 #[test]
+fn an_x11_app_that_never_says_how_a_drop_went_is_given_up() {
+    let desk = Desk::start(&["640x480"]);
+    let x11 = Xdnd::at(&desk, "x11", 300, true);
+    let mut from = Side::new(&desk, "from", 0., GREEN);
+    let hand = from.app.pointer.clone();
+    point(&desk, LEFT);
+    button(&desk, true);
+    let held = from.lifts(&hand);
+    x11.app.events();
+    point(&desk, RIGHT);
+    let source = x11.told("XdndEnter")[0];
+    x11.accepts(source, COPY);
+    hear(&desk, &x11);
+    button(&desk, false);
+    x11.told("XdndDrop");
+    desk.advance(ms(9000));
+    assert!(!has(&from.told(&held), "Cancelled"));
+    desk.advance(ms(2000));
+    assert!(has(&from.told(&held), "Cancelled"));
+}
+
+#[test]
 fn a_drag_ends_with_the_x11_apps() {
     let desk = Desk::start(&["640x480"]);
     let x11 = Xdnd::new(&desk);
@@ -497,7 +597,7 @@ fn a_drag_ends_with_the_x11_apps() {
     point(&desk, RIGHT);
     x11.enters(&desk, &["UTF8_STRING"]);
     to.takes(DndAction::Copy);
-    super::faults::signal(xwayland(&desk).unwrap(), rustix::process::Signal::KILL);
+    signal(xwayland(&desk).unwrap(), Signal::KILL);
     let mut told = to.drags();
     let begin = Instant::now();
     while !told.iter().any(|event| event == "Leave") {

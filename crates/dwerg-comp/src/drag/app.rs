@@ -277,10 +277,6 @@ impl State {
         if let Some(parcel) = self.parcel_mut() {
             parcel.told.retain(|(told, _)| !answered || Some(told) != app.as_ref());
             parcel.source.accepted(None);
-            if parcel.of_x11 {
-                // It keeps this for a target that names none.
-                parcel.source.choose_action(DndAction::None);
-            }
         }
     }
 
@@ -509,7 +505,9 @@ impl State {
     /// Something was dropped a while ago. An app that lives can take as long as it likes, and one that ends says so.
     fn look_for_taker(&mut self, source: &Arc<Dragged>) {
         let Some(i) = self.drag.given.iter().position(|given| Arc::ptr_eq(&given.source, source)) else { return };
-        if self.drag.given[i].window.is_some_and(|window| self.hangs(window)) {
+        // Nobody asks an X11 app whether it lives.
+        let hangs = |window| self.xdg.x11_window(window).is_some() || self.hangs(window);
+        if self.drag.given[i].window.is_some_and(hangs) {
             // This ends it, and it is looked at when the turn does.
             return self.drag.given[i].offer.give_up();
         }

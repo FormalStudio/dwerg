@@ -73,7 +73,8 @@ impl Target {
             return;
         }
         match (self.x11, &mut self.offer) {
-            (Some(number), offer) => state.x11_drag_leaves(number, offer.as_mut().and_then(Offer::x11)),
+            (Some(number), Some(Offer::X11(offer))) => state.x11_drag_leaves(number, offer),
+            (Some(_), _) => state.x11_drag_leaves_x11(),
             (None, offer) => {
                 let seat = state.seats.seat().clone();
                 DndFocus::leave(&self.surface, state, offer.as_mut().and_then(Offer::wayland), &seat);
@@ -156,7 +157,9 @@ impl Offer {
             Self::X11(offer) => {
                 let chosen = state.action_for(source.actions(), Actions::empty());
                 let all = [DndAction::Copy, DndAction::Move, DndAction::Ask];
-                all.into_iter().filter(|one| Actions::from(*one) == chosen).for_each(|one| offer.choose_action(one));
+                if let Some(one) = all.into_iter().find(|one| Actions::from(*one) == chosen) {
+                    state.in_x11(|_| offer.choose_action(one));
+                }
             }
         }
     }

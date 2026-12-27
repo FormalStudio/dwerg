@@ -4,19 +4,20 @@
 //! the hand. Wherever that is over no X11 window, the app finds one of Smithay's there, by which it hears what the target
 //! says and the compositor what it has.
 
-use std::sync::Arc;
+use std::{any::Any, os::fd::OwnedFd, sync::Arc};
 
 use dwerg_layout::Point;
 use smithay::{
-    input::dnd::{DndFocus, Source},
+    input::dnd::{DndAction, DndFocus, Source, SourceMetadata},
     reexports::wayland_server::protocol::wl_surface::WlSurface,
-    utils::SERIAL_COUNTER,
+    utils::{IsAlive, SERIAL_COUNTER},
     xwayland::{
         X11Surface,
         xwm::{WmWindowType, XwmDndSource, XwmOfferData},
     },
 };
 
+use super::{manager::note, watch::Watch};
 use crate::{State, surface::root_of};
 
 /// Whether a window is the picture of what its app drags.
@@ -24,11 +25,67 @@ pub(super) fn is_picture(window: &X11Surface) -> bool {
     window.window_type() == Some(WmWindowType::Dnd)
 }
 
+/// What an X11 app drags. Wayland apps ask it for things in the middle of their requests, and an Xwayland that stands still
+/// stops nobody there either.
+struct Watched {
+    source: XwmDndSource,
+    watch: Arc<Watch>,
+}
+
+impl Watched {
+    fn visit(&self, work: impl FnOnce(&XwmDndSource)) {
+        self.watch.begin();
+        work(&self.source);
+        self.watch.end();
+    }
+}
+
+impl IsAlive for Watched {
+    fn alive(&self) -> bool {
+        self.source.alive()
+    }
+}
+
+impl Source for Watched {
+    fn is_client_local(&self, target: &dyn Any) -> bool {
+        self.source.is_client_local(target)
+    }
+
+    fn metadata(&self) -> Option<SourceMetadata> {
+        self.source.metadata()
+    }
+
+    fn accepted(&self, mime_type: Option<String>) {
+        self.visit(|source| source.accepted(mime_type));
+    }
+
+    fn choose_action(&self, action: DndAction) {
+        self.visit(|source| source.choose_action(action));
+    }
+
+    fn send(&self, mime_type: &str, fd: OwnedFd) {
+        self.visit(|source| source.send(mime_type, fd));
+    }
+
+    fn drop_performed(&self) {
+        self.visit(Source::drop_performed);
+    }
+
+    fn cancel(&self) {
+        self.visit(Source::cancel);
+    }
+
+    fn finished(&self) {
+        self.visit(Source::finished);
+    }
+}
+
 impl State {
     /// An X11 app drags something. Without a hand on a window of X11 that is its own affair.
     pub(super) fn x11_drag_begins(&mut self, source: XwmDndSource) {
         let Some((serial, origin)) = self.press_on(|client| self.x11.is_server(client)) else { return };
-        self.start_app_drag(Box::new(source), None, origin, None, serial);
+        let Some(watch) = self.x11.server.as_ref().map(|server| server.watch.clone()) else { return };
+        self.start_app_drag(Box::new(Watched { source, watch }), None, origin, None, serial);
         // Its picture can be there already, as a window that the app moves.
         let windows = self.x11.manager().map(|manager| manager.windows().filter(|window| is_picture(window)).cloned());
         for window in windows.map_or(Vec::new(), Iterator::collect) {
@@ -89,9 +146,15 @@ impl State {
         });
     }
 
-    pub(crate) fn x11_drag_leaves<S: Source>(&mut self, number: u32, offer: Option<&mut XwmOfferData<S>>) {
+    pub(crate) fn x11_drag_leaves<S: Source>(&mut self, number: u32, offer: &mut XwmOfferData<S>) {
         let seat = self.seats.seat().clone();
-        self.on_x11_window(number, |window, state| DndFocus::leave(window, state, offer, &seat));
+        self.on_x11_window(number, |window, state| DndFocus::leave(window, state, Some(offer), &seat));
+    }
+
+    /// What an X11 app drags is over none of its windows any more. The one that it was over can be gone.
+    pub(crate) fn x11_drag_leaves_x11(&mut self) {
+        let told = self.in_x11(|state| state.x11.manager().map_or(Ok(()), |manager| manager.wm.show_dnd_proxy()));
+        note(told);
     }
 
     pub(crate) fn x11_drag_drops<S: Source>(&mut self, number: u32, offer: Option<&mut XwmOfferData<S>>) {

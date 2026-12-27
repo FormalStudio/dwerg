@@ -75,7 +75,7 @@ impl Side {
         told
     }
 
-    fn offer(&mut self) -> WlDataOffer {
+    pub fn offer(&mut self) -> WlDataOffer {
         self.app.sync();
         let made = self.app.made(&self.device).pop();
         let Some(Made::Offer(offer)) = made else { panic!("nothing is offered: {made:?}") };
