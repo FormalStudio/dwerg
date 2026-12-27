@@ -420,6 +420,17 @@ fn a_control_writes_its_own_key_and_the_menu_takes_it_back(cx: &mut TestApp) {
 }
 
 #[nd::test]
+fn built_in_clears_a_missing_layout_without_an_installed_replacement(cx: &mut TestApp) {
+    let mut app = Settings::open(cx, "tiling.plugin = 'example.missing'\n");
+    app.page(Page::Windows);
+    assert!(app.need("tiling.plugin").enabled);
+    app.pick("tiling.plugin", 0);
+    app.settle();
+    assert!(keys(&app.file().parse().unwrap(), "").is_empty());
+    assert!(app.node("tiling.plugin").is_none());
+}
+
+#[nd::test]
 fn a_change_in_the_file_moves_the_control(cx: &mut TestApp) {
     let mut app = Settings::open(cx, "");
     app.page(Page::Windows);

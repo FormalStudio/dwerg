@@ -101,6 +101,9 @@ pub fn list(root: &Path) -> io::Result<Vec<String>> {
 pub fn read(root: &Path, id: &str) -> io::Result<Plugin> {
     check_id(id)?;
     let root = directory(root, false)?;
+    // An update exchanges directories and then unlinks the old files. Keep this
+    // snapshot together until we have also read the local enabled marker.
+    root.lock_shared()?;
     let folder = fs::openat(&root, id, DIRECTORY, Mode::empty())?;
     Ok(load(&folder.into(), Some(id))?.0)
 }

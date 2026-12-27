@@ -199,3 +199,36 @@ fn an_update_exchanges_the_pair_and_keeps_only_the_local_switch() -> io::Result<
     assert_eq!(fs::read_dir(&example.root)?.count(), 1);
     Ok(())
 }
+
+#[test]
+fn a_reader_always_sees_one_enabled_installation_during_updates() -> io::Result<()> {
+    let example = Example::new()?;
+    let write = |version: &str| -> io::Result<()> {
+        fs::write(example.source.join("manifest.toml"), MANIFEST.replace("1.0", version))?;
+        fs::write(example.source.join("main.js"), version)
+    };
+    write("first")?;
+    install(&example.root, &example.source)?;
+    set_enabled(&example.root, ID, true)?;
+    let start = std::sync::Barrier::new(2);
+    std::thread::scope(|scope| {
+        let writer = scope.spawn(|| -> io::Result<()> {
+            start.wait();
+            for index in 0..32 {
+                write(&index.to_string())?;
+                dwerg_plugin_api::update(&example.root, ID, &example.source)?;
+            }
+            Ok(())
+        });
+        start.wait();
+        loop {
+            let plugin = read(&example.root, ID)?;
+            assert!(plugin.enabled);
+            assert_eq!(plugin.manifest.version, plugin.script);
+            if writer.is_finished() {
+                break;
+            }
+        }
+        writer.join().map_err(|_| io::Error::other("update thread panicked"))?
+    })
+}
