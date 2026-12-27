@@ -214,7 +214,9 @@ impl Progress {
             () if moves => Begins::AtOnce,
             () => Begins::Ahead,
         };
-        Wanted { output, begins, video: !waits && !moves && !self.game, kind: self.kind }
+        // Of what moves there is something new from the last frame on.
+        let since = self.changed.unwrap_or(self.shown_at);
+        Wanted { output, begins, since, video: !waits && !moves && !self.game, kind: self.kind }
     }
 }
 
