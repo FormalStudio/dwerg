@@ -332,3 +332,24 @@ fn a_minimized_window_is_neither_seen_nor_clicked() {
     desk.advance(ms(500));
     assert_eq!(desk.capture(1).at(320, 240), BLUE);
 }
+
+/// A tray app can hide its window before the compositor draws its last buffer. EGL can still be
+/// waiting for that buffer's frame callback when the user asks the app to show the window again.
+#[test]
+fn hiding_a_window_before_the_next_frame_does_not_strand_its_callback() {
+    let desk = Desk::start(&["640x480"]);
+    let mut app = desk.connect();
+    let window = app.window("org.example.Tray", (100, 100), 0xff35_84e4);
+    desk.advance(ms(100));
+    app.sync();
+    let before = app.heard.frames;
+    window.surface.frame(&app.handle, ());
+    window.surface.commit();
+    window.surface.attach(None, 0, 0);
+    window.surface.commit();
+    app.sync();
+    assert!(desk.report().windows.is_empty());
+    desk.advance(ms(2000));
+    app.sync();
+    assert_eq!(app.heard.frames, before + 1);
+}

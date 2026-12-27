@@ -718,6 +718,7 @@ impl State {
         self.leave_window(id);
         self.window_closes(id, root);
         self.drop_tree(root);
+        crate::surface::finish_frames(root, now.since_start());
         self.forget_frame(id);
         self.apply(Command::RemoveWindow(id));
     }
