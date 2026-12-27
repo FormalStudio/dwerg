@@ -22,6 +22,7 @@
 
 mod check;
 mod edit;
+mod encrypted;
 mod finger;
 mod font;
 mod gnome;
@@ -53,6 +54,7 @@ use std::{
 pub use toml::Value;
 
 pub use check::Mistake;
+pub use encrypted::shows_at_login;
 pub use finger::is_touch_id;
 pub use font::Font;
 pub use gnome::FromGnome;
@@ -233,6 +235,21 @@ impl Settings {
                 (last.clone(), mistakes)
             }
         }
+    }
+
+    /// What the user has said of displays, for [`of_displays`](Self::of_displays).
+    pub fn displays(&self) -> String {
+        let said = self.layer(&Origin::User).and_then(|user| user.get(layouts::DISPLAYS)).cloned();
+        let all: toml::Table = said.into_iter().map(|said| (layouts::DISPLAYS.to_owned(), said)).collect();
+        toml::to_string(&all).unwrap_or_default()
+    }
+
+    /// The defaults with what somebody else has said of displays, and with nothing else that this text has.
+    pub fn of_displays(said: &str) -> Self {
+        let mut all: toml::Table = said.parse().unwrap_or_default();
+        all.retain(|key, _| key == layouts::DISPLAYS);
+        let text = toml::to_string(&all).unwrap_or_default();
+        Self::from_layers([(Origin::User, text)], &Self::default()).0
     }
 
     fn layer(&self, origin: &Origin) -> Option<&toml::Table> {
