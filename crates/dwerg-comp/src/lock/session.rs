@@ -101,6 +101,7 @@ impl State {
     }
 
     fn finish_session(&mut self) {
+        self.notice_curtain();
         if self.may_be_followed() || !self.leaves_picture() {
             return self.finish_now();
         }

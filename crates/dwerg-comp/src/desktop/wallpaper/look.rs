@@ -37,7 +37,7 @@ pub(super) struct Curtain {
     tells: Option<TimerId>,
     turn: Turn,
     /// A session from GDM can have the socket's name without ever having a curtain.
-    pub(super) was_there: bool,
+    was_there: bool,
     /// Only the curtain can confirm that it has all that changed.
     is_told: bool,
     /// The user whose wallpaper the login screen shows.
@@ -184,6 +184,14 @@ pub(super) fn of_guest(socket: &Path, user: u32, parts: &[Part]) -> std::io::Res
 }
 
 impl State {
+    /// It can come back between startup, the privacy change and logout, before any update has run.
+    pub(crate) fn notice_curtain(&mut self) {
+        let curtain = &mut self.desktop.wallpaper.curtain;
+        if !curtain.was_there && curtain.socket.as_deref().is_some_and(Path::exists) {
+            curtain.was_there = true;
+        }
+    }
+
     /// Something changed that the login screen shows of this user.
     pub(crate) fn look_changed(&mut self) {
         if self.desktop.wallpaper.curtain.socket.is_none() || self.is_login_screen() {
@@ -193,7 +201,12 @@ impl State {
             self.cancel(timer);
         }
         // What is not to be seen any more goes at once, or the session could end before that.
-        let rests = if self.shows_at_login() { RESTS } else { Duration::ZERO };
+        let rests = if self.shows_at_login() {
+            RESTS
+        } else {
+            self.notice_curtain();
+            Duration::ZERO
+        };
         let timer = self.after(rests, State::tell_look);
         let curtain = &mut self.desktop.wallpaper.curtain;
         (curtain.tells, curtain.is_told) = (Some(timer), false);
@@ -264,7 +277,10 @@ impl State {
         if self.is_look_private() {
             return Duration::ZERO;
         }
-        self.look_changed();
+        if let Some(timer) = self.desktop.wallpaper.curtain.tells.take() {
+            self.cancel(timer);
+        }
+        self.tell_look();
         BACK * TRIES
     }
 
