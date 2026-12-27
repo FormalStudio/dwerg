@@ -242,8 +242,12 @@ struct Card<S> {
     at_work: Option<AtWork>,
     /// Another session had the displays, and what it left on the card is still to be cleared away.
     foreign: bool,
+    /// What is lit there stays until this session has a picture for it.
+    takes_over: bool,
     /// What it has left there that is still lit.
     left: Vec<Left>,
+    /// The connectors that were asked since the card was taken, however often it has stirred.
+    met: BTreeSet<u32>,
     /// Nothing of that is to stay, since the driver has refused something beside it.
     frees: bool,
     /// The card is not in the machine any more.
@@ -283,8 +287,8 @@ pub struct Displays<S> {
     numbers: Vec<(OutputId, Identity)>,
     /// Another session has the displays.
     paused: bool,
-    /// One had them since this one began. What is lit after that can be of anybody.
-    was_away: bool,
+    /// The first card was taken. What is lit on one that comes later can be of anybody, or be a picture of this session.
+    has_begun: bool,
     /// [`known`](Self::known) says something else.
     changed: bool,
     /// Whether a display that comes is to be lit.
@@ -302,7 +306,9 @@ impl<S> Default for Card<S> {
             stuck: Vec::new(),
             at_work: None,
             foreign: true,
+            takes_over: false,
             left: Vec::new(),
+            met: BTreeSet::new(),
             frees: false,
             gone: false,
             look: true,
@@ -336,7 +342,7 @@ impl<S: Pipe> Default for Displays<S> {
             trials: 0,
             numbers: Vec::new(),
             paused: false,
-            was_away: false,
+            has_begun: false,
             changed: false,
             lights_new: true,
             named: BTreeSet::new(),
@@ -372,7 +378,7 @@ impl<S: Pipe> Displays<S> {
 
     /// A card that is opened. Its displays are looked for, once it is cleared of what another session may have left there.
     pub fn add_card(&mut self, device: DeviceId) {
-        self.cards.insert(device, Card::default());
+        self.cards.insert(device, Card { takes_over: !self.has_begun, ..Card::default() });
     }
 
     /// One that is to be closed. Whatever it still had is gone with it.
@@ -544,7 +550,13 @@ impl<S: Pipe> Displays<S> {
             let Some(mode) = monitor.modes.first().copied() else {
                 return Err(format!("{} has no mode", monitor.name));
             };
-            let free = || monitor.crtcs.iter().copied().find(|crtc| !taken.contains(crtc));
+            // One that is still lit for a display that is not in the question is the last choice.
+            let left = self.cards.get(&device).map_or(&[][..], |card| &card.left);
+            let is_lit = |crtc| left.iter().any(|it| it.crtc == crtc && it.connector != entry.connector);
+            let free = || {
+                let free = monitor.crtcs.iter().copied().filter(|crtc| !taken.contains(crtc));
+                free.min_by_key(|crtc| is_lit(*crtc))
+            };
             let Some(crtc) = now.or_else(free) else {
                 return Err(format!("the GPU cannot show {} beside the others", monitor.name));
             };
@@ -848,9 +860,9 @@ impl<S: Pipe> Displays<S> {
 
     /// Another session gets the displays.
     pub fn pause(&mut self) {
-        (self.paused, self.was_away) = (true, true);
+        (self.paused, self.has_begun) = (true, true);
         for card in self.cards.values_mut() {
-            card.foreign = !card.gone;
+            (card.foreign, card.takes_over) = (!card.gone, false);
             card.left.clear();
         }
         for screen in self.pipes_mut() {
@@ -913,7 +925,8 @@ impl<S: Pipe> Displays<S> {
                 return None;
             }
             (card.foreign, card.at_work) = (false, Some(AtWork::Clear));
-            return Some(Step::Clear { takes_over: !self.was_away });
+            self.has_begun = true;
+            return Some(Step::Clear { takes_over: std::mem::take(&mut card.takes_over) });
         }
         // A connector that is never quiet does not keep the others from their turn.
         let is_turn = std::mem::take(&mut card.looked) || !card.look;
@@ -1055,8 +1068,9 @@ impl<S: Pipe> Displays<S> {
                 Place::Refused => false,
             })
         };
-        // While something is still to be looked at, a display may just not have been found yet.
-        let goes = |left: &&Left| card.frees || (!card.look && !comes(left));
+        // One that has not been asked yet may just not have been found. A card that is never quiet would keep all of them.
+        let is_known = |left: &Left| !card.look || card.met.contains(&left.connector.into());
+        let goes = |left: &&Left| card.frees || (is_known(left) && !comes(left));
         let pipes: Vec<_> = card.left.iter().filter(goes).map(|left| left.crtc).collect();
         (!pipes.is_empty()).then_some(pipes)
     }
@@ -1102,6 +1116,7 @@ impl<S: Pipe> Displays<S> {
             card.stuck.clear();
         }
         (card.left, card.frees) = (result.unwrap_or_default(), false);
+        card.met.clear();
         let mut unseen = Vec::new();
         for (_, entry) in self.entries.range_mut((device, 0)..=(device, u32::MAX)) {
             entry.relight = false;
@@ -1133,6 +1148,7 @@ impl<S: Pipe> Displays<S> {
         if card.gone {
             return Vec::new();
         }
+        card.met.extend(found.iter().map(|(connector, _)| u32::from(*connector)));
         if !card.look {
             card.look = others;
             card.asked.extend(found.iter().map(|(connector, _)| *connector));
@@ -1253,7 +1269,10 @@ impl<S: Pipe> Displays<S> {
                 let first = First::Unasked;
                 Place::Screen(Screen { id, crtc, light, first, known: false, told_on: Some(true), own })
             }
-            Err(Refusal::Driver(_)) if !card.foreign && !card.left.is_empty() => {
+            // Without a mode it is not the others that are in its way.
+            Err(Refusal::Driver(_))
+                if !card.foreign && !card.left.is_empty() && entry.mode < entry.monitor.modes.len() =>
+            {
                 card.frees = true;
                 Place::Waits
             }

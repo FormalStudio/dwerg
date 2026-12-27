@@ -998,6 +998,25 @@ fn what_nobody_takes_over_goes_and_so_does_what_is_in_the_way() {
 }
 
 #[test]
+fn a_connector_that_is_never_quiet_keeps_no_old_picture() {
+    let world = World::new(1);
+    let mut displays = on_one_card();
+    assert!(matches!(displays.next(FIRST), Some(Step::Clear { .. })));
+    displays.cleared(FIRST, Ok(vec![Left { connector: handle(1), crtc: from_u32(101).unwrap() }]));
+    assert!(matches!(displays.next(FIRST), Some(Step::Look { .. })));
+    displays.stirred(FIRST);
+    displays.looked(FIRST, vec![(handle(1), world.found(handle(1)))], false);
+    assert!(matches!(displays.next(FIRST), Some(Step::Free(_))));
+}
+
+#[test]
+fn a_card_that_comes_later_is_cleared() {
+    let mut displays = on_one_clear_card();
+    displays.add_card(SECOND);
+    assert!(matches!(displays.next(SECOND), Some(Step::Clear { takes_over: false })));
+}
+
+#[test]
 fn a_session_that_begins_away_from_the_seat_takes_over_when_it_gets_there() {
     let mut displays = on_one_card();
     displays.wait();

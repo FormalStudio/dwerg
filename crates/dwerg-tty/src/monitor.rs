@@ -241,10 +241,11 @@ fn is_reset(name: &CStr, value: u64) -> bool {
 /// Takes away what is not to be there when a display is lit. Not while a probe goes on: the kernel's lock on the connectors is
 /// needed.
 pub fn reset(card: &DrmDeviceFd, connector: connector::Handle, crtc: crtc::Handle) -> io::Result<()> {
-    let mut request = AtomicModeReq::new();
-    let mut is_set = false;
     let sets = [(connector.into(), card.get_properties(connector)?), (crtc.into(), card.get_properties(crtc)?)];
+    let mut done = Ok(());
+    // A driver that refuses one of the two still does the other: a link that has failed shows nothing until it is reset.
     for (of, set) in &sets {
+        let (mut request, mut is_set) = (AtomicModeReq::new(), false);
         for (id, value) in set.iter().filter(|(_, value)| **value != 0) {
             let info = card.get_property(*id)?;
             if is_reset(info.name(), *value) {
@@ -253,8 +254,11 @@ pub fn reset(card: &DrmDeviceFd, connector: connector::Handle, crtc: crtc::Handl
                 is_set = true;
             }
         }
+        if is_set {
+            done = card.atomic_commit(AtomicCommitFlags::ALLOW_MODESET, request).and(done);
+        }
     }
-    if is_set { card.atomic_commit(AtomicCommitFlags::ALLOW_MODESET, request) } else { Ok(()) }
+    done
 }
 
 /// Frames in a thousand seconds.
