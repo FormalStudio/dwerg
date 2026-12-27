@@ -354,10 +354,16 @@ impl Notifications {
         let Some(kept) = self.queue.now.as_ref().filter(|now| self.rang.as_ptr() != Rc::as_ptr(&now.notice)) else {
             return;
         };
-        let chime = kept.notice.chime.clone();
-        let is_heard = self.around(cx).verdict(kept, self.rule(&kept.notice, cx)) == Verdict::Banner;
+        let verdict = self.around(cx).verdict(kept, self.rule(&kept.notice, cx));
+        if matches!(verdict, Verdict::Held | Verdict::Waits) {
+            return;
+        }
+        // A banner shown during a call stays silent even after sharing ends.
         self.rang = Rc::downgrade(&kept.notice);
-        if let Some(chime) = chime.filter(|_| is_heard) {
+        if verdict == Verdict::Banner
+            && self.desktop.read(cx).shares.is_empty()
+            && let Some(chime) = kept.notice.chime.clone()
+        {
             cx.emit(Rings(chime));
         }
     }

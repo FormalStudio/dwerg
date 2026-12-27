@@ -59,6 +59,34 @@ fn keys(stage: &Stage, keys: &[u32]) {
     }
 }
 
+fn ask(stage: &Stage, kinds: Kind, several: bool, purpose: Purpose, lasts: bool) -> (App, DwergShareV1) {
+    let mut portal = App::new(stage.desk.connect_as(Client::Portal).connection.clone());
+    let share = portal.bind::<DwergShareManagerV1>().create_share(&portal.handle, ());
+    share.set_app("org.example.Call".into());
+    share.set_kinds(kinds, several.into());
+    if lasts {
+        share.offer_to_remember();
+    }
+    share.ask(purpose);
+    portal.sync();
+    wait(stage, true);
+    (portal, share)
+}
+
+/// Share the display for the duration of a check in the running shell.
+pub(super) fn during_cast<T>(stage: &Stage, check: impl FnOnce() -> T) -> T {
+    let (mut portal, share) = ask(stage, Kind::Display, false, Purpose::Cast, false);
+    keys(stage, &[TAB, SPACE, TAB, TAB, ENTER]);
+    wait(stage, false);
+    portal.sync();
+    assert!(portal.last(&share, "Granted").is_some(), "{:?}", portal.told(&share));
+    let result = check();
+    share.destroy();
+    portal.sync();
+    stage.settle();
+    result
+}
+
 impl Asked {
     fn new(scene: Scene, kinds: Kind, several: bool, purpose: Purpose) -> Self {
         Self::with(scene, kinds, several, purpose, false)
@@ -67,16 +95,7 @@ impl Asked {
     /// The same with one that can be remembered.
     fn with(scene: Scene, kinds: Kind, several: bool, purpose: Purpose, lasts: bool) -> Self {
         let stage = scene.open();
-        let mut portal = App::new(stage.desk.connect_as(Client::Portal).connection.clone());
-        let share = portal.bind::<DwergShareManagerV1>().create_share(&portal.handle, ());
-        share.set_app("org.example.Call".into());
-        share.set_kinds(kinds, several.into());
-        if lasts {
-            share.offer_to_remember();
-        }
-        share.ask(purpose);
-        portal.sync();
-        wait(&stage, true);
+        let (portal, share) = ask(&stage, kinds, several, purpose, lasts);
         Self { stage, portal, share }
     }
 

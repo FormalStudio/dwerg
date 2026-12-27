@@ -111,8 +111,7 @@ fn run(program: &Path, file: &Path) -> io::Result<()> {
     if ended.success() { Ok(()) } else { Err(io::Error::other(format!("the player: {ended}"))) }
 }
 
-/// The file of a sound, as the Sound Theme Specification has it looked for: in the theme and in those below it, and then by
-/// a shorter name. None when nobody has it, or the theme wants it not to be heard.
+/// Try shorter names within each theme before moving to its parents. A disabled sound stops the search.
 fn find(name: &str, theme: &str, folders: &[PathBuf]) -> Option<PathBuf> {
     if !is_name(name) {
         return None;
@@ -133,18 +132,20 @@ fn find(name: &str, theme: &str, folders: &[PathBuf]) -> Option<PathBuf> {
     if themes.iter().all(|(theme, _)| theme != BASE) {
         themes.push((BASE.into(), Index::read(BASE, folders)));
     }
-    let mut name = name;
-    loop {
-        for (theme, index) in &themes {
+    for (theme, index) in &themes {
+        let mut candidate = name;
+        loop {
             for (within, folder) in index.within.iter().flat_map(|w| folders.iter().map(move |folder| (w, folder))) {
-                let file = |ending: &str| folder.join(theme).join(within).join(format!("{name}.{ending}"));
+                let file = |ending: &str| folder.join(theme).join(within).join(format!("{candidate}.{ending}"));
                 if let Some(ending) = ["disabled", "oga", "ogg", "wav"].into_iter().find(|it| file(it).is_file()) {
                     return (ending != "disabled").then(|| file(ending));
                 }
             }
+            let Some((shorter, _)) = candidate.rsplit_once('-') else { break };
+            candidate = shorter;
         }
-        name = name.rsplit_once('-')?.0;
     }
+    None
 }
 
 /// What a theme says of itself.
@@ -170,7 +171,7 @@ impl Index {
             lines.take_while(|line| !line.starts_with('[')).filter_map(|it| it.split_once('=')).collect();
         let list = |key: &str| -> Vec<String> {
             let value = lines.iter().find(|(name, _)| name.trim() == key).map_or("", |(_, value)| value);
-            let is_inside = |name: &&str| name.split('/').all(is_name);
+            let is_inside = |name: &&str| (key == "Directories" && *name == ".") || name.split('/').all(is_name);
             value.split(',').map(str::trim).filter(is_inside).take(THEMES).map(str::to_owned).collect()
         };
         let within = Some(list("Directories")).filter(|within| !within.is_empty());
@@ -193,7 +194,7 @@ mod tests {
     }
 
     #[test]
-    fn a_sound_is_found_in_the_theme_then_below_it_and_then_by_a_shorter_name() {
+    fn a_sound_follows_the_theme_and_its_inheritance_order() {
         let (own, shared) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
         let (own, shared) = (own.path(), shared.path());
         write(
@@ -222,6 +223,32 @@ mod tests {
         assert_eq!(found("quiet", "sea"), None, "the user's own folder wants it not to be heard");
         assert_eq!(found("quiet", "none").as_deref(), Some("freedesktop/stereo/quiet.oga"));
         assert_eq!(found("wind", "sea"), None);
+    }
+
+    #[test]
+    fn a_custom_theme_can_replace_or_disable_sounds_at_its_root() {
+        let folder = tempfile::tempdir().unwrap();
+        let root = folder.path();
+        write(root, "__custom/index.theme", "[Sound Theme]\nDirectories=.\n");
+        write(root, "__custom/bell.wav", "");
+        write(root, "__custom/quiet.disabled", "");
+        write(root, "freedesktop/stereo/quiet.oga", "");
+        let folders = [root.to_owned()];
+        assert_eq!(find("bell", "__custom", &folders), Some(root.join("__custom/bell.wav")));
+        assert_eq!(find("quiet", "__custom", &folders), None);
+    }
+
+    #[test]
+    fn a_shorter_name_in_the_selected_theme_beats_an_exact_parent_match() {
+        let folder = tempfile::tempdir().unwrap();
+        let root = folder.path();
+        write(root, "sea/index.theme", "[Sound Theme]\nInherits=lake\n");
+        write(root, "lake/stereo/message-new-email.oga", "");
+        write(root, "sea/stereo/message.oga", "");
+        let folders = [root.to_owned()];
+        assert_eq!(find("message-new-email", "sea", &folders), Some(root.join("sea/stereo/message.oga")));
+        write(root, "sea/stereo/message.disabled", "");
+        assert_eq!(find("message-new-email", "sea", &folders), None);
     }
 
     #[test]

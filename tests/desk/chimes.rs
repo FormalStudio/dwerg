@@ -236,14 +236,49 @@ fn a_notification_that_is_another_one_now_is_heard_again() {
     let (_bus, stage, app) = with_bus(&player, "");
     let number = send(&app, "Mail", "One", "", &[], named("bell"));
     player.plays(&stage, &[BELL]);
-    let again = |hints: Hints| {
-        let said = ("Mail", number, "", "Two", "", &[] as &[&str], hints, -1_i32);
-        let name = "org.freedesktop.Notifications";
-        let path = "/org/freedesktop/Notifications";
-        async_io::block_on(app.call_method(Some(name), path, Some(name), "Notify", &said)).unwrap();
-    };
-    again(named("bell"));
+    replace(&app, number, named("bell"));
     player.plays(&stage, &[BELL; 2]);
-    again(Hints::new());
+    replace(&app, number, Hints::new());
     player.plays(&stage, &[BELL; 2]);
+}
+
+fn replace(app: &Connection, number: u32, hints: Hints) {
+    let said = ("Mail", number, "", "Two", "", &[] as &[&str], hints, -1_i32);
+    let name = "org.freedesktop.Notifications";
+    let path = "/org/freedesktop/Notifications";
+    async_io::block_on(app.call_method(Some(name), path, Some(name), "Notify", &said)).unwrap();
+}
+
+#[test]
+fn a_replacement_while_locked_waits_for_unlock_to_ring() {
+    let player = Player::new();
+    let (_bus, stage, app) = with_bus(&player, "");
+    let number = send(&app, "Mail", "One", "", &[], named("bell"));
+    player.plays(&stage, &[BELL]);
+    stage.desk.control(&Command::Lock(true));
+    stage.desk.settle();
+    replace(&app, number, named("bell"));
+    player.plays(&stage, &[BELL]);
+    stage.desk.control(&Command::Lock(false));
+    player.plays(&stage, &[BELL; 2]);
+}
+
+#[test]
+fn sharing_keeps_the_banner_but_silences_it_and_its_replacement() {
+    let player = Player::new();
+    let (_bus, stage, app) = with_bus(&player, "");
+    let number = crate::sharing::during_cast(&stage, || {
+        let number = send(&app, "Mail", "One", "", &[], named("bell"));
+        stage.rest(|r| {
+            r.surfaces.iter().any(|s| s.role == u32::from(dwerg_test::Role::Banner) && s.open && s.picture.is_some())
+        });
+        player.plays(&stage, &[]);
+        replace(&app, number, named("bell"));
+        player.plays(&stage, &[]);
+        number
+    });
+    player.plays(&stage, &[]);
+    close(&app, number);
+    send(&app, "Mail", "Three", "", &[], named("message"));
+    player.plays(&stage, &["freedesktop/stereo/message.oga"]);
 }
