@@ -300,12 +300,13 @@ impl State {
         let games = screens.to_games(rect).filter(|_| state.fullscreen);
         let there = games.map_or_else(|| screens.to_x11(rect), |(_, there, _)| there);
         let (plays_on, scale) = (games.map(|(id, ..)| id), games.map_or(screens.scale, |(.., scale)| scale));
-        let mut own = None;
+        let (mut own, mut told) = (None, true);
         if let Some(known) = self.x11.manager().and_then(|manager| manager.windows.get_mut(&window)) {
             known.plays_on = plays_on;
+            told = !known.surface.is_override_redirect();
             own = known.own.filter(|(place, _)| *place == rect).map(|(_, own)| own);
         }
-        if let Some(id) = self.xdg.of_x11_window(window).filter(|_| own.is_none()) {
+        if let Some(id) = self.xdg.of_x11_window(window).filter(|_| told && own.is_none()) {
             let size = (there.size.w, there.size.h);
             self.set_x11_scale(id, scale, size, if games.is_some() { size } else { (i32::MAX - 1, i32::MAX - 1) });
         }
@@ -317,9 +318,17 @@ impl State {
         note(told);
     }
 
-    /// Tells a window its place in X11 again, where the displays have others now.
+    /// Tells a window its place in X11 again, where the displays have others now. One that nobody tells anything stays where it is
+    /// there, which can be somewhere else on the desktop.
     pub(super) fn place_x11_window_anew(&mut self, id: WindowId) {
         let Some(number) = self.xdg.x11_window(id) else { return };
+        let window = self.x11.manager().and_then(|manager| manager.window(number)).cloned();
+        if let Some(window) = window.filter(X11Surface::is_override_redirect) {
+            return match self.laid_x11_window(&window) {
+                Some(_) => self.x11_window_moved(id, &window),
+                None => self.x11_window_opens_anew(&window),
+            };
+        }
         if let Some(known) = self.x11.manager().and_then(|manager| manager.windows.get_mut(&number)) {
             known.own = None;
         }

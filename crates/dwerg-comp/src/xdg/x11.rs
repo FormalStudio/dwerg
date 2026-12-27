@@ -3,7 +3,7 @@
 
 use dwerg_layout::{Command, Point, Rect, Size, WindowId};
 use smithay::{
-    backend::renderer::buffer_dimensions,
+    backend::renderer::{buffer_dimensions, utils::with_renderer_surface_state},
     reexports::wayland_server::protocol::wl_surface::WlSurface,
     utils::Transform,
     wayland::compositor::{BufferAssignment, SurfaceAttributes, with_states},
@@ -64,8 +64,11 @@ impl X11Window {
 
     /// Whether it has a picture of the size it was given.
     pub(super) fn has_size(&self) -> bool {
-        let size = of_x11(&self.surface).and_then(|of| size_in_x11(&self.surface, of));
-        size.zip(self.given).is_some_and(|(size, given)| given.is(size))
+        let Some((OfX11 { limits, .. }, given)) = of_x11(&self.surface).zip(self.given) else { return false };
+        let [left, top, right, below] = limits.shadow;
+        // Xwayland stretches that of a game that has set a smaller mode, and the game's window is as small.
+        let is = with_renderer_surface_state(&self.surface, |state| state.buffer_size()).flatten();
+        is.is_some_and(|is| given.is(((is.w - left - right).max(1), (is.h - top - below).max(1))))
     }
 }
 

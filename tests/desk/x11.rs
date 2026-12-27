@@ -234,10 +234,11 @@ fn a_menu_that_changes_before_its_first_picture_opens_as_it_is_by_then() {
 fn a_menu_with_a_border_is_as_large_as_that() {
     let desk = Desk::start(&["800x600"]);
     let app = x11_app(&desk);
-    let menu = app.bare("menu", (100, 60, 80, 50), BLUE);
+    // Some toolkits say only then that it is one.
+    let menu = app.window("menu", (100, 60, 80, 50), BLUE);
+    let is_bare = ChangeWindowAttributesAux::new().border_pixel(BLUE & 0xff_ffff).override_redirect(1);
+    app.connection.change_window_attributes(menu, &is_bare).unwrap();
     app.configure(menu, &ConfigureWindowAux::new().border_width(3));
-    let border = ChangeWindowAttributesAux::new().border_pixel(BLUE & 0xff_ffff);
-    app.connection.change_window_attributes(menu, &border).unwrap();
     app.show(menu);
     let is = |what, place| desk.until(what, |_| seen(&desk, BLUE) == Some(place));
     is("it opens", [100., 60., 86., 56.]);
