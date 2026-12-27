@@ -1078,6 +1078,32 @@ fn logout_waits_for_the_curtain_to_forget_a_wallpaper_after_a_restart() {
 }
 
 #[test]
+fn logout_finds_a_curtain_that_returned_before_the_first_update() {
+    for before_change in [true, false] {
+        let folder = tempfile::tempdir().unwrap();
+        let (socket, me) = (folder.path().join("socket"), rustix::process::getuid().as_raw());
+        let mut desk = Desk::with_curtain(&[], ClockKind::Virtual, "privacy.show-at-login = true\n", &socket);
+        let returns = || {
+            remembers(folder.path(), "socket");
+            let papers = vec![dwerg_curtain::Paper { size: (1, 1), at: None }];
+            dwerg_curtain::looks(&socket, &Look { mark: 1, papers, ..Look::default() }, vec![vec![0; 3]]).unwrap();
+        };
+        // Neither the scheduled update nor the logout deadline can run with the clock stopped.
+        if before_change {
+            returns();
+        }
+        desk.control(&Command::Settings { toml: "privacy.show-at-login = false\n".into() });
+        if !before_change {
+            returns();
+        }
+        desk.control(&Command::Terminate);
+        assert!(desk.ends());
+        let left = dwerg_curtain::look(&socket, me, None).unwrap().0;
+        assert!(left.papers.is_empty(), "the returning curtain kept the user's wallpaper");
+    }
+}
+
+#[test]
 fn logout_has_a_deadline_for_a_missing_curtain_and_skips_the_wait_for_gdm() {
     for had_curtain in [false, true] {
         let folder = tempfile::tempdir().unwrap();

@@ -256,8 +256,8 @@ impl State {
         backgrounds: Option<PathBuf>,
         curtain: Option<PathBuf>,
     ) {
-        self.desktop.wallpaper.curtain.was_there = curtain.as_deref().is_some_and(Path::exists);
         self.desktop.wallpaper.curtain.socket = curtain;
+        self.notice_curtain();
         self.desktop.wallpaper.cache = cache;
         self.desktop.wallpaper.backgrounds = backgrounds;
     }
