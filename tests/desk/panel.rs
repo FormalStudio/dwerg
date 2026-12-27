@@ -89,6 +89,51 @@ fn a_click_opens_the_overview_and_a_pointer_that_leaves_leaves_no_trace() {
 }
 
 #[test]
+fn the_highlight_slides_between_buttons_and_can_turn_back() {
+    let clock = crate::stage::Held::new();
+    let settings = r#"bar.left = ["workspaces", "clock"]
+bar.center = []
+bar.right = ["status"]"#;
+    let stage = Scene { outputs: &["800x600"], settings, environment: &[&clock.variable()], ..Scene::default() }.open();
+    let rest = stage.bar(1, 32);
+    stage.point(20., 12.);
+    let first = stage.bar(1, 32);
+    let at = |millis| {
+        clock.hold(millis);
+        stage.desk.advance(Duration::from_millis(100));
+        stage.bar(1, 32)
+    };
+    let point = |x| {
+        stage.desk.control(&Command::Pointer { x, y: 12. });
+        stage.desk.advance(Duration::from_millis(100));
+    };
+    clock.hold(0);
+    point(100.);
+    let moving = at(35);
+    point(20.);
+    let back = at(75);
+    assert!(at(500) == first);
+    point(100.);
+    let second = at(1000);
+    let [start, _, ..] = changed(&rest, &first);
+    let [end, _, ..] = changed(&rest, &second);
+    let [middle, _, width, _] = changed(&rest, &moving);
+    assert!(start < middle && middle < end, "the fill travels from {start} through {middle} to {end}");
+    assert!(width <= changed(&rest, &second)[2].max(changed(&rest, &first)[2]));
+    assert!(changed(&rest, &back)[0] < middle);
+    stage.rest(|_| true);
+    assert_eq!(stage.desk.cost(|| stage.desk.advance(Duration::from_secs(2))).commits(), 0);
+
+    stage.follow(&format!("{settings}\nmotion.reduced = true"));
+    point(20.);
+    assert!(stage.bar(1, 32) == first);
+    point(100.);
+    assert!(stage.bar(1, 32) == second);
+    point(350.);
+    assert!(stage.bar(1, 32) == rest);
+}
+
+#[test]
 fn keys_go_through_the_bar_and_open_what_they_are_on() {
     let stage = Scene { outputs: &["1280x720"], focus: Some("focus-bar"), ..Scene::default() }.open();
     let first = stage.bar(1, 32);

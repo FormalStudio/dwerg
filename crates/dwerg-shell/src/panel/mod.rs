@@ -21,14 +21,14 @@ use dwerg_ui::{
     bar::{MARGIN, OPEN},
     dots::Dots,
     gpui::{
-        AnyElement, App, AppContext, Bounds, ClickEvent, Context, DisplayId, Div, Entity, FocusHandle,
+        AnyElement, App, AppContext, Bounds, ClickEvent, Context, DisplayId, Div, Entity, FocusHandle, Hsla,
         InteractiveElement, IntoElement, KeyDownEvent, ParentElement, Pixels, Render, Role as Name, ScrollDelta,
-        ScrollEvent, SharedString, StatefulInteractiveElement, Styled, Window, canvas, div, point,
+        ScrollEvent, SharedString, StatefulInteractiveElement, Styled, Window, canvas, div, fill, point,
         prelude::FluentBuilder, px, size,
     },
     style::{Style, Type},
 };
-use nd_adwaita::{Fades, Glyph, ease::OUT_QUAD, fade::Held, glyph};
+use nd_adwaita::{Fades, Glyph, ease::OUT_QUAD, fade::Held, glyph, selection::Slide};
 use nd_icons::Icon;
 use notch::{INSET, Notch};
 use pieces::{Is, Pieces};
@@ -183,6 +183,8 @@ pub struct Panel {
     items: Items,
     /// Of each item in each ink.
     fades: Fades<(Item, Ink)>,
+    /// Separate groups keep the highlight from crossing empty space or the notch.
+    highlights: [[Rc<RefCell<Highlight>>; 4]; 2],
     focus: HashMap<Item, FocusHandle>,
     /// Whether it has the keyboard.
     keyboard: bool,
@@ -193,6 +195,38 @@ pub struct Panel {
     places: Places,
     /// What it is cut into since its last commit.
     parts: Vec<Part>,
+}
+
+/// The same spring as the dash, sampled after layout so the buttons themselves stay put.
+#[derive(Default)]
+struct Highlight {
+    under: Option<(Item, Bounds<Pixels>, Hsla)>,
+    slide: Slide,
+    fade: Fades<()>,
+}
+
+impl Highlight {
+    fn draw(&mut self, target: Option<(Item, Bounds<Pixels>, Hsla)>, time: Option<f64>, window: &mut Window) {
+        let before = self.under;
+        self.under = target.or(before);
+        let Some((item, bounds, ink)) = self.under else { return };
+        let now = time.unwrap_or_default();
+        let hidden = Hsla { a: 0., ..ink };
+        if before.is_none() {
+            self.fade.sample((), hidden, now, 0., OUT_QUAD);
+        }
+        let to = if target.is_some() { ink } else { hidden };
+        let (color, fades) = self.fade.sample((), to, now, time.map_or(0., |_| FADE), OUT_QUAD);
+        let travels = before.is_some_and(|(previous, ..)| previous != item);
+        let bounds = self.slide.sample(bounds, now, time.is_none(), travels);
+        if fades || self.slide.moving(now) {
+            window.request_animation_frame();
+        } else if target.is_none() {
+            *self = Self::default();
+            return;
+        }
+        window.paint_quad(fill(bounds, color).corner_radii(bounds.size.height / 2.));
+    }
 }
 
 /// Where the compositor draws something, once that is laid out.
@@ -391,6 +425,7 @@ impl Panel {
             signs: None,
             items,
             fades: Fades::default(),
+            highlights: Default::default(),
             focus: HashMap::new(),
             keyboard: false,
             surface: None,
@@ -745,7 +780,7 @@ impl Panel {
         style: &Style,
         window: &Window,
         cx: &mut Context<Self>,
-    ) -> Option<AnyElement> {
+    ) -> Option<(AnyElement, Option<Hsla>)> {
         let ink = match drawn {
             Ink::Desktop => style.bar.ink,
             Ink::Overview => Look::of(cx).overview.bar.ink,
@@ -758,7 +793,7 @@ impl Panel {
                 let num = num && self.bar.lock_keys == BarLockKeys::Both;
                 let keys = [caps.then_some("A"), num.then_some("1")].into_iter().flatten();
                 let keys = style.text(style.bar_keys(keys, ink), Type::Title).text_color(ink);
-                return (caps || num).then(|| self.sign(item, drawn, words::lock_keys(caps, num), keys));
+                return (caps || num).then(|| (self.sign(item, drawn, words::lock_keys(caps, num), keys), None));
             }
             Item::Privacy => {
                 let InUse { camera, microphone, location } = self.in_use;
@@ -771,7 +806,8 @@ impl Panel {
                 let icons =
                     icons.when(drawn == Ink::Desktop, |icons| icons.relative().child(place(&self.places.signs[1])));
                 let is_used = camera || microphone || location;
-                return is_used.then(|| self.sign(item, drawn, words::in_use(camera, microphone, location), icons));
+                return is_used
+                    .then(|| (self.sign(item, drawn, words::in_use(camera, microphone, location), icons), None));
             }
             Item::Workspaces => {
                 let Seen { workspaces: count, at, .. } = self.seen;
@@ -880,7 +916,11 @@ impl Panel {
             self.places.pointed.set(held.hovered);
         }
         let time = style.time();
-        let to = if lit { style.bar_fill_over(ink, true, held) } else { style.bar_fill(ink, open, held) };
+        // A button with a menu open stays lit in place. A wrapped player stands alone at the notch.
+        let fixed = open || item == Item::NowPlaying && self.wrapped().is_some();
+        let hover = (held.hovered && !fixed).then(|| style.bar_fill(ink, false, held));
+        let held = if fixed { held } else { Held::default() };
+        let to = if lit { style.bar_fill_over(ink, true, held) } else { style.bar_fill(ink, opens, held) };
         let (fill, moving) =
             self.fades.sample((item, drawn), to, time.unwrap_or(0.), time.map_or(0., |_| FADE), OUT_QUAD);
         if moving {
@@ -924,7 +964,7 @@ impl Panel {
                 button.on_scroll(cx.listener(|panel, event: &ScrollEvent, _, cx| panel.scroll(event, cx)))
             });
         let button = follow(button, (item, drawn), |panel: &mut Self| &mut panel.fades, cx);
-        Some(style.bar_button(button, ink, fill, ring, content).into_any_element())
+        Some((style.bar_button(button, ink, fill, ring, content).into_any_element(), hover))
     }
 
     /// An item that only says something.
@@ -937,31 +977,54 @@ impl Panel {
     /// The bar in one of its inks.
     fn row(&self, ink: Ink, style: &Style, window: &Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let wrapped = self.wrapped();
-        let mut list = |items: &[Item]| -> Vec<AnyElement> {
+        let mut list = |index: usize, items: &[Item], container: Div| {
             let items = self.list(items).into_iter().filter(|item| wrapped.is_none() || *item != Item::NowPlaying);
-            items.filter_map(|item| self.item(item, ink, style, window, cx)).collect()
-        };
-        let wide = |list: usize, div: Div| {
+            let mut buttons = Vec::new();
+            let mut hovered = None;
+            for item in items {
+                if let Some((button, color)) = self.item(item, ink, style, window, cx) {
+                    if let Some(color) = color {
+                        hovered = Some((buttons.len(), item, color));
+                    }
+                    buttons.push(button);
+                }
+            }
             let all = self.places.wide.clone();
-            div.on_children_prepainted(move |children, _, _| {
+            let highlight = self.highlights[ink as usize][index].clone();
+            let target = Rc::new(Cell::new(None));
+            let paint = target.clone();
+            let time = style.time();
+            let behind = canvas(
+                |_, _, _| {},
+                move |_, (), window, _| {
+                    highlight.borrow_mut().draw(paint.get(), time, window);
+                },
+            )
+            .absolute()
+            .top_0()
+            .left_0()
+            .size_full();
+            container.relative().child(behind).children(buttons).on_children_prepainted(move |children, _, _| {
+                let buttons = &children[1..];
                 let mut now = all.get();
-                now[list] = children.iter().fold(px(0.), |sum, child| sum + child.size.width);
+                now[index] = buttons.iter().fold(px(0.), |sum, child| sum + child.size.width);
                 all.set(now);
+                target.set(hovered.map(|(i, item, color)| (item, buttons[i].inset(MARGIN), color)));
             })
         };
         let Items { start, middle, after, end } = &self.items;
-        let [start, middle, after, end] = [start, middle, after, end].map(|items| list(items));
         // Both sides take the same share, so the middle is in the middle until one of them needs more.
         let side = || style.row().flex_1().min_w_0();
-        let [start, end] =
-            [wide(0, style.at_start(side())).children(start), wide(3, style.at_end(side())).children(end)];
-        let [middle, after] =
-            [(1, middle), (2, after)].map(|(list, items)| wide(list, style.row().flex_none()).children(items));
+        let start = list(0, start, style.at_start(side()));
+        let middle = list(1, middle, style.row().flex_none());
+        let after = list(2, after, style.row().flex_none());
+        let end = list(3, end, style.at_end(side()));
         let row = style.row().w_full().h(style.bar_height());
         let Some(notch) = self.notch else { return row.child(start).child(middle).child(end) };
         // What has no room ends at the notch and never goes on behind it.
         let (from, to) = self.gap(notch, style);
-        let around = wrapped.and_then(|_| self.item(Item::NowPlaying, ink, style, window, cx));
+        let around =
+            wrapped.and_then(|_| self.item(Item::NowPlaying, ink, style, window, cx)).map(|(button, _)| button);
         let left = |side: Div| side.flex_none().w(from - INSET).overflow_hidden();
         let right = |side: Div| side.flex_1().min_w_0().overflow_hidden();
         let start = style.row().child(start.overflow_hidden()).child(middle);
