@@ -3,8 +3,8 @@
 pub mod activation;
 mod blur;
 mod buffers;
-mod capture;
-mod clipboard;
+pub mod capture;
+pub mod clipboard;
 pub mod cursor;
 mod list;
 pub mod paste;

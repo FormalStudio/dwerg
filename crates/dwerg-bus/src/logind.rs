@@ -29,6 +29,8 @@ trait Manager {
 
     fn power_off(&self, interactive: bool) -> zbus::Result<()>;
 
+    fn reboot(&self, interactive: bool) -> zbus::Result<()>;
+
     /// Whether it is between the two signals of [`Self::prepare_for_sleep`].
     #[zbus(property(emits_changed_signal = "false"))]
     fn preparing_for_sleep(&self) -> zbus::Result<bool>;
@@ -45,6 +47,12 @@ trait Session {
     fn lock(&self) -> zbus::Result<()>;
 
     fn set_locked_hint(&self, locked: bool) -> zbus::Result<()>;
+}
+
+/// A request from the shell is answered even when the regular connection to logind is down.
+pub async fn shut_down(bus: &Connection, restart: bool) -> zbus::Result<()> {
+    let manager = ManagerProxy::new(bus).await?;
+    if restart { manager.reboot(false).await } else { manager.power_off(false).await }
 }
 
 /// Takes one of logind's inhibitors. Without it the machine does what it would have done without us.

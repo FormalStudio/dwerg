@@ -10,7 +10,7 @@ use super::{
     hand::Hold,
     snap::{Snap, snap},
 };
-use crate::{State, TimerId, accent::ACCENT, seat::Holder};
+use crate::{State, TimerId, accent, seat::Holder};
 
 /// How long the hand is at a place until the mark comes, and until the upper edge stands for the upper half.
 const COMES: Duration = Duration::from_millis(200);
@@ -121,8 +121,9 @@ impl State {
         let sides = |rect: Rect| [rect.x - screen.x, rect.y - screen.y, rect.width, rect.height];
         let (now, still) = (self.now(), self.settings.motion.reduced);
         let node = shown.map(|shown| shown.node).or_else(|| {
-            let color = Color { a: 0.5, ..ACCENT };
-            let mark = Node { hairline: Some((ACCENT, 1.)), ..Node::new(rect, Content::Color(color.into())) };
+            let accent = accent::of(&self.settings.appearance);
+            let color = Color { a: 0.5, ..accent };
+            let mark = Node { hairline: Some((accent, 1.)), ..Node::new(rect, Content::Color(color.into())) };
             self.scene.insert(self.desktop.windows_of(on)?, mark)
         });
         let Some(node) = node else { return };
@@ -179,7 +180,7 @@ impl State {
     }
 
     /// The hand is empty.
-    pub(super) fn end_mark(&mut self) {
+    pub(crate) fn end_mark(&mut self) {
         let Some(mark) = self.wm.mark.take() else { return };
         if let Some(timer) = mark.timer {
             self.cancel(timer);

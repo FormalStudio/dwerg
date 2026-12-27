@@ -1,0 +1,88 @@
+name: clearstem
+
+# dwerg-clearstem, see packaging/clearstem/README.md: built when its files change or by hand, and once a day compared with Arch.
+on:
+  push:
+    paths: ["packaging/clearstem/**", ".github/workflows/clearstem.yml"]
+  workflow_dispatch:
+  schedule:
+    - cron: "17 5 * * *"
+
+concurrency:
+  group: clearstem-${{ github.ref }}${{ github.event_name == 'schedule' && '-check' || '' }}
+  # On main the last to begin is the last to release.
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+permissions:
+  contents: read
+  packages: read
+
+jobs:
+  package:
+    name: ${{ matrix.arch }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { arch: x86_64, runner: ubuntu-24.04 }
+          - { arch: aarch64, runner: ubuntu-24.04-arm }
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 120
+    env:
+      DWERG_CACHE: /home/runner/dwerg-cache
+    steps:
+      - uses: actions/checkout@v7
+      - name: Get the image, or make it when the Dockerfile is new
+        run: |
+          echo "${{ github.token }}" | docker login ghcr.io --username "${{ github.actor }}" --password-stdin
+          dev/box
+      - if: github.event_name == 'schedule'
+        run: packaging/clearstem/build --check
+        env:
+          GH_TOKEN: ${{ github.token }}
+      - if: github.event_name != 'schedule'
+        run: packaging/clearstem/build
+      - if: github.event_name != 'schedule' && !cancelled()
+        uses: actions/upload-artifact@v7
+        with:
+          name: clearstem-${{ matrix.arch }}
+          path: |
+            target/clearstem
+            target/clearstem-shots
+          if-no-files-found: ignore
+          retention-days: 7
+
+  release:
+    needs: package
+    if: ${{ github.ref == 'refs/heads/main' && github.event_name != 'schedule' }}
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: clearstem-*
+          merge-multiple: true
+      - name: Put the packages in the place of the last ones
+        run: |
+          cd clearstem
+          # An artifact can be missing when this job runs again.
+          for arch in x86_64 aarch64; do ls "versions-$arch" dwerg-clearstem-*-"$arch".pkg.tar.zst; done
+          tag=clearstem-$GITHUB_RUN_NUMBER.$GITHUB_RUN_ATTEMPT
+          # A draft has no tag in the repository yet.
+          releases() {
+            gh release list --limit 100 --json tagName,isDraft "$@" \
+              --jq '.[] | select(.tagName | startswith("clearstem-")) | .tagName + if .isDraft then " " else " --cleanup-tag" end'
+          }
+          published=$(releases --exclude-drafts)
+          newest=$(printf '%s\n' "${published// --cleanup-tag/}" "$tag" | sort -V | tail -n 1)
+          [ "$newest" = "$tag" ] || { echo "$newest is newer than this run"; exit 1; }
+          for package in *.tar.zst; do sha256sum "$package" >"$package.sha256"; done
+          # It is there for others once all of its files are.
+          gh release create "$tag" ./* --prerelease --target "$GITHUB_SHA" --title "$tag" \
+            --notes "Optional, see packaging/clearstem/README.md."
+          releases |
+            while read -r old cleanup; do [ "$old" = "$tag" ] || gh release delete "$old" --yes $cleanup; done

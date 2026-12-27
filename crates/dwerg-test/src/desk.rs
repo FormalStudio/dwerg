@@ -196,10 +196,40 @@ impl Desk {
 
     /// Starts a compositor.
     pub fn with(options: DeskOptions) -> Self {
+        Self::start_with(options, None, "")
+    }
+
+    /// Starts as the main process of a session, with the test at the other end of the notification socket.
+    pub fn at_login(output: &str, notify: &Path) -> Self {
+        let options = DeskOptions { outputs: vec![output.into()], clock: ClockKind::Virtual, shell: Vec::new() };
+        Self::start_with(options, Some(notify), "")
+    }
+
+    /// Starts one with a clock that goes on, which keeps wallpapers as large as a display in this folder.
+    pub fn with_cache(outputs: &[&str], folder: &Path) -> Self {
+        let outputs = outputs.iter().map(ToString::to_string).collect();
+        Self::start_as(DeskOptions { outputs, clock: ClockKind::Real, shell: Vec::new() }, None, "", Some(folder))
+    }
+
+    /// Like the session itself, with settings in place before the first frame.
+    pub fn start_with(options: DeskOptions, notify: Option<&Path>, settings: &str) -> Self {
+        Self::start_as(options, notify, settings, None)
+    }
+
+    fn start_as(options: DeskOptions, notify: Option<&Path>, settings: &str, cache: Option<&Path>) -> Self {
         let dir = tempfile::tempdir().unwrap();
         let log = File::create(dir.path().join("log")).unwrap();
         let clock = if options.clock == ClockKind::Virtual { "virtual" } else { "real" };
+        if !settings.is_empty() {
+            std::fs::write(dir.path().join("settings.toml"), settings).unwrap();
+        }
         let mut command = Command::new(program("dwerg-desk"));
+        if let Some(notify) = notify {
+            command.env("NOTIFY_SOCKET", notify);
+        }
+        if let Some(cache) = cache {
+            command.env("DWERG_DESK_WALLPAPERS", cache);
+        }
         command.arg(dir.path().join("control")).args([SOCKET, clock]).args(&options.outputs);
         if !options.shell.is_empty() {
             command.arg("--").args(&options.shell);
@@ -410,7 +440,7 @@ impl Desk {
     }
 
     /// The path of a socket for one client of this kind.
-    fn listen(&self, client: Client) -> PathBuf {
+    pub fn listen(&self, client: Client) -> PathBuf {
         let number = {
             let mut control = self.control.borrow_mut();
             control.1 += 1;

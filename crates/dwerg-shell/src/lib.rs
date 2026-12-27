@@ -7,6 +7,7 @@
 #![warn(missing_docs)]
 
 pub mod apps;
+pub mod background;
 mod calendar;
 mod choices;
 pub mod dash;
@@ -15,7 +16,9 @@ mod dialog;
 pub mod dialogs;
 mod displays;
 mod emoji;
+mod face;
 mod focus;
+mod grid;
 mod hanging;
 mod held;
 mod icon;
@@ -24,6 +27,7 @@ mod layouts;
 pub mod light;
 pub mod lock;
 pub mod look;
+pub mod machine;
 pub mod memory;
 mod menu;
 pub mod model;
@@ -37,8 +41,12 @@ mod popup;
 mod previews;
 pub mod privacy;
 mod question;
+mod quick;
+mod reader;
+mod results;
 mod search;
 pub mod settings;
+mod sharing;
 mod shell;
 pub mod sound;
 pub mod surface;
@@ -46,4 +54,5 @@ mod switcher;
 mod window_menu;
 mod words;
 
+pub use quick::scan_every;
 pub use shell::Shell;

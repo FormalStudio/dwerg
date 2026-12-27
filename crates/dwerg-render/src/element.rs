@@ -5,7 +5,7 @@ use smithay::{
     backend::renderer::{
         Color32F, Frame as _, FrameContext as _, Texture as _,
         element::{Id, Kind, RenderElement, UnderlyingStorage},
-        gles::{GlesError, GlesFrame, GlesPixelProgram, GlesRenderer, GlesTexture, Uniform, ffi},
+        gles::{GlesError, GlesFrame, GlesPixelProgram, GlesRenderer, GlesTexProgram, GlesTexture, Uniform, ffi},
         utils::{CommitCounter, DamageSet, DamageSnapshot, OpaqueRegions},
     },
     utils::{Buffer, Physical, Rectangle, Scale, Transform, user_data::UserDataMap},
@@ -84,6 +84,11 @@ pub(crate) struct Look {
 #[derive(Debug)]
 pub(crate) enum What {
     Fill(Color),
+    Pq {
+        texture: GlesTexture,
+        white_nits: f32,
+        program: Rc<GlesTexProgram>,
+    },
     Shadow {
         caster: Round,
         sigma: f64,
@@ -117,6 +122,12 @@ pub(crate) enum Second {
 }
 
 impl Look {
+    pub(crate) fn pq(size: (i32, i32), texture: GlesTexture, white_nits: f32, program: Rc<GlesTexProgram>) -> Self {
+        let whole = Rectangle::from_size(size.into());
+        let what = What::Pq { texture, white_nits, program };
+        Self { shape: Shape::pixels(whole), opacity: 1., what, opaque: vec![whole], region: None }
+    }
+
     /// None for something that cannot be seen.
     pub(crate) fn new(quad: &Quad, picture: Option<&Picture>) -> Option<Self> {
         let shape = Shape::new(quad);
@@ -226,6 +237,7 @@ impl smithay::backend::renderer::element::Element for Element {
     fn src(&self) -> Rectangle<f64, Buffer> {
         match &self.look.what {
             What::Picture { source, .. } => *source,
+            What::Pq { texture, .. } => Rectangle::from_size(texture.size().to_f64()),
             _ => Rectangle::from_size((1., 1.).into()),
         }
     }
@@ -330,6 +342,22 @@ impl RenderElement<GlesRenderer> for Element {
                 let second = Some((texture.lease.texture(), self.tools.blur.linear));
                 with_second(frame, second, |frame| self.shade(frame, &self.tools.material, dst, damage, more))
             }
+            What::Pq { texture, white_nits, program } => {
+                self.tools.counts.drew(damage);
+                let uniforms =
+                    [Uniform::new("white_nits", *white_nits), Uniform::new("code_step", display_step(frame)?)];
+                frame.render_texture_from_to(
+                    texture,
+                    src,
+                    dst,
+                    damage,
+                    opaque,
+                    Transform::Normal,
+                    1.,
+                    Some(program),
+                    &uniforms,
+                )
+            }
             What::Picture { picture, map, light, second, .. } => {
                 self.tools.counts.drew(damage);
                 let (texture, transform) = (&picture.texture, picture.transform);
@@ -351,6 +379,11 @@ impl RenderElement<GlesRenderer> for Element {
                 uniforms.extend(map.uniforms());
                 uniforms.push(Uniform::new("light", *light));
                 uniforms.extend(second.as_ref().map_or_else(no_second, |second| second.uniforms(map, &shape.own)));
+                let step = match second {
+                    Some(Second::Blurred { share, .. }) if *share > 0. => *share * display_step(frame)?,
+                    _ => 0.,
+                };
+                uniforms.push(Uniform::new("blurred_step", step));
                 let second = second.as_ref().map(|second| match second {
                     Second::Small { texture, .. } => (texture, self.tools.blur.trilinear),
                     Second::Blurred { copy, .. } => (copy.lease.texture(), self.tools.blur.linear),
@@ -568,6 +601,16 @@ fn no_second() -> [Uniform<'static>; 7] {
     second([0.; 4], [0.; 2], [0.; 4], 0., 0.)
 }
 
+/// The framebuffer being drawn into can have a different depth from the texture of the blur.
+fn display_step(frame: &mut GlesFrame<'_, '_>) -> Result<f32, GlesError> {
+    frame.with_context(|gl| {
+        let mut bits = 0;
+        // SAFETY: the target is bound for the frame. RED_BITS writes one integer.
+        unsafe { gl.GetIntegerv(ffi::RED_BITS, &mut bits) };
+        if bits == 10 { 1. / 1023. } else { 1. / 255. }
+    })
+}
+
 /// Has a texture on the second unit during a draw.
 fn with_second(
     frame: &mut GlesFrame<'_, '_>,
@@ -603,6 +646,7 @@ pub(crate) fn copy(
     uniforms.extend(map.uniforms());
     uniforms.push(Uniform::new("light", 1.));
     uniforms.extend(no_second());
+    uniforms.push(Uniform::new("blurred_step", 0_f32));
     let whole = [Rectangle::from_size(to.size)];
     tools.counts.drew(&whole);
     let source = Rectangle::from_size(texture.size().to_f64());

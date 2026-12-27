@@ -12,6 +12,7 @@ use tempfile::TempDir;
 use crate::{
     dash::APPS,
     notices::{Bus, Hints, send},
+    quick::{laptop, monitor::Monitor},
     stage::*,
 };
 
@@ -84,10 +85,10 @@ fn the_shell_sleeps_at_rest() {
 }
 
 /// A PipeWire of the test's own, in whose folder the shell looks for it.
-struct PipeWire(std::process::Child);
+pub struct PipeWire(std::process::Child);
 
 impl PipeWire {
-    fn start(folder: &Path) -> Self {
+    pub fn start(folder: &Path) -> Self {
         let file = folder.join("devices.conf");
         std::fs::write(&file, include_str!("../../crates/dwerg-services/tests/devices.conf")).unwrap();
         let mut program = std::process::Command::new("pipewire");
@@ -149,6 +150,25 @@ fn the_shell_sleeps_at_rest_with_notifications() {
     println!("{woken:?}");
     budget!("2F", "notices-wakeups", woken.values().sum::<u64>() as u32);
     drop(app);
+}
+
+/// The quick settings were open over a machine that has all there is a tile for, and an app without a window.
+#[test]
+fn the_shell_sleeps_at_rest_with_the_machine() {
+    let machine = laptop();
+    let environment = ["SYSTEM", "SESSION"].map(|bus| format!("DBUS_{bus}_BUS_ADDRESS={}", machine.address));
+    let app = [("app_id", "org.example.Call"), ("instance", "1")];
+    let _portal = async_io::block_on(Monitor::start(&machine.address, &[&app]));
+    let Real { desk, shell, folder: _folder } = start_with(&environment, &[]);
+    for _ in 0..2 {
+        desk.control(&Command::Toggle { name: "quick-settings".into() });
+        std::thread::sleep(Duration::from_millis(400));
+    }
+    // The bus gives everybody 25 seconds for an answer, and what waited for one wakes when they are over.
+    std::thread::sleep(Duration::from_secs(26));
+    let woken = probe::wakeups_within_a_minute(&[shell]);
+    println!("{woken:?}");
+    budget!("2F", "machine-wakeups", woken.values().sum::<u64>() as u32);
 }
 
 #[test]

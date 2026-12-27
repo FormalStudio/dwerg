@@ -1,7 +1,13 @@
 //! Which pages there are, and in what order.
 
-use dwerg_settings::{Level, Page, Record, records};
+use dwerg_settings::{Action, Level, Page, Record, records};
 use nd::prelude::*;
+
+use crate::{
+    Model, fingers,
+    keyboard::LAYOUTS,
+    shortcuts::{self, COMMANDS},
+};
 
 /// Where a page is in the sidebar.
 #[derive(Clone, Debug, PartialEq)]
@@ -14,44 +20,82 @@ pub struct Place {
     pub icon: Icon,
 }
 
-/// The pages under the names of their groups. A group of one page of the same name has a line in place of the name.
+/// The first visible group sits directly under the search field. The rest have named separators.
 pub const PAGES: [(&str, &[Page]); 4] = [
+    ("Connections", &[Page::Network, Page::Bluetooth]),
     ("Devices", &[Page::Displays, Page::Sound, Page::Power, Page::Pointing, Page::Keyboard]),
-    ("Desktop", &[Page::Appearance, Page::Bar, Page::Windows, Page::Workspaces, Page::Notifications]),
-    ("Apps", &[Page::Apps]),
-    ("System", &[Page::Privacy, Page::Accessibility, Page::Region]),
+    ("Desktop", &[Page::Appearance, Page::Bar, Page::Windows, Page::Workspaces, Page::Notifications, Page::Apps]),
+    ("System", &[Page::Privacy, Page::Fingerprint, Page::Accessibility, Page::Region]),
 ];
 
 /// Where a page is. A new one does not build before it has a line here.
 pub fn place(page: Page) -> Place {
-    let (id, title, symbol, icon) = match page {
-        Page::Displays => ("displays", "Displays", "video-display-symbolic", Icon::Maximize),
-        Page::Sound => ("sound", "Sound", "audio-speakers-symbolic", Icon::Volume),
-        Page::Power => ("power", "Power", "battery-symbolic", Icon::Settings),
-        Page::Pointing => ("pointing", "Touchpad and Mouse", "input-mouse-symbolic", Icon::Hand),
-        Page::Keyboard => ("keyboard", "Keyboard and Shortcuts", "input-keyboard-symbolic", Icon::Code),
-        Page::Appearance => ("appearance", "Appearance", "preferences-desktop-appearance-symbolic", Icon::Image),
-        Page::Bar => ("bar", "Bar and Dock", "preferences-desktop-apps-symbolic", Icon::PanelBottom),
-        Page::Windows => ("windows", "Windows and Tiling", "focus-windows-symbolic", Icon::AppWindow),
-        Page::Workspaces => {
-            ("workspaces", "Workspaces and Overview", "preferences-desktop-multitasking-symbolic", Icon::Copy)
-        }
-        Page::Notifications => {
-            ("notifications", "Notifications", "preferences-system-notifications-symbolic", Icon::BellOff)
-        }
-        Page::Apps => ("apps", "Apps", "view-app-grid-symbolic", Icon::Inbox),
-        Page::Privacy => ("privacy", "Privacy and Lock", "preferences-system-privacy-symbolic", Icon::Lock),
-        Page::Accessibility => {
-            ("accessibility", "Accessibility", "preferences-desktop-accessibility-symbolic", Icon::User)
-        }
-        Page::Region => ("region", "Date, Language and Region", "preferences-desktop-locale-symbolic", Icon::Globe),
+    let (symbol, icon) = match page {
+        Page::Network => ("network-wireless-symbolic", Icon::Globe),
+        Page::Bluetooth => ("bluetooth-active-symbolic", Icon::Circle),
+        Page::Displays => ("video-display-symbolic", Icon::Maximize),
+        Page::Sound => ("audio-speakers-symbolic", Icon::Volume),
+        Page::Power => ("system-shutdown-symbolic", Icon::Settings),
+        Page::Pointing => ("input-mouse-symbolic", Icon::Hand),
+        Page::Keyboard => ("input-keyboard-symbolic", Icon::Code),
+        Page::Appearance => ("preferences-desktop-appearance-symbolic", Icon::Image),
+        Page::Bar => ("preferences-desktop-apps-symbolic", Icon::PanelBottom),
+        Page::Windows => ("focus-windows-symbolic", Icon::AppWindow),
+        Page::Workspaces => ("preferences-desktop-multitasking-symbolic", Icon::Copy),
+        Page::Notifications => ("preferences-system-notifications-symbolic", Icon::BellOff),
+        Page::Apps => ("view-app-grid-symbolic", Icon::Inbox),
+        Page::Privacy => ("preferences-system-privacy-symbolic", Icon::Lock),
+        Page::Fingerprint => ("auth-fingerprint-symbolic", Icon::Lock),
+        Page::Accessibility => ("preferences-desktop-accessibility-symbolic", Icon::User),
+        Page::Region => ("preferences-system-time-symbolic", Icon::Clock),
     };
-    Place { id, title, icon: Icon::symbolic(symbol, icon) }
+    Place { id: page.id(), title: page.title(), icon: Icon::symbolic(symbol, icon) }
+}
+
+/// What a page is called on this machine.
+pub(crate) fn title(page: Page, model: &Model) -> &'static str {
+    match page {
+        Page::Fingerprint => fingers::title(page, model.reader()),
+        Page::Power if model.battery().is_some() => "Battery",
+        Page::Network if !model.machine().has_wifi() => "Network",
+        page => page.title(),
+    }
+}
+
+/// The settings that do something. One that waits for a package of the roadmap is in none of what the app shows.
+pub fn working() -> impl Iterator<Item = &'static Record> {
+    records().iter().filter(|record| record.about.more.waits.is_none())
+}
+
+/// Whether this machine has anything that a page is for.
+pub(crate) fn is_there(page: Page, model: &Model) -> bool {
+    match page {
+        Page::Network => model.machine().has_networks(),
+        Page::Bluetooth => model.machine().known().bluetooth.exists,
+        Page::Fingerprint => model.reader().is_some(),
+        page => working().any(|record| record.about.page == page),
+    }
+}
+
+/// What is on a page that is no setting, and so has no words of its own to be found by.
+fn words(page: Page) -> &'static str {
+    match page {
+        Page::Network => "wi-fi wifi wireless network internet wired ethernet vpn password airplane mode",
+        Page::Bluetooth => "bluetooth wireless devices headphones pair connect",
+        Page::Sound => "sound volume output input device speakers headphones microphone mute apps",
+        _ => "",
+    }
+}
+
+/// Whether a search is for something on a page that is no setting: each word of it begins one there.
+pub(crate) fn is_found(page: Page, wanted: &str) -> bool {
+    let wanted = wanted.to_lowercase();
+    wanted.split_whitespace().all(|part| words(page).split(' ').any(|word| word.starts_with(part)))
 }
 
 /// The page with an id.
 pub(crate) fn page(id: &str) -> Option<Page> {
-    PAGES.iter().flat_map(|(_, pages)| *pages).copied().find(|page| place(*page).id == id)
+    PAGES.iter().flat_map(|(_, pages)| *pages).copied().find(|page| page.id() == id)
 }
 
 /// Settings that are together on a page.
@@ -76,15 +120,30 @@ fn groups(page: Page) -> Vec<Together> {
             ("Battery", &["power.saver-on-low-battery", "bar.battery-percentage"]),
         ],
         Page::Pointing => &[
-            ("Touchpad", &["touchpad."]),
+            (
+                "Touchpad",
+                &[
+                    "touchpad.enabled",
+                    "touchpad.speed",
+                    "touchpad.scroll-speed",
+                    "touchpad.natural-scroll",
+                    "touchpad.acceleration",
+                ],
+            ),
+            ("Mouse", &["mouse.speed", "mouse.scroll-speed", "mouse.natural-scroll", "mouse.acceleration"]),
+            ("Touchpad Clicks and Gestures", &["touchpad."]),
+            ("Mouse Buttons", &["mouse."]),
             ("Gestures", &["gestures."]),
-            ("Mouse", &["mouse."]),
             ("Pointing Stick", &["pointing-stick."]),
+            ("Drag and Drop", &["drag.spring-delay"]),
             ("Single Devices", &["input.device"]),
         ],
-        Page::Keyboard => {
-            &[("Typing", &["keyboard."]), ("Your Own Shortcuts", &["keys.command"]), ("Shortcuts", &["keys."])]
-        }
+        Page::Keyboard => &[
+            ("Layouts", &[LAYOUTS, "keyboard.layout-per-window"]),
+            ("Typing", &["keyboard."]),
+            ("Super Key", &["keys.super", "keys.super-right"]),
+            ("Your Own", &[COMMANDS]),
+        ],
         Page::Appearance => &[
             ("Style", &["appearance.style", "appearance.accent"]),
             ("Background", &["appearance.wallpaper", "appearance.wallpaper-dark"]),
@@ -92,7 +151,13 @@ fn groups(page: Page) -> Vec<Together> {
             ("Icons and Pointer", &["appearance.icons", "appearance.cursor", "appearance.cursor-size"]),
             ("Effects", &["appearance.blur"]),
         ],
-        Page::Bar => &[("Bar", &["bar."]), ("Now Playing", &["now-playing."]), ("Dock", &["dock."])],
+        Page::Bar => &[
+            ("Bar Items", &["bar.left", "bar.center", "bar.right"]),
+            ("Bar", &["bar."]),
+            ("Now Playing", &["now-playing."]),
+            ("Quick Settings", &["quick-settings."]),
+            ("Dock", &["dock."]),
+        ],
         Page::Windows => &[
             ("Window Layout", &["tiling.layout", "tiling.column-width"]),
             ("Title Bar", &["windows.buttons", "windows.buttons-side", "windows.round-corners"]),
@@ -105,8 +170,9 @@ fn groups(page: Page) -> Vec<Together> {
         Page::Notifications => {
             &[("Banners", &["notifications.do-not-disturb", "notifications.position", "notifications.time"])]
         }
-        Page::Apps => &[],
+        Page::Network | Page::Bluetooth | Page::Apps => &[],
         Page::Privacy => &[("Screen Lock", &["lock."]), ("Permissions", &["privacy."])],
+        Page::Fingerprint => &[("Screen Lock", &["lock.fingerprint"])],
         Page::Accessibility => &[("Motion", &["motion.reduced"])],
         Page::Region => &[("Date and Time", &["clock."])],
     };
@@ -118,7 +184,7 @@ fn groups(page: Page) -> Vec<Together> {
 pub fn homes(page: Page) -> Vec<(&'static str, Vec<&'static Record>)> {
     let is_here =
         |record: &&Record| record.about.page == page && record.about.level == Level::Shown && !record.key.contains('*');
-    let mut left: Vec<&'static Record> = records().iter().filter(is_here).collect();
+    let mut left: Vec<&'static Record> = working().filter(is_here).collect();
     let groups = groups(page);
     let named: Vec<&str> = groups.iter().flat_map(|group| group.keys).copied().collect();
     let mut homes = Vec::new();
@@ -132,6 +198,14 @@ pub fn homes(page: Page) -> Vec<(&'static str, Vec<&'static Record>)> {
             here.extend(left.extract_if(.., |record| is_it(record)));
         }
         homes.push((group.title, here));
+    }
+    // The shortcuts are together as their table has them.
+    for record in left.extract_if(.., |record| shortcuts::has_page(record)) {
+        let section = record.key.strip_prefix("keys.").and_then(Action::named).map_or("", Action::section);
+        match homes.last_mut() {
+            Some((title, here)) if *title == section => here.push(record),
+            _ => homes.push((section, vec![record])),
+        }
     }
     homes.push(("", left));
     homes.retain(|(_, records)| !records.is_empty());

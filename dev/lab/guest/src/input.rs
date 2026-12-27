@@ -340,6 +340,7 @@ fn parse_chord(chord: &str) -> io::Result<Vec<u16>> {
                 "PageDown" => 109,
                 "Delete" => 111,
                 "Print" => 99,
+                "Power" => 116,
                 f if f.len() > 1 && f.starts_with('F') => match f[1..].parse::<u16>() {
                     Ok(n @ 1..=10) => 58 + n,
                     Ok(n @ 11..=12) => 76 + n,

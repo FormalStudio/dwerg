@@ -6,7 +6,7 @@ use super::reader::Daemon;
 use crate::stage::{DOWN, ENTER, LEFT, Scene, Stage};
 
 #[path = "../../../crates/dwerg-services/tests/udisks/mod.rs"]
-mod udisks;
+pub mod udisks;
 use udisks::Disks;
 
 fn menu(stage: &Stage, open: bool) {

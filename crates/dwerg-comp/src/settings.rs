@@ -32,6 +32,9 @@ pub(crate) fn follow(
             to.send(settings).ok();
         }
     };
+    if let Err(error) = dwerg_settings::take_back(file, kept.as_deref()) {
+        tracing::error!("the displays do not go back: {error}");
+    }
     let (settings, mistakes, watch) = Watch::start(file, kept, changed);
     tell(&name, &mistakes);
     let watch = watch.inspect_err(|error| tracing::error!("{name} is not followed: {error}")).ok();

@@ -10,7 +10,6 @@ use smithay::{
     },
 };
 
-use super::place::from_x11;
 use crate::xdg::WindowInfo;
 
 /// A copy, so that nothing of the window manager is kept with it.
@@ -51,8 +50,8 @@ fn wants_bar(window: &X11Surface) -> bool {
     !own && window.motif_hints().decorations.is_none_or(titled)
 }
 
-/// `asked` when it has asked for its place with a request, and `silent` when it said that it opens without the user.
-pub(super) fn said_by(window: &X11Surface, asked: bool, silent: bool) -> Said {
+/// `own` is where it is on the desktop, `asked` when it has asked for its place with a request, and `silent` when it said that it opens without the user.
+pub(super) fn said_by(window: &X11Surface, own: Point, asked: bool, silent: bool) -> Said {
     use WmWindowType::{Desktop, Dock, Normal, Splash};
     let kind = window.window_type().unwrap_or(Normal);
     // One that no window manager is to touch, or that is as good as that.
@@ -60,12 +59,11 @@ pub(super) fn said_by(window: &X11Surface, asked: bool, silent: bool) -> Said {
     let types = window.input_model() != WmInputModel::None;
     let aside = matches!(kind, Desktop | Dock | Splash);
     let skipped = window.is_skip_taskbar() || window.is_skip_pager();
-    let rect = from_x11(window.last_configure());
-    let own = Point::new(rect.x, rect.y);
+    let is_moved = window.last_configure().loc != Default::default();
     let hinted = match window.size_hints().and_then(|hints| hints.position) {
         Some((WmSizeHintsSpecification::UserSpecified, ..)) => true,
         // Many a toolkit says this of every window, wherever it is.
-        Some(_) => own != Point::default(),
+        Some(_) => is_moved,
         None => false,
     };
     let level = match kind {

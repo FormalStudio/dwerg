@@ -13,7 +13,7 @@ use dwerg_settings::{
 use smithay::reexports::wayland_server::{Resource, backend::ClientId};
 
 use super::{held::Held, offer::Room};
-use crate::{State, TimerId, accent::ACCENT};
+use crate::{State, TimerId, accent};
 
 /// The surface of the shell that shows the windows.
 pub(super) const NAME: &str = "switcher";
@@ -380,7 +380,7 @@ impl State {
         let Some(node) = self.window_node(id) else { return };
         let rect = Rect { x: window.rect.x - output.x, y: window.rect.y - output.y, ..window.rect };
         let snap = self.scene.node(node).map(|node| node.snap).unwrap_or_default();
-        let hairline = Some((ACCENT, FRAME));
+        let hairline = Some((accent::of(&self.settings.appearance), FRAME));
         let frame = self.scene.insert(space, Node { hairline, snap, ..Node::new(rect, Content::Same(node)) });
         self.wm.switch.iter_mut().for_each(|switch| switch.frame = frame);
         self.redraw_all();

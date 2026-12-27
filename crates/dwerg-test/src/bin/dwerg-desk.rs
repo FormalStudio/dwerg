@@ -1,6 +1,6 @@
 //! The compositor with its test control socket, as [`Desk`](dwerg_test::Desk) starts it:
 //! `dwerg-desk <control socket> <wayland socket> <real|virtual> <output>... [-- <shell> <argument>...]`. The settings are
-//! `settings.toml` beside the control socket.
+//! `settings.toml` beside the control socket, and wallpapers are kept in `DWERG_DESK_WALLPAPERS` if that is set.
 
 use std::{ffi::OsString, path::PathBuf};
 
@@ -25,8 +25,17 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
     }
     let settings = Some(control.with_file_name("settings.toml"));
-    let options =
-        Options { socket: Some(socket), clock, shell, settings, control: Some(control), ..Default::default() };
+    let backgrounds = Some(control.with_file_name("backgrounds"));
+    let options = Options {
+        socket: Some(socket),
+        clock,
+        shell,
+        settings,
+        backgrounds,
+        wallpapers: std::env::var_os("DWERG_DESK_WALLPAPERS").map(PathBuf::from),
+        control: Some(control),
+        ..Default::default()
+    };
     Compositor::new(options, |_| Headless::open(&outputs, clock))?.run()?;
     Ok(())
 }

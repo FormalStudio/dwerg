@@ -216,15 +216,12 @@ pub struct More {
 pub enum Waits {
     /// Until then it does nothing.
     For(&'static str),
-    /// Until then it does nothing there: `on the desktop`.
-    Partly(&'static str, &'static str),
 }
 
 impl std::fmt::Display for Waits {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::For(package) => write!(f, "not yet: {package}"),
-            Self::Partly(package, what) => write!(f, "not yet {what}: {package}"),
         }
     }
 }
@@ -286,6 +283,8 @@ pub enum Level {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[expect(missing_docs, reason = "each is the name of the page")]
 pub enum Page {
+    Network,
+    Bluetooth,
     Displays,
     Sound,
     Power,
@@ -298,8 +297,57 @@ pub enum Page {
     Notifications,
     Apps,
     Privacy,
+    Fingerprint,
     Accessibility,
     Region,
+}
+
+impl Page {
+    /// Its id, with which `dwerg-settings` opens it.
+    pub fn id(self) -> &'static str {
+        match self {
+            Self::Network => "network",
+            Self::Bluetooth => "bluetooth",
+            Self::Displays => "displays",
+            Self::Sound => "sound",
+            Self::Power => "power",
+            Self::Pointing => "pointing",
+            Self::Keyboard => "keyboard",
+            Self::Appearance => "appearance",
+            Self::Bar => "bar",
+            Self::Windows => "windows",
+            Self::Workspaces => "workspaces",
+            Self::Notifications => "notifications",
+            Self::Apps => "apps",
+            Self::Privacy => "privacy",
+            Self::Fingerprint => "fingerprint",
+            Self::Accessibility => "accessibility",
+            Self::Region => "region",
+        }
+    }
+
+    /// What it is called.
+    pub fn title(self) -> &'static str {
+        match self {
+            Self::Network => "Wi-Fi and Network",
+            Self::Bluetooth => "Bluetooth",
+            Self::Displays => "Displays",
+            Self::Sound => "Sound",
+            Self::Power => "Power",
+            Self::Pointing => "Touchpad and Mouse",
+            Self::Keyboard => "Keyboard and Shortcuts",
+            Self::Appearance => "Appearance",
+            Self::Bar => "Bar and Dock",
+            Self::Windows => "Windows and Tiling",
+            Self::Workspaces => "Workspaces and Overview",
+            Self::Notifications => "Notifications",
+            Self::Apps => "Apps",
+            Self::Privacy => "Privacy and Lock",
+            Self::Fingerprint => "Fingerprint & Password",
+            Self::Accessibility => "Accessibility",
+            Self::Region => "Date, Language and Region",
+        }
+    }
 }
 
 /// A setting with everything that is known of it.
@@ -599,8 +647,7 @@ pub fn reference() -> String {
             Applies::NextLogin => "at the next login",
         };
         let seen = match about.more.waits {
-            Some(waits @ Waits::For(_)) => waits.to_string(),
-            Some(waits) => format!("{seen}, {waits}"),
+            Some(waits) => waits.to_string(),
             None => seen.into(),
         };
         text += &format!("| `{key}` | {wanted} | {default} | {seen} | {help} |\n");

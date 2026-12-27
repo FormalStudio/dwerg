@@ -176,7 +176,7 @@ fn twice_the_pace_is_there_in_half_the_time() {
 }
 
 #[test]
-fn counting_from_another_zero_keeps_the_motion() {
+fn counting_from_another_zero_or_the_other_way_keeps_the_motion() {
     let mut motion = Motion::at(2.);
     motion.to(at(0.), 3., Style::new(250, Curve::EaseOutCubic));
     for interrupted in [false, true] {
@@ -189,6 +189,8 @@ fn counting_from_another_zero_keeps_the_motion() {
         for ms in [0, 50, 110, 200, 900] {
             let (a, b) = (motion.sample(at(f64::from(ms) / 1000.)), shifted.sample(at(f64::from(ms) / 1000.)));
             assert!((a.value - 1. - b.value).abs() < 1e-12 && (a.speed - b.speed).abs() < 1e-9);
+            let other = motion.mirrored().sample(at(f64::from(ms) / 1000.));
+            assert!((a.value + other.value).abs() < 1e-12 && (a.speed + other.speed).abs() < 1e-9);
         }
     }
 }

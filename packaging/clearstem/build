@@ -1,0 +1,15 @@
+#!/bin/sh
+# Builds dwerg-clearstem in a container of this kind of machine, tests it in a fresh one, and leaves it in target/clearstem.
+#
+#   packaging/clearstem/build
+#   packaging/clearstem/build --check   only says whether the last release has the versions of today
+set -eu
+cd "$(dirname "$0")/../.."
+if [ "${1-}" = --check ]; then
+    rm -rf target/clearstem-released
+    last=$(gh release list --exclude-drafts --limit 100 --json tagName --jq 'map(select(.tagName | startswith("clearstem-"))) | .[0].tagName')
+    gh release download "$last" --pattern "versions-$(uname -m)" --dir target/clearstem-released
+    exec dev/box packaging/clearstem/check
+fi
+dev/box packaging/clearstem/make
+dev/box packaging/clearstem/test/run

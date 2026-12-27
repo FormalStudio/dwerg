@@ -32,6 +32,14 @@ pub enum Command {
     Focus(Option<WindowId>),
     /// Put a window in front with its dialogs. The focus stays where it is.
     Raise(WindowId),
+    /// Put a window with its family back under these, which [`Desktop::above`] said were over it before it came to the front.
+    /// Changes nothing when it is under all of them already.
+    Lower {
+        /// The first window of the family.
+        window: WindowId,
+        /// What was over it.
+        under: Vec<WindowId>,
+    },
     /// Show a workspace on its output, which is the one in use then. The focus goes to the window there that was used
     /// last, or to none.
     ///
@@ -292,8 +300,13 @@ impl Desktop {
     /// Without outputs or windows.
     pub fn new() -> Self {
         let unseen = OutputId::UNSEEN;
-        let output =
-            Output { id: unseen, rect: Rect::new(0., 0., 1920., 1080.), reserved: Default::default(), notch: None };
+        let output = Output {
+            id: unseen,
+            rect: Rect::new(0., 0., 1920., 1080.),
+            reserved: Default::default(),
+            bar: Default::default(),
+            notch: None,
+        };
         let first = NonZeroU32::MIN;
         let active = WorkspaceId::nth(first);
         let mut desktop = Self {
@@ -371,6 +384,7 @@ impl Desktop {
             Command::Focus(None) => self.focus = None,
             Command::Focus(Some(id)) => self.use_there(id),
             Command::Raise(id) => self.raise(id),
+            Command::Lower { window, under } => self.lower(window, &under),
             Command::ActivateWorkspace(id) => self.activate_workspace(id),
             Command::MoveToWorkspace { window, workspace } => self.move_family(window, workspace),
             Command::MoveToNewWorkspace { window, before } => {
@@ -967,6 +981,7 @@ mod tests {
             id: OutputId::new(1).unwrap(),
             rect: Rect::new(0., 0., 1920., 1080.),
             reserved: Insets { top: 32., ..Default::default() },
+            bar: Default::default(),
             notch: None,
         }]));
         (desktop, WindowId::new(1).unwrap())

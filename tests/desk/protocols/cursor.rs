@@ -31,11 +31,16 @@ pub fn write_shape(theme: &Path, name: &str, colors: &[u32], delay: u32) {
 /// A desk that draws the pointer: red as it is by itself, green and then blue over text, and white with something in the
 /// hand.
 pub fn with_pointer(outputs: &[&str]) -> Desk {
+    let shapes: [(&str, &[u32], u32); 3] =
+        [("default", &[RED], 0), ("text", &[GREEN, BLUE], 100), ("grabbing", &[WHITE], 0)];
+    with_shapes(outputs, &shapes)
+}
+
+/// The same with shapes of a test's own: name, colours and how long each of them stays.
+pub fn with_shapes(outputs: &[&str], shapes: &[(&str, &[u32], u32)]) -> Desk {
     let desk = Desk::start(outputs);
     let theme = desk.dir().join("theme");
-    write_shape(&theme, "default", &[RED], 0);
-    write_shape(&theme, "text", &[GREEN, BLUE], 100);
-    write_shape(&theme, "grabbing", &[WHITE], 0);
+    shapes.iter().for_each(|(name, colors, delay)| write_shape(&theme, name, colors, *delay));
     desk.control(&Command::Settings { toml: format!("[appearance]\ncursor = {theme:?}\n") });
     desk.control(&Command::ShowPointer);
     desk

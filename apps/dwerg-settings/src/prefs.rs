@@ -21,16 +21,28 @@ pub fn page(id: String, is_narrow: bool, groups: Vec<AnyElement>) -> AnyElement 
     div().id(id).flex_1().min_h_0().w_full().overflow_y_scroll().child(inside).into_any_element()
 }
 
+/// A page that does not scroll itself, for one with a list that does.
+pub fn still_page(id: String, is_narrow: bool, parts: Vec<AnyElement>) -> AnyElement {
+    let side = if is_narrow { px(18.) } else { px(24.) };
+    let column = v_flex().size_full().max_w(COLUMN).mx_auto().gap(px(18.)).children(parts);
+    div().id(id).flex_1().min_h_0().w_full().px(side).pt(px(18.)).child(column).into_any_element()
+}
+
 /// Rows in a box, under a heading.
 pub struct Group {
     title: Option<SharedString>,
     icon: Option<Icon>,
+    number: Option<usize>,
+    beside: Option<AnyElement>,
+    above: Option<AnyElement>,
     rows: Vec<AnyElement>,
+    below: Option<SharedString>,
+    target: Option<(String, bool)>,
 }
 
 /// A group of rows.
 pub fn group(title: Option<SharedString>) -> Group {
-    Group { title, icon: None, rows: Vec::new() }
+    Group { title, icon: None, number: None, beside: None, above: None, rows: Vec::new(), below: None, target: None }
 }
 
 impl Group {
@@ -40,24 +52,73 @@ impl Group {
         self
     }
 
+    /// A number before the heading.
+    pub fn number(mut self, number: usize) -> Self {
+        self.number = Some(number);
+        self
+    }
+
+    /// Puts something right after the heading.
+    pub fn beside(mut self, beside: Option<AnyElement>) -> Self {
+        self.beside = beside;
+        self
+    }
+
+    /// Puts something between the heading and the box.
+    pub fn above(mut self, above: AnyElement) -> Self {
+        self.above = Some(above);
+        self
+    }
+
     /// Adds rows.
     pub fn rows(mut self, rows: impl IntoIterator<Item = AnyElement>) -> Self {
         self.rows.extend(rows);
         self
     }
 
+    /// A line under the box.
+    pub fn below(mut self, line: Option<&'static str>) -> Self {
+        self.below = line.map(Into::into);
+        self
+    }
+
+    /// Has it found like a row, by this id, with a mark if it is what was looked for.
+    pub fn target(mut self, id: String, is_marked: bool) -> Self {
+        self.target = Some((id, is_marked));
+        self
+    }
+
     /// Whether nothing is in it.
     pub fn is_empty(&self) -> bool {
-        self.rows.is_empty()
+        self.rows.is_empty() && self.above.is_none()
     }
 
     /// The heading and the box.
     pub fn build(self, cx: &App) -> AnyElement {
         let theme = cx.theme();
         let title = self.title.map(|title| {
-            let picture = self.icon.map(|picture| icon(picture, 16.).text_color(theme.text.primary));
-            let title = text(title).font_weight(FontWeight::BOLD);
-            h_flex().gap(px(10.)).items_center().mb(px(10.)).children(picture).child(title)
+            let picture = self.icon.map(|picture| icon(picture, 18.).text_color(theme.text.accent));
+            let title = text(title)
+                .text_size(px(16.))
+                .line_height(px(20.))
+                .font_weight(FontWeight::BOLD)
+                .text_color(theme.text.primary);
+            let number = self.number.map(|number| {
+                let number = text(number.to_string())
+                    .text_size(px(13.))
+                    .font_weight(FontWeight::BOLD)
+                    .text_color(theme.accent_container.fg);
+                let chip = h_flex().min_w(px(24.)).h(px(20.)).px(px(6.)).justify_center().items_center();
+                chip.rounded(px(6.)).bg(theme.accent_container.bg).child(number)
+            });
+            h_flex()
+                .gap(px(8.))
+                .items_center()
+                .mb(px(9.))
+                .children(picture)
+                .children(number)
+                .child(title)
+                .children(self.beside)
         });
         let shade = |share: f32, y: f32, blur: f32, spread: f32| BoxShadow {
             color: theme.widget.shadow.opacity(share),
@@ -66,7 +127,8 @@ impl Group {
             spread_radius: px(spread),
             inset: false,
         };
-        let line = || div().h(px(1.)).mx(px(16.)).flex_none().bg(theme.separator).into_any_element();
+        let line = || div().h(px(1.)).mx(px(16.)).flex_none().bg(theme.separator.opacity(0.75)).into_any_element();
+        let has_rows = !self.rows.is_empty();
         let mut rows = Vec::new();
         for row in self.rows {
             if !rows.is_empty() {
@@ -74,13 +136,26 @@ impl Group {
             }
             rows.push(row);
         }
+        // The hairline follows the list's outline without taking space from the controls.
+        let outline = if theme.is_dark() { 0.18 } else { 0.07 };
         let list = v_flex()
             .w_full()
             .rounded(px(12.))
             .bg(theme.surface.raised)
-            .shadow(vec![shade(0.03, 0., 0., 1.), shade(0.07, 1., 3., 1.), shade(0.03, 2., 6., 2.)])
+            .shadow(vec![shade(outline, 0., 0., 1.), shade(0.06, 1., 2., 0.)])
             .children(rows);
-        v_flex().w_full().flex_none().children(title).child(list).into_any_element()
+        let below = self
+            .below
+            .map(|line| text(line).text_size(px(13.)).text_color(theme.text.secondary).mt(px(8.)).ml(px(16.)));
+        let above = self.above.map(|above| div().w_full().mb(px(if has_rows { 24. } else { 0. })).child(above));
+        let group = v_flex().w_full().flex_none();
+        let Some((id, is_marked)) = self.target else {
+            let group = group.children(title).children(above).children(has_rows.then_some(list));
+            return group.children(below).into_any_element();
+        };
+        let mark = is_marked.then(|| mark(cx).inset(px(-8.)));
+        let group = group.id(id).relative().children(mark).children(title).children(above);
+        group.children(has_rows.then_some(list)).children(below).into_any_element()
     }
 }
 
@@ -88,11 +163,15 @@ impl Group {
 pub struct Row {
     id: String,
     label: SharedString,
+    before: Option<AnyElement>,
+    icon: Option<Icon>,
     beside: Option<AnyElement>,
     help: Vec<SharedString>,
     is_dimmed: bool,
+    is_marked: bool,
     note: Option<SharedString>,
     control: Option<AnyElement>,
+    below: Option<AnyElement>,
     press: Option<Handler>,
     menu: Option<Build>,
 }
@@ -103,17 +182,33 @@ pub fn row(id: String, label: impl Into<SharedString>) -> Row {
     Row {
         id,
         label,
+        before: None,
+        icon: None,
         beside: None,
         help: Vec::new(),
         is_dimmed: false,
+        is_marked: false,
         note: None,
         control: None,
+        below: None,
         press: None,
         menu: None,
     }
 }
 
 impl Row {
+    /// Puts a picture before the label.
+    pub fn before(mut self, before: Option<AnyElement>) -> Self {
+        self.before = before;
+        self
+    }
+
+    /// A small picture before the label.
+    pub fn icon(mut self, icon: Icon) -> Self {
+        self.icon = Some(icon);
+        self
+    }
+
     /// Puts something right after the label.
     pub fn beside(mut self, beside: Option<AnyElement>) -> Self {
         self.beside = beside;
@@ -132,6 +227,12 @@ impl Row {
         self
     }
 
+    /// Shows that it is the one that was asked for.
+    pub fn marked(mut self, is_marked: bool) -> Self {
+        self.is_marked = is_marked;
+        self
+    }
+
     /// Words before the control.
     pub fn note(mut self, note: Option<impl Into<SharedString>>) -> Self {
         self.note = note.map(Into::into);
@@ -141,6 +242,12 @@ impl Row {
     /// The control at the end.
     pub fn control(mut self, control: impl IntoElement) -> Self {
         self.control = Some(control.into_any_element());
+        self
+    }
+
+    /// A control that has no room at the end, under the label.
+    pub fn below(mut self, control: AnyElement) -> Self {
+        self.below = Some(control);
         self
     }
 
@@ -160,33 +267,54 @@ impl Row {
     pub fn build(self, cx: &App) -> AnyElement {
         let theme = cx.theme();
         let ink = if self.is_dimmed { theme.text.secondary } else { theme.text.primary };
-        let small = |line: SharedString| text(line).text_size(px(13.)).text_color(theme.text.secondary);
+        let small =
+            |line: SharedString| text(line).text_size(px(13.)).line_height(px(17.)).text_color(theme.text.secondary);
+        let interactive = self.press.is_some() && !self.is_dimmed;
         let label = text(self.label.clone()).text_color(ink);
         // The room for a press on what is beside the label does not move the label.
         let first = h_flex().items_center().child(div().min_w_0().child(label)).children(self.beside);
-        let mut words = v_flex()
+        let words = v_flex()
             .flex_1()
             .min_w_0()
-            .min_h(px(54.))
+            .min_h(px(if self.before.is_some() { 66. } else { 54. }))
             .py(px(6.))
             .justify_center()
             .gap(px(2.))
             .child(first)
-            .children(self.help.into_iter().map(small));
+            .children(self.help.into_iter().map(small))
+            .children(self.below);
+        let mut beside_control = h_flex()
+            .flex_1()
+            .min_w_0()
+            .items_center()
+            .gap(px(12.))
+            .children(self.before)
+            .children(self.icon.map(|of| icon(of, 16.).text_color(theme.text.secondary)))
+            .child(words)
+            .children(self.note.map(|note| {
+                let value = text(note).text_size(px(14.)).text_color(theme.text.secondary).truncate();
+                div().max_w(relative(0.55)).child(value)
+            }));
         if let Some(press) = self.press {
-            words = words.on_tap(move |_, window, cx| press(window, cx));
+            beside_control = beside_control.on_tap(move |_, window, cx| press(window, cx));
         }
+        let mark = mark(cx).inset(px(4.));
         let mut row = h_flex()
             .id(self.id)
+            .relative()
             .role(Role::Group, self.label)
             .w_full()
             .flex_none()
             .items_center()
             .gap(px(12.))
             .px(px(16.))
-            .child(words)
-            .children(self.note.map(small))
+            .children(self.is_marked.then_some(mark))
+            .child(beside_control)
             .children(self.control);
+        if interactive {
+            let hover = theme.text.primary.opacity(0.055);
+            row = row.rounded(px(10.)).hover(move |style| style.bg(hover));
+        }
         if let Some(menu) = self.menu {
             row = row.context_menu(move |new, _, _| menu(new));
         }
@@ -194,18 +322,39 @@ impl Row {
     }
 }
 
+/// What is behind the setting that was asked for. It goes in something that is `relative`.
+pub fn mark(cx: &App) -> Div {
+    div().absolute().rounded(px(8.)).bg(cx.theme().accent.opacity(0.2))
+}
+
 /// A small dot of the accent colour, with a menu. It takes the room that a finger needs, and moves nothing for it.
 pub fn dot(id: String, name: String, menu: impl Fn(ContextMenu) -> ContextMenu + 'static, cx: &App) -> AnyElement {
     let accent = cx.theme().accent;
-    let mark = div().absolute().top(px(13.5)).left(px(13.5)).size(px(7.)).rounded_full().bg(accent);
+    let mark = h_flex().size_full().justify_center().items_center();
+    let mark = mark.child(div().size(px(7.)).rounded_full().bg(accent));
+    let dot = faced(menu_button(id, name, Icon::Circle, menu), mark).size(px(34.)).my(px(-7.)).ml(px(-5.));
+    // The innermost tap counts, so the row under it is not pressed as well.
+    dot.on_tap(|_, _, _| {}).into_any_element()
+}
+
+/// A button that opens a menu under itself.
+pub fn menu_button(
+    id: String,
+    name: String,
+    icon: Icon,
+    menu: impl Fn(ContextMenu) -> ContextMenu + 'static,
+) -> Button {
     let at = id.clone();
-    // A button without an icon writes its tooltip, and one with an icon has no other colour. So its icon is under the mark.
-    let button = icon_button(id, Icon::Circle).tooltip(name).text_size(px(1.)).size(px(34.)).on_click(
-        move |_: &ClickEvent, window, cx| {
-            let Some((node, frame)) = cx.node_with_id(window.id(), &at) else { return };
-            let y = frame.map_or(0., |frame| frame.size.height);
-            show_context_menu(cx, window.id(), node, 0., y, menu(ContextMenu::default()));
-        },
-    );
-    div().relative().flex_none().size(px(34.)).my(px(-7.)).ml(px(-5.)).child(button).child(mark).into_any_element()
+    icon_button(id, icon).tooltip(name).on_click(move |_: &ClickEvent, window, cx| {
+        let Some((node, frame)) = cx.node_with_id(window.id(), &at) else { return };
+        let y = frame.map_or(0., |frame| frame.size.height);
+        show_context_menu(cx, window.id(), node, 0., y, menu(ContextMenu::default()));
+    })
+}
+
+/// A button that looks like something else, and is as large as this is. One without an icon writes its tooltip, and one with
+/// an icon has no other colour, so the icon is there, too small to be seen under the face.
+pub fn faced(button: Button, face: impl IntoElement) -> Div {
+    let button = button.text_size(px(1.)).size_full();
+    div().relative().flex_none().child(div().absolute().inset_0().child(button)).child(face)
 }

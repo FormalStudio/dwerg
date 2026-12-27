@@ -1,0 +1,5 @@
+# WP 3B.
+
+[cast-processor]
+limit = 2.5
+unit = "times the processor time of the compositor's main thread for a frame that is new in every pixel, 1 is without a cast"

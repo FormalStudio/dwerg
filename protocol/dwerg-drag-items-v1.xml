@@ -1,0 +1,197 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<protocol name="dwerg_drag_items_v1">
+  <copyright>
+    SPDX-License-Identifier: MIT
+    Copyright (c) 2026 the Dwerg authors
+  </copyright>
+
+  <description summary="the things that a drag between apps carries">
+    A drag of wl_data_device has one picture, and nobody knows where that lay or where it lands. With this the source
+    says what each thing looks like and where it lies, and the target where each of them goes. The compositor carries
+    them from the one place to the other.
+
+    It only adds to a drag of wl_data_device. What is given, the action and the end are said there as before, and an
+    app that destroys these objects on the way goes on with a drag like any other.
+
+    Units. Lengths are logical pixels in the coordinates of the surface that a request or event names. The middle of a
+    rectangle is brought into the window of that surface, and what has nothing in it counts as not seen.
+
+    Versions. All interfaces share the version of the global. A version only adds. Version 1 is open until its first
+    release.
+  </description>
+
+  <interface name="dwerg_drag_items_manager_v1" version="1">
+    <description summary="the entry point"/>
+
+    <enum name="error">
+      <entry name="used" value="0" summary="the source is part of a drag already, or it has such an object"/>
+    </enum>
+
+    <request name="destroy" type="destructor">
+      <description summary="destroy the manager">
+        The objects that it made stay.
+      </description>
+    </request>
+
+    <request name="get_source">
+      <description summary="say more of what is given">
+        Before wl_data_device.start_drag of that source. Afterwards, and a second time for the same source, it is the
+        error used.
+      </description>
+      <arg name="id" type="new_id" interface="dwerg_drag_item_source_v1"/>
+      <arg name="source" type="object" interface="wl_data_source"/>
+    </request>
+
+    <request name="get_offer">
+      <description summary="say more of where it goes">
+        From wl_data_device.enter with that offer on. For an offer that is over no surface of the app any more the
+        object does nothing.
+      </description>
+      <arg name="id" type="new_id" interface="dwerg_drag_item_offer_v1"/>
+      <arg name="offer" type="object" interface="wl_data_offer"/>
+    </request>
+  </interface>
+
+  <interface name="dwerg_drag_item_source_v1" version="1">
+    <description summary="the app where it began">
+      The things are lifted out of the surface that wl_data_device.start_drag calls the origin. When there is one, the
+      icon surface of that request is not shown.
+
+      The first wl_surface.frame callback of the first item says that its picture is on the screen, and the app draws
+      the originals fainter from then on. wl_data_source.cancelled and dnd_finished say how it ended, as always.
+    </description>
+
+    <enum name="error">
+      <entry name="too_many" value="0" summary="more than 8 items"/>
+      <entry name="role" value="1" summary="the surface has a role already"/>
+      <entry name="invalid_item" value="2" summary="there is no item with that number"/>
+      <entry name="invalid_size" value="3" summary="a width, a height or a radius is negative, or an item is empty"/>
+      <entry name="started" value="4" summary="items are added before the drag starts"/>
+    </enum>
+
+    <request name="destroy" type="destructor">
+      <description summary="destroy the object">
+        The pictures of a drag that goes on are carried as they are.
+      </description>
+    </request>
+
+    <request name="add_item">
+      <description summary="add a thing">
+        Its picture, and the rectangle that it covers in the origin. The surface gets the role dwerg_drag_item: it
+        can have a buffer of any scale and a viewport, and a commit changes the picture at any time. The first item is
+        the one under the pointer, and the others follow in the order of the data. They are numbered from 0.
+      </description>
+      <arg name="surface" type="object" interface="wl_surface"/>
+      <arg name="x" type="fixed"/>
+      <arg name="y" type="fixed"/>
+      <arg name="width" type="fixed"/>
+      <arg name="height" type="fixed"/>
+      <arg name="radius" type="fixed" summary="of the corners of the picture, for the edge and the shadow"/>
+    </request>
+
+    <request name="set_count">
+      <description summary="say how many things there are">
+        Without it, it is the number of items.
+      </description>
+      <arg name="count" type="uint"/>
+    </request>
+
+    <request name="set_origin">
+      <description summary="say where an original is now">
+        For a list that has scrolled. The item flies there when it is not taken. With a width or a height of 0 it can
+        not be seen now, and the item goes into the nearest edge of the window. This counts until returned, but not
+        when the item has been on its way home for more than a second.
+      </description>
+      <arg name="item" type="uint"/>
+      <arg name="x" type="fixed"/>
+      <arg name="y" type="fixed"/>
+      <arg name="width" type="fixed"/>
+      <arg name="height" type="fixed"/>
+    </request>
+
+    <event name="returned">
+      <description summary="an item is home">
+        The app draws the original in full again. The picture goes with that commit of the origin, or 100 ms after the last
+        item is home. It also comes when another drag begins while the item is on its way, and when the target refuses it
+        after its picture is gone.
+      </description>
+      <arg name="item" type="uint"/>
+    </event>
+  </interface>
+
+  <interface name="dwerg_drag_item_offer_v1" version="1">
+    <description summary="the app that it is over">
+      It hears nothing here that wl_data_offer does not say: neither how many things there are nor what they look
+      like, and not where they came from.
+
+      Refusing after the drop is destroying the wl_data_offer without finish. The things fly home then.
+    </description>
+
+    <enum name="error">
+      <entry name="invalid_size" value="0" summary="a width, a height or a radius is negative"/>
+    </enum>
+
+    <request name="destroy" type="destructor">
+      <description summary="destroy the object">
+        This ends hold.
+      </description>
+    </request>
+
+    <request name="set_target">
+      <description summary="say which thing takes it">
+        The folder, the icon or the tab that is marked, in the surface under the pointer. What is carried gets small
+        over it, and goes into it at the drop when no place follows. It is not sent for a view, a list or a text, since
+        nothing else tells the two apart. With a width or a height of 0 the pointer is over no such thing any more, and
+        wl_data_device.leave says the same.
+      </description>
+      <arg name="x" type="fixed"/>
+      <arg name="y" type="fixed"/>
+      <arg name="width" type="fixed"/>
+      <arg name="height" type="fixed"/>
+    </request>
+
+    <request name="add_place">
+      <description summary="say where the next thing lands">
+        After the drop and before wl_data_offer.finish, in the order of the data. Nothing says whether there were too
+        many. Things without a place of their own go into the last one. When there is none 200 ms after the drop, or when
+        the offer is finished, all go into the target.
+      </description>
+      <arg name="x" type="fixed"/>
+      <arg name="y" type="fixed"/>
+      <arg name="width" type="fixed"/>
+      <arg name="height" type="fixed"/>
+      <arg name="radius" type="fixed"/>
+    </request>
+
+    <request name="hold">
+      <description summary="wait for the user">
+        After the drop and before the first place, while a menu or a question is open. What was dropped stays where it
+        is until a place comes, the offer is finished, or this object or the offer is destroyed. It goes into the target
+        when the user goes to another app or opens the overview.
+      </description>
+    </request>
+
+    <event name="landed">
+      <description summary="the things lie in their places">
+        The app draws its own view with them. The pictures go with that commit of the surface, or 100 ms later. It also
+        comes when another drag begins while they are on their way.
+      </description>
+    </event>
+
+    <event name="scroll">
+      <description summary="the wheel or two fingers">
+        wl_pointer says nothing during a drag. The value is as in wl_pointer.axis.
+      </description>
+      <arg name="axis" type="uint" enum="wl_pointer.axis"/>
+      <arg name="value" type="fixed"/>
+    </event>
+
+    <event name="link">
+      <description summary="the user asks for a link">
+        wl_data_device can copy, move and ask, and has no link. This is sent when Ctrl and Shift are held down
+        together, and when they are not any more.
+      </description>
+      <arg name="wanted" type="uint" summary="0 or 1"/>
+    </event>
+  </interface>
+</protocol>

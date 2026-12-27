@@ -1,8 +1,8 @@
-use std::{collections::HashMap, path::PathBuf, rc::Rc};
+use std::{collections::HashMap, path::PathBuf, rc::Rc, time::Duration};
 
 use dwerg_services::asked::Asks;
-use dwerg_settings::Settings;
-use dwerg_ui::gpui::{App, AppContext, Context, DisplayId, Entity};
+use dwerg_settings::{BarDisplays, Settings};
+use dwerg_ui::gpui::{App, AppContext, Context, DisplayId, Entity, Task};
 
 use crate::{
     apps::Apps,
@@ -10,6 +10,7 @@ use crate::{
     choices::{self, Choices, Row},
     dash::{self, Dash, Typed},
     desktop_menu::DesktopMenu,
+    dialogs::end::{self, Ends},
     displays::Ways,
     emoji::{self, Picker},
     hanging::Hanging,
@@ -22,10 +23,20 @@ use crate::{
     panel::{self, Panel, Shown},
     previews::{self, Previews},
     question::{self, Ask},
+    quick::{self, Quick},
     search::{self, Leaves, Search},
+    sharing::{self, Sharing},
     switcher::{self, Switcher},
     window_menu::{Said, WindowMenu},
 };
+
+type AfterPanels = Box<dyn FnOnce(&mut App)>;
+
+struct First {
+    panels: Vec<DisplayId>,
+    then: Option<AfterPanels>,
+    deadline: Task<()>,
+}
 
 /// The shell with all of its surfaces.
 pub struct Shell {
@@ -33,6 +44,7 @@ pub struct Shell {
     shown: Shown,
     apps: Entity<Apps>,
     bars: HashMap<DisplayId, Entity<Panel>>,
+    first: Option<First>,
     /// The labels of the windows in the overview.
     previews: HashMap<DisplayId, Entity<Previews>>,
     /// Of the primary display.
@@ -40,11 +52,14 @@ pub struct Shell {
     search: Option<Entity<Search>>,
     banner: Option<Entity<Banner>>,
     calendar: Option<Entity<Calendar>>,
+    quick: Option<Entity<Quick>>,
     layouts: Option<Entity<Row<Layouts>>>,
     displays: Option<Entity<Row<Ways>>>,
     window_menu: Entity<WindowMenu>,
     desktop_menu: Entity<DesktopMenu>,
     question: Option<Entity<Ask>>,
+    ends: Option<Entity<Ends>>,
+    sharing: Option<Entity<Sharing>>,
     switcher: Option<Entity<Switcher>>,
     emoji: Option<Entity<Picker>>,
     osds: HashMap<DisplayId, Entity<Osd>>,
@@ -58,6 +73,7 @@ impl Shell {
     pub fn start(settings: Settings, file: Option<PathBuf>, shown: Shown, cx: &mut App) -> Entity<Self> {
         Look::set(&settings, cx);
         let desktop = shown.desktop.clone();
+        shown.light.update(cx, |light, cx| light.connect(&desktop, cx));
         let saves = cx.new(|_| Saves::new(file.clone()));
         cx.subscribe(&desktop, move |_, layout: &SaveLayout, cx| saves.update(cx, |saves, cx| saves.save(layout, cx)))
             .detach();
@@ -77,16 +93,28 @@ impl Shell {
             shown,
             apps,
             bars: HashMap::new(),
+            first: Some(First {
+                panels: Vec::new(),
+                then: None,
+                // A panel can be hidden or lose its display before it draws. Polkit still needs its agent.
+                deadline: cx.spawn(async move |shell, cx| {
+                    cx.background_executor().timer(Duration::from_secs(1)).await;
+                    shell.update(cx, Self::finish_start).ok();
+                }),
+            }),
             previews: HashMap::new(),
             dash: None,
             search: None,
             banner: None,
             calendar: None,
+            quick: None,
             layouts: None,
             displays: None,
             window_menu: cx.new(WindowMenu::new),
             desktop_menu: cx.new(DesktopMenu::new),
             question: None,
+            ends: None,
+            sharing: None,
             switcher: None,
             emoji: None,
             osds: HashMap::new(),
@@ -112,6 +140,33 @@ impl Shell {
         .detach();
         Self::hear_apps(&shell, cx);
         shell
+    }
+
+    /// Starts the authentication agent as soon as the panels have sent their first pictures.
+    pub fn after_panels(&mut self, cx: &mut App, then: impl FnOnce(&mut App) + 'static) {
+        if let Some(first) = &mut self.first {
+            first.then = Some(Box::new(then));
+        } else {
+            then(cx);
+        }
+    }
+
+    fn finish_start(&mut self, cx: &mut Context<Self>) {
+        let Some(first) = self.first.take() else { return };
+        drop(first.deadline);
+        if let Some(then) = first.then {
+            then(cx);
+        }
+        // Let the agent start registering before GPUI builds the closed windows.
+        cx.spawn(async |shell, cx| {
+            shell
+                .update(cx, |shell, cx| {
+                    shell.cover(cx);
+                    shell.cover_primary(cx);
+                })
+                .ok();
+        })
+        .detach();
     }
 
     /// Does what apps ask for on the bus.
@@ -169,6 +224,9 @@ impl Shell {
             self.calendar.iter().for_each(|calendar| {
                 calendar.update(cx, |calendar, cx| calendar.set_week_numbers(numbers, cx));
             });
+        }
+        if let Some(quick) = &self.quick {
+            quick.update(cx, |quick, cx| quick.set(&settings.quick_settings.tiles, settings.sound.maximum, cx));
         }
         self.shown.notices.update(cx, |notices, cx| notices.set(settings, cx));
         self.shown.playing.update(cx, |playing, cx| playing.set(&settings.now_playing, cx));
@@ -237,7 +295,11 @@ impl Shell {
         match name {
             Layouts::NAME => make_row(&mut self.layouts, desktop, cx),
             Ways::NAME => make_row(&mut self.displays, desktop, cx),
-            _ => {}
+            _ => {
+                if let (Some(end), Some(ends)) = (end::named(name), &self.ends) {
+                    ends.update(cx, |ends, cx| ends.ask(end, cx));
+                }
+            }
         }
     }
 
@@ -258,6 +320,9 @@ impl Shell {
 
     /// Has the dash, the search entry and the banner on the primary display.
     fn cover_primary(&mut self, cx: &mut Context<Self>) {
+        if self.first.is_some() {
+            return;
+        }
         let Some(primary) = self.shown.desktop.read(cx).primary(cx) else { return };
         if self.dash.as_ref().is_some_and(|dash| dash.read(cx).display() == primary) {
             return;
@@ -287,7 +352,7 @@ impl Shell {
             }
             Err(error) => tracing::error!("no dash: {error:#}"),
         }
-        match search::open(primary, self.shown.desktop.clone(), cx) {
+        match search::open(primary, self.shown.desktop.clone(), self.apps.clone(), self.shown.machine.clone(), cx) {
             Ok(search) => {
                 cx.subscribe(&search, |shell, _, Leaves, cx| shell.focus_dash(cx)).detach();
                 self.search = Some(search);
@@ -297,13 +362,14 @@ impl Shell {
     }
 
     /// Gives every display its bar and what else each has.
-    fn cover(&mut self, cx: &mut App) {
+    fn cover(&mut self, cx: &mut Context<Self>) {
         let displays: Vec<_> = cx.displays().iter().map(|display| display.id()).collect();
         self.bars.retain(|display, _| displays.contains(display));
         self.previews.retain(|display, _| displays.contains(display));
         self.osds.retain(|display, _| displays.contains(display));
         self.shown.notices.update(cx, |notices, _| notices.seats.keep(&displays));
-        for display in displays {
+        self.shown.status.update(cx, |status, _| status.seats.keep(&displays));
+        for &display in &displays {
             if self.bars.contains_key(&display) {
                 continue;
             }
@@ -313,6 +379,18 @@ impl Shell {
                     tracing::error!("no panel: {error:#}");
                     cx.quit();
                 }
+            }
+        }
+        if let Some(first) = &mut self.first {
+            first.panels.retain(|id| displays.contains(id));
+            if first.panels.is_empty() {
+                self.finish_start(cx);
+            }
+            return;
+        }
+        for display in displays {
+            if self.previews.contains_key(&display) {
+                continue;
             }
             match previews::open(display, self.shown.desktop.clone(), self.apps.clone(), cx) {
                 Ok(previews) => drop(self.previews.insert(display, previews)),
@@ -329,11 +407,33 @@ impl Shell {
                 Err(error) => tracing::error!("no dialog for questions: {error:#}"),
             }
         }
+        if self.ends.is_none() {
+            let Shown { desktop, machine, .. } = self.shown.clone();
+            match end::open(desktop, machine, self.apps.clone(), cx) {
+                Ok(ends) => self.ends = Some(ends),
+                Err(error) => tracing::error!("no dialog for the end of the session: {error:#}"),
+            }
+        }
+        if self.sharing.is_none() {
+            match sharing::open(self.shown.desktop.clone(), self.apps.clone(), cx) {
+                Ok(sharing) => self.sharing = Some(sharing),
+                Err(error) => tracing::error!("no dialog for what to share: {error:#}"),
+            }
+        }
         if self.calendar.is_none() {
             let Shown { notices, clock, desktop, .. } = self.shown.clone();
             match calendar::open(notices, clock, desktop, self.settings.clock.week_numbers, cx) {
                 Ok(calendar) => self.calendar = Some(calendar),
                 Err(error) => tracing::error!("no calendar: {error:#}"),
+            }
+        }
+        if self.quick.is_none() {
+            let (shown, apps, settings) = (self.shown.clone(), self.apps.clone(), &self.settings);
+            let file = apps.read(cx).file().map(ToOwned::to_owned);
+            let tiles = &settings.quick_settings.tiles;
+            match quick::open(shown, apps, file, tiles, settings.sound.maximum, cx) {
+                Ok(quick) => self.quick = Some(quick),
+                Err(error) => tracing::error!("no quick settings: {error:#}"),
             }
         }
         if self.switcher.is_none() {
@@ -351,11 +451,35 @@ impl Shell {
         }
     }
 
-    fn open_bar(&self, display: DisplayId, cx: &mut App) -> anyhow::Result<Entity<Panel>> {
+    fn panel_drawn(&mut self, display: DisplayId, cx: &mut Context<Self>) {
+        let Some(first) = &mut self.first else { return };
+        first.panels.retain(|id| *id != display);
+        let primary = self.shown.desktop.read(cx).primary(cx);
+        let only = self.settings.bar.displays == BarDisplays::Primary;
+        if first.panels.is_empty() || only && primary == Some(display) {
+            self.finish_start(cx);
+        }
+    }
+
+    fn open_bar(&mut self, display: DisplayId, cx: &mut Context<Self>) -> anyhow::Result<Entity<Panel>> {
         let bar = panel::open(display, self.shown.clone(), &self.settings, cx)?;
         // The first window opens the connection the model comes by.
         if !self.shown.desktop.read(cx).is_followed() {
             Desktop::follow(&self.shown.desktop, cx)?;
+        }
+        if let Some(first) = &mut self.first
+            && let Some(window) = bar.read(cx).surface().map(|s| s.window())
+        {
+            first.panels.push(display);
+            let shell = cx.weak_entity();
+            let drawn = move |cx: &mut App| {
+                cx.spawn(async move |cx| {
+                    shell.update(cx, |shell, cx| shell.panel_drawn(display, cx)).ok();
+                })
+                .detach();
+            };
+            // GPUI calls this just before it commits. The task runs just after.
+            window.update(cx, |_, window, _| window.on_next_frame(move |_, cx| drawn(cx)))?;
         }
         Ok(bar)
     }

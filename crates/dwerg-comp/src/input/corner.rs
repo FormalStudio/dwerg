@@ -30,7 +30,7 @@ const RIPPLES: [(u64, u64, f64, f64); 3] = [(0, 830, 0.25, 1.5), (50, 1000, 0., 
 
 /// The pointer is pushed against the corner.
 #[derive(Debug, Default)]
-pub(super) struct Pushed {
+pub(crate) struct Pushed {
     by: VecDeque<(Time, f64)>,
     /// It has done so, and has not left since.
     done: Option<Time>,
@@ -69,12 +69,13 @@ fn pushes(corner: Corner, output: Rect, at: Point, by: Point, stopped: Point) ->
     } else {
         0.
     };
-    Some(if across >= PUSH { across } else { across.min(MOST) })
+    Some(across)
 }
 
 impl Pushed {
     /// Whether that is enough by now.
-    fn push(&mut self, now: Time, by: f64) -> bool {
+    pub(crate) fn push(&mut self, now: Time, by: f64) -> bool {
+        let by = if by >= PUSH { by } else { by.min(MOST) };
         self.by.retain(|(at, _)| now - *at < WITHIN);
         self.by.push_back((now, by));
         self.by.iter().map(|(_, by)| by).sum::<f64>() >= PUSH
@@ -184,6 +185,14 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_jerk_is_no_push_unless_it_is_all_of_one() {
+        let now = Time::from_start(Duration::from_secs(1));
+        let mut pushed = Pushed::default();
+        assert_eq!([40.; 7].map(|by| pushed.push(now, by)), [false, false, false, false, false, false, true]);
+        assert!(!Pushed::default().push(now, 99.) && Pushed::default().push(now, 100.));
+    }
+
+    #[test]
     fn only_what_goes_into_the_edges_near_the_corner_counts() {
         let output = Rect::new(100., 0., 1000., 500.);
         let push = |corner, at: (f64, f64), by: (f64, f64)| {
@@ -192,8 +201,8 @@ mod tests {
         };
         let top_left = |at, by| push(Corner::TopLeft, at, by);
         assert_eq!(top_left((100., 0.), (-10., -4.)), Some(10.));
-        assert_eq!(top_left((100., 0.), (-40., -4.)), Some(MOST), "a jerk is no push");
-        assert_eq!(top_left((100., 0.), (-120., -4.)), Some(120.), "unless it is all of one");
+        assert_eq!(top_left((100., 0.), (-40., -4.)), Some(40.));
+        assert_eq!(top_left((100., 0.), (-120., -4.)), Some(120.));
         assert_eq!(top_left((100., 20.), (-5., -9.)), Some(0.), "it goes along the edge");
         assert_eq!(top_left((100., 20.), (-9., -5.)), Some(9.));
         assert_eq!((top_left((100., 40.), (-9., 0.)), top_left((110., 10.), (-9., 0.))), (None, None));

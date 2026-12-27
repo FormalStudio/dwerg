@@ -39,6 +39,14 @@ pub fn children(pid: u32) -> Vec<u32> {
         .collect()
 }
 
+/// The state of each thread of a process, by the letter that the kernel has for it. None once the process is gone.
+pub fn states(pid: u32) -> Vec<char> {
+    let threads = fs::read_dir(format!("/proc/{pid}/task")).into_iter().flatten().flatten();
+    // The name before it can have a bracket in it as well.
+    let state = |stat: String| stat.rsplit_once(") ")?.1.chars().next();
+    threads.filter_map(|thread| state(fs::read_to_string(thread.path().join("stat")).ok()?)).collect()
+}
+
 /// Every thread that a test's result can depend on, with its state and how often it was given a processor: those of this
 /// process but for the one that asks, and those of each process it started, and of those they started.
 fn everybody() -> BTreeMap<String, (char, String)> {
@@ -110,7 +118,8 @@ pub fn wakeups(pids: &[u32]) -> BTreeMap<String, u64> {
 pub fn wakeups_within_a_minute(pids: &[u32]) -> BTreeMap<String, u64> {
     let has_room = || {
         let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs() % 60;
-        now + REST.as_secs() < 58
+        // In the first second the clock may not have drawn yet.
+        (1..58 - REST.as_secs()).contains(&now)
     };
     // It can become quiet when there is no room any more, and does again after the clock has drawn.
     wakeups_after(pids, REST, QUIET, Duration::from_secs(100), has_room)

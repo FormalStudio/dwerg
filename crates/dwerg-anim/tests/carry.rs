@@ -269,3 +269,30 @@ fn the_speed_of_a_hand_does_not_depend_on_the_rate_of_its_events() {
     assert!((slow.speed(at(0.2)).0 - fast.speed(at(0.2)).0).abs() < 5.);
     assert!(fast.speed(at(0.5)).0.abs() < 0.01, "it stands still by now");
 }
+
+#[test]
+fn what_hangs_comes_in_at_its_point_and_is_as_large_as_it_was_made() {
+    let mut carry = Carry::hang(at(0.), Hand::at(at(0.), 300., 200.), Pace::default());
+    let first = carry.sheet(0, at(0.));
+    assert_eq!((first.x, first.y, first.scale, first.height), (300., 200., 0.92, 0.));
+    assert_eq!(carry.opacity(at(0.)), 0.);
+    carry.moved(at(0.05), 340., 200.);
+    let moved = carry.sheet(0, at(0.05));
+    assert_eq!((moved.x, moved.y), (340., 200.), "it is under the hand while it comes in");
+    carry.over(at(0.5), Over::Place);
+    let there = carry.sheet(0, at(1.));
+    assert!((there.scale - 1.).abs() < 1e-3 && there.height == 0. && carry.opacity(at(1.)) > 0.999, "{there:?}");
+    carry.over(at(1.), Over::Refused);
+    let refused = carry.sheet(0, at(2.));
+    assert!((refused.scale - 0.86).abs() < 1e-3 && (carry.opacity(at(2.)) - 0.72).abs() < 1e-3, "{refused:?}");
+    assert_eq!((refused.x, refused.y), (340., 200.), "it gets smaller around its point");
+    carry.release(at(2.), Way::Home, &[(300., 200.)]);
+    let home = carry.sheet(0, at(4.));
+    assert!(carry.has_landed(0, at(4.)) && (home.scale - 1.).abs() < 1e-3 && carry.opacity(at(4.)) > 0.999);
+}
+
+#[test]
+fn what_hangs_is_there_at_once_without_motion() {
+    let carry = Carry::hang(at(0.), Hand::at(at(0.), 300., 200.), Pace::OFF);
+    assert_eq!((carry.sheet(0, at(0.)).scale, carry.opacity(at(0.))), (1., 1.));
+}

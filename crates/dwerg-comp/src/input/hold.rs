@@ -26,7 +26,7 @@ use smithay::{
 
 use crate::{
     State,
-    surface::{root_of, takes_input},
+    surface::{points, root_of, takes_input},
 };
 
 /// The surface that has the pointer to itself.
@@ -271,7 +271,7 @@ impl State {
     pub(crate) fn held_pointer(&mut self) -> Option<(WlSurface, Point)> {
         self.look_at_hold(None);
         let Held { surface, at } = self.input.hold.as_ref()?;
-        let (surface, corner) = (surface.clone(), self.surface_corner(surface)?);
+        let surface = surface.clone();
         let to = match at {
             Some(at) => {
                 let window = self.geometry_corner(&self.base_of(&surface))?;
@@ -279,7 +279,7 @@ impl State {
             }
             None => self.pointer(),
         };
-        let inside = Point::new(to.x - corner.x, to.y - corner.y);
+        let inside = self.point_in(&surface, to)?;
         if at.is_none() && !self.is_in_part(&surface, inside) {
             self.let_pointer_go();
             return None;
@@ -294,7 +294,8 @@ impl State {
     fn size_of(&self, surface: &WlSurface) -> Option<Rect> {
         let (root, _) = self.surfaces.in_root(surface, Point::default())?;
         let (.., rect) = self.surfaces.seen_in(&root).find(|(seen, ..)| *seen == surface)?;
-        Some(Rect::new(0., 0., rect.width, rect.height))
+        let points = points(surface);
+        Some(Rect::new(0., 0., rect.width * points, rect.height * points))
     }
 
     fn is_in_part(&self, surface: &WlSurface, at: Point) -> bool {
@@ -340,7 +341,9 @@ impl State {
         let to = Point::new(from.x + by.x, from.y + by.y);
         if self.goes_freely(to) {
             let at = self.pointer();
-            self.push_corner(at, by, Point::new(to.x - at.x, to.y - at.y));
+            let stopped = Point::new(to.x - at.x, to.y - at.y);
+            self.push_corner(at, by, stopped);
+            self.push_bar(at, by, stopped);
         }
     }
 
@@ -353,11 +356,10 @@ impl State {
     fn goes_freely(&mut self, to: Point) -> bool {
         let from = self.pointer();
         if let Some(Held { surface, at }) = &self.input.hold {
-            let corner = if at.is_none() { self.surface_corner(surface) } else { None };
-            if let Some(corner) = corner {
-                let inside = |at: Point| Point::new(at.x - corner.x, at.y - corner.y);
-                let at = self.kept_in_surface(surface, inside(from), inside(to));
-                self.pointer_moved(Point::new(corner.x + at.x, corner.y + at.y));
+            let inside = |place: Point| self.point_in(surface, place).filter(|_| at.is_none());
+            let kept = inside(from).zip(inside(to)).map(|(from, to)| self.kept_in_surface(surface, from, to));
+            if let Some(to) = kept.and_then(|at| self.point_from(surface, at)) {
+                self.pointer_moved(to);
             } else if let Some(pointer) = self.seats.pointer_handle() {
                 self.end_relative(&pointer);
             }
@@ -374,8 +376,7 @@ impl State {
 
     /// Puts the pointer where the app that has it wants it, as long as that is seen there and nothing over it.
     fn put_pointer(&mut self, surface: &WlSurface, at: Point) {
-        let Some(corner) = self.surface_corner(surface) else { return };
-        let to = Point::new(corner.x + at.x, corner.y + at.y);
+        let Some(to) = self.point_from(surface, at) else { return };
         if self.under(to).is_some_and(|(there, _)| there == *surface) {
             self.pointer_moved(to);
         }

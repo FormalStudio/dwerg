@@ -1,17 +1,30 @@
 //! What is said of a setting on its page, where that depends on what is set.
 
-use dwerg_settings::{Applies, Record, Waits};
+use dwerg_settings::{Applies, Record};
 use toml::Value;
 
-use crate::Model;
+use crate::{Model, keyboard, windows, workspaces};
 
 /// What a setting is called under a heading that says the rest of its label.
-pub fn short(record: &Record) -> &'static str {
+pub fn short(record: &Record, model: &Model) -> &'static str {
     match &*record.key {
+        "touchpad.enabled" => "Use Touchpad",
+        "touchpad.speed" | "mouse.speed" => "Pointer Speed",
+        "touchpad.scroll-speed" | "mouse.scroll-speed" => "Scroll Speed",
+        "touchpad.natural-scroll" | "mouse.natural-scroll" => "Natural Scrolling",
+        "touchpad.acceleration" | "mouse.acceleration" => "Pointer Acceleration",
         "power.suspend-battery" => "On Battery",
         "power.suspend-plugged" => "When Plugged In",
         "switcher.alt-tab" => "Alt+Tab",
         "switcher.super-tab" => "Super+Tab",
+        _ => found(record, model),
+    }
+}
+
+/// What it is called with the reader there is.
+pub fn found(record: &Record, model: &Model) -> &'static str {
+    match &*record.key {
+        "lock.fingerprint" if model.reader().is_some_and(|reader| reader.is_touch_id) => "Unlock with Touch ID",
         _ => record.about.label,
     }
 }
@@ -21,10 +34,11 @@ pub fn under(record: &Record, trouble: Option<String>, model: &Model) -> Vec<Str
     if let Some(trouble) = trouble {
         return vec![trouble];
     }
-    let more = &record.about.more;
-    if let Some(Waits::Partly(_, place)) = more.waits {
-        return vec![format!("Not yet {place}")];
+    let lost: Vec<_> = model.bindings().lost(&record.key).map(|(_, line)| line.clone()).collect();
+    if !lost.is_empty() {
+        return lost;
     }
+    let more = &record.about.more;
     let is = |value: Option<&str>| model.now(&record.key).and_then(Value::as_str) == value;
     let has_modifier = || model.now("windows.modifier").and_then(Value::as_str) != Some("none");
     let note = match &*record.key {
@@ -34,6 +48,7 @@ pub fn under(record: &Record, trouble: Option<String>, model: &Model) -> Vec<Str
         }
         "windows.focus" if !is(Some("mouse")) => "",
         "windows.modifier" | "windows.modifier-resizes" if !has_modifier() => "",
+        key if !workspaces::needs(key, model).is_empty() => workspaces::needs(key, model),
         _ => more.note,
     };
     let is_later = more.applies == Applies::NextLogin && !record.about.label.ends_with("at Login");
@@ -44,8 +59,9 @@ pub fn under(record: &Record, trouble: Option<String>, model: &Model) -> Vec<Str
 /// Whether a page has it now. A search finds it always.
 pub fn is_shown(record: &Record, model: &Model) -> bool {
     match &*record.key {
-        "tiling.column-width" => model.now("tiling.layout").and_then(Value::as_str) == Some("scrolling"),
-        _ => true,
+        "tiling.column-width" => windows::has_columns(model),
+        "keyboard.layout-per-window" => keyboard::has_two(model),
+        key => workspaces::needs(key, model).is_empty() || !model.entries(key).is_empty(),
     }
 }
 

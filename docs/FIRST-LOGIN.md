@@ -5,26 +5,14 @@ From an installed package to a session of Dwerg and back to GNOME. It needs Arch
 
 ## Install it
 
-In GNOME, in the folder with the package:
+The [releases](https://github.com/FormalStudio/dwerg/releases) have a package of each of the last states of main, for `aarch64` and `x86_64`.
+In GNOME, in the folder with the one for your machine:
 
 ```sh
 sudo pacman -U ./dwerg-*.pkg.tar.zst
 ```
 
 Nothing has to be enabled or started again, and GNOME goes on. Its settings, its default apps and its login stay as they are.
-
-## Give the terminal a key
-
-Search and the app grid open nothing yet, so this is the way to a terminal. `kgx` is GNOME's; put yours in its place:
-
-```sh
-mkdir -p ~/.config/dwerg && cat >>~/.config/dwerg/settings.toml <<end
-[[keys.command]]
-name = "Terminal"
-shortcut = "Super+Return"
-command = "kgx"
-end
-```
 
 ## Log in
 
@@ -33,11 +21,17 @@ end
 3. Click the gear at the bottom right and choose **Dwerg**.
 4. Type your password.
 
+The first login takes over what you have set in GNOME and Dwerg has too: style, wallpaper, fonts, clock, dock, shortcuts and more. Later ones do
+not, and GNOME's settings stay as they are. `dwerg-import` prints what it would take over now and names what has no equal in Dwerg, and
+`dwerg-import --write` adds what you have not set in Dwerg yet.
+
 ## In the session
 
-Super+Enter opens the terminal, and Super the overview, whose dash has the apps that GNOME has there at first.
+Super opens the overview, whose dash has the apps that GNOME has there at first. A click starts one. Everything else is found by typing in
+the overview: `console` and Enter for GNOME's terminal, `settings` for those of Dwerg.
 
-There is no menu to log out with yet. This does it from the terminal, and closes every app without a question:
+To log out, click the status icons at the right end of the bar, then the power button, and choose **Log Out…**. This does it from a
+terminal, and closes every app without a question:
 
 ```sh
 systemctl --user stop graphical-session.target
@@ -53,8 +47,8 @@ dwerg-session report
 
 GDM keeps what was chosen last. Choose your name, click the gear, choose **GNOME** and type your password. You need the gear only this once.
 
-What Dwerg writes is in `~/.config/dwerg` and `~/.local/state/dwerg`. If you set a font or a theme there, GNOME's apps get it for as long
-as the session lasts, and GNOME has its own again at the end.
+What Dwerg writes is in `~/.config/dwerg`, `~/.local/state/dwerg` and, from its settings app, `~/.local/share/dwerg-settings-app`. If you
+set a font or a theme there, GNOME's apps get it for as long as the session lasts, and GNOME has its own again at the end.
 
 ## When something is wrong
 

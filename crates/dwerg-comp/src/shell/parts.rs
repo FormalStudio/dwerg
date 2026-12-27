@@ -13,7 +13,14 @@ use dwerg_scene::{Color, ColorValue, Content, ContentId, Corners, Node, NodeId, 
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
 
 use super::{motion::rests_at, place};
-use crate::{State, TimerId, frames::Cut, surface::Laid};
+use crate::{State, TimerId, bar::SLIDES, desktop::Layer, frames::Cut, surface::Laid};
+
+/// Where a drag can be let go, in the picture of a surface.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Target {
+    pub id: u32,
+    pub rect: Rect,
+}
 
 /// A piece of a surface that the compositor places.
 #[derive(Clone, Debug, PartialEq)]
@@ -283,6 +290,8 @@ impl State {
 
     /// Lays a surface into its frame, whole or in the parts it has now.
     pub(super) fn lay_parts(&mut self, i: usize) {
+        let sign = self.shell.surfaces[i].pieces.iter().find(|piece| piece.part.attach == Attach::Bar);
+        let sign = sign.and_then(|sign| self.scene.node(sign.holder?)).map(|sign| sign.opacity.clone());
         self.drop_pieces(i);
         let s = &self.shell.surfaces[i];
         let (root, on, role, parts) = (s.surface.clone(), s.on, s.role, s.parts.clone());
@@ -312,6 +321,13 @@ impl State {
                     if let (Some(holder), Some(panel)) = (holder, bar.node) {
                         self.scene.restack(holder, Some(panel));
                     }
+                    (holder, holder)
+                }
+                Attach::Bar => {
+                    let layer = self.desktop.layer(on, place::layer(role));
+                    let faint = sign.clone().unwrap_or_else(|| f64::from(self.bar_is_gone(on)).into());
+                    let place = Node { opacity: faint, ..Node::new(Rect::new(at.x, at.y, 0., 0.), Content::None) };
+                    let holder = layer.and_then(|layer| self.scene.insert(layer, place));
                     (holder, holder)
                 }
                 Attach::WindowBottom | Attach::WindowCorner => {
@@ -349,6 +365,59 @@ impl State {
         (s.pieces, s.laid) = (pieces, Some(own));
         self.show_pieces(&root, nodes);
         self.tell_previews();
+        if matches!(role, Role::Panel | Role::BarItem) {
+            self.keep_signs(on);
+            self.panel_changed(on);
+        }
+    }
+
+    /// Has what stays of a bar that hides stand still while the bar moves, and come as that goes.
+    pub(crate) fn keep_signs(&mut self, on: OutputId) {
+        let (now, gone, still) = (self.now(), self.bar_is_gone(on), self.settings.motion.reduced);
+        let bar = self.desktop.layer(on, Layer::Panel).and_then(|layer| self.scene.node(layer));
+        let down = match bar.map(|bar| &bar.transform.y) {
+            Some(Value::Own(down)) => *down,
+            _ => Motion::at(0.),
+        };
+        let panels = self.shell.surfaces.iter().filter(|s| s.role == Role::Panel && s.on == on);
+        let signs = panels.flat_map(|s| &s.pieces).filter(|piece| piece.part.attach == Attach::Bar);
+        for sign in signs.filter_map(|piece| piece.holder) {
+            let Some(sign) = self.scene.node_mut(sign) else { continue };
+            sign.transform.y = Value::Own(down.mirrored());
+            if let Value::Own(opacity) = &mut sign.opacity {
+                if still {
+                    opacity.jump(gone.into());
+                } else {
+                    opacity.to(now, gone.into(), SLIDES);
+                }
+            }
+        }
+    }
+
+    /// The shell has died, and nobody says any more whether what stays of its hidden bar is true.
+    pub(super) fn drop_signs(&mut self, i: usize) {
+        for holder in self.shell.surfaces[i].pieces.iter().filter_map(|piece| piece.holder) {
+            self.scene.remove(holder);
+        }
+    }
+
+    /// The ink travels inside the bar, whose fill already moves with the layer.
+    pub(crate) fn panel_ink(&self, on: OutputId) -> Vec<NodeId> {
+        let mut ink = Vec::new();
+        for surface in self.shell.surfaces.iter().filter(|s| s.on == on) {
+            if surface.role == Role::Panel {
+                for piece in &surface.pieces {
+                    let line = piece.part.kind == Kind::Solid
+                        && piece.part.stops.first().is_some_and(|stop| stop.radius == 0.);
+                    if !line {
+                        ink.push(piece.node);
+                    }
+                }
+            } else if surface.role == Role::BarItem {
+                ink.extend(surface.node);
+            }
+        }
+        ink
     }
 
     /// Takes the parts away, and lays the subsurfaces back into the surface.

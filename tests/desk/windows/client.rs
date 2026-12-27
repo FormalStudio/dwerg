@@ -17,6 +17,11 @@ use dwerg_protocol::client::{
     dwerg_surface_v1::{self, DwergSurfaceV1},
 };
 use dwerg_protocol::hotkey::client::{xx_hotkey_manager_v1::XxHotkeyManagerV1, xx_hotkey_v1::XxHotkeyV1};
+use dwerg_protocol::items::client::{
+    dwerg_drag_item_offer_v1::DwergDragItemOfferV1, dwerg_drag_item_source_v1::DwergDragItemSourceV1,
+    dwerg_drag_items_manager_v1::DwergDragItemsManagerV1,
+};
+use dwerg_protocol::share::client::{dwerg_share_manager_v1::DwergShareManagerV1, dwerg_share_v1::DwergShareV1};
 use rustix::fs::MemfdFlags;
 use wayland_client::{
     Connection, Dispatch, DispatchError, EventQueue, Proxy, QueueHandle,
@@ -139,6 +144,9 @@ use wayland_protocols::{
             xdg_surface::{self, XdgSurface},
             xdg_toplevel::XdgToplevel,
             xdg_wm_base::{self, XdgWmBase},
+        },
+        toplevel_drag::v1::client::{
+            xdg_toplevel_drag_manager_v1::XdgToplevelDragManagerV1, xdg_toplevel_drag_v1::XdgToplevelDragV1,
         },
         xdg_output::zv1::client::{zxdg_output_manager_v1::ZxdgOutputManagerV1, zxdg_output_v1::ZxdgOutputV1},
     },
@@ -651,7 +659,11 @@ macro_rules! gives {
                 if let $send { mime_type, fd } = event {
                     let copied = heard.copied.iter().find(|(of, _)| *of == object.id());
                     if let Some((_, content)) = copied {
-                        File::from(fd).write_all(content).unwrap();
+                        // Whoever pastes can change its mind.
+                        let written = File::from(fd).write_all(content);
+                        let is_left =
+                            |error: &std::io::Error| error.kind() == ErrorKind::BrokenPipe && content.len() > 1 << 16;
+                        assert!(written.as_ref().err().is_none_or(is_left), "{written:?}");
                     }
                     return heard.events.push((object.id(), format!("Send {mime_type}")));
                 }
@@ -742,6 +754,8 @@ use wayland_protocols::wp::primary_selection::zv1::client::{
 };
 
 keep! {
+    DwergShareManagerV1,
+    DwergShareV1,
     ExtBackgroundEffectManagerV1,
     ExtBackgroundEffectSurfaceV1,
     ExtForeignToplevelImageCaptureSourceManagerV1,
@@ -796,6 +810,8 @@ keep! {
     XdgPopup,
     XdgPositioner,
     XdgToplevel,
+    XdgToplevelDragManagerV1,
+    XdgToplevelDragV1,
     ZwpTabletManagerV2,
     ZwpTabletToolV2 [zwp_tablet_tool_v2::Event::ProximityIn, zwp_tablet_tool_v2::Event::Down],
     ZwpTabletV2,
@@ -843,6 +859,9 @@ keep! {
     ExtDataControlOfferV1,
     ExtForeignToplevelHandleV1,
     DwergShellV1,
+    DwergDragItemOfferV1,
+    DwergDragItemSourceV1,
+    DwergDragItemsManagerV1,
     DwergDragV1,
     DwergLockV1,
     DwergInputMethodV1,

@@ -1,28 +1,6 @@
-//! Where things are in X11, which has points of its own: one size of text holds for all screens there, so its desktop is
-//! ours times a scale. Every place and size on its way to X11 or from there goes through here.
+//! Where a window can be that puts itself somewhere.
 
 use dwerg_layout::{Point, Rect};
-use smithay::utils::{Logical, Rectangle, Size};
-
-/// Points of X11 for each of the desktop's.
-const SCALE: f64 = 1.;
-
-/// A length or a coordinate of the X11 protocol, which has 16 bits for it.
-fn whole(value: f64) -> i32 {
-    value.round().clamp(i16::MIN.into(), i16::MAX.into()) as i32
-}
-
-/// A rectangle of the desktop in X11.
-pub(super) fn to_x11(rect: Rect) -> Rectangle<i32, Logical> {
-    let size = Size::new(whole(rect.width * SCALE).max(1), whole(rect.height * SCALE).max(1));
-    Rectangle::new((whole(rect.x * SCALE), whole(rect.y * SCALE)).into(), size)
-}
-
-/// A rectangle of X11 on the desktop.
-pub(super) fn from_x11(rect: Rectangle<i32, Logical>) -> Rect {
-    let [x, y, width, height] = [rect.loc.x, rect.loc.y, rect.size.w, rect.size.h].map(|side| f64::from(side) / SCALE);
-    Rect::new(x, y, width, height)
-}
 
 /// How much of the top of a window can be taken by a hand when it lies like this.
 const GRIP: (f64, f64) = (48., 24.);

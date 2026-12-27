@@ -36,7 +36,24 @@ struct Copies {
     from: u32,
     to: u32,
     pitches: BTreeMap<u32, bool>,
+    vulkan: Option<Vulkan>,
     ways: BTreeMap<String, Took>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
+struct Vulkan {
+    copies_only: bool,
+    layouts: Vec<Layout>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
+struct Layout {
+    modifier: u64,
+    pitch: u32,
+    into: u32,
+    is_right: bool,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -193,9 +210,10 @@ impl Said {
 }
 
 /// The ways of a picture to another card, as `dwerg-comp` names them.
-const WAYS: [(&str, &str); 3] = [
+const WAYS: [(&str, &str); 4] = [
     ("imported", "read by the other card"),
     ("between", "through a buffer that both read"),
+    ("vulkan", "copied by Vulkan"),
     ("read", "through ordinary memory"),
 ];
 
@@ -205,7 +223,7 @@ impl Said {
             writeln!(text, "\nPictures that went from one graphics card to another")?;
         }
         let name = |card: &u32| self.cards.get(card).map_or("one that is closed", String::as_str);
-        for Copies { from, to, pitches, ways } in &self.copies {
+        for Copies { from, to, pitches, vulkan, ways } in &self.copies {
             writeln!(text, "  {} to {}", name(from), name(to))?;
             for (way, words) in WAYS {
                 let Some(Took { copies, milliseconds, longest }) = ways.get(way) else { continue };
@@ -217,6 +235,17 @@ impl Said {
                     pitches.iter().filter(|(_, it)| **it == is_right).map(|(at, _)| at.to_string()).collect();
                 if !all.is_empty() {
                     writeln!(text, "    a pattern was read {words} with {} bytes from row to row", all.join(", "))?;
+                }
+            }
+            if let Some(Vulkan { copies_only, layouts }) = vulkan {
+                let queue = if *copies_only { "a queue that does nothing else" } else { "the queue that draws" };
+                writeln!(text, "    Vulkan copies by {queue}")?;
+                for Layout { modifier, pitch, into, is_right } in layouts {
+                    let words = if *is_right { "right" } else { "wrongly or not at all" };
+                    writeln!(
+                        text,
+                        "    a pattern with modifier {modifier:#x} came {words} from {pitch} bytes a row to {into}"
+                    )?;
                 }
             }
         }
@@ -250,6 +279,8 @@ mod tests {
             "gaps": [{ "at": 2, "display": "eDP-1", "during": "DP-1", "milliseconds": 33.3, "call": 30 }],
             "cards": { "0": "card1", "2": "card0" },
             "copies": [{ "from": 0, "to": 2, "app": "SECRET", "pitches": { "1200": false, "1216": false, "1280": true },
+                "vulkan": { "copies_only": true, "error": "SECRET",
+                    "layouts": [{ "modifier": 16, "format": "SECRET", "pitch": 1280, "into": 1536, "is_right": true }] },
                 "ways": { "between": { "copies": 4, "milliseconds": 10, "longest": 4 }, "SECRET": { "copies": 1 } } }]
         }"#;
         let mut text = String::new();
@@ -271,6 +302,8 @@ mod tests {
             "  3.500 DP-1: refusal 1.0 ms, which failed",
             "  card1 to card0",
             "    through a buffer that both read: 4 copies, 2.50 ms on average, 4.00 ms the longest",
+            "    Vulkan copies by a queue that does nothing else",
+            "    a pattern with modifier 0x10 came right from 1280 bytes a row to 1536",
             "    a pattern was read right with 1280 bytes from row to row",
             "    a pattern was read wrongly or not at all with 1200, 1216 bytes from row to row",
             "  2.000 eDP-1: 33.3 ms during DP-1, 30.0 ms of it in the kernel's call",

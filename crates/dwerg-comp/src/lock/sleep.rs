@@ -24,7 +24,8 @@ const LOST: Duration = Duration::from_secs(3);
 /// logind has the same after each sleep (`HoldoffTimeoutSec`).
 const BEGINS: Duration = Duration::from_secs(30);
 
-/// The press of the power button that wakes the machine can be heard once it is awake, and must not have it sleep again.
+/// The press of the power button that wakes the machine can be heard once it is awake, and must not have it sleep again. Where
+/// the reader is in the button, the finger can also have unlocked the session before the button goes down.
 const WAKES: Duration = Duration::from_secs(1);
 
 /// A sleep, from when logind says that it comes until the machine is awake again or did not sleep after all. The lock cannot be
@@ -113,7 +114,7 @@ impl State {
         self.open_hands();
         if let Some(night) = self.sleep.take() {
             self.cancel(night.next);
-            self.lock.woke = Some(self.now());
+            self.comes_back();
             self.touched();
             self.look_at_idle();
             self.redraw_all();
@@ -242,21 +243,22 @@ impl State {
         self.lid.is_loginds
     }
 
-    /// Has the machine sleep. The lock comes now, and not when logind says that it is time.
-    pub(crate) fn fall_asleep(&mut self) {
-        self.lock();
-        self.tell_bus(|bus| bus.suspend());
+    /// For a moment the power button is only what brought them.
+    pub(crate) fn comes_back(&mut self) {
+        self.lock.back = Some(self.now());
     }
 
     /// The power button was pressed, at the lock too.
     pub(crate) fn power_button(&mut self) {
-        if self.lock.woke.is_some_and(|woke| self.now() - woke < WAKES) {
+        if self.lock.back.is_some_and(|back| self.now() - back < WAKES) {
             return;
         }
         match self.settings.power.button {
             PowerButton::Suspend => self.fall_asleep(),
-            // The power menu is in there, and asks nothing of who has not come in yet.
-            PowerButton::Ask => _ = self.act_for_hands(Action::Surface("quick-settings")),
+            // The dialog asks nothing of who has not come in yet. It has no keys, and so is not in the table that says over
+            // what an action works. Logging out asks the same.
+            PowerButton::Ask if self.may_act(Action::Surface("log-out")) => self.act(Action::Surface("power-off")),
+            PowerButton::Ask => {}
             PowerButton::PowerOff => self.tell_bus(|bus| bus.power_off()),
             PowerButton::Nothing => {}
         }

@@ -8,9 +8,10 @@ use std::{
 use toml::Value;
 
 use crate::{
-    font, gnome,
+    font::Font,
+    gnome,
     keys::{HotCorner, SCROLL},
-    record::{Applies, Colour, Either, Plugin, Waits, choices, table},
+    record::{Applies, Colour, Either, Plugin, choices, table},
 };
 
 fn list(items: &[&str]) -> Vec<String> {
@@ -27,7 +28,7 @@ table! {
         },
         /// The colour of what is chosen, turned on or suggested: one of GNOME's, one like `#4385be`, the wallpaper's or
         /// the theme's.
-        pub accent: Either<Accent, Colour> = Either::This(Accent::Blue) => Appearance / Shown: "Accent Color" { waits: Some(Waits::Partly("2P", "on the desktop")),
+        pub accent: Either<Accent, Colour> = Either::This(Accent::Blue) => Appearance / Shown: "Accent Color" {
             words: "highlight colour", gnome: &["org.gnome.desktop.interface accent-color"],
             // The names that only Dwerg has are none of GNOME's.
             import: Some(|said| said[0].filter(|name| !["wallpaper", "theme"].map(Some).contains(&name.as_str())).cloned()),
@@ -195,15 +196,15 @@ table! {
     /// The top bar.
     pub struct Bar {
         /// Its items from the edge where a line of text begins.
-        pub left: Vec<String> = list(&["workspaces"]) => Bar / Shown: "Start" {
+        pub left: Vec<String> = list(&["workspaces"]) => Bar / Shown: "Start of the Bar" {
             words: "top panel items left", plugin: Plugin::Read,
         },
         /// Its items in the middle.
-        pub center: Vec<String> = list(&["clock"]) => Bar / Shown: "Middle" {
+        pub center: Vec<String> = list(&["clock"]) => Bar / Shown: "Middle of the Bar" {
             words: "top panel items centre", plugin: Plugin::Read,
         },
         /// Its items up to the edge where a line of text ends.
-        pub right: Vec<String> = list(&["now-playing", "plugins", "tray", "indicators", "input", "status"]) => Bar / Shown: "End" {
+        pub right: Vec<String> = list(&["now-playing", "plugins", "tray", "indicators", "input", "status"]) => Bar / Shown: "End of the Bar" {
             words: "top panel items right", plugin: Plugin::Read,
         },
         /// How high it is, in logical pixels, and never too low for its text. As the notch it is as high as that on a
@@ -214,6 +215,15 @@ table! {
         /// The displays that have one.
         pub displays: BarDisplays = BarDisplays::Primary => Bar / Shown: "Displays" {
             words: "top panel monitor screen all multiple",
+        },
+        /// When it is out of the picture. The pointer brings it back when it is pushed against the edge, and so does the
+        /// overview.
+        pub hide: BarHide = BarHide::Never => Bar / Shown: "Hide Bar" {
+            words: "top panel autohide automatically intellihide",
+        },
+        /// The edge of the display that it is at.
+        pub edge: BarEdge = BarEdge::Top => Bar / Shown: "Bar Position" {
+            words: "top bottom panel taskbar edge",
         },
         /// What is seen of the icons that apps have in it.
         pub tray: BarTray = BarTray::Shown => Bar / Shown: "App Icons" {
@@ -228,7 +238,7 @@ table! {
             words: "top panel keyboard indicator capitals",
         },
         /// How full the battery is, as a number.
-        pub battery_percentage: bool = false => Power / Shown: "Show Battery Percentage" { waits: Some(Waits::For("2M")),
+        pub battery_percentage: bool = false => Power / Shown: "Show Battery Percentage" {
             words: "bar top panel", gnome: &["org.gnome.desktop.interface show-battery-percentage"],
         },
     }
@@ -245,6 +255,17 @@ table! {
         /// what plays are looked up there, whichever player it is. On battery it holds still while the power saver is on.
         pub moving_covers: bool = true => Bar / Shown: "Moving Covers" {
             words: "music media player now playing animated artwork album apple privacy",
+        },
+    }
+
+    /// What opens from the icons at the end of the bar.
+    pub struct QuickSettings {
+        /// Its tiles in their order. One that is not in here is hidden, and so is one for something that the machine lacks.
+        pub tiles: Vec<String> = list(&[
+            "wired", "wi-fi", "vpn", "bluetooth", "power-mode", "night-light", "dark-style", "do-not-disturb",
+            "keep-awake", "keyboard-light", "airplane-mode", "window-layout",
+        ]) => Bar / Shown: "Quick Settings" {
+            words: "tiles toggles buttons system menu caffeine", plugin: Plugin::Read,
         },
     }
 
@@ -304,10 +325,23 @@ table! {
         },
     }
 
+    /// What a hand does that rests with something in it.
+    pub struct Drag {
+        /// How long until a folder, an icon, a preview or a workspace opens.
+        pub spring_delay: Either<Never, u32> = Either::That(500) => Pointing / Shown: "Open Folders While Dragging" {
+            range: Some((300., 1000.)), unit: "ms", words: "spring loaded rest hover delay drop workspace overview",
+        },
+        /// How long until a window that is covered comes to the front.
+        pub raise_delay: Either<Never, u32> = Either::That(500) => Pointing / Advanced: "Raise Windows While Dragging" {
+            range: Some((300., 1000.)), unit: "ms", words: "rest hover delay drop front covered",
+        },
+    }
+
     /// Who may do what others may not.
     pub struct Privacy {
         /// Programs that may record the screen, type and read the clipboard, by the full path of their file.
         pub allowed_programs: Vec<PathBuf> = Vec::new() => Privacy / Shown: "Allowed Programs" {
+            note: "These programs can record the screen, type and read the clipboard.",
             words: "record screen type clipboard permission", plugin: Plugin::Never, opens: true,
         },
     }
@@ -331,7 +365,17 @@ table! {
             words: "game flatpak discord permission", plugin: Plugin::Never, opens: true,
         },
         /// How far it scrolls, as a factor on what others do.
-        pub scroll_speed: Option<f64> = None => Apps / Advanced: "Scroll Speed" { range: SCROLL, words: "wheel touchpad" },
+        pub scroll_speed: Option<f64> = None => Apps / Advanced: "Shared Scroll Speed" {
+            range: SCROLL, words: "wheel touchpad", note: "Used when a device has no speed set for this app.",
+        },
+        /// A correction for clients that apply their own multiplier to finger motion.
+        pub touchpad_scroll_speed: Option<f64> = None => Apps / Advanced: "Touchpad Scroll Speed" {
+            range: SCROLL, words: "trackpad sensitivity", note: "Relative to the touchpad speed in Touchpad and Mouse.",
+        },
+        /// How far one wheel step goes in this app, independently of touchpad motion.
+        pub mouse_scroll_speed: Option<f64> = None => Apps / Advanced: "Mouse Scroll Speed" {
+            range: SCROLL, words: "wheel sensitivity", note: "Relative to the wheel speed in Touchpad and Mouse.",
+        },
         /// What becomes of its notifications. Without it they have a banner, as with `banner`.
         pub notifications: Option<AppNotices> = None => Notifications / Shown: "Notifications of an App" {
             words: "banner silent block mute", plugin: Plugin::Read,
@@ -352,6 +396,12 @@ choices! {
         Off = "off": "Off",
     }
 
+    /// No time at which something happens.
+    pub enum Never {
+        /// It does not.
+        Off = "off": "Off",
+    }
+
     /// Which displays have the bar.
     pub enum BarDisplays {
         /// Only the primary one.
@@ -368,6 +418,24 @@ choices! {
         Both = "both": "Both",
         /// Neither.
         Off = "off": "Off",
+    }
+
+    /// When the bar hides.
+    pub enum BarHide {
+        /// It is always there.
+        Never = "never": "Never",
+        /// While a window is where it would be.
+        Windows = "windows": "Under Windows",
+        /// Until it is called.
+        Always = "always": "Always",
+    }
+
+    /// The edge that the bar is at.
+    pub enum BarEdge {
+        /// Where GNOME has it.
+        Top = "top": "Top",
+        /// Under the windows.
+        Bottom = "bottom": "Bottom",
     }
 
     /// Where the icons are that apps have in the bar.
@@ -457,9 +525,9 @@ choices! {
         /// GNOME's.
         Slate = "slate": "Slate",
         /// The strongest colour of the picture.
-        Wallpaper = "wallpaper": "From the Wallpaper",
+        Wallpaper = "wallpaper": "From Wallpaper",
         /// The theme's own.
-        Theme = "theme": "From the Theme",
+        Theme = "theme": "From Theme",
     }
 
     /// How much letters are moved onto the pixels.
@@ -503,19 +571,63 @@ choices! {
     }
 }
 
+impl Accent {
+    /// Its colour, which is libadwaita's.
+    pub fn rgb(self) -> [u8; 3] {
+        match self {
+            // What the picture and the theme have is WP 2P.
+            Self::Blue | Self::Wallpaper | Self::Theme => [0x35, 0x84, 0xe4],
+            Self::Teal => [0x21, 0x90, 0xa4],
+            Self::Green => [0x3a, 0x94, 0x4a],
+            Self::Yellow => [0xc8, 0x88, 0x00],
+            Self::Orange => [0xed, 0x5b, 0x00],
+            Self::Red => [0xe6, 0x2d, 0x42],
+            Self::Pink => [0xd5, 0x61, 0x99],
+            Self::Purple => [0x91, 0x41, 0xac],
+            Self::Slate => [0x6f, 0x83, 0x96],
+        }
+    }
+}
+
 impl Fonts {
     /// The family of the interface font.
     pub fn family(&self) -> Option<String> {
-        Some(font::read(&self.interface).0).filter(|family| !family.is_empty())
+        Some(Font::read(&self.interface).family().to_owned()).filter(|family| !family.is_empty())
     }
 
     /// How large the text of the interface is beside GNOME's 11 points.
     pub fn text_scale(&self) -> f64 {
-        self.scale * font::read(&self.interface).1.unwrap_or(11.) / 11.
+        self.scale * Font::read(&self.interface).size.unwrap_or(11.) / 11.
+    }
+}
+
+/// Where the package installs the two pictures.
+pub const BACKGROUNDS: &str = "/usr/share/backgrounds/dwerg";
+
+impl Scheme {
+    /// The picture of this style, or none for the plain background.
+    pub fn wallpaper_in(self, folder: &Path) -> Option<PathBuf> {
+        let name = match self {
+            Self::Light => "loom-light.webp",
+            Self::Dark => "loom-dark.webp",
+        };
+        let file = folder.join(name);
+        file.is_file().then_some(file)
     }
 }
 
 impl Appearance {
+    /// Red, green and blue of the accent.
+    pub fn accent_rgb(&self) -> [u8; 3] {
+        match &self.accent {
+            Either::This(accent) => accent.rgb(),
+            Either::That(colour) => {
+                let [red, green, blue, _] = colour.rgba();
+                [red, green, blue]
+            }
+        }
+    }
+
     /// What is behind the windows in the style that there is now, or nothing for Dwerg's own.
     pub fn picture(&self) -> Option<&Picture> {
         let dark = self.wallpaper_dark.as_ref().filter(|_| self.style == Scheme::Dark);

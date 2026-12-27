@@ -12,8 +12,8 @@ the settings are in [gnome-complaints.md](../research/gnome-complaints.md), what
 4. **One record per setting, in code** (`dwerg-settings`): key, type and range, default, level, page, label, search words, GNOME's name
    for the import, unit, when a change is seen, and what a plugin may do (`set`, `read`, `never`). The file's checks, the Settings app's controls, its search, the reference for users and the
    permission dialog are all made from that record. A setting that is missing in one of them cannot exist.
-5. **No control pretends.** A setting that nothing acts on yet says so in its record (`waits`), with the package that will, for all of it or for a part. The
-   reference shows it, and Settings shows such a control greyed out with "Not yet". A test fails when the package is done and the record still waits.
+5. **No control pretends.** A setting that nothing acts on yet says so in its record (`waits`), with the package that will, and the
+   reference shows it. Settings has it nowhere until it works. A test fails when the package is done and the record still waits.
 
 ## Where a value comes from
 
@@ -97,6 +97,9 @@ after every session**:
 what is not taken over. With `--write` it prints each key that changes and then writes only what the file says nothing of. What it writes is the user's own from then on:
 a shortcut from GNOME comes before a plugin's and before that of an action nobody touched.
 
+* **The first login does it by itself**, before the compositor starts (`dwerg-import.service`), so the first picture has the user's style. It is tried once, which
+  `~/.local/state/dwerg/gnome-imported` says from then on, and never where there is a settings file. It has five seconds, and the login goes on without it when it
+  fails. All keys are written in one step, so that nobody gets a half of them.
 * A shortcut set in GNOME takes the place of the one here. Where GNOME has a second name for the keys that a keyboard has for it (`volume-up-static`), those stay. If one of an action's shortcuts can not be had, all of them are named and none is written.
 * Shortcuts that an extension wrote are nobody's choice, as those of Tiling Assistant. One of an action that Dwerg has not is named only if it had a key.
 * `switch-applications` and `switch-windows` are named and not taken over: they say what Alt+Tab goes through, which is `switcher.alt-tab`.
@@ -128,17 +131,19 @@ a shortcut from GNOME comes before a plugin's and before that of an action nobod
 | `pointing-stick.speed`, `pointing-stick.acceleration` | as above | 0, `"adaptive"` | s, when there is one | T | |
 | `[[input.device]]` | a name, and any key above | none | s, under each device | I O | never |
 | `apps."<id>".scroll-speed` | 0.05 to 5 | 1 | a | O | |
+| `apps."<id>".touchpad-scroll-speed`, `apps."<id>".mouse-scroll-speed` | 0.05 to 5 | inherit the shared app factor | a | O | |
 | `gestures.three-vertical`, `gestures.four-vertical` | action | `"overview"` | s | I | read |
 | `gestures.three-horizontal` | action | `"sideways"`: the strip under the pointer on a scrolling workspace, and from its end or in another layout the workspaces | s | I | read |
 | `gestures.four-horizontal` | action | `"workspaces"` | s | I | read |
 | `gestures.<three or four>-<pinch or hold>` | action | `"none"` | a | I | read |
 | `gestures.distance` | 0.5 to 2, a factor on a step | 1 | s | I | |
-| `drag.spring-delay` | 300 to 1000 ms, or `"off"`: a rest on a folder, icon or workspace opens it | 500 | s | O | |
-| `drag.raise-delay` | 300 to 1000 ms, or `"off"`: a rest on a covered window brings it up | 500 | a | O | |
+| `drag.spring-delay` | 300 to 1000 ms, or `"off"`: a rest on a folder, icon or workspace opens it | 500 | s | O | read |
+| `drag.raise-delay` | 300 to 1000 ms, or `"off"`: a rest on a covered window brings it up | 500 | a | O | read |
 
 * **Actions** are the ones of the key bindings, and `none`. Settings lists those that make sense. A plugin's action is `"plugin:<id>/<name>"`.
 * Two devices of a kind differ: a scroll speed for the built-in pad should not change the one on the desk. `[[input.device]]` overrides by name.
-* `apps."<id>".scroll-speed` multiplies the device's. The owner needs 0.21 for Chromium alone.
+* Each device has its own pointer speed, acceleration, scroll speed and natural scrolling switch. The pointer slider shows 0 to 100%, with 50% at libinput's default. A scroll speed of 100% leaves the distance unchanged.
+* The app under the pointer can adjust that distance. For example, `[apps."helium"]` with `touchpad-scroll-speed = 0.21` compensates for Chromium's handling of finger movement and leaves the wheel alone. The applicable device factor replaces the shared app factor and multiplies the device's scroll speed. Neither changes direction.
 * With `three-finger-drag` on, the three-finger gestures are off and Settings shows them so. libinput calls it a swipe all the same when the fingers
   go 5 mm in their first 80 ms: that is the app's, and nothing of the desktop's.
 
@@ -184,12 +189,21 @@ are shown on both rows, and the second stays unbound. An action can be for free 
 | `clock.week-numbers` | switch | false | s | S | |
 | `clock.first-day` | a day, or `"region"` | `"region"` | s | S | |
 
+A tile is a name: `wired`, `wi-fi`, `vpn`, `bluetooth`, `power-mode`, `night-light`, `dark-style`, `do-not-disturb`, `keep-awake`,
+`keyboard-light`, `airplane-mode`, `window-layout`. That is the order without the setting. One for something that the machine lacks is not
+shown, so the same list fits a laptop and a desk. The sliders and the row above them are no tiles and stay where they are.
+
 The tiles can be arranged because GNOME's own designers
 [plan the same](https://discourse.gnome.org/t/gnome-shell-and-mutter-development-gnome-shell-design-dreams/37690) for the reason people give: not everyone needs the same ones.
 
 An item is a name: `workspaces`, `live`, `clock`, `now-playing`, `tray`, `indicators`, `input`, `status`, `drives`, or `"plugin:<id>/<panel>"`. `plugins` stands for all of a plugin's items
 that are not named elsewhere, so a new plugin appears without a change here. An item in no list is hidden, with one exception: camera, microphone and
 screen sharing are shown while they are in use, whatever the lists say. Around a notch, `center` is divided over its two sides.
+
+With `bar.edge = "bottom"` what hangs from the bar opens upward, the dash is above it, and the bar is one piece on a display with a notch as well: the strip beside the
+notch stays free. A bar that hides takes no room from the windows and comes over them. With `"windows"` it is there until a window is where it would be, and with `"always"` only
+when it is called: by a pointer pushed against its edge, which a game in fullscreen does not hear of, and by the overview. It stays while the pointer is on it, while something hangs
+from it and while it has the keyboard. The signs of the camera and the microphone go with it.
 
 `tray` has the icons of apps in the order of their names, so that each login has them in the same places. Those over `bar.tray-max`, and those that would have no room beside the
 notch or the clock, are behind an arrow. An icon in one shade of grey takes the colour of the bar, and any other keeps its own. A click does what the app says, or opens its
@@ -401,6 +415,7 @@ With `oled` on, the page offers `bar.hide = "windows"` beside it: a bar that nev
 | `power.saver-on-low-battery` | switch | true | s | S | never |
 | `power.critical` | `"suspend"`, `"hibernate"`, `"power-off"` | the system's | a | G | never |
 | `lock.on-screen-off`, `lock.delay` | switch, seconds | true, 0 | s | S | never |
+| `lock.fingerprint` | switch | true | s | S | never |
 | `session.restore` | switch | true | s | S | never |
 | `session.autostart` | list of app or command, with a delay | what is in `~/.config/autostart` | s | T | never |
 | `session.confirm-logout` | switch | true | a | G | never |
@@ -460,7 +475,7 @@ the search reads both.
 | State | What the row has |
 | --- | --- |
 | Set by the user or a plugin | A dot in the accent colour beside the name, 7 px in a target of 34. It opens a menu, as a secondary click on the row and Shift+F10 do: who set it, the default, and "Use Default", or "Remove My Override" where a plugin's value comes back |
-| Nothing uses it yet | "Not yet" before a control that is turned off. Where a part works, the line says what does not: "Not yet on the desktop" |
+| Nothing uses it yet | There is no row, and no search finds it |
 | Without effect as things are set | Greyed out, and its value stays: dimming when the screen never turns off |
 | Refused | The reason in place of the line, and "Try Again" |
 | The file is locked or broken | One banner over the page with the reason and "Open File". Every control is off, and nothing is written |
@@ -472,6 +487,36 @@ it changes one. What a plugin set stays.
 control, with a line of one pixel between two rows that ends 16 before each side. The sidebar is 260 wide and has the search field in its header.
 
 **A window narrower than 740** shows one thing at a time: the list of pages with the search field over it, or a page with a way back and a search button in its header.
+
+**Appearance** begins with the two styles as pictures: a small window in that style, in the accent there is, over the wallpaper that the style has. They are drawn from the theme's colours and show no window that is open. The accents
+are discs, with the picture's, the theme's and any colour in a menu behind them. A wallpaper's row has the picture before its name.
+
+**A setting that needs more than a row** opens a page of its own, with a way back that keeps what was searched for. A wallpaper has a large preview there, and themes have a list with some of their icons or pointers; both change at once.
+A font is only looked at until "Select" is pressed, for every window would take each one on the way. The lists have what is installed, and what is set stays in them when it is not. A font keeps the parts that the page does not show, such as
+its variations, until another family is chosen.
+
+**Displays** reads the monitors, their modes and what is on now over `wlr-output-management`, and writes to the file as every other page does. The displays stand in a picture of the desktop, where they are dragged: one ends beside another
+and never over it. Below are the settings of the one that is picked. What cannot make a screen dark is written at once: place, scale, orientation and which one is primary. Turning a display off, mirroring, the resolution and the
+refresh rate wait for "Apply" in the header.
+
+After "Apply" a dialog asks "Keep Display Changes?" and counts from 15 seconds. The old values come back when they are over, on "Revert", when the window closes, and before another such change. A thread of its own counts, so a window on a
+display that went dark does not hold it up. What somebody else changes in the file meanwhile stays, the rest goes back within about a second, and the question goes. If the file cannot be written then, the dialog says so and tries again every two seconds.
+
+Before the file is changed, what was there goes into `displays-before.toml` beside `last-settings.toml`, and the answer removes it. When the app is killed or the machine goes off before that, the next start of the compositor or of the app takes the
+old values back. The app holds a lock on this note while it asks, so nobody takes them back under it. A note that cannot be read is renamed to `displays-before.wrong`.
+
+The scales on offer leave at least 800 × 480 on the display, or the window that changes them back would not fit. One that is in the file is offered as well.
+
+**Touch ID & Password** is in the list while there is a reader, and is called "Fingerprint & Password" when that is not Apple's. It talks to fprintd directly. The fingers of this account are listed by name, and one is added in a step of its own: a
+drawing of a fingerprint fills from the middle outwards with each touch the reader takes, and fprintd's results are said in words. fprintd asks for the password or for an administrator itself, through the dialog of the desktop. Apple's reader has room for
+three fingers of all accounts together, and an administrator has to allow an account its second one. The page says either only when it stops somebody. The reader is let go of when the step is left.
+
+**Layouts** and **Options** of the keyboard have a page each, with the names of XKB's own list, `rules/evdev.xml`. Layouts in use are in their order, and a menu on each moves it or takes it away; a search over all others adds one, up to the four that XKB takes. Where
+the user has set none, those of the system are shown, and the first change begins with them. Options are switches in XKB's groups. In a group of which only one can be on, it takes the place of the one before. An option that the list does not have stays, and can be turned off.
+
+**Shortcuts** has every binding in one list, in groups, with a search field that finds an action by its name or by its keys. A row opens the page of the action, where shortcuts are removed one by one and a new one is typed, as in
+"Super+Shift+Page Down". The key can have XKB's name or the one that is shown. One that would keep a key from typing is refused: it needs Super, Ctrl or Alt. If somebody else has the shortcut, the page says who before "Add" takes it from there. Of two
+that the file gives to both, the one that lost says so under its row. A program with a shortcut has a page with its name, command and shortcut, and is written once "Add" or "Save" is pressed.
 
 ### Plugins page
 
@@ -500,6 +545,10 @@ One index, made from the settings' records and the manifests of installed plugin
 **GNOME's old name**: `button-layout`, "minimize" and "title bar buttons" all find `windows.buttons`, so guides written for GNOME keep working as search terms. A result is the control itself and can be used
 from the list, with its dot and menu. Results stand in groups by page, the best page first, and what is for all apps comes before the same for one. One that is only in the file has "Open in File…" in place of a control. Ctrl+F goes to
 the field, and Escape ends the search on the page it began on. The overview's search shows the same entries through 3C.
+
+**From outside**, `dwerg-settings windows.buttons` opens the page of that setting, scrolls to its row and marks it for a moment, and `dwerg-settings windows` opens a page by its id. A setting that is only in the file opens the file.
+There is one window: another start hands on what it was asked for over `org.freedesktop.Application` as `org.dwerg.Settings`, with the action `show`, and ends. The id and the title of a setting's page are in its record
+(`Page::id`, `Page::title`).
 
 ### Every switch of Tweaks
 

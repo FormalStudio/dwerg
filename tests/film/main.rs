@@ -23,7 +23,11 @@ use tempfile::TempDir;
 #[path = "../../docs/design/drag-and-drop/prototype/src/photo.rs"]
 mod photo;
 
+mod close_up;
+mod cover;
 mod films;
+#[path = "../../crates/dwerg-services/tests/players/mod.rs"]
+mod players;
 
 const LEFT: u32 = 0x110;
 const TAB: u32 = 15;
@@ -58,6 +62,8 @@ struct Set {
     home: TempDir,
     film: Option<Child>,
     hand: (f64, f64),
+    time: Option<u64>,
+    beat: Option<std::os::unix::net::UnixDatagram>,
 }
 
 impl Drop for Set {
@@ -77,19 +83,40 @@ impl Set {
 
     /// With this in the bar for the time, or the real one without a text.
     fn at(dark: bool, settings: &str, clock: &str) -> Self {
+        Self::screen(dark, settings, clock, OUTPUT, &[], &[])
+    }
+
+    fn screen(dark: bool, settings: &str, clock: &str, output: &str, environment: &[String], machine: &[&str]) -> Self {
+        Self::start(dark, settings, clock, output, environment, machine, false)
+    }
+
+    fn start(
+        dark: bool,
+        settings: &str,
+        clock: &str,
+        output: &str,
+        environment: &[String],
+        machine: &[&str],
+        login: bool,
+    ) -> Self {
         let home = tempfile::tempdir().unwrap();
         let path = home.path();
-        let wallpaper = path.join("wallpaper.png");
-        let (sky, land): (_, &[u32]) = if dark {
-            ([0x0018_2445, 0x0083_7fb5], &[0x005a_5f96, 0x003b_4478, 0x0026_2f5a, 0x0017_1d3d])
+        let style = if dark { "dark" } else { "light" };
+        let wallpaper = if login {
+            root().join(format!("packaging/backgrounds/loom-{style}.webp"))
         } else {
-            ([0x008f_c1ea, 0x00fd_f0df], &[0x00b4_c6dc, 0x0088_a6c8, 0x005d_80aa, 0x003c_5c86])
+            let wallpaper = path.join("wallpaper.png");
+            let (sky, land): (_, &[u32]) = if dark {
+                ([0x0018_2445, 0x0083_7fb5], &[0x005a_5f96, 0x003b_4478, 0x0026_2f5a, 0x0017_1d3d])
+            } else {
+                ([0x008f_c1ea, 0x00fd_f0df], &[0x00b4_c6dc, 0x0088_a6c8, 0x005d_80aa, 0x003c_5c86])
+            };
+            picture(&wallpaper, (1600, 1000), |u, v| photo::hills(u, v, sky, land, 3.4));
+            wallpaper
         };
-        picture(&wallpaper, (1600, 1000), |u, v| photo::hills(u, v, sky, land, 3.4));
         for folder in ["config/dwerg", "config/ghostty", "data/applications"] {
             fs::create_dir_all(path.join(folder)).unwrap();
         }
-        let style = if dark { "dark" } else { "light" };
         let settings = format!(
             "[appearance]\nstyle = \"{style}\"\nwallpaper = \"{0}\"\nwallpaper-dark = \"{0}\"\n[dock]\n\
              pinned = [\"dev.formalsnake.trove\", \"com.mitchellh.ghostty\", \"dev.formalsnake.notes\", \"firefox\"]\n{settings}",
@@ -102,30 +129,56 @@ impl Set {
             format!("theme = {theme}\nfont-family = Adwaita Mono\nfont-size = 11\nwindow-padding-x = 12\nwindow-padding-y = 8\ncursor-style-blink = false\nconfirm-close-surface = false\ntitle = ~/harbour\nwindow-theme = {style}\n"),
         )
         .unwrap();
+        std::os::unix::fs::symlink(root().join("tests/fonts"), path.join("data/fonts")).unwrap();
         let trove = root().join("tests/film/trove.png");
-        for (name, icon) in [("Trove", trove.to_str().unwrap()), ("Notes", "accessories-text-editor")] {
+        for (name, icon) in
+            [("Trove", trove.to_str().unwrap()), ("Notes", "accessories-text-editor"), ("Mail", "mail-unread-symbolic")]
+        {
             let entry = format!("[Desktop Entry]\nType=Application\nName={name}\nIcon={icon}\nExec=true\n");
             let file = format!("data/applications/dev.formalsnake.{}.desktop", name.to_lowercase());
             fs::write(path.join(file), entry).unwrap();
         }
         let of = |name: &str, folder: &str| format!("{name}={}", path.join(folder).display()).into();
-        let shell = vec![
+        let mut shell = vec![
             "env".into(),
             of("XDG_CONFIG_HOME", "config"),
             of("XDG_DATA_HOME", "data"),
             of("XDG_STATE_HOME", "state"),
+            of("STAGE_TIME", "time"),
+        ];
+        shell.extend(environment.iter().map(Into::into));
+        shell.extend([
             program("examples/stage").into(),
-            path.join("config/dwerg/settings.toml").into(),
+            path.join("config/dwerg/settings.toml").into_os_string(),
             clock.into(),
             "network-wired-symbolic".into(),
             "audio-volume-high-symbolic".into(),
             "system-shutdown-symbolic".into(),
-        ];
-        let desk = Desk::with(DeskOptions { outputs: vec![OUTPUT.into()], clock: ClockKind::Virtual, shell });
+        ]);
+        shell.extend(machine.iter().map(Into::into));
+        let options = DeskOptions { outputs: vec![output.into()], clock: ClockKind::Virtual, shell };
+        if login {
+            let path = home.path().join("notify");
+            let systemd = std::os::unix::net::UnixDatagram::bind(&path).unwrap();
+            let desk = Desk::start_with(options, Some(&path), &settings);
+            let start = std::time::Instant::now();
+            while desk.report().wallpapers == 0 {
+                desk.advance(Duration::ZERO);
+                assert!(start.elapsed() < Duration::from_secs(60), "the wallpaper never came");
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            desk.advance(FRAME);
+            systemd.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+            let mut word = [0; 64];
+            let length = systemd.recv(&mut word).unwrap();
+            assert_eq!(&word[..length], b"READY=1");
+            return Self { apps: Vec::new(), desk, home, film: None, hand: REST, time: None, beat: None };
+        }
+        let desk = Desk::with(options);
         desk.control(&Do::Settings { toml: settings });
         desk.until("the bar is there", |report| report.surfaces.iter().any(|surface| surface.picture.is_some()));
         desk.control(&Do::Wallpaper { path: Some(wallpaper) });
-        let set = Self { apps: Vec::new(), desk, home, film: None, hand: REST };
+        let set = Self { apps: Vec::new(), desk, home, film: None, hand: REST, time: None, beat: None };
         set.wait(500);
         set
     }
@@ -192,17 +245,31 @@ impl Set {
 
     /// The film goes to a file without loss until the set is left.
     fn roll(&mut self, name: &str) {
+        self.record(name, "50", "null");
+    }
+
+    fn record(&mut self, name: &str, hz: &str, filter: &str) {
         let folder = root().join("artifacts/film");
         fs::create_dir_all(&folder).unwrap();
-        let sound = ["-y", "-loglevel", "error", "-f", "rawvideo", "-pixel_format", "rgba", "-video_size", "1600x1000"];
+        let image = self.desk.capture(1);
+        let size = format!("{}x{}", image.width, image.height);
+        let sound = ["-y", "-loglevel", "error", "-f", "rawvideo", "-pixel_format", "rgba", "-video_size", &size];
         let mut ffmpeg = Command::new("ffmpeg");
         ffmpeg.args(sound).args([
             "-framerate",
-            "50",
+            hz,
+            "-threads",
+            "2",
+            "-filter_threads",
+            "1",
             "-i",
             "-",
+            "-vf",
+            filter,
             "-c:v",
             "libx264rgb",
+            "-threads",
+            "2",
             "-qp",
             "0",
             "-preset",
@@ -218,7 +285,14 @@ impl Set {
     }
 
     fn frame(&mut self) {
-        self.desk.advance(FRAME);
+        if let Some(time) = self.time {
+            self.tick(time + 20);
+        }
+        self.step(FRAME);
+    }
+
+    fn step(&mut self, by: Duration) {
+        self.desk.advance(by);
         let picture = self.desk.capture(1);
         if let Some(film) = &mut self.film {
             film.stdin.as_mut().unwrap().write_all(&picture.pixels).unwrap();
@@ -304,8 +378,7 @@ impl Set {
         dwerg_test::golden::write(&path, &picture).unwrap();
     }
 
-    /// The three apps that all films have.
-    fn furnish(&mut self) {
+    fn harbour(&self) -> PathBuf {
         let photos = self.desk.dir().join("trove-demo/Pictures/Harbour");
         fs::create_dir_all(&photos).unwrap();
         for name in PHOTOS {
@@ -313,6 +386,12 @@ impl Set {
             let file = if name == "Lighthouse" { "Light" } else { name };
             picture(&photos.join(format!("{file}.jpg")), (960, 720), |u, v| photo::paint(name, u, v));
         }
+        photos
+    }
+
+    /// The three windows of the overview.
+    fn furnish(&mut self) {
+        let photos = self.harbour();
         let apps = PathBuf::from(std::env::var_os("FILM_APPS").unwrap());
         let at = |name: &str| apps.join(name).to_str().unwrap().to_owned();
         self.open(&at("notes"), &[], [530., 60., 720., 440.]);

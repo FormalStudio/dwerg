@@ -284,26 +284,6 @@ fn from_the_right_with_week_numbers_and_larger_text_it_looks_right() {
     golden!("2F", "banner-rtl", desk.banner_part(1));
 }
 
-/// The seconds that what moves in the shell goes by, once they are held.
-struct Held(tempfile::TempDir);
-
-impl Held {
-    fn new() -> Self {
-        Self(tempfile::tempdir().unwrap())
-    }
-
-    fn variable(&self) -> String {
-        format!("STAGE_TIME={}", self.0.path().join("time").display())
-    }
-
-    fn hold(&self, milliseconds: u32) {
-        // The shell may read it at any moment.
-        let next = self.0.path().join("next");
-        std::fs::write(&next, (90_000. + f64::from(milliseconds) / 1000.).to_string()).unwrap();
-        std::fs::rename(&next, self.0.path().join("time")).unwrap();
-    }
-}
-
 /// A banner comes in, expands under the pointer, folds halfway for one of its replaced text, and goes.
 #[test]
 fn its_motion_is_smooth_and_can_be_turned_round() {
@@ -314,20 +294,7 @@ fn its_motion_is_smooth_and_can_be_turned_round() {
     held.hold(0);
     stage.after_a_refresh();
     desk.send("Mail", "Ana Prieto", TEXT, &["reply", "Reply"], Hints::new());
-    // The film counts from the moment it opens. So the desk goes on by whole frames, and only when the shell has done what
-    // it does in one.
-    let asked = Instant::now();
-    let opens_in_this_frame = || {
-        (0..60).any(|_| {
-            std::thread::sleep(ms(5));
-            banner(&stage.desk.report()).open
-        })
-    };
-    let frame = Duration::from_nanos(stage.desk.report().outputs[0].period);
-    while !opens_in_this_frame() {
-        assert!(asked.elapsed() < LONG, "the banner never opens");
-        stage.desk.advance(frame);
-    }
+    stage.frame_by_frame_until("the banner opens", |report| banner(report).open);
     let comes = stage.desk.strip(1, place, &[20, 70, 120, 400]);
     stage.desk.control(&control::Command::Pointer { x: 960., y: 80. });
     let opens = stage.desk.strip(1, place, &[20, 60, 120, 300]);

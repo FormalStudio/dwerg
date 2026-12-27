@@ -81,6 +81,10 @@ pub(crate) struct Log {
     pub frames: Vec<FrameRecord>,
     /// Each commit of a surface of the shell: its role, its name and the output it was on.
     pub commits: Vec<(u32, String, OutputId)>,
+    #[cfg(feature = "test-control")]
+    pub first_buffers: Vec<(usize, Time)>,
+    #[cfg(feature = "test-control")]
+    pub drawn: Vec<(String, (u32, u32), bool)>,
     /// How many updates the shell was sent.
     pub updates: u32,
     /// Rectangles that were gone through in the regions that apps want blurred, once for each time.
@@ -126,6 +130,8 @@ struct Progress {
     /// The last one had a window that hands may play in with a gamepad, of which nothing is known here: one that fills the
     /// output, a game, or one that tears.
     played: bool,
+    /// It was one of the last two.
+    game: bool,
     /// The display is switched off.
     off: bool,
     /// Something of it is captured then all the same.
@@ -145,6 +151,7 @@ struct Progress {
     count: Option<(Time, u64)>,
     /// The last frame shows the lock, and the display did not keep an older one instead.
     under_lock: bool,
+    last_picture: bool,
     /// The time that the last frame shows.
     shown_at: Time,
     /// The nodes that something is seen of in the last frame.
@@ -197,6 +204,19 @@ impl Progress {
     /// Whether the backend is to keep room for its next frame.
     fn wants(&self) -> bool {
         (self.dirty || self.moving) && !matches!(self.stage, Stage::Failed(_))
+    }
+
+    /// The next one for the backend. `waits` says that a hand waits for it.
+    fn wanted(&self, output: OutputId, waits: bool) -> Wanted {
+        let moves = self.moving || matches!(self.kind, Cost::Opens | Cost::Starts);
+        let begins = match () {
+            () if waits || self.played => Begins::Late,
+            () if moves => Begins::AtOnce,
+            () => Begins::Ahead,
+        };
+        // Of what moves there is something new from the last frame on, whatever else changes meanwhile.
+        let since = self.changed.filter(|_| !self.moving).unwrap_or(self.shown_at);
+        Wanted { output, begins, since, video: !waits && !moves && !self.game, kind: self.kind }
     }
 }
 
@@ -257,15 +277,7 @@ impl State {
         let now = self.now();
         let wants = self.frames.outputs.iter().filter(|(_, progress)| progress.wants());
         let waits = self.input.waiting.waits(now);
-        let begins = |progress: &Progress| match progress.kind {
-            _ if waits || progress.played => Begins::Late,
-            Cost::Opens | Cost::Starts => Begins::AtOnce,
-            _ if progress.moving => Begins::AtOnce,
-            _ => Begins::Ahead,
-        };
-        let wanted: Vec<_> = wants
-            .map(|(output, progress)| Wanted { output: *output, begins: begins(progress), kind: progress.kind })
-            .collect();
+        let wanted: Vec<_> = wants.map(|(output, progress)| progress.wanted(*output, waits)).collect();
         let plans = self.backend.plan(&wanted, now);
         for Wanted { output, .. } in wanted {
             let stage = self.frames.outputs.get(&output).map(|progress| progress.stage).unwrap_or_default();
@@ -291,10 +303,10 @@ impl State {
         self.frames.outputs.values().any(|progress| matches!(progress.stage, Stage::Planned(..)))
     }
 
-    /// Whether an output shows a window that hands may play in without a word to the compositor.
-    fn is_played(&self, output: OutputId, frame: &Frame) -> bool {
+    /// Whether an output shows a game, or a window that tears.
+    fn shows_game(&self, output: OutputId) -> bool {
         let plays = |root: &WlSurface| self.xdg.window(root).is_some() && (self.is_game(root) || may_tear(root));
-        frame.fullscreen.is_some() || self.shown(output).any(plays)
+        self.shown(output).any(plays)
     }
 
     fn draw(&mut self, Schedule { output, shown_at, .. }: Schedule) {
@@ -306,6 +318,7 @@ impl State {
         self.pull_with_frame();
         let drifts = self.drift_with_frame(output, shown_at);
         self.lay_committed();
+        self.look_for_desktop();
         let Some(progress) = self.frames.outputs.get_mut(&output) else { return };
         progress.stage = Stage::None;
         progress.dirty = false;
@@ -314,15 +327,24 @@ impl State {
         let carried = self.pose_drag(shown_at);
         let shows = self.outputs.shown_by(output);
         let locked = self.locked_nodes(shows).filter(|_| !self.leaves(shows));
-        let Some(mut frame) = self.sample(output, shown_at, locked.as_deref()) else { return };
-        frame.cursor = self.cursor_node(shows);
+        let frame = if self.ready.at_login() {
+            self.login_picture(shows, output, shown_at)
+        } else {
+            self.sample(output, shown_at, locked.as_deref())
+        };
+        let Some(mut frame) = frame else { return };
+        if !self.ready.at_login() && !self.is_ending() {
+            frame.cursor = self.cursor_node(shows);
+        }
         let (fullscreen, window) =
             if locked.is_some() { (None, None) } else { self.fullscreen_in(output, &frame).unzip() };
         frame.fullscreen = fullscreen;
+        frame.moving |= self.panel_frame(output, shown_at);
         let window = window.flatten();
         self.bring_pictures(&frame);
         let since_input = self.input.waiting.since(drawn_at);
         let owes_lock = self.owes_lock(output);
+        let last_picture = self.last_picture(shows);
         let Some(progress) = self.frames.outputs.get_mut(&output) else { return };
         let Submitted { submission, counters, way } = match self.backend.submit(&frame) {
             Ok(done) => done,
@@ -340,6 +362,7 @@ impl State {
         progress.stage = Stage::Drawn;
         // The first one after the lock always looks different. What is not shown now is held back behind an older one.
         let changed = matches!(submission, Submission::Timed(_) | Submission::Queued);
+        progress.last_picture = last_picture && submission != Submission::Held;
         progress.under_lock = locked.is_some() && (changed || !owes_lock);
         progress.shown_at = shown_at;
         let moves = std::mem::replace(&mut progress.moving, frame.moving || carried || drifts) || progress.moving;
@@ -347,9 +370,9 @@ impl State {
         // The clients draw for the output, and no more often for one that mirrors it.
         let renderer = device.filter(|_| shows == output).and_then(|device| self.backend.renderer(device));
         progress.shown = renderer.map(|renderer| renderer.shown(output).clone()).unwrap_or_default();
-        let played = self.is_played(output, &frame);
+        let game = self.shows_game(output);
         if let Some(progress) = self.frames.outputs.get_mut(&output) {
-            progress.played = played;
+            (progress.played, progress.game) = (game || frame.fullscreen.is_some(), game);
         }
         let presented = match submission {
             Submission::Timed(presented) => presented,
@@ -499,6 +522,9 @@ impl State {
     /// The last frame of an output was not drawn, or the display did not take it. For the backend, when that comes out after it
     /// has answered [`Submission::Queued`]: the next frame it is given shows the same and has to be drawn whole.
     pub fn refused(&mut self, output: OutputId, error: &dyn std::fmt::Display) {
+        if let Some(on) = self.backend.extra_brightness_failed(output) {
+            self.panel_refused(output, on);
+        }
         // It may have the session on it still.
         let has_to = self.owes_lock(output);
         let Some(progress) = self.frames.outputs.get_mut(&output) else { return };
@@ -725,6 +751,7 @@ impl State {
         let on = self.outputs.output(output);
         let Some(progress) = self.frames.outputs.get_mut(&output) else { return };
         progress.stage = Stage::None;
+        let last = std::mem::take(&mut progress.last_picture);
         let locked = presented.seen && std::mem::take(&mut progress.under_lock);
         let record = progress.record.take();
         if presented.seen {
@@ -753,6 +780,9 @@ impl State {
         }
         if presented.seen {
             self.is_ready();
+            if last {
+                self.last_picture_seen(output);
+            }
         }
         // Another output may have waited for this one, when the GPU had no room for both.
         self.replan();
@@ -763,6 +793,7 @@ impl State {
         for output in self.outputs.lit() {
             let progress = self.frames.outputs.entry(output).or_default();
             (progress.dirty, progress.failed, progress.under_lock) = (true, 0, false);
+            progress.last_picture = false;
             if let Stage::Failed(again) = progress.stage {
                 progress.stage = Stage::None;
                 self.cancel(again);
@@ -815,5 +846,36 @@ impl State {
         if let Some((_, timer)) = self.frames.unseen.remove(root) {
             self.cancel(timer);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_film_that_fills_the_output_is_a_video_and_a_game_is_none() {
+        let wanted = |progress: Progress, waits| {
+            let wanted = progress.wanted(OutputId::new(1).unwrap(), waits);
+            (wanted.begins, wanted.video)
+        };
+        let film = || Progress { played: true, ..Progress::default() };
+        assert_eq!(wanted(Progress::default(), false), (Begins::Ahead, true));
+        assert_eq!(wanted(film(), false), (Begins::Late, true));
+        assert_eq!(wanted(film(), true), (Begins::Late, false));
+        assert_eq!(wanted(Progress { game: true, ..film() }, false), (Begins::Late, false));
+        assert_eq!(wanted(Progress { moving: true, ..film() }, false), (Begins::Late, false));
+        assert_eq!(wanted(Progress { kind: Cost::Starts, ..Progress::default() }, false), (Begins::AtOnce, false));
+    }
+
+    #[test]
+    fn what_moves_waits_from_the_last_frame_on_whatever_changes_meanwhile() {
+        let at = |millis| Time::ZERO + Duration::from_millis(millis);
+        let since = |moving, changed| {
+            let progress = Progress { moving, changed, shown_at: at(10), ..Progress::default() };
+            progress.wanted(OutputId::new(1).unwrap(), false).since
+        };
+        assert_eq!(since(false, Some(at(17))), at(17));
+        assert_eq!([None, Some(at(17))].map(|changed| since(true, changed)), [at(10); 2]);
     }
 }

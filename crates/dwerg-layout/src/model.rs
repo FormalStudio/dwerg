@@ -56,6 +56,8 @@ pub struct Output {
     pub rect: Rect,
     /// What is taken from the edges by the panel and by layer-shell surfaces.
     pub reserved: Insets,
+    /// What the bar covers, also one that hides and that windows go under.
+    pub bar: Insets,
     /// What the display does not show, in the output's own coordinates.
     pub notch: Option<Rect>,
 }
@@ -78,6 +80,15 @@ impl Output {
             }
         }
         self.rect.inset(edges)
+    }
+
+    /// What the bar leaves of the work area while it is there, as it is in the overview.
+    pub fn beside_bar(&self) -> Rect {
+        let (area, bar) = (self.work_area(), self.rect.inset(self.bar));
+        let (x, y) = (area.x.max(bar.x), area.y.max(bar.y));
+        let right = (area.x + area.width).min(bar.x + bar.width);
+        let bottom = (area.y + area.height).min(bar.y + bar.height);
+        Rect::new(x, y, (right - x).max(0.), (bottom - y).max(0.))
     }
 }
 

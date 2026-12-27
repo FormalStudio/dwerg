@@ -12,12 +12,13 @@ license=(MIT)
 # libglvnd, vulkan-icd-loader and wayland. rtkit gives the compositor its priority, and
 # dconf writes GNOME's settings.
 depends=(
-    dbus dconf fontconfig freetype2 gcc-libs glibc libdisplay-info.so libglvnd libinput.so libpam.so noto-fonts-emoji
+    dbus dconf fontconfig freetype2 gcc-libs glibc libdisplay-info.so libglvnd libinput.so libjxl libpam.so noto-fonts-emoji
     libpipewire-0.3.so libseat.so libudev.so libwayland-server.so libxcb libxkbcommon.so libxkbcommon-x11.so mesa rtkit systemd util-linux
     vulkan-driver vulkan-icd-loader wayland xdg-desktop-portal xdg-desktop-portal-gtk xorg-xwayland
 )
 makedepends=(clang git nasm pkgconf rustup wayland-protocols)
 optdepends=(
+    'dwerg-clearstem: firmer small letters in GTK apps'
     'fprintd: a finger that opens the lock'
     'gcr-4: the ssh agent that GNOME uses'
     'gdm: a login screen'
@@ -41,7 +42,7 @@ build() {
     cd "$_root"
     DWERG_VERSION=$pkgver CARGO_PROFILE_RELEASE_STRIP=debuginfo CARGO_TARGET_DIR=$srcdir/target \
         cargo build --release --locked --package dwerg --package dwerg-shell --package dwerg-session --package dwerg-settings \
-        --package dwerg-portal
+        --package dwerg-settings-app --package dwerg-portal
 }
 
 package() {

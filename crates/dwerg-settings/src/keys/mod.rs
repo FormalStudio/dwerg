@@ -3,6 +3,7 @@
 
 mod devices;
 mod gnome;
+mod localed;
 mod table;
 
 use std::{collections::BTreeMap, fmt, iter, str::FromStr};
@@ -20,6 +21,7 @@ use crate::record::{
 
 pub use devices::*;
 pub(crate) use gnome::{command, layouts};
+pub use localed::SystemKeyboard;
 
 /// Something that a key, a gesture or a click can have the desktop do.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -170,6 +172,14 @@ impl Action {
     /// The one with a name.
     pub fn named(name: &str) -> Option<Self> {
         table::ROWS.iter().find(|row| row.name == name).map(|row| row.action)
+    }
+
+    /// The heading that it is under in a list of all.
+    pub fn section(self) -> &'static str {
+        let begins = |name: &str| table::ROWS.iter().position(|row| row.name == name);
+        let at = table::ROWS.iter().position(|row| row.action == self);
+        let sections = table::SECTIONS.iter().rev();
+        sections.clone().find(|(first, _)| begins(first) <= at).map_or("", |(_, title)| title)
     }
 
     /// On which workspaces its keys count.

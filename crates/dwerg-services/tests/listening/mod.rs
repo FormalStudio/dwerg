@@ -20,6 +20,16 @@ pub const EAR: &str = "now-playing-spectrum";
 /// A program that ends with the test.
 pub struct Running(Child);
 
+impl Running {
+    /// Sends it a signal, like `STOP`.
+    pub fn signal(&self, name: &str) {
+        let mut kill = Command::new("kill");
+        #[allow(clippy::disallowed_methods, reason = "a test has nothing to protect what it starts from")]
+        let done = kill.args(["-s", name, &self.0.id().to_string()]).status().unwrap();
+        assert!(done.success());
+    }
+}
+
 impl Drop for Running {
     fn drop(&mut self) {
         self.0.kill().unwrap();

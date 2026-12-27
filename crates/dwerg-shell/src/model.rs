@@ -3,16 +3,22 @@
 //! Everything that shows any of it reads the one [`Desktop`] entity, which changes in whole steps: observers hear of a
 //! change once, at the compositor's `done`.
 
-use std::collections::BTreeMap;
+use std::{
+    collections::BTreeMap,
+    time::{Duration, Instant},
+};
 
-pub use dwerg_protocol::client::dwerg_desktop_v1::{SwitcherMode, WindowAction, WindowState};
+pub use dwerg_protocol::client::dwerg_desktop_v1::{ShareKind, SharePurpose, SwitcherMode, WindowAction, WindowState};
 use dwerg_protocol::client::{
-    dwerg_desktop_v1::{Answer, Arrangement, DwergDesktopV1, OutputFlags, OverviewState, Question as About},
+    dwerg_desktop_v1::{
+        Answer, Arrangement, DwergDesktopV1, End as Leave, OutputFlags, OverviewState, Question as About,
+    },
     dwerg_input_method_v1::Modifiers,
 };
+use dwerg_services::machine::session::End;
 use dwerg_ui::gpui::{App, Context, DisplayId, Entity, EventEmitter, SharedString};
 use uuid::Uuid;
-use wayland_client::WEnum;
+use wayland_client::{Proxy, WEnum};
 
 use crate::{
     look::Look,
@@ -24,6 +30,8 @@ use crate::{
 pub struct Output {
     /// The connector, like `eDP-1`, which is also the name of its `wl_output`.
     pub name: String,
+    /// What its monitor is, for people, which can be nothing.
+    pub description: String,
     /// Its size in logical pixels.
     pub size: (i32, i32),
     /// Whether it is the main one.
@@ -138,6 +146,23 @@ pub struct Question {
     pub way_back: String,
 }
 
+/// An app wants to see something of the session.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ShareQuestion {
+    /// What the answer names it by.
+    pub serial: u32,
+    /// The app, which can be nothing.
+    pub app_id: String,
+    /// What for.
+    pub purpose: SharePurpose,
+    /// What it takes.
+    pub kinds: ShareKind,
+    /// Whether it takes more than one.
+    pub several: bool,
+    /// Whether the user can have the app remembered.
+    pub can_be_remembered: bool,
+}
+
 /// What the key that chooses how the displays are used is at.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Displays {
@@ -182,8 +207,14 @@ pub struct Desktop {
     pub moving: bool,
     /// The question that waits for an answer.
     pub question: Option<Question>,
+    /// The same for what an app may see.
+    share_question: Option<ShareQuestion>,
+    /// What is shared now, each with the app it is for.
+    pub shares: BTreeMap<u32, String>,
     /// Whether the session is locked, and nobody sees what the shell shows.
     pub locked: bool,
+    /// Until when the user keeps the machine awake: nothing while not at all, and without a time for good.
+    pub awake: Option<Option<Instant>>,
     /// Whether the user is asked for a password, and nothing else may ask then.
     proves: bool,
     /// Whether all of it has come once.
@@ -196,6 +227,11 @@ pub struct Desktop {
 pub struct Action(pub String);
 
 impl EventEmitter<Action> for Desktop {}
+
+/// The compositor's answer, including loss of the built-in panel.
+pub(crate) struct ExtraBrightness(pub Option<bool>);
+
+impl EventEmitter<ExtraBrightness> for Desktop {}
 
 /// The compositor is to open a surface that is not there: its name.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -269,6 +305,9 @@ impl Desktop {
         let commands = surface::desktop(cx, move |event, cx| {
             heard.update(cx, |desktop, cx| match event {
                 DesktopEvent::Action { name } => cx.emit(Action(name)),
+                DesktopEvent::ExtraBrightness { available, enabled } => {
+                    cx.emit(ExtraBrightness((available == 1).then_some(enabled == 1)));
+                }
                 DesktopEvent::Wanted { name, .. } => cx.emit(Wanted(name)),
                 DesktopEvent::DesktopMenu { workspace } => cx.emit(MenuOfDesktop(workspace)),
                 DesktopEvent::SaveWorkspaceLayout { number, layout } => cx.emit(SaveLayout { number, layout }),
@@ -302,10 +341,10 @@ impl Desktop {
     fn apply(&mut self, event: DesktopEvent) -> bool {
         let moves = matches!(event, DesktopEvent::Overview { .. });
         match event {
-            DesktopEvent::Output { output, name, width, height, flags, .. } => {
+            DesktopEvent::Output { output, name, description, width, height, flags, .. } => {
                 let flags = OutputFlags::from_bits_truncate(flags.into());
                 let [primary, built_in] = [OutputFlags::Primary, OutputFlags::Builtin].map(|one| flags.contains(one));
-                self.outputs.insert(output, Output { name, size: (width, height), primary, built_in });
+                self.outputs.insert(output, Output { name, description, size: (width, height), primary, built_in });
             }
             DesktopEvent::OutputRemoved { output } => drop(self.outputs.remove(&output)),
             DesktopEvent::Workspace { workspace, output, index, number, active } => {
@@ -397,10 +436,37 @@ impl Desktop {
                 return true;
             }
             DesktopEvent::QuestionGone { serial } => {
-                return self.question.take_if(|open| open.serial == serial).is_some();
+                let is_share = self.share_question.take_if(|open| open.serial == serial).is_some();
+                return self.question.take_if(|open| open.serial == serial).is_some() || is_share;
             }
+            DesktopEvent::ShareQuestion {
+                serial,
+                app_id,
+                purpose: WEnum::Value(purpose),
+                kinds: WEnum::Value(kinds),
+                several,
+                can_be_remembered,
+            } => {
+                let (several, can_be_remembered) = (several == 1, can_be_remembered == 1);
+                self.share_question =
+                    Some(ShareQuestion { serial, app_id, purpose, kinds, several, can_be_remembered });
+                return true;
+            }
+            DesktopEvent::Share { share, app_id } => {
+                self.shares.insert(share, app_id);
+                return true;
+            }
+            DesktopEvent::ShareGone { share } => return self.shares.remove(&share).is_some(),
             DesktopEvent::Locked { on } => {
                 return std::mem::replace(&mut self.locked, on == 1) != self.locked;
+            }
+            DesktopEvent::Awake { seconds } => {
+                self.awake = match seconds {
+                    0 => None,
+                    u32::MAX => Some(None),
+                    seconds => Some(Some(Instant::now() + Duration::from_secs(seconds.into()))),
+                };
+                return true;
             }
             DesktopEvent::Done => {
                 self.whole = true;
@@ -547,6 +613,11 @@ impl Desktop {
         self.question.as_ref().filter(|_| !self.proves)
     }
 
+    /// Whether something else than the end of the session is asked now.
+    pub fn is_asking(&self) -> bool {
+        self.proves || self.question.is_some() || self.share_question.is_some()
+    }
+
     /// Whether the user is asked for a password from now on.
     pub fn set_proves(&mut self, proves: bool, cx: &mut Context<Self>) {
         self.proves = proves;
@@ -561,6 +632,44 @@ impl Desktop {
         }
     }
 
+    /// The question what to share, to show now.
+    pub fn asks_to_share(&self) -> Option<&ShareQuestion> {
+        self.share_question.as_ref().filter(|_| !self.proves)
+    }
+
+    /// Chooses a display for it.
+    pub fn choose_display(&self, serial: u32, output: u32) {
+        self.command(|desktop| desktop.choose_display(serial, output));
+    }
+
+    /// Chooses a window for it.
+    pub fn choose_window(&self, serial: u32, window: u32) {
+        self.command(|desktop| desktop.choose_window(serial, window));
+    }
+
+    /// Chooses a piece of a display for it.
+    pub fn choose_area(&self, serial: u32, output: u32, [x, y, width, height]: [f64; 4]) {
+        self.command(|desktop| desktop.choose_area(serial, output, x, y, width, height));
+    }
+
+    /// Has the app remembered with the answer.
+    pub fn remember_share(&self, serial: u32) {
+        self.command(|desktop| desktop.remember(serial));
+    }
+
+    /// Answers it, if it is still open.
+    pub fn answer_to_share(&mut self, serial: u32, answer: Answer, cx: &mut Context<Self>) {
+        if self.share_question.take_if(|open| open.serial == serial).is_some() {
+            self.command(|desktop| desktop.answer(serial, answer));
+            cx.notify();
+        }
+    }
+
+    /// Ends everything that is shared.
+    pub fn end_shares(&self) {
+        self.command(|desktop| self.shares.keys().for_each(|share| desktop.end_share(*share)));
+    }
+
     /// Goes to the workspace that is this many further on an output, if there is one.
     pub fn step(&self, output: u32, by: i32) {
         let (_, at) = self.view(output);
@@ -570,6 +679,31 @@ impl Desktop {
         if let Some((id, _)) = to {
             self.command(|desktop| desktop.activate_workspace(*id));
         }
+    }
+
+    /// Keeps the machine awake for so long, or for good, or no more.
+    pub fn keep_awake(&self, wanted: Option<Option<Duration>>) {
+        let seconds = match wanted {
+            None => 0,
+            Some(None) => u32::MAX,
+            Some(Some(time)) => u32::try_from(time.as_secs()).unwrap_or(u32::MAX),
+        };
+        self.command(|desktop| desktop.keep_awake(seconds));
+    }
+
+    /// Locks the session, with the motion that a user sees who asked for it.
+    pub fn lock(&self) {
+        self.newer(3, DwergDesktopV1::lock);
+    }
+
+    /// Ends the session, which the user has said yes to.
+    pub fn end_session(&self, end: End) {
+        let how = match end {
+            End::LogOut => Leave::LogOut,
+            End::Restart => Leave::Restart,
+            End::PowerOff => Leave::PowerOff,
+        };
+        self.newer(2, |desktop| desktop.end_session(how));
     }
 
     /// Opens or closes the overview.
@@ -582,9 +716,21 @@ impl Desktop {
         self.command(|desktop| desktop.show_overview(state));
     }
 
+    pub(crate) fn set_extra_brightness(&self, enabled: bool) {
+        self.newer(4, |desktop| desktop.set_extra_brightness(enabled.into()));
+    }
+
     /// Opens or closes the popup of this name on the output in use, as its key does.
     pub fn toggle(&self, name: &str) {
         self.command(|desktop| desktop.toggle_surface(name.to_owned()));
+    }
+
+    /// The same for what a compositor from before the last update does not know. To send it that would end the connection.
+    fn newer(&self, since: u32, send: impl FnOnce(&DwergDesktopV1)) {
+        self.command(|desktop| match desktop.version() {
+            version if version >= since => send(desktop),
+            _ => tracing::warn!("the compositor is older than the shell, until the next login"),
+        });
     }
 
     fn command(&self, send: impl FnOnce(&DwergDesktopV1)) {

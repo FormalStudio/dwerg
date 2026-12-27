@@ -5,9 +5,12 @@ use std::process::ExitCode;
 use clap::Parser;
 use dwerg_services::{agents::polkit::Places, media::Channels};
 use dwerg_shell::{
-    Shell, dialogs,
+    Shell,
+    background::Background,
+    dialogs,
     light::Light,
     lock,
+    machine::Machine,
     model::Desktop,
     notifications::{Notifications, Times},
     now_playing::NowPlaying,
@@ -23,6 +26,9 @@ use nd_gpui::gpui_platform;
 #[derive(Parser)]
 #[command(version)]
 struct Arguments {
+    /// Restore the panel after the shell dies without a normal shutdown
+    #[arg(long, hide = true)]
+    watch_backlight: Option<u32>,
     /// Start without plugins, as the compositor does after three crashes
     #[arg(long)]
     no_plugins: bool,
@@ -40,6 +46,15 @@ fn main() -> ExitCode {
         .with_writer(std::io::stderr)
         .init();
     let arguments = Arguments::parse();
+    if let Some(saved) = arguments.watch_backlight {
+        return match dwerg_shell::light::watch_backlight(saved) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(error) => {
+                tracing::error!("could not restore the panel after the shell ended: {error:#}");
+                ExitCode::FAILURE
+            }
+        };
+    }
     if let Some(proof) = arguments.authenticate {
         return match lock::serve(proof) {
             Ok(()) => ExitCode::SUCCESS,
@@ -77,6 +92,7 @@ fn main() -> ExitCode {
             privacy: Privacy::start(&sound, &desktop, cx),
             desktop: desktop.clone(),
             clock: Clock::start(&settings.clock, cx),
+            machine: Machine::start(Default::default(), cx),
             status: cx.new(|_| Status::default()),
             sound,
             light: cx.new(|_| Light::default()),
@@ -84,12 +100,17 @@ fn main() -> ExitCode {
             playing: NowPlaying::start(Channels::of_session(), covers, cx),
             tray: cx.new(|cx| Tray::new(true, cx)),
             drives: cx.new(|cx| Drives::new(true, cx)),
+            background: cx.new(|cx| Background::new(true, cx)),
         };
         let shell = Shell::start(settings, file, shown, cx);
         changes.reach(&shell, cx);
-        if let Err(error) = dialogs::auth::start(desktop, Places::default(), cx) {
-            tracing::error!("no dialog for polkit: {error:#}");
-        }
+        shell.update(cx, |shell, cx| {
+            shell.after_panels(cx, move |cx| {
+                if let Err(error) = dialogs::auth::start(desktop, Places::default(), cx) {
+                    tracing::error!("no dialog for polkit: {error:#}");
+                }
+            })
+        });
     });
     ExitCode::SUCCESS
 }

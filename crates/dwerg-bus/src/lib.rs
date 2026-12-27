@@ -10,22 +10,23 @@
 mod logind;
 mod names;
 mod notice;
+mod words;
 
 use std::{
     cell::Cell,
     future::{Future, pending, poll_fn},
     io,
     sync::{
-        Arc,
+        Arc, Mutex, PoisonError,
         atomic::{AtomicBool, AtomicU64, Ordering},
     },
     task::Poll,
     thread,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use async_io::{Async, Timer};
-use dwerg_comp::bus::{Bus, News, Teller};
+use dwerg_comp::bus::{Bus, End, News, Teller};
 use rustix::{
     event::{EventfdFlags, eventfd},
     fd::OwnedFd,
@@ -50,6 +51,11 @@ pub struct Places {
 /// What the compositor said last.
 struct Facts {
     locked: AtomicBool,
+    /// Since when it is, for the programs of the session. They hear of each change.
+    since: Mutex<Option<Instant>>,
+    lock_changed: Async<OwnedFd>,
+    /// Somebody woke the displays at the lock.
+    lit: Async<OwnedFd>,
     /// logind has the machine sleep when the lid is closed.
     lid_is_loginds: AtomicBool,
     /// How often the machine was about to sleep, over all connections.
@@ -66,8 +72,13 @@ struct Facts {
     suspend: Async<OwnedFd>,
     /// It is to be turned off.
     power_off: Async<OwnedFd>,
+    shut_down: Async<OwnedFd>,
+    restart: AtomicBool,
+    log_out: Async<OwnedFd>,
     /// As often as it is written to, the input method did not answer.
     method_hangs: Async<OwnedFd>,
+    restart_refused: Async<OwnedFd>,
+    power_off_refused: Async<OwnedFd>,
 }
 
 struct Told(Arc<Facts>);
@@ -75,7 +86,9 @@ struct Told(Arc<Facts>);
 impl Bus for Told {
     fn locked(&mut self, locked: bool) {
         self.0.locked.store(locked, Ordering::Release);
+        *self.0.since.lock().unwrap_or_else(PoisonError::into_inner) = locked.then(Instant::now);
         wake(&self.0.changed);
+        wake(&self.0.lock_changed);
     }
 
     fn may_sleep(&mut self, night: u64) {
@@ -99,6 +112,21 @@ impl Bus for Told {
 
     fn power_off(&mut self) {
         wake(&self.0.power_off);
+    }
+
+    fn end_session(&mut self, how: End) {
+        match how {
+            End::LogOut => wake(&self.0.log_out),
+            End::Restart | End::PowerOff => {
+                self.0.restart.store(how == End::Restart, Ordering::Release);
+                wake(&self.0.shut_down);
+            }
+            _ => {}
+        }
+    }
+
+    fn lit_at_lock(&mut self) {
+        wake(&self.0.lit);
     }
 
     fn input_method_hangs(&mut self) {
@@ -129,8 +157,26 @@ fn forget(event: &Async<OwnedFd>) {
 pub fn start(places: Places, teller: Teller) -> io::Result<Box<dyn Bus>> {
     let (locked, lid_is_loginds, nights, may_sleep, asked) = Default::default();
     let [changed, asks, suspend, power_off, method_hangs] = [event()?, event()?, event()?, event()?, event()?];
-    let facts =
-        Facts { locked, lid_is_loginds, nights, may_sleep, asked, changed, asks, suspend, power_off, method_hangs };
+    let facts = Facts {
+        since: Mutex::default(),
+        lock_changed: event()?,
+        lit: event()?,
+        shut_down: event()?,
+        restart: AtomicBool::new(false),
+        log_out: event()?,
+        locked,
+        lid_is_loginds,
+        nights,
+        may_sleep,
+        asked,
+        changed,
+        asks,
+        suspend,
+        power_off,
+        method_hangs,
+        restart_refused: event()?,
+        power_off_refused: event()?,
+    };
     let facts = Arc::new(facts);
     let told = Told(facts.clone());
     thread::Builder::new().name("bus".into()).spawn(move || async_io::block_on(serve(&places, &facts, &teller)))?;
@@ -138,14 +184,14 @@ pub fn start(places: Places, teller: Teller) -> io::Result<Box<dyn Bus>> {
 }
 
 /// Stays with both buses for as long as the compositor is there.
-async fn serve(places: &Places, facts: &Facts, teller: &Teller) {
+async fn serve(places: &Places, facts: &Arc<Facts>, teller: &Teller) {
     let user = || places.user.as_deref().map_or_else(Builder::session, Builder::address);
+    let system = || places.system.as_deref().map_or_else(Builder::system, Builder::address);
     let machine = async {
         let Some(session) = &places.session else {
             tracing::warn!("there is no XDG_SESSION_ID, so logind cannot ask for the lock and hears nothing of it");
             return pending().await;
         };
-        let system = || places.system.as_deref().map_or_else(Builder::system, Builder::address);
         stay("logind", system, async |bus, wait| {
             let ended = logind::serve(bus, session, facts, teller, || wait.set(AGAIN[0])).await;
             if ended.is_err() {
@@ -156,15 +202,54 @@ async fn serve(places: &Places, facts: &Facts, teller: &Teller) {
         })
         .await;
     };
-    let names = stay("the session's bus", user, async |bus, wait| {
-        let ended = names::serve(bus, event()?, teller, || wait.set(AGAIN[0])).await;
+    // A call that comes right behind a name is lost for ever unless something was served before the connection was there.
+    let lock = || user()?.serve_at(names::LOCK, names::Lock { facts: facts.clone(), teller: teller.clone() });
+    let names = stay("the session's bus", lock, async |bus, wait| {
+        let ended = names::serve(bus, event()?, facts, teller, || wait.set(AGAIN[0])).await;
         if ended.is_err() {
             // Whoever asked for something is not heard of any more.
             teller.tell(News::Asked(Vec::new()));
         }
         ended
     });
-    first(notice::serve(user, facts), first(machine, names)).await;
+    let leaving = async {
+        let off = || async { woken(&facts.shut_down).await.map(|()| true) };
+        let logout = || async { woken(&facts.log_out).await.map(|()| false) };
+        while let Ok(off) = first(off(), logout()).await {
+            if off {
+                let restart = facts.restart.load(Ordering::Acquire);
+                let request = async {
+                    let bus = connect(system()).await?;
+                    beside(&bus, logind::shut_down(&bus, restart)).await
+                };
+                if let Err(error) = request.await {
+                    tracing::warn!("the machine stays on: {error}");
+                    teller.tell(News::EndRefused);
+                    wake(if restart { &facts.restart_refused } else { &facts.power_off_refused });
+                }
+            } else if let Err(error) = log_out(user()).await {
+                tracing::warn!("the session manager could not be told to stop: {error}");
+            }
+        }
+        pending().await
+    };
+    first(first(leaving, notice::serve(user, facts)), first(machine, names)).await;
+}
+
+/// The apps still have their display until systemd sends SIGTERM to the compositor itself.
+async fn log_out(place: zbus::Result<Builder<'_>>) -> zbus::Result<()> {
+    let bus = connect(place).await?;
+    beside(&bus, async {
+        let manager = zbus::Proxy::new(
+            &bus,
+            "org.freedesktop.systemd1",
+            "/org/freedesktop/systemd1",
+            "org.freedesktop.systemd1.Manager",
+        )
+        .await?;
+        manager.call_noreply("StopUnit", &("graphical-session.target", "replace")).await
+    })
+    .await
 }
 
 /// Does something with a bus, and looks for it again after a while when it is not there or ends. Until that ends without

@@ -16,7 +16,7 @@ use smithay::{
     wayland::Dispatch2,
 };
 
-use crate::State;
+use crate::{State, protocols::Of};
 
 pub struct Object;
 
@@ -51,7 +51,9 @@ impl State {
         to.awake(self.awake_for());
         to.lock_keys(self.shell.lock_keys);
         to.locked(self.is_locked().into());
+        self.send_brightness(to);
         to.done();
+        self.send_shares(to);
         self.send_question(to);
     }
 
@@ -317,6 +319,8 @@ impl Dispatch2<DwergDesktopV1, State> for Object {
                 u32::MAX => Some(None),
                 seconds => Some(Some(seconds)),
             }),
+            Request::SetExtraBrightness { enabled } => state.boost_panel(enabled != 0),
+            Request::Lock => state.lock_slowly(),
             Request::SetLayout { index } => state.set_layout(index),
             Request::SetWorkspaceLayout { workspace, layout } => {
                 if let Some(workspace) = WorkspaceId::new(workspace) {
@@ -334,6 +338,27 @@ impl Dispatch2<DwergDesktopV1, State> for Object {
             },
             Request::SetDirection { rtl } => state.shell.is_rtl = rtl != 0,
             Request::Answer { serial, answer } => state.answered(serial, answer.into_result().unwrap_or(Answer::Deny)),
+            Request::EndSession { how } => match how {
+                WEnum::Value(how) => {
+                    #[cfg(feature = "test-control")]
+                    state.input.done.push(format!("end {how:?}"));
+                    state.end_session(how);
+                }
+                WEnum::Unknown(_) => object.post_error(Error::InvalidState, "not a way to end the session"),
+            },
+            Request::ChooseDisplay { serial, output } => {
+                OutputId::new(output).into_iter().for_each(|id| state.choose_to_share(serial, Of::Output(id)));
+            }
+            Request::ChooseWindow { serial, window } => {
+                WindowId::new(window).into_iter().for_each(|id| state.choose_to_share(serial, Of::Window(id)));
+            }
+            Request::ChooseArea { serial, output, x, y, width, height } => {
+                if let Some(output) = OutputId::new(output) {
+                    state.choose_area(serial, output, [x, y, width, height]);
+                }
+            }
+            Request::Remember { serial } => state.remember_share(serial),
+            Request::EndShare { share } => state.end_share(share),
             Request::ToggleSurface { name } => state.toggle_surface(&name, Reason::Request),
             _ => {}
         }
@@ -341,5 +366,9 @@ impl Dispatch2<DwergDesktopV1, State> for Object {
 
     fn destroyed(&self, state: &mut State, _: ClientId, object: &DwergDesktopV1) {
         state.shell.desktops.retain(|desktop| desktop != object);
+        if state.shell.desktops.is_empty() {
+            state.boost_panel(false);
+        }
+        state.forget_chosen();
     }
 }

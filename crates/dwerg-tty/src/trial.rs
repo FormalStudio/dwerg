@@ -8,11 +8,11 @@ use smithay::{
     backend::drm::DrmDeviceFd,
     reexports::drm::control::{
         AtomicCommitFlags, Device as _, Mode, PlaneType, RawResourceHandle, atomic::AtomicModeReq, connector, crtc,
-        plane, property,
+        framebuffer, plane, property,
     },
 };
 
-use crate::work::Black;
+use crate::{sunlight::Panel, work::Black};
 
 /// What becomes of one display. Those that stay as they are need no word.
 #[derive(Clone, Debug, PartialEq)]
@@ -25,7 +25,7 @@ pub struct Want {
 }
 
 /// A commit in the making, and what the kernel only needs until it has answered.
-struct Question<'a> {
+pub struct Question<'a> {
     card: &'a DrmDeviceFd,
     request: AtomicModeReq,
     blobs: Vec<u64>,
@@ -83,10 +83,21 @@ impl Question<'_> {
     }
 
     fn fill(&mut self, plane: plane::Handle, crtc: crtc::Handle, mode: Mode) -> io::Result<()> {
-        let (width, height) = mode.size();
-        let black = Black::new(self.card.clone(), (width, height))?;
-        let picture = u32::from(black.picture()).into();
+        let black = Black::new(self.card.clone(), mode.size())?;
+        let picture = black.picture();
         self.pictures.push(black);
+        self.frame(plane, crtc, mode, picture)
+    }
+
+    fn frame(
+        &mut self,
+        plane: plane::Handle,
+        crtc: crtc::Handle,
+        mode: Mode,
+        picture: framebuffer::Handle,
+    ) -> io::Result<()> {
+        let (width, height) = mode.size();
+        let picture = u32::from(picture).into();
         let of = names(self.card, plane)?;
         let (width, height) = (u64::from(width), u64::from(height));
         for (name, to) in [
@@ -178,9 +189,50 @@ pub fn ask(card: &DrmDeviceFd, wants: &[Want], plain: bool) -> io::Result<()> {
     card.atomic_commit(AtomicCommitFlags::TEST_ONLY | AtomicCommitFlags::ALLOW_MODESET, request)
 }
 
+/// The first frame in the new colour space. The previous frame may have used scanout, scaling,
+/// a hardware cursor or overlays. None may remain when the panel changes how it reads pixels.
+pub fn colour(
+    card: &DrmDeviceFd,
+    panel: Panel,
+    crtc: crtc::Handle,
+    primary: plane::Handle,
+    mode: Mode,
+    picture: framebuffer::Handle,
+    pq: bool,
+) -> io::Result<Question<'_>> {
+    let mut question = Question { card, request: AtomicModeReq::new(), blobs: Vec::new(), pictures: Vec::new() };
+    for plane in card.plane_handles()? {
+        if plane != primary && card.get_plane(plane)?.crtc() == Some(crtc) {
+            question.empty(plane)?;
+        }
+    }
+    question.frame(primary, crtc, mode, picture)?;
+    for (id, name) in names(card, primary)? {
+        let value = match name.as_str() {
+            "rotation" => 1,
+            "FB_DAMAGE_CLIPS" => 0,
+            _ => continue,
+        };
+        question.request.add_raw_property(primary.into(), id, value);
+    }
+    if let Some(blob) = panel.set(card, &mut question.request, pq)? {
+        question.blobs.push(blob);
+    }
+    card.atomic_commit(AtomicCommitFlags::ALLOW_MODESET | AtomicCommitFlags::TEST_ONLY, question.request.clone())?;
+    Ok(question)
+}
+
+impl Question<'_> {
+    /// Only after checking again whether the session was locked during the test.
+    pub fn commit(mut self) -> io::Result<()> {
+        let request = std::mem::take(&mut self.request);
+        self.card.atomic_commit(AtomicCommitFlags::ALLOW_MODESET | AtomicCommitFlags::PAGE_FLIP_EVENT, request)
+    }
+}
+
 /// Switches every pipe of a card off, for a session that leaves. What was on them is not seen any more when it is back from
 /// this.
-pub fn go_dark(card: &DrmDeviceFd) -> io::Result<()> {
+pub fn go_dark(card: &DrmDeviceFd, panel: Option<Panel>) -> io::Result<()> {
     let mut request = AtomicModeReq::new();
     for crtc in card.resource_handles()?.crtcs() {
         if card.get_crtc(*crtc)?.mode().is_none() {
@@ -190,6 +242,14 @@ pub fn go_dark(card: &DrmDeviceFd) -> io::Result<()> {
         let active =
             of.iter().find(|(_, name)| name == "ACTIVE").ok_or_else(|| io::Error::other("no pipe goes off"))?;
         request.add_raw_property((*crtc).into(), active.0, 0);
+    }
+    if let Some(panel) = panel {
+        let mut restore = request.clone();
+        panel.set(card, &mut restore, false)?;
+        match card.atomic_commit(AtomicCommitFlags::ALLOW_MODESET, restore) {
+            Ok(()) => return Ok(()),
+            Err(error) => tracing::warn!(%error, "switching off without clearing the HDR metadata"),
+        }
     }
     card.atomic_commit(AtomicCommitFlags::ALLOW_MODESET, request)
 }

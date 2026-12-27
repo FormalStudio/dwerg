@@ -1,5 +1,5 @@
-//! What of the bar the compositor moves: its background, the light behind the button that opens the overview, its ink and
-//! the dots. The shell declares them once, and a swipe takes them along without a commit.
+//! What of the bar the compositor moves: its background, the light behind the button that opens the overview, its ink,
+//! the dots and the signs that stay. The shell declares them once, and a swipe takes them along without a commit.
 
 use dwerg_ui::{
     dots::Dots,
@@ -7,7 +7,7 @@ use dwerg_ui::{
     style::Bar,
 };
 
-use crate::parts::{Driver, Kind, Part, Stop};
+use crate::parts::{Attach, Driver, Kind, Part, Stop};
 
 /// Everything the pieces depend on.
 #[derive(Clone, Debug, PartialEq)]
@@ -20,6 +20,8 @@ pub struct Pieces {
     pub overview: Hsla,
     /// Where the button is lit that the overview is open from, and in what share of the ink.
     pub lit: Option<(Bounds<Pixels>, f32)>,
+    /// What of it stays where it is when it hides.
+    pub signs: Option<Bounds<Pixels>>,
     /// The dots, and where their row is.
     pub dots: Option<(Dots, Bounds<Pixels>)>,
     /// Whether lines run from right to left.
@@ -80,6 +82,15 @@ impl Pieces {
         } else {
             parts.push(by_overview(Kind::Picture, bar, Stop::picture(whole), Stop::picture(whole)));
         }
+        if let Some(rect) = self.signs {
+            // What is behind it then is a window of any colour.
+            let radius = rect.size.height / 2.;
+            let ground = Stop::solid(rect, radius, self.desktop.fill.alpha(1.));
+            let ground = Part::new(Kind::Solid, Driver::Overview, Size::default(), vec![(0, ground)]);
+            let signs = Stop { radius, ..Stop::picture(rect) };
+            let signs = Part::new(Kind::Picture, Driver::Overview, rect.size, vec![(0, signs)]);
+            parts.extend([ground, signs].map(|part| Part { attach: Attach::Bar, ..part }));
+        }
         if let Some((dots, row)) = &self.dots {
             parts.extend((0..dots.count()).map(|index| self.dot(dots, *row, index)));
         }
@@ -117,7 +128,17 @@ mod tests {
         let row = Bounds { origin: point(px(15.), px(12.)), size: size(dots.width(), dots.height()) };
         let (hairline, lit) = (px(1.), Some((row, 0.28)));
         let (desktop, overview) = (style.bar, overview.bar.ink);
-        Pieces { hairline, desktop, overview, lit, dots: Some((dots, row)), rtl: false, views, overview_is }
+        Pieces {
+            hairline,
+            desktop,
+            overview,
+            lit,
+            signs: None,
+            dots: Some((dots, row)),
+            rtl: false,
+            views,
+            overview_is,
+        }
     }
 
     fn dots(pieces: &Pieces) -> Vec<Part> {

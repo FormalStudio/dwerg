@@ -4,6 +4,7 @@ use std::path::{Path, PathBuf};
 
 use dwerg_services::{
     apps::{self, App as Installed, Apps as AllApps, NEW_WINDOW, Session, Start, Watch},
+    audio::Playing,
     media::Player,
 };
 use dwerg_settings::{Click, Dock, PinChange, of_pin, write_pin};
@@ -143,6 +144,11 @@ impl Apps {
         in_dash(&self.entries, &self.dock)
     }
 
+    /// What belongs in the overview, including apps that have never run.
+    pub fn shown(&self) -> impl Iterator<Item = &Installed> {
+        self.installed.iter().flat_map(AllApps::iter).filter(|app| app.shown)
+    }
+
     /// The app that a window belongs to.
     pub fn of_window(&self, window: u32) -> Option<&Entry> {
         self.entries.iter().find(|entry| entry.windows.contains(&window))
@@ -176,6 +182,14 @@ impl Apps {
     pub fn of_player(&self, player: &Player, cx: &App) -> Option<[SharedString; 3]> {
         let app = player_app(self.installed.as_ref()?, self.desktop.read(cx), names(player), player.app())?;
         Some([app.id.clone().into(), one_line(&app.name), app.icon.clone().into()])
+    }
+
+    /// The name of the icon of an app that plays something.
+    pub fn icon_of_stream(&self, playing: &Playing) -> SharedString {
+        let installed = self.installed.iter();
+        let of_app = installed.flat_map(|installed| playing.icons.iter().filter_map(|name| installed.of_window(name)));
+        let icon = of_app.map(|app| &app.icon).next().or(playing.icons.first());
+        icon.cloned().unwrap_or_default().into()
     }
 
     /// Goes to a player's window, or opens its app. Returns whether there is one or the other.
@@ -227,8 +241,17 @@ impl Apps {
 
     /// What the menu of an app offers, in sections.
     pub fn offers(&self, id: &str, cx: &App) -> Vec<Vec<(SharedString, Offer)>> {
-        let Some(entry) = self.entries.iter().find(|entry| entry.id == id) else { return Vec::new() };
         let app = self.installed.as_ref().and_then(|installed| installed.get(id));
+        let entry = self.entries.iter().find(|entry| entry.id == id);
+        let other;
+        let entry = match (entry, app) {
+            (Some(entry), _) => entry,
+            (None, Some(app)) if app.shown => {
+                other = installed_entry(app, false);
+                &other
+            }
+            _ => return Vec::new(),
+        };
         offers(entry, app, self.desktop.read(cx))
     }
 
@@ -306,16 +329,46 @@ impl Apps {
         });
     }
 
+    /// One Settings window takes every request. Bring an old one forward as it cannot use a new token.
+    pub(crate) fn setting(&self, key: &str, file: bool, cx: &mut App) {
+        const ID: &str = "org.dwerg.Settings";
+        let desktop = self.desktop.read(cx);
+        let old = desktop.recent().find(|(_, window)| window.app_id == ID).map(|(number, _)| number).filter(|_| !file);
+        let app = Installed {
+            id: ID.into(),
+            name: words::SETTINGS.into(),
+            exec: vec!["dwerg-settings".into(), key.into()],
+            ..Installed::default()
+        };
+        self.launch_then_raise(app, Start::Open, old, cx);
+    }
+
     fn launch(&self, app: Installed, what: Start, cx: &mut App) {
+        self.launch_then_raise(app, what, None, cx);
+    }
+
+    fn launch_then_raise(&self, app: Installed, what: Start, old: Option<u32>, cx: &mut App) {
         self.desktop.read(cx).show(Overview::Closed);
         let id = app.id.clone();
+        let desktop = self.desktop.clone();
         activation_token(&id, cx, move |token, cx| {
-            cx.background_spawn(async move {
-                if let Err(error) = apps::start(&app, &what, token.as_deref()).await {
+            let start = cx.background_spawn(async move {
+                let started = apps::start(&app, &what, token.as_deref()).await;
+                if let Err(error) = &started {
                     tracing::error!("{} did not start: {error}", app.id);
                 }
-            })
-            .detach();
+                started.is_ok()
+            });
+            if let Some(window) = old {
+                cx.spawn(async move |cx| {
+                    if start.await {
+                        cx.update(|cx| desktop.read(cx).activate(window));
+                    }
+                })
+                .detach();
+            } else {
+                start.detach();
+            }
         });
     }
 }
@@ -361,27 +414,30 @@ fn in_dash<'a>(entries: &'a [Entry], dock: &Dock) -> &'a [Entry] {
     if dock.running { entries } else { &entries[..pinned(entries)] }
 }
 
-fn entries(installed: &AllApps, pins: &[String], desktop: &Desktop) -> Vec<Entry> {
-    let entry = |app: &Installed, pinned| Entry {
+fn installed_entry(app: &Installed, pinned: bool) -> Entry {
+    Entry {
         id: app.id.clone().into(),
         name: one_line(&app.name),
         icon: app.icon.clone().into(),
         installed: true,
         pinned,
         windows: Vec::new(),
-    };
+    }
+}
+
+fn entries(installed: &AllApps, pins: &[String], desktop: &Desktop) -> Vec<Entry> {
     let mut entries: Vec<Entry> = Vec::new();
     for id in pins {
         let app = installed.get(of_pin(id));
         if let Some(app) = app.filter(|app| entries.iter().all(|entry| entry.id != app.id)) {
-            entries.push(entry(app, true));
+            entries.push(installed_entry(app, true));
         }
     }
     let pinned = entries.len();
     for (number, window) in desktop.recent() {
         let app = installed.of_window(&window.app_id);
         let found = match app {
-            Some(app) => entry(app, false),
+            Some(app) => installed_entry(app, false),
             None => unknown(number, &window.app_id, &window.title),
         };
         match entries.iter_mut().find(|entry| entry.id == found.id) {

@@ -41,8 +41,8 @@ pub struct Scene<'a> {
     /// What the clock says for ever, or nothing for one that goes.
     pub clock: &'a str,
     pub language: &'a str,
-    /// The installed apps: name and icon. The id is `org.example.` and the name, and to start one leaves a file with its
-    /// name in the scene's folder.
+    /// The installed apps: name and icon. The id is `org.example.` and the name, or the name itself where that has dots
+    /// in it, and to start one leaves a file with its name in the scene's folder.
     pub apps: &'a [(&'a str, &'a str)],
     /// For each window the name of its app, and its title after `: ` where that matters. With one there are two workspaces.
     pub windows: &'a [&'a str],
@@ -82,17 +82,22 @@ impl Scene<'_> {
         for (name, icon) in self.apps {
             let started = folder.path().join(name);
             let text = format!(
-                "[Desktop Entry]\nType=Application\nName={name}\nIcon={icon}\nExec=touch \"{}\"\n",
+                "[Desktop Entry]\nType=Application\nName={}\nIcon={icon}\nExec=touch \"{}\"\n",
+                name.rsplit('.').next().unwrap(),
                 started.display()
             );
-            std::fs::write(installed.join(format!("org.example.{name}.desktop")), text).unwrap();
+            let id = if name.contains('.') { (*name).into() } else { format!("org.example.{name}") };
+            std::fs::write(installed.join(format!("{id}.desktop")), text).unwrap();
         }
         let mut shell = vec!["env".into(), format!("LANG={}", self.language).into()];
         shell.push(format!("XDG_DATA_HOME={}", folder.path().display()).into());
         shell.push(format!("XDG_STATE_HOME={}", folder.path().join("state").display()).into());
         shell.extend(self.environment.iter().map(Into::into));
         shell.extend([program("examples/stage").into(), file.into_os_string(), self.clock.into()]);
-        shell.extend(STATUS.map(Into::into));
+        // The bar has the icons of a machine that says what it is.
+        if !self.machine.iter().any(|given| given.starts_with("machine=")) {
+            shell.extend(STATUS.map(Into::into));
+        }
         shell.extend(self.focus.map(Into::into));
         shell.extend(self.machine.iter().map(Into::into));
         let outputs = self.outputs.iter().map(ToString::to_string).collect();
@@ -115,6 +120,26 @@ impl Scene<'_> {
         let stage = Stage { desk, app: RefCell::new(app), windows, folder };
         stage.rest(drawn);
         stage
+    }
+}
+
+/// The seconds that what moves in the shell goes by, once they are held.
+pub struct Held(TempDir);
+
+impl Held {
+    pub fn new() -> Self {
+        Self(TempDir::new().unwrap())
+    }
+
+    pub fn variable(&self) -> String {
+        format!("STAGE_TIME={}", self.0.path().join("time").display())
+    }
+
+    pub fn hold(&self, milliseconds: u32) {
+        // The shell may read it at any moment.
+        let next = self.0.path().join("next");
+        std::fs::write(&next, (90_000. + f64::from(milliseconds) / 1000.).to_string()).unwrap();
+        std::fs::rename(&next, self.0.path().join("time")).unwrap();
     }
 }
 
@@ -218,6 +243,23 @@ impl Stage {
         let report = self.desk.report();
         let next = report.now.next_multiple_of(report.outputs[0].period);
         self.desk.advance(Duration::from_nanos(next + 10_000 - report.now));
+    }
+
+    /// Goes on by whole frames, each only when the shell has done what it does in the one before, until something is so. The
+    /// moments of a film count from there.
+    pub fn frame_by_frame_until(&self, what: &str, so: impl Fn(&Report) -> bool) {
+        let frame = Duration::from_nanos(self.desk.report().outputs[0].period);
+        let is_so = || {
+            (0..60).any(|_| {
+                std::thread::sleep(Duration::from_millis(5));
+                so(&self.desk.report())
+            })
+        };
+        let begin = Instant::now();
+        while !is_so() {
+            assert!(begin.elapsed() < Duration::from_secs(60), "never so: {what}");
+            self.desk.advance(frame);
+        }
     }
 
     pub fn press(&self, code: u32) {

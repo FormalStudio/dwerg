@@ -28,6 +28,7 @@ use super::{Answer, Dmabufs, ORDERS, Of, Owner, Shows, Stream, Wanted, pixels};
 use crate::{
     State,
     access::{Access, Restricted},
+    protocols::share::From,
 };
 
 pub(super) struct Globals {
@@ -38,15 +39,17 @@ pub(super) struct Globals {
 
 impl Globals {
     pub fn new(display: &DisplayHandle, access: &Access) -> Self {
-        let may = Arc::new(access.filter(Restricted::ScreenCapture));
-        let filter = || {
-            let may = may.clone();
+        let filter = |global| {
+            let may = Arc::new(access.filter(global));
             move |client: &Client| may(client)
         };
         Self {
-            outputs: OutputCaptureSourceState::new_with_filter::<State, _>(display, filter()),
-            windows: ToplevelCaptureSourceState::new_with_filter::<State, _>(display, filter()),
-            copies: ImageCopyCaptureState::new_with_filter::<State, _>(display, filter()),
+            outputs: OutputCaptureSourceState::new_with_filter::<State, _>(display, filter(Restricted::ScreenCapture)),
+            windows: ToplevelCaptureSourceState::new_with_filter::<State, _>(
+                display,
+                filter(Restricted::ScreenCapture),
+            ),
+            copies: ImageCopyCaptureState::new_with_filter::<State, _>(display, filter(Restricted::Copies)),
         }
     }
 }
@@ -91,12 +94,15 @@ fn wanted(frame: Frame, size: Size<i32, Pixels>) -> Option<Wanted> {
 
 impl State {
     fn is_of(&self, source: &ImageCaptureSource) -> Option<Of> {
+        if source.user_data().get::<From>().is_some() {
+            return self.shared(source);
+        }
         source.user_data().get::<Of>().copied()
     }
 
     fn new_stream(&mut self, source: &ImageCaptureSource, shows: Shows, size: Size<i32, Pixels>, owner: Owner) {
         if let Some(of) = self.is_of(source) {
-            self.add_stream(of, shows, size, owner);
+            self.add_stream(of, shows, size, owner, source.user_data().get::<From>().copied());
         }
     }
 }
@@ -135,7 +141,7 @@ impl ImageCopyCaptureHandler for State {
 
     fn capture_constraints(&mut self, source: &ImageCaptureSource) -> Option<BufferConstraints> {
         let of = self.is_of(source).filter(|_| self.has_room())?;
-        Some(constraints(self.captured_size(of)?, self.captured_into(of)))
+        Some(constraints(self.captured_size(of)?, self.captured_into(of, source.user_data().get::<From>().copied())))
     }
 
     /// The size that a shape of the theme has. What the pointer looks like is told with its first frame.
@@ -143,7 +149,7 @@ impl ImageCopyCaptureHandler for State {
         let of = self.is_of(source).filter(|of| self.has_room() && self.captured_size(*of).is_some())?;
         let scale = self.outputs.info(self.captured_with(of)?)?.scale;
         let side = pixels(self.cursor_size() * scale);
-        Some(constraints((side, side).into(), self.captured_into(of)))
+        Some(constraints((side, side).into(), self.captured_into(of, source.user_data().get::<From>().copied())))
     }
 
     fn new_session(&mut self, session: Session) {

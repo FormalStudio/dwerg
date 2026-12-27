@@ -8,7 +8,10 @@
 //! one says of itself, copied. Everything that touches the window manager goes through [`State::in_x11`], where a panic ends
 //! and a clock runs ([`watch`]). Both cost the X11 apps, and nothing else.
 
+mod arrange;
+mod clipboard;
 mod display;
+mod drag;
 mod manager;
 mod place;
 mod said;
@@ -21,6 +24,7 @@ use std::{
     os::{fd::OwnedFd, unix::net::UnixStream},
     panic::{AssertUnwindSafe, catch_unwind},
     process::{Command, Stdio},
+    sync::Arc,
     time::Duration,
 };
 
@@ -44,10 +48,13 @@ use smithay::{
 };
 
 pub(crate) use said::Said;
+pub(crate) use screen::is_xwayland;
 
 use crate::{State, process};
+use arrange::Screens;
 use display::Display;
 use manager::Manager;
+use screen::Outputs;
 use watch::Watch;
 
 /// How long Xwayland stays after its last client, in seconds. Many a script starts one small program after the other.
@@ -69,6 +76,13 @@ pub struct X11 {
     listens: bool,
     server: Option<Server>,
     starts: u64,
+    /// How many times its apps have copied something, and which of these copies can still be read: of the clipboard and
+    /// of the primary selection.
+    copies: u64,
+    copied: [Option<u64>; 2],
+    /// The displays as X11 has them, which are there before Xwayland is.
+    screens: Screens,
+    outputs: Outputs,
     /// How many calls into the module are under way.
     depth: u32,
     /// It has ended or one of them panicked, so what the module holds is not used any more and goes in a moment.
@@ -84,7 +98,7 @@ struct Server {
     number: u64,
     process: OwnedFd,
     client: Client,
-    watch: Watch,
+    watch: Arc<Watch>,
     source: RegistrationToken,
     /// None until it is ready.
     manager: Option<Manager>,
@@ -98,6 +112,10 @@ impl X11 {
             listens: false,
             server: None,
             starts: 0,
+            copies: 0,
+            copied: [None, None],
+            screens: Screens::default(),
+            outputs: Outputs::default(),
             depth: 0,
             lost: false,
             #[cfg(feature = "test-control")]
@@ -128,6 +146,11 @@ impl X11 {
         };
     }
 
+    /// Points of X11 for each of the desktop's, where windows are.
+    pub(crate) fn scale(&self) -> f64 {
+        self.screens.scale
+    }
+
     /// Whether this is the Xwayland that runs.
     pub(crate) fn is_server(&self, client: &ClientId) -> bool {
         self.server.as_ref().is_some_and(|server| server.client.id() == *client)
@@ -147,6 +170,11 @@ fn is_awaited(display: &Display) -> bool {
 impl State {
     /// Takes a display. Without one the desktop is there all the same.
     pub(crate) fn open_x11(&mut self) {
+        if self.ready.is_session()
+            && let Err(error) = screen::forget_name()
+        {
+            tracing::error!(%error, "the name of an X11 display that is gone is still there");
+        }
         let display = match Display::take() {
             Ok(display) => display,
             Err(error) => return tracing::error!(%error, "there is no X11 display, so X11 apps do not start"),
@@ -270,7 +298,7 @@ impl State {
             XWaylandEvent::Error => ended(state),
         });
         let source = source.map_err(|error| failed(&error))?;
-        let watch = Watch::new(process.try_clone()?).inspect_err(|_| self.handle.remove(source))?;
+        let watch = Arc::new(Watch::new(process.try_clone()?).inspect_err(|_| self.handle.remove(source))?);
         self.x11.server = Some(Server { number, process, client, watch, source, manager: None });
         self.in_real_time(STARTS, move |state| {
             if state.x11.server.as_ref().is_some_and(|server| server.number == number && server.manager.is_none()) {
@@ -284,17 +312,18 @@ impl State {
     fn xwayland_is_ready(&mut self, socket: UnixStream) {
         let started = self.in_x11(|state| {
             let client = state.x11.server.as_ref().ok_or("it has ended")?.client.clone();
-            let manager = Manager::new(X11Wm::start_wm(state.handle(), &state.display, socket, client)?)?;
+            let manager = Manager::new(X11Wm::prepare_wm(state.handle(), &state.display, socket, client)?)?;
             if let Some(server) = &mut state.x11.server {
                 server.manager = Some(manager);
             }
-            Ok::<_, Box<dyn std::error::Error>>(())
+            // Most apps read the size of text once, as soon as they can connect.
+            state.tell_x11_screen();
+            state.tell_x11_all_copied();
+            let manager = state.x11.manager().ok_or("it has ended")?;
+            Ok::<_, Box<dyn std::error::Error>>(manager.wm.accept_clients()?)
         });
         match started {
-            Some(Ok(())) => {
-                self.listen_for_x11(true);
-                self.tell_x11_screen();
-            }
+            Some(Ok(())) => self.listen_for_x11(true),
             Some(Err(error)) => {
                 tracing::error!(%error, "Xwayland has no window manager, so it is ended");
                 self.lose_x11();
@@ -345,13 +374,21 @@ impl State {
             // Its client goes with this.
             self.handle.remove(server.source);
         }
-        let manager = self.x11.server.take().and_then(|server| server.manager);
+        let mut manager = self.x11.server.take().and_then(|server| server.manager);
         let was_ready = manager.is_some();
         // A lock that was held at a panic is poisoned, and it is taken once more here.
-        if catch_unwind(AssertUnwindSafe(|| drop(manager))).is_err() {
+        let handle = &self.handle;
+        let ends = || {
+            if let Some(manager) = &mut manager {
+                manager.wm.end_transfers(handle);
+            }
+            drop(manager);
+        };
+        if catch_unwind(AssertUnwindSafe(ends)).is_err() {
             tracing::debug!("the window manager for X11 panicked once more when it was dropped");
         }
         self.x11.lost = false;
+        self.forget_x11_copied();
         for id in self.xdg.x11_windows() {
             self.remove_x11_window(id);
         }

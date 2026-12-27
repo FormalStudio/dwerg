@@ -1,8 +1,12 @@
 //! The window manager: what X11 windows ask for goes to the layout, and what the layout made of it goes to them.
 
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, os::fd::OwnedFd};
 
-use dwerg_layout::{Command, Edges, Level, Rect, WindowId, WindowState};
+use dwerg_layout::{Command, Edges, Level, OutputId, Point, Rect, WindowId, WindowState};
+use rustix::{
+    process::{Pid, PidfdFlags, pidfd_open},
+    system::uname,
+};
 use smithay::{
     input::dnd::DndGrabHandler,
     reexports::{
@@ -15,11 +19,14 @@ use smithay::{
             wrapper::ConnectionExt as _,
         },
     },
-    utils::{Logical, Rectangle},
-    wayland::xwayland_shell::{XWaylandShellHandler, XWaylandShellState},
+    utils::{Logical, Rectangle, SERIAL_COUNTER},
+    wayland::{
+        selection::SelectionTarget,
+        xwayland_shell::{XWaylandShellHandler, XWaylandShellState},
+    },
     xwayland::{
         X11Surface, X11Wm, XwmHandler,
-        xwm::{Reorder, ResizeEdge, WmInputModel, WmWindowProperty, XwmId},
+        xwm::{PingError, Reorder, ResizeEdge, WmInputModel, WmWindowProperty, XwmDndSource, XwmId},
     },
 };
 
@@ -29,12 +36,17 @@ use crate::control::X11Fault;
 use smithay::wayland::compositor::with_states;
 
 use super::{
-    place::{from_x11, reachable, to_x11},
+    drag::is_picture,
+    place::reachable,
     said::{Said, said_by},
     screen::Screen,
     typing::Bound,
 };
-use crate::{State, surface::root_of, xdg::Limits};
+use crate::{
+    State,
+    surface::{OfX11, root_of},
+    xdg::Limits,
+};
 
 x11rb::atom_manager! {
     /// The names that Smithay's window manager does not tell.
@@ -70,8 +82,24 @@ struct Window {
     asked: bool,
     /// What it was told last.
     told: Option<(Rectangle<i32, Logical>, WindowState, bool)>,
+    /// Where it put itself, on the desktop and in X11. As long as it is there it hears of no other place.
+    own: Option<(Rect, Rectangle<i32, Logical>)>,
+    /// The display that it fills in the output for games.
+    plays_on: Option<OutputId>,
+    /// It has not asked to be fullscreen, and is that because it covers a display.
+    covers: bool,
     /// The height of its title bar, as it was told that last.
     bar: Option<u32>,
+    /// It has said that it answers when it is asked whether it lives.
+    answers: bool,
+    /// The number of the process at the other end of its connection, and that process. Held from its first opening on, since
+    /// the number of one that has ended can be that of another later.
+    peer: Option<(u32, OwnedFd)>,
+}
+
+fn peer(window: &X11Surface) -> Option<(u32, OwnedFd)> {
+    let number = window.get_client_pid().ok()?;
+    Some((number, pidfd_open(Pid::from_raw(number.try_into().ok()?)?, PidfdFlags::empty()).ok()?))
 }
 
 impl Manager {
@@ -87,11 +115,43 @@ impl Manager {
         self.wm.connection().setup().roots.first().map_or(x11rb::NONE, |screen| screen.root)
     }
 
+    /// The process of a window's app, which is that at the other end of its connection if the window says so. For an app on
+    /// another machine that is `ssh`, with which the session there would end, and the numbers can be the same by chance.
+    fn process(&mut self, window: u32) -> Option<OwnedFd> {
+        let known = self.windows.get_mut(&window)?;
+        known.peer.as_ref().filter(|(number, _)| known.surface.pid() == Some(*number))?;
+        let name = AtomEnum::WM_CLIENT_MACHINE;
+        let machine =
+            self.wm.connection().get_property(false, window, name, AtomEnum::ANY, 0, 64).ok()?.reply().ok()?;
+        let is_here = machine.value == uname().nodename().to_bytes();
+        known.peer.take_if(|_| is_here).map(|(_, process)| process)
+    }
+
     /// Whether an app says that the user did not ask for this window.
     fn is_silent(&self, window: u32) -> Result<bool, ReplyError> {
         let property = self.atoms._NET_WM_USER_TIME;
         let time = self.wm.connection().get_property(false, window, property, AtomEnum::CARDINAL, 0, 1)?.reply()?;
         Ok(time.value32().and_then(|mut time| time.next()) == Some(0))
+    }
+
+    /// Whether a window is of the X11 client whose window fills a display in the output for games. Each client has a range of
+    /// numbers to itself.
+    fn plays(&self, window: &X11Surface, on: Option<OutputId>) -> bool {
+        let of = |window: u32| window & !self.wm.connection().setup().resource_id_mask;
+        let client = of(window.window_id());
+        self.windows.iter().any(|(number, known)| known.plays_on == on && of(*number) == client)
+    }
+
+    pub fn window(&self, number: u32) -> Option<&X11Surface> {
+        self.windows.get(&number).map(|known| &known.surface)
+    }
+
+    pub fn windows(&self) -> impl Iterator<Item = &X11Surface> {
+        self.windows.values().map(|known| &known.surface)
+    }
+
+    pub fn is_focused(&self) -> bool {
+        self.focused.is_some()
     }
 
     /// Gives a window the keyboard as it wants it, or takes it from all.
@@ -118,24 +178,21 @@ impl Manager {
     fn tell(
         &mut self,
         window: u32,
-        rect: Rect,
-        bar: f64,
+        mut rect: Rectangle<i32, Logical>,
+        bar: u32,
         state: WindowState,
         active: bool,
     ) -> Result<(), Box<dyn std::error::Error>> {
         let Some(known) = self.windows.get_mut(&window) else { return Ok(()) };
         let surface = &known.surface;
-        let extents = surface.frame_extents();
-        let mut rect = to_x11(rect);
-        rect.loc -= (extents.left, extents.top).into();
-        rect.size += (extents.left + extents.right, extents.top + extents.bottom).into();
+        let [left, top, right, below] = shadow(surface);
+        rect.loc -= (left, top).into();
+        rect.size += (left + right, top + below).into();
         let now = (rect, state, active);
         let before = known.told.replace(now);
-        let above = to_x11(Rect::new(0., 0., 0., bar)).size.h as u32;
-        let above = if bar > 0. { above } else { 0 };
-        if known.bar.replace(above) != Some(above) && !surface.is_override_redirect() {
+        if known.bar.replace(bar) != Some(bar) && !surface.is_override_redirect() {
             let connection = self.wm.connection();
-            let sides = [0, 0, above, 0];
+            let sides = [0, 0, bar, 0];
             connection.change_property32(
                 PropMode::REPLACE,
                 window,
@@ -166,25 +223,20 @@ impl Manager {
 
     /// The smallest and the largest size of a window, and what of its picture is no shadow.
     fn limits(surface: &X11Surface) -> Limits {
-        let extents = surface.frame_extents();
-        let around = (extents.left + extents.right, extents.top + extents.bottom);
-        // What a client writes there can be anything.
+        let shadow @ [left, top, right, below] = shadow(surface);
+        let around = (left + right, top + below);
         let within = |size: smithay::utils::Size<i32, Logical>| {
             ((size.w.clamp(0, i16::MAX.into()) - around.0).max(0), (size.h.clamp(0, i16::MAX.into()) - around.1).max(0))
         };
         let min = surface.min_size().map(within).unwrap_or_default();
         let max = |max: i32, min: i32| if max > 0 { max.max(min) } else { 0 };
         let own = surface.max_size().map(within).unwrap_or_default();
-        Limits {
-            min,
-            max: (max(own.0, min.0), max(own.1, min.1)),
-            shadow: [extents.left, extents.top, extents.right, extents.bottom],
-        }
+        Limits { min, max: (max(own.0, min.0), max(own.1, min.1)), shadow }
     }
 }
 
 /// What went wrong is mostly that the window or Xwayland is gone, which is heard of in another way.
-fn note(done: Option<Result<(), impl std::fmt::Display>>) {
+pub(super) fn note(done: Option<Result<(), impl std::fmt::Display>>) {
     if let Some(Err(error)) = done {
         tracing::debug!(%error, "X11 was not told");
     }
@@ -201,19 +253,112 @@ impl State {
         self.desktop.layout().window(id).map(|window| window.id)
     }
 
-    fn say_x11_window(&mut self, window: &X11Surface) -> Said {
-        let asked = self.x11_window(window).is_some_and(|known| known.asked);
-        let silent = self.x11.manager().is_some_and(|manager| manager.is_silent(window.window_id()).unwrap_or(false));
-        said_by(window, asked, silent)
+    /// Where a window is on the desktop that has this place in X11, and the points of X11 for each of the desktop's there.
+    /// `used` when it is one of the windows that the desktop places.
+    pub(super) fn place_of_x11(
+        &mut self,
+        window: &X11Surface,
+        rect: Rectangle<i32, Logical>,
+        used: bool,
+    ) -> (Rect, f64) {
+        let on = self.x11.screens.games_at(rect).map(|(display, _)| display.id);
+        // What a game opens there is a part of its picture.
+        let is_its = on.is_some() && !used && self.x11.manager().is_some_and(|manager| manager.plays(window, on));
+        let screens = &self.x11.screens;
+        match screens.games_at(rect) {
+            Some(there) if is_its => (screens.games_to_desktop(there, rect), there.0.scale),
+            Some(there) => (screens.edges_to_desktop(there, rect), screens.scale),
+            None => (screens.to_desktop(rect), screens.scale),
+        }
     }
 
-    /// The layout has a window here now.
+    fn say_x11_window(&mut self, window: &X11Surface) -> (Said, f64) {
+        let whole = window.last_configure();
+        let rect = without_shadow(window, whole);
+        let asked = self.x11_window(window).is_some_and(|known| known.asked);
+        let silent = self.x11.manager().is_some_and(|manager| manager.is_silent(window.window_id()).unwrap_or(false));
+        let used = said_by(window, Point::default(), false, false).standing.takes_focus();
+        let (own, scale) = self.place_of_x11(window, rect, used);
+        let mut said = said_by(window, Point::new(own.x, own.y), asked, silent);
+        let covered = self.x11.screens.covered_by(whole).filter(|_| used && window.is_decorated());
+        let covers = covered.is_some() && !said.state.fullscreen;
+        if covers {
+            said.state.fullscreen = true;
+            // That is on the display it covers.
+            said.place = Some(Point::new(own.x, own.y));
+        }
+        if let Some(known) = self.x11_window(window) {
+            known.covers = covers;
+            known.own = (!used).then_some((own, rect));
+        }
+        (said, scale)
+    }
+
+    /// A window whose first picture is still to come is somewhere else in X11 now, or of another size.
+    fn x11_window_opens_anew(&mut self, window: &X11Surface) {
+        let Some((id, covered)) = self.x11_window(window).and_then(|known| Some((known.id?, known.covers))) else {
+            return;
+        };
+        let asked = !covered && self.xdg.opens_fullscreen(id);
+        let (said, scale) = self.say_x11_window(window);
+        let Some(known) = self.x11_window(window) else { return };
+        known.covers &= !asked;
+        let covers = known.covers;
+        self.xdg.set_x11_place(id, said.place, scale);
+        if covers != covered {
+            self.x11_window_wants(window, None, |state| state.fullscreen = covers);
+        }
+    }
+
+    /// The size that an X11 window has in X11 by now, without its shadow.
+    pub(crate) fn x11_size(&mut self, id: WindowId) -> Option<(i32, i32)> {
+        let number = self.xdg.x11_window(id)?;
+        let size = self.in_x11(|state| {
+            let window = state.x11.manager()?.window(number)?;
+            Some(without_shadow(window, window.last_configure()).size)
+        });
+        size.flatten().map(|size| (size.w, size.h))
+    }
+
+    /// The layout has a window here now, under a title bar of this height.
     pub(crate) fn x11_window_placed(&mut self, window: u32, rect: Rect, bar: f64, state: WindowState, active: bool) {
+        let screens = &self.x11.screens;
+        let games = screens.to_games(rect).filter(|_| state.fullscreen);
+        let there = games.map_or_else(|| screens.to_x11(rect), |(_, there, _)| there);
+        let (plays_on, scale) = (games.map(|(id, ..)| id), games.map_or(screens.scale, |(.., scale)| scale));
+        let (mut own, mut told) = (None, true);
+        if let Some(known) = self.x11.manager().and_then(|manager| manager.windows.get_mut(&window)) {
+            known.plays_on = plays_on;
+            told = !known.surface.is_override_redirect();
+            own = known.own.filter(|(place, _)| *place == rect).map(|(_, own)| own);
+        }
+        if let Some(id) = self.xdg.of_x11_window(window).filter(|_| told && own.is_none()) {
+            let size = (there.size.w, there.size.h);
+            self.set_x11_scale(id, scale, size, if games.is_some() { size } else { (i32::MAX - 1, i32::MAX - 1) });
+        }
+        let bar = (bar * scale).round() as u32;
         let told = self.in_x11(|state_of| {
             let manager = state_of.x11.manager();
-            manager.map_or(Ok(()), |manager| manager.tell(window, rect, bar, state, active))
+            manager.map_or(Ok(()), |manager| manager.tell(window, own.unwrap_or(there), bar, state, active))
         });
         note(told);
+    }
+
+    /// Tells a window its place in X11 again, where the displays have others now. One that nobody tells anything stays where it is
+    /// there, which can be somewhere else on the desktop.
+    pub(super) fn place_x11_window_anew(&mut self, id: WindowId) {
+        let Some(number) = self.xdg.x11_window(id) else { return };
+        let window = self.x11.manager().and_then(|manager| manager.window(number)).cloned();
+        if let Some(window) = window.filter(X11Surface::is_override_redirect) {
+            return match self.laid_x11_window(&window) {
+                Some(_) => self.x11_window_moved(id, &window),
+                None => self.x11_window_opens_anew(&window),
+            };
+        }
+        if let Some(known) = self.x11.manager().and_then(|manager| manager.windows.get_mut(&number)) {
+            known.own = None;
+        }
+        self.window_placed(id);
     }
 
     /// The keyboard went to a surface, or to none.
@@ -233,6 +378,44 @@ impl State {
             known.map_or(Ok(()), |known| known.surface.close())
         });
         note(told);
+    }
+
+    /// The process at the other end of a window's connection, which is right for a sandboxed app too: what the window says is a
+    /// number inside of its sandbox.
+    pub(crate) fn x11_process_number(&mut self, window: WindowId) -> Option<u32> {
+        let window = self.xdg.x11_window(window)?;
+        let known = self.x11.manager()?.windows.get(&window)?;
+        known.peer.as_ref().map(|(number, _)| *number)
+    }
+
+    /// Asks a window whether its app lives, if that is one that answers.
+    pub(crate) fn ask_x11_window(&mut self, window: u32) -> bool {
+        let asked = self.in_x11(|state| {
+            let known = state.x11.manager()?.windows.get_mut(&window)?;
+            let sent = known.surface.send_ping(SERIAL_COUNTER.next_serial().into());
+            known.answers = matches!(sent, Ok(()) | Err(PingError::PingAlreadyPending(_)));
+            Some(known.answers)
+        });
+        asked.flatten().unwrap_or(false)
+    }
+
+    /// Whether an app that says nothing is one that would be known to hang.
+    pub(crate) fn x11_window_can_hang(&mut self, window: WindowId) -> bool {
+        let Some(number) = self.xdg.x11_window(window) else { return false };
+        self.x11.manager().and_then(|manager| manager.windows.get(&number)).is_some_and(|known| known.answers)
+    }
+
+    /// Ends the connection of a window's app, and all of its windows with that. Gives the app's process, if that is known.
+    pub(crate) fn end_x11_client(&mut self, window: u32) -> Option<OwnedFd> {
+        let (process, ended) = self.in_x11(|state| {
+            let manager = state.x11.manager()?;
+            let process = manager.process(window);
+            // Without the answer the window's number could be that of another app by the time Xwayland gets to it.
+            let sent = manager.wm.connection().kill_client(window).map_err(ReplyError::from);
+            Some((process, sent.and_then(|sent| sent.check())))
+        })??;
+        note(Some(ended));
+        process
     }
 
     /// The free parts of all outputs.
@@ -255,7 +438,7 @@ impl State {
         reachable(own, &self.free_areas())
     }
 
-    fn unmap_x11_window(&mut self, window: &X11Surface) {
+    pub(super) fn unmap_x11_window(&mut self, window: &X11Surface) {
         // The X server takes the keyboard from it, and it can come back under the same number.
         if let Some(manager) = self.x11.manager() {
             manager.focused.take_if(|focused| *focused == window.window_id());
@@ -269,13 +452,13 @@ impl State {
         }
     }
 
-    fn x11_window_wants(&mut self, window: &X11Surface, to: impl Fn(&mut WindowState)) {
+    fn x11_window_wants(&mut self, window: &X11Surface, on: Option<OutputId>, to: impl Fn(&mut WindowState)) {
         let Some(id) = self.x11_window(window).and_then(|known| known.id) else { return };
         // It may believe that it is that already.
         if let Some(known) = self.x11_window(window) {
             known.told = None;
         }
-        self.window_wants(id, None, to);
+        self.window_wants(id, on, to);
     }
 
     /// A window that has answered to a press asks for the hand.
@@ -285,6 +468,22 @@ impl State {
             self.window_taken(&surface, serial, sides);
         }
     }
+}
+
+/// How wide the shadow is that an app draws around its window: left, top, right and below.
+fn shadow(window: &X11Surface) -> [i32; 4] {
+    let extents = window.frame_extents();
+    // What a client writes there can be anything.
+    [extents.left, extents.top, extents.right, extents.bottom].map(|side| side.clamp(0, i16::MAX.into()))
+}
+
+/// The place of a window without its shadow.
+fn without_shadow(window: &X11Surface, mut rect: Rectangle<i32, Logical>) -> Rectangle<i32, Logical> {
+    let [left, top, right, below] = shadow(window);
+    rect.loc += (left, top).into();
+    rect.size.w = (rect.size.w - left - right).max(1);
+    rect.size.h = (rect.size.h - top - below).max(1);
+    rect
 }
 
 /// What is dragged by Smithay itself, which is nothing here.
@@ -297,11 +496,15 @@ impl XWaylandShellHandler for State {
 
     fn surface_associated(&mut self, _: XwmId, surface: WlSurface, window: X11Surface) {
         self.unmap_x11_window(&window);
-        let said = self.say_x11_window(&window);
-        let limits = Manager::limits(&window);
-        let id = self.xdg.add_x11_window(surface.clone(), window.window_id(), said, limits);
+        if is_picture(&window) && self.wants_x11_picture() {
+            return self.hang_x11_picture(&window, surface);
+        }
+        let (said, scale) = self.say_x11_window(&window);
+        let of = OfX11 { scale, limits: Manager::limits(&window) };
+        let id = self.xdg.add_x11_window(surface.clone(), window.window_id(), said, of);
         if let Some(known) = self.x11_window(&window) {
             known.id = id;
+            known.peer = known.peer.take().or_else(|| peer(&window));
         }
         // It can have a picture already.
         self.commit_window(&surface);
@@ -318,13 +521,53 @@ impl XwmHandler for State {
         if self.x11.manager().is_some_and(|manager| manager.wm.id() == xwm) {
             self.in_x11(work);
         }
+        if self.x11_drags() {
+            // It can have said what it has.
+            self.refresh_pointer();
+        }
     }
 
     fn new_window(&mut self, _: XwmId, window: X11Surface) {
         if let Some(manager) = self.x11.manager() {
-            let known = Window { surface: window.clone(), id: None, asked: false, told: None, bar: None };
+            let known = Window {
+                surface: window.clone(),
+                id: None,
+                asked: false,
+                told: None,
+                own: None,
+                plays_on: None,
+                covers: false,
+                bar: None,
+                answers: false,
+                peer: None,
+            };
             manager.windows.insert(window.window_id(), known);
         }
+    }
+
+    fn allow_selection_access(&mut self, _: XwmId, _: SelectionTarget) -> bool {
+        self.may_x11_paste()
+    }
+
+    fn send_selection(&mut self, _: XwmId, of: SelectionTarget, name: String, to: OwnedFd) {
+        self.write_to_x11(of, name, to);
+    }
+
+    fn new_selection(&mut self, _: XwmId, of: SelectionTarget, types: Vec<String>) {
+        self.x11_has_copied(of, types);
+    }
+
+    fn selection_taken(&mut self, _: XwmId, of: SelectionTarget) {
+        self.x11_copies(of);
+    }
+
+    fn xdnd_requested(&mut self, _: XwmId, source: XwmDndSource) -> Option<XwmDndSource> {
+        self.x11_drag_begins(source);
+        None
+    }
+
+    fn cleared_selection(&mut self, _: XwmId, of: SelectionTarget) {
+        self.x11_has_copied(of, Vec::new());
     }
 
     fn new_override_redirect_window(&mut self, xwm: XwmId, window: X11Surface) {
@@ -373,20 +616,40 @@ impl XwmHandler for State {
                 // GTK 4 names the place it has with every size, which is a wish for none.
                 known.asked |= to != (loc.x, loc.y);
             }
-            return note(Some(window.configure(rect)));
+            note(Some(window.configure(rect)));
+            return self.x11_window_opens_anew(&window);
         };
+        let covered = self.x11.screens.covered_by(rect).filter(|_| window.is_decorated());
+        let covers = self.x11_window(&window).is_some_and(|known| known.covers);
+        let laid =
+            self.desktop.layout().window(id).map(|window| (window.standing.takes_focus(), window.state.fullscreen));
+        if covers && covered.is_none() {
+            // It was fullscreen for its size alone.
+            if let Some(known) = self.x11_window(&window) {
+                known.covers = false;
+            }
+            self.x11_window_wants(&window, None, |state| state.fullscreen = false);
+        } else if covered.is_some()
+            && (covers && covered != self.window_output(id)
+                || (x, y, w, h) != (None, None, None, None) && laid == Some((true, false)))
+        {
+            if let Some(known) = self.x11_window(&window) {
+                known.covers = true;
+            }
+            return self.x11_window_wants(&window, covered, |state| state.fullscreen = true);
+        }
         let layout = self.desktop.layout();
         if (x, y, w, h) != (None, None, None, None) && !layout.is_placed(id) && !self.is_in_hand(id) {
-            let extents = window.frame_extents();
-            let mut own = rect;
-            own.loc += (extents.left, extents.top).into();
-            own.size.w = (own.size.w - extents.left - extents.right).max(1);
-            own.size.h = (own.size.h - extents.top - extents.bottom).max(1);
-            let (mut own, bar) = (from_x11(own), self.told_bar(id));
+            let used = layout.window(id).is_some_and(|window| window.standing.takes_focus());
+            let there = without_shadow(&window, rect);
+            let (mut own, scale) = self.place_of_x11(&window, there, used);
+            if !used {
+                self.x11_window_puts_itself(id, &window, (own, there), scale);
+            }
             // The place that it asks for is that of its title bar, and the one it was told is its own.
+            let bar = self.told_bar(id);
             own.y -= if y.is_some() && to.1 != loc.y { 0. } else { bar };
             own.height += bar;
-            let used = layout.window(id).is_some_and(|window| window.standing.takes_focus());
             let rect = self.place_for_x11(own, used);
             self.apply_for_an_app(Command::SetRect { window: id, rect });
         }
@@ -401,7 +664,13 @@ impl XwmHandler for State {
         if window.is_override_redirect()
             && let Some(id) = self.x11_window(&window).and_then(|known| known.id)
         {
-            self.x11_window_moved(id, from_x11(rect));
+            if self.laid_x11_window(&window).is_none() {
+                return self.x11_window_opens_anew(&window);
+            }
+            self.x11_window_moved(id, &window);
+        } else if let Some(surface) = window.wl_surface().filter(|surface| self.is_icon(surface)) {
+            let (to, _) = self.place_of_x11(&window, rect, false);
+            self.picture_moved(&surface, Point::new(to.x, to.y));
         }
     }
 
@@ -409,7 +678,7 @@ impl XwmHandler for State {
         let Some(id) = self.x11_window(&window).and_then(|known| known.id) else { return };
         match property {
             WmWindowProperty::Title | WmWindowProperty::Class => {
-                let info = said_by(&window, false, false).info;
+                let info = said_by(&window, Point::default(), false, false).info;
                 self.xdg.set_x11_info(id, info);
                 if let Some(surface) = self.xdg.surface(id).cloned() {
                     self.window_changed(&surface);
@@ -418,55 +687,75 @@ impl XwmHandler for State {
             WmWindowProperty::NormalHints => self.set_x11_limits(id, Manager::limits(&window)),
             WmWindowProperty::FrameExtents => {
                 self.set_x11_limits(id, Manager::limits(&window));
-                self.set_x11_bar(id, said_by(&window, false, false).barred);
+                self.set_x11_bar(id, said_by(&window, Point::default(), false, false).barred);
+                // What is around the shadow stays where it is in X11.
+                if self.laid_x11_window(&window).is_none() {
+                    self.x11_window_opens_anew(&window);
+                } else if window.is_override_redirect() {
+                    self.x11_window_moved(id, &window);
+                }
             }
-            WmWindowProperty::MotifHints => self.set_x11_bar(id, said_by(&window, false, false).barred),
+            WmWindowProperty::MotifHints => {
+                self.set_x11_bar(id, said_by(&window, Point::default(), false, false).barred)
+            }
             WmWindowProperty::TransientFor => {
-                let parent = said_by(&window, false, false).parent.and_then(|parent| self.xdg.of_x11_window(parent));
+                let parent = said_by(&window, Point::default(), false, false)
+                    .parent
+                    .and_then(|parent| self.xdg.of_x11_window(parent));
                 self.apply_for_an_app(Command::SetParent { window: id, parent });
             }
             _ => {}
         }
     }
 
+    fn ping_acked(&mut self, _: XwmId, window: X11Surface, _: u32) {
+        self.x11_window_answers(window.window_id());
+    }
+
     fn maximize_request(&mut self, _: XwmId, window: X11Surface) {
-        self.x11_window_wants(&window, |state| state.maximized = true);
+        self.x11_window_wants(&window, None, |state| state.maximized = true);
     }
 
     fn unmaximize_request(&mut self, _: XwmId, window: X11Surface) {
-        self.x11_window_wants(&window, |state| state.maximized = false);
+        self.x11_window_wants(&window, None, |state| state.maximized = false);
     }
 
     fn fullscreen_request(&mut self, _: XwmId, window: X11Surface) {
-        self.x11_window_wants(&window, |state| state.fullscreen = true);
+        if let Some(known) = self.x11_window(&window) {
+            known.covers = false;
+        }
+        self.x11_window_wants(&window, None, |state| state.fullscreen = true);
     }
 
     fn unfullscreen_request(&mut self, _: XwmId, window: X11Surface) {
-        self.x11_window_wants(&window, |state| state.fullscreen = false);
+        if let Some(known) = self.x11_window(&window) {
+            known.covers = false;
+        }
+        self.x11_window_wants(&window, None, |state| state.fullscreen = false);
     }
 
     fn minimize_request(&mut self, _: XwmId, window: X11Surface) {
-        self.x11_window_wants(&window, |state| state.minimized = true);
+        self.x11_window_wants(&window, None, |state| state.minimized = true);
     }
 
     fn unminimize_request(&mut self, _: XwmId, window: X11Surface) {
-        self.x11_window_wants(&window, |state| state.minimized = false);
+        self.x11_window_wants(&window, None, |state| state.minimized = false);
     }
 
     fn above_request(&mut self, _: XwmId, window: X11Surface) {
-        self.x11_window_wants(&window, |state| state.level = state.level.max(Level::Above));
+        self.x11_window_wants(&window, None, |state| state.level = state.level.max(Level::Above));
     }
 
     fn unabove_request(&mut self, _: XwmId, window: X11Surface) {
-        self.x11_window_wants(&window, |state| state.level = Level::Normal);
+        self.x11_window_wants(&window, None, |state| state.level = Level::Normal);
     }
 
     fn stick_request(&mut self, _: XwmId, window: X11Surface) {
-        self.x11_window_wants(&window, |state| state.sticky = true);
+        self.x11_window_wants(&window, None, |state| state.sticky = true);
     }
 
     fn unstick_request(&mut self, _: XwmId, window: X11Surface) {
-        self.x11_window_wants(&window, |state| state.sticky = false);
+        self.x11_window_wants(&window, None, |state| state.sticky = false);
     }
 
     fn modal_request(&mut self, _: XwmId, window: X11Surface) {
@@ -526,15 +815,32 @@ impl State {
         }
     }
 
+    /// A window that the desktop does not place has gone somewhere in X11.
+    fn x11_window_puts_itself(
+        &mut self,
+        id: WindowId,
+        window: &X11Surface,
+        own: (Rect, Rectangle<i32, Logical>),
+        scale: f64,
+    ) {
+        if let Some(known) = self.x11_window(window) {
+            known.own = Some(own);
+        }
+        let size = own.1.size;
+        self.set_x11_scale(id, scale, (size.w, size.h), (i32::MAX - 1, i32::MAX - 1));
+    }
+
     /// The place on the desktop of a window that has moved itself.
-    fn x11_window_moved(&mut self, id: WindowId, to: Rect) {
+    fn x11_window_moved(&mut self, id: WindowId, window: &X11Surface) {
+        let rect = without_shadow(window, window.last_configure());
+        let (to, scale) = self.place_of_x11(window, rect, false);
+        self.x11_window_puts_itself(id, window, (to, rect), scale);
         let now = self.desktop.layout().window(id).map(|window| window.rect.size());
         if now == Some(to.size()) {
             self.xdg.set_x11_next(id, None);
             self.apply_for_an_app(Command::SetRect { window: id, rect: to });
-        } else {
-            // Its picture of that size comes a moment later, and until then the old one stays where it is.
-            self.xdg.set_x11_next(id, Some(to));
+        } else if let Some(surface) = self.xdg.set_x11_next(id, Some(to)) {
+            self.commit_window(&surface);
         }
     }
 }

@@ -112,11 +112,14 @@ impl Themes {
         Self(own.into_iter().chain(std::env::split_paths(&all)).chain(home).collect())
     }
 
-    /// Whether there is one: GTK does without icons where the name is none. In the user's home the folders are hidden.
+    /// The folders with themes of a kind. In the user's home they are hidden.
+    fn folders(&self, kind: &str) -> impl Iterator<Item = PathBuf> {
+        self.0.iter().flat_map(move |folder| [folder.join(kind), folder.join(format!(".{kind}"))])
+    }
+
+    /// Whether there is one: GTK does without icons where the name is none.
     fn has(&self, kind: &str, name: &str) -> bool {
-        let there =
-            |folder: &PathBuf| [kind, &format!(".{kind}")].iter().any(|kind| folder.join(kind).join(name).is_dir());
-        !name.is_empty() && self.0.iter().any(there)
+        !name.is_empty() && self.folders(kind).any(|folder| folder.join(name).is_dir())
     }
 
     fn named(&self, kind: &str, name: &str) -> Option<Value> {
@@ -135,6 +138,11 @@ impl Themes {
         let others = ["-dark", "-Dark"].iter().filter(|_| !is_itself).map(|end| format!("{name}{end}"));
         others.chain([name.to_owned()]).find(|name| self.has("themes", name))
     }
+}
+
+/// Where themes of a kind, `icons` for one, can be installed. What is in an earlier one goes before the same in a later one.
+pub fn theme_folders(kind: &str) -> Vec<PathBuf> {
+    Themes::of(&|name| std::env::var_os(name)).folders(kind).collect()
 }
 
 /// What the user or a plugin says, by GNOME's keys. A default is not passed on, so that what is set in GNOME stays there

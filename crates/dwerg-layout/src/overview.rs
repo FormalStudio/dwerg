@@ -107,7 +107,7 @@ impl Desktop {
         let primary = self.primary() == output;
         let screen = Rect { x: 0., y: 0., ..on.rect };
         let local = |r: Rect| Rect { x: r.x - on.rect.x, y: r.y - on.rect.y, ..r };
-        let area = local(on.work_area());
+        let area = local(if view == View::Desktop { on.work_area() } else { on.beside_bar() });
         let mut placement =
             if primary && view != View::Desktop { controls(screen, area, view) } else { Placement::default() };
         if primary && view != View::Desktop && row.len() > 2 {

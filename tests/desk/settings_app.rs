@@ -3,9 +3,10 @@
 use std::{
     collections::HashMap,
     fs,
-    path::PathBuf,
+    os::unix::fs::symlink,
+    path::{Path, PathBuf},
     process::{Child, Command},
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use async_io::block_on;
@@ -16,26 +17,85 @@ use zbus::{
     zvariant::{OwnedValue, Value},
 };
 
-use crate::now_playing::players::Bus;
+use crate::{
+    costs::PipeWire,
+    fprintd::Fprintd,
+    now_playing::players::Bus,
+    quick::{
+        fake::{Asks, Fake},
+        laptop,
+    },
+    stage::{DOWN, ENTER},
+};
 
 const DESKTOP: &str = "1040x760";
 /// The left button, and the dot of "Turn Screen Off After" on that desktop.
 const LEFT: u32 = 0x110;
 const DOT: [f64; 2] = [526., 221.];
+/// The colour of a switch that is on, and the button of the network "Lighthouse" on that desktop.
+const ACCENT: [u8; 3] = [0x35, 0x84, 0xe4];
+const LIGHTHOUSE: [f64; 2] = [886., 405.];
+/// The button "Pair" of the first device that is not paired.
+const PAIR: [f64; 2] = [902., 405.];
+/// The rows of "Close Window" and of the user's own shortcut, once the list has gone to them.
+const CLOSE_WINDOW: [f64; 2] = [600., 733.];
+const TERMINAL: [f64; 2] = [600., 385.];
+/// The rows of the layouts and of the options on the page of the keyboard.
+const LAYOUTS: [f64; 2] = [600., 166.];
+const OPTIONS: [f64; 2] = [600., 327.];
+/// The dot of "Repeat Keys", where there is one layout.
+const REPEAT_DOT: [f64; 2] = [464., 326.];
+/// "Apply" in the header, and the button that closes the window.
+const APPLY: [f64; 2] = [994., 69.];
+const CLOSE: [f64; 2] = [1017., 23.];
+const WALLPAPERS: &str = "[appearance]\nwallpaper = \"Hills.png\"\nwallpaper-dark = \"Hills at Night.png\"\n";
+/// The middle of the small wallpaper before its name.
+const THUMBNAIL: [usize; 2] = [405, 480];
 
-/// The portal, which says whether apps are dark. This is the number that means it, or 2 for light.
-struct Portal(u32);
+/// The portal, which says whether apps are dark, 1 for that and 2 for light, and whether they need more contrast.
+struct Portal {
+    style: u32,
+    contrast: u32,
+}
+
+/// The store of the portal, in which two apps may share the screen without asking.
+struct Store;
+
+#[interface(name = "org.freedesktop.impl.portal.PermissionStore")]
+impl Store {
+    fn list(&self, _table: &str) -> Vec<&str> {
+        vec!["1", "2"]
+    }
+
+    fn lookup(&self, _table: &str, id: &str) -> (HashMap<&str, Vec<&str>>, Value<'static>) {
+        let text = |all: [&str; 5]| <(String, String, String, String, String)>::from(all.map(str::to_owned));
+        let display = text(["display", "Dell", "U2720Q", "", "DP-1"]);
+        let window = text(["window", "7", "org.example.Letters", "", ""]);
+        let (app, lasts, all) = match id {
+            "1" => ("org.example.Paint", 2_u32, vec![display, window]),
+            _ => ("org.example.Discs", 1, vec![window]),
+        };
+        (HashMap::new(), ("dwerg", 3_u32, Value::from((app, lasts, all))).into())
+    }
+}
 
 const LOOK: &str = "org.freedesktop.appearance";
 
 #[interface(name = "org.freedesktop.portal.Settings")]
 impl Portal {
     fn read_all(&self, _groups: Vec<String>) -> HashMap<&str, HashMap<&str, Value<'_>>> {
-        HashMap::from([(LOOK, HashMap::from([("color-scheme", self.0.into())]))])
+        HashMap::from([(
+            LOOK,
+            HashMap::from([("color-scheme", self.style.into()), ("contrast", self.contrast.into())]),
+        )])
     }
 
     fn read_one(&self, group: &str, key: &str) -> fdo::Result<OwnedValue> {
-        if (group, key) == (LOOK, "color-scheme") { Ok(self.0.into()) } else { Err(fdo::Error::Failed("none".into())) }
+        match (group, key) {
+            (LOOK, "color-scheme") => Ok(self.style.into()),
+            (LOOK, "contrast") => Ok(self.contrast.into()),
+            _ => Err(fdo::Error::Failed("none".into())),
+        }
     }
 
     fn read(&self, group: &str, key: &str) -> fdo::Result<OwnedValue> {
@@ -48,13 +108,80 @@ impl Portal {
     }
 }
 
+/// A wallpaper: a sky over three rows of hills.
+fn hills(file: &Path, is_night: bool) {
+    const SIZE: (u32, u32) = (960, 600);
+    let [top, bottom, land] = if is_night {
+        [[24., 36., 69.], [131., 127., 181.], [59., 68., 120.]]
+    } else {
+        [[143., 193., 234.], [253., 240., 223.], [93., 128., 170.]]
+    };
+    let mut pixels = Vec::new();
+    for (y, x) in (0..SIZE.1).flat_map(|y| (0..SIZE.0).map(move |x| (y, x))) {
+        let (across, down) = (x as f32 / SIZE.0 as f32, y as f32 / SIZE.1 as f32);
+        let hill = |row: f32| 0.5 + row * 0.14 - ((across + row * 0.21) * (9. - row * 2.)).sin() * 0.07;
+        let near = [0., 1., 2.].into_iter().filter(|row| down > hill(*row)).count() as f32;
+        pixels.extend([0, 1, 2].map(|part| {
+            let sky = top[part] + (bottom[part] - top[part]) * (down * 1.6).min(1.);
+            let shade = if near > 0. { land[part] * (1.35 - near * 0.25) } else { sky };
+            shade.min(255.) as u8
+        }));
+        pixels.push(255);
+    }
+    golden::write(file, &Image { width: SIZE.0, height: SIZE.1, pixels }).unwrap();
+}
+
+/// Starts the app at a page or a setting.
+fn start(desk: &Desk, folder: &Path, bus: &Bus, system: &str, wanted: &str) -> Child {
+    Command::new(program("dwerg-settings"))
+        .arg(wanted)
+        .env("XDG_RUNTIME_DIR", desk.dir())
+        .env("WAYLAND_DISPLAY", desk.socket())
+        .env("XDG_CONFIG_HOME", folder)
+        .env("XDG_STATE_HOME", folder.join("state"))
+        .env("XDG_DATA_HOME", folder.join("share"))
+        .env("XDG_DATA_DIRS", without_programs(folder))
+        .env("ND_APP_DATA_DIR", folder.join("data"))
+        .env("DBUS_SESSION_BUS_ADDRESS", &bus.address)
+        .env("DBUS_SYSTEM_BUS_ADDRESS", system)
+        .env("LANG", "en_US.UTF-8")
+        .env("LP_NATIVE_VECTOR_WIDTH", "128")
+        .env_remove("DISPLAY")
+        .spawn()
+        .unwrap()
+}
+
+/// What the machine has for all programs, except the apps, which are others on each machine.
+fn without_programs(folder: &Path) -> PathBuf {
+    let shared = folder.join("shared");
+    // It is there when the app starts for a second time.
+    if fs::create_dir(&shared).is_ok() {
+        for one in
+            fs::read_dir("/usr/share").unwrap().map(Result::unwrap).filter(|one| one.file_name() != "applications")
+        {
+            symlink(one.path(), shared.join(one.file_name())).unwrap();
+        }
+    }
+    shared
+}
+
+/// Three installed apps.
+fn programs(folder: &Path) {
+    fs::create_dir_all(folder.join("share/applications")).unwrap();
+    for (name, icon) in [("Letters", "text-editor"), ("Discs", "folder"), ("Paint", "applications-graphics")] {
+        let text = format!("[Desktop Entry]\nType=Application\nName={name}\nExec=true\nIcon={icon}\n");
+        fs::write(folder.join(format!("share/applications/org.example.{name}.desktop")), text).unwrap();
+    }
+}
+
 struct Settings {
     desk: Desk,
     app: Child,
     file: PathBuf,
-    _folder: tempfile::TempDir,
+    folder: tempfile::TempDir,
     _portal: Connection,
-    _bus: Bus,
+    bus: Bus,
+    fprintd: Fprintd,
 }
 
 impl Settings {
@@ -65,35 +192,109 @@ impl Settings {
 
     fn open_at(desktop: &str, page: &str, style: &str, text: &str) -> Self {
         let folder = tempfile::tempdir().unwrap();
+        fs::create_dir(folder.path().join("dwerg")).unwrap();
+        Self::with(Desk::start(&[desktop]), folder, Fprintd::start("", 0, &[]), 0, page, style, text)
+    }
+
+    /// The same on a compositor that follows the file, as in a session.
+    fn open_on(desktops: &[&str], page: &str, style: &str, text: &str) -> Self {
+        let folder = tempfile::tempdir().unwrap();
+        let desk = Desk::start(desktops);
+        symlink(desk.dir(), folder.path().join("dwerg")).unwrap();
+        Self::with(desk, folder, Fprintd::start("", 0, &[]), 0, page, style, text)
+    }
+
+    /// The page of the fingerprints, on a desktop that wants more contrast or not.
+    fn open_with_reader(desktop: &str, fprintd: Fprintd, contrast: u32, style: &str) -> Self {
+        let folder = tempfile::tempdir().unwrap();
+        fs::create_dir(folder.path().join("dwerg")).unwrap();
+        Self::with(Desk::start(&[desktop]), folder, fprintd, contrast, "fingerprint", style, "")
+    }
+
+    /// The app on a machine with networks, Bluetooth and sound.
+    fn open_on_machine(desktop: &str, machine: &Fake, page: &str, style: &str) -> (Self, PipeWire) {
+        let folder = tempfile::tempdir().unwrap();
+        fs::create_dir(folder.path().join("dwerg")).unwrap();
+        let desk = Desk::start(&[desktop]);
+        let pipewire = PipeWire::start(desk.dir());
+        // The app has one bus of the system, which is the machine's here.
+        let mut fprintd = Fprintd::start("", 0, &[]);
+        fprintd.address.clone_from(&machine.address);
+        (Self::with(desk, folder, fprintd, 0, page, style, ""), pipewire)
+    }
+
+    fn with(
+        desk: Desk,
+        folder: tempfile::TempDir,
+        fprintd: Fprintd,
+        contrast: u32,
+        page: &str,
+        style: &str,
+        text: &str,
+    ) -> Self {
         let path = |name: &str| folder.path().join(name);
-        fs::create_dir(path("dwerg")).unwrap();
+        let text = ["Hills.png", "Hills at Night.png"].iter().fold(text.to_owned(), |text, name| {
+            if !text.contains(name) {
+                return text;
+            }
+            hills(&path(name), name.contains("Night"));
+            text.replace(name, &path(name).display().to_string())
+        });
         fs::write(path("dwerg/settings.toml"), text).unwrap();
         let bus = Bus::start();
         let portal = connection::Builder::address(&*bus.address).unwrap();
         let portal = portal.name("org.freedesktop.portal.Desktop").unwrap();
-        let portal = portal.serve_at("/org/freedesktop/portal/desktop", Portal(if style == "dark" { 1 } else { 2 }));
+        let portal = portal.serve_at(
+            "/org/freedesktop/portal/desktop",
+            Portal { style: if style == "dark" { 1 } else { 2 }, contrast },
+        );
+        let portal = portal.unwrap().name("org.freedesktop.impl.portal.PermissionStore").unwrap();
+        let portal = portal.serve_at("/org/freedesktop/impl/portal/PermissionStore", Store);
         let portal = block_on(portal.unwrap().build()).unwrap();
-        let desk = Desk::start(&[desktop]);
-        let app = Command::new(program("dwerg-settings"))
-            .arg(page)
-            .env("XDG_RUNTIME_DIR", desk.dir())
-            .env("WAYLAND_DISPLAY", desk.socket())
-            .env("XDG_CONFIG_HOME", folder.path())
-            .env("XDG_STATE_HOME", path("state"))
-            .env("ND_APP_DATA_DIR", path("data"))
-            .env("DBUS_SESSION_BUS_ADDRESS", &bus.address)
-            .env("LANG", "en_US.UTF-8")
-            .env("LP_NATIVE_VECTOR_WIDTH", "128")
-            .env_remove("DISPLAY")
-            .spawn()
-            .unwrap();
-        let settings =
-            Self { desk, app, file: path("dwerg/settings.toml"), _folder: folder, _portal: portal, _bus: bus };
+        let app = start(&desk, folder.path(), &bus, &fprintd.address, page);
+        let file = path("dwerg/settings.toml");
+        let settings = Self { desk, app, file, folder, _portal: portal, bus, fprintd };
         settings
             .desk
             .until("it has a window", |report| report.windows.iter().any(|(_, app, _)| app == "org.dwerg.Settings"));
         settings.desk.control(&control::Command::Pointer { x: 1., y: 1. });
         settings
+    }
+
+    fn press(&self, at: [f64; 2]) {
+        self.desk.control(&control::Command::Pointer { x: at[0], y: at[1] });
+        for pressed in [true, false] {
+            self.desk.control(&control::Command::Button { code: LEFT, pressed });
+        }
+        self.desk.control(&control::Command::Pointer { x: 1., y: 1. });
+    }
+
+    /// Takes what is at a place to another, and lets it go there.
+    fn drag(&self, from: [f64; 2], to: [f64; 2]) {
+        let point = |at: [f64; 2]| self.desk.control(&control::Command::Pointer { x: at[0], y: at[1] });
+        point(from);
+        self.desk.control(&control::Command::Button { code: LEFT, pressed: true });
+        for step in 1..=10 {
+            let share = f64::from(step) / 10.;
+            point([0, 1].map(|axis| from[axis] + (to[axis] - from[axis]) * share));
+            self.picture();
+        }
+        self.desk.control(&control::Command::Button { code: LEFT, pressed: false });
+        point([1., 1.]);
+    }
+
+    /// Another start of the app.
+    fn start(&self, wanted: &str) -> Child {
+        start(&self.desk, self.folder.path(), &self.bus, &self.fprintd.address, wanted)
+    }
+
+    /// The same without the page's scroll bar, which fades by the real clock, some time after the page or the pointer has moved.
+    fn without_its_scroll_bar(&self) -> Image {
+        self.desk.until("the scroll bar is gone", |_| {
+            let now = self.desk.capture(1);
+            (110..now.height).step_by(20).all(|y| now.at(1034, y) == now.at(1020, y))
+        });
+        self.picture()
     }
 
     /// The desktop once nothing on it moves.
@@ -120,7 +321,7 @@ impl Drop for Settings {
 
 #[test]
 fn its_pages_look_like_the_desktop_they_are_of() {
-    let text = "[appearance]\nblur = 0.6\n[tiling]\ngap = 8.0\n[power]\nscreen-off = 600\n";
+    let text = "[appearance]\nblur = 0.6\nwallpaper = \"Hills.png\"\nwallpaper-dark = \"Hills at Night.png\"\n[tiling]\ngap = 8.0\n[power]\nscreen-off = 600\n";
     let mut wrong = Vec::new();
     for style in ["light", "dark"] {
         for page in ["appearance", "windows", "power"] {
@@ -128,25 +329,233 @@ fn its_pages_look_like_the_desktop_they_are_of() {
             let name = format!("settings-{page}-{style}");
             wrong.extend(golden::check("3G", &name, &app.picture()).err());
         }
-        let app = Settings::open_at("480x760", "power", style, text);
-        wrong.extend(golden::check("3G", &format!("settings-power-narrow-{style}"), &app.picture()).err());
+        for page in ["appearance", "power"] {
+            let app = Settings::open_at("480x760", page, style, text);
+            wrong.extend(golden::check("3G", &format!("settings-{page}-narrow-{style}"), &app.picture()).err());
+        }
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// NativeDesktop opens pictures in a second process of the same program, which has no home folder.
+#[test]
+fn a_wallpaper_is_seen_in_the_row_that_names_it() {
+    let app = Settings::open("appearance", "light", "[appearance]\nwallpaper = \"Hills.png\"\n");
+    app.desk.until("the wallpaper is in its row", |_| {
+        let now = app.desk.capture(1);
+        let [red, .., blue, _] = now.pixels[(THUMBNAIL[1] * now.width as usize + THUMBNAIL[0]) * 4..][..4] else {
+            return false;
+        };
+        blue > red.saturating_add(20)
+    });
+}
+
+#[test]
+fn a_page_on_which_something_is_chosen_shows_what_there_is() {
+    let mut wrong = Vec::new();
+    for (name, style, clicks, row) in [
+        ("wallpaper", "light", 0, 492.),
+        ("font", "dark", 0, 671.),
+        ("icons", "light", 5, 638.),
+        ("cursor", "dark", 5, 693.),
+    ] {
+        let app = Settings::open("appearance", style, WALLPAPERS);
+        app.picture();
+        if clicks > 0 {
+            app.desk.control(&control::Command::Pointer { x: 900., y: 640. });
+            app.desk.control(&control::Command::Wheel { x: 0, y: clicks * 120 });
+            app.picture();
+        }
+        app.press([700., row]);
+        wrong.extend(golden::check("3G", &format!("settings-choose-{name}-{style}"), &app.picture()).err());
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+#[test]
+fn the_shortcuts_are_a_list_with_a_page_for_each() {
+    let text = "[keys]\nclose = ['Alt+F4', 'Super+l']\n[[keys.command]]\nname = 'Terminal'\ncommand = 'foot'\nshortcut = 'Super+Return'\n";
+    let mut wrong = Vec::new();
+    for (name, desktop, key, style, press) in [
+        ("list", DESKTOP, "keys.command", "light", None),
+        ("lost", DESKTOP, "keys.lock", "dark", None),
+        ("narrow", "480x760", "keys.close", "light", None),
+        ("one", DESKTOP, "keys.close", "light", Some(CLOSE_WINDOW)),
+        ("own", DESKTOP, "keys.command", "dark", Some(TERMINAL)),
+    ] {
+        let app = Settings::open_at(desktop, key, style, text);
+        // The mark goes by the real clock.
+        std::thread::sleep(Duration::from_secs(2));
+        app.picture();
+        if let Some(at) = press {
+            app.press(at);
+            app.picture();
+        }
+        let picture = if desktop == DESKTOP { app.without_its_scroll_bar() } else { app.picture() };
+        wrong.extend(golden::check("3G", &format!("settings-shortcuts-{name}"), &picture).err());
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+#[test]
+fn the_bar_the_dock_and_the_workspaces_have_their_pages() {
+    const NARROW: &str = "420x760";
+    let text = format!(
+        "{WALLPAPERS}[dock]\npinned = ['org.example.Letters', 'org.example.Discs', 'org.example.Gone']\n\
+         [workspaces]\nnames = ['Web', 'Mail', 'Code', 'Notes', 'Music', 'Photos', 'Games', 'Films', 'Other']\n"
+    );
+    let mut wrong = Vec::new();
+    for (name, desktop, wanted, style, press) in [
+        ("light", DESKTOP, "bar", "light", None),
+        ("dark", DESKTOP, "bar", "dark", None),
+        ("narrow", NARROW, "bar", "dark", None),
+        ("tiles", DESKTOP, "quick-settings.tiles", "light", Some([600., 733.])),
+        ("names", DESKTOP, "workspaces.names", "light", Some([600., 221.])),
+        ("cider", DESKTOP, "cider", "light", None),
+        ("cider-narrow", NARROW, "cider", "dark", None),
+        ("apps", DESKTOP, "dock.pinned", "dark", Some([600., 733.])),
+        ("apps-narrow", NARROW, "dock.pinned", "light", Some([200., 725.])),
+    ] {
+        let folder = tempfile::tempdir().unwrap();
+        for sub in ["dwerg", "share/applications"] {
+            fs::create_dir_all(folder.path().join(sub)).unwrap();
+        }
+        programs(folder.path());
+        let app = Settings::with(Desk::start(&[desktop]), folder, Fprintd::start("", 0, &[]), 0, wanted, style, &text);
+        app.picture();
+        if wanted != "bar" {
+            // The mark goes by the real clock.
+            std::thread::sleep(Duration::from_secs(2));
+            app.picture();
+        }
+        if let Some(at) = press {
+            app.press(at);
+            app.picture();
+        }
+        let picture = if desktop == DESKTOP { app.without_its_scroll_bar() } else { app.picture() };
+        wrong.extend(golden::check("3G", &format!("settings-bar-{name}"), &picture).err());
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// The clock in the bar of the page, the free room after the first items, and the shelf of the hidden ones.
+const CLOCK: [f64; 2] = [650., 166.];
+const FREE: [f64; 2] = [520., 166.];
+const SHELF: [f64; 2] = [650., 245.];
+
+#[test]
+fn items_of_the_bar_are_dragged_and_have_a_menu() {
+    let app = Settings::open("bar", "light", WALLPAPERS);
+    app.picture();
+    app.press(CLOCK);
+    // The press brings the scroll bar back.
+    app.picture();
+    let mut wrong: Vec<_> =
+        golden::check("3G", "settings-bar-item", &app.without_its_scroll_bar()).err().into_iter().collect();
+    // Beside the menu, which goes.
+    app.press([1000., 400.]);
+    app.picture();
+    let has = |text: &str| fs::read_to_string(&app.file).unwrap().contains(text);
+    app.drag(CLOCK, FREE);
+    app.desk.until("the clock is at the start", |_| has("left = [\"workspaces\", \"clock\"]") && has("center = []"));
+    // It is the second one there.
+    app.drag([434., 166.], SHELF);
+    app.desk.until("the clock is hidden", |_| has("left = [\"workspaces\"]"));
+    app.picture();
+    wrong.extend(golden::check("3G", "settings-bar-hidden", &app.without_its_scroll_bar()).err());
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+#[test]
+fn layouts_and_options_have_the_names_of_xkb() {
+    let text = "[keyboard]\nlayouts = ['es', 'us(intl)']\noptions = ['caps:escape']\n";
+    let mut wrong = Vec::new();
+    for (name, desktop, style, press) in [
+        ("page", DESKTOP, "light", None),
+        ("layouts", DESKTOP, "light", Some(LAYOUTS)),
+        ("options", DESKTOP, "dark", Some(OPTIONS)),
+    ] {
+        let app = Settings::open_at(desktop, "keyboard", style, text);
+        app.picture();
+        if let Some(at) = press {
+            app.press(at);
+            app.picture();
+        }
+        wrong.extend(golden::check("3G", &format!("settings-keyboard-{name}"), &app.without_its_scroll_bar()).err());
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// The row of the first rule, on a page that was asked for the rules.
+const RULE: [f64; 2] = [600., 577.];
+
+#[test]
+fn layouts_buttons_and_rules_are_seen_as_they_are() {
+    let text = "[appearance]\nwallpaper = \"Hills.png\"\nwallpaper-dark = \"Hills at Night.png\"\n[tiling]\nlayout = 'scrolling'\n[windows]\nbuttons = ['minimise', 'close']\n[[windows.rule]]\napp = 'org.example.Letters'\nworkspace = 2\nstate = 'maximised'\n[[windows.rule]]\napp = '*'\ntitle = 'Mail*'\nfloating = true\n[[windows.rule]]\napp = 'paint'\non-top = true\n";
+    let mut wrong = Vec::new();
+    for (name, desktop, wanted, style, press) in [
+        ("buttons", DESKTOP, "windows", "light", None),
+        ("narrow", "480x760", "windows", "dark", None),
+        ("rules", DESKTOP, "windows.rule", "light", None),
+        ("rule", DESKTOP, "windows.rule", "dark", Some(RULE)),
+        ("rule-app", DESKTOP, "windows.rule", "light", Some([RULE[0], RULE[1] + 110.])),
+    ] {
+        let folder = tempfile::tempdir().unwrap();
+        fs::create_dir(folder.path().join("dwerg")).unwrap();
+        programs(folder.path());
+        let app = Settings::with(Desk::start(&[desktop]), folder, Fprintd::start("", 0, &[]), 0, wanted, style, text);
+        // The mark goes by the real clock.
+        std::thread::sleep(Duration::from_secs(2));
+        app.picture();
+        if let Some(at) = press {
+            app.press(at);
+            app.picture();
+        }
+        let picture = if desktop == DESKTOP { app.without_its_scroll_bar() } else { app.picture() };
+        wrong.extend(golden::check("3G", &format!("settings-windows-{name}"), &picture).err());
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+#[test]
+fn a_press_on_the_dot_does_not_press_its_row() {
+    let text = "[keyboard]\nrepeat = false\n";
+    let app = Settings::open("keyboard", "light", text);
+    let before = app.picture();
+    app.press(REPEAT_DOT);
+    app.desk.until("the menu is open", |_| app.desk.capture(1).pixels != before.pixels);
+    app.picture();
+    // The app writes on a thread of its own.
+    std::thread::sleep(Duration::from_secs(1));
+    assert_eq!(fs::read_to_string(&app.file).unwrap(), text);
 }
 
 #[test]
 fn the_dot_beside_a_label_has_a_menu_with_the_way_back() {
     let app = Settings::open("power", "light", "# mine\n[power]\nscreen-off = 600\n");
     app.picture();
-    let press = |at: [f64; 2]| {
-        app.desk.control(&control::Command::Pointer { x: at[0], y: at[1] });
-        for pressed in [true, false] {
-            app.desk.control(&control::Command::Button { code: LEFT, pressed });
-        }
-        app.desk.control(&control::Command::Pointer { x: 1., y: 1. });
+    app.press(DOT);
+    app.picture();
+    golden::check("3G", "settings-dot-menu", &app.without_its_scroll_bar()).unwrap();
+}
+
+#[test]
+fn a_second_start_shows_its_setting_in_the_window_that_is_open() {
+    let app = Settings::open("appearance", "light", "");
+    let before = app.picture();
+    let of = |key: &str| {
+        let mut second = app.start(key);
+        app.desk.until("the second one has ended", |_| second.try_wait().unwrap().is_some());
+        assert!(second.wait().unwrap().success());
     };
-    press(DOT);
-    golden::check("3G", "settings-dot-menu", &app.picture()).unwrap();
+    of("windows.raise");
+    app.desk.until("it shows something else", |_| app.desk.capture(1).pixels != before.pixels);
+    // The mark goes by the real clock.
+    std::thread::sleep(Duration::from_secs(2));
+    app.picture();
+    golden::check("3G", "settings-asked-for", &app.without_its_scroll_bar()).unwrap();
+    let report = app.desk.until("it is still one window", |report| !report.windows.is_empty());
+    assert_eq!(report.windows.len(), 1);
 }
 
 #[test]
@@ -155,4 +564,203 @@ fn a_change_by_an_editor_is_seen_in_the_window() {
     let before = app.picture();
     fs::write(&app.file, "[windows]\nround-corners = false\n").unwrap();
     app.desk.until("the switch has moved", |_| app.desk.capture(1).pixels != before.pixels);
+}
+
+/// A mode, and a display that does not take it.
+const MODE: &str = "1024x768";
+const REFUSES: &str = "1040x760+drops=1024x768";
+
+/// Has another mode on the page of the displays, up to the button that applies it.
+fn with_another_mode(app: &Settings) {
+    app.picture();
+    app.press([870., 166.]);
+    app.picture();
+    for code in [DOWN, ENTER] {
+        for pressed in [true, false] {
+            app.desk.control(&control::Command::Key { code, pressed });
+        }
+    }
+}
+
+/// Waits by the real clock and asks nothing of the desktop, whose display may be dark.
+fn until_the_file(app: &Settings, what: &str, is: impl Fn(&str) -> bool) {
+    let start = Instant::now();
+    while !is(&fs::read_to_string(&app.file).unwrap()) {
+        assert!(start.elapsed() < Duration::from_secs(40), "never: {what}");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+#[test]
+fn the_displays_are_shown_as_they_stand() {
+    let text = "[appearance]\nwallpaper = \"Hills.png\"\n[[display]]\nconnector = \"HEADLESS-2\"\nscale = 1.25\n";
+    let mut wrong = Vec::new();
+    for (size, name, style) in [
+        ("1040x760", "", "light"),
+        ("1040x760", "", "dark"),
+        ("480x760", "-narrow", "light"),
+        ("480x760", "-narrow", "dark"),
+    ] {
+        let app = Settings::open_on(&[size, "1280x800"], "displays", style, text);
+        wrong.extend(golden::check("3G", &format!("settings-displays{name}-{style}"), &app.picture()).err());
+    }
+    let app = Settings::open("displays", "light", "");
+    with_another_mode(&app);
+    wrong.extend(golden::check("3G", "settings-displays-apply", &app.picture()).err());
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+#[test]
+fn a_mode_that_the_display_refuses_goes_back_by_itself() {
+    let mine = "# mine\n[power]\nscreen-off = 600\n";
+    let app = Settings::open_on(&[REFUSES], "displays", "light", mine);
+    with_another_mode(&app);
+    let plain = app.picture().at(300, 700);
+    app.press(APPLY);
+    until_the_file(&app, "the mode is written", |text| text.contains(MODE));
+    let start = Instant::now();
+    app.desk.until("it asks over the dimmed window", |_| app.desk.capture(1).at(300, 700) != plain);
+    until_the_file(&app, "it goes back", |text| text == mine);
+    assert!(start.elapsed() > Duration::from_secs(12), "it goes back after {:?}", start.elapsed());
+}
+
+#[test]
+fn a_window_that_closes_takes_the_displays_back() {
+    let app = Settings::open_on(&[REFUSES], "displays", "light", "");
+    with_another_mode(&app);
+    app.picture();
+    app.press(APPLY);
+    until_the_file(&app, "the mode is written", |text| text.contains(MODE));
+    let start = Instant::now();
+    app.desk.until("the window is asked to close", |_| {
+        app.press(CLOSE);
+        !fs::read_to_string(&app.file).unwrap().contains(MODE)
+    });
+    assert!(start.elapsed() < Duration::from_secs(12), "it waited for its time");
+}
+
+/// The button that adds a finger on that desktop and on a narrow one, and the first finger in its menu.
+const ADD: [f64; 2] = [917., 165.];
+const FIRST: [f64; 2] = [30., 25.];
+const APPLE: &str = "Apple secure enclave fingerprint sensor";
+
+#[test]
+fn a_finger_that_is_added_fills_the_drawing() {
+    let mut wrong = Vec::new();
+    for (name, reader, desktop, contrast, style) in [
+        ("light", APPLE, DESKTOP, 0, "light"),
+        ("dark", APPLE, DESKTOP, 0, "dark"),
+        ("contrast", APPLE, DESKTOP, 1, "light"),
+        ("generic", "A Reader", DESKTOP, 0, "light"),
+    ] {
+        let app = Settings::open_with_reader(desktop, Fprintd::start(reader, 8, &[]), contrast, style);
+        let mut take = |what: &str| {
+            let picture = app.without_its_scroll_bar();
+            wrong.extend(golden::check("3G", &format!("settings-finger-{what}-{name}"), &picture).err());
+        };
+        take("page");
+        app.press(ADD);
+        app.picture();
+        app.press([ADD[0] + FIRST[0], ADD[1] + FIRST[1]]);
+        app.desk.until("the reader waits", |_| app.fprintd.state().adds.is_some());
+        for _ in 0..5 {
+            app.fprintd.says("enroll-stage-passed", false);
+        }
+        // The ink goes by the real clock.
+        std::thread::sleep(Duration::from_millis(1500));
+        take("partial");
+        if name == "generic" {
+            app.fprintd.says("enroll-data-full", true);
+            std::thread::sleep(Duration::from_millis(500));
+            take("full");
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+#[test]
+fn the_networks_devices_and_sound_of_the_machine_have_their_pages() {
+    let mut wrong = Vec::new();
+    for (page, desktop, style) in [
+        ("network", DESKTOP, "light"),
+        ("network", DESKTOP, "dark"),
+        ("network", "480x760", "light"),
+        ("bluetooth", DESKTOP, "light"),
+        ("bluetooth", DESKTOP, "dark"),
+        ("bluetooth", "480x760", "light"),
+        ("sound", DESKTOP, "light"),
+        ("sound", "480x760", "dark"),
+    ] {
+        let machine = laptop();
+        machine.wired(100);
+        machine.stranger(7, Some("Kitchen Speaker"));
+        machine.stranger(8, Some("Travel Keyboard"));
+        let (app, _pipewire) = Settings::open_on_machine(desktop, &machine, page, style);
+        app.desk.until("the services have told of it", |_| {
+            // The first switch or slider of the page is on.
+            let now = app.desk.capture(1);
+            let first = &now.pixels[now.width as usize * 100 * 4..now.width as usize * 240 * 4];
+            first.as_chunks::<4>().0.iter().any(|pixel| pixel[..3] == ACCENT)
+        });
+        // The rest is told of right after it, which no frame waits for.
+        std::thread::sleep(Duration::from_millis(700));
+        let narrow = if desktop == DESKTOP { "" } else { "-narrow" };
+        let mut take = |name: &str, picture: &Image| wrong.extend(golden::check("3G", name, picture).err());
+        take(&format!("settings-{page}{narrow}-{style}"), &app.picture());
+        if (page, desktop, style) == ("network", DESKTOP, "light") {
+            app.press(LIGHTHOUSE);
+            take("settings-network-password", &app.picture());
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+#[test]
+fn a_device_that_is_paired_asks_the_user_in_its_row() {
+    let mut wrong = Vec::new();
+    for (name, asks, style) in [("confirm", Asks::Confirm(42_317), "light"), ("pin", Asks::Pin, "dark")] {
+        let machine = laptop();
+        machine.stranger(7, Some("Kitchen Speaker"));
+        machine.pairs(&[asks], None);
+        let (app, _pipewire) = Settings::open_on_machine(DESKTOP, &machine, "bluetooth", style);
+        std::thread::sleep(Duration::from_secs(3));
+        app.picture();
+        app.press(PAIR);
+        std::thread::sleep(Duration::from_secs(1));
+        wrong.extend(golden::check("3G", &format!("settings-bluetooth-{name}-{style}"), &app.picture()).err());
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+#[test]
+fn the_pages_of_the_system_have_what_is_theirs() {
+    let text = "[privacy]\nallowed-programs = ['/usr/bin/wl-paste']\n[apps.'org.example.Paint']\nnotifications = 'list'\n\
+                [workspaces]\ncount = 5\ndisplays = 'separate'\nnames = ['Web', 'Mail']\n\
+                [[workspaces.pin]]\nworkspace = 2\noutput = 'DP-1'\n[[workspaces.layout]]\nworkspace = 3\nlayout = 'dwindle'\n";
+    let mut wrong = Vec::new();
+    for (page, desktop, style, press) in [
+        ("privacy", DESKTOP, "light", None),
+        ("privacy", "480x760", "dark", None),
+        ("notifications", DESKTOP, "light", None),
+        ("accessibility", DESKTOP, "dark", None),
+        ("workspaces", DESKTOP, "light", None),
+        ("workspaces", DESKTOP, "light", Some(("displays", [600., 331.]))),
+        ("workspaces", DESKTOP, "dark", Some(("layouts", [600., 386.]))),
+        ("apps", DESKTOP, "light", None),
+    ] {
+        let folder = tempfile::tempdir().unwrap();
+        fs::create_dir(folder.path().join("dwerg")).unwrap();
+        programs(folder.path());
+        let app = Settings::with(Desk::start(&[desktop]), folder, Fprintd::start("", 0, &[]), 0, page, style, text);
+        // The apps are read by a thread, which no frame waits for.
+        std::thread::sleep(Duration::from_secs(1));
+        let mut more = if desktop == DESKTOP { String::new() } else { "-narrow".into() };
+        if let Some((name, at)) = press {
+            app.picture();
+            app.press(at);
+            more = format!("-{name}");
+        }
+        wrong.extend(golden::check("3G", &format!("settings-{page}{more}-{style}"), &app.picture()).err());
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }

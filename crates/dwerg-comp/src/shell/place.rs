@@ -10,7 +10,7 @@ use crate::desktop::Layer;
 /// What a popup or an item of the bar belongs to, in its output's coordinates.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Spot {
-    /// A button of the bar.
+    /// A button of the bar, over which it opens when that is at the bottom.
     Under(Rect),
     /// The caret of the focused app.
     Caret { caret: Rect, above: bool },
@@ -26,10 +26,22 @@ pub enum Spot {
 const BANNER: (f64, f64) = (4., 12.);
 
 impl Spot {
-    /// Beside a caret: under it, or above it when there is no room for this height.
-    pub fn beside(caret: Rect, height: f64, output: Size) -> Self {
-        Self::Caret { caret, above: caret.y + caret.height + 8. + height > output.height - 8. }
+    /// Beside a caret: under it, or above it when there is no room for this height over the bottom of what is
+    /// free.
+    pub fn beside(caret: Rect, height: f64, bottom: f64) -> Self {
+        Self::Caret { caret, above: caret.y + caret.height + 8. + height > bottom - 8. }
     }
+}
+
+/// What is taken from an output.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Taken {
+    /// By the bar, by other surfaces or by a notch.
+    pub top: f64,
+    /// By the bar.
+    pub bottom: f64,
+    /// Where a bar at the bottom ends. The height of an output is rounded, so its last row can be a part of a pixel off.
+    pub low_bar: Option<f64>,
 }
 
 /// The layer of a role.
@@ -86,15 +98,23 @@ pub fn shadow(role: Role) -> Option<Shadow> {
 }
 
 /// Where a role is, in the coordinates of its output, or of its window for one that belongs to that.
-pub fn rect(role: Role, size: Size, output: Size, reserved: f64, spot: Option<Spot>) -> Rect {
+pub fn rect(role: Role, size: Size, output: Size, taken: Taken, spot: Option<Spot>) -> Rect {
     let across = (output.width - size.width) / 2.;
+    let bottom = output.height - size.height - taken.bottom;
     let (x, y) = match role {
-        Role::Panel | Role::Labels | Role::Lock | Role::DragIcon => (0., 0.),
+        // What the bar consists of keeps to the rows of the display.
+        Role::Panel => {
+            return Rect::new(0., taken.low_bar.map_or(0., |end| end - size.height), size.width, size.height);
+        }
+        Role::Labels | Role::Lock | Role::DragIcon => (0., 0.),
         Role::BarItem => match spot {
-            Some(Spot::Under(anchor)) => (anchor.x, anchor.y),
+            Some(Spot::Under(anchor)) => {
+                let bar = taken.low_bar.map_or(0., |end| end - taken.bottom);
+                return Rect::new(anchor.x.round(), bar + (anchor.y - bar).round(), size.width, size.height);
+            }
             _ => (0., 0.),
         },
-        Role::Dash => (across, output.height - size.height - 12.),
+        Role::Dash => (across, bottom - 12.),
         Role::Banner => {
             let (at, below) = match spot {
                 Some(Spot::Edge { at, below }) => (at, below),
@@ -105,15 +125,15 @@ pub fn rect(role: Role, size: Size, output: Size, reserved: f64, spot: Option<Sp
                 Position::Top | Position::Bottom => across,
                 Position::TopRight | Position::BottomRight => output.width - size.width - BANNER.1,
             };
-            let y = if is_low(at) { output.height - size.height - below - BANNER.1 } else { reserved + BANNER.0 };
+            let y = if is_low(at) { output.height - size.height - below - BANNER.1 } else { taken.top + BANNER.0 };
             (x, y)
         }
-        Role::Search => (across, reserved + 12.),
-        Role::GridPage => (across, reserved + 100.),
-        Role::Switcher if spot.is_some() => popup(size, output, reserved, spot),
-        Role::Osd => (across, output.height - size.height - 59.),
+        Role::Search => (across, taken.top + 12.),
+        Role::GridPage => (across, taken.top + 100.),
+        Role::Switcher if spot.is_some() => popup(size, output, taken, spot),
+        Role::Osd => (across, bottom - 59.),
         Role::Switcher | Role::Dialog | Role::WindowDialog => (across, (output.height - size.height) / 2.),
-        _ => popup(size, output, reserved, spot),
+        _ => popup(size, output, taken, spot),
     };
     Rect::new(x.round(), y.round(), size.width, size.height)
 }
@@ -131,17 +151,21 @@ pub fn out_of_sight(rect: Rect, spot: Option<Spot>) -> f64 {
     }
 }
 
-/// The corner of a popup, which is all on the output and under the bar.
-fn popup(size: Size, output: Size, reserved: f64, spot: Option<Spot>) -> (f64, f64) {
+/// The corner of a popup, which is all on the output and beside the bar.
+fn popup(size: Size, output: Size, taken: Taken, spot: Option<Spot>) -> (f64, f64) {
     let within = |x: f64, y: f64, margin: f64| {
         let right = (output.width - size.width - margin).max(margin);
-        // As far below the bar as GNOME's.
-        let top = reserved + 6.;
-        (x.clamp(margin, right), y.clamp(top, (output.height - size.height - 8.).max(top)))
+        // As far from the bar as GNOME's.
+        let top = taken.top + 6.;
+        let bottom = output.height - size.height - if taken.bottom > 0. { taken.bottom + 6. } else { 8. };
+        (x.clamp(margin, right), y.clamp(top, bottom.max(top)))
     };
     match spot {
         None | Some(Spot::Edge { .. }) => within((output.width - size.width) / 2., 0., 6.),
-        Some(Spot::Under(anchor)) => within(anchor.x + (anchor.width - size.width) / 2., 0., 6.),
+        Some(Spot::Under(anchor)) => {
+            let y = if taken.low_bar.is_some() { output.height } else { 0. };
+            within(anchor.x + (anchor.width - size.width) / 2., y, 6.)
+        }
         Some(Spot::At(point)) => within(point.x, point.y, 8.),
         Some(Spot::Middle(of)) => {
             within(of.x + (of.width - size.width) / 2., of.y + (of.height - size.height) / 2., 8.)
@@ -157,10 +181,12 @@ fn popup(size: Size, output: Size, reserved: f64, spot: Option<Spot>) -> (f64, f
 mod tests {
     use super::*;
 
+    const BAR: Taken = Taken { top: 32., bottom: 0., low_bar: None };
+
     /// The OSD of `docs/research/gnome/geometry.json`.
     #[test]
     fn an_osd_is_where_gnomes_is() {
-        let at = rect(Role::Osd, Size::new(248., 63.), Size::new(1920., 1080.), 32., None);
+        let at = rect(Role::Osd, Size::new(248., 63.), Size::new(1920., 1080.), BAR, None);
         assert_eq!(at, Rect::new(836., 958., 248., 63.));
     }
 
@@ -168,7 +194,7 @@ mod tests {
     #[test]
     fn a_banner_is_where_gnomes_is_or_where_the_user_wants_it() {
         let (size, output) = (Size::new(513., 102.), Size::new(1920., 1080.));
-        let at = |at| rect(Role::Banner, size, output, 32., Some(Spot::Edge { at, below: 40. }));
+        let at = |at| rect(Role::Banner, size, output, BAR, Some(Spot::Edge { at, below: 40. }));
         let corner = |at: Rect| (at.x, at.y);
         assert_eq!(corner(at(Position::Top)), (704., 36.));
         assert_eq!([Position::TopLeft, Position::TopRight].map(|to| corner(at(to))), [(12., 36.), (1395., 36.)]);
@@ -184,7 +210,7 @@ mod tests {
         let output = Size::new(1920., 1080.);
         let at = |x: f64| {
             let button = Spot::Under(Rect::new(x, 0., 60., 32.));
-            rect(Role::Popup, Size::new(400., 300.), output, 32., Some(button))
+            rect(Role::Popup, Size::new(400., 300.), output, BAR, Some(button))
         };
         assert_eq!(at(930.), Rect::new(760., 38., 400., 300.));
         assert_eq!(at(1860.).x, 1514.);
@@ -192,8 +218,27 @@ mod tests {
     }
 
     #[test]
+    fn what_hangs_from_a_bar_at_the_bottom_opens_upward_and_the_rest_keeps_clear_of_it() {
+        let (output, size) = (Size::new(1920., 1080.), Size::new(400., 300.));
+        let taken = Taken { top: 0., bottom: 32., low_bar: Some(1080.) };
+        let button = Spot::Under(Rect::new(930., 1048., 60., 32.));
+        let at = |role, size, spot| rect(role, size, output, taken, spot);
+        assert_eq!(at(Role::Panel, Size::new(1920., 32.), None).y, 1048.);
+        let taken = Taken { low_bar: Some(1002.5), ..taken };
+        let output = Size::new(1504., 1003.);
+        assert_eq!(rect(Role::Panel, Size::new(1504., 32.), output, taken, None).y, 970.5);
+        let item = Some(Spot::Under(Rect::new(10.4, 970.5 + 3.6, 60., 24.)));
+        assert_eq!(rect(Role::BarItem, Size::new(60., 24.), output, taken, item), Rect::new(10., 974.5, 60., 24.));
+        assert_eq!(at(Role::Popup, size, Some(button)), Rect::new(760., 742., 400., 300.));
+        assert_eq!(at(Role::Popup, size, Some(Spot::At(Point::new(500., 1000.)))).y, 742.);
+        assert_eq!(at(Role::Dash, Size::new(400., 100.), None).y, 936.);
+        assert_eq!(at(Role::Osd, Size::new(248., 63.), None).y, 926.);
+        assert_eq!(at(Role::Banner, size, None).y, 4.);
+    }
+
+    #[test]
     fn the_search_stands_where_gnome_has_it() {
-        let at = rect(Role::Search, Size::new(370., 37.), Size::new(1920., 1080.), 32., None);
+        let at = rect(Role::Search, Size::new(370., 37.), Size::new(1920., 1080.), BAR, None);
         assert_eq!(at, Rect::new(775., 44., 370., 37.));
     }
 
@@ -201,8 +246,8 @@ mod tests {
     fn a_popup_at_the_caret_leaves_the_line_and_the_bar_free() {
         let (output, size) = (Size::new(1920., 1080.), Size::new(400., 300.));
         let at = |x: f64, y: f64| {
-            let spot = Spot::beside(Rect::new(x, y, 2., 20.), size.height, output);
-            let rect = rect(Role::Popup, size, output, 32., Some(spot));
+            let spot = Spot::beside(Rect::new(x, y, 2., 20.), size.height, output.height);
+            let rect = rect(Role::Popup, size, output, BAR, Some(spot));
             (rect.x, rect.y)
         };
         assert_eq!(at(500., 400.), (480., 428.));

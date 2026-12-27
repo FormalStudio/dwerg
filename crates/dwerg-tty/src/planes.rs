@@ -428,7 +428,16 @@ impl Planes {
     }
 
     /// Makes the pieces of a frame.
-    pub fn arrange(&mut self, renderer: &mut Renderer, frame: &Frame) -> Result<Arranged, dwerg_render::Error> {
+    pub fn arrange(
+        &mut self,
+        renderer: &mut Renderer,
+        frame: &Frame,
+        white: Option<f32>,
+    ) -> Result<Arranged, dwerg_render::Error> {
+        if let Some(nits) = white {
+            let pieces = plain(renderer.pq_elements(frame, nits)?);
+            return Ok(Arranged { pieces, pointed: false, window: None, fences: Vec::new() });
+        }
         let pointer = frame.quads.first().filter(|quad| Some(quad.node) == frame.cursor);
         let window = frame.fullscreen.as_ref().map(|window| window.quads.clone()).unwrap_or_default();
         let has_over = window.start > usize::from(pointer.is_some());

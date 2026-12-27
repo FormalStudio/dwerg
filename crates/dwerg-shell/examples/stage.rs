@@ -1,33 +1,44 @@
 //! The real shell at a time that stands still, for pictures: `stage <settings file> <the clock's text> <status
 //! icon>...`. Without a text the clock goes. `speakers=40`, `headphones=40` and `microphone=40` are devices of that
 //! volume, with a minus muted, `light=<folder>` is where the light of the built-in display is, and with `osd=60` what a
-//! key has done is shown for so many seconds. `players=goes` follows the players of the session, and with `players=still`
+//! key has done is shown for so many seconds. `ends=5` is after how many the question before the end of the session goes on
+//! by itself, or never with `ends=still`. With `reads=60` the button ignores presses for 60 seconds.
+//! `scans=1` repeats the Wi-Fi scan every second while the menu is open.
+//! `players=goes` follows the players of the session, and with `players=still`
 //! the time of what they play stands still too, and the bars of the sound with it, at `bars=0,0.5,1,1,0.5,0`.
 //! `cider=10767` is where Cider listens. With `tray=goes` the bar has the icons of the apps on the session's bus. With
 //! `sound=goes` the devices are PipeWire's, and with `location=goes` GeoClue on the system's bus is asked, and UDisks with
-//! `drives=goes`. `displays=<folder>` is where the kernel lists them. With `focus-bar` among the icons the bar has the
+//! `drives=goes`. With `background=goes` the portal on the session's bus says which apps have no window. `displays=<folder>` is where the kernel lists them. With `machine=<file>` it follows the services of the
+//! system bus, and that file is where the switches of its radios are. With `focus-bar` among the icons the bar has the
 //! keyboard, and with `focus-dash` the dash once the overview is open. It has been up for a day, as a shell of a test is
 //! not and that of a user is. With `STAGE_POLKIT_HELPER` and `STAGE_SYSTEM_BUS` polkit asks through it, and with
 //! `STAGE_SESSION_BUS` it takes notifications from there. `STAGE_NOW` is the time for everything but the clock's text,
 //! and it is `STAGE_LATER` minutes later when the surface `later` is asked for,
 //! `STAGE_BANNER` how many milliseconds a banner stays, and `STAGE_AWAY` after how many a game counts as over. All that
 //! moves in the shell goes by the seconds in the file `STAGE_TIME` as soon as that is there.
+//! With `STAGE_COVER` the cover is that movie, and each step of the clock brings six heights of the bars to the socket
+//! beside its file, with the extension `.beat`.
 
 use std::{
     cell::RefCell,
     path::PathBuf,
+    sync::Arc,
     time::{Duration, Instant},
 };
 
 use dwerg_services::{
     agents::polkit::Places,
     audio::{AudioState, Command, Defaults, Event, Node, Visual},
-    media::{Channels, spectrum::BANDS},
+    machine as services,
+    media::{Channels, film::Film, spectrum::BANDS},
 };
 use dwerg_settings::{Origin, Settings};
 use dwerg_shell::{
-    Shell, dialogs,
+    Shell,
+    background::Background,
+    dialogs,
     light::Light,
+    machine::Machine,
     model::{Desktop, Overview},
     notifications::{Notifications, Times},
     now_playing::NowPlaying,
@@ -36,7 +47,7 @@ use dwerg_shell::{
     privacy::Privacy,
     sound::Sound,
 };
-use dwerg_ui::gpui::{App, AppContext, Entity, SharedString};
+use dwerg_ui::gpui::{App, AppContext, Entity, SharedString, Task};
 use nd_adwaita::Glyph;
 use nd_gpui::gpui_platform;
 use nd_icons::Icon;
@@ -83,16 +94,36 @@ fn sound(devices: Vec<Node>, cx: &mut App) -> Entity<Sound> {
     sound
 }
 
-/// A light that takes a moment to change, as the real one does.
+/// A light that takes a moment to change, as the real one does. With a file `refuses` beside it that is not allowed.
 fn light(folder: PathBuf) -> Light {
     let to_file = folder.clone();
     Light::new(folder, move |light, to| {
-        let file = to_file.join(light.name()).join("brightness");
+        let folder = to_file.join(light.name());
         Box::pin(async move {
             async_io::Timer::after(Duration::from_millis(20)).await;
-            Ok(std::fs::write(file, to.to_string())?)
+            anyhow::ensure!(!folder.join("refuses").exists(), "it is not allowed");
+            Ok(std::fs::write(folder.join("brightness"), to.to_string())?)
         })
     })
+}
+
+#[allow(clippy::expect_used, reason = "the test shows the message")]
+fn play(playing: Entity<NowPlaying>, cover: PathBuf, clock: PathBuf, cx: &mut App) {
+    let beats = async_io::Async::<std::os::unix::net::UnixDatagram>::bind(clock.with_extension("beat")).expect("beats");
+    let mut film = Film::open(&cover).expect("a moving cover");
+    cx.spawn(async move |cx| {
+        let mut start = None;
+        let mut bytes = [0; BANDS * 4];
+        while let Ok(size) = beats.recv(&mut bytes).await {
+            assert_eq!(size, bytes.len());
+            let heights = std::array::from_fn(|i| f32::from_le_bytes(*bytes[i * 4..].first_chunk().expect("a bar")));
+            let now: f64 = std::fs::read_to_string(&clock).expect("the clock").trim().parse().expect("seconds");
+            let elapsed = Duration::from_secs_f64(now - *start.get_or_insert(now));
+            let picture = film.at(elapsed).expect("a picture");
+            playing.update(cx, |playing, cx| playing.step(elapsed, heights, Arc::unwrap_or_clone(picture), cx));
+        }
+    })
+    .detach();
 }
 
 #[allow(clippy::expect_used, reason = "the test shows the message")]
@@ -115,14 +146,16 @@ fn main() {
     let (asks, icons): (Vec<&str>, _) = names.into_iter().partition(|name| name.starts_with("focus-"));
     let (mut devices, mut folder, mut players, mut bars) = (Vec::new(), PathBuf::new(), None, [0.; BANDS]);
     let (mut covers, mut has_tray, mut has_sound, mut has_location) = (None, false, false, false);
-    let (mut displays, mut has_drives) = (PathBuf::new(), false);
+    let (mut displays, mut has_drives, mut has_background, mut switches) = (PathBuf::new(), false, false, None);
     let mut channels = Channels::of_session();
     for (name, value) in machine.into_iter().filter_map(|given| given.split_once('=')) {
         match name {
             "light" => folder = value.into(),
+            "machine" => switches = Some(PathBuf::from(value)),
             "players" => players = Some(value),
             "tray" => has_tray = value == "goes",
             "drives" => has_drives = value == "goes",
+            "background" => has_background = value == "goes",
             "sound" => has_sound = value == "goes",
             "location" => has_location = value == "goes",
             "displays" => displays = value.into(),
@@ -131,6 +164,11 @@ fn main() {
             "bars" => {
                 bars.iter_mut().zip(value.split(',')).for_each(|(bar, high)| *bar = high.parse().expect("a height"))
             }
+            "ends" => {
+                dialogs::end::stay_for((value != "still").then(|| Duration::from_secs(value.parse().expect("seconds"))))
+            }
+            "scans" => dwerg_shell::scan_every(Duration::from_secs(value.parse().expect("seconds"))),
+            "reads" => dialogs::end::read_for(Duration::from_secs(value.parse().expect("seconds"))),
             "osd" => osd::stay_for(Duration::from_secs(value.parse().expect("seconds"))),
             _ => devices.push(device(devices.len() + 40, name, value)),
         }
@@ -160,11 +198,13 @@ fn main() {
                     None => Clock::still(text),
                 }),
             },
+            machine: match switches {
+                Some(switches) => Machine::start(services::Machine::new(switches, None), cx),
+                None => cx.new(|_| Machine::new(|_, _| Task::ready(Ok(None)))),
+            },
             status: cx.new(|_| match icons.is_empty() {
                 true => Status::default(),
-                false => {
-                    Status { icons: icons.into_iter().map(|name| Glyph::symbolic(Icon::Settings, name)).collect() }
-                }
+                false => Status::of(icons.into_iter().map(|name| Glyph::symbolic(Icon::Settings, name)).collect()),
             }),
             sound,
             light: cx.new(|_| light(folder)),
@@ -174,6 +214,9 @@ fn main() {
                     let playing = NowPlaying::start(channels, covers, cx);
                     if time == "still" {
                         playing.update(cx, |playing, _| playing.stand_still(bars));
+                        if let Some(cover) = variable("STAGE_COVER") {
+                            play(playing.clone(), cover.into(), variable("STAGE_TIME").expect("a clock").into(), cx);
+                        }
                     }
                     playing
                 }
@@ -181,6 +224,7 @@ fn main() {
             },
             tray: cx.new(|cx| Tray::new(has_tray, cx)),
             drives: cx.new(|cx| Drives::new(has_drives, cx)),
+            background: cx.new(|cx| Background::new(has_background, cx)),
         };
         let twice = variable("STAGE_RESIZE_TWICE").map(|_| settings.clone());
         if let Some(minutes) = variable("STAGE_LATER") {
@@ -210,7 +254,12 @@ fn main() {
         }
         if let Some(helper) = std::env::var_os("STAGE_POLKIT_HELPER") {
             let places = Places { bus: std::env::var("STAGE_SYSTEM_BUS").ok(), helper: helper.into() };
-            dialogs::auth::start(desktop.clone(), places, cx).expect("a dialog");
+            let desktop = desktop.clone();
+            shell.update(cx, |shell, cx| {
+                shell.after_panels(cx, move |cx| {
+                    dialogs::auth::start(desktop, places, cx).expect("a dialog");
+                })
+            });
         }
         if asks.contains(&"focus-bar") {
             shell.update(cx, |shell, cx| shell.focus_bar(cx));

@@ -16,6 +16,7 @@
 //! | [`fifo`] | Commits that wait for their turn | 1H |
 //! | [`layers`] | Layer-shell, for every app | 1H |
 //! | [`output`] | Displays as clients see them | 1C, then 2C |
+//! | `drag` | What a hand carries, for the shell and between apps | 2Q |
 //! | [`desktop`] | The layout as scene nodes, the overview, workspace motions | 1F |
 //! | [`shell_process`] | Starting the shell and starting it again | 1F |
 //! | [`latch`] | When each output's next frame is begun | the core owner, then 2A |
@@ -38,10 +39,12 @@ compile_error!("test-control lets any client inject input, so no release build m
 mod accent;
 pub mod access;
 pub mod backend;
+mod bar;
 pub mod bus;
 #[cfg(feature = "test-control")]
 pub mod control;
 pub mod desktop;
+mod drag;
 pub mod fifo;
 mod frame;
 mod frames;

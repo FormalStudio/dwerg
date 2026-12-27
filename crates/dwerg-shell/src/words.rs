@@ -1,7 +1,15 @@
 //! Every text the shell shows or has read out, in one place so that it can be translated. What stands alone has header
 //! capitals, as GNOME writes its menu items, buttons and tooltips. What runs on after something else has none.
 
-use dwerg_services::calendar::Ago;
+use std::time::Duration;
+
+use dwerg_services::{
+    calendar::Ago,
+    machine::{
+        power::{Battery, Flow, Profile},
+        session::End,
+    },
+};
 use dwerg_ui::gpui::SharedString;
 
 pub const NEW_WINDOW: &str = "New Window";
@@ -48,6 +56,7 @@ pub const CLOSE: &str = "Close";
 pub const VOLUME: &str = "Volume";
 pub const MICROPHONE: &str = "Microphone";
 pub const BRIGHTNESS: &str = "Brightness";
+pub const EXTRA_BRIGHTNESS: &str = "Extra Brightness";
 
 pub const TOP_BAR: &str = "Top Bar";
 pub const MORE_ICONS: &str = "More Icons";
@@ -57,6 +66,24 @@ pub const DASH: &str = "Dash";
 pub const APPS: &str = "Apps";
 /// In the search entry while nothing is written there.
 pub const SEARCH_HINT: &str = "Type to search";
+pub const NO_APPS: &str = "No Apps";
+pub const PREVIOUS_PAGE: &str = "Previous Page";
+pub const NEXT_PAGE: &str = "Next Page";
+
+/// The page of the grid, for a screen reader.
+pub fn page(number: usize) -> SharedString {
+    format!("Page {number}").into()
+}
+
+/// The range of apps shown in search.
+pub fn range(start: usize, end: usize, total: usize) -> SharedString {
+    if start == end { format!("{start} of {total}").into() } else { format!("{start}–{end} of {total}").into() }
+}
+
+pub const OPEN_SETTINGS_FILE: &str = "Open Settings File";
+pub const SETTINGS: &str = "Settings";
+pub const COPY_RESULT: &str = "Copy Result";
+pub const NO_RESULTS: &str = "No Results";
 pub const CLEAR: &str = "Clear";
 /// An app that says neither its name nor its id.
 pub const UNKNOWN_APP: &str = "Unknown App";
@@ -159,8 +186,7 @@ pub const LOCK_HINT: &str = "Click or press a key";
 pub const PASSWORD: &str = "Password";
 pub const CAPS_LOCK: &str = "Caps lock is on";
 pub const LOCK_WRONG: &str = "Sorry, that didn’t work. Please try again.";
-pub const FINGER_WRONG: &str = "Your fingerprint wasn’t recognized. Use your password.";
-pub const LOCK_STOPPED: &str = "Your password couldn’t be checked. Please try again.";
+pub const LOCK_STOPPED: &str = "Your password couldn’t be checked. Try again.";
 
 /// Until the next password is looked at.
 pub fn lock_waits(seconds: u64) -> SharedString {
@@ -178,6 +204,21 @@ pub const ADMINISTRATOR: &str = "Administrator";
 pub const ALL_KEYS: &str = "Allow Use of All Keys?";
 pub const ALLOW: &str = "Allow";
 pub const DENY: &str = "Deny";
+
+/// The dialog that asks what an app may see.
+pub const SHARE: &str = "Share Your Screen?";
+pub const SHARE_ONE: &str = "Choose a display or a window that this app can see until you stop it.";
+pub const SHARE_SEVERAL: &str = "Choose the displays and windows that this app can see until you stop it.";
+pub const SHARE_YES: &str = "Share";
+pub const REMEMBER: &str = "Remember for this app";
+/// The same for one picture and for a colour, over the whole display.
+pub const MARK_AREA: &str = "Drag over a piece of the screen, or click for all of it";
+pub const PICK_COLOUR: &str = "Click on a color";
+
+/// How large a display is.
+pub fn display((width, height): (i32, i32)) -> SharedString {
+    format!("{width} \u{d7} {height}").into()
+}
 
 /// The dialog over a window whose app does not answer.
 pub const NOT_RESPONDING: &str = "App Is Not Responding";
@@ -226,6 +267,152 @@ pub fn open(player: &str) -> SharedString {
     format!("Open {player}").into()
 }
 
+/// The quick settings: what their tiles and their menus are called.
+pub const WIRED: &str = "Wired";
+pub const WIFI: &str = "Wi-Fi";
+pub const VPN: &str = "VPN";
+pub const BLUETOOTH: &str = "Bluetooth";
+pub const POWER_MODE: &str = "Power Mode";
+pub const DARK_STYLE: &str = "Dark Style";
+pub const DO_NOT_DISTURB: &str = "Do Not Disturb";
+pub const KEEP_AWAKE: &str = "Keep Awake";
+pub const KEYBOARD_LIGHT: &str = "Keyboard Light";
+/// The same on a tile, which has less room.
+pub const KEYBOARD: &str = "Keyboard";
+pub const LIGHTS: [&str; 3] = ["Off", "Low", "High"];
+pub const AIRPLANE_MODE: &str = "Airplane Mode";
+pub const SOUND_OUTPUT: &str = "Sound Output";
+pub const SOUND_INPUT: &str = "Sound Input";
+pub const POWER_MENU: &str = "Power Off Menu";
+pub const SUSPEND: &str = "Suspend";
+pub const RESTART: &str = "Restart";
+pub const POWER_OFF: &str = "Power Off";
+pub const LOG_OUT: &str = "Log Out";
+/// The same in the power menu, where a question comes first.
+pub const RESTART_ASKS: &str = "Restart\u{2026}";
+pub const POWER_OFF_ASKS: &str = "Power Off\u{2026}";
+pub const LOG_OUT_ASKS: &str = "Log Out\u{2026}";
+pub const UNTIL_TURNED_OFF: &str = "Until Turned Off";
+/// What a menu says when there is nothing to choose, or it did not work.
+pub const WIFI_OFF: &str = "Wi-Fi is turned off";
+pub const NO_NETWORKS: &str = "No networks in reach";
+pub const ALL_NETWORKS: &str = "All Networks";
+pub const WRONG_PASSWORD: &str = "Wrong password. Please try again.";
+pub const ENTERPRISE: &str = "This network has to be set up first";
+pub const NOT_JOINED: &str = "The network did not answer";
+pub const BLUETOOTH_OFF: &str = "Bluetooth is turned off";
+pub const NO_DEVICES: &str = "No devices are paired";
+pub const BACKGROUND_APPS: &str = "Background Apps";
+/// Over the apps in that menu.
+pub const WITHOUT_WINDOW: &str = "Apps that run without a window";
+
+/// Ends an app.
+pub fn quit(app: &str) -> SharedString {
+    format!("{QUIT} {app}").into()
+}
+
+/// What the row with those apps says.
+pub fn background_apps(count: usize) -> SharedString {
+    match count {
+        0 => "No Background Apps".into(),
+        1 => "1 Background App".into(),
+        _ => format!("{count} Background Apps").into(),
+    }
+}
+
+pub fn profile(profile: Profile) -> &'static str {
+    match profile {
+        Profile::PowerSaver => "Power Saver",
+        Profile::Balanced => "Balanced",
+        Profile::Performance => "Performance",
+    }
+}
+
+/// How many devices are connected.
+pub fn connected(count: usize) -> SharedString {
+    format!("{count} Connected").into()
+}
+
+pub fn percent(percent: u8) -> SharedString {
+    format!("{percent}%").into()
+}
+
+/// The time that something is wanted for.
+pub fn minutes(minutes: u32) -> SharedString {
+    match (minutes / 60, minutes % 60) {
+        (1, 0) => "1 Hour".into(),
+        (hours, 0) => format!("{hours} Hours").into(),
+        _ => format!("{minutes} Minutes").into(),
+    }
+}
+
+/// How long the machine is kept awake, by the clock.
+pub fn until(time: &str) -> SharedString {
+    format!("Until {time}").into()
+}
+
+/// The battery, for a screen reader.
+pub fn battery(Battery { charge, flow }: Battery) -> SharedString {
+    let time = |time: Option<Duration>, what: &str| {
+        let minutes = time.map(|time| time.as_secs() / 60).filter(|minutes| *minutes > 0);
+        minutes.map(|minutes| format!(", {}:{:02} {what}", minutes / 60, minutes % 60)).unwrap_or_default()
+    };
+    let flow = match flow {
+        Flow::Out(left) => time(left, "left"),
+        Flow::In(left) => format!(", charging{}", time(left, "until full")),
+        Flow::Rests => ", plugged in".into(),
+        Flow::Full => ", full".into(),
+    };
+    format!("Battery {charge}%{flow}").into()
+}
+
+/// The dialog before the session ends, which it is called by.
+pub fn end(end: End) -> &'static str {
+    match end {
+        End::LogOut => LOG_OUT,
+        End::Restart => RESTART,
+        End::PowerOff => POWER_OFF,
+    }
+}
+
+/// What that says when apps would lose something.
+pub const UNSAVED: &str = "Some apps are busy or have unsaved work";
+
+/// When it goes on by itself.
+pub fn ends_in(end: End, seconds: u64) -> SharedString {
+    let what = match end {
+        End::LogOut => "You will be logged out",
+        End::Restart => "The system will restart",
+        End::PowerOff => "The system will power off",
+    };
+    let unit = if seconds == 1 { "second" } else { "seconds" };
+    format!("{what} automatically in {seconds} {unit}").into()
+}
+
+/// The button of the quick settings, with how full the battery is when that is beside its icons.
+pub fn system(charge: Option<u8>) -> SharedString {
+    charge.map_or(SYSTEM.into(), |charge| format!("{SYSTEM}, battery {charge}%").into())
+}
+
+/// Who does not want the machine to sleep or to end now, and why, in that program's own words.
+pub fn held_up(who: &str, why: &str) -> SharedString {
+    if why.is_empty() { who.to_owned() } else { format!("{who}: {why}") }.into()
+}
+
+/// A name with what is under it, for a screen reader.
+pub fn with(title: &str, line: &str) -> SharedString {
+    format!("{title}, {line}").into()
+}
+
+/// What opens the menu of a tile or a slider.
+pub fn menu_of(title: &str) -> SharedString {
+    format!("{title} Menu").into()
+}
+
+pub fn mute(name: &str) -> SharedString {
+    format!("Mute {name}").into()
+}
+
 pub fn source(player: &str) -> SharedString {
     format!("{SOURCE}, {player}").into()
 }
@@ -261,6 +448,9 @@ pub fn eject(drive: &str) -> SharedString {
 pub fn ejecting(drive: &str) -> SharedString {
     if drive.is_empty() { "Ejecting…".into() } else { format!("Ejecting {drive}…").into() }
 }
+
+/// The button in the bar while the screen is shared.
+pub const STOP_SHARING: &str = "Stop Sharing Your Screen";
 
 /// What apps use of the camera, the microphone and the location.
 pub fn in_use(camera: bool, microphone: bool, location: bool) -> SharedString {

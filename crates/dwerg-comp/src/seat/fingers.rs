@@ -45,16 +45,14 @@ impl State {
             }
             return;
         }
-        // Smithay subtracts the second value from the finger's place, which has to give the point in the surface.
         let frame = self.frame_below(at);
-        let focus = self.focus_at(at).map(|(surface, inside)| (surface, (at.x - inside.x, at.y - inside.y).into()));
+        let (location, focus) = self.hand_for(at, self.focus_at(at), None);
         let serial = SERIAL_COUNTER.next_serial();
         let on = focus.as_ref().map(|(surface, _)| surface.clone());
         if alone && on.is_none() && frame.is_none() {
             self.long_press_begins(finger, at);
         }
         self.seats.fingers.insert(finger, Down { serial, at, on });
-        let location = (at.x, at.y).into();
         let event = DownEvent { slot: slot(finger), location, serial, time: self.input_time() };
         self.note_touch(focus.as_ref().map(|(surface, _)| surface), serial);
         touch.down(self, focus, &event);
@@ -71,18 +69,27 @@ impl State {
     /// A finger moved on a screen. The surface it was put on hears of it, wherever it is now.
     pub(crate) fn touch_moved(&mut self, finger: u32, to: Point) {
         self.long_press_moves(finger, to);
-        if self.holds(Holder::Finger(slot(finger))) {
-            return self.drag_moved(to);
+        let (carries, has_window) =
+            (self.holds(Holder::Finger(slot(finger))), self.holds_window(Holder::Finger(slot(finger))));
+        if carries {
+            self.drag_moved(to);
         }
-        if self.holds_window(Holder::Finger(slot(finger))) {
-            return self.window_dragged(to);
+        if has_window {
+            self.window_dragged(to);
+        }
+        if carries && self.x11_drags() {
+            // The app looks for what is there when it hears of this.
+            self.look_below_pointer();
+        } else if carries || has_window {
+            return;
         }
         if self.seats.swallowed_fingers.contains(&finger) {
             return self.overview_dragged(Hand::Finger(finger), to);
         }
         self.bar_moved(Hand::Finger(finger), to);
-        let event = MotionEvent { slot: slot(finger), location: (to.x, to.y).into(), time: self.input_time() };
         let on = self.seats.fingers.get(&finger).and_then(|down| down.on.clone());
+        let (location, _) = self.hand_for(to, None, on.as_ref());
+        let event = MotionEvent { slot: slot(finger), location, time: self.input_time() };
         self.send_finger(on.as_ref(), event);
     }
 
@@ -144,6 +151,11 @@ impl State {
     pub(crate) fn finger_of(&self, serial: Serial) -> Option<(TouchSlot, Point, Option<&WlSurface>)> {
         let mut fingers = self.seats.fingers.iter();
         fingers.find(|(_, down)| down.serial == serial).map(|(finger, down)| (slot(*finger), down.at, down.on.as_ref()))
+    }
+
+    /// A finger that is down on such a surface, by its serial.
+    pub(crate) fn finger_on(&self, is_it: impl Fn(&WlSurface) -> bool) -> Option<(Serial, WlSurface)> {
+        self.seats.fingers.values().find_map(|down| Some((down.serial, down.on.clone().filter(&is_it)?)))
     }
 
     /// This many fingers, three or more, began to move together on the touchpad.

@@ -147,6 +147,7 @@ struct Copy {
 pub struct Renderer {
     pub(crate) gles: GlesRenderer,
     pub(crate) tools: Rc<Tools>,
+    pub(crate) pq: crate::pq::Displays,
     pictures: BTreeMap<ContentId, Kept>,
     copies: Vec<Copy>,
     seen: BTreeMap<(OutputId, NodeId, u8), Seen>,
@@ -157,14 +158,24 @@ pub struct Renderer {
 }
 
 impl Renderer {
-    /// Draws with a renderer that a backend made. Compiles all shaders there are.
+    /// Draws with a renderer that a backend made. Compiles the shaders for a normal frame.
     pub fn new(mut gles: GlesRenderer) -> Result<Self, Error> {
         let tools = Rc::new(Tools::new(&mut gles)?);
         if let Err(error) = Small::prepare(&mut gles) {
             tracing::warn!(%error, "the first overview will take longer to draw");
         }
         let (pictures, seen) = (BTreeMap::new(), BTreeMap::new());
-        Ok(Self { gles, tools, pictures, copies: Vec::new(), seen, shown: BTreeMap::new(), frames: 0, failed: false })
+        Ok(Self {
+            gles,
+            tools,
+            pq: Default::default(),
+            pictures,
+            copies: Vec::new(),
+            seen,
+            shown: BTreeMap::new(),
+            frames: 0,
+            failed: false,
+        })
     }
 
     /// Draws with Mesa's software renderer, which needs no display and no GPU.
@@ -236,6 +247,9 @@ impl Renderer {
     pub fn memory(&self) -> Memory {
         let mut seen = BTreeSet::new();
         let mut memory = Memory { pictures: 0, caches: self.tools.pool.bytes() };
+        for size in self.pq.sizes() {
+            memory.caches += bytes(size);
+        }
         for Kept { picture, small, .. } in self.pictures.values() {
             let is_clients = picture.buffer.as_ref().is_some_and(|buffer| get_dmabuf(buffer).is_ok());
             // Some contents have the same picture.
@@ -314,12 +328,14 @@ impl Renderer {
     pub fn forget_output(&mut self, id: OutputId) {
         self.seen.retain(|(output, ..), _| *output != id);
         self.shown.remove(&id);
+        self.forget_pq(id);
     }
 
     /// Has every element count as new, and the small copies of windows made again. For tests that hold a frame of which only
     /// a part was drawn against one that owes nothing to those before it.
     pub fn forget_drawn(&mut self) {
         self.seen.clear();
+        self.pq.outputs.clear();
         self.pictures.values_mut().for_each(Kept::forget);
     }
 
@@ -531,12 +547,34 @@ impl Renderer {
     /// point is reached.
     pub fn draw_whole(&mut self, frame: &Frame, target: &mut Dmabuf, transform: Transform) -> Result<SyncPoint, Error> {
         let elements = self.elements(frame)?;
+        self.draw_all(frame, target, transform, &elements)
+    }
+
+    /// The first frame shown with BT.2020 primaries and the PQ transfer function, in the same commit as the mode change.
+    pub fn draw_whole_pq(
+        &mut self,
+        frame: &Frame,
+        target: &mut Dmabuf,
+        transform: Transform,
+        white_nits: f32,
+    ) -> Result<SyncPoint, Error> {
+        let elements = self.pq_elements(frame, white_nits)?;
+        self.draw_all(frame, target, transform, &elements)
+    }
+
+    fn draw_all(
+        &mut self,
+        frame: &Frame,
+        target: &mut Dmabuf,
+        transform: Transform,
+        elements: &[Element],
+    ) -> Result<SyncPoint, Error> {
         let mode = transform.transform_size(Size::<i32, Physical>::from(frame.size));
         let mut tracker = OutputDamageTracker::new(mode, 1.0, transform);
         let mut framebuffer = self.gles.bind(target)?;
         #[expect(clippy::disallowed_methods, reason = "counted on the next line")]
         let result = tracker
-            .render_output(&mut self.gles, &mut framebuffer, 0, &elements, Self::clear_color(frame))
+            .render_output(&mut self.gles, &mut framebuffer, 0, elements, Self::clear_color(frame))
             .map_err(|e| Error::Damage(e.to_string()))?;
         self.tools.counts.add(|c| c.passes += 1);
         Ok(result.sync)

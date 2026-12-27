@@ -37,7 +37,7 @@ const SETTLES: Duration = Duration::from_millis(600);
 const MOST_BEHIND: usize = 5;
 
 /// Whether one of a player's names has Cider's in it as a word.
-pub(super) fn is_named<'a>(names: impl IntoIterator<Item = &'a str>) -> bool {
+pub fn is_named<'a>(names: impl IntoIterator<Item = &'a str>) -> bool {
     let mut words = names.into_iter().flat_map(|name| name.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_')));
     words.any(|word| word.eq_ignore_ascii_case("cider"))
 }
@@ -48,8 +48,10 @@ pub(super) enum News {
     Found(Client),
     /// What it said, and when it was asked.
     Answer(Answer, Instant),
-    /// The user has answered its question, or did not.
-    Asked,
+    /// The user has answered its question, or did not. One that is too old has none.
+    Asked {
+        is_too_old: bool,
+    },
 }
 
 #[derive(Debug)]
@@ -78,6 +80,8 @@ pub(super) struct Link {
     pub refuses: bool,
     /// Whether it asks the user just now.
     pub asks: bool,
+    /// Whether it cannot ask, and only takes a key that the user has made.
+    pub is_too_old: bool,
     /// When it was told something last.
     told: Option<Instant>,
 }
@@ -100,7 +104,7 @@ enum What {
 
 impl Link {
     pub fn new(client: Client) -> Self {
-        Self { client, state: State::default(), refuses: false, asks: false, told: None }
+        Self { client, state: State::default(), refuses: false, asks: false, is_too_old: false, told: None }
     }
 
     pub fn hear(&mut self, answer: Answer, asked: Instant) {
@@ -162,21 +166,14 @@ impl Order {
                 // The key of another time may be in it.
                 let (answer, asked) = client.read().await;
                 if !matches!(answer, Answer::Refused) {
-                    tell(News::Asked);
+                    tell(News::Asked { is_too_old: false });
                     tell(News::Answer(answer, asked));
                     return;
                 }
                 let key = client.ask_for_key().await;
-                tell(News::Asked);
-                let key = key.inspect_err(|error| match error {
-                    Error::Status(StatusCode::NOT_FOUND) => tracing::warn!(
-                        "this Cider is too old to ask. It has a key to copy under Settings, Connectivity, Manage \
-                         External Application Access, for: secret-tool store --label '{}' xdg:schema {} app cider",
-                        KEY.label,
-                        KEY.schema
-                    ),
-                    error => tracing::warn!("Cider gives no key: {error}"),
-                });
+                let is_too_old = matches!(key, Err(Error::Status(StatusCode::NOT_FOUND)));
+                tell(News::Asked { is_too_old });
+                let key = key.inspect_err(|error| tracing::warn!("Cider gives no key: {error}"));
                 let (answer, asked) = client.read().await;
                 tell(News::Answer(answer, asked));
                 // Last, as a keyring that is locked asks for its password first. Who has refused that is not asked twice.
@@ -196,6 +193,11 @@ impl Order {
         let (answer, asked) = client.read().await;
         tell(News::Answer(answer, asked));
     }
+}
+
+/// Keeps a key that the user has made in Cider. It is looked for when Cider refuses the one before.
+pub async fn keep_cider_key(bus: &Connection, key: &str) -> zbus::Result<()> {
+    keyring::save(bus, &KEY, key).await
 }
 
 /// Asks Cider what is so, and again while it is on another track than the one of this title.

@@ -46,6 +46,7 @@ fn is_punctual(cost: &Cost, moving: Duration) {
 }
 
 fn most_commits(cost: &Cost) {
+    eprintln!("commits by role, name and output: {:?}", cost.commits);
     budget!("desktop", "shell-commits-in-motion", cost.commits.values().max().copied().unwrap_or(0) as u32);
 }
 

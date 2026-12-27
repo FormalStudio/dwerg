@@ -25,6 +25,7 @@ use zbus::{
     zvariant::{ObjectPath, OwnedObjectPath, Value},
 };
 
+pub use cider::{is_named as is_cider, keep_cider_key};
 pub use mpris::follow;
 pub use zbus::Connection as Bus;
 
@@ -333,9 +334,9 @@ impl Player {
                     link.hear(answer, asked);
                 }
             }
-            News::Cider(cider::News::Asked) => {
+            News::Cider(cider::News::Asked { is_too_old }) => {
                 if let Some(link) = &mut self.cider {
-                    link.asks = false;
+                    (link.asks, link.is_too_old) = (false, is_too_old);
                 }
             }
         }
@@ -410,6 +411,13 @@ pub struct Command {
     what: What,
 }
 
+impl Command {
+    /// Whom it is for, by the name on the bus.
+    pub fn player(&self) -> &str {
+        &self.player
+    }
+}
+
 #[derive(Debug)]
 enum What {
     Call(&'static str),
@@ -471,6 +479,12 @@ impl Players {
     pub fn current(&self) -> Option<&Player> {
         let current = self.current.as_ref()?;
         self.all.iter().find(|player| player.bus_name == *current)
+    }
+
+    /// Whether a player refuses and is too old to ask the user, who has to make a key in it then.
+    pub fn wants_key(&self, bus_name: &str) -> bool {
+        let player = self.all.iter().find(|player| player.bus_name == bus_name);
+        player.and_then(|player| player.cider.as_ref()).is_some_and(|cider| cider.refuses && cider.is_too_old)
     }
 
     /// Those that can be on show, in the order in which they came. A browser keeps a player without a track after the

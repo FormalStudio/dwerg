@@ -12,6 +12,7 @@ publish.workspace = true
 test-control = ["dep:serde_json", "dwerg-protocol/test"]
 
 [dependencies]
+ash.workspace = true
 calloop-wayland-source.workspace = true
 cosmic-text.workspace = true
 dwerg-anim.workspace = true

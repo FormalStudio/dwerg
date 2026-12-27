@@ -3,7 +3,7 @@ name: ci
 on:
   push:
     branches: [main]
-    paths-ignore: &beside ["**.md", "docs/**", "spikes/**", "packaging/**", "dev/gnome-shots*/**", "dev/lab/**", "dev/earbuds-art/**"]
+    paths-ignore: &beside ["**.md", "docs/**", "spikes/**", "dev/gnome-shots*/**", "dev/lab/**", "dev/earbuds-art/**"]
   pull_request:
     paths-ignore: *beside
   workflow_dispatch:
@@ -11,11 +11,17 @@ on:
       bless:
         description: The tests whose pictures are taken as golden images and offered as an artifact, like `roles::`
         type: string
+      package:
+        description: Only build the packages, without the tests and without a release
+        type: boolean
+      tests:
+        description: Only these tests and nothing else, as nextest's arguments, like `--package dwerg-test results::`
+        type: string
 
-# A newer push makes the run of the one before it worthless.
+# A newer push makes the run of the one before it worthless, but on main it would have none ever get as far as its release.
 concurrency:
-  group: ci-${{ github.ref }}
-  cancel-in-progress: true
+  group: ci-${{ github.ref }}${{ inputs.tests && '-some' || inputs.package && '-package' || '' }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 permissions:
   contents: read
@@ -33,6 +39,7 @@ env:
 jobs:
   ci:
     name: ${{ matrix.arch }}
+    if: ${{ !inputs.package }}
     strategy: &both
       fail-fast: false
       matrix:
@@ -61,8 +68,12 @@ jobs:
       - name: just ci
         env:
           BLESS: ${{ inputs.bless }}
+          TESTS: ${{ inputs.tests }}
         # More than one word is a filter with arguments.
-        run: if [ -n "$BLESS" ]; then dev/box just bless $BLESS; else dev/box just ci; fi
+        run: |
+          if [ -n "$BLESS" ]; then dev/box just bless $BLESS
+          elif [ -n "$TESTS" ]; then dev/box just test $TESTS
+          else dev/box just ci; fi
       - uses: actions/upload-artifact@v7
         if: failure() || inputs.bless
         with:
@@ -87,6 +98,7 @@ jobs:
   # The backend on the kernel's virtual displays, in place of the lab's virtual machine.
   displays:
     name: displays ${{ matrix.arch }}
+    if: ${{ !inputs.package && !inputs.tests }}
     strategy: *both
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 60
@@ -98,3 +110,57 @@ jobs:
       - *image
       - *cache
       - run: dev/vm/runner
+
+  # The Arch package of what landed.
+  package:
+    name: package ${{ matrix.arch }}
+    needs: [ci, displays]
+    if: ${{ !failure() && !cancelled() && (inputs.package || github.event_name == 'push' && github.ref == 'refs/heads/main') }}
+    strategy: *both
+    runs-on: ${{ matrix.runner }}
+    permissions:
+      contents: read
+      packages: read
+    timeout-minutes: 120
+    env:
+      DWERG_PUBLISH: ""
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          # The number of commits is in the version.
+          fetch-depth: 0
+      - *image
+      - *cache
+      - run: packaging/arch/build ${{ matrix.arch }}
+      - uses: actions/upload-artifact@v7
+        with:
+          name: package-${{ matrix.arch }}
+          path: target/packages
+          compression-level: 0
+          retention-days: 7
+
+  release:
+    needs: package
+    if: ${{ !failure() && !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: package-*
+          merge-multiple: true
+      - name: Release the packages
+        run: |
+          for package in *.pkg.tar.zst; do sha256sum "$package" >"$package.sha256"; done
+          version=$(ls dwerg-*-1-x86_64.pkg.tar.zst | sed 's/^dwerg-//; s/-1-x86_64.*//')
+          gh release create "v$version" dwerg-* --prerelease --target "$GITHUB_SHA" --title "$version" \
+            --notes "Dwerg at $GITHUB_SHA. It is not finished."
+      - name: Keep the last ten
+        run: |
+          gh release list --limit 100 --json tagName,isPrerelease,createdAt \
+            --jq 'map(select(.isPrerelease and (.tagName | startswith("clearstem-") | not))) | sort_by(.createdAt) | reverse | .[10:][].tagName' |
+            while read -r tag; do gh release delete "$tag" --yes --cleanup-tag; done

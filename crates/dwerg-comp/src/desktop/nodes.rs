@@ -52,6 +52,8 @@ pub(super) struct Screen {
     /// The same in the workspaces that the shell knows.
     pub dots: ProgressId,
     known: Vec<WorkspaceId>,
+    /// The workspace in front, as it was laid out last.
+    front: Option<WorkspaceId>,
     /// A finger has the switch.
     pub held: bool,
     /// How far it was from the workspace in front when something on that began to push it.
@@ -304,6 +306,7 @@ impl DesktopState {
             slide,
             dots,
             known: Vec::new(),
+            front: None,
             held: false,
             pushed: 0.,
             release: None,
@@ -524,7 +527,7 @@ impl DesktopState {
     }
 
     /// What moves of each window that an output shows on the desktop, and where the window is on it, the furthest first.
-    pub(crate) fn in_view(&self, scene: &Scene, output: OutputId) -> Vec<(NodeId, Point)> {
+    pub(crate) fn in_view(&self, scene: &Scene, output: OutputId) -> Vec<(NodeId, Rect)> {
         let active = self.layout.active_workspace(output);
         let on = self.layout.output(output).map(|output| output.rect).unwrap_or_default();
         let screen = self.screens.get(&output);
@@ -533,7 +536,7 @@ impl DesktopState {
         let window = |node: &NodeId| {
             let (id, shown) = self.windows.iter().find(|(_, shown)| shown.node == *node)?;
             let rect = self.seen(*id).filter(|_| !shown.minimized)?.rect;
-            Some((shown.inside, Point::new(rect.x - on.x, rect.y - on.y)))
+            Some((shown.inside, Rect { x: rect.x - on.x, y: rect.y - on.y, ..rect }))
         };
         nodes.filter_map(window).collect()
     }
@@ -557,9 +560,11 @@ impl DesktopState {
         };
         let ids: Vec<_> = self.layout.workspaces(output).map(|workspace| workspace.id).collect();
         let before: Vec<_> = screen.spaces.iter().map(|space| space.id).collect();
-        let shape = (on.rect, on.work_area());
-        let new = screen.shape.is_none_or(|shape| shape.0.size() != on.rect.size());
-        screen.shape = Some(shape);
+        let shape = (on.rect, on.beside_bar());
+        // Displays that come and go exchange their workspaces, which is no switch from one to the next.
+        let exchanged = self.jumps && screen.front != Some(active);
+        let new = exchanged || screen.shape.is_none_or(|shape| shape.0.size() != on.rect.size());
+        (screen.shape, screen.front) = (Some(shape), Some(active));
 
         let sample = |scene: &Scene, id| scene.progress(id).map(|motion| motion.sample(now)).unwrap_or_default();
         // Under a finger it has no speed of its own, and all that is on it had the finger's.
@@ -849,7 +854,7 @@ impl DesktopState {
         }
     }
 
-    /// The wallpaper of a workspace, which shows as much of itself as the work area has.
+    /// The wallpaper of a workspace, which shows as much of itself as the overview has room for.
     fn lay_back(&self, scene: &mut Scene, space: &Space, (output, area): (Rect, Rect), plans: &[Plan]) {
         let whole = Rect::new(0., 0., output.width, output.height);
         let shown = |view: usize| {

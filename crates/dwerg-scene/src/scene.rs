@@ -373,7 +373,7 @@ impl Scene {
                     let (wide, high) = (rect.width + 2. * reach, rect.height + 2. * reach);
                     !rect.contains(at) && Rect::new(rect.x - reach, rect.y - reach, wide, high).contains(at)
                 }
-                _ => node.input && quad.rect.contains(at),
+                _ => node.input && quad.rect.contains(at) && !is_cut_off(quad.rect, &quad.radius, at),
             };
             let inside = inside && quad.clips.iter().all(|clip| clip.open || clip.rect.contains(at));
             let source = match quad.paint {
@@ -386,6 +386,19 @@ impl Scene {
             (inside && takes(quad.node, own)).then_some((quad.node, own))
         })
     }
+}
+
+/// Whether a point in a rectangle is outside its round corners.
+fn is_cut_off(rect: Rect, radius: &Corners<f64>, at: Point) -> bool {
+    let (left, top) = (at.x - rect.x, at.y - rect.y);
+    let (right, bottom) = (rect.width - left, rect.height - top);
+    let corners = [
+        (left, top, radius.top_left),
+        (right, top, radius.top_right),
+        (right, bottom, radius.bottom_right),
+        (left, bottom, radius.bottom_left),
+    ];
+    corners.into_iter().any(|(x, y, radius)| x < radius && y < radius && (radius - x).hypot(radius - y) > radius)
 }
 
 struct Sampler<'a> {
@@ -641,7 +654,9 @@ impl Sampler<'_> {
             };
             self.quads.extend(paint.map(|paint| quad(CONTENT, paint)));
         }
-        let (mut clips, bounds) = (before.clone(), Clip { rect, radius, open: false });
+        let [left, top, right, bottom] = node.beyond.map(|by| by * scale.now);
+        let ends = Rect::new(rect.x - left, rect.y - top, rect.width + left + right, rect.height + top + bottom);
+        let (mut clips, bounds) = (before.clone(), Clip { rect: ends, radius, open: false });
         if node.clip {
             clips.push(Clip { open: node.open, ..bounds });
         }
@@ -828,6 +843,19 @@ mod tests {
     }
 
     #[test]
+    fn what_goes_beyond_a_node_is_cut_off_where_it_ends_there() {
+        let (mut scene, output, root) = scene();
+        let red = || Content::Color(Color::from_argb(0xffff_0000).into());
+        let parent = Node { clip: true, beyond: [0., 0.5, 1., 0.], ..Node::new(Rect::new(10., 10., 20., 20.), red()) };
+        let parent = scene.insert(root, parent).unwrap();
+        let child = scene.insert(parent, Node::new(Rect::new(0., -5., 30., 30.), red())).unwrap();
+        let ends = Clip { rect: Rect::new(20., 19., 42., 41.), radius: 0.0.into(), open: false };
+        let frame = scene.sample(output, Time::ZERO).unwrap();
+        assert_eq!(frame.quads.iter().find(|quad| quad.node == child).unwrap().clips, [ends]);
+        assert_eq!(rect_of(&scene, output, parent, Time::ZERO), Rect::new(20., 20., 40., 40.), "it stays where it is");
+    }
+
+    #[test]
     fn a_window_across_two_outputs_is_the_same_on_both_and_takes_input_there() {
         let (mut scene, output, root) = scene();
         let other = OutputId::new(2).unwrap();
@@ -964,9 +992,12 @@ mod tests {
         let content = Content::Picture { id: ContentId(1), source: source.into() };
         let part = Node { input: true, ..Node::new(Rect::new(30., 10., 40., 20.), content) };
         let id = scene.insert(root, part).unwrap();
-        let hit = |x, y| scene.hit(output, Time::ZERO, Point::new(x, y), |_, _| true);
-        assert_eq!(hit(50., 20.), Some((id, Point::new(110., 55.))));
-        assert_eq!(hit(5., 5.), None);
+        let hit = |scene: &Scene, x, y| scene.hit(output, Time::ZERO, Point::new(x, y), |_, _| true);
+        assert_eq!(hit(&scene, 50., 20.), Some((id, Point::new(110., 55.))));
+        assert_eq!(hit(&scene, 5., 5.), None);
+        scene.node_mut(id).unwrap().radius = 10.0.into();
+        assert_eq!([(31., 11.), (69., 29.)].map(|(x, y)| hit(&scene, x, y)), [None; 2], "outside its round corners");
+        assert!(hit(&scene, 31., 20.).is_some());
     }
 
     #[test]

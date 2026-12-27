@@ -5,7 +5,7 @@ use dwerg_layout::Point;
 use dwerg_protocol::server::dwerg_surface_v1::Reason;
 use smithay::{
     backend::input::TouchSlot,
-    reexports::wayland_server::{Resource, protocol::wl_surface::WlSurface},
+    reexports::wayland_server::{Resource, backend::ClientId, protocol::wl_surface::WlSurface},
     utils::{SERIAL_COUNTER, Serial},
 };
 
@@ -30,16 +30,22 @@ impl State {
             if !own(start.focus.as_ref().map(|(surface, _)| surface)) {
                 return None;
             }
-            return Some((
-                Holder::Button(start.button),
-                Point::new(start.location.x, start.location.y),
-                self.pointer(),
-            ));
+            return Some((Holder::Button(start.button), self.seats.pressed_at, self.pointer()));
         }
         if let Some((button, at, on)) = self.tool_of(serial) {
             return own(on).then(|| (Holder::Button(button), at, self.pointer()));
         }
         self.finger_of(serial).filter(|(_, _, on)| own(*on)).map(|(finger, at, _)| (Holder::Finger(finger), at, at))
+    }
+
+    /// The press that is held on a surface of a client, with its serial. One of the pointer before one of a finger.
+    pub(crate) fn press_on(&self, is_it: impl Fn(&ClientId) -> bool) -> Option<(Serial, WlSurface)> {
+        let own = |on: &WlSurface| on.client().is_some_and(|client| is_it(&client.id()));
+        let pointer = self.seats.pointer_handle().and_then(|pointer| {
+            let (surface, _) = pointer.grab_start_data()?.focus?;
+            Some((pointer.with_grab(|serial, _| serial)?, surface))
+        });
+        pointer.filter(|(_, on)| own(on)).or_else(|| self.finger_on(own))
     }
 
     /// The surfaces hear no more of a hand that holds something from now on. What that is has to be known before.

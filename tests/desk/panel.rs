@@ -2,6 +2,7 @@
 
 mod displays;
 mod drives;
+mod edge;
 mod privacy;
 mod reader;
 pub mod tray;

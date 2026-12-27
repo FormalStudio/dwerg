@@ -20,7 +20,7 @@ The shell supplies a picture and a role. The compositor decides where it is, wha
 | `banner` | primary, at the edge or corner of `notifications.position` | `open` | banner; popup material, shadow | with `set_keyboard` | nothing |
 | `osd` | one each | a key, `open` | OSD; popup material | none, and lets the pointer through | nothing |
 | `switcher` | primary, or the one with the pointer by `switcher.display` | its key | OSD; popup material, shadow | none: the compositor reads the keys itself | cancels it |
-| `dialog` | in use | `open` | dialog; popup material over dimmed outputs | while open, nobody else gets it | nothing: it is modal |
+| `dialog` | in use | `open` | dialog; popup material over dimmed outputs, or nothing when it is as large as its output, since something on that is marked in it then | while open, nobody else gets it | nothing: it is modal |
 | `window_dialog` | its window's | `open`; its name is the window's number | in the window, over its pictures, which are darkened; popup material, shadow | while its window has the focus | nothing |
 | `drag_icon` | in use | during a drag | drag; nothing | none | |
 | `lock` | one each | while locked | lock; black | always | |
@@ -53,6 +53,11 @@ item of the panel closes the popup and opens that item's. All others let the res
   nothing. When it is to come, because another output is the primary one or may soon be, it hears shown and `update`. Its items hear `update`
   once it has answered, since it says where they are. The bar comes when all have answered with the commit that `ready` announces, in the
   frame in which the other one goes, and after 100 ms with its last picture.
+* **A bar that hides** (`bar.hide`) is hidden in the same way, and so it is drawn for nobody. It slides in for a pointer that is pushed
+  against its edge, for the overview, for a popup that hangs from it, and while it has the keyboard. No window is kept out of its place.
+  What the panel attaches to `bar` stays where the bar was: the signs that somebody is seen, heard or found. The shell keeps it current
+  while there is such a sign.
+* **At the bottom** (`bar.edge`) the panel hears of no `notch`, and what is anchored to it opens over it. The shell does nothing else for it.
 * **A dialog that goes without an answer** goes with `withdraw`. The user may be in the middle of a password, so the next keys go to nobody
   until none came for half a second, and for two seconds at most. A dialog whose process ends does the same.
 
@@ -144,12 +149,18 @@ as with the pointer. Without the global the app starts without a token.
 | --- | --- |
 | Two surfaces of the shell (dash, app grid, folders) | `start_drag` with a `drag_icon`, and `add_drop_target` on both |
 | A surface of the shell and a workspace | the same; the compositor tells `over_workspace` |
-| The shell and an app, or two apps | `wl_data_device` |
+| The shell and an app, or two apps | `wl_data_device`. There is one drag at a time: one asked for while another is held is refused with `cancelled` |
 
 During a drag the shell gets no pointer events but those of `dwerg_drag_v1`. Drop targets are in the picture and move with their part.
 After `dropped` the shell has to answer with `finish`: accepted with the rectangle where the thing now lies, into which the icon flies, or refused, and then it
 flies back: to where it was pressed, or to where `set_home` said last that this place is now, since a list can scroll during a drag. When it is there `landed` says so, and the picture that the surface commits next has the thing itself: the icon goes with that very frame. Its shadow comes from the compositor when the shell gives the `drag_icon` its corners with `set_radius`; one without a radius has none, since its
 outline is not known. How a carried thing looks and moves is in [`design/drag-and-drop.md`](design/drag-and-drop.md), the same for the shell and for apps.
+
+Between apps `wl_data_device` has one picture and says nothing of where that lay or where it lands. `dwerg_drag_items_v1` (`protocol/dwerg-drag-items-v1.xml`) adds
+that, for every app and without a permission. The source gives each thing a surface and the rectangle that it covers, before `start_drag`. The target marks the thing
+that takes it with `set_target`, and after the drop names a place for each with `add_place`, or asks for time with `hold`. A place counts as soon as it is there for
+each of the pictures; otherwise the compositor waits for 200 ms or for `wl_data_offer.finish`. `returned` and `landed` say that a picture lies where it belongs, and it
+goes with the next commit of that surface, or after 100 ms. The middle of every rectangle is brought into the window that names it.
 
 ## Typing into an app
 
@@ -174,6 +185,8 @@ often it tries. The shell writes what a button said to `settings.toml`, as `all-
 that file says of the app comes before the answer. A question that was closed with Escape is asked once more after the app has started again, and is a
 no for this session the second time. Neither is written.
 
+* The Settings app has all keys without a question, for it records shortcuts. It is known by its file, `/usr/bin/dwerg-settings`, that only root
+  can write to. A build that runs from elsewhere is asked about like any other app.
 * One question is open at a time, until its `answer` or `question_gone`. A dialog that closes for another reason (its output is
   gone, the shell crashed) is no answer: it opens again, and a new shell gets the open question after its first `done`.
 * It stays open for as long as the surface that asked is there. Apps that use SDL want all keys only while they have the keyboard, and the dialog
@@ -189,6 +202,36 @@ no for this session the second time. Neither is written.
   say yes to. After that it is refused, which is in the log. A sandbox counts as the program that made it. This is a wall for an app in a sandbox. One
   without can start others that count for themselves.
 
+## Sharing the screen
+
+An app asks the portal, the portal asks the compositor with [`protocol/dwerg-share-v1.xml`](../protocol/dwerg-share-v1.xml), and the compositor asks the user
+through the shell. `share_question` is a question like those above: in the same row, one at a time, with the same dialog, serial and `answer`. What is
+different:
+
+* The user chooses first: `choose_display`, `choose_window` or `choose_area`, then `answer`. `allow` with nothing chosen is a no. So is anything but
+  `allow`, and without an answer nothing starts. What a shell chose is forgotten when it goes away before the answer, and the next one is asked anew.
+* The answer goes out when the dialog has closed, so that the dialog is not in the picture.
+* It holds for this share. An app that kept a restore token is not asked again when all it names is there. A display is the same one with the same maker,
+  model, serial and connector: many monitors that are alike have no serial, or all the same. With two that fit the user is asked. One without a serial
+  that is replaced by its twin on the same connector passes for it, since nothing tells them apart. A window is by its identifier, for as long as it is
+  open and has the same app id: its title is its own word, which another one can say too. With anything else the user is asked. A no uses the token up,
+  and ending the share does not.
+* A token lasts while the app runs, and nobody is asked about that. When the app wants one that outlasts it, the dialog has a switch for it, which is
+  off, and only `remember` before the answer gives it one. A share that is restored without a question makes no token last longer than it did.
+* An app that got no yes ten times in ten minutes is refused without a question. The user begins a share in the app, so that is more than for the others.
+* A question waits until the session is unlocked. Nothing of the session is in a picture while it is locked, and a cast goes on after that.
+* `share` and `share_gone` say what is shared as a cast, for the sign in the bar. A new shell hears it after its first `done`.
+* `end_share` is done by the compositor: it stops the pictures and then tells the portal, so one that hangs shows nothing more. The same happens when a
+  window closes and nothing else is shared with it. A display that goes has ten seconds to come back.
+* A screenshot of everything is no question here, because the frontend of the portal has asked by then. It is refused while the session is locked.
+* A screenshot, an area and a colour give one picture of each display, in shared memory, and are over after ten seconds. So a portal that goes on
+  asking follows nothing, and what can be followed is always in the bar.
+* A cast that is restored is granted while the session is locked. Its first picture comes after the unlock.
+
+The same global tells the portal which sandboxed apps have windows (`follow_apps`), so that its frontend can end one that has none and may not go on
+without. An app is known by its sandbox, or by the scope that Flatpak runs it in, for one that came through Xwayland or whose Flatpak is older. With a
+window whose app cannot be known the list is not whole, and the portal says that it does not know: an app that is not in its answer can be ended.
+
 ## An app that does not answer
 
 The compositor asks an app with `xdg_wm_base.ping` when the user presses something in a window, types into it or closes it, at most once a second. After
@@ -202,6 +245,20 @@ the process. When the app answers after all, the state goes and the shell closes
 3. The compositor holds the last picture of each output, changes what is beneath, and fades. The shell writes the files of the toolkits in that
    time. Without `recolour` within 500 ms the wallpaper changes alone, and one that comes later is treated like a change of theme.
 
+## Ending the session
+
+With version 4 the desktop sends `extra_brightness(available, enabled)` at bind, on a change and in answer to every
+`set_extra_brightness(enabled)`. The shell controls the internal backlight. The compositor applies the boost only to
+the built-in panel at scanout, leaving captures and other outputs alone. Losing the last desktop resets the boost.
+
+With version 2 the shell can send `dwerg_desktop_v1.end_session(how)` after it has asked about unsaved work.
+The choices are `log_out`, `restart` and `power_off`. Only the first request counts. The compositor takes input
+away at once and shows the clock on the wallpaper. It waits for this frame on every lit display, at most 600 ms.
+For logout it asks the user manager to stop `graphical-session.target` without waiting for the answer. For restart
+and power off it asks logind. A refusal brings back the desktop, or the lock if the session was locked.
+The last picture stays while apps end, until SIGTERM or for ten seconds. A SIGTERM on its own plays the exit first.
+A client bound at version 1 cannot send this request.
+
 ## When the shell goes away
 
 * Its connection ends, open popups disappear, and windows go on.
@@ -214,8 +271,13 @@ the process. When the app answers after all, the state goes and the shell closes
 ## Who may use it
 
 The compositor hands the socket to what it starts: the shell, and the lock. No other client is told that `dwerg_shell_v1` exists. The lock can
-make `lock` surfaces and unlock, and nothing else; the shell can do all but that. `ARCHITECTURE.md`, "Who may use it", has the
+make `lock` surfaces and unlock, and nothing else; the shell can do all but that. `dwerg_share_manager_v1` is there for the portal and for nobody else,
+the shell included. `ARCHITECTURE.md`, "Who may use it", has the
 other privileged globals.
+
+The shell can lock the session too, with `lock` of version 3, for the button in the quick settings. It is the same lock that the key makes, and the shell
+cannot end it. `end_session` is for the user who has said yes to the shell's question (`ARCHITECTURE.md`, "The question comes first"): the
+compositor asks nothing more and has the desktop leave before the session ends.
 
 ## Asking for a change
 
@@ -227,8 +289,7 @@ the core owner of `ROADMAP.md`. Everyone else asks, like this:
    commit budget is often enough, and needs no change.
 3. The core owner adds it with its description, a row here and the generated code, and takes the `#[ignore]` away.
 
-* Version 1 is open until the first release, so until then messages may still change shape. After that a version only adds, as the head of the XML
-  says.
+* A version only adds, as the head of the XML says.
 * A role is new when its keyboard, its modality or its layer is new. A new popup is a name and not a role.
 * A module or a field of `State` is one line. Ask for it before you start on what needs it.
 * A plugin has no protocol of its own. The shell draws what it describes, into the same roles, also when it replaces a whole part of the shell.

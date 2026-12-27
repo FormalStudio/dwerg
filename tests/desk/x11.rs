@@ -1,7 +1,11 @@
 //! X11 apps.
 
-mod client;
+pub mod client;
+mod clipboard;
+mod drag;
 mod faults;
+mod sizes;
+mod toast;
 mod typing;
 
 use client::{Place, X11App, x11_app};
@@ -9,7 +13,7 @@ use dwerg_comp::control::Command;
 use dwerg_test::Desk;
 use x11rb::protocol::{
     Event,
-    xproto::{AtomEnum, ConfigureWindowAux, ConnectionExt as _},
+    xproto::{AtomEnum, ChangeWindowAttributesAux, ConfigureWindowAux, ConnectionExt as _},
 };
 
 use crate::windows::{BLUE, GREEN, LEFT, RED, app, ms, rgba, window_at};
@@ -163,6 +167,165 @@ fn a_window_whose_picture_takes_time_is_seen_once_that_is_there() {
     assert_eq!(seen(&desk, GREEN), None);
     desk.control(&Command::Ready { size, ready: true });
     desk.until("it is seen", |_| seen(&desk, GREEN) == Some([650., 500., 120., 80.]));
+}
+
+/// An app that shows a window and only then says what it is to be like is not held to the first of it.
+#[test]
+fn a_window_that_changes_before_its_first_picture_opens_as_it_is_by_then() {
+    let desk = Desk::start(&["800x600"]);
+    let app = x11_app(&desk);
+    for (title, color) in [("one", BLUE), ("two", GREEN), ("three", RED)] {
+        let window = app.window(title, (0, 0, 10, 10), color);
+        app.connection.map_window(window).unwrap();
+        app.configure(window, &at(100, 200).width(150).height(80));
+        place(&desk, title);
+        desk.advance(ms(1000));
+        desk.until(title, |_| desk.capture(1).bounds(rgba(color)) == Some([100., 200., 150., 80.]));
+        assert_eq!(app.place(window), (100, 200, 150, 80));
+        app.connection.destroy_window(window).unwrap();
+        app.sync();
+    }
+}
+
+/// Shows a menu on which nothing is drawn until `changes` is done, so that Xwayland has no picture to give.
+fn held_menu(desk: &Desk, app: &X11App, title: &str, place: Place, color: u32, changes: impl FnOnce(u32)) -> u32 {
+    let menu = app.bare(title, place, color);
+    let nothing = ChangeWindowAttributesAux::new().background_pixmap(x11rb::NONE);
+    app.connection.change_window_attributes(menu, &nothing).unwrap();
+    app.show(menu);
+    // Until the desktop has its surface, which nothing tells.
+    std::thread::sleep(ms(100));
+    desk.settle();
+    assert_eq!(desk.report().places.iter().filter(|(_, at)| *at == floats(place)).count(), 0, "it has a picture");
+    changes(menu);
+    app.sync();
+    desk.settle();
+    let color = ChangeWindowAttributesAux::new().background_pixel(color & 0xff_ffff);
+    app.connection.change_window_attributes(menu, &color).unwrap();
+    app.connection.clear_area(false, menu, 0, 0, 0, 0).unwrap();
+    app.sync();
+    menu
+}
+
+#[test]
+fn a_menu_that_changes_before_its_first_picture_opens_as_it_is_by_then() {
+    let desk = Desk::start(&["800x600"]);
+    let app = x11_app(&desk);
+    held_menu(&desk, &app, "moved", (10, 10, 150, 80), BLUE, |menu| app.configure(menu, &at(300, 200)));
+    desk.until("it has moved", |_| seen(&desk, BLUE) == Some([300., 200., 150., 80.]));
+    held_menu(&desk, &app, "larger", (10, 10, 50, 50), GREEN, |menu| {
+        app.configure(menu, &at(20, 30).width(90).height(70));
+    });
+    desk.until("it is larger", |_| seen(&desk, GREEN) == Some([20., 30., 90., 70.]));
+    let menu = held_menu(&desk, &app, "with a shadow", (500, 400, 120, 90), RED, |menu| {
+        app.numbers(menu, app.atom("_GTK_FRAME_EXTENTS"), AtomEnum::CARDINAL, &[20, 20, 10, 30]);
+        app.sync();
+    });
+    let is_there = |_: &_| seen(&desk, RED) == Some([500., 400., 120., 90.]);
+    desk.until("it is where it was", is_there);
+    app.numbers(menu, app.atom("_GTK_FRAME_EXTENTS"), AtomEnum::CARDINAL, &[5, 5, 15, 5]);
+    app.sync();
+    desk.advance(ms(500));
+    desk.until("it still is", is_there);
+}
+
+/// The size of a window in X11 is that without its border.
+#[test]
+fn a_menu_with_a_border_is_as_large_as_that() {
+    let desk = Desk::start(&["800x600"]);
+    let app = x11_app(&desk);
+    // Some toolkits say only then that it is one.
+    let menu = app.window("menu", (100, 60, 80, 50), BLUE);
+    let is_bare = ChangeWindowAttributesAux::new().border_pixel(BLUE & 0xff_ffff).override_redirect(1);
+    app.connection.change_window_attributes(menu, &is_bare).unwrap();
+    app.configure(menu, &ConfigureWindowAux::new().border_width(3));
+    app.show(menu);
+    let is = |what, place| desk.until(what, |_| seen(&desk, BLUE) == Some(place));
+    is("it opens", [100., 60., 86., 56.]);
+    app.configure(menu, &at(200, 90));
+    is("it moves", [200., 90., 86., 56.]);
+    app.configure(menu, &at(150, 70).width(120).height(90));
+    is("it is larger", [150., 70., 126., 96.]);
+}
+
+/// Every picture can be older than the size that a window has by then. One of a game that filled the display does not make it
+/// fullscreen again.
+#[test]
+fn a_window_that_changes_around_its_first_pictures_keeps_the_last_size() {
+    let desk = Desk::start(&["800x600"]);
+    let app = x11_app(&desk);
+    for round in 0..16 {
+        let (wait, kind) = (ms(round / 4 * 3), round % 4);
+        let title = format!("round {round}.exe");
+        let place = (20, 20, 50, 50);
+        let window = if kind == 0 { app.bare(&title, place, BLUE) } else { app.window(&title, place, BLUE) };
+        app.show(window);
+        let sizes = if kind < 2 { [(90, 90), (130, 130), (170, 170)] } else { [(90, 90), (50, 50), (90, 90)] };
+        for (width, height) in sizes {
+            std::thread::sleep(wait);
+            app.configure(window, &at(100, 60).width(width).height(height));
+            desk.frame();
+        }
+        if kind == 3 {
+            app.configure(window, &at(0, 0).width(800).height(600));
+            desk.frame();
+        }
+        std::thread::sleep(wait);
+        app.configure(window, &at(100, 60).width(50).height(50));
+        let is_there = |_: &_| seen(&desk, BLUE) == Some([100., 60., 50., 50.]);
+        desk.until(&title, is_there);
+        desk.advance(ms(1000));
+        desk.until(&title, is_there);
+        assert_eq!(app.place(window), (100, 60, 50, 50), "{title}");
+        app.connection.destroy_window(window).unwrap();
+        app.sync();
+        desk.until("it is gone", |_| seen(&desk, BLUE).is_none());
+    }
+}
+
+/// GTK draws its shadow inside of its windows, and names the place of the whole.
+#[test]
+fn a_window_with_a_shadow_of_its_own_opens_where_it_says() {
+    let desk = Desk::start(&["800x600"]);
+    let app = x11_app(&desk);
+    for (title, early) in [("from the start", true), ("a moment later", false)] {
+        let window = app.window(title, if early { (0, 0, 240, 160) } else { (0, 0, 30, 30) }, BLUE);
+        app.numbers(window, app.atom("_GTK_FRAME_EXTENTS"), AtomEnum::CARDINAL, &[20, 20, 10, 30]);
+        if early {
+            app.configure(window, &at(100, 60));
+        }
+        app.connection.map_window(window).unwrap();
+        app.configure(window, &at(100, 60).width(240).height(160));
+        place(&desk, title);
+        desk.advance(ms(1000));
+        desk.settle();
+        assert_eq!((app.place(window), place(&desk, title)), ((100, 60, 240, 160), (120, 70, 200, 120)), "{title}");
+        app.connection.destroy_window(window).unwrap();
+        app.sync();
+    }
+}
+
+#[test]
+fn a_window_is_fullscreen_for_its_size_only_if_it_opens_with_that() {
+    let desk = Desk::start(&["800x600"]);
+    let app = x11_app(&desk);
+    let is_full = |window| app.is(window, "_NET_WM_STATE_FULLSCREEN");
+    for title in ["one", "two", "three"] {
+        let window = app.window(title, (0, 0, 800, 600), BLUE);
+        app.connection.map_window(window).unwrap();
+        app.configure(window, &at(100, 60).width(200).height(100));
+        place(&desk, title);
+        desk.advance(ms(1000));
+        desk.until(title, |_| seen(&desk, BLUE) == Some([100., 60., 200., 100.]));
+        assert_eq!((app.place(window), is_full(window)), ((100, 60, 200, 100), false));
+        app.connection.destroy_window(window).unwrap();
+        app.sync();
+    }
+    let window = app.window("grows", (50, 50, 200, 100), BLUE);
+    app.connection.map_window(window).unwrap();
+    app.configure(window, &at(0, 0).width(800).height(600));
+    place(&desk, "grows");
+    desk.until("it is fullscreen", |_| is_full(window));
 }
 
 #[test]

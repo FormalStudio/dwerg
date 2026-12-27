@@ -19,7 +19,7 @@ use crate::{
     Presented,
     latch::Kind,
     output::{Identity, NotTried},
-    surface::Linear,
+    surface::Buffers,
 };
 
 /// Why a backend cannot go on.
@@ -184,6 +184,10 @@ pub struct Wanted {
     pub output: OutputId,
     /// How early its next frame may be begun.
     pub begins: Begins,
+    /// Since when there is something new to show.
+    pub since: Time,
+    /// It can be one of a video: no hand waits, nothing of the desktop moves, and no game or window that tears is seen.
+    pub video: bool,
     /// What that one is. Whether it comes after a rest is for the backend to know.
     pub kind: Kind,
 }
@@ -272,6 +276,21 @@ pub struct Submitted {
 /// puts its own sources; those reach it through [`State::backend`](crate::State::backend) and tell the compositor
 /// with [`State::set_outputs`](crate::State::set_outputs) and [`State::presented`](crate::State::presented).
 pub trait Backend: std::any::Any {
+    /// The built-in display that can show the desktop above normal white.
+    fn extra_brightness_output(&self) -> Option<OutputId> {
+        None
+    }
+
+    /// Stage the panel's white level for the next submission. None returns it to SDR.
+    fn set_extra_brightness(&mut self, _output: OutputId, _nits: Option<f32>) -> bool {
+        false
+    }
+
+    /// Consume a transition failure and report which mode the display retained.
+    fn extra_brightness_failed(&mut self, _output: OutputId) -> Option<bool> {
+        None
+    }
+
     /// The displays there are.
     fn outputs(&self) -> Vec<OutputInfo>;
 
@@ -288,7 +307,7 @@ pub trait Backend: std::any::Any {
     }
 
     /// What makes buffers on a device that another one can read, for the thread that copies between them.
-    fn linear(&self, _device: DeviceId) -> Option<Linear> {
+    fn buffers(&self, _device: DeviceId) -> Option<Buffers> {
         None
     }
 

@@ -3,6 +3,7 @@
 
 use std::{
     cell::RefCell,
+    ffi::OsString,
     io::{BufRead, BufReader, Read},
     os::unix::net::{UnixListener, UnixStream},
     path::Path,
@@ -13,19 +14,27 @@ use std::{
 };
 
 use dwerg_bus::Places;
-use dwerg_comp::{ClockKind, Compositor, Options, backend::headless::Headless, bus::Bus, input::HandEvent};
+use dwerg_comp::{
+    ClockKind, Compositor, Options,
+    backend::headless::Headless,
+    bus::{Bus, End},
+    input::HandEvent,
+};
 use dwerg_settings::{Origin, Settings};
 use dwerg_test::{ScriptedClient, program};
 use tempfile::TempDir;
 use zbus::{
     Connection,
     connection::Builder,
+    export::ordered_stream::OrderedStreamExt,
     fdo, interface,
     object_server::SignalEmitter,
     zvariant::{OwnedFd, OwnedObjectPath},
 };
 
 const ENTER: u32 = 28;
+const SUPER: u32 = 125;
+const L: u32 = 38;
 /// `KEY_POWER` of `linux/input-event-codes.h`.
 const POWER: u32 = 116;
 /// What a program asks for that the machine is to stay awake for.
@@ -91,6 +100,10 @@ struct Asked {
     /// How long it is until logind answers that.
     takes: Arc<Mutex<Duration>>,
     ends: Arc<Mutex<u32>>,
+    restarts: Arc<Mutex<u32>>,
+    /// logind thinks about that one until this is false.
+    thinks: Arc<Mutex<bool>>,
+    stops: Arc<Mutex<Vec<(String, String)>>>,
 }
 
 impl Asked {
@@ -110,6 +123,15 @@ impl Asked {
 
     fn holds_up_sleep(&self) -> bool {
         self.held("sleep", "delay") == 1
+    }
+}
+
+struct Systemd(Asked);
+
+#[interface(name = "org.freedesktop.systemd1.Manager")]
+impl Systemd {
+    fn stop_unit(&self, unit: String, mode: String) {
+        self.0.stops.lock().unwrap().push((unit, mode));
     }
 }
 
@@ -134,6 +156,15 @@ impl Manager {
             *self.0.takes.lock().unwrap()
         };
         async_io::Timer::after(takes).await;
+    }
+
+    async fn reboot(&self, interactive: bool) -> fdo::Result<()> {
+        assert!(!interactive);
+        *self.0.restarts.lock().unwrap() += 1;
+        while *self.0.thinks.lock().unwrap() {
+            async_io::Timer::after(Duration::from_millis(5)).await;
+        }
+        Err(fdo::Error::AccessDenied("no".into()))
     }
 
     fn power_off(&self, _interactive: bool) {
@@ -185,6 +216,8 @@ impl Logind {
         let (hints, asked) = (Hints::default(), Asked::default());
         let bus = async_io::block_on(async {
             let builder = Builder::address(&*address(dir)).unwrap().name("org.freedesktop.login1").unwrap();
+            let builder = builder.name("org.freedesktop.systemd1").unwrap();
+            let builder = builder.serve_at("/org/freedesktop/systemd1", Systemd(asked.clone())).unwrap();
             let builder = builder.serve_at(MANAGER, Manager(asked.clone())).unwrap();
             let session = Session { hints: hints.clone(), refuses };
             builder.serve_at(SESSION, session).unwrap().build().await.unwrap()
@@ -232,11 +265,21 @@ impl Machine {
         session: Option<&str>,
         wrap: impl FnOnce(Box<dyn Bus>) -> Box<dyn Bus>,
     ) -> Self {
+        Self::with_shell(dir, outputs, session, wrap, Vec::new())
+    }
+
+    fn with_shell(
+        dir: TempDir,
+        outputs: &[&str],
+        session: Option<&str>,
+        wrap: impl FnOnce(Box<dyn Bus>) -> Box<dyn Bus>,
+        shell: Vec<OsString>,
+    ) -> Self {
         // SAFETY: this is the only thread there is yet.
         unsafe { std::env::set_var("XDG_RUNTIME_DIR", dir.path()) };
         std::fs::write(dir.path().join("mode"), "works").unwrap();
         let lock = vec![program("dwerg-lock").into(), dir.path().into()];
-        let options = Options { clock: ClockKind::Real, lock, ..Options::default() };
+        let options = Options { clock: ClockKind::Real, lock, shell, ..Options::default() };
         let outputs: Vec<_> = outputs.iter().map(|output| output.parse().unwrap()).collect();
         let mut compositor = Compositor::new(options, |_| Headless::open(&outputs, ClockKind::Real)).unwrap();
         let places = Places {
@@ -417,6 +460,9 @@ impl Bus for Slow {
     fn suspend(&mut self) {}
 
     fn power_off(&mut self) {}
+    fn end_session(&mut self, _: End) {}
+
+    fn lit_at_lock(&mut self) {}
 
     fn input_method_hangs(&mut self) {}
 }
@@ -641,5 +687,291 @@ fn a_window_that_fills_the_screen_behind_the_lock_does_not_keep_the_machine_awak
             drop(bus);
         }
         machine.until("it is to sleep", |_| suspends() > 0);
+    }
+}
+
+#[test]
+fn logout_stops_the_graphical_session_once_and_keeps_its_display() {
+    let dir = tempfile::tempdir().unwrap();
+    let _daemon = Daemon::start(dir.path());
+    let logind = Logind::start(dir.path());
+    let mut machine = Machine::start(dir, Some("7"));
+    machine.until("the session is there", |_| logind.hints() == [false]);
+    let state = machine.compositor.state();
+    state.end_session(End::LogOut);
+    state.end_session(End::PowerOff);
+    assert!(state.is_locked());
+    machine.until("the user manager heard", |_| !logind.asked.stops.lock().unwrap().is_empty());
+    assert!(machine.compositor.state().shows_lock());
+    machine.compositor.state().end_session(End::LogOut);
+    machine.rests();
+    assert_eq!(*logind.asked.stops.lock().unwrap(), [("graphical-session.target".to_owned(), "replace".to_owned())]);
+    assert_eq!(*logind.asked.ends.lock().unwrap(), 0);
+}
+
+#[test]
+fn a_refused_restart_brings_the_desktop_back_and_it_can_leave_again() {
+    let dir = tempfile::tempdir().unwrap();
+    let _daemon = Daemon::start(dir.path());
+    let logind = Logind::start(dir.path());
+    let mut machine = Machine::start(dir, Some("7"));
+    machine.until("it holds up sleep", |_| logind.asked.holds_up_sleep());
+    machine.compositor.state().end_session(End::Restart);
+    assert!(machine.compositor.state().is_locked());
+    machine.until("the user is back in", |compositor| !compositor.state().is_locked());
+    assert_eq!(*logind.asked.restarts.lock().unwrap(), 1);
+    machine.compositor.state().end_session(End::PowerOff);
+    machine.until("logind will turn it off", |_| *logind.asked.ends.lock().unwrap() == 1);
+    assert!(machine.compositor.state().shows_lock());
+}
+
+#[test]
+fn a_shell_that_went_in_a_refused_restart_is_back_once_and_one_that_stayed_is_the_same() {
+    for goes in [true, false] {
+        let dir = tempfile::tempdir().unwrap();
+        let _daemon = Daemon::start(dir.path());
+        let logind = Logind::start(dir.path());
+        let starts = dir.path().join("shells");
+        let script = format!("echo $$ >>'{}'; exec sleep 60", starts.display());
+        let shell = ["sh", "-c", &script].map(Into::into).into();
+        let mut machine = Machine::with_shell(dir, &["640x480"], Some("7"), |bus| bus, shell);
+        let shells = || std::fs::read_to_string(&starts).unwrap_or_default().lines().map(str::to_owned).collect();
+        let mut first: Vec<String> = Vec::new();
+        machine.until("there is a shell and a session", |_| {
+            first = shells();
+            first.len() == 1 && logind.asked.holds_up_sleep()
+        });
+        *logind.asked.thinks.lock().unwrap() = true;
+        machine.compositor.state().end_session(End::Restart);
+        machine.until("logind has heard", |_| *logind.asked.restarts.lock().unwrap() == 1);
+        if goes {
+            assert!(Command::new("kill").args(["-9", &first[0]]).status().unwrap().success());
+            let process = Path::new("/proc").join(&first[0]);
+            machine.until("the shell has gone", |_| !process.exists());
+            machine.rests();
+            assert_eq!(shells(), first, "none starts while the session ends");
+        }
+        *logind.asked.thinks.lock().unwrap() = false;
+        machine.until("the user is back in", |compositor| !compositor.state().is_locked());
+        assert_eq!(*logind.asked.restarts.lock().unwrap(), 1);
+        let count = 1 + usize::from(goes);
+        machine.until("there is a shell", |_| shells().len() == count);
+        machine.rests();
+        let all = shells();
+        assert_eq!(all.len(), count, "{all:?}");
+        Command::new("kill").args(&all).stderr(std::process::Stdio::null()).status().unwrap();
+    }
+}
+
+/// What the picture's process asks of the user's bus would start services that end with the session.
+#[test]
+fn the_last_picture_has_no_bus() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut machine = Machine::start(dir, None);
+    let bus = |compositor: &mut Compositor| {
+        let pid = compositor.state().lock_pid()?;
+        let all = std::fs::read(format!("/proc/{pid}/environ")).ok()?;
+        let all = String::from_utf8(all).unwrap();
+        // Before it runs its own program it has the compositor's.
+        all.contains("DWERG_LOCK_WAIT").then(|| all.split('\0').any(|one| one == "DBUS_SESSION_BUS_ADDRESS=disabled:"))
+    };
+    machine.compositor.state().lock();
+    machine.until("the lock is there", |compositor| bus(compositor) == Some(false));
+    machine.compositor.state().end_session(End::LogOut);
+    machine.until("the picture is there", |compositor| bus(compositor) == Some(true));
+}
+
+#[test]
+fn a_refused_restart_never_unlocks_a_locked_session() {
+    let dir = tempfile::tempdir().unwrap();
+    let _daemon = Daemon::start(dir.path());
+    let logind = Logind::start(dir.path());
+    let mut machine = Machine::start(dir, Some("7"));
+    machine.compositor.state().lock();
+    machine.until("the lock is there", |compositor| compositor.state().lock_pid().is_some());
+    machine.compositor.state().end_session(End::Restart);
+    let clock = machine.compositor.state().lock_pid();
+    machine.until("a new lock asks for proof", |compositor| {
+        let state = compositor.state();
+        assert!(state.is_locked());
+        *logind.asked.restarts.lock().unwrap() == 1 && state.lock_pid().is_some() && state.lock_pid() != clock
+    });
+    machine.unlock();
+}
+
+#[test]
+fn the_lock_key_during_a_restart_still_needs_proof_when_logind_refuses() {
+    let dir = tempfile::tempdir().unwrap();
+    let _daemon = Daemon::start(dir.path());
+    let logind = Logind::start(dir.path());
+    let mut machine = Machine::start(dir, Some("7"));
+    machine.until("it holds up sleep", |_| logind.asked.holds_up_sleep());
+    machine.compositor.state().end_session(End::Restart);
+    let clock = machine.compositor.state().lock_pid().unwrap();
+    for (code, down) in [(SUPER, true), (L, true), (L, false), (SUPER, false)] {
+        key(&mut machine.compositor, code, down);
+    }
+    machine.until("a new lock asks for proof", |compositor| {
+        let state = compositor.state();
+        assert!(state.is_locked());
+        *logind.asked.restarts.lock().unwrap() == 1 && state.lock_pid().is_some_and(|pid| pid != clock)
+    });
+    machine.unlock();
+}
+
+/// A signal, and what it says of the lock.
+type Heard = Vec<(String, Option<bool>)>;
+
+/// What a program finds by GNOME's name for the lock.
+struct Locks(Connection, Arc<Mutex<Heard>>);
+
+impl Locks {
+    const NAME: &str = "org.gnome.ScreenSaver";
+    const PATH: &str = "/org/gnome/ScreenSaver";
+
+    fn start(machine: &mut Machine) -> Self {
+        let bus = async_io::block_on(Builder::address(&*address(machine.dir.path())).unwrap().build()).unwrap();
+        let names = async_io::block_on(fdo::DBusProxy::new(&bus)).unwrap();
+        machine.until("the name is there", |_| {
+            async_io::block_on(names.name_has_owner(Self::NAME.try_into().unwrap())).unwrap()
+        });
+        let heard = Arc::new(Mutex::new(Vec::new()));
+        let rule = zbus::MatchRule::builder().msg_type(zbus::message::Type::Signal).interface(Self::NAME).unwrap();
+        let signals = zbus::MessageStream::for_match_rule(rule.build(), &bus, None);
+        let mut signals = async_io::block_on(signals).unwrap();
+        let tells = heard.clone();
+        std::thread::spawn(move || {
+            while let Some(Ok(signal)) = async_io::block_on(signals.next()) {
+                let name = signal.header().member().unwrap().to_string();
+                tells.lock().unwrap().push((name, signal.body().deserialize().ok()));
+            }
+        });
+        Self(bus, heard)
+    }
+
+    fn call<B: zbus::export::serde::Serialize + zbus::zvariant::DynamicType>(
+        &self,
+        method: &str,
+        body: &B,
+    ) -> zbus::Result<zbus::Message> {
+        async_io::block_on(self.0.call_method(Some(Self::NAME), Self::PATH, Some(Self::NAME), method, body))
+    }
+
+    fn state(&self) -> (bool, u32) {
+        let active = self.call("GetActive", &()).unwrap().body().deserialize().unwrap();
+        (active, self.call("GetActiveTime", &()).unwrap().body().deserialize().unwrap())
+    }
+
+    fn heard(&self) -> Heard {
+        std::mem::take(&mut self.1.lock().unwrap())
+    }
+}
+
+#[test]
+fn a_program_locks_by_gnomes_name_and_nothing_on_the_bus_ends_that() {
+    let dir = tempfile::tempdir().unwrap();
+    let _daemon = Daemon::start(dir.path());
+    let mut machine = Machine::start(dir, None);
+    let toml = "[power]\nscreen-off = 1\n[lock]\non-screen-off = false\n".to_owned();
+    machine.compositor.state().set_settings(Settings::from_layers([(Origin::User, toml)], &Settings::default()).0);
+    let locks = Locks::start(&mut machine);
+    let changed = |active| ("ActiveChanged".to_owned(), Some(active));
+
+    let xml = async_io::block_on(
+        fdo::IntrospectableProxy::builder(&locks.0)
+            .destination(Locks::NAME)
+            .unwrap()
+            .path(Locks::PATH)
+            .unwrap()
+            .build(),
+    )
+    .unwrap();
+    let xml = async_io::block_on(xml.introspect()).unwrap();
+    let own = xml.split("<interface name=\"").find(|part| part.starts_with(Locks::NAME)).unwrap();
+    let methods: Vec<_> = own.split("<method name=\"").skip(1).map(|part| part.split('"').next().unwrap()).collect();
+    assert_eq!(
+        methods.into_iter().collect::<std::collections::BTreeSet<_>>(),
+        ["GetActive", "GetActiveTime", "Lock", "SetActive"].into()
+    );
+
+    assert_eq!(locks.state(), (false, 0));
+    locks.call("SetActive", &(false,)).unwrap();
+    machine.rests();
+    assert!(!machine.compositor.state().is_locked());
+    for method in ["Lock", "SetActive"] {
+        if method == "Lock" { locks.call(method, &()) } else { locks.call(method, &(true,)) }.unwrap();
+        machine.until("it is locked", |compositor| compositor.state().shows_lock());
+        machine.until("the program hears of it", |_| locks.state().0);
+        machine.until("the displays are dark", |compositor| compositor.state().are_all_dark());
+        locks.call("SetActive", &(false,)).unwrap();
+        assert!(locks.call("SimulateUserActivity", &()).is_err());
+        locks.call("Lock", &()).unwrap();
+        locks.call("SetActive", &(true,)).unwrap();
+        machine.rests();
+        let state = machine.compositor.state();
+        assert!(state.is_locked() && state.shows_lock() && state.are_all_dark(), "{method}");
+        machine.until("it counts", |_| locks.state().1 >= 1);
+        assert_eq!(locks.heard(), [changed(true)], "{method}");
+        machine.unlock();
+        machine.until("the program hears of that", |_| locks.state() == (false, 0));
+        let mut heard = Vec::new();
+        machine.until("both were said", |_| {
+            heard.extend(locks.heard());
+            heard.len() >= 2
+        });
+        // Nothing orders the two.
+        heard.sort();
+        assert_eq!(heard, [changed(false), ("WakeUpScreen".to_owned(), None)], "{method}");
+    }
+}
+
+/// Who has a name, as the bus calls them.
+fn owner(bus: &Connection, name: &str) -> Option<String> {
+    let names = async_io::block_on(fdo::DBusProxy::new(bus)).unwrap();
+    async_io::block_on(names.get_name_owner(name.try_into().unwrap())).ok().map(|owner| owner.to_string())
+}
+
+fn request(bus: &Connection, name: &str, flags: &[fdo::RequestNameFlags]) -> zbus::Result<fdo::RequestNameReply> {
+    async_io::block_on(bus.request_name_with_flags(name, flags.iter().copied().collect()))
+}
+
+#[test]
+fn only_the_logins_hold_of_the_locks_name_is_replaced_and_only_by_us() {
+    use fdo::RequestNameFlags::{AllowReplacement, DoNotQueue, ReplaceExisting};
+
+    let dir = tempfile::tempdir().unwrap();
+    let _daemon = Daemon::start(dir.path());
+    let connect = |dir: &Path| async_io::block_on(Builder::address(&*address(dir)).unwrap().build()).unwrap();
+    let (login, other) = (connect(dir.path()), connect(dir.path()));
+    let is = |bus: &Connection| bus.unique_name().map(ToString::to_string);
+    request(&login, "org.dwerg.Login", &[]).unwrap();
+    request(&login, Locks::NAME, &[AllowReplacement]).unwrap();
+    let mut machine = Machine::start(dir, None);
+    machine.until("the compositor has it", |_| owner(&other, Locks::NAME) != is(&login));
+    let ours = owner(&other, Locks::NAME);
+    for flags in [&[ReplaceExisting, DoNotQueue][..], &[ReplaceExisting, DoNotQueue, AllowReplacement]] {
+        assert!(request(&other, Locks::NAME, flags).is_err());
+    }
+    assert_eq!(owner(&other, Locks::NAME), ours);
+}
+
+/// On another terminal of the same user. Its service lets anybody replace it, and may not have been started yet.
+#[test]
+fn gnome_keeps_the_locks_name_while_it_is_there() {
+    for has_service in [true, false] {
+        let dir = tempfile::tempdir().unwrap();
+        let _daemon = Daemon::start(dir.path());
+        let gnome = async_io::block_on(Builder::address(&*address(dir.path())).unwrap().build()).unwrap();
+        request(&gnome, "org.gnome.Shell", &[]).unwrap();
+        if has_service {
+            request(&gnome, Locks::NAME, &[fdo::RequestNameFlags::AllowReplacement]).unwrap();
+        }
+        let before = owner(&gnome, Locks::NAME);
+        assert_eq!(before.is_some(), has_service);
+        let mut machine = Machine::start(dir, None);
+        machine.until("the bus is served", |_| owner(&gnome, "org.gnome.SessionManager").is_some());
+        machine.rests();
+        assert_eq!(owner(&gnome, Locks::NAME), before);
+        machine.works_alone();
     }
 }

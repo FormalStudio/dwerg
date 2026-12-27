@@ -67,7 +67,7 @@ pub(crate) async fn save(bus: &Connection, entry: &Entry, secret: &str) -> zbus:
     let made = call(bus, DEFAULT, "Collection", "CreateItem", &(about, secret, true)).await;
     close(bus, &session).await;
     let (_, prompt): (OwnedObjectPath, OwnedObjectPath) = made?;
-    ask(bus, &prompt).await.map(drop)
+    if ask(bus, &prompt).await? { Ok(()) } else { Err(zbus::Error::Failure("the user does not allow it".into())) }
 }
 
 /// Where the secret is, and where it is locked.

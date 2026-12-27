@@ -60,7 +60,19 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let wallpapers =
         dwerg_settings::cache_folder(|name| std::env::var_os(name)).map(|folder| folder.join("wallpapers"));
     let lock = vec![lock, "--lock".into()];
-    let options = Options { socket, pointer, wallpaper, settings, kept, wallpapers, shell, lock, ..Default::default() };
+    let backgrounds = Some(PathBuf::from(dwerg_settings::BACKGROUNDS));
+    let options = Options {
+        socket,
+        pointer,
+        wallpaper,
+        backgrounds,
+        settings,
+        kept,
+        wallpapers,
+        shell,
+        lock,
+        ..Default::default()
+    };
     let mut compositor = Compositor::new(options, |handle| match backend {
         Backend::Tty => dwerg_tty::open(handle),
         Backend::Nested => nested::open(handle, &output),
@@ -70,6 +82,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     if matches!(backend, Backend::Tty) {
         let session = std::env::var("XDG_SESSION_ID").ok();
         compositor.connect_bus(|teller| dwerg_bus::start(Places { session, ..Places::default() }, teller))?;
+    } else {
+        dwerg_tty::listen_for_exit(&compositor.state().handle())?;
     }
     compositor.run()?;
     Ok(())

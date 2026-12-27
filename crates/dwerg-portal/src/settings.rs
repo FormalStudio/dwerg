@@ -9,7 +9,7 @@ use std::{
     sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError},
 };
 
-use dwerg_settings::{Accent, Colour, Either, Scheme, Settings, Watch};
+use dwerg_settings::{Scheme, Settings, Watch};
 use zbus::{
     Connection, connection,
     export::ordered_stream::OrderedStreamExt,
@@ -20,8 +20,10 @@ use zbus::{
     zvariant::{OwnedValue, Value},
 };
 
+use crate::{background::Background, screencast::ScreenCast, screenshot::Screenshot};
+
 const NAME: &str = "org.freedesktop.impl.portal.desktop.dwerg";
-const PATH: &str = "/org/freedesktop/portal/desktop";
+pub(crate) const PATH: &str = "/org/freedesktop/portal/desktop";
 const APPEARANCE: &str = "org.freedesktop.appearance";
 
 type Namespaces = HashMap<String, HashMap<String, OwnedValue>>;
@@ -51,7 +53,7 @@ impl Look {
     fn of(settings: &Settings) -> Self {
         Self {
             dark: settings.appearance.style == Scheme::Dark,
-            accent: rgb(&settings.appearance.accent),
+            accent: rgb(settings.appearance.accent_rgb()),
             reduced_motion: settings.motion.reduced,
         }
     }
@@ -68,26 +70,7 @@ impl Look {
     }
 }
 
-/// The colours are libadwaita's.
-fn rgb(accent: &Either<Accent, Colour>) -> (f64, f64, f64) {
-    let [red, green, blue] = match accent {
-        Either::That(colour) => {
-            let [red, green, blue, _] = colour.rgba();
-            [red, green, blue]
-        }
-        Either::This(accent) => match accent {
-            // What the picture and the theme have is WP 2P.
-            Accent::Blue | Accent::Wallpaper | Accent::Theme => [0x35, 0x84, 0xe4],
-            Accent::Teal => [0x21, 0x90, 0xa4],
-            Accent::Green => [0x3a, 0x94, 0x4a],
-            Accent::Yellow => [0xc8, 0x88, 0x00],
-            Accent::Orange => [0xed, 0x5b, 0x00],
-            Accent::Red => [0xe6, 0x2d, 0x42],
-            Accent::Pink => [0xd5, 0x61, 0x99],
-            Accent::Purple => [0x91, 0x41, 0xac],
-            Accent::Slate => [0x6f, 0x83, 0x96],
-        },
-    };
+fn rgb([red, green, blue]: [u8; 3]) -> (f64, f64, f64) {
     let part = |of: u8| f64::from(of) / 255.;
     (part(red), part(green), part(blue))
 }
@@ -186,10 +169,21 @@ pub async fn serve() -> zbus::Result<()> {
         tracing::error!("the settings are not followed: {error}");
     }
 
-    let bus = connection::Builder::session()?.build().await?;
+    crate::screenshot::clean_up();
+    // A call that comes right behind the name is lost for ever unless something was served before the connection was there. The
+    // frontend makes one, and no app gets an answer from it for the 25 seconds that it waits.
+    let bus = connection::Builder::session()?.serve_at(PATH, Screenshot)?.build().await?;
     let gtk = GtkProxy::builder(&bus).cache_properties(CacheProperties::No).build().await?;
     let mut others = gtk.receive_setting_changed().await?;
     bus.object_server().at(PATH, Backend { now, gtk }).await?;
+    let background = Background::default();
+    bus.object_server().at(PATH, background.clone()).await?;
+    if let Err(error) = background.follow(bus.clone()) {
+        tracing::error!("it is not known which apps have windows: {error}");
+    }
+    let casts = ScreenCast::default();
+    bus.object_server().at(PATH, casts.clone()).await?;
+    bus.executor().spawn(casts.follow_frontend(bus.clone()), "the frontend").detach();
     // It is set only here.
     let _ = apps.set(bus.clone());
     bus.request_name(NAME).await?;

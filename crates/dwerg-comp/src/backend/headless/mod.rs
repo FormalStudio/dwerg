@@ -16,7 +16,7 @@ use dwerg_settings::{Display, Use, Vary, of_monitors};
 use smithay::{
     backend::{
         allocator::{
-            Fourcc, Modifier,
+            Format, Modifier,
             dmabuf::{Dmabuf, DmabufFlags},
         },
         drm::DrmDeviceFd,
@@ -34,7 +34,7 @@ use crate::{
     ClockKind, Presented,
     latch::{self, Busy, Job, Pace, Steps},
     output::{Identity, NotTried},
-    surface::Linear,
+    surface::Buffers,
 };
 
 /// An output that is not there: `1920x1080@120`, with `*2` for a scale and `+notch=200x32` for a notch in the middle
@@ -47,6 +47,8 @@ use crate::{
 /// its second one for three frames, as a display with a variable rate can. `+stays` has it stay on when it is to be switched off.
 /// `+gpu=1` hangs it on a second GPU, which is another context of the same software renderer and shares nothing with the first.
 /// `+refuses=800x600` has its driver say no to this size when it is asked, and `+drops=800x600` only when it is set.
+///
+/// With `+twin` its monitor and connector say the same as those of every other one that has it.
 ///
 /// Its monitor lists what it begins with and [`OTHER_SIZES`].
 #[derive(Clone, Debug, PartialEq)]
@@ -79,6 +81,8 @@ pub struct HeadlessOutput {
     pub refuses: Option<(i32, i32)>,
     /// The size that its driver says yes to, and does not set.
     pub drops: Option<(i32, i32)>,
+    /// Whether nothing tells it from another one like it.
+    pub twin: bool,
     /// Whether it cannot be switched off.
     pub stays: bool,
     /// The number of the GPU it hangs on.
@@ -117,7 +121,7 @@ impl FromStr for HeadlessOutput {
         let (mut notch, mut vrr, mut takes, mut fails) = (None, false, (Duration::ZERO, Duration::ZERO), None);
         let (mut passes, mut holds, mut steps, mut late, mut hangs) = (1, None, false, None, None);
         let (mut refuses, mut drops) = (None, None);
-        let (mut stays, mut gpu) = (false, 0);
+        let (mut stays, mut twin, mut gpu) = (false, false, 0);
         for part in parts {
             match part.split_once('=') {
                 Some(("notch", size)) => notch = Some(pair(size).ok_or_else(wrong)?),
@@ -132,6 +136,7 @@ impl FromStr for HeadlessOutput {
                 Some(("hangs", frame)) => hangs = Some(frame.parse().ok().filter(|n| *n > 0).ok_or_else(wrong)?),
                 None if part == "vrr" => vrr = true,
                 None if part == "stays" => stays = true,
+                None if part == "twin" => twin = true,
                 None if part == "steps" && vrr => steps = true,
                 _ => return Err(wrong()),
             }
@@ -153,6 +158,7 @@ impl FromStr for HeadlessOutput {
             passes,
             refuses,
             drops,
+            twin,
             stays,
             gpu,
         })
@@ -238,8 +244,8 @@ impl Screen {
     }
 
     /// Its next frame, or none for a variable rate that has not shown the last one yet.
-    fn job(&self, now: Time, begins: Begins) -> Option<Job> {
-        let (thread, gpu) = self.takes;
+    fn job(&self, now: Time, wanted: &Wanted) -> Option<Job> {
+        let (Wanted { begins, since, .. }, (thread, gpu)) = (*wanted, self.takes);
         let pace = if self.vrr {
             let steps = self.steps.then_some(Steps { length: self.step(), refused: 0 });
             Pace::Variable { from: self.flipped_at + self.period(), steps }
@@ -251,7 +257,8 @@ impl Screen {
         let margin = if begins == Begins::Ahead && self.vrr { latch::ahead(self.period()) } else { needs };
         let (usual, at_once) = (thread + gpu, begins == Begins::AtOnce);
         let (pending, gives_way) = (None, false);
-        let job = Job { output, device, pace, pending, free, thread, gpu, usual, needs, margin, at_once, gives_way };
+        let job =
+            Job { output, device, pace, since, pending, free, thread, gpu, usual, needs, margin, at_once, gives_way };
         (!self.vrr || self.shown_at <= now).then_some(job)
     }
 }
@@ -350,11 +357,15 @@ impl Headless {
         let number = self.last;
         let id = OutputId::new(number).ok_or_else(|| BackendError::Unavailable("too many outputs".into()))?;
         let (name, device) = (format!("HEADLESS-{number}"), DeviceId(output.gpu));
+        let (model, connector) = match output.twin {
+            true => ("Twin".into(), "TWIN".into()),
+            false => (format!("Headless {number}"), name.clone()),
+        };
         let info = OutputInfo {
             id,
             device,
-            name: name.clone(),
-            identity: Identity { model: format!("Headless {number}"), connector: name, ..Identity::default() },
+            name,
+            identity: Identity { model, connector, ..Identity::default() },
             size: output.size,
             transform: Transform::Normal,
             millimetres: (0, 0),
@@ -598,17 +609,22 @@ impl Backend for Headless {
     }
 
     /// Mesa's software renderer takes ordinary memory for a buffer of a GPU.
-    fn linear(&self, _: DeviceId) -> Option<Linear> {
-        let make = |(width, height): (i32, i32)| -> std::io::Result<Option<Dmabuf>> {
+    fn buffers(&self, _: DeviceId) -> Option<Buffers> {
+        let make = |(width, height): (i32, i32), format: Format| -> std::io::Result<Option<Dmabuf>> {
+            if format.modifier != Modifier::Linear {
+                return Ok(None);
+            }
             let row = width.unsigned_abs() * 4;
             let memory = rustix::fs::memfd_create("dwerg-linear", rustix::fs::MemfdFlags::CLOEXEC)?;
             rustix::fs::ftruncate(&memory, u64::from(row) * u64::from(height.unsigned_abs()))?;
-            let (code, flags) = (Fourcc::Argb8888, DmabufFlags::empty());
-            let mut buffer = Dmabuf::builder((width, height), code, Modifier::Linear, flags);
+            let flags = DmabufFlags::empty();
+            let mut buffer = Dmabuf::builder((width, height), format.code, format.modifier, flags);
             buffer.add_plane(memory, 0, row);
             Ok(buffer.build())
         };
-        Some(Box::new(move |size| make(size).map_err(|error| error.to_string())?.ok_or_else(|| "no memory".into())))
+        Some(Box::new(move |size, format| {
+            make(size, format).map_err(|error| error.to_string())?.ok_or_else(|| "no memory".into())
+        }))
     }
 
     /// Nothing is drawn on it, but only the kernel's driver of a GPU has sync points.
@@ -620,11 +636,11 @@ impl Backend for Headless {
     }
 
     fn plan(&mut self, wanted: &[Wanted], now: Time) -> Vec<Schedule> {
-        let screen = |wanted: &Wanted| Some((self.screens.get(&wanted.output)?, wanted.begins));
+        let screen = |wanted: &Wanted| Some((self.screens.get(&wanted.output)?, *wanted));
         let screens = || wanted.iter().filter_map(screen).filter(|(screen, _)| screen.on);
         let mut plans = match self.clock {
             ClockKind::Virtual => {
-                let jobs: Vec<_> = screens().filter_map(|(screen, begins)| screen.job(now, begins)).collect();
+                let jobs: Vec<_> = screens().filter_map(|(screen, wanted)| screen.job(now, &wanted)).collect();
                 latch::plan(now, &self.busy, &jobs)
             }
             // The time drawing takes here is not known, so a frame is begun as soon as it can be.
@@ -772,6 +788,7 @@ mod tests {
             passes,
             refuses: None,
             drops: None,
+            twin: false,
             stays: false,
             gpu: 0,
         };
