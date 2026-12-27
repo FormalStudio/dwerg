@@ -9,7 +9,7 @@ use std::{
     sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError},
 };
 
-use dwerg_settings::{Accent, Colour, Either, Scheme, Settings, Watch};
+use dwerg_settings::{Scheme, Settings, Watch};
 use zbus::{
     Connection, connection,
     export::ordered_stream::OrderedStreamExt,
@@ -53,7 +53,7 @@ impl Look {
     fn of(settings: &Settings) -> Self {
         Self {
             dark: settings.appearance.style == Scheme::Dark,
-            accent: rgb(&settings.appearance.accent),
+            accent: rgb(settings.appearance.accent_rgb()),
             reduced_motion: settings.motion.reduced,
         }
     }
@@ -70,14 +70,7 @@ impl Look {
     }
 }
 
-fn rgb(accent: &Either<Accent, Colour>) -> (f64, f64, f64) {
-    let [red, green, blue] = match accent {
-        Either::That(colour) => {
-            let [red, green, blue, _] = colour.rgba();
-            [red, green, blue]
-        }
-        Either::This(accent) => accent.rgb(),
-    };
+fn rgb([red, green, blue]: [u8; 3]) -> (f64, f64, f64) {
     let part = |of: u8| f64::from(of) / 255.;
     (part(red), part(green), part(blue))
 }

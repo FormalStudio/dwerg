@@ -275,7 +275,8 @@ fn devices_are_connected_and_say_how_full_they_are(cx: &mut TestApp) {
     let mut app = Settings::open(cx);
     let headset = bluetooth::Device { path: "/headset".into(), alias: "Headset".into(), ..Default::default() };
     let told = |devices: Vec<bluetooth::Device>| {
-        News::Told(Told::Bluetooth(bluetooth::Bluetooth { exists: true, is_on: true, turns: false, devices }))
+        let known = bluetooth::Bluetooth { exists: true, is_on: true, devices, ..Default::default() };
+        News::Told(Told::Bluetooth(known))
     };
     app.hear(told(vec![headset.clone()]));
     app.page(Page::Bluetooth);

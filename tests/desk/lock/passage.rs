@@ -734,3 +734,22 @@ fn a_bar_that_hides_goes_and_comes_with_the_desktop_only_while_it_is_seen() {
         }
     }
 }
+
+/// The GPU has just rested, so a frame of the monitor and one of the panel take longer together than a refresh of the monitor.
+#[test]
+fn a_variable_panel_comes_back_with_the_monitor_when_frames_are_slow() {
+    let locked = Locked::open_on("works", ["640x480@120+vrr+steps+takes=0.5x4", "640x480@144+takes=0.5x3.5"]);
+    leave(&locked);
+    locked.desk.advance(ms(2000));
+    locked.desk.control(&Command::Reset);
+    come(&locked);
+    locked.desk.advance(ms(1500));
+    let report = locked.desk.report();
+    for (output, most) in [(1, 30), (2, 22)] {
+        let seen: Vec<_> =
+            report.frames.iter().filter(|f| f.output == output && f.changed).map(|f| f.shown_at).collect();
+        // The last one takes away what moved, after a while in which nothing is seen of that.
+        let gap = seen.windows(2).take(40).map(|pair| (pair[1] - pair[0]) / 1_000_000).max();
+        assert!(seen.len() > 25 && gap <= Some(most), "display {output}: {} frames, {gap:?} ms", seen.len());
+    }
+}

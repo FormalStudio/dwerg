@@ -184,7 +184,8 @@ fn wireless(network: &WifiNetwork, joining: &Joining, does: &Does, machine: &Mac
             Failure::WrongPassword => "That password didn’t work. Try again.",
             Failure::Enterprise => "This network needs to be set up by an administrator.",
             Failure::Other if is_joined => not_changed(network.state),
-            Failure::Other => "The network didn’t respond. Try again.",
+            // A network has no code, and nobody ends its joining.
+            Failure::Other | Failure::WrongCode | Failure::Ended => "The network didn’t respond. Try again.",
         };
         why.to_owned()
     }));

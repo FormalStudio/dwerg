@@ -5,10 +5,10 @@
 use std::{fs, os::unix::fs::PermissionsExt, path::PathBuf, time::Duration};
 
 use async_channel::Receiver;
-use dwerg_settings::{Kind, Level, Page, Record, Waits, records};
+use dwerg_settings::{Kind, Level, Page, Record, records};
 use dwerg_settings_app::{
-    Family, Find, Installed, Leave, Model, MoveLayout, MoveRule, News, PAGES, Put, Reader, RemoveLayout, RemoveRule,
-    Theme, UseDefault, View, homes, place,
+    Family, Find, Installed, Leave, Model, MoveItem, MoveLayout, MoveRule, News, PAGES, Pin, Program, Put, Reader,
+    RemoveLayout, RemoveRule, Theme, UseDefault, View, homes, place, working,
 };
 use nd::{
     prelude::*,
@@ -161,6 +161,20 @@ impl<'a> Settings<'a> {
         self.settle();
     }
 
+    fn name_workspace(&mut self, at: usize, name: &str) {
+        let field = self.need(&format!("workspace-name-{at}"));
+        self.cx.emit(field.id, TextEditingEnded { text: name.into() });
+        self.settle();
+    }
+
+    /// Pins the only app that is installed.
+    fn add_pin(&mut self) {
+        let program = Program { id: "a.Files".into(), name: "Files".into(), icon: None };
+        self.window.root().update(self.cx, |view, cx| view.offer_programs(vec![program], cx));
+        self.cx.run_until_idle();
+        self.click("add-pin-a.Files");
+    }
+
     fn programs(&self) -> usize {
         self.model.read(self.cx).entries("keys.command").len()
     }
@@ -211,10 +225,6 @@ fn keys(table: &Table, before: &str) -> Vec<String> {
     all.collect()
 }
 
-fn is_waiting(record: &Record) -> bool {
-    matches!(record.about.more.waits, Some(Waits::For(_)))
-}
-
 #[nd::test]
 fn every_setting_has_a_control_on_its_page(cx: &mut TestApp) {
     let mut app = Settings::open(
@@ -228,7 +238,7 @@ fn every_setting_has_a_control_on_its_page(cx: &mut TestApp) {
     }
     for page in pages {
         app.page(page);
-        for record in records().iter().filter(|record| record.about.page == page && record.about.level != Level::File) {
+        for record in working().filter(|record| record.about.page == page && record.about.level != Level::File) {
             if record.key.starts_with("keys.") != app.node("search-shortcuts").is_some() {
                 app.page_of(record);
             }
@@ -249,7 +259,7 @@ fn every_setting_has_a_control_on_its_page(cx: &mut TestApp) {
             };
             match app.node(id) {
                 None => missing.push(key),
-                Some(node) => assert_eq!(node.enabled, !is_waiting(record), "{key}"),
+                Some(node) => assert!(node.enabled, "{key}"),
             }
         }
     }
@@ -257,7 +267,7 @@ fn every_setting_has_a_control_on_its_page(cx: &mut TestApp) {
     app.page(Page::Apps);
     click(app.cx, app.window.id(), "app-org.example.Notes");
     app.open_advanced();
-    for record in records().iter().filter(|record| record.key.contains('*') && record.about.level != Level::File) {
+    for record in working().filter(|record| record.key.contains('*') && record.about.level != Level::File) {
         let key = record.key_of("org.example.Notes");
         assert!(app.node(&key).is_some(), "{key} is not with the app");
     }
@@ -266,6 +276,11 @@ fn every_setting_has_a_control_on_its_page(cx: &mut TestApp) {
 
 /// Uses the control of a setting in the way of its kind, and says whether that has to change something.
 fn use_control(app: &mut Settings<'_>, record: &Record) -> bool {
+    let hidden = [("bar.left", "workspaces"), ("bar.center", "clock"), ("bar.right", "status")];
+    if let Some((_, item)) = hidden.iter().find(|(key, _)| *key == record.key) {
+        app.act(&MoveItem { item: (*item).into(), to: None, before: None });
+        return true;
+    }
     let node = app.need(&record.key);
     match node.role {
         Role::Switch => click(app.cx, app.window.id(), &record.key),
@@ -333,6 +348,9 @@ fn use_control(app: &mut Settings<'_>, record: &Record) -> bool {
                     app.type_in("typed-shortcut", "Super+Ctrl+Alt+Z");
                     app.click("add-shortcut");
                 }
+                None if record.key == "quick-settings.tiles" => app.click("tile-dark-style"),
+                None if record.key == "dock.pinned" => app.add_pin(),
+                None if record.key == "workspaces.names" => app.name_workspace(0, "Web"),
                 None if record.key == "keyboard.options" => app.click("option-caps:escape"),
                 None if record.key == "keyboard.layouts" => app.add_layout("es"),
                 None if record.key.starts_with("fonts.") => {
@@ -350,9 +368,9 @@ fn use_control(app: &mut Settings<'_>, record: &Record) -> bool {
 #[nd::test]
 fn a_control_writes_its_own_key_and_the_menu_takes_it_back(cx: &mut TestApp) {
     let mut app = Settings::open(cx, "");
-    let shown = records().iter().filter(|record| record.about.level != Level::File && !record.key.contains('*'));
+    let shown = working().filter(|record| record.about.level != Level::File && !record.key.contains('*'));
     let mut only_in_the_file = Vec::new();
-    for record in shown.filter(|record| !is_waiting(record)) {
+    for record in shown {
         app.page_of(record);
         if app.node(&record.key).is_none() {
             // One that its page has only together with another setting.
@@ -466,18 +484,13 @@ fn a_file_that_is_not_there_is_made_to_be_opened(cx: &mut TestApp) {
 }
 
 #[nd::test]
-fn what_waits_is_grey_and_says_so(cx: &mut TestApp) {
-    let mut app = Settings::open(cx, "");
-    let waits = records().iter().filter(|record| record.about.more.waits.is_some());
-    for record in waits.filter(|record| record.about.level != Level::File) {
+fn what_does_nothing_yet_is_nowhere(cx: &mut TestApp) {
+    let mut app = Settings::open(cx, "power.saver-on-low-battery = false\n");
+    for record in records().iter().filter(|record| record.about.more.waits.is_some()) {
+        app.search(record.about.label);
+        assert!(app.node(&format!("{}-row", record.key)).is_none(), "{} is found", record.key);
         app.page_of(record);
-        let text = app.said(&record.key);
-        let wanted = match record.about.more.waits {
-            Some(Waits::Partly(_, what)) => format!("Not yet {what}"),
-            _ => "Not yet".into(),
-        };
-        assert!(text.contains(&wanted), "{}: {text}", record.key);
-        assert_eq!(app.need(&record.key).enabled, !is_waiting(record), "{}", record.key);
+        assert!(app.node(&format!("{}-row", record.key)).is_none(), "{} is on its page", record.key);
     }
 }
 
@@ -505,7 +518,7 @@ fn a_search_finds_what_is_only_in_the_file_too(cx: &mut TestApp) {
 #[nd::test]
 fn every_setting_has_one_home_and_is_found(cx: &mut TestApp) {
     let mut app = Settings::open(cx, "");
-    for record in records() {
+    for record in working() {
         let homes: Vec<_> = homes(record.about.page)
             .into_iter()
             .filter(|(_, records)| records.iter().any(|other| other.key == record.key))
@@ -613,7 +626,7 @@ fn every_setting_can_be_asked_for_by_its_key(cx: &mut TestApp) {
         let title = if *page == Page::Network { "Network" } else { page.title() };
         assert!(app.text().contains(title) && app.marked().is_none(), "{page:?}");
     }
-    for record in records().iter().filter(|record| record.about.level != Level::File) {
+    for record in working().filter(|record| record.about.level != Level::File) {
         app.go_to(&record.key);
         let selected =
             app.need("pages").iter().any(|node| node.selected == Some(true) && node.name == record.about.page.title());
@@ -665,6 +678,102 @@ fn what_has_no_common_row_says_what_is_wrong_too(cx: &mut TestApp) {
     model.update(app.cx, Model::look);
     app.cx.run_until_idle();
     assert!(!app.text().contains("Settings are locked."), "it can be written again");
+}
+
+#[nd::test]
+fn pinned_apps_are_added_ordered_and_removed(cx: &mut TestApp) {
+    let mut app = Settings::open(cx, "dock.pinned = ['a.Files.desktop', 'gone']\n");
+    app.page(Page::Bar);
+    assert!(app.said("dock.pinned").contains("2 Apps"), "{}", app.said("dock.pinned"));
+    app.click("dock.pinned");
+    assert!(app.said("pin-1").contains("gone") && !app.text().contains("Not Installed"), "nothing is read yet");
+    let program = |id: &str, name: &str| Program { id: id.into(), name: name.into(), icon: None };
+    let programs = vec![program("a.Files", "Files"), program("a.Mail", "Mail"), program("a.Web", "Web")];
+    app.window.root().update(app.cx, |view, cx| view.offer_programs(programs, cx));
+    app.cx.run_until_idle();
+    assert!(app.said("pin-0").contains("Files"), "{}", app.text());
+    assert!(app.said("pin-1").contains("Not Installed"), "{}", app.text());
+    assert!(app.node("add-pin-a.Files").is_none(), "it is pinned");
+    app.type_in("search-names", "mail");
+    assert!(app.node("add-pin-a.Web").is_none());
+    app.click("add-pin-a.Mail");
+    app.settle();
+    assert_eq!(app.file(), "dock.pinned = ['a.Files.desktop', 'gone', \"a.Mail\"]\n");
+    assert!(app.text().contains("No Results for “mail”"), "{}", app.text());
+    let take = |id: &str| Pin::Take(id.into());
+    app.act(&Pin::Up("a.Mail".into()));
+    app.act(&take("gone"));
+    app.act(&Pin::Down("a.Files".into()));
+    app.act(&Pin::Up("a.Mail".into()));
+    assert_eq!(app.file(), "dock.pinned = [\"a.Mail\", 'a.Files.desktop']\n");
+    app.act(&take("a.Mail"));
+    app.act(&take("a.Files"));
+    assert_eq!(app.file(), "dock.pinned = []\n", "none is not the default");
+}
+
+#[nd::test]
+fn each_workspace_has_a_field_for_its_name(cx: &mut TestApp) {
+    let mut app = Settings::open(cx, "[workspaces]\nnames = ['Web', 'Code', '', 'Mail']\n");
+    app.page(Page::Workspaces);
+    assert!(app.said("workspaces.names").contains("Web, Code, 3, Mail"), "{}", app.said("workspaces.names"));
+    app.click("workspaces.names");
+    assert!(app.node("workspace-name-4").is_some() && app.node("workspace-name-5").is_none(), "there is one more");
+    app.name_workspace(4, "Music");
+    assert_eq!(app.file(), "[workspaces]\nnames = ['Web', 'Code', '', 'Mail', \"Music\"]\n");
+    app.name_workspace(4, "");
+    app.name_workspace(3, "");
+    assert_eq!(app.file(), "[workspaces]\nnames = ['Web', 'Code']\n");
+}
+
+#[nd::test]
+fn tiles_are_hidden_and_ordered(cx: &mut TestApp) {
+    let mut app = Settings::open(cx, "quick-settings.tiles = ['wi-fi', 'night-light', 'of-a-plugin']\n");
+    app.page(Page::Bar);
+    assert!(app.said("quick-settings.tiles").contains("2 Tiles"), "{}", app.said("quick-settings.tiles"));
+    app.click("quick-settings.tiles");
+    assert!(app.said("tile-of-a-plugin").contains("of-a-plugin"), "{}", app.text());
+    assert!(!app.need("tile-wi-fi-up").enabled && !app.need("tile-of-a-plugin-down").enabled);
+    assert!(!app.need("tile-wired-up").enabled, "it is hidden");
+    app.click("tile-of-a-plugin-up");
+    app.settle();
+    assert_eq!(app.file(), "quick-settings.tiles = ['of-a-plugin', 'night-light', 'wi-fi']\n");
+    app.click("tile-dark-style");
+    app.settle();
+    assert_eq!(app.file(), "quick-settings.tiles = ['of-a-plugin', 'night-light', 'wi-fi', \"dark-style\"]\n");
+}
+
+#[nd::test]
+fn items_of_the_bar_move_between_its_lists(cx: &mut TestApp) {
+    let mut app = Settings::open(cx, "[bar]\nleft = ['workspaces', 'mine']\n");
+    app.page(Page::Bar);
+    for (key, items) in [("bar.left", "Workspaces, mine"), ("bar.center", "Clock"), ("bar.hidden", "")] {
+        assert!(app.need(key).name.contains(items), "{key} is {}", app.need(key).name);
+    }
+    assert!(app.node("bar.left-origin").is_some() && app.node("bar.center-origin").is_none());
+    let to = |item: &str, to, before: Option<&str>| MoveItem {
+        item: item.to_owned().into(),
+        to,
+        before: before.map(|before| before.to_owned().into()),
+    };
+    app.act(&to("clock", Some("bar.left"), Some("mine")));
+    assert_eq!(app.file(), "[bar]\nleft = ['workspaces', \"clock\", 'mine']\ncenter = []\n");
+    app.act(&to("workspaces", None, None));
+    assert_eq!(app.file(), "[bar]\nleft = [\"clock\", 'mine']\ncenter = []\n");
+    assert!(app.need("bar.hidden").subtree_text().contains("Workspaces"), "{}", app.text());
+    app.act(&to("drives", Some("bar.center"), None));
+    assert_eq!(app.file(), "[bar]\nleft = [\"clock\", 'mine']\ncenter = [\"drives\"]\n");
+    app.search("top panel items left");
+    app.click("bar.left");
+    assert!(app.node("item-clock").is_some(), "its button opens the page");
+}
+
+#[nd::test]
+fn the_edge_of_the_bar_is_a_picture(cx: &mut TestApp) {
+    let mut app = Settings::open(cx, "");
+    app.page(Page::Bar);
+    app.click("bar.edge=bottom");
+    app.settle();
+    assert_eq!(app.file(), "[bar]\nedge = \"bottom\"\n");
 }
 
 #[nd::test]

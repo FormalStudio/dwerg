@@ -244,8 +244,8 @@ impl Screen {
     }
 
     /// Its next frame, or none for a variable rate that has not shown the last one yet.
-    fn job(&self, now: Time, begins: Begins) -> Option<Job> {
-        let (thread, gpu) = self.takes;
+    fn job(&self, now: Time, wanted: &Wanted) -> Option<Job> {
+        let (Wanted { begins, since, .. }, (thread, gpu)) = (*wanted, self.takes);
         let pace = if self.vrr {
             let steps = self.steps.then_some(Steps { length: self.step(), refused: 0 });
             Pace::Variable { from: self.flipped_at + self.period(), steps }
@@ -257,7 +257,8 @@ impl Screen {
         let margin = if begins == Begins::Ahead && self.vrr { latch::ahead(self.period()) } else { needs };
         let (usual, at_once) = (thread + gpu, begins == Begins::AtOnce);
         let (pending, gives_way) = (None, false);
-        let job = Job { output, device, pace, pending, free, thread, gpu, usual, needs, margin, at_once, gives_way };
+        let job =
+            Job { output, device, pace, since, pending, free, thread, gpu, usual, needs, margin, at_once, gives_way };
         (!self.vrr || self.shown_at <= now).then_some(job)
     }
 }
@@ -635,11 +636,11 @@ impl Backend for Headless {
     }
 
     fn plan(&mut self, wanted: &[Wanted], now: Time) -> Vec<Schedule> {
-        let screen = |wanted: &Wanted| Some((self.screens.get(&wanted.output)?, wanted.begins));
+        let screen = |wanted: &Wanted| Some((self.screens.get(&wanted.output)?, *wanted));
         let screens = || wanted.iter().filter_map(screen).filter(|(screen, _)| screen.on);
         let mut plans = match self.clock {
             ClockKind::Virtual => {
-                let jobs: Vec<_> = screens().filter_map(|(screen, begins)| screen.job(now, begins)).collect();
+                let jobs: Vec<_> = screens().filter_map(|(screen, wanted)| screen.job(now, &wanted)).collect();
                 latch::plan(now, &self.busy, &jobs)
             }
             // The time drawing takes here is not known, so a frame is begun as soon as it can be.
