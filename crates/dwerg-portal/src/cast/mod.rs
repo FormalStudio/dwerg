@@ -30,6 +30,7 @@ use pipewire::{
 use rustix::time::{TimerfdClockId, TimerfdFlags, timerfd_create};
 use wayland_client::{Connection, EventQueue, backend::WaylandError};
 
+pub use dwerg_protocol::share::client::dwerg_share_v1::Yes;
 use state::{Heard, State};
 
 /// What an app wants to see.
@@ -45,6 +46,8 @@ pub struct Wish {
     pub several: bool,
     /// How it wants the pointer.
     pub pointer: Pointer,
+    /// Whether it wants to be remembered after its end, which is up to the user.
+    pub lasts: bool,
     /// What it was allowed before. When all of it is there the user is not asked.
     pub known: Vec<Known>,
 }
@@ -90,7 +93,7 @@ pub struct Node {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Event {
     /// It can be read, with a stream for each source in their order.
-    Started(Vec<Node>),
+    Started(Vec<Node>, Yes),
     /// The user said no.
     Refused,
     /// It is over, or did not begin.

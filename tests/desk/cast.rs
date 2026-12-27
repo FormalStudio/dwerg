@@ -5,7 +5,10 @@ mod reader;
 
 use std::{
     os::unix::net::UnixStream,
-    sync::mpsc::{self, Receiver},
+    sync::{
+        Arc,
+        mpsc::{self, Receiver},
+    },
     time::{Duration, Instant},
 };
 
@@ -25,7 +28,7 @@ use crate::windows::{
     cost::used,
     rgba, shell, window_at,
 };
-use reader::{Picture, PipeWire, Reader, UNNAMED};
+use reader::{Picture, PipeWire, Reader, UNNAMED, say_that_a_link_failed};
 
 /// The shell, and the user before it.
 struct User {
@@ -94,7 +97,7 @@ impl User {
 
 fn wish(pointer: Pointer) -> Wish {
     let app_id = "org.example.Call".into();
-    Wish { app_id, displays: true, windows: true, several: false, pointer, known: Vec::new() }
+    Wish { app_id, displays: true, windows: true, several: false, pointer, lasts: false, known: Vec::new() }
 }
 
 /// Something that is cast.
@@ -126,7 +129,7 @@ impl Casting {
     }
 
     fn begins(&mut self) {
-        let Event::Started(nodes) = self.next() else { panic!("the cast does not begin") };
+        let Event::Started(nodes, _) = self.next() else { panic!("the cast does not begin") };
         self.nodes = nodes;
     }
 
@@ -191,7 +194,7 @@ fn a_display_that_is_cast_is_what_it_shows() {
 }
 
 #[test]
-fn a_reader_that_gets_nothing_takes_nothing_from_another() {
+fn a_reader_whose_link_fails_takes_nothing_from_another() {
     let desk = Desk::start(&["320x240@60"]);
     let _pipewire = PipeWire::start(desk.dir());
     let mut app = app(&desk);
@@ -199,12 +202,54 @@ fn a_reader_that_gets_nothing_takes_nothing_from_another() {
     let casting = Casting::start(&desk, Choice::Display(1), Pointer::Hidden);
     let reader = casting.reader();
     reader.until(frames(&desk), has(RED));
-    let _other = Reader::of_nothing(casting.nodes[0].id);
-    // Nobody but PipeWire knows when it has failed.
+    say_that_a_link_failed(casting.nodes[0].id);
     let said = casting.events.recv_timeout(Duration::from_secs(1));
     assert!(said.is_err(), "{said:?}");
     paint(&mut app, &window, (120, 80), GREEN);
     reader.until(frames(&desk), has(GREEN));
+}
+
+/// Whether the other one reads as well, or takes all buffers and hangs.
+#[test]
+fn a_second_reader_takes_nothing_from_the_first() {
+    let log = tempfile::NamedTempFile::new().unwrap();
+    let writes = Arc::new(log.reopen().unwrap());
+    tracing_subscriber::fmt().with_env_filter("dwerg_portal=debug").with_writer(writes).init();
+    let waits = || std::fs::read_to_string(log.path()).unwrap().matches("has waited for its readers").count();
+    for hangs in [false, true] {
+        let desk = Desk::start(&["320x240@60"]);
+        let _pipewire = PipeWire::start(desk.dir());
+        let mut app = app(&desk);
+        let window = window_at(&desk, &mut app, "app", (100., 50.), (120, 80), RED);
+        let casting = Casting::start(&desk, Choice::Display(1), Pointer::Hidden);
+        let node = casting.nodes[0].id;
+        let reader = casting.reader();
+        reader.until(frames(&desk), has(RED));
+        // Many times more of them than there are buffers. The portal says itself when it waited, since on a busy machine
+        // each of them can take as long.
+        let goes_on = |app: &mut App| {
+            for color in [GREEN, BLUE, RED].into_iter().cycle().take(40) {
+                paint(app, &window, (120, 80), color);
+                reader.until(frames(&desk), has(color));
+            }
+        };
+        let before = waits();
+        let second = if hangs { Reader::that_hangs(node) } else { casting.reader() };
+        second.next(|| {
+            paint(&mut app, &window, (120, 80), RED);
+            desk.frame();
+        });
+        goes_on(&mut app);
+        // Once, and not each time that all four buffers have been round.
+        let waited = waits() - before;
+        assert!(
+            if hangs { (1..=3).contains(&waited) } else { waited <= 3 },
+            "it waited {waited} times, hangs: {hangs}"
+        );
+        // What it had goes back late.
+        drop(second);
+        goes_on(&mut app);
+    }
 }
 
 /// With a DRM device only, which `dev/vm` has. A reader that takes no memory of a GPU gets the other kind beside it.
