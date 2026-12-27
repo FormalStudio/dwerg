@@ -108,13 +108,21 @@ pub(crate) const BUSY: f32 = 0.5;
 
 /// The line that is written in.
 pub(crate) struct Entry {
-    pub question: SharedString,
+    pub asks: Asked,
+    /// What was asked before that and goes.
+    pub before: Vec<Asked>,
     /// What is written, or a dot for each letter of a secret.
     pub shown: String,
     pub is_secret: bool,
     /// How well it is seen: less while it is looked at, and takes nothing.
     pub share: f32,
+}
+
+/// What an entry asks while nothing is written in it.
+pub(crate) struct Asked {
+    pub question: SharedString,
     pub icon: (Icon, &'static str),
+    pub share: f32,
 }
 
 pub(crate) fn dots(count: usize) -> String {
@@ -126,22 +134,36 @@ impl Entry {
         let ink = style.shell.text;
         let faint = ink.opacity(0.7);
         let empty = self.shown.is_empty();
+        let seen = |div: Div, share: f32| div.when(share < 1., |div| div.opacity(share));
+        // One that stays the same does not flicker.
+        let others = self.before.iter().filter(|it| it.icon != self.asks.icon);
+        let mut icons: Vec<_> = others.map(|it| (it.icon, it.share, true)).collect();
+        icons.push((self.asks.icon, if icons.is_empty() { 1. } else { self.asks.share }, false));
+        let icons = icons.into_iter().map(|((icon, name), share, goes)| {
+            let icon = glyph(Glyph::symbolic(icon, name), style.em(16.), faint, nd_adwaita::button::STROKE);
+            seen(div(), share).when(goes, |icon| icon.absolute().inset_0()).child(icon)
+        });
+        let icons = div().relative().children(icons.collect::<Vec<_>>());
         let line = style.text(div(), Type::Body).flex().flex_1().min_w_0().overflow_hidden().whitespace_nowrap();
         // The end is what somebody who writes looks at.
-        let line = if empty { line.text_color(faint).child(self.question.clone()) } else { line.justify_end() };
+        let line = if empty {
+            {
+                let before = self.before.iter();
+                let before = before.map(|it| seen(div().absolute().inset_0(), it.share).child(it.question.clone()));
+                let line = line.relative().text_color(faint).children(before.collect::<Vec<_>>());
+                line.child(seen(div(), self.asks.share).child(self.asks.question.clone()))
+            }
+        } else {
+            line.justify_end()
+        };
         let caret = div().flex_none().w(px(1.)).h(style.em(19.)).bg(ink);
         style
             .entry()
             .id("password")
             .role(if self.is_secret { Name::PasswordInput } else { Name::TextInput })
-            .aria_label(self.question)
+            .aria_label(self.asks.question)
             .when(self.share < 1., |entry| entry.opacity(self.share))
-            .child(style.entry_icon(glyph(
-                Glyph::symbolic(self.icon.0, self.icon.1),
-                style.em(16.),
-                faint,
-                nd_adwaita::button::STROKE,
-            )))
+            .child(style.entry_icon(icons))
             .child(if empty {
                 line
             } else {
@@ -174,11 +196,11 @@ fn prompt(lock: &Lock, style: &Style) -> impl IntoElement + use<> {
         _ => dots(written.chars().count()),
     };
     let entry = Entry {
-        question: lock.question.clone(),
+        asks: Asked { question: lock.question.clone(), icon: (Icon::Lock, "system-lock-screen-symbolic"), share: 1. },
+        before: Vec::new(),
         shown,
         is_secret: true,
         share: if lock.stage == Stage::Looks { BUSY } else { 1. },
-        icon: (Icon::Lock, "system-lock-screen-symbolic"),
     };
     let password = lock.waits_for().map(words::lock_waits).or_else(|| lock.note.clone());
     div()

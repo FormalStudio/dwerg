@@ -24,6 +24,13 @@ pub const VEIL: [Way; 2] = [Way::Curve(Style::new(400, Curve::EaseOutCubic)), Wa
 pub const LET_IN: Style = quad(140);
 pub const GOES: [Way; 2] = [Way::InTime(LET_IN); 2];
 
+/// The first picture after a boot, and the time in it.
+const BEGINS: [Style; 2] = [Style::new(400, Curve::EaseOutQuad), quad(220)];
+/// One question of the prompt after another.
+pub const STEPS: [Way; 2] = [Way::Curve(quad(110)); 2];
+/// The fill of a row that is not beside the last one.
+const JUMP: Style = quad(75);
+
 /// How large a card or a menu is when it begins to open.
 const SMALL: f64 = 0.96;
 /// How far below its place what comes begins, after the time alone and after the list.
@@ -80,6 +87,11 @@ impl<K, T> Default for Fade<K, T> {
 }
 
 impl<K: PartialEq, T> Fade<K, T> {
+    /// With this there from the first.
+    pub fn at(key: K, thing: T) -> Self {
+        Self { all: vec![(key, thing, Motion::at(1.))] }
+    }
+
     /// This is there now, and nothing else. The ways are in and out.
     pub fn go(&mut self, to: Option<(K, T)>, [comes, goes]: [Way; 2], is_still: bool, now: Time) {
         let [comes, goes] = if is_still { [STILL; 2] } else { [comes, goes] };
@@ -111,6 +123,47 @@ impl<K: PartialEq, T> Fade<K, T> {
 
     pub fn is_moving(&self, now: Time) -> bool {
         self.all.iter().any(|(.., motion)| !motion.is_settled(now))
+    }
+}
+
+/// The first picture after a boot, which comes out of black.
+#[derive(Debug)]
+pub struct Beginning {
+    all: [Motion; 2],
+    /// A display takes a while to be lit, and only then there is a second picture.
+    waits: bool,
+    is_woken: bool,
+}
+
+impl Beginning {
+    pub fn new(is_boot: bool) -> Self {
+        Self { all: [Motion::at(if is_boot { 0. } else { 1. }); 2], waits: is_boot, is_woken: false }
+    }
+
+    /// For each picture. Somebody who is there already does not wait for it.
+    pub fn go(&mut self, is_woken: bool, now: Time) {
+        if is_woken || self.is_woken {
+            if !std::mem::replace(&mut self.is_woken, true) {
+                for motion in &mut self.all {
+                    // It goes there already, and keeps its way unless it begins anew.
+                    *motion = Motion::at(motion.sample(now).value);
+                    motion.pull(now, 1., Spring::QUICK);
+                }
+            }
+        } else if !std::mem::take(&mut self.waits) {
+            for (motion, style) in self.all.iter_mut().zip(BEGINS) {
+                motion.to(now, 1., style);
+            }
+        }
+    }
+
+    /// How well the wallpaper is seen, and the time.
+    pub fn seen(&self, now: Time) -> [f32; 2] {
+        [share(&self.all[0], now), share(&self.all[1], now)]
+    }
+
+    pub fn is_moving(&self, now: Time) -> bool {
+        self.all.iter().any(|motion| motion.target() != 1. || !motion.is_settled(now))
     }
 }
 
@@ -339,12 +392,14 @@ pub struct Rows {
     first: Motion,
     /// The fill behind the one in use, which stays with the rows when they scroll.
     fill: Motion,
+    /// The row it has left without going there, and how much of it is where it is now.
+    jumps: Option<(f64, Motion)>,
     held: Option<Time>,
 }
 
 impl Rows {
     pub fn new(first: usize, at: usize) -> Self {
-        Self { first: Motion::at(first as f64), fill: Motion::at(at as f64), held: None }
+        Self { first: Motion::at(first as f64), fill: Motion::at(at as f64), jumps: None, held: None }
     }
 
     /// `first` is the first row that is shown now, and `at` the one in use.
@@ -356,8 +411,12 @@ impl Rows {
         } else if (at - self.fill.target()).abs() <= 1. {
             self.fill.pull(now, at, Spring::MOVE);
         } else {
+            let mut share = Motion::at(0.);
+            share.to(now, 1., JUMP);
+            self.jumps = Some((self.fill(now), share));
             self.fill.jump(at);
         }
+        self.jumps = self.jumps.take().filter(|(_, share)| !is_still && !share.is_settled(now));
         if self.held.is_none() {
             if is_still { self.first.jump(first) } else { self.first.pull(now, first, Spring::SETTLE) }
         }
@@ -383,8 +442,17 @@ impl Rows {
         self.fill.sample(now).value
     }
 
+    /// All the fills that are seen, and how well.
+    pub fn fills(&self, now: Time) -> [(f64, f32); 2] {
+        let (before, new) = self.jumps.as_ref().map_or((0., 1.), |(before, motion)| (*before, share(motion, now)));
+        [(self.fill(now), new), (before, 1. - new)]
+    }
+
     pub fn is_moving(&self, now: Time) -> bool {
-        self.held.is_some() || !self.first.is_settled(now) || !self.fill.is_settled(now)
+        self.held.is_some()
+            || self.jumps.as_ref().is_some_and(|(_, share)| !share.is_settled(now))
+            || !self.first.is_settled(now)
+            || !self.fill.is_settled(now)
     }
 }
 
@@ -580,6 +648,20 @@ mod tests {
     }
 
     #[test]
+    fn a_boot_comes_out_of_black_once_its_display_is_lit() {
+        let mut begins = Beginning::new(true);
+        begins.go(false, at(0));
+        assert!(begins.seen(at(900)) == [0.; 2] && begins.is_moving(at(900)));
+        begins.go(false, at(1000));
+        begins.go(false, at(1100));
+        let [paper, time] = begins.seen(at(1100));
+        assert!(0. < paper && paper < time && time < 1., "{paper} {time}");
+        begins.go(true, at(1100));
+        assert!(begins.seen(at(1250)).iter().all(|share| *share > 0.99));
+        assert!(!Beginning::new(false).is_moving(at(0)) && Beginning::new(false).seen(at(0)) == [1.; 2]);
+    }
+
+    #[test]
     fn rows_follow_fingers_exactly_and_come_to_rest_at_a_whole_one() {
         let mut rows = Rows::new(0, 0);
         assert_eq!(rows.drag(0.4, 6, at(0)), 0);
@@ -599,6 +681,9 @@ mod tests {
         assert!((0.01..0.99).contains(&rows.fill(at(60))));
         rows.go(0, 5, false, at(60));
         assert_eq!(rows.fill(at(60)), 5.);
+        let [(to, new), (from, old)] = rows.fills(at(90));
+        assert!(to == 5. && from < 1. && (0.01..0.99).contains(&new) && new + old == 1., "{from} {new} {old}");
+        assert_eq!(rows.fills(at(200))[0], (5., 1.));
         rows.go(0, 4, true, at(60));
         assert_eq!(rows.fill(at(60)), 4.);
     }

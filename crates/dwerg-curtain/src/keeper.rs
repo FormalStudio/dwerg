@@ -56,6 +56,8 @@ pub struct Keeper {
     held: Arc<Mutex<Held<Arc<dyn Terminals>>>>,
     /// Who sends pictures at the moment. Each user does so once at a time, and keeps no other one from it.
     sends: Sends,
+    /// Somebody at the displays has said since this began that it is seen.
+    is_seen: bool,
 }
 
 /// How many each user has at the moment who is heard.
@@ -140,7 +142,7 @@ impl Keeper {
             held.expect();
         }
         let held = Arc::new(Mutex::new(held));
-        Self { folder, greeter, boot, kept, access, records, terminals, held, sends: Sends::default() }
+        Self { folder, greeter, boot, kept, access, records, terminals, held, sends: Sends::default(), is_seen: false }
     }
 
     fn opens(&mut self, from: u32, login: Login) -> io::Result<()> {
@@ -169,7 +171,8 @@ impl Keeper {
             is_unseen: !kept.shown && kept.boot == self.boot,
             desktops: kept.desktops.clone(),
         };
-        Ok(Known { last: self.kept.as_ref().map(last), access: self.access })
+        let is_boot = !self.is_seen && self.kept.as_ref().is_none_or(|kept| kept.boot != self.boot);
+        Ok(Known { last: self.kept.as_ref().map(last), access: self.access, is_boot })
     }
 
     fn looks(&mut self, from: u32, access: Access) -> io::Result<()> {
@@ -241,6 +244,7 @@ fn answer(stream: UnixStream, from: u32, keeper: &Mutex<Keeper>) -> io::Result<(
         Order::Access(access) => keeper.looks(from, access)?,
         Order::Hold | Order::Show | Order::Seen => {
             let (side, terminals, held) = (keeper.side(from)?, keeper.terminals.clone(), keeper.held.clone());
+            keeper.is_seen |= order == Order::Seen;
             let is_ours = keeper.kept.as_ref().is_none_or(|kept| kept.login.desktop == DESKTOP);
             drop(keeper);
             let files = stream.get_mut().files.take().unwrap_or_default();
@@ -328,6 +332,7 @@ mod tests {
         }
         keeper.shown(1000).unwrap();
         assert!(!is_unseen(&keeper));
+        assert!(!keeper.known(GREETER).unwrap().is_boot, "a session was seen");
         keeper.opens(GREETER, login(Some(1000))).unwrap();
         assert!(is_unseen(&keeper), "the next login is another one");
         keeper.opens(GREETER, login(None)).unwrap();
@@ -341,7 +346,7 @@ mod tests {
         let mut keeper = keeper(dir.path(), "a");
         assert!(keeper.opens(1000, login(Some(1000))).is_err());
         assert!(keeper.looks(1000, Access { large_text: true, ..Access::default() }).is_err());
-        assert_eq!(keeper.known(GREETER).unwrap(), Known::default());
+        assert_eq!(keeper.known(GREETER).unwrap(), Known { is_boot: true, ..Known::default() });
         assert!(keeper.known(1000).is_err());
     }
 
@@ -430,7 +435,10 @@ mod tests {
         assert_eq!((terminals.active().unwrap(), count()), (9, 2));
         crate::show(&socket).unwrap();
         assert_eq!((terminals.active().unwrap(), count()), (7, 2));
+        let is_boot = || crate::known(&socket).unwrap().is_boot;
+        assert!(is_boot());
         crate::tell(&socket, &Order::Seen).unwrap();
+        assert!(!is_boot());
         assert_eq!(rustix::io::read(&kept, &mut [0; 1]), Ok(0), "nobody has the other end any more");
         assert!(crate::tell(&socket, &Order::Hold).is_err(), "there is nothing to hold");
         let other = Login { desktop: "gnome".into(), ..login(Some(1000)) };

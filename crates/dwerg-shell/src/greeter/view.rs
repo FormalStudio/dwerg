@@ -19,13 +19,13 @@ use super::{
     Asks, Greeter, Person, Stage, Who,
     corner::Open,
     list::{List, ROWS},
-    motion::{self, Change, Circle, Fade, Flight, Kind, Middle, Rows, Seen, picture},
+    motion::{self, Beginning, Change, Circle, Fade, Flight, Kind, Middle, Rows, Seen, picture},
     reader::{Page, first_line},
     thumb::Grab,
     tip::{self, Of, Tip},
 };
 use crate::{
-    lock::view::{BUSY, Entry, clock, dots, hint, places, portrait as face},
+    lock::view::{Asked, BUSY, Entry, clock, dots, hint, places, portrait as face},
     look::Look,
     menu::{Menu, Row, Sheet},
     words,
@@ -95,6 +95,9 @@ pub struct Screen {
     busy: Fade<(), ()>,
     corner: Fade<(), ()>,
     veil: Fade<(), ()>,
+    begins: Beginning,
+    /// What the prompt asks and what it has asked before that, and whether something is written over it.
+    steps: Fade<Step, bool>,
     /// What makes the wallpaper darker for more contrast.
     wash: Fade<(), ()>,
 }
@@ -140,6 +143,34 @@ impl Form {
 
     fn is_secret(&self) -> bool {
         self.who != Who::Unlisted && self.stage != Stage::Asks { echo: true }
+    }
+}
+
+/// What changes in the prompt from one question to the next, while the rest stays where it is.
+#[derive(Clone, PartialEq)]
+struct Step {
+    title: SharedString,
+    question: SharedString,
+    names: bool,
+}
+
+impl Step {
+    fn of(form: &Form, style: &Style, window: &Window) -> Self {
+        let question = match Screen::is_long(form, style, window).0 {
+            true if form.is_secret() => words::PASSWORD.into(),
+            true => words::ANSWER.into(),
+            false => form.question.clone(),
+        };
+        Self { title: form.title.clone(), question, names: form.who == Who::Unlisted }
+    }
+
+    fn asks(&self, share: f32) -> Asked {
+        let icon = if self.names {
+            (Icon::User, "avatar-default-symbolic")
+        } else {
+            (Icon::Lock, "system-lock-screen-symbolic")
+        };
+        Asked { question: self.question.clone(), icon, share }
     }
 }
 
@@ -224,6 +255,7 @@ impl Screen {
                 }
             })
             .detach();
+            let begins = Beginning::new(greeter.read(cx).is_boot);
             let mut screen = Self {
                 greeter,
                 display,
@@ -257,6 +289,8 @@ impl Screen {
                 busy: Fade::default(),
                 corner: Fade::default(),
                 veil: Fade::default(),
+                begins,
+                steps: Fade::default(),
                 wash: Fade::default(),
             };
             screen.rests(cx);
@@ -317,10 +351,10 @@ impl Screen {
         }
     }
 
-    /// The first row that is shown and the one in use, in rows.
-    fn rows_now(&self, list: &List) -> (f64, f64) {
-        let now = motion::now();
-        self.rows.as_ref().map_or((list.first as f64, list.at as f64), |rows| (rows.first(now), rows.fill(now)))
+    /// The first row that is shown and what is behind the one in use, in rows.
+    fn rows_now(&self, list: &List) -> (f64, [(f64, f32); 2]) {
+        let still = (list.first as f64, [(list.at as f64, 1.), (0., 0.)]);
+        self.rows.as_ref().map_or(still, |rows| (rows.first(motion::now()), rows.fills(motion::now())))
     }
 
     /// The picture of a row, if all of that is seen.
@@ -551,7 +585,7 @@ impl Screen {
         let room = self.room(window, cx);
         let mut list = list.clone();
         list.first = list.first.min(count.saturating_sub(room.rows));
-        let (first, fill) = self.rows_now(&list);
+        let (first, fills) = self.rows_now(&list);
         // From the top of the list, and how much of a row there is in it.
         let place = |at: f64| {
             let above = at - first;
@@ -561,11 +595,13 @@ impl Screen {
         let shown = first.floor() as usize..count.min((first + room.rows as f64).ceil() as usize);
         let rows: Vec<_> = shown.map(|at| self.person(at, &list, &room, place(at as f64), paper, cx)).collect();
         let high = room.row * room.rows as f32 + GAP * room.rows.saturating_sub(1) as f32;
-        let [top, share] = place(fill);
-        let fill = div().absolute().left_0().top(px(top)).w(room.wide).h(room.row).rounded(ROW_RADIUS);
-        let fill = (share > 0.).then(|| fill.bg(black().opacity(0.44 * share)));
+        let fills = fills.map(|(at, seen)| {
+            let [top, share] = place(at);
+            let fill = div().absolute().left_0().top(px(top)).w(room.wide).h(room.row).rounded(ROW_RADIUS);
+            (share * seen > 0.).then(|| fill.bg(black().opacity(0.44 * share * seen)))
+        });
         let around = |inner: Div| inner.absolute().top(BESIDE).left(BESIDE).w(room.wide).h(high);
-        let rows = around(div()).children(fill).children(rows);
+        let rows = around(div()).children(fills.into_iter().flatten()).children(rows);
         let rows = div().absolute().inset(-BESIDE).when(first.fract() != 0., |rows| rows.overflow_hidden()).child(rows);
         // How much there is, beside the rows.
         let hidden = count.saturating_sub(room.rows);
@@ -791,19 +827,34 @@ impl Screen {
             Stage::Looks | Stage::Opens if written.is_empty() => dots(form.sent),
             _ => dots(written.chars().count()),
         };
-        let icon =
-            if names { (Icon::User, "avatar-default-symbolic") } else { (Icon::Lock, "system-lock-screen-symbolic") };
-        let (is_long, wide) = Self::is_long(form, style, window);
-        let question = match is_long {
-            true if is_secret => words::PASSWORD.into(),
-            true => words::ANSWER.into(),
-            false => form.question.clone(),
-        };
-        let now = motion::now();
+        let wide = Self::is_long(form, style, window).1;
+        let (now, step) = (motion::now(), Step::of(form, style, window));
+        let (mut before, mut fresh) = (Vec::new(), 1.);
+        for (other, is_written, share, is_there) in self.steps.seen(now).filter(|_| paper.is_live()) {
+            if is_there { fresh = share } else { before.push((other, share, *is_written)) }
+        }
         let share = 1. - (1. - BUSY) * self.busy.most(now);
-        let entry = Entry { question, shown, is_secret, share, icon };
+        let entry = Entry {
+            asks: step.asks(fresh),
+            // What is written was over the question, which is not to be seen on its way out then.
+            before: before.iter().map(|(step, share, hid)| step.asks(if *hid { 0. } else { *share })).collect(),
+            shown,
+            is_secret,
+            share,
+        };
         let person = form.person();
-        let title = div().relative().child(style.text(div(), Type::Title).child(form.title.clone()));
+        let of = |title: &SharedString, share: f32| {
+            let title = style.text(div(), Type::Title).child(title.clone());
+            title.when(share < 1., |title| title.opacity(share))
+        };
+        let (mut left, mut comes) = (Vec::new(), 1.);
+        for (step, share, _) in before.into_iter().filter(|(before, ..)| before.title != form.title) {
+            // As wide as it likes, around the middle of the new one.
+            let place = div().absolute().top_0().left(relative(0.5)).ml(wide / -2.).w(wide).flex().justify_center();
+            left.push(place.child(of(&step.title, share)));
+            comes = fresh;
+        }
+        let title = div().relative().child(of(&form.title, comes)).children(left);
         // It hangs from the name, which stays where the lock has it.
         let flies = person.is_some_and(|person| self.flight.as_ref().is_some_and(|flight| flight.of == person.id));
         let face_of = (!flies).then(|| portrait(person, face(window), style));
@@ -1041,12 +1092,19 @@ impl Screen {
         self.tips.go(tip.map(|of| (of, ())), opens, is_still && !is_over, time);
         self.corner.go(now.has_corner.then_some(((), ())), motion::CORNER, is_still, time);
         self.veil.go(greeter.ending.is_some().then_some(((), ())), motion::VEIL, false, time);
+        self.begins.go(greeter.prompt, time);
         let wash = (greeter.access.high_contrast && !is_over).then_some(((), ()));
         self.wash.go(wash, motion::GOES, false, time);
         if now.kind == Some(Kind::Form) {
             let notes = Self::notes_of(&now.form, is_written, style, window);
             let notes = (!notes.lines.is_empty()).then_some((notes, ()));
             self.notes.go(notes, motion::NOTES, is_still, time);
+            let step = Step::of(&now.form, style, window);
+            if before == now.kind {
+                self.steps.go(Some((step, is_written)), motion::STEPS, is_still, time);
+            } else {
+                self.steps = Fade::at(step, is_written);
+            }
             self.busy.go(now.form.is_busy().then_some(((), ())), motion::BUSY, is_still, time);
         }
         match now.kind {
@@ -1070,6 +1128,8 @@ impl Screen {
             || self.corner.is_moving(now)
             || self.veil.is_moving(now)
             || self.wash.is_moving(now)
+            || self.begins.is_moving(now)
+            || self.steps.is_moving(now)
     }
 
     /// One of the things in the middle, which can be on its way.
@@ -1167,7 +1227,8 @@ impl Render for Screen {
             let row = div().absolute().top_0().left_0().w_full().opacity(corner).child(row);
             if now.has_corner { row.into_any_element() } else { picture("corner", row).into_any_element() }
         });
-        let (veil, wash) = (self.veil.most(time), self.wash.most(time));
+        let [paper_share, clock_share] = self.begins.seen(time);
+        let (veil, wash) = (self.veil.most(time).max(1. - paper_share), self.wash.most(time));
         let veil = (veil > 0.).then(|| div().absolute().inset_0().occlude().bg(black().opacity(veil)));
         let corner = Vec::from_iter(corner);
         // The keyboard goes through them in this order, and what has to be answered first is over the corner.
@@ -1198,7 +1259,10 @@ impl Render for Screen {
             .relative()
             .text_color(white())
             .when(wash > 0., |all| all.bg(black().opacity(0.45 * wash)))
-            .children(clocks.at.map(|above| at(above).child(clock(&greeter.format, &time, &clocks.style))))
+            .children(clocks.at.map(|above| {
+                let place = at(above).when(clock_share < 1., |place| place.opacity(clock_share));
+                place.child(clock(&greeter.format, &time, &clocks.style))
+            }))
             .children(first)
             .children(last)
             .children(veil)

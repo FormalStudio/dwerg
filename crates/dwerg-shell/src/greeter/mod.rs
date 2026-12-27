@@ -119,6 +119,8 @@ struct Greeter {
     /// The last login, where that is known.
     last: Option<Last>,
     access: Access,
+    /// The displays have shown nothing of it yet since the machine started.
+    is_boot: bool,
     /// Has the last of these remembered.
     remembers: Option<Task<()>>,
     /// How the machine may be ended from here.
@@ -182,6 +184,7 @@ pub fn start(cx: &mut App) {
         desktop: 0,
         last: known.last,
         access: known.access,
+        is_boot: known.is_boot,
         remembers: None,
         ends: Vec::new(),
         asks: None,
@@ -738,7 +741,7 @@ impl Greeter {
 
     /// Somebody is there, so the prompt is.
     fn touched(&mut self, on: DisplayId, cx: &mut Context<Self>) {
-        (self.prompt, self.owner) = (true, Some(on));
+        (self.prompt, self.owner, self.is_boot) = (true, Some(on), false);
         self.stays(cx);
         if self.stage == Stage::Rest && self.failed.is_none() {
             self.begin(cx);

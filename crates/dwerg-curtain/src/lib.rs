@@ -94,6 +94,8 @@ pub struct Known {
     /// None before the first login.
     pub last: Option<Last>,
     pub access: Access,
+    /// Nothing was seen since the machine started but what it shows meanwhile.
+    pub is_boot: bool,
 }
 
 /// What somebody needs to use the login screen. It is the same for all, since nobody has logged in there yet.
