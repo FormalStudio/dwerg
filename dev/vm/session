@@ -655,7 +655,7 @@ def x11_apps_have_a_display(m):
         # GNOME gives the sockets to its Xwayland, which starts somewhere during the login.
         owners = m.guest.root(f"for p in $(ss -xlp | grep '/tmp/.X11-unix/X{display.removeprefix(':')} ' | grep -o 'pid=[0-9]*' | cut -d= -f2 | sort -u); do "
                               "echo $(cat /proc/$p/comm) of $(cat /proc/$(ps -o ppid= -p $p | tr -d ' ')/comm); done").splitlines()
-        assert owners and all("gnome-shell" in one.split() for one in owners), f"{display}: {owners}"
+        assert owners and all(one.startswith("gnome-shell of ") or one == "Xwayland of gnome-shell" for one in owners), f"{display}: {owners}"
         assert not m.ours(), m.ours()
         m.user("gnome-session-quit --logout --no-prompt")
         m.wait_for_login_screen()
