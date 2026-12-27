@@ -1,6 +1,9 @@
 //! The fingerprint reader as fprintd knows it. Whose finger it is, is PAM's to find out and not known here.
 
-use futures_lite::StreamExt;
+use std::time::Duration;
+
+use async_io::Timer;
+use futures_lite::{StreamExt, future};
 use zbus::{
     Proxy,
     fdo::PropertiesProxy,
@@ -14,6 +17,8 @@ const MANAGER: &str = "net.reactivated.Fprint.Manager";
 const DEVICE: &str = "net.reactivated.Fprint.Device";
 const PATH: &str = "/net/reactivated/Fprint/Manager";
 const TOUCHED: &str = "finger-present";
+/// How fprintd says that it knows no finger of a user.
+const NONE: &str = "net.reactivated.Fprint.Error.NoEnrolledPrints";
 
 /// Something about the reader.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -22,6 +27,30 @@ pub enum Heard {
     Name(String),
     /// Whether a finger is on it. Not every reader says so.
     Touched(bool),
+}
+
+/// The name of the reader that PAM uses, when it knows a finger of this user. It fails where there is no reader, and is
+/// nothing when that is not known after so long.
+pub async fn of_user(patience: Duration) -> Option<zbus::Result<Option<String>>> {
+    let late = async {
+        Timer::after(patience).await;
+        None
+    };
+    future::or(async { Some(find().await) }, late).await
+}
+
+async fn find() -> zbus::Result<Option<String>> {
+    let bus = crate::bus::system().await?;
+    let manager = Proxy::new(&bus, FPRINTD, PATH, MANAGER).await?;
+    let path: OwnedObjectPath = manager.call("GetDefaultDevice", &()).await?;
+    let device: Proxy<'_> = Builder::new(&bus).destination(FPRINTD)?.path(path)?.interface(DEVICE)?.build().await?;
+    // Without a name it is the caller, and nobody is asked who they are for that.
+    match device.call::<_, _, Vec<String>>("ListEnrolledFingers", &"").await {
+        Ok(fingers) if !fingers.is_empty() => Ok(Some(device.get_property("name").await?)),
+        Ok(_) => Ok(None),
+        Err(zbus::Error::MethodError(error, ..)) if error.as_str() == NONE => Ok(None),
+        Err(error) => Err(error),
+    }
 }
 
 /// Tells `hear` the name of the reader that PAM uses, and each time that a finger comes or goes. It fails where there is no

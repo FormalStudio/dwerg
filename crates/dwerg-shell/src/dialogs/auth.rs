@@ -9,8 +9,13 @@ use std::{
     time::{Duration, Instant},
 };
 
-use dwerg_services::agents::polkit::{AGAIN, Agent, Answers, Attempt, Event, Places, Request, Said};
+use dwerg_services::{
+    agents::polkit::{AGAIN, Agent, Answers, Attempt, Event, Places, Request, Said, Scan},
+    bus::name_of,
+    fingerprint::{self, Heard},
+};
 use dwerg_ui::{
+    fingerprint::{Fingerprint, Ink, Kind, Says},
     gpui::{
         App, AppContext, Context, Div, Entity, FocusHandle, InteractiveElement, IntoElement, KeyDownEvent,
         ParentElement, Pixels, Render, Role as Name, ScrollHandle, SharedString, Stateful, StatefulInteractiveElement,
@@ -25,12 +30,19 @@ use crate::{
     lock::{self, Private, Secret},
     look::Look,
     model::Desktop,
+    reader::{Reader, Reading},
     surface::{Role, State, Surface, SurfaceEvent, SurfaceOptions, open_surface},
     words,
 };
 
 /// So long after it can be seen, the dialog takes neither Enter nor Escape nor a press: that was for what was there before.
 const READ: Duration = Duration::from_millis(500);
+/// The dialog waits so long for fprintd before it opens, since it is higher where a finger will do. After that it has the
+/// height that it had last.
+const PATIENCE: Duration = Duration::from_millis(250);
+/// The side of the reader's sign, and the space between it and its line.
+const SIGN: f32 = 24.;
+const SIGN_GAP: f32 = 4.;
 /// How many letters of what a program has written are shown. pkexec has the whole command in its text.
 const LONGEST: usize = 4000;
 /// How far an arrow key moves the text.
@@ -62,6 +74,8 @@ enum Door {
 
 /// Who has to prove it.
 struct Who {
+    /// It is whoever is in this session.
+    is_own: bool,
     login: String,
     shown: SharedString,
     picture: Option<PathBuf>,
@@ -92,6 +106,17 @@ pub struct Auth {
     asked: bool,
     /// PAM has said itself what is wrong.
     warned: bool,
+    /// Looks at what fprintd knows of the user, before the dialog opens.
+    looks: Option<Task<()>>,
+    /// There is a place for the reader's sign.
+    has_reader: bool,
+    kind: Kind,
+    reading: Reading,
+    sign: Fingerprint,
+    /// Hears from fprintd when a finger is on the reader.
+    follows: Option<Task<()>>,
+    /// What a password can end.
+    scan: Option<Scan>,
     /// The way to the helper, and what hears it.
     attempt: Option<(Option<Answers>, Task<()>)>,
     /// The entry, Cancel and Authenticate.
@@ -123,6 +148,13 @@ pub fn start(desktop: Entity<Desktop>, places: Places, cx: &mut App) -> anyhow::
         entered: false,
         asked: false,
         warned: false,
+        looks: None,
+        has_reader: false,
+        kind: Kind::default(),
+        reading: Reading::default(),
+        sign: Fingerprint::default(),
+        follows: None,
+        scan: None,
         attempt: None,
         focus: [(); 3].map(|()| cx.focus_handle().tab_stop(true)),
         surface: None,
@@ -203,7 +235,7 @@ impl Who {
         let login = login.into_string().ok()?;
         let picture = face::picture(&login, id == own);
         let shown = if id == 0 { words::ADMINISTRATOR.into() } else { shown.into() };
-        Some(Self { login, shown, picture })
+        Some(Self { is_own: id == own, login, shown, picture })
     }
 }
 
@@ -238,6 +270,7 @@ impl Auth {
         let request = self.requests.pop_front();
         self.secret.clear();
         (self.attempt, self.seen, self.shaken) = (None, None, None);
+        (self.looks, self.follows, self.scan) = (None, None, None);
         if let Some(surface) = self.surface.as_ref().filter(|_| self.door == Door::Open) {
             if is_answered {
                 surface.close()
@@ -274,18 +307,46 @@ impl Auth {
 
     /// Opens the dialog for the first request.
     fn show(&mut self, cx: &mut Context<Self>) {
-        let (Some(request), Some(surface)) = (self.requests.front(), self.surface.clone()) else { return };
+        let Some(request) = self.requests.front() else { return };
         let Some(who) = Who::of(request) else {
             tracing::error!("polkit asks for nobody that is known here");
             return self.dismiss(cx);
         };
-        let cookie = request.cookie.clone();
+        // fprintd says nothing of the fingers of somebody else.
+        let is_own = who.is_own;
         self.message = dialog::clean(&request.message, LONGEST).into();
         self.who = Some(who);
         self.scroll = ScrollHandle::new();
         self.private.get_or_insert_with(Private::begin);
         self.desktop.update(cx, |desktop, cx| desktop.set_proves(true, cx));
         self.start_over();
+        if !is_own {
+            self.has_reader = false;
+            return self.open(cx);
+        }
+        self.looks = Some(cx.spawn(async move |auth, cx| {
+            let known = fingerprint::of_user(PATIENCE).await;
+            let opens = |auth: &mut Self, cx: &mut Context<Self>| {
+                match known {
+                    Some(Ok(name)) => {
+                        auth.has_reader = name.is_some();
+                        auth.kind = name.map_or(auth.kind, |name| Kind::of(dwerg_settings::is_touch_id(&name)));
+                    }
+                    Some(Err(error)) => {
+                        tracing::debug!("no fingerprint reader: {}", name_of(&error));
+                        auth.has_reader = false;
+                    }
+                    None => {}
+                }
+                auth.open(cx);
+            };
+            auth.update(cx, opens).ok();
+        }));
+    }
+
+    fn open(&mut self, cx: &mut Context<Self>) {
+        let (Some(request), Some(surface)) = (self.requests.front(), self.surface.clone()) else { return };
+        let cookie = request.cookie.clone();
         let auth = cx.weak_entity();
         // The height of the text needs the window, which can not be read while a window is what called this.
         cx.defer(move |cx| {
@@ -319,6 +380,7 @@ impl Auth {
         self.secret.clear();
         self.question = words::PASSWORD.into();
         (self.stage, self.entered, self.note, self.attempt) = (Stage::Begins, false, None, None);
+        (self.reading, self.sign, self.follows, self.scan) = Default::default();
     }
 
     /// Begins when the dialog can be seen, and again after it could not be.
@@ -335,7 +397,8 @@ impl Auth {
     fn begin(&mut self, cx: &mut Context<Self>) {
         let (Some(request), Some(who)) = (self.requests.front(), &self.who) else { return };
         let (helper, login, cookie) = (self.places.helper.clone(), who.login.clone(), request.cookie.clone());
-        (self.stage, self.asked, self.warned) = (Stage::Begins, false, false);
+        (self.stage, self.asked, self.warned, self.scan) = (Stage::Begins, false, false, None);
+        self.reading.next();
         let hears = cx.spawn(async move |auth, cx| {
             let ended = async {
                 let mut attempt = Attempt::start(&helper, &login, &cookie).await?;
@@ -369,14 +432,90 @@ impl Auth {
     fn failed(&mut self, error: &io::Error, cx: &mut Context<Self>) {
         tracing::error!("polkit's helper: {error}");
         self.secret.clear();
+        (self.follows, self.scan) = (None, None);
+        self.reading.goes();
+        self.sign_shows(false, cx);
         self.note = Some(words::LOCK_STOPPED.into());
         (self.stage, self.entered, self.attempt) = (Stage::Begins, false, None);
         cx.notify();
     }
 
+    /// Hears from fprintd what the reader is called, and when a finger is on it. The helper says neither.
+    fn follow_reader(&mut self, cx: &mut Context<Self>) {
+        if self.follows.is_some() {
+            return;
+        }
+        self.follows = Some(cx.spawn(async move |auth, cx| {
+            let mut to = cx.clone();
+            let hear = |heard| {
+                let hears = |auth: &mut Self, cx: &mut Context<Self>| {
+                    match heard {
+                        Heard::Name(name) => auth.kind = Kind::of(dwerg_settings::is_touch_id(&name)),
+                        Heard::Touched(touched) => auth.reading.touched(touched),
+                    }
+                    auth.sign_shows(false, cx);
+                };
+                auth.update(&mut to, hears).ok();
+            };
+            if let Err(error) = fingerprint::follow(hear).await {
+                tracing::info!("nothing is known of a fingerprint reader: {}", name_of(&error));
+            }
+        }));
+    }
+
+    /// Draws what the reader has to say now. A finger that was wrong is shown again after another one.
+    fn sign_shows(&mut self, wrong_again: bool, cx: &mut Context<Self>) {
+        let sign = self.reading.reader.sign();
+        if wrong_again || sign != self.sign.sign() {
+            self.sign.shows(sign, &Look::of(cx).desktop);
+        }
+        cx.notify();
+    }
+
+    /// Has PAM go on to the password that is written, instead of when the reader's time has run out.
+    fn end_scan(&mut self, cx: &mut Context<Self>) {
+        let (Some(scan), Some(agent)) = (self.scan.take(), self.agent.clone()) else { return };
+        cx.background_spawn(async move {
+            let told = agent.use_password(&scan).await;
+            told.unwrap_or_else(|error| tracing::warn!("the reader's time has to run out: {error}"));
+        })
+        .detach();
+    }
+
     fn said(&mut self, said: Said, cx: &mut Context<Self>) {
+        let of_reader = match &said {
+            Said::Tells(text) => Some(lock::Said::Tells(dialog::clean(text, LONGEST))),
+            Said::Warns(text) => Some(lock::Said::Warns(dialog::clean(text, LONGEST))),
+            Said::Wrong if !self.asked && self.reading.reader != Reader::Rests => Some(lock::Said::Wrong),
+            _ => None,
+        };
+        let of_reader = of_reader.filter(|said| *said == lock::Said::Wrong || self.reading.concerns(said));
+        if let Some(of_reader) = of_reader {
+            let is_wrong = self.reading.hears(&of_reader);
+            self.follow_reader(cx);
+            self.sign_shows(is_wrong, cx);
+            if of_reader == lock::Said::Wrong {
+                // It was all there is to prove it with. Enter begins another one.
+                (self.attempt, self.stage) = (None, Stage::Begins);
+            }
+            return;
+        }
         match said {
+            Said::Scans(scan) => {
+                self.scan = Some(scan);
+                if self.entered {
+                    self.end_scan(cx);
+                }
+            }
             Said::Asks { question, echo } => {
+                if echo {
+                    // What was written before was meant for a password, and this is shown.
+                    self.secret.clear();
+                    self.entered = false;
+                }
+                self.reading.gives_way();
+                (self.follows, self.scan) = (None, None);
+                self.sign_shows(false, cx);
                 let question = dialog::clean(&question, LONGEST);
                 let question = question.trim_end_matches(':');
                 self.question = if question.is_empty() { words::PASSWORD.into() } else { question.to_owned().into() };
@@ -429,6 +568,8 @@ impl Auth {
                 self.entered = !is_empty;
                 if way.is_none() {
                     self.begin(cx);
+                } else if self.entered {
+                    self.end_scan(cx);
                 }
             }
         }
@@ -479,7 +620,7 @@ impl Auth {
         let texts = [(words::AUTHENTICATION.into(), Type::Title), (self.message.clone(), Type::Body)];
         let texts: Pixels = texts.iter().map(|(text, step)| style.text_height(text, *step, wide, window)).sum();
         let name = style.text_height(&"A".into(), Type::Title, wide, window);
-        let fixed = AVATAR + style.entry_size().height + note_height(style, window) + dialog::button_height(style);
+        let fixed = AVATAR + style.entry_size().height + self.below(style, window) + dialog::button_height(style);
         let all = (PADDING * 2. + texts + name + fixed + SPACING * 6.).ceil();
         let lowest = self.desktop.read(cx).outputs.values().map(|output| output.size.1).min();
         let height = lowest.map_or(all, |lowest| all.min(px(lowest as f32) - PADDING * 2.));
@@ -501,6 +642,43 @@ impl Auth {
     fn text(&self, style: &Style, cx: &mut Context<Self>) -> impl IntoElement {
         let text = style.text(div(), Type::Body).child(self.message.clone());
         dialog::scrolled(text, &self.scroll, self.hidden(), style, cx.listener(|_, _, _, cx| cx.notify())).flex_1()
+    }
+
+    /// The place under the entry, which is kept so that nothing moves when there is something to say: for a line, or for the
+    /// reader's sign and a line. Where the text is large that is two of them. A line of PAM's own that is too long goes on in
+    /// the space above the buttons.
+    fn below(&self, style: &Style, window: &Window) -> Pixels {
+        let high = |text| style.text_height(&text, Type::Body, WIDTH - PADDING * 2., window);
+        let line = high("A".into());
+        let own = [words::LOCK_WRONG, words::LOCK_STOPPED, words::CAPS_LOCK];
+        let says = Says::ALL.map(|says| self.kind.words(says));
+        let says = own.iter().chain(says.iter().filter(|_| self.has_reader));
+        let words = says.fold(line, |most, words| most.max(high((*words).into()))).min(line * 2.);
+        if self.has_reader { style.em(SIGN) + style.em(SIGN_GAP) + words } else { words }
+    }
+
+    /// What there is to say, of the password or of the reader, for which there is one line. The password comes first. Only
+    /// that the reader wants it is more important than Caps Lock, until some of it is written.
+    fn notes(&self, style: &Style, window: &Window) -> impl IntoElement {
+        let wants = matches!(self.reading.reader, Reader::Says(Says::WantsPassword(_) | Says::Wrong { again: false }));
+        let caps = window.capslock().on && !(wants && self.secret.text().is_empty() && self.note.is_none());
+        let note = caps.then(|| words::CAPS_LOCK.into()).or_else(|| self.note.clone());
+        let words = self.reading.reader.words(self.kind);
+        let ink = Ink { rest: style.shell.text_second, full: style.shell.text };
+        let sign = (self.has_reader && words.is_some()).then(|| self.sign.draw(ink, false, style));
+        let words = words.filter(|_| note.is_none());
+        let line = |text| div().w_full().flex_none().line_clamp(2).child(text);
+        style
+            .text(div(), Type::Body)
+            .w_full()
+            .flex_none()
+            .h(self.below(style, window))
+            .flex()
+            .flex_col()
+            .items_center()
+            .children(sign.map(|sign| div().flex_none().pb(style.em(SIGN_GAP)).child(sign)))
+            .children(words.map(|words| line(words).id("fingerprint").role(Name::Status)))
+            .children(note.map(|note| line(note).id("note")))
     }
 
     /// How far the entry is from its place after a wrong answer.
@@ -566,19 +744,12 @@ impl Auth {
     }
 }
 
-/// The place for a line under the entry, which is kept so that nothing moves when there is something to say. A second one
-/// goes into the space above the buttons.
-fn note_height(style: &Style, window: &Window) -> Pixels {
-    style.text_height(&"A".into(), Type::Body, WIDTH, window)
-}
-
 impl Render for Auth {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let style = Look::of(cx).desktop.on(window);
         let shake = self.shake(&style, window);
         let buttons = [false, true].map(|yes| self.button(yes, &style, window, cx));
         let name = self.who.as_ref().map_or_else(SharedString::default, |who| who.shown.clone());
-        let note = window.capslock().on.then(|| words::CAPS_LOCK.into()).or_else(|| self.note.clone());
         div()
             .id("dialog")
             .role(Name::AlertDialog)
@@ -600,15 +771,7 @@ impl Render for Auth {
             .child(face::draw(self.who.as_ref().and_then(|who| who.picture.clone()), AVATAR, style.shell.text))
             .child(style.text(div(), Type::Title).flex_none().max_w_full().truncate().child(name))
             .child(self.entry(&style, window, shake))
-            .child(
-                style
-                    .text(div(), Type::Body)
-                    .id("note")
-                    .w_full()
-                    .flex_none()
-                    .h(note_height(&style, window))
-                    .children(note.map(|note| div().line_clamp(2).child(note))),
-            )
+            .child(self.notes(&style, window))
             .child(style.row().w_full().flex_none().gap(dialog::BUTTON_GAP).children(buttons))
     }
 }

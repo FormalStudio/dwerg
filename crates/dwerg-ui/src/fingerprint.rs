@@ -498,6 +498,21 @@ pub enum Says {
     Gone,
 }
 
+impl Says {
+    /// All of it, for whoever has to have room for it.
+    pub const ALL: [Self; 9] = [
+        Self::Ready,
+        Self::Reads,
+        Self::Wrong { again: true },
+        Self::Wrong { again: false },
+        Self::WantsPassword(Why::AfterBoot),
+        Self::WantsPassword(Why::LockedOut),
+        Self::WantsPassword(Why::Late),
+        Self::WantsPassword(Why::Unknown),
+        Self::Gone,
+    ];
+}
+
 impl Kind {
     /// `dwerg_settings::is_touch_id` knows it from the name of the reader.
     pub fn of(is_touch_id: bool) -> Self {

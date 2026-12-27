@@ -62,7 +62,7 @@ pub(crate) async fn start(bus: &Connection, name: &str) {
 }
 
 /// What may be written down of an error. The rest is somebody's text, which can have the name of a network in it.
-pub(crate) fn name_of(error: &zbus::Error) -> String {
+pub fn name_of(error: &zbus::Error) -> String {
     match error {
         zbus::Error::MethodError(name, ..) => name.to_string(),
         zbus::Error::FDO(error) => zbus::DBusError::name(&**error).to_string(),
