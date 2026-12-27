@@ -24,7 +24,7 @@ pub struct Drives {
     drives: Vec<Drive>,
     /// Those that were asked to let go: nothing while they are at it, or why they did not.
     ejected: HashMap<String, Option<SharedString>>,
-    popup: Entity<Popup>,
+    pub(super) popup: Entity<Popup>,
     open: Option<Seat>,
 }
 
@@ -33,7 +33,9 @@ impl Drives {
     pub fn new(asks: bool, cx: &mut Context<Self>) -> Self {
         let popup = cx.new(|_| Popup::default());
         cx.observe(&popup, |drives, popup, cx| {
-            if !popup.read(cx).is_open() && drives.open.take().is_some() {
+            if popup.read(cx).opened {
+                cx.notify();
+            } else if !popup.read(cx).is_open() && drives.open.take().is_some() {
                 // Why something failed is said once.
                 drives.ejected.retain(|_, failed| failed.is_none());
                 cx.notify();

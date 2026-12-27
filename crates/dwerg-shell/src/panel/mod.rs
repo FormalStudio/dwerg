@@ -380,7 +380,7 @@ impl Panel {
         .detach();
         cx.observe(&shown.tray, |panel, tray, cx| {
             let tray = tray.read(cx);
-            let hangs = tray.open_on(panel.display);
+            let hangs = tray.open_on(panel.display).filter(|_| tray.popup.read(cx).opened);
             if panel.hangs == hangs && panel.faces == tray.faces() {
                 return;
             }
@@ -391,7 +391,7 @@ impl Panel {
         let bar = settings.bar.clone();
         cx.observe(&shown.drives, |panel, drives, cx| {
             let drives = drives.read(cx);
-            let now = (drives.are_there(), drives.is_open_on(panel.display));
+            let now = (drives.are_there(), drives.is_open_on(panel.display) && drives.popup.read(cx).opened);
             if panel.drives != now {
                 panel.change(cx, |panel| panel.drives = now);
             }

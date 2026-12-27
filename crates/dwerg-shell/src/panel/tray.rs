@@ -39,7 +39,7 @@ pub struct Tray {
     faces: Vec<Face>,
     /// How many icons there have been.
     count: u32,
-    popup: Entity<Popup>,
+    pub(super) popup: Entity<Popup>,
     // Keep the app menu alive until More Icons has replaced it and the compositor settles it.
     previous: Entity<Popup>,
     alternate: bool,
@@ -123,8 +123,12 @@ impl Tray {
         let previous = cx.new(|_| Popup::default());
         for menu in [&popup, &previous] {
             cx.observe(menu, |tray, popup, cx| {
-                if tray.popup == popup && !popup.read(cx).is_open() {
-                    tray.leave(None, cx);
+                if tray.popup == popup {
+                    if popup.read(cx).opened {
+                        cx.notify();
+                    } else if !popup.read(cx).is_open() {
+                        tray.leave(None, cx);
+                    }
                 }
             })
             .detach();

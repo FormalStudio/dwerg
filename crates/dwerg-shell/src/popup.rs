@@ -19,6 +19,8 @@ const FREE: i32 = 80;
 #[derive(Default)]
 pub struct Popup {
     open: Option<(Surface, Entity<Menu>)>,
+    /// The compositor has taken the first picture and dismissed the previous menu.
+    pub(crate) opened: bool,
     /// Whether it is on its way out.
     closes: bool,
 }
@@ -51,7 +53,12 @@ impl Popup {
         let (closes, gone) = (cx.weak_entity(), cx.weak_entity());
         let listener = move |event, cx: &mut App| {
             let heard = |popup: &mut Self, cx: &mut Context<Self>| match event {
+                SurfaceEvent::Opened(_) => {
+                    popup.opened = true;
+                    cx.notify();
+                }
                 SurfaceEvent::Closed(_) => {
+                    popup.opened = false;
                     popup.closes = true;
                     cx.notify();
                 }
@@ -76,6 +83,7 @@ impl Popup {
             }
             None => surface.role().set_placement(Placement::Pointer),
         }
+        self.opened = false;
         self.closes = false;
         self.open = made.map(|menu| (surface, menu));
         Ok(())
@@ -103,6 +111,7 @@ impl Popup {
     }
 
     fn remove(&mut self, cx: &mut App) {
+        self.opened = false;
         let Some((surface, _)) = self.open.take() else { return };
         if let Err(error) = surface.window().update(cx, |_, window, _| window.remove_window()) {
             tracing::debug!("the menu is gone already: {error}");

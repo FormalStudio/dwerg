@@ -385,6 +385,14 @@ fn what_is_too_much_for_the_bar_is_in_a_menu() {
     bar.stage.key(ESCAPE);
     bar.menu(false);
 
+    bar.click(640., 12., LEFT);
+    for x in [more, 640.] {
+        bar.stage.desk.control(&dwerg_comp::control::Command::Pointer { x, y: 12. });
+    }
+    bar.stage.settle();
+    assert!(bar.stage.desk.report().surfaces.iter().any(|s| s.name == "calendar" && s.open));
+    bar.stage.key(ESCAPE);
+
     bar.follow(&format!("{DARK}bar.tray-max = 7"));
     assert_eq!(icons().len(), 7);
     bar.follow(&format!("{DARK}bar.tray = \"menu\""));
