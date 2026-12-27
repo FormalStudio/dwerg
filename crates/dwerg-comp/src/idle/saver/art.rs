@@ -125,23 +125,21 @@ fn ascii(mask: &[u8], face: u8) -> Pixels {
     Pixels { size: (width as u32, height as u32), data }
 }
 
-pub(super) fn clock(half_day: bool) -> Pixels {
-    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_secs()
-        as libc::time_t;
-    let mut time = std::mem::MaybeUninit::uninit();
-    // SAFETY: localtime_r has its own writable tm, which is read only after it reports success.
-    let words = if unsafe { libc::localtime_r(&now, time.as_mut_ptr()) }.is_null() {
-        String::from("--:--")
-    } else {
-        // SAFETY: localtime_r initialized this tm and only its numeric fields are used.
-        let local = unsafe { time.assume_init() };
-        let (hour, minute) = (local.tm_hour, local.tm_min);
-        if half_day {
-            format!("{}:{minute:02} {}", (hour + 11) % 12 + 1, if hour < 12 { "AM" } else { "PM" })
-        } else {
-            format!("{hour:02}:{minute:02}")
-        }
-    };
+fn clock_text(now: chrono::DateTime<chrono::Utc>, format: Option<dwerg_settings::Hours>, region: &str) -> String {
+    use chrono::{Locale, Timelike};
+    let (name, modifier) = region.split_once('@').unwrap_or((region, ""));
+    let name = name.split('.').next().unwrap_or_default();
+    let locale = Locale::try_from(format!("{name}@{modifier}").as_str())
+        .or_else(|_| Locale::try_from(name)).unwrap_or(Locale::en_US);
+    let day = format.map_or_else(|| {
+        now.with_hour(13).is_none_or(|t| t.format_localized("%X", locale).to_string().contains("13"))
+    }, |hours| hours == dwerg_settings::Hours::Day);
+    now.format_localized(if day { "%H:%M" } else { "%-I:%M %p" }, locale).to_string().trim_end().to_owned()
+}
+
+pub(super) fn clock(format: Option<dwerg_settings::Hours>) -> Pixels {
+    let region = ["LC_ALL", "LC_TIME", "LANG"].into_iter().find_map(|name| std::env::var(name).ok().filter(|s| !s.is_empty())).unwrap_or_default();
+    let words = clock_text(chrono::Local::now().naive_local().and_utc(), format, &region);
     write(
         &mut FontSystem::new(),
         &Text { words: &words, size: (156., 200.), bold: false, widest: 1200., one_line: true },
@@ -189,6 +187,15 @@ pub(super) fn ribbons(phase: u8) -> Pixels {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_clock_uses_the_region_unless_overridden() {
+        let time = chrono::DateTime::from_timestamp(47100, 0).unwrap();
+        assert_eq!(super::clock_text(time, None, "en_US.UTF-8"), "1:05 PM");
+        assert_eq!(super::clock_text(time, None, "en_GB.UTF-8"), "13:05");
+        assert_eq!(super::clock_text(time, Some(dwerg_settings::Hours::Day), "en_US"), "13:05");
+        assert_eq!(super::clock_text(time, Some(dwerg_settings::Hours::HalfDay), "en_GB"), "1:05 pm");
+    }
+
     use super::*;
 
     #[test]

@@ -238,6 +238,19 @@ impl State {
             self.stop_art(output);
         }
         self.idle.savers.retain(|(output, ..)| outputs.contains(output));
+        for &(output, id, _) in &self.idle.savers {
+            let Some(on) = self.outputs.rect(output) else { continue };
+            let Some(node) = self.scene.node_mut(id) else { continue };
+            let cover = Rect::new(0., 0., on.width, on.height);
+            if node.rect.at_rest() != cover {
+                node.rect = cover.into();
+                if let Some(saver) = self.idle.art.get(&output)
+                    && let Some((picture, _)) = saver.art
+                    && let Some(art) = self.scene.node_mut(picture) {
+                    art.rect = saver.rect(cover, art.rect.at_rest()).into();
+                }
+            }
+        }
         let mut lock_now = false;
         let (mut goes_dark, mut listens) = (Vec::new(), false);
         for &output in &outputs {
@@ -309,7 +322,7 @@ impl State {
             self.idle.timer = Some((next, timer));
         }
         // Taking the lock can change inhibitors, and then the new idle plan replaces this one.
-        if lock_now && !self.is_locked() {
+        if lock_now && (!self.is_locked() || self.is_ending()) {
             self.lock();
         }
     }

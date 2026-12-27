@@ -7,16 +7,28 @@ use std::{sync::Arc, time::Duration};
 use dwerg_anim::{Curve, Motion, Style};
 use dwerg_layout::OutputId;
 use dwerg_scene::{Content, ContentId, Node, NodeId, Rect, Value};
-use dwerg_settings::{Hours, ScreensaverStyle};
+use dwerg_settings::ScreensaverStyle;
 
 use crate::{State, TimerId};
 
 pub(super) struct Saver {
     cover: NodeId,
     kind: ScreensaverStyle,
-    art: Option<(NodeId, ContentId)>,
+    pub(super) art: Option<(NodeId, ContentId)>,
     timer: Option<TimerId>,
     step: u8,
+}
+
+impl Saver {
+    pub(super) fn rect(&self, on: Rect, source: Rect) -> Rect {
+        let portion = match self.kind {
+            ScreensaverStyle::Clock => 0.34,
+            ScreensaverStyle::Ribbons => 0.84,
+            _ => 0.65,
+        };
+        let scale = (on.width * portion / source.width).min(on.height * 0.52 / source.height);
+        position(on.width, on.height, source.width * scale, source.height * scale, self.step)
+    }
 }
 
 impl State {
@@ -52,7 +64,7 @@ impl State {
         let settings = self.settings.clone();
         let draw = move || match kind {
             ScreensaverStyle::Ascii => art::banner(&settings.power.screensaver_text, face),
-            ScreensaverStyle::Clock => art::clock(settings.clock.format == Some(Hours::HalfDay)),
+            ScreensaverStyle::Clock => art::clock(settings.clock.format),
             ScreensaverStyle::Ribbons => art::ribbons(step),
             ScreensaverStyle::Blank => unreachable!(),
         };
@@ -72,14 +84,8 @@ impl State {
             return self.remove_picture(id);
         };
         let Some(on) = self.outputs.rect(output) else { return self.remove_picture(id) };
-        let portion = match saver.kind {
-            ScreensaverStyle::Clock => 0.34,
-            ScreensaverStyle::Ribbons => 0.84,
-            _ => 0.65,
-        };
         let source = Rect::new(0., 0., size.0.into(), size.1.into());
-        let scale = (on.width * portion / source.width).min(on.height * 0.52 / source.height);
-        let rect = position(on.width, on.height, source.width * scale, source.height * scale, saver.step);
+        let rect = saver.rect(on, source);
         let mut node = Node::new(rect, Content::Picture { id, source: source.into() });
         if !self.settings.motion.reduced {
             let mut fades = Motion::at(0.);

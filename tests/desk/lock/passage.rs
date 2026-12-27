@@ -673,18 +673,21 @@ fn logout_waits_at_most_six_hundred_milliseconds_even_when_asked_twice() {
 
 #[test]
 fn displays_that_go_off_before_a_log_out_is_refused_leave_the_session_locked() {
+    for saver in [false, true] {
     for (waits, stays) in [(100, false), (2000, true)] {
         let locked = Locked::open("works");
-        locked.desk.control(&Command::Settings { toml: "[power]\nscreen-off = 10".into() });
+        let settings = if saver { "power.screensaver = 10\nlock.on-screensaver = true" } else { "power.screen-off = 10" };
+        locked.desk.control(&Command::Settings { toml: settings.into() });
         tap(&locked.desk, A);
         locked.desk.advance(ms(8500));
         let _bar = log_out(&locked.desk);
         locked.desk.advance(ms(700));
         assert!(locked.desk.report().holding_session);
         locked.desk.advance(ms(waits));
-        assert_eq!(locked.desk.report().outputs[0].on, !stays);
+        assert_eq!(locked.desk.report().outputs[0].on, saver || !stays);
         locked.desk.control(&Command::EndRefused);
         assert_eq!(locked.desk.report().locked.0, stays);
+    }
     }
 }
 

@@ -391,21 +391,30 @@ fn a_pulled_column_pushes_the_ones_beside_it() {
 
 #[test]
 fn between_two_workspaces_no_column_goes_past_its_own() {
-    let mut tiles = Tiles::new(&["1280x800@60"], "scrolling", 6);
-    tiles.use_window(1);
-    tiles.rest();
-    tiles.model.activate_workspace(tiles.next_workspace());
-    tiles.shell.sync();
-    let mut between = 0;
-    for _ in 0..40 {
-        tiles.desk.advance(ms(16));
-        let picture = tiles.desk.capture(1);
-        let row: Vec<_> = (0..1280).map(|x| picture.at(x, 400)).collect();
-        // The first two columns fill the view. The red one is beside them, where the next workspace comes in.
-        assert!(!row.contains(&rgba(RED)), "a column lies over the next workspace");
-        between += usize::from(row.contains(&rgba(GREEN)) && row[1279] != rgba(GREEN));
+    for axis in ["horizontal", "vertical"] {
+        let mut tiles = Tiles::with(
+            &["1280x800@60"],
+            &format!("tiling.layout = 'scrolling'\nworkspaces.scrolling-direction = '{axis}'"),
+            6,
+        );
+        tiles.use_window(1);
+        tiles.rest();
+        tiles.model.activate_workspace(tiles.next_workspace());
+        tiles.shell.sync();
+        let mut between = 0;
+        for _ in 0..40 {
+            tiles.desk.advance(ms(16));
+            let picture = tiles.desk.capture(1);
+            let row: Vec<_> = (0..1280).map(|x| picture.at(x, 400)).collect();
+            // The first two columns fill the view. The red one is beside them, where the next workspace comes in.
+            assert!(!row.contains(&rgba(RED)), "a column lies over the next workspace");
+            let edge = if axis == "horizontal" { row[1279] } else { picture.at(960, 799) };
+            let visible =
+                if axis == "horizontal" { row.contains(&rgba(GREEN)) } else { picture.at(960, 10) == rgba(GREEN) };
+            between += usize::from(visible && edge != rgba(GREEN));
+        }
+        assert!(between > 5, "{axis} {between}");
     }
-    assert!(between > 5, "{between}");
 }
 
 #[test]
