@@ -209,6 +209,7 @@ pub const SHARE: &str = "Share Your Screen?";
 pub const SHARE_ONE: &str = "Choose a display or a window that this app can see until you stop it.";
 pub const SHARE_SEVERAL: &str = "Choose the displays and windows that this app can see until you stop it.";
 pub const SHARE_YES: &str = "Share";
+pub const REMEMBER: &str = "Remember for this app";
 /// The same for one picture and for a colour, over the whole display.
 pub const MARK_AREA: &str = "Drag over a piece of the screen, or click for all of it";
 pub const PICK_COLOUR: &str = "Click on a color";
@@ -368,6 +369,11 @@ pub fn ends_in(end: End, seconds: u64) -> SharedString {
     };
     let unit = if seconds == 1 { "second" } else { "seconds" };
     format!("{what} automatically in {seconds} {unit}").into()
+}
+
+/// The button of the quick settings, with how full the battery is when that is beside its icons.
+pub fn system(charge: Option<u8>) -> SharedString {
+    charge.map_or(SYSTEM.into(), |charge| format!("{SYSTEM}, battery {charge}%").into())
 }
 
 /// Who does not want the machine to sleep or to end now, and why, in that program's own words.

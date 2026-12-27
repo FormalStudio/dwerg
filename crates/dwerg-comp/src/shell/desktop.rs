@@ -355,6 +355,7 @@ impl Dispatch2<DwergDesktopV1, State> for Object {
                     state.choose_area(serial, output, [x, y, width, height]);
                 }
             }
+            Request::Remember { serial } => state.remember_share(serial),
             Request::EndShare { share } => state.end_share(share),
             Request::ToggleSurface { name } => state.toggle_surface(&name, Reason::Request),
             _ => {}

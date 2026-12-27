@@ -330,7 +330,7 @@ From [`design/nativedesktop-apps.md`](design/nativedesktop-apps.md). Nothing her
 | Portal: GlobalShortcuts | 3B |
 | Portal: Notification | 3B |
 | Portal: Access, Account, AppChooser, DynamicLauncher | 3B |
-| Portal: Background | 3B |
+| Portal: Background | 2E for `RequestBackground`; `SetStatus` and which apps run without a window, 3B |
 | Portal: Inhibit | 3B, into the list of 2K |
 | Portal: Usb, Wallpaper, Lockdown | **no** at first |
 | Portal: FileChooser | 2L routes it to Trove |

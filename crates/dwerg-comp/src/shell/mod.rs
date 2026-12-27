@@ -353,6 +353,15 @@ impl State {
         self.shell.index(root).map(|i| self.shell.surfaces[i].update.is_some())
     }
 
+    /// Keeps for a test which picture a surface has now.
+    #[cfg(feature = "test-control")]
+    pub(super) fn note_picture(&mut self, i: usize) {
+        let s = &self.shell.surfaces[i];
+        let Some(size) = s.node.and_then(|_| picture_size(&s.surface)) else { return };
+        let drawn = (s.name.clone(), size, s.open);
+        self.frames.log.iter_mut().for_each(|log| log.drawn.push(drawn.clone()));
+    }
+
     /// Handles the commit of a surface with a role. False when it has none.
     pub(crate) fn commit_shell(&mut self, root: &WlSurface) -> bool {
         let Some(i) = self.shell.index(root) else { return false };
@@ -417,6 +426,8 @@ impl State {
             self.set_open(i, true, Reason::Request);
         }
         self.open_if_ready(i);
+        #[cfg(feature = "test-control")]
+        self.note_picture(i);
         if answers && is_bar {
             self.bar_answered(i);
         }

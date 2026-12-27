@@ -216,6 +216,8 @@ different:
   that is replaced by its twin on the same connector passes for it, since nothing tells them apart. A window is by its identifier, for as long as it is
   open and has the same app id: its title is its own word, which another one can say too. With anything else the user is asked. A no uses the token up,
   and ending the share does not.
+* A token lasts while the app runs, and nobody is asked about that. When the app wants one that outlasts it, the dialog has a switch for it, which is
+  off, and only `remember` before the answer gives it one. A share that is restored without a question makes no token last longer than it did.
 * An app that got no yes ten times in ten minutes is refused without a question. The user begins a share in the app, so that is more than for the others.
 * A question waits until the session is unlocked. Nothing of the session is in a picture while it is locked, and a cast goes on after that.
 * `share` and `share_gone` say what is shared as a cast, for the sign in the bar. A new shell hears it after its first `done`.

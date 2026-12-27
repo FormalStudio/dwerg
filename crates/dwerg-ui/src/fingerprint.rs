@@ -196,6 +196,7 @@ impl Fingerprint {
 #[derive(Clone, Debug)]
 pub struct Progress {
     accepted: f32,
+    /// How long the filled part is, in the numbers of the drawing: a spring of shares is at rest before it moves.
     motion: SpringMotion,
     drawn: bool,
 }
@@ -234,7 +235,7 @@ impl Progress {
         let share = match total {
             Some(total) if total > 1 => touches.min(total - 1) as f32 / total as f32,
             Some(_) => 0.,
-            None => (1. - 0.5_f32.powi(touches.min(24) as i32)) * (1. - LENGTHS[7] / LENGTHS.iter().sum::<f32>()),
+            None => (1. - 0.5_f32.powi(touches.min(24) as i32)) * (1. - LENGTHS[7] / all()),
         };
         self.go_to(share.max(self.accepted), style);
     }
@@ -254,7 +255,7 @@ impl Progress {
         self.drawn = style.time().is_none();
         if let Some(now) = style.time() {
             let (at, speed) = self.motion.sample(now);
-            self.motion = SETTLE.start(at, share.into(), speed, now);
+            self.motion = SETTLE.start(at, f64::from(share * all()), speed, now);
         }
     }
 
@@ -262,7 +263,7 @@ impl Progress {
     fn at(&self, now: Option<f64>) -> (f32, bool) {
         match now {
             Some(now) if !self.drawn && !self.motion.settled(now) => {
-                ((self.motion.sample(now).0 as f32).clamp(0., self.accepted), true)
+                ((self.motion.sample(now).0 as f32 / all()).clamp(0., self.accepted), true)
             }
             _ => (self.accepted, false),
         }
@@ -288,7 +289,7 @@ impl Progress {
                     });
                     return slash(weight, guide.text, bounds, window);
                 }
-                let mut left = share * LENGTHS.iter().sum::<f32>();
+                let mut left = share * all();
                 for (ridge, length) in LENGTHS.iter().copied().enumerate() {
                     let filled = left.min(length);
                     left = (left - length).max(0.);
@@ -350,6 +351,11 @@ static LINES: LazyLock<[Line; 8]> = LazyLock::new(|| {
 });
 static LENGTHS: LazyLock<[f32; 8]> =
     LazyLock::new(|| std::array::from_fn(|ridge| LINES[ridge][LINES[ridge].len() - 1].1));
+
+/// How long all ridges are.
+fn all() -> f32 {
+    LENGTHS.iter().sum()
+}
 
 /// The part of a ridge between two lengths.
 fn part(ridge: usize, range: Range<f32>) -> Vec<[f32; 2]> {
@@ -606,6 +612,17 @@ mod tests {
         eight.accept(3, Some(8), &style);
         eight.accept(2, Some(8), &style);
         assert_eq!(eight.accepted(), 3. / 8.);
+    }
+
+    #[test]
+    fn a_touch_fills_its_part_little_by_little() {
+        let style = Style::new(&StyleOptions::default());
+        let mut progress = Progress::default();
+        progress.accept(1, Some(8), &style);
+        let now = style.time().unwrap();
+        let (share, grows) = progress.at(Some(now + 0.03));
+        assert!(share > 0.01 && share < 0.12 && grows, "{share}");
+        assert_eq!(progress.at(Some(now + 1.)), (0.125, false));
     }
 
     #[test]

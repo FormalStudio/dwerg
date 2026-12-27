@@ -28,6 +28,10 @@ pub fn in_use(ink: Hsla) -> Hsla {
     Hsla { a: ink.a, ..rgb(color).into() }
 }
 
+fn tabular() -> FontFeatures {
+    FontFeatures(vec![("tnum".to_owned(), 1)].into())
+}
+
 impl Style {
     /// The height of the bar.
     pub fn bar_height(&self) -> Pixels {
@@ -122,7 +126,12 @@ impl Style {
 
     /// Text in a button of the bar, its digits all as wide.
     pub fn bar_text(&self, text: impl IntoElement) -> Div {
-        div().px(self.em(13.)).font_features(FontFeatures(vec![("tnum".to_owned(), 1)].into())).child(text)
+        div().px(self.em(13.)).font_features(tabular()).child(text)
+    }
+
+    /// Text that belongs to the last of the icons before it.
+    pub fn bar_text_of_icon(&self, text: impl IntoElement) -> Div {
+        div().px(self.em(4.)).font_features(tabular()).child(text)
     }
 
     /// The icons of a button of the bar, in the line's direction.
