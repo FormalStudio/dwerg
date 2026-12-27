@@ -5,6 +5,7 @@ mod clipboard;
 mod drag;
 mod faults;
 mod sizes;
+mod toast;
 mod typing;
 
 use client::{Place, X11App, x11_app};
@@ -166,6 +167,24 @@ fn a_window_whose_picture_takes_time_is_seen_once_that_is_there() {
     assert_eq!(seen(&desk, GREEN), None);
     desk.control(&Command::Ready { size, ready: true });
     desk.until("it is seen", |_| seen(&desk, GREEN) == Some([650., 500., 120., 80.]));
+}
+
+/// An app that shows a window and only then says what it is to be like is not held to the first of it.
+#[test]
+fn a_window_that_changes_before_its_first_picture_opens_as_it_is_by_then() {
+    let desk = Desk::start(&["800x600"]);
+    let app = x11_app(&desk);
+    for (title, color) in [("one", BLUE), ("two", GREEN), ("three", RED)] {
+        let window = app.window(title, (0, 0, 10, 10), color);
+        app.connection.map_window(window).unwrap();
+        app.configure(window, &at(100, 200).width(150).height(80));
+        place(&desk, title);
+        desk.advance(ms(1000));
+        desk.until(title, |_| desk.capture(1).bounds(rgba(color)) == Some([100., 200., 150., 80.]));
+        assert_eq!(app.place(window), (100, 200, 150, 80));
+        app.connection.destroy_window(window).unwrap();
+        app.sync();
+    }
 }
 
 #[test]

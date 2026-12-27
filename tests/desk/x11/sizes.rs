@@ -20,12 +20,12 @@ use super::{
 use crate::windows::{BLUE, GREEN, RED, ms, rgba};
 
 /// 400x300 and 640x480 points of the desktop, side by side.
-const TWICE: [&str; 2] = ["800x600*2", "640x480"];
+pub(super) const TWICE: [&str; 2] = ["800x600*2", "640x480"];
 /// 640x480 each.
-const QUARTER: [&str; 2] = ["800x600*1.25", "640x480"];
+pub(super) const QUARTER: [&str; 2] = ["800x600*1.25", "640x480"];
 
 /// The displays that X11 has: name, place, and whether it is the primary one.
-fn monitors(app: &X11App) -> Vec<(String, Place, bool)> {
+pub(super) fn monitors(app: &X11App) -> Vec<(String, Place, bool)> {
     let all = app.connection.randr_get_monitors(app.root, true).unwrap().reply().unwrap().monitors;
     let mut all: Vec<_> = all
         .into_iter()
@@ -39,7 +39,7 @@ fn monitors(app: &X11App) -> Vec<(String, Place, bool)> {
 }
 
 /// Where a colour is on an output, in its pixels. What shines through behind a window can round it by one.
-fn on(desk: &Desk, output: u32, color: u32) -> Option<[f64; 4]> {
+pub(super) fn on(desk: &Desk, output: u32, color: u32) -> Option<[f64; 4]> {
     desk.frame();
     let (mut image, color) = (desk.capture(output), rgba(color));
     for pixel in image.pixels.as_chunks_mut::<4>().0 {
@@ -50,7 +50,7 @@ fn on(desk: &Desk, output: u32, color: u32) -> Option<[f64; 4]> {
     image.bounds(color)
 }
 
-fn near(is: Option<[f64; 4]>, wanted: [f64; 4], by: f64) -> bool {
+pub(super) fn near(is: Option<[f64; 4]>, wanted: [f64; 4], by: f64) -> bool {
     is.is_some_and(|is| is.iter().zip(wanted).all(|(is, wanted)| (is - wanted).abs() <= by))
 }
 

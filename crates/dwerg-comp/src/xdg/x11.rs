@@ -1,7 +1,7 @@
 //! Windows of X11 as the layout and the scene have them. What they say of themselves comes from the
 //! [`x11`](crate::x11) module, and this one has no handle into that.
 
-use dwerg_layout::{Command, Rect, WindowId};
+use dwerg_layout::{Command, Point, Rect, WindowId};
 use smithay::{
     backend::renderer::buffer_dimensions,
     reexports::wayland_server::protocol::wl_surface::WlSurface,
@@ -115,6 +115,15 @@ impl Xdg {
     pub(crate) fn set_x11_info(&mut self, window: WindowId, info: WindowInfo) {
         if let Some(window) = self.x11_mut(window) {
             window.said.info = info;
+        }
+    }
+
+    /// Where a window is to open, and how many points of X11 are one of the desktop's there.
+    pub(crate) fn set_x11_place(&mut self, window: WindowId, place: Point, scale: f64) {
+        let Some(window) = self.x11_mut(window) else { return };
+        window.said.place = Some(place);
+        if let Some(of) = of_x11(&window.surface) {
+            set_of_x11(&window.surface, OfX11 { scale, ..of });
         }
     }
 

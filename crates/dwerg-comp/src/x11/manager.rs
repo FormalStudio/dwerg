@@ -2,7 +2,7 @@
 
 use std::{collections::BTreeMap, os::fd::OwnedFd};
 
-use dwerg_layout::{Command, Edges, Level, OutputId, Point, Rect, WindowId, WindowState};
+use dwerg_layout::{Command, Edges, Level, OutputId, Point, Rect, Size, WindowId, WindowState};
 use smithay::{
     input::dnd::DndGrabHandler,
     reexports::{
@@ -40,7 +40,7 @@ use super::{
 };
 use crate::{
     State,
-    surface::{OfX11, root_of},
+    surface::{OfX11, of_x11, root_of},
     xdg::Limits,
 };
 
@@ -270,6 +270,32 @@ impl State {
             known.own = (!used).then_some((own, rect));
         }
         (said, scale)
+    }
+
+    /// A window whose first picture is still to come wants to be somewhere else.
+    fn x11_window_opens_at(&mut self, window: &X11Surface, rect: Rectangle<i32, Logical>) {
+        let Some((id, asked)) = self.x11_window(window).and_then(|known| Some((known.id?, known.asked))) else {
+            return;
+        };
+        let used = said_by(window, Point::default(), false, false).standing.takes_focus();
+        if used && !asked {
+            return;
+        }
+        let (own, scale) = self.place_of_x11(window, rect, used);
+        self.xdg.set_x11_place(id, Point::new(own.x, own.y), scale);
+        if let Some(known) = self.x11_window(window) {
+            known.own = (!used).then_some((own, rect));
+        }
+    }
+
+    /// The size that an X11 window has in X11 by now, without its shadow and in points of the desktop.
+    pub(crate) fn x11_size(&mut self, id: WindowId) -> Option<Size> {
+        let number = self.xdg.x11_window(id)?;
+        let of = of_x11(self.xdg.surface(id)?)?;
+        let size = self.in_x11(|state| Some(state.x11.manager()?.window(number)?.last_configure().size)).flatten()?;
+        let [left, top, right, below] = of.limits.shadow;
+        let side = |whole: i32, shadow: i32| f64::from((whole - shadow).max(1)) / of.scale;
+        Some(Size::new(side(size.w, left + right), side(size.h, top + below)))
     }
 
     /// The layout has a window here now, under a title bar of this height.
@@ -502,7 +528,8 @@ impl XwmHandler for State {
                 // GTK 4 names the place it has with every size, which is a wish for none.
                 known.asked |= to != (loc.x, loc.y);
             }
-            return note(Some(window.configure(rect)));
+            note(Some(window.configure(rect)));
+            return self.x11_window_opens_at(&window, rect);
         };
         let covered = self.x11.screens.covered_by(rect).filter(|_| window.is_decorated());
         let covers = self.x11_window(&window).is_some_and(|known| known.covers);

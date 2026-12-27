@@ -550,6 +550,8 @@ impl State {
 
     /// `own` is the size without a title bar.
     fn map_window(&mut self, id: WindowId, own: Size) {
+        // One of X11 can have resized itself since this picture.
+        let own = self.x11_size(id).unwrap_or(own);
         let bar = self.bar_height(id);
         let mut size = Size::new(own.width, own.height + bar);
         let Some(mut new) = self.new_window(id, size) else { return };
