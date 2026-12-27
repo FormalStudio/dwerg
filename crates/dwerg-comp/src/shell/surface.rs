@@ -76,8 +76,7 @@ impl Dispatch2<DwergSurfaceV1, State> for Object {
                 {
                     s.size_requests += 1;
                 }
-                s.asked = (width, height);
-                pending(&s.surface, |pending| pending.resize = true);
+                pending(&s.surface, |pending| pending.asked = Some((width, height)));
             }
             Request::SetRadius { radius } => {
                 if radius < 0. {
@@ -115,7 +114,7 @@ impl Dispatch2<DwergSurfaceV1, State> for Object {
                 s.keyboard = on != 0;
                 state.refresh_focus();
             }
-            Request::ClearParts => pending(&s.surface, |pending| pending.parts = Some(Vec::new())),
+            Request::ClearParts => pending(&s.surface, |pending| pending.parts.clear()),
             Request::AddPart { kind, attach, target, driver, track, width, height } => {
                 let (WEnum::Value(kind), WEnum::Value(attach), WEnum::Value(driver)) = (kind, attach, driver) else {
                     return invalid("kind, attach or driver");
@@ -127,7 +126,7 @@ impl Dispatch2<DwergSurfaceV1, State> for Object {
                     return object.post_error(Error::InvalidSize, "a negative length");
                 }
                 let part = Part { kind, attach, target, driver, track, size: (width, height), stops: Vec::new() };
-                pending(&s.surface, |pending| pending.parts.get_or_insert_with(|| s.parts.clone()).push(part));
+                pending(&s.surface, |pending| pending.parts.push(part));
             }
             Request::AddStop {
                 at,
@@ -156,7 +155,7 @@ impl Dispatch2<DwergSurfaceV1, State> for Object {
                     color: Color::from_argb(color),
                 };
                 let is_added = pending(&s.surface, |pending| {
-                    let part = pending.parts.as_mut().and_then(|parts| parts.last_mut());
+                    let part = pending.parts.last();
                     let part = part.filter(|part| part.stops.last().is_none_or(|last| last.at < at));
                     part.map(|part| part.stops.push(stop)).is_some()
                 });
@@ -214,13 +213,13 @@ impl Dispatch2<DwergSurfaceV1, State> for Object {
                     state.lock_answered();
                 }
             }
-            Request::ClearDropTargets => pending(&s.surface, |pending| pending.targets = Some(Vec::new())),
+            Request::ClearDropTargets => pending(&s.surface, |pending| pending.targets.clear()),
             Request::AddDropTarget { target, x, y, width, height } => {
                 if width < 0. || height < 0. {
                     return object.post_error(Error::InvalidSize, "a negative length");
                 }
                 let target = Target { id: target, rect: Rect::new(x, y, width, height) };
-                pending(&s.surface, |pending| pending.targets.get_or_insert_with(|| s.targets.clone()).push(target));
+                pending(&s.surface, |pending| pending.targets.push(target));
             }
             _ => {}
         }

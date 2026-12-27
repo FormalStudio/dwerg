@@ -40,8 +40,9 @@ use smithay::{
     wayland::{
         buffer::BufferHandler,
         compositor::{
-            CompositorClientState, CompositorHandler, CompositorState, SurfaceAttributes, SurfaceData, TraversalAction,
-            get_children, get_parent, is_sync_subsurface, send_surface_state, with_states, with_surface_tree_upward,
+            BufferAssignment, CompositorClientState, CompositorHandler, CompositorState, SurfaceAttributes,
+            SurfaceData, TraversalAction, get_children, get_parent, is_sync_subsurface, send_surface_state,
+            with_states, with_surface_tree_upward,
         },
         dmabuf::get_dmabuf,
         fractional_scale::{FractionalScaleHandler, FractionalScaleManagerState, with_fractional_scale},
@@ -799,6 +800,10 @@ impl CompositorHandler for State {
     }
 
     fn commit(&mut self, surface: &WlSurface) {
+        let draws = with_states(surface, |states| {
+            let mut attributes = states.cached_state.get::<SurfaceAttributes>();
+            matches!(attributes.current().buffer, Some(BufferAssignment::NewBuffer(_)))
+        });
         on_commit_buffer_handler::<Self>(surface);
         self.simplify_regions(surface);
         self.note_commit(surface);
@@ -810,7 +815,7 @@ impl CompositorHandler for State {
             return;
         }
         let root = root_of(surface);
-        if root == *surface && self.commit_shell(&root) {
+        if root == *surface && self.commit_shell(&root, draws) {
             self.frame_soon(&root);
         } else {
             if !self.commit_popup(&root) && !self.commit_layer(&root) {

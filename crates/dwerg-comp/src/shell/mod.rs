@@ -128,26 +128,78 @@ impl Sent {
 #[derive(Default)]
 struct Pending {
     open: bool,
-    resize: bool,
+    asked: Option<(i32, i32)>,
     radius: Option<f64>,
-    parts: Option<Vec<parts::Part>>,
+    parts: List<parts::Part>,
     tracks: Vec<parts::SetTrack>,
-    targets: Option<Vec<parts::Target>>,
+    targets: List<parts::Target>,
     ready: Option<Serial>,
+}
+
+/// What a surface has several of. More can be added to those of a commit that still waits, so the last ones that were said
+/// are kept here, and a commit that changes them takes all of them along.
+struct List<T> {
+    all: Vec<T>,
+    is_changed: bool,
+}
+
+impl<T> Default for List<T> {
+    fn default() -> Self {
+        Self { all: Vec::new(), is_changed: false }
+    }
+}
+
+impl<T: Clone> List<T> {
+    fn clear(&mut self) {
+        (self.all, self.is_changed) = (Vec::new(), true);
+    }
+
+    fn push(&mut self, one: T) {
+        self.all.push(one);
+        self.is_changed = true;
+    }
+
+    /// The one that was added last, until it is committed.
+    fn last(&mut self) -> Option<&mut T> {
+        self.all.last_mut().filter(|_| self.is_changed)
+    }
+
+    fn commit(&mut self) -> Self {
+        let is_changed = std::mem::take(&mut self.is_changed);
+        Self { all: if is_changed { self.all.clone() } else { Vec::new() }, is_changed }
+    }
+
+    fn merge_into(self, into: &mut Self) {
+        if self.is_changed {
+            *into = self;
+        }
+    }
+
+    fn changed(self) -> Option<Vec<T>> {
+        self.is_changed.then_some(self.all)
+    }
 }
 
 impl Cacheable for Pending {
     fn commit(&mut self, _: &DisplayHandle) -> Self {
-        std::mem::take(self)
+        Self {
+            open: std::mem::take(&mut self.open),
+            asked: self.asked.take(),
+            radius: self.radius.take(),
+            parts: self.parts.commit(),
+            tracks: std::mem::take(&mut self.tracks),
+            targets: self.targets.commit(),
+            ready: self.ready.take(),
+        }
     }
 
     fn merge_into(self, into: &mut Self, _: &DisplayHandle) {
         into.open |= self.open;
-        into.resize |= self.resize;
+        into.asked = self.asked.or(into.asked);
         into.radius = self.radius.or(into.radius);
-        into.parts = self.parts.or(into.parts.take());
+        self.parts.merge_into(&mut into.parts);
         into.tracks.extend(self.tracks);
-        into.targets = self.targets.or(into.targets.take());
+        self.targets.merge_into(&mut into.targets);
         into.ready = self.ready.or(into.ready);
     }
 }
@@ -386,10 +438,10 @@ impl State {
         self.frames.log.iter_mut().for_each(|log| log.drawn.push(drawn.clone()));
     }
 
-    /// Handles the commit of a surface with a role. False when it has none.
-    pub(crate) fn commit_shell(&mut self, root: &WlSurface) -> bool {
+    /// Handles the commit of a surface with a role, which has a new picture when it `draws`. False when it has no role.
+    pub(crate) fn commit_shell(&mut self, root: &WlSurface, draws: bool) -> bool {
         let Some(i) = self.shell.index(root) else { return false };
-        let picture = surface_size(root);
+        let (picture, is_locked) = (surface_size(root), self.is_locked());
         #[cfg(feature = "test-control")]
         if picture.is_some() && self.shell.surfaces[i].node.is_none() {
             let at = self.now();
@@ -408,12 +460,22 @@ impl State {
             return true;
         }
         if s.sent.is_none() {
-            with_states(root, |states| states.cached_state.get::<Pending>().current().resize = false);
+            let asked = with_states(root, |states| states.cached_state.get::<Pending>().current().asked.take());
+            s.asked = asked.unwrap_or(s.asked);
             self.configure(i);
             return true;
         }
-        let pending = with_states(root, |states| std::mem::take(states.cached_state.get::<Pending>().current()));
-        if let Some(parts) = pending.parts {
+        let mut pending = with_states(root, |states| std::mem::take(states.cached_state.get::<Pending>().current()));
+        // Its picture is from before the lock until it has another one, so the answer waits for that.
+        let is_locked_away = s.role == Role::Osd && !s.over_lock && s.update.is_some() && is_locked;
+        if is_locked_away && !draws {
+            let (open, ready) = (std::mem::take(&mut pending.open), pending.ready.take());
+            with_states(root, |states| {
+                let mut state = states.cached_state.get::<Pending>();
+                (state.current().open, state.current().ready) = (open, ready);
+            });
+        }
+        if let Some(parts) = pending.parts.changed() {
             if parts.iter().any(|part| part.stops.is_empty()) {
                 s.object.post_error(dwerg_surface_v1::Error::InvalidPart, "a part without a stop");
                 return true;
@@ -425,19 +487,20 @@ impl State {
         }
         let s = &mut self.shell.surfaces[i];
         s.radius = pending.radius.or(s.radius);
-        if let Some(targets) = pending.targets {
+        if let Some(targets) = pending.targets.changed() {
             s.targets = targets;
         }
         let answers = pending.ready.is_some() && pending.ready == s.update;
         let is_bar = matches!(s.role, Role::Panel | Role::BarItem);
         if answers {
             s.update = None;
-            // The last one is from before the lock, and would stay on a GPU that cannot have the new one.
-            if s.role == Role::Osd && !s.over_lock && self.is_locked() {
+            // It would stay on a GPU that cannot have the new one.
+            if is_locked_away {
                 self.forget_pictures_of(root);
             }
         }
-        if pending.resize {
+        if let Some(asked) = pending.asked {
+            self.shell.surfaces[i].asked = asked;
             self.configure(i);
         }
         let mapped = self.shell.surfaces[i].node.is_some();

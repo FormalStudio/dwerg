@@ -163,6 +163,26 @@ fn over_the_lock_an_osd_never_opens_with_a_picture_that_came_late() {
     assert_eq!(seen(), (true, rgba(NEW)));
 }
 
+/// As GPUI commits when it could not present.
+#[test]
+fn over_the_lock_an_osd_waits_for_a_new_picture_and_not_only_for_the_answer() {
+    let desk = Desk::start(&["640x480"]);
+    let (mut shell, osd) = osd(&desk);
+    let seen = || {
+        desk.advance(ms(300));
+        (desk.report().surfaces[0].open, desk.capture(1).at(OSD.0, OSD.1))
+    };
+    desk.control(&Command::Lock(true));
+    shell.sync();
+    osd.role.ready(update(&shell, &osd));
+    osd.role.open();
+    osd.surface.commit();
+    shell.sync();
+    assert_eq!(seen(), (false, rgba(0xff00_0000)));
+    shell.fill(&osd, SIZE, NEW);
+    assert_eq!(seen(), (true, rgba(NEW)));
+}
+
 #[test]
 fn over_the_lock_an_osd_shows_nothing_when_its_new_picture_cannot_be_read() {
     let desk = Desk::start(&["640x480"]);
