@@ -3,6 +3,13 @@
 From an installed package to a session of Dwerg and back to GNOME. It needs Arch Linux or Arch Linux ARM with GNOME and GDM.
 `dev/vm/session --large-pages --package <package> a_first_login` does what is written here, with these commands.
 
+Keep GDM enabled for the first login. You can choose Dwerg in GDM without installing greetd.
+
+Dwerg's own login screen is optional. It uses greetd and relies on GDM as a fallback. With stock greetd 0.10.3,
+canceling a login while PAM is still answering can restart the login screen. Wait for the fresh prompt before trying
+again. Stock greetd cannot change an expired password here, and a stalled PAM module can block another attempt.
+The [greeter patches](../packaging/greetd) address these cases. Installing Dwerg alone does not apply them.
+
 ## Install it
 
 The [releases](https://github.com/FormalStudio/dwerg/releases) have a package of each of the last states of main, for `aarch64` and `x86_64`.
