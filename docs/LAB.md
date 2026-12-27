@@ -149,6 +149,9 @@ program for it.
 firmware. A wake packet to its Wi-Fi address wakes it. Hold sleep for as long as you work there:
 `sudo systemd-run --collect --unit dwerg-awake systemd-inhibit --what=sleep:idle --mode=block sleep 9h`.
 
+**GDM's `gnome-shell` can end with SIGSEGV when a login takes its place.** It does so while it takes its JavaScript down, after its work, and
+GDM goes on. That is GNOME's, and is no sign of a fault in the session that was started.
+
 GDM's shell adds 5 of 600 to the panel's brightness each time it gets the seat back, so a run notes the value and writes it back.
 
 ## Copies between the two GPUs

@@ -5,6 +5,7 @@ use std::{
     os::fd::{AsFd, AsRawFd},
     ptr::NonNull,
     slice,
+    sync::atomic::{AtomicU32, Ordering},
 };
 
 use pipewire::{spa::sys, sys::pw_buffer};
@@ -222,6 +223,27 @@ impl Pool {
         self.buffers.iter_mut().filter(|buffer| buffer.raw == raw).for_each(|buffer| buffer.old = whole);
     }
 
+    pub fn count(&self) -> usize {
+        self.buffers.len()
+    }
+
+    /// Takes back those that so many readers have at most, but not the one that is being written. False when there are none.
+    pub fn take_back(&self, readers: u32, but: Option<Raw>) -> bool {
+        let others = self.buffers.iter().filter(|buffer| Some(buffer.raw) != but);
+        let had = others.filter_map(had_by).filter(|count| {
+            let lower = |now| (1..=readers).contains(&now).then_some(0);
+            count.fetch_update(Ordering::SeqCst, Ordering::SeqCst, lower).is_ok()
+        });
+        had.count() > 0
+    }
+
+    /// Only this side has it. A reader that gives back later what was taken from it would leave the number too low.
+    pub fn is_ours(&self, raw: Raw) {
+        if let Some(count) = self.get(raw).and_then(had_by) {
+            count.store(1, Ordering::SeqCst);
+        }
+    }
+
     /// Writes beside the pixels what the reader is told of them.
     pub fn tell(&self, raw: Raw, about: &About<'_>) {
         let Some(own) = self.get(raw) else { return };
@@ -271,6 +293,21 @@ impl Pool {
                 }
             }
         }
+    }
+}
+
+/// How many have a buffer of the pool, which every stream of PipeWire counts beside its pixels.
+fn had_by(buffer: &Buffer) -> Option<&AtomicU32> {
+    // SAFETY: the buffer is in the pool, so PipeWire still has it with its metadata, and the number is as long as `size`
+    // says. The readers count in it at any time, all of them atomically.
+    unsafe {
+        let buffer = buffer.raw.as_ref().buffer.as_ref().filter(|buffer| !buffer.metas.is_null())?;
+        let metas = slice::from_raw_parts(buffer.metas, buffer.n_metas as usize);
+        let is_it = |meta: &&sys::spa_meta| {
+            meta.type_ == sys::SPA_META_Busy && meta.size as usize >= size_of::<sys::spa_meta_busy>()
+        };
+        let busy = NonNull::new(metas.iter().find(is_it)?.data.cast::<sys::spa_meta_busy>())?;
+        Some(AtomicU32::from_ptr(&raw mut (*busy.as_ptr()).count))
     }
 }
 

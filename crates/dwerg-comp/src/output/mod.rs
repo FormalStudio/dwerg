@@ -21,7 +21,7 @@ use smithay::{
     wayland::output::{OutputHandler, OutputManagerState},
 };
 
-pub(crate) use self::place::same_place;
+pub(crate) use self::place::{STEPS, same_place};
 use self::{coming::Coming, held::Held, mirror::Mirror, tried::Trial};
 pub use self::{
     identity::{Identity, recognise},

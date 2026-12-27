@@ -81,7 +81,7 @@ pub use windows::{
     Appears, Button, ButtonSet, Focus, FocusNew, Gnome, Modifier, Raise, Reach, Rule, RuleState, Side, Switcher,
     Through, TitleBar, Windows,
 };
-pub use write::{NotWritten, is_read_only, make, write, write_app};
+pub use write::{NotWritten, is_read_only, make, write, write_app, write_new};
 
 /// The folder for what can be made again. `variable` is the environment.
 pub fn cache_folder(variable: impl Fn(&str) -> Option<OsString>) -> Option<PathBuf> {
