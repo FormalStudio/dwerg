@@ -70,6 +70,33 @@ pub enum Joins {
     Fails(u32),
 }
 
+/// What a device asks for while it is paired. What the user says to it is what the fake was asked for.
+#[derive(Clone, Copy, Debug)]
+pub enum Asks {
+    /// Whether it shows this number.
+    Confirm(u32),
+    /// Whether it may pair at all.
+    Allow,
+    /// For its PIN.
+    Pin,
+    /// For the number that it shows.
+    Number,
+    /// That this is typed on it.
+    TypePin(&'static str),
+    /// That this number is, of which it has so many digits.
+    Type(u32, u16),
+    /// Whether it may use a service.
+    Service,
+    /// Another device wants to know whether it shows this number.
+    Stranger(u32),
+    /// Nothing more of what it asked for.
+    Never,
+    /// Nothing, for as long as the user wants.
+    Waits,
+    /// Nothing, until the test says so.
+    Until,
+}
+
 /// NetworkManager's numbers for a wrong or missing password, and for something else.
 pub const NO_SECRETS: u32 = 7;
 pub const NO_ADDRESS: u32 = 5;
@@ -94,6 +121,13 @@ struct State {
     holds: Vec<Hold>,
     /// The apps that ask for something of the session: their id, why, and the flags. Without a list nobody answers.
     busy: Option<Vec<(String, String, u32)>>,
+    /// Whom BlueZ asks while it pairs: a name on the bus and a path.
+    agent: Option<(String, String)>,
+    /// What the next device asks for, and BlueZ's error in the end.
+    pairs: (Vec<Asks>, Option<&'static str>),
+    is_cancelled: bool,
+    /// Whether [`Asks::Until`] is over.
+    goes_on: bool,
     next: u32,
     asked: Sender<String>,
 }
@@ -149,6 +183,10 @@ impl Fake {
             can: ["yes"; 3],
             holds: Vec::new(),
             busy: Some(Vec::new()),
+            agent: None,
+            pairs: (Vec::new(), None),
+            is_cancelled: false,
+            goes_on: false,
             next: 10,
             asked: tells,
         }));
@@ -325,6 +363,36 @@ impl Fake {
         self.put(&path_, "org.bluez.Device1", props(new));
     }
 
+    /// A device of this number is in reach and not paired. Without a name BlueZ makes one of its address.
+    pub fn stranger(&self, number: u8, name: Option<&str>) {
+        let address = format!("AA:BB:CC:DD:EE:{number:02X}");
+        let mut new = props([
+            ("Alias", value(name.map_or(address.replace(':', "-"), ToOwned::to_owned))),
+            ("Address", value(address)),
+            ("RSSI", value(-60_i16)),
+            ("Paired", value(false)),
+            ("Connected", value(false)),
+            ("Adapter", value(path(ADAPTER).into_inner())),
+        ]);
+        new.extend(name.map(|name| ("Name".to_owned(), value(name))));
+        self.put(&format!("{ADAPTER}/dev_AA_BB_CC_DD_EE_{number:02X}"), "org.bluez.Device1", new);
+    }
+
+    /// The device that is being paired waits no longer.
+    pub fn go_on(&self) {
+        self.state.lock().unwrap().goes_on = true;
+    }
+
+    /// Something else on the bus looks for devices.
+    pub fn others_look(&self) {
+        self.put(ADAPTER, "org.bluez.Adapter1", props([("Discovering", value(true))]));
+    }
+
+    /// What the devices that are paired from now on ask for, and the error of BlueZ's that it ends with.
+    pub fn pairs(&self, asks: &[Asks], error: Option<&'static str>) {
+        self.state.lock().unwrap().pairs = (asks.to_vec(), error);
+    }
+
     /// The kernel says something about a radio: 1 is Wi-Fi and 2 Bluetooth.
     pub fn radio(&self, number: u8, kind: u8, is_off: bool, is_held_off: bool) {
         // Every switch is new to who has just begun to look, and a new one of a known number is that one.
@@ -395,7 +463,7 @@ async fn tell<B: serde::Serialize + DynamicType>(
 }
 
 /// Answers a call as the service of that name would.
-async fn answer(bus: &Connection, state: &Mutex<State>, message: &Message) {
+async fn answer(bus: &Connection, state: &Arc<Mutex<State>>, message: &Message) {
     let header = message.header();
     let (at, member) = (header.path().unwrap().to_string(), header.member().unwrap().to_string());
     let interface = header.interface().map(ToString::to_string).unwrap_or_default();
@@ -454,6 +522,9 @@ async fn answer(bus: &Connection, state: &Mutex<State>, message: &Message) {
                 if name == "Powered" {
                     let state_ = if said == "true" { "on" } else { "off" };
                     put(bus, state, &at, &of, props([("PowerState", value(state_))])).await;
+                    if said == "false" {
+                        put(bus, state, &at, &of, props([("Discovering", value(false))])).await;
+                    }
                 }
                 put(bus, state, &at, &of, HashMap::from([(name, to)])).await;
             }
@@ -499,9 +570,20 @@ async fn answer(bus: &Connection, state: &Mutex<State>, message: &Message) {
         }
         (_, "Update") => reply!(&()),
         (_, "Delete") => {
-            state.lock().unwrap().settings.remove(&at);
-            state.lock().unwrap().table.remove(&at);
+            let active = {
+                let mut state = state.lock().unwrap();
+                state.settings.remove(&at);
+                state.table.remove(&at);
+                let is_its = |object: &BTreeMap<String, Props>| {
+                    let of = object.get(ACTIVATED).and_then(|active| active.get("Connection"));
+                    of.is_some_and(|of| <&ObjectPath>::try_from(of).is_ok_and(|of| of.as_str() == at))
+                };
+                state.table.iter().find(|(_, object)| is_its(object)).map(|(at, _)| at.clone())
+            };
             reply!(&());
+            if let Some(active) = active {
+                end(bus, state, &active).await;
+            }
         }
         (_, "RequestScan") => {
             ask("scan".into());
@@ -563,6 +645,46 @@ async fn answer(bus: &Connection, state: &Mutex<State>, message: &Message) {
                 reply!(&());
             }
         }
+        ("org.bluez.Adapter1", "StartDiscovery" | "StopDiscovery") => {
+            let on = member == "StartDiscovery";
+            ask(format!("discover {on}"));
+            if state.lock().unwrap().refuses {
+                return bus.reply_error(&header, "org.bluez.Error.NotReady", &"not ready").await.unwrap();
+            }
+            reply!(&());
+            put(bus, state, &at, &interface, props([("Discovering", value(on))])).await;
+        }
+        ("org.bluez.Adapter1", "RemoveDevice") => {
+            let (of,): (OwnedObjectPath,) = body.deserialize().unwrap();
+            ask(format!("remove {}", alias(state, of.as_str())));
+            let gone = state.lock().unwrap().table.remove(of.as_str()).unwrap_or_default();
+            reply!(&());
+            let body = (&of, gone.into_keys().collect::<Vec<_>>());
+            tell(bus, "/", "org.freedesktop.DBus.ObjectManager", "InterfacesRemoved", &body).await;
+        }
+        ("org.bluez.AgentManager1", "RegisterAgent") => {
+            let (of, can): (OwnedObjectPath, String) = body.deserialize().unwrap();
+            ask(format!("agent {can}"));
+            state.lock().unwrap().agent = Some((header.sender().unwrap().to_string(), of.to_string()));
+            reply!(&());
+        }
+        ("org.bluez.AgentManager1", "UnregisterAgent") => {
+            ask("no agent".into());
+            state.lock().unwrap().agent = None;
+            reply!(&());
+        }
+        ("org.bluez.AgentManager1", _) => reply!(&()),
+        ("org.bluez.Device1", "CancelPairing") => {
+            ask(format!("cancel {}", alias(state, &at)));
+            state.lock().unwrap().is_cancelled = true;
+            reply!(&());
+        }
+        ("org.bluez.Device1", "Pair") => {
+            ask(format!("pair {}", alias(state, &at)));
+            let (bus, state, message) = (bus.clone(), state.clone(), message.clone());
+            // It is asked for other things meanwhile.
+            std::thread::spawn(move || block_on(pair(&bus, &state, &message, &at)));
+        }
         (_, "CanSuspend") => reply!(&{ state.lock().unwrap().can[0] }),
         (_, "CanReboot") => reply!(&{ state.lock().unwrap().can[1] }),
         (_, "CanPowerOff") => reply!(&{ state.lock().unwrap().can[2] }),
@@ -592,6 +714,81 @@ async fn answer(bus: &Connection, state: &Mutex<State>, message: &Message) {
             }
         }
         _ => unknown(bus, message).await,
+    }
+}
+
+fn alias(state: &Mutex<State>, device: &str) -> String {
+    let state = state.lock().unwrap();
+    let alias = state.table.get(device).and_then(|of| of.get("org.bluez.Device1")?.get("Alias"));
+    alias.and_then(|it| <&str>::try_from(it).ok()).unwrap_or_default().to_owned()
+}
+
+/// Pairs a device as BlueZ does, which asks the agent of who wants it.
+async fn pair(bus: &Connection, state: &Mutex<State>, message: &Message, device: &str) {
+    let ask = |what: String| state.lock().unwrap().asked.send(what).unwrap_or_default();
+    let ((asks, error), agent) = {
+        let mut state = state.lock().unwrap();
+        state.is_cancelled = false;
+        (state.pairs.clone(), state.agent.clone())
+    };
+    let is_cancelled = || state.lock().unwrap().is_cancelled;
+    let (who, at) = agent.unwrap();
+    let of = path(device);
+    let mut why = error;
+    for one in asks {
+        let to = (Some(&*who), &*at, Some("org.bluez.Agent1"));
+        macro_rules! agent {
+            ($member:expr, $body:expr) => {
+                bus.call_method(to.0, to.1, to.2, $member, $body).await
+            };
+        }
+        let said = match one {
+            Asks::Confirm(number) => agent!("RequestConfirmation", &(&of, number)).map(|_| "yes".into()),
+            Asks::Allow => agent!("RequestAuthorization", &(&of,)).map(|_| "yes".into()),
+            Asks::Service => agent!("AuthorizeService", &(&of, "0000110b")).map(|_| "yes".into()),
+            Asks::Pin => agent!("RequestPinCode", &(&of,)).map(|it| it.body().deserialize::<String>().unwrap()),
+            Asks::Number => {
+                agent!("RequestPasskey", &(&of,)).map(|it| it.body().deserialize::<u32>().unwrap().to_string())
+            }
+            Asks::TypePin(pin) => agent!("DisplayPinCode", &(&of, pin)).map(|_| "shown".into()),
+            Asks::Type(number, typed) => agent!("DisplayPasskey", &(&of, number, typed)).map(|_| "shown".into()),
+            Asks::Never => agent!("Cancel", &()).map(|_| "never".into()),
+            Asks::Stranger(number) => {
+                let other = path(&format!("{ADAPTER}/dev_00_00_00_00_00_00"));
+                let said = agent!("RequestConfirmation", &(&other, number));
+                Ok(format!("stranger {}", if said.is_ok() { "yes" } else { "no" }))
+            }
+            Asks::Until => {
+                while !state.lock().unwrap().goes_on {
+                    async_io::Timer::after(Duration::from_millis(5)).await;
+                }
+                continue;
+            }
+            Asks::Waits => {
+                while !is_cancelled() {
+                    async_io::Timer::after(Duration::from_millis(5)).await;
+                }
+                break;
+            }
+        };
+        match said {
+            Ok(said) => ask(said),
+            Err(_) => {
+                ask("no".into());
+                why = Some("org.bluez.Error.AuthenticationRejected");
+                break;
+            }
+        }
+    }
+    if is_cancelled() {
+        why = Some("org.bluez.Error.AuthenticationCanceled");
+    }
+    match why {
+        Some(why) => bus.reply_error(&message.header(), why, &format!("{device} is not paired")).await.unwrap(),
+        None => {
+            put(bus, state, device, "org.bluez.Device1", props([("Paired", value(true))])).await;
+            bus.reply(&message.header(), &()).await.unwrap();
+        }
     }
 }
 

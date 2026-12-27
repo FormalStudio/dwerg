@@ -20,7 +20,7 @@ pub mod radios;
 pub mod session;
 
 use self::{
-    bluetooth::{Bluetooth, Control},
+    bluetooth::{Answer, Bluetooth, Control},
     network::{Failure, Snapshot, Tunnel, WifiNetwork},
     power::{Battery, Keys, Profile, ProfilesState},
     radios::Radios,
@@ -64,6 +64,8 @@ pub enum Ask {
     Join(WifiNetwork, Option<Zeroizing<String>>),
     /// Leaves it.
     Leave(WifiNetwork),
+    /// Forgets what is saved of one, which leaves it where it is in use.
+    Forget(WifiNetwork),
     /// Has a wired device join what it is plugged into, or leave it.
     Wired(String, bool),
     /// Begins to use a private network, or ends that.
@@ -72,6 +74,16 @@ pub enum Ask {
     Bluetooth(bool),
     /// Connects a device, or ends that.
     Device(bluetooth::Device, bool),
+    /// Looks for devices that are not paired, or stops that. They are in [`Bluetooth::near`] meanwhile. Whoever shows them
+    /// stops it when it closes: the radio is busy with it.
+    Discover(bool),
+    /// Pairs one of those, trusts it and connects it. This is done once that is, or has failed, and meanwhile
+    /// [`Bluetooth::pairing`] says what it needs of the user.
+    Pair(bluetooth::Device),
+    /// Says what the pairing asks for, or ends it.
+    Answer(bluetooth::Answer),
+    /// Unpairs a device and forgets it.
+    Remove(bluetooth::Device),
     /// Turns every radio off, or back on.
     Airplane(bool),
     /// Looks at what the power menu can have it do.
@@ -102,10 +114,11 @@ pub struct Known {
 }
 
 impl Ask {
-    /// The same without a password, for what is only to know afterwards what it was.
+    /// The same without a password or a code, for what is only to know afterwards what it was.
     pub fn bare(&self) -> Self {
         match self {
             Self::Join(network, _) => Self::Join(network.clone(), None),
+            Self::Answer(Answer::Code(_)) => Self::Answer(Answer::Code(Zeroizing::default())),
             other => other.clone(),
         }
     }
@@ -240,13 +253,18 @@ impl Machine {
                 network::join(&bus, &network, password.as_ref().map(|it| it.as_str())).await?
             }
             Ask::Leave(network) => network::leave(&bus, &network).await.map_err(failed)?,
+            Ask::Forget(network) => network::forget(&bus, &network).await.map_err(failed)?,
             Ask::Wired(device, on) => network::use_wired(&bus, &device, on).await.map_err(failed)?,
             Ask::Tunnel(tunnel, on) => network::use_tunnel(&bus, &tunnel, on).await.map_err(failed)?,
             Ask::Bluetooth(on) => self.turn_bluetooth(on).await?,
             Ask::Device(device, on) => {
-                let control = self.bluetooth.borrow().clone().ok_or(Failure::Other)?;
-                control.connect(&device, on).await.map_err(refused)?;
+                self.control()?.connect(&device, on).await.map_err(refused)?;
             }
+            Ask::Discover(on) => self.control()?.look(on).await.map_err(refused)?,
+            // The machine of a debug build has no stack to spare for it.
+            Ask::Pair(device) => Box::pin(self.control()?.pair(&device)).await?,
+            Ask::Answer(answer) => self.control()?.answer(answer),
+            Ask::Remove(device) => self.control()?.remove(&device).await.map_err(refused)?,
             Ask::Airplane(on) => self.switch(radios::Kind::All, on)?,
             Ask::Able => return session::able(&bus).await.map(|able| Some(Told::Able(able))).map_err(failed),
             Ask::Suspend => session::suspend(&bus).await.map_err(failed)?,
@@ -274,8 +292,11 @@ impl Machine {
         if on && let Err(error) = radios::set_off(&self.switches, radios::Kind::Bluetooth, false) {
             tracing::debug!("the switch of Bluetooth stays as it is: {error}");
         }
-        let control = self.bluetooth.borrow().clone().ok_or(Failure::Other)?;
-        control.turn(on).await.map_err(refused)
+        self.control()?.turn(on).await.map_err(refused)
+    }
+
+    fn control(&self) -> Result<Control, Failure> {
+        self.bluetooth.borrow().clone().ok_or(Failure::Other)
     }
 
     fn switch(&self, kind: radios::Kind, off: bool) -> Result<(), Failure> {
