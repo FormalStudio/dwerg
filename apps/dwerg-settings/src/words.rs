@@ -3,7 +3,7 @@
 use dwerg_settings::{Applies, Record};
 use toml::Value;
 
-use crate::{Model, keyboard, windows, workspaces};
+use crate::{Model, gestures, keyboard, windows, workspaces};
 
 /// What a setting is called under a heading that says the rest of its label.
 pub fn short(record: &Record, model: &Model) -> &'static str {
@@ -48,6 +48,7 @@ pub fn under(record: &Record, trouble: Option<String>, model: &Model) -> Vec<Str
         }
         "windows.focus" if !is(Some("mouse")) => "",
         "windows.modifier" | "windows.modifier-resizes" if !has_modifier() => "",
+        key if gestures::is_gesture(key) => gestures::help(record, model),
         key if !workspaces::needs(key, model).is_empty() => workspaces::needs(key, model),
         _ => more.note,
     };
@@ -69,6 +70,10 @@ pub fn is_shown(record: &Record, model: &Model) -> bool {
 pub fn has_effect(key: &str, model: &Model) -> bool {
     match key {
         "power.dim" => model.now("power.screen-off").and_then(Value::as_integer) != Some(0),
+        // Three fingers drag then.
+        key if key.starts_with("gestures.three-") => {
+            model.now("touchpad.three-finger-drag").and_then(Value::as_bool) != Some(true)
+        }
         "windows.modifier-resizes" => model.now("windows.modifier").and_then(Value::as_str) != Some("none"),
         _ => true,
     }
