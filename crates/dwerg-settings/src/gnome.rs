@@ -14,7 +14,7 @@ use toml::Value;
 use crate::{
     Action, Kind, NotWritten, Origin, check, edit, keys, read_settings,
     record::{self, records},
-    write,
+    write::{rewrite, with},
 };
 
 /// Where a session has settings that Dwerg could have as well.
@@ -121,18 +121,22 @@ impl FromGnome {
         self.values.iter().filter(|(key, _)| is_new(key)).map(|(key, value)| (&**key, value)).collect()
     }
 
-    /// Writes into the user's file what that says nothing of yet, and returns those keys.
+    /// Writes into the user's file what that says nothing of yet, all of it or nothing, and returns those keys.
     pub fn write(&self, file: &Path) -> Result<Vec<&str>, NotWritten> {
-        let mut written = Vec::new();
-        for (key, value) in &self.values {
-            let mut is_new = false;
-            write(file, key, |said| {
-                is_new = said.is_none();
-                said.or_else(|| Some(value.clone()))
-            })?;
-            written.extend(is_new.then_some(&**key));
-        }
-        Ok(written)
+        let add = |before: &str| {
+            let (mut text, mut written) = (before.to_owned(), Vec::new());
+            for (key, value) in &self.values {
+                let path = record::path(key).ok_or_else(|| NotWritten::Wrong(format!("{key} is no key")))?;
+                let mut is_new = false;
+                (_, text) = with(&text, &path, |said| {
+                    is_new = said.is_none();
+                    said.or_else(|| Some(value.clone()))
+                })?;
+                written.extend(is_new.then_some(&**key));
+            }
+            Ok((written, text))
+        };
+        rewrite(file, add, |_| Ok(()))
     }
 }
 

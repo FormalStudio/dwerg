@@ -1,0 +1,16 @@
+[Unit]
+Description=GNOME's settings for the first login into Dwerg
+PartOf=dwerg-session.target
+After=dwerg-leader.service
+# Both the compositor and the shell read them when they start.
+Before=dwerg.service
+CollectMode=inactive-or-failed
+
+[Service]
+Type=oneshot
+EnvironmentFile=%t/dwerg/login
+ExecStart=-/usr/bin/dwerg-import --first
+Slice=session.slice
+# The login waits for it.
+TimeoutStartSec=5
+TimeoutStopSec=1

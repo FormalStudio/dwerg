@@ -97,6 +97,9 @@ after every session**:
 what is not taken over. With `--write` it prints each key that changes and then writes only what the file says nothing of. What it writes is the user's own from then on:
 a shortcut from GNOME comes before a plugin's and before that of an action nobody touched.
 
+* **The first login does it by itself**, before the compositor starts (`dwerg-import.service`), so the first picture has the user's style. It is tried once, which
+  `~/.local/state/dwerg/gnome-imported` says from then on, and never where there is a settings file. It has five seconds, and the login goes on without it when it
+  fails. All keys are written in one step, so that nobody gets a half of them.
 * A shortcut set in GNOME takes the place of the one here. Where GNOME has a second name for the keys that a keyboard has for it (`volume-up-static`), those stay. If one of an action's shortcuts can not be had, all of them are named and none is written.
 * Shortcuts that an extension wrote are nobody's choice, as those of Tiling Assistant. One of an action that Dwerg has not is named only if it had a key.
 * `switch-applications` and `switch-windows` are named and not taken over: they say what Alt+Tab goes through, which is `switcher.alt-tab`.

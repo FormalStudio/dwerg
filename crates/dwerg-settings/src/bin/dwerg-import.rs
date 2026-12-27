@@ -1,12 +1,15 @@
 //! Takes over what the user has set in GNOME: prints the settings file it would be, and what goes nowhere. With
 //! `--write` it goes into the user's file, where that says nothing of a key yet, and what changes there is printed first.
+//! `--first` is for the login: it writes only at the user's first one, and only where there is no file.
 
 use std::{
-    io::{Write, stderr, stdout},
+    fs::{self, File},
+    io::{ErrorKind, Write, stderr, stdout},
+    path::Path,
     process::ExitCode,
 };
 
-use dwerg_settings::{FromGnome, user_file};
+use dwerg_settings::{FromGnome, kept_file, user_file};
 
 fn main() -> ExitCode {
     match run() {
@@ -20,14 +23,16 @@ fn main() -> ExitCode {
 
 fn run() -> Result<(), Box<dyn std::error::Error>> {
     let arguments: Vec<_> = std::env::args().skip(1).collect();
+    let file = || user_file(|name| std::env::var_os(name)).ok_or("neither XDG_CONFIG_HOME nor HOME is set");
     let writes = match &*arguments.iter().map(String::as_str).collect::<Vec<_>>() {
         [] => false,
         ["--write"] => true,
-        _ => return Err("usage: dwerg-import [--write]".into()),
+        ["--first"] => return first(&file()?),
+        _ => return Err("usage: dwerg-import [--write | --first]".into()),
     };
     let from = FromGnome::of_session()?;
     if writes {
-        let file = user_file(|name| std::env::var_os(name)).ok_or("neither XDG_CONFIG_HOME nor HOME is set")?;
+        let file = file()?;
         for (key, value) in from.news(&file) {
             writeln!(stdout(), "{key} = {value}")?;
         }
@@ -38,5 +43,26 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     for name in &from.left {
         writeln!(stderr(), "not taken over: {name}")?;
     }
+    Ok(())
+}
+
+fn first(file: &Path) -> Result<(), Box<dyn std::error::Error>> {
+    let kept = kept_file(|name| std::env::var_os(name)).ok_or("neither XDG_STATE_HOME nor HOME is set")?;
+    let done = kept.with_file_name("gnome-imported");
+    if let Some(folder) = done.parent() {
+        fs::create_dir_all(folder)?;
+    }
+    // Before anything is asked, so that what fails or hangs does so at one login only.
+    match File::create_new(done) {
+        Err(error) if error.kind() == ErrorKind::AlreadyExists => return Ok(()),
+        made => made?,
+    };
+    // A link to a file that is not there is the user's too.
+    if !file.symlink_metadata().is_err_and(|error| error.kind() == ErrorKind::NotFound) {
+        return Ok(());
+    }
+    // It goes to the journal, where nobody looks for the user's commands and folders.
+    let written = FromGnome::of_session()?.write(file)?.len();
+    writeln!(stdout(), "settings taken over from GNOME: {written}")?;
     Ok(())
 }

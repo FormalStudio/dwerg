@@ -433,6 +433,52 @@ def gnome_starts_afterwards(m):
     m.wait_for_login_screen()
 
 
+def the_first_login_is_as_in_gnome(m):
+    """Once and before the compositor starts, and one that fails or hangs keeps nobody out."""
+    file, done = "~/.config/dwerg/settings.toml", "~/.local/state/dwerg/gnome-imported"
+    dconf = "/usr/local/bin/dconf"
+    before = m.user("dconf dump /")
+    m.put(before + "\n", "/tmp/dconf-before")
+    m.put(VALUES, "/tmp/values")
+    m.user("dconf load /org/gnome/ </tmp/values")
+
+    def log_in():
+        m.log_in("dwerg")
+        has = m.user(f"cat {file}")
+        style = m.user(PARTS["portal"])
+        return has, style
+
+    def log_out():
+        a_logout(m)
+        m.wait_for_login_screen()
+        m.until("its units are gone", "! systemctl --user is-active -q dwerg-leader.service graphical-session.target")
+        m.check_nothing_is_left(m.before)
+
+    try:
+        m.user(f"rm -f {file} {done}")
+        text, style = log_in()
+        has = tomllib.loads(text)
+        assert (has["appearance"]["style"], has["appearance"]["accent"], style) == ("dark", "green", "v u 1"), (has, style)
+        ended = m.user("systemctl --user show -P ExecMainExitTimestampMonotonic dwerg-import.service")
+        begun = m.user("systemctl --user show -P ExecMainStartTimestampMonotonic dwerg.service")
+        assert 0 < int(ended) < int(begun), (ended, begun)
+        lab.Session(m.guest, {}, m.log).shot("first-login-as-in-gnome")
+        m.user(f"rm {file}")
+        log_out()
+        assert log_in() == ("", "v u 0"), "the second login has imported again"
+        log_out()
+        for broken in ("exit 1", "sleep 1000"):
+            m.guest.root(f"printf '#!/bin/sh\n{broken}\n' >{dconf}; chmod +x {dconf}")
+            m.user(f"rm {done}")
+            assert log_in() == ("", "v u 0"), broken
+            assert m.user(f"[ -e {done} ] && echo yes") == "yes", f"nothing was tried with {broken!r}"
+            m.guest.root(f"rm {dconf}")
+            log_out()
+    finally:
+        m.guest.root(f"rm -f {dconf}")
+        m.user(f"rm -f {file}; dconf reset -f /; dconf load / </tmp/dconf-before")
+
+
 def without_a_display_it_waits(m):
     """Longer than a start may take, and then goes on."""
     def displays(state):
@@ -1135,7 +1181,7 @@ def polkit_asks_who_the_user_is(m):
     a_logout(m)
 
 
-TESTS = [dwerg_starts, dwerg_starts_with_less_motion, without_a_display_it_waits, it_goes_before_other_programs, programs_start_with_it, a_report_says_nothing_of_the_user,
+TESTS = [dwerg_starts, dwerg_starts_with_less_motion, the_first_login_is_as_in_gnome, without_a_display_it_waits, it_goes_before_other_programs, programs_start_with_it, a_report_says_nothing_of_the_user,
          a_report_ends_no_session_that_starts, every_end_leaves_nothing, a_refused_login_leaves_the_other_desktop_alone, a_state_folder_of_the_users_own,
          gnome_gets_its_settings_back_after_a_power_cut, gnome_starts_afterwards, gnome_has_its_settings_back, what_the_user_started_stays,
          x11_apps_have_a_display, what_cannot_be_read_keeps_nobody_in, the_lock_asks_the_pam_of_the_system,
