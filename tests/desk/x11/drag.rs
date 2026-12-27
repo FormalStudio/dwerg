@@ -360,6 +360,7 @@ fn a_target_that_only_moves_takes_nothing_that_can_only_be_copied() {
     assert!(!x11.moves(below, COPY).0);
     x11.moves(below, MOVE);
     assert_eq!(x11.status(), x11.takes_it(MOVE));
+    assert!(!x11.moves(below, COPY).0, "it cannot be moved any more");
 }
 
 /// The app that drags hears of the drop last, and its data is asked for until then.
@@ -581,11 +582,19 @@ fn an_x11_app_that_never_says_how_a_drop_went_is_given_up() {
     x11.accepts(source, COPY);
     hear(&desk, &x11);
     button(&desk, false);
-    x11.told("XdndDrop");
+    let time = x11.told("XdndDrop")[2];
+    // That it closes its window by that says nothing.
+    x11.app.connection.unmap_window(x11.window).unwrap();
+    hear(&desk, &x11);
     desk.advance(ms(9000));
     assert!(!has(&from.told(&held), "Cancelled"));
     desk.advance(ms(2000));
     assert!(has(&from.told(&held), "Cancelled"));
+    // What it asks for then it does not get.
+    let [selection, target, into] = ["XdndSelection", "UTF8_STRING", "GIVEN"].map(|name| x11.app.atom(name));
+    x11.app.connection.convert_selection(x11.window, selection, target, into, time).unwrap();
+    hear(&desk, &x11);
+    assert!(from.told(&held).is_empty());
 }
 
 #[test]

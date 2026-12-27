@@ -506,8 +506,8 @@ impl State {
     fn look_for_taker(&mut self, source: &Arc<Dragged>) {
         let Some(i) = self.drag.given.iter().position(|given| Arc::ptr_eq(&given.source, source)) else { return };
         // Nobody asks an X11 app whether it lives.
-        let hangs = |window| self.xdg.x11_window(window).is_some() || self.hangs(window);
-        if self.drag.given[i].window.is_some_and(hangs) {
+        let is_x11 = matches!(self.drag.given[i].offer, Offer::X11(_));
+        if is_x11 || self.drag.given[i].window.is_some_and(|window| self.hangs(window)) {
             // This ends it, and it is looked at when the turn does.
             return self.drag.given[i].offer.give_up();
         }

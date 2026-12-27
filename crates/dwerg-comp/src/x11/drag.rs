@@ -29,14 +29,29 @@ pub(super) fn is_picture(window: &X11Surface) -> bool {
 /// stops nobody there either.
 struct Watched {
     source: XwmDndSource,
-    watch: Arc<Watch>,
+    /// After the source, whose end is a visit as well.
+    last: Last,
+}
+
+struct Last(Arc<Watch>);
+
+impl Drop for Last {
+    fn drop(&mut self) {
+        self.0.end();
+    }
+}
+
+impl Drop for Watched {
+    fn drop(&mut self) {
+        self.last.0.begin();
+    }
 }
 
 impl Watched {
     fn visit(&self, work: impl FnOnce(&XwmDndSource)) {
-        self.watch.begin();
+        self.last.0.begin();
         work(&self.source);
-        self.watch.end();
+        self.last.0.end();
     }
 }
 
@@ -85,7 +100,7 @@ impl State {
     pub(super) fn x11_drag_begins(&mut self, source: XwmDndSource) {
         let Some((serial, origin)) = self.press_on(|client| self.x11.is_server(client)) else { return };
         let Some(watch) = self.x11.server.as_ref().map(|server| server.watch.clone()) else { return };
-        self.start_app_drag(Box::new(Watched { source, watch }), None, origin, None, serial);
+        self.start_app_drag(Box::new(Watched { source, last: Last(watch) }), None, origin, None, serial);
         // Its picture can be there already, as a window that the app moves.
         let windows = self.x11.manager().map(|manager| manager.windows().filter(|window| is_picture(window)).cloned());
         for window in windows.map_or(Vec::new(), Iterator::collect) {
