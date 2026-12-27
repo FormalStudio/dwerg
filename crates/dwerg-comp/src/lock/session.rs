@@ -98,7 +98,7 @@ impl State {
     }
 
     fn finish_session(&mut self) {
-        if self.is_bare() || !self.leaves_picture() {
+        if self.may_be_followed() || !self.leaves_picture() {
             return self.finish_now();
         }
         let timer = self.after(LATE, Self::finish_now);
@@ -110,10 +110,15 @@ impl State {
         self.cancel(before);
     }
 
-    /// Whether each display has shown a last picture that may stay.
+    /// Whether each display has shown a last picture that may stay, and none that is gone has an older one.
     fn is_bare(&self) -> bool {
         let Some(end) = &self.lock.ending else { return false };
-        self.outputs.lit().iter().all(|id| self.is_off(*id) || end.bare.contains(id))
+        self.outputs.lit().iter().all(|id| self.is_off(*id) || end.bare.contains(id)) && !self.shows_elsewhere()
+    }
+
+    /// Whether whoever comes next finds nothing that they may not see.
+    fn may_be_followed(&self) -> bool {
+        self.is_bare() && self.is_look_private()
     }
 
     fn leaves_picture(&self) -> bool {
@@ -122,6 +127,9 @@ impl State {
 
     /// The clock may still be opening its display if the wait for it ran out.
     fn finish_now(&mut self) {
+        if let Some(end) = &mut self.lock.ending {
+            end.is_over = false;
+        }
         self.end_lock_process();
         if self.is_bare() && self.leaves_picture() {
             self.leave_picture();
@@ -142,15 +150,15 @@ impl State {
             end.bare.insert(output);
             if is_whole {
                 end.shown.insert(output);
-                self.check_last_picture();
             }
-        }
-        if self.lock.ending.as_ref().is_some_and(|end| end.is_over) && self.is_bare() {
-            self.finish_now();
+            self.check_last_picture();
         }
     }
 
-    pub(super) fn check_last_picture(&mut self) {
+    pub(crate) fn check_last_picture(&mut self) {
+        if self.lock.ending.as_ref().is_some_and(|end| end.is_over) && self.may_be_followed() {
+            return self.finish_now();
+        }
         let Some(end) = self.lock.ending.as_ref().filter(|end| end.then.is_some()) else { return };
         let lit = self.outputs.lit();
         if lit.iter().all(|id| self.is_off(*id) || end.shown.contains(id)) {
@@ -172,10 +180,8 @@ impl State {
 
     /// logind refused the request. The clock alone can never authorize an unlock.
     pub(crate) fn end_refused(&mut self) {
-        if !self.holding_session() {
-            return;
-        }
-        let Some(end) = self.lock.ending.take() else { return };
+        // Once it is over nothing opens it again.
+        let Some(end) = self.lock.ending.take_if(|end| end.then.is_none() && !end.is_over) else { return };
         self.cancel(end.timer);
         self.show_own_paper();
         self.start_shell_again();

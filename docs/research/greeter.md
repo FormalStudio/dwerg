@@ -73,9 +73,10 @@ PAM service, for the session from the greeter through greetd's `start_session`.
 
 | What | What follows |
 | --- | --- |
-| the greeter's shell or `--login` | the compositor starts it again, as the lock. A try that was under way is cancelled. After the third end of the shell in a minute, or when it cannot be started, the compositor ends too, with a failure |
+| the greeter's shell or `--login` | the compositor starts it again, as the lock. A try that was under way is cancelled. |
 | the greeter's compositor | `dwerg-session greet` starts it again, after half a second from the second time on |
 | the greeter's compositor 3 times in a row within 30 s of its start | `dwerg-session greet` gives up, so that GDM comes |
+| the greeter's shell 3 times within a minute, or 3 times in a row without having been on every display, or not to be started | the compositor ends with 69, on which `dwerg-session greet` gives up at once. A shell that hangs before it shows anything is ended after 10, 20 and 40 s, which no time limit on the outside would count together |
 | `dwerg-session greet` or greetd | greetd ends with it, and systemd starts greetd after 1 s. What is left of the login screen is ended by the unit's `ExecStopPost`, since greetd's worker can outlive it |
 | greetd 3 times in 5 min | systemd gives up on it, and the unit's `OnFailure=gdm.service` starts GDM. Three compositors can take a minute and a half to die, so greetd's own 30 s would never count to it |
 | the session before its first frame | its end starts the greeter, which says that the desktop did not start and offers the other sessions |

@@ -14,6 +14,8 @@ use crate::{Error, State, TimerId};
 
 /// How often it looks whether the cards have been asked for their displays.
 const SEARCHES: Duration = Duration::from_millis(100);
+/// After so many looks a card that somebody else has does not keep the session from its own look any more.
+const ENOUGH: u32 = 100;
 
 /// What this compositor has to do with the one before it and the one after it.
 #[derive(Default)]
@@ -32,6 +34,7 @@ pub(super) struct Handover {
     failure: Option<Error>,
     /// When it looks again whether all displays have a picture.
     looks: Option<TimerId>,
+    looked: u32,
 }
 
 /// What the user who logged in last has said of displays, for the login screen: the one before it had them like that, and the
@@ -123,11 +126,13 @@ impl State {
         if !self.lock.handover.comes || !self.outputs.with_coming().into_iter().all(is_there) {
             return;
         }
-        if self.backend.is_searching() || self.backend.brings_more() {
+        let is_waited_for = self.lock.handover.looked < ENOUGH;
+        if is_waited_for && (self.backend.is_searching() || self.backend.brings_more()) {
             // A card without a display tells nobody that it has none.
             if self.lock.handover.looks.is_none() {
                 self.lock.handover.looks = Some(self.after(SEARCHES, |state| {
                     state.lock.handover.looks = None;
+                    state.lock.handover.looked += 1;
                     state.look_for_first_picture();
                 }));
             }

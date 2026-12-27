@@ -571,6 +571,10 @@ impl State {
             children[..hidden].iter().for_each(|node| self.scene.remove(*node));
         }
         self.drop_papers();
+        // The last picture counts once the one before is out of it, and nothing else may move then.
+        if self.is_ending() {
+            self.redraw_all();
+        }
     }
 
     /// Lets go of the pictures that no output has.

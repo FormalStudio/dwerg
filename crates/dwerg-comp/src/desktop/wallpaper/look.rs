@@ -8,7 +8,7 @@ use std::{
     os::unix::fs::MetadataExt,
     path::{Path, PathBuf},
     sync::{
-        Arc, Mutex, PoisonError,
+        Arc, Mutex, MutexGuard, PoisonError,
         atomic::{AtomicU64, Ordering},
     },
     time::Duration,
@@ -17,6 +17,7 @@ use std::{
 use dwerg_curtain::{FACE, Look, PAPERS, Paper, Part as Of};
 use dwerg_settings::{Either, Fit, Hours, Picture};
 use image::RgbImage;
+use smithay::reexports::calloop::channel::{Event, channel};
 
 use super::{Cache, Found, MEMORY, Part, Way, find, place, read};
 use crate::{State, TimerId, desktop::upload::Pixels};
@@ -31,12 +32,32 @@ const AGAIN: Duration = Duration::from_secs(30);
 pub(super) struct Curtain {
     pub socket: Option<PathBuf>,
     tells: Option<TimerId>,
-    /// Counts what was to go there. Only the last of it still goes.
-    told: Arc<AtomicU64>,
-    /// Held while something goes there, so that nothing older comes after it.
-    turn: Arc<Mutex<()>>,
+    turn: Turn,
+    /// Whether it has all that changed, or is not there to have anything.
+    is_told: bool,
     /// The user whose wallpaper the login screen shows.
     pub guest: Option<u32>,
+}
+
+/// What goes to the curtain is numbered. Only the last of it still goes, and nothing older comes after it.
+#[derive(Clone, Debug, Default)]
+struct Turn {
+    number: u64,
+    last: Arc<AtomicU64>,
+    goes: Arc<Mutex<()>>,
+}
+
+impl Turn {
+    fn next(&mut self) -> Self {
+        self.number = self.last.fetch_add(1, Ordering::Relaxed) + 1;
+        self.clone()
+    }
+
+    /// Held while something goes there. None once there is something newer.
+    fn take(&self) -> Option<MutexGuard<'_, ()>> {
+        let goes = self.goes.lock().unwrap_or_else(PoisonError::into_inner);
+        (self.last.load(Ordering::Relaxed) == self.number).then_some(goes)
+    }
 }
 
 /// All that a session's look is made from.
@@ -78,10 +99,14 @@ impl Own {
     }
 
     /// Leaves it with the curtain unless that has it. Reads files and waits, so it is no work for the compositor's thread.
-    fn tell(&self, socket: &Path) -> std::io::Result<()> {
+    /// Pictures are made outside of the turn: whoever takes them back does not wait for that. Says whether it was its turn.
+    fn tell(&self, socket: &Path, turn: &Turn) -> std::io::Result<bool> {
         let mark = self.mark();
-        if dwerg_curtain::has(socket, mark)? {
-            return Ok(());
+        {
+            let Some(_goes) = turn.take() else { return Ok(false) };
+            if dwerg_curtain::has(socket, mark)? {
+                return Ok(true);
+            }
         }
         let face = self.face.as_ref().and_then(|path| {
             let picture =
@@ -113,7 +138,8 @@ impl Own {
             has_face,
             papers,
         };
-        dwerg_curtain::looks(socket, &look, pictures)
+        let Some(_goes) = turn.take() else { return Ok(false) };
+        dwerg_curtain::looks(socket, &look, pictures).map(|()| true)
     }
 }
 
@@ -161,8 +187,11 @@ impl State {
         if let Some(timer) = self.desktop.wallpaper.curtain.tells.take() {
             self.cancel(timer);
         }
-        let timer = self.after(RESTS, State::tell_look);
-        self.desktop.wallpaper.curtain.tells = Some(timer);
+        // What is not to be seen any more goes at once, or the session could end before that.
+        let rests = if self.shows_at_login() { RESTS } else { Duration::ZERO };
+        let timer = self.after(rests, State::tell_look);
+        let curtain = &mut self.desktop.wallpaper.curtain;
+        (curtain.tells, curtain.is_told) = (Some(timer), false);
     }
 
     fn tell_look(&mut self) {
@@ -173,31 +202,44 @@ impl State {
         }
         let Some(socket) = self.desktop.wallpaper.curtain.socket.clone() else { return };
         let own = self.own_look();
-        let Curtain { told: last, turn, .. } = &self.desktop.wallpaper.curtain;
-        let (last, turn) = (last.clone(), turn.clone());
-        let number = last.fetch_add(1, Ordering::Relaxed) + 1;
+        let (tell, told) = channel();
+        let heard = self.handle.insert_source(told, |event, (), state: &mut Self| {
+            let curtain = &mut state.desktop.wallpaper.curtain;
+            if matches!(event, Event::Msg(number) if number == curtain.turn.number) && curtain.tells.is_none() {
+                curtain.is_told = true;
+                state.check_last_picture();
+            }
+        });
+        if let Err(error) = heard {
+            return tracing::warn!(%error, "the login screen has nothing new of this user");
+        }
+        let turn = self.desktop.wallpaper.curtain.turn.next();
         let told = std::thread::Builder::new().name("look".into()).spawn(move || {
             loop {
-                let told = {
-                    let _turn = turn.lock().unwrap_or_else(PoisonError::into_inner);
-                    if last.load(Ordering::Relaxed) != number {
-                        break;
+                match own.tell(&socket, &turn) {
+                    Ok(true) => break,
+                    Ok(false) => return,
+                    Err(error) => {
+                        tracing::info!(%error, "the login screen has nothing new of this user");
+                        // It is not installed, or does not run.
+                        if matches!(error.kind(), ErrorKind::NotFound | ErrorKind::ConnectionRefused) {
+                            break;
+                        }
                     }
-                    own.tell(&socket)
-                };
-                let Err(error) = told else { break };
-                tracing::info!(%error, "the login screen has nothing new of this user");
-                // It is not installed, or does not run.
-                if matches!(error.kind(), ErrorKind::NotFound | ErrorKind::ConnectionRefused) {
-                    break;
                 }
                 // What this user does not want to be seen any more may still be there.
                 std::thread::sleep(AGAIN);
             }
+            tell.send(turn.number).ok();
         });
         if let Err(error) = told {
             tracing::warn!(%error, "no thread to tell the login screen on");
         }
+    }
+
+    /// Whether the login screen cannot show anything that this user keeps to themselves.
+    pub(crate) fn is_look_private(&self) -> bool {
+        self.is_login_screen() || self.shows_at_login() || self.desktop.wallpaper.curtain.is_told
     }
 
     /// Whether the login screen has the wallpaper of this user.
@@ -279,7 +321,7 @@ mod tests {
             font: (String::new(), 1_000_000),
             ..Own::default()
         };
-        own.clone().tell(&socket).unwrap();
+        own.clone().tell(&socket, &Turn::default()).unwrap();
         let (look, face) = dwerg_curtain::look(&socket, me, Some(Of::Face)).unwrap();
         let sizes: Vec<_> = look.papers.iter().map(|paper| paper.size).collect();
         assert_eq!((look.region.as_str(), sizes.as_slice()), ("es_ES", &[(40, 20), (16, 16)][..]));
@@ -294,7 +336,7 @@ mod tests {
             assert_eq!((&pixels.data[..4], pixels.data.last_chunk()), (&[255, 0, 0, 255][..], Some(&[0, 0, 255, 255])));
         }
         // Who keeps it to themselves leaves nothing, and has the usual one.
-        Own { paper: None, face: None, ..own }.tell(&socket).unwrap();
+        Own { paper: None, face: None, ..own }.tell(&socket, &Turn::default()).unwrap();
         assert!(of_guest(&socket, me, &wanted).is_err());
         assert!(!dwerg_curtain::look(&socket, me, None).unwrap().0.has_face);
     }
@@ -309,14 +351,29 @@ mod tests {
         let own =
             Own { is_24_hours: Some(true), paper: Some(paper), font: (String::new(), 1_000_000), ..Own::default() };
         let left = || fs::metadata(dir.path().join(me.to_string())).unwrap().ino();
-        own.clone().tell(&socket).unwrap();
+        own.clone().tell(&socket, &Turn::default()).unwrap();
         let first = left();
-        own.clone().tell(&socket).unwrap();
+        own.clone().tell(&socket, &Turn::default()).unwrap();
         assert_eq!(left(), first);
         // Another picture in the same place.
         picture(60, 40).save(&file).unwrap();
-        own.tell(&socket).unwrap();
+        own.tell(&socket, &Turn::default()).unwrap();
         assert_ne!(left(), first);
+    }
+
+    /// The older one can still make its pictures when the user takes them back.
+    #[test]
+    fn nothing_older_comes_after_what_was_said_last() {
+        let dir = tempfile::tempdir().unwrap();
+        let (socket, me) = curtain(dir.path());
+        let paper = Some((Either::This("#336699".to_owned().try_into().unwrap()), way(Fit::Fill), vec![part((8, 4))]));
+        let shows = Own { paper, font: (String::new(), 1_000_000), ..Own::default() };
+        let hides = Own { paper: None, ..shows.clone() };
+        let mut turn = Turn::default();
+        let (older, newer) = (turn.next(), turn.next());
+        assert!(hides.tell(&socket, &newer).unwrap());
+        assert!(!shows.tell(&socket, &older).unwrap());
+        assert!(dwerg_curtain::look(&socket, me, None).unwrap().0.papers.is_empty());
     }
 
     #[test]
@@ -338,7 +395,7 @@ mod tests {
         let place = |x| Some(place::Place { at: (x, 0), size: (40, 20), desktop: (80, 20), scale: 120 });
         let parts = [0, 40].map(|x| Part { size: (40, 20), place: place(x) });
         let paper = Some((Either::That(file), way(Fit::Span), parts.to_vec()));
-        Own { paper, font: (String::new(), 1_000_000), ..Own::default() }.tell(&socket).unwrap();
+        Own { paper, font: (String::new(), 1_000_000), ..Own::default() }.tell(&socket, &Turn::default()).unwrap();
         for (part, colour) in parts.iter().zip([[255, 0, 0], [0, 0, 255]]) {
             let kept = of_guest(&socket, me, &[*part]).unwrap().kept;
             assert_eq!((kept[0].0, &kept[0].1.data[..3]), (*part, &colour[..]));

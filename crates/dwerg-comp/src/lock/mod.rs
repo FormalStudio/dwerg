@@ -94,10 +94,16 @@ impl State {
         self.lock.covers.as_ref().is_some_and(|covers| {
             let outputs = self.outputs.lit();
             let covered = |output: &OutputId| covers.shown.contains(output) || self.is_off(*output);
-            // A panel behind its lid is no output of the desktop any more, and can still be on.
-            let behind_lid = |info: &OutputInfo| !outputs.contains(&info.id) && self.backend.shows(info.id);
-            outputs.iter().all(covered) && !self.backend.outputs().iter().any(behind_lid) && !self.backend.shows_gone()
+            outputs.iter().all(covered) && !self.shows_elsewhere()
         })
+    }
+
+    /// Whether a panel that is no output of the desktop any more can still have an old picture.
+    fn shows_elsewhere(&self) -> bool {
+        let outputs = self.outputs.lit();
+        // One behind its lid can still be on.
+        let behind_lid = |info: &OutputInfo| !outputs.contains(&info.id) && self.backend.shows(info.id);
+        self.backend.outputs().iter().any(behind_lid) || self.backend.shows_gone()
     }
 
     /// Locks the session, for a key, the time without one, or a sleep. Without a program that could unlock it again nothing

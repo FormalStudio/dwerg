@@ -6,12 +6,15 @@ use std::{
     time::{Duration, Instant},
 };
 
+use dwerg_curtain::NO_GREETER;
+
 use crate::Failure;
 
 /// One that lived for so long was there, and may have died of something that does not come again.
 const LIVED: Duration = Duration::from_secs(30);
 /// So many in a row that did not are the last. The unit counts the ends of greetd, and starts GDM in its place.
 const TRIES: u32 = 3;
+const USELESS: &str = "the login screen does not work on this machine";
 const WAIT: Duration = Duration::from_millis(500);
 
 pub fn greet() -> Result<(), Failure> {
@@ -30,12 +33,13 @@ fn keep(lived: Duration, wait: Duration, mut program: impl FnMut() -> Command) -
         let ended = program().status();
         match &ended {
             Ok(status) if status.success() => return Ok(()),
+            Ok(status) if status.code() == Some(NO_GREETER.into()) => return Err(USELESS.into()),
             Ok(status) => tracing::error!("the login screen ended with {status}"),
             Err(error) => tracing::error!("the login screen does not start: {error}"),
         }
         short = if begin.elapsed() < lived { short + 1 } else { 0 };
         if short == TRIES {
-            return Err("the login screen does not work on this machine".into());
+            return Err(USELESS.into());
         }
         // The first is most likely by chance, and nobody should wait for the next.
         if short > 1 {
@@ -67,6 +71,12 @@ mod tests {
     #[test]
     fn one_that_never_works_is_given_up() {
         assert_eq!(run(LIVED, &[1; 9]), (false, 3));
+    }
+
+    /// Its own tries can take longer than what counts as a while.
+    #[test]
+    fn one_that_says_that_it_is_of_no_use_is_given_up_at_once() {
+        assert_eq!(run(Duration::ZERO, &[1, NO_GREETER, 0]), (false, 2));
     }
 
     #[test]

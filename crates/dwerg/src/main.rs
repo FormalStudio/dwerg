@@ -1,12 +1,12 @@
 //! The compositor's binary: reads the command line, picks a backend and runs `dwerg-comp` with it. Must never hold any
 //! behaviour of its own, so that the tests, which start `dwerg-desk` instead, miss nothing.
 
-use std::{ffi::OsString, path::PathBuf};
+use std::{ffi::OsString, path::PathBuf, process::ExitCode};
 
 use clap::{Parser, ValueEnum};
 use dwerg_bus::Places;
 use dwerg_comp::{
-    ClockKind, Compositor, Options,
+    ClockKind, Compositor, Error, Options,
     backend::{
         headless::{Headless, HeadlessOutput},
         nested,
@@ -51,7 +51,7 @@ enum Backend {
     Headless,
 }
 
-fn main() -> Result<(), Box<dyn std::error::Error>> {
+fn main() -> Result<ExitCode, Box<dyn std::error::Error>> {
     dwerg_tty::hold_signals()?;
     tracing_subscriber::fmt()
         .with_env_filter(tracing_subscriber::EnvFilter::from_default_env())
@@ -88,6 +88,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     } else {
         dwerg_tty::listen_for_exit(&compositor.state().handle())?;
     }
-    compositor.run()?;
-    Ok(())
+    let ended = compositor.run();
+    if let Err(error @ Error::NoGreeter) = &ended {
+        eprintln!("{error}");
+        return Ok(dwerg_curtain::NO_GREETER.into());
+    }
+    ended?;
+    Ok(ExitCode::SUCCESS)
 }

@@ -517,6 +517,23 @@ impl Desk {
         }
     }
 
+    /// The same for one that ends by itself while the clock goes on for so long. It may be gone before it answers.
+    pub fn ends_within(&mut self, by: Duration) -> bool {
+        let mut left = by.as_nanos() as u64;
+        while left > 0 && self.is_alive() {
+            self.settle();
+            let (stream, _) = &mut *self.control.borrow_mut();
+            let command = serde_json::to_string(&control::Command::Advance { nanoseconds: left }).unwrap();
+            let mut line = String::new();
+            if writeln!(stream.get_mut(), "{command}").and_then(|()| stream.read_line(&mut line)).is_err() {
+                break;
+            }
+            let Ok(Reply::Advanced { left: after }) = serde_json::from_str(&line) else { break };
+            left = after;
+        }
+        self.ends()
+    }
+
     /// Whether the compositor still runs.
     pub fn is_alive(&mut self) -> bool {
         self.child.try_wait().unwrap().is_none()

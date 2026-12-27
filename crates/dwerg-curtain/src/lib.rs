@@ -37,6 +37,8 @@ pub const DESKTOP: &str = "dwerg";
 pub const SOCKET: &str = "/run/dwerg/curtain";
 /// Names another one, for tests.
 const ELSEWHERE: &str = "DWERG_CURTAIN";
+/// What the compositor ends with as a login screen whose program never works. Another start of it would do no better.
+pub const NO_GREETER: u8 = 69;
 /// More is from nobody that means well.
 const MOST: u64 = 16 * 1024;
 /// No side waits longer for the other: neither the login screen nor a desktop may stand still for this.

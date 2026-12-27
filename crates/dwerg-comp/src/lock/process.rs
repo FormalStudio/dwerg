@@ -71,7 +71,9 @@ pub(super) struct LockProcess {
     asked: bool,
     /// How often one was ended in this lock for being too slow.
     slow: u32,
-    /// When it ended, within the last minute.
+    /// It has been on every display.
+    was_there: bool,
+    /// When it ended, within the last minute, and at the login screen since it was last there.
     ends: Vec<Time>,
     /// Until when the try takes that is under way.
     tries: Option<Time>,
@@ -193,6 +195,7 @@ impl State {
             tracing::warn!(%error, "the lock is as protected from the end of memory as the compositor");
         }
         self.lock.process.running = Some(running);
+        self.lock.process.was_there = false;
         self.insert_client(ours, Kind::Lock);
         self.watch_lock();
         Ok(())
@@ -281,6 +284,7 @@ impl State {
             return;
         }
         if self.lock_is_whole() {
+            self.lock.process.was_there = true;
             self.be_patient(None);
         } else if self.lock.process.patience.is_none() {
             self.wait_for_lock(self.longer(COMES), "a display has nothing of it");
@@ -351,13 +355,15 @@ impl State {
             return;
         }
         tracing::error!(?status, "the lock's process ended, and the session stays locked");
-        let now = self.now();
-        let ends = &mut self.lock.process.ends;
-        ends.retain(|end| now - *end < MINUTE);
+        let (now, is_login_screen) = (self.now(), self.is_login_screen());
+        let LockProcess { ends, was_there, .. } = &mut self.lock.process;
+        // The patience with one that shows nothing grows past the minute, and at the login screen nobody has seen any then.
+        if *was_there || !is_login_screen {
+            ends.retain(|end| now - *end < MINUTE);
+        }
         ends.push(now);
         let count = ends.len();
-        if count >= LIMIT && self.is_login_screen() {
-            // Another start may do better, and another login screen after some of those.
+        if count >= LIMIT && is_login_screen {
             return self.fails(Error::NoGreeter);
         }
         if count == LIMIT {

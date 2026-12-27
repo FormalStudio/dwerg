@@ -4,7 +4,7 @@ After=systemd-user-sessions.service systemd-logind.service plymouth-quit-wait.se
 Conflicts=getty@tty7.service
 # It has the login screen be seen. Without it that ends, and GDM comes.
 Wants=dwerg-curtain.service
-# Three starts that each saw the login screen die three times. Each may take up to thirty seconds for that.
+# Three starts that each gave the login screen up. One that never shows anything takes seventy seconds for that.
 StartLimitBurst=3
 StartLimitIntervalSec=300
 OnFailure=gdm.service

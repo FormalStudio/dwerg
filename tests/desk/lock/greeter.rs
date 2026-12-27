@@ -113,6 +113,24 @@ fn a_login_screen_whose_program_always_ends_or_is_not_there_ends_with_a_failure(
     }
 }
 
+/// Each has twice as long as the one before, so the third ends more than a minute after the first.
+#[test]
+fn a_login_screen_that_never_shows_anything_is_given_up() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut desk = Desk::greeter(
+        &["640x480"],
+        ClockKind::Virtual,
+        vec!["sleep".into(), "600".into()],
+        &dir.path().join("curtain"),
+    );
+    for wait in [10, 20] {
+        let before = desk.until("it runs", |report| report.lock.is_some()).lock;
+        desk.advance(ms(wait * 1000 + 100));
+        desk.until("another one runs", |report| report.lock.is_some_and(|now| Some(now) != before));
+    }
+    assert!(!desk.ends_within(ms(40_100)));
+}
+
 /// Before it has opened anything, too, and also when it is told of the end by nobody.
 #[test]
 fn a_login_screen_ends_with_whoever_has_started_it() {
@@ -471,13 +489,18 @@ fn the_last_picture_stays_for_the_session_and_not_when_the_login_screen_is_stopp
 }
 
 /// The clock can take longer than the end of a session, and so can a display. The wallpaper is a better picture than none.
+/// Where it is not for the login screen, the usual one has to come first, and what was shown before is taken back.
 #[test]
 fn a_session_leaves_its_picture_also_before_the_clock_is_in_it() {
-    for (wallpaper, second) in [("", "@60"), ("appearance.wallpaper = \"#0000c8\"\n", "@60"), ("", "@1")] {
+    let own = "appearance.wallpaper = \"#0000c8\"\n";
+    let hidden = format!("{own}privacy.show-at-login = false\n");
+    for (wallpaper, second) in [("", "@60"), (own, "@60"), ("", "@1"), (&hidden, "@60")] {
         let folder = tempfile::tempdir().unwrap();
         let terminals = Seen(Arc::new(AtomicU32::new(7)));
         remembers_at(folder.path(), "socket", terminals.clone());
-        let socket = folder.path().join("socket");
+        let (socket, me) = (folder.path().join("socket"), rustix::process::getuid().as_raw());
+        let papers = vec![dwerg_curtain::Paper { size: (1, 1), at: None }];
+        dwerg_curtain::looks(&socket, &Look { mark: 1, papers, ..Look::default() }, vec![vec![0; 3]]).unwrap();
         let mut desk =
             Desk::with_curtain(&["640x480", &format!("640x480{second}")], ClockKind::Real, wallpaper, &socket);
         let is_there = |output: u32| wallpaper.is_empty() || desk.capture(output).at(320, 470) == [0, 0, 200, 255];
@@ -487,7 +510,25 @@ fn a_session_leaves_its_picture_also_before_the_clock_is_in_it() {
         desk.control(&Command::Terminate);
         assert!(desk.ends());
         assert_eq!(terminals.active().unwrap(), 9, "{wallpaper}{second}");
+        let left = dwerg_curtain::look(&socket, me, None).unwrap().0;
+        assert_eq!(left.papers.is_empty(), wallpaper == hidden, "{wallpaper}{second}");
     }
+}
+
+/// Whatever was on it before would stay with the picture.
+#[test]
+fn a_session_leaves_no_picture_while_a_panel_behind_its_lid_is_still_on() {
+    let folder = tempfile::tempdir().unwrap();
+    let terminals = Seen(Arc::new(AtomicU32::new(7)));
+    remembers_at(folder.path(), "socket", terminals.clone());
+    let outputs = ["640x480+notch=60x20+stays", "640x480"];
+    let mut desk = Desk::with_curtain(&outputs, ClockKind::Real, "", &folder.path().join("socket"));
+    desk.control(&Command::LockProgram(vec!["cat".into()]));
+    desk.control(&Command::Lid(true));
+    desk.until("the panel is no display any more", |report| report.outputs.len() == 1);
+    desk.control(&Command::Terminate);
+    assert!(desk.ends());
+    assert_eq!(terminals.active().unwrap(), 7);
 }
 
 /// A session after a login screen that has left its picture, and its folder.
@@ -968,7 +1009,7 @@ fn the_displays_are_as_whoever_logged_in_last_has_them() {
     let displays = "motion.reduced = true\n[[display]]\nmodel = \"Headless 1\"\nscale = 1.5\ntransform = \"90\"\n";
     let look = Look { displays: displays.into(), ..Look::default() };
     dwerg_curtain::looks(&socket, &look, Vec::new()).unwrap();
-    let desk = Desk::greeter(&["1920x1080", "1280x720"], ClockKind::Real, vec!["cat".into()], &socket);
+    let desk = Desk::greeter(&["1920x1080", "1280x720"], ClockKind::Real, vec!["sleep".into(), "600".into()], &socket);
     let report = desk.report();
     let has = |output: u32| {
         let picture = desk.capture(output);
