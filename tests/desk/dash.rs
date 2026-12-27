@@ -811,3 +811,23 @@ fn an_app_is_carried_to_another_output_and_back() {
     let_go(&stage, &[]);
     assert_eq!(pins(&stage), ["Videos", "Music", "Browser"]);
 }
+
+#[test]
+fn the_app_grid_stays_above_the_dash_in_both_directions() {
+    let dir = tempfile::tempdir().unwrap();
+    let icon = dir.path().join("grid.png");
+    image::RgbaImage::from_pixel(64, 64, image::Rgba([255, 0, 255, 255])).save(&icon).unwrap();
+    let names = (0..24).map(|i| format!("App{i}")).collect::<Vec<_>>();
+    let apps = names.iter().map(|name| (name.as_str(), icon.to_str().unwrap())).collect::<Vec<_>>();
+    let settings = "dock.pinned = []\nappearance.style = \"dark\"";
+    let stage = Scene { outputs: &["1280x720"], apps: &apps, settings, ..Scene::default() }.open();
+    stage.overview(2);
+    let pink = |image: &Image| image.pixels.chunks_exact(4).filter(|p| p[0] > 170 && p[1] < 90 && p[2] > 170).count();
+    assert!(pink(&stage.desk.capture(1)) > 1000, "the grid must actually draw the test icons");
+    for tick in (0..=20).chain((0..20).rev()) {
+        let at = 1. + f64::from(tick) / 20.;
+        stage.desk.control(&Command::Hold { overview: Some(at), workspace: None });
+        stage.desk.frame();
+        assert_eq!(pink(&stage.foot(1, 108)), 0, "grid entered the dash at {at}");
+    }
+}

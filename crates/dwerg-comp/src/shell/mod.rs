@@ -744,7 +744,8 @@ impl State {
             node.rect = rect;
             node.radius = frame.and_then(|frame| frame.radius()).unwrap_or_else(|| radius.into());
             node.visible = show.unwrap_or(node.visible);
-            if let Some((opacity, down)) = overview {
+            if let Some((opacity, down, scale)) = overview {
+                node.transform.scale = scale;
                 (node.opacity, node.transform.y) = (opacity, down);
             }
         }
@@ -881,18 +882,20 @@ impl State {
         visible(role, self.desktop.view()) || place::layer(role) == Layer::Overview && self.desktop.has_overview()
     }
 
-    /// The opacity and the way down of what belongs to the overview, which come and go with it.
-    fn with_overview(&self, role: Role, rect: Rect, output: Size) -> Option<(Value, Value)> {
+    /// Opacity, vertical offset and scale, all driven by the same reversible overview progress.
+    fn with_overview(&self, role: Role, rect: Rect, output: Size) -> Option<(Value, Value, Value)> {
         let along = |values: [f64; 3]| {
             let stops = values.into_iter().enumerate().map(|(view, value)| (view as f64, Motion::at(value)));
             Value::Shared { progress: self.desktop.overview(), stops: stops.collect() }
         };
         let below = output.height - rect.y;
         match role {
-            Role::Dash => Some((along([0., 1., 1.]), along([below, 0., 0.]))),
-            Role::Search => Some((along([0., 1., 1.]), 0.0.into())),
-            Role::Labels => Some((along([0., 1., 0.]), 0.0.into())),
-            Role::GridPage => Some((1.0.into(), along([below, below, 0.]))),
+            Role::Dash => Some((along([0., 1., 1.]), along([below, 0., 0.]), 1.0.into())),
+            Role::Search => Some((along([0., 1., 1.]), 0.0.into(), 1.0.into())),
+            Role::Labels => Some((along([0., 1., 0.]), 0.0.into(), 1.0.into())),
+            // The page already reserves the dash at rest. Expand inside that
+            // footprint so no row travels through the dock, even on reversal.
+            Role::GridPage => Some((along([0., 0., 1.]), 0.0.into(), along([0.94, 0.94, 1.]))),
             _ => None,
         }
     }
