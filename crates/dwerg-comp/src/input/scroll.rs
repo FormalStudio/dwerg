@@ -52,7 +52,7 @@ impl State {
         if scroll.source == AxisSource::Wheel && self.wheel_through_workspaces(scroll.turned[1]) {
             return;
         }
-        let speed = scroll.speed * self.scroll_speed_here();
+        let speed = scroll.speed * self.scroll_speed_here(scroll.source);
         let mut frame = AxisFrame::new(self.input_time()).source(scroll.source);
         for (i, axis) in [Axis::Horizontal, Axis::Vertical].into_iter().enumerate() {
             if scroll.source == AxisSource::Wheel {
@@ -83,11 +83,16 @@ impl State {
     }
 
     /// The factor of the app under the pointer.
-    fn scroll_speed_here(&self) -> f64 {
+    fn scroll_speed_here(&self, source: AxisSource) -> f64 {
         let app = || {
             let surface = self.seats.pointer_handle()?.current_focus()?;
             let window = self.xdg.window(&self.base_of(&surface))?;
-            self.settings.apps.get(&self.xdg.info(window).app_id)?.scroll_speed
+            let settings = self.settings.apps.get(&self.xdg.info(window).app_id)?;
+            let device = match source {
+                AxisSource::Finger => settings.touchpad_scroll_speed,
+                AxisSource::Wheel | AxisSource::WheelTilt | AxisSource::Continuous => settings.mouse_scroll_speed,
+            };
+            device.or(settings.scroll_speed)
         };
         app().unwrap_or(1.)
     }

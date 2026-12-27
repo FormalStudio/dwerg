@@ -20,12 +20,11 @@ pub struct Place {
     pub icon: Icon,
 }
 
-/// The pages under the names of their groups. A group of one page of the same name has a line in place of the name.
-pub const PAGES: [(&str, &[Page]); 5] = [
+/// The first visible group sits directly under the search field. The rest have named separators.
+pub const PAGES: [(&str, &[Page]); 4] = [
     ("Connections", &[Page::Network, Page::Bluetooth]),
     ("Devices", &[Page::Displays, Page::Sound, Page::Power, Page::Pointing, Page::Keyboard]),
-    ("Desktop", &[Page::Appearance, Page::Bar, Page::Windows, Page::Workspaces, Page::Notifications]),
-    ("Apps", &[Page::Apps]),
+    ("Desktop", &[Page::Appearance, Page::Bar, Page::Windows, Page::Workspaces, Page::Notifications, Page::Apps]),
     ("System", &[Page::Privacy, Page::Fingerprint, Page::Accessibility, Page::Region]),
 ];
 
@@ -36,7 +35,7 @@ pub fn place(page: Page) -> Place {
         Page::Bluetooth => ("bluetooth-active-symbolic", Icon::Circle),
         Page::Displays => ("video-display-symbolic", Icon::Maximize),
         Page::Sound => ("audio-speakers-symbolic", Icon::Volume),
-        Page::Power => ("battery-symbolic", Icon::Settings),
+        Page::Power => ("system-shutdown-symbolic", Icon::Settings),
         Page::Pointing => ("input-mouse-symbolic", Icon::Hand),
         Page::Keyboard => ("input-keyboard-symbolic", Icon::Code),
         Page::Appearance => ("preferences-desktop-appearance-symbolic", Icon::Image),
@@ -48,7 +47,7 @@ pub fn place(page: Page) -> Place {
         Page::Privacy => ("preferences-system-privacy-symbolic", Icon::Lock),
         Page::Fingerprint => ("auth-fingerprint-symbolic", Icon::Lock),
         Page::Accessibility => ("preferences-desktop-accessibility-symbolic", Icon::User),
-        Page::Region => ("preferences-desktop-locale-symbolic", Icon::Globe),
+        Page::Region => ("preferences-system-time-symbolic", Icon::Clock),
     };
     Place { id: page.id(), title: page.title(), icon: Icon::symbolic(symbol, icon) }
 }
@@ -57,6 +56,7 @@ pub fn place(page: Page) -> Place {
 pub(crate) fn title(page: Page, model: &Model) -> &'static str {
     match page {
         Page::Fingerprint => fingers::title(page, model.reader()),
+        Page::Power if model.battery().is_some() => "Battery",
         Page::Network if !model.machine().has_wifi() => "Network",
         page => page.title(),
     }
@@ -120,9 +120,20 @@ fn groups(page: Page) -> Vec<Together> {
             ("Battery", &["power.saver-on-low-battery", "bar.battery-percentage"]),
         ],
         Page::Pointing => &[
-            ("Touchpad", &["touchpad."]),
+            (
+                "Touchpad",
+                &[
+                    "touchpad.enabled",
+                    "touchpad.speed",
+                    "touchpad.scroll-speed",
+                    "touchpad.natural-scroll",
+                    "touchpad.acceleration",
+                ],
+            ),
+            ("Mouse", &["mouse.speed", "mouse.scroll-speed", "mouse.natural-scroll", "mouse.acceleration"]),
+            ("Touchpad Clicks and Gestures", &["touchpad."]),
+            ("Mouse Buttons", &["mouse."]),
             ("Gestures", &["gestures."]),
-            ("Mouse", &["mouse."]),
             ("Pointing Stick", &["pointing-stick."]),
             ("Drag and Drop", &["drag.spring-delay"]),
             ("Single Devices", &["input.device"]),

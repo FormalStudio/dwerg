@@ -3,6 +3,8 @@
 
 mod appearance;
 mod bar;
+mod battery;
+pub mod battery_data;
 mod bluetooth;
 mod cider;
 mod control;

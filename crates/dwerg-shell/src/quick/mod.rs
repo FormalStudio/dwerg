@@ -902,6 +902,14 @@ impl Render for Quick {
         let em = |length| style.em(length);
         let tiles = self.tiles(cx);
         let bands = self.bands(&tiles);
+        // A removed row no longer receives keys. Restore focus while its handle is still known.
+        if self.menu == Some(Menu::Away)
+            && let Some(Key::Row(number)) = self.hands.focused(window)
+            && !self.rows().iter().any(|row| row.does.number() == number)
+        {
+            let target = if self.facts.away.is_empty() { self.all.clone() } else { self.hands.focus(Key::Away, cx) };
+            window.focus(&target, cx);
+        }
         if self.menu.is_some_and(|menu| !self.offers(menu, &bands, &tiles)) {
             self.stop(cx);
             self.menu = None;

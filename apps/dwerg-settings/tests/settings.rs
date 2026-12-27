@@ -1260,3 +1260,81 @@ fn every_app_that_is_installed_can_be_set(cx: &mut TestApp) {
     assert!(!app.text().contains("Changed") && app.node("app-org.example.Gone").is_none(), "{}", app.text());
     assert!(app.node("app-org.example.Paint").is_some());
 }
+
+#[nd::test]
+fn the_battery_page_uses_only_readings_for_the_selected_period(cx: &mut TestApp) {
+    use dwerg_settings_app::battery_data::{self, State};
+    let mut app = Settings::open(cx, "");
+    app.go_to("power");
+    assert!(app.node("battery-period").is_none());
+    let mut battery = battery_data::example();
+    battery.charge_history.retain(|sample| sample.at < battery.now - 86_400);
+    battery.rate_history.clear();
+    app.model.update(app.cx, |model, cx| model.hear(News::Battery(Some(battery.clone())), cx));
+    app.cx.run_until_idle();
+    let text = app.text();
+    for reading in ["9 hr 30 min remaining", "92% maximum capacity", "163"] {
+        assert!(text.contains(reading), "{text}");
+    }
+    assert_eq!(text.matches("No readings for this period").count(), 2);
+    app.pick("battery-period", 1);
+    assert_eq!(app.text().matches("No readings for this period").count(), 1);
+    battery.health = None;
+    battery.cycles = None;
+    battery.state = State::Charging;
+    battery.seconds = Some(1200);
+    app.model.update(app.cx, |model, cx| model.hear(News::Battery(Some(battery)), cx));
+    app.cx.run_until_idle();
+    let text = app.text();
+    assert!(text.contains("20 min until full"), "{text}");
+    assert!(!text.contains("Cycle Count") && !text.contains("maximum capacity"));
+    app.model.update(app.cx, |model, cx| model.hear(News::Battery(None), cx));
+    app.cx.run_until_idle();
+    assert!(app.node("battery-period").is_none());
+}
+
+#[nd::test]
+fn pointer_speed_scroll_distance_and_direction_are_independent(cx: &mut TestApp) {
+    let mut app = Settings::open(cx, "");
+    app.go_to("touchpad.speed");
+    for device in ["mouse", "touchpad"] {
+        assert!(app.said(&format!("{device}.speed")).contains("50%"));
+        assert!(app.said(&format!("{device}.scroll-speed")).contains("100%"));
+        app.need(&format!("{device}.acceleration"));
+    }
+    assert_eq!(app.need("touchpad.natural-scroll").checked, Some(true));
+    assert_eq!(app.need("mouse.natural-scroll").checked, Some(false));
+    app.click("mouse.natural-scroll");
+    app.settle();
+    assert_eq!(app.need("touchpad.natural-scroll").checked, Some(true));
+    app.click("touchpad.natural-scroll");
+    app.settle();
+    assert_eq!(app.need("touchpad.natural-scroll").checked, Some(false));
+    assert_eq!(app.need("mouse.natural-scroll").checked, Some(true));
+    app.write("mouse.speed", "-0.52");
+    app.settle();
+    app.write("touchpad.scroll-speed", "1.35");
+    app.settle();
+    assert!(app.said("mouse.speed").contains("24%"));
+    assert!(app.said("touchpad.speed").contains("50%"));
+    assert!(app.said("mouse.scroll-speed").contains("100%"));
+    assert!(app.said("touchpad.scroll-speed").contains("135%"));
+}
+
+#[nd::test]
+fn an_exact_app_correction_can_be_set_and_removed(cx: &mut TestApp) {
+    let mut app = Settings::open(cx, "[apps.browser]\nscroll-speed = 1.1\n");
+    let key = "apps.browser.touchpad-scroll-speed";
+    app.go_to(key);
+    app.pick(key, 1);
+    app.settle();
+    app.write(&format!("{key}-own"), "21");
+    app.settle();
+    let file: Table = app.file().parse().unwrap();
+    assert_eq!(file["apps"]["browser"]["touchpad-scroll-speed"].as_float(), Some(0.21));
+    app.pick(key, 0);
+    app.settle();
+    let file: Table = app.file().parse().unwrap();
+    assert!(file["apps"]["browser"].get("touchpad-scroll-speed").is_none());
+    assert_eq!(file["apps"]["browser"]["scroll-speed"].as_float(), Some(1.1));
+}

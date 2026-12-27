@@ -372,6 +372,22 @@ pub fn surface_size(surface: &WlSurface) -> Option<Size> {
     Some(of_x11::shrunk(Size::new(width.into(), height.into()), points(surface)))
 }
 
+/// Smithay skips unmapped surfaces when sending frames. Complete callbacks already committed by
+/// the window and its children, or EGL can still be waiting for one when the app tries to reopen.
+pub(crate) fn finish_frames(root: &WlSurface, time: Duration) {
+    with_surface_tree_upward(
+        root,
+        (),
+        |_, _, ()| TraversalAction::DoChildren(()),
+        |_, states, ()| {
+            for callback in states.cached_state.get::<SurfaceAttributes>().current().frame_callbacks.drain(..) {
+                callback.done(time.as_millis() as u32);
+            }
+        },
+        |_, _, ()| true,
+    );
+}
+
 /// Whether a surface of the tree waits for a frame callback, or a commit for the one before to have been seen.
 pub(crate) fn wants_frame(root: &WlSurface) -> bool {
     let mut wants = false;

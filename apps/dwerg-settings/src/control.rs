@@ -225,18 +225,26 @@ fn one(now: &Now<'_>, kind: &Kind, id: String, file: &std::path::Path, set: &Set
     let (more, disabled) = (&now.record.about.more, now.disabled);
     let set = set.clone();
     let number = now.value.and_then(|value| value.as_float().or_else(|| Some(value.as_integer()? as f64)));
+    // A compact field beside Automatic/Custom lets a user enter an exact correction such as 21%.
+    let correction = now.record.key.starts_with("apps.") && now.record.key.ends_with("scroll-speed");
     match (kind, more.range) {
-        (Kind::Number, Some((least, most))) if now.record.key != "fonts.scale" => {
-            let step = step(least, most);
+        (Kind::Number, Some((least, most))) if now.record.key != "fonts.scale" && !correction => {
+            let step = if now.record.key.ends_with("scroll-speed") {
+                0.01
+            } else if input_speed(now.record) {
+                0.02
+            } else {
+                step(least, most)
+            };
             let number = number.unwrap_or(least);
-            let control = slider(id, number as f32)
-                .range(least as f32..=most as f32)
-                .label(label)
-                .disabled(disabled)
-                .w(px(180.))
-                .on_change(move |to: &SliderChanged, _, cx| {
-                    set(Ok(Some(Value::Float(round(f64::from(to.value), step).clamp(least, most)))), cx);
-                });
+            let control = slider(id, number as f32);
+            let control = if input_speed(now.record) { control.step(step as f32) } else { control };
+            let control =
+                control.range(least as f32..=most as f32).label(label).disabled(disabled).w(px(180.)).on_change(
+                    move |to: &SliderChanged, _, cx| {
+                        set(Ok(Some(Value::Float(round(f64::from(to.value), step).clamp(least, most)))), cx);
+                    },
+                );
             let said = text(said(now.record, now.value)).text_color_secondary();
             h_flex().gap_3().items_center().child(said).child(control).into_any_element()
         }
@@ -244,12 +252,12 @@ fn one(now: &Now<'_>, kind: &Kind, id: String, file: &std::path::Path, set: &Set
             let is_whole = matches!(kind, Kind::Whole);
             let (least, most) = range.unwrap_or((0., f64::from(u32::MAX)));
             // Percent of a number that is a share.
-            let times = if is_share(now.record) { 100. } else { 1. };
+            let times = if correction || is_share(now.record) { 100. } else { 1. };
             let control = stepper(id, number.unwrap_or(least) * times)
                 .range(least * times..=most * times)
                 .step(if more.unit == "ms" {
                     50.
-                } else if times > 1. {
+                } else if times > 1. && !correction {
                     5.
                 } else {
                     1.
@@ -364,6 +372,7 @@ fn start(kind: &Kind, record: &Record) -> Option<Value> {
         Kind::Whole if record.key == "windows.rule.height" => 800.into(),
         Kind::Whole if least > 0. => (least as i64).into(),
         Kind::Whole => ((most / 20.) as i64).into(),
+        Kind::Number if record.key.ends_with("scroll-speed") => 1.0.into(),
         Kind::Number => ((least + most) / 2.).into(),
         Kind::Colour => "#3584e4".into(),
         Kind::Times => "20:00-06:00".into(),
@@ -422,6 +431,11 @@ fn read(kind: &Kind, line: &str) -> Result<Option<Value>, String> {
     parts.map(one).collect::<Result<Vec<_>, _>>().map(|values| Some(Value::Array(values)))
 }
 
+fn input_speed(record: &Record) -> bool {
+    matches!(&*record.key, "mouse.speed" | "touchpad.speed" | "pointing-stick.speed" | "input.device.speed")
+        || record.key.ends_with("scroll-speed")
+}
+
 /// Whether a number is a part of a whole, which is said in percent.
 fn is_share(record: &Record) -> bool {
     matches!(&*record.key, "appearance.blur" | "fonts.scale" | "tiling.column-width" | "tiling.widths")
@@ -471,6 +485,15 @@ pub fn said(record: &Record, value: Option<&Value>) -> String {
         "%" => format!("{number}%"),
         unit => format!("{number} {unit}"),
     };
+    if input_speed(record)
+        && let Some(number) = value.as_float().or_else(|| value.as_integer().map(|n| n as f64))
+    {
+        if record.key.ends_with("scroll-speed") {
+            return format!("{}%", (number * 100.).round() as i32);
+        }
+        // Libinput uses a signed range, with zero at the centre of the slider.
+        return format!("{}%", ((number + 1.) * 50.).round() as i32);
+    }
     match value {
         Value::Boolean(is) => if *is { "On" } else { "Off" }.into(),
         Value::Integer(0) if !more.zero.is_empty() => more.zero.into(),

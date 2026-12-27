@@ -13,7 +13,7 @@ use dwerg_services::{
     },
 };
 
-use crate::News;
+use crate::{News, battery_data};
 
 /// Something for the services.
 pub enum Request {
@@ -37,7 +37,18 @@ pub(crate) fn follow(asked: Receiver<Request>, news: Sender<News>) {
 async fn work(runs: Rc<LocalExecutor<'static>>, asked: Receiver<Request>, news: Sender<News>) {
     let (machine, sound) = (services::Machine::default(), Audio::default());
     let (follows, tells) = (machine.clone(), news.clone());
-    let follows = async move { follows.follow(|told| _ = tells.try_send(News::Told(told))).await };
+    let (refresh, changed) = async_channel::bounded(1);
+    runs.spawn(battery_data::follow(changed, news.clone())).detach();
+    let follows = async move {
+        follows
+            .follow(|told| {
+                if let Told::Battery(battery) = &told {
+                    _ = refresh.force_send(battery.is_some());
+                }
+                _ = tells.try_send(News::Told(told));
+            })
+            .await;
+    };
     runs.spawn(follows).detach();
     match audio::socket(|name| std::env::var_os(name)) {
         Some(socket) => {

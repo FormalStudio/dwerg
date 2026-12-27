@@ -157,8 +157,7 @@ fn a_new_window_removes_force_quit_before_the_portal_catches_up() {
 
 #[test]
 fn the_keyboard_goes_on_from_the_row_of_an_app_that_went() {
-    let settings = format!("{DARK}\nmotion.reduced = true");
-    let (desk, monitor) = open(Scene { settings: &settings, ..Scene::default() }, &[CALL, RADIO]);
+    let (desk, _monitor) = open(Scene { settings: UNTURNED, ..Scene::default() }, &[CALL, RADIO]);
     grows(&desk, 52);
     let menu = |apps: i64| grows(&desk, 52 + 12 + 80 + 37 + 48 * apps);
     desk.click(200., MIDDLE);
@@ -168,10 +167,9 @@ fn the_keyboard_goes_on_from_the_row_of_an_app_that_went() {
     grows(&desk, 52);
     desk.stage.key(ENTER);
     menu(2);
-    for key in [DOWN, RIGHT] {
-        desk.stage.key(key);
-    }
-    block_on(monitor.tell(&[RADIO]));
+    // Opening by keyboard focuses Call. Quit it from its own button so the focused row really goes.
+    desk.stage.key(RIGHT);
+    desk.stage.key(ENTER);
     menu(1);
     desk.stage.key(DOWN);
     desk.stage.key(ENTER);
