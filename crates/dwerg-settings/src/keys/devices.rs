@@ -77,19 +77,19 @@ table! {
         },
         /// The speed of the pointer.
         pub speed: f64 = 0. => Pointing / Shown: "Touchpad Speed" {
-            range: SPEED, words: "pointer trackpad", gnome: &["org.gnome.desktop.peripherals.touchpad speed"],
+            range: SPEED, words: "pointer sensitivity tracking trackpad", gnome: &["org.gnome.desktop.peripherals.touchpad speed"],
         },
         /// Whether the pointer goes farther when the finger is fast.
-        pub acceleration: Acceleration = Acceleration::Adaptive => Pointing / Advanced: "Touchpad Acceleration" {
+        pub acceleration: Acceleration = Acceleration::Adaptive => Pointing / Shown: "Touchpad Acceleration" {
             words: "flat profile trackpad", gnome: &["org.gnome.desktop.peripherals.touchpad accel-profile"], import: Some(acceleration),
         },
         /// How far it scrolls, as a factor on how far the fingers move.
         pub scroll_speed: f64 = 1. => Pointing / Shown: "Touchpad Scroll Speed" {
-            range: SCROLL, words: "trackpad", gnome: &["org.gnome.desktop.peripherals.touchpad scroll-speed"],
+            range: SCROLL, words: "trackpad sensitivity", gnome: &["org.gnome.desktop.peripherals.touchpad scroll-speed"],
         },
         /// Whether the content goes the way of the fingers.
         pub natural_scroll: bool = true => Pointing / Shown: "Natural Scrolling on the Touchpad" {
-            words: "reverse direction trackpad", gnome: &["org.gnome.desktop.peripherals.touchpad natural-scroll"],
+            words: "reverse direction trackpad", note: "Move content in the direction your fingers move.", gnome: &["org.gnome.desktop.peripherals.touchpad natural-scroll"],
         },
         /// What scrolls.
         pub scroll_method: ScrollMethod = ScrollMethod::TwoFingers => Pointing / Shown: "Scroll Method" {
@@ -150,17 +150,17 @@ table! {
     pub struct Mouse {
         /// The speed of the pointer.
         pub speed: f64 = 0. => Pointing / Shown: "Mouse Speed" {
-            range: SPEED, words: "pointer sensitivity", gnome: &["org.gnome.desktop.peripherals.mouse speed"],
+            range: SPEED, words: "pointer sensitivity tracking", gnome: &["org.gnome.desktop.peripherals.mouse speed"],
         },
         /// Whether the pointer goes farther when the mouse is fast.
         pub acceleration: Acceleration = Acceleration::Adaptive => Pointing / Shown: "Mouse Acceleration" {
             words: "flat profile", gnome: &["org.gnome.desktop.peripherals.mouse accel-profile"], import: Some(acceleration),
         },
         /// How far a click of the wheel scrolls, as a factor.
-        pub scroll_speed: f64 = 1. => Pointing / Shown: "Mouse Scroll Speed" { range: SCROLL, words: "wheel" },
+        pub scroll_speed: f64 = 1. => Pointing / Shown: "Mouse Scroll Speed" { range: SCROLL, words: "wheel sensitivity" },
         /// Whether the content goes the way of the finger on the wheel.
         pub natural_scroll: bool = false => Pointing / Shown: "Natural Scrolling with the Mouse" {
-            words: "reverse direction wheel", gnome: &["org.gnome.desktop.peripherals.mouse natural-scroll"],
+            words: "reverse direction wheel", note: "Roll the wheel down to move content down.", gnome: &["org.gnome.desktop.peripherals.mouse natural-scroll"],
         },
         /// The button for ordinary clicks.
         pub primary_button: Button = Button::Left => Pointing / Shown: "Primary Button" {
