@@ -243,19 +243,19 @@ impl Machine {
 
     /// Does what is asked, and says what there is to be told of it.
     pub async fn run(&self, ask: Ask) -> Result<Option<Told>, Failure> {
-        let bus = self.system().await.map_err(failed)?;
+        let bus = async || self.system().await.map_err(failed);
         match ask {
-            Ask::Profile(to) => power::set_profile(&bus, to).await.map_err(failed)?,
-            Ask::Keys(to) => power::set_keys(&bus, to).await.map_err(failed)?,
-            Ask::Wifi(on) => network::set_wireless(&bus, on).await.map_err(failed)?,
-            Ask::Scan => network::scan(&bus).await.map_err(failed)?,
+            Ask::Profile(to) => power::set_profile(&bus().await?, to).await.map_err(failed)?,
+            Ask::Keys(to) => power::set_keys(&bus().await?, to).await.map_err(failed)?,
+            Ask::Wifi(on) => network::set_wireless(&bus().await?, on).await.map_err(failed)?,
+            Ask::Scan => network::scan(&bus().await?).await.map_err(failed)?,
             Ask::Join(network, password) => {
-                network::join(&bus, &network, password.as_ref().map(|it| it.as_str())).await?
+                network::join(&bus().await?, &network, password.as_ref().map(|it| it.as_str())).await?
             }
-            Ask::Leave(network) => network::leave(&bus, &network).await.map_err(failed)?,
-            Ask::Forget(network) => network::forget(&bus, &network).await.map_err(failed)?,
-            Ask::Wired(device, on) => network::use_wired(&bus, &device, on).await.map_err(failed)?,
-            Ask::Tunnel(tunnel, on) => network::use_tunnel(&bus, &tunnel, on).await.map_err(failed)?,
+            Ask::Leave(network) => network::leave(&bus().await?, &network).await.map_err(failed)?,
+            Ask::Forget(network) => network::forget(&bus().await?, &network).await.map_err(failed)?,
+            Ask::Wired(device, on) => network::use_wired(&bus().await?, &device, on).await.map_err(failed)?,
+            Ask::Tunnel(tunnel, on) => network::use_tunnel(&bus().await?, &tunnel, on).await.map_err(failed)?,
             Ask::Bluetooth(on) => self.turn_bluetooth(on).await?,
             Ask::Device(device, on) => {
                 self.control()?.connect(&device, on).await.map_err(refused)?;
@@ -263,11 +263,12 @@ impl Machine {
             Ask::Discover(on) => self.control()?.look(on).await.map_err(refused)?,
             // The machine of a debug build has no stack to spare for it.
             Ask::Pair(device) => Box::pin(self.control()?.pair(&device)).await?,
+            // Before anything else is waited for, since there can be another request after that.
             Ask::Answer(answer) => self.control()?.answer(answer),
             Ask::Remove(device) => self.control()?.remove(&device).await.map_err(refused)?,
             Ask::Airplane(on) => self.switch(radios::Kind::All, on)?,
-            Ask::Able => return session::able(&bus).await.map(|able| Some(Told::Able(able))).map_err(failed),
-            Ask::Suspend => session::suspend(&bus).await.map_err(failed)?,
+            Ask::Able => return session::able(&bus().await?).await.map(|able| Some(Told::Able(able))).map_err(failed),
+            Ask::Suspend => session::suspend(&bus().await?).await.map_err(failed)?,
         }
         Ok(None)
     }

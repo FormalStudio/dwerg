@@ -87,6 +87,8 @@ pub enum Asks {
     Type(u32, u16),
     /// Whether it may use a service.
     Service,
+    /// Nothing, but it says who it is from now on: the device of this number.
+    Address(u8),
     /// Another device wants to know whether it shows this number.
     Stranger(u32),
     /// Nothing more of what it asked for.
@@ -128,6 +130,11 @@ struct State {
     is_cancelled: bool,
     /// Whether [`Asks::Until`] is over.
     goes_on: bool,
+    /// Whether looking for devices begins only once the test says so, and whether it does that now.
+    starts_late: bool,
+    starts: bool,
+    /// Whether it looks for devices for whom is tested, and not for somebody else.
+    looks: bool,
     next: u32,
     asked: Sender<String>,
 }
@@ -187,6 +194,9 @@ impl Fake {
             pairs: (Vec::new(), None),
             is_cancelled: false,
             goes_on: false,
+            starts_late: false,
+            starts: false,
+            looks: false,
             next: 10,
             asked: tells,
         }));
@@ -378,7 +388,13 @@ impl Fake {
         self.put(&format!("{ADAPTER}/dev_AA_BB_CC_DD_EE_{number:02X}"), "org.bluez.Device1", new);
     }
 
-    /// The device that is being paired waits no longer.
+    /// Looking for devices begins only once it may [go on](Self::go_on).
+    pub fn start_late(&self) {
+        let mut state = self.state.lock().unwrap();
+        (state.starts_late, state.goes_on) = (true, false);
+    }
+
+    /// What waits for the test does so no longer.
     pub fn go_on(&self) {
         self.state.lock().unwrap().goes_on = true;
     }
@@ -390,7 +406,8 @@ impl Fake {
 
     /// What the devices that are paired from now on ask for, and the error of BlueZ's that it ends with.
     pub fn pairs(&self, asks: &[Asks], error: Option<&'static str>) {
-        self.state.lock().unwrap().pairs = (asks.to_vec(), error);
+        let mut state = self.state.lock().unwrap();
+        (state.pairs, state.goes_on) = ((asks.to_vec(), error), false);
     }
 
     /// The kernel says something about a radio: 1 is Wi-Fi and 2 Bluetooth.
@@ -523,6 +540,7 @@ async fn answer(bus: &Connection, state: &Arc<Mutex<State>>, message: &Message) 
                     let state_ = if said == "true" { "on" } else { "off" };
                     put(bus, state, &at, &of, props([("PowerState", value(state_))])).await;
                     if said == "false" {
+                        state.lock().unwrap().looks = false;
                         put(bus, state, &at, &of, props([("Discovering", value(false))])).await;
                     }
                 }
@@ -647,12 +665,39 @@ async fn answer(bus: &Connection, state: &Arc<Mutex<State>>, message: &Message) 
         }
         ("org.bluez.Adapter1", "StartDiscovery" | "StopDiscovery") => {
             let on = member == "StartDiscovery";
-            ask(format!("discover {on}"));
-            if state.lock().unwrap().refuses {
-                return bus.reply_error(&header, "org.bluez.Error.NotReady", &"not ready").await.unwrap();
+            let (error, late) = {
+                let state = state.lock().unwrap();
+                let error = match () {
+                    () if state.refuses => Some("NotAuthorized"),
+                    () if state.table[&at][&*interface]["Powered"] != value(true) => Some("NotReady"),
+                    () if state.starts => Some("InProgress"),
+                    () if !on && !state.looks => Some("Failed"),
+                    () => None,
+                };
+                (error, state.starts_late)
+            };
+            if let Some(error) = error {
+                let error = format!("org.bluez.Error.{error}");
+                return bus.reply_error(&header, error.as_str(), &"not now").await.unwrap();
             }
-            reply!(&());
-            put(bus, state, &at, &interface, props([("Discovering", value(on))])).await;
+            ask(format!("discover {on}"));
+            let discovers = move |bus: Connection, state: Arc<Mutex<State>>, message: Message, at: String| async move {
+                state.lock().unwrap().looks = on;
+                put(&bus, &state, &at, "org.bluez.Adapter1", props([("Discovering", value(on))])).await;
+                bus.reply(&message.header(), &()).await.unwrap();
+            };
+            let (bus, state, message) = (bus.clone(), state.clone(), message.clone());
+            if !(on && late) {
+                return discovers(bus, state, message, at).await;
+            }
+            state.lock().unwrap().starts = true;
+            std::thread::spawn(move || {
+                block_on(async {
+                    waits_for(&state, |state| state.goes_on).await;
+                    state.lock().unwrap().starts = false;
+                    discovers(bus, state, message, at).await;
+                });
+            });
         }
         ("org.bluez.Adapter1", "RemoveDevice") => {
             let (of,): (OwnedObjectPath,) = body.deserialize().unwrap();
@@ -664,14 +709,30 @@ async fn answer(bus: &Connection, state: &Arc<Mutex<State>>, message: &Message) 
         }
         ("org.bluez.AgentManager1", "RegisterAgent") => {
             let (of, can): (OwnedObjectPath, String) = body.deserialize().unwrap();
+            // Nobody has two.
+            if state.lock().unwrap().agent.is_some() {
+                return bus.reply_error(&header, "org.bluez.Error.AlreadyExists", &"there is one").await.unwrap();
+            }
             ask(format!("agent {can}"));
             state.lock().unwrap().agent = Some((header.sender().unwrap().to_string(), of.to_string()));
             reply!(&());
         }
         ("org.bluez.AgentManager1", "UnregisterAgent") => {
-            ask("no agent".into());
-            state.lock().unwrap().agent = None;
-            reply!(&());
+            let (of,): (OwnedObjectPath,) = body.deserialize().unwrap();
+            if state.lock().unwrap().agent.as_ref().is_none_or(|(_, at)| at != of.as_str()) {
+                return bus.reply_error(&header, "org.bluez.Error.DoesNotExist", &"another one").await.unwrap();
+            }
+            let (bus, state, message) = (bus.clone(), state.clone(), message.clone());
+            // Long enough for whoever pairs the next one at once.
+            std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_millis(60));
+                {
+                    let mut state = state.lock().unwrap();
+                    state.asked.send("no agent".into()).unwrap_or_default();
+                    state.agent = None;
+                }
+                block_on(bus.reply(&message.header(), &())).unwrap();
+            });
         }
         ("org.bluez.AgentManager1", _) => reply!(&()),
         ("org.bluez.Device1", "CancelPairing") => {
@@ -681,6 +742,7 @@ async fn answer(bus: &Connection, state: &Arc<Mutex<State>>, message: &Message) 
         }
         ("org.bluez.Device1", "Pair") => {
             ask(format!("pair {}", alias(state, &at)));
+            state.lock().unwrap().is_cancelled = false;
             let (bus, state, message) = (bus.clone(), state.clone(), message.clone());
             // It is asked for other things meanwhile.
             std::thread::spawn(move || block_on(pair(&bus, &state, &message, &at)));
@@ -717,6 +779,12 @@ async fn answer(bus: &Connection, state: &Arc<Mutex<State>>, message: &Message) 
     }
 }
 
+async fn waits_for(state: &Mutex<State>, is: impl Fn(&State) -> bool) {
+    while !is(&state.lock().unwrap()) {
+        async_io::Timer::after(Duration::from_millis(5)).await;
+    }
+}
+
 fn alias(state: &Mutex<State>, device: &str) -> String {
     let state = state.lock().unwrap();
     let alias = state.table.get(device).and_then(|of| of.get("org.bluez.Device1")?.get("Alias"));
@@ -727,8 +795,7 @@ fn alias(state: &Mutex<State>, device: &str) -> String {
 async fn pair(bus: &Connection, state: &Mutex<State>, message: &Message, device: &str) {
     let ask = |what: String| state.lock().unwrap().asked.send(what).unwrap_or_default();
     let ((asks, error), agent) = {
-        let mut state = state.lock().unwrap();
-        state.is_cancelled = false;
+        let state = state.lock().unwrap();
         (state.pairs.clone(), state.agent.clone())
     };
     let is_cancelled = || state.lock().unwrap().is_cancelled;
@@ -759,15 +826,16 @@ async fn pair(bus: &Connection, state: &Mutex<State>, message: &Message, device:
                 Ok(format!("stranger {}", if said.is_ok() { "yes" } else { "no" }))
             }
             Asks::Until => {
-                while !state.lock().unwrap().goes_on {
-                    async_io::Timer::after(Duration::from_millis(5)).await;
-                }
+                waits_for(state, |state| state.goes_on).await;
+                continue;
+            }
+            Asks::Address(number) => {
+                let address = value(format!("AA:BB:CC:DD:EE:{number:02X}"));
+                put(bus, state, device, "org.bluez.Device1", props([("Address", address)])).await;
                 continue;
             }
             Asks::Waits => {
-                while !is_cancelled() {
-                    async_io::Timer::after(Duration::from_millis(5)).await;
-                }
+                waits_for(state, |state| state.is_cancelled).await;
                 break;
             }
         };

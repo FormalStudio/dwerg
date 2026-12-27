@@ -7,6 +7,7 @@ use std::{
 
 use dwerg_services::machine::{
     self as services, Ask, Known, Told,
+    bluetooth::Answer,
     network::{ConnectionState, Failure},
     power::Profile,
     session::{Blocker, End},
@@ -64,7 +65,8 @@ impl Machine {
             Self::new(move |ask, cx| {
                 let services = runs.clone();
                 // The bus has copies of a password that nobody wipes.
-                let private = matches!(ask, Ask::Join(_, Some(_))).then(Private::begin);
+                let is_secret = matches!(ask, Ask::Join(_, Some(_)) | Ask::Answer(Answer::Code(_)));
+                let private = is_secret.then(Private::begin);
                 cx.spawn(async move |_, _| {
                     let done = services.run(ask).await;
                     drop(private);

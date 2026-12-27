@@ -3,12 +3,14 @@
 use std::{
     cell::{Cell, RefCell},
     rc::Rc,
+    time::Duration,
 };
 
 use async_channel::{Receiver, Sender};
+use async_io::Timer;
 pub use fs_bluez::state::{Device, DeviceState};
 use fs_bluez::{
-    Bluez,
+    AgentSession, Bluez,
     agent::{AgentRequest, Capability},
     state::AdapterState,
 };
@@ -20,6 +22,8 @@ use super::network::Failure;
 
 /// Where BlueZ calls this for what a pairing asks for.
 const AGENT: &str = "/org/dwerg/pairing";
+/// BlueZ's error for what it says in words only.
+const FAILED: &str = "org.bluez.Error.Failed";
 
 /// What there is of it.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -34,7 +38,7 @@ pub struct Bluetooth {
     pub devices: Vec<Device>,
     /// While they are looked for: the devices with a name that are not paired, by name.
     pub near: Vec<Device>,
-    /// Whether they are looked for. An adapter that goes off ends that.
+    /// Whether this looks for them. An adapter that goes off ends that.
     pub looks: bool,
     /// The device that is being paired, and what that needs of the user.
     pub pairing: Option<Pairing>,
@@ -99,7 +103,8 @@ impl Wants {
 /// What the user says to that.
 #[derive(Clone, PartialEq, Eq)]
 pub enum Answer {
-    /// To [`Wants::Confirm`] and [`Wants::Allow`].
+    /// To [`Wants::Confirm`] and [`Wants::Allow`]. It counts for what is asked when it is given, so whoever shows a request
+    /// takes no answer for a moment after another one was there.
     Yes,
     /// To [`Wants::Pin`] and [`Wants::Number`]. One that [`Wants::takes`] does not take is not heard.
     Code(Zeroizing<String>),
@@ -118,8 +123,13 @@ pub struct Control {
 /// What this knows of itself, beside what BlueZ tells of.
 struct Own {
     looks: Cell<bool>,
+    /// Whoever has what is in here may begin or end looking for devices.
+    turn: (Sender<()>, Receiver<()>),
     pairing: RefCell<Option<Pairing>>,
-    answers: RefCell<Option<Sender<Answer>>>,
+    /// The request that the user is asked about.
+    waits: RefCell<Option<Reply>>,
+    /// Ends the pairing that there is.
+    ends: RefCell<Option<Sender<()>>>,
     changed: Sender<()>,
 }
 
@@ -138,7 +148,7 @@ fn now(bluez: &Bluez, own: &Own) -> Bluetooth {
     devices.iter_mut().for_each(|device| device.rssi = None);
     let (mut devices, mut near): (Vec<_>, Vec<_>) = devices.into_iter().partition(|device| device.paired);
     devices.sort_by_key(|device| (!device.connected, device.label().to_lowercase()));
-    let looks = own.looks.get() && adapter.discovering;
+    let looks = own.looks.get();
     // One without a name has its address for one.
     near.retain(|device| looks && !device.name.is_empty());
     near.sort_by_key(|device| (device.label().to_lowercase(), device.address));
@@ -153,15 +163,30 @@ pub async fn follow(
     begin: impl FnOnce(Control),
     mut hear: impl FnMut(Bluetooth),
 ) -> fs_bluez::Result<()> {
+    // It begins with the first use, and what BlueZ asks the agent before it has begun is lost.
+    _ = bus.object_server();
     let (bluez, events, monitor) = Bluez::connect(bus).await?;
     let (changed, changes) = async_channel::bounded(1);
-    let own = Own { looks: Cell::default(), pairing: RefCell::default(), answers: RefCell::default(), changed };
-    let own = Rc::new(own);
-    begin(Control { bus: bus.clone(), bluez: bluez.clone(), own: own.clone() });
+    let turn = async_channel::bounded(1);
+    turn.0.try_send(()).ok();
+    let own = Own {
+        looks: Cell::default(),
+        turn,
+        pairing: RefCell::default(),
+        waits: RefCell::default(),
+        ends: RefCell::default(),
+        changed,
+    };
+    let control = Control { bus: bus.clone(), bluez, own: Rc::new(own) };
+    begin(control.clone());
     let tells = async {
         let mut told = None;
         loop {
-            let now = now(&bluez, &own);
+            let now = now(&control.bluez, &control.own);
+            if !now.is_on && control.own.looks.replace(false) {
+                control.hears_strangers();
+                continue;
+            }
             if told.as_ref() != Some(&now) {
                 told = Some(now.clone());
                 hear(now);
@@ -189,68 +214,121 @@ impl Control {
         self.bluez.set_powered(&adapter, on).await
     }
 
+    /// The device as it is now. One that hides who it is has another address as soon as it is paired, at the same path.
+    fn now(&self, device: &Device) -> Device {
+        let all = self.bluez.state().devices_of(&device.adapter);
+        all.into_iter().find(|one| one.path == device.path).unwrap_or_else(|| device.clone())
+    }
+
     /// Connects a device or ends that.
     pub async fn connect(&self, device: &Device, on: bool) -> fs_bluez::Result<()> {
         match on {
-            true => self.bluez.connect_device(device.address).await,
-            false => self.bluez.disconnect_device(device.address).await,
+            true => self.bluez.connect_device(self.now(device).address).await,
+            false => self.bluez.disconnect_device(self.now(device).address).await,
         }
     }
 
     /// Unpairs a device and forgets it.
     pub async fn remove(&self, device: &Device) -> fs_bluez::Result<()> {
-        self.bluez.remove(device.address).await
+        self.bluez.remove(self.now(device).address).await
     }
 
-    /// Looks for devices that are not paired, or stops that.
+    /// Looks for devices that are not paired, or stops that. What was asked last counts.
     pub async fn look(&self, on: bool) -> fs_bluez::Result<()> {
         let Some(adapter) = self.adapter() else { return Ok(()) };
         self.own.looks.set(on);
         self.hears_strangers();
+        self.tell();
+        // BlueZ does not stop what it has not begun yet.
+        let _turn = Turn::take(&self.own.turn).await;
+        if self.own.looks.get() != on {
+            return Ok(());
+        }
         let done = match on {
             true => self.bluez.start_discovery(&adapter).await,
             false => self.bluez.stop_discovery(&adapter).await,
         };
-        self.tell();
         match done {
-            Err(error) if on && !error.is_in_progress() => {
+            Err(error) if on && error.is_in_progress() => Ok(()),
+            // It has ended by itself, as with an adapter that has gone off.
+            Err(error) if !on && matches!(error.bluez_name(), Some(FAILED | "org.bluez.Error.NotReady")) => Ok(()),
+            Err(error) if on => {
                 self.own.looks.set(false);
                 self.hears_strangers();
                 self.tell();
                 Err(error)
             }
-            // An adapter that has gone off has stopped by itself.
-            _ => Ok(()),
+            other => other,
         }
     }
 
     /// Pairs a device, trusts it and connects it. One at a time.
     pub async fn pair(&self, device: &Device) -> Result<(), Failure> {
-        if self.own.answers.borrow().is_some() {
+        if self.own.ends.borrow().is_some() {
             return Err(Failure::Other);
         }
-        let (answers, heard) = async_channel::unbounded();
-        self.own.answers.replace(Some(answers));
+        self.become_the_users(device).await?;
+        // Its switch says whether it is in use. Another one can be paired meanwhile.
+        self.connect(device, true).await.map_err(super::refused).ok();
+        Ok(())
+    }
+
+    async fn become_the_users(&self, device: &Device) -> Result<(), Failure> {
+        let (ends, ended) = async_channel::bounded(1);
+        self.own.ends.replace(Some(ends));
         self.own.pairing.replace(Some(Pairing { device: device.clone(), wants: Wants::Nothing }));
-        let _ends = Ends(self);
+        let pairs = Pairs { control: self, device, is_out: Cell::new(false) };
         self.hears_strangers();
         self.tell();
-        let agent = self.bluez.register_agent(AGENT, Capability::KeyboardDisplay).await.map_err(super::refused)?;
+        let agent = self.agent().await.map_err(super::refused)?;
         let has_code = Cell::new(false);
-        let pairs = async {
-            match self.call_pair(device).await {
+        let paired = async {
+            pairs.is_out.set(true);
+            let answer = self.call_pair(device).await;
+            pairs.is_out.set(false);
+            match answer {
                 // It was paired since it was shown.
                 Err(error) if error.bluez_name() == Some("org.bluez.Error.AlreadyExists") => {}
                 other => other.map_err(|error| why(&error, has_code.get()))?,
             }
             self.own.pairing.replace(None);
             self.tell();
-            self.bluez.set_trusted(device.address, true).await.map_err(super::refused)?;
-            // It is one of the user's now, and its switch says whether it is in use.
-            self.bluez.connect_device(device.address).await.map_err(super::refused).ok();
+            // Until it is, BlueZ asks the agent for each service that it begins.
+            self.bluez.set_trusted(self.now(device).address, true).await.map_err(super::refused).ok();
             Ok(())
         };
-        future::or(pairs, self.answers(device, agent.requests(), &heard, &has_code)).await
+        let asks = async {
+            while let Ok(request) = agent.requests().recv().await {
+                self.asked(device, request, &has_code);
+            }
+            future::pending().await
+        };
+        let ends = async {
+            while ended.recv().await.is_ok() {
+                // One that is the user's already stays that.
+                if pairs.is_out.get() {
+                    // Before the request is let go of: BlueZ takes that for a device that is refused.
+                    self.bluez.cancel_pairing(self.now(device).address).await.ok();
+                    pairs.is_out.set(false);
+                    return Err(Failure::Ended);
+                }
+            }
+            future::pending().await
+        };
+        future::or(paired, future::or(ends, asks)).await
+    }
+
+    /// What BlueZ asks while it pairs. It has one agent of each program, and the last one leaves only after its pairing.
+    async fn agent(&self) -> fs_bluez::Result<AgentSession> {
+        for _ in 0..50 {
+            match self.bluez.register_agent(AGENT, Capability::KeyboardDisplay).await {
+                Err(error) if error.bluez_name() == Some("org.bluez.Error.AlreadyExists") => {
+                    Timer::after(Duration::from_millis(20)).await;
+                }
+                other => return other,
+            }
+        }
+        self.bluez.register_agent(AGENT, Capability::KeyboardDisplay).await
     }
 
     /// `Device1.Pair`, which takes as long as the user does: every other call on this bus has a limit of time, and BlueZ has
@@ -272,62 +350,19 @@ impl Control {
         Err(zbus::Error::Failure("the bus has ended".into()).into())
     }
 
-    /// Shows what the device asks for and gives it what the user says, until the user ends it.
-    async fn answers(
-        &self,
-        device: &Device,
-        requests: &Receiver<AgentRequest>,
-        answers: &Receiver<Answer>,
-        has_code: &Cell<bool>,
-    ) -> Result<(), Failure> {
-        enum Heard {
-            Asked(AgentRequest),
-            Said(Answer),
-            End,
+    /// Shows what the device asks for. The answer is for this one alone, and for none that came before.
+    fn asked(&self, device: &Device, request: AgentRequest, has_code: &Cell<bool>) {
+        let Some((wants, reply)) = self.take(device, request) else { return };
+        has_code.set(has_code.get() || !matches!(wants, Wants::Nothing | Wants::Allow));
+        self.own.waits.replace(reply);
+        self.wants(wants);
+    }
+
+    fn wants(&self, wants: Wants) {
+        if let Some(pairing) = &mut *self.own.pairing.borrow_mut() {
+            pairing.wants = wants;
         }
-        let mut waits: Option<Reply> = None;
-        loop {
-            let asked = async { requests.recv().await.map_or(Heard::End, Heard::Asked) };
-            let said = async { answers.recv().await.map_or(Heard::End, Heard::Said) };
-            let wants = match future::or(said, asked).await {
-                Heard::End => return future::pending().await,
-                // One that is the user's already stays that.
-                Heard::Said(Answer::No) if self.own.pairing.borrow().is_some() => {
-                    // Before the request is let go of: BlueZ takes that for a device that is refused.
-                    self.bluez.cancel_pairing(device.address).await.ok();
-                    return Err(Failure::Ended);
-                }
-                Heard::Said(answer) => {
-                    let takes = |code: &str| self.own.pairing.borrow().as_ref().is_some_and(|it| it.wants.takes(code));
-                    match (answer, waits.take()) {
-                        (Answer::Yes, Some(Reply::Yes(reply))) => _ = reply.try_send(true),
-                        (Answer::Code(code), Some(Reply::Pin(reply))) if takes(&code) => {
-                            _ = reply.try_send(Some(code.to_string()));
-                        }
-                        (Answer::Code(code), Some(Reply::Number(reply))) if takes(&code) => {
-                            _ = reply.try_send(code.parse().ok());
-                        }
-                        (_, still) => {
-                            waits = still;
-                            continue;
-                        }
-                    }
-                    Wants::Nothing
-                }
-                Heard::Asked(request) => match self.take(device, request) {
-                    Some((wants, reply)) => {
-                        has_code.set(has_code.get() || !matches!(wants, Wants::Nothing | Wants::Allow));
-                        waits = reply;
-                        wants
-                    }
-                    None => continue,
-                },
-            };
-            if let Some(pairing) = &mut *self.own.pairing.borrow_mut() {
-                pairing.wants = wants;
-            }
-            self.tell();
-        }
+        self.tell();
     }
 
     /// What a request wants of the user, and where the answer goes. One of another device gets none, which is a no.
@@ -356,16 +391,32 @@ impl Control {
         })
     }
 
-    /// Hands what the user says to the pairing that waits for it.
+    /// Gives what the user says to the request that there is now.
     pub fn answer(&self, answer: Answer) {
-        if let Some(answers) = &*self.own.answers.borrow() {
-            answers.try_send(answer).ok();
+        let takes = |code: &str| self.own.pairing.borrow().as_ref().is_some_and(|it| it.wants.takes(code));
+        let mut waits = self.own.waits.borrow_mut();
+        match (&answer, &*waits) {
+            (Answer::Yes, Some(Reply::Yes(reply))) => _ = reply.try_send(true),
+            (Answer::Code(code), Some(Reply::Pin(reply))) if takes(code) => {
+                _ = reply.try_send(Some(code.to_string()));
+            }
+            (Answer::Code(code), Some(Reply::Number(reply))) if takes(code) => _ = reply.try_send(code.parse().ok()),
+            (Answer::No, _) => {
+                if let Some(ends) = &*self.own.ends.borrow() {
+                    ends.try_send(()).ok();
+                }
+                return;
+            }
+            _ => return,
         }
+        *waits = None;
+        drop(waits);
+        self.wants(Wants::Nothing);
     }
 
     /// Without this BlueZ's words about devices that are not paired do not come here, of which there are hundreds a minute.
     fn hears_strangers(&self) {
-        self.bluez.watch_all(self.own.looks.get() || self.own.answers.borrow().is_some());
+        self.bluez.watch_all(self.own.looks.get() || self.own.ends.borrow().is_some());
     }
 
     fn tell(&self) {
@@ -373,15 +424,43 @@ impl Control {
     }
 }
 
-/// Ends a pairing where this is dropped, however it came to that.
-struct Ends<'a>(&'a Control);
+/// A pairing, which ends where this is dropped, however it came to that.
+struct Pairs<'a> {
+    control: &'a Control,
+    device: &'a Device,
+    /// Whether BlueZ still pairs.
+    is_out: Cell<bool>,
+}
 
-impl Drop for Ends<'_> {
+impl Drop for Pairs<'_> {
     fn drop(&mut self) {
-        self.0.own.answers.replace(None);
-        self.0.own.pairing.replace(None);
-        self.0.hears_strangers();
-        self.0.tell();
+        let Control { bus, bluez, own } = self.control;
+        if self.is_out.get() {
+            let (bluez, address) = (bluez.clone(), self.control.now(self.device).address);
+            let cancels = async move { bluez.cancel_pairing(address).await.ok() };
+            bus.executor().spawn(cancels, "a pairing that nobody waits for").detach();
+        }
+        own.ends.replace(None);
+        own.waits.replace(None);
+        own.pairing.replace(None);
+        self.control.hears_strangers();
+        self.control.tell();
+    }
+}
+
+/// The turn to begin or end looking for devices, which goes to the next one where this is dropped.
+struct Turn<'a>(&'a Sender<()>);
+
+impl<'a> Turn<'a> {
+    async fn take((gives, takes): &'a (Sender<()>, Receiver<()>)) -> Self {
+        takes.recv().await.ok();
+        Self(gives)
+    }
+}
+
+impl Drop for Turn<'_> {
+    fn drop(&mut self) {
+        self.0.try_send(()).ok();
     }
 }
 
