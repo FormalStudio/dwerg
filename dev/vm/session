@@ -1266,11 +1266,18 @@ python3 - <<'end'
     if prepared.returncode:
         raise SystemExit(f"the kernel with large pages does not load:\n{prepared.stdout}")
     guest.labd.terminate()
+    boot = lambda: subprocess.run([*guest.ssh, "cat /proc/sys/kernel/random/boot_id"], capture_output=True).stdout
+    first = boot()
+    assert first, "the guest does not answer"
     subprocess.run([*guest.ssh, "systemd-run --quiet --on-active=1 --timer-property=AccuracySec=1ms systemctl kexec --force --force"], check=True)
-    time.sleep(5)
+    # The first one can still answer for a while.
+    deadline = time.time() + 90
+    while (now := boot()) in (b"", first):
+        assert time.time() < deadline, "the guest does not start again" if not now else "the guest is still in its first kernel"
+        time.sleep(1)
     guest.push()
     if guest.root("getconf PAGESIZE").strip() != "16384":
-        raise SystemExit("the guest is still in its first kernel")
+        raise SystemExit("the guest has another kernel than was asked for")
     lab.say("the guest has pages of 16 KiB")
 
 
