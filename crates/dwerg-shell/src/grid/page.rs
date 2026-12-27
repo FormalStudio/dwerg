@@ -2,6 +2,8 @@
 
 use dwerg_ui::gpui::{Bounds, Pixels, Size, point, px, size};
 
+pub(super) const DOTS: Pixels = px(32.);
+
 #[derive(Clone, Copy, Debug)]
 pub(super) struct Page {
     pub columns: usize,
@@ -10,6 +12,8 @@ pub(super) struct Page {
     pub icon: Pixels,
     pitch: Pixels,
     tile: Pixels,
+    cell_height: Pixels,
+    first: Pixels,
 }
 
 impl Page {
@@ -38,12 +42,21 @@ impl Page {
         let rows = rows.min(((height + px(12.)) / (least + px(12.))) as usize).max(1);
         let available = ((width + px(12.)) / columns as f32).min((height + px(12.)) / rows as f32).floor();
         let space = (available - px(12.)).max(px(1.));
+        // A second line can use the space between tiles, never the next row.
         let label = px(30.) + line;
-        let icon =
-            [96., 64., 48., 32., 24., 16.].into_iter().map(px).find(|side| *side + label <= space).unwrap_or(px(16.));
+        let icon = [96., 64., 48., 32., 24., 16.]
+            .into_iter()
+            .map(px)
+            .find(|side| *side + label <= space && *side + label + line <= available)
+            .unwrap_or(px(16.));
         let tile = (icon + label).max(least).min(space);
-        let pitch = (tile + px(36.)).min(available);
-        Self { columns, rows, area, icon, pitch, tile }
+        let cell_height = tile.max(icon + label + line).min(available);
+        let pitch = (tile + px(36.)).max(cell_height).min(available);
+        // Keep the usual centre unless the last label would reach the page buttons.
+        let span = pitch * (rows - 1) as f32;
+        let centred = (high - span - tile) / 2.;
+        let first = centred.min(high - DOTS - span - cell_height).max(px(0.));
+        Self { columns, rows, area, icon, pitch, tile, cell_height, first }
     }
 
     pub fn count(self) -> usize {
@@ -54,11 +67,11 @@ impl Page {
         let within = i % self.count();
         let direction = if rtl { -1. } else { 1. };
         let col = (within % self.columns) as f32 - (self.columns - 1) as f32 / 2.;
-        let row = (within / self.columns) as f32 - (self.rows - 1) as f32 / 2.;
+        let row = (within / self.columns) as f32;
         let slide = self.area.size.width * ((i / self.count()) as f32 - page);
         let x = self.area.size.width / 2. + (slide + self.pitch * col) * direction - self.tile / 2.;
-        let y = self.area.origin.y + self.area.size.height / 2. + self.pitch * row - self.tile / 2.;
-        Bounds::new(point(x.round(), y.round()), size(self.tile, self.tile))
+        let y = self.area.origin.y + self.first + self.pitch * row;
+        Bounds::new(point(x.round(), y.round()), size(self.tile, self.cell_height))
     }
 }
 
@@ -76,5 +89,22 @@ mod tests {
         assert_eq!(page.at(7, 0., true), first);
         assert_eq!(page.at(24, 1., false), first);
         assert_eq!(page.at(24, 0.5, false).origin.x, first.origin.x + px(960.));
+    }
+
+    #[test]
+    fn two_lines_fit_above_the_next_row_and_the_dots() {
+        for (width, height) in [(1512., 982.), (1920., 1080.), (960., 640.), (720., 1280.)] {
+            for line in [px(19.), px(28.5), px(38.)] {
+                let page = Page::new(size(px(width), px(height - 200.)), px(height), px(32.), line);
+                let mut bottom = page.area.origin.y;
+                for row in 0..page.rows {
+                    let cell = page.at(row * page.columns, 0., false);
+                    assert!(cell.origin.y >= bottom, "{page:?}");
+                    assert!(cell.size.height >= page.icon + px(30.) + line * 2., "{page:?}");
+                    bottom = cell.origin.y + cell.size.height;
+                }
+                assert!(bottom <= page.area.origin.y + page.area.size.height - DOTS, "{page:?}");
+            }
+        }
     }
 }
