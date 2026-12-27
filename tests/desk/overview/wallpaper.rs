@@ -8,7 +8,10 @@ use std::{
 
 use dwerg_comp::{ClockKind, control::Command};
 use dwerg_test::{Desk, DeskOptions, Image, golden};
-use rustix::fs::{CWD, FileType, Mode, mknodat};
+use rustix::{
+    fs::{CWD, FileType, Mode, mknodat},
+    process::{Pid, Resource, Rlimit, prlimit},
+};
 
 use super::{SUPER, TWO, key, rest, view};
 use crate::{costs::has_read, windows::ms};
@@ -186,6 +189,43 @@ fn one_picture_over_all_displays_reaches_the_last_pixel() {
     rest(&desk);
     let picture = desk.capture(1);
     assert_eq!([picture.at(1279, 400), picture.at(640, 799), picture.at(1279, 799)], [[255; 4]; 3]);
+}
+
+/// Has the worker wait for a wallpaper, and gives what lets it have this file in its place.
+pub fn hold(desk: &Desk, path: PathBuf) -> impl FnOnce() {
+    let pipe = desk.dir().join("held");
+    mknodat(CWD, &pipe, FileType::Fifo, Mode::RUSR | Mode::WUSR, 0).unwrap();
+    desk.control(&Command::Wallpaper { path: Some(pipe.clone()) });
+    move || {
+        // This waits until the worker has it open too.
+        let held = fs::File::options().write(true).open(&pipe).unwrap();
+        fs::rename(path, &pipe).unwrap();
+        drop(held);
+    }
+}
+
+/// The kernel ends a process that writes more to a file than it may.
+#[test]
+fn an_end_while_a_wallpaper_is_written_leaves_no_half_of_one() {
+    let cache = tempfile::tempdir().unwrap();
+    let files = |kept: bool| {
+        let names = fs::read_dir(cache.path()).unwrap().map(|entry| entry.unwrap().path());
+        names.filter(|path| path.extension().is_some_and(|name| name == "png") == kept).collect::<Vec<_>>()
+    };
+    let noise = |x: u32, y: u32| {
+        let [r, g, b, _] = (y * 4000 + x).wrapping_mul(0x9e37_79b1).to_be_bytes();
+        [r, g, b, 255]
+    };
+    let mut desk = Desk::with_cache(&["640x400"], cache.path());
+    let most = Rlimit { current: Some(100_000), maximum: Some(100_000) };
+    prlimit(Pid::from_raw(desk.pid() as i32), Resource::Fsize, most).unwrap();
+    hang(&desk, "noise.png", (640, 400), noise);
+    let begin = Instant::now();
+    while desk.is_alive() {
+        assert!(begin.elapsed() < Duration::from_secs(60), "it does not end");
+        std::thread::sleep(ms(5));
+    }
+    assert_eq!((files(true).len(), files(false).len()), (0, 1), "it ended in the middle");
 }
 
 /// The display is gone before the worker has made the picture for it: a pipe in the file's place holds it up until then.

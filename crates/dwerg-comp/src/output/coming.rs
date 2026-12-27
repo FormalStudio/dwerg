@@ -17,7 +17,8 @@ use crate::{State, TimerId, backend::OutputInfo, desktop::Layer};
 pub(super) const WAIT: Duration = Duration::from_millis(500);
 /// How long it waits at least when it gets another mode, for the kernel can take most of [`WAIT`] to refuse the last one.
 const AGAIN: Duration = Duration::from_millis(150);
-/// The same for the first display of a session. The shell has only just been started, and there is nothing else to look at.
+/// The same for the first display of a session, whose bar or lock is in its first picture. The shell has only just been
+/// started, and there is nothing else to look at. A login waits for its bar in the light.
 const FIRST: Duration = Duration::from_secs(5);
 /// How long a first picture waits at most for the next frame of a display that is lit.
 pub(super) const BEHIND: Duration = Duration::from_millis(50);
@@ -58,7 +59,8 @@ impl State {
             return;
         }
         let (now, id) = (self.now(), info.id);
-        let first = self.outputs.held.is_new() && self.outputs.entries.is_empty();
+        let is_plain = self.ready.at_login() && !self.is_locked();
+        let first = self.outputs.held.is_new() && self.outputs.entries.is_empty() && !is_plain;
         let before = self.outputs.entries.get_mut(&id).and_then(|entry| entry.coming.take());
         let until = match &before {
             Some(coming) => coming.until.max(now + self.outputs.held.wait(AGAIN)),
