@@ -26,6 +26,9 @@ use crate::{State, TimerId, desktop::upload::Pixels};
 const RESTS: Duration = Duration::from_secs(5);
 /// How long after a failure it is tried again.
 const AGAIN: Duration = Duration::from_secs(30);
+/// The curtain is back so soon after it has ended, or it is not installed.
+const BACK: Duration = Duration::from_secs(1);
+const TRIES: u32 = 5;
 
 /// Where the curtain listens, and what goes there.
 #[derive(Debug, Default)]
@@ -215,15 +218,22 @@ impl State {
         }
         let turn = self.desktop.wallpaper.curtain.turn.next();
         let told = std::thread::Builder::new().name("look".into()).spawn(move || {
+            let mut away = 0;
             loop {
                 match own.tell(&socket, &turn) {
                     Ok(true) => break,
                     Ok(false) => return,
                     Err(error) => {
                         tracing::info!(%error, "the login screen has nothing new of this user");
-                        // It is not installed, or does not run.
                         if matches!(error.kind(), ErrorKind::NotFound | ErrorKind::ConnectionRefused) {
-                            break;
+                            // Without one nobody waits for it at a logout.
+                            tell.send(turn.number).ok();
+                            away += 1;
+                            if away == TRIES {
+                                return;
+                            }
+                            std::thread::sleep(BACK);
+                            continue;
                         }
                     }
                 }

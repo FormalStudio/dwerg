@@ -1045,6 +1045,18 @@ fn a_session_leaves_what_the_login_screen_shows_of_its_user() {
     desk.until("nothing of it is left", |_| look(None).is_some_and(|(look, _)| look.papers.is_empty()));
 }
 
+/// It is started again after a crash, and the user says nothing more meanwhile.
+#[test]
+fn a_curtain_that_comes_back_hears_what_was_taken_back() {
+    let folder = tempfile::tempdir().unwrap();
+    let (socket, me) = (folder.path().join("socket"), rustix::process::getuid().as_raw());
+    let desk = Desk::with_curtain(&["640x480"], ClockKind::Real, "privacy.show-at-login = false\n", &socket);
+    // Time for the first try, which finds none.
+    std::thread::sleep(ms(500));
+    remembers(folder.path(), "socket");
+    desk.until("it hears of it", |_| dwerg_curtain::look(&socket, me, None).is_ok());
+}
+
 /// Who keeps their wallpaper to themselves does not leave it on the displays either, also where the usual one is broken.
 #[test]
 fn the_last_picture_has_the_usual_wallpaper_where_the_login_screen_may_not_show_the_users() {

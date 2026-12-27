@@ -131,7 +131,9 @@ impl State {
             end.is_over = false;
         }
         self.end_lock_process();
-        if self.is_bare() && self.leaves_picture() {
+        // Who kept it to themselves only after the logout began has their own wallpaper in it.
+        let may_be_seen = self.is_login_screen() || self.shows_at_login() || self.has_usual_paper();
+        if may_be_seen && self.is_bare() && self.leaves_picture() {
             self.leave_picture();
         }
         self.stop();
