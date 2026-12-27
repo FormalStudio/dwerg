@@ -73,6 +73,7 @@ impl Shell {
     pub fn start(settings: Settings, file: Option<PathBuf>, shown: Shown, cx: &mut App) -> Entity<Self> {
         Look::set(&settings, cx);
         let desktop = shown.desktop.clone();
+        shown.light.update(cx, |light, cx| light.connect(&desktop, cx));
         let saves = cx.new(|_| Saves::new(file.clone()));
         cx.subscribe(&desktop, move |_, layout: &SaveLayout, cx| saves.update(cx, |saves, cx| saves.save(layout, cx)))
             .detach();

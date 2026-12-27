@@ -20,6 +20,7 @@ pub(crate) enum What {
     Bluetooth,
     Profile,
     Dark,
+    Extra,
     Quiet,
     Awake,
     Keys,
@@ -53,6 +54,9 @@ impl What {
                 all.push(what);
             }
         }
+        // The panel brings this tile with it, even with a tile order from before it existed.
+        let at = all.iter().position(|what| *what == Self::Dark).map_or(all.len(), |at| at + 1);
+        all.insert(at, Self::Extra);
         all
     }
 }
@@ -62,6 +66,7 @@ impl What {
 pub(crate) struct Around<'a> {
     pub known: &'a Known,
     pub is_dark: bool,
+    pub extra: Option<bool>,
     pub is_quiet: bool,
     /// Until when the machine stays awake, as it is written, while the user wants that.
     pub awake: Option<&'a SharedString>,
@@ -85,7 +90,7 @@ impl Tile {
         order.iter().filter_map(|what| Self::new(*what, around)).collect()
     }
 
-    fn new(what: What, Around { known, is_dark, is_quiet, awake }: Around) -> Option<Self> {
+    fn new(what: What, Around { known, is_dark, extra, is_quiet, awake }: Around) -> Option<Self> {
         let tile = |icon, title: &'static str, line: Option<SharedString>, is_on, has_menu| {
             Some(Self { what, icon, title: title.into(), line, is_on, has_menu })
         };
@@ -128,6 +133,7 @@ impl Tile {
                 let line = words::profile(profiles.active).into();
                 tile(icon, words::POWER_MODE, Some(line), profiles.active != Profile::Balanced, has_menu)
             }
+            What::Extra => tile(crate::osd::BRIGHTNESS, words::EXTRA_BRIGHTNESS, None, extra?, false),
             What::Dark => {
                 let icon = Glyph::symbolic(Icon::Moon, "weather-clear-night-symbolic");
                 tile(icon, words::DARK_STYLE, None, is_dark, false)
@@ -277,4 +283,25 @@ pub(crate) fn status(known: &Known, is_awake: bool, sound: Option<Glyph>) -> Vec
         None => Glyph::symbolic(Icon::Settings, "system-shutdown-symbolic"),
     });
     all
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn extra_brightness_only_appears_for_a_supported_panel() {
+        let order = What::of(&["dark-style".into(), "do-not-disturb".into()]);
+        let known = Known::default();
+        let tiles =
+            |extra| Tile::all(&order, Around { known: &known, is_dark: false, extra, is_quiet: false, awake: None });
+        assert_eq!(tiles(None).len(), 2);
+        for on in [true, false] {
+            let tiles = tiles(Some(on));
+            assert_eq!(tiles.len(), 3);
+            assert_eq!(tiles[1].what, What::Extra);
+            assert_eq!(tiles[1].is_on, on);
+            assert!(!tiles[1].has_menu);
+        }
+    }
 }

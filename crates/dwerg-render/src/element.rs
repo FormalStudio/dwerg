@@ -5,7 +5,7 @@ use smithay::{
     backend::renderer::{
         Color32F, Frame as _, FrameContext as _, Texture as _,
         element::{Id, Kind, RenderElement, UnderlyingStorage},
-        gles::{GlesError, GlesFrame, GlesPixelProgram, GlesRenderer, GlesTexture, Uniform, ffi},
+        gles::{GlesError, GlesFrame, GlesPixelProgram, GlesRenderer, GlesTexProgram, GlesTexture, Uniform, ffi},
         utils::{CommitCounter, DamageSet, DamageSnapshot, OpaqueRegions},
     },
     utils::{Buffer, Physical, Rectangle, Scale, Transform, user_data::UserDataMap},
@@ -84,6 +84,11 @@ pub(crate) struct Look {
 #[derive(Debug)]
 pub(crate) enum What {
     Fill(Color),
+    Pq {
+        texture: GlesTexture,
+        white_nits: f32,
+        program: Rc<GlesTexProgram>,
+    },
     Shadow {
         caster: Round,
         sigma: f64,
@@ -117,6 +122,12 @@ pub(crate) enum Second {
 }
 
 impl Look {
+    pub(crate) fn pq(size: (i32, i32), texture: GlesTexture, white_nits: f32, program: Rc<GlesTexProgram>) -> Self {
+        let whole = Rectangle::from_size(size.into());
+        let what = What::Pq { texture, white_nits, program };
+        Self { shape: Shape::pixels(whole), opacity: 1., what, opaque: vec![whole], region: None }
+    }
+
     /// None for something that cannot be seen.
     pub(crate) fn new(quad: &Quad, picture: Option<&Picture>) -> Option<Self> {
         let shape = Shape::new(quad);
@@ -226,6 +237,7 @@ impl smithay::backend::renderer::element::Element for Element {
     fn src(&self) -> Rectangle<f64, Buffer> {
         match &self.look.what {
             What::Picture { source, .. } => *source,
+            What::Pq { texture, .. } => Rectangle::from_size(texture.size().to_f64()),
             _ => Rectangle::from_size((1., 1.).into()),
         }
     }
@@ -329,6 +341,22 @@ impl RenderElement<GlesRenderer> for Element {
                 ];
                 let second = Some((texture.lease.texture(), self.tools.blur.linear));
                 with_second(frame, second, |frame| self.shade(frame, &self.tools.material, dst, damage, more))
+            }
+            What::Pq { texture, white_nits, program } => {
+                self.tools.counts.drew(damage);
+                let uniforms =
+                    [Uniform::new("white_nits", *white_nits), Uniform::new("code_step", display_step(frame)?)];
+                frame.render_texture_from_to(
+                    texture,
+                    src,
+                    dst,
+                    damage,
+                    opaque,
+                    Transform::Normal,
+                    1.,
+                    Some(program),
+                    &uniforms,
+                )
             }
             What::Picture { picture, map, light, second, .. } => {
                 self.tools.counts.drew(damage);

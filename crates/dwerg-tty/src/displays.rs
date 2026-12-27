@@ -418,6 +418,11 @@ impl<S: Pipe> Displays<S> {
         self.pipes().map(|screen| &screen.own)
     }
 
+    /// Pipes still displaying a picture while the worker is preparing to turn them off.
+    pub fn departing(&self) -> impl Iterator<Item = &S> {
+        self.cards.values().flat_map(|card| &card.leaving).filter(|gone| gone.shows).map(|gone| &gone.own)
+    }
+
     pub fn screens_mut(&mut self) -> impl Iterator<Item = &mut S> {
         self.pipes_mut().map(|screen| &mut screen.own)
     }

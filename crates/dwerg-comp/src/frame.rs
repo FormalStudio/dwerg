@@ -340,6 +340,7 @@ impl State {
         let (fullscreen, window) =
             if locked.is_some() { (None, None) } else { self.fullscreen_in(output, &frame).unzip() };
         frame.fullscreen = fullscreen;
+        frame.moving |= self.panel_frame(output, shown_at);
         let window = window.flatten();
         self.bring_pictures(&frame);
         let since_input = self.input.waiting.since(drawn_at);
@@ -522,6 +523,9 @@ impl State {
     /// The last frame of an output was not drawn, or the display did not take it. For the backend, when that comes out after it
     /// has answered [`Submission::Queued`]: the next frame it is given shows the same and has to be drawn whole.
     pub fn refused(&mut self, output: OutputId, error: &dyn std::fmt::Display) {
+        if let Some(on) = self.backend.extra_brightness_failed(output) {
+            self.panel_refused(output, on);
+        }
         // It may have the session on it still.
         let has_to = self.owes_lock(output);
         let Some(progress) = self.frames.outputs.get_mut(&output) else { return };

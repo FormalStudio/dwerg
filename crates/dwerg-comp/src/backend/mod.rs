@@ -278,6 +278,21 @@ pub struct Submitted {
 /// puts its own sources; those reach it through [`State::backend`](crate::State::backend) and tell the compositor
 /// with [`State::set_outputs`](crate::State::set_outputs) and [`State::presented`](crate::State::presented).
 pub trait Backend: std::any::Any {
+    /// The built-in display that can show the desktop above normal white.
+    fn extra_brightness_output(&self) -> Option<OutputId> {
+        None
+    }
+
+    /// Stage the panel's white level for the next submission. None returns it to SDR.
+    fn set_extra_brightness(&mut self, _output: OutputId, _nits: Option<f32>) -> bool {
+        false
+    }
+
+    /// Consume a transition failure and report which mode the display retained.
+    fn extra_brightness_failed(&mut self, _output: OutputId) -> Option<bool> {
+        None
+    }
+
     /// The displays there are.
     fn outputs(&self) -> Vec<OutputInfo>;
 

@@ -8,6 +8,11 @@ use crate::{Model, keyboard, windows, workspaces};
 /// What a setting is called under a heading that says the rest of its label.
 pub fn short(record: &Record, model: &Model) -> &'static str {
     match &*record.key {
+        "touchpad.enabled" => "Use Touchpad",
+        "touchpad.speed" | "mouse.speed" => "Pointer Speed",
+        "touchpad.scroll-speed" | "mouse.scroll-speed" => "Scroll Speed",
+        "touchpad.natural-scroll" | "mouse.natural-scroll" => "Natural Scrolling",
+        "touchpad.acceleration" | "mouse.acceleration" => "Pointer Acceleration",
         "power.suspend-battery" => "On Battery",
         "power.suspend-plugged" => "When Plugged In",
         "switcher.alt-tab" => "Alt+Tab",

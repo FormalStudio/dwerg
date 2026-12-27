@@ -247,6 +247,10 @@ the process. When the app answers after all, the state goes and the shell closes
 
 ## Ending the session
 
+With version 4 the desktop sends `extra_brightness(available, enabled)` at bind, on a change and in answer to every
+`set_extra_brightness(enabled)`. The shell controls the internal backlight. The compositor applies the boost only to
+the built-in panel at scanout, leaving captures and other outputs alone. Losing the last desktop resets the boost.
+
 With version 2 the shell can send `dwerg_desktop_v1.end_session(how)` after it has asked about unsaved work.
 The choices are `log_out`, `restart` and `power_off`. Only the first request counts. The compositor takes input
 away at once and shows the clock on the wallpaper. It waits for this frame on every lit display, at most 600 ms.

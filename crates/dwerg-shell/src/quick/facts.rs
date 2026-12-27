@@ -42,6 +42,7 @@ pub(super) struct Facts {
     pub is_recording: bool,
     /// How bright the built-in display is.
     pub light: Option<f64>,
+    pub extra: Option<bool>,
     /// See [`Desktop::awake`](crate::model::Desktop::awake), with the same in words.
     pub awake: Option<Option<Instant>>,
     pub awake_until: Option<SharedString>,
@@ -77,6 +78,7 @@ impl Facts {
             apps: sound.playing(),
             is_recording: known.is_recording(),
             light: shown.light.read(cx).level(),
+            extra: shown.light.read(cx).extra(),
             awake: shown.desktop.read(cx).awake,
             awake_until: shown.awake_until(cx),
             is_quiet: shown.notices.read(cx).is_quiet(),

@@ -120,9 +120,20 @@ fn groups(page: Page) -> Vec<Together> {
             ("Battery", &["power.saver-on-low-battery", "bar.battery-percentage"]),
         ],
         Page::Pointing => &[
-            ("Touchpad", &["touchpad."]),
+            (
+                "Touchpad",
+                &[
+                    "touchpad.enabled",
+                    "touchpad.speed",
+                    "touchpad.scroll-speed",
+                    "touchpad.natural-scroll",
+                    "touchpad.acceleration",
+                ],
+            ),
+            ("Mouse", &["mouse.speed", "mouse.scroll-speed", "mouse.natural-scroll", "mouse.acceleration"]),
+            ("Touchpad Clicks and Gestures", &["touchpad."]),
+            ("Mouse Buttons", &["mouse."]),
             ("Gestures", &["gestures."]),
-            ("Mouse", &["mouse."]),
             ("Pointing Stick", &["pointing-stick."]),
             ("Drag and Drop", &["drag.spring-delay"]),
             ("Single Devices", &["input.device"]),

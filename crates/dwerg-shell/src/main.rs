@@ -26,6 +26,9 @@ use nd_gpui::gpui_platform;
 #[derive(Parser)]
 #[command(version)]
 struct Arguments {
+    /// Restore the panel after the shell dies without a normal shutdown
+    #[arg(long, hide = true)]
+    watch_backlight: Option<u32>,
     /// Start without plugins, as the compositor does after three crashes
     #[arg(long)]
     no_plugins: bool,
@@ -49,6 +52,15 @@ fn main() -> ExitCode {
         .with_writer(std::io::stderr)
         .init();
     let arguments = Arguments::parse();
+    if let Some(saved) = arguments.watch_backlight {
+        return match dwerg_shell::light::watch_backlight(saved) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(error) => {
+                tracing::error!("could not restore the panel after the shell ended: {error:#}");
+                ExitCode::FAILURE
+            }
+        };
+    }
     let conversation = arguments.authenticate.map(lock::serve).or_else(|| arguments.login.then(lock::login::serve));
     if let Some(ended) = conversation {
         return match ended {

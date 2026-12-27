@@ -1292,3 +1292,49 @@ fn the_battery_page_uses_only_readings_for_the_selected_period(cx: &mut TestApp)
     app.cx.run_until_idle();
     assert!(app.node("battery-period").is_none());
 }
+
+#[nd::test]
+fn pointer_speed_scroll_distance_and_direction_are_independent(cx: &mut TestApp) {
+    let mut app = Settings::open(cx, "");
+    app.go_to("touchpad.speed");
+    for device in ["mouse", "touchpad"] {
+        assert!(app.said(&format!("{device}.speed")).contains("50%"));
+        assert!(app.said(&format!("{device}.scroll-speed")).contains("100%"));
+        app.need(&format!("{device}.acceleration"));
+    }
+    assert_eq!(app.need("touchpad.natural-scroll").checked, Some(true));
+    assert_eq!(app.need("mouse.natural-scroll").checked, Some(false));
+    app.click("mouse.natural-scroll");
+    app.settle();
+    assert_eq!(app.need("touchpad.natural-scroll").checked, Some(true));
+    app.click("touchpad.natural-scroll");
+    app.settle();
+    assert_eq!(app.need("touchpad.natural-scroll").checked, Some(false));
+    assert_eq!(app.need("mouse.natural-scroll").checked, Some(true));
+    app.write("mouse.speed", "-0.52");
+    app.settle();
+    app.write("touchpad.scroll-speed", "1.35");
+    app.settle();
+    assert!(app.said("mouse.speed").contains("24%"));
+    assert!(app.said("touchpad.speed").contains("50%"));
+    assert!(app.said("mouse.scroll-speed").contains("100%"));
+    assert!(app.said("touchpad.scroll-speed").contains("135%"));
+}
+
+#[nd::test]
+fn an_exact_app_correction_can_be_set_and_removed(cx: &mut TestApp) {
+    let mut app = Settings::open(cx, "[apps.browser]\nscroll-speed = 1.1\n");
+    let key = "apps.browser.touchpad-scroll-speed";
+    app.go_to(key);
+    app.pick(key, 1);
+    app.settle();
+    app.write(&format!("{key}-own"), "21");
+    app.settle();
+    let file: Table = app.file().parse().unwrap();
+    assert_eq!(file["apps"]["browser"]["touchpad-scroll-speed"].as_float(), Some(0.21));
+    app.pick(key, 0);
+    app.settle();
+    let file: Table = app.file().parse().unwrap();
+    assert!(file["apps"]["browser"].get("touchpad-scroll-speed").is_none());
+    assert_eq!(file["apps"]["browser"]["scroll-speed"].as_float(), Some(1.1));
+}

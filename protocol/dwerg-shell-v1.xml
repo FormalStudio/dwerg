@@ -1334,5 +1334,19 @@
         For the user who asked for it in the shell, as the key binding does. Ignored while it is locked.
       </description>
     </request>
+
+    <request name="set_extra_brightness" since="4">
+      <description summary="use the built-in panel's extra brightness">
+        A nonzero value enables it. The compositor answers with extra_brightness even on refusal.
+      </description>
+      <arg name="enabled" type="uint"/>
+    </request>
+    <event name="extra_brightness" since="4">
+      <description summary="whether the panel supports extra brightness and whether it is on">
+        Sent at bind, on change and in reply to set_extra_brightness. Both flags are zero or one.
+      </description>
+      <arg name="available" type="uint"/>
+      <arg name="enabled" type="uint"/>
+    </event>
   </interface>
 </protocol>

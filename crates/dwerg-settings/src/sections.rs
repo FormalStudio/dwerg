@@ -370,7 +370,17 @@ table! {
             words: "game flatpak discord permission", plugin: Plugin::Never, opens: true,
         },
         /// How far it scrolls, as a factor on what others do.
-        pub scroll_speed: Option<f64> = None => Apps / Advanced: "Scroll Speed" { range: SCROLL, words: "wheel touchpad" },
+        pub scroll_speed: Option<f64> = None => Apps / Advanced: "Shared Scroll Speed" {
+            range: SCROLL, words: "wheel touchpad", note: "Used when a device has no speed set for this app.",
+        },
+        /// A correction for clients that apply their own multiplier to finger motion.
+        pub touchpad_scroll_speed: Option<f64> = None => Apps / Advanced: "Touchpad Scroll Speed" {
+            range: SCROLL, words: "trackpad sensitivity", note: "Relative to the touchpad speed in Touchpad and Mouse.",
+        },
+        /// How far one wheel step goes in this app, independently of touchpad motion.
+        pub mouse_scroll_speed: Option<f64> = None => Apps / Advanced: "Mouse Scroll Speed" {
+            range: SCROLL, words: "wheel sensitivity", note: "Relative to the wheel speed in Touchpad and Mouse.",
+        },
         /// What becomes of its notifications. Without it they have a banner, as with `banner`.
         pub notifications: Option<AppNotices> = None => Notifications / Shown: "Notifications of an App" {
             words: "banner silent block mute", plugin: Plugin::Read,

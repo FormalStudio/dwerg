@@ -131,6 +131,7 @@ a shortcut from GNOME comes before a plugin's and before that of an action nobod
 | `pointing-stick.speed`, `pointing-stick.acceleration` | as above | 0, `"adaptive"` | s, when there is one | T | |
 | `[[input.device]]` | a name, and any key above | none | s, under each device | I O | never |
 | `apps."<id>".scroll-speed` | 0.05 to 5 | 1 | a | O | |
+| `apps."<id>".touchpad-scroll-speed`, `apps."<id>".mouse-scroll-speed` | 0.05 to 5 | inherit the shared app factor | a | O | |
 | `gestures.three-vertical`, `gestures.four-vertical` | action | `"overview"` | s | I | read |
 | `gestures.three-horizontal` | action | `"sideways"`: the strip under the pointer on a scrolling workspace, and from its end or in another layout the workspaces | s | I | read |
 | `gestures.four-horizontal` | action | `"workspaces"` | s | I | read |
@@ -141,7 +142,8 @@ a shortcut from GNOME comes before a plugin's and before that of an action nobod
 
 * **Actions** are the ones of the key bindings, and `none`. Settings lists those that make sense. A plugin's action is `"plugin:<id>/<name>"`.
 * Two devices of a kind differ: a scroll speed for the built-in pad should not change the one on the desk. `[[input.device]]` overrides by name.
-* `apps."<id>".scroll-speed` multiplies the device's. The owner needs 0.21 for Chromium alone.
+* Each device has its own pointer speed, acceleration, scroll speed and natural scrolling switch. The pointer slider shows 0 to 100%, with 50% at libinput's default. A scroll speed of 100% leaves the distance unchanged.
+* The app under the pointer can adjust that distance. For example, `[apps."helium"]` with `touchpad-scroll-speed = 0.21` compensates for Chromium's handling of finger movement and leaves the wheel alone. The applicable device factor replaces the shared app factor and multiplies the device's scroll speed. Neither changes direction.
 * With `three-finger-drag` on, the three-finger gestures are off and Settings shows them so. libinput calls it a swipe all the same when the fingers
   go 5 mm in their first 80 ms: that is the app's, and nothing of the desktop's.
 

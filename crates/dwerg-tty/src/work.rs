@@ -42,7 +42,7 @@ use smithay::{
         calloop::channel::Sender,
         drm::{
             Device as _,
-            control::{Device as _, Mode, connector, crtc, dumbbuffer::DumbBuffer, framebuffer},
+            control::{AtomicCommitFlags, Device as _, Mode, connector, crtc, dumbbuffer::DumbBuffer, framebuffer},
         },
     },
     utils::{Clock, DeviceFd, Monotonic, Rectangle, Transform},
@@ -52,6 +52,7 @@ use crate::{
     displays::Prepare,
     gpus::{self, Closing, Opened},
     monitor::{self, Found, Wish},
+    sunlight::{Panel, TEN_BIT},
     takeover::{self, Left},
     trial::{self, Want, planes},
     vrr::{Display, Vrr},
@@ -89,12 +90,25 @@ pub enum Work {
         card: DrmDeviceFd,
         first: Option<Drawn>,
         lock: Lock,
+        panel: bool,
     },
     /// Switches the pipe of a display off that is lit again later.
-    Darken { connector: connector::Handle, crtc: crtc::Handle, compositor: Box<Compositor>, card: DrmDeviceFd },
+    Darken {
+        connector: connector::Handle,
+        crtc: crtc::Handle,
+        compositor: Box<Compositor>,
+        card: DrmDeviceFd,
+        restore: Option<Panel>,
+    },
     /// Switches a display off that is gone. The picture its mode was set with may still be seen, so that
     /// goes after it.
-    PutOut { crtc: crtc::Handle, compositor: Option<Box<Compositor>>, picture: Option<Picture>, card: DrmDeviceFd },
+    PutOut {
+        crtc: crtc::Handle,
+        compositor: Option<Box<Compositor>>,
+        picture: Option<Picture>,
+        card: DrmDeviceFd,
+        restore: Option<Panel>,
+    },
     /// Makes a card ready to draw and show on.
     Open { fd: DeviceFd },
     /// Lets go of a card.
@@ -115,6 +129,7 @@ pub struct Ready {
     /// The place of its mode among those of its monitor.
     pub mode: usize,
     pub vrr: Vrr,
+    pub panel: Option<Panel>,
 }
 
 /// What became of it. The time is what it took.
@@ -155,6 +170,7 @@ pub enum Done {
         took: Duration,
     },
     PutOut {
+        unrestored: Option<Panel>,
         result: Result<(), Refusal>,
     },
     Opened(Result<Box<Opened>, (DeviceFd, BackendError)>),
@@ -165,7 +181,7 @@ pub enum Done {
     Flipped {
         crtc: crtc::Handle,
         compositor: Box<Compositor>,
-        result: Result<(), Refusal>,
+        result: Result<Option<(Drawn, Option<f32>)>, Refusal>,
         took: Duration,
     },
 }
@@ -324,7 +340,7 @@ impl Work {
                 let (from, result, took) = rested(from, |from| prepare(from));
                 Done::Prepared { from, result, took }
             }
-            Self::Light { connector, crtc, compositor, card, mut first, lock } => {
+            Self::Light { connector, crtc, compositor, card, mut first, lock, panel } => {
                 first.iter().for_each(Drawn::wait);
                 let (compositor, result, took) = rested(compositor, |compositor| {
                     // Whatever it showed before, its next frame counts on nothing.
@@ -332,34 +348,52 @@ impl Work {
                         tracing::error!(%error, "the state of a display is not known");
                     }
                     if let Err(error) = monitor::reset(&card, connector, crtc) {
+                        if panel {
+                            return Err(if ours(&card) { Refusal::Driver(error.to_string()) } else { Refusal::Taken });
+                        }
                         tracing::warn!(%error, "what was left on a display stays");
                     }
                     answer(&card, || light(compositor, card.clone(), &mut first, &lock))
                 });
                 Done::Lit { connector, crtc, compositor, result, took }
             }
-            Self::Darken { connector, crtc, compositor, card } => {
+            Self::Darken { connector, crtc, compositor, card, restore } => {
                 let (compositor, result, took) = rested(compositor, |compositor| {
                     answer(&card, || {
                         #[cfg(feature = "test-control")]
                         trouble::darken()?;
-                        compositor.clear().map_err(|error| error.to_string())
+                        compositor.clear().map_err(|error| error.to_string())?;
+                        if let Some(panel) = restore
+                            && let Err(error) = panel.restore(&card)
+                        {
+                            tracing::warn!(%error, "the dark panel kept its HDR metadata");
+                        }
+                        Ok(())
                     })
                 });
                 Done::Darkened { connector, crtc, compositor, result, took }
             }
-            Self::PutOut { crtc, compositor, picture, card } => {
-                let ((), result) = with_parts((), |()| {
+            Self::PutOut { crtc, compositor, picture, card, restore } => {
+                let (unrestored, result) = with_parts(restore, |pending| {
                     // Dropping it switches the pipe off and waits until the kernel has. It says nothing of a failure.
                     drop(compositor);
                     drop(picture);
                     match card.get_crtc(crtc) {
                         Ok(pipe) if pipe.mode().is_some() && !ours(&card) => Err(Refusal::Taken),
                         Ok(pipe) if pipe.mode().is_some() => Err(Refusal::Driver("its pipe is still on".into())),
-                        _ => Ok(()),
+                        _ => {
+                            if let Some(panel) = restore {
+                                // A dark pipe is safe to lock even if its colour properties need another reset.
+                                match panel.restore(&card) {
+                                    Ok(()) => *pending = None,
+                                    Err(error) => tracing::warn!(%error, "the departing panel kept its HDR metadata"),
+                                }
+                            }
+                            Ok(())
+                        }
                     }
                 });
-                Done::PutOut { result }
+                Done::PutOut { result, unrestored }
             }
             Self::Open { fd } => {
                 let kept = fd.clone();
@@ -520,12 +554,18 @@ fn light(
     Ok(picture)
 }
 
-/// Hands over the frame of a display that stays, while the `display` thread holds the kernel's locks.
+/// A swapchain frame or a separately drawn one that changes the panel's colour space.
+pub enum Flip {
+    Frame(u64),
+    Colour { card: DrmDeviceFd, panel: Panel, picture: Drawn, white: Option<f32> },
+}
+
+/// Hands over a frame when a call to the driver can take a long time.
 pub fn flip(
     device: DeviceId,
     crtc: crtc::Handle,
     compositor: Box<Compositor>,
-    number: u64,
+    flip: Flip,
     lock: Lock,
     tell: Sender<(DeviceId, Done)>,
 ) {
@@ -533,10 +573,33 @@ pub fn flip(
     let work = move || {
         let began = now();
         let (compositor, result) = with_parts(compositor, |compositor| {
+            if let Flip::Colour { picture, .. } = &flip {
+                picture.wait();
+            }
             lock.pass(drawn_under, || {
                 #[cfg(feature = "test-control")]
                 trouble::frame().map_err(Refusal::Driver)?;
-                compositor.queue_frame(number).map_err(|error| Refusal::Driver(error.to_string()))
+                match flip {
+                    Flip::Frame(number) => {
+                        compositor.queue_frame(number).map_err(|error| Refusal::Driver(error.to_string()))?;
+                        Ok(None)
+                    }
+                    Flip::Colour { card, panel, picture, white } => {
+                        compositor.reset_state().map_err(|error| Refusal::Driver(error.to_string()))?;
+                        compositor.reset_buffer_ages();
+                        let mode = compositor.surface().pending_mode();
+                        let fb = *picture.picture.as_ref();
+                        let request = trial::colour(&card, panel, crtc, compositor.plane(), mode, fb, white.is_some())
+                            .map_err(|error| Refusal::Driver(error.to_string()))?;
+                        lock.pass(drawn_under, || {
+                            // Only after it was asked again whether the session was locked during the test.
+                            request
+                                .commit(AtomicCommitFlags::ALLOW_MODESET | AtomicCommitFlags::PAGE_FLIP_EVENT)
+                                .map_err(|error| Refusal::Driver(error.to_string()))
+                        })?;
+                        Ok(Some((picture, white)))
+                    }
+                }
             })
         });
         drop(tell.send((device, Done::Flipped { crtc, compositor, result, took: now() - began })));
@@ -582,13 +645,14 @@ pub fn would_light(card: &std::path::Path) -> std::io::Result<Vec<String>> {
 fn prepare(from: &mut Preparation) -> Result<Box<Ready>, Refusal> {
     let Preparation { what, device, gbm, formats } = from;
     let card = device.device_fd().clone();
+    let panel = Panel::find(&card, what.connector, &what.monitor);
     let mut refused = Refusal::Driver("it has no mode".into());
     for (place, mode) in what.monitor.modes.iter().enumerate().skip(what.first) {
-        match answer(&card, || compositor(device, gbm, formats, what.connector, what.crtc, *mode)) {
+        match answer(&card, || compositor(device, gbm, formats, what.connector, what.crtc, *mode, panel.is_some())) {
             Ok(mut compositor) => {
                 let mut vrr = Vrr::new(what.vary);
                 vrr.sync(&what.monitor.name, &mut Display(&mut compositor, what.connector));
-                return Ok(Box::new(Ready { compositor, mode: place, vrr }));
+                return Ok(Box::new(Ready { compositor, mode: place, vrr, panel }));
             }
             Err(Refusal::Taken) => return Err(Refusal::Taken),
             Err(error) => {
@@ -618,6 +682,7 @@ fn compositor(
     connector: connector::Handle,
     crtc: crtc::Handle,
     mode: Mode,
+    wide: bool,
 ) -> Result<Compositor, String> {
     let surface = device.create_surface(crtc, mode, &[connector]).map_err(|error| error.to_string())?;
     let (width, height) = mode.size();
@@ -627,7 +692,7 @@ fn compositor(
         None,
         GbmAllocator::new(gbm.clone(), GbmBufferFlags::RENDERING | GbmBufferFlags::SCANOUT),
         GbmFramebufferExporter::new(gbm.clone(), NodeFilter::All),
-        FORMATS,
+        TEN_BIT.into_iter().filter(|_| wide).chain(FORMATS),
         formats.iter().copied(),
         device.cursor_size(),
         Some(gbm.clone()),

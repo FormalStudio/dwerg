@@ -54,6 +54,8 @@ impl State {
         let timer = self.after(if hides { OTHER_PAPER } else { LAST_FRAME }, Self::hold_session);
         let (then, shown) = (Some(Box::new(then) as Then), BTreeSet::new());
         self.lock.ending = Some(Ending { then, timer, shown, bare: BTreeSet::new(), followed, is_over: false, locked });
+        // Give the shell the whole exit animation to restore the backlight before its scope stops.
+        self.boost_panel(false);
         if locked {
             self.cut_passage();
             self.lock.comes = None;

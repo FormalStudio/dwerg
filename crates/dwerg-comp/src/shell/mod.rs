@@ -3,6 +3,7 @@
 //! A drag to a workspace waits for WP 1F, and `wallpaper` and `recolour` for WP 2P.
 
 mod bars;
+mod brightness;
 mod desktop;
 mod dialogs;
 mod lock;
@@ -147,6 +148,7 @@ pub struct Shell {
     surfaces: Vec<RoleSurface>,
     ghosts: Vec<Ghost>,
     desktops: Vec<DwergDesktopV1>,
+    brightness: brightness::Brightness,
     /// The windows it knows, which the layout has forgotten by the time it says that one is gone.
     listed: BTreeSet<WindowId>,
     /// Its rows go from right to left, and so do the arrow keys in them.
@@ -203,6 +205,7 @@ impl Shell {
             surfaces: Vec::new(),
             ghosts: Vec::new(),
             desktops: Vec::new(),
+            brightness: Default::default(),
             listed: BTreeSet::new(),
             is_rtl: false,
             renamed: BTreeSet::new(),
@@ -1229,6 +1232,7 @@ impl Dispatch2<DwergShellV1, State> for Bound {
                 if self.locks {
                     return shell.post_error(Error::InvalidRole, "the lock process gets no windows");
                 }
+                state.boost_capability_changed();
                 state.send_model(&desktop);
                 state.shell.desktops.push(desktop);
             }
