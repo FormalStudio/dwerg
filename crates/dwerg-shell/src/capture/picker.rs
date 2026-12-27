@@ -48,9 +48,10 @@ impl Frozen {
 
     pub(super) fn selection(&self) -> Option<Bounds<Pixels>> {
         let room = self.request.room;
-        self.drag()
-            .or_else(|| self.window().map(|(_, rect)| rect.intersect(&room)))
-            .or_else(|| (self.request.mode != Mode::Window).then_some(room))
+        if let Some((id, rect)) = self.window() {
+            return self.windows.contains_key(&id).then(|| rect.intersect(&room));
+        }
+        self.drag().or_else(|| (self.request.mode != Mode::Window).then_some(room))
     }
 }
 
@@ -125,9 +126,7 @@ impl Render for Tool {
                         && shot.start.is_some()
                     {
                         shot.pointer = Some(event.position);
-                        if shot.selection().is_some()
-                            && shot.window().is_none_or(|(id, _)| shot.windows.contains_key(&id))
-                        {
+                        if shot.selection().is_some() {
                             tool.finish(true, cx);
                         } else {
                             shot.start = None;
@@ -143,6 +142,23 @@ impl Render for Tool {
             canvas = canvas.child(
                 img(image.clone()).absolute().left(rect.left()).top(rect.top()).w(rect.size.width).h(rect.size.height),
             );
+        }
+        if shot.window().is_some() && shot.selection().is_none() {
+            let hint = if shot.request.mode == Mode::Window {
+                "Window unavailable"
+            } else {
+                "Window unavailable. Drag to select an area."
+            };
+            let chip = style
+                .text(div(), Type::Title)
+                .rounded(px(12.))
+                .px(px(14.))
+                .py(px(8.))
+                .bg(panel)
+                .text_color(ink)
+                .child(hint);
+            canvas =
+                canvas.child(div().absolute().bottom(px(94.)).left_0().right_0().flex().justify_center().child(chip));
         }
         if let Some(rect) = shot.selection()
             && rect != room
@@ -243,5 +259,39 @@ impl Render for Tool {
             .child(canvas)
             .children(shot.start.is_none().then_some(toolbar))
             .into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use dwerg_ui::gpui::{DisplayId, point, size};
+
+    #[test]
+    fn a_missing_window_blocks_the_window_below_and_the_desktop() {
+        let room = Bounds { origin: point(px(0.), px(0.)), size: size(px(100.), px(100.)) };
+        let pixels = image::RgbaImage::new(100, 100);
+        let preview = super::super::drawable(pixels.clone());
+        let mut shot = Frozen {
+            request: super::super::Request {
+                display: DisplayId::from(1),
+                output: 1,
+                name: "test".into(),
+                room,
+                mode: Mode::Select,
+                targets: vec![(1, room), (2, room)],
+            },
+            pixels,
+            windows: [(2, preview.clone())].into_iter().collect(),
+            preview,
+            start: None,
+            pointer: Some(point(px(30.), px(30.))),
+            selected: None,
+        };
+        assert_eq!(shot.selection(), None);
+        shot.start = Some(point(px(10.), px(10.)));
+        assert_eq!(shot.selection().map(|rect| rect.size), Some(size(px(20.), px(20.))));
+        shot.choose(Mode::Screen);
+        assert_eq!(shot.selection(), Some(room));
     }
 }

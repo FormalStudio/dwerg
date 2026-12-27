@@ -165,7 +165,7 @@ impl Tool {
                                 cx,
                             )
                         } else {
-                            tool.deliver(pixels, cx);
+                            tool.deliver(Some(pixels), cx);
                         }
                     }
                     Err(error) => {
@@ -179,8 +179,8 @@ impl Tool {
         .detach();
     }
 
-    fn failed(&self, cx: &mut App) {
-        self.notices.update(cx, |notices, cx| notices.screenshot(None, cx));
+    fn failed(&mut self, cx: &mut Context<Self>) {
+        self.deliver(None, cx);
     }
 
     fn show(&mut self, shot: Frozen, cx: &mut Context<Self>) {
@@ -257,7 +257,7 @@ impl Tool {
                 let [x, y, w, h] = crop(rect, shot.request.room, shot.pixels.dimensions());
                 image::imageops::crop_imm(&shot.pixels, x, y, w, h).to_image()
             };
-            self.deliver(pixels, cx);
+            self.deliver(Some(pixels), cx);
         }
         self.surface.iter().for_each(Surface::close);
         if let Some(shot) = self.shot.take() {
@@ -270,13 +270,17 @@ impl Tool {
         }
     }
 
-    fn deliver(&mut self, pixels: RgbaImage, cx: &mut Context<Self>) {
+    fn deliver(&mut self, pixels: Option<RgbaImage>, cx: &mut Context<Self>) {
         let notices = self.notices.clone();
         let previous = self.delivery.take();
         self.delivery = Some(cx.spawn(async move |_, cx| {
             if let Some(previous) = previous {
                 previous.await;
             }
+            let Some(pixels) = pixels else {
+                notices.update(cx, |notices, cx| notices.screenshot(None, cx));
+                return;
+            };
             let thumb = cx
                 .background_spawn(async move {
                     let side = pixels.width().min(pixels.height());
