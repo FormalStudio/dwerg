@@ -17,7 +17,7 @@ use zbus::{
 };
 
 use crate::{
-    cast::{Cast, Event, Known, Node, Pointer, Wish},
+    cast::{Cast, Event, Known, Node, Pointer, Wish, Yes},
     request::{End, FRONTEND, Results, done, only_frontend, option, until_closed},
     session,
 };
@@ -28,13 +28,20 @@ const WINDOW: u32 = 2;
 
 /// Who wrote what is to be restored, and how.
 const VENDOR: &str = "dwerg";
-const FORMAT: u32 = 2;
+const FORMAT: u32 = 3;
+
+/// How long the frontend keeps what is to be restored: not at all, while the app runs, and until the user takes it back.
+const FORGOTTEN: u32 = 0;
+const WHILE_IT_RUNS: u32 = 1;
+const LASTING: u32 = 2;
 
 /// What an app asked for so far, and what it has.
 struct Session {
     app_id: String,
     wish: Wish,
+    /// What the app asks for, and what it had until now.
     persists: u32,
+    persisted: u32,
     cast: Option<Cast>,
 }
 
@@ -135,7 +142,8 @@ impl ScreenCast {
         }
         let wish = Wish { app_id: app_id.clone(), ..Wish::default() };
         let id = session_handle.to_string();
-        lock(&self.sessions).insert(session_handle, Session { app_id, wish, persists: 0, cast: None });
+        lock(&self.sessions)
+            .insert(session_handle, Session { app_id, wish, persists: FORGOTTEN, persisted: FORGOTTEN, cast: None });
         Ok(done([("session_id", id.into())])?)
     }
 
@@ -160,8 +168,10 @@ impl ScreenCast {
             4 => Pointer::Told,
             _ => Pointer::Hidden,
         };
-        session.persists = option(&options, "persist_mode").unwrap_or(0_u32).min(2);
-        wish.known = options.get("restore_data").and_then(|data| restored(data, &session.app_id)).unwrap_or_default();
+        session.persists = option(&options, "persist_mode").unwrap_or(FORGOTTEN).min(LASTING);
+        wish.lasts = session.persists == LASTING;
+        let before = options.get("restore_data").and_then(|data| restored(data, &session.app_id));
+        (session.persisted, wish.known) = before.unwrap_or_default();
         Ok(End::Done.alone())
     }
 
@@ -179,7 +189,7 @@ impl ScreenCast {
     ) -> fdo::Result<(u32, Results)> {
         only_frontend(bus, &header).await?;
         let (tells, events) = async_channel::unbounded();
-        let persists = {
+        let (asked, before) = {
             let mut sessions = lock(&self.sessions);
             let Some(session) = sessions.get_mut(&session_handle).filter(|session| session.cast.is_none()) else {
                 return Ok(End::Failed.alone());
@@ -196,10 +206,10 @@ impl ScreenCast {
                     return Ok(End::Failed.alone());
                 }
             }
-            session.persists
+            (session.persists, session.persisted)
         };
         let event = until_closed(server, &handle, async { events.recv().await.ok() }).await?;
-        let Some(Event::Started(nodes)) = event else {
+        let Some(Event::Started(nodes, yes)) = event else {
             // It can be asked for once more in the same session.
             let cast = lock(&self.sessions).get_mut(&session_handle).and_then(|session| session.cast.take());
             drop(cast);
@@ -211,10 +221,16 @@ impl ScreenCast {
         let watch = watch(bus.clone(), self.sessions.clone(), session_handle, events);
         bus.executor().spawn(watch, "the end of a cast").detach();
         let streams: Vec<_> = nodes.iter().map(stream).collect();
-        if persists == 0 {
-            return Ok(done([("streams", streams.into()), ("persist_mode", 0_u32.into())])?);
+        // Only the user makes it last, and not by saying nothing: what was not asked again lasts as long as it did.
+        let persists = asked.min(match yes {
+            Yes::Remembered => LASTING,
+            Yes::Unasked => before,
+            _ => WHILE_IT_RUNS,
+        });
+        if persists == FORGOTTEN {
+            return Ok(done([("streams", streams.into()), ("persist_mode", persists.into())])?);
         }
-        let restore = (VENDOR, FORMAT, to_restore(&app_id, &nodes));
+        let restore = (VENDOR, FORMAT, to_restore(&app_id, persists, &nodes));
         Ok(done([("streams", streams.into()), ("persist_mode", persists.into()), ("restore_data", restore.into())])?)
     }
 
@@ -249,8 +265,8 @@ fn stream(node: &Node) -> (u32, HashMap<&'static str, Value<'static>>) {
     (node.id, about)
 }
 
-/// What the frontend keeps for the app and gives back with the next question: whose it is, and what it was of.
-fn to_restore(app_id: &str, nodes: &[Node]) -> Value<'static> {
+/// What the frontend keeps for the app and gives back with the next question: whose it is, how long, and what it was of.
+fn to_restore(app_id: &str, persists: u32, nodes: &[Node]) -> Value<'static> {
     let all: Vec<(String, String, String, String, String)> = nodes
         .iter()
         .map(|node| match node.known.clone() {
@@ -258,11 +274,11 @@ fn to_restore(app_id: &str, nodes: &[Node]) -> Value<'static> {
             Known::Window { identifier, app_id } => ("window".into(), identifier, app_id, String::new(), String::new()),
         })
         .collect();
-    (app_id.to_owned(), all).into()
+    (app_id.to_owned(), persists, all).into()
 }
 
-/// What the app was allowed before, if this is from here and from this app.
-fn restored(data: &OwnedValue, app_id: &str) -> Option<Vec<Known>> {
+/// How long the app was allowed something and what, if this is from here and from this app.
+fn restored(data: &OwnedValue, app_id: &str) -> Option<(u32, Vec<Known>)> {
     let data = Structure::try_from(data.try_clone().ok()?).ok()?;
     let (vendor, format, what) = <(String, u32, OwnedValue)>::try_from(data).ok()?;
     if (vendor.as_str(), format) != (VENDOR, FORMAT) {
@@ -274,13 +290,16 @@ fn restored(data: &OwnedValue, app_id: &str) -> Option<Vec<Known>> {
         own => own,
     };
     let what = Structure::try_from(what).ok()?;
-    let (whose, all) = <(String, Vec<(String, String, String, String, String)>)>::try_from(what).ok()?;
+    let (whose, persists, all) = <(String, u32, Vec<(String, String, String, String, String)>)>::try_from(what).ok()?;
     let known = |(kind, first, second, third, fourth): (String, String, String, String, String)| match kind.as_str() {
         "display" => Some(Known::Display { make: first, model: second, serial: third, connector: fourth }),
         "window" => Some(Known::Window { identifier: first, app_id: second }),
         _ => None,
     };
-    if whose != app_id { None } else { all.into_iter().map(known).collect() }
+    if whose != app_id {
+        return None;
+    }
+    Some((persists, all.into_iter().map(known).collect::<Option<_>>()?))
 }
 
 #[cfg(test)]
@@ -295,10 +314,11 @@ mod tests {
         let window = Known::Window { identifier: "x1".into(), app_id: "org.app".into() };
         let node = |known: &Known| Node { id: 1, size: (1, 1), logical: (1, 1), at: None, known: known.clone() };
         let nodes = [node(&display), node(&window)];
-        let written =
-            |vendor: &str, format: u32| Value::from((vendor.to_owned(), format, to_restore("org.obs", &nodes)));
+        let written = |vendor: &str, format: u32| {
+            Value::from((vendor.to_owned(), format, to_restore("org.obs", LASTING, &nodes)))
+        };
         let read = |vendor, format, app| restored(&written(vendor, format).try_to_owned().unwrap(), app);
-        assert_eq!(read(VENDOR, FORMAT, "org.obs"), Some(vec![display, window]));
+        assert_eq!(read(VENDOR, FORMAT, "org.obs"), Some((LASTING, vec![display, window])));
         assert_eq!(read(VENDOR, FORMAT, "org.other"), None);
         assert_eq!(read("GNOME", FORMAT, "org.obs"), None);
         assert_eq!(read(VENDOR, FORMAT - 1, "org.obs"), None);

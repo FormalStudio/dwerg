@@ -159,6 +159,8 @@ pub struct ShareQuestion {
     pub kinds: ShareKind,
     /// Whether it takes more than one.
     pub several: bool,
+    /// Whether the user can have the app remembered.
+    pub can_be_remembered: bool,
 }
 
 /// What the key that chooses how the displays are used is at.
@@ -435,8 +437,11 @@ impl Desktop {
                 purpose: WEnum::Value(purpose),
                 kinds: WEnum::Value(kinds),
                 several,
+                can_be_remembered,
             } => {
-                self.share_question = Some(ShareQuestion { serial, app_id, purpose, kinds, several: several == 1 });
+                let (several, can_be_remembered) = (several == 1, can_be_remembered == 1);
+                self.share_question =
+                    Some(ShareQuestion { serial, app_id, purpose, kinds, several, can_be_remembered });
                 return true;
             }
             DesktopEvent::Share { share, app_id } => {
@@ -637,6 +642,11 @@ impl Desktop {
     /// Chooses a piece of a display for it.
     pub fn choose_area(&self, serial: u32, output: u32, [x, y, width, height]: [f64; 4]) {
         self.command(|desktop| desktop.choose_area(serial, output, x, y, width, height));
+    }
+
+    /// Has the app remembered with the answer.
+    pub fn remember_share(&self, serial: u32) {
+        self.command(|desktop| desktop.remember(serial));
     }
 
     /// Answers it, if it is still open.

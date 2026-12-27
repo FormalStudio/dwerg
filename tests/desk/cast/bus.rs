@@ -80,8 +80,8 @@ impl Frontend {
         own
     }
 
-    /// Begins with a cast that uses this session, with what was allowed before.
-    fn select(&self, session: &str, restore: Option<Value<'_>>) {
+    /// Begins with a cast that uses this session, to be remembered while the app runs or longer, with what was allowed before.
+    fn select(&self, session: &str, persists: u32, restore: Option<Value<'_>>) {
         let (request, session, none) = (path("select"), path(session), HashMap::<&str, Value<'_>>::new());
         let ask = |method, options: &HashMap<&str, Value<'_>>| {
             let body = (&request, &session, APP, options);
@@ -89,7 +89,7 @@ impl Frontend {
             assert_eq!(answer.body().deserialize::<Results>().unwrap().0, 0, "{method}");
         };
         ask("CreateSession", &none);
-        let mut options = HashMap::from([("types", 3_u32.into()), ("persist_mode", 2_u32.into())]);
+        let mut options = HashMap::from([("types", 3_u32.into()), ("persist_mode", persists.into())]);
         options.extend(restore.map(|data| ("restore_data", data)));
         ask("SelectSources", &options);
     }
@@ -139,7 +139,7 @@ fn an_app_casts_through_the_portal_and_is_told_when_it_is_over() {
     let frontend = Frontend::start(&desk);
     let mut user = User::new(&desk);
 
-    frontend.select("one", None);
+    frontend.select("one", 2, None);
     let begins = frontend.begin("one");
     user.answers(&[Choice::Display(1)], Answer::Allow);
     let first = begins.join().unwrap();
@@ -157,7 +157,7 @@ fn an_app_casts_through_the_portal_and_is_told_when_it_is_over() {
 
     // What came with it is enough the next time, and the user can end it.
     let restore = first.1["restore_data"].try_clone().unwrap();
-    frontend.select("two", Some(restore.into()));
+    frontend.select("two", 2, Some(restore.into()));
     streams(&frontend.begin("two").join().unwrap());
     let share = number(&user.hears("Share {"), "share");
     let closed = MatchRule::builder().msg_type(Type::Signal).member("Closed").unwrap().build();
@@ -168,13 +168,80 @@ fn an_app_casts_through_the_portal_and_is_told_when_it_is_over() {
     assert_eq!(closed.header().path().unwrap().as_str(), "/two");
 }
 
+/// How long the frontend is to keep what comes with an answer, and that.
+fn kept(answer: &Results) -> (u32, Value<'static>) {
+    streams(answer);
+    (u32::try_from(&answer.1["persist_mode"]).unwrap(), answer.1["restore_data"].try_clone().unwrap().into())
+}
+
+#[test]
+fn an_app_is_remembered_after_its_end_only_when_the_user_wants_that() {
+    let desk = Desk::start(&["320x240@60", "320x240@60+twin"]);
+    let _pipewire = PipeWire::start(desk.dir());
+    let frontend = Frontend::start(&desk);
+    let mut user = User::new(&desk);
+    let sessions = std::cell::Cell::new(0);
+    let begin = |persists, restore: Option<&Value<'static>>| {
+        sessions.set(sessions.get() + 1);
+        let session = format!("s{}", sessions.get());
+        frontend.select(&session, persists, restore.map(|restore| restore.try_clone().unwrap()));
+        (frontend.begin(&session), session)
+    };
+    let mut answer = |remembers: bool, answer| {
+        let asked = user.hears("ShareQuestion");
+        let serial = number(&asked, "serial");
+        user.choose(serial, &[Choice::Display(2)]);
+        if remembers {
+            user.desktop.remember(serial);
+        }
+        user.desktop.answer(serial, answer);
+        user.app.sync();
+        number(&asked, "can_be_remembered") == 1
+    };
+    // The app's own, whether it offers more, whether the user wants it, and what it gets.
+    let mut asked = Vec::new();
+    for (persists, remembers) in [(1, false), (1, true), (2, false), (2, true)] {
+        let (begins, session) = begin(persists, None);
+        let is_offered = answer(remembers, Answer::Allow);
+        let (keeps, data) = kept(&begins.join().unwrap());
+        frontend.close(&session, "Session");
+        asked.push((persists, remembers, is_offered, keeps, data));
+    }
+    let got: Vec<_> = asked
+        .iter()
+        .map(|(persists, remembers, offered, keeps, _)| (*persists, *remembers, *offered, *keeps))
+        .collect();
+    assert_eq!(got, [(1, false, false, 1), (1, true, false, 1), (2, false, true, 1), (2, true, true, 2)]);
+
+    // What was not to last does not begin to when the app shows it and wants more. Nobody is asked, or this would wait.
+    for (.., keeps, data) in &asked {
+        let (begins, session) = begin(2, Some(data));
+        assert_eq!(kept(&begins.join().unwrap()).0, *keeps);
+        frontend.close(&session, "Session");
+    }
+
+    // A no leaves nothing behind, and what was allowed before is as good as it was.
+    let lasting = &asked[3].4;
+    desk.control(&Command::Disconnect { output: 2 });
+    desk.frame();
+    let (begins, session) = begin(2, Some(lasting));
+    answer(true, Answer::Deny);
+    let (end, results) = begins.join().unwrap();
+    assert_eq!((end, results.len()), (1, 0));
+    frontend.close(&session, "Session");
+    desk.control(&Command::Connect { output: "320x240@60+twin".into() });
+    desk.frame();
+    let (begins, _) = begin(2, Some(lasting));
+    assert_eq!(kept(&begins.join().unwrap()).0, 2);
+}
+
 #[test]
 fn a_question_goes_with_the_app_and_a_cast_with_the_frontend() {
     let desk = Desk::start(&["320x240@60"]);
     let _pipewire = PipeWire::start(desk.dir());
     let frontend = Frontend::start(&desk);
     let mut user = User::new(&desk);
-    frontend.select("one", None);
+    frontend.select("one", 2, None);
     let begins = frontend.begin("one");
     user.hears("ShareQuestion");
     frontend.close("start", "Request");
@@ -195,7 +262,7 @@ fn a_program_that_is_not_the_frontend_gets_nothing() {
     let desk = Desk::start(&["320x240@60"]);
     let frontend = Frontend::start(&desk);
     let mut user = User::new(&desk);
-    frontend.select("one", None);
+    frontend.select("one", 2, None);
     let other = block_on(Builder::address(&*frontend.address).unwrap().build()).unwrap();
     let denied = |interface, method, body: &dyn Fn(&str) -> zbus::Result<zbus::Message>| {
         let error = body(method).unwrap_err().to_string();
