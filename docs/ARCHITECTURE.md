@@ -720,7 +720,7 @@ input event -> main thread, stamped with its kernel time
   1. The fixed output is planned first. A frame that is late there is seen a whole refresh later. The slots for its next three deadlines are kept free, on the thread and on the GPU.
   2. The panel's frame gets the latest slot that is left before its target. If the fixed output has that slot, the panel is drawn earlier and still shown at its target.
   3. If there is no room before either, it is drawn after the fixed frame and shown later, sampled for that later time. That is what a variable rate is for: a frame that is 1 ms later is shown 1 ms later and not one refresh.
-  4. No frame of the panel ever moves one of the monitor's.
+  4. A frame of the panel that would have to wait more than 8 ms for that is planned with what one usually costs and not with the slowest. If that has no room either, it goes first, and the monitor may lose a refresh. Without this the panel stands still for as long as the monitor moves and there is no slot between its frames. No other frame of the panel moves one of the monitor's.
 
   The plan is a function of numbers, so the test needs no display: 5,000 phases of 120 Hz beside 144 Hz, with 3 ms of work a frame, in which the monitor misses nothing and no frame of the panel is more than 4 ms later than it could have been.
   Since a new frame on one output can change the other's slot, a backend can plan again at any moment, and the timers of frames that have not begun are set anew.

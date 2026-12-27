@@ -75,7 +75,8 @@ fn settings() -> &'static [Setting] {
     SETTINGS.get_or_init(|| {
         let mut settings = Vec::new();
         let mut pages = Vec::new();
-        for record in dwerg_settings::records() {
+        // One that waits for a part of the desktop has no place in Settings yet.
+        for record in dwerg_settings::records().iter().filter(|record| record.about.more.waits.is_none()) {
             let about = record.about;
             let page = about.page;
             if !pages.contains(&page) {

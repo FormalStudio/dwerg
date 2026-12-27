@@ -362,6 +362,11 @@ impl State {
         if !std::mem::take(&mut self.seats.moved_below) {
             return;
         }
+        // An X11 app looks for what is there when it hears of the pointer.
+        let x11_drags = self.x11_drags();
+        if x11_drags {
+            self.look_below_drag();
+        }
         let Some(pointer) = self.seats.pointer_handle() else { return };
         let held = self.held_pointer();
         let at = self.seats.pointer;
@@ -395,8 +400,10 @@ impl State {
             self.set_cursor(CursorImageStatus::Named(shape(sides)));
         }
         self.look_at_hold(under.as_ref().map(|(surface, inside)| (surface, *inside)));
-        // After the pointer has left the surface that it was taken from.
-        self.look_below_drag();
+        if !x11_drags {
+            // After the pointer has left the surface that it was taken from.
+            self.look_below_drag();
+        }
     }
 
     fn send_motion(&mut self, pointer: &PointerHandle<Self>, at: Point, under: Option<(WlSurface, Point)>) {
@@ -475,7 +482,11 @@ impl State {
         let Some(pointer) = self.seats.pointer_handle() else { return };
         if !pressed && self.holds(Holder::Button(button)) {
             self.seats.swallowed_buttons.remove(&button);
-            return self.drop_drag();
+            let hears = self.x11_drags();
+            self.drop_drag();
+            if !hears {
+                return;
+            }
         } else if !pressed && self.holds_window(Holder::Button(button)) {
             self.seats.swallowed_buttons.remove(&button);
             return self.drop_window();
@@ -617,7 +628,7 @@ impl State {
             && (self.key_woke(key)
                 || self.is_for_what_went()
                 || self.key_goes_through(key)
-                || key == ESCAPE && self.empty_hands()
+                || key == ESCAPE && self.escapes()
                 || self.key_moves_window(key)
                 || self.key_is_bound(key)
                 || self.sets_off_hotkey(Down::Key(key), serial)
@@ -675,6 +686,12 @@ impl State {
             self.borrowed_key(code, sym, modifiers, pressed);
         }
         ended
+    }
+
+    /// Escape takes away what is held. An X11 app that drags has to end that as well, and hears of the key.
+    fn escapes(&mut self) -> bool {
+        let hears = self.x11_drags();
+        self.empty_hands() && !hears
     }
 
     /// The surface that has the keyboard.

@@ -191,7 +191,7 @@ impl State {
         self.scene.insert(bar.node, drawn.view(bar.left));
         for column in &drawn.strip.columns {
             let is_new = drawn.new.is_some_and(|new| column.windows.contains(&new));
-            let color = if is_new { accent::ON_DARK } else { COLUMN };
+            let color = if is_new { accent::on_dark(&self.settings.appearance) } else { COLUMN };
             let mut node = Node::new(drawn.column(column), Content::Color(color.into()));
             node.radius = (HEIGHT / 2. - INSET).into();
             self.scene.insert(bar.node, node);

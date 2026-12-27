@@ -21,6 +21,10 @@ Nothing has to be enabled or started again, and GNOME goes on. Its settings, its
 3. Click the gear at the bottom right and choose **Dwerg**.
 4. Type your password.
 
+The first login takes over what you have set in GNOME and Dwerg has too: style, wallpaper, fonts, clock, dock, shortcuts and more. Later ones do
+not, and GNOME's settings stay as they are. `dwerg-import` prints what it would take over now and names what has no equal in Dwerg, and
+`dwerg-import --write` adds what you have not set in Dwerg yet.
+
 ## In the session
 
 Super opens the overview, whose dash has the apps that GNOME has there at first. A click starts one. Everything else is found by typing in

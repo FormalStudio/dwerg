@@ -11,6 +11,7 @@
 mod arrange;
 mod clipboard;
 mod display;
+mod drag;
 mod manager;
 mod place;
 mod said;
@@ -23,6 +24,7 @@ use std::{
     os::{fd::OwnedFd, unix::net::UnixStream},
     panic::{AssertUnwindSafe, catch_unwind},
     process::{Command, Stdio},
+    sync::Arc,
     time::Duration,
 };
 
@@ -96,7 +98,7 @@ struct Server {
     number: u64,
     process: OwnedFd,
     client: Client,
-    watch: Watch,
+    watch: Arc<Watch>,
     source: RegistrationToken,
     /// None until it is ready.
     manager: Option<Manager>,
@@ -296,7 +298,7 @@ impl State {
             XWaylandEvent::Error => ended(state),
         });
         let source = source.map_err(|error| failed(&error))?;
-        let watch = Watch::new(process.try_clone()?).inspect_err(|_| self.handle.remove(source))?;
+        let watch = Arc::new(Watch::new(process.try_clone()?).inspect_err(|_| self.handle.remove(source))?);
         self.x11.server = Some(Server { number, process, client, watch, source, manager: None });
         self.in_real_time(STARTS, move |state| {
             if state.x11.server.as_ref().is_some_and(|server| server.number == number && server.manager.is_none()) {

@@ -131,6 +131,18 @@ pub fn make(file: &Path) -> io::Result<()> {
     }
 }
 
+/// Makes the user's file with this text, and says whether it did: not where a file or a link is by then. This reads and
+/// writes a disk.
+pub fn write_new(file: &Path, text: &str) -> io::Result<bool> {
+    let folder = file.parent().ok_or_else(|| io::Error::other("it is in no folder"))?;
+    fs::create_dir_all(folder)?;
+    let folder = File::open(folder)?;
+    folder.lock()?;
+    let is_ours = replace(file, text, None)?;
+    folder.sync_all()?;
+    Ok(is_ours)
+}
+
 /// Whether [`write`](fn@write) would say that the file is [read-only](NotWritten::ReadOnly). This reads a disk.
 pub fn is_read_only(file: &Path) -> bool {
     target(file).and_then(|file| is_locked(&file)).unwrap_or(false)

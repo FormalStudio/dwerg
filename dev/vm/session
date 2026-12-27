@@ -433,6 +433,62 @@ def gnome_starts_afterwards(m):
     m.wait_for_login_screen()
 
 
+def the_first_login_is_as_in_gnome(m):
+    """Once and before the compositor starts, and one that fails or hangs keeps nobody out."""
+    file, done = "~/.config/dwerg/settings.toml", "~/.local/state/dwerg/gnome-imported"
+    dconf = "/usr/local/bin/dconf"
+    before = m.user("dconf dump /")
+    m.put(before + "\n", "/tmp/dconf-before")
+    m.put(VALUES, "/tmp/values")
+    m.user("dconf load /org/gnome/ </tmp/values")
+
+    def log_in():
+        m.log_in("dwerg")
+        has = m.user(f"cat {file}")
+        style = m.user(PARTS["portal"])
+        return has, style
+
+    def took():
+        """When the import began and ended, in microseconds."""
+        times = [m.user(f"systemctl --user show -P ExecMain{name}TimestampMonotonic dwerg-import.service") for name in ("Start", "Exit")]
+        begun, ended = map(int, times)
+        assert 0 < begun < ended, times
+        return begun, ended
+
+    def log_out():
+        a_logout(m)
+        m.wait_for_login_screen()
+        m.until("its units are gone", "! systemctl --user is-active -q dwerg-leader.service graphical-session.target")
+        m.check_nothing_is_left(m.before)
+
+    try:
+        m.user(f"rm -f {file} {done}")
+        text, style = log_in()
+        has = tomllib.loads(text)
+        assert (has["appearance"]["style"], has["appearance"]["accent"], style) == ("dark", "green", "v u 1"), (has, style)
+        begun, ended = took()
+        lab.say(f"the import took {(ended - begun) / 1e6:.2f} s")
+        compositor = m.user("systemctl --user show -P ExecMainStartTimestampMonotonic dwerg.service")
+        assert ended < int(compositor), (ended, compositor)
+        lab.Session(m.guest, {}, m.log).shot("first-login-as-in-gnome")
+        m.user(f"rm {file}")
+        log_out()
+        assert log_in() == ("", "v u 0"), "the second login has imported again"
+        log_out()
+        for broken in ("exit 1", "sleep 1000"):
+            m.guest.root(f"printf '#!/bin/sh\necho \"$*\" >>/tmp/asked\n{broken}\n' >{dconf}; chmod +x {dconf}")
+            assert m.user(f"rm -f /tmp/asked; rm {done} && echo gone") == "gone"
+            assert log_in() == ("", "v u 0"), broken
+            assert "dump /" in m.user("cat /tmp/asked").splitlines(), f"nothing was tried with {broken!r}"
+            begun, ended = took()
+            assert ended - begun < 7e6, (broken, begun, ended)
+            m.guest.root(f"rm {dconf}")
+            log_out()
+    finally:
+        m.guest.root(f"rm -f {dconf}")
+        m.user(f"rm -f {file}; dconf reset -f /; dconf load / </tmp/dconf-before")
+
+
 def without_a_display_it_waits(m):
     """Longer than a start may take, and then goes on."""
     def displays(state):
@@ -768,7 +824,9 @@ def a_first_login(m):
     shows_a_window(False)
     assert m.user(LOCKED) == "b false", m.user(LOCKED)
     in_a_terminal(f"{say['report']} >/tmp/report")
-    m.until("there is a report", "grep -q ' frames, ' /tmp/report")
+    m.until("there is a report", "[ -s /tmp/report ]")
+    told = m.user("cat /tmp/report")
+    assert " frames, " in told, told
     m.user("pkill -x kgx")
     # Another one would hand its window to the one that is ending.
     m.until("the terminal is gone", "! pgrep -u lab -x kgx")
@@ -1135,7 +1193,7 @@ def polkit_asks_who_the_user_is(m):
     a_logout(m)
 
 
-TESTS = [dwerg_starts, dwerg_starts_with_less_motion, without_a_display_it_waits, it_goes_before_other_programs, programs_start_with_it, a_report_says_nothing_of_the_user,
+TESTS = [dwerg_starts, dwerg_starts_with_less_motion, the_first_login_is_as_in_gnome, without_a_display_it_waits, it_goes_before_other_programs, programs_start_with_it, a_report_says_nothing_of_the_user,
          a_report_ends_no_session_that_starts, every_end_leaves_nothing, a_refused_login_leaves_the_other_desktop_alone, a_state_folder_of_the_users_own,
          gnome_gets_its_settings_back_after_a_power_cut, gnome_starts_afterwards, gnome_has_its_settings_back, what_the_user_started_stays,
          x11_apps_have_a_display, what_cannot_be_read_keeps_nobody_in, the_lock_asks_the_pam_of_the_system,
@@ -1208,11 +1266,18 @@ python3 - <<'end'
     if prepared.returncode:
         raise SystemExit(f"the kernel with large pages does not load:\n{prepared.stdout}")
     guest.labd.terminate()
+    boot = lambda: subprocess.run([*guest.ssh, "cat /proc/sys/kernel/random/boot_id"], capture_output=True).stdout
+    first = boot()
+    assert first, "the guest does not answer"
     subprocess.run([*guest.ssh, "systemd-run --quiet --on-active=1 --timer-property=AccuracySec=1ms systemctl kexec --force --force"], check=True)
-    time.sleep(5)
+    # The first one can still answer for a while.
+    deadline = time.time() + 90
+    while (now := boot()) in (b"", first):
+        assert time.time() < deadline, "the guest does not start again" if not now else "the guest is still in its first kernel"
+        time.sleep(1)
     guest.push()
     if guest.root("getconf PAGESIZE").strip() != "16384":
-        raise SystemExit("the guest is still in its first kernel")
+        raise SystemExit("the guest has another kernel than was asked for")
     lab.say("the guest has pages of 16 KiB")
 
 

@@ -257,6 +257,7 @@ pub const SHARE: &str = "Share Your Screen?";
 pub const SHARE_ONE: &str = "Choose a display or a window that this app can see until you stop it.";
 pub const SHARE_SEVERAL: &str = "Choose the displays and windows that this app can see until you stop it.";
 pub const SHARE_YES: &str = "Share";
+pub const REMEMBER: &str = "Remember for this app";
 /// The same for one picture and for a colour, over the whole display.
 pub const MARK_AREA: &str = "Drag over a piece of the screen, or click for all of it";
 pub const PICK_COLOUR: &str = "Click on a color";

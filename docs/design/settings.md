@@ -12,8 +12,8 @@ the settings are in [gnome-complaints.md](../research/gnome-complaints.md), what
 4. **One record per setting, in code** (`dwerg-settings`): key, type and range, default, level, page, label, search words, GNOME's name
    for the import, unit, when a change is seen, and what a plugin may do (`set`, `read`, `never`). The file's checks, the Settings app's controls, its search, the reference for users and the
    permission dialog are all made from that record. A setting that is missing in one of them cannot exist.
-5. **No control pretends.** A setting that nothing acts on yet says so in its record (`waits`), with the package that will, for all of it or for a part. The
-   reference shows it, and Settings shows such a control greyed out with "Not yet". A test fails when the package is done and the record still waits.
+5. **No control pretends.** A setting that nothing acts on yet says so in its record (`waits`), with the package that will, and the
+   reference shows it. Settings has it nowhere until it works. A test fails when the package is done and the record still waits.
 
 ## Where a value comes from
 
@@ -97,6 +97,9 @@ after every session**:
 what is not taken over. With `--write` it prints each key that changes and then writes only what the file says nothing of. What it writes is the user's own from then on:
 a shortcut from GNOME comes before a plugin's and before that of an action nobody touched.
 
+* **The first login does it by itself**, before the compositor starts (`dwerg-import.service`), so the first picture has the user's style. It is tried once, which
+  `~/.local/state/dwerg/gnome-imported` says from then on, and never where there is a settings file. It has five seconds, and the login goes on without it when it
+  fails. All keys are written in one step, so that nobody gets a half of them.
 * A shortcut set in GNOME takes the place of the one here. Where GNOME has a second name for the keys that a keyboard has for it (`volume-up-static`), those stay. If one of an action's shortcuts can not be had, all of them are named and none is written.
 * Shortcuts that an extension wrote are nobody's choice, as those of Tiling Assistant. One of an action that Dwerg has not is named only if it had a key.
 * `switch-applications` and `switch-windows` are named and not taken over: they say what Alt+Tab goes through, which is `switcher.alt-tab`.
@@ -471,7 +474,7 @@ the search reads both.
 | State | What the row has |
 | --- | --- |
 | Set by the user or a plugin | A dot in the accent colour beside the name, 7 px in a target of 34. It opens a menu, as a secondary click on the row and Shift+F10 do: who set it, the default, and "Use Default", or "Remove My Override" where a plugin's value comes back |
-| Nothing uses it yet | "Not yet" before a control that is turned off. Where a part works, the line says what does not: "Not yet on the desktop" |
+| Nothing uses it yet | There is no row, and no search finds it |
 | Without effect as things are set | Greyed out, and its value stays: dimming when the screen never turns off |
 | Refused | The reason in place of the line, and "Try Again" |
 | The file is locked or broken | One banner over the page with the reason and "Open File". Every control is off, and nothing is written |
