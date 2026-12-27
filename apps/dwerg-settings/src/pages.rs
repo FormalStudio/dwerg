@@ -62,13 +62,18 @@ pub(crate) fn title(page: Page, model: &Model) -> &'static str {
     }
 }
 
+/// The settings that do something. One that waits for a package of the roadmap is in none of what the app shows.
+pub fn working() -> impl Iterator<Item = &'static Record> {
+    records().iter().filter(|record| record.about.more.waits.is_none())
+}
+
 /// Whether this machine has anything that a page is for.
 pub(crate) fn is_there(page: Page, model: &Model) -> bool {
     match page {
         Page::Network => model.machine().has_networks(),
         Page::Bluetooth => model.machine().known().bluetooth.exists,
         Page::Fingerprint => model.reader().is_some(),
-        page => records().iter().any(|record| record.about.page == page),
+        page => working().any(|record| record.about.page == page),
     }
 }
 
@@ -136,6 +141,7 @@ fn groups(page: Page) -> Vec<Together> {
             ("Effects", &["appearance.blur"]),
         ],
         Page::Bar => &[
+            ("Bar Items", &["bar.left", "bar.center", "bar.right"]),
             ("Bar", &["bar."]),
             ("Now Playing", &["now-playing."]),
             ("Quick Settings", &["quick-settings."]),
@@ -167,7 +173,7 @@ fn groups(page: Page) -> Vec<Together> {
 pub fn homes(page: Page) -> Vec<(&'static str, Vec<&'static Record>)> {
     let is_here =
         |record: &&Record| record.about.page == page && record.about.level == Level::Shown && !record.key.contains('*');
-    let mut left: Vec<&'static Record> = records().iter().filter(is_here).collect();
+    let mut left: Vec<&'static Record> = working().filter(is_here).collect();
     let groups = groups(page);
     let named: Vec<&str> = groups.iter().flat_map(|group| group.keys).copied().collect();
     let mut homes = Vec::new();

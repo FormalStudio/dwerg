@@ -69,7 +69,7 @@ pub fn layouts(now: &Now<'_>, is_narrow: bool, set: &Set, model: &Entity<Model>,
 }
 
 /// A window drawn small: its ground, and a line under its title bar.
-fn window(of: &Palette, left: f32, top: f32, width: f32, height: f32) -> Div {
+pub fn window(of: &Palette, left: f32, top: f32, width: f32, height: f32) -> Div {
     let shadow = BoxShadow {
         color: gpui::black().opacity(0.3),
         offset: point(px(0.), px(1.)),

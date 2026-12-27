@@ -113,6 +113,7 @@ fn start(desk: &Desk, folder: &Path, bus: &Bus, system: &str, wanted: &str) -> C
         .env("WAYLAND_DISPLAY", desk.socket())
         .env("XDG_CONFIG_HOME", folder)
         .env("XDG_STATE_HOME", folder.join("state"))
+        .env("XDG_DATA_HOME", folder.join("share"))
         .env("ND_APP_DATA_DIR", folder.join("data"))
         .env("DBUS_SESSION_BUS_ADDRESS", &bus.address)
         .env("DBUS_SYSTEM_BUS_ADDRESS", system)
@@ -214,6 +215,20 @@ impl Settings {
             self.desk.control(&control::Command::Button { code: LEFT, pressed });
         }
         self.desk.control(&control::Command::Pointer { x: 1., y: 1. });
+    }
+
+    /// Takes what is at a place to another, and lets it go there.
+    fn drag(&self, from: [f64; 2], to: [f64; 2]) {
+        let point = |at: [f64; 2]| self.desk.control(&control::Command::Pointer { x: at[0], y: at[1] });
+        point(from);
+        self.desk.control(&control::Command::Button { code: LEFT, pressed: true });
+        for step in 1..=10 {
+            let share = f64::from(step) / 10.;
+            point([0, 1].map(|axis| from[axis] + (to[axis] - from[axis]) * share));
+            self.picture();
+        }
+        self.desk.control(&control::Command::Button { code: LEFT, pressed: false });
+        point([1., 1.]);
     }
 
     /// Another start of the app.
@@ -327,6 +342,73 @@ fn the_shortcuts_are_a_list_with_a_page_for_each() {
         let picture = if desktop == DESKTOP { app.without_its_scroll_bar() } else { app.picture() };
         wrong.extend(golden::check("3G", &format!("settings-shortcuts-{name}"), &picture).err());
     }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+#[test]
+fn the_bar_the_dock_and_the_workspaces_have_their_pages() {
+    const NARROW: &str = "420x760";
+    let text = format!(
+        "{WALLPAPERS}[dock]\npinned = ['org.example.Letters', 'org.example.Discs', 'org.example.Gone']\n\
+         [workspaces]\nnames = ['Web', 'Mail', 'Code', 'Notes', 'Music', 'Photos', 'Games', 'Films', 'Other']\n"
+    );
+    let mut wrong = Vec::new();
+    for (name, desktop, wanted, style, press) in [
+        ("light", DESKTOP, "bar", "light", None),
+        ("dark", DESKTOP, "bar", "dark", None),
+        ("narrow", NARROW, "bar", "dark", None),
+        ("tiles", DESKTOP, "quick-settings.tiles", "light", Some([600., 733.])),
+        ("names", DESKTOP, "workspaces.names", "light", Some([600., 221.])),
+        ("apps", DESKTOP, "dock.pinned", "dark", Some([600., 733.])),
+        ("apps-narrow", NARROW, "dock.pinned", "light", Some([200., 725.])),
+    ] {
+        let folder = tempfile::tempdir().unwrap();
+        for sub in ["dwerg", "share/applications"] {
+            fs::create_dir_all(folder.path().join(sub)).unwrap();
+        }
+        for (name, icon) in [("Letters", "text-editor"), ("Discs", "folder"), ("Paint", "applications-graphics")] {
+            let text = format!("[Desktop Entry]\nType=Application\nName={name}\nExec=true\nIcon={icon}\n");
+            fs::write(folder.path().join(format!("share/applications/org.example.{name}.desktop")), text).unwrap();
+        }
+        let app = Settings::with(Desk::start(&[desktop]), folder, Fprintd::start("", 0, &[]), 0, wanted, style, &text);
+        app.picture();
+        if let Some(at) = press {
+            // The mark goes by the real clock.
+            std::thread::sleep(Duration::from_secs(2));
+            app.press(at);
+            app.picture();
+        }
+        let picture = if desktop == DESKTOP { app.without_its_scroll_bar() } else { app.picture() };
+        wrong.extend(golden::check("3G", &format!("settings-bar-{name}"), &picture).err());
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// The clock in the bar of the page, the free room after the first items, and the shelf of the hidden ones.
+const CLOCK: [f64; 2] = [650., 166.];
+const FREE: [f64; 2] = [520., 166.];
+const SHELF: [f64; 2] = [650., 245.];
+
+#[test]
+fn items_of_the_bar_are_dragged_and_have_a_menu() {
+    let app = Settings::open("bar", "light", WALLPAPERS);
+    app.picture();
+    app.press(CLOCK);
+    // The press brings the scroll bar back.
+    app.picture();
+    let mut wrong: Vec<_> =
+        golden::check("3G", "settings-bar-item", &app.without_its_scroll_bar()).err().into_iter().collect();
+    // Beside the menu, which goes.
+    app.press([1000., 400.]);
+    app.picture();
+    let has = |text: &str| fs::read_to_string(&app.file).unwrap().contains(text);
+    app.drag(CLOCK, FREE);
+    app.desk.until("the clock is at the start", |_| has("left = [\"workspaces\", \"clock\"]") && has("center = []"));
+    // It is the second one there.
+    app.drag([434., 166.], SHELF);
+    app.desk.until("the clock is hidden", |_| has("left = [\"workspaces\"]"));
+    app.picture();
+    wrong.extend(golden::check("3G", "settings-bar-hidden", &app.without_its_scroll_bar()).err());
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 

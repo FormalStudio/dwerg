@@ -14,7 +14,7 @@ use async_channel::Sender;
 use dwerg_settings::{Monitor, NotWritten, SaidOf, Trial, take_back, write, write_displays};
 use toml::Value;
 
-use crate::News;
+use crate::{News, workspaces::NAMES};
 
 /// How long displays that nobody says can be seen stay as they are.
 pub const TIME: Duration = Duration::from_secs(15);
@@ -32,9 +32,31 @@ struct Change {
 }
 
 impl Change {
-    /// What is written where `now` is in the file. Of a list of tables that somebody else has changed meanwhile, only what
-    /// the user has changed becomes theirs.
+    /// What is written where `now` is in the file. Of a list of tables or of names that somebody else has changed meanwhile,
+    /// only what the user has changed becomes theirs. The names of workspaces go by their places, so there the last counts.
     fn over(&self, now: Option<Value>) -> Option<Value> {
+        let names = |value: &Option<Value>| value.clone()?.try_into::<Vec<String>>().ok();
+        if self.key != NAMES
+            && now != self.was
+            && let (Some(was), Some(mine), Some(now)) = (names(&self.was), names(&self.value), names(&now))
+        {
+            let places = mine.iter().filter_map(|name| was.iter().position(|old| old == name));
+            // The order is theirs, unless the user has changed it.
+            let (first, last) = if places.is_sorted() { (&now, &mine) } else { (&mine, &now) };
+            let stays = |name: &&String| match was.contains(name) {
+                true => mine.contains(name) && now.contains(name),
+                false => true,
+            };
+            let mut all: Vec<String> = first.iter().filter(stays).cloned().collect();
+            // What is only in the other stands before the same name as there.
+            for (at, name) in last.iter().enumerate().rev().filter(|(_, name)| stays(name)) {
+                if !all.contains(name) {
+                    let next = last[at + 1..].iter().find_map(|next| all.iter().position(|one| one == next));
+                    all.insert(next.unwrap_or(all.len()), name.clone());
+                }
+            }
+            return Some(all.into());
+        }
         let is_list = |value: &Option<Value>| match value {
             Some(Value::Array(all)) => all.iter().all(Value::is_table),
             Some(_) => false,
@@ -420,6 +442,20 @@ mod tests {
             let change = Change { key: String::new(), number: 0, was: list(was), value: list(mine) };
             assert_eq!(change.over(list(theirs)), list(after), "{was:?} {mine:?} {theirs:?}");
         }
+        let names = |names: &[&str]| Some(Value::from(names.to_vec()));
+        for (key, after) in [("dock.pinned", &["c", "a", "x"][..]), (NAMES, &["c", "b", "a"])] {
+            let change = Change { key: key.into(), number: 0, was: names(&["a", "b"]), value: names(&["c", "b", "a"]) };
+            assert_eq!(change.over(names(&["a", "x"])), names(after), "{key}");
+        }
+        let less = Change { key: String::new(), number: 0, was: names(&["a", "b"]), value: names(&["a", "y"]) };
+        assert_eq!(less.over(names(&["x", "a", "b"])), names(&["x", "a", "y"]), "the order is theirs");
+        let more =
+            Change { key: String::new(), number: 0, was: names(&["a", "b"]), value: names(&["a", "m", "n", "b"]) };
+        assert_eq!(
+            more.over(names(&["x", "a", "b"])),
+            names(&["x", "a", "m", "n", "b"]),
+            "it is where the user put it"
+        );
         let plain = Change { key: String::new(), number: 0, was: Some(1.into()), value: Some(2.into()) };
         assert_eq!(plain.over(Some(3.into())), Some(2.into()), "the last one counts");
     }
