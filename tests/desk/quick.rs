@@ -15,6 +15,7 @@ use fake::{Fake, Joins, NO_ADDRESS, NO_SECRETS};
 pub mod monitor;
 
 mod away;
+mod capture;
 
 pub const DARK: &str = "appearance.style = \"dark\"";
 pub const LIGHT: &str = "appearance.style = \"light\"";
@@ -632,8 +633,8 @@ fn a_light_that_may_not_change_is_shown_as_bright_as_it_is() {
 fn it_is_gone_through_with_the_keyboard() {
     let desk = Desk::open(Scene::default(), laptop());
     desk.show();
-    // The lock, the menu of the power button and its first row.
-    for key in [TAB, RIGHT, ENTER] {
+    // The battery, screenshot, lock and power button.
+    for key in [TAB, RIGHT, RIGHT, RIGHT, ENTER] {
         desk.stage.key(key);
     }
     desk.stage.settle();

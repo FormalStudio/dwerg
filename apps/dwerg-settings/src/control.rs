@@ -4,7 +4,7 @@ use dwerg_settings::{Kind, PICTURES, Record};
 use nd::{native::Role, prelude::*};
 use toml::Value;
 
-use crate::{appearance::is_wallpaper, bar, keyboard, prefs::faced, shortcuts::spoken, strip, workspaces};
+use crate::{appearance::is_wallpaper, bar, gestures, keyboard, prefs::faced, shortcuts::spoken, strip, workspaces};
 
 /// What a name in the file, or a number in it, means to a person.
 #[derive(Clone, Debug, PartialEq)]
@@ -100,7 +100,14 @@ pub fn control(now: &Now<'_>, file: &std::path::Path, set: &Set) -> AnyElement {
             toggle(now, now.value != Some(&Value::Integer(0)), move |is| if is { on.clone() } else { 0.into() }, set)
         }
         Shape::One(kind) => one(now, kind, now.key.to_owned(), file, set),
-        Shape::Choose(entries, others) => choose(now, entries, &others, true, file, set),
+        Shape::Choose(mut entries, others) => {
+            let is_value = |entry: &Entry| entry.value.as_ref() == now.value;
+            let follows = |entry: &Entry| {
+                entry.value.as_ref().and_then(Value::as_str).is_none_or(|value| gestures::follows(now.key, value))
+            };
+            entries.retain(|entry| is_value(entry) || follows(entry));
+            choose(now, entries, &others, true, file, set)
+        }
     }
 }
 
@@ -438,7 +445,10 @@ fn input_speed(record: &Record) -> bool {
 
 /// Whether a number is a part of a whole, which is said in percent.
 fn is_share(record: &Record) -> bool {
-    matches!(&*record.key, "appearance.blur" | "fonts.scale" | "tiling.column-width" | "tiling.widths")
+    matches!(
+        &*record.key,
+        "appearance.blur" | "fonts.scale" | "gestures.distance" | "tiling.column-width" | "tiling.widths"
+    )
 }
 
 fn is_shortcut(kind: &Kind) -> bool {

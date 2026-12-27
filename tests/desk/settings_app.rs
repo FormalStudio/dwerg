@@ -518,6 +518,43 @@ fn layouts_buttons_and_rules_are_seen_as_they_are() {
 }
 
 #[test]
+fn a_gesture_is_seen_above_its_row() {
+    let runs = "[gestures]\nthree-vertical = 'lock'\n";
+    let mut wrong = Vec::new();
+    for (name, desktop, wanted, style, text, over) in [
+        ("light", DESKTOP, "gestures.three-vertical", "light", "", None),
+        ("dark", DESKTOP, "gestures.three-horizontal", "dark", "", None),
+        ("narrow", "480x760", "gestures.three-vertical", "dark", "", None),
+        ("runs", DESKTOP, "gestures.three-vertical", "light", runs, None),
+        ("workspaces", DESKTOP, "gestures.four-horizontal", "light", "[touchpad]\nnatural-scroll = false\n", None),
+        ("pinch", DESKTOP, "gestures.four-pinch", "dark", "[gestures]\nfour-pinch = 'overview'\n", None),
+        ("pointed-at", DESKTOP, "gestures.four-horizontal", "light", "", Some([600., 568.])),
+    ] {
+        let text = format!("{WALLPAPERS}{text}");
+        let app = Settings::open_at(desktop, wanted, style, &text);
+        app.picture();
+        if let Some([x, y]) = over {
+            app.desk.control(&control::Command::Pointer { x, y });
+            app.picture();
+        }
+        if name == "pinch" {
+            // Its row is far below the picture.
+            app.desk.control(&control::Command::Pointer { x: 300., y: 400. });
+            for y in [-12_000, 1200] {
+                app.desk.control(&control::Command::Wheel { x: 0, y });
+                app.picture();
+            }
+            app.desk.control(&control::Command::Pointer { x: 1., y: 1. });
+        }
+        // The mark goes, and the pointer rests, by the real clock.
+        std::thread::sleep(Duration::from_secs(2));
+        let picture = if desktop == DESKTOP { app.without_its_scroll_bar() } else { app.picture() };
+        wrong.extend(golden::check("3G", &format!("settings-gestures-{name}"), &picture).err());
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+#[test]
 fn a_press_on_the_dot_does_not_press_its_row() {
     let text = "[keyboard]\nrepeat = false\n";
     let app = Settings::open("keyboard", "light", text);

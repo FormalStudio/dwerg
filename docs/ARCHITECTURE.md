@@ -692,8 +692,12 @@ input event -> main thread, stamped with its kernel time
 * **The cursor on the overlay plane.** The owner's MacBook has one primary and one overlay plane per display and **no cursor
   plane** (`modetest -p`, 2026-12-24). So the cursor is a small dmabuf of our own that is offered to the overlay plane, with a test
   commit. The fork has the patch for it, a
-  dmabuf as an element's `UnderlyingStorage` ([smithay.md](research/smithay.md#a-cursor-on-an-overlay-plane)). Aurora's driver refuses the overlay above some primary formats without an alpha channel (`apple_drv.c`), so the test also chooses the format
-  of our own buffers. On the panel it works (2026-12-25): moving the pointer draws nothing, 2 in 1,000 of those frames came late, and a fullscreen window stays scanned out under it. The planes take 10-bit colour only with red first in the word (`AR30`, `XR30`). A client that picks `AB30`, as mpv does with Vulkan, is drawn. Intel, AMD and NVIDIA have a cursor plane. There the
+  dmabuf as an element's `UnderlyingStorage` ([smithay.md](research/smithay.md#a-cursor-on-an-overlay-plane)). An Apple display controller can accept a second plane but then blend the primary's X byte as alpha.
+  With Dwerg's shader on the M4, the blue of the Messages icon (2, 82, 216) read back with 2 in that byte in XR24 and
+  255 in AR24. Both linear and tiled buffers gave the same result. So on Apple the desktop prefers explicit alpha for
+  eight-bit colour. An XR24 or XB24 client under an overlay is drawn into the desktop, while a fullscreen client alone
+  can still go straight to the display. If the desktop itself only gets XR24 or XB24, the cursor is drawn into it too.
+  On the panel it works (2026-12-25): moving the pointer draws nothing, 2 in 1,000 of those frames came late, and a fullscreen window stays scanned out under it. The planes take 10-bit colour only with red first in the word (`AR30`, `XR30`). A client that picks `AB30`, as mpv does with Vulkan, is drawn. Intel, AMD and NVIDIA have a cursor plane. There the
   pointer moves without a render, also on a GPU a game keeps busy. Over a game with VRR on, it moves with the game's next flip, because a commit of its own would refresh the panel.
 * **VRR is on for the built-in panel all the time,** as Aurora runs it today. A still screen lets the panel fall to its lowest rate, because nothing is committed. An external monitor stays at its highest rate, and has VRR
   **while a fullscreen game is scanned out there**, if it can. `[[display]].vrr` says it for each output: `"always"`, `"games"` or `"off"`.

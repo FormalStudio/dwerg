@@ -4,6 +4,7 @@
 use std::{
     collections::HashMap,
     io::{BufRead, BufReader},
+    os::fd::AsRawFd,
     process::{Child, Command, Stdio},
     sync::mpsc::{Receiver, channel},
     time::{Duration, Instant},
@@ -532,13 +533,24 @@ fn a_click_tells_the_sender_and_lets_its_window_come_up() {
 /// The token is one that the compositor takes: the app that has it comes to the front.
 #[test]
 fn a_click_on_one_without_an_action_goes_to_its_app() {
-    let desk = Desk::open(Scene { windows: &["Mail", "Notes"], ..scene() });
+    let desk = Desk::open(Scene { windows: &["Mail", "Files"], ..scene() });
     let in_front = |report: &Report| report.windows.last().unwrap().0;
     let before = in_front(&desk.stage.desk.report());
     desk.show("Ana Prieto", "See you there!", &[], Hints::new());
     desk.stage.point(960., 80.);
     desk.stage.click(LEFT);
     desk.stage.desk.until("another window is in front", |report| in_front(report) != before);
+    // From the list it is the same, which goes out of the way.
+    desk.stage.settle();
+    let before = in_front(&desk.stage.desk.report());
+    desk.send("Files", "Copied 3 files", "To Harbour", &[], Hints::new());
+    desk.open_list();
+    let [x, y, ..] = rect(&desk.stage, list);
+    desk.stage.point((x + 200) as f64, (y + 60) as f64);
+    desk.stage.click(LEFT);
+    desk.stage.desk.until("the other window is in front and the list closed", |report| {
+        in_front(report) != before && !list(report).open
+    });
 }
 
 #[test]
@@ -565,8 +577,145 @@ fn a_banner_goes_after_its_time_and_stays_under_the_pointer() {
     desk.stage.settle();
     desk.send("Mail", "Three", "It is critical", &[], Hints::from([("urgency", 2_u8.into())]));
     desk.stage.desk.until("the banner opens", |report| banner(report).open);
+    desk.stage.point(300., 620.);
     std::thread::sleep(ms(2500));
     assert!(is_open());
+}
+
+/// It came up under the pointer, which the user has for something else there.
+#[test]
+fn a_pointer_that_lay_there_does_not_open_all_of_it() {
+    let desk = Desk::open(scene());
+    desk.stage.point(960., 80.);
+    desk.show("Ana Prieto", TEXT, &["reply", "Reply"], Hints::new());
+    let line = desk.banner_now();
+    desk.stage.point(970., 84.);
+    desk.stage.settle();
+    assert_eq!(desk.banner_now(), line);
+    desk.stage.point(300., 600.);
+    desk.stage.point(960., 80.);
+    desk.stage.settle();
+    assert!(desk.banner_now()[3] > line[3] + 30, "it does once the pointer comes for it");
+}
+
+/// The next one does not have what the one before was opened to.
+#[test]
+fn a_banner_after_an_open_one_shows_a_line() {
+    let desk = Desk::open(scene());
+    desk.show("One", TEXT, &[], Hints::new());
+    let line = desk.banner_now();
+    desk.stage.point(960., 80.);
+    desk.stage.settle();
+    assert!(desk.banner_now()[3] > line[3]);
+    desk.send("Mail", "Two", TEXT, &[], Hints::from([("transient", true.into())]));
+    desk.stage.settle();
+    desk.stage.click(LEFT);
+    desk.stage.point(300., 600.);
+    desk.stage.desk.until("the second one opens", |report| banner(report).open);
+    desk.stage.settle();
+    assert_eq!(desk.banner_now(), line);
+    // One that only had a banner ends with that, also when there is none for it any more.
+    let third = desk.send("Mail", "Three", "", &[], Hints::from([("transient", true.into())]));
+    desk.stage.settle();
+    desk.stage.follow(&format!("{DARK}\n{QUIET}"));
+    // The first one went with the press.
+    let of_third = std::iter::repeat_with(|| desk.hears()).find(|(_, of, _)| *of == third);
+    assert_eq!(of_third, Some(("NotificationClosed".into(), third, "1".into())));
+}
+
+/// An app that says something else in the same one has all of the time for that.
+#[test]
+fn a_banner_with_another_text_begins_its_time_again() {
+    let desk = Desk::open(Scene { environment: &[NOW, "STAGE_BANNER=2500"], ..scene() });
+    let send = |title| {
+        desk.send("Mail", title, "", &[], Hints::from([("x-canonical-private-synchronous", "one".into())]));
+    };
+    send("Half");
+    desk.stage.desk.until("the banner opens", |report| banner(report).open);
+    desk.stage.point(300., 600.);
+    std::thread::sleep(ms(1200));
+    let begin = Instant::now();
+    send("All");
+    // It is still there for somebody.
+    desk.stage.point(300., 620.);
+    desk.stage.desk.until("it closes", |report| !banner(report).open);
+    assert!(begin.elapsed() >= ms(2500));
+}
+
+#[test]
+fn a_banner_stays_while_it_has_the_keyboard() {
+    const SUPER: u32 = 125;
+    const N: u32 = 49;
+    let desk = Desk::open(Scene { environment: &[NOW, "STAGE_BANNER=2000"], ..scene() });
+    desk.send("Mail", "One", TEXT, &["reply", "Reply"], Hints::new());
+    desk.stage.desk.until("the banner opens", |report| banner(report).open);
+    for (code, pressed) in [(SUPER, true), (N, true), (N, false), (SUPER, false)] {
+        desk.stage.desk.control(&control::Command::Key { code, pressed });
+    }
+    std::thread::sleep(ms(3000));
+    desk.stage.desk.settle();
+    assert!(banner(&desk.stage.desk.report()).open);
+    desk.stage.key(ESCAPE);
+    desk.stage.desk.until("it closes", |report| !banner(report).open);
+}
+
+/// `resident`: the app has more to say in it.
+#[test]
+fn one_that_stays_is_in_the_list_after_a_press() {
+    let desk = Desk::open(scene());
+    desk.open_list();
+    let empty = desk.list_part(1);
+    desk.stage.key(ESCAPE);
+    desk.stage.settle();
+    let number = desk.show("A call", "", &["default", "Open"], Hints::from([("resident", true.into())]));
+    desk.stage.point(960., 80.);
+    desk.stage.click(LEFT);
+    assert_eq!(desk.hears().0, "ActivationToken");
+    assert_eq!(desk.hears(), ("ActionInvoked".into(), number, "default".into()));
+    desk.stage.desk.until("the banner closes", |report| !banner(report).open);
+    desk.stage.point(300., 700.);
+    desk.open_list();
+    assert!(desk.list_part(1).pixels != empty.pixels);
+}
+
+/// The shell waits a moment for a picture and no longer. This one is on a disk that does not answer: whoever opens a file
+/// waits for the one who has a lease on it, for 45 s.
+#[test]
+fn a_picture_that_does_not_come_holds_nobody_up() {
+    /// Of `fcntl.h`, which libc does not have.
+    const F_SETSIG: i32 = 10;
+    let folder = tempfile::tempdir().unwrap();
+    let path = folder.path().join("slow.png");
+    image::RgbImage::from_pixel(48, 48, image::Rgb([255, 0, 0])).save(&path).unwrap();
+    let file = std::fs::File::options().write(true).open(&path).unwrap();
+    // SAFETY: both only take numbers. Nobody minds the signal, which would end this process otherwise.
+    let leased = unsafe {
+        libc::fcntl(file.as_raw_fd(), F_SETSIG, libc::SIGURG);
+        libc::fcntl(file.as_raw_fd(), libc::F_SETLEASE, libc::F_WRLCK)
+    };
+    assert_eq!(leased, 0, "{}", std::io::Error::last_os_error());
+    let desk = Desk::open(scene());
+    let begin = Instant::now();
+    desk.send("Mail", "One", "", &[], Hints::from([("image-path", path.to_str().unwrap().into())]));
+    // The kernel lets the one that waits look again and again, so nothing here may wait for all to be at rest.
+    while !banner(&desk.stage.desk.report()).open {
+        assert!(begin.elapsed() < Duration::from_secs(20), "it waits for the picture");
+        desk.stage.desk.control(&control::Command::Advance { nanoseconds: 18_000_000 });
+        std::thread::sleep(ms(5));
+    }
+}
+
+/// The dot at the clock is for what nobody has read.
+#[test]
+fn a_banner_that_was_opened_is_read() {
+    let desk = Desk::open(scene());
+    let clock = || desk.stage.desk.capture(1).part((780, 0, 360, 32));
+    let before = clock();
+    desk.show("Ana Prieto", TEXT, &[], Hints::new());
+    assert!(clock().pixels != before.pixels, "it is new");
+    desk.stage.point(960., 80.);
+    desk.stage.settle();
+    assert!(clock().pixels == before.pixels);
 }
 
 /// As in GNOME, where one that comes a second after the last input has its time from the next one on.
@@ -629,7 +778,20 @@ fn the_list_is_gone_through_with_the_keyboard() {
     desk.stage.settle();
     let now = month(&desk);
     desk.stage.key(PAGE_DOWN);
-    assert!(month(&desk).pixels != now.pixels, "another month");
+    let next = month(&desk);
+    assert!(next.pixels != now.pixels, "another month");
+    // The wheel turns it back, and on again.
+    let [x, y, ..] = rect(&desk.stage, list);
+    desk.stage.point((x + 600) as f64, (y + 200) as f64);
+    let turn = |notches: i32| {
+        desk.stage.desk.control(&control::Command::Wheel { x: 0, y: notches * 120 });
+        desk.stage.point((x + 300) as f64, 900.);
+        let there = month(&desk);
+        desk.stage.point((x + 600) as f64, (y + 200) as f64);
+        there
+    };
+    assert!(turn(-1).pixels == now.pixels, "the month before");
+    assert!(turn(1).pixels == next.pixels, "the month after");
     desk.stage.key(ESCAPE);
     desk.stage.desk.until("it closes", |report| !list(report).open);
     desk.stage.settle();
@@ -680,6 +842,72 @@ fn a_game_is_not_disturbed() {
     desk.stage.desk.until("one banner for all of them", |report| banner(report).open);
     desk.stage.settle();
     golden!("2F", "banner-played", desk.banner_part(1));
+}
+
+/// To look at something else for a moment is not the end of a game.
+#[test]
+fn a_game_is_over_only_after_a_while() {
+    let game = "apps.\"org.example.Game\".game = true";
+    let desk = Desk::open(Scene {
+        settings: &format!("{DARK}\n{game}"),
+        windows: &["Game"],
+        environment: &[NOW, "STAGE_AWAY=3000"],
+        ..scene()
+    });
+    desk.stage.desk.control(&control::Command::Settings { toml: game.into() });
+    desk.stage.windows[0].toplevel.set_fullscreen(None);
+    desk.stage.app.borrow_mut().sync();
+    desk.stage.desk.until("the game has the display", |report| !report.fullscreen.is_empty());
+    desk.stage.settle();
+    desk.send("Mail", "One", "", &[], Hints::new());
+    let left = Instant::now();
+    desk.stage.windows[0].toplevel.unset_fullscreen();
+    desk.stage.windows[0].toplevel.set_minimized();
+    desk.stage.app.borrow_mut().sync();
+    desk.stage.desk.until("the banner opens", |report| banner(report).open);
+    assert!(left.elapsed() >= ms(3000), "{:?}", left.elapsed());
+}
+
+/// What came during a game is told as one after it, but not what was seen in the list before that.
+#[test]
+fn what_was_seen_in_the_list_is_not_told_after_a_game() {
+    let game = "apps.\"org.example.Game\".game = true";
+    let desk = Desk::open(Scene {
+        settings: &format!("{DARK}\n{game}"),
+        windows: &["Game"],
+        environment: &[NOW, "STAGE_AWAY=100"],
+        ..scene()
+    });
+    let plays = |on: bool| {
+        let window = &desk.stage.windows[0].toplevel;
+        if on {
+            window.set_fullscreen(None)
+        } else {
+            window.unset_fullscreen()
+        }
+        desk.stage.app.borrow_mut().sync();
+        desk.stage.desk.until("the game has the display or not", |report| report.fullscreen.is_empty() != on);
+        desk.stage.settle();
+    };
+    desk.stage.desk.control(&control::Command::Settings { toml: game.into() });
+    plays(true);
+    desk.send("Mail", "One", "", &[], Hints::new());
+    desk.stage.desk.settle();
+    desk.open_list();
+    desk.stage.key(ESCAPE);
+    desk.stage.desk.until("the list closes", |report| !list(report).open);
+    desk.send("Files", "Two", "", &[], Hints::new());
+    desk.stage.desk.settle();
+    plays(false);
+    desk.stage.desk.until("the banner opens", |report| banner(report).open);
+    desk.stage.settle();
+    let told = desk.banner_part(1);
+    // The same without the first one.
+    let desk = Desk::open(scene());
+    desk.send("Files", "Two", "", &[], Hints::new());
+    desk.stage.desk.until("the banner opens", |report| banner(report).open);
+    desk.stage.settle();
+    assert!(told.pixels == desk.banner_part(1).pixels);
 }
 
 /// Nobody sees a banner behind the lock, so it has its time after that, and what comes meanwhile is told as one then.
@@ -748,6 +976,33 @@ fn one_that_is_not_kept_ends_with_its_banner() {
     assert!(desk.list_part(1).pixels == empty.pixels);
 }
 
+/// It waits for the banner before it, and by then the user looks at the list.
+#[test]
+fn one_that_is_not_kept_ends_when_its_turn_comes_and_it_gets_no_banner() {
+    let desk = Desk::open(scene());
+    desk.show("Ana Prieto", "See you there!", &[], Hints::new());
+    let number = desk.send("Files", "Copied 3 files", "", &[], Hints::from([("transient", true.into())]));
+    desk.stage.settle();
+    desk.open_list();
+    assert_eq!(desk.hears(), ("NotificationClosed".into(), number, "1".into()));
+}
+
+#[test]
+fn the_list_follows_the_clock_when_it_moves() {
+    let bar = |center: &str, right: &str| format!("bar.center = [{center}]\nbar.right = [{right}]");
+    let settings = format!("{DARK}\nbar.left = []\n{}", bar("\"clock\"", ""));
+    let desk = Desk::open(Scene { settings: &settings, ..scene() });
+    desk.open_list();
+    let [before, ..] = rect(&desk.stage, list);
+    desk.stage.key(ESCAPE);
+    desk.stage.desk.until("the list closes", |report| !list(report).open);
+    desk.stage.edit_settings(&bar("\"clock\"", ""), &bar("", "\"clock\""));
+    desk.stage.settle();
+    desk.open_list();
+    let [after, ..] = rect(&desk.stage, list);
+    assert!(after > before + 100, "{before} {after}");
+}
+
 /// Many an icon has a picture in it. One that is elsewhere on the disk is not for whoever sends a notification to show.
 #[test]
 fn an_icon_is_drawn_with_the_picture_in_it_and_without_one_from_the_disk() {
@@ -801,6 +1056,102 @@ fn the_list_does_not_keep_what_a_picture_came_in() {
     }
     let grown = probe::memory(shell) - before;
     assert!(grown < 12., "18 pictures of 2 MB each took {grown} MB");
+}
+
+/// Each of them is drawn, so the graphics card has it too, whose memory is shared when Mesa draws.
+#[test]
+fn a_picture_that_was_replaced_is_gone() {
+    const SIDE: i32 = 96;
+    let desk = Desk::open(Scene { outputs: &["3840x2160*2"], ..scene() });
+    let shell = desk.stage.desk.report().shell.unwrap();
+    let memory = || {
+        let all = std::fs::read_to_string(format!("/proc/{shell}/smaps_rollup")).unwrap();
+        let of =
+            |name: &str| all.lines().find_map(|line| line.strip_prefix(name)?.trim().strip_suffix(" kB")?.parse().ok());
+        let parts: [f64; 3] = ["Pss_Anon:", "Pss_Shmem:", "SwapPss:"].map(|name| of(name).unwrap());
+        parts.iter().sum::<f64>() / 1024.
+    };
+    let colour = |shade: i32| [shade as u8, 255 - shade as u8, shade as u8, 255];
+    let send = |shade: i32| {
+        let pixels = colour(shade).repeat((SIDE * SIDE) as usize);
+        let photo = (SIDE, SIDE, SIDE * 4, true, 8, 4, pixels);
+        let hints = Hints::from([("image-data", photo.into()), ("x-canonical-private-synchronous", "photo".into())]);
+        let drawn = banner(&desk.stage.desk.report()).commits;
+        desk.send("Mail", "A photo", "", &[], hints);
+        desk.stage.desk.until("it is drawn", |report| banner(report).commits > drawn);
+    };
+    let check = |shade| {
+        desk.stage.settle();
+        let image = desk.banner_part(2);
+        let matches = image.pixels.as_chunks::<4>().0.iter().filter(|pixel| **pixel == colour(shade)).count();
+        assert!(matches > 100, "the banner should show picture {shade}, got {matches} matching pixels");
+    };
+    // What the shell began with is gone by then.
+    (0..100).for_each(send);
+    check(99);
+    let before = memory();
+    (100..260).for_each(send);
+    let grown = memory() - before;
+    check(259);
+    assert!(grown < 2., "160 pictures of 36 kB, one after the other, took {grown} MB");
+}
+
+/// What was opened, turned and scrolled is as it was before.
+#[test]
+fn the_list_opens_from_its_beginning_and_stays_on_the_display() {
+    let settings = format!("{DARK}\n{QUIET}");
+    let apps = ["One", "Two", "Three", "Four", "Five", "Six"].map(|app| (app, "folder"));
+    let desk = Desk::open(Scene { outputs: &["800x480"], settings: &settings, apps: &apps, ..scene() });
+    for (app, _) in apps {
+        desk.send(app, "First", TEXT, &[], Hints::new());
+        desk.send(app, "Second", TEXT, &[], Hints::new());
+    }
+    desk.open_list();
+    let [_, y, _, high] = rect(&desk.stage, list);
+    assert!(y + high <= 480, "{y} {high}");
+    let first = desk.stage.desk.capture(1);
+    // The front stack opens. What has the keyboard then is always seen, also where the list has to scroll for that.
+    desk.stage.key(TAB);
+    desk.stage.key(ENTER);
+    let mut last = desk.stage.desk.capture(1);
+    for step in 0..12 {
+        desk.stage.key(TAB);
+        let now = desk.stage.desk.capture(1);
+        assert!(now.pixels != last.pixels, "step {step}");
+        last = now;
+    }
+    desk.stage.key(ESCAPE);
+    desk.stage.desk.until("it closes", |report| !list(report).open);
+    desk.stage.settle();
+    desk.open_list();
+    assert!(desk.stage.desk.capture(1).pixels == first.pixels);
+}
+
+/// The time goes on while the list is open.
+#[test]
+fn a_new_day_and_a_later_minute_are_seen_in_the_open_list() {
+    let settings = format!("{DARK}\n{QUIET}");
+    let later = |desk: &Desk| {
+        desk.stage.desk.control(&control::Command::Toggle { name: "later".into() });
+        desk.stage.rest(|_| true);
+    };
+    let open = |environment: &[&str]| {
+        let desk = Desk::open(Scene { settings: &settings, environment, ..scene() });
+        desk.send("Mail", "One", "", &[], Hints::new());
+        desk.open_list();
+        desk
+    };
+    let desk = open(&[NOW, "STAGE_LATER=1440"]);
+    let before = desk.list_part(1);
+    later(&desk);
+    let after = desk.list_part(1);
+    assert!(after.pixels != before.pixels);
+    assert!(after.pixels == open(&["STAGE_NOW=2026-12-25T10:10:00Z"]).list_part(1).pixels, "it is the 25th");
+    // Ten minutes after it came.
+    let desk = open(&["STAGE_LATER=10"]);
+    let before = desk.list_part(1);
+    later(&desk);
+    assert!(desk.list_part(1).pixels != before.pixels);
 }
 
 /// The list opens on the next frames, with what came last.
