@@ -892,10 +892,12 @@ fn what_was_seen_in_the_list_is_not_told_after_a_game() {
     desk.stage.desk.control(&control::Command::Settings { toml: game.into() });
     plays(true);
     desk.send("Mail", "One", "", &[], Hints::new());
+    desk.stage.desk.settle();
     desk.open_list();
     desk.stage.key(ESCAPE);
     desk.stage.desk.until("the list closes", |report| !list(report).open);
     desk.send("Files", "Two", "", &[], Hints::new());
+    desk.stage.desk.settle();
     plays(false);
     desk.stage.desk.until("the banner opens", |report| banner(report).open);
     desk.stage.settle();
@@ -986,7 +988,7 @@ fn one_that_is_not_kept_ends_when_its_turn_comes_and_it_gets_no_banner() {
 }
 
 #[test]
-fn the_list_and_the_banner_hang_from_the_clock_where_that_is_now() {
+fn the_list_follows_the_clock_when_it_moves() {
     let bar = |center: &str, right: &str| format!("bar.center = [{center}]\nbar.right = [{right}]");
     let settings = format!("{DARK}\nbar.left = []\n{}", bar("\"clock\"", ""));
     let desk = Desk::open(Scene { settings: &settings, ..scene() });
@@ -1069,19 +1071,28 @@ fn a_picture_that_was_replaced_is_gone() {
         let parts: [f64; 3] = ["Pss_Anon:", "Pss_Shmem:", "SwapPss:"].map(|name| of(name).unwrap());
         parts.iter().sum::<f64>() / 1024.
     };
+    let colour = |shade: i32| [shade as u8, 255 - shade as u8, shade as u8, 255];
     let send = |shade: i32| {
-        let pixels = vec![shade as u8; (SIDE * SIDE * 4) as usize];
+        let pixels = colour(shade).repeat((SIDE * SIDE) as usize);
         let photo = (SIDE, SIDE, SIDE * 4, true, 8, 4, pixels);
         let hints = Hints::from([("image-data", photo.into()), ("x-canonical-private-synchronous", "photo".into())]);
         let drawn = banner(&desk.stage.desk.report()).commits;
         desk.send("Mail", "A photo", "", &[], hints);
         desk.stage.desk.until("it is drawn", |report| banner(report).commits > drawn);
     };
+    let check = |shade| {
+        desk.stage.settle();
+        let image = desk.banner_part(2);
+        let matches = image.pixels.chunks_exact(4).filter(|pixel| *pixel == colour(shade)).count();
+        assert!(matches > 100, "the banner should show picture {shade}, got {matches} matching pixels");
+    };
     // What the shell began with is gone by then.
     (0..100).for_each(send);
+    check(99);
     let before = memory();
     (100..260).for_each(send);
     let grown = memory() - before;
+    check(259);
     assert!(grown < 2., "160 pictures of 36 kB, one after the other, took {grown} MB");
 }
 
