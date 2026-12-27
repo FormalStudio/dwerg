@@ -33,6 +33,8 @@ pub struct Search {
     surface: Option<Surface>,
     pub(crate) results: Results,
     display: DisplayId,
+    /// The display's size in logical pixels. The one that GPUI has is wrong at a fractional scale.
+    screen: Option<(i32, i32)>,
     grid: Option<Entity<Grid>>,
     parts: Vec<Part>,
     input: Option<Bounds<Pixels>>,
@@ -83,17 +85,22 @@ pub fn open(
                 search.measure(cx);
             }
             if let Some(grid) = &search.grid {
-                grid.update(cx, |grid, cx| grid.replace(search.results.items(), cx));
+                grid.update(cx, |grid, cx| grid.replace(search.results.items().to_vec(), cx));
             }
             cx.notify();
         })
         .detach();
         cx.observe(&field, |_, _, cx| cx.notify()).detach();
         let mut open = false;
+        let screen = desktop.read(cx).output(display, cx).map(|(_, output)| output.size);
         cx.observe(&desktop, move |search, desktop, cx| {
             let desktop = desktop.read(cx);
             let overview = desktop.overview;
             let visible = overview != Overview::Closed || desktop.moving;
+            let size = desktop.output(search.display, cx).map(|(_, output)| output.size);
+            if std::mem::replace(&mut search.screen, size) != size {
+                cx.notify();
+            }
             if !open && overview != Overview::Closed {
                 search.results.ask_capabilities(cx);
             }
@@ -103,7 +110,7 @@ pub fn open(
                 cx.defer(move |cx| {
                     let _ = weak.update(cx, |search, cx| {
                         if search.grid.is_none() && search.desktop.read(cx).overview == Overview::Apps {
-                            match grid::open(search.display, cx.weak_entity(), search.results.items(), cx) {
+                            match grid::open(search.display, cx.weak_entity(), search.results.items().to_vec(), cx) {
                                 Ok(grid) => search.grid = Some(grid),
                                 Err(error) => tracing::error!("no grid: {error:#}"),
                             }
@@ -123,6 +130,7 @@ pub fn open(
             surface: None,
             results: Results::new(apps, desktop, machine, cx),
             display,
+            screen,
             grid: None,
             parts: Vec::new(),
             input: None,
@@ -234,6 +242,10 @@ impl Render for Search {
         if input != self.input {
             window.set_input_region(input.as_ref().map(std::slice::from_ref));
             self.input = input;
+        }
+        // The entry is drawn long before the overview opens, and again with other apps, another theme, size or scale.
+        if !written && let Some((wide, high)) = self.screen {
+            grid::read_ahead(self.results.items(), size(px(wide as f32), px(high as f32)), window, cx);
         }
         let mut pieces = vec![];
         if written {

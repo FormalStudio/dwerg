@@ -6,7 +6,7 @@ mod slide;
 use dwerg_ui::{
     gpui::{
         App, AppContext, Context, DispatchPhase, DisplayId, Entity, InteractiveElement, IntoElement, KeyDownEvent,
-        ParentElement, Pixels, Point, Render, Role as Name, ScrollDelta, ScrollEvent, ScrollSource,
+        ParentElement, Pixels, Point, Render, Role as Name, ScrollDelta, ScrollEvent, ScrollSource, Size,
         StatefulInteractiveElement, Styled, TouchDragEvent, TouchPhase, WeakEntity, Window, canvas, div,
         prelude::FluentBuilder, px, size,
     },
@@ -17,13 +17,16 @@ use nd_icons::Icon;
 
 use crate::{
     look::Look,
-    results::{Item, button},
+    results::{Item, button, icon},
     search::Search,
     surface::{Role, Surface, SurfaceOptions, open_surface},
     words,
 };
 use page::{DOTS, Page};
 use slide::Slide;
+
+/// What the compositor leaves of a display above and below the grid's surface.
+const ABOVE: Pixels = px(200.);
 
 pub(crate) struct Grid {
     search: WeakEntity<Search>,
@@ -61,6 +64,16 @@ pub(crate) fn open(
         cx.notify();
     });
     Ok(grid)
+}
+
+/// Has the icons of the first page read before the grid is there. Else its first frames have names without icons.
+pub(crate) fn read_ahead(items: &[Item], screen: Size<Pixels>, window: &Window, cx: &mut App) {
+    let style = Look::of(cx).overview.on(window);
+    let room = size(screen.width, screen.height - ABOVE);
+    let page = Page::new(room, screen.height, style.bar_height(), style.em(19.));
+    for (i, item) in items.iter().take(page.count()).enumerate() {
+        icon(item, page.at(i, 0., false), page.icon, window, cx).read_ahead(cx);
+    }
 }
 
 impl Grid {
@@ -212,7 +225,7 @@ impl Render for Grid {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let style = Look::of(cx).overview.on(window);
         let room = window.viewport_size();
-        let layout = Page::new(room, room.height + px(200.), style.bar_height(), style.em(19.));
+        let layout = Page::new(room, room.height + ABOVE, style.bar_height(), style.em(19.));
         if self.layout.is_none_or(|old| old.count() != layout.count()) {
             self.slide.reset(self.selected / layout.count());
         }
