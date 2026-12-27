@@ -2,7 +2,9 @@
 
 #![allow(clippy::unwrap_used, clippy::panic, reason = "a test ends at the first thing that is wrong")]
 
-use std::{fs, os::unix::fs::PermissionsExt, path::PathBuf, time::Duration};
+mod yes;
+
+use std::{fs, os::unix::fs::PermissionsExt, path::PathBuf, rc::Rc, time::Duration};
 
 use async_channel::Receiver;
 use dwerg_settings::{Kind, Level, Page, Record, records};
@@ -11,10 +13,12 @@ use dwerg_settings_app::{
     RemoveLayout, RemoveRule, Theme, UseDefault, View, homes, place, working,
 };
 use nd::{
+    components::services::Chrome,
     prelude::*,
     test::{Role, SemanticAction, SemanticNode, TestApp, by_test_id, click},
 };
 use toml::{Table, Value};
+use yes::Yes;
 
 /// The app, its file, and what its threads say, which here nobody else passes on.
 struct Settings<'a> {
@@ -169,7 +173,7 @@ impl<'a> Settings<'a> {
 
     /// Pins the only app that is installed.
     fn add_pin(&mut self) {
-        let program = Program { id: "a.Files".into(), name: "Files".into(), icon: None };
+        let program = Program { id: "a.Files".into(), name: "Files".into(), class: "a.Files".into(), icon: None };
         self.window.root().update(self.cx, |view, cx| view.offer_programs(vec![program], cx));
         self.cx.run_until_idle();
         self.click("add-pin-a.Files");
@@ -229,7 +233,7 @@ fn keys(table: &Table, before: &str) -> Vec<String> {
 fn every_setting_has_a_control_on_its_page(cx: &mut TestApp) {
     let mut app = Settings::open(
         cx,
-        "[keyboard]\nlayouts = [\"us\", \"es\"]\n[tiling]\nlayout = \"scrolling\"\n[apps.\"org.example.Notes\"]\ngame = true\n",
+        "[workspaces]\ncount = 4\ndisplays = \"separate\"\n[keyboard]\nlayouts = [\"us\", \"es\"]\n[tiling]\nlayout = \"scrolling\"\n[apps.\"org.example.Notes\"]\ngame = true\n",
     );
     let mut missing = Vec::new();
     let pages: Vec<Page> = PAGES.iter().flat_map(|(_, pages)| *pages).copied().collect();
@@ -351,6 +355,12 @@ fn use_control(app: &mut Settings<'_>, record: &Record) -> bool {
                 None if record.key == "quick-settings.tiles" => app.click("tile-dark-style"),
                 None if record.key == "dock.pinned" => app.add_pin(),
                 None if record.key == "workspaces.names" => app.name_workspace(0, "Web"),
+                None if record.key == "workspaces.layout" => {
+                    let node = app.need("workspace-layout-0");
+                    app.cx.emit(node.id, SelectChanged { index: 2 });
+                }
+                // It takes a display, of which there is none here.
+                None if record.key == "workspaces.pin" => return false,
                 None if record.key == "keyboard.options" => app.click("option-caps:escape"),
                 None if record.key == "keyboard.layouts" => app.add_layout("es"),
                 None if record.key.starts_with("fonts.") => {
@@ -395,10 +405,7 @@ fn a_control_writes_its_own_key_and_the_menu_takes_it_back(cx: &mut TestApp) {
         assert!(app.node(&format!("{key}-origin")).is_none(), "{key} is the default again");
     }
     // Lists of tables, which get pages of their own.
-    assert_eq!(
-        only_in_the_file,
-        ["display", "windows.rule", "workspaces.pin", "workspaces.layout", "keys.command", "input.device"]
-    );
+    assert_eq!(only_in_the_file, ["display", "windows.rule", "workspaces.pin", "keys.command", "input.device"]);
 }
 
 #[nd::test]
@@ -476,9 +483,9 @@ fn a_file_of_another_program_is_not_written(cx: &mut TestApp) {
 #[nd::test]
 fn a_file_that_is_not_there_is_made_to_be_opened(cx: &mut TestApp) {
     let mut app = Settings::open(cx, "");
-    app.page(Page::Workspaces);
+    app.page(Page::Pointing);
     fs::remove_file(&app.file).unwrap();
-    click(app.cx, app.window.id(), "workspaces.pin");
+    click(app.cx, app.window.id(), "input.device");
     app.wait("it is there", |app| app.file.exists());
     assert_eq!(app.file(), "");
 }
@@ -687,7 +694,7 @@ fn pinned_apps_are_added_ordered_and_removed(cx: &mut TestApp) {
     assert!(app.said("dock.pinned").contains("2 Apps"), "{}", app.said("dock.pinned"));
     app.click("dock.pinned");
     assert!(app.said("pin-1").contains("gone") && !app.text().contains("Not Installed"), "nothing is read yet");
-    let program = |id: &str, name: &str| Program { id: id.into(), name: name.into(), icon: None };
+    let program = |id: &str, name: &str| Program { id: id.into(), name: name.into(), class: id.into(), icon: None };
     let programs = vec![program("a.Files", "Files"), program("a.Mail", "Mail"), program("a.Web", "Web")];
     app.window.root().update(app.cx, |view, cx| view.offer_programs(programs, cx));
     app.cx.run_until_idle();
@@ -723,6 +730,31 @@ fn each_workspace_has_a_field_for_its_name(cx: &mut TestApp) {
     app.name_workspace(4, "");
     app.name_workspace(3, "");
     assert_eq!(app.file(), "[workspaces]\nnames = ['Web', 'Code']\n");
+}
+
+#[nd::test]
+fn a_workspace_has_a_layout_while_there_is_a_fixed_number(cx: &mut TestApp) {
+    let mut app = Settings::open(cx, "[workspaces]\nnames = ['Web']\n");
+    app.page(Page::Workspaces);
+    assert!(app.node("workspaces.layout").is_none() && app.node("workspaces.pin").is_none(), "{}", app.text());
+    app.edit(
+        "[workspaces]\ncount = 3\nnames = ['Web']\n[[workspaces.layout]]\nworkspace = 3\nlayout = 'dwindle'\n\
+         [[workspaces.layout]]\nworkspace = 3\nlayout = 'free'\n",
+    );
+    app.wait("the layouts count", |app| app.node("workspaces.layout").is_some());
+    app.click("workspaces.layout");
+    assert!(app.need("workspace-0-row").subtree_text().contains("Web") && app.node("workspace-3-row").is_none());
+    assert_eq!(app.need("workspace-layout-2").value.as_deref(), Some("Split"), "the first one counts");
+    for (at, index) in [(1, 3), (2, 1), (1, 2), (2, 0)] {
+        let node = app.need(&format!("workspace-layout-{at}"));
+        app.cx.emit(node.id, SelectChanged { index });
+        app.settle();
+    }
+    let file = app.file();
+    assert_eq!(file.matches("[[workspaces.layout]]").count(), 1, "{file}");
+    assert!(file.contains("workspace = 2") && file.contains("layout = \"dwindle\""), "{file}");
+    app.click("back");
+    assert!(app.said("workspaces.layout").contains("1 Workspace"), "{}", app.said("workspaces.layout"));
 }
 
 #[nd::test]
@@ -1062,6 +1094,35 @@ fn a_rule_is_made_changed_moved_and_removed(cx: &mut TestApp) {
 }
 
 #[nd::test]
+fn a_rule_is_for_an_app_that_is_found_by_its_name(cx: &mut TestApp) {
+    let mut app = Settings::open(cx, "[[windows.rule]]\napp = 'jetbrains-idea'\nwidth = 700\n");
+    let program = |id: &str, name: &str, class: &str| Program {
+        id: id.into(),
+        name: name.into(),
+        class: class.into(),
+        icon: None,
+    };
+    let programs = vec![program("idea", "IntelliJ IDEA", "jetbrains-idea"), program("foot", "Terminal", "foot")];
+    app.go_to("windows.rule");
+    app.window.root().update(app.cx, |view, cx| view.offer_programs(programs, cx));
+    app.cx.run_until_idle();
+    assert!(app.said("rule-0").contains("IntelliJ IDEA"), "{}", app.said("rule-0"));
+    app.click("add-rule");
+    assert!(app.node("choose-foot").is_none(), "nothing is typed");
+    app.type_in("rule-app", "jetbrains-i");
+    assert!(app.node("choose-idea").is_some(), "its windows are called that");
+    app.type_in("rule-app", "intell");
+    assert!(app.node("choose-idea").is_some() && app.node("choose-foot").is_none());
+    app.click("choose-idea");
+    assert_eq!(app.need("rule-app").value.as_deref(), Some("jetbrains-idea"));
+    assert!(app.node("choose-idea").is_none(), "it is chosen");
+    app.pick("windows.rule.state", 1);
+    app.click("keep-rule");
+    app.settle();
+    assert_eq!(app.file().matches("jetbrains-idea").count(), 2, "{}", app.file());
+}
+
+#[nd::test]
 fn an_open_rule_stays_the_same_one_when_the_file_changes(cx: &mut TestApp) {
     let [one, two] = ["one", "two"].map(|name| format!("[[windows.rule]]\napp = '{name}'\nwidth = 700\n"));
     let mut app = Settings::open(cx, &format!("{one}{two}"));
@@ -1125,4 +1186,43 @@ fn sizes_are_read_in_percent(cx: &mut TestApp) {
     let mut app = Settings::open(cx, "");
     app.page(Page::Windows);
     assert_eq!(app.need("tiling.widths").value.as_deref(), Some("33.33%, 50%, 66.67%, 100%"));
+}
+
+#[nd::test]
+fn every_app_that_is_installed_can_be_set(cx: &mut TestApp) {
+    let mut app = Settings::open(cx, "[apps.\"org.example.Gone\"]\ngame = true\n");
+    let program = |id: &str, name: &str| Program { id: id.into(), name: name.into(), class: id.into(), icon: None };
+    let programs = vec![program("org.example.Files", "Files"), program("org.example.Paint", "Paint")];
+    app.page(Page::Notifications);
+    app.window.root().update(app.cx, |view, cx| view.offer_programs(programs, cx));
+    app.cx.run_until_idle();
+    let key = "apps.\"org.example.Paint\".notifications";
+    assert!(app.said(key).contains("Paint") && app.node("apps.\"org.example.Gone\".notifications").is_some());
+    app.type_in("search-names", "pai");
+    assert!(app.node(key).is_some() && app.node("apps.\"org.example.Files\".notifications").is_none());
+    let node = app.need(key);
+    app.cx.emit(node.id, SelectChanged { index: 1 });
+    app.settle();
+    assert!(app.file().contains("[apps.\"org.example.Paint\"]"), "{}", app.file());
+
+    app.page(Page::Apps);
+    assert!(app.node("app-org.example.Files").is_some(), "what was looked for is gone with its page");
+    let said = app.need("app-org.example.Paint-row").subtree_text();
+    assert!(said.contains("Paint") && said.contains("Changed"), "{said}");
+    app.type_in("search-names", "files");
+    app.click("app-org.example.Files");
+    app.click("back");
+    assert!(app.node("app-org.example.Paint").is_none(), "the list is as it was");
+    app.click("app-org.example.Files");
+    app.page(Page::Notifications);
+    assert!(app.node(key).is_some(), "what was looked for is of the other list");
+    app.page(Page::Apps);
+
+    app.cx.set_global(Chrome(Rc::new(Yes)));
+    app.click("reset");
+    app.settle();
+    let file = app.file();
+    assert!(!file.contains("notifications") && !file.contains("game"), "what it says is changed is reset: {file}");
+    assert!(!app.text().contains("Changed") && app.node("app-org.example.Gone").is_none(), "{}", app.text());
+    assert!(app.node("app-org.example.Paint").is_some());
 }

@@ -3,6 +3,10 @@
 use std::{collections::BTreeMap, os::fd::OwnedFd};
 
 use dwerg_layout::{Command, Edges, Level, OutputId, Point, Rect, WindowId, WindowState};
+use rustix::{
+    process::{Pid, PidfdFlags, pidfd_open},
+    system::uname,
+};
 use smithay::{
     input::dnd::DndGrabHandler,
     reexports::{
@@ -15,14 +19,14 @@ use smithay::{
             wrapper::ConnectionExt as _,
         },
     },
-    utils::{Logical, Rectangle},
+    utils::{Logical, Rectangle, SERIAL_COUNTER},
     wayland::{
         selection::SelectionTarget,
         xwayland_shell::{XWaylandShellHandler, XWaylandShellState},
     },
     xwayland::{
         X11Surface, X11Wm, XwmHandler,
-        xwm::{Reorder, ResizeEdge, WmInputModel, WmWindowProperty, XwmDndSource, XwmId},
+        xwm::{PingError, Reorder, ResizeEdge, WmInputModel, WmWindowProperty, XwmDndSource, XwmId},
     },
 };
 
@@ -86,6 +90,11 @@ struct Window {
     covers: bool,
     /// The height of its title bar, as it was told that last.
     bar: Option<u32>,
+    /// It has said that it answers when it is asked whether it lives.
+    answers: bool,
+    /// Its app's process, if that is known. Held from its first opening on, since the number of one that has ended can be that
+    /// of another later.
+    process: Option<OwnedFd>,
 }
 
 impl Manager {
@@ -99,6 +108,18 @@ impl Manager {
 
     pub fn root(&self) -> u32 {
         self.wm.connection().setup().roots.first().map_or(x11rb::NONE, |screen| screen.root)
+    }
+
+    /// The process at the other end of a window's connection, if the window says that it is its app's. For an app on another
+    /// machine it is `ssh`, with which the session there would end, and the numbers can be the same by chance.
+    fn process(&self, window: &X11Surface) -> Option<OwnedFd> {
+        let number = window.get_client_pid().ok().filter(|number| window.pid() == Some(*number))?;
+        let (id, name) = (window.window_id(), AtomEnum::WM_CLIENT_MACHINE);
+        let machine = self.wm.connection().get_property(false, id, name, AtomEnum::ANY, 0, 64).ok()?.reply().ok()?;
+        if machine.value != uname().nodename().to_bytes() {
+            return None;
+        }
+        pidfd_open(Pid::from_raw(number.try_into().ok()?)?, PidfdFlags::empty()).ok()
     }
 
     /// Whether an app says that the user did not ask for this window.
@@ -355,13 +376,46 @@ impl State {
     }
 
     /// The process that a window is of, as Xwayland knows it: what the window says is a number inside of its sandbox.
-    pub(crate) fn x11_process(&mut self, window: WindowId) -> Option<u32> {
+    /// Unlike [`Self::x11_process`] it is there for a sandboxed app too, and nothing holds on to it.
+    pub(crate) fn x11_process_number(&mut self, window: WindowId) -> Option<u32> {
         let window = self.xdg.x11_window(window)?;
         let process = self.in_x11(|state| {
             let known = state.x11.manager().and_then(|manager| manager.windows.get(&window))?;
             known.surface.get_client_pid().ok()
         });
         process.flatten().filter(|process| *process != 0)
+    }
+
+    /// Asks a window whether its app lives, if that is one that answers.
+    pub(crate) fn ask_x11_window(&mut self, window: u32) -> bool {
+        let asked = self.in_x11(|state| {
+            let known = state.x11.manager()?.windows.get_mut(&window)?;
+            let sent = known.surface.send_ping(SERIAL_COUNTER.next_serial().into());
+            known.answers = matches!(sent, Ok(()) | Err(PingError::PingAlreadyPending(_)));
+            Some(known.answers)
+        });
+        asked.flatten().unwrap_or(false)
+    }
+
+    /// Whether an app that says nothing is one that would be known to hang.
+    pub(crate) fn x11_window_can_hang(&mut self, window: WindowId) -> bool {
+        let Some(number) = self.xdg.x11_window(window) else { return false };
+        self.x11.manager().and_then(|manager| manager.windows.get(&number)).is_some_and(|known| known.answers)
+    }
+
+    /// The process of a window's app.
+    pub(crate) fn x11_process(&mut self, window: u32) -> Option<&OwnedFd> {
+        self.x11.manager()?.windows.get(&window)?.process.as_ref()
+    }
+
+    /// Ends the connection of a window's app, and all of its windows with that.
+    pub(crate) fn end_x11_client(&mut self, window: u32) {
+        let ended = self.in_x11(|state| {
+            let connection = state.x11.manager()?.wm.connection();
+            // Without the answer the window's number could be that of another app by the time Xwayland gets to it.
+            Some(connection.kill_client(window).map_err(ReplyError::from).and_then(|sent| sent.check()))
+        });
+        note(ended.flatten());
     }
 
     /// The free parts of all outputs.
@@ -448,8 +502,15 @@ impl XWaylandShellHandler for State {
         let (said, scale) = self.say_x11_window(&window);
         let of = OfX11 { scale, limits: Manager::limits(&window) };
         let id = self.xdg.add_x11_window(surface.clone(), window.window_id(), said, of);
-        if let Some(known) = self.x11_window(&window) {
+        let is_known = self.x11_window(&window).is_some_and(|known| {
             known.id = id;
+            known.process.is_some()
+        });
+        if !is_known {
+            let process = self.x11.manager().and_then(|manager| manager.process(&window));
+            if let Some(known) = self.x11_window(&window) {
+                known.process = process;
+            }
         }
         // It can have a picture already.
         self.commit_window(&surface);
@@ -483,6 +544,8 @@ impl XwmHandler for State {
                 plays_on: None,
                 covers: false,
                 bar: None,
+                answers: false,
+                process: None,
             };
             manager.windows.insert(window.window_id(), known);
         }
@@ -649,6 +712,10 @@ impl XwmHandler for State {
             }
             _ => {}
         }
+    }
+
+    fn ping_acked(&mut self, _: XwmId, window: X11Surface, _: u32) {
+        self.x11_window_answers(window.window_id());
     }
 
     fn maximize_request(&mut self, _: XwmId, window: X11Surface) {

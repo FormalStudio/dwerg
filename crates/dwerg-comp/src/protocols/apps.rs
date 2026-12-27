@@ -90,7 +90,7 @@ impl State {
         if self.xdg.x11_window(window).is_some() {
             // The one that connected can be gone, with another one of its app that goes on.
             let is_there = |process: &u32| Path::new("/proc").join(process.to_string()).join("cgroup").exists();
-            let process = self.x11_process(window).filter(is_there);
+            let process = self.x11_process_number(window).filter(is_there);
             return process.map_or(Owner::Unknown, |process| of_program(&Program::of_process(process)));
         }
         let client = self.xdg.surface(window).and_then(Resource::client);
