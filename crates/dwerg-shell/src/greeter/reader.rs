@@ -142,7 +142,8 @@ impl Screen {
             (hidden > px(0.)).then(|| Self::thumb(page.shown, page.shown / page.whole, past / hidden, is_rtl, cx));
         // Between the letters and the thumb.
         let ring = self.text.is_focused(window).then(|| {
-            let place = div().absolute().top(px(-4.)).bottom(px(-4.)).left(px(-4.)).right(px(-2.));
+            let (left, right) = if is_rtl { (2., 10.) } else { (10., 2.) };
+            let place = div().absolute().top(px(-4.)).bottom(px(-4.)).left(px(-left)).right(px(-right));
             place.child(style.shell.focus_ring(false, px(8.)))
         });
         let text = div()
