@@ -454,3 +454,13 @@ fn it_has_the_size_of_the_settings_and_a_place_on_a_display_that_came_later() {
     let [x, y, width, height] = rect(&stage);
     assert_eq!(([x, y], [width, height]), ([(1280 - 372) / 2, 800 - 94 - 59], [372, 94]));
 }
+
+#[test]
+fn the_icon_fits_beside_a_pill_as_wide_as_the_available_room() {
+    let stage = Scene { outputs: &["768x1024"], settings: "fonts.scale = 3.0", ..scene() }.open();
+    press(&stage, UP_KEY);
+    let [x, y, width, _] = rect(&stage);
+    assert_eq!(width, 744);
+    let icon = stage.desk.capture(1).part((x as u32 + 57, y as u32 + 46, 96, 96));
+    assert!(icon.pixels.chunks_exact(4).filter(|pixel| *pixel == WHITE).count() > 100);
+}

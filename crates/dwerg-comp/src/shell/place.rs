@@ -75,6 +75,8 @@ pub fn bounds(role: Role, output: Size) -> (i32, i32) {
     match role {
         // With its picture there twice, for its two inks.
         Role::Panel => (w, 192.min(h)),
+        // Animated OSD ink lives beside the visible frame in the same buffer.
+        Role::Osd => (w + 192, (h - 80).max(1)),
         // With a title that goes round in a line of its own, however narrow the output is.
         Role::BarItem => (w.max(4400), 192.min(h)),
         Role::Labels | Role::Lock => (w, h),

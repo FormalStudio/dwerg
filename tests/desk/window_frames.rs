@@ -490,6 +490,38 @@ fn the_clients_rounded_corners_close_only_where_the_tiles_meet() {
 }
 
 #[test]
+fn a_quarter_tile_closes_only_the_corner_it_touches() {
+    use crate::wm::{button, grab, pointer};
+
+    let desk = Desk::start(&["1280x800"]);
+    let mut app = app(&desk);
+    let snap = |app: &mut App, name, (x, y), size| {
+        let window = window_at(&desk, app, name, (400., 300.), SIZE, BLUE);
+        grab(&desk, app, &window, 450., 320.);
+        pointer(&desk, 600., 300.);
+        pointer(&desk, x, y);
+        button(&desk, false);
+        app.sync();
+        app.ack(&window.xdg);
+        app.paint_with(&window.surface, size, |x, y| if outside((x, y), size, [10.; 4]) <= 0. { BLUE } else { 0 });
+        window.surface.commit();
+        app.sync();
+        desk.advance(ms(1000));
+        window
+    };
+    let quarter = snap(&mut app, "top-right", (1279., 10.), (640, 400));
+    let _half = snap(&mut app, "left", (0., 400.), (640, 800));
+    app.ack(&quarter.xdg);
+    quarter.surface.commit();
+    app.sync();
+    desk.advance(ms(1000));
+    let image = desk.capture(1);
+    assert_eq!(image.at(639, 0), crate::windows::rgba(BLUE));
+    assert_ne!(image.at(639, 799), crate::windows::rgba(BLUE));
+    assert_eq!(image.at(619, 799), crate::windows::rgba(BLUE));
+}
+
+#[test]
 fn a_window_that_is_tiled_or_maximized_has_no_round_corners() {
     const SUPER: u32 = 125;
     const LEFT_KEY: u32 = 105;

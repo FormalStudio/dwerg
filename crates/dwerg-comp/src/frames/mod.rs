@@ -277,13 +277,42 @@ impl State {
     fn seams(&self, id: WindowId, drawn: &Drawn, own: Rect, size: Rect) -> Option<[Option<Node>; 4]> {
         let layout = self.desktop.layout();
         let area = layout.work_area(self.window_output(id)?)?;
-        let rect = layout.window(id)?.rect;
+        let window = layout.window(id)?;
+        let rect = window.rect;
         let edges = layout.tiled(id);
         let left = edges.left && rect.x > area.x;
         let top = edges.top && rect.y > area.y;
         let right = edges.right && rect.x + rect.width < area.x + area.width;
         let bottom = edges.bottom && rect.y + rect.height < area.y + area.height;
-        let joins = [left || top, right || top, right || bottom, left || bottom];
+        if !(left || top || right || bottom) {
+            return None;
+        }
+        // A split on the other side can leave half an edge vacant. Count the end of the edge
+        // only if the neighbouring tile reaches it, excluding a tile that merely meets it diagonally.
+        let (x, y) = (rect.x + rect.width, rect.y + rect.height);
+        let mut joins = [false; 4];
+        for other in layout.all_windows() {
+            if other.workspace != window.workspace || other.id == id || other.state.minimized {
+                continue;
+            }
+            let beside = other.rect;
+            let (end, foot) = (beside.x + beside.width, beside.y + beside.height);
+            let west = left && end == rect.x;
+            let east = right && beside.x == x;
+            let north = top && foot == rect.y;
+            let south = bottom && beside.y == y;
+            if !(west || east || north || south) || layout.tiled(other.id) == Edges::default() {
+                continue;
+            }
+            let at_top = beside.y <= rect.y && rect.y < foot;
+            let at_bottom = beside.y < y && y <= foot;
+            let at_left = beside.x <= rect.x && rect.x < end;
+            let at_right = beside.x < x && x <= end;
+            joins[0] |= west && at_top || north && at_left;
+            joins[1] |= east && at_top || north && at_right;
+            joins[2] |= east && at_bottom || south && at_right;
+            joins[3] |= west && at_bottom || south && at_left;
+        }
         let (pictures, root) = self.surfaces.laid(self.xdg.surface(id)?);
         let picture = pictures.get(root?)?;
         if picture.rect != own {

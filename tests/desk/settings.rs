@@ -231,3 +231,23 @@ fn the_shell_of_a_session_tells_gtk_and_the_end_gives_back() {
     end(folder.path());
     assert_eq!(key("color-scheme"), None);
 }
+
+#[test]
+fn the_running_dock_changes_icon_themes_in_both_directions() {
+    let settings = |theme: &str| format!("appearance.icons = \"{theme}\"\ndock.pinned = [\"org.example.Files\"]\n");
+    let stage = Scene { apps: &[("Files", "dwerg-sample")], windows: &[], ..Scene::default() }.open();
+    for (name, colour) in [("First", "#fa167a"), ("Second", "#10e69c")] {
+        let dir = stage.folder().join("icons").join(name);
+        fs::create_dir_all(dir.join("scalable/apps")).unwrap();
+        fs::write(dir.join("index.theme"), format!("[Icon Theme]\nName={name}\nDirectories=scalable/apps\n\n[scalable/apps]\nSize=48\nType=Scalable\nMinSize=1\nMaxSize=512\nContext=Applications\n")).unwrap();
+        fs::write(dir.join("scalable/apps/dwerg-sample.svg"), format!(r#"<svg xmlns="http://www.w3.org/2000/svg" width="48" height="48"><rect width="48" height="48" fill="{colour}"/></svg>"#)).unwrap();
+    }
+    stage.overview(1);
+    for (name, colour) in
+        [("First", [250, 22, 122, 255]), ("Second", [16, 230, 156, 255]), ("First", [250, 22, 122, 255])]
+    {
+        stage.follow(&settings(name));
+        let image = stage.desk.capture(1);
+        assert!(image.pixels.chunks_exact(4).filter(|pixel| *pixel == colour).count() > 200, "{name}");
+    }
+}

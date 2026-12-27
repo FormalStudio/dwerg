@@ -126,19 +126,27 @@ fn ascii(mask: &[u8], face: u8) -> Pixels {
 }
 
 fn clock_text(now: chrono::DateTime<chrono::Utc>, format: Option<dwerg_settings::Hours>, region: &str) -> String {
-    use chrono::{Locale, Timelike};
+    use chrono::Locale;
     let (name, modifier) = region.split_once('@').unwrap_or((region, ""));
     let name = name.split('.').next().unwrap_or_default();
     let locale = Locale::try_from(format!("{name}@{modifier}").as_str())
-        .or_else(|_| Locale::try_from(name)).unwrap_or(Locale::en_US);
-    let day = format.map_or_else(|| {
-        now.with_hour(13).is_none_or(|t| t.format_localized("%X", locale).to_string().contains("13"))
-    }, |hours| hours == dwerg_settings::Hours::Day);
+        .or_else(|_| Locale::try_from(name))
+        .unwrap_or(Locale::en_US);
+    let day = format.map_or_else(
+        || {
+            chrono::DateTime::from_timestamp(47107, 0)
+                .is_none_or(|t| t.format_localized("%X", locale).to_string().contains("13"))
+        },
+        |hours| hours == dwerg_settings::Hours::Day,
+    );
     now.format_localized(if day { "%H:%M" } else { "%-I:%M %p" }, locale).to_string().trim_end().to_owned()
 }
 
 pub(super) fn clock(format: Option<dwerg_settings::Hours>) -> Pixels {
-    let region = ["LC_ALL", "LC_TIME", "LANG"].into_iter().find_map(|name| std::env::var(name).ok().filter(|s| !s.is_empty())).unwrap_or_default();
+    let region = ["LC_ALL", "LC_TIME", "LANG"]
+        .into_iter()
+        .find_map(|name| std::env::var(name).ok().filter(|s| !s.is_empty()))
+        .unwrap_or_default();
     let words = clock_text(chrono::Local::now().naive_local().and_utc(), format, &region);
     write(
         &mut FontSystem::new(),
@@ -190,6 +198,7 @@ mod tests {
     #[test]
     fn the_clock_uses_the_region_unless_overridden() {
         let time = chrono::DateTime::from_timestamp(47100, 0).unwrap();
+        assert_eq!(super::clock_text(chrono::DateTime::from_timestamp(47593, 0).unwrap(), None, "en_US"), "1:13 PM");
         assert_eq!(super::clock_text(time, None, "en_US.UTF-8"), "1:05 PM");
         assert_eq!(super::clock_text(time, None, "en_GB.UTF-8"), "13:05");
         assert_eq!(super::clock_text(time, Some(dwerg_settings::Hours::Day), "en_US"), "13:05");
