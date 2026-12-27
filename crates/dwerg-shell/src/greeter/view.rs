@@ -4,7 +4,7 @@ use dwerg_ui::{
     gpui::{
         App, AppContext, Context, DisplayId, Div, Entity, FocusHandle, FontWeight, Hsla, InteractiveElement,
         IntoElement, KeyDownEvent, MouseButton, ParentElement, Pixels, Render, Role as Name, ScrollDelta, ScrollEvent,
-        SharedString, Size, Stateful, StatefulInteractiveElement, Styled, Window, black, deferred, div,
+        ScrollHandle, SharedString, Size, Stateful, StatefulInteractiveElement, Styled, Window, black, deferred, div,
         prelude::FluentBuilder, px, relative, rgb, white,
     },
     style::{Style, Type},
@@ -16,6 +16,9 @@ use super::{
     Greeter, Person, Stage, Who,
     corner::Open,
     list::{List, ROWS},
+    reader::first_line,
+    thumb::Grab,
+    tip::{self, Of, Tip},
 };
 use crate::{
     lock::view::{Entry, clock, dots, hint, notes, places},
@@ -34,9 +37,9 @@ const SOLID: u32 = 0x1e1e20;
 const GAP: Pixels = px(4.);
 const FOOTER: Pixels = px(12.);
 /// The middle of the list, as a share of the display's height.
-const MIDDLE: f32 = 0.56;
+pub(super) const MIDDLE: f32 = 0.56;
 /// What stays free at the ends of the display and below the time.
-const EDGE: Pixels = px(24.);
+pub(super) const EDGE: Pixels = px(24.);
 /// How far below the name the choice of desktop is, and where the last one did not start.
 const CHOICE: f32 = 140.;
 const CHOICE_FAILED: f32 = 80.;
@@ -57,6 +60,13 @@ pub struct Screen {
     /// Those of the question whether the machine is to end.
     pub(super) cancel: FocusHandle,
     pub(super) confirm: FocusHandle,
+    /// What opens the whole of a message, and those of the message.
+    read: FocusHandle,
+    pub(super) text: FocusHandle,
+    pub(super) close: FocusHandle,
+    pub(super) scroll: ScrollHandle,
+    pub(super) grab: Option<Grab>,
+    pub(super) tip: Tip,
     /// The menu that is open.
     pub(super) menu: Option<(Open, Entity<Menu>)>,
     /// Lines that a wheel has turned and that are no whole row yet.
@@ -102,8 +112,8 @@ impl Screen {
     pub fn new(greeter: Entity<Greeter>, display: DisplayId, window: &mut Window, cx: &mut App) -> Entity<Self> {
         cx.new(|cx| {
             cx.observe_in(&greeter, window, Self::follow).detach();
-            let [focus, submit, switch, desktop, layout, access, power, cancel, confirm] =
-                [(); 9].map(|()| cx.focus_handle().tab_stop(true));
+            let [focus, submit, switch, desktop, layout, access, power, cancel, confirm, read, text, close] =
+                [(); 12].map(|()| cx.focus_handle().tab_stop(true));
             window.focus(&focus, cx);
             cx.observe_window_activation(window, |screen: &mut Self, window, cx| {
                 if window.is_window_active() {
@@ -124,6 +134,12 @@ impl Screen {
                 power,
                 cancel,
                 confirm,
+                read,
+                text,
+                close,
+                scroll: ScrollHandle::new(),
+                grab: None,
+                tip: Tip::default(),
                 menu: None,
                 turned: 0.,
             }
@@ -136,12 +152,17 @@ impl Screen {
         let owns = greeter.owner == Some(self.display);
         let prompts = greeter.prompt && owns;
         let is_at = |all: &[&FocusHandle]| all.iter().any(|at| at.is_focused(window));
-        let at_prompt = is_at(&[&self.submit, &self.switch, &self.desktop]);
-        let (at_corner, at_question) =
-            (is_at(&[&self.layout, &self.access, &self.power]), is_at(&[&self.cancel, &self.confirm]));
+        let at_prompt = is_at(&[&self.submit, &self.read, &self.switch, &self.desktop]);
+        let at_corner = is_at(&[&self.layout, &self.access, &self.power]);
+        let at_question = is_at(&[&self.cancel, &self.confirm]);
+        let at_message = is_at(&[&self.text, &self.close]);
+        let page = self.page(window, cx).filter(|_| owns);
         let to = if greeter.asks.is_some() && owns {
             (!at_question).then_some(&self.cancel)
-        } else if at_question || (at_prompt && !prompts) || (at_corner && !owns) {
+        } else if let Some(page) = page {
+            let to = if page.hidden() > px(0.) { &self.text } else { &self.close };
+            (!at_message).then_some(to)
+        } else if at_question || at_message || (at_prompt && !prompts) || (at_corner && !owns) {
             Some(&self.focus)
         } else if prompts && greeter.failed.is_some() && !at_prompt && !at_corner && self.menu.is_none() {
             // Another desktop is what most likely works.
@@ -198,7 +219,7 @@ fn onward(style: &Style) -> impl IntoElement + use<> {
 }
 
 /// How large the picture of whoever logs in is.
-fn face(window: &Window) -> f32 {
+pub(super) fn face(window: &Window) -> f32 {
     let room = window.viewport_size();
     if room.height < px(860.) || room.width < px(520.) { 72. } else { 96. }
 }
@@ -255,11 +276,16 @@ fn filled(
         .children(ring)
 }
 
+/// Where something can begin that is below the time.
+pub(super) fn above(clock: Option<Pixels>, style: &Style) -> Pixels {
+    clock.map_or(px(0.), |clock| clock + style.em(180.)) + EDGE
+}
+
 /// Room for as many whole rows as there can be, in the middle of what is below the time.
 fn room(size: Size<Pixels>, clock: Option<Pixels>, count: usize, style: &Style) -> Room {
     let row = (style.em(19.) * 2. + px(12.)).ceil().max(px(72.));
     let footer = FOOTER + style.em(38.);
-    let above = clock.map_or(px(0.), |clock| clock + style.em(180.)) + EDGE;
+    let above = above(clock, style);
     let below = size.height - EDGE;
     let fits = ((below - above - footer + GAP) / (row + GAP)).floor().max(1.) as usize;
     let rows = count.min(fits).min(ROWS);
@@ -321,14 +347,10 @@ impl Screen {
         let rows: Vec<_> = shown.map(|at| self.person(at, &list, &room, style, cx)).collect();
         let high = room.row * room.rows as f32 + GAP * room.rows.saturating_sub(1) as f32;
         // How much there is, beside the rows.
-        let thumb = (count > room.rows).then(|| {
-            let track = high - px(8.);
-            let thumb = (track * (room.rows as f32 / count as f32)).max(px(24.));
-            let at = (track - thumb) * (list.first as f32 / (count - room.rows) as f32);
-            let bar = |color: Hsla| div().absolute().w(px(4.)).rounded(px(2.)).bg(color);
-            let track = bar(black().opacity(0.13)).top(px(4.)).h(track);
-            let place = track.child(bar(white().opacity(0.6)).top(at).h(thumb));
-            if style.is_rtl() { place.left(px(-9.)) } else { place.right(px(-9.)) }
+        let hidden = count.saturating_sub(room.rows);
+        let thumb = (hidden > 0).then(|| {
+            let (share, at) = (room.rows as f32 / count as f32, list.first as f32 / hidden as f32);
+            Self::thumb(high, share, at, style.is_rtl(), cx)
         });
         let list = div()
             .id("people")
@@ -504,15 +526,45 @@ impl Screen {
         };
         let icon =
             if names { (Icon::User, "avatar-default-symbolic") } else { (Icon::Lock, "system-lock-screen-symbolic") };
-        let entry = Entry { question: greeter.question.clone(), shown, is_secret, is_busy, icon };
+        let question = greeter.question.clone();
+        // The arrow has room of its own in it.
+        let line = style.entry_size().width - style.em(24. + 37.) - px(34.);
+        let one = style.text_height(&"A".into(), Type::Body, line, window);
+        let is_long = !names && style.text_height(&question, Type::Body, line, window) > one * 1.5;
+        let wide = style.em(500.).min(window.viewport_size().width - px(32.));
+        let says = match (is_long, greeter.note.clone()) {
+            (true, Some(note)) => Some(format!("{question}\n{note}").into()),
+            (true, None) => Some(question.clone()),
+            (false, note) => note,
+        };
+        let more = says.as_ref().and_then(|says| first_line(says, wide, style, window));
+        // Which of several passwords it is has to be known also while it is written.
+        let step = (greeter.expired && !written.is_empty()).then(|| question.clone());
+        let question = match is_long {
+            true if is_secret => words::PASSWORD.into(),
+            true => words::ANSWER.into(),
+            false => question,
+        };
+        let entry = Entry { question, shown, is_secret, is_busy, icon };
         let person = if let Who::Listed(person) = &greeter.who { Some(person) } else { None };
         let title = div().relative().child(style.text(div(), Type::Title).child(greeter.title()));
         // It hangs from the name, which stays where the lock has it.
         let face_of = portrait(person, face(window), style);
         let above = div().absolute().bottom(relative(1.)).left_0().w_full().pb(style.em(12.)).flex().justify_center();
         let caps = (window.capslock().on && is_secret).then(|| words::CAPS_LOCK.into());
-        let notes = notes([greeter.expired.then(|| words::EXPIRED.into()), caps, greeter.note.clone()], style)
-            .min_h(style.em(60.));
+        let has_more = more.is_some();
+        let notes = notes([step, greeter.expired.then(|| words::EXPIRED.into()), caps], style).min_h(style.em(60.));
+        let note = |text| style.text(div(), Type::Body).text_center().max_w(wide).child(text);
+        let notes = match more {
+            Some(line) => notes.child(note(line).truncate()),
+            None => notes.children(says.clone().map(note)),
+        };
+        let read = says.filter(|_| has_more).map(|says| {
+            let pill = pill("read", words::READ_MESSAGE.into(), [None, None], &self.read, paper);
+            // The next try begins with a press beside it, and the message is gone with that.
+            let pill = pill.on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
+            pill.on_click(cx.listener(move |screen, _, _, cx| screen.read_all(says.clone(), cx)))
+        });
         let several = greeter.people.len() > 1;
         let back = |label| (label, Glyph::symbolic(Icon::ArrowLeft, "go-previous-symbolic"));
         let other = |label| (label, Glyph::symbolic(Icon::User, "system-switch-user-symbolic"));
@@ -536,6 +588,11 @@ impl Screen {
                 screen.greeter.update(cx, Greeter::cancel);
             }))
         });
+        let name = (self.tip.of() == Some(Of::Submit)).then(|| {
+            let (name, wide) = tip::tip(&does.into(), style, window);
+            let place = div().absolute().left(relative(0.5)).ml(wide / -2.);
+            deferred(place.top(relative(1.)).mt(tip::AWAY).child(name))
+        });
         let submit = div()
             .id("submit")
             .role(Name::Button)
@@ -551,7 +608,10 @@ impl Screen {
             .cursor_default()
             .child(onward(style))
             .children(paper.ring(&self.submit, style.em(37.) / 2.))
+            .children(name)
+            .on_hover(cx.listener(|screen, on, _, cx| screen.hovers(Of::Submit, *on, cx)))
             .on_click(cx.listener(|screen, _, window, cx| {
+                screen.no_tip();
                 window.focus(&screen.focus, cx);
                 screen.greeter.update(cx, Greeter::enter);
             }));
@@ -566,7 +626,14 @@ impl Screen {
             }))
         });
         let desktop = self.desktop(below + style.em(CHOICE), style, window, cx);
-        let actions = style.row().justify_center().gap(px(12.)).children(cancel).children(switch).children(desktop);
+        let actions = style
+            .row()
+            .justify_center()
+            .gap(px(12.))
+            .children(read)
+            .children(cancel)
+            .children(switch)
+            .children(desktop);
         div()
             .flex()
             .flex_col()
@@ -579,7 +646,7 @@ impl Screen {
 
     fn key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let is_at = |button: &FocusHandle| button.is_focused(window);
-        let on_button = [&self.submit, &self.switch, &self.desktop].into_iter().any(is_at);
+        let on_button = [&self.submit, &self.read, &self.switch, &self.desktop].into_iter().any(is_at);
         let greeter = self.greeter.read(cx);
         if greeter.asks.is_some() {
             return match event.keystroke.key.as_str() {
@@ -587,6 +654,10 @@ impl Screen {
                 "escape" => self.greeter.update(cx, Greeter::asks_no_more),
                 _ => {}
             };
+        }
+        if greeter.reads.is_some() {
+            self.greeter.update(cx, |greeter, cx| greeter.stays(cx));
+            return self.read_key(event.keystroke.key.as_str(), window, cx);
         }
         let corner = [(&self.layout, Open::Layout), (&self.access, Open::Access), (&self.power, Open::Power)]
             .into_iter()
@@ -643,10 +714,12 @@ impl Render for Screen {
         let has_failed = greeter.failed.is_some();
         let list = if let Who::Choosing(list) = &greeter.who { Some(list.clone()) } else { None };
         let asks = greeter.asks.filter(|_| owns);
-        let has_corner = owns && greeter.can_leave() && asks.is_none();
+        let has_corner = owns && greeter.can_leave();
+        let page = self.page(window, cx).filter(|_| owns);
         let paper = self.paper(&style, window, cx);
         let inside = match (greeter.prompt, list) {
             _ if asks.is_some() => asks.map(|asks| self.question(asks, &paper, cx).into_any_element()),
+            _ if page.is_some() => page.map(|page| self.reader(page, &paper, cx).into_any_element()),
             (true, Some(list)) if owns => Some(self.people(&list, &style, window, cx).into_any_element()),
             (true, _) if owns && has_failed => {
                 Some(at(below).child(self.failed(below, &style, window, cx)).into_any_element())
@@ -658,6 +731,8 @@ impl Render for Screen {
         };
         let corner = has_corner.then(|| self.corner(&paper, cx).into_any_element());
         let greeter = self.greeter.read(cx);
+        // The keyboard goes through them in this order, and what has to be answered first is over the corner.
+        let [first, last] = if greeter.has_modal() { [corner, inside] } else { [inside, corner] };
         let now = dwerg_services::clock::now();
         div()
             .id("login")
@@ -672,19 +747,26 @@ impl Render for Screen {
                     if screen.menu.take().is_some() {
                         cx.notify();
                     }
-                    if screen.greeter.read(cx).asks.is_some() {
-                        return;
+                    if screen.greeter.read(cx).has_modal() {
+                        return screen.greeter.update(cx, |greeter, cx| greeter.stays(cx));
                     }
                     screen.greeter.update(cx, |greeter, cx| greeter.touched(display, cx));
                 }),
             )
+            .on_mouse_move(cx.listener(|screen, event, window, cx| {
+                if screen.grab.is_some() {
+                    let rows = screen.room(window, cx).rows;
+                    screen.drag(event, rows, cx);
+                }
+            }))
+            .on_mouse_up(MouseButton::Left, cx.listener(Self::drops))
             .size_full()
             .relative()
             .text_color(white())
             .when(greeter.access.high_contrast, |all| all.bg(black().opacity(0.45)))
             .children(above.map(|above| at(above).child(clock(&greeter.format, &now, &style))))
-            .children(inside)
-            .children(corner)
+            .children(first)
+            .children(last)
     }
 }
 

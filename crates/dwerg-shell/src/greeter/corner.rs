@@ -16,6 +16,7 @@ use nd_icons::Icon;
 
 use super::{
     Asks, Greeter,
+    tip::{self, Of},
     view::{Paper, Screen},
 };
 use crate::{
@@ -146,6 +147,7 @@ impl Screen {
 
     /// Opens a menu of the corner, or closes it.
     pub(super) fn open_corner(&mut self, open: Open, window: &mut Window, cx: &mut Context<Self>) {
+        self.no_tip();
         if self.menu.take().is_some_and(|(of, _)| of == open) {
             return cx.notify();
         }
@@ -193,11 +195,14 @@ impl Screen {
             self.menu_of(Open::Access).is_some(),
             paper,
         );
-        let access = access.on_click(opens(Open::Access));
+        let hovers = |of| cx.listener(move |screen: &mut Self, on: &bool, _, cx| screen.hovers(of, *on, cx));
+        let access = access.on_click(opens(Open::Access)).on_hover(hovers(Of::Access));
         let power = has_power.then(|| {
             let sign = Glyph::symbolic(Icon::Settings, "system-shutdown-symbolic");
             let is_open = self.menu_of(Open::Power).is_some();
-            control("power", words::POWER, sign, &self.power, is_open, paper).on_click(opens(Open::Power))
+            control("power", words::POWER, sign, &self.power, is_open, paper)
+                .on_click(opens(Open::Power))
+                .on_hover(hovers(Of::Power))
         });
         let high = high(style);
         let greeter = self.greeter.read(cx);
@@ -210,7 +215,10 @@ impl Screen {
             let says = words::keyboard_layout(name);
             let tag = tag.h(high).flex().items_center().justify_center();
             let opens = opens(Open::Layout);
-            pressed(tag.id("layout"), says, &self.layout, is_open, paper).on_click(opens).into_any_element()
+            pressed(tag.id("layout"), says, &self.layout, is_open, paper)
+                .on_click(opens)
+                .on_hover(hovers(Of::Layout))
+                .into_any_element()
         });
         // Its end is where that of its control is.
         let menu = self.menu.as_ref().filter(|(open, _)| *open != Open::Desktop).map(|(open, menu)| {
@@ -223,6 +231,23 @@ impl Screen {
             let place = div().absolute().top(TOP + high + BELOW).occlude();
             let place = if style.is_rtl() { place.left(beside) } else { place.right(beside) };
             deferred(place.on_key_down(|_, _, cx| cx.stop_propagation()).child(menu.clone()))
+        });
+        let name = self.tip.of().filter(|_| self.menu.is_none()).and_then(|of| {
+            let power = usize::from(has_power);
+            let (name, after, wide): (SharedString, _, _) = match of {
+                Of::Submit => return None,
+                Of::Layout => {
+                    let [short, name] = greeter.layouts.get(greeter.layout)?;
+                    let wide = style.text_width(short, Type::Title, paper.window) + px(16.);
+                    (words::keyboard_layout(name), 1 + power, wide.max(LEAST))
+                }
+                Of::Access => (words::ACCESSIBILITY.into(), power, high),
+                Of::Power => (words::POWER.into(), 0, high),
+            };
+            let (name, long) = tip::tip(&name, style, paper.window);
+            let beside = (SIDE + (high + GAP) * after as f32 + (wide - long) / 2.).max(FREE);
+            let place = div().absolute().top(TOP + high + tip::AWAY).child(name);
+            Some(deferred(if style.is_rtl() { place.left(beside) } else { place.right(beside) }))
         });
         let row = div().absolute().top(TOP).flex().items_center().gap(GAP).h(high);
         let row = if style.is_rtl() { row.left(SIDE).flex_row_reverse() } else { row.right(SIDE) };
@@ -238,6 +263,7 @@ impl Screen {
                     .child(access)
                     .children(power),
             )
+            .children(name)
             .children(
                 menu.map(|menu| div().on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation()).child(menu)),
             )
@@ -269,6 +295,8 @@ impl Screen {
             .child(style.row().mt(px(20.)).gap(dialog::BUTTON_GAP).child(cancel).child(begin));
         // The middle of what is from here to the bottom.
         let top = size.height * (MIDDLE * 2. - 1.);
-        div().absolute().top(top).bottom_0().left_0().w_full().flex().items_center().justify_center().child(card)
+        let place = div().absolute().top(top).bottom_0().left_0().w_full().flex().items_center().justify_center();
+        // Nothing behind it can be pressed.
+        div().absolute().inset_0().occlude().child(place.child(card))
     }
 }

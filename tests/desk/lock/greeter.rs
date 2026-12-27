@@ -25,6 +25,8 @@ use crate::{notices::Bus, windows::ms};
 const BACKSPACE: u32 = 14;
 const TAB: u32 = 15;
 const DOWN: u32 = 108;
+const HOME: u32 = 102;
+const END: u32 = 107;
 const F6: u32 = 64;
 
 const GREEN: [u8; 4] = [0x2e, 0xc2, 0x7e, 255];
@@ -121,16 +123,59 @@ fn renews(request: &serde_json::Value, told: &mut usize) -> Option<&'static str>
     TELLS.get(*told - 1).copied()
 }
 
+/// What modules say after these answers, of which the last one ends the try.
+fn tells(answer: &str) -> Vec<String> {
+    let message = |kind: &str, text: &str| {
+        serde_json::json!({"type": "auth_message", "auth_message_type": kind, "auth_message": text}).to_string()
+    };
+    let paragraph = "Computers in the editing rooms will restart during the night. Save your work and log out first.";
+    let refused = || r#"{"type":"error","error_type":"auth_error","description":"no"}"#.to_owned();
+    match answer {
+        "locked" => vec![
+            message("error", "The account is locked due to 3 failed logins."),
+            message("error", "(10 minutes left to unlock)"),
+            refused(),
+        ],
+        "news" => {
+            let lines = [
+                "The studio will close for maintenance on Saturday at 18:00. Save your work and log out before you leave.",
+                "",
+                paragraph,
+                "You can use the computers in the library until 21:00.",
+                "",
+                "The studio will reopen on Monday at 08:00.",
+            ];
+            let lines = lines.iter().map(|line| message("info", if line.is_empty() { "\n" } else { line }));
+            lines.chain([message("secret", "Password: ")]).collect()
+        }
+        "long" => {
+            let all: Vec<_> = (1..=20).map(|number| format!("{number}. {paragraph}\n")).collect();
+            vec![message("info", &all.join("\n")), refused()]
+        }
+        "code" => {
+            let asks =
+                "Enter the code that was sent to the telephone whose number ends in 42, or the one from your app:";
+            vec![message("visible", asks)]
+        }
+        _ => Vec::new(),
+    }
+}
+
 /// Until the login screen closes its end.
 fn answer(mut login: UnixStream, heard: &Mutex<Vec<serde_json::Value>>) {
-    let (mut length, mut told) = ([0; 4], 0);
+    let (mut length, mut told, mut next) = ([0; 4], 0, Vec::new().into_iter());
     while login.read_exact(&mut length).is_ok() {
         let mut request = vec![0; u32::from_ne_bytes(length) as usize];
         login.read_exact(&mut request).unwrap();
         let request: serde_json::Value = serde_json::from_slice(&request).unwrap();
         let kind = request["type"].as_str().unwrap();
         let renewed = (kind == "post_auth_message_response").then(|| renews(&request, &mut told)).flatten();
+        if kind == "post_auth_message_response" && next.len() == 0 {
+            next = tells(request["response"].as_str().unwrap_or_default()).into_iter();
+        }
+        let said = next.next();
         let reply = match kind {
+            _ if said.is_some() => said.as_deref().unwrap(),
             _ if renewed.is_some() => renewed.unwrap(),
             "create_session" => r#"{"type":"auth_message","auth_message_type":"secret","auth_message":"Password: "}"#,
             "post_auth_message_response" if told == 0 && request["response"] != "right" => {
@@ -495,6 +540,9 @@ fn the_corner_has_what_is_needed_before_a_login() {
     let (dir, greetd, desk) = shipped_after(Some((ines("dwerg"), true)), &environment, &["dwerg"], &PEOPLE);
     desk.until("logind has said what can be done", |_| has_prompt(&desk.capture(1).part((1872, 4, 36, 40))));
     golden!("greeter", "corner", corner(&desk));
+    point(&desk, 1846., 30.);
+    desk.until("its name is there", |_| has_prompt(&desk.capture(1).part((1780, 50, 130, 30))));
+    golden!("greeter", "tip", corner(&desk));
     press(&desk, 1846.);
     golden!("greeter", "access", corner(&desk));
     // The menu stays, and what it does is seen at once.
@@ -504,8 +552,9 @@ fn the_corner_has_what_is_needed_before_a_login() {
     golden!("greeter", "access-on", corner(&desk));
     tap(&desk, ESCAPE);
     assert!(names(&greetd).is_empty(), "none of it is for the prompt");
-    let known = dwerg_curtain::known(&dir.path().join("curtain")).unwrap();
-    assert_eq!(known.access, Access { large_text: true, high_contrast: true, reduced_motion: false });
+    let access = Access { large_text: true, high_contrast: true, reduced_motion: false };
+    let known = || dwerg_curtain::known(&dir.path().join("curtain")).unwrap().access;
+    desk.until("the last of it is remembered", |_| known() == access);
     // The first letter goes to the prompt.
     write(&desk, "a");
     asks(&greetd, 1);
@@ -554,4 +603,69 @@ fn a_name_is_written_with_the_layout_that_was_chosen() {
     tap(&desk, ENTER);
     asks(&greetd, 1);
     assert_eq!(names(&greetd), ["a"]);
+}
+
+#[test]
+fn what_the_system_says_is_read_in_full_where_it_is_too_long_for_a_note() {
+    let (_dir, greetd, mut desk) = shipped(&["dwerg"], &PEOPLE[1..2]);
+    let enter = |text| {
+        write(&desk, text);
+        tap(&desk, ENTER);
+        rest(&desk)
+    };
+    tap(&desk, ENTER);
+    golden!("greeter", "locked", enter("locked"));
+    golden!("greeter", "message", enter("news"));
+    // The first button after the arrow.
+    [TAB, TAB, ENTER].into_iter().for_each(|key| tap(&desk, key));
+    golden!("greeter", "message-read", rest(&desk));
+    // Nothing that is written goes to the prompt behind it.
+    write(&desk, "a");
+    tap(&desk, ENTER);
+    let message = rest(&desk);
+    golden!("greeter", "message", message);
+
+    let long = enter("long");
+    golden!("greeter", "message-long", long);
+    let tries = names(&greetd).len();
+    let hold = |x, y| {
+        point(&desk, x, y);
+        button(&desk, true);
+    };
+    hold(900., 721.);
+    button(&desk, false);
+    golden!("greeter", "message-top", rest(&desk));
+    assert_eq!(names(&greetd).len(), tries, "a press on the button begins no other try");
+    hold(1213., 430.);
+    point(&desk, 1213., 1000.);
+    button(&desk, false);
+    point(&desk, 960., 700.);
+    let dragged = rest(&desk);
+    golden!("greeter", "message-end", dragged);
+    tap(&desk, HOME);
+    golden!("greeter", "message-top", rest(&desk));
+    tap(&desk, END);
+    golden!("greeter", "message-end", rest(&desk));
+    tap(&desk, ESCAPE);
+    assert!(rest(&desk) == long);
+
+    golden!("greeter", "question", enter("code"));
+    write(&desk, "right");
+    tap(&desk, ENTER);
+    assert!(desk.ends());
+}
+
+#[test]
+fn a_long_list_goes_with_its_thumb() {
+    let people: Vec<_> = (1..=12).map(|id| format!("p{id}:x:{}:1::/home/p{id}:/bin/sh", 1000 + id)).collect();
+    let people: Vec<_> = people.iter().map(String::as_str).collect();
+    let (_dir, greetd, desk) = shipped(&["dwerg"], &people);
+    tap(&desk, ENTER);
+    golden!("greeter", "many", rest(&desk));
+    point(&desk, 1152., 420.);
+    button(&desk, true);
+    point(&desk, 1152., 1000.);
+    button(&desk, false);
+    golden!("greeter", "many-end", rest(&desk));
+    assert!(names(&greetd).is_empty(), "nobody is chosen by it");
 }

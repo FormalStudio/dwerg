@@ -7,7 +7,10 @@
 mod corner;
 mod list;
 mod people;
+mod reader;
 mod sessions;
+mod thumb;
+mod tip;
 mod view;
 
 use std::{
@@ -104,9 +107,13 @@ struct Greeter {
     /// The last login, where that is known.
     last: Option<Last>,
     access: Access,
+    /// Has the last of these remembered.
+    remembers: Option<Task<()>>,
     /// How the machine may be ended from here.
     ends: Vec<Off>,
     asks: Option<Asks>,
+    /// The message that is read in place of the prompt.
+    reads: Option<SharedString>,
     /// Its desktop never showed anything, and the user has not said yet what comes next. Which one it was, if it is still there.
     failed: Option<Option<usize>>,
     who: Who,
@@ -120,8 +127,8 @@ struct Greeter {
     stage: Stage,
     /// Enter was pressed before anything was asked.
     entered: bool,
-    /// The system has said itself what is wrong.
-    warned: bool,
+    /// What the system has said itself since the last answer.
+    said: String,
     note: Option<SharedString>,
     /// The password was right and is too old, and PAM asks for a new one.
     expired: bool,
@@ -156,8 +163,10 @@ pub fn start(cx: &mut App) {
         desktop: 0,
         last: known.last,
         access: known.access,
+        remembers: None,
         ends: Vec::new(),
         asks: None,
+        reads: None,
         failed: None,
         who: Who::Unlisted,
         prompt: false,
@@ -166,7 +175,7 @@ pub fn start(cx: &mut App) {
         sent: 0,
         stage: Stage::Rest,
         entered: false,
-        warned: false,
+        said: String::new(),
         note: None,
         expired: false,
         talk: None,
@@ -346,6 +355,23 @@ impl Greeter {
         }
     }
 
+    /// Shows all of what the system said.
+    fn reads(&mut self, text: SharedString, cx: &mut Context<Self>) {
+        self.reads = Some(text);
+        self.stays(cx);
+        cx.notify();
+    }
+
+    fn reads_no_more(&mut self, cx: &mut Context<Self>) {
+        self.reads = None;
+        cx.notify();
+    }
+
+    /// Whether something is in place of the prompt that has to be answered or closed first.
+    fn has_modal(&self) -> bool {
+        self.asks.is_some() || self.reads.is_some()
+    }
+
     fn asks_no_more(&mut self, cx: &mut Context<Self>) {
         self.asks = None;
         cx.notify();
@@ -373,12 +399,29 @@ impl Greeter {
     fn looks(&mut self, access: Access, cx: &mut Context<Self>) {
         self.access = access;
         Look::set(&settings(access), cx);
-        cx.background_spawn(async move {
-            if let Err(error) = dwerg_curtain::tell(&dwerg_curtain::socket(), &Word::Access(access)) {
-                tracing::warn!("how this is to look is not remembered: {error}");
+        if self.remembers.is_some() {
+            return cx.notify();
+        }
+        // One after the other, since the last one that is told is what stays.
+        self.remembers = Some(cx.spawn(async move |greeter, cx| {
+            let mut told = access;
+            loop {
+                let word = Word::Access(told);
+                let tells = cx.background_spawn(async move { dwerg_curtain::tell(&dwerg_curtain::socket(), &word) });
+                if let Err(error) = tells.await {
+                    tracing::warn!("how this is to look is not remembered: {error}");
+                }
+                let next = greeter.update(cx, |greeter, _| {
+                    let next = Some(greeter.access).filter(|access| *access != told);
+                    if next.is_none() {
+                        greeter.remembers = None;
+                    }
+                    next
+                });
+                let Ok(Some(next)) = next else { return };
+                told = next;
             }
-        })
-        .detach();
+        }));
         cx.notify();
     }
 
@@ -622,7 +665,7 @@ impl Greeter {
             return;
         }
         self.stop();
-        (self.prompt, self.alone, self.asks) = (false, None, None);
+        (self.prompt, self.alone, self.asks, self.reads) = (false, None, None, None);
         // What went wrong is still there for whoever comes next.
         if self.failed.is_none() {
             self.choose_first();
@@ -646,7 +689,8 @@ impl Greeter {
         };
         let listener = talk.listen();
         self.talk = Some(talk);
-        (self.stage, self.warned, self.expired, self.note) = (Stage::Begins, false, false, None);
+        (self.stage, self.expired, self.note) = (Stage::Begins, false, None);
+        self.said.clear();
         cx.spawn(async move |greeter, cx| {
             loop {
                 let said = listener.next().await;
@@ -701,7 +745,8 @@ impl Greeter {
             Stage::Asks { .. } => {
                 self.stage = Stage::Looks;
                 self.sent = self.secret.text().chars().count();
-                (self.warned, self.note) = (false, None);
+                self.note = None;
+                self.said.clear();
                 self.slow = Some(cx.spawn(async move |greeter, cx| {
                     cx.background_executor().timer(SLOW).await;
                     greeter
@@ -722,16 +767,22 @@ impl Greeter {
     /// An answer has come to what was sent.
     fn answered(&mut self) {
         self.slow = None;
-        if !self.warned {
+        if !self.has_said() {
             self.note = None;
         }
+    }
+
+    /// Whether the system has said what there is to know, so that nothing else has to be.
+    fn has_said(&self) -> bool {
+        !self.said.trim().is_empty()
     }
 
     fn hears(&mut self, said: Said, cx: &mut Context<Self>) {
         match said {
             Said::Asks { text, echo } => {
                 self.answered();
-                let text = text.trim().trim_end_matches([':', '\u{ff1a}']).trim_end();
+                let text = reader::clean(&text);
+                let text = text.trim_end_matches([':', '\u{ff1a}']).trim_end();
                 self.question = match text {
                     "" => words::PASSWORD.into(),
                     _ if !self.expired => text.to_owned().into(),
@@ -752,7 +803,13 @@ impl Greeter {
             // Whose it is stands above the entry.
             Said::Tells(text) if self.expired && text.starts_with(CHANGES) => {}
             Said::Tells(text) | Said::Warns(text) => {
-                (self.slow, self.warned, self.note) = (None, true, Some(text.into()));
+                // A module can say one thing in several of them, line by line.
+                self.said.push_str(text.strip_suffix('\n').unwrap_or(&text));
+                self.said.push('\n');
+                let all = reader::clean(&self.said);
+                if !all.is_empty() {
+                    (self.slow, self.note) = (None, Some(all.into()));
+                }
             }
             Said::Waits(_) => {}
             Said::Right if self.stage == Stage::Opens => return self.let_in(cx),
@@ -776,7 +833,7 @@ impl Greeter {
             // The name can be what was wrong.
             (self.who, self.question) = (Who::Unlisted, words::USERNAME.into());
         }
-        if !self.warned {
+        if !self.has_said() {
             self.note = Some(why);
         }
         cx.notify();
@@ -786,7 +843,7 @@ impl Greeter {
     fn open(&mut self, cx: &mut Context<Self>) {
         self.secret.clear();
         self.answered();
-        self.stage = Stage::Opens;
+        (self.stage, self.asks, self.reads) = (Stage::Opens, None, None);
         let order = self.desktops.get(self.desktop).map(|desktop| sessions::start(desktop).order());
         match order {
             Some(Ok(order)) => self.send(&order, cx),
