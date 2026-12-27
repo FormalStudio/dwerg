@@ -49,6 +49,8 @@ pub struct Input {
     bindings: Bindings,
     /// The Super key that is down, and whether nothing else was pressed since.
     held: Option<(u32, Super, bool)>,
+    /// Release of the Super tap that opened Windows, independent of animation progress.
+    overview_tap: Option<Time>,
     pub(crate) waiting: waiting::Waiting,
     /// The key whose action is done again and again.
     repeats: Option<(u32, TimerId)>,
@@ -90,6 +92,7 @@ impl Input {
             _globals: hold::Globals::new(display),
             bindings: Bindings::default(),
             held: None,
+            overview_tap: None,
             waiting: waiting::Waiting::default(),
             repeats: None,
             corner: corner::Pushed::default(),
@@ -150,6 +153,7 @@ impl State {
 
     /// Super is held for something else than for itself.
     pub(crate) fn super_used(&mut self) {
+        self.input.overview_tap = None;
         if let Some((.., alone)) = &mut self.input.held {
             *alone = false;
         }
@@ -300,8 +304,20 @@ impl State {
         }
         let Some((_, side, alone)) = self.input.held.take_if(|(held, ..)| *held == key) else { return };
         let action = self.settings.keys.super_tap(side == Super::Right);
+        let previous = self.input.overview_tap.take();
         if let Some(action) = action.filter(|_| alone) {
-            self.act_for_hands(action);
+            let when = self.hand_time();
+            let overview = matches!(action, Action::Overview);
+            let before = self.desktop.view();
+            let within = Duration::from_millis(self.settings.mouse.double_click.into());
+            if overview && before == View::Windows && previous.is_some_and(|tap| when - tap <= within) {
+                self.act_for_hands(Action::Apps);
+            } else {
+                self.act_for_hands(action);
+                if overview && before == View::Desktop && self.desktop.view() == View::Windows {
+                    self.input.overview_tap = Some(when);
+                }
+            }
         }
     }
 }

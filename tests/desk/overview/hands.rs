@@ -593,3 +593,28 @@ fn leaving_an_empty_dynamic_workspace_retains_its_direction() {
     let [left, top, ..] = desk.capture(1).bounds(rgba(RED)).unwrap();
     assert!((x - left).abs() < 1. && y > top + 5., "{x} {y} to {left} {top}");
 }
+
+#[test]
+fn two_super_taps_reach_apps_even_after_the_overview_has_settled() {
+    for reduced in [true, false] {
+        let desk = Desk::start(&["640x480"]);
+        let (mut shell, model) = follower(&desk);
+        desk.control(&Command::Settings {
+            toml: format!("[motion]\nreduced = {reduced}\n[mouse]\ndouble-click = 550"),
+        });
+        tap(&desk);
+        desk.advance(ms(480));
+        assert_eq!(told(&mut shell, &model), [WINDOWS.into(), settled(WINDOWS)]);
+        shell.forget();
+        tap(&desk);
+        rest(&desk);
+        assert_eq!(told(&mut shell, &model), [APPS.into(), settled(APPS)]);
+        tap(&desk);
+        rest(&desk);
+        tap(&desk);
+        desk.advance(ms(600));
+        tap(&desk);
+        rest(&desk);
+        assert_eq!(told(&mut shell, &model).last(), Some(&settled(CLOSED)));
+    }
+}
