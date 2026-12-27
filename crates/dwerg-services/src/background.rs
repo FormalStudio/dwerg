@@ -111,7 +111,7 @@ pub async fn end(app: &App, force: bool) -> Outcome {
                 tracing::warn!("an app without a window is not ended: {error}");
             }
         }
-    } else if let Err(error) = quit(&app.id).await {
+    } else if let Err(error) = quit(&app.id, &gone).await {
         tracing::info!("an app without a window is not asked to end: {}", name_of(&error));
         return if gone() { Outcome::Gone } else { Outcome::Unavailable };
     }
@@ -125,12 +125,16 @@ pub async fn end(app: &App, force: bool) -> Outcome {
 }
 
 /// An error is one of an app that has not been asked. One that is late with its answer can be saving something.
-async fn quit(id: &str) -> zbus::Result<()> {
+async fn quit(id: &str, gone: &impl Fn() -> bool) -> zbus::Result<()> {
     let bus = crate::bus::session().await?;
     // By the name of the app the bus would start one that is not there.
     let app = DBusProxy::new(&bus).await?.get_name_owner(WellKnownName::try_from(id)?.into()).await?;
     let path = ObjectPath::try_from(format!("/{}", id.replace('.', "/").replace('-', "_")))?;
     has_quit(&bus, &app, &path).await?;
+    // The original instance can disappear while the bus resolves the name or describes the action.
+    if gone() {
+        return Ok(());
+    }
     let body = ("quit", Vec::<Value<'_>>::new(), HashMap::<&str, Value<'_>>::new());
     match bus.call_method(Some(&app), path, Some("org.freedesktop.Application"), "ActivateAction", &body).await {
         Err(error @ zbus::Error::MethodError(..)) if name_of(&error) != "org.freedesktop.DBus.Error.NoReply" => {

@@ -26,7 +26,7 @@ const FIRST: f64 = ROW + 40. + 12. + 13. + 54. + 37. + 24.;
 const HIGH: i64 = 396;
 
 fn open(scene: Scene, apps: &[&[(&str, &str)]]) -> (Desk, Monitor) {
-    let desk = Desk::open(Scene { apps: APPS, machine: &["background=goes"], ..scene }, laptop());
+    let desk = Desk::open(Scene { apps: APPS, windows: &["Editor"], machine: &["background=goes"], ..scene }, laptop());
     let monitor = block_on(Monitor::start(&desk.machine.address, apps));
     desk.show();
     (desk, monitor)
@@ -125,8 +125,8 @@ fn an_app_that_is_ended_goes_and_one_that_stays_is_there_again() {
     desk.stage.desk.until("it is on its way", |_| ![&before, &below].contains(&&quits()));
     desk.stage.desk.until("it is there again", |_| quits() == before);
 
-    desk.click(343., FIRST);
     drop(runs);
+    desk.click(343., FIRST);
     // The portal has not told of it yet, and the row goes with its menu.
     grows(&desk, 0);
     block_on(monitor.tell(&[]));
@@ -136,6 +136,23 @@ fn an_app_that_is_ended_goes_and_one_that_stays_is_there_again() {
     desk.click(100., FIRST);
     desk.stage.desk.until("the popup is closed", |report| !quick(report).open);
     desk.stage.desk.until("the app is opened", |_| desk.stage.folder().join("Radio").exists());
+}
+
+#[test]
+fn a_new_window_removes_force_quit_before_the_portal_catches_up() {
+    let (desk, _monitor) = open(Scene { settings: UNTURNED, ..Scene::default() }, &[CALL]);
+    let asked = flatpak(&desk);
+    let _runs = Sandbox::start(&desk, "1");
+    grows(&desk, 52);
+    desk.click(200., MIDDLE);
+    desk.click(343., FIRST);
+    grows(&desk, 52 + 12 + 80 + 37 + 48 + 37);
+    let window = &desk.stage.windows[0];
+    window.toplevel.set_app_id("org.example.Call".into());
+    window.surface.commit();
+    desk.stage.app.borrow_mut().sync();
+    grows(&desk, 0);
+    assert!(!asked.exists());
 }
 
 #[test]

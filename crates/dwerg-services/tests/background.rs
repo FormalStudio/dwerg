@@ -104,11 +104,14 @@ impl Asked {
     }
 }
 
-struct Actions(bool);
+struct Actions(bool, Option<Arc<Mutex<Child>>>);
 
 #[interface(name = "org.gtk.Actions")]
 impl Actions {
     fn describe(&self, _name: &str) -> fdo::Result<bool> {
+        if let Some(original) = &self.1 {
+            ends(original);
+        }
         if self.0 { Ok(true) } else { Err(fdo::Error::InvalidArgs("it does not exist".into())) }
     }
 }
@@ -137,27 +140,35 @@ fn only_an_explicit_force_quit_can_kill_an_instance() {
         })
     };
     block_on(async {
-        let serve = async |sandbox: &Arc<Mutex<Child>>, has_quit, is_late| {
+        let serve = async |sandbox: &Arc<Mutex<Child>>, has_quit, is_late, original| {
             let own = Asked { sandbox: sandbox.clone(), has_quit, is_late };
             let builder = Builder::address(&*bus.address).unwrap().name("org.example.Two_Notes").unwrap();
             let builder = builder.serve_at("/org/example/Two_Notes", own).unwrap();
-            builder.serve_at("/org/example/Two_Notes", Actions(has_quit)).unwrap().build().await.unwrap()
+            builder.serve_at("/org/example/Two_Notes", Actions(has_quit, original)).unwrap().build().await.unwrap()
         };
         let one = sandbox(folder, "1");
-        let served = serve(&one, true, false).await;
+        let served = serve(&one, true, false, None).await;
         assert_eq!(end(&app("org.example.Two_Notes", &["1"], None), false).await, Outcome::Gone);
         assert_eq!(asked(), "", "it was asked and did so");
         served.close().await.unwrap();
 
         let next = sandbox(folder, "5");
-        let served = serve(&next, true, false).await;
+        let served = serve(&next, true, false, None).await;
         assert_eq!(end(&app("org.example.Two_Notes", &["1"], None), false).await, Outcome::Gone);
         assert!(next.lock().unwrap().try_wait().unwrap().is_none(), "it is another one");
         served.close().await.unwrap();
         ends(&next);
 
+        let original = sandbox(folder, "6");
+        let replacement = sandbox(folder, "7");
+        let served = serve(&replacement, true, false, Some(original)).await;
+        assert_eq!(end(&app("org.example.Two_Notes", &["6"], None), false).await, Outcome::Gone);
+        assert!(replacement.lock().unwrap().try_wait().unwrap().is_none(), "it took the name during lookup");
+        served.close().await.unwrap();
+        ends(&replacement);
+
         let late = sandbox(folder, "4");
-        let served = serve(&late, true, true).await;
+        let served = serve(&late, true, true, None).await;
         assert_eq!(end(&app("org.example.Two_Notes", &["4"], None), false).await, Outcome::Waiting);
         assert_eq!(asked(), "", "it was asked and can be at it still");
         served.close().await.unwrap();
@@ -165,7 +176,7 @@ fn only_an_explicit_force_quit_can_kill_an_instance() {
 
         let two = sandbox(folder, "2");
         reaps(two.clone());
-        let served = serve(&two, false, false).await;
+        let served = serve(&two, false, false, None).await;
         let target = app("org.example.Two_Notes", &["1", "2"], None);
         let before = asked();
         assert_eq!(end(&target, false).await, Outcome::Unavailable);

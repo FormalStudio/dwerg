@@ -20,7 +20,7 @@ impl Background {
     pub fn new(asks: bool, cx: &mut Context<Self>) -> Self {
         if asks {
             cx.spawn(async move |this, cx| {
-                let hear = |apps| {
+                let hear = |apps: Vec<App>| {
                     let hear = |this: &mut Self, cx: &mut Context<Self>| {
                         if this.offer.as_ref().is_some_and(|app| !apps.contains(app)) {
                             this.offer = None;
