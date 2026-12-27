@@ -208,6 +208,11 @@ fn pending<T>(surface: &WlSurface, change: impl FnOnce(&mut Pending) -> T) -> T 
     with_states(surface, |states| change(states.cached_state.get::<Pending>().pending()))
 }
 
+/// Takes back an opening that waits for a picture.
+fn opens_no_more(surface: &WlSurface) {
+    with_states(surface, |states| states.cached_state.get::<Pending>().current().open = false);
+}
+
 /// The last picture of a surface that is always open, after the shell died.
 struct Ghost {
     role: Role,
@@ -468,7 +473,7 @@ impl State {
         let mut pending = with_states(root, |states| std::mem::take(states.cached_state.get::<Pending>().current()));
         // Its picture is from before the lock until it has another one, so the answer waits for that.
         let is_locked_away = s.role == Role::Osd && !s.over_lock && s.update.is_some() && is_locked;
-        if is_locked_away && !draws {
+        if is_locked_away && !draws && pending.ready == s.update {
             let (open, ready) = (std::mem::take(&mut pending.open), pending.ready.take());
             with_states(root, |states| {
                 let mut state = states.cached_state.get::<Pending>();

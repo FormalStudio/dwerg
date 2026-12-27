@@ -13,6 +13,7 @@ use smithay::{
 };
 
 use super::{
+    opens_no_more,
     parts::{Part, SetTrack, Stop, Target, curve},
     pending,
     typing::{self, Typing},
@@ -178,6 +179,7 @@ impl Dispatch2<DwergSurfaceV1, State> for Object {
                 if !super::opens(s.role) || s.role == Role::Switcher {
                     return wrong_role(object, "close", s.role);
                 }
+                opens_no_more(&s.surface);
                 state.set_open(i, false, Reason::Request);
             }
             Request::Withdraw => {

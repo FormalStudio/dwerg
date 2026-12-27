@@ -172,15 +172,31 @@ fn over_the_lock_an_osd_waits_for_a_new_picture_and_not_only_for_the_answer() {
         desk.advance(ms(300));
         (desk.report().surfaces[0].open, desk.capture(1).at(OSD.0, OSD.1))
     };
+    let nothing = (false, rgba(0xff00_0000));
     desk.control(&Command::Lock(true));
-    shell.sync();
-    osd.role.ready(update(&shell, &osd));
+    // The last key before the lock.
     osd.role.open();
     osd.surface.commit();
     shell.sync();
-    assert_eq!(seen(), (false, rgba(0xff00_0000)));
+    osd.role.ready(update(&shell, &osd));
     shell.fill(&osd, SIZE, NEW);
-    assert_eq!(seen(), (true, rgba(NEW)));
+    assert_eq!(seen(), nothing);
+
+    for closes in [true, false] {
+        desk.control(&Command::Lock(false));
+        desk.control(&Command::Lock(true));
+        shell.sync();
+        osd.role.ready(update(&shell, &osd));
+        osd.role.open();
+        osd.surface.commit();
+        shell.sync();
+        assert_eq!(seen(), nothing);
+        if closes {
+            osd.role.close();
+        }
+        shell.fill(&osd, SIZE, NEW);
+        assert_eq!(seen(), if closes { nothing } else { (true, rgba(NEW)) });
+    }
 }
 
 #[test]
