@@ -45,6 +45,7 @@ struct Framed {
     /// At the window's place and of its size, with the other two in it.
     node: NodeId,
     shadow: NodeId,
+    seams: [Option<NodeId>; 4],
     /// What clips the window's surfaces, which are in it.
     content: NodeId,
     drawn: Option<Drawn>,
@@ -150,11 +151,13 @@ impl State {
         let pictures = self.leave_bar(id);
         pictures.into_iter().for_each(|picture| self.remove_picture(picture));
         let nodes = |framed: &mut Framed| {
+            framed.seams = [None; 4];
             (framed.node, framed.shadow, framed.content, framed.bar) = (node, shadow, content, None);
         };
         self.framing.windows.entry(id).and_modify(nodes).or_insert(Framed {
             node,
             shadow,
+            seams: [None; 4],
             content,
             drawn: None,
             cut: Cut::default(),
@@ -233,11 +236,73 @@ impl State {
             node.radius = rounded(cut.corners);
             node.hairline = look.hairline.map(|color| (color, 1.));
         }
+        let seams = framed
+            .drawn
+            .as_ref()
+            .filter(|drawn| {
+                told.tiled
+                    && !told.barred
+                    && radius.is_some()
+                    && drawn.whole
+                    && drawn.edges
+                    && drawn.corners.contains(&Corner::Rounded)
+            })
+            .and_then(|drawn| self.seams(id, drawn, own, size))
+            .unwrap_or_default();
         if let Some(framed) = self.framing.windows.get_mut(&id) {
             framed.cut = cut;
+            for (slot, backing) in framed.seams.iter_mut().zip(seams) {
+                if let Some(backing) = backing {
+                    if let Some(node) = slot.and_then(|key| self.scene.node_mut(key)) {
+                        *node = backing;
+                    } else {
+                        // Keep sampled pixels inside the same privacy cover as the original surface.
+                        let first = self.scene.children(framed.content).first().copied();
+                        *slot = self.scene.insert(framed.content, backing);
+                        if let Some(key) = *slot {
+                            self.scene.restack(key, first);
+                        }
+                    }
+                } else if let Some(key) = slot.take() {
+                    self.scene.remove(key);
+                }
+            }
         }
         self.lay_title_bar(id, told.barred.then_some(size.width), focused);
         self.lay_previews(&root);
+    }
+
+    /// Some clients keep transparent corners despite the tiled configure. Extend a small piece of
+    /// the live picture behind each notch on an interior edge. A gap or a vacant tile has no such edge.
+    fn seams(&self, id: WindowId, drawn: &Drawn, own: Rect, size: Rect) -> Option<[Option<Node>; 4]> {
+        let layout = self.desktop.layout();
+        let area = layout.work_area(self.window_output(id)?)?;
+        let rect = layout.window(id)?.rect;
+        let edges = layout.tiled(id);
+        let left = edges.left && rect.x > area.x;
+        let top = edges.top && rect.y > area.y;
+        let right = edges.right && rect.x + rect.width < area.x + area.width;
+        let bottom = edges.bottom && rect.y + rect.height < area.y + area.height;
+        let joins = [left || top, right || top, right || bottom, left || bottom];
+        let (pictures, root) = self.surfaces.laid(self.xdg.surface(id)?);
+        let picture = pictures.get(root?)?;
+        if picture.rect != own {
+            return None;
+        }
+        Some(std::array::from_fn(|i| {
+            if !joins[i] || drawn.corners[i] != Corner::Rounded || !drawn.solid[i] {
+                return None;
+            }
+            let (east, south) = (i == 1 || i == 2, i >= 2);
+            let across = |end: bool, length: f64| if end { length - read::INNER - 1. } else { read::INNER };
+            let x = own.x + across(east, own.width);
+            let y = own.y + across(south, own.height);
+            let source = Rect::new(x, y, 1., 1.).mapped(own, picture.source);
+            let side = 2. * read::INNER;
+            let at = |end: bool, length: f64| if end { length - side } else { 0. };
+            let rect = Rect::new(at(east, size.width), at(south, size.height), side, side);
+            Some(Node::new(rect, Content::Picture { id: picture.content, source: source.into() }))
+        }))
     }
 
     /// The corners that are cut off a window, for what shows its picture elsewhere.
@@ -272,7 +337,8 @@ impl State {
 mod tests {
     use super::*;
 
-    const SQUARE: Drawn = Drawn { corners: [Corner::Square; 4], edges: true, whole: true, beyond: [false; 4] };
+    const SQUARE: Drawn =
+        Drawn { corners: [Corner::Square; 4], solid: [true; 4], edges: true, whole: true, beyond: [false; 4] };
 
     #[test]
     fn a_window_gets_what_its_app_did_not_draw() {

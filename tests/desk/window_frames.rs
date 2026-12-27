@@ -448,6 +448,48 @@ fn no_corner_is_read_while_a_window_is_resized() {
 }
 
 #[test]
+fn the_clients_rounded_corners_close_only_where_the_tiles_meet() {
+    const HALF: (i32, i32) = (640, 800);
+    let desk = Desk::start(&["1280x800"]);
+    let mut app = app(&desk);
+    let snap = |app: &mut App, name, arrow| {
+        let window = window_at(&desk, app, name, (100., 80.), SIZE, BLUE);
+        for (code, pressed) in [(125, true), (arrow, true), (arrow, false), (125, false)] {
+            desk.control(&Command::Key { code, pressed });
+        }
+        app.sync();
+        app.ack(&window.xdg);
+        app.paint_with(&window.surface, HALF, |x, y| if outside((x, y), HALF, [10.; 4]) <= 0. { BLUE } else { 0 });
+        window.surface.commit();
+        app.sync();
+        desk.advance(ms(1000));
+        window
+    };
+    let right = snap(&mut app, "right", 106);
+    let alone = desk.capture(1);
+    assert_ne!(alone.at(640, 0), alone.at(660, 0));
+    let left = snap(&mut app, "left", 105);
+    app.ack(&right.xdg);
+    right.surface.commit();
+    app.sync();
+    desk.advance(ms(1000));
+    for color in [BLUE, RED] {
+        app.paint_with(&left.surface, HALF, |x, y| if outside((x, y), HALF, [10.; 4]) <= 0. { color } else { 0 });
+        left.surface.commit();
+        app.sync();
+        desk.advance(ms(100));
+        let image = desk.capture(1);
+        for y in [0, 799] {
+            assert_eq!(image.at(639, y), crate::windows::rgba(color));
+            // The front window casts a one-pixel hairline on the other one.
+            assert_eq!(image.at(641, y), crate::windows::rgba(BLUE));
+            assert_ne!(image.at(0, y), image.at(20, y));
+            assert_ne!(image.at(1279, y), image.at(1259, y));
+        }
+    }
+}
+
+#[test]
 fn a_window_that_is_tiled_or_maximized_has_no_round_corners() {
     const SUPER: u32 = 125;
     const LEFT_KEY: u32 = 105;

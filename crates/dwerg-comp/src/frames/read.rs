@@ -29,7 +29,7 @@ const POINTS: usize = 16;
 /// The first of those outside.
 const OUTSIDE: usize = 12;
 /// How far the inner pixel of a corner is from its two sides. That is in the picture of a corner up to a radius of 34.
-const INNER: f64 = 10.;
+pub(super) const INNER: f64 = 10.;
 /// In the outermost pixel, at every scale up to 4.
 const OUTER: f64 = 0.25;
 /// At a fractional scale an edge can lie between pixels, and the app has it on the one before or after. More than a pixel.
@@ -60,6 +60,8 @@ pub(super) enum Corner {
 pub(super) struct Drawn {
     /// From the upper left one, clockwise.
     pub corners: [Corner; 4],
+    /// An opaque sample just inside each corner, suitable for backing a cutout.
+    pub solid: [bool; 4],
     /// The window goes up to the middle of every edge.
     pub edges: bool,
     /// The window is all there is of its surfaces, so it says of no shadow.
@@ -158,6 +160,7 @@ fn judge(alpha: [f32; POINTS], whole: bool) -> Drawn {
     };
     Drawn {
         corners: [corner(0), corner(2), corner(4), corner(6)],
+        solid: std::array::from_fn(|i| alpha[i * 2 + 1] >= 1.),
         edges: alpha[8..OUTSIDE].iter().all(|alpha| *alpha >= SEEN),
         whole,
         beyond: std::array::from_fn(|side| alpha[OUTSIDE + side] >= FILLED),
