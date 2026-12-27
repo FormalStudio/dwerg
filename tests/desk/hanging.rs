@@ -8,6 +8,7 @@ use std::{
 
 use dwerg_comp::control::Report;
 use dwerg_test::{golden, program};
+use x11rb::protocol::xproto::ConnectionExt as _;
 
 use crate::stage::*;
 
@@ -15,7 +16,11 @@ struct App(Child);
 
 impl App {
     fn start(stage: &Stage) -> Self {
-        let app = Self(Process::new(program("dwerg-window")).arg(stage.desk.socket()).spawn().unwrap());
+        Self::runs(stage, Process::new(program("dwerg-window")).arg(stage.desk.socket()))
+    }
+
+    fn runs(stage: &Stage, process: &mut Process) -> Self {
+        let app = Self(process.spawn().unwrap());
         stage.desk.until("the app has its window", |report| report.windows.len() == 1);
         stage.settle();
         app
@@ -99,6 +104,56 @@ fn an_app_that_is_stopped_has_a_dialog_until_it_goes_on_or_is_ended() {
     assert_eq!(app.ends(), Some(9));
     stage.desk.until("its window is gone", |report| report.windows.is_empty());
     stage.rest(|report| dialog(report).is_none());
+}
+
+/// Its connection is that of Xwayland, which other apps have too.
+#[test]
+fn an_x11_app_that_is_stopped_is_asked_and_ended_alone() {
+    let stage =
+        Scene { outputs: &["1280x720"], apps: &[("Notes", "text-editor")], windows: &[], ..Scene::default() }.open();
+    let display = stage.desk.report().x11.unwrap();
+    let mut app = App::runs(&stage, Process::new(program("dwerg-x11-window")).arg(&display));
+    let (other, _) = x11rb::connect(Some(&display)).unwrap();
+    stage.point(640., 360.);
+    use_it(&stage);
+    stage.settle();
+    assert_eq!(dialog(&stage.desk.report()), None, "it answers");
+
+    app.signal("-STOP");
+    use_it(&stage);
+    stage.rest(|report| dialog(report).is_some());
+    app.signal("-CONT");
+    stage.rest(|report| dialog(report).is_none());
+
+    app.signal("-STOP");
+    use_it(&stage);
+    stage.rest(|report| dialog(report).is_some());
+    stage.settle();
+    stage.key(TAB);
+    stage.key(ENTER);
+    assert_eq!(app.ends(), Some(9));
+    stage.desk.until("its window is gone", |report| report.windows.is_empty());
+    stage.rest(|report| dialog(report).is_none());
+    other.get_input_focus().unwrap().reply().expect("the other app is still connected");
+}
+
+/// The process that Xwayland knows is `ssh` then, whose number can be that of the app over there by chance.
+#[test]
+fn only_the_connection_ends_of_an_x11_app_on_another_machine() {
+    let stage =
+        Scene { outputs: &["1280x720"], apps: &[("Notes", "text-editor")], windows: &[], ..Scene::default() }.open();
+    let display = stage.desk.report().x11.unwrap();
+    let mut app = App::runs(&stage, Process::new(program("dwerg-x11-window")).args([&display, "elsewhere"]));
+    stage.point(640., 360.);
+    app.signal("-STOP");
+    use_it(&stage);
+    stage.rest(|report| dialog(report).is_some());
+    stage.settle();
+    stage.key(TAB);
+    stage.key(ENTER);
+    stage.desk.until("its window is gone", |report| report.windows.is_empty());
+    assert!(app.0.try_wait().unwrap().is_none(), "the process is there still");
+    app.signal("-CONT");
 }
 
 #[test]

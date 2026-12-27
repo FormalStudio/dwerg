@@ -505,14 +505,16 @@ impl State {
     /// Something was dropped a while ago. An app that lives can take as long as it likes, and one that ends says so.
     fn look_for_taker(&mut self, source: &Arc<Dragged>) {
         let Some(i) = self.drag.given.iter().position(|given| Arc::ptr_eq(&given.source, source)) else { return };
-        // Nobody asks an X11 app whether it lives.
-        let is_x11 = matches!(self.drag.given[i].offer, Offer::X11(_));
-        if is_x11 || self.drag.given[i].window.is_some_and(|window| self.hangs(window)) {
+        let (is_x11, window) = (matches!(self.drag.given[i].offer, Offer::X11(_)), self.drag.given[i].window);
+        // Many an old X11 app cannot say whether it lives, and one without its window is asked nothing.
+        let is_silent = is_x11 && !window.is_some_and(|window| self.x11_window_can_hang(window));
+        if is_silent || window.is_some_and(|window| self.hangs(window)) {
             // This ends it, and it is looked at when the turn does.
             return self.drag.given[i].offer.give_up();
         }
-        if self.is_seen(source) {
-            if let Some(window) = self.drag.given[i].window {
+        // That an X11 app is gone is something its source hears from nobody else.
+        if is_x11 || self.is_seen(source) {
+            if let Some(window) = window {
                 self.app_owes_answer(window);
             }
             let of = source.clone();
