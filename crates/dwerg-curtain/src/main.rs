@@ -3,6 +3,7 @@
 use std::{
     error::Error,
     fs, io,
+    ops::RangeInclusive,
     os::unix::{fs::PermissionsExt, net::UnixListener},
     path::{Path, PathBuf},
 };
@@ -11,6 +12,8 @@ use dwerg_curtain::{Keeper, SOCKET, serve};
 
 /// The user of the login screen, which `packaging/system/sysusers.conf` makes.
 const GREETER: &str = "dwerg-greeter";
+/// Numbers of people, from `login.defs(5)`. An app in a namespace has as many others as it likes.
+const PEOPLE: RangeInclusive<u32> = 1000..=60_000;
 
 fn main() -> Result<(), Box<dyn Error>> {
     tracing_subscriber::fmt().with_ansi(false).without_time().init();
@@ -18,7 +21,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     let greeter = number_of(&fs::read_to_string("/etc/passwd")?, GREETER).ok_or("the login screen has no user")?;
     let boot = fs::read_to_string("/proc/sys/kernel/random/boot_id")?;
     let listener = listen(Path::new(SOCKET))?;
-    Ok(serve(&listener, Keeper::new(folder, greeter, boot.trim().to_owned()))?)
+    Ok(serve(&listener, Keeper::new(folder, greeter, PEOPLE, boot.trim().to_owned()))?)
 }
 
 fn listen(socket: &Path) -> io::Result<UnixListener> {

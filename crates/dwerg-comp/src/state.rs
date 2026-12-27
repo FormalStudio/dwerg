@@ -99,6 +99,8 @@ pub struct Options {
     pub kept: Option<PathBuf>,
     /// Where wallpapers are kept as large as a display, or none to make them each time.
     pub wallpapers: Option<PathBuf>,
+    /// Where the curtain listens, which keeps what the login screen shows of a user. None to neither tell nor ask it.
+    pub curtain: Option<PathBuf>,
     /// The path of the test control socket.
     #[cfg(feature = "test-control")]
     pub control: Option<PathBuf>,
@@ -219,6 +221,7 @@ impl State {
         }
         self.share_lid();
         self.show_wallpaper();
+        self.look_changed();
         self.blur_changed();
         self.look_at_idle();
         self.show_backdrops();
@@ -395,7 +398,7 @@ impl Compositor {
         state.grant();
         state.window_rules_changed();
         state.input_changed(None);
-        state.keep_wallpapers(options.wallpapers, options.backgrounds);
+        state.keep_wallpapers(options.wallpapers, options.backgrounds, options.curtain);
         state.set_wallpaper(options.wallpaper);
         // The clock did not begin with the session, and every wait would be over already.
         state.touched();

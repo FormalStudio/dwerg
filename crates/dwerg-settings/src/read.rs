@@ -171,7 +171,9 @@ mod tests {
             assert_eq!(programs(text), 0, "a right that was taken away does not come back");
         }
         for (record, more) in crate::records().iter().map(|record| (record, record.about.more)) {
-            assert!(more.opens || !record.key.starts_with("privacy."), "{}", record.key);
+            // The defaults show more at the login screen than whoever turned it off wants.
+            let is_closed = record.key == "privacy.show-at-login";
+            assert!(more.opens != is_closed || !record.key.starts_with("privacy."), "{}", record.key);
         }
         fs::write(&kept, "blur = [").unwrap();
         fs::write(&file, "[fonts").unwrap();

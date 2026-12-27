@@ -11,7 +11,7 @@ use std::{
 };
 
 use dwerg_comp::{ClockKind, control::Command};
-use dwerg_curtain::{Access, Keeper, Login, serve};
+use dwerg_curtain::{Access, FACE, Keeper, Login, Look, Part, serve};
 use dwerg_test::{Desk, Image, Report, golden, program, root};
 use rustix::process::{Pid, Signal, kill_process};
 
@@ -35,8 +35,8 @@ const GREEN: [u8; 4] = [0x2e, 0xc2, 0x7e, 255];
 fn greeter(mode: &str) -> (tempfile::TempDir, Desk) {
     let dir = tempfile::tempdir().unwrap();
     std::fs::write(dir.path().join("mode"), mode).unwrap();
-    let desk =
-        Desk::greeter(&["640x480"; 2], ClockKind::Virtual, vec![program("dwerg-lock").into(), dir.path().into()]);
+    let program = vec![program("dwerg-lock").into(), dir.path().into()];
+    let desk = Desk::greeter(&["640x480"; 2], ClockKind::Virtual, program, &dir.path().join("curtain"));
     (dir, desk)
 }
 
@@ -53,7 +53,8 @@ fn a_login_screen_is_locked_from_the_start_and_ends_when_somebody_is_let_in() {
     comes(&desk);
     tap(&desk, A);
     assert!(desk.report().locked.0);
-    tap(&desk, ENTER);
+    // It ends before it could hear that the key is up again.
+    desk.control(&Command::Key { code: ENTER, pressed: true });
     assert!(desk.ends());
 }
 
@@ -234,7 +235,8 @@ fn shipped(sessions: &[&str], people: &[&str]) -> (tempfile::TempDir, Greetd, De
 /// The service that knows who logged in last, in this process.
 fn remembers(folder: &Path, boot: &str) {
     let listener = UnixListener::bind(folder.join(boot)).unwrap();
-    let keeper = Keeper::new(folder.into(), rustix::process::getuid().as_raw(), boot.into());
+    let me = rustix::process::getuid().as_raw();
+    let keeper = Keeper::new(folder.into(), me, me..=me, boot.into());
     std::thread::spawn(move || serve(&listener, keeper));
 }
 
@@ -269,12 +271,14 @@ fn shipped_after(
         fs::write(folder.join(format!("{id}.desktop")), session).unwrap();
     }
     let greetd = Greetd::at(&dir.path().join("greetd"));
+    let elsewhere = environment.iter().find_map(|set| set.strip_prefix("DWERG_CURTAIN="));
+    let curtain = elsewhere.map_or_else(|| dir.path().join("curtain"), Into::into);
     let of = |name, path: std::path::PathBuf| format!("{name}={}", path.display()).into();
     let mut program_of_it = vec![
         "env".into(),
         "LANG=en_US.UTF-8".into(),
         of("GREETD_SOCK", dir.path().join("greetd")),
-        of("DWERG_CURTAIN", dir.path().join("curtain")),
+        of("DWERG_CURTAIN", curtain.clone()),
         // The GPU's drivers are found by it too.
         format!("XDG_DATA_DIRS={}:/usr/local/share:/usr/share", dir.path().display()).into(),
     ];
@@ -287,7 +291,7 @@ fn shipped_after(
     program_of_it.extend([of("LD_PRELOAD", module), of("DWERG_TEST_PEOPLE", dir.path().join("passwd"))]);
     program_of_it.extend(environment.iter().map(Into::into));
     program_of_it.extend([program("dwerg-shell").into(), "--greeter".into()]);
-    let desk = Desk::greeter(&["1920x1080", "1280x720"], ClockKind::Real, program_of_it);
+    let desk = Desk::greeter(&["1920x1080", "1280x720"], ClockKind::Real, program_of_it, &curtain);
     // A test that is held up between the two halves of a key would write a letter twice.
     desk.control(&Command::Settings { toml: "[keyboard]\nrepeat = false".into() });
     desk.until("the login screen is drawn", |report| {
@@ -686,4 +690,77 @@ fn what_is_pressed_and_written_while_things_move_counts_at_once() {
     assert!(desk.ends());
     assert_eq!(names(&greetd), ["leo"]);
     assert_eq!(greetd.asked("post_auth_message_response")[0]["response"], "right");
+}
+
+const PAPERS: [[u8; 3]; 2] = [[0x10, 0x60, 0x30], [0x60, 0x20, 0x10]];
+
+/// A curtain in this folder that has the look of these two, each with a wallpaper and a picture in one colour.
+fn curtain_of(folder: &Path, users: [u32; 2]) -> String {
+    remembers(folder, "socket");
+    let (socket, me) = (folder.join("socket"), rustix::process::getuid().as_raw());
+    for (user, colour) in users.into_iter().zip(PAPERS) {
+        let pixels = |width: u32, height: u32, colour: [u8; 3]| colour.repeat((width * height) as usize);
+        let look = Look {
+            mark: 1,
+            region: "es_ES.UTF-8".into(),
+            is_24_hours: Some(false),
+            has_face: true,
+            papers: vec![(1920, 1080)],
+        };
+        let face = colour.map(|part| part + 0x50);
+        dwerg_curtain::looks(&socket, &look, vec![pixels(FACE, FACE, face), pixels(1920, 1080, colour)]).unwrap();
+        // Only this test's own user can leave one.
+        fs::rename(folder.join(me.to_string()), folder.join(user.to_string())).unwrap();
+    }
+    format!("DWERG_CURTAIN={}", socket.display())
+}
+
+#[test]
+fn everybody_has_their_own_wallpaper_and_picture() {
+    let folder = tempfile::tempdir().unwrap();
+    let environment = [curtain_of(folder.path(), [1001, 1002])];
+    let (_dir, greetd, desk) = shipped_after(None, &environment, &["dwerg"], &PEOPLE);
+    let has = |colour: Option<usize>| {
+        // It is darker behind the prompt.
+        let seen = colour.map_or([0.; 3], |at| PAPERS[at].map(|part| f64::from(part) * 0.65));
+        [1, 2].iter().all(|output| {
+            let now = desk.capture(*output).at(20, 700);
+            seen.iter().zip(now).all(|(seen, now)| (seen - f64::from(now)).abs() < 1.)
+        })
+    };
+    assert!(has(None), "nobody is chosen yet");
+    // The first of the list, once the keyboard rests there.
+    tap(&desk, ENTER);
+    desk.until("the first one's is there", |_| has(Some(0)));
+    tap(&desk, DOWN);
+    desk.until("the second one's is there", |_| has(Some(1)));
+    golden!("greeter", "looks", rest(&desk));
+    tap(&desk, DOWN);
+    desk.until("the third one has the usual one", |_| has(None));
+    write(&desk, "a");
+    tap(&desk, ENTER);
+    asks(&greetd, 1);
+    desk.until("it is that of whoever logs in", |_| has(Some(0)));
+    golden!("greeter", "look", rest(&desk));
+}
+
+/// The side of the session.
+#[test]
+fn a_session_leaves_what_the_login_screen_shows_of_its_user() {
+    let folder = tempfile::tempdir().unwrap();
+    remembers(folder.path(), "socket");
+    let (socket, me) = (folder.path().join("socket"), rustix::process::getuid().as_raw());
+    let settings = "appearance.wallpaper = \"#336699\"\nclock.format = \"24h\"\n";
+    let desk = Desk::with_curtain(&["640x480", "800x600", "640x480"], settings, &socket);
+    let look = |part| dwerg_curtain::look(&socket, me, part).ok();
+    desk.advance(ms(1000));
+    assert!(look(None).is_none(), "nothing rests yet");
+    desk.advance(ms(6000));
+    desk.until("it is there", |_| look(None).is_some());
+    let (first, pixels) = look(Some(Part::Paper(1))).unwrap();
+    assert_eq!((first.papers.as_slice(), first.is_24_hours), (&[(640, 480), (800, 600)][..], Some(true)));
+    assert_eq!((pixels.len(), &pixels[..3]), (800 * 600 * 3, &[0x33, 0x66, 0x99][..]));
+    desk.control(&Command::Settings { toml: format!("{settings}privacy.show-at-login = false") });
+    desk.advance(ms(6000));
+    desk.until("nothing of it is left", |_| look(None).is_some_and(|(look, _)| look.papers.is_empty()));
 }

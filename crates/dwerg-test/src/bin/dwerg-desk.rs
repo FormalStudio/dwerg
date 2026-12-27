@@ -1,7 +1,7 @@
 //! The compositor with its test control socket, as [`Desk`](dwerg_test::Desk) starts it:
 //! `dwerg-desk <control socket> <wayland socket> <real|virtual> <output>... [-- <shell> <argument>...]`, or
 //! `--greeter <program> <argument>...` at the end for the login screen. The settings are `settings.toml` beside the control
-//! socket, and wallpapers are kept in `DWERG_DESK_WALLPAPERS` if that is set.
+//! socket, and wallpapers are kept in `DWERG_DESK_WALLPAPERS` if that is set, and the look of the user in `DWERG_CURTAIN`.
 
 use std::{ffi::OsString, path::PathBuf};
 
@@ -38,6 +38,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         settings,
         backgrounds,
         wallpapers: std::env::var_os("DWERG_DESK_WALLPAPERS").map(PathBuf::from),
+        curtain: std::env::var_os("DWERG_CURTAIN").map(PathBuf::from),
         control: Some(control),
         ..Default::default()
     };

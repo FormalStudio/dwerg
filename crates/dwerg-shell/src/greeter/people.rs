@@ -1,6 +1,10 @@
 //! Who can log in, from the system's list of users.
 
-use std::{ffi::CStr, path::Path};
+use std::{ffi::CStr, io::ErrorKind, path::Path, sync::Arc};
+
+use dwerg_curtain::{FACE, Look, Part};
+use dwerg_ui::gpui::RenderImage;
+use image::{Frame, RgbaImage};
 
 /// Somebody the login screen offers.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -11,7 +15,24 @@ pub struct Person {
     pub login: String,
     /// Their name, or the same.
     pub name: String,
+    /// What their session left with the curtain, if there was one.
+    pub look: Option<Theirs>,
 }
+
+/// How somebody's desktop looks.
+#[derive(Clone, Debug)]
+pub struct Theirs {
+    pub look: Look,
+    pub face: Option<Arc<RenderImage>>,
+}
+
+impl PartialEq for Theirs {
+    fn eq(&self, other: &Self) -> bool {
+        self.look == other.look
+    }
+}
+
+impl Eq for Theirs {}
 
 /// Numbers of people, from `login.defs(5)`. The one behind them is of nobody.
 const PEOPLE: std::ops::RangeInclusive<u32> = 1000..=60_000;
@@ -23,6 +44,31 @@ impl Person {
         let ends = [words.next(), words.next_back()];
         ends.into_iter().flatten().filter_map(|word| word.chars().next()).flat_map(char::to_uppercase).collect()
     }
+}
+
+/// GPUI has blue first, and something for how much is seen.
+fn picture(pixels: &[u8]) -> Option<Arc<RenderImage>> {
+    let pixels = pixels.as_chunks::<3>().0.iter().flat_map(|[r, g, b]| [*b, *g, *r, 255]).collect();
+    Some(Arc::new(RenderImage::new(vec![Frame::new(RgbaImage::from_raw(FACE, FACE, pixels)?)])))
+}
+
+/// Adds what each of them has left with the curtain. It is on the same machine, so it is asked before anybody is shown, and no
+/// more once it does not answer.
+pub fn with_looks(mut people: Vec<Person>, socket: &Path) -> Vec<Person> {
+    for person in &mut people {
+        match dwerg_curtain::look(socket, person.id, Some(Part::Face)) {
+            Ok((look, face)) => person.look = Some(Theirs { look, face: picture(&face) }),
+            // It hangs up where there is nothing.
+            Err(error)
+                if matches!(error.kind(), ErrorKind::NotFound | ErrorKind::ConnectionRefused | ErrorKind::TimedOut) =>
+            {
+                tracing::warn!("nobody has a picture: {error}");
+                break;
+            }
+            Err(_) => {}
+        }
+    }
+    people
 }
 
 /// Everybody who can, by name. The list can come from a server, so it belongs on a thread that may wait.
@@ -49,7 +95,7 @@ fn person(id: u32, login: String, full: &str, shell: &str) -> Option<Person> {
         return None;
     }
     let full = full.split(',').next().unwrap_or_default().trim();
-    Some(Person { id, name: if full.is_empty() { login.clone() } else { full.to_owned() }, login })
+    Some(Person { id, name: if full.is_empty() { login.clone() } else { full.to_owned() }, login, look: None })
 }
 
 fn in_order(mut people: Vec<Person>) -> Vec<Person> {

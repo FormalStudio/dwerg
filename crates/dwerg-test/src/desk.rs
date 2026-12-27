@@ -199,10 +199,16 @@ impl Desk {
         Self::start_with(options, None, "")
     }
 
-    /// Starts the login screen, which this program shows.
-    pub fn greeter(outputs: &[&str], clock: ClockKind, program: Vec<OsString>) -> Self {
+    /// Starts the login screen, which this program shows. The looks of users are where this curtain listens.
+    pub fn greeter(outputs: &[&str], clock: ClockKind, program: Vec<OsString>, curtain: &Path) -> Self {
         let outputs = outputs.iter().map(ToString::to_string).collect();
-        Self::begin(DeskOptions { outputs, clock, shell: program }, None, "", "--greeter", None)
+        Self::begin(
+            DeskOptions { outputs, clock, shell: program },
+            None,
+            "",
+            "--greeter",
+            &[("DWERG_CURTAIN", curtain)],
+        )
     }
 
     /// Starts as the main process of a session, with the test at the other end of the notification socket.
@@ -214,15 +220,34 @@ impl Desk {
     /// Starts one with a clock that goes on, which keeps wallpapers as large as a display in this folder.
     pub fn with_cache(outputs: &[&str], folder: &Path) -> Self {
         let outputs = outputs.iter().map(ToString::to_string).collect();
-        Self::begin(DeskOptions { outputs, clock: ClockKind::Real, shell: Vec::new() }, None, "", "--", Some(folder))
+        Self::begin(
+            DeskOptions { outputs, clock: ClockKind::Real, shell: Vec::new() },
+            None,
+            "",
+            "--",
+            &[("DWERG_DESK_WALLPAPERS", folder)],
+        )
+    }
+
+    /// Starts one that leaves with this curtain what the login screen shows of its user.
+    pub fn with_curtain(outputs: &[&str], settings: &str, curtain: &Path) -> Self {
+        let outputs = outputs.iter().map(ToString::to_string).collect();
+        let options = DeskOptions { outputs, clock: ClockKind::Virtual, shell: Vec::new() };
+        Self::begin(options, None, settings, "--", &[("DWERG_CURTAIN", curtain)])
     }
 
     /// Like the session itself, with settings in place before the first frame.
     pub fn start_with(options: DeskOptions, notify: Option<&Path>, settings: &str) -> Self {
-        Self::begin(options, notify, settings, "--", None)
+        Self::begin(options, notify, settings, "--", &[])
     }
 
-    fn begin(options: DeskOptions, notify: Option<&Path>, settings: &str, what: &str, cache: Option<&Path>) -> Self {
+    fn begin(
+        options: DeskOptions,
+        notify: Option<&Path>,
+        settings: &str,
+        what: &str,
+        places: &[(&str, &Path)],
+    ) -> Self {
         let dir = tempfile::tempdir().unwrap();
         let log = File::create(dir.path().join("log")).unwrap();
         let clock = if options.clock == ClockKind::Virtual { "virtual" } else { "real" };
@@ -233,10 +258,11 @@ impl Desk {
         if let Some(notify) = notify {
             command.env("NOTIFY_SOCKET", notify);
         }
-        if let Some(cache) = cache {
-            command.env("DWERG_DESK_WALLPAPERS", cache);
-        }
-        command.arg(dir.path().join("control")).args([SOCKET, clock]).args(&options.outputs);
+        command
+            .envs(places.iter().copied())
+            .arg(dir.path().join("control"))
+            .args([SOCKET, clock])
+            .args(&options.outputs);
         if !options.shell.is_empty() {
             command.arg(what).args(&options.shell);
         }

@@ -4,7 +4,7 @@
 
 use std::{
     collections::BTreeMap,
-    io::{self, Read, Write},
+    io::{self, BufReader, BufWriter, Read, Write},
     net::Shutdown,
     os::unix::net::UnixStream,
     path::{Path, PathBuf},
@@ -15,17 +15,23 @@ use std::{
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
 mod keeper;
+mod record;
 
 pub use keeper::{Keeper, serve};
+pub use record::{FACE, Look, PAPERS, Part};
 
 /// Where the service listens.
 pub const SOCKET: &str = "/run/dwerg/curtain";
 /// Names another one, for tests.
 const ELSEWHERE: &str = "DWERG_CURTAIN";
 /// More is from nobody that means well.
-const MOST: usize = 16 * 1024;
+const MOST: u64 = 16 * 1024;
 /// No side waits longer for the other: neither the login screen nor a desktop may stand still for this.
 const PATIENCE: Duration = Duration::from_millis(500);
+/// Pictures take longer, and nobody stands still for them.
+const PICTURES: Duration = Duration::from_secs(10);
+/// The login screen has the usual wallpaper until this one comes.
+const PAPER: Duration = Duration::from_secs(3);
 
 /// What is said to it, one on each connection.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -39,6 +45,12 @@ pub enum Order {
     Known,
     /// How the login screen is to look from now on.
     Access(Access),
+    /// What is to be seen of whoever says it before they log in. A [`Look`] and the pixels of its pictures follow.
+    Looks,
+    /// Whether the last one of whoever says it has this mark.
+    Has(u64),
+    /// The login screen asks for the [`Look`] of this user, and for one of its pictures.
+    Look(u32, Option<Part>),
 }
 
 /// Somebody who was let in.
@@ -94,46 +106,115 @@ pub fn known(socket: &Path) -> io::Result<Known> {
     ask(socket, &Order::Known)
 }
 
-/// On a thread of its own: a service that hangs can hold up the connection itself, which takes no time limit.
+/// Has this user's own look and pictures kept in place of those of before: the picture of the user where it has one, and then
+/// its wallpapers, red, green and blue of each pixel.
+pub fn looks(
+    socket: &Path,
+    look: &Look,
+    pictures: impl IntoIterator<Item = Vec<u8>> + Send + 'static,
+) -> io::Result<()> {
+    let look = look.clone();
+    apart(socket, PICTURES, move |stream| {
+        let mut stream = BufWriter::new(stream);
+        serde_json::to_writer(&mut stream, &Order::Looks)?;
+        stream.write_all(b"\n")?;
+        look.write(&mut stream)?;
+        pictures.into_iter().try_for_each(|picture| stream.write_all(&picture))?;
+        let mut stream = stream.into_inner()?;
+        stream.ends()?;
+        receive(&mut stream)
+    })
+}
+
+/// Whether what is kept of this user has this mark, so that nothing has to be sent.
+pub fn has(socket: &Path, mark: u64) -> io::Result<bool> {
+    ask(socket, &Order::Has(mark))
+}
+
+/// How a user's desktop looks, and the pixels of a picture where it has that.
+pub fn look(socket: &Path, user: u32, part: Option<Part>) -> io::Result<(Look, Vec<u8>)> {
+    let patience = if matches!(part, Some(Part::Paper(_))) { PAPER } else { PATIENCE };
+    apart(socket, patience, move |mut stream| {
+        send(&mut stream, &Order::Look(user, part))?;
+        record::receive(&mut BufReader::new(stream), part)
+    })
+}
+
 fn ask<T: DeserializeOwned + Send + 'static>(socket: &Path, order: &Order) -> io::Result<T> {
-    let (socket, order) = (socket.to_owned(), order.clone());
+    let order = order.clone();
+    apart(socket, PATIENCE, move |mut stream| {
+        send(&mut stream, &order)?;
+        receive(&mut stream)
+    })
+}
+
+/// On a thread of its own: a service that hangs can hold up the connection itself, which takes no time limit.
+fn apart<T: Send + 'static>(
+    socket: &Path,
+    patience: Duration,
+    talk: impl FnOnce(Talk) -> io::Result<T> + Send + 'static,
+) -> io::Result<T> {
+    let socket = socket.to_owned();
     let (tell, hear) = mpsc::channel();
     std::thread::Builder::new().spawn(move || {
-        let answer = UnixStream::connect(socket).and_then(|mut stream| {
-            send(&mut stream, &order)?;
-            receive(&mut stream)
-        });
+        let answer = UnixStream::connect(socket).and_then(|stream| talk(Talk::new(stream, patience)));
         // Nobody waits for it any more when it comes too late.
         drop(tell.send(answer));
     })?;
-    hear.recv_timeout(2 * PATIENCE).unwrap_or_else(|_| Err(io::ErrorKind::TimedOut.into()))
+    hear.recv_timeout(2 * patience).unwrap_or_else(|_| Err(io::ErrorKind::TimedOut.into()))
 }
 
-/// The end of what is sent is the end of this side.
-fn send(stream: &mut UnixStream, what: &impl Serialize) -> io::Result<()> {
-    stream.set_write_timeout(Some(PATIENCE))?;
-    stream.write_all(&serde_json::to_vec(what)?)?;
-    stream.shutdown(Shutdown::Write)
+/// A connection that ends at some time, however slowly the other side says something.
+struct Talk {
+    stream: UnixStream,
+    until: Instant,
 }
 
-fn receive<T: DeserializeOwned>(stream: &mut UnixStream) -> io::Result<T> {
-    let until = Instant::now() + PATIENCE;
-    let (mut all, mut part) = (Vec::new(), [0; 1024]);
-    loop {
-        // One that sends a byte now and then is waited for no longer than one that sends nothing.
-        let left = until.saturating_duration_since(Instant::now());
-        if left.is_zero() {
-            return Err(io::ErrorKind::TimedOut.into());
-        }
-        stream.set_read_timeout(Some(left))?;
-        match stream.read(&mut part) {
-            Ok(0) => return Ok(serde_json::from_slice(&all)?),
-            Ok(count) => all.extend_from_slice(&part[..count]),
-            Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
-            Err(error) => return Err(error),
-        }
-        if all.len() > MOST {
-            return Err(io::Error::new(io::ErrorKind::InvalidData, "it says too much"));
-        }
+impl Talk {
+    fn new(stream: UnixStream, patience: Duration) -> Self {
+        Self { stream, until: Instant::now() + patience }
     }
+
+    fn left(&self) -> io::Result<Option<Duration>> {
+        let left = self.until.saturating_duration_since(Instant::now());
+        if left.is_zero() { Err(io::ErrorKind::TimedOut.into()) } else { Ok(Some(left)) }
+    }
+
+    /// The end of what is sent is the end of this side.
+    fn ends(&mut self) -> io::Result<()> {
+        self.stream.shutdown(Shutdown::Write)
+    }
+}
+
+impl Read for Talk {
+    fn read(&mut self, into: &mut [u8]) -> io::Result<usize> {
+        self.stream.set_read_timeout(self.left()?)?;
+        self.stream.read(into)
+    }
+}
+
+impl Write for Talk {
+    fn write(&mut self, from: &[u8]) -> io::Result<usize> {
+        self.stream.set_write_timeout(self.left()?)?;
+        self.stream.write(from)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+fn send(stream: &mut Talk, what: &impl Serialize) -> io::Result<()> {
+    stream.write_all(&serde_json::to_vec(what)?)?;
+    stream.ends()
+}
+
+/// All that comes until the end.
+fn receive<T: DeserializeOwned>(stream: &mut impl Read) -> io::Result<T> {
+    let mut all = Vec::new();
+    stream.take(MOST + 1).read_to_end(&mut all)?;
+    if all.len() as u64 > MOST {
+        return Err(io::Error::new(io::ErrorKind::InvalidData, "it says too much"));
+    }
+    Ok(serde_json::from_slice(&all)?)
 }

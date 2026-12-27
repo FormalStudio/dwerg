@@ -8,7 +8,7 @@ use dwerg_ui::{
         AnyElement, App, AppContext, Context, DisplayId, Div, Entity, FocusHandle, FontWeight, Hsla,
         InteractiveElement, IntoElement, KeyDownEvent, MouseButton, ParentElement, Pixels, Point, Render, Role as Name,
         ScrollDelta, ScrollEvent, ScrollHandle, SharedString, Size, Stateful, StatefulInteractiveElement, Styled, Task,
-        TouchPhase, Window, black, deferred, div, point, prelude::FluentBuilder, px, relative, rgb, white,
+        TouchPhase, Window, black, deferred, div, img, point, prelude::FluentBuilder, px, relative, rgb, white,
     },
     style::{Style, Type},
 };
@@ -342,11 +342,15 @@ fn circle_above(below: Pixels, style: &Style, window: &Window) -> Circle {
     Circle { x: window.viewport_size().width / 2., y: below - style.em(12.) - across / 2., across }
 }
 
-/// The initials of somebody, or a sign for whoever is not known.
+/// The picture or the initials of somebody, or a sign for whoever is not known.
 fn portrait(person: Option<&Person>, size: f32, style: &Style) -> impl IntoElement + use<> {
     let fill: Hsla = rgb(person.map_or(NOBODY, |person| SWATCHES[person.id as usize % SWATCHES.len()])).into();
     let face = div().flex_none().size(px(size)).rounded_full().bg(fill).flex().items_center().justify_center();
     let face = face.text_color(white());
+    let picture = person.and_then(|person| person.look.as_ref()?.face.clone());
+    if let Some(picture) = picture {
+        return face.child(img(picture).size_full().rounded_full());
+    }
     match person {
         Some(person) => face.child(
             div()

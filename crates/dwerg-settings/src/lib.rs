@@ -43,7 +43,12 @@ mod watch;
 mod windows;
 mod write;
 
-use std::{collections::BTreeMap, ffi::OsString, ops::Deref, path::PathBuf};
+use std::{
+    collections::BTreeMap,
+    ffi::OsString,
+    ops::Deref,
+    path::{Path, PathBuf},
+};
 
 pub use toml::Value;
 
@@ -88,6 +93,13 @@ pub fn cache_folder(variable: impl Fn(&str) -> Option<OsString>) -> Option<PathB
     let set = |name| variable(name).map(PathBuf::from).filter(|folder| folder.is_absolute());
     let folder = set("XDG_CACHE_HOME").or_else(|| Some(set("HOME")?.join(".cache")))?;
     Some(folder.join("dwerg"))
+}
+
+/// The picture of a user, by the name they log in with. Only one's own home folder can be read.
+pub fn face(login: &str, home: Option<&Path>) -> Option<PathBuf> {
+    // Where AccountsService keeps the pictures, readable for everybody.
+    let kept = Path::new("/var/lib/AccountsService/icons").join(login);
+    [Some(kept), home.map(|home| home.join(".face"))].into_iter().flatten().find(|file| file.is_file())
 }
 
 /// The user's file, whether it is there or not. `variable` is the environment.

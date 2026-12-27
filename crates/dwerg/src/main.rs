@@ -69,6 +69,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         settings: dwerg_settings::user_file(variable),
         kept: dwerg_settings::kept_file(variable),
         wallpapers: dwerg_settings::cache_folder(variable).map(|folder| folder.join("wallpapers")),
+        // One in a window is a guest of a session that has its own look.
+        curtain: matches!(backend, Backend::Tty).then(dwerg_curtain::socket),
         shell: if greeter { Vec::new() } else { shell },
         lock: vec![lock, if greeter { "--greeter" } else { "--lock" }.into()],
         greeter,

@@ -8,10 +8,7 @@ use nd_icons::Icon;
 
 /// The picture of a user, by the name they log in with. Only `is_own` has one in the home folder that can be read.
 pub(crate) fn picture(login: &str, is_own: bool) -> Option<PathBuf> {
-    // Where AccountsService keeps the pictures, readable for everybody.
-    let kept = PathBuf::from("/var/lib/AccountsService/icons").join(login);
-    let home = std::env::home_dir().filter(|_| is_own).map(|home| home.join(".face"));
-    [Some(kept), home].into_iter().flatten().find(|file| file.is_file())
+    dwerg_settings::face(login, std::env::home_dir().filter(|_| is_own).as_deref())
 }
 
 /// Draws it in a circle, or the sign for somebody without one.

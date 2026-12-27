@@ -2,17 +2,20 @@
 
 use std::{
     collections::BTreeMap,
-    fs, io,
+    fs,
+    io::{self, BufRead, BufReader, Read},
+    ops::RangeInclusive,
     os::unix::net::{UnixListener, UnixStream},
     path::{Path, PathBuf},
     sync::{Arc, Mutex, PoisonError},
+    time::Instant,
 };
 
 use rustix::net::sockopt::socket_peercred;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use tempfile::NamedTempFile;
 
-use crate::{Access, Known, Last, Login, Order, receive, send};
+use crate::{Access, Known, Last, Login, MOST, Order, PATIENCE, PICTURES, Talk, record::Records, send};
 
 /// So many are heard at the same time. Anybody on the machine can connect.
 const AT_ONCE: usize = 16;
@@ -41,6 +44,9 @@ pub struct Keeper {
     boot: String,
     kept: Option<Kept>,
     access: Access,
+    records: Records,
+    /// Held by the one that sends pictures, so that the others are heard meanwhile.
+    pictures: Arc<Mutex<()>>,
 }
 
 /// What an earlier one has left. A file that cannot be read is as if there were none.
@@ -57,10 +63,11 @@ fn read<T: DeserializeOwned>(folder: &Path, name: &str) -> Option<T> {
 }
 
 impl Keeper {
-    /// With what an earlier one has left in its folder.
-    pub fn new(folder: PathBuf, greeter: u32, boot: String) -> Self {
+    /// With what an earlier one has left in its folder. Only `people` have a look of their own.
+    pub fn new(folder: PathBuf, greeter: u32, people: RangeInclusive<u32>, boot: String) -> Self {
         let (kept, access) = (read(&folder, LAST), read(&folder, ACCESS).unwrap_or_default());
-        Self { folder, greeter, boot, kept, access }
+        let records = Records::new(folder.clone(), people);
+        Self { folder, greeter, boot, kept, access, records, pictures: Arc::default() }
     }
 
     fn opens(&mut self, from: u32, login: Login) -> io::Result<()> {
@@ -137,9 +144,12 @@ pub fn serve(listener: &UnixListener, keeper: Keeper) -> io::Result<()> {
     Ok(())
 }
 
-fn answer(mut stream: UnixStream, keeper: &Mutex<Keeper>) -> io::Result<()> {
+fn answer(stream: UnixStream, keeper: &Mutex<Keeper>) -> io::Result<()> {
     let from = socket_peercred(&stream)?.uid.as_raw();
-    let order = receive(&mut stream)?;
+    let mut stream = BufReader::new(Talk::new(stream, PATIENCE));
+    let mut order = Vec::new();
+    (&mut stream).take(MOST).read_until(b'\n', &mut order)?;
+    let order = serde_json::from_slice(&order)?;
     let mut keeper = keeper.lock().unwrap_or_else(PoisonError::into_inner);
     match order {
         Order::Opens(login) => keeper.opens(from, login)?,
@@ -148,21 +158,39 @@ fn answer(mut stream: UnixStream, keeper: &Mutex<Keeper>) -> io::Result<()> {
         Order::Known => {
             let known = keeper.known(from)?;
             drop(keeper);
-            return send(&mut stream, &known);
+            return send(stream.get_mut(), &known);
+        }
+        Order::Has(mark) => {
+            let records = keeper.records.clone();
+            drop(keeper);
+            return send(stream.get_mut(), &records.has(from, mark));
+        }
+        Order::Looks => {
+            let (records, pictures) = (keeper.records.clone(), keeper.pictures.clone());
+            drop(keeper);
+            let _one = pictures.try_lock().map_err(|_| io::Error::from(io::ErrorKind::ResourceBusy))?;
+            stream.get_mut().until = Instant::now() + PICTURES;
+            records.keep(from, &mut stream)?;
+            return send(stream.get_mut(), &());
+        }
+        Order::Look(user, part) => {
+            keeper.only_greeter(from)?;
+            let records = keeper.records.clone();
+            drop(keeper);
+            stream.get_mut().until = Instant::now() + PICTURES;
+            return records.send(user, part, stream.get_mut());
         }
     }
     drop(keeper);
-    send(&mut stream, &())
+    send(stream.get_mut(), &())
 }
 
 #[cfg(test)]
 mod tests {
-    use std::{
-        io::Write,
-        time::{Duration, Instant},
-    };
+    use std::{io::Write, time::Duration};
 
     use super::*;
+    use crate::{Look, Part};
 
     const GREETER: u32 = 900;
 
@@ -171,7 +199,7 @@ mod tests {
     }
 
     fn keeper(folder: &Path, boot: &str) -> Keeper {
-        Keeper::new(folder.into(), GREETER, boot.into())
+        Keeper::new(folder.into(), GREETER, 1000..=60_000, boot.into())
     }
 
     fn last(keeper: &Keeper) -> Option<Last> {
@@ -240,7 +268,7 @@ mod tests {
         let socket = dir.path().join("socket");
         let listener = UnixListener::bind(&socket).unwrap();
         let me = rustix::process::getuid().as_raw();
-        let keeper = Keeper::new(dir.path().into(), me, "a".into());
+        let keeper = Keeper::new(dir.path().into(), me, me..=me, "a".into());
         std::thread::spawn(move || serve(&listener, keeper));
         let _silent: Vec<_> = (0..4).map(|_| UnixStream::connect(&socket).unwrap()).collect();
         let mut loud = UnixStream::connect(&socket).unwrap();
@@ -263,5 +291,25 @@ mod tests {
         let begin = Instant::now();
         assert!(crate::known(&socket).is_err());
         assert!(begin.elapsed() < Duration::from_secs(5));
+    }
+
+    #[test]
+    fn a_look_goes_to_the_login_screen_with_its_pictures() {
+        let dir = tempfile::tempdir().unwrap();
+        let socket = dir.path().join("socket");
+        let listener = UnixListener::bind(&socket).unwrap();
+        let me = rustix::process::getuid().as_raw();
+        let keeper = Keeper::new(dir.path().into(), me, me..=me, "a".into());
+        std::thread::spawn(move || serve(&listener, keeper));
+        let look = Look { mark: 5, papers: vec![(1920, 1080), (8, 2)], ..Look::default() };
+        let pictures = vec![vec![7; 1920 * 1080 * 3], vec![9; 48]];
+        assert!(!crate::has(&socket, 5).unwrap());
+        crate::looks(&socket, &look, pictures.clone()).unwrap();
+        assert!(crate::has(&socket, 5).unwrap());
+        for (at, pixels) in pictures.into_iter().enumerate() {
+            assert!(crate::look(&socket, me, Some(Part::Paper(at))).unwrap() == (look.clone(), pixels), "{at}");
+        }
+        assert_eq!(crate::look(&socket, me, None).unwrap(), (look, Vec::new()));
+        assert!(crate::look(&socket, me + 1, None).is_err());
     }
 }

@@ -48,11 +48,11 @@ PAM service, for the session from the greeter through greetd's `start_session`.
   Aurora's service (`aurora-touchid-rearm` 1-10) takes that first password only from `gdm-password`, `sddm`, `plasmalogin` and
   `login`: after its first finger such an account writes its password at the lock once more.
 * **What the greeter knows of a user** is written by the session and sent to the curtain, which takes the uid from the socket and
-  not from the message, and keeps it in `/var/lib/dwerg/greeter/<uid>`: name, picture (256 x 256), theme, clock, and the wallpaper
-  as large as each display, 3 at most. Pictures are bare pixels with a fixed head, so the greeter decodes no file format and only compares a
+  not from the message, and keeps it in `/var/lib/dwerg/greeter/<uid>`: picture (256 x 256), region and hours of the clock, and the wallpaper
+  as large as each display, 3 at most. It is sent 5 s after the last change of any of it, and not when the curtain has it already. Pictures are bare pixels with a fixed head, so the greeter decodes no file format and only compares a
   length. A record that is too large, damaged or of another version is as if there were none.
-  Only the greeter's user can read the folder.
-* **It leaves the user's home,** and others can see the wallpaper on the login screen. A setting turns that off, and the greeter and the
+  Only the curtain can read the folder, and it answers only the greeter's user.
+* **It leaves the user's home,** and others can see the wallpaper on the login screen. `privacy.show-at-login` turns that off, and the greeter and the
   hand-over then have the default wallpaper, so the motion stays whole. It is off by default for a home that is encrypted by itself
   (systemd-homed, fscrypt), and the setting says why.
 * **The hand-over** is a record with a version: per display its connector, mode, scale and turn, the number of the

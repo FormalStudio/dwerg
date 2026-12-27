@@ -20,7 +20,7 @@ use std::{
 };
 
 use dwerg_curtain::{Access, Last, Login, Order as Word};
-use dwerg_protocol::client::dwerg_lock_v1::{DwergLockV1, Event as LockEvent};
+use dwerg_protocol::client::dwerg_lock_v1::{self, DwergLockV1, Event as LockEvent};
 use dwerg_services::{
     apps::App as Desktop,
     clock::{ClockFormat, Ticks, locale},
@@ -30,6 +30,7 @@ use dwerg_settings::{Origin, Settings};
 use dwerg_ui::gpui::{
     AnyWindowHandle, App, AppContext, Context, DisplayId, Entity, KeyDownEvent, SharedString, Task, px, size,
 };
+use wayland_client::Proxy;
 
 use self::{list::List, people::Person, view::Screen};
 use crate::{
@@ -56,6 +57,9 @@ const GOES: Duration = Duration::from_secs(10);
 const ENDS: Duration = Duration::from_secs(60);
 /// So that the frame with the time alone is seen before the compositor ends: two of 60 Hz.
 const LAST: Duration = Duration::from_millis(34);
+
+/// How long the keyboard rests on somebody in the list before their wallpaper comes.
+const PREVIEWS: Duration = Duration::from_millis(150);
 
 /// How pam_unix begins to say that a password is too old, and what it says before it asks for a new one. In English always, since
 /// greetd never sets a locale.
@@ -146,6 +150,9 @@ struct Greeter {
     alone: Option<Task<()>>,
     /// The compositor's end of it, once there is a surface.
     way: Option<DwergLockV1>,
+    /// Whose wallpaper the compositor was told to show, and the one that is next in the list.
+    shown: Option<u32>,
+    previews: Option<(u32, Task<()>)>,
     /// Somebody is let in, and this process ends.
     over: Option<Task<()>>,
 }
@@ -158,9 +165,10 @@ pub fn start(cx: &mut App) {
         dwerg_curtain::Known::default()
     });
     Look::set(&settings(known.access), cx);
-    let region = ClockFormat::of_region(locale(|name| std::env::var(name).ok()));
+    let set = |name| std::env::var(name).ok().filter(|value| !value.is_empty());
+    let region = set("LC_ALL").or_else(|| set("LC_TIME")).or_else(|| set("LANG"));
     let greeter = cx.new(|_| Greeter {
-        format: ClockFormat { date: false, weekday: false, seconds: false, ..region },
+        format: format(&region.unwrap_or_default(), None),
         layouts: Vec::new(),
         layout: 0,
         screens: HashMap::new(),
@@ -190,8 +198,11 @@ pub fn start(cx: &mut App) {
         slow: None,
         alone: None,
         way: None,
+        shown: None,
+        previews: None,
         over: None,
     });
+    cx.observe(&greeter, |greeter, cx| greeter.update(cx, Greeter::shows)).detach();
     let covered = greeter.clone();
     cx.observe_displays(move |_, cx| cover(&covered, cx)).detach();
     let ends = greeter.clone();
@@ -207,6 +218,13 @@ pub fn start(cx: &mut App) {
         greeter.look_up(cx);
         Greeter::look_at_ends(cx);
     });
+}
+
+/// The clock as somebody has it. The date is a line of its own.
+fn format(region: &str, is_24_hours: Option<bool>) -> ClockFormat {
+    let of_region = ClockFormat::of_region(locale(|name| (name == "LC_ALL").then(|| region.into())));
+    let hours_24 = is_24_hours.unwrap_or(of_region.hours_24);
+    ClockFormat { hours_24, date: false, weekday: false, seconds: false, ..of_region }
 }
 
 /// What the look of this program is made from.
@@ -251,7 +269,10 @@ fn cover(greeter: &Entity<Greeter>, cx: &mut App) {
     }
     let hears = greeter.clone();
     match surface::lock(cx, move |event, cx| hears.update(cx, |greeter, cx| greeter.told(event, cx))) {
-        Ok(way) => greeter.update(cx, |greeter, _| greeter.way = Some(way)),
+        Ok(way) => greeter.update(cx, |greeter, cx| {
+            greeter.way = Some(way);
+            greeter.shows(cx);
+        }),
         Err(error) => {
             tracing::error!("nobody can be let in: {error:#}");
             cx.quit();
@@ -286,8 +307,12 @@ impl Greeter {
 
     /// Finds out who can log in, and into what.
     fn look_up(&self, cx: &mut Context<Self>) {
-        let read =
-            cx.background_spawn(async { (people::everybody(), sessions::installed(|name| std::env::var(name).ok())) });
+        let read = cx.background_spawn(async {
+            (
+                people::with_looks(people::everybody(), &dwerg_curtain::socket()),
+                sessions::installed(|name| std::env::var(name).ok()),
+            )
+        });
         cx.spawn(async move |greeter, cx| {
             let (people, desktops) = read.await;
             greeter
@@ -324,9 +349,48 @@ impl Greeter {
     /// Types with another layout.
     fn types_with(&self, layout: usize) {
         if let Some(way) = &self.way {
-            way.set_layout(layout as u32);
+            // The compositor can be older than this program, after an update.
+            if way.version() >= dwerg_lock_v1::REQ_SET_LAYOUT_SINCE {
+                way.set_layout(layout as u32);
+                surface::wayland_flush(way);
+            }
+        }
+    }
+
+    /// Whose wallpaper is to be seen: that of whoever logs in, and in the list that of the one in use. None for the one that is
+    /// there.
+    fn guest(&self) -> Option<u32> {
+        match &self.who {
+            Who::Listed(person) => Some(person.id),
+            Who::Unlisted | Who::Named(_) => Some(0),
+            Who::Choosing(list) => self.people.get(list.at).filter(|_| self.prompt).map(|person| person.id),
+        }
+    }
+
+    /// Has the wallpaper follow. In the list only once the keyboard rests on somebody, so that nothing flickers past.
+    fn shows(&mut self, cx: &mut Context<Self>) {
+        let Some(guest) = self.guest() else { return self.previews = None };
+        if self.shown == Some(guest) {
+            self.previews = None;
+        } else if !matches!(self.who, Who::Choosing(_)) {
+            self.previews = None;
+            self.show(guest);
+        } else if self.previews.as_ref().is_none_or(|(of, _)| *of != guest) {
+            let waits = cx.spawn(async move |greeter, cx| {
+                cx.background_executor().timer(PREVIEWS).await;
+                greeter.update(cx, |greeter, _| greeter.show(guest)).ok();
+            });
+            self.previews = Some((guest, waits));
+        }
+    }
+
+    fn show(&mut self, guest: u32) {
+        let Some(way) = &self.way else { return };
+        if way.version() >= dwerg_lock_v1::REQ_SHOW_USER_SINCE {
+            way.show_user(guest);
             surface::wayland_flush(way);
         }
+        self.shown = Some(guest);
     }
 
     /// Finds out how the machine may be ended.
@@ -479,6 +543,9 @@ impl Greeter {
             (Who::Listed(person), Some(last)) => last.desktops.get(&person.login),
             _ => None,
         };
+        if let Who::Listed(Person { look: Some(theirs), .. }) = &who {
+            self.format = format(&theirs.look.region, theirs.look.is_24_hours);
+        }
         let desktop = theirs.and_then(|theirs| self.desktops.iter().position(|desktop| desktop.id == *theirs));
         (self.who, self.desktop) = (who, desktop.unwrap_or(0));
     }
@@ -904,5 +971,17 @@ impl Greeter {
             cx.update(|cx| cx.quit());
         }));
         cx.notify();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_clock_is_that_of_the_region_unless_somebody_has_said_otherwise() {
+        let has_24 = |region: &str, said| format(region, said).hours_24;
+        assert_eq!([has_24("es_ES.UTF-8", None), has_24("en_US.UTF-8", None)], [true, false]);
+        assert_eq!([has_24("es_ES.UTF-8", Some(false)), has_24("en_US.UTF-8", Some(true))], [false, true]);
     }
 }

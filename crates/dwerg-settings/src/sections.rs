@@ -343,6 +343,11 @@ table! {
         pub allowed_programs: Vec<PathBuf> = Vec::new() => Privacy / Shown: "Allowed Programs" {
             words: "record screen type clipboard permission", plugin: Plugin::Never, opens: true,
         },
+        /// Whether the login screen shows the user's wallpaper, and their picture from the home folder, to whoever stands in
+        /// front of it. Without it that is so unless the home folder is encrypted by itself: nothing may leave it then.
+        pub show_at_login: Option<bool> = None => Privacy / Shown: "Wallpaper on the Login Screen" {
+            words: "greeter picture background encrypted home",
+        },
     }
 
     /// What differs for one app: `[apps."steam_app_620"]`.

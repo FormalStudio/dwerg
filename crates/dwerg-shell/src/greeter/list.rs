@@ -84,7 +84,8 @@ mod tests {
     use super::*;
 
     fn people(names: &[&str]) -> Vec<Person> {
-        let person = |(name, id): (&&str, u32)| Person { id, login: name.to_lowercase(), name: (*name).into() };
+        let person =
+            |(name, id): (&&str, u32)| Person { id, login: name.to_lowercase(), name: (*name).into(), look: None };
         names.iter().zip(1000..).map(person).collect()
     }
 

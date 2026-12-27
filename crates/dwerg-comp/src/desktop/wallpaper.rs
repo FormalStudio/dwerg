@@ -1,6 +1,7 @@
 //! The wallpaper: decoded and scaled on the worker, once for each size of a display, and faded in over what was there.
 
 mod kept;
+mod look;
 mod place;
 
 use std::{
@@ -25,6 +26,7 @@ use jxl_oxide::{AllocTracker, EnumColourEncoding, JxlImage, JxlThreadPool, Rende
 
 use self::{
     kept::{Cache, Kept},
+    look::Curtain,
     place::Part,
 };
 use super::upload::Pixels;
@@ -89,6 +91,14 @@ pub(super) struct Wallpaper {
     /// The ones before, until nothing of them is seen.
     old: Vec<ContentId>,
     asked: bool,
+    curtain: Curtain,
+}
+
+impl Wallpaper {
+    /// Whether there can be something other than the plain colour.
+    fn has_picture(&self) -> bool {
+        self.picture.is_some() || self.curtain.guest.is_some()
+    }
 }
 
 /// The wallpaper that a node shows.
@@ -240,7 +250,13 @@ impl Keep {
 
 impl State {
     /// Where to keep scaled pictures and where to find the originals.
-    pub(crate) fn keep_wallpapers(&mut self, cache: Option<PathBuf>, backgrounds: Option<PathBuf>) {
+    pub(crate) fn keep_wallpapers(
+        &mut self,
+        cache: Option<PathBuf>,
+        backgrounds: Option<PathBuf>,
+        curtain: Option<PathBuf>,
+    ) {
+        self.desktop.wallpaper.curtain.socket = curtain;
         self.desktop.wallpaper.cache = cache;
         self.desktop.wallpaper.backgrounds = backgrounds;
     }
@@ -265,11 +281,17 @@ impl State {
             return;
         }
         (wallpaper.picture, wallpaper.ground) = (picture, ground);
+        self.renew_wallpaper();
+    }
+
+    /// Has another picture made in place of what is there.
+    fn renew_wallpaper(&mut self) {
+        let wallpaper = &mut self.desktop.wallpaper;
         wallpaper.change += 1;
         wallpaper.wanted.clear();
         let before = std::mem::take(&mut wallpaper.papers);
         wallpaper.old.extend(before.into_values());
-        if wallpaper.picture.is_none() {
+        if !wallpaper.has_picture() {
             let outputs = self.outputs.with_coming();
             outputs.into_iter().for_each(|output| self.hang(output, None));
         }
@@ -284,7 +306,8 @@ impl State {
 
     /// Has the pictures made that a display needs and that are not there, once for all displays that came together.
     pub(crate) fn want_wallpaper(&mut self) {
-        if self.desktop.wallpaper.picture.is_some() && !std::mem::replace(&mut self.desktop.wallpaper.asked, true) {
+        self.look_changed();
+        if self.desktop.wallpaper.has_picture() && !std::mem::replace(&mut self.desktop.wallpaper.asked, true) {
             self.at(self.now(), State::load_wallpaper);
         }
     }
@@ -324,17 +347,32 @@ impl State {
         }
         let displays = self.outputs.with_coming().len();
         let wallpaper = &mut self.desktop.wallpaper;
-        let Some((picture, way)) = wallpaper.picture.clone().filter(|_| !missing.is_empty()) else { return };
+        if missing.is_empty() || !wallpaper.has_picture() {
+            return;
+        }
+        let usual = wallpaper.picture.clone();
         wallpaper.wanted.extend(&missing);
         let mut parts: Vec<_> = missing.iter().map(|(_, part)| *part).collect();
         parts.sort_unstable();
         parts.dedup();
         let change = wallpaper.change;
         let cache = wallpaper.cache.clone().map(|folder| Cache { folder, displays });
+        let curtain = &wallpaper.curtain;
+        let guest = curtain.socket.clone().zip(curtain.guest);
         self.work(
-            move || find(&picture, way, &parts, cache).map_err(|error| (picture, error)),
+            move || {
+                let guest = guest.and_then(|(socket, user)| {
+                    let found = look::of_guest(&socket, user, &parts);
+                    found.inspect_err(|error| tracing::info!(%error, user, "the usual wallpaper is shown")).ok()
+                });
+                let find = |(picture, way): (Picture, Way)| {
+                    find(&picture, way, &parts, cache).map_err(|error| (picture, error))
+                };
+                guest.map(Ok).or_else(|| usual.map(find))
+            },
             move |state, found| match found {
-                Ok(Found { kept, source }) => {
+                None => state.show_none(change),
+                Some(Ok(Found { kept, source })) => {
                     for (part, pixels) in kept {
                         state.send_papers(change, &missing, part, &Arc::new(pixels));
                     }
@@ -342,7 +380,7 @@ impl State {
                         state.make_papers(change, &missing, &source);
                     }
                 }
-                Err((picture, error)) => {
+                Some(Err((picture, error))) => {
                     tracing::warn!(?picture, %error, "the wallpaper could not be read");
                     state.show_ground(change);
                 }
@@ -403,6 +441,15 @@ impl State {
         self.look_at_all_soon();
     }
 
+    /// Has the plain colour in place of the wallpaper of somebody else, where there is no usual one.
+    fn show_none(&mut self, change: u64) {
+        if change == self.desktop.wallpaper.change {
+            self.desktop.wallpaper.wanted.clear();
+            self.outputs.with_coming().into_iter().for_each(|output| self.hang(output, None));
+            self.look_at_all_soon();
+        }
+    }
+
     /// How many pictures are kept for the displays.
     #[cfg(feature = "test-control")]
     pub(crate) fn wallpapers(&self) -> usize {
@@ -441,7 +488,7 @@ impl State {
     pub(crate) fn has_wallpaper(&self, output: OutputId) -> bool {
         let wallpaper = &self.desktop.wallpaper;
         let comes = |paper| wallpaper.asked || wallpaper.wanted.contains(&paper);
-        wallpaper.picture.is_none() || self.paper_for(output).is_none_or(|paper| !comes(paper))
+        !wallpaper.has_picture() || self.paper_for(output).is_none_or(|paper| !comes(paper))
     }
 
     /// How far the picture of an output has come in over the plain colour, or none while there is only that.
