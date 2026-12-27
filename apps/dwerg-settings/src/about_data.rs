@@ -118,7 +118,14 @@ fn field<'a>(info: &'a str, key: &str) -> Option<&'a str> {
 }
 
 fn processor(info: &str, chip: &str) -> String {
-    let name = field(info, "model name").or_else(|| field(info, "Hardware")).unwrap_or_default();
+    let name = field(info, "model name")
+        .or_else(|| field(info, "Hardware"))
+        .or_else(|| {
+            field(info, "CPU implementer")?;
+            field(info, "CPU part")?;
+            Some("ARM")
+        })
+        .unwrap_or_default();
     let name = if chip.is_empty() { name } else { chip };
     let name = name.split(" @ ").next().unwrap_or_default().replace("(R)", "").replace("(TM)", "");
     let threads = info.lines().filter_map(|line| line.split_once(':')).filter(|(k, _)| k.trim() == "processor").count();
@@ -221,6 +228,12 @@ mod tests {
         assert_eq!(memory("MemTotal:       32203200 kB"), "30.7 GiB");
         assert_eq!(memory(""), "");
         assert_eq!(capacity(1550.), "1.6 TB");
+    }
+
+    #[test]
+    fn arm_without_a_model_still_reports_the_logical_processor_count() {
+        let cpu = "processor: 0\nCPU implementer: 0x41\nCPU part: 0xd0c\nprocessor: 1";
+        assert_eq!(processor(cpu, ""), "ARM × 2");
     }
 
     #[test]
