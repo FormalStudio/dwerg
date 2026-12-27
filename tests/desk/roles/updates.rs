@@ -182,21 +182,30 @@ fn over_the_lock_an_osd_waits_for_a_new_picture_and_not_only_for_the_answer() {
     shell.fill(&osd, SIZE, NEW);
     assert_eq!(seen(), nothing);
 
-    for closes in [true, false] {
+    let lock_again = |shell: &mut App| {
         desk.control(&Command::Lock(false));
         desk.control(&Command::Lock(true));
         shell.sync();
-        osd.role.ready(update(&shell, &osd));
+        osd.role.ready(update(shell, &osd));
+    };
+    let opens_later = |shell: &mut App| {
+        lock_again(shell);
         osd.role.open();
         osd.surface.commit();
         shell.sync();
         assert_eq!(seen(), nothing);
-        if closes {
-            osd.role.close();
-        }
-        shell.fill(&osd, SIZE, NEW);
-        assert_eq!(seen(), if closes { nothing } else { (true, rgba(NEW)) });
-    }
+    };
+    opens_later(&mut shell);
+    osd.role.close();
+    shell.fill(&osd, SIZE, NEW);
+    assert_eq!(seen(), nothing, "it was closed before it had one");
+    opens_later(&mut shell);
+    lock_again(&mut shell);
+    shell.fill(&osd, SIZE, NEW);
+    assert_eq!(seen(), nothing, "that was for another lock");
+    opens_later(&mut shell);
+    shell.fill(&osd, SIZE, NEW);
+    assert_eq!(seen(), (true, rgba(NEW)));
 }
 
 #[test]

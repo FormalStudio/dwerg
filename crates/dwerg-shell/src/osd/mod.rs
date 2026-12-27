@@ -133,7 +133,7 @@ impl Osd {
     /// The session is locked. What it said is not for whoever sees the lock, also when nobody has seen it yet, and
     /// `serial` tells the compositor from which picture on that is so.
     fn is_locked_away(&mut self, serial: u32, cx: &mut Context<Self>) {
-        self.picture = self.picture.take().map(Picture::for_anybody);
+        self.picture = None;
         (self.owes, self.is_open, self.is_seen) = (false, false, false);
         self.surface.iter().for_each(|surface| surface.ready(serial));
         cx.notify();

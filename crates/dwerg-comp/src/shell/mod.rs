@@ -1017,6 +1017,7 @@ impl State {
         self.shell_pressed(None);
         for i in 0..self.shell.surfaces.len() {
             if self.shell.surfaces[i].role == Role::Osd {
+                opens_no_more(&self.shell.surfaces[i].surface);
                 self.set_open(i, false, Reason::Desktop);
                 self.ask(i);
             }
