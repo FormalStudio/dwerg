@@ -3,23 +3,34 @@
 
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use dwerg_comp::{ClockKind, control::Command};
+use dwerg_comp::{
+    ClockKind,
+    control::{Command, Surface},
+};
 use dwerg_test::{Desk, DeskOptions, Report, Role, budget, probe, program};
 
 /// The first three are the shell's own, and the last stands in for one that is only there while something plays.
 const POPUPS: [&str; 4] = ["emoji", "calendar", "quick-settings", "now-playing"];
 const GREEN: [u8; 4] = [0x2e, 0xc2, 0x7e, 255];
 
-/// The owner's displays, or one that is small.
+/// The owner's displays, or one that is small. It comes back once all that is kept ready has a picture, none of it opened
+/// yet, and the first of each has to be at its display's scale.
 fn start(outputs: &[&str], clock: ClockKind) -> (Desk, Report) {
     let outputs: Vec<String> = outputs.iter().map(ToString::to_string).collect();
     let osds = outputs.len();
     let desk = Desk::with(DeskOptions { outputs, clock, shell: vec![program("examples/kept").into()] });
     let kept = |report: &Report| {
         let roles = [Role::Popup, Role::Switcher, Role::Osd].map(u32::from);
-        report.surfaces.iter().filter(|s| s.picture.is_some() && roles.contains(&s.role)).count()
+        let kept = report.surfaces.iter().filter(|s| roles.contains(&s.role) && !s.open);
+        kept.filter(|s| s.picture.is_some()).cloned().collect::<Vec<Surface>>()
     };
-    let report = desk.until("all of them are drawn", |report| kept(report) == POPUPS.len() + 1 + osds);
+    let report = desk.until("all of them are drawn", |report| kept(report).len() == POPUPS.len() + 1 + osds);
+    for s in kept(&report).iter().filter(|s| POPUPS.contains(&&*s.name)) {
+        let scale = report.outputs.iter().find(|output| output.number == s.output).unwrap().scale;
+        let [_, _, wide, high] = s.rect.unwrap().map(|side| (side * scale).round() as u32);
+        let mut drawn = report.drawn.iter().filter(|(name, ..)| *name == s.name).map(|(_, size, _)| *size);
+        assert!(drawn.all(|size| size == (wide, high)), "{} was drawn at another scale: {:?}", s.name, report.drawn);
+    }
     (desk, report)
 }
 
@@ -60,6 +71,26 @@ fn seven_popups_that_are_kept_ready_take_little_memory() {
     let [x, y, ..] = desk.report().surfaces.iter().find(|s| s.name == name).unwrap().rect.unwrap();
     let at = |place: f64, corner: f64| ((place + corner) * 2.) as u32;
     assert_eq!(desk.capture(1).at(at(x, 6.), at(y, 100.)), GREEN, "{name} lost its picture with its buffers");
+}
+
+/// One that is asked for while the shell starts opens with its first picture, and every one after that can be seen too.
+#[test]
+fn a_popup_that_is_wanted_at_once_is_never_seen_at_another_scale() {
+    for name in ["emoji", "calendar", "quick-settings"] {
+        let shell = vec![program("examples/kept").into()];
+        // With room for all of each: on a small one they get smaller themselves.
+        let outputs = vec!["2560x1600@60*2".into()];
+        let desk = Desk::with(DeskOptions { outputs, clock: ClockKind::Virtual, shell });
+        desk.until("the shell is there", |report| report.shell.is_some());
+        toggle(&desk, name);
+        let of = |report: &Report| report.surfaces.iter().find(|s| s.name == name).cloned();
+        desk.until("it is open", |report| of(report).is_some_and(|s| s.open));
+        let end = desk.report().now + 1_000_000_000;
+        let report = desk.until("it has been open for a while", |report| report.now >= end);
+        let [_, _, wide, high] = of(&report).unwrap().rect.unwrap().map(|side| (side * 2.).round() as u32);
+        let seen: Vec<_> = report.drawn.iter().filter(|(of, _, open)| of == name && *open).map(|it| it.1).collect();
+        assert!(!seen.is_empty() && seen.iter().all(|size| *size == (wide, high)), "{name}: {:?}", report.drawn);
+    }
 }
 
 /// Each was closed for longer than a hidden window has its buffers, and has something new to show.

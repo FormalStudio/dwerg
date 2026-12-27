@@ -286,6 +286,8 @@ pub enum Level {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[expect(missing_docs, reason = "each is the name of the page")]
 pub enum Page {
+    Network,
+    Bluetooth,
     Displays,
     Sound,
     Power,
@@ -307,6 +309,8 @@ impl Page {
     /// Its id, with which `dwerg-settings` opens it.
     pub fn id(self) -> &'static str {
         match self {
+            Self::Network => "network",
+            Self::Bluetooth => "bluetooth",
             Self::Displays => "displays",
             Self::Sound => "sound",
             Self::Power => "power",
@@ -328,6 +332,8 @@ impl Page {
     /// What it is called.
     pub fn title(self) -> &'static str {
         match self {
+            Self::Network => "Wi-Fi and Network",
+            Self::Bluetooth => "Bluetooth",
             Self::Displays => "Displays",
             Self::Sound => "Sound",
             Self::Power => "Power",

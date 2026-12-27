@@ -2,20 +2,25 @@
 //! file and nothing else, and sees its own changes the way everybody does, by reading that file.
 
 mod appearance;
+mod bluetooth;
 mod control;
 mod displays;
 mod fingers;
 mod installed;
 mod instance;
+mod keyboard;
+mod machine;
 mod model;
+mod network;
 mod outputs;
 mod pages;
 mod prefs;
 mod reader;
-mod ridges;
 mod row;
 mod shortcuts;
+mod sound;
 mod window;
+mod windows;
 mod words;
 mod writer;
 
@@ -24,13 +29,17 @@ use std::{cell::OnceCell, rc::Rc};
 use dwerg_settings::{Level, Page, records};
 pub use fingers::AddFinger;
 pub use installed::{Family, Installed, Theme};
+pub use keyboard::{MoveLayout, RemoveLayout};
+pub use machine::{Machine, Request, Voice};
 pub use model::{Adding, Model, News};
 use nd::prelude::*;
+pub use network::PASSWORD;
 pub use outputs::{Mode, Output, Showing};
 pub use pages::{PAGES, Place, homes, place};
 pub use reader::{End, Hint, Reader, Step};
 pub use shortcuts::{EditCommand, TakeAway};
 pub use window::{Choose, Find, Leave, Put, Shown, UseDefault, UseDisplayDefault, View};
+pub use windows::{EditRule, MoveRule, RemoveRule, UseDefaultLayout};
 pub use writer::Asked;
 
 /// Runs the app until its window is closed, first with a page by its id or at a setting by its key. A window that is open
@@ -62,6 +71,7 @@ pub fn run(first: Option<&str>) -> nd::Result<()> {
         started.set(model.writer()).ok();
         model.follow_outputs();
         model.follow_reader();
+        model.follow_services();
         let model = cx.new(|_| model);
         follow(&model, news);
         let window = open(cx, model, Page::Appearance);
@@ -84,6 +94,7 @@ pub fn open(cx: &mut App, model: Entity<Model>, first: Page) -> WindowHandle<Vie
         .size(size(px(1040.), px(760.)))
         .min_size(size(px(320.), px(400.)));
     window::bind_keys(cx);
+    fingers::register();
     cx.open_window(options, |window, cx| cx.new(|cx| View::new(model, first, window, cx)))
 }
 

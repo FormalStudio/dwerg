@@ -238,7 +238,7 @@ table! {
             words: "top panel keyboard indicator capitals",
         },
         /// How full the battery is, as a number.
-        pub battery_percentage: bool = false => Power / Shown: "Show Battery Percentage" { waits: Some(Waits::For("2M")),
+        pub battery_percentage: bool = false => Power / Shown: "Show Battery Percentage" {
             words: "bar top panel", gnome: &["org.gnome.desktop.interface show-battery-percentage"],
         },
     }

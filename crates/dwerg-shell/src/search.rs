@@ -16,6 +16,7 @@ use crate::{
     apps::Apps,
     grid::{self, Grid},
     look::Look,
+    machine::Machine,
     model::{Desktop, Overview},
     parts::{self, Driver, Kind, Part, Stop},
     results::Results,
@@ -58,17 +59,28 @@ pub fn open(
     display: DisplayId,
     desktop: Entity<Desktop>,
     apps: Entity<Apps>,
+    machine: Entity<Machine>,
     cx: &mut App,
 ) -> anyhow::Result<Entity<Search>> {
     let search = cx.new(|cx| {
         let field = cx.new(Field::new);
         cx.subscribe(&field, |search: &mut Search, field, Changed, cx| {
             let both = search.results.has_both_sections();
-            search.results.find(field.read(cx).text());
+            search.results.find(field.read(cx).text(), cx);
             if both != search.results.has_both_sections() {
                 search.measure(cx);
             }
             cx.notify();
+        })
+        .detach();
+        cx.observe(&machine, |search, _, cx| {
+            let both = search.results.has_both_sections();
+            if search.results.capabilities(search.field.read(cx).text(), cx) {
+                if both != search.results.has_both_sections() {
+                    search.measure(cx);
+                }
+                cx.notify();
+            }
         })
         .detach();
         cx.observe(&apps, |search, _, cx| {
@@ -84,10 +96,16 @@ pub fn open(
         })
         .detach();
         cx.observe(&field, |_, _, cx| cx.notify()).detach();
-        cx.observe(&desktop, |search, desktop, cx| {
+        let mut open = false;
+        cx.observe(&desktop, move |search, desktop, cx| {
             let desktop = desktop.read(cx);
-            let visible = desktop.overview != Overview::Closed || desktop.moving;
-            if desktop.overview == Overview::Apps && search.grid.is_none() {
+            let overview = desktop.overview;
+            let visible = overview != Overview::Closed || desktop.moving;
+            if !open && overview != Overview::Closed {
+                search.results.ask_capabilities(cx);
+            }
+            open = overview != Overview::Closed;
+            if overview == Overview::Apps && search.grid.is_none() {
                 let weak = cx.weak_entity();
                 cx.defer(move |cx| {
                     let _ = weak.update(cx, |search, cx| {
@@ -110,7 +128,7 @@ pub fn open(
             desktop: desktop.clone(),
             field,
             surface: None,
-            results: Results::new(apps, desktop, cx),
+            results: Results::new(apps, desktop, machine, cx),
             display,
             grid: None,
             parts: Vec::new(),

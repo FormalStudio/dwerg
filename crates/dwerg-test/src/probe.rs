@@ -39,6 +39,14 @@ pub fn children(pid: u32) -> Vec<u32> {
         .collect()
 }
 
+/// The state of each thread of a process, by the letter that the kernel has for it. None once the process is gone.
+pub fn states(pid: u32) -> Vec<char> {
+    let threads = fs::read_dir(format!("/proc/{pid}/task")).into_iter().flatten().flatten();
+    // The name before it can have a bracket in it as well.
+    let state = |stat: String| stat.rsplit_once(") ")?.1.chars().next();
+    threads.filter_map(|thread| state(fs::read_to_string(thread.path().join("stat")).ok()?)).collect()
+}
+
 /// Every thread that a test's result can depend on, with its state and how often it was given a processor: those of this
 /// process but for the one that asks, and those of each process it started, and of those they started.
 fn everybody() -> BTreeMap<String, (char, String)> {

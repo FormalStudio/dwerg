@@ -418,6 +418,11 @@ pub fn ends_in(end: End, seconds: u64) -> SharedString {
     format!("{what} automatically in {seconds} {unit}").into()
 }
 
+/// The button of the quick settings, with how full the battery is when that is beside its icons.
+pub fn system(charge: Option<u8>) -> SharedString {
+    charge.map_or(SYSTEM.into(), |charge| format!("{SYSTEM}, battery {charge}%").into())
+}
+
 /// Who does not want the machine to sleep or to end now, and why, in that program's own words.
 pub fn held_up(who: &str, why: &str) -> SharedString {
     if why.is_empty() { who.to_owned() } else { format!("{who}: {why}") }.into()

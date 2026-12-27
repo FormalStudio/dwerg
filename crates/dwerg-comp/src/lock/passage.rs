@@ -240,10 +240,10 @@ impl State {
         };
         let layer = self.desktop.layer(output, if over.is_some() { Layer::Lock } else { Layer::Background });
         let Some((layer, mut paper)) = layer.zip(paper) else { return Vec::new() };
-        // How dark the plain colour is depends on what the passage began with.
-        let before =
-            behind.and_then(|node| self.scene.node(node)).filter(|_| matches!(paper.content, Content::Color(_)));
-        if let Some(before) = before {
+        // The plain colour of a desktop that comes stays as dark as it was when no wallpaper comes for it.
+        let is_plain = |node: &Node| matches!(node.content, Content::Color(_));
+        let before = behind.and_then(|node| self.scene.node(node)).filter(|before| is_plain(before));
+        if let Some(before) = before.filter(|_| is_plain(&paper) && !self.is_locked()) {
             paper.shade = before.shade.clone();
         }
         let mut papers = Vec::new();
@@ -317,6 +317,7 @@ impl State {
                 panel.transform.stretch.0 = along(bar, BAR_WIDTH, 1.);
                 panel.transform.x = along(bar, on.width * (1. - BAR_WIDTH) / 2., 0.);
             }
+            self.keep_signs(output);
             let stops = STACK.map(|(at, seen)| (at, Motion::at(seen))).into();
             self.show_windows(output, &Value::Shared { progress: stack, stops });
             let mut edges = Vec::new();
@@ -516,6 +517,7 @@ impl State {
             if let Some(panel) = panel.and_then(|panel| self.scene.node_mut(panel)) {
                 panel.transform = Transform::default();
             }
+            self.keep_signs(screen.output);
             for (node, progress) in &screen.windows {
                 // A window that did something else in the meantime has its own motion.
                 let follows = |value: &Value| matches!(value, Value::Shared { progress: of, .. } if of == progress);

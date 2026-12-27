@@ -353,6 +353,15 @@ impl State {
         self.shell.index(root).map(|i| self.shell.surfaces[i].update.is_some())
     }
 
+    /// Keeps for a test which picture a surface has now.
+    #[cfg(feature = "test-control")]
+    pub(super) fn note_picture(&mut self, i: usize) {
+        let s = &self.shell.surfaces[i];
+        let Some(size) = s.node.and_then(|_| picture_size(&s.surface)) else { return };
+        let drawn = (s.name.clone(), size, s.open);
+        self.frames.log.iter_mut().for_each(|log| log.drawn.push(drawn.clone()));
+    }
+
     /// Handles the commit of a surface with a role. False when it has none.
     pub(crate) fn commit_shell(&mut self, root: &WlSurface) -> bool {
         let Some(i) = self.shell.index(root) else { return false };
@@ -417,6 +426,8 @@ impl State {
             self.set_open(i, true, Reason::Request);
         }
         self.open_if_ready(i);
+        #[cfg(feature = "test-control")]
+        self.note_picture(i);
         if answers && is_bar {
             self.bar_answered(i);
         }
@@ -611,8 +622,8 @@ impl State {
         let before = self.scene.node(node).map(|node| node.rect.at_rest());
         let moved = before.is_some_and(|before| (before.x, before.y) != (rect.at_rest().x, rect.at_rest().y));
         let changed = before != Some(rect.at_rest());
-        let at_notch = |part: &parts::Part| matches!(part.attach, Attach::NotchLeft | Attach::NotchRight);
-        let cut = moved && !s.pieces.is_empty() && s.parts.iter().any(at_notch);
+        let stays = |part: &parts::Part| matches!(part.attach, Attach::NotchLeft | Attach::NotchRight | Attach::Bar);
+        let cut = moved && !s.pieces.is_empty() && s.parts.iter().any(stays);
         // A result and the first frame of the cover must be in the same commit, in either direction.
         if let Some(backdrop) = s.backdrop {
             let now = self.moment();
@@ -641,7 +652,7 @@ impl State {
         if let Some(tree) = tree.and_then(|tree| self.scene.node_mut(tree)) {
             tree.rect = picture;
         }
-        // Those parts stay at the notch when their surface moves.
+        // Those parts do not move with their surface.
         if cut {
             self.lay_parts(i);
         }
@@ -1075,6 +1086,7 @@ impl State {
         if s.role != Role::Panel || s.object.client().is_some() {
             self.unmap(i);
         }
+        self.drop_signs(i);
         let s = self.shell.surfaces.remove(i);
         match s.node {
             Some(node) => {

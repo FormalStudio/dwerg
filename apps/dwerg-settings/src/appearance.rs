@@ -14,7 +14,7 @@ use toml::Value;
 
 use crate::{
     Model, Put,
-    control::{Now, Set, colour, hex, said},
+    control::{Now, Set, check, colour, hex, pictures, said},
     installed::{Family, Theme, weight},
     prefs::{self, faced},
 };
@@ -89,6 +89,11 @@ impl Backdrop {
         }
     }
 
+    /// That of the wallpaper of a style.
+    pub fn of_style(is_dark: bool, model: &Model) -> Self {
+        Self::of(if is_dark { DARK_WALLPAPER } else { WALLPAPER }, model)
+    }
+
     /// It, in a box with round corners that is as large as what it is in.
     pub fn draw(self, radius: Pixels, model: &Entity<Model>) -> Div {
         let picture = self.picture.map(|file| {
@@ -114,48 +119,15 @@ pub fn thumbnail(key: &str, is_narrow: bool, model: &Entity<Model>, cx: &App) ->
 
 /// The two styles as pictures beside each other.
 pub fn styles(now: &Now<'_>, is_narrow: bool, set: &Set, model: &Entity<Model>, cx: &App) -> AnyElement {
-    let Kind::Choice(choices) = &now.record.form.kind else { return div().into_any_element() };
     let state = model.read(cx);
-    let theme = cx.theme();
     let accent = accent(state.now("appearance.accent"));
     let height = if is_narrow { 110. } else { 144. };
-    let pictures = choices.iter().map(|choice| {
-        let is_picked = now.value.and_then(Value::as_str) == Some(choice.value);
-        let is_dark = choice.value == "dark";
-        let (key, scheme) = if is_dark { (DARK_WALLPAPER, Scheme::Dark) } else { (WALLPAPER, Scheme::Light) };
-        let (set, value) = (set.clone(), choice.value);
-        let press = std::rc::Rc::new(move |cx: &mut App| set(Ok(Some(value.into())), cx));
-        let tap = press.clone();
-        let button = icon_button(format!("{}={}", now.key, choice.value), Icon::Circle)
-            .tooltip(choice.label)
-            .checked(is_picked)
-            .disabled(now.disabled)
-            .on_click(move |_: &ClickEvent, _, cx| press(cx));
-        let ring = div().absolute().inset_0().rounded(px(14.)).border(px(3.)).border_color(theme.accent);
-        let mark = div().absolute().right(px(10.)).bottom(px(8.)).child(check(theme.accent, theme.text.on_accent, 21.));
-        let face = div()
-            .relative()
-            .size_full()
-            .child(Backdrop::of(key, state).draw(px(9.), model))
-            .child(miniature(scheme, accent, height / 144.))
-            .children(is_picked.then_some(mark));
-        let picture = div()
-            .relative()
-            .w_full()
-            .h(px(height + 10.))
-            .children(is_picked.then_some(ring))
-            .child(div().absolute().inset(px(5.)).child(faced(button, face).size_full()));
-        let column = v_flex().flex_1().min_w_0().gap(px(6.)).items_center().child(picture).child(text(choice.label));
-        if now.disabled { column } else { column.on_tap(move |_, _, cx| tap(cx)) }
-    });
-    let id = now.key.to_owned();
-    h_flex().id(id).role(Role::Group, now.name.clone()).w_full().gap(px(8.)).children(pictures).into_any_element()
-}
-
-/// A check on a round ground.
-fn check(ground: Hsla, ink: Hsla, size: f32) -> Div {
-    let check = icon(Icon::Check, size * 0.62).text_color(ink);
-    h_flex().size(px(size)).justify_center().items_center().rounded_full().bg(ground).child(check)
+    pictures(now, height, set, cx, |style| {
+        let is_dark = style == "dark";
+        let scheme = if is_dark { Scheme::Dark } else { Scheme::Light };
+        let backdrop = Backdrop::of_style(is_dark, state).draw(px(9.), model);
+        div().size_full().child(backdrop).child(miniature(scheme, accent, height / 144.))
+    })
 }
 
 /// A window of an app in a style, drawn small. Its measures are for a picture 144 pixels high.

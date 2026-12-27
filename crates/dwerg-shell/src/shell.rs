@@ -351,7 +351,7 @@ impl Shell {
             }
             Err(error) => tracing::error!("no dash: {error:#}"),
         }
-        match search::open(primary, self.shown.desktop.clone(), self.apps.clone(), cx) {
+        match search::open(primary, self.shown.desktop.clone(), self.apps.clone(), self.shown.machine.clone(), cx) {
             Ok(search) => {
                 cx.subscribe(&search, |shell, _, Leaves, cx| shell.focus_dash(cx)).detach();
                 self.search = Some(search);
