@@ -254,6 +254,9 @@ the process. When the app answers after all, the state goes and the shell closes
 With version 4 the desktop sends `extra_brightness(available, enabled)` at bind, on a change and in answer to every
 `set_extra_brightness(enabled)`. The shell controls the internal backlight. The compositor applies the boost only to
 the built-in panel at scanout, leaving captures and other outputs alone. Losing the last desktop resets the boost.
+Aurora maps the connector’s immutable `PQ_REFERENCE_LUMINANCE` to the white set by the backlight. At full backlight
+the 600–1600 nit fade therefore runs from PQ 100 to about 267 on the Apple panel. Both the first frame and later
+frames use this mapping. Without a usable reference the control stays unavailable.
 
 With version 2 the shell can send `dwerg_desktop_v1.end_session(how)` after it has asked about unsaved work.
 The choices are `log_out`, `restart` and `power_off`. Only the first request counts. The compositor takes input

@@ -15,6 +15,8 @@ pub const TEN_BIT: [Fourcc; 4] = [Fourcc::Xrgb2101010, Fourcc::Xbgr2101010, Four
 #[derive(Clone, Copy, Debug)]
 pub struct Panel {
     pub connector: connector::Handle,
+    /// PQ signal level that the panel shows at the current SDR backlight setting.
+    reference: f32,
     metadata: property::Handle,
     space: property::Handle,
     rgb: u64,
@@ -28,15 +30,30 @@ fn eligible(driver: &str, monitor: &Monitor) -> bool {
         && monitor.hdr.is_some_and(|hdr| hdr.pq && hdr.brightest >= 1600.)
 }
 
+const BACKLIGHT: f32 = 600.;
+const PEAK: f32 = 1600.;
+
+// Do not offer the boost if we cannot encode the full fade in PQ.
+fn reference_white(value: u64) -> Option<f32> {
+    let nits = value as f32;
+    (nits > 0. && nits <= 10000. * BACKLIGHT / PEAK).then_some(nits)
+}
+
 impl Panel {
     pub fn find(card: &DrmDeviceFd, connector: connector::Handle, monitor: &Monitor) -> Option<Self> {
         if !monitor.builtin || !eligible(&crate::driver(card), monitor) {
             return None;
         }
         let (mut metadata, mut space, mut depth) = (None, None, None);
+        let mut reference = None;
         let properties = card.get_properties(connector).ok()?;
         for (id, value) in properties.iter() {
             let info = card.get_property(*id).ok()?;
+            // Aurora exposes the reference as an immutable range, unlike the controls below.
+            if info.name().to_bytes() == b"PQ_REFERENCE_LUMINANCE" {
+                reference = reference_white(*value);
+                continue;
+            }
             if !info.mutable() {
                 continue;
             }
@@ -53,7 +70,7 @@ impl Panel {
             }
         }
         let (space, rgb) = space?;
-        Some(Self { connector, metadata: metadata?, space, rgb, depth })
+        Some(Self { connector, reference: reference?, metadata: metadata?, space, rgb, depth })
     }
 
     /// After the pipe goes dark, leave ordinary colours for the next user of this connector.
@@ -99,6 +116,7 @@ fn metadata() -> [u8; 32] {
 #[derive(Default)]
 pub struct Sunlight {
     pub panel: Option<Panel>,
+    /// Both the first modeset and subsequent frames take encoded white, not physical panel nits.
     pub wanted: Option<f32>,
     pub active: Option<f32>,
     pub failed: bool,
@@ -106,10 +124,12 @@ pub struct Sunlight {
 
 impl Sunlight {
     pub fn request(&mut self, nits: Option<f32>) -> bool {
-        if self.panel.is_none() || nits.is_some_and(|value| !(600.0..=1600.0).contains(&value)) {
+        let Some(panel) = self.panel else { return false };
+        if nits.is_some_and(|value| !(BACKLIGHT..=PEAK).contains(&value)) {
             return false;
         }
-        self.wanted = nits;
+        // At full backlight Aurora displays PQ 100 at 600 physical nits, so PQ 266.67 reaches 1600.
+        self.wanted = nits.map(|value| panel.reference * value / BACKLIGHT);
         true
     }
 
@@ -156,6 +176,7 @@ mod tests {
         assert!(!display.request(Some(600.)));
         display.panel = Some(Panel {
             connector: from_u32(1).unwrap(),
+            reference: 100.,
             metadata: from_u32(2).unwrap(),
             space: from_u32(3).unwrap(),
             rgb: 9,
@@ -164,17 +185,32 @@ mod tests {
         for nits in [f32::NAN, f32::INFINITY, 599., 1601.] {
             assert!(!display.request(Some(nits)));
         }
+        for value in [0, 3751, u64::MAX] {
+            assert_eq!(reference_white(value), None);
+        }
+        for reference in [100, 203, 3750] {
+            let white = reference_white(reference).unwrap();
+            display.panel.as_mut().unwrap().reference = white;
+            for physical in [600., 1000., 1600.] {
+                assert!(display.request(Some(physical)));
+                let signal = display.wanted.unwrap();
+                assert!(signal <= 10000.);
+                assert!((signal / white * 600. - physical).abs() < 0.001);
+            }
+        }
+        display.panel.as_mut().unwrap().reference = 100.;
         assert!(display.request(Some(600.)));
+        assert_eq!(display.wanted, Some(100.));
         assert!(display.change().is_some());
         display.refused();
         assert!(display.failed && display.wanted.is_none() && display.change().is_none());
-        display.active = Some(600.);
+        display.active = Some(100.);
         assert!(display.request(Some(1600.)));
         assert!(display.change().is_none());
         assert!(display.request(None));
         assert!(display.change().is_some());
         display.refused();
-        assert_eq!(display.wanted, Some(600.));
+        assert_eq!(display.wanted, Some(100.));
         assert!(display.change().is_none());
     }
 

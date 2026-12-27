@@ -62,7 +62,7 @@ impl Renderer {
             }
         };
         let drawn = self.draw(frame, &mut output.target)?;
-        let white_nits = if white_nits.is_finite() { white_nits.clamp(600., 1600.) } else { 600. };
+        let white_nits = if white_nits.is_finite() { white_nits.clamp(1., 10000.) } else { 100. };
         if output.white_nits != white_nits {
             output.white_nits = white_nits;
             output.damage.reset();
@@ -144,11 +144,11 @@ mod tests {
         let mut capture = renderer.offscreen(frame.size).unwrap();
         renderer.draw(&frame, &mut capture).unwrap();
         let before = renderer.read(&mut capture).unwrap();
-        let elements = renderer.pq_elements(&frame, 1600.).unwrap();
+        // Aurora anchors SDR white at PQ 100 with a 600-nit backlight.
+        let elements = renderer.pq_elements(&frame, 100. * 1600. / 600.).unwrap();
         let image = display(&mut renderer, &frame, &elements);
         // Full-range ST 2084 code values, rounded to eight bits. Dithering can move them one step.
-        let expected =
-            [[192, 132, 97], [174, 202, 138], [120, 89, 202], [205; 3], [197; 3], [201; 3], [162; 3], [0; 3]];
+        let expected = [[143, 89, 61], [126, 153, 95], [79, 55, 152], [155; 3], [148; 3], [152; 3], [116; 3], [0; 3]];
         for (i, rgba) in image.pixels.as_chunks::<4>().0.iter().enumerate() {
             let rgb = expected[(i / 32 / 8) * 4 + i % 32 / 8];
             assert_eq!(rgba[3], 255);
@@ -166,7 +166,9 @@ mod tests {
         let initial = renderer.memory().caches;
         let whole = Rectangle::from_size(frame.size.into());
         let mut previous = None;
-        for (nits, white) in [(600., 178), (1000., 192), (1600., 205)] {
+        for (nits, white) in
+            [(100., 130), (1000. / 6., 143), (1600. / 6., 155), (600., 178), (1000., 192), (1600., 205)]
+        {
             let elements = renderer.pq_elements(&frame, nits).unwrap();
             let element = &elements[0];
             assert_eq!(&*element.damage_since(1.0.into(), previous), &[whole]);
