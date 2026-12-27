@@ -31,7 +31,7 @@ use crate::{
 const DESKTOP: &str = "1040x760";
 /// The left button, and the dot of "Turn Screen Off After" on that desktop.
 const LEFT: u32 = 0x110;
-const DOT: [f64; 2] = [533., 189.];
+const DOT: [f64; 2] = [533., 134.];
 /// The colour of a switch that is on, and the button of the network "Lighthouse" on that desktop.
 const ACCENT: [u8; 3] = [0x35, 0x84, 0xe4];
 const LIGHTHOUSE: [f64; 2] = [862., 381.];

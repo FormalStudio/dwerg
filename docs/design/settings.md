@@ -416,7 +416,10 @@ With `oled` on, the page offers `bar.hide = "windows"` beside it: a bar that nev
 
 | Key | Type | Default | Level | From | Plugin |
 | --- | --- | --- | --- | --- | --- |
-| `power.screensaver` | seconds, 0 is never | 0, or 180 with a display marked as OLED | s | O | never |
+| `power.screensaver` | seconds, 0 is never | automatic: 180 on OLED or with a 300-second timeout, 300 with a longer timeout, otherwise off | s | O | never |
+| `power.screensaver-style` | `"ascii"`, `"clock"`, `"ribbons"`, `"blank"` | `"ascii"` | s | O | never |
+| `power.screensaver-text` | text, first 128 characters | `"Dwerg"` | s | O | never |
+| `lock.on-screensaver` | switch | false | s | O | never |
 | `power.game-idle` | seconds without input, gamepads included, after which a game no longer holds off the screensaver; 0 is never | 0, or 600 with a display marked as OLED | a | O | never |
 | `power.screen-off` | seconds, 0 is never | 300 | s | S | never |
 | `power.suspend-plugged`, `power.suspend-battery` | seconds without input, while nothing holds the machine; 0 is never | 900 | s | S G | never |

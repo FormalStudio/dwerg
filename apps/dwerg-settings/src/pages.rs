@@ -133,7 +133,8 @@ fn groups(page: Page) -> Vec<Together> {
         }
         Page::Sound => &[("Volume", &["sound.maximum"]), ("Sounds", &["appearance.event-sounds", "appearance.sounds"])],
         Page::Power => &[
-            ("Screen", &["power.screensaver", "power.screen-off", "power.dim"]),
+            ("Screen", &["power.screen-off", "power.dim"]),
+            ("Screensaver", &["power.screensaver", "power.screensaver-style", "power.screensaver-text"]),
             ("Automatic Suspend", &["power.suspend-battery", "power.suspend-plugged"]),
             ("Power Button and Lid", &["power.button", "power.lid"]),
             ("Battery", &["power.saver-on-low-battery", "bar.battery-percentage"]),

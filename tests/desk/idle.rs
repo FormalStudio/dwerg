@@ -1,6 +1,8 @@
 //! What happens while nobody does anything, by the clock: the screensaver of an OLED, the displays that go off, the lock,
 //! and who holds all that off.
 
+mod saver;
+
 use std::time::Duration;
 
 use dwerg_comp::{
@@ -23,7 +25,7 @@ use crate::{
 };
 
 const RED: u32 = 0xffe0_1b24;
-const OLED: &str = "[[display]]\nconnector = \"HEADLESS-1\"\noled = true\n";
+const OLED: &str = "[[display]]\nconnector = \"HEADLESS-1\"\noled = true\n[power]\nscreensaver-style = 'blank'\n";
 
 fn settings(desk: &Desk, toml: &str) {
     desk.control(&Command::Settings { toml: toml.into() });
@@ -74,7 +76,7 @@ fn film(desk: &Desk, app: &mut App, name: &str) -> Window {
 
 #[test]
 fn an_oled_has_the_screensaver_after_its_time_and_is_off_after_the_next() {
-    let desk = start(&["640x480", "640x480"], OLED);
+    let desk = start(&["640x480", "640x480"], &format!("{OLED}screen-off = 301"));
     let mut app = app(&desk);
     window_at(&desk, &mut app, "app", (100., 100.), (100, 100), RED);
     touch(&desk);
@@ -129,7 +131,10 @@ fn a_display_is_darker_before_it_goes_off() {
 
 #[test]
 fn the_settings_say_after_how_long_and_whether_it_locks() {
-    let desk = start(&["640x480"], "[power]\nscreen-off = 10\nscreensaver = 5\n[lock]\ndelay = 7");
+    let desk = start(
+        &["640x480"],
+        "[power]\nscreen-off = 10\nscreensaver-style = 'blank'\nscreensaver = 5\n[lock]\ndelay = 7",
+    );
     touch(&desk);
     wait(&desk, 7);
     assert!(is_black(&desk, 1), "a number counts for every display");
@@ -402,7 +407,7 @@ const SUPER: u32 = 125;
 
 /// The ways in which a session that is not locked is not seen, each with the settings and the seconds that it takes.
 const UNSEEN: [(&str, u64); 3] = [
-    ("[power]\nscreensaver = 5\nscreen-off = 0", 8),
+    ("[power]\nscreensaver = 5\nscreensaver-style = 'blank'\nscreen-off = 0", 8),
     ("[power]\nscreen-off = 10\n[lock]\non-screen-off = false", 12),
     ("[power]\nscreen-off = 10\n[lock]\ndelay = 100", 12),
 ];
@@ -574,7 +579,7 @@ fn a_display_that_is_only_dimmed_hears_everything() {
 /// The OLED is on the left and black, and the other display is lit.
 #[test]
 fn a_press_on_a_lit_display_counts_while_another_one_is_black() {
-    let toml = OLED.to_owned() + "[power]\nscreen-off = 0";
+    let toml = OLED.to_owned() + "screen-off = 0";
     for (at, counts) in [(100., false), (740., true)] {
         let desk = start(&["640x480", "640x480"], &toml);
         let mut app = app(&desk);
@@ -629,7 +634,7 @@ fn a_press_on_a_lit_display_counts_while_another_one_is_black() {
 #[test]
 fn a_key_goes_by_the_display_of_the_dialog_that_has_the_keyboard() {
     for (output, counts) in [(0, false), (1, true)] {
-        let desk = start(&["640x480", "640x480"], &(OLED.to_owned() + "[power]\nscreen-off = 0"));
+        let desk = start(&["640x480", "640x480"], &(OLED.to_owned() + "screen-off = 0"));
         let mut app = app(&desk);
         let mut shell = shell(&desk);
         desk.control(&Command::Pointer { x: 740., y: 50. });

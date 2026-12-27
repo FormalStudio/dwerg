@@ -43,10 +43,17 @@ table! {
 
     /// Power.
     pub struct Power {
-        /// The time without input until the screensaver. By itself only a display that is marked as OLED has one, after three
-        /// minutes.
+        /// Seconds without input before the screensaver, or the automatic time for this display.
         pub screensaver: Option<u32> = None => Power / Shown: "Screensaver" {
-            note: "Starts after 3 minutes on OLED displays only.", range: DAY, zero: "Never", unit: "s", words: "oled burn-in idle", plugin: Plugin::Never,
+            note: "Automatic starts after 3 minutes on OLED displays and with the default screen timeout, or 5 minutes with a longer timeout.", range: DAY, zero: "Never", unit: "s", words: "oled burn-in idle", plugin: Plugin::Never,
+        },
+        /// The picture shown while the screen stays on.
+        pub screensaver_style: ScreensaverStyle = ScreensaverStyle::Ascii => Power / Shown: "Style" {
+            words: "screensaver ascii clock ribbons blank", plugin: Plugin::Never,
+        },
+        /// Words to render as ASCII art. Shown even when the session is locked.
+        pub screensaver_text: String = "Dwerg".into() => Power / Shown: "Text" {
+            words: "screensaver ascii banner message", plugin: Plugin::Never,
         },
         /// The time without input, gamepads included, until a game no longer keeps a display on that is marked as OLED. By
         /// itself that is ten minutes.
@@ -107,6 +114,10 @@ table! {
 
     /// The lock screen.
     pub struct Lock {
+        /// Require authentication as soon as the screensaver starts, before the screen-off delay.
+        pub on_screensaver: bool = false => Privacy / Shown: "Lock When the Screensaver Starts" {
+            words: "screensaver password idle", plugin: Plugin::Never,
+        },
         /// Whether the screen is locked after it went off.
         pub on_screen_off: bool = true => Privacy / Shown: "Automatic Screen Lock" {
             words: "password blank", gnome: &["org.gnome.desktop.screensaver lock-enabled"], plugin: Plugin::Never, opens: true,
@@ -199,6 +210,18 @@ table! {
 }
 
 choices! {
+    /// What is over a display before it switches off.
+    pub enum ScreensaverStyle {
+        /// Custom text in a different typeface each time.
+        Ascii = "ascii": "ASCII Art",
+        /// The local time.
+        Clock = "clock": "Clock",
+        /// Light against black.
+        Ribbons = "ribbons": "Ribbons",
+        /// Black only.
+        Blank = "blank": "Blank",
+    }
+
     /// The axis along which the next workspace comes into view.
     pub enum WorkspaceDirection {
         /// Left and right.

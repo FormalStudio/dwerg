@@ -1425,3 +1425,18 @@ fn about_loads_the_system_without_editing_settings(cx: &mut TestApp) {
     }
     assert_eq!(fs::read_to_string(&app.file).unwrap(), "# untouched\n");
 }
+
+#[nd::test]
+fn the_screensaver_keeps_its_words_when_the_style_changes(cx: &mut TestApp) {
+    let mut app = Settings::open(cx, "");
+    app.page(Page::Power);
+    let field = app.need("power.screensaver-text");
+    app.cx.emit(field.id, TextEditingEnded { text: "Hello, world!".into() });
+    app.wait("banner text written", |app| app.file().contains("Hello, world!"));
+    let style = app.need("power.screensaver-style");
+    app.cx.emit(style.id, SelectChanged { index: 1 });
+    app.wait("clock hides text", |app| app.node("power.screensaver-text").is_none());
+    assert!(app.file().contains("Hello, world!"));
+    app.page(Page::Privacy);
+    app.need("lock.on-screensaver");
+}

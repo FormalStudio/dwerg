@@ -1,4 +1,4 @@
-//! What happens while nobody does anything: a display marked as OLED gets the screensaver, the displays dim and go off, the session
+//! What happens while nobody does anything: the screensaver comes on, the displays dim and go off, the session
 //! is locked and the machine sleeps, each after its own time. Input ends it, and what somebody holds puts it off
 //! ([`holds`]). Every wait is counted from what is known here, so nothing has to be set anew with each touch.
 
@@ -7,9 +7,13 @@ mod holds;
 mod inhibit;
 mod notify;
 mod pads;
+mod saver;
 mod wake;
 
-use std::{collections::BTreeSet, time::Duration};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    time::Duration,
+};
 
 use dwerg_anim::{Curve, Motion, Style, Time};
 use dwerg_layout::OutputId;
@@ -71,6 +75,8 @@ pub(crate) struct Idle {
     notify: notify::Notify,
     /// What is over the displays, and how black it is. A screensaver comes over what dims.
     savers: Vec<(OutputId, NodeId, f64)>,
+    art: BTreeMap<OutputId, saver::Saver>,
+    face: u8,
     /// The displays that were switched off for the time.
     dark: BTreeSet<OutputId>,
     /// Since when all of them are.
@@ -116,6 +122,8 @@ impl Idle {
             holds: holds::Holds::default(),
             notify: notify::Notify::default(),
             savers: Vec::new(),
+            art: BTreeMap::new(),
+            face: 0,
             dark: BTreeSet::new(),
             all_dark: None,
             sent: Time::ZERO,
@@ -176,7 +184,8 @@ impl State {
         if self.outputs.ids().into_iter().any(|output| self.is_dark(output) || self.is_black(output)) {
             self.comes_back();
         }
-        for (_, node, _) in std::mem::take(&mut self.idle.savers) {
+        for (output, node, _) in std::mem::take(&mut self.idle.savers) {
+            self.stop_art(output);
             self.scene.remove(node);
             self.redraw_all();
         }
@@ -224,7 +233,12 @@ impl State {
         let said = self.said_of_displays().into_iter();
         let oleds: BTreeSet<_> = said.filter(|(_, said)| said.oled == Some(true)).map(|(id, _)| id).collect();
         self.idle.dark.retain(|output| outputs.contains(output));
+        let gone: Vec<_> = self.idle.art.keys().copied().filter(|id| !outputs.contains(id)).collect();
+        for output in gone {
+            self.stop_art(output);
+        }
         self.idle.savers.retain(|(output, ..)| outputs.contains(output));
+        let mut lock_now = false;
         let (mut goes_dark, mut listens) = (Vec::new(), false);
         for &output in &outputs {
             if self.idle.dark.contains(&output) {
@@ -233,7 +247,15 @@ impl State {
             let marked = oleds.contains(&output).then_some(OLED);
             let or =
                 |set: Option<u32>, usual: fn(Marked) -> u32| set.unwrap_or(marked.as_ref().map_or(0, |_| usual(OLED)));
-            let saver = or(power.screensaver, |marked| marked.screensaver);
+            let saver = power.screensaver.unwrap_or_else(|| {
+                if marked.is_some() || power.screen_off == 300 {
+                    OLED.screensaver
+                } else if power.screen_off > 300 {
+                    300
+                } else {
+                    0
+                }
+            });
             let limit = or(power.game_idle, |marked| marked.game_idle);
             let first = [saver, power.screen_off].into_iter().filter(|seconds| *seconds > 0).min().unwrap_or(0);
             let since = self.idle.since((marked.is_some() && limit > 0).then_some(limit), first);
@@ -246,6 +268,7 @@ impl State {
             let black = savers.fold(0., |most: f64, (.., black)| most.max(*black));
             if black < 1. && due.is(since, saver) {
                 self.blacken(output, 1.);
+                lock_now |= lock.on_screensaver;
             } else if black == 0. && power.dim && due.is(since, power.screen_off - power.screen_off / 5) {
                 self.blacken(output, DIM);
             }
@@ -269,6 +292,7 @@ impl State {
             self.power_new(false);
         }
         for output in goes_dark {
+            self.stop_art(output);
             self.idle.dark.insert(output);
             self.power(output, false);
         }
@@ -283,6 +307,10 @@ impl State {
                 state.look_at_idle();
             });
             self.idle.timer = Some((next, timer));
+        }
+        // Taking the lock can change inhibitors, and then the new idle plan replaces this one.
+        if lock_now && !self.is_locked() {
+            self.lock();
         }
     }
 
@@ -358,6 +386,9 @@ impl State {
         let node = Node { opacity: Value::Own(opacity), ..Node::new(Rect::new(0., 0., on.width, on.height), color) };
         if let Some(node) = self.scene.insert(layer, node) {
             self.idle.savers.push((output, node, black));
+            if black >= 1. {
+                self.start_art(output, node);
+            }
             self.redraw(output);
         }
     }
