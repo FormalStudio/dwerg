@@ -654,7 +654,9 @@ impl Sampler<'_> {
             };
             self.quads.extend(paint.map(|paint| quad(CONTENT, paint)));
         }
-        let (mut clips, bounds) = (before.clone(), Clip { rect, radius, open: false });
+        let [left, top, right, bottom] = node.beyond.map(|by| by * scale.now);
+        let ends = Rect::new(rect.x - left, rect.y - top, rect.width + left + right, rect.height + top + bottom);
+        let (mut clips, bounds) = (before.clone(), Clip { rect: ends, radius, open: false });
         if node.clip {
             clips.push(Clip { open: node.open, ..bounds });
         }
@@ -838,6 +840,19 @@ mod tests {
         let ends = Clip { rect: Rect::new(20., 20., 40., 40.), radius: 0.0.into(), open: false };
         assert_eq!((clips(&scene, inside), clips(&scene, beside)), (Some(vec![ends]), Some(vec![])));
         assert_eq!(clips(&scene, child), None, "all of it is outside");
+    }
+
+    #[test]
+    fn what_goes_beyond_a_node_is_cut_off_where_it_ends_there() {
+        let (mut scene, output, root) = scene();
+        let red = || Content::Color(Color::from_argb(0xffff_0000).into());
+        let parent = Node { clip: true, beyond: [0., 0.5, 1., 0.], ..Node::new(Rect::new(10., 10., 20., 20.), red()) };
+        let parent = scene.insert(root, parent).unwrap();
+        let child = scene.insert(parent, Node::new(Rect::new(0., -5., 30., 30.), red())).unwrap();
+        let ends = Clip { rect: Rect::new(20., 19., 42., 41.), radius: 0.0.into(), open: false };
+        let frame = scene.sample(output, Time::ZERO).unwrap();
+        assert_eq!(frame.quads.iter().find(|quad| quad.node == child).unwrap().clips, [ends]);
+        assert_eq!(rect_of(&scene, output, parent, Time::ZERO), Rect::new(20., 20., 40., 40.), "it stays where it is");
     }
 
     #[test]

@@ -159,6 +159,18 @@ fn a_display_waits_half_a_second_for_its_panel_which_then_fades_in_where_it_has_
     assert_eq!(app.told(&window.xdg), [""; 0], "nothing moves for it");
 }
 
+/// Not at a login, where the bar comes in the light.
+#[test]
+fn the_first_display_waits_five_seconds_for_its_panel() {
+    let desk = Desk::start(&[]);
+    let _shell = shell(&desk);
+    come(&desk, "800x600");
+    desk.advance(ms(4999));
+    assert_eq!(pictures_now(&desk), NONE);
+    desk.advance(ms(2));
+    assert_eq!(pictures(&desk), [(1, true)]);
+}
+
 #[test]
 fn a_panel_that_comes_when_the_time_is_over_gives_one_picture() {
     for early in [0, 1] {

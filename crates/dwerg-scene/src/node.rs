@@ -315,6 +315,9 @@ pub struct Node {
     /// Whether children that are clipped stay where they are outside the rectangle, so that only its corners are cut off.
     /// For a window whose shadow is a part of its picture.
     pub open: bool,
+    /// How far over each side what is in it goes, from the left one, clockwise. What it clips ends there, and so does what
+    /// is confined to it. For an app that drew the pixel that an edge of its window goes through.
+    pub beyond: [f64; 4],
     /// Whether it ends at its parent's rectangle and corners, while others in the same parent need not.
     pub confined: bool,
     /// Around it, the one in front first.
@@ -380,6 +383,7 @@ impl Node {
             fade: (0.0.into(), 0.0.into()),
             clip: false,
             open: false,
+            beyond: [0.; 4],
             confined: false,
             shadows: Vec::new(),
             material: None,

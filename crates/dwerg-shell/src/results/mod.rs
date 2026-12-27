@@ -190,18 +190,15 @@ impl Results {
         if self.found.is_empty() && self.more.is_empty() {
             return style.text(row.pt(style.em(40.)), Type::Heading).child(words::NO_RESULTS);
         }
+        if self.found.is_empty() {
+            return row.child(self.rows(wide, high, style, cx));
+        }
+        // Reserve room for at least one setting and its page controls on short displays.
         let apps_high = if self.has_both_sections() {
             (style.em(310.) - top).min(high - style.em(52.) - px(36.)).max(px(0.))
         } else {
             high
         };
-        if !self.more.is_empty() {
-            let below = if self.found.is_empty() { high } else { high - apps_high };
-            row = row.child(self.rows(wide, below, style, cx));
-        }
-        if self.found.is_empty() {
-            return row;
-        }
         let tile = style.em(145.).min(wide);
         let pitch = tile + px(30.);
         let columns = (((wide + px(6.)) / pitch).floor() as usize).max(1);
@@ -212,7 +209,7 @@ impl Results {
         let space = if paging { apps_high - px(46.) } else { apps_high - px(12.) };
         let height = tile.min(space).max(px(1.));
         // Keep the arrows still across pages of one and two line names.
-        let mut lines = style.em(38.);
+        let mut lines = style.em(if paging { 38. } else { 19. });
         if paging || self.has_both_sections() {
             let width = (tile - px(16.)).max(px(1.));
             for &i in &self.found[start..start + count] {
@@ -233,10 +230,16 @@ impl Results {
                     .left(left),
             );
         }
+        // The surface can be taller than this page. Start the next section just after
+        // the tiles and any controls, without moving the first row as results change.
+        let mut below = height.max(icon + px(30.) + lines) + px(12.);
         if paging {
             let turn = turns(0, start, columns, self.found.len(), style, cx);
-            let below = height.max(icon + px(30.) + lines) + px(12.);
             row = row.child(turn.top(below.min(apps_high - px(34.))));
+            below += px(34.);
+        }
+        if !self.more.is_empty() {
+            row = row.child(self.rows(wide, high - below.min(apps_high), style, cx));
         }
         row
     }

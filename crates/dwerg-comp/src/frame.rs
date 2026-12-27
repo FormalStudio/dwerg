@@ -83,6 +83,8 @@ pub(crate) struct Log {
     pub commits: Vec<(u32, String, OutputId)>,
     #[cfg(feature = "test-control")]
     pub first_buffers: Vec<(usize, Time)>,
+    #[cfg(feature = "test-control")]
+    pub drawn: Vec<(String, (u32, u32), bool)>,
     /// How many updates the shell was sent.
     pub updates: u32,
     /// Rectangles that were gone through in the regions that apps want blurred, once for each time.

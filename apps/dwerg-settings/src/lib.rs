@@ -16,7 +16,6 @@ mod outputs;
 mod pages;
 mod prefs;
 mod reader;
-mod ridges;
 mod row;
 mod shortcuts;
 mod sound;
@@ -95,6 +94,7 @@ pub fn open(cx: &mut App, model: Entity<Model>, first: Page) -> WindowHandle<Vie
         .size(size(px(1040.), px(760.)))
         .min_size(size(px(320.), px(400.)));
     window::bind_keys(cx);
+    fingers::register();
     cx.open_window(options, |window, cx| cx.new(|cx| View::new(model, first, window, cx)))
 }
 

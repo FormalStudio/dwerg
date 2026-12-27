@@ -87,8 +87,8 @@ struct Screen {
     output: OutputId,
     /// Set where nothing moves, and the paper is over everything.
     over: Option<Style>,
-    /// Over the wallpapers of the workspaces.
-    paper: NodeId,
+    /// Over the wallpapers of the workspaces. The one in front is last.
+    papers: Vec<NodeId>,
     focus: ProgressId,
     bar: ProgressId,
     ink: ProgressId,
@@ -153,13 +153,33 @@ impl State {
         Some(Node { shade, transform, ..Node::new(Rect::new(0., 0., on.width, on.height), content) })
     }
 
+    /// The same as far as it has come in on the desktop: over the plain colour, or not there yet.
+    fn coming_paper(&self, output: OutputId, paper: Node) -> Vec<Node> {
+        if !matches!(paper.content, Content::Wallpaper { .. }) {
+            return vec![paper];
+        }
+        let comes = self.paper_comes(output);
+        if comes.is_some_and(|comes| comes.is_settled(self.now()) && comes.target() == 1.) {
+            return vec![paper];
+        }
+        let ground = Node { content: Content::Color(self.ground().into()), ..paper.clone() };
+        let Some(comes) = comes else { return vec![ground] };
+        let opacity = match &paper.opacity {
+            Value::Shared { progress, .. } => {
+                Value::Shared { progress: *progress, stops: vec![(0., comes), (1., Motion::at(0.))] }
+            }
+            _ => Value::Own(comes),
+        };
+        vec![ground, Node { opacity, ..paper }]
+    }
+
     /// The first modeset and frames waiting for the bar must show the same picture.
     pub(crate) fn login_picture(&mut self, output: OutputId, onto: OutputId, at: Time) -> Option<Frame> {
         let layer = self.desktop.layer(output, Layer::Lock)?;
-        let paper = self.lock_paper(output, None)?;
-        let node = self.scene.insert(layer, paper)?;
-        let frame = self.sample(onto, at, Some(&[node]));
-        self.scene.remove(node);
+        let papers = self.coming_paper(output, self.lock_paper(output, None)?);
+        let nodes: Vec<_> = papers.into_iter().filter_map(|paper| self.scene.insert(layer, paper)).collect();
+        let frame = self.sample(onto, at, Some(&nodes));
+        nodes.into_iter().for_each(|node| self.scene.remove(node));
         frame
     }
 
@@ -197,20 +217,44 @@ impl State {
             self.scene.remove(before);
             self.hang_lock_papers();
         }
-        let mut screens = self.lock.passage.iter().flat_map(|passage| &passage.screens);
-        let Some(&Screen { over, paper, focus, .. }) = screens.find(|screen| screen.output == output) else { return };
-        let new = self.passage_paper(output, over, focus);
-        if let Some((node, new)) = self.scene.node_mut(paper).zip(new) {
-            *node = new;
+        let Some(mut passage) = self.lock.passage.take() else { return };
+        for screen in passage.screens.iter_mut().filter(|screen| screen.output == output) {
+            let new = self.hang_passage_papers(output, screen.over, screen.focus, screen.papers.first().copied());
+            std::mem::replace(&mut screen.papers, new).into_iter().for_each(|node| self.scene.remove(node));
         }
+        self.lock.passage = Some(passage);
     }
 
-    /// The wallpaper on its way: as it is at the lock over everything, or going there behind the windows.
-    fn passage_paper(&self, output: OutputId, over: Option<Style>, focus: ProgressId) -> Option<Node> {
-        match over {
+    /// The wallpaper on its way: as it is at the lock over everything, or going there behind the windows. In front of what
+    /// is in its layer, or right behind this node.
+    fn hang_passage_papers(
+        &mut self,
+        output: OutputId,
+        over: Option<Style>,
+        focus: ProgressId,
+        behind: Option<NodeId>,
+    ) -> Vec<NodeId> {
+        let paper = match over {
             Some(_) => self.lock_paper(output, None).map(|node| Node { opacity: along(focus, 1., 0.), ..node }),
             None => self.lock_paper(output, Some(focus)),
+        };
+        let layer = self.desktop.layer(output, if over.is_some() { Layer::Lock } else { Layer::Background });
+        let Some((layer, mut paper)) = layer.zip(paper) else { return Vec::new() };
+        // The plain colour of a desktop that comes stays as dark as it was when no wallpaper comes for it.
+        let is_plain = |node: &Node| matches!(node.content, Content::Color(_));
+        let before = behind.and_then(|node| self.scene.node(node)).filter(|before| is_plain(before));
+        if let Some(before) = before.filter(|_| is_plain(&paper) && !self.is_locked()) {
+            paper.shade = before.shade.clone();
         }
+        let mut papers = Vec::new();
+        for paper in self.coming_paper(output, paper) {
+            let Some(node) = self.scene.insert(layer, paper) else { continue };
+            if behind.is_some() {
+                self.scene.restack(node, behind);
+            }
+            papers.push(node);
+        }
+        papers
     }
 
     pub(super) fn drop_lock_papers(&mut self) {
@@ -251,21 +295,16 @@ impl State {
                 continue;
             }
             let [focus, bar, ink, stack] = [(); 4].map(|()| self.scene.add_progress(at));
-            let layer = if over.is_some() { Layer::Lock } else { Layer::Background };
-            let paper = self.desktop.layer(output, layer).zip(self.passage_paper(output, over, focus));
-            let paper = paper.and_then(|(layer, paper)| {
-                let first = self.scene.children(layer).first().copied();
-                let node = self.scene.insert(layer, paper)?;
-                if over.is_some() {
-                    self.scene.restack(node, first);
-                }
-                Some(node)
-            });
-            let (Some(paper), Some(on)) = (paper, self.outputs.rect(output)) else {
+            // Over everything is still behind what the lock shows.
+            let lock = self.desktop.layer(output, Layer::Lock).filter(|_| over.is_some());
+            let first = lock.and_then(|layer| self.scene.children(layer).first().copied());
+            let papers = self.hang_passage_papers(output, over, focus, first);
+            let Some(on) = self.outputs.rect(output).filter(|_| !papers.is_empty()) else {
                 [focus, bar, ink, stack].into_iter().for_each(|progress| self.scene.remove_progress(progress));
                 continue;
             };
-            let screen = Screen { output, over, paper, focus, bar, ink, stack, edges: Vec::new(), windows: Vec::new() };
+            let screen =
+                Screen { output, over, papers, focus, bar, ink, stack, edges: Vec::new(), windows: Vec::new() };
             if over.is_some() {
                 screens.push(screen);
                 continue;
@@ -467,7 +506,7 @@ impl State {
             self.cancel(ends);
         }
         for screen in passage.screens {
-            self.scene.remove(screen.paper);
+            screen.papers.into_iter().for_each(|paper| self.scene.remove(paper));
             for id in screen.edges.into_iter().chain(self.panel_ink(screen.output)) {
                 if let Some(node) = self.scene.node_mut(id) {
                     node.transform.y = 0.0.into();
