@@ -145,6 +145,10 @@ and the next start was by hand or by the watchdog. On 26 December, with a video 
 One deep sleep lasted 88 s with the alarm set for 20, for a reason that is not known. Sleep with the lock was not tried, because that build had no
 program for it.
 
+**With nobody logged in, GDM puts the machine to sleep after 15 minutes,** and ssh is gone while ping still gets an answer from the Wi-Fi's
+firmware. A wake packet to its Wi-Fi address wakes it. Hold sleep for as long as you work there:
+`sudo systemd-run --collect --unit dwerg-awake systemd-inhibit --what=sleep:idle --mode=block sleep 9h`.
+
 GDM's shell adds 5 of 600 to the panel's brightness each time it gets the seat back, so a run notes the value and writes it back.
 
 ## Copies between the two GPUs
