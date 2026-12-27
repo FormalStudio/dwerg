@@ -42,6 +42,7 @@ mod previews;
 pub mod privacy;
 mod question;
 mod quick;
+mod reader;
 mod results;
 mod search;
 pub mod settings;

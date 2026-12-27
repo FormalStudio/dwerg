@@ -6,7 +6,6 @@
 //! lock. The one for the password begins when somebody wants to write one, and the reader waits for a finger all the time.
 
 mod pam;
-mod reader;
 mod secret;
 mod talk;
 mod view;
@@ -19,6 +18,7 @@ use std::{
 
 use dwerg_protocol::client::dwerg_lock_v1::{DwergLockV1, Event as LockEvent};
 use dwerg_services::{
+    bus::name_of,
     clock::{ClockFormat, Ticks, locale},
     fingerprint::{self, Heard},
 };
@@ -32,15 +32,12 @@ pub use self::pam::{Proof, keep_private, serve};
 pub(crate) use self::{
     pam::{Private, own_id, user},
     secret::Secret,
+    wire::Said,
 };
-use self::{
-    reader::Reading,
-    talk::Talk,
-    view::Screen,
-    wire::{Order, Said},
-};
+use self::{talk::Talk, view::Screen, wire::Order};
 use crate::{
     look::Look,
+    reader::Reading,
     surface::{self, Role, SurfaceOptions, open_surface},
     words,
 };
@@ -593,7 +590,7 @@ impl Lock {
                 lock.update(&mut to, |lock, cx| lock.reader_said(heard, cx)).ok();
             };
             if let Err(error) = fingerprint::follow(hear).await {
-                tracing::info!("nothing is known of a fingerprint reader: {error}");
+                tracing::info!("nothing is known of a fingerprint reader: {}", name_of(&error));
             }
             // PAM can still have one.
             lock.update(cx, Self::reader_has_no_name).ok();

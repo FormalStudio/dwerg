@@ -92,9 +92,14 @@ struct Window {
     bar: Option<u32>,
     /// It has said that it answers when it is asked whether it lives.
     answers: bool,
-    /// Its app's process, if that is known. Held from its first opening on, since the number of one that has ended can be that
-    /// of another later.
-    process: Option<OwnedFd>,
+    /// The number of the process at the other end of its connection, and that process. Held from its first opening on, since
+    /// the number of one that has ended can be that of another later.
+    peer: Option<(u32, OwnedFd)>,
+}
+
+fn peer(window: &X11Surface) -> Option<(u32, OwnedFd)> {
+    let number = window.get_client_pid().ok()?;
+    Some((number, pidfd_open(Pid::from_raw(number.try_into().ok()?)?, PidfdFlags::empty()).ok()?))
 }
 
 impl Manager {
@@ -110,16 +115,16 @@ impl Manager {
         self.wm.connection().setup().roots.first().map_or(x11rb::NONE, |screen| screen.root)
     }
 
-    /// The process at the other end of a window's connection, if the window says that it is its app's. For an app on another
-    /// machine it is `ssh`, with which the session there would end, and the numbers can be the same by chance.
-    fn process(&self, window: &X11Surface) -> Option<OwnedFd> {
-        let number = window.get_client_pid().ok().filter(|number| window.pid() == Some(*number))?;
-        let (id, name) = (window.window_id(), AtomEnum::WM_CLIENT_MACHINE);
-        let machine = self.wm.connection().get_property(false, id, name, AtomEnum::ANY, 0, 64).ok()?.reply().ok()?;
-        if machine.value != uname().nodename().to_bytes() {
-            return None;
-        }
-        pidfd_open(Pid::from_raw(number.try_into().ok()?)?, PidfdFlags::empty()).ok()
+    /// The process of a window's app, which is that at the other end of its connection if the window says so. For an app on
+    /// another machine that is `ssh`, with which the session there would end, and the numbers can be the same by chance.
+    fn process(&mut self, window: u32) -> Option<OwnedFd> {
+        let known = self.windows.get_mut(&window)?;
+        known.peer.as_ref().filter(|(number, _)| known.surface.pid() == Some(*number))?;
+        let name = AtomEnum::WM_CLIENT_MACHINE;
+        let machine =
+            self.wm.connection().get_property(false, window, name, AtomEnum::ANY, 0, 64).ok()?.reply().ok()?;
+        let is_here = machine.value == uname().nodename().to_bytes();
+        known.peer.take_if(|_| is_here).map(|(_, process)| process)
     }
 
     /// Whether an app says that the user did not ask for this window.
@@ -375,15 +380,12 @@ impl State {
         note(told);
     }
 
-    /// The process that a window is of, as Xwayland knows it: what the window says is a number inside of its sandbox.
-    /// Unlike [`Self::x11_process`] it is there for a sandboxed app too, and nothing holds on to it.
+    /// The process at the other end of a window's connection, which is right for a sandboxed app too: what the window says is a
+    /// number inside of its sandbox.
     pub(crate) fn x11_process_number(&mut self, window: WindowId) -> Option<u32> {
         let window = self.xdg.x11_window(window)?;
-        let process = self.in_x11(|state| {
-            let known = state.x11.manager().and_then(|manager| manager.windows.get(&window))?;
-            known.surface.get_client_pid().ok()
-        });
-        process.flatten().filter(|process| *process != 0)
+        let known = self.x11.manager()?.windows.get(&window)?;
+        known.peer.as_ref().map(|(number, _)| *number)
     }
 
     /// Asks a window whether its app lives, if that is one that answers.
@@ -403,19 +405,17 @@ impl State {
         self.x11.manager().and_then(|manager| manager.windows.get(&number)).is_some_and(|known| known.answers)
     }
 
-    /// The process of a window's app.
-    pub(crate) fn x11_process(&mut self, window: u32) -> Option<&OwnedFd> {
-        self.x11.manager()?.windows.get(&window)?.process.as_ref()
-    }
-
-    /// Ends the connection of a window's app, and all of its windows with that.
-    pub(crate) fn end_x11_client(&mut self, window: u32) {
-        let ended = self.in_x11(|state| {
-            let connection = state.x11.manager()?.wm.connection();
+    /// Ends the connection of a window's app, and all of its windows with that. Gives the app's process, if that is known.
+    pub(crate) fn end_x11_client(&mut self, window: u32) -> Option<OwnedFd> {
+        let (process, ended) = self.in_x11(|state| {
+            let manager = state.x11.manager()?;
+            let process = manager.process(window);
             // Without the answer the window's number could be that of another app by the time Xwayland gets to it.
-            Some(connection.kill_client(window).map_err(ReplyError::from).and_then(|sent| sent.check()))
-        });
-        note(ended.flatten());
+            let sent = manager.wm.connection().kill_client(window).map_err(ReplyError::from);
+            Some((process, sent.and_then(|sent| sent.check())))
+        })??;
+        note(Some(ended));
+        process
     }
 
     /// The free parts of all outputs.
@@ -502,15 +502,9 @@ impl XWaylandShellHandler for State {
         let (said, scale) = self.say_x11_window(&window);
         let of = OfX11 { scale, limits: Manager::limits(&window) };
         let id = self.xdg.add_x11_window(surface.clone(), window.window_id(), said, of);
-        let is_known = self.x11_window(&window).is_some_and(|known| {
+        if let Some(known) = self.x11_window(&window) {
             known.id = id;
-            known.process.is_some()
-        });
-        if !is_known {
-            let process = self.x11.manager().and_then(|manager| manager.process(&window));
-            if let Some(known) = self.x11_window(&window) {
-                known.process = process;
-            }
+            known.peer = known.peer.take().or_else(|| peer(&window));
         }
         // It can have a picture already.
         self.commit_window(&surface);
@@ -545,7 +539,7 @@ impl XwmHandler for State {
                 covers: false,
                 bar: None,
                 answers: false,
-                process: None,
+                peer: None,
             };
             manager.windows.insert(window.window_id(), known);
         }

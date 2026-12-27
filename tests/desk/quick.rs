@@ -713,21 +713,14 @@ fn the_button_beside_it_locks() {
 /// A menu opens, turns round halfway, and opens again.
 #[test]
 fn a_menu_moves_and_can_be_turned_round() {
-    let time = tempfile::tempdir().unwrap();
-    let hold = |milliseconds: u32| {
-        // The shell may read it at any moment.
-        let next = time.path().join("next");
-        std::fs::write(&next, (90_000. + f64::from(milliseconds) / 1000.).to_string()).unwrap();
-        std::fs::rename(&next, time.path().join("time")).unwrap();
-    };
-    let variable = format!("STAGE_TIME={}", time.path().join("time").display());
-    let desk = Desk::open(Scene { environment: &[&variable], ..Scene::default() }, laptop());
+    let held = Held::new();
+    let desk = Desk::open(Scene { environment: &[&held.variable()], ..Scene::default() }, laptop());
     desk.show();
-    hold(0);
+    held.hold(0);
     let [x, y, ..] = rect(&desk.stage).map(|side| side as u32);
     // The shell draws with every frame for as long as anything moves, so there is no end to wait for.
     let at = |milliseconds: u32| {
-        hold(milliseconds);
+        held.hold(milliseconds);
         desk.stage.desk.advance(ms(60));
         desk.stage.desk.capture(1).part((x - 12, y - 12, 420, 640))
     };
@@ -754,17 +747,10 @@ fn a_menu_moves_and_can_be_turned_round() {
 /// The circle at a network that is being joined goes round.
 #[test]
 fn a_network_that_is_being_joined_turns() {
-    let time = tempfile::tempdir().unwrap();
-    let hold = |seconds: &str| {
-        // The shell may read it at any moment.
-        let next = time.path().join("next");
-        std::fs::write(&next, seconds).unwrap();
-        std::fs::rename(&next, time.path().join("time")).unwrap();
-    };
-    let variable = format!("STAGE_TIME={}", time.path().join("time").display());
-    let desk = Desk::open(Scene { environment: &[&variable], ..Scene::default() }, laptop());
+    let held = Held::new();
+    let desk = Desk::open(Scene { environment: &[&held.variable()], ..Scene::default() }, laptop());
     desk.show();
-    hold("90000");
+    held.hold(0);
     desk.machine.joins(Joins::Hangs);
     let [x, y, ..] = rect(&desk.stage).map(|side| side as f64);
     // It draws with every frame from then on, so there is no end to wait for.
@@ -776,25 +762,25 @@ fn a_network_that_is_being_joined_turns() {
         }
         desk.stage.desk.advance(ms(60));
     };
-    let at = |seconds: &str| {
-        hold(seconds);
+    let at = |milliseconds: u32| {
+        held.hold(milliseconds);
         desk.stage.desk.advance(ms(60));
         desk.part(1, 720)
     };
     press([19. + 157., TILES + 24.]);
-    at("90003");
+    at(3000);
     press([80., TILES + 48. + 12. + 13. + 54. + 18.]);
     desk.stage.desk.control(&Command::Pointer { x: 300., y: 700. });
     let joins = || desk.machine.asked().iter().any(|asked| asked == "join Harbour");
     desk.stage.desk.until("it is asked for", |_| joins());
     // It goes round once a second. What comes with it, as the words, is there at a time of its own.
-    let mut last = at("90006");
-    let is_all = (90_007..90_040).any(|second| {
-        let again = at(&second.to_string());
+    let mut last = at(6000);
+    let is_all = (7..40).any(|second| {
+        let again = at(second * 1000);
         std::mem::replace(&mut last, again) == last
     });
     assert!(is_all, "more than the circle moves");
-    assert!(at("90040.25") != last, "the circle stands still");
+    assert!(at(40_250) != last, "the circle stands still");
 }
 
 /// It opens on the next frames, with what the machine has said while it was closed.

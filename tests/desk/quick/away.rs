@@ -118,9 +118,7 @@ fn an_app_that_is_ended_goes_and_one_that_stays_is_there_again() {
     let below = quits();
     desk.stage.click(LEFT);
     desk.stage.point(300., 700.);
-    desk.stage
-        .desk
-        .until("Flatpak is asked", |_| fs::read_to_string(&asked).is_ok_and(|it| it == "kill org.example.Call\n"));
+    desk.stage.desk.until("Flatpak is asked", |_| fs::read_to_string(&asked).is_ok_and(|it| it == "kill 1\n"));
     desk.stage.desk.until("it is on its way", |_| ![&before, &below].contains(&&quits()));
     desk.stage.desk.until("it is there again", |_| quits() == before);
 

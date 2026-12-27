@@ -28,7 +28,7 @@ enum Owner {
 #[derive(Default)]
 pub(super) struct Apps {
     followers: Vec<DwergShareManagerV1>,
-    /// A window keeps its owner, and Xwayland is asked for that of an X11 one with a wait.
+    /// A window keeps its owner, also when the process that opened it has gone.
     owners: BTreeMap<WindowId, Owner>,
     told: BTreeSet<Owner>,
 }
