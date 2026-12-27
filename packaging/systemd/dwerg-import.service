@@ -8,7 +8,6 @@ CollectMode=inactive-or-failed
 
 [Service]
 Type=oneshot
-EnvironmentFile=%t/dwerg/login
 ExecStart=-/usr/bin/dwerg-import --first
 Slice=session.slice
 # The login waits for it.

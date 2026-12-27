@@ -9,7 +9,7 @@ use std::{
     process::ExitCode,
 };
 
-use dwerg_settings::{FromGnome, kept_file, user_file};
+use dwerg_settings::{FromGnome, kept_file, user_file, write_new};
 
 fn main() -> ExitCode {
     match run() {
@@ -61,8 +61,10 @@ fn first(file: &Path) -> Result<(), Box<dyn std::error::Error>> {
     if !file.symlink_metadata().is_err_and(|error| error.kind() == ErrorKind::NotFound) {
         return Ok(());
     }
-    // It goes to the journal, where nobody looks for the user's commands and folders.
-    let written = FromGnome::of_session()?.write(file)?.len();
-    writeln!(stdout(), "settings taken over from GNOME: {written}")?;
+    let from = FromGnome::of_session()?;
+    if !from.values.is_empty() && write_new(file, &from.to_string())? {
+        // It goes to the journal, where nobody looks for the user's commands and folders.
+        writeln!(stdout(), "settings taken over from GNOME: {}", from.values.len())?;
+    }
     Ok(())
 }

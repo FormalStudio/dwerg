@@ -468,10 +468,13 @@ def the_first_login_is_as_in_gnome(m):
         assert log_in() == ("", "v u 0"), "the second login has imported again"
         log_out()
         for broken in ("exit 1", "sleep 1000"):
-            m.guest.root(f"printf '#!/bin/sh\n{broken}\n' >{dconf}; chmod +x {dconf}")
-            m.user(f"rm {done}")
+            m.guest.root(f"printf '#!/bin/sh\necho \"$*\" >>/tmp/asked\n{broken}\n' >{dconf}; chmod +x {dconf}")
+            assert m.user(f"rm -f /tmp/asked; rm {done} && echo gone") == "gone"
             assert log_in() == ("", "v u 0"), broken
-            assert m.user(f"[ -e {done} ] && echo yes") == "yes", f"nothing was tried with {broken!r}"
+            assert "dump /" in m.user("cat /tmp/asked").splitlines(), f"nothing was tried with {broken!r}"
+            times = m.user("systemctl --user show --value -p ExecMainStartTimestampMonotonic -p ExecMainExitTimestampMonotonic dwerg-import.service")
+            begun, ended = map(int, times.split())
+            assert 0 < ended - begun < 7e6, (broken, begun, ended)
             m.guest.root(f"rm {dconf}")
             log_out()
     finally:

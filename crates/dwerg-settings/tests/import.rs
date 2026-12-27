@@ -74,6 +74,12 @@ fn the_first_login_writes_once_and_never_over_a_file() {
     fs::remove_file(&file).unwrap();
 
     another_user();
+    dconf(&format!("echo '# mine' >'{}'\n{works}", file.display()));
+    assert_eq!(first(), (true, String::new()));
+    assert_eq!(fs::read_to_string(&file).unwrap(), "# mine\n", "somebody made it while dconf was asked");
+    fs::remove_file(&file).unwrap();
+
+    another_user();
     dconf("exit 1");
     assert_eq!((first(), file.exists()), ((false, String::new()), false));
     dconf(works);

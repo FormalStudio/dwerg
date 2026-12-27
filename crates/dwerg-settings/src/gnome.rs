@@ -878,6 +878,16 @@ y={'a': <1>}
     }
 
     #[test]
+    fn an_import_writes_all_or_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("settings.toml");
+        fs::write(&file, "# mine\n").unwrap();
+        let values = vec![("clock.date".into(), false.into()), ("clock.seconds".into(), "no such value".into())];
+        FromGnome { values, left: vec![] }.write(&file).unwrap_err();
+        assert_eq!(fs::read_to_string(&file).unwrap(), "# mine\n");
+    }
+
+    #[test]
     fn values_are_read_as_glib_writes_them() {
         for (text, value) in [
             ("uint32 5", Some(5.into())),
