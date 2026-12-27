@@ -279,7 +279,7 @@ impl Render for Tool {
                     }
                 }));
             if mode.is_some() {
-                button = button.aria_selected(active);
+                button = button.aria_toggled(active.into());
             }
             button = if active {
                 button.bg(style.shell.accent[0])

@@ -143,6 +143,8 @@ fn selection_ignores_windows_and_a_click_cannot_save_the_wrong_picture() {
     stage.button(true);
     stage.point(x + 124., y + 114.);
     let inside = (x as u32 + 28, y as u32 + 38, 92, 72);
+    let outside = (x as u32 + 5, y as u32 + 38, 12, 72);
+    assert!(stage.desk.capture(1).part(outside) != idle.part(outside), "the preview did not dim the outside");
     assert!(stage.desk.capture(1).part(inside) == idle.part(inside), "the preview tinted the selected pixels");
     stage.button(false);
     let picture = saved(stage, home.path());

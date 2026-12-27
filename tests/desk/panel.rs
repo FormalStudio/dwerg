@@ -120,7 +120,8 @@ bar.right = ["status"]"#;
     let [middle, _, width, _] = changed(&rest, &moving);
     assert!(start < middle && middle < end, "the fill travels from {start} through {middle} to {end}");
     assert!(width <= changed(&rest, &second)[2].max(changed(&rest, &first)[2]));
-    assert!(changed(&rest, &back)[0] < middle);
+    let returning = changed(&rest, &back)[0];
+    assert!(start < returning && returning < middle);
     stage.rest(|_| true);
     assert_eq!(stage.desk.cost(|| stage.desk.advance(Duration::from_secs(2))).commits(), 0);
 
