@@ -310,6 +310,7 @@ impl View {
         cx.observe(&displays, |_, _, cx| cx.notify()).detach();
         let plugins = cx.new(|_| Plugins::default());
         cx.observe(&plugins, |_, _, cx| cx.notify()).detach();
+        plugins.update(cx, Plugins::refresh);
         let held = cx.new(|_| Held::default());
         cx.observe(&held, |_, _, cx| cx.notify()).detach();
         // Whether the file can be written changes without a word of it in the file, and a reader says not when it is there.
@@ -483,7 +484,7 @@ impl View {
         if self.shown == Shown::Page(Page::About.id()) {
             Self::read_system(cx);
         }
-        if self.shown == Shown::Plugins {
+        if self.shown == Shown::Plugins || self.shown == Shown::Page(Page::Windows.id()) {
             self.plugins.update(cx, Plugins::refresh);
         }
         if self.shown.names_apps() {
@@ -814,7 +815,12 @@ impl View {
         };
         match &self.shown {
             Shown::Choice(key) => return self.choice(key, is_narrow, cx),
-            Shown::Plugins => groups.extend(plugins::groups(&self.plugins, cx)),
+            Shown::Plugins => {
+                let layout = record(plugins::LAYOUT)
+                    .filter(|_| self.plugins.read(cx).has_layouts(self.model.read(cx)))
+                    .map(|record| self.row(record, &record.key, is_narrow, cx));
+                groups.extend(plugins::groups(&self.plugins, &self.model, layout, cx));
+            }
             Shown::Finger => return self.finger(cx),
             Shown::Command(at) => return self.command(*at, is_narrow, cx),
             Shown::Rule(at) => return self.rule(*at, is_narrow, cx),
@@ -869,7 +875,10 @@ impl View {
                 let has_displays = !displays.is_empty();
                 groups.extend(displays);
                 for (title, mut records) in page(id).map(homes).unwrap_or_default() {
-                    records.retain(|record| !is_shortcut(record));
+                    records.retain(|record| {
+                        !is_shortcut(record)
+                            && (record.key != plugins::LAYOUT || self.plugins.read(cx).has_layouts(self.model.read(cx)))
+                    });
                     let is_playing = records.iter().any(|record| record.key.starts_with("now-playing."));
                     let is_asked = |record: &Record| self.asked.as_ref() == Some(&record.key);
                     let is_here = |record: &&Record| is_asked(record) || words::is_shown(record, self.model.read(cx));
@@ -991,6 +1000,9 @@ impl View {
     fn row(&self, record: &'static Record, key: &str, is_narrow: bool, cx: &App) -> AnyElement {
         let label = words::short(record, self.model.read(cx)).to_owned();
         let is_marked = self.marked() == Some(key);
+        if key == plugins::LAYOUT {
+            return self.plugins.read(cx).layout(record, &self.model, is_narrow, is_marked, cx);
+        }
         row(Said { label, is_narrow, is_marked, ..Said::default() }, record, key, &self.model, cx)
     }
 
@@ -1404,7 +1416,11 @@ impl View {
 
     fn found(&self, text: &str, is_narrow: bool, cx: &mut Context<Self>) -> AnyElement {
         let mut found = search(text);
-        found.retain(|record| record.about.more.waits.is_none() && is_there(record.about.page, self.model.read(cx)));
+        found.retain(|record| {
+            record.about.more.waits.is_none()
+                && is_there(record.about.page, self.model.read(cx))
+                && (record.key != plugins::LAYOUT || self.plugins.read(cx).has_layouts(self.model.read(cx)))
+        });
         let live: Vec<_> = [Page::Network, Page::Bluetooth, Page::Sound, Page::About]
             .into_iter()
             .filter(|page| is_there(*page, self.model.read(cx)) && is_found(*page, text))
@@ -1450,6 +1466,9 @@ impl View {
 
     /// A setting among what was found: once for each app that something is set for where it is of apps.
     fn found_rows(&self, record: &'static Record, is_narrow: bool, cx: &Context<Self>) -> Vec<AnyElement> {
+        if record.key == plugins::LAYOUT {
+            return vec![self.row(record, &record.key, is_narrow, cx)];
+        }
         let label = words::found(record, self.model.read(cx)).to_owned();
         if record.key == DISPLAYS && !self.model.read(cx).outputs().is_empty() {
             let open = self.opens(record.key.clone(), "Open Displays", Page::Displays, cx);

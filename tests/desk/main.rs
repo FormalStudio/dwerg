@@ -63,6 +63,7 @@ mod now_playing;
 mod osd;
 mod overview;
 mod panel;
+mod plugin_layout;
 mod previews;
 mod private;
 mod protocols;

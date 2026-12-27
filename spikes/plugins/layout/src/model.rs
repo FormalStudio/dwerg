@@ -205,6 +205,15 @@ mod tests {
     fn rejects_a_too_deep_tree_and_too_many_windows() {
         let tree = (2..=33).fold(json!(1), |t, id| json!([1, 0.5, t, id]));
         assert!(check(&tree, &(1..=33).collect::<Vec<_>>(), None).is_none());
-        assert!(check(&tree, &(1..=65).collect::<Vec<_>>(), None).is_none());
+        fn balanced(ids: &[u32]) -> serde_json::Value {
+            if ids.len() == 1 {
+                return json!(ids[0]);
+            }
+            let (left, right) = ids.split_at(ids.len() / 2);
+            json!([0, 0.5, balanced(left), balanced(right)])
+        }
+        let ids = (1..=65).collect::<Vec<_>>();
+        assert!(check(&balanced(&ids[..64]), &ids[..64], None).is_some());
+        assert!(check(&balanced(&ids), &ids, None).is_none());
     }
 }

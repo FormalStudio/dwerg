@@ -292,6 +292,14 @@ pub struct SaveLayout {
 
 impl EventEmitter<SaveLayout> for Desktop {}
 
+/// A layout plugin gets a count of anonymous slots, never an identity from the desktop.
+pub(crate) struct LayoutQuestion {
+    pub serial: u32,
+    pub count: u32,
+}
+
+impl EventEmitter<LayoutQuestion> for Desktop {}
+
 /// The overview's places of rest.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Overview {
@@ -319,6 +327,7 @@ impl Desktop {
                     cx.emit(Target::Frozen(output, serial, mode));
                 }
                 DesktopEvent::Action { name } => cx.emit(Action(name)),
+                DesktopEvent::LayoutQuestion { serial, count } => cx.emit(LayoutQuestion { serial, count }),
                 DesktopEvent::ExtraBrightness { available, enabled } => {
                     cx.emit(ExtraBrightness((available == 1).then_some(enabled == 1)));
                 }
@@ -749,6 +758,14 @@ impl Desktop {
     /// Opens or closes the popup of this name on the output in use, as its key does.
     pub fn toggle(&self, name: &str) {
         self.command(|desktop| desktop.toggle_surface(name.to_owned()));
+    }
+
+    pub(crate) fn layout_provider(&self, id: &str) {
+        self.newer(7, |desktop| desktop.layout_provider(id.to_owned()));
+    }
+
+    pub(crate) fn layout_answer(&self, serial: u32, tree: String) {
+        self.newer(7, |desktop| desktop.layout_answer(serial, tree));
     }
 
     /// The same for what a compositor from before the last update does not know. To send it that would end the connection.

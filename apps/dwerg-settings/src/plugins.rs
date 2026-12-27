@@ -6,13 +6,23 @@ use std::{
 };
 
 use dwerg_plugin_api as api;
+use dwerg_settings::Record;
 use nd::prelude::*;
+use toml::Value;
 
-use crate::prefs;
+use crate::{Model, prefs, row as setting};
+
+pub(crate) const LAYOUT: &str = "tiling.plugin";
+pub(crate) const BUILT_IN: &str = "Built-in";
 
 pub(crate) fn matches(text: &str) -> bool {
     let words = "plugins extensions add-ons dwerg install";
-    text.to_lowercase().split_whitespace().all(|part| words.split_whitespace().any(|word| word.starts_with(part)))
+    let text = text.to_lowercase();
+    let matches = |part: &str| words.split_whitespace().any(|word| word.starts_with(part));
+    text.split_whitespace().any(matches)
+        && text.split_whitespace().all(|part| {
+            matches(part) || ["layout", "tiling", "split", "dwindle"].iter().any(|word| word.starts_with(part))
+        })
 }
 
 struct Entry {
@@ -20,6 +30,7 @@ struct Entry {
     name: String,
     detail: String,
     enabled: Option<bool>,
+    layout: bool,
 }
 
 enum Change {
@@ -67,8 +78,9 @@ impl Plugins {
                     id,
                     name: plugin.manifest.name,
                     enabled: Some(plugin.enabled),
+                    layout: plugin.manifest.layout,
                 },
-                Err(error) => Entry { name: id.clone(), id, detail: explain(error), enabled: None },
+                Err(error) => Entry { name: id.clone(), id, detail: explain(error), enabled: None, layout: false },
             };
             entries.push(entry);
         }
@@ -96,7 +108,87 @@ impl Plugins {
     }
 }
 
-pub(crate) fn groups(plugins: &Entity<Plugins>, cx: &App) -> Vec<prefs::Group> {
+fn selected(model: &Model) -> &str {
+    model.now(LAYOUT).and_then(Value::as_str).unwrap_or_default()
+}
+
+struct Choices {
+    options: Vec<(String, String)>,
+    index: usize,
+    help: String,
+}
+
+impl Plugins {
+    pub(crate) fn has_layouts(&self, model: &Model) -> bool {
+        !selected(model).is_empty() || self.entries.iter().any(|entry| entry.layout)
+    }
+
+    fn choices(&self, current: &str) -> Choices {
+        let mut options = vec![(String::new(), BUILT_IN.into())];
+        let layouts = self.entries.iter().filter(|entry| entry.layout);
+        for entry in layouts.clone().filter(|entry| entry.enabled == Some(true)) {
+            let duplicate =
+                entry.name == BUILT_IN || layouts.clone().any(|other| other.name == entry.name && other.id != entry.id);
+            let name = if duplicate { format!("{} ({})", entry.name, entry.id) } else { entry.name.clone() };
+            options.push((entry.id.clone(), name));
+        }
+        let (index, help) = if let Some(index) = options.iter().position(|(id, _)| id == current) {
+            let help = if options.len() == 1 {
+                "Turn on a layout plugin in Apps → Plugins to change how Split places new windows."
+            } else {
+                "Controls where new windows open in Split. Free and Scrolling stay the same."
+            };
+            (index, help)
+        } else {
+            // Preserve a saved choice across disable and removal, but never offer it as a new choice.
+            let name = match layouts.clone().find(|entry| entry.id == current) {
+                Some(entry) => format!("{} (Off)", entry.name),
+                None => format!("{current} (Unavailable)"),
+            };
+            options.push((current.into(), name));
+            (options.len() - 1, "Split uses the built-in layout until the selected plugin is enabled.")
+        };
+        Choices { options, index, help: help.into() }
+    }
+
+    pub(crate) fn layout(
+        &self,
+        record: &Record,
+        model: &Entity<Model>,
+        narrow: bool,
+        marked: bool,
+        cx: &App,
+    ) -> AnyElement {
+        let state = model.read(cx);
+        let Choices { options, index, help } = self.choices(selected(state));
+        let labels: Vec<_> = options.iter().map(|(_, label)| label.clone()).collect();
+        let change = setting::set(LAYOUT, model);
+        let built_in_by_default = state.beneath(record, LAYOUT).1.and_then(Value::as_str).is_none_or(str::is_empty);
+        let list = select(LAYOUT, labels)
+            .label(record.about.label)
+            .selected(index)
+            .disabled(self.busy || options.len() == 1 || state.broken().is_some_and(|(_, locked)| locked))
+            .on_change(move |to: &SelectChanged, _, cx| {
+                if let Some((id, _)) = options.get(to.index).filter(|_| to.index != index) {
+                    let reset = id.is_empty() && built_in_by_default;
+                    change(Ok((!reset).then(|| Value::String(id.clone()))), cx);
+                }
+            });
+        let control = setting::with_retry(list, LAYOUT, model, cx);
+        let row = prefs::row(format!("{LAYOUT}-row"), record.about.label)
+            .beside(setting::dot(record, state, cx))
+            .marked(marked)
+            .help([state.trouble(LAYOUT).unwrap_or(help)]);
+        if narrow { row.below(control) } else { row.control(control) }.build(cx)
+    }
+}
+
+pub(crate) fn groups(
+    plugins: &Entity<Plugins>,
+    model: &Entity<Model>,
+    layout: Option<AnyElement>,
+    cx: &App,
+) -> Vec<prefs::Group> {
     let state = plugins.read(cx);
     let list = plugins.clone();
     let choose =
@@ -113,7 +205,7 @@ pub(crate) fn groups(plugins: &Entity<Plugins>, cx: &App) -> Vec<prefs::Group> {
         .help(["Choose a folder containing manifest.toml and main.js. New plugins start turned off.".into()])
         .control(choose)
         .build(cx);
-    let mut groups = vec![prefs::group(None).rows([install])];
+    let mut groups = vec![prefs::group(None).rows([install]).rows(layout)];
     if let Some(error) = &state.error {
         let row = prefs::row("plugin-error".into(), "Couldn’t Update Plugins").help([error.clone()]).build(cx);
         groups.push(prefs::group(None).rows([row]));
@@ -128,11 +220,14 @@ pub(crate) fn groups(plugins: &Entity<Plugins>, cx: &App) -> Vec<prefs::Group> {
         let label = if state.busy { "Loading Plugins…" } else { "No Plugins Installed" };
         installed = installed.rows([prefs::row("no-plugins".into(), label).dimmed(true).build(cx)]);
     }
-    groups.push(installed.rows(state.entries.iter().map(|entry| row(plugins, entry, state.busy, cx))));
+    let chosen = selected(model.read(cx));
+    groups.push(
+        installed.rows(state.entries.iter().map(|entry| row(plugins, entry, state.busy, entry.id == chosen, cx))),
+    );
     groups
 }
 
-fn row(plugins: &Entity<Plugins>, entry: &Entry, busy: bool, cx: &App) -> AnyElement {
+fn row(plugins: &Entity<Plugins>, entry: &Entry, busy: bool, selected: bool, cx: &App) -> AnyElement {
     let toggle = entry.enabled.map(|enabled| {
         let (list, id) = (plugins.clone(), entry.id.clone());
         switch(format!("enable-plugin-{id}")).label(entry.name.clone()).checked(enabled).disabled(busy).on_toggle(
@@ -152,8 +247,13 @@ fn row(plugins: &Entity<Plugins>, entry: &Entry, busy: bool, cx: &App) -> AnyEle
                 }
             });
         });
+    let detail = match (entry.layout, selected) {
+        (true, true) => format!("Selected for Split · {}", entry.detail),
+        (true, false) => format!("Layout · {}", entry.detail),
+        _ => entry.detail.clone(),
+    };
     prefs::row(format!("plugin-{}-row", entry.id), entry.name.clone())
-        .help([entry.detail.clone()])
+        .help([detail])
         .control(h_flex().items_center().gap(px(8.)).children(toggle).child(remove))
         .build(cx)
 }
@@ -184,10 +284,45 @@ mod tests {
             assert!(updated.error.is_none());
             assert_eq!(updated.entries[0].enabled, Some(on));
             assert_eq!(api::read(&root, id)?.enabled, on);
+            assert_eq!(updated.choices("").options.len(), 1);
         }
         let removed = Plugins::load(&root, Change::Remove(id.into()))?;
         assert!(removed.error.is_none() && removed.entries.is_empty());
         assert!(source.join("main.js").exists());
         Ok(())
+    }
+
+    #[test]
+    fn choosing_a_layout_is_separate_from_enabling_it() -> io::Result<()> {
+        let temp = tempfile::tempdir()?;
+        let root = temp.path().join("plugins");
+        let source = temp.path().join("example");
+        fs::create_dir(&source)?;
+        let id = "example.split";
+        fs::write(source.join("manifest.toml"), "id='example.split'\nname='Balanced'\nversion='1.2'\nlayout=true")?;
+        fs::write(source.join("main.js"), "throw new Error('Settings must never run this');")?;
+        let installed = Plugins::load(&root, Change::Install(source))?;
+        assert!(installed.entries[0].layout);
+        assert_eq!(installed.choices("").options.len(), 1);
+        let enabled = Plugins::load(&root, Change::Enable(id.into(), true))?;
+        assert_eq!(enabled.choices("").index, 0);
+        let selected = enabled.choices(id);
+        assert_eq!(selected.options, [("".into(), BUILT_IN.into()), (id.into(), "Balanced".into())]);
+        assert_eq!(selected.index, 1);
+        let off = Plugins::load(&root, Change::Enable(id.into(), false))?;
+        assert_eq!(off.choices("").options.len(), 1);
+        let off = off.choices(id);
+        assert_eq!(off.options[off.index].1, "Balanced (Off)");
+        let gone = Plugins::load(&root, Change::Remove(id.into()))?.choices(id);
+        assert_eq!(gone.options[gone.index].1, "example.split (Unavailable)");
+        assert_eq!(gone.options[0].0, "");
+        Ok(())
+    }
+
+    #[test]
+    fn a_search_for_layout_plugins_finds_both_the_setting_and_the_plugin_manager() {
+        assert!(dwerg_settings::search("layout plugin").iter().any(|record| record.key == LAYOUT));
+        assert!(matches("layout plugin"));
+        assert!(!matches("layout"));
     }
 }

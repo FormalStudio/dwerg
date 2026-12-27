@@ -220,6 +220,9 @@ impl State {
         let themes = |settings: &Settings| (settings.appearance.cursor.clone(), settings.appearance.cursor_size);
         let same_theme = themes(&settings) == themes(&self.settings);
         let before = std::mem::replace(&mut self.settings, Arc::new(settings));
+        if before.tiling.plugin != self.settings.tiling.plugin {
+            self.reset_layout_provider();
+        }
         self.grant();
         self.window_rules_changed();
         self.input_changed(Some(&before));
@@ -485,6 +488,7 @@ impl State {
         self.look_at_drag();
         self.look_below_pointer();
         self.look_at_questions();
+        self.ask_layout_provider();
         self.look_at_inhibitors();
         self.look_at_methods();
         self.tell_names();

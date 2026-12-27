@@ -100,7 +100,7 @@ pub fn row(said: Said, record: &'static Record, key: &str, model: &Entity<Model>
 }
 
 /// A control, after a button that writes the last change again when it was refused.
-fn with_retry(control: impl IntoElement, key: &str, model: &Entity<Model>, cx: &App) -> AnyElement {
+pub(crate) fn with_retry(control: impl IntoElement, key: &str, model: &Entity<Model>, cx: &App) -> AnyElement {
     let state = model.read(cx);
     if !state.can_retry(key) {
         return control.into_any_element();

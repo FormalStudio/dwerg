@@ -7,14 +7,21 @@ use std::process::{Command, Output, Stdio};
 use std::time::{Duration, Instant};
 
 fn host(source: impl AsRef<[u8]>) -> Output {
+    invoke(&[], source)
+}
+
+fn invoke(args: &[&str], source: impl AsRef<[u8]>) -> Output {
     let mut child = Command::new(env!("CARGO_BIN_EXE_dwerg-plugin-host"))
+        .args(args)
         .env_clear()
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
         .unwrap();
-    child.stdin.take().unwrap().write_all(source.as_ref()).unwrap();
+    if let Err(error) = child.stdin.take().unwrap().write_all(source.as_ref()) {
+        assert_eq!(error.kind(), std::io::ErrorKind::BrokenPipe);
+    }
     let deadline = Instant::now() + Duration::from_secs(5);
     while child.try_wait().unwrap().is_none() {
         if Instant::now() >= deadline {
@@ -108,4 +115,40 @@ fn bounds_builtins_that_do_not_poll_for_interrupts() {
     let output = host("function panel() { Array.prototype.reverse.call({ length: 2 ** 53 - 1 }); return 'late' }");
     assert!(!output.status.success());
     assert!(output.stdout.is_empty());
+}
+
+#[test]
+fn layout_receives_the_count_and_returns_only_the_tree() {
+    let sample = include_str!("../../../plugins/balanced/main.js");
+    for (count, tree) in [("1", "1"), ("4", "[0,0.5,[1,0.5,1,2],[1,0.5,3,4]]")] {
+        let output = invoke(&["--layout", count], sample);
+        assert!(output.status.success(), "{output:?}");
+        assert_eq!(output.stdout, tree.as_bytes());
+    }
+    let full = invoke(&["--layout", "64"], sample);
+    assert!(full.status.success());
+    assert!(full.stdout.ends_with(b",63,64]]]]]]"));
+}
+
+#[test]
+fn layout_requires_a_bounded_count_and_reply() {
+    for args in [
+        &["--layout"][..],
+        &["--layout", "0"],
+        &["--layout", "65"],
+        &["--layout", "1;2"],
+        &["--layout", "2", "3"],
+        &["--other"],
+    ] {
+        let output = invoke(args, "function layout() { return 1 } function panel() { return 'ok' }");
+        assert!(!output.status.success());
+        assert!(output.stdout.is_empty());
+    }
+    for source in
+        ["const layout = () => 'a'.repeat(3501)", "function layout() { throw 1 }", "function layout() { for (;;) {} }"]
+    {
+        let output = invoke(&["--layout", "1"], source);
+        assert!(!output.status.success());
+        assert!(output.stdout.is_empty());
+    }
 }

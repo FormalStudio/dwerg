@@ -259,6 +259,8 @@ impl Dispatch2<DwergDesktopV1, State> for Object {
         init: &mut DataInit<'_, State>,
     ) {
         match request {
+            Request::LayoutProvider { id } => state.layout_provider(object, id),
+            Request::LayoutAnswer { serial, tree } => state.layout_answer(object, serial, &tree),
             Request::CaptureFrozen { serial, source } => {
                 use smithay::wayland::image_capture_source::{ImageCaptureSource, ImageCaptureSourceData};
                 let image = ImageCaptureSource::new();
@@ -402,6 +404,7 @@ impl Dispatch2<DwergDesktopV1, State> for Object {
     }
 
     fn destroyed(&self, state: &mut State, _: ClientId, object: &DwergDesktopV1) {
+        state.layout_provider(object, String::new());
         state.shell.desktops.retain(|desktop| desktop != object);
         if state.shell.desktops.is_empty() {
             state.boost_panel(false);

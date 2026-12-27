@@ -76,7 +76,7 @@ pub struct Status {
     /// Those that it has whatever the machine does, for a picture of it.
     given: Option<Vec<Glyph>>,
     plugins: SharedString,
-    _watch: Option<dwerg_ui::gpui::Task<()>>,
+    broker: plugins::Broker,
     pub(crate) seats: Seats,
 }
 

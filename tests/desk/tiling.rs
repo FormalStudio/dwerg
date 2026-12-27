@@ -10,6 +10,7 @@ mod choice;
 mod direction;
 mod drops;
 mod hands;
+mod plugin;
 mod said;
 mod shown;
 mod sizes;

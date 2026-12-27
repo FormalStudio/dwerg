@@ -5,9 +5,10 @@ use std::{
     fs::File,
     io::{self, Read, Seek, Write},
     os::fd::OwnedFd,
-    path::Path,
+    path::{Path, PathBuf},
     process::{Command, Stdio},
-    time::Duration,
+    sync::Arc,
+    time::{Duration, Instant},
 };
 
 use async_io::{Async, Timer};
@@ -26,6 +27,25 @@ use rustix::{
 };
 
 use super::Status;
+use crate::model::{Desktop, LayoutQuestion};
+
+type Host = fn() -> io::Result<PathBuf>;
+
+#[derive(Default)]
+pub(super) struct Broker {
+    host: Option<Host>,
+    watch: Option<Task<()>>,
+    source: Option<Arc<str>>,
+}
+
+#[derive(Default)]
+struct Installed {
+    labels: String,
+    source: Option<Arc<str>>,
+}
+
+const LAYOUT_TIME: Duration = Duration::from_millis(100);
+const MAX_TREE: usize = 3500;
 
 impl Status {
     /// Start once in the desktop shell. Recovery mode does not even open the plugins directory.
@@ -34,56 +54,110 @@ impl Status {
     }
 
     /// The test shell lives one directory below the workspace binaries.
-    pub fn with_host(no_plugins: bool, host: fn() -> io::Result<std::path::PathBuf>, cx: &mut App) -> Entity<Self> {
-        cx.new(|cx: &mut Context<Self>| {
-            Self::with_plugins(no_plugins, || {
-                let worker = cx.background_executor().clone();
-                cx.spawn(async move |status, cx| {
-                    loop {
-                        let scanned = worker.spawn(async move { scan(&api::root()?, &host()?) }).await;
-                        let (watch, labels) = match scanned {
-                            Ok(pair) => pair,
-                            Err(error) => {
-                                tracing::warn!("cannot watch plugins: {error}");
-                                status
-                                    .update(cx, |status, cx| {
-                                        status.plugins = Default::default();
-                                        cx.notify();
-                                    })
-                                    .ok();
-                                return;
-                            }
-                        };
-                        if status
-                            .update(cx, |status, cx| {
-                                if *status.plugins != *labels {
-                                    status.plugins = labels.into();
-                                    cx.notify();
-                                }
-                            })
-                            .is_err()
-                        {
-                            return;
-                        }
-                        if let Err(error) = watch.readable().await {
-                            tracing::warn!("lost the plugin watch: {error}");
-                            return;
-                        }
-                        // Coalesce a burst of writes or a package replacement. The next scan arms a new
-                        // watch before reading, so changes during evaluation are also delivered.
-                        Timer::after(Duration::from_millis(40)).await;
-                    }
-                })
-            })
-        })
+    pub fn with_host(no_plugins: bool, host: Host, cx: &mut App) -> Entity<Self> {
+        cx.new(|_| Self::with_plugins(no_plugins, host))
     }
 
-    fn with_plugins(no_plugins: bool, start: impl FnOnce() -> Task<()>) -> Self {
-        Self { _watch: (!no_plugins).then(start), ..Self::default() }
+    fn with_plugins(no_plugins: bool, host: Host) -> Self {
+        let broker = Broker { host: (!no_plugins).then_some(host), ..Broker::default() };
+        Self { broker, ..Self::default() }
+    }
+
+    /// The first bar has opened the desktop connection. Only this one subscription answers questions.
+    pub(crate) fn connect_plugins(&mut self, id: &str, desktop: &Entity<Desktop>, cx: &mut Context<Self>) {
+        if self.broker.host.is_some() {
+            cx.subscribe(desktop, |this, desktop, question: &LayoutQuestion, cx| {
+                this.answer(desktop, question, cx);
+            })
+            .detach();
+            self.watch_plugins(id, desktop, cx);
+        }
+    }
+
+    /// Replace the single watch when the user chooses another provider. Dropping its task also
+    /// discards a pending scan of the old selection.
+    pub(crate) fn watch_plugins(&mut self, id: &str, desktop: &Entity<Desktop>, cx: &mut Context<Self>) {
+        let Some(host) = self.broker.host else { return };
+        self.provider("", None, desktop.read(cx));
+        let (desktop, id) = (desktop.clone(), id.to_owned());
+        let worker = cx.background_executor().clone();
+        self.broker.watch = Some(cx.spawn(async move |status, cx| {
+            let result: io::Result<()> = async {
+                loop {
+                    let chosen = id.clone();
+                    let (watch, installed) =
+                        worker.spawn(async move { scan(&api::root()?, &host()?, &chosen) }).await?;
+                    if status
+                        .update(cx, |status, cx| {
+                            status.provider(&id, installed.source, desktop.read(cx));
+                            if *status.plugins != *installed.labels {
+                                status.plugins = installed.labels.into();
+                                cx.notify();
+                            }
+                        })
+                        .is_err()
+                    {
+                        return Ok(());
+                    }
+                    watch.readable().await?;
+                    // Coalesce a burst of writes. Arm the next watch before reading the files.
+                    Timer::after(Duration::from_millis(40)).await;
+                }
+            }
+            .await;
+            if let Err(error) = result {
+                tracing::warn!("cannot watch plugins: {error}");
+                status
+                    .update(cx, |status, cx| {
+                        status.provider("", None, desktop.read(cx));
+                        status.plugins = Default::default();
+                        cx.notify();
+                    })
+                    .ok();
+            }
+        }));
+    }
+
+    fn provider(&mut self, id: &str, source: Option<Arc<str>>, desktop: &Desktop) {
+        if self.broker.source == source {
+            return;
+        }
+        // Even the same ID needs a fresh question when its script changes.
+        if self.broker.source.is_some() {
+            desktop.layout_provider("");
+        }
+        if source.is_some() {
+            desktop.layout_provider(id);
+        }
+        self.broker.source = source;
+    }
+
+    fn answer(&self, desktop: Entity<Desktop>, question: &LayoutQuestion, cx: &mut Context<Self>) {
+        let (&LayoutQuestion { serial, count }, started) = (question, Instant::now());
+        let (Some(host), Some(script)) = (self.broker.host, self.broker.source.clone()) else {
+            return desktop.read(cx).layout_answer(serial, String::new());
+        };
+        let source = script.clone();
+        let reply = cx.background_executor().spawn(async move {
+            let host = host()?;
+            run_host(&host, &script, Some(count), started)
+        });
+        cx.spawn(async move |status, cx| {
+            let result = reply.await;
+            status
+                .update(cx, |status, cx| {
+                    // A disabled, edited or replaced provider cannot submit a late answer.
+                    if status.broker.source.as_ref().is_some_and(|active| Arc::ptr_eq(active, &source)) {
+                        desktop.read(cx).layout_answer(serial, result.unwrap_or_default());
+                    }
+                })
+                .ok();
+        })
+        .detach();
     }
 }
 
-fn scan(root: &Path, host: &Path) -> io::Result<(Async<OwnedFd>, String)> {
+fn scan(root: &Path, host: &Path, chosen: &str) -> io::Result<(Async<OwnedFd>, Installed)> {
     let fd = init(CreateFlags::NONBLOCK | CreateFlags::CLOEXEC)?;
     let flags = WatchFlags::ONLYDIR
         | WatchFlags::DONT_FOLLOW
@@ -107,11 +181,12 @@ fn scan(root: &Path, host: &Path) -> io::Result<(Async<OwnedFd>, String)> {
     for dir in missing.into_iter().rev() {
         match add_watch(&fd, dir, flags) {
             Ok(_) => {}
-            Err(Errno::NOENT) => return Ok((Async::new(fd)?, String::new())),
+            Err(Errno::NOENT) => return Ok((Async::new(fd)?, Installed::default())),
             Err(error) => return Err(error.into()),
         }
     }
     let mut labels = Vec::new();
+    let mut source = None;
     for id in api::list(root)? {
         // Watch incomplete and disabled entries too, so repairs and enabling are live.
         if add_watch(&fd, root.join(&id), flags).is_err() {
@@ -121,31 +196,45 @@ fn scan(root: &Path, host: &Path) -> io::Result<(Async<OwnedFd>, String)> {
         if !plugin.enabled {
             continue;
         }
+        if plugin.manifest.layout {
+            if id == chosen {
+                source = Some(Arc::from(plugin.script));
+            }
+            continue;
+        }
         match run(host, &plugin.script) {
             Ok(label) if !label.trim().is_empty() => labels.push(label),
             Ok(_) => {}
             Err(error) => tracing::warn!("plugin {id} has no label: {error}"),
         }
     }
-    Ok((Async::new(fd)?, labels.join("   ")))
+    Ok((Async::new(fd)?, Installed { labels: labels.join("   "), source }))
 }
 
 fn run(host: &Path, script: &str) -> io::Result<String> {
+    run_host(host, script, None, Instant::now())
+}
+
+fn run_host(host: &Path, script: &str, count: Option<u32>, started: Instant) -> io::Result<String> {
+    let (timeout, limit) = if count.is_some() { (LAYOUT_TIME, MAX_TREE) } else { (Duration::from_secs(1), 32 * 4) };
+    if started.elapsed() >= timeout {
+        return Err(io::ErrorKind::TimedOut.into());
+    }
     // A full input pipe must never keep us from enforcing the deadline.
     let mut input = File::from(memfd_create("dwerg-plugin", MemfdFlags::CLOEXEC)?);
     input.write_all(script.as_bytes())?;
     input.rewind()?;
-    let mut child = Command::new(host)
-        .env_clear()
-        .current_dir("/")
-        .stdin(input)
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()?;
+    let mut command = Command::new(host);
+    if let Some(count) = count {
+        command.arg("--layout").arg(count.to_string());
+    }
+    let mut child =
+        command.env_clear().current_dir("/").stdin(input).stdout(Stdio::piped()).stderr(Stdio::null()).spawn()?;
     // The entire valid reply fits even in the smallest pipe. A host blocked on
     // excess output is killed on the same deadline as a stalled script.
     let ended = pidfd_open(Pid::from_child(&child), PidfdFlags::empty()).and_then(|fd| {
-        let limit = Timespec { tv_sec: 1, tv_nsec: 0 };
+        let left = timeout.saturating_sub(started.elapsed());
+        let limit = Timespec { tv_sec: left.as_secs() as _, tv_nsec: left.subsec_nanos().into() };
         poll(&mut [PollFd::new(&fd, PollFlags::IN)], Some(&limit))
     });
     if ended != Ok(1) {
@@ -160,7 +249,13 @@ fn run(host: &Path, script: &str) -> io::Result<String> {
     let mut label = String::new();
     let output = child.stdout.take().ok_or_else(|| io::Error::other("missing plugin output"))?;
     fcntl_setfl(&output, OFlags::NONBLOCK)?;
-    output.take(32 * 4 + 1).read_to_string(&mut label)?;
+    output.take((limit + 1) as u64).read_to_string(&mut label)?;
+    if label.len() > limit || label.contains('\0') {
+        return Err(io::ErrorKind::InvalidData.into());
+    }
+    if count.is_some() {
+        return Ok(label);
+    }
     if label.chars().count() > 32 || label.chars().any(|c| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}')) {
         return Err(io::ErrorKind::InvalidData.into());
     }
@@ -188,7 +283,7 @@ mod tests {
         fs::write(package.join("main.js"), "morning").unwrap();
         let root = dir.path().join("dwerg/plugins");
         let labels = |expected: &str| {
-            let (watch, label) = scan(&root, Path::new("/bin/cat")).unwrap();
+            let (watch, Installed { labels: label, .. }) = scan(&root, Path::new("/bin/cat"), "").unwrap();
             assert_eq!(label, expected);
             let mut events = [PollFd::new(&watch, PollFlags::IN)];
             assert_eq!(poll(&mut events, Some(&Timespec::default())).unwrap(), 0);
@@ -222,6 +317,45 @@ mod tests {
         api::remove(&root, "time").unwrap();
         changed(watch);
         drop(labels(""));
+    }
+
+    #[test]
+    fn layout_scripts_are_never_sent_to_the_panel_host() {
+        let dir = tempfile::tempdir().unwrap();
+        let package = dir.path().join("package");
+        fs::create_dir(&package).unwrap();
+        fs::write(package.join("manifest.toml"), "id='split'\nname='Split'\nversion='1'\nlayout=true").unwrap();
+        fs::write(package.join("main.js"), "not a panel label").unwrap();
+        let root = dir.path().join("plugins");
+        api::install(&root, &package).unwrap();
+        let look = |id| {
+            let (_, installed) = scan(&root, Path::new("/bin/cat"), id).unwrap();
+            assert!(installed.labels.is_empty());
+            installed.source
+        };
+        assert!(look("split").is_none());
+        api::set_enabled(&root, "split", true).unwrap();
+        assert!(look("other").is_none());
+        assert_eq!(look("split").as_deref(), Some("not a panel label"));
+        api::set_enabled(&root, "split", false).unwrap();
+        assert!(look("split").is_none());
+    }
+
+    #[test]
+    fn layout_host_only_gets_the_count_and_has_a_bounded_reply() {
+        let dir = tempfile::tempdir().unwrap();
+        let host = dir.path().join("host");
+        fs::write(&host, "#!/bin/sh\n[ \"$*\" = '--layout 2' ] || exit 1\nexec /bin/cat\n").unwrap();
+        fs::set_permissions(&host, fs::Permissions::from_mode(0o700)).unwrap();
+        let call = |script: &str| run_host(&host, script, Some(2), Instant::now());
+        let tree = "[0,0.7,1,2]";
+        assert_eq!(call(tree).unwrap(), tree);
+        assert!(call(&"a".repeat(MAX_TREE + 1)).is_err());
+        assert!(call("one\0two").is_err());
+        assert_eq!(
+            run_host(&host, tree, Some(2), Instant::now() - LAYOUT_TIME).unwrap_err().kind(),
+            io::ErrorKind::TimedOut
+        );
     }
 
     #[test]

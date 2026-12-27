@@ -9,7 +9,7 @@ publish.workspace = true
 [features]
 # Lets a test drive the compositor: move its clock, press keys, read frames, open sockets for any kind of client. The
 # binary `dwerg` never turns it on, and a build without debug assertions refuses it.
-test-control = ["dep:serde_json", "dwerg-protocol/test"]
+test-control = ["dwerg-protocol/test"]
 
 [dependencies]
 ash.workspace = true
@@ -31,7 +31,7 @@ nd-icons.workspace = true
 resvg.workspace = true
 rustix.workspace = true
 serde.workspace = true
-serde_json = { workspace = true, optional = true }
+serde_json.workspace = true
 smithay.workspace = true
 tempfile.workspace = true
 thiserror.workspace = true

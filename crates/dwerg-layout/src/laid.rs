@@ -290,6 +290,19 @@ impl Desktop {
         place.map(|at| at as u32 + 1)
     }
 
+    /// The revision an asynchronous answer must name in [`Command::Arrange`](crate::Command::Arrange).
+    pub fn layout_question(&self, workspace: WorkspaceId) -> Option<u32> {
+        self.laid.get(&workspace).map(|laid| laid.question)
+    }
+
+    /// Whether a proposed layout leaves room for every tile that has room now.
+    pub fn keeps_tiles(&self, workspace: WorkspaceId, arrangement: &Arrangement) -> bool {
+        let Some(laid) = self.laid.get(&workspace) else { return false };
+        let field = self.field(workspace, laid, self.occupants(workspace, laid, &[]));
+        let next = field.resolve(arrangement);
+        laid.places.keys().all(|id| next.places.contains_key(id))
+    }
+
     /// How the windows of a workspace share it.
     pub fn arrangement(&self, workspace: WorkspaceId) -> Option<&Arrangement> {
         self.laid.get(&workspace).map(|laid| &laid.now.arrangement)

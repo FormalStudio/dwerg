@@ -1,4 +1,6 @@
-# Panel plugins
+# Dwerg plugins
+
+## Menu bar
 
 Install the sample from the root of this checkout. Installation leaves it off until you enable it.
 
@@ -23,6 +25,43 @@ and [main.js](greeting/main.js) with a synchronous `panel()` function. Return a 
 32 characters. An empty string hides the label. The source must be UTF-8 and at most 64 KiB.
 
 Dwerg starts a separate QuickJS process on load and on changes. The process exits after returning
-its label. It has no network, file or desktop access. The host requires Landlock ABI 6 and seccomp.
+its answer. It has no network, file or desktop access. The host requires Landlock ABI 6 and seccomp.
 A failed or timed-out plugin leaves its place empty. The shell's `--no-plugins` option starts without
-reading plugins. This first API supports text labels only.
+reading plugins.
+
+## Split layouts
+
+Open **Settings → Apps → Plugins**, install the [Balanced folder](balanced), turn it on and
+select Balanced under **Layout Plugin**. Use **Windows and Tiling → Window Layout → Split**.
+Balanced divides space equally across windows by alternating columns and rows.
+Choosing the built-in layout leaves your windows where they are and gives subsequent changes
+back to Dwerg. Free and Scrolling workspaces are unaffected.
+
+For a text configuration, install and enable the sample with the same commands as Greeting,
+substituting `balanced` for `greeting`. Set these keys in your Dwerg settings.
+
+```toml
+[tiling]
+layout = "dwindle"
+plugin = "balanced"
+```
+
+Set `layout = true` in the [plugin manifest](balanced/manifest.toml). The host calls
+`layout(count)` instead of `panel()`. A fresh process receives only the number of tiled windows.
+Return each slot from 1 through `count` exactly once, either as a single number for one window or
+in a tree of `[axis, share, first, second]` splits. Axis 0 puts the first child on the left,
+axis 1 above. The first child's share must be between 0.05 and 0.95 inclusive.
+
+```js
+function layout(count) {
+    if (count === 1) return 1;
+    if (count === 2) return [0, 0.6, 1, 2];
+    // See balanced/main.js for a recursive split supporting larger workspaces.
+    throw new Error("This example handles one or two windows");
+}
+```
+
+Dwerg continues placing windows without waiting. A proposal has 100 ms to arrive, at most
+3,500 UTF-8 bytes, 32 levels and 64 windows. Dwerg discards obsolete replies and keeps
+control during gestures. After three failed attempts on a workspace, edit the installed script
+or turn the plugin off and on to try again.

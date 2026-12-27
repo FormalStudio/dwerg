@@ -519,6 +519,9 @@ pub fn said(record: &Record, value: Option<&Value>) -> String {
         Value::Array(values) => values.iter().map(|value| said(record, Some(value))).collect::<Vec<_>>().join(", "),
         Value::Table(table) if table.is_empty() => "None".into(),
         Value::Table(table) => format!("{} Entries", table.len()),
+        Value::String(text) if record.key == crate::plugins::LAYOUT && text.is_empty() => {
+            crate::plugins::BUILT_IN.into()
+        }
         Value::String(text) if is_wallpaper(&record.key) => match text.starts_with('#') {
             true => "Solid Color".into(),
             false => text.rsplit('/').next().unwrap_or(text).into(),

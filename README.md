@@ -169,7 +169,8 @@ Everything you can set is in one Settings app and in one text file you can put i
 
 Put a few words of your own in the menu bar. Open **Settings → Apps → Plugins**, choose the
 [example folder](plugins/greeting) and switch on Greeting. Edit the [installed JavaScript](plugins/README.md)
-and save it to see the label change while you work.
+and save it to see the label change while you work. The [Balanced layout plugin](plugins/balanced)
+shares space evenly between your windows in Split, alternating columns and rows.
 
 ## What it's made of
 

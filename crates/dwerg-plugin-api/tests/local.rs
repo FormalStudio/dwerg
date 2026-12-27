@@ -63,6 +63,7 @@ fn the_shell_sees_each_change_and_consent_is_local() -> io::Result<()> {
     let plugin = read(root, ID)?;
     assert!(!plugin.enabled);
     assert_eq!(plugin.manifest.name, "Clock");
+    assert!(!plugin.manifest.layout);
     assert_eq!(plugin.script, SCRIPT);
     for action in ["enable", "enable", "disable", "disable"] {
         assert!(example.cli().args([action, ID]).output()?.status.success());
@@ -148,5 +149,19 @@ fn links_cannot_redirect_reads_writes_or_removal() -> io::Result<()> {
         fs::remove_file(source.join(name))?;
         fs::write(source.join(name), SCRIPT)?;
     }
+    Ok(())
+}
+
+#[test]
+fn layout_is_explicit_and_installation_does_not_enable_it() -> io::Result<()> {
+    let example = Example::new()?;
+    let manifest = example.source.join("manifest.toml");
+    fs::write(&manifest, format!("{MANIFEST}layout = 1"))?;
+    assert!(install(&example.root, &example.source).is_err());
+    fs::write(&manifest, format!("{MANIFEST}layout = true"))?;
+    assert!(install(&example.root, &example.source)?.layout);
+    let installed = read(&example.root, ID)?;
+    assert!(installed.manifest.layout);
+    assert!(!installed.enabled);
     Ok(())
 }

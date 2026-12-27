@@ -250,6 +250,7 @@ impl State {
         let new = if let Command::AddWindow(new) = &command { Some(new.id) } else { None };
         self.keep_inherited_privacy(&command);
         let changes = self.desktop.layout.apply(command);
+        self.layout_may_have_changed();
         if changes.is_empty() {
             // A workspace without windows can have got another layout.
             self.tell_shell(&[]);

@@ -123,6 +123,10 @@ table! {
         pub layout: TilingLayout = TilingLayout::Free => Windows / Shown: "Window Layout" {
             words: "tiling tiles dwindle hyprland scrolling niri columns strip floating",
         },
+        /// The enabled plugin that proposes splits for Dwindle. Empty keeps the built-in layout.
+        pub plugin: String = String::new() => Windows / Shown: "Layout Plugin" {
+            words: "tiling dwindle split layout plugin", plugin: Plugin::Never,
+        },
         /// What becomes of a window that is dragged to an edge of the screen and let go there.
         pub edges: ScreenEdges = ScreenEdges::Quarters => Windows / Shown: "Tile at Screen Edges" {
             words: "edge tiling snap halves quarters corners maximise maximize drag",

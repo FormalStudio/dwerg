@@ -6,6 +6,7 @@ mod bars;
 mod brightness;
 mod desktop;
 mod dialogs;
+mod layout;
 mod lock;
 mod motion;
 mod parts;
@@ -230,6 +231,7 @@ pub struct Shell {
     ghosts: Vec<Ghost>,
     desktops: Vec<DwergDesktopV1>,
     brightness: brightness::Brightness,
+    layout: layout::Provider,
     /// The windows it knows, which the layout has forgotten by the time it says that one is gone.
     listed: BTreeSet<WindowId>,
     /// Its rows go from right to left, and so do the arrow keys in them.
@@ -287,6 +289,7 @@ impl Shell {
             ghosts: Vec::new(),
             desktops: Vec::new(),
             brightness: Default::default(),
+            layout: Default::default(),
             listed: BTreeSet::new(),
             is_rtl: false,
             renamed: BTreeSet::new(),

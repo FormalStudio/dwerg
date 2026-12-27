@@ -24,6 +24,9 @@ pub struct Manifest {
     pub name: String,
     /// The version supplied by the author.
     pub version: String,
+    /// Proposes a Dwindle split tree instead of a menu bar label.
+    #[serde(default)]
+    pub layout: bool,
 }
 
 /// A validated snapshot of one plugin, for an isolated host. Loading it does not turn it on.
@@ -65,7 +68,7 @@ fn check_id(id: &str) -> io::Result<()> {
 impl Manifest {
     fn parse(text: &str) -> io::Result<Self> {
         let manifest: Self = toml::from_str(text)
-            .map_err(|_| invalid("expected manifest.toml with only id, name and version as strings"))?;
+            .map_err(|_| invalid("expected manifest.toml with id, name, version and an optional layout boolean"))?;
         check_id(&manifest.id)?;
         for value in [&manifest.name, &manifest.version] {
             if value.trim().is_empty() || value.len() > 128 || value.contains(char::is_control) {

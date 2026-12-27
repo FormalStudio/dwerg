@@ -224,6 +224,11 @@ impl Shell {
         let before = std::mem::replace(&mut self.settings, settings);
         let settings = &self.settings;
         let is_other = Look::set(settings, cx);
+        if before.tiling.plugin != settings.tiling.plugin && self.shown.desktop.read(cx).is_followed() {
+            self.shown.status.update(cx, |status, cx| {
+                status.watch_plugins(&settings.tiling.plugin, &self.shown.desktop, cx);
+            });
+        }
         if before.clock != settings.clock {
             self.shown.clock.update(cx, |clock, cx| clock.set(&settings.clock, cx));
             let numbers = settings.clock.week_numbers;
@@ -481,6 +486,9 @@ impl Shell {
         // The first window opens the connection the model comes by.
         if !self.shown.desktop.read(cx).is_followed() {
             Desktop::follow(&self.shown.desktop, cx)?;
+            self.shown.status.update(cx, |status, cx| {
+                status.connect_plugins(&self.settings.tiling.plugin, &self.shown.desktop, cx);
+            });
         }
         if let Some(first) = &mut self.first
             && let Some(window) = bar.read(cx).surface().map(|s| s.window())

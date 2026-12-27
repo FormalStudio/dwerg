@@ -12,6 +12,16 @@ Version 5 adds `capture_targets(output)` on the desktop. It returns listed, visi
 
 Version 6 adds `frozen(name, output, serial)` for a screenshot shortcut. The compositor draws the display at the key press, including a gesture in progress. The shell asks for that frame with `capture_frozen(serial)` and copies it through the same image-copy protocol. One display image can wait for up to three seconds. Locking or removing the output discards it. A local image cannot be collected during sharing. Quick Settings still closes before its own capture.
 
+## Optional Dwindle provider
+
+Version 7 adds three messages on `dwerg_desktop_v1`. The shell registers an enabled plugin with `layout_provider(id)`. The compositor sends questions only when that ID matches the user's nonempty `tiling.plugin` setting and the workspace uses Dwindle. Registration and settings may arrive in either order. The empty ID unregisters the sender. Destroying the registering desktop object also withdraws its questions. Register again to replace or reload a provider.
+
+`layout_question(serial, count)` asks for a tree over anonymous slots numbered 1 through `count`. The slot list is the current leaves in workspace order. A temporarily absent leaf keeps its slot. Windows outside the tree stay outside it. Empty trees and workspaces with more than 64 windows receive no question. The serial is opaque and belongs to the desktop object that got it. The layout messages expose no window IDs, titles, display metadata or coordinates. Other desktop messages still belong to the trusted shell.
+
+`layout_answer(serial, tree)` supplies up to 3500 UTF-8 bytes of JSON. A positive integer names a leaf. A split is `[axis, share, first, second]`, with integer axis 0 for left and right or 1 for top and bottom. The first child takes a finite share from 0.05 through 0.95. For example, `[0,0.7,1,2]` places slot 1 on the left with 70% of the width. Every slot must appear exactly once within 32 levels including the root. The compositor resolves minimum sizes and rejects a tree that would lose a currently placed tile. There is no field for focus or commands. An empty string reports failure.
+
+Dwindle continues immediately. Each workspace can have one outstanding question. Changes coalesce until the answer or the 100 ms deadline, then only the newest state is eligible. A reply is discarded if its owner, serial, workspace revision or slot list has changed. A valid answer applies once, without generating a question of its own. During a drag, resize, desktop swipe, button or touch hold, or lock, outstanding questions are withdrawn without penalty. Three consecutive late or invalid replies suspend questions for that workspace. A new registration or selection starts fresh. Losing the provider keeps the latest usable arrangement in place.
+
 ## Roles
 
 | Role | Output | Shown | Layer, behind it | Keyboard | A press outside |

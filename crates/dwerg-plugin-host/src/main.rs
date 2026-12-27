@@ -1,4 +1,4 @@
-//! One process per panel plugin. The shell sends main.js on stdin and gets one UTF-8 label on stdout.
+//! One process per invocation. Read main.js on stdin and return a label or a proposed split tree.
 
 mod sandbox;
 
@@ -22,6 +22,18 @@ fn main() -> ExitCode {
 
 fn run() -> Result<(), Box<dyn std::error::Error>> {
     sandbox::limit_process()?;
+    let mut args = std::env::args_os().skip(1);
+    let count = match args.next() {
+        None => None,
+        Some(flag) if flag == "--layout" => {
+            let count = args.next().and_then(|n| n.to_str()?.parse::<u8>().ok());
+            if !matches!(count, Some(1..=64)) || args.next().is_some() {
+                return Err("invalid window count".into());
+            }
+            count
+        }
+        Some(_) => return Err("unknown argument".into()),
+    };
     let mut source = String::new();
     io::stdin().lock().take(MAX_SOURCE + 1).read_to_string(&mut source)?;
     if source.len() > MAX_SOURCE as usize || source.contains('\0') {
@@ -35,19 +47,23 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     runtime.set_max_stack_size(256 * 1024);
     runtime.set_interrupt_handler(Some(Box::new(move || !matches!(cpu_time(), Ok(now) if now < deadline))));
     let context = Context::full(&runtime)?;
-    let label = context.with(|ctx| {
+    let reply = context.with(|ctx| {
         // Separate global evaluations also find a top-level const panel. No module loader or host functions.
         ctx.eval::<(), _>(source)?;
-        ctx.eval::<String, _>("panel()")
+        match count {
+            // The compositor validates the tree against the live workspace before applying it.
+            Some(n) => ctx.eval::<String, _>(format!("JSON.stringify(layout({n}))")),
+            None => ctx.eval::<String, _>("panel()"),
+        }
     })?;
     if cpu_time()? >= deadline
-        || label.chars().count() > MAX_CHARS
-        || label.chars().any(|c| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}'))
+        || if count.is_some() { reply.is_empty() || reply.len() > 3500 } else { reply.chars().count() > MAX_CHARS }
+        || reply.chars().any(|c| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}'))
     {
-        return Err("invalid panel response".into());
+        return Err("invalid plugin response".into());
     }
     let mut out = io::stdout().lock();
-    out.write_all(label.as_bytes())?;
+    out.write_all(reply.as_bytes())?;
     out.flush()?;
     Ok(())
 }
