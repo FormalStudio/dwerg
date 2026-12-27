@@ -13,7 +13,9 @@ path = "src/main.rs"
 
 [dependencies]
 async-channel.workspace = true
+async-executor.workspace = true
 async-io.workspace = true
+dwerg-services.workspace = true
 dwerg-settings.workspace = true
 fontdb.workspace = true
 image.workspace = true
@@ -28,6 +30,7 @@ wayland-protocols-wlr = { workspace = true, features = ["client"] }
 xcursor.workspace = true
 xkbcommon.workspace = true
 zbus.workspace = true
+zeroize.workspace = true
 
 [build-dependencies]
 nd = { workspace = true, features = ["build"] }

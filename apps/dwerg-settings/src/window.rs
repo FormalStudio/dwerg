@@ -2,20 +2,24 @@
 
 use std::{collections::BTreeSet, rc::Rc, time::Duration};
 
+use dwerg_services::machine::Ask;
 use dwerg_settings::{Font, Level, Page, Record, Waits, records, search};
 use nd::prelude::*;
 use toml::{Table, Value};
+use zeroize::Zeroizing;
 
 use crate::{
-    Family, Installed, Model, PAGES, appearance,
+    Family, Installed, Model, PAGES, appearance, bluetooth,
     control::{Now, open, said},
     displays::{self, Displays},
     fingers::{self, AddFinger, Shares},
     keyboard::{self, LAYOUTS, MoveLayout, OPTIONS, RemoveLayout},
-    pages::{homes, page, place},
+    network::{self, Joining, PASSWORD, Wish},
+    pages::{homes, is_found, is_there, page, place, title},
     prefs,
     row::{Said, dot, has_page, row, set, trouble},
     shortcuts::{self, COMMANDS, Draft, EditCommand, TakeAway},
+    sound,
     windows::{self, BUTTONS, EditRule, LAYOUT, MoveRule, RULES, RemoveRule, RuleDraft, UseDefaultLayout},
     words,
 };
@@ -25,6 +29,9 @@ const TWO_PANES: f32 = 740.;
 const SIDEBAR: Pixels = px(260.);
 /// How long a setting that was asked for is marked.
 const MARKED: Duration = Duration::from_millis(1500);
+
+/// How long the page of the networks waits to look for them again.
+const SCAN: Duration = Duration::from_secs(15);
 
 /// The setting that is all displays, which have a page made for them.
 const DISPLAYS: &str = "display";
@@ -82,7 +89,7 @@ pub enum Shown {
 impl Shown {
     fn title(&self, model: &Model) -> SharedString {
         match self {
-            Self::Page(id) => page(id).map_or("Settings", |page| fingers::title(page, model.reader())).into(),
+            Self::Page(id) => page(id).map_or("Settings", |page| title(page, model)).into(),
             Self::Finger => fingers::title(Page::Fingerprint, model.reader()).into(),
             Self::App(app) => app.clone().into(),
             Self::Shortcuts => "Keyboard Shortcuts".into(),
@@ -127,6 +134,14 @@ impl Shown {
             shown => shown.above()?.page(),
         }
     }
+}
+
+/// Gives something the focus that may only come with what is drawn next.
+fn focus(id: &'static str, window: &Window) {
+    let window = window.id();
+    nd::system::spawn(async {}, move |(), cx| {
+        cx.focus_id(window, id);
+    });
 }
 
 fn nothing_found(wanted: &str) -> AnyElement {
@@ -183,6 +198,9 @@ pub struct View {
     rule: RuleDraft,
     displays: Entity<Displays>,
     shares: Entity<Shares>,
+    joining: Joining,
+    /// How often the page of the networks was opened, for what is to end with it.
+    scans: u64,
     /// A page or a setting that is to be shown.
     wanted: Option<String>,
     /// The setting that is marked, and how often one was.
@@ -226,6 +244,7 @@ impl View {
             field
         };
         let (families, keys, names) = (field("Search Fonts"), field("Search Shortcuts"), field("Search"));
+        let joining = Joining { to: None, password: field("Password") };
         let (name, command) = (field("Terminal"), field("foot --maximized"));
         let draft = Draft { name, command, shortcut: field("Super+Shift+A"), was: None };
         let rule =
@@ -265,6 +284,8 @@ impl View {
             rule,
             displays,
             shares,
+            joining,
+            scans: 0,
             wanted: None,
             marked: (None, 0),
             seen_in: None,
@@ -336,7 +357,9 @@ impl View {
         if shown == Shown::Shortcuts && !matches!(self.shown, Shown::Choice(_) | Shown::Command(_)) {
             self.keys.update(cx, |keys, cx| keys.set_text("", window, cx));
         }
+        self.stop_joining(window, cx);
         self.shown = shown;
+        self.scans += 1;
         self.part = Part::Page;
         self.left.clear();
         self.font = None;
@@ -344,6 +367,63 @@ impl View {
         self.asked = None;
         self.marked.0 = None;
         self.clear(window, cx);
+        if self.shown == Shown::Page(Page::Network.id()) {
+            self.scan(self.scans, cx);
+        }
+    }
+
+    /// Looks for networks, and again and again until another page is shown.
+    fn scan(&self, scans: u64, cx: &mut Context<Self>) {
+        let is_seen = self.part != Part::List && !self.is_searching(cx);
+        self.model.update(cx, |model, cx| {
+            if is_seen && model.machine().known().network.as_ref().is_some_and(|network| network.wifi_enabled) {
+                model.ask(Ask::Scan, cx);
+            }
+        });
+        let this = cx.weak_entity();
+        nd::system::after(SCAN, move |cx| {
+            let _ = this.update(cx, |this, cx| {
+                if this.scans == scans {
+                    this.scan(scans, cx);
+                }
+            });
+        });
+    }
+
+    /// Forgets the password that is typed, and what it was for.
+    fn stop_joining(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.joining.to = None;
+        self.joining.password.update(cx, |password, cx| password.set_text("", window, cx));
+        self.model.update(cx, Model::forget_refused);
+    }
+
+    /// Joins or leaves a network.
+    fn join(&mut self, wish: Wish, window: &mut Window, cx: &mut Context<Self>) {
+        let machine = self.model.read(cx).machine();
+        let network = match &wish {
+            Wish::Join(name) | Wish::Send(name) | Wish::Leave(name) => machine.network(name).cloned(),
+            Wish::Stop => None,
+        };
+        let is_its = network.as_ref().is_some_and(|network| self.joining.asks(network, machine));
+        let typed = Zeroizing::new(self.joining.password.read(cx).text().to_string());
+        self.stop_joining(window, cx);
+        let ask = network.and_then(|network| match wish {
+            Wish::Join(_) if network.known || !network.security.is_secured() || network.security.is_enterprise() => {
+                Some(Ask::Join(network, None))
+            }
+            Wish::Join(name) => {
+                self.joining.to = Some((name, network.security));
+                focus(PASSWORD, window);
+                None
+            }
+            Wish::Send(_) => is_its.then(|| Ask::Join(network, Some(typed))),
+            Wish::Leave(_) => Some(Ask::Leave(network)),
+            Wish::Stop => None,
+        });
+        if let Some(ask) = ask {
+            self.model.update(cx, |model, cx| model.ask(ask, cx));
+        }
+        cx.notify();
     }
 
     /// Opens the page on which a setting is chosen.
@@ -440,26 +520,13 @@ impl View {
         search_field("search", &self.searched).label("Search Settings").select_on_focus(0..length)
     }
 
-    /// Whether there is anything a page is for.
-    fn has_page(&self, page: Page, cx: &App) -> bool {
-        page != Page::Fingerprint || self.model.read(cx).reader().is_some()
-    }
-
     fn list(&self, selected: Option<&'static str>, cx: &mut Context<Self>) -> impl IntoElement {
-        let title = |place: &crate::Place| match page(place.id) {
-            Some(page) => fingers::title(page, self.model.read(cx).reader()),
-            None => place.title,
-        };
+        let model = self.model.read(cx);
+        let name = |place: &crate::Place| page(place.id).map_or(place.title, |page| title(page, model));
         let mut nodes = Vec::new();
         for (group, pages) in PAGES {
-            let has_settings = |page: &&Page| records().iter().any(|record| record.about.page == **page);
-            let places: Vec<_> = pages
-                .iter()
-                .filter(has_settings)
-                .filter(|page| self.has_page(**page, cx))
-                .map(|page| place(*page))
-                .collect();
-            let node = |place: &crate::Place| source_node(place.id, title(place)).icon(place.icon);
+            let places: Vec<_> = pages.iter().filter(|page| is_there(**page, model)).map(|page| place(*page)).collect();
+            let node = |place: &crate::Place| source_node(place.id, name(place)).icon(place.icon);
             match &places[..] {
                 [] => {}
                 [place] if place.title == group => {
@@ -510,6 +577,18 @@ impl View {
                 }
                 if *id == place(Page::Fingerprint).id {
                     groups.extend(fingers::groups(&self.model, cx));
+                }
+                match page(id) {
+                    Some(Page::Network) => {
+                        let this = cx.weak_entity();
+                        let does: network::Does = Rc::new(move |wish, window, cx| {
+                            let _ = this.update(cx, |this, cx| this.join(wish, window, cx));
+                        });
+                        groups.extend(network::groups(&self.joining, &does, &self.model, cx));
+                    }
+                    Some(Page::Bluetooth) => groups.extend(bluetooth::groups(&self.model, cx)),
+                    Some(Page::Sound) => groups.extend(sound::groups(&self.model, cx)),
+                    _ => {}
                 }
                 let displays = if *id == place(Page::Displays).id {
                     displays::groups(&self.displays, is_narrow, self.marked() == Some(DISPLAYS), cx)
@@ -577,7 +656,10 @@ impl View {
         }
         let mut groups: Vec<_> =
             groups.into_iter().filter(|group| !group.is_empty()).map(|group| group.build(cx)).collect();
-        groups.push(self.reset(cx));
+        // Some pages have nothing of the user's file.
+        if records().iter().any(|record| self.shown.has(record)) {
+            groups.push(self.reset(cx));
+        }
         prefs::page(format!("{:?}", self.shown), is_narrow, groups)
     }
 
@@ -934,8 +1016,12 @@ impl View {
 
     fn found(&self, text: &str, is_narrow: bool, cx: &mut Context<Self>) -> AnyElement {
         let mut found = search(text);
-        found.retain(|record| self.has_page(record.about.page, cx));
-        let mut pages: Vec<Page> = Vec::new();
+        found.retain(|record| is_there(record.about.page, self.model.read(cx)));
+        let live: Vec<_> = [Page::Network, Page::Bluetooth, Page::Sound]
+            .into_iter()
+            .filter(|page| is_there(*page, self.model.read(cx)) && is_found(*page, text))
+            .collect();
+        let mut pages: Vec<Page> = live.clone();
         for record in &found {
             if !pages.contains(&record.about.page) {
                 pages.push(record.about.page);
@@ -951,10 +1037,17 @@ impl View {
             let place = place(page);
             let rows = found.iter().filter(|record| record.about.page == page);
             let rows: Vec<_> = rows.flat_map(|record| self.found_rows(record, is_narrow, cx)).collect();
-            prefs::group(Some(fingers::title(page, self.model.read(cx).reader()).into()))
-                .icon(place.icon)
-                .rows(rows)
+            let name = title(page, self.model.read(cx));
+            let to_page = live.contains(&page).then(|| {
+                let open = self.opens(format!("open-{}", place.id), "Open", page, cx).tooltip(format!("Open {name}"));
+                prefs::row(
+                    format!("open-{}-row", place.id),
+                    if page == Page::Sound { "Devices and Volume" } else { name },
+                )
+                .control(open)
                 .build(cx)
+            });
+            prefs::group(Some(name.into())).icon(place.icon).rows(to_page).rows(rows).build(cx)
         });
         let groups = groups.collect();
         prefs::page(format!("found-{text}"), is_narrow, groups)
@@ -964,7 +1057,7 @@ impl View {
     fn found_rows(&self, record: &'static Record, is_narrow: bool, cx: &Context<Self>) -> Vec<AnyElement> {
         let label = words::found(record, self.model.read(cx)).to_owned();
         if record.key == DISPLAYS && !self.model.read(cx).outputs().is_empty() {
-            let open = self.opens(record, "Open Displays", Page::Displays, cx);
+            let open = self.opens(record.key.clone(), "Open Displays", Page::Displays, cx);
             return vec![prefs::row(format!("{}-row", record.key), label).control(open).build(cx)];
         }
         if record.key == COMMANDS {
@@ -992,7 +1085,7 @@ impl View {
         }
         let apps: Vec<_> = self.model.read(cx).apps().into_iter().map(ToOwned::to_owned).collect();
         if apps.is_empty() {
-            let open = self.opens(record, "Open Apps", Page::Apps, cx);
+            let open = self.opens(record.key.clone(), "Open Apps", Page::Apps, cx);
             return vec![prefs::row(format!("{}-row", record.key), label).control(open).build(cx)];
         }
         let rows = apps.into_iter().map(|app| {
@@ -1009,9 +1102,9 @@ impl View {
     }
 
     /// A button in place of a control, that opens the page with it.
-    fn opens(&self, record: &Record, name: &'static str, to: Page, cx: &Context<Self>) -> Button {
+    fn opens(&self, id: String, name: &'static str, to: Page, cx: &Context<Self>) -> Button {
         let this = cx.weak_entity();
-        button(record.key.clone(), name).on_click(move |_: &ClickEvent, window, cx| {
+        button(id, name).on_click(move |_: &ClickEvent, window, cx| {
             let _ = this.update(cx, |this, cx| this.show(Shown::Page(place(to).id), window, cx));
         })
     }
@@ -1126,17 +1219,18 @@ impl Render for View {
         }
         let part = is_narrow.then_some(self.part);
         let is_list = part == Some(Part::List) && !is_searching;
+        // A password that is typed goes when its page can not be seen.
+        let is_typed = self.joining.to.is_some() || !self.joining.password.read(cx).text().is_empty();
+        if is_typed && (is_list || is_searching) {
+            self.stop_joining(window, cx);
+        }
         let title = match &self.shown {
             _ if is_searching => "Search Results".into(),
             _ if is_list => "Settings".into(),
             shown => shown.title(self.model.read(cx)),
         };
         if std::mem::take(&mut self.is_to_find) {
-            // The field may only come with what is made here.
-            let window = window.id();
-            nd::system::spawn(async {}, move |(), cx| {
-                cx.focus_id(window, "search");
-            });
+            focus("search", window);
         }
         let mut column = v_flex().size_full();
         if let Some((trouble, _)) = self.model.read(cx).broken() {

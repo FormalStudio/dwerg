@@ -52,6 +52,7 @@ fs-upower = { git = "https://github.com/FormalStudio/FormalShell", rev = "7fdfc1
 
 anyhow = "1"
 async-channel = "2"
+async-executor = "1"
 async-io = "2"
 # The version that wgpu has. The library is loaded when it is needed.
 ash = { version = "=0.38.0", default-features = false, features = ["loaded", "std"] }
@@ -167,8 +168,8 @@ dwerg-services = [
 ]
 dwerg-settings = ["libc", "rustix", "serde", "shlex", "tempfile", "thiserror", "toml", "tracing"]
 dwerg-settings-app = [
-  "async-channel", "async-io", "dwerg-settings", "fontdb", "image", "nd", "roxmltree", "serde", "toml", "tracing",
-  "tracing-subscriber", "wayland-client", "wayland-protocols-wlr", "xcursor", "xkbcommon", "zbus",
+  "async-channel", "async-executor", "async-io", "dwerg-services", "dwerg-settings", "fontdb", "image", "nd", "roxmltree", "serde",
+  "toml", "tracing", "tracing-subscriber", "wayland-client", "wayland-protocols-wlr", "xcursor", "xkbcommon", "zbus", "zeroize",
 ]
 dwerg-theme = ["nd-theme", "material-colors", "serde", "serde_json", "thiserror", "toml"]
 dwerg-session = ["dwerg-settings", "zbus", "async-io", "clap", "serde", "serde_json", "tracing", "tracing-subscriber"]

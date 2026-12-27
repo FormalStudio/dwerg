@@ -1,0 +1,275 @@
+//! The page of the networks: airplane mode, the wireless networks in reach, the wired ones and the private ones.
+
+use std::{cmp::Reverse, rc::Rc};
+
+use dwerg_services::machine::{
+    Ask,
+    network::{ConnectionState, Failure, Security, WifiNetwork, can_be_password},
+};
+use nd::{components::spinner, prelude::*};
+
+use crate::{
+    Model,
+    machine::{Machine, is_on},
+    prefs,
+};
+
+/// How GNOME calls the steps of its icon, from the weakest.
+const SIGNALS: [&str; 5] = [
+    "network-wireless-signal-none-symbolic",
+    "network-wireless-signal-weak-symbolic",
+    "network-wireless-signal-ok-symbolic",
+    "network-wireless-signal-good-symbolic",
+    "network-wireless-signal-excellent-symbolic",
+];
+
+/// What is done with a wireless network, by its name.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Wish {
+    /// Join it, or be asked for its password first.
+    Join(String),
+    /// Join it with the password that is typed.
+    Send(String),
+    /// Leave it.
+    Leave(String),
+    /// Type no password.
+    Stop,
+}
+
+/// Does that.
+pub type Does = Rc<dyn Fn(Wish, &mut Window, &mut App)>;
+
+/// The network whose password the user is asked for, by its name and what it is secured with, and that password.
+pub struct Joining {
+    pub to: Option<(String, Security)>,
+    pub password: Entity<TextFieldState>,
+}
+
+impl Joining {
+    /// Whether the password is that of this network: the user wants to join it, or the one there was is not right. Another
+    /// network can take its name while it is typed.
+    pub fn asks(&self, network: &WifiNetwork, machine: &Machine) -> bool {
+        match &self.to {
+            Some((name, security)) => (name, *security) == (&network.ssid, network.security),
+            None => machine
+                .wants_password()
+                .is_some_and(|other| other.ssid == network.ssid && other.security == network.security),
+        }
+    }
+}
+
+/// How well a network is received, in the steps of the icon.
+fn signal(network: &WifiNetwork) -> usize {
+    let percent = network.signal.to_percent().as_percent();
+    [20., 40., 50., 80.].into_iter().filter(|from| percent >= *from).count()
+}
+
+/// The groups of the page.
+pub fn groups(joining: &Joining, does: &Does, model: &Entity<Model>, cx: &App) -> Vec<prefs::Group> {
+    let machine = model.read(cx).machine();
+    let known = machine.known();
+    if !machine.has_networks() {
+        let row = prefs::row("no-network-row".into(), "No Network Devices").build(cx);
+        return vec![prefs::group(None).rows([row])];
+    }
+    let mut switches = Vec::new();
+    if known.radios.any() {
+        let is_held = known.radios.are_held_off();
+        let mut help = is_held.then_some("A switch on this computer turns it on.");
+        if machine.refused(|ask| matches!(ask, Ask::Airplane(_))).is_some() {
+            help = Some("Airplane Mode couldn’t be changed. Try again.");
+        }
+        let help = help.map(str::to_owned);
+        let row = prefs::row("airplane-row".into(), "Airplane Mode").help(help);
+        switches.push(toggled(row, "airplane", "Airplane Mode", known.radios.are_off(), is_held, model, Ask::Airplane));
+    }
+    let has_wifi = known.network.as_ref().filter(|_| machine.has_wifi());
+    if let Some(network) = has_wifi {
+        let is_refused = machine.refused(|ask| matches!(ask, Ask::Wifi(_))).is_some();
+        let help = is_refused.then(|| "Wi-Fi couldn’t be changed. Try again.".to_owned());
+        let row = prefs::row("wifi-row".into(), "Wi-Fi").help(help);
+        switches.push(toggled(row, "wifi", "Wi-Fi", network.wifi_enabled, false, model, Ask::Wifi));
+    }
+    let mut groups = vec![prefs::group(None).rows(switches.into_iter().map(|row| row.build(cx)))];
+    if let Some(network) = has_wifi.filter(|network| network.wifi_enabled) {
+        let mut all: Vec<_> = network.networks.iter().filter(|one| one.visible && !one.ssid.is_empty()).collect();
+        // Every scan moves the strength a little, and a row has to stay under the pointer.
+        all.sort_by_key(|one| (!is_on(one.state), Reverse(signal(one)), one.ssid.to_lowercase()));
+        if all.is_empty() {
+            let row = prefs::row("no-networks-row".into(), "No Networks in Reach").build(cx);
+            groups.push(prefs::group(Some("Networks".into())).rows([row]));
+        }
+        let (mine, others): (Vec<_>, Vec<_>) = all.into_iter().partition(|one| one.known || is_on(one.state));
+        for (title, networks) in [("Known Networks", mine), ("Other Networks", others)] {
+            let rows: Vec<_> = networks.into_iter().map(|one| wireless(one, joining, does, machine, cx)).collect();
+            groups.push(prefs::group(Some(title.into())).rows(rows));
+        }
+    }
+    groups.push(prefs::group(Some("Wired".into())).rows(wired(machine, model, cx)));
+    let tunnels = known.tunnels.iter().map(|tunnel| {
+        let (id, path) = (format!("vpn-{}", tunnel.path), tunnel.path.clone());
+        let is_refused = machine.refused(|ask| matches!(ask, Ask::Tunnel(of, _) if of.path == path)).is_some();
+        let help = is_refused.then(|| not_changed(tunnel.state).to_owned());
+        let wanted = machine.wanted(|ask| match ask {
+            Ask::Tunnel(of, on) if of.path == tunnel.path => Some(*on),
+            _ => None,
+        });
+        let row = prefs::row(format!("{id}-row"), tunnel.name.clone()).help(help);
+        let row = row.note(on_its_way(tunnel.state).or(wanted.map(changing)));
+        let is_on = wanted.unwrap_or(is_on(tunnel.state));
+        let (name, tunnel) = (tunnel.name.clone(), tunnel.clone());
+        toggled(row, &id, &name, is_on, false, model, move |on| Ask::Tunnel(tunnel.clone(), on)).build(cx)
+    });
+    groups.push(prefs::group(Some("VPN".into())).rows(tunnels.collect::<Vec<_>>()));
+    groups
+}
+
+/// A row with a switch that asks something of the machine.
+pub fn toggled(
+    row: prefs::Row,
+    id: &str,
+    name: &str,
+    is_on: bool,
+    disabled: bool,
+    model: &Entity<Model>,
+    ask: impl Fn(bool) -> Ask + 'static,
+) -> prefs::Row {
+    let model = model.clone();
+    let turn = Rc::new(move |on: bool, cx: &mut App| model.update(cx, |model, cx| model.ask(ask(on), cx)));
+    let press = turn.clone();
+    let control = switch(id.to_owned())
+        .label(name.to_owned())
+        .checked(is_on)
+        .disabled(disabled)
+        .on_toggle(move |to: &Toggled, _, cx| turn(to.checked, cx));
+    let row = row.control(control);
+    if disabled { row } else { row.on_press(move |_, cx| press(!is_on, cx)) }
+}
+
+fn on_its_way(state: ConnectionState) -> Option<&'static str> {
+    match state {
+        ConnectionState::Connecting => Some("Connecting…"),
+        ConnectionState::Disconnecting => Some("Disconnecting…"),
+        _ => None,
+    }
+}
+
+fn changing(on: bool) -> &'static str {
+    if on { "Connecting…" } else { "Disconnecting…" }
+}
+
+/// What is said of a connection that is still as it was.
+fn not_changed(state: ConnectionState) -> &'static str {
+    match state {
+        ConnectionState::Connected => "It couldn’t be disconnected. Try again.",
+        _ => "It couldn’t be connected. Try again.",
+    }
+}
+
+fn wireless(network: &WifiNetwork, joining: &Joining, does: &Does, machine: &Machine, cx: &App) -> AnyElement {
+    let name = network.ssid.clone();
+    let id = format!("network-{name}");
+    let is_changing = machine.is_changing(network);
+    let is_joined = network.state == ConnectionState::Connected;
+    let asks = !is_changing && !is_joined && joining.asks(network, machine);
+    let mut help = Vec::new();
+    if is_joined {
+        help.push("Connected".to_owned());
+    } else if !network.security.is_secured() {
+        help.push("Not Secure".to_owned());
+    }
+    help.extend(machine.not_joined(&name).map(|why| {
+        let why = match why {
+            Failure::Password => "Enter the password to connect.",
+            Failure::WrongPassword => "That password didn’t work. Try again.",
+            Failure::Enterprise => "This network needs to be set up by an administrator.",
+            Failure::Other if is_joined => not_changed(network.state),
+            Failure::Other => "The network didn’t respond. Try again.",
+        };
+        why.to_owned()
+    }));
+    let row = prefs::row(format!("{id}-row"), name.clone())
+        .icon(Icon::symbolic(SIGNALS[signal(network)], Icon::Globe))
+        .help(help);
+    if is_changing {
+        let on_its_way = on_its_way(network.state).unwrap_or(changing(!is_joined));
+        let wheel = spinner().id(format!("{id}-busy")).circular().label(on_its_way);
+        return row.note(Some(on_its_way)).control(div().size(px(16.)).child(wheel)).build(cx);
+    }
+    if asks {
+        return row.below(password(network, &id, joining, does, cx)).build(cx);
+    }
+    let (label, wish) =
+        if is_joined { ("Disconnect", Wish::Leave(name.clone())) } else { ("Connect", Wish::Join(name.clone())) };
+    let does = does.clone();
+    let act = button(id, label)
+        .tooltip(format!("{label}: {name}"))
+        .on_click(move |_: &ClickEvent, window, cx| does(wish.clone(), window, cx));
+    row.control(act).build(cx)
+}
+
+/// Where the password of a network is typed.
+fn password(network: &WifiNetwork, id: &str, joining: &Joining, does: &Does, cx: &App) -> AnyElement {
+    let is_right = can_be_password(network.security, joining.password.read(cx).text());
+    let name = network.ssid.clone();
+    let act = |wish: Wish| {
+        let does = does.clone();
+        move |window: &mut Window, cx: &mut App| does(wish.clone(), window, cx)
+    };
+    let (send, submit, stop) = (act(Wish::Send(name.clone())), act(Wish::Send(name.clone())), act(Wish::Stop));
+    let field = secure_field(PASSWORD)
+        .bind(&joining.password)
+        .placeholder("Password")
+        .label(format!("Password for {name}"))
+        .on_submit(move |_: &TextSubmitted, window, cx| {
+            if is_right {
+                submit(window, cx);
+            }
+        });
+    let cancel = button(format!("{id}-stop"), "Cancel").on_click(move |_: &ClickEvent, window, cx| stop(window, cx));
+    let connect = button(id.to_owned(), "Connect")
+        .variant(ButtonVariant::Accent)
+        .disabled(!is_right)
+        .on_click(move |_: &ClickEvent, window, cx| send(window, cx));
+    h_flex()
+        .w_full()
+        .flex_wrap()
+        .gap(px(8.))
+        .items_center()
+        .mt(px(4.))
+        .child(div().flex_1().min_w(px(140.)).child(field))
+        .child(cancel)
+        .child(connect)
+        .into_any_element()
+}
+
+/// The field for a password.
+pub const PASSWORD: &str = "network-password";
+
+fn wired(machine: &Machine, model: &Entity<Model>, cx: &App) -> Vec<AnyElement> {
+    let count = machine.wired().count();
+    let row = |device: &dwerg_services::machine::network::Device| {
+        // Without a cable there is nothing to join.
+        let is_plugged = device.state != ConnectionState::Unknown;
+        let name = if count > 1 { format!("Ethernet ({})", device.interface) } else { "Ethernet".to_owned() };
+        let port = device.interface.clone();
+        let is_refused = machine.refused(|ask| matches!(ask, Ask::Wired(of, _) if *of == port)).is_some();
+        let wanted = machine.wanted(|ask| match ask {
+            Ask::Wired(of, on) if *of == port => Some(*on),
+            _ => None,
+        });
+        let help = match device.state {
+            ConnectionState::Unknown => "No cable is plugged in.",
+            state if is_refused => not_changed(state),
+            state if wanted.is_some_and(|on| on != is_on(state)) => changing(!is_on(state)),
+            ConnectionState::Connected => "Connected",
+            ConnectionState::Disconnected => "Not Connected",
+            state => on_its_way(state).unwrap_or_default(),
+        };
+        let id = format!("wired-{port}");
+        let row = prefs::row(format!("{id}-row"), name.clone()).help([help.to_owned()]);
+        let ask = move |on| Ask::Wired(port.clone(), on);
+        toggled(row, &id, &name, wanted.unwrap_or(is_on(device.state)), !is_plugged, model, ask).build(cx)
+    };
+    machine.wired().map(row).collect()
+}

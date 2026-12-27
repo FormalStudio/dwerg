@@ -8,6 +8,10 @@ use std::{
 };
 
 use async_channel::Receiver;
+use dwerg_services::{
+    audio::{self, Way, Wish},
+    machine::{Ask, Told, network::Failure},
+};
 use dwerg_settings::{
     Display, Mistake, Monitor, Origin, Record, SaidOf, Settings, Watch, is_read_only, of_monitors, records, value_in,
 };
@@ -17,6 +21,7 @@ use toml::{Table, Value};
 use crate::{
     Output,
     appearance::is_wallpaper,
+    machine::{self, Machine, Request, Voice},
     outputs,
     reader::{self, End, Hint, Order, Orders, Reader, Step},
     ridges::before_the_last,
@@ -53,6 +58,12 @@ pub enum News {
     Arranged(Option<String>),
     /// Displays wait for somebody to say that they can be seen, or have gone back.
     Asks(Option<Asked>),
+    /// A service says this of the machine.
+    Told(Told),
+    /// What the machine was asked with this number is done, or is not.
+    Done(u64, Result<Option<Told>, Failure>),
+    /// PipeWire says this.
+    Sound(audio::Event),
     /// This is the reader of fingerprints, if there is one.
     Reader(Option<Reader>),
     /// What the reader says to the finger that is added with this number.
@@ -154,6 +165,7 @@ pub struct Model {
     removing: Option<String>,
     not_removed: Option<(String, End)>,
     fingers: Option<Orders>,
+    machine: Machine,
     bindings: Bindings,
     writer: Arc<Writer>,
     _watch: Option<Watch>,
@@ -197,6 +209,7 @@ impl Model {
             removing: None,
             not_removed: None,
             fingers: None,
+            machine: Machine::default(),
             bindings: Bindings::default(),
             writer,
             _watch: watch,
@@ -271,6 +284,9 @@ impl Model {
                 }
                 self.asks = asked.filter(|asked| asked.id > self.answered);
             }
+            News::Told(told) => self.machine.hear(told),
+            News::Done(number, done) => self.machine.done(number, done),
+            News::Sound(event) => self.machine.hear_sound(event),
             News::Reader(reader) => self.reader = reader,
             News::Adding(number, step) => {
                 let Some(adding) = self.adding.as_mut().filter(|adding| adding.number == number) else { return };
@@ -291,6 +307,46 @@ impl Model {
     /// The displays that are connected.
     pub fn outputs(&self) -> &[Output] {
         &self.outputs
+    }
+
+    /// The networks, Bluetooth and sound.
+    pub fn machine(&self) -> &Machine {
+        &self.machine
+    }
+
+    /// What the pages ask of the machine from now on, for whoever does it.
+    pub fn requests(&mut self) -> Receiver<Request> {
+        self.machine.requests()
+    }
+
+    /// Follows the services of the machine from now on, and has them do what is asked.
+    pub(crate) fn follow_services(&mut self) {
+        let requests = self.requests();
+        machine::follow(requests, self.writer.news());
+    }
+
+    /// Has the machine do something.
+    pub fn ask(&mut self, ask: Ask, cx: &mut Context<Self>) {
+        self.machine.ask(ask);
+        cx.notify();
+    }
+
+    /// Forgets what the machine did not do.
+    pub fn forget_refused(&mut self, cx: &mut Context<Self>) {
+        self.machine.forget_refused();
+        cx.notify();
+    }
+
+    /// Changes how loud something is.
+    pub fn change_volume(&mut self, voice: Voice, wish: Wish, most: f64, cx: &mut Context<Self>) {
+        self.machine.change(voice, wish, most);
+        cx.notify();
+    }
+
+    /// Has the sound go to a device, or come from it.
+    pub fn use_device(&mut self, way: Way, id: u32, cx: &mut Context<Self>) {
+        self.machine.use_device(way, id);
+        cx.notify();
     }
 
     /// Hears of the reader of fingerprints from now on.

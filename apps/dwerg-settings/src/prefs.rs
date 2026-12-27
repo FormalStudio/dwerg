@@ -156,6 +156,7 @@ pub struct Row {
     id: String,
     label: SharedString,
     before: Option<AnyElement>,
+    icon: Option<Icon>,
     beside: Option<AnyElement>,
     help: Vec<SharedString>,
     is_dimmed: bool,
@@ -174,6 +175,7 @@ pub fn row(id: String, label: impl Into<SharedString>) -> Row {
         id,
         label,
         before: None,
+        icon: None,
         beside: None,
         help: Vec::new(),
         is_dimmed: false,
@@ -190,6 +192,12 @@ impl Row {
     /// Puts a picture before the label.
     pub fn before(mut self, before: Option<AnyElement>) -> Self {
         self.before = before;
+        self
+    }
+
+    /// A small picture before the label.
+    pub fn icon(mut self, icon: Icon) -> Self {
+        self.icon = Some(icon);
         self
     }
 
@@ -280,6 +288,7 @@ impl Row {
             .px(px(16.))
             .children(self.is_marked.then_some(mark))
             .children(self.before)
+            .children(self.icon.map(|of| icon(of, 16.).text_color(ink)))
             .child(words)
             .children(self.note.map(|note| div().max_w(relative(0.5)).child(small(note).truncate())))
             .children(self.control);
