@@ -141,6 +141,14 @@ impl KdeDecorationHandler for State {
     fn request_mode(&mut self, surface: &WlSurface, decoration: &OrgKdeKwinServerDecoration, mode: WEnum<KdeMode>) {
         let WEnum::Value(mode) = mode else { return };
         if mode == KdeMode::Server {
+            // Some clients insist on Server after every Client answer. Keep the
+            // original request for restoration without starting a reply loop.
+            if let Some(Request::Kde(previous)) = request(surface)
+                && previous.upgrade().is_ok_and(|last| last == *decoration)
+                && self.xdg.window(surface).is_some_and(|id| self.draws_own_bar(id))
+            {
+                return;
+            }
             self.request_bar(surface, Some(Request::Kde(decoration.downgrade())));
         } else {
             decoration.mode(mode);

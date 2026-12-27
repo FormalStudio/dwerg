@@ -220,6 +220,10 @@ fn a_request_made_before_the_id_uses_the_right_bar_on_the_first_frame() {
         desk.advance(ms(500));
         assert_eq!(seen(&desk.capture(1)), THEIRS);
         if let Some(decoration) = early {
+            let count = app.told(&decoration).len();
+            decoration.request_mode(KdeMode::Server);
+            app.sync();
+            assert_eq!(app.told(&decoration).len(), count, "a rejected preference must not loop");
             settings(&desk, "");
             app.sync();
             assert_eq!(app.last(&decoration, "Mode"), Some("Mode { mode: Value(Server) }"));
