@@ -782,9 +782,14 @@ fn a_network_that_is_being_joined_turns() {
     desk.stage.desk.control(&Command::Pointer { x: 300., y: 700. });
     let joins = || desk.machine.asked().iter().any(|asked| asked == "join Harbour");
     desk.stage.desk.until("it is asked for", |_| joins());
-    let [first, quarter, again] = ["90006", "90006.25", "90007"].map(at);
-    assert!(first != quarter, "the circle stands still");
-    assert!(first == again, "more than the circle moves");
+    // It goes round once a second. What comes with it, as the words, is there at a time of its own.
+    let mut last = at("90006");
+    let is_all = (90_007..90_040).any(|second| {
+        let again = at(&second.to_string());
+        std::mem::replace(&mut last, again) == last
+    });
+    assert!(is_all, "more than the circle moves");
+    assert!(at("90040.25") != last, "the circle stands still");
 }
 
 /// It opens on the next frames, with what the machine has said while it was closed.
