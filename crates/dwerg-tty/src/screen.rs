@@ -478,7 +478,6 @@ impl Screen {
 
     /// The mode is about to be set with a picture that is not the compositor's.
     pub fn lights(&mut self) {
-        self.sunlight.active = None;
         self.sunlight.wanted = None;
         self.switching = false;
         self.clock.forget();

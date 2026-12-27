@@ -14,7 +14,7 @@ pub const TEN_BIT: [Fourcc; 4] = [Fourcc::Xrgb2101010, Fourcc::Xbgr2101010, Four
 /// The properties of the built-in panel. Its driver need not expose a link depth control.
 #[derive(Clone, Copy, Debug)]
 pub struct Panel {
-    connector: connector::Handle,
+    pub connector: connector::Handle,
     metadata: property::Handle,
     space: property::Handle,
     rgb: u64,
@@ -57,14 +57,10 @@ impl Panel {
     }
 
     /// After the pipe goes dark, leave ordinary colours for the next user of this connector.
-    pub fn restore(self, card: &DrmDeviceFd) {
+    pub fn restore(self, card: &DrmDeviceFd) -> io::Result<()> {
         let mut request = AtomicModeReq::new();
-        if let Err(error) = self
-            .set(card, &mut request, false)
-            .and_then(|_| card.atomic_commit(AtomicCommitFlags::ALLOW_MODESET, request))
-        {
-            tracing::warn!(%error, "the panel kept its HDR metadata");
-        }
+        self.set(card, &mut request, false)?;
+        card.atomic_commit(AtomicCommitFlags::ALLOW_MODESET, request)
     }
 
     /// The caller owns the blob until the kernel has taken or refused the request.

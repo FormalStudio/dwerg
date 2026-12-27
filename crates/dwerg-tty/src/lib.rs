@@ -310,6 +310,8 @@ struct Card {
     gpu: gpu::Gpu,
     /// The display that is being switched off, without the parts that the thread has.
     going: Option<Box<Screen>>,
+    /// The display object is gone but the card may still be driving its panel in PQ.
+    unrestored: Option<sunlight::Panel>,
     /// Since when nothing hangs on it.
     unused: Option<Time>,
 }
@@ -391,6 +393,7 @@ impl Card {
             renderer: renderer.arrive(),
             gpu: gpu::Gpu::default(),
             going: None,
+            unrestored: None,
             unused: None,
         })
     }
@@ -704,7 +707,16 @@ impl Tty {
                         let error = Some(format!("{}: {error}", screen.did.mode));
                         self.report.step(now(), &screen.info.name, What::Refusal, took, error);
                     }
-                    let result = result.map(|picture| screen.picture = Some(picture));
+                    let result = result.map(|picture| {
+                        screen.picture = Some(picture);
+                        // Only the worker knows whether resetting the connector worked.
+                        screen.sunlight.active = None;
+                        if let Some(card) = self.cards.get_mut(&on)
+                            && card.unrestored.is_some_and(|panel| panel.connector == connector)
+                        {
+                            card.unrestored = None;
+                        }
+                    });
                     self.displays.set(on, connector, &result);
                     if let Some((at, sequence)) = early.filter(|_| result.is_ok()) {
                         self.flipped(on, crtc, at, sequence, news);
@@ -722,7 +734,13 @@ impl Tty {
             }
             Done::PutOut { result } => {
                 self.report.has_set(on, now());
-                let going = self.cards.get_mut(&on).and_then(|card| card.going.take());
+                let going = self.cards.get_mut(&on).and_then(|card| {
+                    let screen = card.going.take()?;
+                    if result.is_err() && screen.sunlight.active.is_some() {
+                        card.unrestored = screen.sunlight.panel.or(card.unrestored);
+                    }
+                    Some(screen)
+                });
                 let name = going.map(|screen| screen.info.name).unwrap_or_default();
                 if let Err(error) = &result {
                     tracing::error!(%error, name, "the last picture of a display that is gone may still be seen");
@@ -988,12 +1006,14 @@ impl Tty {
                 .chain(card.going.iter())
                 .filter(|screen| screen.info.device == device)
                 .peekable();
-            if screens.peek().is_none() {
+            if screens.peek().is_none() && card.unrestored.is_none() {
                 continue;
             }
-            let panel = screens.find_map(|screen| {
-                (screen.sunlight.active.is_some() || screen.switching).then_some(screen.sunlight.panel).flatten()
-            });
+            let panel = screens
+                .find_map(|screen| {
+                    (screen.sunlight.active.is_some() || screen.switching).then_some(screen.sunlight.panel).flatten()
+                })
+                .or(card.unrestored);
             if panel.is_none() && place.has_console() {
                 continue;
             }

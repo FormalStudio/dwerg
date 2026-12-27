@@ -349,8 +349,10 @@ impl Work {
                         #[cfg(feature = "test-control")]
                         trouble::darken()?;
                         compositor.clear().map_err(|error| error.to_string())?;
-                        if let Some(panel) = restore {
-                            panel.restore(&card);
+                        if let Some(panel) = restore
+                            && let Err(error) = panel.restore(&card)
+                        {
+                            tracing::warn!(%error, "the dark panel kept its HDR metadata");
                         }
                         Ok(())
                     })
@@ -367,7 +369,7 @@ impl Work {
                         Ok(pipe) if pipe.mode().is_some() => Err(Refusal::Driver("its pipe is still on".into())),
                         _ => {
                             if let Some(panel) = restore {
-                                panel.restore(&card);
+                                panel.restore(&card).map_err(|error| Refusal::Driver(error.to_string()))?;
                             }
                             Ok(())
                         }
