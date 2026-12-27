@@ -125,6 +125,16 @@ pub struct Picture {
     pub pointer: Option<((i32, i32), Option<Image>)>,
 }
 
+/// What a reader does with its buffers.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Gives {
+    Back,
+    /// It says of each that it has one.
+    None,
+    /// All but the first, which it never gets again.
+    AllButFirst(i32),
+}
+
 /// It reads until it is dropped.
 pub struct Reader {
     pictures: Receiver<Picture>,
@@ -144,31 +154,36 @@ impl Drop for Reader {
 impl Reader {
     /// Reads a node, at most so many pictures a second when it says a number.
     pub fn start(node: u32, rate: Option<u32>) -> Self {
-        Self::with(node, vec![format(rate, None)], false)
+        Self::with(node, vec![format(rate, None)], Gives::Back)
     }
 
-    /// One that gets buffers and gives none of them back before it ends. It says of each that it has one.
+    /// One that gets buffers and gives none of them back before it ends.
     pub fn that_hangs(node: u32) -> Self {
-        Self::with(node, vec![format(None, None)], true)
+        Self::with(node, vec![format(None, None)], Gives::None)
+    }
+
+    /// One that keeps the first buffer for as long as it reads, and takes so many at most.
+    pub fn that_keeps(node: u32, most: i32) -> Self {
+        Self::with(node, vec![format(None, None)], Gives::AllButFirst(most))
     }
 
     /// The same with buffers in memory of a GPU, and nothing when there are none.
     pub fn of_gpu(node: u32) -> Self {
         // The plain layout, which can be read without a GPU.
-        Self::with(node, vec![format(None, Some(0))], false)
+        Self::with(node, vec![format(None, Some(0))], Gives::Back)
     }
 
     /// One on another GPU, which has only the layout without a name in common with the first, or memory that is shared.
     pub fn of_another_gpu(node: u32) -> Self {
-        Self::with(node, vec![format(None, Some(UNNAMED)), format(None, None)], false)
+        Self::with(node, vec![format(None, Some(UNNAMED)), format(None, None)], Gives::Back)
     }
 
-    fn with(node: u32, formats: Vec<Vec<u8>>, hangs: bool) -> Self {
+    fn with(node: u32, formats: Vec<Vec<u8>>, does: Gives) -> Self {
         let (gives, pictures) = mpsc::channel();
         let (says, said) = channel();
         let agreed = Arc::new(AtomicUsize::new(0));
         let counts = agreed.clone();
-        let thread = std::thread::spawn(move || read(node, formats, hangs, gives, said, counts));
+        let thread = std::thread::spawn(move || read(node, formats, does, gives, said, counts));
         Self { pictures, says, agreed, thread: Some(thread) }
     }
 
@@ -217,7 +232,7 @@ impl Reader {
 fn read(
     node: u32,
     formats: Vec<Vec<u8>>,
-    hangs: bool,
+    does: Gives,
     gives: mpsc::Sender<Picture>,
     said: pipewire::channel::Receiver<bool>,
     agreed: Arc<AtomicUsize>,
@@ -264,6 +279,7 @@ fn read(
     let _core = core.add_listener_local().done(done).register();
     let sizes = Rc::new(Cell::new((0, 0)));
     let read_size = sizes.clone();
+    let (kept, ends) = (Cell::new(null_mut()), main.downgrade());
     let _listener = stream
         .add_local_listener::<()>()
         .state_changed(move |stream, (), _, now| match now {
@@ -287,12 +303,13 @@ fn read(
                 meta(sys::SPA_META_VideoDamage, size_of::<sys::spa_meta_region>() * 16),
                 meta(sys::SPA_META_Cursor, 48 + 256 * 256 * 4),
             ];
-            let mut wants: Vec<_> = wants.iter().map(|bytes| Pod::from_bytes(bytes).unwrap()).collect();
+            let most = if let Gives::AllButFirst(most) = does { Some(at_most(most)) } else { None };
+            let mut wants: Vec<_> = wants.iter().chain(&most).map(|bytes| Pod::from_bytes(bytes).unwrap()).collect();
             stream.update_params(&mut wants).unwrap();
         })
         .add_buffer(move |_, (), _| _ = agreed.fetch_add(1, Ordering::SeqCst))
         .process(move |stream, ()| {
-            if hangs {
+            if does == Gives::None {
                 gives.send(Picture { image: None, is_of_gpu: false, changed: Vec::new(), pointer: None }).ok();
                 return;
             }
@@ -303,7 +320,17 @@ fn read(
                     break;
                 }
                 let picture = unsafe { picture(&*(*raw).buffer, read_size.get()) };
-                unsafe { stream.queue_raw_buffer(raw) };
+                if raw == kept.get() {
+                    // No panic goes through PipeWire. The test hears that the stream is over.
+                    eprintln!("it gets the buffer that it has");
+                    ends.upgrade().iter().for_each(|main| main.quit());
+                    return;
+                }
+                if matches!(does, Gives::AllButFirst(_)) && kept.get().is_null() {
+                    kept.set(raw);
+                } else {
+                    unsafe { stream.queue_raw_buffer(raw) };
+                }
                 gives.send(picture).ok();
             }
         })
@@ -376,6 +403,16 @@ unsafe fn image(from: *const u8, (width, height): (u32, u32), opaque: bool) -> I
         }
     }
     Image { width, height, pixels }
+}
+
+fn at_most(max: i32) -> Vec<u8> {
+    let counts = ChoiceEnum::Range { default: max, min: 1, max };
+    let count = Value::Choice(ChoiceValue::Int(Choice(ChoiceFlags::empty(), counts)));
+    write(Object {
+        type_: SpaTypes::ObjectParamBuffers.as_raw(),
+        id: ParamType::Buffers.as_raw(),
+        properties: vec![Property::new(sys::SPA_PARAM_BUFFERS_buffers, count)],
+    })
 }
 
 fn meta(kind: u32, bytes: usize) -> Vec<u8> {

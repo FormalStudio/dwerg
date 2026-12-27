@@ -3,7 +3,7 @@
 use dwerg_settings::{Applies, Record};
 use toml::Value;
 
-use crate::{Model, keyboard, windows};
+use crate::{Model, keyboard, windows, workspaces};
 
 /// What a setting is called under a heading that says the rest of its label.
 pub fn short(record: &Record, model: &Model) -> &'static str {
@@ -43,6 +43,7 @@ pub fn under(record: &Record, trouble: Option<String>, model: &Model) -> Vec<Str
         }
         "windows.focus" if !is(Some("mouse")) => "",
         "windows.modifier" | "windows.modifier-resizes" if !has_modifier() => "",
+        key if !workspaces::needs(key, model).is_empty() => workspaces::needs(key, model),
         _ => more.note,
     };
     let is_later = more.applies == Applies::NextLogin && !record.about.label.ends_with("at Login");
@@ -55,7 +56,7 @@ pub fn is_shown(record: &Record, model: &Model) -> bool {
     match &*record.key {
         "tiling.column-width" => windows::has_columns(model),
         "keyboard.layout-per-window" => keyboard::has_two(model),
-        _ => true,
+        key => workspaces::needs(key, model).is_empty() || !model.entries(key).is_empty(),
     }
 }
 

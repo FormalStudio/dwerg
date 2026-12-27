@@ -37,8 +37,8 @@ use super::{
 };
 
 /// PipeWire hands out no buffer that some reader still has, and one reader that hangs can have all of them. After this long
-/// without any they are taken back, or it would stop the pictures of all others too. It has them again after their next round,
-/// so from then on nobody waits for it.
+/// without any one is taken back, or it would stop the pictures of all others too. It has that again after its next round, so
+/// from then on nobody waits for it.
 const PATIENCE: Duration = Duration::from_millis(500);
 
 /// Where the callbacks of a stream put what they hear.
@@ -256,6 +256,7 @@ impl Stream {
         if self.is_read {
             self.due = Instant::now();
             (self.waits, self.hangs) = (None, None);
+            self.pool.borrow_mut().none_hangs();
         }
         !matches!(state, StreamState::Error(_)) && (self.node.is_none() || !matches!(state, StreamState::Unconnected))
     }
@@ -307,9 +308,12 @@ impl Stream {
     fn take(&mut self, now: Instant) -> Option<Raw> {
         let raw = self.free().or_else(|| self.take_back(now))?;
         self.waits = None;
-        // One that hangs has all of them after one round, so when they stay free for longer there is none.
+        // One that hangs has each of them once it went out, so when they stay free for longer there is none.
         let rounds = 2 * self.pool.borrow().count();
         self.hangs = self.hangs.map(|free| free + 1).filter(|free| *free <= rounds);
+        if self.hangs.is_none() {
+            self.pool.borrow_mut().none_hangs();
+        }
         self.pool.borrow().is_ours(raw);
         Some(raw)
     }
@@ -320,10 +324,9 @@ impl Stream {
             return None;
         }
         let own = self.asked.as_ref().map(|asked| asked.into);
-        // What a second reader has as well can be in use. A program can fail when it gets one that it has not given back.
         let is_some = {
-            let pool = self.pool.borrow();
-            pool.take_back(1, own) || waited && pool.take_back(u32::MAX, own)
+            let mut pool = self.pool.borrow_mut();
+            pool.take_back_known(own) || waited && pool.take_back(own)
         };
         if waited {
             self.waits = Some(now);
@@ -356,7 +359,7 @@ impl Stream {
         self.sequence += 1;
         let pointer = self.pointer.as_ref().and_then(Pointer::seen);
         let about = About { at: self.at, sequence: self.sequence, changed, pointer };
-        self.pool.borrow().tell(raw, &about);
+        self.pool.borrow_mut().tell(raw, &about);
         if let Some(pointer) = &mut self.pointer {
             pointer.is_new = false;
         }

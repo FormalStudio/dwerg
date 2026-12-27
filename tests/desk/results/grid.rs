@@ -28,6 +28,25 @@ fn the_dash_opens_the_grid_and_it_searches_too() {
 }
 
 #[test]
+fn the_grid_has_its_icons_in_its_first_frame() {
+    for output in ["1280x960", "1920x1440*1.5", "2560x1920*2"] {
+        for from in [0, 1] {
+            let apps = &crate::dash::APPS;
+            let stage = Scene { outputs: &[output], apps, windows: &[], ..Scene::default() }.open();
+            // On no app, whose highlight would come after the frame it is under the pointer in.
+            stage.point(640., 700.);
+            stage.overview(from);
+            stage.after_a_refresh();
+            stage.desk.control(&Command::Hold { overview: Some(2.), workspace: None });
+            stage.desk.advance(Duration::from_nanos(stage.desk.report().outputs[0].period));
+            let first = stage.desk.capture(1);
+            stage.rest(|_| true);
+            assert!(first == stage.desk.capture(1), "something came later on {output} from view {from}");
+        }
+    }
+}
+
+#[test]
 fn two_taps_of_super_and_the_last_page() {
     let stage = many("");
     stage.press(125);
