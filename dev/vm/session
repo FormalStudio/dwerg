@@ -652,8 +652,10 @@ def x11_apps_have_a_display(m):
         assert m.user("ls /run/user/1000/dwerg/x11-display 2>&1 | grep -c 'No such'") == "1", "the file with the display is left"
         m.log_in("gnome")
         display = dict(line.split("=", 1) for line in m.environment())["DISPLAY"]
-        owner = m.guest.root(f"ss -xlp | grep '/tmp/.X11-unix/X{display.removeprefix(':')} '")
-        assert "gnome-shell" in owner, f"{display}: {owner}"
+        # GNOME gives the sockets to its Xwayland, which starts somewhere during the login.
+        owners = m.guest.root(f"for p in $(ss -xlp | grep '/tmp/.X11-unix/X{display.removeprefix(':')} ' | grep -o 'pid=[0-9]*' | cut -d= -f2 | sort -u); do "
+                              "echo $(cat /proc/$p/comm) of $(cat /proc/$(ps -o ppid= -p $p | tr -d ' ')/comm); done").splitlines()
+        assert owners and all("gnome-shell" in one.split() for one in owners), f"{display}: {owners}"
         assert not m.ours(), m.ours()
         m.user("gnome-session-quit --logout --no-prompt")
         m.wait_for_login_screen()
