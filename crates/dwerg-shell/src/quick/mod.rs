@@ -10,7 +10,7 @@ mod layout;
 mod menu;
 pub(crate) mod tiles;
 
-use std::{cell::RefCell, collections::HashMap, path::PathBuf, time::Duration};
+use std::{cell::RefCell, collections::HashMap, path::PathBuf, sync::OnceLock, time::Duration};
 
 use dwerg_services::{
     audio::{Way as Sounds, Wish},
@@ -61,8 +61,15 @@ const SETTINGS: &str = "org.dwerg.Settings";
 
 const RADIUS: f32 = 36.;
 /// Networks are looked for this often while they are shown, and it takes this many seconds until they are found.
-const SCANS: Duration = Duration::from_secs(15);
+static SCANS: OnceLock<Duration> = OnceLock::new();
 const SCAN: f64 = 4.;
+
+/// Sets the time between Wi-Fi scans before the first scan, for the stage.
+pub fn scan_every(interval: Duration) {
+    assert!(!interval.is_zero());
+    SCANS.get_or_init(|| interval);
+}
+
 /// How much one press of a key moves a slider, and a page key.
 const STEP: f64 = 0.02;
 const PAGE: f64 = 0.1;
@@ -397,7 +404,7 @@ impl Quick {
                 if asked.is_err() {
                     return;
                 }
-                cx.background_executor().timer(SCANS).await;
+                cx.background_executor().timer(*SCANS.get_or_init(|| Duration::from_secs(15))).await;
             }
         }));
     }

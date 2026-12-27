@@ -294,7 +294,7 @@ impl Fake {
         let number = self.number();
         let new = [("Ssid", value(name.as_bytes())), ("Strength", value(strength)), ("RsnFlags", value(security))];
         if is_known {
-            self.save(name, "802-11-wireless", Some(name));
+            self.save(name, "802-11-wireless", Some((name, security)));
         }
         let path = format!("{NETWORK}/AccessPoint/{number}");
         self.put(&path, POINT, props(new));
@@ -306,17 +306,25 @@ impl Fake {
         self.put(path, POINT, props([("RsnFlags", value(security))]));
     }
 
+    /// What was in reach at this path is another network now.
+    pub fn becomes(&self, path: &str, name: &str) {
+        self.put(path, POINT, props([("Ssid", value(name.as_bytes()))]));
+    }
+
     /// The user has set a private network up.
     pub fn tunnel(&self, name: &str) {
         self.save(name, "vpn", None);
     }
 
-    fn save(&self, name: &str, kind: &str, network: Option<&str>) {
+    fn save(&self, name: &str, kind: &str, network: Option<(&str, u32)>) {
         let path = format!("{NETWORK}/Settings/{}", self.number());
         let connection = props([("id", value(name)), ("type", value(kind))]);
         let mut all = Settings::from([("connection".into(), connection)]);
-        if let Some(name) = network {
+        if let Some((name, security)) = network {
             all.insert("802-11-wireless".into(), props([("ssid", value(name.as_bytes()))]));
+            if security == 0x100 {
+                all.insert("802-11-wireless-security".into(), props([("key-mgmt", value("wpa-psk"))]));
+            }
         }
         self.state.lock().unwrap().settings.insert(path.clone(), all);
         self.put(&path, SAVED, props([("Unsaved", value(false))]));
@@ -760,7 +768,7 @@ async fn answer(bus: &Connection, state: &Arc<Mutex<State>>, message: &Message) 
             reply!(&());
         }
         ("org.gnome.SessionManager" | "org.gnome.SessionManager.Inhibitor", _) => {
-            let Some(busy) = state.lock().unwrap().busy.clone() else { return };
+            let Some(busy) = state.lock().unwrap().busy.clone() else { return ask("who is busy".into()) };
             let number = at.trim_start_matches("/org/gnome/SessionManager/Inhibitor").parse::<usize>();
             match (&*member, number.ok().and_then(|number| busy.get(number))) {
                 ("IsInhibited", _) => {
