@@ -550,8 +550,7 @@ impl State {
 
     /// `own` is the size without a title bar.
     fn map_window(&mut self, id: WindowId, own: Size) {
-        // One of X11 can have resized itself since this picture.
-        let own = self.x11_size(id).unwrap_or(own);
+        let (own, owes) = self.opening_size(id, own);
         let bar = self.bar_height(id);
         let mut size = Size::new(own.width, own.height + bar);
         let Some(mut new) = self.new_window(id, size) else { return };
@@ -580,7 +579,8 @@ impl State {
             self.xdg.windows.get(&id).is_some_and(|entry| entry.told.contains(&None) && entry.toplevel.xdg().is_some());
         let sizeless = !borderless && is_open && self.desktop.layout().first_size(&told).is_some();
         let Some(entry) = self.xdg.windows.get_mut(&id) else { return };
-        (entry.size, entry.resize, entry.sizeless, entry.borderless) = (size, None, sizeless, borderless);
+        (entry.size, entry.sizeless, entry.borderless) = (size, sizeless, borderless);
+        entry.resize = owes.then(|| SERIAL_COUNTER.next_serial());
         entry.bar = if borderless { 0. } else { bar };
         entry.ruled = true;
         #[cfg(feature = "test-control")]

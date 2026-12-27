@@ -188,6 +188,94 @@ fn a_window_that_changes_before_its_first_picture_opens_as_it_is_by_then() {
 }
 
 #[test]
+fn a_menu_that_moves_before_its_first_picture_opens_there() {
+    let desk = Desk::start(&["800x600"]);
+    let app = x11_app(&desk);
+    for (title, color) in [("one", BLUE), ("two", GREEN), ("three", RED)] {
+        let menu = app.menu(title, (10, 10, 150, 80), color);
+        app.configure(menu, &at(300, 200));
+        desk.until(title, |_| seen(&desk, color) == Some([300., 200., 150., 80.]));
+        app.connection.destroy_window(menu).unwrap();
+        app.sync();
+    }
+}
+
+/// The picture that opens a window can be older than the size it has by then, and so can the one after that.
+#[test]
+fn a_window_that_changes_around_its_first_picture_keeps_the_last_size() {
+    let desk = Desk::start(&["800x600"]);
+    let app = x11_app(&desk);
+    for wait in 0..16 {
+        let title = format!("after {wait}");
+        let bare = wait % 2 == 1;
+        let window = if bare {
+            app.menu(&title, (20, 20, 50, 50), BLUE)
+        } else {
+            let window = app.window(&title, (20, 20, 50, 50), BLUE);
+            app.show(window);
+            window
+        };
+        for side in [90, 130, 170] {
+            std::thread::sleep(ms(wait / 2));
+            app.configure(window, &at(100, 60).width(side).height(side));
+        }
+        let is_there = |_: &_| seen(&desk, BLUE) == Some([100., 60., 170., 170.]);
+        desk.until(&title, is_there);
+        desk.advance(ms(1000));
+        desk.until(&title, is_there);
+        assert_eq!(app.place(window), (100, 60, 170, 170), "{title}");
+        app.connection.destroy_window(window).unwrap();
+        app.sync();
+        desk.until("it is gone", |_| seen(&desk, BLUE).is_none());
+    }
+}
+
+/// GTK draws its shadow inside of its windows, and names the place of the whole.
+#[test]
+fn a_window_with_a_shadow_of_its_own_opens_where_it_says() {
+    let desk = Desk::start(&["800x600"]);
+    let app = x11_app(&desk);
+    for (title, early) in [("from the start", true), ("a moment later", false)] {
+        let window = app.window(title, if early { (0, 0, 240, 160) } else { (0, 0, 30, 30) }, BLUE);
+        app.numbers(window, app.atom("_GTK_FRAME_EXTENTS"), AtomEnum::CARDINAL, &[20, 20, 10, 30]);
+        if early {
+            app.configure(window, &at(100, 60));
+        }
+        app.connection.map_window(window).unwrap();
+        app.configure(window, &at(100, 60).width(240).height(160));
+        place(&desk, title);
+        desk.advance(ms(1000));
+        desk.settle();
+        assert_eq!((app.place(window), place(&desk, title)), ((100, 60, 240, 160), (120, 70, 200, 120)), "{title}");
+        app.connection.destroy_window(window).unwrap();
+        app.sync();
+    }
+}
+
+#[test]
+fn a_window_is_fullscreen_for_its_size_only_if_it_opens_with_that() {
+    let desk = Desk::start(&["800x600"]);
+    let app = x11_app(&desk);
+    let is_full = |window| app.is(window, "_NET_WM_STATE_FULLSCREEN");
+    for title in ["one", "two", "three"] {
+        let window = app.window(title, (0, 0, 800, 600), BLUE);
+        app.connection.map_window(window).unwrap();
+        app.configure(window, &at(100, 60).width(200).height(100));
+        place(&desk, title);
+        desk.advance(ms(1000));
+        desk.until(title, |_| seen(&desk, BLUE) == Some([100., 60., 200., 100.]));
+        assert_eq!((app.place(window), is_full(window)), ((100, 60, 200, 100), false));
+        app.connection.destroy_window(window).unwrap();
+        app.sync();
+    }
+    let window = app.window("grows", (50, 50, 200, 100), BLUE);
+    app.connection.map_window(window).unwrap();
+    app.configure(window, &at(0, 0).width(800).height(600));
+    place(&desk, "grows");
+    desk.until("it is fullscreen", |_| is_full(window));
+}
+
+#[test]
 fn a_window_has_a_title_bar_unless_its_hints_refuse_it() {
     let desk = Desk::start(&["800x600"]);
     let app = x11_app(&desk);

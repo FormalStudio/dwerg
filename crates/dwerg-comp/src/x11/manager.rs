@@ -2,7 +2,7 @@
 
 use std::{collections::BTreeMap, os::fd::OwnedFd};
 
-use dwerg_layout::{Command, Edges, Level, OutputId, Point, Rect, Size, WindowId, WindowState};
+use dwerg_layout::{Command, Edges, Level, OutputId, Point, Rect, WindowId, WindowState};
 use smithay::{
     input::dnd::DndGrabHandler,
     reexports::{
@@ -40,7 +40,7 @@ use super::{
 };
 use crate::{
     State,
-    surface::{OfX11, of_x11, root_of},
+    surface::{OfX11, root_of},
     xdg::Limits,
 };
 
@@ -159,9 +159,9 @@ impl Manager {
     ) -> Result<(), Box<dyn std::error::Error>> {
         let Some(known) = self.windows.get_mut(&window) else { return Ok(()) };
         let surface = &known.surface;
-        let extents = surface.frame_extents();
-        rect.loc -= (extents.left, extents.top).into();
-        rect.size += (extents.left + extents.right, extents.top + extents.bottom).into();
+        let [left, top, right, below] = shadow(surface);
+        rect.loc -= (left, top).into();
+        rect.size += (left + right, top + below).into();
         let now = (rect, state, active);
         let before = known.told.replace(now);
         if known.bar.replace(bar) != Some(bar) && !surface.is_override_redirect() {
@@ -197,20 +197,15 @@ impl Manager {
 
     /// The smallest and the largest size of a window, and what of its picture is no shadow.
     fn limits(surface: &X11Surface) -> Limits {
-        let extents = surface.frame_extents();
-        let around = (extents.left + extents.right, extents.top + extents.bottom);
-        // What a client writes there can be anything.
+        let shadow @ [left, top, right, below] = shadow(surface);
+        let around = (left + right, top + below);
         let within = |size: smithay::utils::Size<i32, Logical>| {
             ((size.w.clamp(0, i16::MAX.into()) - around.0).max(0), (size.h.clamp(0, i16::MAX.into()) - around.1).max(0))
         };
         let min = surface.min_size().map(within).unwrap_or_default();
         let max = |max: i32, min: i32| if max > 0 { max.max(min) } else { 0 };
         let own = surface.max_size().map(within).unwrap_or_default();
-        Limits {
-            min,
-            max: (max(own.0, min.0), max(own.1, min.1)),
-            shadow: [extents.left, extents.top, extents.right, extents.bottom],
-        }
+        Limits { min, max: (max(own.0, min.0), max(own.1, min.1)), shadow }
     }
 }
 
@@ -252,13 +247,14 @@ impl State {
     }
 
     fn say_x11_window(&mut self, window: &X11Surface) -> (Said, f64) {
-        let rect = window.last_configure();
+        let whole = window.last_configure();
+        let rect = without_shadow(window, whole);
         let asked = self.x11_window(window).is_some_and(|known| known.asked);
         let silent = self.x11.manager().is_some_and(|manager| manager.is_silent(window.window_id()).unwrap_or(false));
         let used = said_by(window, Point::default(), false, false).standing.takes_focus();
         let (own, scale) = self.place_of_x11(window, rect, used);
         let mut said = said_by(window, Point::new(own.x, own.y), asked, silent);
-        let covered = self.x11.screens.covered_by(rect).filter(|_| used && window.is_decorated());
+        let covered = self.x11.screens.covered_by(whole).filter(|_| used && window.is_decorated());
         let covers = covered.is_some() && !said.state.fullscreen;
         if covers {
             said.state.fullscreen = true;
@@ -272,30 +268,30 @@ impl State {
         (said, scale)
     }
 
-    /// A window whose first picture is still to come wants to be somewhere else.
-    fn x11_window_opens_at(&mut self, window: &X11Surface, rect: Rectangle<i32, Logical>) {
-        let Some((id, asked)) = self.x11_window(window).and_then(|known| Some((known.id?, known.asked))) else {
+    /// A window whose first picture is still to come is somewhere else in X11 now, or of another size.
+    fn x11_window_opens_anew(&mut self, window: &X11Surface) {
+        let Some((id, covered)) = self.x11_window(window).and_then(|known| Some((known.id?, known.covers))) else {
             return;
         };
-        let used = said_by(window, Point::default(), false, false).standing.takes_focus();
-        if used && !asked {
-            return;
-        }
-        let (own, scale) = self.place_of_x11(window, rect, used);
-        self.xdg.set_x11_place(id, Point::new(own.x, own.y), scale);
-        if let Some(known) = self.x11_window(window) {
-            known.own = (!used).then_some((own, rect));
+        let asked = !covered && self.xdg.opens_fullscreen(id);
+        let (said, scale) = self.say_x11_window(window);
+        let Some(known) = self.x11_window(window) else { return };
+        known.covers &= !asked;
+        let covers = known.covers;
+        self.xdg.set_x11_place(id, said.place, scale);
+        if covers != covered {
+            self.x11_window_wants(window, None, |state| state.fullscreen = covers);
         }
     }
 
-    /// The size that an X11 window has in X11 by now, without its shadow and in points of the desktop.
-    pub(crate) fn x11_size(&mut self, id: WindowId) -> Option<Size> {
+    /// The size that an X11 window has in X11 by now, without its shadow.
+    pub(crate) fn x11_size(&mut self, id: WindowId) -> Option<(i32, i32)> {
         let number = self.xdg.x11_window(id)?;
-        let of = of_x11(self.xdg.surface(id)?)?;
-        let size = self.in_x11(|state| Some(state.x11.manager()?.window(number)?.last_configure().size)).flatten()?;
-        let [left, top, right, below] = of.limits.shadow;
-        let side = |whole: i32, shadow: i32| f64::from((whole - shadow).max(1)) / of.scale;
-        Some(Size::new(side(size.w, left + right), side(size.h, top + below)))
+        let size = self.in_x11(|state| {
+            let window = state.x11.manager()?.window(number)?;
+            Some(without_shadow(window, window.last_configure()).size)
+        });
+        size.flatten().map(|size| (size.w, size.h))
     }
 
     /// The layout has a window here now, under a title bar of this height.
@@ -399,6 +395,22 @@ impl State {
             self.window_taken(&surface, serial, sides);
         }
     }
+}
+
+/// How wide the shadow is that an app draws around its window: left, top, right and below.
+fn shadow(window: &X11Surface) -> [i32; 4] {
+    let extents = window.frame_extents();
+    // What a client writes there can be anything.
+    [extents.left, extents.top, extents.right, extents.bottom].map(|side| side.clamp(0, i16::MAX.into()))
+}
+
+/// The place of a window without its shadow.
+fn without_shadow(window: &X11Surface, mut rect: Rectangle<i32, Logical>) -> Rectangle<i32, Logical> {
+    let [left, top, right, below] = shadow(window);
+    rect.loc += (left, top).into();
+    rect.size.w = (rect.size.w - left - right).max(1);
+    rect.size.h = (rect.size.h - top - below).max(1);
+    rect
 }
 
 /// What is dragged by Smithay itself, which is nothing here.
@@ -529,7 +541,7 @@ impl XwmHandler for State {
                 known.asked |= to != (loc.x, loc.y);
             }
             note(Some(window.configure(rect)));
-            return self.x11_window_opens_at(&window, rect);
+            return self.x11_window_opens_anew(&window);
         };
         let covered = self.x11.screens.covered_by(rect).filter(|_| window.is_decorated());
         let covers = self.x11_window(&window).is_some_and(|known| known.covers);
@@ -552,13 +564,8 @@ impl XwmHandler for State {
         }
         let layout = self.desktop.layout();
         if (x, y, w, h) != (None, None, None, None) && !layout.is_placed(id) && !self.is_in_hand(id) {
-            let extents = window.frame_extents();
-            let mut own = rect;
-            own.loc += (extents.left, extents.top).into();
-            own.size.w = (own.size.w - extents.left - extents.right).max(1);
-            own.size.h = (own.size.h - extents.top - extents.bottom).max(1);
             let used = layout.window(id).is_some_and(|window| window.standing.takes_focus());
-            let there = own;
+            let there = without_shadow(&window, rect);
             let (mut own, scale) = self.place_of_x11(&window, there, used);
             if !used {
                 self.x11_window_puts_itself(id, &window, (own, there), scale);
@@ -581,6 +588,10 @@ impl XwmHandler for State {
         if window.is_override_redirect()
             && let Some(id) = self.x11_window(&window).and_then(|known| known.id)
         {
+            if self.laid_x11_window(&window).is_none() {
+                return self.x11_window_opens_anew(&window);
+            }
+            let rect = without_shadow(&window, rect);
             let (to, scale) = self.place_of_x11(&window, rect, false);
             self.x11_window_puts_itself(id, &window, (to, rect), scale);
             self.x11_window_moved(id, to);

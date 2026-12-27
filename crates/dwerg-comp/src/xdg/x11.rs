@@ -1,7 +1,7 @@
 //! Windows of X11 as the layout and the scene have them. What they say of themselves comes from the
 //! [`x11`](crate::x11) module, and this one has no handle into that.
 
-use dwerg_layout::{Command, Point, Rect, WindowId};
+use dwerg_layout::{Command, Point, Rect, Size, WindowId};
 use smithay::{
     backend::renderer::buffer_dimensions,
     reexports::wayland_server::protocol::wl_surface::WlSurface,
@@ -119,12 +119,17 @@ impl Xdg {
     }
 
     /// Where a window is to open, and how many points of X11 are one of the desktop's there.
-    pub(crate) fn set_x11_place(&mut self, window: WindowId, place: Point, scale: f64) {
+    pub(crate) fn set_x11_place(&mut self, window: WindowId, place: Option<Point>, scale: f64) {
         let Some(window) = self.x11_mut(window) else { return };
-        window.said.place = Some(place);
+        window.said.place = place;
         if let Some(of) = of_x11(&window.surface) {
             set_of_x11(&window.surface, OfX11 { scale, ..of });
         }
+    }
+
+    /// Whether a window without a picture is to be fullscreen by what is known so far.
+    pub(crate) fn opens_fullscreen(&self, window: WindowId) -> bool {
+        self.windows.get(&window).is_some_and(|entry| entry.wanted.0.fullscreen)
     }
 
     /// Where a window has gone that still has a picture of another size.
@@ -171,6 +176,16 @@ impl State {
                 self.x11_window_looks_new(&surface);
             }
         }
+    }
+
+    /// The size that a window opens with. One of X11 can have resized itself since its first picture, and then the picture of
+    /// that size is still to come.
+    pub(super) fn opening_size(&mut self, id: WindowId, picture: Size) -> (Size, bool) {
+        let Some(size) = self.x11_size(id) else { return (picture, false) };
+        let Some(window) = self.xdg.x11_mut(id) else { return (picture, false) };
+        window.given = Some(Given { size, more: 0 });
+        let Some(of) = of_x11(&window.surface).filter(|_| !window.has_size()) else { return (picture, false) };
+        (Size::new(f64::from(size.0) / of.scale, f64::from(size.1) / of.scale), true)
     }
 
     /// It has another size on the desktop with the same picture.
