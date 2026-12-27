@@ -12,7 +12,7 @@ use crate::{
     Family, Installed, Model, PAGES, appearance, bluetooth,
     control::{Now, open, said},
     displays::{self, Displays},
-    fingers::{self, AddFinger, Shares},
+    fingers::{self, AddFinger},
     keyboard::{self, LAYOUTS, MoveLayout, OPTIONS, RemoveLayout},
     network::{self, Joining, PASSWORD, Wish},
     pages::{homes, is_found, is_there, page, place, title},
@@ -197,7 +197,6 @@ pub struct View {
     draft: Draft,
     rule: RuleDraft,
     displays: Entity<Displays>,
-    shares: Entity<Shares>,
     joining: Joining,
     /// How often the page of the networks was opened, for what is to end with it.
     scans: u64,
@@ -253,10 +252,6 @@ impl View {
         cx.observe(&names, |this, _, _| this.layout = None).detach();
         let displays = cx.new(|cx| Displays::new(model.clone(), cx));
         cx.observe(&displays, |_, _, cx| cx.notify()).detach();
-        let shares = cx.new(|_| Shares::new());
-        cx.observe(&shares, |_, _, cx| cx.notify()).detach();
-        let ink = shares.clone();
-        cx.observe(&model, move |_, model, cx| fingers::follow(&ink, &model, cx)).detach();
         // Whether the file can be written changes without a word of it in the file, and a reader says not when it is there.
         let looks = model.clone();
         window.on_activate(move |_, cx| {
@@ -283,7 +278,6 @@ impl View {
             draft,
             rule,
             displays,
-            shares,
             joining,
             scans: 0,
             wanted: None,
@@ -783,7 +777,7 @@ impl View {
     fn finger(&self, cx: &mut Context<Self>) -> AnyElement {
         let this = cx.weak_entity();
         let leave = move |window: &mut Window, cx: &mut App| _ = this.update(cx, |this, cx| this.back(window, cx));
-        fingers::step(self.shares.read(cx), &self.model, leave, cx)
+        fingers::step(&self.model, leave, cx)
     }
 
     /// The page on which a setting is chosen.

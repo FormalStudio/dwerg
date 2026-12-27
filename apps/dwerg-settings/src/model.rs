@@ -15,16 +15,17 @@ use dwerg_services::{
 use dwerg_settings::{
     Display, Mistake, Monitor, Origin, Record, SaidOf, Settings, Watch, is_read_only, of_monitors, records, value_in,
 };
+use dwerg_ui::{fingerprint::Progress, style::Style};
 use nd::prelude::*;
 use toml::{Table, Value};
 
 use crate::{
     Output,
     appearance::is_wallpaper,
+    fingers,
     machine::{self, Machine, Request, Voice},
     outputs,
     reader::{self, End, Hint, Order, Orders, Reader, Step},
-    ridges::before_the_last,
     shortcuts::Bindings,
     writer::{Arranged, Asked, TIME, Writer},
 };
@@ -92,32 +93,37 @@ pub struct Adding {
     pub is_to_lift: bool,
     /// How it ended.
     pub end: Option<End>,
+    /// How much of it is done, as it is drawn. It is all only once it is saved.
+    pub progress: Progress,
     is_touched: bool,
 }
 
 impl Adding {
-    fn hear(&mut self, step: Step) {
+    fn hear(&mut self, step: Step, style: &Style) {
         match step {
-            Step::Begins(touches) => (self.has_begun, self.touches) = (true, touches),
+            Step::Begins(touches) => {
+                (self.has_begun, self.touches) = (true, touches);
+                self.progress.accept(self.seen, touches, style);
+            }
             Step::Touched(is_there) => {
                 (self.is_touched, self.is_reading) = (is_there, is_there);
                 self.is_to_lift &= is_there;
             }
             Step::Seen => {
                 self.seen += 1;
+                // A touch can be told of before how many there are to be.
+                if self.has_begun {
+                    self.progress.accept(self.seen, self.touches, style);
+                }
                 (self.hint, self.is_reading, self.is_to_lift) = (None, false, self.is_touched);
             }
             Step::Missed(hint) => (self.hint, self.is_reading, self.is_to_lift) = (Some(hint), false, false),
-            Step::Ended(end) => (self.end, self.is_reading) = (Some(end), false),
-        }
-    }
-
-    /// How much of it is done. It is all only once it is saved.
-    pub fn share(&self) -> f32 {
-        match self.touches {
-            _ if self.end == Some(End::Added) => 1.,
-            Some(touches) => self.seen.min(touches - 1) as f32 / touches as f32,
-            None => (1. - 0.5_f32.powi(self.seen.min(32) as i32)) * before_the_last(),
+            Step::Ended(end) => {
+                (self.end, self.is_reading) = (Some(end), false);
+                if end == End::Added {
+                    self.progress.complete(style);
+                }
+            }
         }
     }
 }
@@ -226,14 +232,14 @@ impl Model {
     /// Takes what a thread says.
     pub fn hear(&mut self, news: News, cx: &mut Context<Self>) {
         let is_of_the_file = matches!(news, News::Read { .. } | News::Written { .. });
-        self.take(news);
+        self.take(news, cx);
         if is_of_the_file {
             self.bindings = Bindings::of(self);
         }
         cx.notify();
     }
 
-    fn take(&mut self, news: News) {
+    fn take(&mut self, news: News, cx: &App) {
         match news {
             News::Read { settings, mistakes, read_only } => {
                 // What was refused may be possible after somebody else has changed the file.
@@ -290,7 +296,7 @@ impl Model {
             News::Reader(reader) => self.reader = reader,
             News::Adding(number, step) => {
                 let Some(adding) = self.adding.as_mut().filter(|adding| adding.number == number) else { return };
-                adding.hear(step);
+                adding.hear(step, &fingers::style(cx.reduce_motion()));
             }
             News::Removed(finger, error) => {
                 self.removing = None;
