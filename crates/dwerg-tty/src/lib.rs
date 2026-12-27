@@ -532,6 +532,7 @@ impl Tty {
             match open_file(&mut self.session, &place.path) {
                 Ok(fd) => {
                     self.opened.0 += 1;
+                    self.displays.opens(self.opened);
                     place.now = Now::Away(self.opened);
                     process::gpu_opens();
                     Work::Open { fd }.start(self.opened, self.tell.clone());

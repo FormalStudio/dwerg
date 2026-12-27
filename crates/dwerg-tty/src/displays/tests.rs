@@ -1017,6 +1017,27 @@ fn a_card_that_comes_later_is_cleared() {
 }
 
 #[test]
+fn all_cards_of_the_start_are_taken_over_however_long_they_take_to_open() {
+    for goes_away in [false, true] {
+        let mut displays = on_one_card();
+        displays.opens(SECOND);
+        assert!(matches!(displays.next(FIRST), Some(Step::Clear { takes_over: true })));
+        displays.cleared(FIRST, Ok(Vec::new()));
+        if goes_away {
+            displays.pause();
+            displays.resume();
+        }
+        displays.add_card(SECOND);
+        let Some(Step::Clear { takes_over }) = displays.next(SECOND) else { panic!("it is not cleared") };
+        assert_eq!(takes_over, !goes_away);
+        displays.drop_card(SECOND);
+        displays.opens(SECOND);
+        displays.add_card(SECOND);
+        assert!(matches!(displays.next(SECOND), Some(Step::Clear { takes_over: false })), "it came later");
+    }
+}
+
+#[test]
 fn a_session_that_begins_away_from_the_seat_takes_over_when_it_gets_there() {
     let mut displays = on_one_card();
     displays.wait();

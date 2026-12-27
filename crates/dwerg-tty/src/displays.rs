@@ -289,6 +289,8 @@ pub struct Displays<S> {
     paused: bool,
     /// The first card was taken. What is lit on one that comes later can be of anybody, or be a picture of this session.
     has_begun: bool,
+    /// The others of the start, which are still being opened.
+    opening: BTreeSet<DeviceId>,
     /// [`known`](Self::known) says something else.
     changed: bool,
     /// Whether a display that comes is to be lit.
@@ -343,6 +345,7 @@ impl<S: Pipe> Default for Displays<S> {
             numbers: Vec::new(),
             paused: false,
             has_begun: false,
+            opening: BTreeSet::new(),
             changed: false,
             lights_new: true,
             named: BTreeSet::new(),
@@ -376,9 +379,17 @@ impl<S: Pipe> Displays<S> {
         own.filter_map(|(_, entry)| if let Place::Screen(screen) = &entry.place { Some(screen) } else { None })
     }
 
+    /// A card that is being opened, which takes a while.
+    pub fn opens(&mut self, device: DeviceId) {
+        if !self.has_begun {
+            self.opening.insert(device);
+        }
+    }
+
     /// A card that is opened. Its displays are looked for, once it is cleared of what another session may have left there.
     pub fn add_card(&mut self, device: DeviceId) {
-        self.cards.insert(device, Card { takes_over: !self.has_begun, ..Card::default() });
+        let takes_over = self.opening.remove(&device) || !self.has_begun;
+        self.cards.insert(device, Card { takes_over, ..Card::default() });
     }
 
     /// One that is to be closed. Whatever it still had is gone with it.
@@ -861,6 +872,7 @@ impl<S: Pipe> Displays<S> {
     /// Another session gets the displays.
     pub fn pause(&mut self) {
         (self.paused, self.has_begun) = (true, true);
+        self.opening.clear();
         for card in self.cards.values_mut() {
             (card.foreign, card.takes_over) = (!card.gone, false);
             card.left.clear();
