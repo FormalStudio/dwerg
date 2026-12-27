@@ -244,9 +244,9 @@ fn an_x11_window_is_covered_by_its_class() {
 
 #[test]
 fn even_the_pixels_blended_during_close_are_independent_of_the_private_picture() {
-    fn closing(color: u32) -> (Image, Image) {
+    fn closing(color: u32, late: bool) -> (Image, Image) {
         let desk = Desk::start(&["320x240"]);
-        settings(&desk, "");
+        settings(&desk, &format!("apps.'{VAULT}'.private = {}", !late));
         let mut client = app(&desk);
         let vault = client.bare_window();
         vault.toplevel.set_app_id(VAULT.into());
@@ -255,15 +255,68 @@ fn even_the_pixels_blended_during_close_are_independent_of_the_private_picture()
         client.sync();
         desk.advance(ms(200));
         assert_eq!(desk.capture(1).at(160, 120), rgba(color));
+        if late {
+            assert_eq!(portal(&desk).at(160, 120), rgba(color));
+        }
         vault.toplevel.destroy();
         vault.xdg.destroy();
         vault.surface.destroy();
         client.sync();
+        if late {
+            settings(&desk, &format!("apps.'{VAULT}'.private = true"));
+        }
         desk.advance(ms(60));
         (desk.capture(1), portal(&desk))
     }
-    let (a, first) = closing(INK);
-    let (b, second) = closing(GREEN);
-    assert!(a != b);
-    assert!(first == second);
+    for late in [false, true] {
+        let (a, first) = closing(INK, late);
+        let (b, second) = closing(GREEN, late);
+        assert!(a != b);
+        assert!(first == second, "privacy enabled after unmap: {late}");
+    }
+}
+
+#[test]
+fn a_hovering_pen_keeps_the_private_cursor_local_without_pointer_focus() {
+    use crate::{
+        input::pen::{tablets, tool},
+        protocols::cursor::{once, with_pointer},
+    };
+    use dwerg_comp::control::Pen;
+    let desk = with_pointer(&["320x240"]);
+    let mut client = app(&desk);
+    let seat = tablets(&mut client);
+    let _vault = window_at(&desk, &mut client, VAULT, (30., 30.), (120, 90), INK);
+    desk.control(&Command::Pen(Pen::Near { x: 80., y: 60. }));
+    let pen = tool(&mut client, &seat);
+    let icon = client.surface();
+    pen.set_cursor(client.serial(&pen), Some(&icon), 5, 5);
+    client.paint(&icon, (10, 10), MENU);
+    icon.commit();
+    client.sync();
+    let local = once(&desk, 1, |image| image.bounds(rgba(MENU)).is_some());
+    assert_eq!(local.at(80, 60), rgba(MENU));
+    let shared = screencopy(&desk, SIZE);
+    absent(&shared, MENU);
+    absent(&shared, INK);
+}
+
+#[test]
+fn a_nested_desktop_file_covers_the_app_by_its_launcher_id() {
+    let folder = tempfile::tempdir().unwrap();
+    let nested = folder.path().join("applications/kde");
+    std::fs::create_dir_all(&nested).unwrap();
+    std::fs::write(
+        nested.join("c.desktop"),
+        "[Desktop Entry]\nName=Vault\nType=Application\nExec=c\nX-Dwerg-Private=true\n",
+    )
+    .unwrap();
+    let desk = Desk::with_data(&["320x240"], folder.path());
+    let mut client = app(&desk);
+    let _vault = window_at(&desk, &mut client, "kde-c", (30., 30.), (120, 90), INK);
+    let _other = window_at(&desk, &mut client, "org.example.Public", (180., 30.), (90, 90), GREEN);
+    let image = portal(&desk);
+    assert_eq!(image.at(200, 50), rgba(GREEN));
+    assert_eq!(desk.capture(1).at(50, 50), rgba(INK));
+    absent(&image, INK);
 }

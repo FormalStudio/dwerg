@@ -790,3 +790,33 @@ fn private_pixels_never_enter_a_pipewire_buffer() {
     assert_eq!(desk.capture(1).at(50, 50), rgba(RED));
     assert!(reader.rest().is_empty());
 }
+
+#[test]
+fn a_private_parent_can_close_before_its_public_dialog_during_a_cast() {
+    use crate::private::{INK, VAULT};
+    let desk = Desk::start(&["320x240@60"]);
+    let _pipewire = PipeWire::start(desk.dir());
+    let mut client = app(&desk);
+    let parent = window_at(&desk, &mut client, VAULT, (30., 30.), (180, 120), GREEN);
+    let dialog = client.bare_window();
+    dialog.toplevel.set_app_id("org.example.Note".into());
+    dialog.toplevel.set_parent(Some(&parent.toplevel));
+    paint(&mut client, &dialog, (80, 60), INK);
+    desk.advance(Duration::from_millis(300));
+    let cast = Casting::start(&desk, Choice::Display(1), Pointer::Hidden);
+    let reader = cast.reader();
+    let next = || reader.next(frames(&desk)).image.unwrap();
+    assert_eq!(next().bounds(rgba(INK)), None);
+    assert!(desk.capture(1).bounds(rgba(INK)).is_some());
+    parent.toplevel.destroy();
+    parent.xdg.destroy();
+    parent.surface.destroy();
+    client.sync();
+    assert_eq!(next().bounds(rgba(INK)), None);
+    desk.advance(Duration::from_millis(300));
+    assert!(desk.capture(1).bounds(rgba(INK)).is_some());
+    assert_eq!(crate::protocols::capture::screencopy(&desk, (320, 240)).bounds(rgba(INK)), None);
+    for picture in reader.rest() {
+        assert_eq!(picture.image.unwrap().bounds(rgba(INK)), None);
+    }
+}
