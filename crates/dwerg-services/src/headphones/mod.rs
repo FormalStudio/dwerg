@@ -69,6 +69,25 @@ async fn session(bus: &Connection) -> zbus::Result<Proxy<'_>> {
     Proxy::new(bus, "org.freedesktop.login1", path, "org.freedesktop.login1.Session").await
 }
 
+// A newly active session can hear about the switch before the old one releases its
+// claim. Queue without replacing the owner and subscribe before requesting the name.
+async fn claim(owner: &Connection) -> zbus::Result<()> {
+    use zbus::fdo::{DBusProxy, RequestNameFlags, RequestNameReply};
+    let name = "org.dwerg.Headphones";
+    let proxy = DBusProxy::new(owner).await?;
+    let mut acquired = proxy.receive_name_acquired().await?;
+    let flags = std::iter::empty::<RequestNameFlags>().collect();
+    if owner.request_name_with_flags(name, flags).await? == RequestNameReply::InQueue {
+        while let Some(signal) = acquired.next().await {
+            if signal.args()?.name == name {
+                return Ok(());
+            }
+        }
+        return Err(zbus::Error::Failure("headphone ownership lost".into()));
+    }
+    Ok(())
+}
+
 pub(crate) async fn follow(
     bus: &Connection,
     control: &Control,
@@ -92,11 +111,7 @@ pub(crate) async fn follow(
         let work = async {
             // A dedicated connection releases the claim even when this future is cancelled.
             let Ok(owner) = Connection::session().await else { return };
-            if owner
-                .request_name_with_flags("org.dwerg.Headphones", zbus::fdo::RequestNameFlags::DoNotQueue.into())
-                .await
-                .is_err()
-            {
+            if claim(&owner).await.is_err() {
                 return;
             }
             watch(bus, control, &changes, &mut devices, &tell).await;
@@ -181,3 +196,6 @@ async fn watch(
         *devices = next;
     }
 }
+
+#[cfg(test)]
+mod tests;
