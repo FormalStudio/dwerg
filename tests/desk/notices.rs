@@ -283,26 +283,6 @@ fn from_the_right_with_week_numbers_and_larger_text_it_looks_right() {
     golden!("2F", "banner-rtl", desk.banner_part(1));
 }
 
-/// The seconds that what moves in the shell goes by, once they are held.
-struct Held(tempfile::TempDir);
-
-impl Held {
-    fn new() -> Self {
-        Self(tempfile::tempdir().unwrap())
-    }
-
-    fn variable(&self) -> String {
-        format!("STAGE_TIME={}", self.0.path().join("time").display())
-    }
-
-    fn hold(&self, milliseconds: u32) {
-        // The shell may read it at any moment.
-        let next = self.0.path().join("next");
-        std::fs::write(&next, (90_000. + f64::from(milliseconds) / 1000.).to_string()).unwrap();
-        std::fs::rename(&next, self.0.path().join("time")).unwrap();
-    }
-}
-
 /// A banner comes in, expands under the pointer, folds halfway for one of its replaced text, and goes.
 #[test]
 fn its_motion_is_smooth_and_can_be_turned_round() {

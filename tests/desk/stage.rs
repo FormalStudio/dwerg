@@ -123,6 +123,26 @@ impl Scene<'_> {
     }
 }
 
+/// The seconds that what moves in the shell goes by, once they are held.
+pub struct Held(TempDir);
+
+impl Held {
+    pub fn new() -> Self {
+        Self(TempDir::new().unwrap())
+    }
+
+    pub fn variable(&self) -> String {
+        format!("STAGE_TIME={}", self.0.path().join("time").display())
+    }
+
+    pub fn hold(&self, milliseconds: u32) {
+        // The shell may read it at any moment.
+        let next = self.0.path().join("next");
+        std::fs::write(&next, (90_000. + f64::from(milliseconds) / 1000.).to_string()).unwrap();
+        std::fs::rename(&next, self.0.path().join("time")).unwrap();
+    }
+}
+
 impl Stage {
     /// Puts other settings into the file that the shell follows, and waits until it has drawn with them.
     pub fn follow(&self, text: &str) {

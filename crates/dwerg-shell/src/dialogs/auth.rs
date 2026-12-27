@@ -636,22 +636,22 @@ impl Auth {
     }
 
     /// The place under the entry, which is kept so that nothing moves when there is something to say: for a line, or for the
-    /// reader's sign and a line. A second line goes into the space above the buttons.
+    /// reader's sign and a line. A line that is too long goes on in the space above the buttons.
     fn below(&self, style: &Style, window: &Window) -> Pixels {
         let line = style.text_height(&"A".into(), Type::Body, WIDTH, window);
         if self.has_reader { style.em(SIGN) + style.em(SIGN_GAP) + line } else { line }
     }
 
-    /// What there is to say, of the reader and of the password. Only a reader that wants the password, or has enough of
-    /// fingers, is as important as the other.
+    /// What there is to say, of the password or of the reader, for which there is one line. The password comes first. Only
+    /// that the reader wants it is more important than Caps Lock, until some of it is written.
     fn notes(&self, style: &Style, window: &Window) -> impl IntoElement {
-        let note = window.capslock().on.then(|| words::CAPS_LOCK.into()).or_else(|| self.note.clone());
-        let matters =
-            matches!(self.reading.reader, Reader::Says(Says::WantsPassword(_) | Says::Wrong { again: false }));
+        let wants = matches!(self.reading.reader, Reader::Says(Says::WantsPassword(_) | Says::Wrong { again: false }));
+        let caps = window.capslock().on && !(wants && !self.entered && self.note.is_none());
+        let note = caps.then(|| words::CAPS_LOCK.into()).or_else(|| self.note.clone());
         let words = self.reading.reader.words(self.kind);
         let ink = Ink { rest: style.shell.text_second, full: style.shell.text };
         let sign = (self.has_reader && words.is_some()).then(|| self.sign.draw(ink, false, style));
-        let words = words.filter(|_| matters || note.is_none());
+        let words = words.filter(|_| note.is_none());
         let line = |text| div().w_full().line_clamp(2).child(text);
         style
             .text(div(), Type::Body)

@@ -31,7 +31,7 @@ use zbus::{
     zvariant::{DynamicType, ObjectPath, OwnedObjectPath, OwnedValue, Value},
 };
 
-use crate::stage::{DOWN, ENTER, ESCAPE, Scene, Stage, TAB};
+use crate::stage::{DOWN, ENTER, ESCAPE, Held, Scene, Stage, TAB};
 
 const LONG: Duration = Duration::from_secs(30);
 const POLKIT: &str = "org.freedesktop.PolicyKit1";
@@ -40,6 +40,7 @@ const AGENT: &str = "org.freedesktop.PolicyKit1.AuthenticationAgent";
 /// The keys of `asdf`, which is the password.
 const RIGHT: [u32; 4] = [30, 31, 32, 33];
 const BACKSPACE: u32 = 14;
+const CAPS_LOCK: u32 = 58;
 
 struct Daemon(Child);
 
@@ -619,6 +620,62 @@ fn a_finger_will_do_and_the_dialog_says_what_the_reader_does() {
         assert_eq!(asked.rect(), there, "nothing moves for what there is to say");
         golden!("auth", &format!("finger-{style}-{scale}"), Image::row(&pictures));
     }
+}
+
+/// The ridges come to full ink from the middle out under a finger, and the sign alone shakes when that is a wrong one.
+#[test]
+fn the_sign_shows_a_finger_and_shakes_for_a_wrong_one() {
+    let held = Held::new();
+    let settings = "appearance.style = \"dark\"";
+    let output = "1600x1200@60*2";
+    let asked = Asked::start_all(Polkit::Starts, Some(reader(true)), settings, output, &[&held.variable()]);
+    asked.helper.says(&[PLACE]);
+    let _answer = asked.ask("1");
+    asked.wait(true);
+    asked.all_is_said();
+    let [x, y, wide, _] = asked.rect();
+    let part = [x + wide / 2. - 30., y + 312., 60., 40.].map(|side| (side * 2.) as u32);
+    // It draws with every frame for as long as the sign moves, so there is no end to wait for.
+    let at = |milliseconds: u32| {
+        held.hold(milliseconds);
+        std::thread::sleep(Duration::from_millis(100));
+        asked.stage.desk.advance(Duration::from_millis(60));
+        asked.stage.desk.capture(1).part(part.into())
+    };
+    let mut pictures = vec![at(0)];
+    asked.touches(true);
+    std::thread::sleep(Duration::from_millis(300));
+    pictures.extend([22, 44, 66, 88, 110].map(at));
+    at(1000);
+    asked.touches(false);
+    asked.helper.says(&[NO_MATCH, PLACE]);
+    while !asked.helper.lines.lock().unwrap().is_empty() {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    std::thread::sleep(Duration::from_millis(300));
+    pictures.extend([1033, 1065, 1130, 1195, 1260, 1325].map(at));
+    golden!("auth", "finger-motion", Image::row(&pictures));
+}
+
+/// There is one line for what there is to say, and in it what the user has to know first.
+#[test]
+fn a_reader_that_wants_the_password_says_so_before_caps_lock() {
+    let asked = Asked::start_reading(reader(true), "dark", "800x600");
+    asked.helper.says(&[LOCKED_OUT, PROMPT]);
+    let _answer = asked.ask("1");
+    asked.wait(true);
+    asked.all_is_said();
+    let [x, y, wide, _] = asked.rect();
+    let part = [x + 24., y + 348., wide - 48., 24.].map(|side| side as u32);
+    let line = || asked.picture().part(part.into());
+    let wants = line();
+    asked.write(&[CAPS_LOCK]);
+    assert!(line() == wants, "Caps Lock hides that a password is wanted");
+    asked.write(&[30]);
+    let caps = line();
+    assert!(caps != wants, "nobody says that Caps Lock is on");
+    asked.write(&[CAPS_LOCK]);
+    assert!(line() == wants);
 }
 
 #[test]
