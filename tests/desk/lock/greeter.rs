@@ -11,7 +11,7 @@ use std::{
 };
 
 use dwerg_comp::{ClockKind, control::Command};
-use dwerg_curtain::{Access, FACE, Keeper, Login, Look, Part, serve};
+use dwerg_curtain::{Access, FACE, Keeper, Login, Look, Nowhere, Part, serve};
 use dwerg_test::{Desk, Image, Report, golden, program, root};
 use rustix::process::{Pid, Signal, kill_process};
 
@@ -236,7 +236,7 @@ fn shipped(sessions: &[&str], people: &[&str]) -> (tempfile::TempDir, Greetd, De
 fn remembers(folder: &Path, boot: &str) {
     let listener = UnixListener::bind(folder.join(boot)).unwrap();
     let me = rustix::process::getuid().as_raw();
-    let keeper = Keeper::new(folder.into(), me, me..=me, boot.into());
+    let keeper = Keeper::new(folder.into(), me, me..=me, boot.into(), Nowhere);
     std::thread::spawn(move || serve(&listener, keeper));
 }
 

@@ -957,8 +957,10 @@ impl Greeter {
         self.over = Some(cx.spawn(async move |_, cx| {
             // It has to be known before the session is there, and is waited for only so long.
             if let Some(login) = login {
-                let word = Word::Opens(login);
-                let told = cx.background_spawn(async move { dwerg_curtain::tell(&dwerg_curtain::socket(), &word) });
+                let told = cx.background_spawn(async move {
+                    let id = login.id.or_else(|| people::number_of(&login.name));
+                    dwerg_curtain::tell(&dwerg_curtain::socket(), &Word::Opens(Login { id, ..login }))
+                });
                 if let Err(error) = told.await {
                     tracing::warn!("this login is not remembered: {error}");
                 }

@@ -8,7 +8,7 @@ use std::{
     os::unix::fs::MetadataExt,
     path::{Path, PathBuf},
     sync::{
-        Arc,
+        Arc, Mutex, PoisonError,
         atomic::{AtomicU64, Ordering},
     },
     time::Duration,
@@ -32,8 +32,10 @@ const AGAIN: Duration = Duration::from_secs(30);
 pub(super) struct Curtain {
     pub socket: Option<PathBuf>,
     tells: Option<TimerId>,
-    /// Counts what was to go there. Only the last of it is tried again.
+    /// Counts what was to go there. Only the last of it still goes.
     told: Arc<AtomicU64>,
+    /// Held while something goes there, so that nothing older comes after it.
+    turn: Arc<Mutex<()>>,
     /// The user whose wallpaper the login screen shows.
     pub guest: Option<u32>,
 }
@@ -167,10 +169,19 @@ impl State {
         self.desktop.wallpaper.curtain.tells = None;
         let Some(socket) = self.desktop.wallpaper.curtain.socket.clone() else { return };
         let own = self.own_look();
-        let last = self.desktop.wallpaper.curtain.told.clone();
+        let Curtain { told: last, turn, .. } = &self.desktop.wallpaper.curtain;
+        let (last, turn) = (last.clone(), turn.clone());
         let number = last.fetch_add(1, Ordering::Relaxed) + 1;
         let told = std::thread::Builder::new().name("look".into()).spawn(move || {
-            while let Err(error) = own.tell(&socket) {
+            loop {
+                let told = {
+                    let _turn = turn.lock().unwrap_or_else(PoisonError::into_inner);
+                    if last.load(Ordering::Relaxed) != number {
+                        break;
+                    }
+                    own.tell(&socket)
+                };
+                let Err(error) = told else { break };
                 tracing::info!(%error, "the login screen has nothing new of this user");
                 // It is not installed, or does not run.
                 if matches!(error.kind(), ErrorKind::NotFound | ErrorKind::ConnectionRefused) {
@@ -178,9 +189,6 @@ impl State {
                 }
                 // What this user does not want to be seen any more may still be there.
                 std::thread::sleep(AGAIN);
-                if last.load(Ordering::Relaxed) != number {
-                    break;
-                }
             }
         });
         if let Err(error) = told {
@@ -226,7 +234,7 @@ impl State {
 mod tests {
     use std::os::unix::net::UnixListener;
 
-    use dwerg_curtain::Keeper;
+    use dwerg_curtain::{Keeper, Nowhere};
 
     use super::{
         super::tests::{picture, way},
@@ -241,7 +249,7 @@ mod tests {
     fn curtain(folder: &Path) -> (PathBuf, u32) {
         let (socket, me) = (folder.join("socket"), rustix::process::getuid().as_raw());
         let listener = UnixListener::bind(&socket).unwrap();
-        let keeper = Keeper::new(folder.into(), me, me..=me, "a".into());
+        let keeper = Keeper::new(folder.into(), me, me..=me, "a".into(), Nowhere);
         std::thread::spawn(move || dwerg_curtain::serve(&listener, keeper));
         (socket, me)
     }

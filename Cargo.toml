@@ -86,7 +86,7 @@ pipewire = "0.10.1"
 png = "0.18"
 pure-rust-locales = "0.8.2"
 re_mp4 = "0.6"
-rustix = { version = "1", features = ["event", "fs", "mm", "net", "param", "process", "stdio", "thread", "time"] }
+rustix = { version = "1", features = ["event", "fs", "mm", "net", "param", "pipe", "process", "stdio", "thread", "time"] }
 resvg = { version = "0.46", default-features = false }
 roxmltree = "0.21"
 serde = { version = "1", features = ["derive"] }
@@ -178,7 +178,7 @@ dwerg-settings-app = [
   "wayland-protocols-wlr", "xcursor", "xkbcommon", "zbus", "zeroize",
 ]
 dwerg-theme = ["nd-theme", "material-colors", "serde", "serde_json", "thiserror", "toml"]
-dwerg-curtain = ["rustix", "serde", "serde_json", "tempfile", "tracing", "tracing-subscriber"]
+dwerg-curtain = ["libc", "rustix", "serde", "serde_json", "tempfile", "tracing", "tracing-subscriber"]
 dwerg-session = ["dwerg-curtain", "dwerg-settings", "zbus", "async-io", "clap", "serde", "serde_json", "tracing", "tracing-subscriber"]
 dwerg-portal = [
   "dwerg-protocol", "dwerg-settings", "async-channel", "async-io", "futures-lite", "gbm", "image", "pipewire", "rustix",

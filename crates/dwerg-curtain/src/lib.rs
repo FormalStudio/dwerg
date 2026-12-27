@@ -4,19 +4,30 @@
 
 use std::{
     collections::BTreeMap,
-    io::{self, BufReader, BufWriter, Read, Write},
+    io::{self, BufReader, BufWriter, IoSlice, IoSliceMut, Read, Write},
+    mem::MaybeUninit,
     net::Shutdown,
-    os::unix::net::UnixStream,
+    os::{
+        fd::{AsFd, OwnedFd},
+        unix::net::UnixStream,
+    },
     path::{Path, PathBuf},
     sync::mpsc,
     time::{Duration, Instant},
 };
 
+use held::MOST_CARDS;
+use rustix::net::{
+    RecvAncillaryBuffer, RecvAncillaryMessage, RecvFlags, SendAncillaryBuffer, SendAncillaryMessage, SendFlags,
+    recvmsg, sendmsg,
+};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
+mod held;
 mod keeper;
 mod record;
 
+pub use held::{Held, Kernel, Nowhere, Terminals};
 pub use keeper::{Keeper, serve};
 pub use record::{FACE, Look, PAPERS, Part};
 
@@ -28,6 +39,8 @@ const ELSEWHERE: &str = "DWERG_CURTAIN";
 const MOST: u64 = 16 * 1024;
 /// No side waits longer for the other: neither the login screen nor a desktop may stand still for this.
 const PATIENCE: Duration = Duration::from_millis(500);
+/// So long the kernel may take to change the terminal.
+const CHANGE: Duration = Duration::from_secs(3);
 /// Pictures take longer, and nobody stands still for them.
 const PICTURES: Duration = Duration::from_secs(10);
 /// The login screen has the usual wallpaper until this one comes.
@@ -51,6 +64,12 @@ pub enum Order {
     Has(u64),
     /// The login screen asks for the [`Look`] of this user, and for one of its pictures.
     Look(u32, Option<Part>),
+    /// Whoever says it goes, and its last picture is to stay on the displays. The files of its cards come with it.
+    Hold,
+    /// Whoever says it comes. Its terminal has no text any more, and is to be the one that is seen.
+    Show,
+    /// It has a picture on each display.
+    Seen,
 }
 
 /// Somebody who was let in.
@@ -140,6 +159,31 @@ pub fn look(socket: &Path, user: u32, part: Option<Part>) -> io::Result<(Look, V
     })
 }
 
+/// Leaves what is on the displays of these cards, until somebody else has a picture for them. When this returns the caller can end
+/// without a black moment.
+pub fn hold(socket: &Path, cards: Vec<OwnedFd>) -> io::Result<()> {
+    apart(socket, CHANGE, move |mut stream| {
+        let cards: Vec<_> = cards.iter().map(AsFd::as_fd).collect();
+        let mut space = [MaybeUninit::uninit(); rustix::cmsg_space!(ScmRights(MOST_CARDS))];
+        let mut with = SendAncillaryBuffer::new(&mut space);
+        if !with.push(SendAncillaryMessage::ScmRights(&cards)) {
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, "so many cards cannot be held"));
+        }
+        // They go with the first byte, which the other side reads by itself.
+        sendmsg(&stream.stream, &[IoSlice::new(b" ")], &mut with, SendFlags::NOSIGNAL)?;
+        send(&mut stream, &Order::Hold)?;
+        receive(&mut stream)
+    })
+}
+
+/// Has this side be seen, in place of the one that has gone.
+pub fn show(socket: &Path) -> io::Result<()> {
+    apart(socket, CHANGE, move |mut stream| {
+        send(&mut stream, &Order::Show)?;
+        receive(&mut stream)
+    })
+}
+
 fn ask<T: DeserializeOwned + Send + 'static>(socket: &Path, order: &Order) -> io::Result<T> {
     let order = order.clone();
     apart(socket, PATIENCE, move |mut stream| {
@@ -168,11 +212,13 @@ fn apart<T: Send + 'static>(
 struct Talk {
     stream: UnixStream,
     until: Instant,
+    /// Files that came with what was read.
+    files: Vec<OwnedFd>,
 }
 
 impl Talk {
     fn new(stream: UnixStream, patience: Duration) -> Self {
-        Self { stream, until: Instant::now() + patience }
+        Self { stream, until: Instant::now() + patience, files: Vec::new() }
     }
 
     fn left(&self) -> io::Result<Option<Duration>> {
@@ -189,7 +235,16 @@ impl Talk {
 impl Read for Talk {
     fn read(&mut self, into: &mut [u8]) -> io::Result<usize> {
         self.stream.set_read_timeout(self.left()?)?;
-        self.stream.read(into)
+        let mut space = [MaybeUninit::uninit(); rustix::cmsg_space!(ScmRights(MOST_CARDS))];
+        let mut with = RecvAncillaryBuffer::new(&mut space);
+        let read = recvmsg(&self.stream, &mut [IoSliceMut::new(into)], &mut with, RecvFlags::CMSG_CLOEXEC)?.bytes;
+        for message in with.drain() {
+            if let RecvAncillaryMessage::ScmRights(files) = message {
+                let room = MOST_CARDS.saturating_sub(self.files.len());
+                self.files.extend(files.take(room));
+            }
+        }
+        Ok(read)
     }
 }
 

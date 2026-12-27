@@ -15,7 +15,12 @@ use rustix::net::sockopt::socket_peercred;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use tempfile::NamedTempFile;
 
-use crate::{Access, Known, Last, Login, MOST, Order, PATIENCE, PICTURES, Talk, record::Records, send};
+use crate::{
+    Access, CHANGE, Known, Last, Login, MOST, Order, PATIENCE, PICTURES, Talk,
+    held::{Held, Side, Terminals, ends},
+    record::Records,
+    send,
+};
 
 /// So many are heard at the same time. Anybody on the machine can connect.
 const AT_ONCE: usize = 16;
@@ -45,6 +50,7 @@ pub struct Keeper {
     kept: Option<Kept>,
     access: Access,
     records: Records,
+    held: Arc<Mutex<Held<Box<dyn Terminals>>>>,
     /// Who sends pictures at the moment. Each user does so once at a time, and keeps no other one from it.
     sends: Sends,
 }
@@ -82,10 +88,17 @@ fn read<T: DeserializeOwned>(folder: &Path, name: &str) -> Option<T> {
 
 impl Keeper {
     /// With what an earlier one has left in its folder. Only `people` have a look of their own.
-    pub fn new(folder: PathBuf, greeter: u32, people: RangeInclusive<u32>, boot: String) -> Self {
+    pub fn new(
+        folder: PathBuf,
+        greeter: u32,
+        people: RangeInclusive<u32>,
+        boot: String,
+        terminals: impl Terminals + 'static,
+    ) -> Self {
         let (kept, access) = (read(&folder, LAST), read(&folder, ACCESS).unwrap_or_default());
         let records = Records::new(folder.clone(), people);
-        Self { folder, greeter, boot, kept, access, records, sends: Sends::default() }
+        let held = Arc::new(Mutex::new(Held::new(Box::new(terminals) as Box<dyn Terminals>)));
+        Self { folder, greeter, boot, kept, access, records, held, sends: Sends::default() }
     }
 
     fn opens(&mut self, from: u32, login: Login) -> io::Result<()> {
@@ -120,6 +133,16 @@ impl Keeper {
         self.only_greeter(from)?;
         self.access = access;
         self.write(ACCESS, &access)
+    }
+
+    /// Who has the displays at a login: the login screen, and whoever it has let in last. Nobody else has a say in them.
+    fn side(&self, from: u32) -> io::Result<Side> {
+        if from == self.greeter {
+            return Ok(Side::Greeter);
+        }
+        let last = self.kept.as_ref().filter(|kept| kept.boot == self.boot);
+        let is_theirs = last.is_some_and(|kept| kept.login.id == Some(from));
+        if is_theirs { Ok(Side::Session) } else { Err(io::ErrorKind::PermissionDenied.into()) }
     }
 
     fn only_greeter(&self, from: u32) -> io::Result<()> {
@@ -167,12 +190,26 @@ fn answer(stream: UnixStream, keeper: &Mutex<Keeper>) -> io::Result<()> {
     let mut stream = BufReader::new(Talk::new(stream, PATIENCE));
     let mut order = Vec::new();
     (&mut stream).take(MOST).read_until(b'\n', &mut order)?;
-    let order = serde_json::from_slice(&order)?;
+    let order: Order = serde_json::from_slice(&order)?;
     let mut keeper = keeper.lock().unwrap_or_else(PoisonError::into_inner);
     match order {
         Order::Opens(login) => keeper.opens(from, login)?,
         Order::Shown => keeper.shown(from)?,
         Order::Access(access) => keeper.looks(from, access)?,
+        Order::Hold | Order::Show | Order::Seen => {
+            let (side, held) = (keeper.side(from)?, keeper.held.clone());
+            drop(keeper);
+            let files = std::mem::take(&mut stream.get_mut().files);
+            stream.get_mut().until = Instant::now() + CHANGE;
+            let mut now = held.lock().unwrap_or_else(PoisonError::into_inner);
+            match order {
+                Order::Hold => ends(&held, now.hold(side, files)?),
+                Order::Show => now.show(side)?,
+                _ => now.seen(),
+            }
+            drop(now);
+            return send(stream.get_mut(), &());
+        }
         Order::Known => {
             let known = keeper.known(from)?;
             drop(keeper);
@@ -208,7 +245,7 @@ mod tests {
     use std::{io::Write, time::Duration};
 
     use super::*;
-    use crate::{Look, Part};
+    use crate::{Look, Nowhere, Part, held::tests::at};
 
     const GREETER: u32 = 900;
 
@@ -217,7 +254,7 @@ mod tests {
     }
 
     fn keeper(folder: &Path, boot: &str) -> Keeper {
-        Keeper::new(folder.into(), GREETER, 1000..=60_000, boot.into())
+        Keeper::new(folder.into(), GREETER, 1000..=60_000, boot.into(), Nowhere)
     }
 
     fn last(keeper: &Keeper) -> Option<Last> {
@@ -286,7 +323,7 @@ mod tests {
         let socket = dir.path().join("socket");
         let listener = UnixListener::bind(&socket).unwrap();
         let me = rustix::process::getuid().as_raw();
-        let keeper = Keeper::new(dir.path().into(), me, me..=me, "a".into());
+        let keeper = Keeper::new(dir.path().into(), me, me..=me, "a".into(), Nowhere);
         std::thread::spawn(move || serve(&listener, keeper));
         let _silent: Vec<_> = (0..4).map(|_| UnixStream::connect(&socket).unwrap()).collect();
         let mut loud = UnixStream::connect(&socket).unwrap();
@@ -312,6 +349,42 @@ mod tests {
     }
 
     #[test]
+    fn only_who_was_let_in_has_a_say_in_the_displays() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut first = keeper(dir.path(), "a");
+        assert_eq!(first.side(GREETER).unwrap(), Side::Greeter);
+        assert!(first.side(1000).is_err());
+        first.opens(GREETER, login(Some(1000))).unwrap();
+        assert_eq!(first.side(1000).unwrap(), Side::Session);
+        assert!(first.side(1001).is_err());
+        first.opens(GREETER, login(None)).unwrap();
+        assert!(first.side(1000).is_err(), "nobody knows who that is");
+        first.opens(GREETER, login(Some(1000))).unwrap();
+        assert!(keeper(dir.path(), "b").side(1000).is_err(), "that was before the machine was started again");
+    }
+
+    #[test]
+    fn the_files_of_the_cards_come_over_the_socket() {
+        let dir = tempfile::tempdir().unwrap();
+        let socket = dir.path().join("socket");
+        let listener = UnixListener::bind(&socket).unwrap();
+        let me = rustix::process::getuid().as_raw();
+        let terminals = at(7);
+        let keeper = Keeper::new(dir.path().into(), me, me..=me, "a".into(), terminals.clone());
+        let held = keeper.held.clone();
+        std::thread::spawn(move || serve(&listener, keeper));
+        let count = || held.lock().unwrap().count();
+        let (kept, gone) = rustix::pipe::pipe().unwrap();
+        crate::hold(&socket, vec![gone.try_clone().unwrap(), gone]).unwrap();
+        assert_eq!((terminals.active().unwrap(), count()), (9, 2));
+        crate::show(&socket).unwrap();
+        assert_eq!((terminals.active().unwrap(), count()), (7, 2));
+        crate::tell(&socket, &Order::Seen).unwrap();
+        assert_eq!(rustix::io::read(&kept, &mut [0; 1]), Ok(0), "nobody has the other end any more");
+        assert!(crate::tell(&socket, &Order::Hold).is_err(), "there is nothing to hold");
+    }
+
+    #[test]
     fn who_sends_pictures_keeps_only_themselves_from_it() {
         let all = Sends::default();
         let first = Sending::new(all.clone(), 1000).unwrap();
@@ -327,7 +400,7 @@ mod tests {
         let socket = dir.path().join("socket");
         let listener = UnixListener::bind(&socket).unwrap();
         let me = rustix::process::getuid().as_raw();
-        let keeper = Keeper::new(dir.path().into(), me, me..=me, "a".into());
+        let keeper = Keeper::new(dir.path().into(), me, me..=me, "a".into(), Nowhere);
         std::thread::spawn(move || serve(&listener, keeper));
         let look = Look { mark: 5, papers: vec![(1920, 1080), (8, 2)], ..Look::default() };
         let pictures = vec![vec![7; 1920 * 1080 * 3], vec![9; 48]];

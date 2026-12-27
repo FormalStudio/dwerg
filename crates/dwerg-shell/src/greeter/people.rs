@@ -1,6 +1,13 @@
 //! Who can log in, from the system's list of users.
 
-use std::{ffi::CStr, io::ErrorKind, path::Path, sync::Arc};
+use std::{
+    ffi::{CStr, CString},
+    io::ErrorKind,
+    mem::MaybeUninit,
+    path::Path,
+    ptr::null_mut,
+    sync::Arc,
+};
 
 use dwerg_curtain::{FACE, Look, Part};
 use dwerg_ui::gpui::RenderImage;
@@ -89,6 +96,19 @@ pub fn everybody() -> Vec<Person> {
     in_order(found)
 }
 
+/// The number of somebody who has written their name. PAM has just found the same entry, so nobody waits for it.
+pub fn number_of(name: &str) -> Option<u32> {
+    let name = CString::new(name).ok()?;
+    let mut entry = MaybeUninit::uninit();
+    let (mut texts, mut found) = (vec![0; 16 * 1024], null_mut());
+    // SAFETY: all of these live until the call is over, and the length is that of the buffer. The entry is only read when it was
+    // found, and is filled in then.
+    unsafe {
+        libc::getpwnam_r(name.as_ptr(), entry.as_mut_ptr(), texts.as_mut_ptr(), texts.len(), &raw mut found);
+        found.as_ref().map(|found| found.pw_uid)
+    }
+}
+
 fn person(id: u32, login: String, full: &str, shell: &str) -> Option<Person> {
     let shell = Path::new(shell).file_name().unwrap_or_default();
     if !PEOPLE.contains(&id) || shell == "nologin" || shell == "false" {
@@ -107,6 +127,12 @@ fn in_order(mut people: Vec<Person>) -> Vec<Person> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn who_writes_their_name_has_a_number_too() {
+        assert_eq!(number_of("root"), Some(0));
+        assert_eq!((number_of("nobody-has-this-name"), number_of("a\0b")), (None, None));
+    }
 
     #[test]
     fn only_people_who_can_log_in_are_offered() {
