@@ -1,7 +1,7 @@
 [Unit]
 Description=Dwerg's compositor
 PartOf=dwerg-session.target
-Wants=graphical-session-pre.target
+Wants=graphical-session-pre.target dwerg-import.service
 After=dwerg-leader.service graphical-session-pre.target
 Before=graphical-session.target
 CollectMode=inactive-or-failed

@@ -919,7 +919,9 @@ fn a_program_locks_by_gnomes_name_and_nothing_on_the_bus_ends_that() {
             heard.extend(locks.heard());
             heard.len() >= 2
         });
-        assert_eq!(heard, [("WakeUpScreen".to_owned(), None), changed(false)], "{method}");
+        // Nothing orders the two.
+        heard.sort();
+        assert_eq!(heard, [changed(false), ("WakeUpScreen".to_owned(), None)], "{method}");
     }
 }
 
