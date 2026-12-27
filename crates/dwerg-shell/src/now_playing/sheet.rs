@@ -554,8 +554,7 @@ impl Sheet {
                 // An open panel would take the first click on Cider's own question.
                 self.surface.iter().for_each(Surface::close);
                 let apps = self.apps.clone();
-                self.playing.update(cx, |playing, cx| playing.raise(&apps, cx));
-                Press::Connect
+                return self.playing.update(cx, |playing, cx| playing.connect(&apps, cx));
             }
         };
         self.playing.update(cx, |playing, cx| playing.press(press, cx));

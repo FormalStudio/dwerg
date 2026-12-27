@@ -32,7 +32,7 @@ use dwerg_services::{
 use dwerg_ui::{
     gpui::{
         App, AppContext, Bounds, Context, DisplayId, Div, Entity, Font, FontWeight, Hsla, ParentElement, Pixels,
-        RenderImage, Rgba, SharedString, Styled, TextRun, Window, div, font, img, px, white,
+        RenderImage, Rgba, SharedString, Styled, Task, TextRun, Window, div, font, img, px, white,
     },
     style::Style,
 };
@@ -211,7 +211,7 @@ impl NowPlaying {
             None => (desktop.read(cx).in_use(cx), by_key),
         };
         self.open = display;
-        self.tell(self.players.ask_position(), cx);
+        self.tell(self.players.ask_position(), cx).detach();
         cx.notify();
         by_key
     }
@@ -255,7 +255,27 @@ impl NowPlaying {
     /// Does what a button is for.
     fn press(&mut self, press: Press, cx: &mut Context<Self>) {
         let command = self.players.press(press, Instant::now());
-        self.tell(command, cx);
+        self.tell(command, cx).detach();
+        cx.notify();
+    }
+
+    /// Has Cider ask the user for permission. Where it is too old for that, Settings take the key that the user makes.
+    fn connect(&mut self, apps: &Entity<Apps>, cx: &mut Context<Self>) {
+        self.raise(apps, cx);
+        let Some(command) = self.players.press(Press::Connect, Instant::now()) else { return };
+        let player = command.player().to_owned();
+        let (told, apps) = (self.tell(Some(command), cx), apps.clone());
+        cx.spawn(async move |playing, cx| {
+            told.await;
+            playing
+                .update(cx, |playing, cx| {
+                    if playing.players.wants_key(&player) {
+                        apps.update(cx, |apps, cx| apps.setting("cider", false, cx));
+                    }
+                })
+                .ok();
+        })
+        .detach();
         cx.notify();
     }
 
@@ -273,15 +293,14 @@ impl NowPlaying {
         cx.notify();
     }
 
-    fn tell(&self, command: Option<Command>, cx: &mut Context<Self>) {
-        let (Some(command), Some(bus)) = (command, self.bus.clone()) else { return };
+    fn tell(&self, command: Option<Command>, cx: &mut Context<Self>) -> Task<()> {
+        let (Some(command), Some(bus)) = (command, self.bus.clone()) else { return Task::ready(()) };
         cx.spawn(async move |playing, cx| {
             let hear = |event| {
                 playing.update(cx, |playing, cx| playing.hear(event, cx)).ok();
             };
             carry_out(&bus, command, hear).await;
         })
-        .detach();
     }
 
     /// Fetches the cover of what is on show. The one before stays until this one is there. One at a time, since a server

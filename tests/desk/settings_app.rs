@@ -411,6 +411,8 @@ fn the_bar_the_dock_and_the_workspaces_have_their_pages() {
         ("narrow", NARROW, "bar", "dark", None),
         ("tiles", DESKTOP, "quick-settings.tiles", "light", Some([600., 733.])),
         ("names", DESKTOP, "workspaces.names", "light", Some([600., 221.])),
+        ("cider", DESKTOP, "cider", "light", None),
+        ("cider-narrow", NARROW, "cider", "dark", None),
         ("apps", DESKTOP, "dock.pinned", "dark", Some([600., 733.])),
         ("apps-narrow", NARROW, "dock.pinned", "light", Some([200., 725.])),
     ] {
@@ -421,9 +423,12 @@ fn the_bar_the_dock_and_the_workspaces_have_their_pages() {
         programs(folder.path());
         let app = Settings::with(Desk::start(&[desktop]), folder, Fprintd::start("", 0, &[]), 0, wanted, style, &text);
         app.picture();
-        if let Some(at) = press {
+        if wanted != "bar" {
             // The mark goes by the real clock.
             std::thread::sleep(Duration::from_secs(2));
+            app.picture();
+        }
+        if let Some(at) = press {
             app.press(at);
             app.picture();
         }

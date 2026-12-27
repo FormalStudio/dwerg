@@ -1,6 +1,6 @@
 //! Now Playing in the bar and its panel, beside the pictures of the extension for GNOME in `docs/design/now-playing`.
 
-use std::{collections::BTreeMap, path::Path, sync::mpsc::Receiver, time::Duration};
+use std::{collections::BTreeMap, fs, os::unix::fs::PermissionsExt, path::Path, sync::mpsc::Receiver, time::Duration};
 
 use async_io::block_on;
 use dwerg_comp::control::{Command, Surface};
@@ -384,6 +384,38 @@ fn a_cider_that_refuses_is_asked_from_the_panel() {
     cider.change(|cider| cider.thinks = false);
     stage.desk.until("Cider has given a key", |_| sheet(&stage)[3] == 268);
     assert_eq!(cider.asked(ASK), 1);
+}
+
+#[test]
+fn settings_take_the_key_of_a_cider_that_is_too_old_to_ask() {
+    let bin = tempfile::tempdir().unwrap();
+    let script = bin.path().join("dwerg-settings");
+    fs::write(&script, "#!/bin/sh\nprintf '%s' \"$1\" > \"$XDG_DATA_HOME/argument\"\n").unwrap();
+    fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
+    let path = format!("PATH={}:/usr/bin:/bin", bin.path().display());
+    let mut band = Band::new();
+    let (own, _) = band.players.remove("kopuz").unwrap();
+    block_on(own.close()).unwrap();
+    band.play("cider", &song(band.folder()));
+    let cider = Cider::start(PLAYING.title);
+    cider.change(|cider| (cider.key, cider.asks) = (Some("a key"), false));
+    let port = format!("cider={}", cider.1);
+    let machine = ["players=still", &port];
+    let environment = [&*path];
+    let scene = Scene {
+        outputs: &[SCREEN[1]],
+        settings: DARK,
+        machine: &machine,
+        environment: &environment,
+        ..Scene::default()
+    };
+    let stage = band.open(scene);
+    open_panel(&stage);
+    stage.desk.until("it can be asked", |_| sheet(&stage)[3] == 313);
+    stage.settle();
+    click(&stage, 183, 276);
+    let argument = stage.folder().join("argument");
+    stage.desk.until("Settings are at the key", |_| fs::read_to_string(&argument).is_ok_and(|key| key == "cider"));
 }
 
 #[test]

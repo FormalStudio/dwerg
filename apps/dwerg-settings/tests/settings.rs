@@ -17,6 +17,7 @@ use nd::{
     prelude::*,
     test::{Role, SemanticAction, SemanticNode, TestApp, by_test_id, click},
 };
+use rustix::process::{DumpableBehavior, dumpable_behavior};
 use toml::{Table, Value};
 use yes::Yes;
 
@@ -1091,6 +1092,39 @@ fn a_rule_is_made_changed_moved_and_removed(cx: &mut TestApp) {
     app.click("remove-rule");
     app.settle();
     assert!(!app.file().contains("rule") && app.node("rule-0").is_none(), "{}", app.file());
+}
+
+#[nd::test]
+fn a_key_for_cider_is_typed_where_cider_is_installed(cx: &mut TestApp) {
+    // Nobody answers there, so that no key gets into the keyring of whoever runs this.
+    // SAFETY: nextest gives each test a process, and nothing in this one reads the environment yet.
+    unsafe { std::env::set_var("DBUS_SESSION_BUS_ADDRESS", "unix:path=/nowhere/bus") };
+    let is_private = || dumpable_behavior().unwrap() == DumpableBehavior::NotDumpable;
+    let mut app = Settings::open(cx, "");
+    app.page(Page::Bar);
+    assert!(app.node("cider-token").is_none() && !is_private());
+    app.go_to("cider");
+    assert!(app.node("cider-token").is_some(), "the shell has asked for it");
+    assert!(!app.need("save-cider-token").enabled, "nothing is typed");
+    assert!(is_private(), "before anything is typed");
+    app.page(Page::Power);
+    assert!(!is_private());
+    let cider = Program { id: "sh.cider.Cider".into(), name: "Cider".into(), class: "cider".into(), icon: None };
+    app.window.root().update(app.cx, |view, cx| view.offer_programs(vec![cider], cx));
+    app.page(Page::Bar);
+    app.type_in("cider-token", "made by hand");
+    assert!(app.need("save-cider-token").enabled);
+    assert!(!format!("{:?}", app.need("cider-token")).contains("made by hand"), "no other program is told");
+    app.page(Page::Power);
+    app.page(Page::Bar);
+    assert!(!app.need("save-cider-token").enabled, "it went with its page");
+    app.type_in("cider-token", "made by hand");
+    app.click("save-cider-token");
+    assert!(!app.need("save-cider-token").enabled && is_private(), "it is on its way");
+    assert_eq!(app.file(), "", "no file has it");
+    let window = app.window.id();
+    assert!(!app.cx.request_close(window), "the key gets there first");
+    assert!(app.cx.request_close(window), "the user does not want to wait");
 }
 
 #[nd::test]
