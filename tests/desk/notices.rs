@@ -868,6 +868,46 @@ fn a_game_is_over_only_after_a_while() {
     assert!(left.elapsed() >= ms(3000), "{:?}", left.elapsed());
 }
 
+/// What came during a game is told as one after it, but not what was seen in the list before that.
+#[test]
+fn what_was_seen_in_the_list_is_not_told_after_a_game() {
+    let game = "apps.\"org.example.Game\".game = true";
+    let desk = Desk::open(Scene {
+        settings: &format!("{DARK}\n{game}"),
+        windows: &["Game"],
+        environment: &[NOW, "STAGE_AWAY=100"],
+        ..scene()
+    });
+    let plays = |on: bool| {
+        let window = &desk.stage.windows[0].toplevel;
+        if on {
+            window.set_fullscreen(None)
+        } else {
+            window.unset_fullscreen()
+        }
+        desk.stage.app.borrow_mut().sync();
+        desk.stage.desk.until("the game has the display or not", |report| report.fullscreen.is_empty() != on);
+        desk.stage.settle();
+    };
+    desk.stage.desk.control(&control::Command::Settings { toml: game.into() });
+    plays(true);
+    desk.send("Mail", "One", "", &[], Hints::new());
+    desk.open_list();
+    desk.stage.key(ESCAPE);
+    desk.stage.desk.until("the list closes", |report| !list(report).open);
+    desk.send("Files", "Two", "", &[], Hints::new());
+    plays(false);
+    desk.stage.desk.until("the banner opens", |report| banner(report).open);
+    desk.stage.settle();
+    let told = desk.banner_part(1);
+    // The same without the first one.
+    let desk = Desk::open(scene());
+    desk.send("Files", "Two", "", &[], Hints::new());
+    desk.stage.desk.until("the banner opens", |report| banner(report).open);
+    desk.stage.settle();
+    assert!(told.pixels == desk.banner_part(1).pixels);
+}
+
 /// Nobody sees a banner behind the lock, so it has its time after that, and what comes meanwhile is told as one then.
 #[test]
 fn what_comes_behind_the_lock_is_told_after_it() {
@@ -934,6 +974,33 @@ fn one_that_is_not_kept_ends_with_its_banner() {
     assert!(desk.list_part(1).pixels == empty.pixels);
 }
 
+/// It waits for the banner before it, and by then the user looks at the list.
+#[test]
+fn one_that_is_not_kept_ends_when_its_turn_comes_and_it_gets_no_banner() {
+    let desk = Desk::open(scene());
+    desk.show("Ana Prieto", "See you there!", &[], Hints::new());
+    let number = desk.send("Files", "Copied 3 files", "", &[], Hints::from([("transient", true.into())]));
+    desk.stage.settle();
+    desk.open_list();
+    assert_eq!(desk.hears(), ("NotificationClosed".into(), number, "1".into()));
+}
+
+#[test]
+fn the_list_and_the_banner_hang_from_the_clock_where_that_is_now() {
+    let bar = |center: &str, right: &str| format!("bar.center = [{center}]\nbar.right = [{right}]");
+    let settings = format!("{DARK}\nbar.left = []\n{}", bar("\"clock\"", ""));
+    let desk = Desk::open(Scene { settings: &settings, ..scene() });
+    desk.open_list();
+    let [before, ..] = rect(&desk.stage, list);
+    desk.stage.key(ESCAPE);
+    desk.stage.desk.until("the list closes", |report| !list(report).open);
+    desk.stage.edit_settings(&bar("\"clock\"", ""), &bar("", "\"clock\""));
+    desk.stage.settle();
+    desk.open_list();
+    let [after, ..] = rect(&desk.stage, list);
+    assert!(after > before + 100, "{before} {after}");
+}
+
 /// Many an icon has a picture in it. One that is elsewhere on the disk is not for whoever sends a notification to show.
 #[test]
 fn an_icon_is_drawn_with_the_picture_in_it_and_without_one_from_the_disk() {
@@ -989,24 +1056,33 @@ fn the_list_does_not_keep_what_a_picture_came_in() {
     assert!(grown < 12., "18 pictures of 2 MB each took {grown} MB");
 }
 
-/// Each of them is drawn, so the graphics card has it too.
+/// Each of them is drawn, so the graphics card has it too, whose memory is shared when Mesa draws.
 #[test]
 fn a_picture_that_was_replaced_is_gone() {
     const SIDE: i32 = 96;
     let desk = Desk::open(Scene { outputs: &["3840x2160*2"], ..scene() });
     let shell = desk.stage.desk.report().shell.unwrap();
+    let memory = || {
+        let all = std::fs::read_to_string(format!("/proc/{shell}/smaps_rollup")).unwrap();
+        let of =
+            |name: &str| all.lines().find_map(|line| line.strip_prefix(name)?.trim().strip_suffix(" kB")?.parse().ok());
+        let parts: [f64; 3] = ["Pss_Anon:", "Pss_Shmem:", "SwapPss:"].map(|name| of(name).unwrap());
+        parts.iter().sum::<f64>() / 1024.
+    };
     let send = |shade: i32| {
         let pixels = vec![shade as u8; (SIDE * SIDE * 4) as usize];
         let photo = (SIDE, SIDE, SIDE * 4, true, 8, 4, pixels);
         let hints = Hints::from([("image-data", photo.into()), ("x-canonical-private-synchronous", "photo".into())]);
+        let drawn = banner(&desk.stage.desk.report()).commits;
         desk.send("Mail", "A photo", "", &[], hints);
-        desk.stage.rest(|_| true);
+        desk.stage.desk.until("it is drawn", |report| banner(report).commits > drawn);
     };
-    (0..20).for_each(send);
-    let before = probe::memory(shell);
-    (20..220).for_each(send);
-    let grown = probe::memory(shell) - before;
-    assert!(grown < 4., "200 pictures of 36 kB, one after the other, took {grown} MB");
+    // What the shell began with is gone by then.
+    (0..100).for_each(send);
+    let before = memory();
+    (100..260).for_each(send);
+    let grown = memory() - before;
+    assert!(grown < 2., "160 pictures of 36 kB, one after the other, took {grown} MB");
 }
 
 /// What was opened, turned and scrolled is as it was before.
