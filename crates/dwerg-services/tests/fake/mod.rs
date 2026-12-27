@@ -388,7 +388,7 @@ impl Fake {
         self.put(&format!("{ADAPTER}/dev_AA_BB_CC_DD_EE_{number:02X}"), "org.bluez.Device1", new);
     }
 
-    /// Looking for devices begins only once it may [go on](Self::go_on).
+    /// Looking for devices begins only once it may [go on](Self::go_on), and there is no agent before that.
     pub fn start_late(&self) {
         let mut state = self.state.lock().unwrap();
         (state.starts_late, state.goes_on) = (true, false);
@@ -710,7 +710,11 @@ async fn answer(bus: &Connection, state: &Arc<Mutex<State>>, message: &Message) 
         ("org.bluez.AgentManager1", "RegisterAgent") => {
             let (of, can): (OwnedObjectPath, String) = body.deserialize().unwrap();
             // Nobody has two.
-            if state.lock().unwrap().agent.is_some() {
+            let takes_none = {
+                let state = state.lock().unwrap();
+                state.agent.is_some() || (state.starts_late && !state.goes_on)
+            };
+            if takes_none {
                 return bus.reply_error(&header, "org.bluez.Error.AlreadyExists", &"there is one").await.unwrap();
             }
             ask(format!("agent {can}"));

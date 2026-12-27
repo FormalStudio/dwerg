@@ -281,6 +281,10 @@ impl Control {
         self.hears_strangers();
         self.tell();
         let agent = self.agent().await.map_err(super::refused)?;
+        // A device that asks for nothing would be paired before it is told of the end.
+        if ended.try_recv().is_ok() {
+            return Err(Failure::Ended);
+        }
         let has_code = Cell::new(false);
         let paired = async {
             pairs.is_out.set(true);

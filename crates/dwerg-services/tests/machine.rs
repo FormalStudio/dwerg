@@ -513,6 +513,31 @@ fn a_pairing_ends_when_the_user_says_so_and_says_why_it_failed_otherwise() {
     });
 }
 
+/// A device that asks for nothing would be paired before it hears of that.
+#[test]
+fn a_pairing_that_the_user_ends_before_it_begins_never_does() {
+    let fake = Fake::start();
+    fake.bluetooth(true);
+    fake.stranger(1, Some("Phone"));
+    follow(&fake, async |machine, follows| {
+        follows.until(|known| known.bluetooth.exists).await;
+        machine.run(Ask::Discover(true)).await.unwrap();
+        let phone = follows.near("Phone").await;
+        fake.start_late();
+        let no = async {
+            follows.wants(|it| *it == Wants::Nothing).await;
+            machine.run(Ask::Answer(Answer::No)).await.unwrap();
+            fake.go_on();
+        };
+        assert_eq!(future::zip(machine.run(Ask::Pair(phone)), no).await.0, Err(Failure::Ended));
+        let mut asked = vec![fake.next()];
+        while asked.last().is_some_and(|last| last != "no agent") {
+            asked.push(fake.next());
+        }
+        assert!(!asked.iter().any(|asked| asked == "pair Phone"), "{asked:?}");
+    });
+}
+
 /// Whoever paired it is gone, as with a page that was closed.
 #[test]
 fn a_pairing_that_nobody_waits_for_ends() {
