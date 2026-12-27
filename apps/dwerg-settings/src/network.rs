@@ -101,9 +101,18 @@ pub fn groups(joining: &Joining, does: &Does, model: &Entity<Model>, cx: &App) -
         }
         let (mine, others): (Vec<_>, Vec<_>) = all.into_iter().partition(|one| one.known || is_on(one.state));
         for (title, networks) in [("Known Networks", mine), ("Other Networks", others)] {
-            let rows: Vec<_> = networks.into_iter().map(|one| wireless(one, joining, does, machine, cx)).collect();
+            let rows: Vec<_> = networks.into_iter().map(|one| wireless(one, joining, does, model, cx)).collect();
             groups.push(prefs::group(Some(title.into())).rows(rows));
         }
+    }
+    if let Some(network) = has_wifi {
+        let mut saved: Vec<_> = network.networks.iter().filter(|one| one.known && !one.visible).collect();
+        saved.sort_by_key(|one| one.ssid.to_lowercase());
+        let rows = saved.into_iter().map(|one| {
+            let row = prefs::row(format!("network-{}-row", one.ssid), one.ssid.clone());
+            row.help(not_forgotten(one, machine)).control(forget(one, model, cx)).build(cx)
+        });
+        groups.push(prefs::group(Some("Not in Reach".into())).rows(rows.collect::<Vec<_>>()));
     }
     groups.push(prefs::group(Some("Wired".into())).rows(wired(machine, model, cx)));
     let tunnels = known.tunnels.iter().map(|tunnel| {
@@ -166,7 +175,32 @@ fn not_changed(state: ConnectionState) -> &'static str {
     }
 }
 
-fn wireless(network: &WifiNetwork, joining: &Joining, does: &Does, machine: &Machine, cx: &App) -> AnyElement {
+/// The button that forgets a network, once the user has said that they mean it.
+fn forget(network: &WifiNetwork, model: &Entity<Model>, cx: &App) -> AnyElement {
+    let (name, model, network) = (network.ssid.clone(), model.clone(), network.clone());
+    let is_asked = model.read(cx).machine().is_asked(|ask| matches!(ask, Ask::Forget(of) if of.ssid == name));
+    icon_button(format!("forget-{name}"), Icon::Trash)
+        .tooltip(format!("Forget {name}"))
+        .disabled(is_asked)
+        .on_click(move |_: &ClickEvent, window, cx| {
+            let (model, network) = (model.clone(), network.clone());
+            let body = "This computer no longer connects to it by itself, and its password is gone.";
+            window.confirm(cx, format!("Forget “{name}”?"), Some(body.into()), "Forget", move |yes, cx| {
+                if yes {
+                    model.update(cx, |model, cx| model.ask(Ask::Forget(network), cx));
+                }
+            });
+        })
+        .into_any_element()
+}
+
+fn not_forgotten(network: &WifiNetwork, machine: &Machine) -> Option<String> {
+    let is_refused = machine.refused(|ask| matches!(ask, Ask::Forget(of) if of.ssid == network.ssid)).is_some();
+    is_refused.then(|| "It couldn’t be forgotten. Try again.".to_owned())
+}
+
+fn wireless(network: &WifiNetwork, joining: &Joining, does: &Does, model: &Entity<Model>, cx: &App) -> AnyElement {
+    let machine = model.read(cx).machine();
     let name = network.ssid.clone();
     let id = format!("network-{name}");
     let is_changing = machine.is_changing(network);
@@ -189,6 +223,7 @@ fn wireless(network: &WifiNetwork, joining: &Joining, does: &Does, machine: &Mac
         };
         why.to_owned()
     }));
+    help.extend(not_forgotten(network, machine));
     let row = prefs::row(format!("{id}-row"), name.clone())
         .icon(Icon::symbolic(SIGNALS[signal(network)], Icon::Globe))
         .help(help);
@@ -206,7 +241,8 @@ fn wireless(network: &WifiNetwork, joining: &Joining, does: &Does, machine: &Mac
     let act = button(id, label)
         .tooltip(format!("{label}: {name}"))
         .on_click(move |_: &ClickEvent, window, cx| does(wish.clone(), window, cx));
-    row.control(act).build(cx)
+    let forget = network.known.then(|| forget(network, model, cx));
+    row.control(h_flex().gap(px(8.)).items_center().child(act).children(forget)).build(cx)
 }
 
 /// Where the password of a network is typed.

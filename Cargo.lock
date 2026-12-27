@@ -1966,6 +1966,7 @@ dependencies = [
  "nd-backend-gpui",
  "nd-ui",
  "roxmltree",
+ "rustix 1.1.7",
  "serde",
  "tempfile",
  "toml 0.9.12+spec-1.1.0",

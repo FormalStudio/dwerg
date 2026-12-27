@@ -171,7 +171,7 @@ dwerg-services = [
 dwerg-settings = ["libc", "rustix", "serde", "shlex", "tempfile", "thiserror", "toml", "tracing"]
 dwerg-settings-app = [
   "async-channel", "async-executor", "async-io", "dwerg-services", "dwerg-settings", "dwerg-ui", "fontdb", "image",
-  "nd", "nd-backend-gpui", "nd-ui", "roxmltree", "serde", "toml", "tracing", "tracing-subscriber", "wayland-client",
+  "nd", "nd-backend-gpui", "nd-ui", "roxmltree", "rustix", "serde", "toml", "tracing", "tracing-subscriber", "wayland-client",
   "wayland-protocols-wlr", "xcursor", "xkbcommon", "zbus", "zeroize",
 ]
 dwerg-theme = ["nd-theme", "material-colors", "serde", "serde_json", "thiserror", "toml"]
