@@ -839,8 +839,12 @@ y={'a': <1>}
         let keys: Vec<_> = from.values.iter().filter_map(|(key, _)| key.strip_prefix("keys.")).collect();
         let others: Vec<_> = keys.iter().copied().filter(|key| !differs(key)).collect();
         assert_eq!(keys.len() - others.len(), 26, "{keys:?}");
-        // GNOME has these with Ctrl as well.
-        let wanted = "volume-up volume-down volume-up-precise volume-down-precise media-play media-next media-previous";
+        // GNOME has only the Print shortcuts. Dwerg also has Super+Ctrl+3, 4 and 5.
+        // GNOME adds Ctrl alternatives to the volume and media keys.
+        let wanted = concat!(
+            "screenshot screenshot-window screenshot-screen ",
+            "volume-up volume-down volume-up-precise volume-down-precise media-play media-next media-previous",
+        );
         assert_eq!(others.join(" "), wanted);
     }
 
