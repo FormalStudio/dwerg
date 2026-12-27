@@ -4,6 +4,7 @@ use dwerg_settings::{Action, Level, Page, Record, records};
 use nd::prelude::*;
 
 use crate::{
+    Model, fingers,
     keyboard::LAYOUTS,
     shortcuts::{self, COMMANDS},
 };
@@ -20,7 +21,8 @@ pub struct Place {
 }
 
 /// The pages under the names of their groups. A group of one page of the same name has a line in place of the name.
-pub const PAGES: [(&str, &[Page]); 4] = [
+pub const PAGES: [(&str, &[Page]); 5] = [
+    ("Connections", &[Page::Network, Page::Bluetooth]),
     ("Devices", &[Page::Displays, Page::Sound, Page::Power, Page::Pointing, Page::Keyboard]),
     ("Desktop", &[Page::Appearance, Page::Bar, Page::Windows, Page::Workspaces, Page::Notifications]),
     ("Apps", &[Page::Apps]),
@@ -30,6 +32,8 @@ pub const PAGES: [(&str, &[Page]); 4] = [
 /// Where a page is. A new one does not build before it has a line here.
 pub fn place(page: Page) -> Place {
     let (symbol, icon) = match page {
+        Page::Network => ("network-wireless-symbolic", Icon::Globe),
+        Page::Bluetooth => ("bluetooth-active-symbolic", Icon::Circle),
         Page::Displays => ("video-display-symbolic", Icon::Maximize),
         Page::Sound => ("audio-speakers-symbolic", Icon::Volume),
         Page::Power => ("battery-symbolic", Icon::Settings),
@@ -47,6 +51,41 @@ pub fn place(page: Page) -> Place {
         Page::Region => ("preferences-desktop-locale-symbolic", Icon::Globe),
     };
     Place { id: page.id(), title: page.title(), icon: Icon::symbolic(symbol, icon) }
+}
+
+/// What a page is called on this machine.
+pub(crate) fn title(page: Page, model: &Model) -> &'static str {
+    match page {
+        Page::Fingerprint => fingers::title(page, model.reader()),
+        Page::Network if !model.machine().has_wifi() => "Network",
+        page => page.title(),
+    }
+}
+
+/// Whether this machine has anything that a page is for.
+pub(crate) fn is_there(page: Page, model: &Model) -> bool {
+    match page {
+        Page::Network => model.machine().has_networks(),
+        Page::Bluetooth => model.machine().known().bluetooth.exists,
+        Page::Fingerprint => model.reader().is_some(),
+        page => records().iter().any(|record| record.about.page == page),
+    }
+}
+
+/// What is on a page that is no setting, and so has no words of its own to be found by.
+fn words(page: Page) -> &'static str {
+    match page {
+        Page::Network => "wi-fi wifi wireless network internet wired ethernet vpn password airplane mode",
+        Page::Bluetooth => "bluetooth wireless devices headphones pair connect",
+        Page::Sound => "sound volume output input device speakers headphones microphone mute apps",
+        _ => "",
+    }
+}
+
+/// Whether a search is for something on a page that is no setting: each word of it begins one there.
+pub(crate) fn is_found(page: Page, wanted: &str) -> bool {
+    let wanted = wanted.to_lowercase();
+    wanted.split_whitespace().all(|part| words(page).split(' ').any(|word| word.starts_with(part)))
 }
 
 /// The page with an id.
@@ -114,7 +153,7 @@ fn groups(page: Page) -> Vec<Together> {
         Page::Notifications => {
             &[("Banners", &["notifications.do-not-disturb", "notifications.position", "notifications.time"])]
         }
-        Page::Apps => &[],
+        Page::Network | Page::Bluetooth | Page::Apps => &[],
         Page::Privacy => &[("Screen Lock", &["lock."]), ("Permissions", &["privacy."])],
         Page::Fingerprint => &[("Screen Lock", &["lock.fingerprint"])],
         Page::Accessibility => &[("Motion", &["motion.reduced"])],

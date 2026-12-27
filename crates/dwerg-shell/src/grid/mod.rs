@@ -22,7 +22,7 @@ use crate::{
     surface::{Role, Surface, SurfaceOptions, open_surface},
     words,
 };
-use page::Page;
+use page::{DOTS, Page};
 use slide::Slide;
 
 pub(crate) struct Grid {
@@ -154,8 +154,7 @@ impl Grid {
         if event.phase == TouchPhase::Started {
             let area = layout.area;
             // Keep the dots and arrows ordinary buttons.
-            if at.y >= area.origin.y + area.size.height - px(32.) || at.x < px(46.) || at.x > area.size.width - px(46.)
-            {
+            if at.y >= area.origin.y + area.size.height - DOTS || at.x < px(46.) || at.x > area.size.width - px(46.) {
                 return;
             }
             self.touch = Some((at, false));
@@ -252,6 +251,7 @@ impl Render for Grid {
             let at = layout.at(i, position, rtl);
             let selected = self.keyboard && self.selected == i;
             let tile = button(&self.items[i], at, layout.icon, selected, &style, window, (self.search.clone(), cx));
+            let tile = tile.line_clamp(2).text_ellipsis().max_h(at.size.height);
             root = root.child(tile.absolute().left(at.origin.x).top(at.origin.y));
         }
         if pages > 1 {
@@ -269,9 +269,9 @@ impl Render for Grid {
                         .aria_selected(i == page)
                         .absolute()
                         .left(x)
-                        .top(area.origin.y + area.size.height - px(32.))
+                        .top(area.origin.y + area.size.height - DOTS)
                         .w(step)
-                        .h(px(32.))
+                        .h(DOTS)
                         .flex()
                         .items_center()
                         .justify_center()

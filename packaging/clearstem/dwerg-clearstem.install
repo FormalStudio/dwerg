@@ -1,0 +1,5 @@
+# The hook has gone with the package.
+post_remove() {
+    rm -f /etc/ld.so.conf.d/00-dwerg-clearstem.conf
+    ldconfig
+}

@@ -272,6 +272,32 @@ fn what_is_on_its_way_looks_so() {
     golden!("2F", "quick-on-its-way", Image::row(&pictures));
 }
 
+#[test]
+fn the_bar_has_the_charge_beside_the_battery_when_it_is_to_say_so() {
+    let said = format!("{DARK}\nbar.battery-percentage = true");
+    let ends = |desk: &Desk, x: u32| desk.stage.bar(1, 32).part((x, 0, 260, 32));
+    let desk = Desk::open(Scene { outputs: &["1280x720"], settings: DARK, ..Scene::default() }, laptop());
+    desk.stage.settle();
+    let without = ends(&desk, 1020);
+    desk.stage.follow(&said);
+    desk.stage.settle();
+    let mut pictures = vec![ends(&desk, 1020)];
+    assert!(pictures[0] != without);
+    desk.machine.battery(100., 4, 0);
+    desk.stage.desk.until("the other charge is there", |_| ends(&desk, 1020) != pictures[0]);
+    desk.stage.settle();
+    pictures.push(ends(&desk, 1020));
+    desk.machine.battery(80., 2, 130);
+    desk.stage.follow(DARK);
+    desk.stage.settle();
+    assert!(ends(&desk, 1020) == without);
+    let arabic = Scene { outputs: &["1280x720"], settings: &said, language: "ar_EG.UTF-8", ..Scene::default() };
+    let desk = Desk::open(arabic, laptop());
+    desk.stage.settle();
+    pictures.push(ends(&desk, 0));
+    golden!("shell", "bar-battery", Image::row(&pictures));
+}
+
 /// It opens with the picture that it has, so that is always the right one, and nothing else is drawn for nobody.
 #[test]
 fn while_it_is_closed_only_what_it_opens_with_is_drawn() {
@@ -501,7 +527,7 @@ fn a_slider_that_goes_past_full_stays_there_for_a_while() {
         desk.click(x, 83.);
         desk.filled(83.)
     };
-    let [before, first, last, after] = [252., 258., 264., 272.].map(at);
+    let [before, first, last, after] = [256., 265., 273., 283.].map(at);
     assert!(before < first && first == last && last < after, "{before} {first} {last} {after}");
 }
 
@@ -730,10 +756,10 @@ fn a_network_that_is_being_joined_turns() {
         std::fs::write(&next, seconds).unwrap();
         std::fs::rename(&next, time.path().join("time")).unwrap();
     };
-    hold("90000");
     let variable = format!("STAGE_TIME={}", time.path().join("time").display());
     let desk = Desk::open(Scene { environment: &[&variable], ..Scene::default() }, laptop());
     desk.show();
+    hold("90000");
     desk.machine.joins(Joins::Hangs);
     let [x, y, ..] = rect(&desk.stage).map(|side| side as f64);
     // It draws with every frame from then on, so there is no end to wait for.
