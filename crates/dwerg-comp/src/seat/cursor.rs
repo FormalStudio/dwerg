@@ -306,8 +306,8 @@ impl State {
 
     pub(crate) fn request_arrow(&mut self, size: u32) {
         let key = (CursorIcon::Default, size);
-        if !self.seats.cursor.shapes.contains_key(&key) {
-            self.seats.cursor.shapes.insert(key, None);
+        if let std::collections::hash_map::Entry::Vacant(slot) = self.seats.cursor.shapes.entry(key) {
+            slot.insert(None);
             self.read_cursor(key);
         }
     }

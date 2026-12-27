@@ -618,3 +618,15 @@ fn two_super_taps_reach_apps_even_after_the_overview_has_settled() {
         assert_eq!(told(&mut shell, &model).last(), Some(&settled(CLOSED)));
     }
 }
+
+#[test]
+fn the_opening_animation_does_not_extend_the_double_tap_interval() {
+    let desk = Desk::start(&["640x480"]);
+    let (mut shell, model) = follower(&desk);
+    desk.control(&Command::Settings { toml: "[mouse]\ndouble-click = 100".into() });
+    tap(&desk);
+    desk.advance(ms(150));
+    tap(&desk);
+    rest(&desk);
+    assert_eq!(told(&mut shell, &model).last(), Some(&settled(CLOSED)));
+}

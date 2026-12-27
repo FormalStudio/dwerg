@@ -21,7 +21,6 @@ impl State {
         match action {
             Action::Overview => self.show(match self.desktop.view() {
                 View::Desktop => View::Windows,
-                View::Windows if self.desktop.is_opening() => View::Apps,
                 _ => View::Desktop,
             }),
             Action::Apps => self.show(if self.desktop.view() == View::Apps { View::Desktop } else { View::Apps }),

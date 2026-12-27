@@ -198,6 +198,7 @@ fn super_with_anything_else_is_no_tap() {
     desk.control(&Command::PointerBy { x: 3., y: 2. });
     key(&desk, SUPER, false);
     assert_eq!(done(&desk), ["overview"]);
+    close_overview(&desk);
     // So may one finger on the touchpad.
     let rests = |lifted| drop(desk.control(&Command::Rest { fingers: 1, lifted }));
     rests(false);
