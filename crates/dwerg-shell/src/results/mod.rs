@@ -124,8 +124,8 @@ impl Results {
         !self.more.is_empty() && !self.found.is_empty()
     }
 
-    pub fn items(&self) -> Vec<Item> {
-        self.items.clone()
+    pub fn items(&self) -> &[Item] {
+        &self.items
     }
 
     pub fn start(&mut self, id: &SharedString, another: bool, cx: &mut App) {
@@ -286,6 +286,10 @@ fn turns(offset: usize, start: usize, count: usize, total: usize, style: &Style,
     turns
 }
 
+pub(crate) fn icon(app: &Item, area: Bounds<Pixels>, side: Pixels, window: &Window, cx: &App) -> AppIcon {
+    AppIcon::new(&app.icon, side.min(area.size.width - px(16.)).max(px(1.)), window, cx)
+}
+
 pub(crate) fn button(
     app: &Item,
     area: Bounds<Pixels>,
@@ -295,8 +299,7 @@ pub(crate) fn button(
     window: &Window,
     (search, cx): (WeakEntity<Search>, &App),
 ) -> impl Styled + dwerg_ui::gpui::IntoElement + use<> {
-    let side = side.min(area.size.width - px(16.)).max(px(1.));
-    let icon = AppIcon::new(&app.icon, side, window, cx);
+    let icon = icon(app, area, side, window, cx);
     let name = all_of(&app.name);
     let id = app.id.clone();
     let press = |another: bool| {

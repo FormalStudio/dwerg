@@ -55,6 +55,11 @@ impl AppIcon {
         self
     }
 
+    /// Has it read, so that it is there when it is drawn later.
+    pub fn read_ahead(&self, cx: &mut App) {
+        cx.fetch_asset::<File>(&self.wanted);
+    }
+
     /// Draws it.
     pub fn draw(&self) -> Img {
         let Self { wanted, side, ink } = self.clone();
