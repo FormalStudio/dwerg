@@ -359,6 +359,11 @@ table! {
         },
         /// Whether its windows are games. Without it that is told from what is known of them.
         pub game: Option<bool> = None => Apps / Advanced: "Is a Game" { words: "gaming fullscreen" },
+        /// Let this Wayland app draw its own title bar even when it asks the desktop for one.
+        pub own_title_bar: Option<bool> = None => Apps / Shown: "Use App’s Own Title Bar" {
+            words: "double duplicate titlebar header decorations wayland",
+            note: "For Wayland apps that show two title bars.",
+        },
         /// Whether its windows get round corners where they draw square ones. Without it, as all windows.
         pub round_corners: Option<bool> = None => Apps / Advanced: "Round Window Corners" { words: "shadow frame" },
         /// Whether the pointer stays on its screen while it is fullscreen and in use. Without it that is so for a game.

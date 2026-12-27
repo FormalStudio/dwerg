@@ -901,10 +901,11 @@ impl XdgShellHandler for State {
     }
 
     fn app_id_changed(&mut self, toplevel: ToplevelSurface) {
-        if let Some(window) =
-            self.xdg.window(toplevel.wl_surface()).filter(|id| self.desktop.layout().window(*id).is_some())
-        {
-            self.identify_window(window);
+        if let Some(window) = self.xdg.window(toplevel.wl_surface()) {
+            self.reconsider_bar(window);
+            if self.desktop.layout().window(window).is_some() {
+                self.identify_window(window);
+            }
         }
         self.window_changed(toplevel.wl_surface());
     }

@@ -1,7 +1,8 @@
 //! Who draws the title bar: the app, unless it asks for one, by either of the two protocols for that.
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::cell::RefCell;
 
+use dwerg_layout::WindowId;
 use smithay::{
     reexports::{
         wayland_protocols::xdg::decoration::zv1::server::zxdg_toplevel_decoration_v1::Mode,
@@ -9,7 +10,7 @@ use smithay::{
             org_kde_kwin_server_decoration::{Mode as KdeMode, OrgKdeKwinServerDecoration},
             org_kde_kwin_server_decoration_manager::Mode as KdeDefault,
         },
-        wayland_server::{DisplayHandle, WEnum, protocol::wl_surface::WlSurface},
+        wayland_server::{DisplayHandle, Resource, WEnum, Weak, protocol::wl_surface::WlSurface},
     },
     wayland::{
         compositor::with_states,
@@ -39,39 +40,96 @@ impl Decorations {
     }
 }
 
-/// What was asked for by KDE's protocol, which can be before the surface is a window.
-#[derive(Default)]
-struct Asked(AtomicBool);
+/// Keep the request separate from the mode we told the app. A new app ID or a settings change
+/// can restore a request that was overridden. KDE can ask before there is a toplevel.
+#[derive(Clone)]
+enum Request {
+    Xdg,
+    Kde(Weak<OrgKdeKwinServerDecoration>),
+}
 
-fn note(surface: &WlSurface, wants: bool) {
+#[derive(Default)]
+struct Asked(RefCell<Option<Request>>);
+
+fn note(surface: &WlSurface, request: Option<Request>) {
     with_states(surface, |states| {
-        states.data_map.insert_if_missing_threadsafe(Asked::default);
+        states.data_map.insert_if_missing(Asked::default);
         if let Some(asked) = states.data_map.get::<Asked>() {
-            asked.0.store(wants, Ordering::Relaxed);
+            *asked.0.borrow_mut() = request;
         }
     });
 }
 
-/// Whether a surface asked for a title bar before it became a window.
+fn request(surface: &WlSurface) -> Option<Request> {
+    with_states(surface, |states| states.data_map.get::<Asked>()?.0.borrow().clone())
+}
+
 pub(super) fn has_asked(surface: &WlSurface) -> bool {
-    with_states(surface, |states| states.data_map.get::<Asked>().is_some_and(|asked| asked.0.load(Ordering::Relaxed)))
+    match request(surface) {
+        Some(Request::Kde(decoration)) => decoration.is_alive(),
+        // A request of a previous toplevel does not belong to this one.
+        Some(Request::Xdg) => {
+            note(surface, None);
+            false
+        }
+        None => false,
+    }
+}
+
+impl State {
+    fn draws_own_bar(&self, id: WindowId) -> bool {
+        let app = self.xdg.info(id).app_id;
+        !app.is_empty() && self.settings.apps.get(&app).and_then(|it| it.own_title_bar) == Some(true)
+    }
+
+    fn request_bar(&mut self, surface: &WlSurface, request: Option<Request>) {
+        let server = request.is_some() && !self.xdg.window(surface).is_some_and(|id| self.draws_own_bar(id));
+        self.answer_bar(surface, request.as_ref(), server);
+        note(surface, request);
+    }
+
+    fn answer_bar(&mut self, surface: &WlSurface, request: Option<&Request>, server: bool) {
+        if let Some(Request::Kde(decoration)) = request
+            && let Ok(decoration) = decoration.upgrade()
+        {
+            decoration.mode(if server { KdeMode::Server } else { KdeMode::Client });
+        }
+        self.wants_bar(surface, server);
+    }
+
+    pub(super) fn reconsider_bar(&mut self, id: WindowId) {
+        let Some(entry) = self.xdg.windows.get(&id) else { return };
+        let Some(window) = entry.toplevel.xdg() else { return };
+        let surface = window.wl_surface();
+        let Some(request) = request(surface) else { return };
+        let server = !self.draws_own_bar(id);
+        if entry.wants_bar != server {
+            self.answer_bar(&surface.clone(), Some(&request), server);
+        }
+    }
+
+    pub(crate) fn reconsider_title_bars(&mut self) {
+        for id in self.xdg.windows.keys().copied().collect::<Vec<_>>() {
+            self.reconsider_bar(id);
+        }
+    }
 }
 
 impl XdgDecorationHandler for State {
     fn new_decoration(&mut self, toplevel: ToplevelSurface) {
-        self.wants_bar(toplevel.wl_surface(), false);
+        self.request_bar(toplevel.wl_surface(), None);
     }
 
     fn request_mode(&mut self, toplevel: ToplevelSurface, mode: Mode) {
-        self.wants_bar(toplevel.wl_surface(), mode == Mode::ServerSide);
+        self.request_bar(toplevel.wl_surface(), (mode == Mode::ServerSide).then_some(Request::Xdg));
     }
 
     fn unset_mode(&mut self, toplevel: ToplevelSurface) {
-        self.wants_bar(toplevel.wl_surface(), false);
+        self.request_bar(toplevel.wl_surface(), None);
     }
 
     fn decoration_destroyed(&mut self, toplevel: ToplevelSurface) {
-        self.wants_bar(toplevel.wl_surface(), false);
+        self.request_bar(toplevel.wl_surface(), None);
     }
 }
 
@@ -82,13 +140,15 @@ impl KdeDecorationHandler for State {
 
     fn request_mode(&mut self, surface: &WlSurface, decoration: &OrgKdeKwinServerDecoration, mode: WEnum<KdeMode>) {
         let WEnum::Value(mode) = mode else { return };
-        note(surface, mode == KdeMode::Server);
-        decoration.mode(mode);
-        self.wants_bar(surface, mode == KdeMode::Server);
+        if mode == KdeMode::Server {
+            self.request_bar(surface, Some(Request::Kde(decoration.downgrade())));
+        } else {
+            decoration.mode(mode);
+            self.request_bar(surface, None);
+        }
     }
 
     fn release(&mut self, _: &OrgKdeKwinServerDecoration, surface: &WlSurface) {
-        note(surface, false);
-        self.wants_bar(surface, false);
+        self.request_bar(surface, None);
     }
 }

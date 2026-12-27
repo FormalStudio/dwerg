@@ -234,6 +234,7 @@ impl State {
         self.show_backdrops();
         self.rules_changed();
         if before.apps != self.settings.apps {
+            self.reconsider_title_bars();
             self.apps_changed();
         }
         if before.display != self.settings.display {

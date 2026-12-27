@@ -132,6 +132,109 @@ fn a_window_that_asks_for_a_title_bar_has_one_over_what_it_draws() {
     assert_eq!(picture.at(360, 85), rgba(FILL));
 }
 
+const OWN: &str = r#"apps."org.example.Notes".own-title-bar = true"#;
+
+#[test]
+fn the_app_can_keep_its_own_bar_and_go_back_to_what_it_requested() {
+    let desk = Desk::start(&["640x480"]);
+    let mut app = app(&desk);
+    ground(&mut app, &desk, OWN);
+    let (window, decoration) = barred(&desk, &mut app, "org.example.Notes", AT, (200, 150), BLUE);
+    let mode = |app: &App| app.last(&decoration, "Configure").unwrap().to_owned();
+    assert_eq!(mode(&app), "Configure { mode: Value(ClientSide) }");
+    let draw =
+        |app: &mut App, own: bool| {
+            app.ack(&window.xdg);
+            app.paint_with(&window.surface, (200, if own { 150 } else { 104 }), |_, y| {
+                if own && y < BAR { RED } else { BLUE }
+            });
+            window.surface.commit();
+            app.sync();
+            desk.advance(ms(500));
+            assert_eq!(place(&desk, 2), [100., 80., 200., 150.]);
+            assert_eq!(seen(&desk.capture(1)), if own { THEIRS } else { OURS });
+        };
+    desk.advance(ms(500));
+    assert_eq!(seen(&desk.capture(1)), NONE);
+    settings(&desk, "");
+    app.sync();
+    assert_eq!(mode(&app), "Configure { mode: Value(ServerSide) }");
+    draw(&mut app, false);
+    settings(&desk, OWN);
+    app.sync();
+    assert_eq!(mode(&app), "Configure { mode: Value(ClientSide) }");
+    draw(&mut app, true);
+    window.toplevel.set_app_id("org.example.Other".into());
+    app.sync();
+    assert_eq!(mode(&app), "Configure { mode: Value(ServerSide) }");
+    draw(&mut app, false);
+    window.toplevel.set_app_id("org.example.Notes".into());
+    app.sync();
+    draw(&mut app, true);
+
+    // Once the app takes back its request, removing the override cannot bring back a second bar.
+    decoration.unset_mode();
+    app.sync();
+    app.forget();
+    settings(&desk, "");
+    app.sync();
+    assert!(app.told(&decoration).is_empty());
+    assert_eq!(seen(&desk.capture(1)), THEIRS);
+}
+
+#[test]
+fn a_request_made_before_the_id_uses_the_right_bar_on_the_first_frame() {
+    for kde in [false, true] {
+        let desk = Desk::start(&["640x480"]);
+        let mut app = app(&desk);
+        ground(&mut app, &desk, OWN);
+        let name = "org.example.Notes";
+        wish(&desk, name, AT);
+        let surface = app.surface();
+        let early = kde.then(|| {
+            let manager = app.bind::<OrgKdeKwinServerDecorationManager>();
+            let decoration = manager.create(&surface, &app.handle, ());
+            decoration.request_mode(KdeMode::Server);
+            decoration
+        });
+        let xdg = app.wm.get_xdg_surface(&surface, &app.handle, ());
+        let toplevel = xdg.get_toplevel(&app.handle, ());
+        let later = (!kde).then(|| {
+            let decoration = app.bind::<ZxdgDecorationManagerV1>().get_toplevel_decoration(&toplevel, &app.handle, ());
+            decoration.set_mode(Mode::ServerSide);
+            decoration
+        });
+        toplevel.set_app_id(name.into());
+        surface.commit();
+        app.sync();
+        if let Some(decoration) = &early {
+            assert_eq!(app.last(decoration, "Mode"), Some("Mode { mode: Value(Client) }"));
+        }
+        if let Some(decoration) = later {
+            assert_eq!(app.told(&decoration), ["Configure { mode: Value(ClientSide) }"]);
+        }
+        app.ack(&xdg);
+        app.paint_with(&surface, (200, 150), |_, y| if y < BAR { RED } else { BLUE });
+        surface.commit();
+        app.sync();
+        desk.advance(ms(500));
+        assert_eq!(seen(&desk.capture(1)), THEIRS);
+        if let Some(decoration) = early {
+            settings(&desk, "");
+            app.sync();
+            assert_eq!(app.last(&decoration, "Mode"), Some("Mode { mode: Value(Server) }"));
+            settings(&desk, OWN);
+            app.sync();
+            assert_eq!(app.last(&decoration, "Mode"), Some("Mode { mode: Value(Client) }"));
+            decoration.release();
+            app.sync();
+            settings(&desk, "");
+            app.sync();
+            assert_eq!(app.last(&decoration, "Mode"), Some("Mode { mode: Value(Client) }"));
+        }
+    }
+}
+
 #[test]
 fn the_points_of_a_window_under_a_bar_are_its_own() {
     let desk = Desk::start(&["640x480"]);

@@ -281,6 +281,7 @@ The bar has the name of the workspace in view after its dots. One without a name
 | `switcher.workspace` | `"all"`, `"current"` | `"all"` for apps, `"current"` for windows | s | S G | |
 | `switcher.display` | `"primary"`, `"pointer"` | `"primary"` | a | I | |
 | `apps."<id>".game` | `"auto"`, switch | `"auto"` | a | O | |
+| `apps."<id>".own-title-bar` | switch | follow the Wayland app’s request | s | | Force client decorations for an app that shows two title bars. |
 | `apps."<id>".tearing` | `"asked"`, `"always"`, `"never"`; only while the app is scanned out | `"asked"` | a | O | |
 | `apps."<id>".hold-pointer` | switch: the pointer stays on the screen of the fullscreen app in use | true for a game, else false | a | O | |
 | `apps."<id>".all-keys` | switch: gets all keys, the desktop's too, when it asks for them | none: the user is asked, and the answer is written here | a | O | never |
