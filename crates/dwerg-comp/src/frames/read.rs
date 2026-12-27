@@ -19,6 +19,7 @@ use smithay::{
 use super::{PATIENCE, TRIES, Told};
 use crate::{
     State,
+    output::STEPS,
     protocols::{blurred_parts, when_reached},
     surface::{picture_size, points as points_of, surface_size, tree_bounds},
 };
@@ -74,7 +75,7 @@ pub(super) struct Key {
     /// The scale of its display, and how many hundredths of a pixel its picture has for a point. The picture for another
     /// display comes later than the move there.
     drawn_for: (f64, i64),
-    /// How far its size is from whole pixels, in hundredths. An edge between two can be on either of them.
+    /// How far its size is from whole pixels, see [`apart`]. An edge between two can be on either of them.
     apart: [i64; 2],
     /// What is outside of the window's geometry on each side.
     margins: [f64; 4],
@@ -92,6 +93,11 @@ pub(super) fn between_pixels(window: Rect, scale: f64) -> [bool; 4] {
     };
     let ([left, right], [top, bottom]) = (axis(window.x, window.width), axis(window.y, window.height));
     [left, top, right, bottom]
+}
+
+/// How far the size of a window is from whole pixels, in the steps that a scale is in.
+fn apart(window: Rect, scale: f64) -> [i64; 2] {
+    [window.width, window.height].map(|side| (side * scale * STEPS).round() as i64 % STEPS as i64)
 }
 
 /// A surface of a window.
@@ -266,8 +272,7 @@ impl State {
             .zip(surface_size(root))
             .map_or(1., |(picture, shown)| f64::from(picture.0) / shown.width);
         let drawn_for = (scale, (wide * 100.).round() as i64);
-        let apart = [window.width, window.height].map(|side| (side * scale * 100.).round() as i64 % 100);
-        let key = Key { told, drawn_for, apart, margins, points: std::array::from_fn(unknown) };
+        let key = Key { told, drawn_for, apart: apart(window, scale), margins, points: std::array::from_fn(unknown) };
         let Some(framed) = self.framing.windows.get_mut(&id) else { return };
         if framed.key.as_ref() == Some(&key) && !framed.stale && (framed.tries == 0 || framed.reading.is_some()) {
             return;
@@ -448,6 +453,14 @@ mod tests {
         }
         assert!(judged(0., 0.).edges);
         assert!(!all(&[(9, 0.05)]).edges);
+    }
+
+    #[test]
+    fn two_sizes_are_equally_far_from_whole_pixels_only_when_they_are() {
+        let of = |width: f64, scale| apart(Rect::new(0., 0., width, 100.), scale)[0];
+        assert_ne!(of(225., 143. / 120.), of(272., 143. / 120.), "268.125 and 324.133");
+        assert_eq!(of(200., 1.25), of(204., 1.25));
+        assert_eq!(of(201., 2.), 0);
     }
 
     #[test]
