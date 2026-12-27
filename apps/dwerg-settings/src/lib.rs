@@ -30,6 +30,7 @@ mod writer;
 use std::{cell::OnceCell, rc::Rc};
 
 pub use bar::{Pin, Program};
+pub use bluetooth::CODE;
 use dwerg_settings::{Level, Page, records};
 pub use fingers::AddFinger;
 pub use installed::{Family, Installed, Theme};

@@ -63,8 +63,9 @@ impl Machine {
         let machine = cx.new(|_| {
             Self::new(move |ask, cx| {
                 let services = runs.clone();
-                // The bus has copies of a password that nobody wipes.
-                let private = matches!(ask, Ask::Join(_, Some(_))).then(Private::begin);
+                // The bus has copies of a password that nobody wipes, and of the codes of a pairing until that ends.
+                let is_secret = matches!(ask, Ask::Join(_, Some(_)) | Ask::Pair(_));
+                let private = is_secret.then(Private::begin);
                 cx.spawn(async move |_, _| {
                     let done = services.run(ask).await;
                     drop(private);

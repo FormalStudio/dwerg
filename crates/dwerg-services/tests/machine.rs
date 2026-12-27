@@ -4,6 +4,7 @@
 use std::{
     cell::RefCell,
     io::Write,
+    os::unix::fs::FileExt,
     sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
@@ -11,6 +12,7 @@ use std::{
 use async_io::{Timer, block_on};
 use dwerg_services::machine::{
     Ask, Known, Machine, Told,
+    bluetooth::{Answer, Device, Wants},
     network::{ConnectionState, Failure, WifiNetwork},
     power::{Battery, Flow, Keys, Profile},
     session::{Able, Blocker, End},
@@ -19,7 +21,7 @@ use futures_lite::future;
 use zbus::connection::Builder;
 
 mod fake;
-use fake::{Fake, Joins, NO_ADDRESS, NO_SECRETS, SILENT};
+use fake::{Asks, Fake, Joins, NO_ADDRESS, NO_SECRETS, SILENT};
 
 /// What the shell knows while it follows the services.
 struct Follows<'a>(&'a RefCell<Known>);
@@ -38,6 +40,18 @@ impl Follows<'_> {
         find(&self.until(|known| find(known).is_some()).await).unwrap()
     }
 
+    /// Until this device is in reach and not paired.
+    async fn near(&self, name: &str) -> Device {
+        let find = |known: &Known| known.bluetooth.near.iter().find(|it| it.label() == name).cloned();
+        find(&self.until(|known| find(known).is_some()).await).unwrap()
+    }
+
+    /// Until a pairing wants something, and what that is.
+    async fn wants(&self, is: impl Fn(&Wants) -> bool) -> Wants {
+        let find = |known: &Known| known.bluetooth.pairing.as_ref().map(|it| it.wants.clone()).filter(|it| is(it));
+        find(&self.until(|known| find(known).is_some()).await).unwrap()
+    }
+
     /// Until this wireless network is in this state.
     async fn is(&self, name: &str, state: ConnectionState) {
         let is = |it: &WifiNetwork| it.ssid == name && it.state == state;
@@ -47,8 +61,13 @@ impl Follows<'_> {
 
 /// Follows a machine until `test` is done with it.
 fn follow(fake: &Fake, test: impl AsyncFnOnce(&Machine, Follows)) {
+    follow_within(fake, Duration::from_secs(60), test);
+}
+
+/// The same, where a service may take so long for an answer.
+fn follow_within(fake: &Fake, patience: Duration, test: impl AsyncFnOnce(&Machine, Follows)) {
     block_on(async {
-        let bus = Builder::address(&*fake.address).unwrap().build().await.unwrap();
+        let bus = Builder::address(&*fake.address).unwrap().method_timeout(patience).build().await.unwrap();
         let machine = Machine::new(fake.switches(), Some(bus));
         let known = RefCell::new(Known::default());
         let hears = async {
@@ -241,6 +260,363 @@ fn bluetooth_shows_what_is_paired_and_connects_it() {
 }
 
 #[test]
+fn a_network_that_is_forgotten_is_left_and_wants_its_password_again() {
+    let fake = Fake::start();
+    fake.wifi();
+    fake.network("Harbour", 80, 0x100, true);
+    follow(&fake, async |machine, follows| {
+        let harbour = follows.network("Harbour").await;
+        machine.run(Ask::Join(harbour.clone(), None)).await.unwrap();
+        follows.is("Harbour", ConnectionState::Connected).await;
+        machine.run(Ask::Forget(harbour)).await.unwrap();
+        let is = |it: &WifiNetwork| !it.known && it.state == ConnectionState::Disconnected;
+        follows.until(|known| known.network.iter().flat_map(|it| &it.networks).any(is)).await;
+        let harbour = follows.network("Harbour").await;
+        assert_eq!(machine.run(Ask::Join(harbour, None)).await, Err(Failure::Password));
+    });
+}
+
+#[test]
+fn devices_in_reach_are_there_only_while_they_are_looked_for() {
+    let fake = Fake::start();
+    fake.bluetooth(true);
+    fake.device(1, "Mouse", "input-mouse", true, None);
+    fake.stranger(2, Some("Speaker"));
+    fake.stranger(3, None);
+    follow(&fake, async |machine, follows| {
+        let known = follows.until(|known| known.bluetooth.devices.len() == 1).await;
+        assert!(known.bluetooth.near.is_empty() && !known.bluetooth.looks);
+        machine.run(Ask::Discover(true)).await.unwrap();
+        follows.near("Speaker").await;
+        // One that comes later, and before the other by its name.
+        fake.stranger(4, Some("earbuds"));
+        let known = follows.until(|known| known.bluetooth.near.len() == 2).await;
+        let names: Vec<_> = known.bluetooth.near.iter().map(Device::label).collect();
+        assert_eq!((names, known.bluetooth.looks), (vec!["earbuds", "Speaker"], true));
+        assert!(known.bluetooth.near.iter().all(|device| device.rssi.is_none()));
+        machine.run(Ask::Discover(false)).await.unwrap();
+        follows.until(|known| known.bluetooth.near.is_empty() && !known.bluetooth.looks).await;
+        // An adapter that goes off looks for nothing, and does not begin again by itself or with somebody else.
+        machine.run(Ask::Discover(true)).await.unwrap();
+        follows.until(|known| known.bluetooth.looks).await;
+        machine.run(Ask::Bluetooth(false)).await.unwrap();
+        follows.until(|known| !known.bluetooth.looks && !known.bluetooth.is_on).await;
+        // Whoever shows them stops that in the end all the same, before it is on again or after.
+        assert_eq!(machine.run(Ask::Discover(false)).await, Ok(None));
+        machine.run(Ask::Bluetooth(true)).await.unwrap();
+        follows.until(|known| known.bluetooth.is_on).await;
+        assert_eq!(machine.run(Ask::Discover(false)).await, Ok(None));
+        fake.others_look();
+        let others = async |is_connected| {
+            fake.device(1, "Mouse", "input-mouse", is_connected, None);
+            let is = |known: &Known| known.bluetooth.devices.iter().any(|device| device.connected == is_connected);
+            let known = follows.until(is).await;
+            assert!(!known.bluetooth.looks && known.bluetooth.near.is_empty());
+        };
+        others(false).await;
+        fake.refuse();
+        for on in [true, false] {
+            assert_eq!(machine.run(Ask::Discover(on)).await, Err(Failure::Other), "{on}");
+        }
+        others(true).await;
+    });
+}
+
+/// Waits until the fake is asked for this.
+async fn asked(fake: &Fake, what: &str) {
+    while !fake.asked().iter().any(|asked| asked == what) {
+        Timer::after(Duration::from_millis(5)).await;
+    }
+}
+
+/// BlueZ does not stop what has not begun, and a page can close that soon.
+#[test]
+fn looking_for_devices_ends_also_when_it_has_just_begun() {
+    let fake = Fake::start();
+    fake.bluetooth(true);
+    fake.start_late();
+    follow(&fake, async |machine, follows| {
+        follows.until(|known| known.bluetooth.exists).await;
+        let closes = async {
+            asked(&fake, "discover true").await;
+            let goes_on = async {
+                Timer::after(Duration::from_millis(100)).await;
+                fake.go_on();
+            };
+            future::zip(machine.run(Ask::Discover(false)), goes_on).await.0
+        };
+        let done = future::zip(machine.run(Ask::Discover(true)), closes).await;
+        assert_eq!(done, (Ok(None), Ok(None)));
+        asked(&fake, "discover false").await;
+        assert!(!follows.0.borrow().bluetooth.looks);
+    });
+}
+
+/// Pairs the device of this name, which `says` gives the user's part of.
+async fn pair(
+    machine: &Machine,
+    follows: &Follows<'_>,
+    name: &str,
+    says: impl AsyncFnOnce(),
+) -> Result<Option<Told>, Failure> {
+    follows.until(|known| known.bluetooth.exists).await;
+    machine.run(Ask::Discover(true)).await.unwrap();
+    let device = follows.near(name).await;
+    future::zip(machine.run(Ask::Pair(device)), says()).await.0
+}
+
+#[test]
+fn a_device_is_paired_with_what_it_asks_for() {
+    let fake = Fake::start();
+    fake.bluetooth(true);
+    let code = |code: &str| Ask::Answer(Answer::Code(code.to_owned().into()));
+    let yes = || Ask::Answer(Answer::Yes);
+    let is_none = |wants: &Wants| *wants == Wants::Nothing;
+    let typed = |code: &str, typed| Wants::Type { code: code.into(), typed };
+    follow(&fake, async |machine, follows| {
+        let said = async |name: &str, said: &[&str]| {
+            let first = ["discover true", "agent KeyboardDisplay", &format!("pair {name}")].map(ToOwned::to_owned);
+            let all = first.into_iter().chain(said.iter().map(|it| (*it).to_owned()));
+            for one in all.chain(["Trusted true".to_owned()]) {
+                assert_eq!(fake.next(), one, "{name}");
+            }
+            // The agent leaves by itself, and nothing waits for that.
+            let mut last = [fake.next(), fake.next()];
+            last.sort();
+            assert_eq!(last, [format!("connect {name}"), "no agent".to_owned()]);
+            let is_there = |known: &Known| {
+                let device = known.bluetooth.devices.iter().find(|device| device.label() == name);
+                device.is_some_and(|it| it.connected && it.trusted) && known.bluetooth.pairing.is_none()
+            };
+            follows.until(is_there).await;
+        };
+
+        fake.stranger(1, Some("Phone"));
+        // It hides who it is until it is paired.
+        let asks = [Asks::Stranger(123_456), Asks::Confirm(1234), Asks::Address(9), Asks::Service];
+        fake.pairs(&asks, None);
+        let says = async || {
+            assert_eq!(follows.wants(|it| !is_none(it)).await, Wants::Confirm("001234".into()), "all six digits");
+            // What is not asked for is not an answer.
+            machine.run(code("1234")).await.unwrap();
+            machine.run(yes()).await.unwrap();
+        };
+        assert_eq!(pair(machine, &follows, "Phone", says).await, Ok(None));
+        said("Phone", &["stranger no", "yes", "yes"]).await;
+
+        fake.stranger(2, Some("Headphones"));
+        fake.pairs(&[Asks::Allow], None);
+        let says = async || {
+            follows.wants(|it| *it == Wants::Allow).await;
+            // Nobody has to look for devices for it to become the user's.
+            machine.run(Ask::Discover(false)).await.unwrap();
+            // Until then what is not looked for is heard of still.
+            Timer::after(Duration::from_millis(300)).await;
+            machine.run(yes()).await.unwrap();
+        };
+        assert_eq!(pair(machine, &follows, "Headphones", says).await, Ok(None));
+        said("Headphones", &["discover false", "yes"]).await;
+
+        fake.stranger(3, Some("Old speaker"));
+        fake.pairs(&[Asks::Pin, Asks::Number], None);
+        let says = async || {
+            follows.wants(|it| *it == Wants::Pin).await;
+            // No device has a PIN of 17, and this waits for another one.
+            machine.run(code("12345678901234567")).await.unwrap();
+            machine.run(code("00b1")).await.unwrap();
+            follows.wants(|it| *it == Wants::Number).await;
+            machine.run(code("12a")).await.unwrap();
+            machine.run(code("000042")).await.unwrap();
+        };
+        assert_eq!(pair(machine, &follows, "Old speaker", says).await, Ok(None));
+        said("Old speaker", &["00b1", "42"]).await;
+
+        fake.stranger(4, Some("Keyboard"));
+        fake.pairs(&[Asks::TypePin("0000"), Asks::Type(98_765, 0), Asks::Type(98_765, 3), Asks::Never], None);
+        assert_eq!(pair(machine, &follows, "Keyboard", async || {}).await, Ok(None));
+        said("Keyboard", &["shown", "shown", "shown", "never"]).await;
+        fake.stranger(5, Some("Keypad"));
+        fake.pairs(&[Asks::Type(98_765, 3), Asks::Until, Asks::Never, Asks::Waits], None);
+        let says = async || {
+            assert_eq!(follows.wants(|it| !is_none(it)).await, typed("098765", 3));
+            fake.go_on();
+            follows.wants(is_none).await;
+            machine.run(Ask::Answer(Answer::No)).await.unwrap();
+        };
+        assert_eq!(pair(machine, &follows, "Keypad", says).await, Err(Failure::Ended));
+    });
+}
+
+#[test]
+fn a_pairing_ends_when_the_user_says_so_and_says_why_it_failed_otherwise() {
+    let fake = Fake::start();
+    fake.bluetooth(true);
+    fake.stranger(1, Some("Phone"));
+    follow(&fake, async |machine, follows| {
+        let ends = async || {
+            follows.until(|known| known.bluetooth.pairing.is_none()).await;
+            while fake.next() != "no agent" {}
+        };
+        let answers = async |answer: Answer| {
+            follows.wants(|it| *it != Wants::Nothing).await;
+            machine.run(Ask::Answer(answer)).await.unwrap();
+        };
+        fake.pairs(&[Asks::Confirm(1)], None);
+        let no = async || answers(Answer::No).await;
+        assert_eq!(pair(machine, &follows, "Phone", no).await, Err(Failure::Ended));
+        let mut all = Vec::new();
+        while all.last().is_none_or(|last| last != "no agent") {
+            all.push(fake.next());
+        }
+        assert!(all.iter().any(|it| it == "cancel Phone") && !all.iter().any(|it| it == "yes"), "{all:?}");
+        // An answer is for what is asked when it is given, and waits for nothing: neither before it goes nor for a request.
+        fake.pairs(&[Asks::Until, Asks::Confirm(2)], None);
+        let early = async || {
+            follows.wants(|it| *it == Wants::Nothing).await;
+            let yes = future::poll_once(machine.run(Ask::Answer(Answer::Yes))).await;
+            assert_eq!(yes, Some(Ok(None)));
+            fake.go_on();
+            answers(Answer::No).await;
+        };
+        assert_eq!(pair(machine, &follows, "Phone", early).await, Err(Failure::Ended));
+        // The next one can come at once, while the agent of this one still leaves.
+        for _ in 0..5 {
+            fake.pairs(&[Asks::Confirm(1)], None);
+            let no = async || answers(Answer::No).await;
+            assert_eq!(pair(machine, &follows, "Phone", no).await, Err(Failure::Ended));
+        }
+        // Nothing hangs on the user before the device asks for something, and this one never does.
+        fake.pairs(&[Asks::Waits], None);
+        let no = async || {
+            follows.wants(|it| *it == Wants::Nothing).await;
+            // A second one has to wait for the first.
+            let phone = follows.near("Phone").await;
+            assert_eq!(machine.run(Ask::Pair(phone)).await, Err(Failure::Other));
+            assert!(follows.0.borrow().bluetooth.pairing.is_some(), "the first one goes on");
+            machine.run(Ask::Answer(Answer::No)).await.unwrap();
+        };
+        assert_eq!(pair(machine, &follows, "Phone", no).await, Err(Failure::Ended));
+        ends().await;
+        let failed = "org.bluez.Error.AuthenticationFailed";
+        let yes = async || answers(Answer::Yes).await;
+        fake.pairs(&[Asks::Confirm(1)], Some(failed));
+        assert_eq!(pair(machine, &follows, "Phone", yes).await, Err(Failure::WrongCode));
+        ends().await;
+        // Without a code none is wrong.
+        for (error, why) in [(failed, Failure::Other), ("org.bluez.Error.AuthenticationCanceled", Failure::Ended)] {
+            fake.pairs(&[], Some(error));
+            assert_eq!(pair(machine, &follows, "Phone", async || {}).await, Err(why));
+            ends().await;
+        }
+        let known = follows.0.borrow().clone();
+        assert!(known.bluetooth.devices.is_empty() && known.bluetooth.near.len() == 1);
+    });
+}
+
+/// A device that asks for nothing would be paired before it hears of that.
+#[test]
+fn a_pairing_that_the_user_ends_before_it_begins_never_does() {
+    let fake = Fake::start();
+    fake.bluetooth(true);
+    fake.stranger(1, Some("Phone"));
+    follow(&fake, async |machine, follows| {
+        follows.until(|known| known.bluetooth.exists).await;
+        machine.run(Ask::Discover(true)).await.unwrap();
+        let phone = follows.near("Phone").await;
+        fake.start_late();
+        let no = async {
+            follows.wants(|it| *it == Wants::Nothing).await;
+            machine.run(Ask::Answer(Answer::No)).await.unwrap();
+            fake.go_on();
+        };
+        assert_eq!(future::zip(machine.run(Ask::Pair(phone)), no).await.0, Err(Failure::Ended));
+        let mut asked = vec![fake.next()];
+        while asked.last().is_some_and(|last| last != "no agent") {
+            asked.push(fake.next());
+        }
+        assert!(!asked.iter().any(|asked| asked == "pair Phone"), "{asked:?}");
+    });
+}
+
+/// Whoever paired it is gone, as with a page that was closed.
+#[test]
+fn a_pairing_that_nobody_waits_for_ends() {
+    let fake = Fake::start();
+    fake.bluetooth(true);
+    fake.stranger(1, Some("Phone"));
+    fake.pairs(&[Asks::Waits], None);
+    follow(&fake, async |machine, follows| {
+        let pairs = async { pair(machine, &follows, "Phone", async || {}).await.map(drop) };
+        let leaves = async {
+            asked(&fake, "pair Phone").await;
+            Ok(())
+        };
+        future::or(leaves, pairs).await.unwrap();
+        asked(&fake, "cancel Phone").await;
+        follows.until(|known| known.bluetooth.pairing.is_none()).await;
+    });
+}
+
+#[test]
+fn a_device_that_is_slow_to_connect_holds_up_no_other() {
+    let fake = Fake::start();
+    fake.bluetooth(true);
+    fake.stranger(1, Some("Phone"));
+    fake.stranger(2, Some("Speaker"));
+    fake.go_deaf();
+    follow(&fake, async |machine, follows| {
+        let phone = async { pair(machine, &follows, "Phone", async || {}).await.map(drop) };
+        let speaker = async {
+            asked(&fake, "connect Phone").await;
+            pair(machine, &follows, "Speaker", async || {}).await.map(drop)
+        };
+        let both = async {
+            asked(&fake, "connect Speaker").await;
+            Ok(())
+        };
+        // Neither connects.
+        future::or(future::or(phone, speaker), both).await.unwrap();
+    });
+}
+
+#[test]
+fn a_pairing_takes_as_long_as_the_user_does() {
+    let fake = Fake::start();
+    fake.bluetooth(true);
+    fake.stranger(1, Some("Phone"));
+    fake.pairs(&[Asks::Confirm(1)], None);
+    // No other call may take longer than this.
+    let patience = Duration::from_secs(2);
+    follow_within(&fake, patience, async |machine, follows| {
+        let says = async || {
+            follows.wants(|it| *it != Wants::Nothing).await;
+            Timer::after(patience + Duration::from_millis(500)).await;
+            machine.run(Ask::Answer(Answer::Yes)).await.unwrap();
+        };
+        assert_eq!(pair(machine, &follows, "Phone", says).await, Ok(None));
+    });
+}
+
+#[test]
+fn what_is_kept_of_an_answer_has_no_code() {
+    let code = |code: &str| Ask::Answer(Answer::Code(code.to_owned().into()));
+    assert!(code("1234").bare() == code(""));
+}
+
+#[test]
+fn a_device_that_is_removed_is_nobodys() {
+    let fake = Fake::start();
+    fake.bluetooth(true);
+    fake.device(1, "Mouse", "input-mouse", true, None);
+    follow(&fake, async |machine, follows| {
+        let known = follows.until(|known| known.bluetooth.devices.len() == 1).await;
+        machine.run(Ask::Remove(known.bluetooth.devices[0].clone())).await.unwrap();
+        follows.until(|known| known.bluetooth.devices.is_empty()).await;
+        assert_eq!(fake.next(), "remove Mouse");
+    });
+}
+
+#[test]
 fn airplane_mode_is_every_radio_off() {
     let fake = Fake::start();
     fake.radio(0, 1, false, false);
@@ -270,6 +646,13 @@ fn the_kernel_is_asked_for_all_radios_at_once() {
         assert_eq!(std::fs::read(file.path()).unwrap(), [0, 0, 0, 0, 0, 3, 1, 0]);
         machine.run(Ask::Airplane(false)).await.unwrap();
         assert_eq!(std::fs::read(file.path()).unwrap(), [0, 0, 0, 0, 0, 3, 0, 0]);
+        // An adapter that the kernel holds off does not come on by itself. There is none here to ask after that.
+        machine.run(Ask::Bluetooth(true)).await.ok();
+        let released = [0, 0, 0, 0, 2, 3, 0, 0];
+        assert_eq!(std::fs::read(file.path()).unwrap(), released);
+        file.as_file().write_all_at(&[9; 8], 0).unwrap();
+        machine.run(Ask::Bluetooth(false)).await.ok();
+        assert_eq!(std::fs::read(file.path()).unwrap(), [9; 8]);
     });
 }
 
@@ -359,11 +742,20 @@ fn a_log_says_nothing_of_where_somebody_is() {
         let known = follows.until(|known| !known.bluetooth.devices.is_empty()).await;
         let device = known.bluetooth.devices[0].clone();
         machine.run(Ask::Device(device, true)).await.unwrap();
+        fake.stranger(2, Some("Keypad"));
+        fake.pairs(&[Asks::TypePin("8642"), Asks::Number], Some("org.bluez.Error.AuthenticationFailed"));
+        let says = async || {
+            follows.wants(|it| *it == Wants::Number).await;
+            machine.run(Ask::Answer(Answer::Code("9753".to_owned().into()))).await.unwrap();
+        };
+        assert_eq!(pair(machine, &follows, "Keypad", says).await, Err(Failure::WrongCode));
+        fake.pairs(&[], Some("org.bluez.Error.ConnectionAttemptFailed"));
+        assert_eq!(pair(machine, &follows, "Keypad", async || {}).await, Err(Failure::Other));
     });
     let written = String::from_utf8(written.0.lock().unwrap().clone()).unwrap();
     let ours = || written.lines().filter(|line| line.contains("dwerg") || line.contains("fs_"));
-    assert!(ours().any(|line| line.contains("not joined")), "{written}");
-    for private in ["Harbour", "lighthouse", "Earbuds", "AA:BB", "AA_BB"] {
+    assert!(["not joined", "not paired"].iter().all(|it| ours().any(|line| line.contains(it))), "{written}");
+    for private in ["Harbour", "lighthouse", "Earbuds", "Keypad", "8642", "9753", "AA:BB", "AA_BB"] {
         assert!(!ours().any(|line| line.contains(private)), "{private}");
     }
 }

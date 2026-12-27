@@ -229,6 +229,21 @@ fn each_tile_does_its_part_and_shows_what_came_of_it() {
     golden!("2F", "quick-tiles", Image::row(&pictures));
 }
 
+/// It looks on as soon as it is pressed, and off again once the machine has said no.
+#[test]
+fn a_switch_that_is_refused_goes_back() {
+    let desk = Desk::open(Scene::default(), laptop());
+    desk.show();
+    let before = desk.part(1, 396);
+    desk.machine.refuse();
+    for (tile, what) in [(WIFI, "WirelessEnabled false"), (PROFILE, "ActiveProfile power-saver")] {
+        desk.tile(tile, false);
+        assert_eq!(desk.machine.next(), what);
+        desk.stage.settle();
+        assert!(desk.part(1, 396) == before, "{what} is shown though it was refused");
+    }
+}
+
 /// The services say more than one thing about each of them, and take their time for it.
 #[test]
 fn what_is_on_its_way_looks_so() {
@@ -501,6 +516,21 @@ fn the_sliders_follow_the_pointer_the_wheel_and_the_keys() {
     golden!("2F", "quick-sliders", Image::row(&pictures));
 }
 
+/// With more than the usual volume allowed, the usual one is still easy to find.
+#[test]
+fn a_slider_that_goes_past_full_stays_there_for_a_while() {
+    let settings = format!("{DARK}\nsound.maximum = 150");
+    let desk = Desk::open(Scene { settings: &settings, ..Scene::default() }, laptop());
+    desk.show();
+    // The line goes from 61 to 361 or so, and two thirds of it are the usual volume.
+    let at = |x: f64| {
+        desk.click(x, 83.);
+        desk.filled(83.)
+    };
+    let [before, first, last, after] = [256., 265., 273., 283.].map(at);
+    assert!(before < first && first == last && last < after, "{before} {first} {last} {after}");
+}
+
 #[test]
 fn a_light_that_may_not_change_is_shown_as_bright_as_it_is() {
     let desk = Desk::open(Scene::default(), laptop());
@@ -714,6 +744,52 @@ fn a_menu_moves_and_can_be_turned_round() {
     click();
     pictures.push(at(3000));
     golden!("2F", "quick-motion", Image::row(&pictures));
+}
+
+/// The circle at a network that is being joined goes round.
+#[test]
+fn a_network_that_is_being_joined_turns() {
+    let time = tempfile::tempdir().unwrap();
+    let hold = |seconds: &str| {
+        // The shell may read it at any moment.
+        let next = time.path().join("next");
+        std::fs::write(&next, seconds).unwrap();
+        std::fs::rename(&next, time.path().join("time")).unwrap();
+    };
+    let variable = format!("STAGE_TIME={}", time.path().join("time").display());
+    let desk = Desk::open(Scene { environment: &[&variable], ..Scene::default() }, laptop());
+    desk.show();
+    hold("90000");
+    desk.machine.joins(Joins::Hangs);
+    let [x, y, ..] = rect(&desk.stage).map(|side| side as f64);
+    // It draws with every frame from then on, so there is no end to wait for.
+    let press = |place: [f64; 2]| {
+        desk.stage.desk.control(&Command::Pointer { x: x + place[0], y: y + place[1] });
+        desk.stage.desk.advance(ms(60));
+        for pressed in [true, false] {
+            desk.stage.desk.control(&Command::Button { code: LEFT, pressed });
+        }
+        desk.stage.desk.advance(ms(60));
+    };
+    let at = |seconds: &str| {
+        hold(seconds);
+        desk.stage.desk.advance(ms(60));
+        desk.part(1, 720)
+    };
+    press([19. + 157., TILES + 24.]);
+    at("90003");
+    press([80., TILES + 48. + 12. + 13. + 54. + 18.]);
+    desk.stage.desk.control(&Command::Pointer { x: 300., y: 700. });
+    let joins = || desk.machine.asked().iter().any(|asked| asked == "join Harbour");
+    desk.stage.desk.until("it is asked for", |_| joins());
+    // It goes round once a second. What comes with it, as the words, is there at a time of its own.
+    let mut last = at("90006");
+    let is_all = (90_007..90_040).any(|second| {
+        let again = at(&second.to_string());
+        std::mem::replace(&mut last, again) == last
+    });
+    assert!(is_all, "more than the circle moves");
+    assert!(at("90040.25") != last, "the circle stands still");
 }
 
 /// It opens on the next frames, with what the machine has said while it was closed.

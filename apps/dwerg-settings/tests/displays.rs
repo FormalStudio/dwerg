@@ -2,6 +2,8 @@
 
 #![allow(clippy::unwrap_used, clippy::panic, reason = "a test ends at the first thing that is wrong")]
 
+mod yes;
+
 use std::{
     fs,
     path::PathBuf,
@@ -13,30 +15,14 @@ use async_channel::Receiver;
 use dwerg_settings::{Kind, Level, Monitor, Page, Place, Size, Trial, Turn, records};
 use dwerg_settings_app::{Asked, Mode, Model, News, Output, Showing, UseDefaultLayout, UseDisplayDefault, View};
 use nd::{
-    components::{
-        Alert, AlertResponse, ContextMenu, Menu, OpenDialog, SaveDialog,
-        services::{AlertCallback, Chrome, ChromeServices, OpenCallback, SaveCallback},
-    },
-    core::{NodeId, WindowId},
+    components::services::Chrome,
     prelude::*,
     test::{SemanticNode, TestApp, by_test_id, click},
 };
+use yes::Yes;
 
 /// So long that no test comes to its end by itself.
 const LONG: Duration = Duration::from_secs(600);
-
-/// Somebody who says yes to whatever is asked.
-struct Yes;
-
-impl ChromeServices for Yes {
-    fn set_menus(&self, _: &mut App, _: Vec<Menu>) {}
-    fn show_context_menu(&self, _: &mut App, _: WindowId, _: NodeId, _: f32, _: f32, _: ContextMenu) {}
-    fn alert(&self, cx: &mut App, _: WindowId, _: Alert, done: AlertCallback) {
-        done(AlertResponse::Button(0), cx);
-    }
-    fn open_dialog(&self, _: &mut App, _: WindowId, _: OpenDialog, _: OpenCallback) {}
-    fn save_dialog(&self, _: &mut App, _: WindowId, _: SaveDialog, _: SaveCallback) {}
-}
 
 struct Settings<'a> {
     cx: &'a mut TestApp,
