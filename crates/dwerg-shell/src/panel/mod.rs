@@ -78,6 +78,8 @@ pub struct Status {
     plugins: SharedString,
     broker: plugins::Broker,
     pub(crate) seats: Seats,
+    pub(crate) request_headphones: Option<bool>,
+    pub(crate) showing_headphones: bool,
 }
 
 impl Status {
@@ -131,6 +133,19 @@ impl Shown {
         tiles::status(self.machine.read(cx).known(), self.desktop.read(cx).awake.is_some(), sound)
     }
 
+    fn headset(&self, cx: &App) -> Option<(String, Option<u8>)> {
+        let known = self.machine.read(cx).known();
+        let set = quick::connected(known)?;
+        let device = known.bluetooth.devices.iter().find(|it| it.path == set.path)?;
+        let low = [set.left, set.right, set.single, set.case]
+            .into_iter()
+            .flatten()
+            .map(|level| level.percent)
+            .min()
+            .filter(|n| *n <= 20);
+        Some((device.alias.to_string(), low))
+    }
+
     /// How full the battery is, if the user wants that in the bar.
     fn charge(&self, bar: &Bar, cx: &App) -> Option<u8> {
         let battery = self.machine.read(cx).known().battery.filter(|_| bar.battery_percentage)?;
@@ -156,6 +171,8 @@ pub struct Panel {
     news: News,
     /// Of the machine, and whether what opens from them is open here.
     icons: (Vec<Glyph>, bool),
+    headset: Option<(String, Option<u8>)>,
+    headset_open: bool,
     /// How full the battery is, when the bar is to say so.
     charge: Option<u8>,
     plugins: SharedString,
@@ -409,6 +426,8 @@ impl Panel {
         let in_use = shown.privacy.read(cx).said();
         let shown_drives = shown.drives.read(cx).are_there();
         let mut panel = Self {
+            headset: shown.headset(cx),
+            headset_open: false,
             plugins: shown.status.read(cx).plugins.clone(),
             shown,
             display,
@@ -451,7 +470,15 @@ impl Panel {
 
     fn look_at_machine(&mut self, cx: &mut Context<Self>) {
         let is_open = self.shown.status.read(cx).seats.open_on().is_some_and(|on| self.is_here(on, cx));
-        let icons = (self.shown.icons(cx), is_open);
+        let headset = self.shown.headset(cx);
+        let headset_open = is_open && headset.is_some() && self.shown.status.read(cx).showing_headphones;
+        let icons = (self.shown.icons(cx), is_open && !headset_open);
+        if self.headset != headset || self.headset_open != headset_open {
+            self.change(cx, |panel| {
+                panel.headset = headset;
+                panel.headset_open = headset_open;
+            });
+        }
         let charge = self.shown.charge(&self.bar, cx);
         let plugins = &self.shown.status.read(cx).plugins;
         if self.icons != icons || self.charge != charge || &self.plugins != plugins {
@@ -473,7 +500,11 @@ impl Panel {
         let (count, more) = split(self.faces.len(), &self.bar, self.room);
         let apps = self.faces.iter().take(count).map(|face| Item::App(face.id));
         let tray: Vec<_> = more.then_some(Item::Others).into_iter().chain(apps).collect();
-        let of = |item: &Item| if *item == Item::Tray { tray.clone() } else { vec![*item] };
+        let of = |item: &Item| match item {
+            Item::Tray => tray.clone(),
+            Item::Status if self.headset.is_some() => vec![Item::Headphones, Item::Status],
+            _ => vec![*item],
+        };
         items.iter().flat_map(of).collect()
     }
 
@@ -676,6 +707,7 @@ impl Panel {
             Item::Input => self.seen.layout.is_some(),
             Item::NowPlaying => self.playing.is_some(),
             Item::Drives => self.drives.0,
+            Item::Headphones => self.headset.is_some(),
             Item::Sharing => self.is_shared,
             Item::App(_) | Item::Others => self.all().contains(&item),
             _ => true,
@@ -717,6 +749,7 @@ impl Panel {
             Item::Clock | Item::Date | Item::Time => self.news.is_open,
             Item::NowPlaying => self.playing.as_ref().is_some_and(|playing| playing.is_open),
             Item::Status => self.icons.1,
+            Item::Headphones => self.headset_open,
             Item::Drives => self.drives.1,
             _ => self.hangs == Some(item),
         }
@@ -738,7 +771,8 @@ impl Panel {
         if !self.all().contains(&item) {
             return;
         }
-        const MENUS: [Item; 5] = [Item::Clock, Item::Status, Item::NowPlaying, Item::Drives, Item::Others];
+        const MENUS: [Item; 6] =
+            [Item::Clock, Item::Headphones, Item::Status, Item::NowPlaying, Item::Drives, Item::Others];
         let menu = if matches!(item, Item::Date | Item::Time) { Item::Clock } else { item };
         let browsing = self.hangs.is_some() || MENUS.into_iter().any(|button| self.open_here(button));
         if MENUS.contains(&menu) && !self.open_here(menu) && browsing {
@@ -755,8 +789,18 @@ impl Panel {
         if item == Item::NowPlaying {
             self.shown.playing.update(cx, |playing, _| playing.pressed(self.display, by_key));
         }
-        if item == Item::Status {
-            self.shown.status.update(cx, |status, _| status.seats.press(self.display));
+        if matches!(item, Item::Status | Item::Headphones) {
+            let switch = (self.icons.1 || self.headset_open) && !self.open_here(item);
+            self.shown.status.update(cx, |status, cx| {
+                if !switch {
+                    status.seats.press(self.display);
+                }
+                status.request_headphones = Some(item == Item::Headphones);
+                cx.notify();
+            });
+            if switch {
+                return;
+            }
         }
         if item == Item::Drives {
             if let Some(seat) = self.seat_of(item, by_key) {
@@ -782,7 +826,7 @@ impl Panel {
             Item::Clock | Item::Date | Item::Time => desktop.toggle(LIST),
             Item::NowPlaying => desktop.toggle(now_playing::NAME),
             Item::Input => desktop.next_layout(),
-            Item::Status => desktop.toggle(quick::NAME),
+            Item::Status | Item::Headphones => desktop.toggle(quick::NAME),
             Item::Sharing => desktop.end_shares(),
             Item::Drives
             | Item::Plugins
@@ -931,6 +975,13 @@ impl Panel {
                 let layout = self.seen.layout.as_ref()?;
                 (words::keyboard(&layout.name), style.bar_text(layout.short.clone()).into_any_element())
             }
+            Item::Headphones => {
+                let (name, low) = self.headset.as_ref()?;
+                let icon = Glyph::symbolic(Icon::Volume2, "audio-headphones-symbolic");
+                let face =
+                    style.bar_icons([icon], ink).children(low.map(|n| style.bar_text_of_icon(words::percent(n))));
+                (name.clone().into(), face.into_any_element())
+            }
             Item::Status => {
                 let icons = style.bar_icons(self.icons.0.iter().copied(), ink).relative().h_full();
                 let icons = icons.children(self.charge.map(|charge| style.bar_text_of_icon(words::percent(charge))));
@@ -1030,6 +1081,18 @@ impl Panel {
                     places.borrow_mut().insert(item, bounds);
                 };
                 button.relative().child(canvas(tell, |_, _, _, _| {}).absolute().top_0().left_0().size_full())
+            })
+            .when(item == Item::Headphones, |button| {
+                button.on_scroll(cx.listener(|panel, event: &ScrollEvent, _, cx| {
+                    let by = match event.delta {
+                        ScrollDelta::Lines(lines) => lines.y + lines.x,
+                        ScrollDelta::Pixels(pixels) => (pixels.y + pixels.x).as_f32(),
+                    };
+                    if by != 0. && panel.stepped.is_none_or(|last| last.elapsed() >= STEP) {
+                        panel.stepped = Some(Instant::now());
+                        quick::step_noise(&panel.shown.machine, by < 0., cx);
+                    }
+                }))
             })
             .when(item == Item::Workspaces, |button| {
                 button.on_scroll(cx.listener(|panel, event: &ScrollEvent, _, cx| panel.scroll(event, cx)))

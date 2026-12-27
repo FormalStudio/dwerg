@@ -121,3 +121,31 @@ fn a_drag_changes_the_noise_mode_only_on_release() {
     desk.stage.button(false);
     assert_eq!(std::fs::read_to_string(&log).unwrap(), "Cancelling");
 }
+
+#[test]
+fn the_headset_has_its_own_button_beside_quick_settings() {
+    let folder = tempfile::tempdir().unwrap();
+    let log = folder.path().join("request");
+    let path = format!("STAGE_HEADPHONES={}", log.display());
+    let scene = Scene {
+        settings: "motion.reduced = true\nbar.left = ['tray', 'status']\nbar.center = []\nbar.right = []",
+        apps: SETTINGS,
+        environment: &[&path],
+        ..Scene::default()
+    };
+    let desk = Desk::open(scene, Fake::start());
+    let stage = &desk.stage;
+    stage.point(22., 12.);
+    stage.click(LEFT);
+    stage.desk.until("the headset opens from its own button", |report| quick(report).open);
+    stage.settle();
+    assert_eq!(rect(stage)[3], 413);
+    stage.point(96., 12.);
+    stage.settle();
+    assert!(quick(&stage.desk.report()).open);
+    assert_ne!(rect(stage)[3], 413);
+    stage.point(22., 12.);
+    stage.settle();
+    assert_eq!(rect(stage)[3], 413);
+    assert!(!log.exists());
+}

@@ -335,7 +335,7 @@ impl Draw<'_, '_> {
                 WIDE - AROUND - ROUND,
                 Key::HeadphonesSettings,
                 1,
-                "Bluetooth Settings",
+                "Headphones Settings",
                 Glyph::symbolic(Icon::Settings, "emblem-system-symbolic"),
             ));
         }

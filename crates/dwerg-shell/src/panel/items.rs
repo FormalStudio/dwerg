@@ -35,6 +35,8 @@ pub enum Item {
     Privacy,
     /// The state of the system, which opens the quick settings.
     Status,
+    /// The connected headset, beside Quick Settings.
+    Headphones,
 }
 
 /// The items of the bar's three lists.

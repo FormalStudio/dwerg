@@ -171,6 +171,7 @@ impl Quick {
 
     pub(super) fn back_to_devices(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.headphones.drag = None;
+        self.mark_headphones(false, cx);
         let old = self.headphones.open.take().map(Does::Headphones);
         let key = self.rows().iter().find(|row| Some(&row.does) == old.as_ref()).map(|row| Key::Row(row.does.number()));
         let target = key.unwrap_or(Key::Arrow(What::Bluetooth));

@@ -232,7 +232,11 @@ pub(crate) fn open(
         cx.observe(&shown.notices, |quick, _, cx| quick.look(cx)).detach();
         cx.observe(&shown.clock, |quick, _, cx| quick.look(cx)).detach();
         cx.observe(&shown.background, |quick, _, cx| quick.look(cx)).detach();
-        cx.observe(&shown.status, |quick, _, cx| quick.hang(cx)).detach();
+        cx.observe(&shown.status, |quick, _, cx| {
+            quick.hang(cx);
+            quick.bar_request(cx);
+        })
+        .detach();
         cx.observe(&apps, |quick, apps, cx| {
             let has_settings = has_settings(apps.read(cx));
             if quick.has_settings != has_settings {
@@ -307,7 +311,51 @@ fn has_settings(apps: &Apps) -> bool {
     apps.find(Some(SETTINGS), "").is_some()
 }
 
+pub(crate) fn connected(known: &dwerg_services::machine::Known) -> Option<&dwerg_services::headphones::Headset> {
+    known
+        .headphones
+        .iter()
+        .filter(|set| {
+            known.bluetooth.devices.iter().any(|device| {
+                device.path == set.path && device.state == dwerg_services::machine::bluetooth::DeviceState::Connected
+            })
+        })
+        .max_by_key(|set| set.worn == Some(true))
+}
+
+pub(crate) fn step_noise(machine: &Entity<crate::machine::Machine>, forward: bool, cx: &mut App) {
+    let Some(set) = connected(machine.read(cx).known()).filter(|set| headphones::available(set)) else { return };
+    let Some(index) = set.modes.iter().position(|mode| Some(*mode) == set.pending.or(set.mode)) else { return };
+    let n = set.modes.len();
+    let next = if forward { (index + 1) % n } else { (index + n - 1) % n };
+    let ask = Ask::Noise(set.path.clone(), set.modes[next]);
+    machine.update(cx, |machine, cx| machine.ask(ask, cx));
+}
+
 impl Quick {
+    fn mark_headphones(&self, shown: bool, cx: &mut App) {
+        self.shown.status.update(cx, |status, cx| {
+            if status.showing_headphones != shown {
+                status.showing_headphones = shown;
+                cx.notify();
+            }
+        });
+    }
+
+    fn bar_request(&mut self, cx: &mut Context<Self>) {
+        if !self.is_open {
+            return;
+        }
+        let Some(wants) = self.shown.status.update(cx, |status, _| status.request_headphones.take()) else { return };
+        let path = connected(&self.facts.machine).filter(|_| wants).map(|set| set.path.clone());
+        self.open_menu(path.as_ref().map(|_| Menu::Of(What::Bluetooth)), cx);
+        self.headphones.open = path;
+        let shown = self.headphones.open.is_some();
+        self.mark_headphones(shown, cx);
+        let handle = if shown { self.hands.focus(Key::HeadphonesBack, cx) } else { self.all.clone() };
+        self.focus_on(handle, cx);
+    }
+
     fn hear(&mut self, event: SurfaceEvent, cx: &mut Context<Self>) {
         match event {
             SurfaceEvent::Bounds(room) => {
@@ -327,6 +375,7 @@ impl Quick {
                 self.ask(Ask::Able, cx);
                 self.look(cx);
                 self.focus_on(self.all.clone(), cx);
+                self.bar_request(cx);
                 cx.notify();
             }
             SurfaceEvent::Closed(_) => {
@@ -334,6 +383,8 @@ impl Quick {
                 self.stop(cx);
                 self.shown.status.update(cx, |status, cx| {
                     status.seats.closed();
+                    status.request_headphones = None;
+                    status.showing_headphones = false;
                     cx.notify();
                 });
             }
@@ -518,7 +569,7 @@ impl Quick {
             Key::HeadphonesBack => self.back_to_devices(window, cx),
             Key::HeadphonesSettings => {
                 self.close();
-                self.apps.update(cx, |apps, cx| apps.setting("bluetooth", false, cx));
+                self.apps.update(cx, |apps, cx| apps.setting("headphones", false, cx));
             }
             Key::Disconnect => {
                 if let Some((device, _)) = self.headset() {
@@ -547,6 +598,7 @@ impl Quick {
                 let Some(at) = rows.iter().position(|row| row.does.number() == number) else { return };
                 if let Does::Headphones(path) = &rows[at].does {
                     self.headphones.open = Some(path.clone());
+                    self.mark_headphones(true, cx);
                     self.headphones.drag = None;
                     window.focus(&self.hands.focus(Key::HeadphonesBack, cx), cx);
                     cx.notify();
@@ -1025,6 +1077,7 @@ impl Render for Quick {
             self.menu = None;
             if self.headphones.open.is_some() {
                 self.headphones = headphones::Panel::default();
+                self.mark_headphones(false, cx);
                 window.focus(&self.all, cx);
             }
         }
