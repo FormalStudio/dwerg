@@ -448,6 +448,13 @@ def the_first_login_is_as_in_gnome(m):
         style = m.user(PARTS["portal"])
         return has, style
 
+    def took():
+        """When the import began and ended, in microseconds."""
+        times = [m.user(f"systemctl --user show -P ExecMain{name}TimestampMonotonic dwerg-import.service") for name in ("Start", "Exit")]
+        begun, ended = map(int, times)
+        assert 0 < begun < ended, times
+        return begun, ended
+
     def log_out():
         a_logout(m)
         m.wait_for_login_screen()
@@ -459,9 +466,10 @@ def the_first_login_is_as_in_gnome(m):
         text, style = log_in()
         has = tomllib.loads(text)
         assert (has["appearance"]["style"], has["appearance"]["accent"], style) == ("dark", "green", "v u 1"), (has, style)
-        ended = m.user("systemctl --user show -P ExecMainExitTimestampMonotonic dwerg-import.service")
-        begun = m.user("systemctl --user show -P ExecMainStartTimestampMonotonic dwerg.service")
-        assert 0 < int(ended) < int(begun), (ended, begun)
+        begun, ended = took()
+        lab.say(f"the import took {(ended - begun) / 1e6:.2f} s")
+        compositor = m.user("systemctl --user show -P ExecMainStartTimestampMonotonic dwerg.service")
+        assert ended < int(compositor), (ended, compositor)
         lab.Session(m.guest, {}, m.log).shot("first-login-as-in-gnome")
         m.user(f"rm {file}")
         log_out()
@@ -472,9 +480,8 @@ def the_first_login_is_as_in_gnome(m):
             assert m.user(f"rm -f /tmp/asked; rm {done} && echo gone") == "gone"
             assert log_in() == ("", "v u 0"), broken
             assert "dump /" in m.user("cat /tmp/asked").splitlines(), f"nothing was tried with {broken!r}"
-            times = m.user("systemctl --user show --value -p ExecMainStartTimestampMonotonic -p ExecMainExitTimestampMonotonic dwerg-import.service")
-            begun, ended = map(int, times.split())
-            assert 0 < ended - begun < 7e6, (broken, begun, ended)
+            begun, ended = took()
+            assert ended - begun < 7e6, (broken, begun, ended)
             m.guest.root(f"rm {dconf}")
             log_out()
     finally:
