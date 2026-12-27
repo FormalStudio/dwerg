@@ -6,7 +6,7 @@ use std::{
 };
 
 use dwerg_comp::control::{Command, Surface};
-use dwerg_test::{Image, Report, Role, budget, golden};
+use dwerg_test::{Image, Report, Role, budget, golden, program};
 
 use crate::{stage::*, windows::ms};
 
@@ -300,6 +300,61 @@ fn with_shift_only_the_display_in_use_gets_brighter() {
         stage.settle();
         stage.desk.until("the light is as it should be", |_| now() == then);
         light(folder.path(), 201);
+    }
+}
+
+/// A lock in a hurry has no motion that would hide it.
+#[test]
+fn nothing_of_it_stays_when_the_session_is_locked_at_once() {
+    let stage = scene().open();
+    press(&stage, UP_KEY);
+    let place = part(&stage, 1);
+    let folder = tempfile::tempdir().unwrap();
+    let lock = [program("dwerg-lock"), folder.path().into()].map(|path| path.display().to_string());
+    stage.desk.control(&Command::LockProgram(lock.into()));
+    stage.desk.control(&Command::Lock(true));
+    for _ in 0..4 {
+        stage.desk.advance(ms(17));
+        let seen = stage.desk.capture(1).part(place);
+        assert!(seen.pixels.chunks(4).all(|pixel| pixel == [0, 0, 0, 255]), "something is left of it");
+    }
+}
+
+/// The keys work on, but nobody is told what the devices are called.
+#[test]
+fn over_the_lock_the_next_key_is_shown_without_the_name_of_the_device() {
+    for (name, settings, output, scale) in [
+        ("dark-1x", DARK, "1920x1080", 1.),
+        ("light-1x", LIGHT, "1920x1080", 1.),
+        ("dark-one-and-a-half", DARK, "2880x1620*1.5", 1.5),
+        ("dark-2x", DARK, "3840x2160*2", 2.),
+        ("light-2x", LIGHT, "3840x2160*2", 2.),
+    ] {
+        let stage = Scene { outputs: &[output], settings, ..scene() }.open();
+        let folder = tempfile::tempdir().unwrap();
+        std::fs::write(folder.path().join("mode"), "works").unwrap();
+        let lock = [program("dwerg-lock"), folder.path().into()].map(|path| path.display().to_string());
+        stage.desk.control(&Command::LockProgram(lock.into()));
+        press(&stage, UP_KEY);
+        let place = rect(&stage).map(|side| (side as f64 * scale) as u32);
+        let round = (20. * scale) as u32;
+        let part = (place[0] - round, place[1] - round, place[2] + 2 * round, place[3] + 2 * round);
+        stage.desk.control(&Command::AskLock);
+        // The colour of that program.
+        let is_lock = || stage.desk.capture(1).at(300, 200) == [0x2e, 0xc2, 0x7e, 255];
+        stage.desk.until("the lock is seen", |report| report.locked.1 && is_lock());
+        let empty = stage.desk.capture(1);
+        assert!(!is_open(&stage));
+        press(&stage, UP_KEY);
+        stage.desk.until("it is over the lock", |_| is_open(&stage));
+        stage.desk.advance(ms(400));
+        let louder = stage.desk.capture(1);
+        golden!("2F", &format!("osd-lock-{name}"), louder.part(part));
+        press(&stage, MUTE);
+        let muted = stage.desk.capture(1);
+        assert!(muted != empty && muted != louder);
+        stage.desk.control(&Command::Lock(false));
+        stage.desk.until("it is unlocked", |report| !report.locked.0);
     }
 }
 

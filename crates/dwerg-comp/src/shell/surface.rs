@@ -13,7 +13,9 @@ use smithay::{
 };
 
 use super::{
+    opens_no_more,
     parts::{Part, SetTrack, Stop, Target, curve},
+    pending,
     typing::{self, Typing},
 };
 use crate::{State, drag};
@@ -75,14 +77,13 @@ impl Dispatch2<DwergSurfaceV1, State> for Object {
                 {
                     s.size_requests += 1;
                 }
-                s.asked = (width, height);
-                s.pending.resize = true;
+                pending(&s.surface, |pending| pending.asked = Some((width, height)));
             }
             Request::SetRadius { radius } => {
                 if radius < 0. {
                     return object.post_error(Error::InvalidSize, "a negative radius");
                 }
-                s.pending.radius = Some(radius);
+                pending(&s.surface, |pending| pending.radius = Some(radius));
             }
             Request::SetPlacement { placement } => match placement {
                 WEnum::Value(
@@ -114,7 +115,7 @@ impl Dispatch2<DwergSurfaceV1, State> for Object {
                 s.keyboard = on != 0;
                 state.refresh_focus();
             }
-            Request::ClearParts => s.pending.parts = Some(Vec::new()),
+            Request::ClearParts => pending(&s.surface, |pending| pending.parts.clear()),
             Request::AddPart { kind, attach, target, driver, track, width, height } => {
                 let (WEnum::Value(kind), WEnum::Value(attach), WEnum::Value(driver)) = (kind, attach, driver) else {
                     return invalid("kind, attach or driver");
@@ -126,7 +127,7 @@ impl Dispatch2<DwergSurfaceV1, State> for Object {
                     return object.post_error(Error::InvalidSize, "a negative length");
                 }
                 let part = Part { kind, attach, target, driver, track, size: (width, height), stops: Vec::new() };
-                s.pending.parts.get_or_insert_with(|| s.parts.clone()).push(part);
+                pending(&s.surface, |pending| pending.parts.push(part));
             }
             Request::AddStop {
                 at,
@@ -145,11 +146,7 @@ impl Dispatch2<DwergSurfaceV1, State> for Object {
                 if width < 0. || height < 0. || radius < 0. {
                     return object.post_error(Error::InvalidSize, "a negative length");
                 }
-                let part = s.pending.parts.as_mut().and_then(|parts| parts.last_mut());
-                let Some(part) = part.filter(|part| part.stops.last().is_none_or(|last| last.at < at)) else {
-                    return object.post_error(Error::InvalidStop, "no part, or a position that does not rise");
-                };
-                part.stops.push(Stop {
+                let stop = Stop {
                     at,
                     source: (source_x, source_y),
                     rect: Rect::new(x, y, width, height),
@@ -157,22 +154,32 @@ impl Dispatch2<DwergSurfaceV1, State> for Object {
                     fade: (fade_left, fade_right),
                     opacity,
                     color: Color::from_argb(color),
+                };
+                let is_added = pending(&s.surface, |pending| {
+                    let part = pending.parts.last();
+                    let part = part.filter(|part| part.stops.last().is_none_or(|last| last.at < at));
+                    part.map(|part| part.stops.push(stop)).is_some()
                 });
+                if !is_added {
+                    object.post_error(Error::InvalidStop, "no part, or a position that does not rise");
+                }
             }
             Request::SetTrack { track, value, duration, curve: shape } => {
                 let WEnum::Value(shape) = shape else { return invalid("curve") };
-                s.pending.tracks.push(SetTrack { track, value, duration, curve: curve(shape) });
+                let track = SetTrack { track, value, duration, curve: curve(shape) };
+                pending(&s.surface, |pending| pending.tracks.push(track));
             }
             Request::Open => {
                 if !super::opens(s.role) || s.role == Role::Switcher {
                     return wrong_role(object, "open", s.role);
                 }
-                s.pending.open = true;
+                pending(&s.surface, |pending| pending.open = true);
             }
             Request::Close => {
                 if !super::opens(s.role) || s.role == Role::Switcher {
                     return wrong_role(object, "close", s.role);
                 }
+                opens_no_more(&s.surface);
                 state.set_open(i, false, Reason::Request);
             }
             Request::Withdraw => {
@@ -191,7 +198,7 @@ impl Dispatch2<DwergSurfaceV1, State> for Object {
                 if !s.updates.is_some_and(sent) {
                     return object.post_error(Error::InvalidSerial, "no update had this serial");
                 }
-                s.pending.ready = Some(serial);
+                pending(&s.surface, |pending| pending.ready = Some(serial));
             }
             Request::GetPopup { popup } => {
                 let root = s.surface.clone();
@@ -208,13 +215,13 @@ impl Dispatch2<DwergSurfaceV1, State> for Object {
                     state.lock_answered();
                 }
             }
-            Request::ClearDropTargets => s.pending.targets = Some(Vec::new()),
+            Request::ClearDropTargets => pending(&s.surface, |pending| pending.targets.clear()),
             Request::AddDropTarget { target, x, y, width, height } => {
                 if width < 0. || height < 0. {
                     return object.post_error(Error::InvalidSize, "a negative length");
                 }
                 let target = Target { id: target, rect: Rect::new(x, y, width, height) };
-                s.pending.targets.get_or_insert_with(|| s.targets.clone()).push(target);
+                pending(&s.surface, |pending| pending.targets.push(target));
             }
             _ => {}
         }

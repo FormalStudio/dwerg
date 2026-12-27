@@ -2,6 +2,7 @@
 
 use std::time::Duration;
 
+use dwerg_comp::control::Command;
 use dwerg_test::{Desk, Role, budget};
 
 use super::{rest, toggle};
@@ -39,6 +40,12 @@ fn answer(shell: &mut App, part: &Part) {
     shell.fill(part, SIZE, NEW);
 }
 
+/// The serial of the last update, also when a configure came after that.
+fn update(shell: &App, part: &Part) -> u32 {
+    let told = shell.last(&part.role, "Update").unwrap();
+    told.chars().filter(char::is_ascii_digit).collect::<String>().parse().unwrap()
+}
+
 /// How far a pixel is from its value without a surface, to the red and to the green.
 fn tint(desk: &Desk, before: [u8; 4], (x, y): (u32, u32)) -> (i32, i32) {
     let now = desk.capture(1).at(x, y);
@@ -59,7 +66,7 @@ fn stale(desk: &Desk, before: [u8; 4], at: (u32, u32), time: Duration) -> u32 {
 
 /// Frames from now until the new picture is seen, a frame that has begun to fade in included.
 fn frames_until_seen(desk: &Desk, before: [u8; 4], (x, y): (u32, u32)) -> u32 {
-    desk.control(&dwerg_comp::control::Command::Reset);
+    desk.control(&Command::Reset);
     for _ in 0..200 {
         desk.advance(ms(1));
         if desk.capture(1).at(x, y) != before {
@@ -96,6 +103,123 @@ fn neither_opens_with_a_picture_from_before_the_key() {
     assert_eq!(desk.capture(1).at(SWITCHER.0, SWITCHER.1), rgba(NEW));
     budget!("protocols", "serial-to-frame", first.max(second));
     budget!("protocols", "stale-frames", old);
+}
+
+/// What the shell drew for a key just before the lock is not for whoever sees that.
+#[test]
+fn over_the_lock_an_osd_only_opens_once_the_shell_has_heard_of_it() {
+    let desk = Desk::start(&["640x480"]);
+    let (mut shell, osd) = osd(&desk);
+    let seen = || {
+        desk.advance(ms(300));
+        (desk.report().surfaces[0].open, desk.capture(1).at(OSD.0, OSD.1))
+    };
+    osd.role.open();
+    shell.fill(&osd, SIZE, OLD);
+    assert_eq!(seen(), (true, rgba(OLD)));
+    desk.control(&Command::Lock(true));
+    assert_eq!(seen(), (false, rgba(0xff00_0000)));
+    osd.role.open();
+    shell.fill(&osd, SIZE, OLD);
+    assert_eq!(seen(), (false, rgba(0xff00_0000)));
+    osd.role.open();
+    answer(&mut shell, &osd);
+    assert_eq!(seen(), (true, rgba(NEW)));
+    // One that is made meanwhile, as for a display that has just come, is no exception.
+    osd.role.destroy();
+    osd.surface.destroy();
+    let osd = shell.part(Role::Osd, "volume", Some(0), SIZE);
+    osd.role.open();
+    shell.fill(&osd, SIZE, OLD);
+    assert_eq!(seen(), (false, rgba(0xff00_0000)));
+    osd.role.open();
+    osd.role.ready(update(&shell, &osd));
+    shell.fill(&osd, SIZE, NEW);
+    assert_eq!(seen(), (true, rgba(NEW)));
+}
+
+/// A picture that the GPU still draws when the session is locked comes with nothing that was said after it.
+#[test]
+fn over_the_lock_an_osd_never_opens_with_a_picture_that_came_late() {
+    const LATE: (i32, i32) = (200, 42);
+    let desk = Desk::start(&["640x480"]);
+    let (mut shell, osd) = osd(&desk);
+    let seen = || {
+        desk.advance(ms(300));
+        (desk.report().surfaces[0].open, desk.capture(1).at(OSD.0, OSD.1))
+    };
+    for size in [LATE, SIZE] {
+        desk.control(&Command::Ready { size, ready: false });
+    }
+    shell.fill(&osd, LATE, OLD);
+    desk.control(&Command::Lock(true));
+    shell.sync();
+    osd.role.open();
+    answer(&mut shell, &osd);
+    assert_eq!(desk.report().waiting, 2);
+    desk.control(&Command::Ready { size: LATE, ready: true });
+    assert_eq!(seen(), (false, rgba(0xff00_0000)));
+    desk.control(&Command::Ready { size: SIZE, ready: true });
+    assert_eq!(seen(), (true, rgba(NEW)));
+}
+
+/// As GPUI commits when it could not present.
+#[test]
+fn over_the_lock_an_osd_waits_for_a_new_picture_and_not_only_for_the_answer() {
+    let desk = Desk::start(&["640x480"]);
+    let (mut shell, osd) = osd(&desk);
+    let seen = || {
+        desk.advance(ms(300));
+        (desk.report().surfaces[0].open, desk.capture(1).at(OSD.0, OSD.1))
+    };
+    let nothing = (false, rgba(0xff00_0000));
+    desk.control(&Command::Lock(true));
+    // The last key before the lock.
+    osd.role.open();
+    osd.surface.commit();
+    shell.sync();
+    osd.role.ready(update(&shell, &osd));
+    shell.fill(&osd, SIZE, NEW);
+    assert_eq!(seen(), nothing);
+
+    let lock_again = |shell: &mut App| {
+        desk.control(&Command::Lock(false));
+        desk.control(&Command::Lock(true));
+        shell.sync();
+        osd.role.ready(update(shell, &osd));
+    };
+    let opens_later = |shell: &mut App| {
+        lock_again(shell);
+        osd.role.open();
+        osd.surface.commit();
+        shell.sync();
+        assert_eq!(seen(), nothing);
+    };
+    opens_later(&mut shell);
+    osd.role.close();
+    shell.fill(&osd, SIZE, NEW);
+    assert_eq!(seen(), nothing, "it was closed before it had one");
+    opens_later(&mut shell);
+    lock_again(&mut shell);
+    shell.fill(&osd, SIZE, NEW);
+    assert_eq!(seen(), nothing, "that was for another lock");
+    opens_later(&mut shell);
+    shell.fill(&osd, SIZE, NEW);
+    assert_eq!(seen(), (true, rgba(NEW)));
+}
+
+#[test]
+fn over_the_lock_an_osd_shows_nothing_when_its_new_picture_cannot_be_read() {
+    let desk = Desk::start(&["640x480"]);
+    let (mut shell, osd) = osd(&desk);
+    desk.control(&Command::Lock(true));
+    desk.control(&Command::Unread(0));
+    shell.sync();
+    osd.role.open();
+    answer(&mut shell, &osd);
+    desk.advance(ms(300));
+    assert!(desk.report().surfaces[0].open);
+    assert_eq!(desk.capture(1).bounds(rgba(OLD)), None);
 }
 
 #[test]

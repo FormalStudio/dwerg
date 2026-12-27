@@ -223,6 +223,7 @@ impl State {
         covers.late.into_values().for_each(|timer| self.cancel(timer));
         covers.put_out.into_iter().for_each(|output| self.light_again(output));
         self.tell_bus(|bus| bus.locked(false));
+        self.opened_from_lock();
         self.tell_locked();
         self.finish_lock_surfaces();
         self.drop_lock_papers();
@@ -243,6 +244,7 @@ impl State {
         self.is_locked().then(|| {
             let mut nodes: Vec<_> = layer(Layer::Lock).into_iter().collect();
             if !self.is_ending() {
+                nodes.extend(self.osds_over_lock(output));
                 nodes.extend(self.cursor_node(output));
                 nodes.extend(layer(Layer::Saver));
             }

@@ -107,6 +107,8 @@ The rules per role (focus, modality, what a click outside does, input region, ch
   The OSD of the volume and the brightness is not waited for at all: the key is told to the shell as an `action`, and the shell opens it with the
   commit that has the new value. It knows that before PipeWire or logind has answered, so the OSD never shows an old one. A device that does not
   do what it was told is shown as it is with the next key.
+  These keys work behind the lock too. An OSD that opens there is drawn over the lock and says no device's name. One from
+  before the lock is gone with the session.
 * **State goes one way each.** The compositor sends the model (windows, workspaces, outputs, focus) and rest points of motions. The shell
   sends commands.
 * **Authentication stands alone.** The role of the authentication dialog closes every popup and takes the whole picture, the bar and every plugin's part

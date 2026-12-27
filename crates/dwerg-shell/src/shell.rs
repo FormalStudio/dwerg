@@ -285,6 +285,7 @@ impl Shell {
     /// Does what a key for the sound or the brightness is for, and shows it.
     fn press(&self, key: Key, cx: &mut App) {
         let Some((picture, on)) = key.press(&self.shown, &self.settings.sound, cx) else { return };
+        let picture = if self.shown.desktop.read(cx).locked { picture.for_anybody() } else { picture };
         let on = self.osds.iter().filter(|(display, _)| on == On::All || on == On::Display(**display));
         on.for_each(|(_, osd)| osd.update(cx, |osd, cx| osd.show(picture.clone(), cx)));
     }

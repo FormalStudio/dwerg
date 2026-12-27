@@ -29,7 +29,10 @@ use smithay::{
         Client, DataInit, DisplayHandle, New, Resource, WEnum, protocol::wl_surface::WlSurface,
     },
     utils::{SERIAL_COUNTER, Serial},
-    wayland::{Dispatch2, GlobalDispatch2, compositor::give_role},
+    wayland::{
+        Dispatch2, GlobalDispatch2,
+        compositor::{Cacheable, give_role, with_states},
+    },
 };
 
 pub(crate) use motion::rests_at;
@@ -78,6 +81,8 @@ struct RoleSurface {
     shown: bool,
     /// What it was told, which is also hidden while the session is locked or its output is off.
     seen: bool,
+    /// An OSD that has opened behind the lock, so it is seen over that.
+    over_lock: bool,
     /// Until when it is on its way.
     motion: Option<TimerId>,
     opening: Option<motion::Opening>,
@@ -91,7 +96,6 @@ struct RoleSurface {
     at: Option<Point>,
     /// What it was made for.
     wanted: Option<motion::Wanted>,
-    pending: Pending,
     parts: Vec<parts::Part>,
     pieces: Vec<parts::Piece>,
     /// The picture that the pieces were cut from.
@@ -121,16 +125,93 @@ impl Sent {
     }
 }
 
-/// What takes effect with the next commit.
+/// What takes effect with the next commit, which can be long after that when its buffer is not ready.
 #[derive(Default)]
 struct Pending {
     open: bool,
-    resize: bool,
+    asked: Option<(i32, i32)>,
     radius: Option<f64>,
-    parts: Option<Vec<parts::Part>>,
+    parts: List<parts::Part>,
     tracks: Vec<parts::SetTrack>,
-    targets: Option<Vec<parts::Target>>,
+    targets: List<parts::Target>,
     ready: Option<Serial>,
+}
+
+/// What a surface has several of. More can be added to those of a commit that still waits, so the last ones that were said
+/// are kept here, and a commit that changes them takes all of them along.
+struct List<T> {
+    all: Vec<T>,
+    is_changed: bool,
+}
+
+impl<T> Default for List<T> {
+    fn default() -> Self {
+        Self { all: Vec::new(), is_changed: false }
+    }
+}
+
+impl<T: Clone> List<T> {
+    fn clear(&mut self) {
+        (self.all, self.is_changed) = (Vec::new(), true);
+    }
+
+    fn push(&mut self, one: T) {
+        self.all.push(one);
+        self.is_changed = true;
+    }
+
+    /// The one that was added last, until it is committed.
+    fn last(&mut self) -> Option<&mut T> {
+        self.all.last_mut().filter(|_| self.is_changed)
+    }
+
+    fn commit(&mut self) -> Self {
+        let is_changed = std::mem::take(&mut self.is_changed);
+        Self { all: if is_changed { self.all.clone() } else { Vec::new() }, is_changed }
+    }
+
+    fn merge_into(self, into: &mut Self) {
+        if self.is_changed {
+            *into = self;
+        }
+    }
+
+    fn changed(self) -> Option<Vec<T>> {
+        self.is_changed.then_some(self.all)
+    }
+}
+
+impl Cacheable for Pending {
+    fn commit(&mut self, _: &DisplayHandle) -> Self {
+        Self {
+            open: std::mem::take(&mut self.open),
+            asked: self.asked.take(),
+            radius: self.radius.take(),
+            parts: self.parts.commit(),
+            tracks: std::mem::take(&mut self.tracks),
+            targets: self.targets.commit(),
+            ready: self.ready.take(),
+        }
+    }
+
+    fn merge_into(self, into: &mut Self, _: &DisplayHandle) {
+        into.open |= self.open;
+        into.asked = self.asked.or(into.asked);
+        into.radius = self.radius.or(into.radius);
+        self.parts.merge_into(&mut into.parts);
+        into.tracks.extend(self.tracks);
+        self.targets.merge_into(&mut into.targets);
+        into.ready = self.ready.or(into.ready);
+    }
+}
+
+fn pending<T>(surface: &WlSurface, change: impl FnOnce(&mut Pending) -> T) -> T {
+    with_states(surface, |states| change(states.cached_state.get::<Pending>().pending()))
+}
+
+/// Takes back an opening that waits for a picture.
+fn opens_no_more(surface: &WlSurface) {
+    with_states(surface, |states| states.cached_state.get::<Pending>().current().open = false);
 }
 
 /// The last picture of a surface that is always open, after the shell died.
@@ -365,10 +446,10 @@ impl State {
         self.frames.log.iter_mut().for_each(|log| log.drawn.push(drawn.clone()));
     }
 
-    /// Handles the commit of a surface with a role. False when it has none.
-    pub(crate) fn commit_shell(&mut self, root: &WlSurface) -> bool {
+    /// Handles the commit of a surface with a role, which has a new picture when it `draws`. False when it has no role.
+    pub(crate) fn commit_shell(&mut self, root: &WlSurface, draws: bool) -> bool {
         let Some(i) = self.shell.index(root) else { return false };
-        let picture = surface_size(root);
+        let (picture, is_locked) = (surface_size(root), self.is_locked());
         #[cfg(feature = "test-control")]
         if picture.is_some() && self.shell.surfaces[i].node.is_none() {
             let at = self.now();
@@ -387,12 +468,22 @@ impl State {
             return true;
         }
         if s.sent.is_none() {
-            s.pending.resize = false;
+            let asked = with_states(root, |states| states.cached_state.get::<Pending>().current().asked.take());
+            s.asked = asked.unwrap_or(s.asked);
             self.configure(i);
             return true;
         }
-        let pending = std::mem::take(&mut s.pending);
-        if let Some(parts) = pending.parts {
+        let mut pending = with_states(root, |states| std::mem::take(states.cached_state.get::<Pending>().current()));
+        // Its picture is from before the lock until it has another one, so the answer waits for that.
+        let is_locked_away = s.role == Role::Osd && !s.over_lock && s.update.is_some() && is_locked;
+        if is_locked_away && !draws && pending.ready == s.update {
+            let (open, ready) = (std::mem::take(&mut pending.open), pending.ready.take());
+            with_states(root, |states| {
+                let mut state = states.cached_state.get::<Pending>();
+                (state.current().open, state.current().ready) = (open, ready);
+            });
+        }
+        if let Some(parts) = pending.parts.changed() {
             if parts.iter().any(|part| part.stops.is_empty()) {
                 s.object.post_error(dwerg_surface_v1::Error::InvalidPart, "a part without a stop");
                 return true;
@@ -404,15 +495,20 @@ impl State {
         }
         let s = &mut self.shell.surfaces[i];
         s.radius = pending.radius.or(s.radius);
-        if let Some(targets) = pending.targets {
+        if let Some(targets) = pending.targets.changed() {
             s.targets = targets;
         }
         let answers = pending.ready.is_some() && pending.ready == s.update;
         let is_bar = matches!(s.role, Role::Panel | Role::BarItem);
         if answers {
             s.update = None;
+            // It would stay on a GPU that cannot have the new one.
+            if is_locked_away {
+                self.forget_pictures_of(root);
+            }
         }
-        if pending.resize {
+        if let Some(asked) = pending.asked {
+            self.shell.surfaces[i].asked = asked;
             self.configure(i);
         }
         let mapped = self.shell.surfaces[i].node.is_some();
@@ -717,7 +813,7 @@ impl State {
     fn tell_seen(&mut self, i: usize) {
         let s = &self.shell.surfaces[i];
         let seen =
-            s.shown && self.shell.bars.draws(s) && (s.role == Role::Lock || !self.is_locked()) && !self.is_off(s.on);
+            s.shown && self.shell.bars.draws(s) && (self.is_over_lock(s) || !self.is_locked()) && !self.is_off(s.on);
         let s = &mut self.shell.surfaces[i];
         if std::mem::replace(&mut s.seen, seen) != seen {
             s.object.visibility(if seen { Visibility::Shown } else { Visibility::Hidden });
@@ -919,10 +1015,33 @@ impl State {
         self.dialog().is_none_or(|dialog| dialog == base)
     }
 
-    /// What is open by itself closes when the session is locked. A dialog stays for afterwards.
+    /// What is open by itself closes when the session is locked. A dialog stays for afterwards. What an OSD says can be
+    /// about the session, so nothing is left of it, and only what is drawn by a shell that knows of the lock is seen over it.
     pub(crate) fn close_for_lock(&mut self) {
         self.close_popups(None, Reason::Desktop);
         self.shell_pressed(None);
+        for i in 0..self.shell.surfaces.len() {
+            if self.shell.surfaces[i].role == Role::Osd {
+                opens_no_more(&self.shell.surfaces[i].surface);
+                self.set_open(i, false, Reason::Desktop);
+                self.ask(i);
+            }
+        }
+    }
+
+    /// What is open over it goes on as over the session, and the next lock is not for that.
+    pub(crate) fn opened_from_lock(&mut self) {
+        self.shell.surfaces.iter_mut().for_each(|s| s.over_lock = false);
+    }
+
+    fn is_over_lock(&self, s: &RoleSurface) -> bool {
+        s.role == Role::Lock || s.over_lock
+    }
+
+    /// The OSDs of an output that are seen over the lock, for as long as there is something of them.
+    pub(crate) fn osds_over_lock(&self, output: OutputId) -> impl Iterator<Item = NodeId> {
+        let seen = move |s: &&RoleSurface| s.on == output && s.over_lock && (s.open || s.motion.is_some());
+        self.shell.surfaces.iter().filter(seen).filter_map(|s| s.node)
     }
 
     /// Asks the lock's process for a sign of life, which is the answer to a configure. False when it has nothing to answer
@@ -1202,6 +1321,7 @@ impl Dispatch2<DwergShellV1, State> for Bound {
                     open: false,
                     shown: false,
                     seen: false,
+                    over_lock: false,
                     motion: None,
                     opening: None,
                     keyboard: false,
@@ -1211,7 +1331,6 @@ impl Dispatch2<DwergShellV1, State> for Bound {
                     spot: None,
                     at: None,
                     wanted: None,
-                    pending: Pending::default(),
                     parts: Vec::new(),
                     pieces: Vec::new(),
                     laid: None,
@@ -1225,7 +1344,11 @@ impl Dispatch2<DwergShellV1, State> for Bound {
                     size_requests: 0,
                 });
                 state.scale_for(&surface);
-                state.open_if_wanted(state.shell.surfaces.len() - 1);
+                let i = state.shell.surfaces.len() - 1;
+                if role == Role::Osd && state.is_locked() {
+                    state.ask(i);
+                }
+                state.open_if_wanted(i);
             }
             dwerg_shell_v1::Request::GetDesktop { id } => {
                 let desktop = init.init(id, desktop::Object);

@@ -316,6 +316,32 @@ fn place(text: &str, names: &[String]) -> Range<usize> {
     start..text[place.end..].find('\n').map_or(text.len(), |at| place.end + at + 1)
 }
 
+/// Removing the last table also takes away one empty separator line above its header.
+fn removed_last_table(before: &str, after: &str, own: Range<usize>) -> bool {
+    if own.end != before.len() || !before[own.clone()].trim_start().starts_with("[[") {
+        return false;
+    }
+    matches!(before[..own.start].strip_prefix(after), Some(end @ ("\n" | "\r\n")) if after.ends_with(end))
+}
+
+#[test]
+fn removing_the_last_device_takes_only_its_blank_separator() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("settings.toml");
+    for end in ["\n", "\r\n"] {
+        let prefix = format!("\u{feff}[appearance]{end}icons = \"\" # keep{end}");
+        for gap in ["", end] {
+            let before = format!("{prefix}{gap}[[input.device]]{end}name = \"Pad\"{end}speed = 0.0");
+            fs::write(&file, &before).unwrap();
+            write(&file, "input.device", |_| None).unwrap();
+            let after = fs::read_to_string(&file).unwrap();
+            assert_eq!(after, prefix);
+            let own = place(&before, &names("input.device"));
+            assert_eq!(removed_last_table(&before, &after, own), !gap.is_empty());
+        }
+    }
+}
+
 #[test]
 fn a_file_edited_at_random_changes_in_one_key_at_a_time() {
     let dir = tempfile::tempdir().unwrap();
@@ -343,7 +369,8 @@ fn a_file_edited_at_random_changes_in_one_key_at_a_time() {
                 // Either a line came between two others, or the key's own lines are other ones.
                 let own = place(&before, &names(&key));
                 let at_own = after.starts_with(&before[..own.start]) && after.ends_with(&before[own.end..]);
-                assert!(is_more(&before, &after) || at_own, "{own:?} {context}");
+                let removed = new.is_none() && removed_last_table(&before, &after, own.clone());
+                assert!(is_more(&before, &after) || at_own || removed, "{own:?} {context}");
             }
             // A comment goes only with a value it is beside.
             let (old, now) = (comments(&before), comments(&after));
