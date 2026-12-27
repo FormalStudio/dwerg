@@ -8,7 +8,13 @@ pub(crate) mod card;
 mod queue;
 mod store;
 
-use std::{collections::VecDeque, rc::Rc, sync::Arc, time::Duration};
+use std::{
+    collections::VecDeque,
+    path::{Path, PathBuf},
+    rc::Rc,
+    sync::Arc,
+    time::Duration,
+};
 
 use dwerg_services::notices::{Act, End, Event, Id, Notice, Notices, Picture, Urgency};
 use dwerg_settings::{AppNotices, Settings};
@@ -42,6 +48,7 @@ const SIDE: u32 = 96;
 const READS: Duration = Duration::from_millis(300);
 /// The name of what is told after a game or a lock.
 const MISSED: Id = Id::Own("missed");
+const SCREENSHOT: Id = Id::Own("screenshot");
 
 /// How long things take, which a test whose own time stands still has otherwise.
 #[derive(Clone, Copy, Debug)]
@@ -206,6 +213,18 @@ impl Notifications {
         }
     }
 
+    /// Only the latest shot has a preview. Its path lives as long as that banner.
+    pub(crate) fn screenshot(&mut self, saved: Option<(PathBuf, bool, Arc<RenderImage>)>, cx: &mut Context<Self>) {
+        if self.desktop.read(cx).locked {
+            return;
+        }
+        let (notice, preview) = match saved {
+            Some((path, copied, image)) => (screenshot_notice(Some((path, copied))), Some(image)),
+            None => (screenshot_notice(None), None),
+        };
+        self.take_in(notice, preview, cx);
+    }
+
     fn hear(&mut self, event: Event, cx: &mut Context<Self>) {
         self.heard.push_back(event);
         if !self.reads {
@@ -257,7 +276,8 @@ impl Notifications {
             self.last
         });
         self.pictures.extend(picture.clone());
-        let rule = self.rule(&notice, cx);
+        // Feedback for the user's own capture is useful even in a fullscreen game.
+        let rule = if notice.id == SCREENSHOT { AppNotices::Always } else { self.rule(&notice, cx) };
         let kept = Kept { number, notice: Rc::new(notice), picture };
         let verdict = self.around(cx).verdict(&kept, rule);
         if verdict == Verdict::Nowhere {
@@ -408,6 +428,15 @@ impl Notifications {
     /// Does what a press on a notice is for, or goes to its app.
     pub(crate) fn open(&mut self, number: u64, cx: &mut Context<Self>) {
         let Some(kept) = self.get(number) else { return };
+        if kept.notice.id == SCREENSHOT {
+            self.forget(number, cx);
+            if !self.desktop.read(cx).locked
+                && let Some(Picture::File(path)) = &kept.notice.picture
+            {
+                cx.open_url(&file_uri(path));
+            }
+            return;
+        }
         if kept.notice.id == MISSED {
             self.forget(number, cx);
             return self.desktop.read(cx).toggle(LIST);
@@ -454,6 +483,9 @@ impl Notifications {
 
     /// Who sent it.
     pub(crate) fn sender(&self, notice: &Notice, cx: &App) -> Sender {
+        if notice.id == SCREENSHOT {
+            return Sender { name: "Screenshot".into(), icon: "camera-photo-symbolic".into(), is_installed: true };
+        }
         if let Id::Own(_) = notice.id {
             return Sender {
                 name: words::NOTIFICATIONS.into(),
@@ -474,6 +506,9 @@ impl Notifications {
     fn look_at_desktop(&mut self, cx: &mut Context<Self>) {
         let is_locked = self.desktop.read(cx).locked;
         let was_locked = std::mem::replace(&mut self.is_locked, is_locked);
+        if is_locked && let Some(number) = self.queue.number_of(&SCREENSHOT) {
+            self.queue.take(number);
+        }
         self.look_at_games(cx);
         if was_locked != is_locked {
             self.tell_missed(words::while_you_were_away, cx);
@@ -565,4 +600,62 @@ fn drawn(picture: &Picture) -> Option<Arc<RenderImage>> {
     let mut pixels = RgbaImage::from_raw(SIDE, SIDE, picture.square(SIDE)?)?;
     pixels.pixels_mut().for_each(|pixel| pixel.0.swap(0, 2));
     Some(Arc::new(RenderImage::new(vec![Frame::new(pixels)])))
+}
+
+fn screenshot_notice(saved: Option<(PathBuf, bool)>) -> Notice {
+    let (title, body, picture) = match saved {
+        Some((path, copied)) => {
+            let body = if copied { "Copied to clipboard" } else { "Couldn’t copy to clipboard" };
+            ("Saved to Screenshots", body, Some(Picture::File(path.into())))
+        }
+        None => ("Couldn’t save screenshot", "", None),
+    };
+    Notice {
+        id: SCREENSHOT,
+        app: None,
+        app_name: "".into(),
+        app_icon: None,
+        title: title.into(),
+        body: body.into(),
+        picture,
+        buttons: Vec::new(),
+        opens: None,
+        urgency: Urgency::High,
+        is_call: false,
+        is_passing: true,
+        stays: false,
+        progress: None,
+        at: dwerg_services::clock::now(),
+    }
+}
+
+fn file_uri(path: &Path) -> String {
+    use std::os::unix::ffi::OsStrExt;
+    let mut uri = String::from("file://");
+    for &byte in path.as_os_str().as_bytes() {
+        if byte.is_ascii_alphanumeric() || b"/-._~".contains(&byte) {
+            uri.push(char::from(byte));
+        } else {
+            uri.push_str(&format!("%{byte:02X}"));
+        }
+    }
+    uri
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_a_saved_screenshot_has_a_target_and_neither_stays_in_history() {
+        let path = PathBuf::from("/home/a/Pictures #1/50% ¿.png");
+        assert_eq!(file_uri(&path), "file:///home/a/Pictures%20%231/50%25%20%C2%BF.png");
+        let saved = screenshot_notice(Some((path.clone(), true)));
+        assert!(saved.is_passing);
+        assert!(matches!(saved.picture, Some(Picture::File(file)) if file.as_ref() == path.as_path()));
+        let partial = screenshot_notice(Some((path, false)));
+        assert_ne!(saved.body, partial.body);
+        let failed = screenshot_notice(None);
+        assert!(failed.is_passing && failed.picture.is_none());
+    }
 }

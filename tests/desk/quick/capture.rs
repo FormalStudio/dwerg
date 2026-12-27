@@ -1,0 +1,133 @@
+//! The two shortcuts in the first row. Keep the saved picture and the clipboard in this desk alone.
+
+use std::{fs, os::unix::fs::PermissionsExt, path::Path};
+
+use super::*;
+
+fn program_in(folder: &Path, name: &str, body: &str) {
+    let path = folder.join(name);
+    fs::write(&path, format!("#!/bin/sh\nset -eu\n{body}\n")).unwrap();
+    fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
+}
+
+#[test]
+fn the_battery_opens_the_power_page_even_when_settings_is_already_running() {
+    let bin = tempfile::tempdir().unwrap();
+    program_in(bin.path(), "dwerg-settings", r#"printf '%s' "$@" > "$XDG_DATA_HOME/argument""#);
+    let path = format!("PATH={}:/usr/bin:/bin", bin.path().display());
+    let desk = Desk::open(Scene { apps: SETTINGS, environment: &[&path], windows: &[], ..Scene::default() }, laptop());
+    let stage = &desk.stage;
+    let _settings = stage.app.borrow_mut().window("org.dwerg.Settings", (400, 300), 0xff808080);
+    let _other = stage.app.borrow_mut().window("org.example.Other", (400, 300), 0xffababab);
+    stage.rest(|r| r.windows.len() == 2);
+    desk.show();
+    desk.click(38., 38.);
+    let argument = stage.folder().join("argument");
+    stage.desk.until("the battery shows the power page of the open Settings window", |report| {
+        !quick(report).open
+            && report.windows.last().is_some_and(|(_, id, _)| id == "org.dwerg.Settings")
+            && fs::read_to_string(&argument).is_ok_and(|arg| arg == "power")
+    });
+}
+
+fn studio(home: &Path, output: &str) -> Desk {
+    program_in(
+        home,
+        "wl-copy",
+        r#"
+[ "$*" = "--type image/png" ]
+cat > "$HOME/copy"
+mv "$HOME/copy" "$HOME/clipboard""#,
+    );
+    let path = format!("PATH={}:/usr/bin:/bin", home.display());
+    let pictures = format!("XDG_PICTURES_DIR={}/Pictures", home.display());
+    let home = format!("HOME={}", home.display());
+    let scene = Scene {
+        apps: SETTINGS,
+        environment: &[&path, &pictures, &home],
+        outputs: &[output],
+        settings: UNTURNED,
+        ..Scene::default()
+    };
+    Desk::open(scene, laptop())
+}
+
+fn selecting(report: &Report) -> bool {
+    report.surfaces.iter().any(|surface| surface.name == "screenshot" && surface.open)
+}
+
+fn begin(desk: &Desk) {
+    desk.show();
+    desk.click(214., 38.);
+    desk.stage.rest(|report| !quick(report).open && selecting(report));
+}
+
+fn saved(stage: &Stage, home: &Path) -> Image {
+    let copy = home.join("clipboard");
+    stage.desk.until("the tool is gone and the picture copied", |report| !selecting(report) && copy.exists());
+    let mut files = fs::read_dir(home.join("Pictures/Screenshots")).unwrap();
+    let path = files.next().unwrap().unwrap().path();
+    assert!(files.next().is_none(), "more than one picture was saved");
+    let bytes = fs::read(path).unwrap();
+    assert!(bytes == fs::read(copy).unwrap(), "the clipboard has a different picture");
+    let picture = image::load_from_memory_with_format(&bytes, image::ImageFormat::Png).unwrap().to_rgba8();
+    Image { width: picture.width(), height: picture.height(), pixels: picture.into_raw() }
+}
+
+#[test]
+fn escape_saves_nothing_and_enter_takes_the_display_without_the_popup() {
+    let home = tempfile::tempdir().unwrap();
+    let desk = studio(home.path(), "1200x800");
+    let stage = &desk.stage;
+    begin(&desk);
+    stage.key(ESCAPE);
+    stage.rest(|report| !selecting(report));
+    assert!(!home.path().join("clipboard").exists());
+    assert!(!home.path().join("Pictures/Screenshots").exists());
+    stage.settle();
+    let before = stage.desk.capture(1);
+    begin(&desk);
+    stage.key(ENTER);
+    let picture = saved(stage, home.path());
+    assert_eq!((picture.width, picture.height), (1200, 800));
+    let under_popup = (850, 80, 320, 320);
+    assert!(picture.part(under_popup) == before.part(under_popup), "the popup or the tool is in the picture");
+}
+
+#[test]
+fn dragging_backwards_crops_the_frozen_picture_at_the_displays_native_scale() {
+    let home = tempfile::tempdir().unwrap();
+    let desk = studio(home.path(), "1800x1200*1.5");
+    let stage = &desk.stage;
+    let surface = &stage.windows[0].surface;
+    stage.app.borrow_mut().commit(surface, (400, 300), 0xff0252d8);
+    stage.settle();
+    let before = stage.desk.capture(1).part((750, 540, 540, 360));
+    assert!(before.bounds([2, 82, 216, 255]).is_some(), "the region must include the blue window");
+    begin(&desk);
+    stage.app.borrow_mut().commit(surface, (400, 300), 0xffff0000);
+    stage.point(860., 600.);
+    stage.button(true);
+    stage.point(500., 360.);
+    stage.button(false);
+    let picture = saved(stage, home.path());
+    assert_eq!((picture.width, picture.height), (540, 360));
+    assert!(picture == before, "the selection must use the exact pixels from before the window changed");
+}
+
+#[test]
+fn one_click_selects_the_window_without_asking_for_a_mode_first() {
+    let home = tempfile::tempdir().unwrap();
+    let desk = studio(home.path(), "1200x800");
+    let stage = &desk.stage;
+    let [x, y, width, height] = stage.desk.report().places[0].1;
+    let before = stage.desk.capture(1);
+    begin(&desk);
+    stage.point(x + width / 2., y + height / 2.);
+    stage.click(LEFT);
+    let picture = saved(stage, home.path());
+    let [x, y, right, bottom] = [x, y, x + width, y + height].map(|edge| edge.round() as u32);
+    assert_eq!((picture.width, picture.height), (right - x, bottom - y));
+    let inside = (20, 80, 120, 80);
+    assert!(picture.part(inside) == before.part((x + 20, y + 80, 120, 80)), "the window was cropped elsewhere");
+}
