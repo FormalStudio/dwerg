@@ -1,8 +1,8 @@
 //! What says how much there is beside something that scrolls, and moves it.
 
 use dwerg_ui::gpui::{
-    Context, Div, InteractiveElement, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels,
-    Stateful, Styled, black, div, px, white,
+    Context, Div, InteractiveElement, IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
+    ParentElement, Pixels, Stateful, Styled, Window, black, canvas, div, px, white,
 };
 
 use super::{Who, view::Screen};
@@ -60,10 +60,30 @@ impl Screen {
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .child(bar(black().opacity(0.13)).absolute().left(side).top(INSET).h(high - INSET * 2.))
             .child(held)
+            .child(Self::hand(cx))
+    }
+
+    /// Hears of the pointer wherever it is while it holds the thumb, also over what covers all else.
+    fn hand(cx: &Context<Self>) -> impl IntoElement + use<> {
+        let screen = cx.entity();
+        canvas(
+            |_, _, _| (),
+            move |_, (), window, _| {
+                let dragged = screen.clone();
+                window.on_mouse_event(move |event: &MouseMoveEvent, _, window, cx| {
+                    dragged.update(cx, |screen, cx| screen.drag(event, window, cx));
+                });
+                window.on_mouse_event(move |_: &MouseUpEvent, _, _, cx| {
+                    screen.update(cx, |screen, _| screen.grab = None)
+                });
+            },
+        )
+        .absolute()
+        .size_0()
     }
 
     /// The pointer went on.
-    pub(super) fn drag(&mut self, event: &MouseMoveEvent, rows: usize, cx: &mut Context<Self>) {
+    fn drag(&mut self, event: &MouseMoveEvent, window: &Window, cx: &mut Context<Self>) {
         let Some(grab) = self.grab else { return };
         if event.pressed_button != Some(MouseButton::Left) {
             self.grab = None;
@@ -73,6 +93,7 @@ impl Screen {
         if self.greeter.read(cx).reads.is_some() {
             return self.reads_from(to, cx);
         }
+        let rows = self.room(window, cx).rows;
         self.greeter.update(cx, |greeter, cx| {
             let Who::Choosing(list) = &greeter.who else { return };
             let first = (greeter.people.len().saturating_sub(rows) as f32 * to).round() as isize;
@@ -81,10 +102,6 @@ impl Screen {
                 greeter.scroll(by, rows, cx);
             }
         });
-    }
-
-    pub(super) fn drops(&mut self, _: &MouseUpEvent, _: &mut dwerg_ui::gpui::Window, _: &mut Context<Self>) {
-        self.grab = None;
     }
 }
 

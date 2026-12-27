@@ -201,10 +201,10 @@ impl Paper<'_> {
 }
 
 /// Where the list is, and how much of it.
-struct Room {
+pub(super) struct Room {
     top: Pixels,
     row: Pixels,
-    rows: usize,
+    pub(super) rows: usize,
     wide: Pixels,
 }
 
@@ -471,7 +471,7 @@ fn room(size: Size<Pixels>, clock: Option<Pixels>, count: usize, style: &Style) 
 }
 
 impl Screen {
-    fn room(&self, window: &Window, cx: &App) -> Room {
+    pub(super) fn room(&self, window: &Window, cx: &App) -> Room {
         let style = Look::of(cx).overview.on(window);
         let (clock, _) = places(window.viewport_size().height, face(window), &style);
         room(window.viewport_size(), clock, self.greeter.read(cx).people.len(), &style)
@@ -1174,13 +1174,6 @@ impl Render for Screen {
                     screen.greeter.update(cx, |greeter, cx| greeter.touched(display, cx));
                 }),
             )
-            .on_mouse_move(cx.listener(|screen, event, window, cx| {
-                if screen.grab.is_some() {
-                    let rows = screen.room(window, cx).rows;
-                    screen.drag(event, rows, cx);
-                }
-            }))
-            .on_mouse_up(MouseButton::Left, cx.listener(Self::drops))
             .size_full()
             .relative()
             .text_color(white())
