@@ -25,4 +25,4 @@ pub use node::{
     Blur, Color, ColorValue, Content, ContentId, Corners, Material, Node, ProgressId, RectValue, Shadow, ShadowValue,
     Snap, Transform, Value,
 };
-pub use scene::{NodeId, Scene};
+pub use scene::{Audience, NodeId, Replacement, Scene};

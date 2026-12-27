@@ -17,6 +17,24 @@ use crate::{
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct NodeId(u64);
 
+/// What to show instead of a whole subtree, including copies of it.
+#[derive(Clone, Copy, Debug)]
+pub enum Replacement {
+    /// Nothing, even where it would have been.
+    Omit,
+    /// Its own shape, filled with one colour.
+    Cover(Color),
+}
+
+/// A second view of the same scene, without changing the nodes or their motions.
+#[derive(Clone, Copy, Debug)]
+pub enum Audience<'a> {
+    /// The local display.
+    User,
+    /// What may leave the desktop.
+    Others(&'a BTreeMap<NodeId, Replacement>),
+}
+
 #[derive(Debug)]
 struct Entry {
     node: Node,
@@ -248,8 +266,15 @@ impl Scene {
 
     /// What an output shows at a moment, or none when there is no such output.
     pub fn sample(&self, output: OutputId, time: Time) -> Option<Frame> {
+        self.sample_for(output, time, Audience::User)
+    }
+
+    /// The output for this audience, with replacements in stacking order before any blending.
+    pub fn sample_for(&self, output: OutputId, time: Time, audience: Audience<'_>) -> Option<Frame> {
         let root = self.outputs.get(&output)?;
-        self.sample_from(output, time, &[root.node], root.background)
+        let whole = Rect::new(0., 0., root.size.0.into(), root.size.1.into());
+        let frame = Frame::empty(output, time, root.size, root.scale, root.background);
+        Some(self.sample_at(frame, &[root.node], whole, audience))
     }
 
     /// The same of some of the nodes on it, the one in front last, with nothing but a colour behind them. They are where
@@ -257,7 +282,12 @@ impl Scene {
     pub fn sample_from(&self, output: OutputId, time: Time, nodes: &[NodeId], background: Color) -> Option<Frame> {
         let root = self.outputs.get(&output)?;
         let whole = Rect::new(0., 0., root.size.0.into(), root.size.1.into());
-        Some(self.sample_at(Frame::empty(output, time, root.size, root.scale, background), nodes, whole))
+        Some(self.sample_at(
+            Frame::empty(output, time, root.size, root.scale, background),
+            nodes,
+            whole,
+            Audience::User,
+        ))
     }
 
     /// What an output shows, or some of the nodes on it with a colour behind them as in [`sample_from`](Self::sample_from),
@@ -268,6 +298,7 @@ impl Scene {
         time: Time,
         nodes: Option<(&[NodeId], Color)>,
         (onto, size): (OutputId, (i32, i32)),
+        audience: Audience<'_>,
     ) -> Option<Frame> {
         let root = self.outputs.get(&output)?;
         let own = [root.node];
@@ -278,7 +309,7 @@ impl Scene {
         let [across, down] = [width * fit, height * fit].map(f64::round);
         let place = Rect::new(((to_width - across) / 2.).floor(), ((to_height - down) / 2.).floor(), across, down);
         let black = Color { r: 0., g: 0., b: 0., a: 1. };
-        let mut frame = self.sample_at(Frame::empty(onto, time, size, root.scale * fit, black), nodes, place);
+        let mut frame = self.sample_at(Frame::empty(onto, time, size, root.scale * fit, black), nodes, place, audience);
         frame.quads.push(Quad {
             node: root.node,
             part: CONTENT,
@@ -299,15 +330,16 @@ impl Scene {
     /// Fills a frame of any size with these nodes, which are where they would be as children of an output's own node.
     pub fn sample_into(&self, frame: Frame, nodes: &[NodeId]) -> Frame {
         let whole = Rect::new(0., 0., frame.size.0.into(), frame.size.1.into());
-        self.sample_at(frame, nodes, whole)
+        self.sample_at(frame, nodes, whole, Audience::User)
     }
 
     /// Fills a frame with these nodes, at a place in it that nothing of them leaves.
-    fn sample_at(&self, mut frame: Frame, nodes: &[NodeId], place: Rect) -> Frame {
+    fn sample_at(&self, mut frame: Frame, nodes: &[NodeId], place: Rect, audience: Audience<'_>) -> Frame {
         let (time, scale) = (frame.time, frame.scale);
         let turned = self.progress.iter().filter_map(|(id, progress)| Some((*id, Rc::new(progress.turned(time)?))));
         let mut sampler = Sampler {
             scene: self,
+            audience,
             time,
             output: scale,
             turned: turned.collect(),
@@ -403,6 +435,7 @@ fn is_cut_off(rect: Rect, radius: &Corners<f64>, at: Point) -> bool {
 
 struct Sampler<'a> {
     scene: &'a Scene,
+    audience: Audience<'a>,
     time: Time,
     /// The scale of the output.
     output: f64,
@@ -607,6 +640,14 @@ impl Sampler<'_> {
         };
         let shown = opacity > 0. && self.groups.last().is_none_or(|g| group.is_none() || g.opacity > 0.);
         let shown = shown && rect.width > 0. && rect.height > 0.;
+        if let Audience::Others(changes) = self.audience
+            && let Some(instead) = changes.get(&id)
+        {
+            if shown && let Replacement::Cover(color) = instead {
+                self.quads.push(quad(CONTENT, Paint::Color(*color)));
+            }
+            return;
+        }
         if shown {
             for (i, shadow) in (SHADOW..=u8::MAX).zip(&node.shadows).rev() {
                 let shadow = self.shadow(shadow, scale.now);
@@ -762,7 +803,7 @@ mod tests {
         scene.insert(root, Node::new(Rect::new(0., 50., 20., 20.), red()));
         let onto = OutputId::new(2).unwrap();
         // 200 by 100 pixels at a scale of 2 go onto 100 by 100.
-        let frame = scene.sample_onto(output, Time::ZERO, None, (onto, (100, 100))).unwrap();
+        let frame = scene.sample_onto(output, Time::ZERO, None, (onto, (100, 100)), Audience::User).unwrap();
         assert_eq!((frame.output, frame.size, frame.scale), (onto, (100, 100), 1.));
         let place = Rect::new(0., 25., 100., 50.);
         let quads: Vec<_> = frame.quads.iter().map(|quad| (quad.node, quad.rect, quad.clips.len())).collect();
@@ -772,7 +813,7 @@ mod tests {
         assert_eq!(frame.quads[0].clips[0].rect, place);
         // One of the same size is the same picture.
         let own = scene.sample(output, Time::ZERO).unwrap();
-        let mut same = scene.sample_onto(output, Time::ZERO, None, (output, own.size)).unwrap();
+        let mut same = scene.sample_onto(output, Time::ZERO, None, (output, own.size), Audience::User).unwrap();
         same.quads.pop();
         assert_eq!((same.quads, same.scale), (own.quads, own.scale));
     }

@@ -208,15 +208,33 @@ impl Desk {
     /// Starts one with a clock that goes on, which keeps wallpapers as large as a display in this folder.
     pub fn with_cache(outputs: &[&str], folder: &Path) -> Self {
         let outputs = outputs.iter().map(ToString::to_string).collect();
-        Self::start_as(DeskOptions { outputs, clock: ClockKind::Real, shell: Vec::new() }, None, "", Some(folder))
+        Self::start_as(DeskOptions { outputs, clock: ClockKind::Real, shell: Vec::new() }, None, "", Some(folder), None)
     }
 
     /// Like the session itself, with settings in place before the first frame.
     pub fn start_with(options: DeskOptions, notify: Option<&Path>, settings: &str) -> Self {
-        Self::start_as(options, notify, settings, None)
+        Self::start_as(options, notify, settings, None, None)
     }
 
-    fn start_as(options: DeskOptions, notify: Option<&Path>, settings: &str, cache: Option<&Path>) -> Self {
+    /// Starts with the given XDG data folder for the compositor's installed apps.
+    pub fn with_data(outputs: &[&str], data: &Path) -> Self {
+        let outputs = outputs.iter().map(ToString::to_string).collect();
+        Self::start_as(
+            DeskOptions { outputs, clock: ClockKind::Virtual, shell: Vec::new() },
+            None,
+            "",
+            None,
+            Some(data),
+        )
+    }
+
+    fn start_as(
+        options: DeskOptions,
+        notify: Option<&Path>,
+        settings: &str,
+        cache: Option<&Path>,
+        data: Option<&Path>,
+    ) -> Self {
         let dir = tempfile::tempdir().unwrap();
         let log = File::create(dir.path().join("log")).unwrap();
         let clock = if options.clock == ClockKind::Virtual { "virtual" } else { "real" };
@@ -224,6 +242,9 @@ impl Desk {
             std::fs::write(dir.path().join("settings.toml"), settings).unwrap();
         }
         let mut command = Command::new(program("dwerg-desk"));
+        if let Some(data) = data {
+            command.env("XDG_DATA_HOME", data).env("XDG_DATA_DIRS", data);
+        }
         if let Some(notify) = notify {
             command.env("NOTIFY_SOCKET", notify);
         }

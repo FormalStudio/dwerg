@@ -5,9 +5,9 @@
 
 mod unfold;
 
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashSet};
 
-use dwerg_layout::{Point, Rect};
+use dwerg_layout::{Point, Rect, WindowId};
 use dwerg_scene::{Content, Node, NodeId};
 use smithay::{
     reexports::{
@@ -85,6 +85,13 @@ impl Xdg {
 }
 
 impl State {
+    pub(crate) fn private_popups<'a>(&'a self, private: &'a BTreeSet<WindowId>) -> impl Iterator<Item = NodeId> + 'a {
+        self.xdg.popups.iter().filter_map(|popup| {
+            let base = self.xdg.base(popup.popup.wl_surface());
+            popup.node.filter(|_| self.xdg.window(&base).is_some_and(|id| private.contains(&id)))
+        })
+    }
+
     /// Whether a popup hangs from the one that types into the focused app. A menu that does gets its keys as that one does,
     /// and leaves the app its focus and its own menus.
     fn is_typists(&self, popup: &Popup) -> bool {

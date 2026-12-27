@@ -164,6 +164,10 @@ impl State {
         casts.for_each(|share| to.share(share.number, share.app_id.clone()));
     }
 
+    pub(super) fn casting(&self) -> bool {
+        self.protocols.shares.all.iter().any(Share::is_cast)
+    }
+
     pub(crate) fn has_share(&self, number: u32) -> bool {
         self.protocols.shares.all.iter().any(|share| share.number == number)
     }

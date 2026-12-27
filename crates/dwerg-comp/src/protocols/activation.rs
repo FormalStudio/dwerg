@@ -79,7 +79,7 @@ impl State {
         }
     }
 
-    fn is_shell(&self, client: &ClientId) -> bool {
+    pub(super) fn is_shell(&self, client: &ClientId) -> bool {
         let data = self.display.backend_handle().get_client_data(client.clone()).ok();
         data.as_ref().and_then(|data| data.downcast_ref()).is_some_and(|data: &ClientState| data.kind == Kind::Shell)
     }

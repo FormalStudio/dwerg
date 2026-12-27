@@ -592,6 +592,7 @@ impl State {
         if new.place.is_some() || self.xdg.x11_window(id).is_some() && !new.standing.takes_focus() {
             self.xdg.still.insert(id);
         }
+        self.identify_window(id);
         self.apply(Command::AddWindow(new));
         self.window_opens(id);
         self.tow_opened(id);
@@ -717,6 +718,7 @@ impl State {
         self.dismiss_popups_of(root);
         self.leave_window(id);
         self.window_closes(id, root);
+        self.private.forget(id);
         self.drop_tree(root);
         crate::surface::finish_frames(root, now.since_start());
         self.forget_frame(id);
@@ -898,6 +900,11 @@ impl XdgShellHandler for State {
     }
 
     fn app_id_changed(&mut self, toplevel: ToplevelSurface) {
+        if let Some(window) =
+            self.xdg.window(toplevel.wl_surface()).filter(|id| self.desktop.layout().window(*id).is_some())
+        {
+            self.identify_window(window);
+        }
         self.window_changed(toplevel.wl_surface());
     }
 

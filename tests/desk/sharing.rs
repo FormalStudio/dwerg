@@ -184,7 +184,7 @@ fn a_portal_that_goes_on_after_the_end_gets_no_picture() {
 }
 
 /// Takes a picture as the portal does, with the user doing this.
-fn picture(desk: &Desk, want: Want, user: impl FnOnce()) -> Result<Option<Image>, String> {
+pub(crate) fn picture(desk: &Desk, want: Want, user: impl FnOnce()) -> Result<Option<Image>, String> {
     let socket = UnixStream::connect(desk.listen(Client::Portal)).unwrap();
     let connection = Connection::from_socket(socket).unwrap();
     let takes = thread::spawn(move || take(&connection, "org.example.Call", want).map_err(|error| error.to_string()));

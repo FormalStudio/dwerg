@@ -1,7 +1,7 @@
 //! Parts: pieces of a surface's picture, each placed by the compositor between the stops the shell declared, by a number
 //! that moves without a commit.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use dwerg_anim::{Curve, Motion, Style};
 use dwerg_layout::{OutputId, Point, Rect, Size, WindowId};
@@ -9,7 +9,9 @@ use dwerg_protocol::server::{
     dwerg_shell_v1::Role,
     dwerg_surface_v1::{self, Attach, Driver, Kind},
 };
-use dwerg_scene::{Color, ColorValue, Content, ContentId, Corners, Node, NodeId, ProgressId, RectValue, Value};
+use dwerg_scene::{
+    Color, ColorValue, Content, ContentId, Corners, Node, NodeId, ProgressId, RectValue, Replacement, Value,
+};
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
 
 use super::{motion::rests_at, place};
@@ -461,6 +463,40 @@ impl State {
     /// The part that shows a point of the picture.
     fn piece_at(&self, i: usize, point: Point) -> Option<&Piece> {
         self.shell.surfaces[i].pieces.iter().find(|piece| piece.part.covers(point))
+    }
+
+    /// Previews are copies of window pictures, outside the window's own scene subtree.
+    pub(crate) fn private_parts(&self, private: &BTreeSet<WindowId>, changes: &mut BTreeMap<NodeId, Replacement>) {
+        let hidden = |window: WindowId| private.contains(&window) || self.desktop.layout().window(window).is_none();
+        for surface in &self.shell.surfaces {
+            // The picker, the screenshot banner and the notification list can contain a frozen local picture.
+            // Switcher titles share a single bitmap. Hide it together with its private previews.
+            let switcher = surface.name == "switcher"
+                && (!private.is_empty()
+                    || surface.pieces.iter().any(|piece| {
+                        piece.part.kind == Kind::Preview && WindowId::new(piece.part.target).is_some_and(hidden)
+                    }));
+            if (surface.role == Role::Banner
+                || switcher
+                || matches!(surface.name.as_str(), "screenshot" | "calendar" | "sharing" | "authentication"))
+                && let Some(node) = surface.node
+                && self.scene.node(node).is_some_and(|node| node.visible)
+            {
+                changes.insert(node, Replacement::Omit);
+            }
+            for piece in &surface.pieces {
+                if (piece.part.kind != Kind::Preview && surface.role != Role::Labels)
+                    || !WindowId::new(piece.part.target).is_some_and(hidden)
+                {
+                    continue;
+                }
+                if piece.part.kind == Kind::Preview {
+                    changes.insert(piece.node, Replacement::Cover(self.private_cover()));
+                } else {
+                    changes.insert(piece.node, Replacement::Omit);
+                }
+            }
+        }
     }
 
     /// The pictures of a window, as large as the rectangle of a part allows, with the corners that it has on the desktop.
