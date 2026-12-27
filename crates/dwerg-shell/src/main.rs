@@ -5,7 +5,9 @@ use std::process::ExitCode;
 use clap::Parser;
 use dwerg_services::{agents::polkit::Places, media::Channels};
 use dwerg_shell::{
-    Shell, dialogs,
+    Shell,
+    background::Background,
+    dialogs,
     light::Light,
     lock,
     machine::Machine,
@@ -86,6 +88,7 @@ fn main() -> ExitCode {
             playing: NowPlaying::start(Channels::of_session(), covers, cx),
             tray: cx.new(|cx| Tray::new(true, cx)),
             drives: cx.new(|cx| Drives::new(true, cx)),
+            background: cx.new(|cx| Background::new(true, cx)),
         };
         let shell = Shell::start(settings, file, shown, cx);
         changes.reach(&shell, cx);

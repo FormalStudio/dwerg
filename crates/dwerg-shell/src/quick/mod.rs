@@ -10,7 +10,7 @@ mod layout;
 mod menu;
 pub(crate) mod tiles;
 
-use std::{cell::RefCell, collections::HashMap, path::PathBuf, time::Duration};
+use std::{cell::RefCell, collections::HashMap, path::PathBuf, sync::OnceLock, time::Duration};
 
 use dwerg_services::{
     audio::{Way as Sounds, Wish},
@@ -61,8 +61,15 @@ const SETTINGS: &str = "org.dwerg.Settings";
 
 const RADIUS: f32 = 36.;
 /// Networks are looked for this often while they are shown, and it takes this many seconds until they are found.
-const SCANS: Duration = Duration::from_secs(15);
+static SCANS: OnceLock<Duration> = OnceLock::new();
 const SCAN: f64 = 4.;
+
+/// Sets the time between Wi-Fi scans before the first scan, for the stage.
+pub fn scan_every(interval: Duration) {
+    assert!(!interval.is_zero());
+    SCANS.get_or_init(|| interval);
+}
+
 /// How much one press of a key moves a slider, and a page key.
 const STEP: f64 = 0.02;
 const PAGE: f64 = 0.1;
@@ -87,10 +94,25 @@ enum Key {
     /// A tile, and what opens its menu.
     Tile(What),
     Arrow(What),
+    /// Opens the menu of the apps without a window.
+    Away,
     /// A row of a menu, by its number.
     Row(u64),
     /// Where the password of a network is written.
     Password,
+}
+
+impl Key {
+    /// The button that a menu is opened with.
+    fn opens(menu: Menu) -> Self {
+        match menu {
+            Menu::Power => Self::Power,
+            Menu::Out => Self::More(Level::Out),
+            Menu::In => Self::More(Level::In),
+            Menu::Of(what) => Self::Arrow(what),
+            Menu::Away => Self::Away,
+        }
+    }
 }
 
 /// A length that goes to where it belongs.
@@ -158,6 +180,8 @@ pub(crate) struct Quick {
     parts: Vec<Part>,
     /// The picture and the name of the user, who has the menu that ends the session when there is one.
     user: Option<(PathBuf, SharedString)>,
+    /// The row for the apps without a window stays until its menu has closed.
+    is_away: bool,
     /// Whether the Settings app is there to be opened.
     has_settings: bool,
 }
@@ -182,6 +206,7 @@ pub(crate) fn open(
         cx.observe(&shown.desktop, |quick, _, cx| quick.look(cx)).detach();
         cx.observe(&shown.notices, |quick, _, cx| quick.look(cx)).detach();
         cx.observe(&shown.clock, |quick, _, cx| quick.look(cx)).detach();
+        cx.observe(&shown.background, |quick, _, cx| quick.look(cx)).detach();
         cx.observe(&shown.status, |quick, _, cx| quick.hang(cx)).detach();
         cx.observe(&apps, |quick, apps, cx| {
             let has_settings = has_settings(apps.read(cx));
@@ -189,10 +214,12 @@ pub(crate) fn open(
                 quick.has_settings = has_settings;
                 cx.notify();
             }
+            quick.look(cx);
         })
         .detach();
         Quick {
-            facts: Facts::of(&shown, cx),
+            facts: Facts::of(&shown, apps.read(cx), cx),
+            is_away: false,
             has_settings: has_settings(apps.read(cx)),
             shown,
             apps,
@@ -296,7 +323,7 @@ impl Quick {
     /// Takes in what it shows. It opens with the picture that it has, which is without a menu: only what changes that is
     /// drawn while nobody sees it.
     fn look(&mut self, cx: &mut Context<Self>) {
-        let facts = Facts::of(&self.shown, cx);
+        let facts = Facts::of(&self.shown, self.apps.read(cx), cx);
         if self.facts == facts {
             return;
         }
@@ -390,7 +417,7 @@ impl Quick {
                 if asked.is_err() {
                     return;
                 }
-                cx.background_executor().timer(SCANS).await;
+                cx.background_executor().timer(*SCANS.get_or_init(|| Duration::from_secs(15))).await;
             }
         }));
     }
@@ -450,6 +477,7 @@ impl Quick {
             Key::More(Level::In) => self.turn_menu(Menu::In, by_key, window, cx),
             Key::More(_) => self.turn_menu(Menu::Out, by_key, window, cx),
             Key::Arrow(what) => self.turn_menu(Menu::Of(what), by_key, window, cx),
+            Key::Away => self.turn_menu(Menu::Away, by_key, window, cx),
             Key::Mute(level) => self.change(level, Wish::Mute, cx),
             Key::Tile(what) => self.turn(what, cx),
             Key::Row(number) => {
@@ -472,9 +500,9 @@ impl Quick {
         let is_open = self.menu == Some(menu);
         self.open_menu((!is_open).then_some(menu), cx);
         if by_key && !is_open {
-            let first = self.lines(menu).into_iter().find_map(|line| match line {
-                Line::Row(row) => Some(Key::Row(row.does.number())),
-                line => line.level().map(Key::Level),
+            let first = self.lines(menu).into_iter().find_map(|line| match line.level() {
+                Some(level) => Some(Key::Level(level)),
+                None => line.rows().first().map(|row| Key::Row(row.does.number())),
             });
             first.into_iter().for_each(|first| window.focus(&self.hands.focus(first, cx), cx));
         }
@@ -558,6 +586,17 @@ impl Quick {
             Does::Use(out, device) => {
                 let way = if out { Sounds::Out } else { Sounds::In };
                 return self.shown.sound.update(cx, |sound, cx| sound.use_device(way, device, cx));
+            }
+            Does::Open(app) => {
+                self.close();
+                return self.apps.update(cx, |apps, cx| apps.open(&app, cx));
+            }
+            Does::Quit { id, instances, force } => {
+                let current = Facts::of(&self.shown, self.apps.read(cx), cx);
+                if current.away.iter().any(|app| app.id == id && app.instances == instances && !app.leaves) {
+                    self.shown.background.update(cx, |apps, cx| apps.end(&id, &instances, force, cx));
+                }
+                return;
             }
             Does::Suspend => {
                 self.close();
@@ -688,13 +727,7 @@ impl Quick {
             (_, "escape") => match self.menu {
                 Some(menu) => {
                     self.open_menu(None, cx);
-                    let from = match menu {
-                        Menu::Power => Key::Power,
-                        Menu::Out => Key::More(Level::Out),
-                        Menu::In => Key::More(Level::In),
-                        Menu::Of(what) => Key::Arrow(what),
-                    };
-                    window.focus(&self.hands.focus(from, cx), cx);
+                    window.focus(&self.hands.focus(Key::opens(menu), cx), cx);
                 }
                 None => self.close(),
             },
@@ -709,8 +742,15 @@ impl Quick {
             }
             (Some(Key::Level(level)), _) if self.slide(level, key, rtl, cx) => {}
             (Some(from), _) if let Some(way) = way => {
-                let next = layout::next(from, way, &self.places.borrow());
-                next.into_iter().for_each(|next| window.focus(&self.hands.focus(next, cx), cx));
+                let places = self.places.borrow();
+                // A row can go while it has the keyboard, like that of an app that ends.
+                let is_there = places.iter().any(|(key, _)| *key == from);
+                match if is_there { Some(from) } else { self.menu.map(Key::opens) } {
+                    Some(from) => layout::next(from, way, &places)
+                        .into_iter()
+                        .for_each(|next| window.focus(&self.hands.focus(next, cx), cx)),
+                    None => window.focus_next(cx),
+                }
             }
             (None, "up") => window.focus_prev(cx),
             (None, "down") => window.focus_next(cx),
@@ -730,7 +770,7 @@ impl Quick {
         for line in self.lines(menu) {
             let high = style.em(line.high());
             let is_it = match (&line, key) {
-                (Line::Row(row), Key::Row(number)) => row.does.number() == number,
+                (line, Key::Row(number)) => line.clone().rows().iter().any(|row| row.does.number() == number),
                 (line, Key::Level(level) | Key::Mute(level)) => line.level() == Some(level),
                 (Line::Password, Key::Password) => true,
                 _ => false,
@@ -762,8 +802,7 @@ impl Quick {
     /// The rows of the menu that is open.
     fn rows(&self) -> Vec<Row> {
         let lines = self.menu.map(|menu| self.lines(menu)).unwrap_or_default();
-        let row = |line| if let Line::Row(row) = line { Some(row) } else { None };
-        lines.into_iter().filter_map(row).collect()
+        lines.into_iter().flat_map(Line::rows).collect()
     }
 
     /// What is in a menu now.
@@ -778,6 +817,7 @@ impl Quick {
             outputs: &facts.outputs,
             inputs: &facts.inputs,
             apps: &facts.apps,
+            away: &facts.away,
         })
     }
 
@@ -802,7 +842,7 @@ impl Quick {
             facts.light.map(|_| Level::Light),
         ];
         let tiles: Vec<_> = tiles.iter().map(|tile| tile.what).collect();
-        Band::all(levels.into_iter().flatten(), &tiles)
+        Band::all(levels.into_iter().flatten(), &tiles, self.is_away || !facts.away.is_empty())
     }
 
     /// Its lengths, which are smaller on a display that has no room for the rows and the least of a menu under them.
@@ -886,6 +926,9 @@ impl Render for Quick {
         }
         let to = if self.menu.is_some() { 100. } else { 0. };
         let dim = self.whole.sample(Whole::Dim, px(to), time).as_f32() / 100.;
+        if std::mem::replace(&mut self.is_away, cards.contains_key(&Menu::Away)) && !self.is_away {
+            window.request_animation_frame();
+        }
         let is_scanned = self.scanned.zip(time).is_none_or(|(at, now)| now - at > SCAN);
         if time.is_some_and(|now| self.whole.moving(now)) || !is_scanned && self.is_open {
             window.request_animation_frame();
@@ -955,6 +998,7 @@ impl Quick {
             Menu::Power => true,
             Menu::Out => bands.contains(&Band::Level(Level::Out)) && self.facts.has_more(Level::Out),
             Menu::In => bands.contains(&Band::Level(Level::In)) && self.facts.has_more(Level::In),
+            Menu::Away => !self.facts.away.is_empty(),
             Menu::Of(what) => tiles.iter().any(|tile| tile.what == what && tile.has_menu),
         }
     }

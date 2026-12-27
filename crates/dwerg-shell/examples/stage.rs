@@ -2,11 +2,13 @@
 //! icon>...`. Without a text the clock goes. `speakers=40`, `headphones=40` and `microphone=40` are devices of that
 //! volume, with a minus muted, `light=<folder>` is where the light of the built-in display is, and with `osd=60` what a
 //! key has done is shown for so many seconds. `ends=5` is after how many the question before the end of the session goes on
-//! by itself, or never with `ends=still`. `players=goes` follows the players of the session, and with `players=still`
+//! by itself, or never with `ends=still`. With `reads=60` the button ignores presses for 60 seconds.
+//! `scans=1` repeats the Wi-Fi scan every second while the menu is open.
+//! `players=goes` follows the players of the session, and with `players=still`
 //! the time of what they play stands still too, and the bars of the sound with it, at `bars=0,0.5,1,1,0.5,0`.
 //! `cider=10767` is where Cider listens. With `tray=goes` the bar has the icons of the apps on the session's bus. With
 //! `sound=goes` the devices are PipeWire's, and with `location=goes` GeoClue on the system's bus is asked, and UDisks with
-//! `drives=goes`. `displays=<folder>` is where the kernel lists them. With `machine=<file>` it follows the services of the
+//! `drives=goes`. With `background=goes` the portal on the session's bus says which apps have no window. `displays=<folder>` is where the kernel lists them. With `machine=<file>` it follows the services of the
 //! system bus, and that file is where the switches of its radios are. With `focus-bar` among the icons the bar has the
 //! keyboard, and with `focus-dash` the dash once the overview is open. It has been up for a day, as a shell of a test is
 //! not and that of a user is. With `STAGE_POLKIT_HELPER` and `STAGE_SYSTEM_BUS` polkit asks through it, and with
@@ -31,7 +33,9 @@ use dwerg_services::{
 };
 use dwerg_settings::{Origin, Settings};
 use dwerg_shell::{
-    Shell, dialogs,
+    Shell,
+    background::Background,
+    dialogs,
     light::Light,
     machine::Machine,
     model::{Desktop, Overview},
@@ -141,7 +145,7 @@ fn main() {
     let (asks, icons): (Vec<&str>, _) = names.into_iter().partition(|name| name.starts_with("focus-"));
     let (mut devices, mut folder, mut players, mut bars) = (Vec::new(), PathBuf::new(), None, [0.; BANDS]);
     let (mut covers, mut has_tray, mut has_sound, mut has_location) = (None, false, false, false);
-    let (mut displays, mut has_drives, mut switches) = (PathBuf::new(), false, None);
+    let (mut displays, mut has_drives, mut has_background, mut switches) = (PathBuf::new(), false, false, None);
     let mut channels = Channels::of_session();
     for (name, value) in machine.into_iter().filter_map(|given| given.split_once('=')) {
         match name {
@@ -150,6 +154,7 @@ fn main() {
             "players" => players = Some(value),
             "tray" => has_tray = value == "goes",
             "drives" => has_drives = value == "goes",
+            "background" => has_background = value == "goes",
             "sound" => has_sound = value == "goes",
             "location" => has_location = value == "goes",
             "displays" => displays = value.into(),
@@ -161,6 +166,8 @@ fn main() {
             "ends" => {
                 dialogs::end::stay_for((value != "still").then(|| Duration::from_secs(value.parse().expect("seconds"))))
             }
+            "scans" => dwerg_shell::scan_every(Duration::from_secs(value.parse().expect("seconds"))),
+            "reads" => dialogs::end::read_for(Duration::from_secs(value.parse().expect("seconds"))),
             "osd" => osd::stay_for(Duration::from_secs(value.parse().expect("seconds"))),
             _ => devices.push(device(devices.len() + 40, name, value)),
         }
@@ -216,6 +223,7 @@ fn main() {
             },
             tray: cx.new(|cx| Tray::new(has_tray, cx)),
             drives: cx.new(|cx| Drives::new(has_drives, cx)),
+            background: cx.new(|cx| Background::new(has_background, cx)),
         };
         let twice = variable("STAGE_RESIZE_TWICE").map(|_| settings.clone());
         let shell = Shell::start(settings, Some(file), shown, cx);

@@ -256,7 +256,7 @@ impl State {
     }
 }
 
-delegate_noop!(State: DwergShareManagerV1);
+delegate_noop!(State: ignore DwergShareManagerV1);
 delegate_noop!(State: ExtImageCaptureSourceV1);
 delegate_noop!(State: ExtImageCopyCaptureManagerV1);
 delegate_noop!(State: WlShmPool);

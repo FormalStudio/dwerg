@@ -7,6 +7,7 @@
 #![warn(missing_docs)]
 
 pub mod apps;
+pub mod background;
 mod calendar;
 mod choices;
 pub mod dash;
@@ -53,4 +54,5 @@ mod switcher;
 mod window_menu;
 mod words;
 
+pub use quick::scan_every;
 pub use shell::Shell;

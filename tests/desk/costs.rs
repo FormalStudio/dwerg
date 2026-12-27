@@ -12,7 +12,7 @@ use tempfile::TempDir;
 use crate::{
     dash::APPS,
     notices::{Bus, Hints, send},
-    quick::laptop,
+    quick::{laptop, monitor::Monitor},
     stage::*,
 };
 
@@ -152,11 +152,13 @@ fn the_shell_sleeps_at_rest_with_notifications() {
     drop(app);
 }
 
-/// The quick settings were open over a machine that has all there is a tile for.
+/// The quick settings were open over a machine that has all there is a tile for, and an app without a window.
 #[test]
 fn the_shell_sleeps_at_rest_with_the_machine() {
     let machine = laptop();
-    let environment = [format!("DBUS_SYSTEM_BUS_ADDRESS={}", machine.address)];
+    let environment = ["SYSTEM", "SESSION"].map(|bus| format!("DBUS_{bus}_BUS_ADDRESS={}", machine.address));
+    let app = [("app_id", "org.example.Call"), ("instance", "1")];
+    let _portal = async_io::block_on(Monitor::start(&machine.address, &[&app]));
     let Real { desk, shell, folder: _folder } = start_with(&environment, &[]);
     for _ in 0..2 {
         desk.control(&Command::Toggle { name: "quick-settings".into() });

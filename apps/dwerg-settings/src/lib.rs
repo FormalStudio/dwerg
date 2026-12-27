@@ -4,6 +4,7 @@
 mod appearance;
 mod bar;
 mod bluetooth;
+mod cider;
 mod control;
 mod displays;
 mod fingers;

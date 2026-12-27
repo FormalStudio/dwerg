@@ -10,6 +10,7 @@ use std::{
 use async_io::block_on;
 use dwerg_test::program;
 use tempfile::TempDir;
+use x11rb::protocol::xproto::ConnectionExt as _;
 use zbus::{
     Connection as Bus, MatchRule, MessageStream,
     connection::Builder,
@@ -19,6 +20,7 @@ use zbus::{
 };
 
 use super::*;
+use crate::x11::client::{x11_app, x11_app_of_nobody};
 
 const BACKEND: &str = "org.freedesktop.impl.portal.desktop.dwerg";
 const PATH: &str = "/org/freedesktop/portal/desktop";
@@ -333,7 +335,7 @@ fn an_app_gets_a_picture_and_a_colour() {
 }
 
 #[test]
-fn an_app_goes_on_without_a_window_and_none_is_said_to_have_none() {
+fn an_app_goes_on_without_a_window() {
     let desk = Desk::start(&["320x240@60"]);
     let frontend = Frontend::start(&desk);
     let ask = |bus: &Bus, method, body: &(ObjectPath<'_>, &str, &str)| {
@@ -348,10 +350,69 @@ fn an_app_goes_on_without_a_window_and_none_is_said_to_have_none() {
         Err(zbus::Error::MethodError(name, ..)) => name.to_string(),
         other => panic!("{other:?}"),
     };
-    let state = block_on(frontend.bus.call_method(Some(BACKEND), PATH, Some(BACKGROUND), "GetAppState", &()));
-    // The frontend would end an app that is not in an answer.
-    assert_eq!(refused(state), "org.freedesktop.DBus.Error.Failed");
-
     let other = block_on(Builder::address(&*frontend.address).unwrap().build()).unwrap();
     assert_eq!(refused(ask(&other, "NotifyBackground", &question)), "org.freedesktop.DBus.Error.AccessDenied");
+    let state = block_on(other.call_method(Some(BACKEND), PATH, Some(BACKGROUND), "GetAppState", &()));
+    assert_eq!(refused(state), "org.freedesktop.DBus.Error.AccessDenied");
+}
+
+/// The frontend ends an app that is not in an answer and may not go on without a window.
+#[test]
+fn the_frontend_hears_which_sandboxed_apps_have_windows() {
+    let desk = Desk::start(&["800x600@60"]);
+    let frontend = Frontend::start(&desk);
+    let rule = MatchRule::builder().msg_type(Type::Signal).interface(BACKGROUND).unwrap();
+    let rule = rule.member("RunningApplicationsChanged").unwrap().build();
+    let mut changes = block_on(MessageStream::for_match_rule(rule, &frontend.bus, None)).unwrap();
+    let apps = || {
+        let answer = block_on(frontend.bus.call_method(Some(BACKEND), PATH, Some(BACKGROUND), "GetAppState", &()));
+        let states = answer.ok()?.body().deserialize::<HashMap<String, OwnedValue>>().unwrap();
+        Some(states.into_iter().map(|(app, state)| (app, u32::try_from(state).unwrap())).collect::<Vec<_>>())
+    };
+    // When they are not known, that is an error and not an empty answer.
+    let mut are_told = |wanted: Option<&[&str]>| {
+        let wanted = wanted.map(|apps| apps.iter().map(|app| ((*app).to_owned(), 1)).collect::<Vec<_>>());
+        while apps() != wanted {
+            let told = async { changes.next().await.is_some() };
+            let late = async {
+                async_io::Timer::after(Duration::from_secs(20)).await;
+                false
+            };
+            assert!(block_on(futures_lite::future::or(told, late)), "the frontend is not told: {:?}", apps());
+        }
+    };
+    are_told(Some(&[]));
+    let mut sandboxed = App::new(desk.connect_as(Client::Sandboxed).connection.clone());
+    let window = sandboxed.window((200, 100), RED);
+    // It says so of itself, and is not in a sandbox.
+    let mut other = app(&desk);
+    let named = other.window((200, 100), GREEN);
+    named.toplevel.set_app_id("org.example.Other".into());
+    other.sync();
+    let x11 = x11_app(&desk);
+    x11.show(x11.window("X11", (0, 0, 100, 80), BLUE));
+    desk.until("all are there", |report| report.places.len() == 3);
+    are_told(Some(&["org.example.Sandboxed"]));
+
+    // One that is in no list of windows is a window all the same.
+    let nobody = x11_app_of_nobody(&desk);
+    let palette = nobody.window("palette", (0, 0, 100, 80), BLUE);
+    nobody.atoms(palette, "_NET_WM_STATE", &["_NET_WM_STATE_SKIP_TASKBAR"]);
+    nobody.show(palette);
+    are_told(None);
+    nobody.connection.destroy_window(palette).unwrap();
+    nobody.sync();
+    are_told(Some(&["org.example.Sandboxed"]));
+
+    // It has another one left.
+    let second = sandboxed.window((200, 100), RED);
+    window.toplevel.destroy();
+    window.xdg.destroy();
+    sandboxed.sync();
+    desk.settle();
+    are_told(Some(&["org.example.Sandboxed"]));
+    second.toplevel.destroy();
+    second.xdg.destroy();
+    sandboxed.sync();
+    are_told(Some(&[]));
 }

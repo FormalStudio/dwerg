@@ -9,6 +9,7 @@ pub mod agents;
 pub mod apps;
 pub mod asked;
 pub mod audio;
+pub mod background;
 pub mod brightness;
 pub mod bus;
 pub mod calendar;

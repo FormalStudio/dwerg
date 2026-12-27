@@ -132,6 +132,8 @@ pub struct Safe {
     pub is_locked: bool,
     /// Whether the user does not give its password.
     pub is_refused: bool,
+    /// Whether it asks before it takes a secret.
+    pub asks_to_keep: bool,
     pub kept: Option<(Attributes, String)>,
     /// How often it has asked for its password.
     pub asked: usize,
@@ -212,6 +214,9 @@ impl Collection {
     ) -> (OwnedObjectPath, OwnedObjectPath) {
         let mut safe = self.0.lock().unwrap();
         assert!(!safe.is_locked && replace && secret.0 == path(SESSION));
+        if safe.asks_to_keep {
+            return (path(NONE), path(PROMPT));
+        }
         let attributes = properties["org.freedesktop.Secret.Item.Attributes"].try_clone().unwrap();
         safe.kept = Some((attributes.try_into().unwrap(), String::from_utf8(secret.2).unwrap()));
         (path(ITEM), path(NONE))

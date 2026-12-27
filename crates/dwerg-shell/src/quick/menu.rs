@@ -20,6 +20,7 @@ use nd_adwaita::Glyph;
 use nd_icons::Icon;
 
 use super::{
+    facts::Away,
     layout::Level,
     tiles::{What, profile_icon, signal_icon, signal_step},
 };
@@ -42,6 +43,8 @@ pub enum Menu {
     In,
     /// Of a tile.
     Of(What),
+    /// The apps without a window.
+    Away,
 }
 
 /// What a row does.
@@ -67,6 +70,10 @@ pub enum Does {
     Suspend,
     /// Asks about the end of the session.
     End(End),
+    /// Opens an app, by the id of its desktop file.
+    Open(SharedString),
+    /// Has an app without a window end, by the id of its sandbox.
+    Quit { id: String, instances: Vec<String>, force: bool },
 }
 
 impl Does {
@@ -128,6 +135,12 @@ pub enum Line {
     Level(Level),
     /// Where the password of a network is written.
     Password,
+    /// An app without a window, with what opens it and the button that ends it.
+    Away {
+        icon: SharedString,
+        opens: Row,
+        quits: Row,
+    },
 }
 
 impl Line {
@@ -136,8 +149,17 @@ impl Line {
         match self {
             Self::Row(_) | Self::Words(_) | Self::Level(_) => 37.,
             Self::Rule => 19.,
-            Self::App(_) => 48.,
+            Self::App(_) | Self::Away { .. } => 48.,
             Self::Password => 45.,
+        }
+    }
+
+    /// What can be pressed in it.
+    pub fn rows(self) -> Vec<Row> {
+        match self {
+            Self::Row(row) => vec![row],
+            Self::Away { opens, quits, .. } => vec![opens, quits],
+            _ => Vec::new(),
         }
     }
 
@@ -163,6 +185,7 @@ pub struct From<'a> {
     pub outputs: &'a [Choice],
     pub inputs: &'a [Choice],
     pub apps: &'a [Playing],
+    pub away: &'a [Away],
 }
 
 impl Menu {
@@ -179,6 +202,7 @@ impl Menu {
             Self::Of(What::Awake) => words::KEEP_AWAKE,
             Self::Of(What::Keys) => words::KEYBOARD_LIGHT,
             Self::Of(_) => "",
+            Self::Away => words::BACKGROUND_APPS,
         }
     }
 
@@ -202,6 +226,7 @@ impl Menu {
             Self::Of(What::Awake) => awake(from.is_awake),
             Self::Of(What::Keys) => from.known.keys.map(keys).unwrap_or_default(),
             Self::Of(_) => Vec::new(),
+            Self::Away => away(from.away),
         }
     }
 }
@@ -346,6 +371,24 @@ fn devices(all: &[Choice], way: Way) -> Vec<Line> {
     all.iter().map(row).collect()
 }
 
+fn away(all: &[Away]) -> Vec<Line> {
+    let line = |away: &Away| {
+        let opens = Row::new(Does::Open(away.app.id.clone()), None, away.app.name.clone());
+        let opens = Row { detail: away.says.clone(), ..opens };
+        let quit = |force| Does::Quit { id: away.id.clone(), instances: away.instances.clone(), force };
+        let quits = Row::new(quit(false), None, words::quit(&away.app.name));
+        let quits = quits.mark(if away.leaves { Mark::Busy } else { Mark::None });
+        let normal = Line::Away { icon: away.app.icon.clone(), opens, quits };
+        let force = away.offer.then(|| {
+            let label = format!("{} {}", words::FORCE_QUIT, away.app.name);
+            Line::Row(Row::new(quit(true), None, label))
+        });
+        std::iter::once(normal).chain(force)
+    };
+    let above = (!all.is_empty()).then(|| Line::Words(words::WITHOUT_WINDOW.into()));
+    above.into_iter().chain(all.iter().flat_map(line)).collect()
+}
+
 fn power(able: &Able) -> Vec<Line> {
     let row = |does, label| Line::Row(Row::new(does, None, label));
     let mut lines = Vec::new();
@@ -386,12 +429,13 @@ mod tests {
             Line::App(app) => format!("{} {}", app.name, app.level.volume),
             Line::Password => "?".into(),
             Line::Level(level) => format!("{level:?}"),
+            Line::Away { opens, .. } => opens.label.to_string(),
         };
         lines.iter().map(label).collect()
     }
 
     fn from(known: &Known) -> From<'_> {
-        From { known, joins: None, all: false, is_awake: false, outputs: &[], inputs: &[], apps: &[] }
+        From { known, joins: None, all: false, is_awake: false, outputs: &[], inputs: &[], apps: &[], away: &[] }
     }
 
     #[test]
