@@ -1,8 +1,8 @@
-<p align="center"><img src="docs/images/dwerg.png" width="104" alt=""></p>
+<p align="center"><img src="docs/images/dwerg.png" width="104" alt="Dwerg logo"></p>
 
 <h1 align="center">Dwerg</h1>
 
-<p align="center">A Linux desktop that looks calm and moves fast.</p>
+<p align="center">A Linux desktop that follows your fingers, even when you change your mind.</p>
 
 <p align="center">
   <img src="https://img.shields.io/badge/Wayland-3584e4?style=for-the-badge&labelColor=161616&logo=wayland&logoColor=white" alt="Wayland">
@@ -11,7 +11,7 @@
 </p>
 
 > [!WARNING]
-> Dwerg is a work in progress and doesn't work yet.
+> Dwerg is a work in progress. Some features don't work yet.
 
 <p align="center">
   <picture>
@@ -20,15 +20,10 @@
   </picture>
 </p>
 
-Dwerg is inspired by GNOME, so you'll know your way around.
+Swipe up to see your windows. Stop halfway and slide your fingers back down. The windows follow you all the
+way back to your desk.
 
-## Change your mind halfway
-
-Swipe up for the overview, think better of it, and it follows your fingers back down. Every animation works like that. You
-can catch one, turn it around or throw it on, at whatever refresh rate your screen has.
-
-It's written in Rust and drawn on the GPU, down to the clock. When nothing moves, the desktop sleeps and leaves your
-battery and memory to your apps.
+Dwerg draws the desktop on the GPU, right down to the clock. When nothing moves, the desktop sleeps.
 
 ## Everything comes back to its place
 
@@ -55,11 +50,18 @@ fingers. One more tap and they're back where you left them.
 </p>
 
 Every workspace and monitor can have its own layout, so the laptop can scroll while the big screen tiles.
+In Scrolling, swipe sideways through windows and vertically between workspaces. You can pick the direction
+for each layout in Settings.
 
-## Share your screen, not your secrets
+## Catch a gesture halfway
 
-Your password manager and your messages are covered for everyone who's watching, and still there for you. A small live
-picture shows you exactly what the others see.
+Press <kbd>Print</kbd> while you're swiping. The picture freezes under your fingers. Take your time drawing
+a rectangle, or press <kbd>Shift</kbd> <kbd>Print</kbd> to capture the whole screen in one go.
+
+## Keep a window to yourself
+
+Mark an app as private and its windows stay visible on your desk while Dwerg covers them in the screen share.
+Dwerg covers 1Password, Bitwarden and KeePassXC by default.
 
 ## Forgot what it's called?
 
@@ -84,11 +86,6 @@ you put in the last digit. Press <kbd>Enter</kbd> to copy it.
   </picture>
 </p>
 
-## Press Space
-
-A photo, a film or a document grows out of its icon so you can have a look. Press <kbd>Space</kbd> again and it shrinks back
-in. It works in the file manager, in search and when an app asks you to pick a file.
-
 ## Drag anything anywhere
 
 Pick up a few photos, hold them over a folder until it opens, and drop them in. Or drop them straight into a chat.
@@ -112,8 +109,6 @@ a star.
     <img src="docs/images/music-dark.webp" width="860" alt="The song in the top bar opens into a player with its cover, gets a star, and folds back into the bar">
   </picture>
 </p>
-
-Downloads, timers and calls get a place in the bar too, so you can see how far along they are without looking for the window.
 
 ## One chatty app can't bury a friend
 
@@ -145,27 +140,28 @@ more room than one message. Click the clock to find them all next to your calend
     </td>
   </tr>
   <tr>
-    <td>AirPods, Nothing and CMF headphones show their battery and switch their noise control.</td>
+    <td>Check the charge of each AirPod and the case, or switch from Transparency to Noise Cancelling in the Bluetooth menu.</td>
     <td>Press <kbd>Super</kbd> <kbd>.</kbd> and search for an emoji right where you're typing.</td>
   </tr>
 </table>
 
-## Play
+## Get to know your machine
 
-A fullscreen game goes straight to the screen, with no desktop in between. Press <kbd>Super</kbd> <kbd>G</kbd> to see how
-smoothly it runs and to give that game its own settings. Notifications wait until you're done.
+Open **Settings → About** to see what's inside, from the processor and graphics cards to the Linux kernel.
+On a laptop, **Battery** shows how long you have left, how much power you're drawing and how the battery
+has held up over time.
 
-## Give it fifteen seconds
-
-Open Displays in Settings and try a bigger scale on your laptop alone. Can't see the button to keep the change?
-Wait fifteen seconds and the old scale comes back.
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: light)" srcset="docs/images/about-light.webp">
+    <img src="docs/images/about-dark.webp" width="860" alt="About in Settings, with the Dwerg and Arch Linux logos, two graphics cards, memory and disk space">
+  </picture>
+</p>
 
 ## Make it yours
 
-Take your colours from your wallpaper or from a theme like Flexoki, and your apps and terminal change along. Dwerg's
-own wallpaper, Loom, goes dark when you do.
-
-Everything you can set is in one Settings app and in one text file you can put in your dotfiles.
+Change the theme, switch icon sets or try a new layout while your apps stay open.
+Give the screensaver a word or two and it draws them in a different ASCII font each time.
 
 Put a few words of your own in the menu bar. Open **Settings → Apps → Plugins**, choose the
 [example folder](plugins/greeting) and switch on Greeting. Edit the [installed JavaScript](plugins/README.md)
