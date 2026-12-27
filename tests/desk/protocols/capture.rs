@@ -90,7 +90,7 @@ fn numbers(event: &str) -> Vec<i32> {
 }
 
 /// A program that follows something.
-struct Stream {
+pub(crate) struct Stream {
     app: App,
     session: ExtImageCopyCaptureSessionV1,
     frame: Option<ExtImageCopyCaptureFrameV1>,
@@ -107,10 +107,22 @@ impl Stream {
         Self { app, session, frame: None, buffer }
     }
 
-    fn output(desk: &Desk, options: Options) -> Self {
+    pub(crate) fn output(desk: &Desk, options: Options) -> Self {
         let app = shell(desk);
         let source = app.bind::<ExtOutputImageCaptureSourceManagerV1>().create_source(&app.output(0), &app.handle, ());
         Self::new(app, &source, options)
+    }
+
+    pub(crate) fn image(&self) -> Image {
+        self.buffer.image()
+    }
+
+    /// The shell takes a specific window for the Print tool.
+    pub(crate) fn print_window(desk: &Desk, id: u32) -> Self {
+        let app = shell(desk);
+        let desktop = app.shell.as_ref().unwrap().get_desktop(&app.handle, ());
+        let source = desktop.capture_window(id, &app.handle, ());
+        Self::new(app, &source, Options::empty())
     }
 
     /// Of the first window in the list.
@@ -126,7 +138,7 @@ impl Stream {
     }
 
     /// Asks for a picture, and says what the buffer lacks.
-    fn ask(&mut self, old: Option<(i32, i32, i32, i32)>) {
+    pub(crate) fn ask(&mut self, old: Option<(i32, i32, i32, i32)>) {
         if let Some(before) = self.frame.take() {
             before.destroy();
         }
@@ -141,7 +153,7 @@ impl Stream {
     }
 
     /// Whether the picture that was asked for comes within some frames.
-    fn comes(&mut self, desk: &Desk) -> bool {
+    pub(crate) fn comes(&mut self, desk: &Desk) -> bool {
         let frame = self.frame.clone().unwrap();
         (0..20).any(|_| {
             desk.frame();
@@ -154,7 +166,7 @@ impl Stream {
         })
     }
 
-    fn next(&mut self, desk: &Desk) -> Image {
+    pub(crate) fn next(&mut self, desk: &Desk) -> Image {
         self.ask(None);
         assert!(self.comes(desk));
         self.buffer.image()
@@ -493,6 +505,26 @@ fn old_frame(app: &App, overlay: i32) -> ZwlrScreencopyFrameV1 {
     app.bind::<ZwlrScreencopyManagerV1>().capture_output(overlay, &app.output(0), &app.handle, ())
 }
 
+pub(crate) fn screencopy(desk: &Desk, size: (u32, u32)) -> Image {
+    let mut app = shell(desk);
+    let frame = old_frame(&app, 1);
+    app.sync();
+    let buffer = Buffer::new(&app, size, Format::Xrgb8888);
+    frame.copy(&buffer.buffer);
+    assert!(ready(desk, &mut app, &frame));
+    opaque(buffer.image())
+}
+
+fn ready(desk: &Desk, app: &mut App, frame: &ZwlrScreencopyFrameV1) -> bool {
+    (0..20).any(|_| {
+        desk.frame();
+        app.sync();
+        assert_eq!(app.last(frame, "Failed"), None);
+        std::thread::sleep(Duration::from_millis(2));
+        app.last(frame, "Ready").is_some()
+    })
+}
+
 #[test]
 fn a_recorder_of_the_older_kind_gets_a_piece_and_then_what_changes() {
     let desk = Desk::start(&["1280x960*2"]);
@@ -501,15 +533,7 @@ fn a_recorder_of_the_older_kind_gets_a_piece_and_then_what_changes() {
     let mut app = shell(&desk);
     let manager: ZwlrScreencopyManagerV1 = app.bind();
     let piece = |app: &App| manager.capture_output_region(0, &app.output(0), 110, 0, 1000, 70, &app.handle, ());
-    let come = |app: &mut App, frame: &ZwlrScreencopyFrameV1| {
-        (0..20).any(|_| {
-            desk.frame();
-            app.sync();
-            assert_eq!(app.last(frame, "Failed"), None);
-            std::thread::sleep(Duration::from_millis(2));
-            app.last(frame, "Ready").is_some()
-        })
-    };
+    let come = |app: &mut App, frame: &ZwlrScreencopyFrameV1| ready(&desk, app, frame);
     let frame = piece(&app);
     app.sync();
     assert_eq!(numbers(app.last(&frame, "Buffer {").unwrap())[..], [8888, 1060, 140, 4240]);

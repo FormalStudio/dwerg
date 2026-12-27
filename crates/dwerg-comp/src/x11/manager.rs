@@ -680,6 +680,9 @@ impl XwmHandler for State {
             WmWindowProperty::Title | WmWindowProperty::Class => {
                 let info = said_by(&window, Point::default(), false, false).info;
                 self.xdg.set_x11_info(id, info);
+                if self.desktop.layout().window(id).is_some() {
+                    self.identify_window(id);
+                }
                 if let Some(surface) = self.xdg.surface(id).cloned() {
                     self.window_changed(&surface);
                 }

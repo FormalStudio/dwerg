@@ -130,6 +130,13 @@ fn chosen(wish: Option<Actions>, available: Actions, preferred: Actions) -> Acti
 }
 
 impl State {
+    /// An icon can outlive the window that supplied it.
+    pub(crate) fn private_drag(&self) -> bool {
+        self.parcel().is_some_and(|parcel| {
+            self.xdg.window(&self.base_of(&parcel.origin)).is_none_or(|id| self.private_window(id))
+        })
+    }
+
     pub(super) fn parcel(&self) -> Option<&Parcel> {
         self.drag.held.as_ref()?.parcel()
     }

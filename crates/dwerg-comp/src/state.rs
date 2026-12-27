@@ -179,6 +179,7 @@ pub struct State {
     pub(crate) wm: Wm,
     pub(crate) strips: Strips,
     pub(crate) protocols: Protocols,
+    pub(crate) private: crate::private::Private,
     pub(crate) ready: Ready,
 }
 
@@ -396,6 +397,7 @@ impl Compositor {
             drag: Drags::new(&dh),
             wm: Wm::default(),
             strips: Strips::default(),
+            private: crate::private::Private::new(&handle)?,
             protocols: Protocols::new(&dh, &access, &settings),
             access,
             ready: Ready::of_this_unit(),

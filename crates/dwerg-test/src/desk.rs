@@ -243,6 +243,13 @@ impl Desk {
         Self::begin(options, None, settings, "--", &[("DWERG_CURTAIN", curtain)])
     }
 
+    /// Starts with the given XDG data folder for the compositor's installed apps.
+    pub fn with_data(outputs: &[&str], data: &Path) -> Self {
+        let outputs = outputs.iter().map(ToString::to_string).collect();
+        let options = DeskOptions { outputs, clock: ClockKind::Virtual, shell: Vec::new() };
+        Self::begin(options, None, "", "--", &[("XDG_DATA_HOME", data), ("XDG_DATA_DIRS", data)])
+    }
+
     /// Like the session itself, with settings in place before the first frame.
     pub fn start_with(options: DeskOptions, notify: Option<&Path>, settings: &str) -> Self {
         Self::begin(options, notify, settings, "--", &[])

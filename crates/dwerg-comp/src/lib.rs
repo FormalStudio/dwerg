@@ -55,6 +55,7 @@ pub mod layers;
 pub mod lock;
 pub mod output;
 mod paste;
+mod private;
 pub mod process;
 pub mod protocols;
 mod ready;

@@ -725,3 +725,68 @@ fn a_display_that_comes_back_in_time_goes_on_and_another_does_not_take_its_place
     desk.advance(Duration::from_secs(2));
     assert!(casting.is_over(), "another monitor is there");
 }
+
+/// Check the first buffer itself, including when a cast is already running before the window opens.
+#[test]
+fn private_pixels_never_enter_a_pipewire_buffer() {
+    use crate::{
+        private::{INK, VAULT},
+        protocols::capture::Stream,
+    };
+    use wayland_protocols::ext::image_copy_capture::v1::client::ext_image_copy_capture_manager_v1::Options;
+
+    let desk = Desk::start(&["320x240@60"]);
+    let _pipewire = PipeWire::start(desk.dir());
+    let mut client = app(&desk);
+    let set = |hide| {
+        desk.control(&Command::Settings {
+            toml: format!("appearance.style = 'dark'\nwindows.round-corners = false\napps.'{VAULT}'.private = {hide}"),
+        })
+    };
+    let _public = window_at(&desk, &mut client, "org.example.Public", (180., 30.), (90, 90), GREEN);
+    let casting = Casting::start(&desk, Choice::Display(1), Pointer::Hidden);
+    let reader = casting.reader();
+    let next = || reader.next(frames(&desk)).image.unwrap();
+    let before = next();
+    assert_eq!(before.at(200, 50), rgba(GREEN));
+    let vault = window_at(&desk, &mut client, VAULT, (30., 30.), (120, 90), INK);
+    let first = next();
+    let cover = first.at(50, 50);
+    assert_ne!(cover, before.at(50, 50));
+    assert_ne!(cover, rgba(INK));
+    assert_eq!(first.bounds(rgba(INK)), None);
+    assert_eq!(desk.capture(1).at(50, 50), rgba(INK));
+
+    // The local capture tool now takes the shared picture as well.
+    let mut screen = Stream::output(&desk, Options::empty());
+    assert_eq!(screen.next(&desk).at(50, 50), cover);
+    let mut single = Stream::print_window(&desk, 2);
+    let shot = single.next(&desk);
+    assert_eq!((shot.width, shot.height), (120, 90));
+    assert_eq!(shot.at(50, 50), cover);
+    assert_eq!(shot.bounds(rgba(INK)), None);
+
+    for hide in [false, true, false, true] {
+        screen.ask(None);
+        set(hide);
+        let image = next();
+        assert!(screen.comes(&desk));
+        let local = desk.capture(1);
+        assert_eq!(local.at(50, 50), rgba(INK));
+        for shared in [image, screen.image()] {
+            assert_eq!(shared.at(200, 50), rgba(GREEN));
+            if hide {
+                assert_eq!(shared.bounds(rgba(INK)), None);
+            } else {
+                assert!(opaque(shared) == opaque(local.clone()));
+            }
+        }
+    }
+
+    // Only the private pixels change. The same reader and buffer see no damage.
+    screen.ask(None);
+    paint(&mut client, &vault, (120, 90), RED);
+    assert!(!screen.comes(&desk));
+    assert_eq!(desk.capture(1).at(50, 50), rgba(RED));
+    assert!(reader.rest().is_empty());
+}

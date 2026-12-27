@@ -34,6 +34,7 @@ pub(super) struct Leaving {
     /// The window it was right under.
     under: Option<NodeId>,
     pictures: Vec<ContentId>,
+    cover: Option<NodeId>,
 }
 
 impl State {
@@ -92,6 +93,7 @@ impl State {
         let layout = self.desktop.layout();
         let window = layout.window(id).filter(|_| self.has_effects(id) && layout.is_visible(id));
         let Some((rect, dialog)) = window.map(|window| (window.rect, window.parent.is_some())) else { return };
+        let cover = self.window_content(id).filter(|_| self.private_window(id));
         let Some((node, inside, under)) = self.desktop.leave(&self.scene, id) else { return };
         let mut pictures = self.leave_tree(root);
         pictures.extend(self.leave_bar(id));
@@ -101,8 +103,12 @@ impl State {
             false => (Pose { size: (0.8, 0.8), ..Pose::GONE }, CLOSES),
         };
         self.pose(inside, (None, to), Point::new(0.5, 0.5), rect, style);
-        self.wm.leaving.push(Leaving { node, under, pictures });
+        self.wm.leaving.push(Leaving { node, under, pictures, cover });
         self.after(style.duration, move |state| state.forget_leaving(|leaving| leaving.node == node));
+    }
+
+    pub(crate) fn private_leaving(&self) -> impl Iterator<Item = NodeId> {
+        self.wm.leaving.iter().filter_map(|leaving| leaving.cover)
     }
 
     fn forget_leaving(&mut self, which: impl Fn(&Leaving) -> bool) {

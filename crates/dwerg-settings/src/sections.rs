@@ -353,6 +353,10 @@ table! {
 
     /// What differs for one app: `[apps."steam_app_620"]`.
     pub struct App {
+        /// Hide this app in shared pictures. Without a choice, hide password managers and apps that ask for it.
+        pub private: Option<bool> = None => Apps / Shown: "Hide While Sharing" {
+            words: "private screen capture recording", plugin: Plugin::Never,
+        },
         /// Whether its windows are games. Without it that is told from what is known of them.
         pub game: Option<bool> = None => Apps / Advanced: "Is a Game" { words: "gaming fullscreen" },
         /// Whether its windows get round corners where they draw square ones. Without it, as all windows.
