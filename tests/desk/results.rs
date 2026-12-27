@@ -1,5 +1,6 @@
 //! Starting an app from the overview.
 mod actions;
+mod fit;
 mod grid;
 mod settings;
 
