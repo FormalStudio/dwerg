@@ -667,7 +667,7 @@ impl Auth {
         let ink = Ink { rest: style.shell.text_second, full: style.shell.text };
         let sign = (self.has_reader && words.is_some()).then(|| self.sign.draw(ink, false, style));
         let words = words.filter(|_| note.is_none());
-        let line = |text| div().w_full().line_clamp(2).child(text);
+        let line = |text| div().w_full().flex_none().line_clamp(2).child(text);
         style
             .text(div(), Type::Body)
             .w_full()
