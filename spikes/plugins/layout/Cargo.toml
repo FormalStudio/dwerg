@@ -1,0 +1,15 @@
+[workspace]
+
+[package]
+name = "layout-spike"
+edition = "2024"
+version = "0.0.0"
+publish = false
+
+[dependencies]
+dwerg-layout = { path = "../../../crates/dwerg-layout" }
+dwerg-anim = { path = "../../../crates/dwerg-anim" }
+libc = "0.2"
+rquickjs = "0.15"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
