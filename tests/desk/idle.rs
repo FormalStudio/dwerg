@@ -652,3 +652,21 @@ fn a_key_goes_by_the_display_of_the_dialog_that_has_the_keyboard() {
         assert!(typed(&mut app).is_empty());
     }
 }
+
+#[test]
+fn extra_brightness_is_unavailable_on_virtual_displays_and_absent_before_version_four() {
+    use dwerg_protocol::client::dwerg_shell_v1::DwergShellV1;
+
+    let desk = start(&["640x480"], "");
+    let mut shell = shell(&desk);
+    let current = shell.shell.as_ref().unwrap().get_desktop(&shell.handle, ());
+    let old = shell.bind_as::<DwergShellV1>(3).get_desktop(&shell.handle, ());
+    shell.sync();
+    let unavailable = "ExtraBrightness { available: 0, enabled: 0 }";
+    assert_eq!(shell.last(&current, "ExtraBrightness"), Some(unavailable));
+    current.set_extra_brightness(1);
+    shell.sync();
+    assert_eq!(shell.told(&current).into_iter().filter(|event| *event == unavailable).count(), 2);
+    assert_eq!(shell.last(&old, "ExtraBrightness"), None);
+    assert_eq!(shell.last(&old, "Done"), Some("Done"));
+}

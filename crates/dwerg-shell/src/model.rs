@@ -228,6 +228,11 @@ pub struct Action(pub String);
 
 impl EventEmitter<Action> for Desktop {}
 
+/// The compositor's answer, including loss of the built-in panel.
+pub(crate) struct ExtraBrightness(pub Option<bool>);
+
+impl EventEmitter<ExtraBrightness> for Desktop {}
+
 /// The compositor is to open a surface that is not there: its name.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Wanted(pub String);
@@ -300,6 +305,9 @@ impl Desktop {
         let commands = surface::desktop(cx, move |event, cx| {
             heard.update(cx, |desktop, cx| match event {
                 DesktopEvent::Action { name } => cx.emit(Action(name)),
+                DesktopEvent::ExtraBrightness { available, enabled } => {
+                    cx.emit(ExtraBrightness((available == 1).then_some(enabled == 1)));
+                }
                 DesktopEvent::Wanted { name, .. } => cx.emit(Wanted(name)),
                 DesktopEvent::DesktopMenu { workspace } => cx.emit(MenuOfDesktop(workspace)),
                 DesktopEvent::SaveWorkspaceLayout { number, layout } => cx.emit(SaveLayout { number, layout }),
@@ -706,6 +714,10 @@ impl Desktop {
             Overview::Apps => OverviewState::Apps,
         };
         self.command(|desktop| desktop.show_overview(state));
+    }
+
+    pub(crate) fn set_extra_brightness(&self, enabled: bool) {
+        self.newer(4, |desktop| desktop.set_extra_brightness(enabled.into()));
     }
 
     /// Opens or closes the popup of this name on the output in use, as its key does.

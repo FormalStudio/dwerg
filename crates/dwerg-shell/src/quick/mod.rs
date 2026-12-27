@@ -532,6 +532,12 @@ impl Quick {
             }
             // Nothing here can undo a switch at the machine.
             What::Airplane => (!known.radios.are_held_off()).then(|| Ask::Airplane(!known.radios.are_off())),
+            What::Extra => {
+                if let Some(on) = self.shown.light.read(cx).extra() {
+                    self.shown.desktop.read(cx).set_extra_brightness(!on);
+                }
+                return;
+            }
             What::Dark => {
                 let to = if Look::of(cx).desktop.is_dark() { "light" } else { "dark" };
                 return self.write("appearance.style", to.into(), cx);
@@ -829,6 +835,7 @@ impl Quick {
                 known: &facts.machine,
                 is_dark: Look::of(cx).desktop.is_dark(),
                 is_quiet: facts.is_quiet,
+                extra: facts.extra,
                 awake: facts.awake_until.as_ref(),
             },
         )

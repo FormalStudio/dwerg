@@ -20,6 +20,7 @@ mod report;
 mod screen;
 mod signals;
 mod steps;
+mod sunlight;
 mod trial;
 mod vrr;
 mod work;
@@ -33,7 +34,7 @@ use std::{
 
 use dwerg_comp::{
     Presented, State,
-    backend::{Backend, BackendError, Gpu, Offer, OutputInfo, Plane, Schedule, Submission, Submitted, Wanted},
+    backend::{Backend, BackendError, Gpu, Offer, OutputInfo, Plane, Schedule, Submission, Submitted, Wanted, Way},
     latch::{self, Busy},
     output::NotTried,
     process,
@@ -457,10 +458,19 @@ impl Tty {
                     self.displays.set(on, connector, &Err(Refusal::Taken));
                     return false;
                 };
+                card.renderer.forget_pq(screen.info.id);
                 screen.lights();
                 self.report.sets(on, &screen.info.name, now());
                 let (crtc, first, lock) = (screen.crtc, screen.first.take(), self.lock.clone());
-                Work::Light { connector, crtc, compositor, card: fd, first, lock }
+                Work::Light {
+                    connector,
+                    crtc,
+                    compositor,
+                    card: fd,
+                    first,
+                    lock,
+                    panel: screen.sunlight.panel.is_some(),
+                }
             }
             Step::Darken { connector, unseen: id } => {
                 news.presented.extend(id.map(|id| (id, unseen())));
@@ -472,12 +482,15 @@ impl Tty {
                     return false;
                 };
                 self.report.sets(on, &screen.info.name, now());
-                Work::Darken { connector, crtc: screen.crtc, compositor, card: fd }
+                let restore = screen.sunlight.active.and(screen.sunlight.panel);
+                Work::Darken { connector, crtc: screen.crtc, compositor, card: fd, restore }
             }
             Step::PutOut(mut screen) => {
                 self.report.sets(on, &screen.info.name, now());
                 let (crtc, compositor, picture) = (screen.crtc, screen.compositor.take(), screen.picture.take());
-                let work = Work::PutOut { crtc, compositor, picture, card: fd };
+                let restore = screen.sunlight.active.and(screen.sunlight.panel);
+                card.renderer.forget_pq(screen.info.id);
+                let work = Work::PutOut { crtc, compositor, picture, card: fd, restore };
                 card.going = Some(screen);
                 work
             }
@@ -757,12 +770,13 @@ impl Tty {
             news.redraw.extend(own.map(|screen| screen.info.id));
         }
         let mode = result.as_ref().ok().and_then(|ready| what.monitor.modes.get(ready.mode)).copied();
-        let result = result.map(|ready| *ready).and_then(|work::Ready { compositor, mode: place, vrr }| {
+        let result = result.map(|ready| *ready).and_then(|work::Ready { compositor, mode: place, vrr, panel }| {
             let mode = mode.ok_or(Refusal::Taken)?;
             let info = describe(on, &what.monitor, what.id, &mode);
             let planes = Planes::new(&card.gbm, compositor.surface().planes(), &card.formats);
             let mut screen = Screen::new(info, mode, compositor, planes, vrr, what.connector, &card.driver);
             screen.did.hdr = what.monitor.hdr;
+            screen.sunlight.panel = panel;
             Ok((Box::new(screen), place))
         });
         self.displays.prepared(on, what.connector, result);
@@ -783,7 +797,7 @@ impl Tty {
         on: DeviceId,
         crtc: crtc::Handle,
         compositor: Box<work::Compositor>,
-        result: Result<(), Refusal>,
+        result: Result<Option<(work::Drawn, Option<f32>)>, Refusal>,
         took: Duration,
         news: &mut News,
     ) {
@@ -793,11 +807,28 @@ impl Tty {
         screen.call = took;
         let early = screen.early.take();
         let Err(error) = result else {
+            if let Ok(Some((picture, white))) = result {
+                screen.picture = Some(work::Picture::Drawn(picture));
+                screen.sunlight.active = white;
+                if white.is_none()
+                    && let Some(card) = self.cards.get_mut(&on)
+                {
+                    card.renderer.forget_pq(screen.info.id);
+                }
+            }
             if let Some((at, sequence)) = early {
                 self.flipped(on, crtc, at, sequence, news);
             }
             return;
         };
+        if screen.switching && !matches!(error, Refusal::Old) {
+            screen.sunlight.refused();
+            if screen.sunlight.active.is_none()
+                && let Some(card) = self.cards.get_mut(&on)
+            {
+                card.renderer.forget_pq(screen.info.id);
+            }
+        }
         screen.refused();
         let id = screen.info.id;
         match error {
@@ -936,16 +967,24 @@ impl Tty {
     }
 
     /// Switches the displays off that no other session would draw on: those of each card without the text of the terminals.
-    /// The last picture of this session would stay on them. Says whether there are any.
+    /// The last picture of this session would stay on them. A console also needs its panel back in SDR.
     fn go_dark(&mut self) -> bool {
         if self.displays.paused() {
             return false;
         }
         let mut any = false;
-        for place in self.places.iter().filter(|place| !place.has_console()) {
+        for place in &self.places {
             let Now::Open(device) = place.now else { continue };
             let Some(card) = self.cards.get(&device) else { continue };
             if self.displays.screens().all(|screen| screen.info.device != device) {
+                continue;
+            }
+            let panel = self.displays.screens().find_map(|screen| {
+                (screen.info.device == device && (screen.sunlight.active.is_some() || screen.switching))
+                    .then_some(screen.sunlight.panel)
+                    .flatten()
+            });
+            if panel.is_none() && place.has_console() {
                 continue;
             }
             // Nothing that waits for another thread is handed over after this.
@@ -953,7 +992,7 @@ impl Tty {
                 self.lock.raise();
             }
             any = true;
-            if let Err(error) = trial::go_dark(&card.fd) {
+            if let Err(error) = trial::go_dark(&card.fd, panel) {
                 tracing::error!(%error, path = %place.path.display(), "the last picture of the session stays");
             }
         }
@@ -978,6 +1017,22 @@ impl Backend for Tty {
         let mut lit: Vec<_> = self.displays.known().map(|screen| screen.info.clone()).collect();
         lit.sort_by_key(|info| (!info.builtin, info.id));
         lit
+    }
+
+    fn extra_brightness_output(&self) -> Option<OutputId> {
+        self.displays.known().find(|screen| screen.sunlight.panel.is_some()).map(|screen| screen.info.id)
+    }
+
+    fn set_extra_brightness(&mut self, output: OutputId, nits: Option<f32>) -> bool {
+        self.displays
+            .screens_mut()
+            .find(|screen| screen.info.id == output)
+            .is_some_and(|screen| screen.sunlight.request(nits))
+    }
+
+    fn extra_brightness_failed(&mut self, output: OutputId) -> Option<bool> {
+        let screen = self.displays.screens_mut().find(|screen| screen.info.id == output)?;
+        std::mem::take(&mut screen.sunlight.failed).then_some(screen.sunlight.active.is_some())
     }
 
     fn devices(&self) -> Vec<DeviceId> {
@@ -1041,9 +1096,33 @@ impl Backend for Tty {
         let Self { cards, displays, .. } = self;
         let gone = || BackendError::NoOutput(frame.output);
         let device = displays.lit_mut(frame.output).ok_or_else(gone)?.info.device;
-        let renderer = &mut cards.get_mut(&device).ok_or_else(gone)?.renderer;
+        let Card { renderer, fd, gbm, .. } = cards.get_mut(&device).ok_or_else(gone)?;
         let (away, asking, plain) = (displays.sets_modes(device), displays.at_work(device), displays.plain(device));
         let screen = displays.lit_mut(frame.output).ok_or_else(gone)?;
+        if let Some(panel) = screen.sunlight.change() {
+            let Some(compositor) = screen.compositor.as_ref() else { return Err(gone()) };
+            let white = screen.sunlight.wanted;
+            let before = renderer.counters();
+            let draw = |target: &mut Dmabuf| match white {
+                Some(nits) => renderer.draw_whole_pq(frame, target, screen.info.transform, nits),
+                None => renderer.draw_whole(frame, target, screen.info.transform),
+            };
+            let picture = work::Drawn::new(compositor, fd, gbm, &lock, screen.info.mode(), draw).map_err(|error| {
+                screen.sunlight.refused();
+                if screen.sunlight.active.is_none() {
+                    renderer.forget_pq(frame.output);
+                }
+                BackendError::Unavailable(error.to_string())
+            })?;
+            let compositor = screen.compositor.take().ok_or_else(gone)?;
+            let flip = work::Flip::Colour { card: fd.clone(), panel, picture, white };
+            screen.last = Some(frame.clone());
+            screen.switching = true;
+            screen.takes_off(began, frame.time, false, Some(true));
+            work::flip(device, screen.crtc, compositor, flip, lock, tell);
+            let counters = renderer.counters() - before;
+            return Ok(Submitted { submission: Submission::Queued, counters, way: Way::without_planes(frame) });
+        }
         let Drawn { different, drew, counters, fence, later, way, tears, held, overlaid } =
             screen.draw(renderer, frame, away, asking, plain)?;
         screen.last = Some(frame.clone());
@@ -1092,7 +1171,7 @@ impl Backend for Tty {
         }
         if away {
             if let Some(compositor) = screen.compositor.take() {
-                work::flip(device, screen.crtc, compositor, number, lock, tell);
+                work::flip(device, screen.crtc, compositor, work::Flip::Frame(number), lock, tell);
             }
         } else {
             screen.queue(tears)?;

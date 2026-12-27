@@ -82,7 +82,7 @@ pub(crate) struct Tools {
     pub(crate) counts: Rc<Counts>,
 }
 
-const SHAPE: &str = include_str!("shaders/shape.glsl");
+const SHAPE: &str = concat!(include_str!("shaders/shape.glsl"), include_str!("shaders/dither.glsl"));
 
 impl Tools {
     pub(crate) fn new(gles: &mut GlesRenderer) -> Result<Self, GlesError> {
@@ -153,6 +153,7 @@ mod tests {
             include_str!("shaders/shadow.frag"),
             include_str!("shaders/material.frag"),
             include_str!("shaders/picture.frag"),
+            include_str!("shaders/pq.frag"),
         ];
         let words = |text: &str| -> Vec<String> {
             text.split(|c: char| !c.is_alphanumeric() && c != '_').map(str::to_owned).collect()

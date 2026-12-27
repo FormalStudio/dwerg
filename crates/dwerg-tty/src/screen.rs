@@ -27,6 +27,7 @@ use crate::{
     planes::{Piece, Planes},
     report,
     steps::Steps,
+    sunlight::Sunlight,
     vrr::{Display, Vrr},
     work::{self, Compositor, Picture, now},
 };
@@ -141,6 +142,9 @@ pub struct Screen {
     /// What its lowest plane takes.
     pub scanout: FormatSet,
     pub vrr: Vrr,
+    pub sunlight: Sunlight,
+    /// This frame carries a change of colour space in a separate buffer, outside Smithay's swapchain.
+    pub switching: bool,
     /// The picture of a fullscreen window that was scanned out last, and since when.
     window: Option<((Id, CommitCounter), Time)>,
     /// Whether the last frame waited for no refresh.
@@ -180,6 +184,7 @@ impl Pipe for Screen {
             compositor.reset_buffer_ages();
         }
         self.early = None;
+        self.switching = false;
         self.flight.take().is_some_and(|flight| flight.asked_for)
     }
 
@@ -234,6 +239,8 @@ impl Screen {
             planes,
             scanout,
             vrr,
+            sunlight: Sunlight::default(),
+            switching: false,
             window: None,
             tore: false,
             last: None,
@@ -336,7 +343,8 @@ impl Screen {
             compositor.reset_buffer_ages();
         }
         let before = renderer.counters();
-        let arranged = self.planes.arrange(renderer, frame)?;
+        let white = self.sunlight.wanted;
+        let arranged = self.planes.arrange(renderer, frame, white)?;
         let picture = arranged.picture();
         if let Some((last, at)) = &self.window
             && compositor.vrr_enabled()
@@ -359,8 +367,9 @@ impl Screen {
             });
         }
         let few = FrameFlags::ALLOW_PRIMARY_PLANE_SCANOUT_ANY | FrameFlags::ALLOW_CURSOR_PLANE_SCANOUT;
-        let tries = !plain && !self.whole;
-        let mut flags = match (self.whole, plain) {
+        let composite = self.whole || white.is_some();
+        let tries = !plain && !composite;
+        let mut flags = match (composite, plain) {
             (true, _) => FrameFlags::empty(),
             (false, true) => few,
             (false, false) => few | FrameFlags::ALLOW_OVERLAY_PLANE_SCANOUT,
@@ -410,7 +419,9 @@ impl Screen {
         } else if let Some(pointer) = arranged.pointer(&states) {
             *self.did.pointer.entry(pointer).or_default() += 1;
         }
-        let way = if tries {
+        let way = if white.is_some() {
+            Way::without_planes(frame)
+        } else if tries {
             self.planes.judge(renderer, frame.size, &arranged, scanned_out, &states, !busy)
         } else {
             Way::Busy
@@ -458,6 +469,7 @@ impl Screen {
     /// would be worked out from a picture that is not there.
     pub fn refused(&mut self) {
         self.flight = None;
+        self.switching = false;
         self.whole = true;
         if let Some(compositor) = &mut self.compositor {
             compositor.reset_buffer_ages();
@@ -466,6 +478,9 @@ impl Screen {
 
     /// The mode is about to be set with a picture that is not the compositor's.
     pub fn lights(&mut self) {
+        self.sunlight.active = None;
+        self.sunlight.wanted = None;
+        self.switching = false;
         self.clock.forget();
         self.steps.interrupted();
         self.whole = true;
@@ -553,8 +568,10 @@ impl Screen {
             "a frame was seen"
         );
         if flight.asked_for {
-            self.picture = None;
-            self.whole = false;
+            self.whole = std::mem::take(&mut self.switching);
+            if !self.whole {
+                self.picture = None;
+            }
             self.locks &= !flight.locks;
             self.buffers.retain(|(number, _)| *number >= self.number);
             self.overlaid = flight.overlaid;

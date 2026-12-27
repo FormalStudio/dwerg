@@ -51,6 +51,7 @@ impl State {
         to.awake(self.awake_for());
         to.lock_keys(self.shell.lock_keys);
         to.locked(self.is_locked().into());
+        self.send_brightness(to);
         to.done();
         self.send_shares(to);
         self.send_question(to);
@@ -318,6 +319,7 @@ impl Dispatch2<DwergDesktopV1, State> for Object {
                 u32::MAX => Some(None),
                 seconds => Some(Some(seconds)),
             }),
+            Request::SetExtraBrightness { enabled } => state.boost_panel(enabled != 0),
             Request::Lock => state.lock_slowly(),
             Request::SetLayout { index } => state.set_layout(index),
             Request::SetWorkspaceLayout { workspace, layout } => {
@@ -364,6 +366,9 @@ impl Dispatch2<DwergDesktopV1, State> for Object {
 
     fn destroyed(&self, state: &mut State, _: ClientId, object: &DwergDesktopV1) {
         state.shell.desktops.retain(|desktop| desktop != object);
+        if state.shell.desktops.is_empty() {
+            state.boost_panel(false);
+        }
         state.forget_chosen();
     }
 }

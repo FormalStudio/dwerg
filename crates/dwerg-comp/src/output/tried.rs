@@ -109,6 +109,7 @@ impl State {
 
     /// Something of the monitors is different, or of what becomes of them. For the backend.
     pub fn displays_moved(&mut self) {
+        self.boost_capability_changed();
         self.look_at_offers();
         if self.outputs.trial.as_ref().is_none_or(|trial| trial.before.is_none()) {
             return;

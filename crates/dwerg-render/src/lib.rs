@@ -17,6 +17,7 @@ mod element;
 mod offscreen;
 mod picture;
 mod pool;
+mod pq;
 mod rehearsal;
 mod renderer;
 mod shape;
