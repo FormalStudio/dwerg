@@ -168,8 +168,10 @@ impl State {
         if open {
             self.prepare(i, reason);
         }
+        let is_locked = self.is_locked();
         let s = &mut self.shell.surfaces[i];
         s.open = open;
+        s.over_lock |= open && is_locked && s.role == Role::Osd;
         let object = s.object.clone();
         if open {
             #[cfg(feature = "test-control")]

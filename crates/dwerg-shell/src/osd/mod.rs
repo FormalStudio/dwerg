@@ -62,6 +62,13 @@ pub(crate) struct Picture {
     name: Option<SharedString>,
 }
 
+impl Picture {
+    /// It is over the lock, where it is nobody's business what the user's devices are called.
+    pub(crate) fn is_seen_by_anybody(&mut self) {
+        self.name = None;
+    }
+}
+
 /// The surface on one display.
 pub struct Osd {
     picture: Option<Picture>,

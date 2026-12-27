@@ -211,6 +211,7 @@ impl State {
         self.is_locked().then(|| {
             let mut nodes: Vec<_> = layer(Layer::Lock).into_iter().collect();
             if !self.is_ending() {
+                nodes.extend(self.osds_over_lock(output));
                 nodes.extend(self.cursor_node(output));
                 nodes.extend(layer(Layer::Saver));
             }

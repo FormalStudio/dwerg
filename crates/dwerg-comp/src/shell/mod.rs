@@ -77,6 +77,8 @@ struct RoleSurface {
     shown: bool,
     /// What it was told, which is also hidden while the session is locked or its output is off.
     seen: bool,
+    /// An OSD that has opened behind the lock, so it is seen over that.
+    over_lock: bool,
     /// Until when it is on its way.
     motion: Option<TimerId>,
     opening: Option<motion::Opening>,
@@ -714,7 +716,7 @@ impl State {
     fn tell_seen(&mut self, i: usize) {
         let s = &self.shell.surfaces[i];
         let seen =
-            s.shown && self.shell.bars.draws(s) && (s.role == Role::Lock || !self.is_locked()) && !self.is_off(s.on);
+            s.shown && self.shell.bars.draws(s) && (self.is_over_lock(s) || !self.is_locked()) && !self.is_off(s.on);
         let s = &mut self.shell.surfaces[i];
         if std::mem::replace(&mut s.seen, seen) != seen {
             s.object.visibility(if seen { Visibility::Shown } else { Visibility::Hidden });
@@ -914,10 +916,27 @@ impl State {
         self.dialog().is_none_or(|dialog| dialog == base)
     }
 
-    /// What is open by itself closes when the session is locked. A dialog stays for afterwards.
+    /// What is open by itself closes when the session is locked. A dialog stays for afterwards. What an OSD says can be
+    /// about the session, so nothing is left of it, and only the next key's is seen over the lock.
     pub(crate) fn close_for_lock(&mut self) {
         self.close_popups(None, Reason::Desktop);
         self.shell_pressed(None);
+        for i in 0..self.shell.surfaces.len() {
+            if self.shell.surfaces[i].role == Role::Osd {
+                self.shell.surfaces[i].over_lock = false;
+                self.set_open(i, false, Reason::Desktop);
+            }
+        }
+    }
+
+    fn is_over_lock(&self, s: &RoleSurface) -> bool {
+        s.role == Role::Lock || s.over_lock
+    }
+
+    /// The OSDs of an output that are seen over the lock, for as long as there is something of them.
+    pub(crate) fn osds_over_lock(&self, output: OutputId) -> impl Iterator<Item = NodeId> {
+        let seen = move |s: &&RoleSurface| s.on == output && s.over_lock && (s.open || s.motion.is_some());
+        self.shell.surfaces.iter().filter(seen).filter_map(|s| s.node)
     }
 
     /// Asks the lock's process for a sign of life, which is the answer to a configure. False when it has nothing to answer
@@ -1196,6 +1215,7 @@ impl Dispatch2<DwergShellV1, State> for Bound {
                     open: false,
                     shown: false,
                     seen: false,
+                    over_lock: false,
                     motion: None,
                     opening: None,
                     keyboard: false,
