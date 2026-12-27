@@ -371,7 +371,26 @@ mod tests {
         assert_ne!(left(), first);
     }
 
-    /// The older one can still make its pictures when the user takes them back.
+    /// The user takes the pictures back after the first check, before the curtain answers.
+    #[test]
+    fn a_turn_can_end_while_the_curtain_checks_the_mark() {
+        use std::io::{Read, Write};
+
+        let dir = tempfile::tempdir().unwrap();
+        let socket = dir.path().join("socket");
+        let listener = UnixListener::bind(&socket).unwrap();
+        let mut turn = Turn::default();
+        let older = turn.next();
+        let curtain = std::thread::spawn(move || {
+            let (mut client, _) = listener.accept().unwrap();
+            client.read_to_end(&mut Vec::new()).unwrap();
+            turn.next();
+            client.write_all(b"false").unwrap();
+        });
+        assert!(!Own::default().tell(&socket, &older).unwrap());
+        curtain.join().unwrap();
+    }
+
     #[test]
     fn nothing_older_comes_after_what_was_said_last() {
         let dir = tempfile::tempdir().unwrap();
