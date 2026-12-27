@@ -25,10 +25,7 @@ impl State {
             return;
         }
         // Quick Settings must finish closing before the shell takes that picture.
-        let quick = self
-            .shell_popup()
-            .and_then(|popup| self.shell_name(popup))
-            .is_some_and(|(_, name)| name == "quick-settings");
+        let quick = self.popup_visible("quick-settings");
         if quick || !self.shell_desktops().any(|to| to.version() >= 6) {
             return self.tell_action(name);
         }
@@ -52,7 +49,7 @@ impl State {
     fn draw_snapshot(&mut self, output: OutputId, serial: u32) -> Option<Snapshot> {
         self.lay_committed();
         let device = self.outputs.info(output)?.device;
-        let local = !self.casting() && self.outputs.lit_mirrors().next().is_none();
+        let local = self.can_print_locally();
         let at = self.now();
         let mut frame = self.scene.sample(output, at)?;
         if !local {
@@ -100,9 +97,15 @@ impl State {
         };
         let whole = Rectangle::from_size(shot.size);
         for wanted in stream.wanted.drain(..) {
-            if let Some((copy, ready, reads)) =
+            // Direct GPU writes could disclose local pixels before the delivery check.
+            if shot.local && super::get_dmabuf(&wanted.buffer).is_ok() {
+                wanted.answer.refuse();
+                continue;
+            }
+            if let Some((mut copy, ready, reads)) =
                 self.copy(shot.device, &mut shot.picture, whole, Some(whole), wanted, shot.at)
             {
+                copy.local = shot.local;
                 begun.push(Begun { stream: stream.number, number: copy.number, ready, reads });
                 stream.copies.push(copy);
             }

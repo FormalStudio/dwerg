@@ -284,6 +284,13 @@ impl State {
                     self.window_placed(*id);
                 }
             }
+            // A quarter can go away while its neighbour keeps its geometry, focus and tiled edges.
+            if changes
+                .iter()
+                .any(|change| matches!(change, Change::WindowRemoved(_) | Change::Window(_) | Change::Place(_)))
+            {
+                self.refresh_tile_corners(&changes);
+            }
         }
         self.follow_sizes(&changes, before);
         new.into_iter().for_each(|window| self.opened_out_of_view(window));

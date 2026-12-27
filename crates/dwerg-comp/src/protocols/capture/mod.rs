@@ -158,6 +158,8 @@ struct Wanted {
 
 /// A picture on its way into a client's buffer.
 struct Copying {
+    /// This picture can contain private pixels. Sharing may start while the GPU reads it.
+    local: bool,
     number: u64,
     client: ClientId,
     answer: Answer,
@@ -456,8 +458,7 @@ impl State {
             let local = stream.share.is_none()
                 && matches!(stream.owner, Owner::Session(_))
                 && stream.wanted.first().is_some_and(|ask| self.is_shell(&ask.client))
-                && !self.casting()
-                && self.outputs.lit_mirrors().next().is_none();
+                && self.can_print_locally();
             if self.copy_snapshot(stream, local, &mut begun) {
                 continue;
             }
@@ -574,9 +575,10 @@ impl State {
                 continue;
             }
             let waits = wanted.waits;
-            let Some((copy, ready, reads)) = self.copy(device, target, whole, changed, wanted, picture.time) else {
+            let Some((mut copy, ready, reads)) = self.copy(device, target, whole, changed, wanted, picture.time) else {
                 continue;
             };
+            copy.local = local;
             if waits {
                 stream.changes.send(copy.number);
             }
@@ -621,7 +623,7 @@ impl State {
             Ok((ready, reads)) => {
                 let captures = &mut self.protocols.captures;
                 captures.copies += 1;
-                Some((Copying { number: captures.copies, client, answer, changed, at }, ready, reads))
+                Some((Copying { local: false, number: captures.copies, client, answer, changed, at }, ready, reads))
             }
             Err(error) => {
                 complain(&error);
@@ -631,6 +633,10 @@ impl State {
         }
     }
 
+    fn can_print_locally(&self) -> bool {
+        !self.casting() && self.outputs.lit_mirrors().next().is_none()
+    }
+
     /// The GPU has done a copy. The client may have thrown its frame away meanwhile.
     fn copied(&mut self, stream: OutputId, number: u64, reads: Option<Reads>) {
         let Some(i) = self.protocols.captures.streams.iter().position(|other| other.number == stream) else { return };
@@ -638,7 +644,9 @@ impl State {
         let Some(at) = copies.iter().position(|copy| copy.number == number) else { return };
         let copy = copies.swap_remove(at);
         let Stream { of, share, .. } = self.protocols.captures.streams[i];
-        let given = share.is_none_or(|share| self.may_give(share, of)) && reads.is_none_or(|reads| self.finish(&reads));
+        let given = (!copy.local || self.can_print_locally())
+            && share.is_none_or(|share| self.may_give(share, of))
+            && reads.is_none_or(|reads| self.finish(&reads));
         self.protocols.captures.streams[i].changes.end(number, given);
         if given {
             copy.answer.give(copy.changed, copy.at);

@@ -510,9 +510,16 @@ fn a_quarter_tile_closes_only_the_corner_it_touches() {
         window
     };
     let quarter = snap(&mut app, "top-right", (1279., 10.), (640, 400));
+    let lower = snap(&mut app, "bottom-right", (1279., 790.), (640, 400));
     let _half = snap(&mut app, "left", (0., 400.), (640, 800));
     app.ack(&quarter.xdg);
     quarter.surface.commit();
+    app.sync();
+    desk.advance(ms(1000));
+    assert_eq!(desk.capture(1).at(639, 799), crate::windows::rgba(BLUE));
+    lower.toplevel.destroy();
+    lower.xdg.destroy();
+    lower.surface.destroy();
     app.sync();
     desk.advance(ms(1000));
     let image = desk.capture(1);

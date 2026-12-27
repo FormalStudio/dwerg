@@ -31,6 +31,10 @@ fn the_battery_opens_the_power_page_even_when_settings_is_already_running() {
 }
 
 fn studio(home: &Path, output: &str) -> Desk {
+    studio_with(home, &[output], UNTURNED)
+}
+
+fn studio_with(home: &Path, outputs: &[&str], settings: &str) -> Desk {
     program_in(
         home,
         "wl-copy",
@@ -42,13 +46,8 @@ mv "$HOME/copy" "$HOME/clipboard""#,
     let path = format!("PATH={}:/usr/bin:/bin", home.display());
     let pictures = format!("XDG_PICTURES_DIR={}/Pictures", home.display());
     let home = format!("HOME={}", home.display());
-    let scene = Scene {
-        apps: SETTINGS,
-        environment: &[&path, &pictures, &home],
-        outputs: &[output],
-        settings: UNTURNED,
-        ..Scene::default()
-    };
+    let scene =
+        Scene { apps: SETTINGS, environment: &[&path, &pictures, &home], outputs, settings, ..Scene::default() };
     Desk::open(scene, laptop())
 }
 
@@ -292,4 +291,56 @@ fn the_keyboard_without_print_opens_the_same_selection_and_preserves_the_press()
     let picture = saved(stage, home.path());
     assert_eq!(picture.bounds([2, 82, 216, 255]), before.bounds([2, 82, 216, 255]));
     assert!(picture.bounds([2, 82, 216, 255]).is_some());
+}
+
+#[test]
+fn print_during_the_closing_motion_waits_until_quick_settings_is_gone() {
+    let home = tempfile::tempdir().unwrap();
+    let desk = studio_with(home.path(), &["1200x800"], DARK);
+    let stage = &desk.stage;
+    stage.settle();
+    let area = (850, 80, 320, 320);
+    let plain = stage.desk.capture(1).part(area);
+    desk.show();
+    stage.desk.control(&Command::Toggle { name: "quick-settings".into() });
+    stage.desk.frame();
+    assert!(!quick(&stage.desk.report()).open);
+    assert!(stage.desk.capture(1).part(area) != plain, "the popup had already vanished");
+    stage.press(99);
+    stage.rest(selecting);
+    stage.key(ENTER);
+    assert!(saved(stage, home.path()).part(area) == plain, "the fading popup leaked into Print");
+}
+
+#[test]
+fn a_mirror_lit_during_readback_refuses_the_local_frozen_picture() {
+    let home = tempfile::tempdir().unwrap();
+    let settings = format!("{UNTURNED}\napps.'org.example.Notes'.private = true");
+    let desk = studio_with(home.path(), &["1200x800", "1200x800"], &settings);
+    let stage = &desk.stage;
+    let screen = &stage.desk;
+    screen.control(&Command::Settings { toml: settings.clone() });
+    let ink = crate::private::INK;
+    stage.app.borrow_mut().commit(&stage.windows[0].surface, (400, 300), ink);
+    stage.settle();
+    assert!(screen.capture(1).bounds(crate::windows::rgba(ink)).is_some());
+    screen.control(&Command::HoldCopies(true));
+    screen.control(&Command::Reset);
+    stage.press(99);
+    // The shell asks for the frozen display first, then the windows in the same batch.
+    // Once a window has drawn, the display readback is already in flight.
+    screen.until("the first batch is held", |r| r.frames.iter().any(|frame| frame.captured > 0));
+    screen
+        .control(&Command::Settings { toml: format!("{settings}\n[[display]]\nmodel = 'Headless 2'\nuse = 'mirror'") });
+    screen.advance(ms(300));
+    assert_eq!(screen.report().outputs.len(), 1);
+    assert!(screen.capture(2).bounds(crate::windows::rgba(ink)).is_none());
+    screen.control(&Command::HoldCopies(false));
+    let report = screen.until("Print reports failure instead of displaying private pixels", |r| {
+        selecting(r)
+            || r.surfaces.iter().any(|surface| surface.role == u32::from(dwerg_test::Role::Banner) && surface.open)
+    });
+    assert!(!selecting(&report), "the local picture was delivered after mirroring started");
+    assert!(!home.path().join("clipboard").exists());
+    assert!(!home.path().join("Pictures/Screenshots").exists());
 }

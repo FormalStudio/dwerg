@@ -987,6 +987,11 @@ impl State {
         closed | (!on_switcher && self.end_held(Reason::Pointer))
     }
 
+    /// A popup remains visible during the closing motion, after it has given up input.
+    pub(crate) fn popup_visible(&self, name: &str) -> bool {
+        self.shell.surfaces.iter().any(|s| s.role == Role::Popup && s.name == name && (s.open || s.motion.is_some()))
+    }
+
     /// The popup of the shell that is open.
     pub(crate) fn shell_popup(&self) -> Option<&WlSurface> {
         self.shell.surfaces.iter().find(|s| s.role == Role::Popup && s.open).map(|s| &s.surface)

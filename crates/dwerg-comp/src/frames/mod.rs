@@ -272,6 +272,27 @@ impl State {
         self.lay_previews(&root);
     }
 
+    /// Refresh only rounded tiled clients that did not already receive a placement.
+    pub(crate) fn refresh_tile_corners(&mut self, changes: &[dwerg_layout::Change]) {
+        use dwerg_layout::Change;
+        let ids = self
+            .framing
+            .windows
+            .iter()
+            .filter_map(|(&id, frame)| {
+                let drawn = frame.drawn.as_ref()?;
+                (drawn.corners.contains(&Corner::Rounded)
+                    && self.desktop.layout().window(id).is_some()
+                    && self.desktop.layout().tiled(id) != Edges::default()
+                    && !changes.iter().any(|change| matches!(change, Change::Window(w) | Change::Place(w) if *w == id)))
+                .then_some(id)
+            })
+            .collect::<Vec<_>>();
+        for id in ids {
+            self.frame_window(id);
+        }
+    }
+
     /// Some clients keep transparent corners despite the tiled configure. Extend a small piece of
     /// the live picture behind each notch on an interior edge. A gap or a vacant tile has no such edge.
     fn seams(&self, id: WindowId, drawn: &Drawn, own: Rect, size: Rect) -> Option<[Option<Node>; 4]> {
