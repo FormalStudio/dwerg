@@ -1,5 +1,6 @@
 //! Headphone controls owned only by the active desktop session.
 mod airpods;
+pub(crate) mod bridge;
 pub use airpods::{Level, Noise};
 
 use crate::machine::bluetooth::Bluetooth;
@@ -16,7 +17,7 @@ use std::{
 use zbus::{Connection, Proxy, zvariant::OwnedObjectPath};
 
 /// A connected headset. Only confirmed readings appear as current values.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Headset {
     /// BlueZ device path.
     pub path: String,
@@ -84,7 +85,7 @@ async fn session(bus: &Connection) -> zbus::Result<Proxy<'_>> {
 // claim. Queue without replacing the owner and subscribe before requesting the name.
 async fn claim(owner: &Connection) -> zbus::Result<()> {
     use zbus::fdo::{DBusProxy, RequestNameFlags, RequestNameReply};
-    let name = "org.dwerg.Headphones";
+    let name = bridge::NAME;
     let proxy = DBusProxy::new(owner).await?;
     let mut acquired = proxy.receive_name_acquired().await?;
     let flags = std::iter::empty::<RequestNameFlags>().collect();
@@ -122,10 +123,13 @@ pub(crate) async fn follow(
         let work = async {
             // A dedicated connection releases the claim even when this future is cancelled.
             let Ok(owner) = Connection::session().await else { return };
-            if claim(&owner).await.is_err() {
-                return;
-            }
-            watch(bus, control, &changes, &mut devices, &tell).await;
+            let Ok(server) = bridge::Server::start(&owner).await else { return };
+            let (tx, rx) = async_channel::bounded(1);
+            let publish = |items: Vec<Headset>| {
+                let _ = tx.force_send(items.clone());
+                tell(items);
+            };
+            or(watch(bus, control, &changes, &mut devices, &publish), server.serve(&owner, control, rx)).await;
         };
         or(inactive, work).await;
         control.commands.borrow_mut().clear();

@@ -249,6 +249,8 @@ impl Machine {
         let accessories = async {
             if let Some(control) = &self.headphones {
                 let _ = headphones::follow(bus, control, rx, |items| tell(Told::Headphones(items))).await;
+            } else if let Ok(session) = self.session().await {
+                let _ = headphones::bridge::follow(&session, |items| tell(Told::Headphones(items))).await;
             }
         };
         let mut last = None;
@@ -293,10 +295,19 @@ impl Machine {
             Ask::RetryHeadphones => {
                 if let Some(control) = &self.headphones {
                     control.retry();
+                } else if let Ok(session) = self.session().await {
+                    // Opening Bluetooth is also useful outside Dwerg, with no controller.
+                    let _ = headphones::bridge::retry(&session).await;
                 }
             }
             Ask::Noise(path, mode) => {
-                if !self.headphones.as_ref().is_some_and(|control| control.set(&path, mode)) {
+                let sent = match &self.headphones {
+                    Some(control) => control.set(&path, mode),
+                    None => headphones::bridge::set(&self.session().await.map_err(failed)?, &path, mode)
+                        .await
+                        .map_err(failed)?,
+                };
+                if !sent {
                     return Err(Failure::Other);
                 }
             }

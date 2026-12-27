@@ -25,51 +25,122 @@ fn disconnected_and_unpaired_devices_start_no_accessory_channel() {
     assert_eq!(connected(&list), Devices::from([("/dev1".into(), "01:02:03:04:05:06".into())]));
 }
 
-#[test]
-fn a_new_session_waits_for_the_previous_controller_to_drop() {
+fn private_bus(test: impl AsyncFnOnce(&str)) {
     use std::{
         io::{BufRead, BufReader},
         process::{Command, Stdio},
     };
     #[allow(clippy::disallowed_methods, reason = "private test bus")]
-    let mut child = Command::new("dbus-daemon")
+    let child = Command::new("dbus-daemon")
         .args(["--session", "--nofork", "--print-address"])
         .stdout(Stdio::piped())
         .spawn()
         .unwrap();
+    struct Guard(std::process::Child);
+    impl Drop for Guard {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+    let mut child = Guard(child);
     let mut address = String::new();
-    BufReader::new(child.stdout.take().unwrap()).read_line(&mut address).unwrap();
-    let result = block_on(or(
-        async {
-            let open = || Builder::address(address.trim()).unwrap().build();
-            let first = open().await.unwrap();
-            claim(&first).await.unwrap();
-            let second = open().await.unwrap();
-            let next = claim(&second);
-            futures_lite::pin!(next);
-            assert!(
-                or(
-                    async {
-                        next.as_mut().await.unwrap();
-                        false
-                    },
-                    async {
-                        Timer::after(Duration::from_millis(50)).await;
-                        true
+    BufReader::new(child.0.stdout.take().unwrap()).read_line(&mut address).unwrap();
+    block_on(or(test(address.trim()), async {
+        Timer::after(Duration::from_secs(8)).await;
+        panic!("no response on the private bus");
+    }));
+}
+
+#[test]
+fn a_new_session_waits_for_the_previous_controller_to_drop() {
+    private_bus(async |address| {
+        let open = || Builder::address(address).unwrap().build();
+        let first = open().await.unwrap();
+        claim(&first).await.unwrap();
+        let second = open().await.unwrap();
+        let next = claim(&second);
+        futures_lite::pin!(next);
+        assert!(
+            or(
+                async {
+                    next.as_mut().await.unwrap();
+                    false
+                },
+                async {
+                    Timer::after(Duration::from_millis(50)).await;
+                    true
+                }
+            )
+            .await
+        );
+        drop(first);
+        next.await.unwrap();
+    });
+}
+
+#[test]
+fn settings_hears_the_active_desktop_and_uses_its_channel_across_handover() {
+    use crate::machine::{Ask, Machine, Told};
+
+    private_bus(async |address| {
+        let open = || Builder::address(address).unwrap().build();
+        let switches = tempfile::tempdir().unwrap();
+        let settings = Machine::new(switches.path().into(), Some(open().await.unwrap()));
+        let (tx, rx) = async_channel::unbounded();
+        let listen = settings.follow(|told| {
+            if let Told::Headphones(items) = told {
+                tx.try_send(items).unwrap();
+            }
+        });
+        let check = async {
+            assert!(rx.recv().await.unwrap().is_empty());
+            for percent in [77, 44] {
+                let owner = open().await.unwrap();
+                let server = bridge::Server::start(&owner).await.unwrap();
+                let control = Control::default();
+                let (commands, modes) = async_channel::bounded(1);
+                let (retry, again) = async_channel::bounded(1);
+                let (send, changes) = async_channel::bounded(1);
+                let path = "/org/bluez/hci0/dev_1".to_owned();
+                control.commands.borrow_mut().insert(path.clone(), commands);
+                control.retries.borrow_mut().insert(path.clone(), retry);
+                let run = async {
+                    let mut device = Headset {
+                        model: "airpods_pro_2".into(),
+                        path: path.clone(),
+                        left: Some(Level { percent, charging: false }),
+                        mode: Some(Noise::Off),
+                        modes: vec![Noise::Off, Noise::Cancelling],
+                        ..Default::default()
+                    };
+                    send.send(vec![device.clone()]).await.unwrap();
+                    let devices = loop {
+                        let found = rx.recv().await.unwrap();
+                        if !found.is_empty() {
+                            break found;
+                        }
+                    };
+                    assert_eq!(devices, [device.clone()]);
+                    assert!(settings.run(Ask::Noise(path.clone(), Noise::Adaptive)).await.is_err());
+                    settings.run(Ask::Noise(path.clone(), Noise::Cancelling)).await.unwrap();
+                    assert_eq!(modes.recv().await.unwrap(), Noise::Cancelling);
+                    settings.run(Ask::RetryHeadphones).await.unwrap();
+                    again.recv().await.unwrap();
+                    device.mode = Some(Noise::Cancelling);
+                    send.send(vec![device.clone()]).await.unwrap();
+                    loop {
+                        if rx.recv().await.unwrap() == [device.clone()] {
+                            break;
+                        }
                     }
-                )
-                .await
-            );
-            drop(first);
-            next.await.unwrap();
-            true
-        },
-        async {
-            Timer::after(Duration::from_secs(3)).await;
-            false
-        },
-    ));
-    child.kill().unwrap();
-    child.wait().unwrap();
-    assert!(result);
+                };
+                or(run, server.serve(&owner, &control, changes)).await;
+                drop(owner);
+                assert!(rx.recv().await.unwrap().is_empty());
+                assert!(settings.run(Ask::Noise(path, Noise::Off)).await.is_err());
+            }
+        };
+        or(check, listen).await;
+    });
 }

@@ -29,6 +29,12 @@ pub enum Noise {
     Adaptive = 4,
 }
 
+impl Noise {
+    pub(super) fn from_code(value: u8) -> Option<Self> {
+        [Self::Off, Self::Cancelling, Self::Transparency, Self::Adaptive].into_iter().find(|mode| *mode as u8 == value)
+    }
+}
+
 /// Identity from the device's vendor/product pair, independent of its editable name.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Model {
@@ -137,13 +143,8 @@ impl State {
             // The mic can switch the primary and secondary earbud at any time.
             (6, [a @ 0..=2, b @ 0..=2]) => self.worn = Some(*a == 0 || *b == 0),
             (9, [0x0d, value, 0, 0, 0]) => {
-                self.noise = Some(match value {
-                    1 => Noise::Off,
-                    2 => Noise::Cancelling,
-                    3 => Noise::Transparency,
-                    4 => Noise::Adaptive,
-                    _ => return false,
-                })
+                let Some(mode) = Noise::from_code(*value) else { return false };
+                self.noise = Some(mode);
             }
             _ => return false,
         }
