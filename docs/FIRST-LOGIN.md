@@ -26,7 +26,8 @@ Nothing has to be enabled or started again, and GNOME goes on. Its settings, its
 Super opens the overview, whose dash has the apps that GNOME has there at first. A click starts one. Everything else is found by typing in
 the overview: `console` and Enter for GNOME's terminal, `settings` for those of Dwerg.
 
-There is no menu to log out with yet. This does it from the terminal, and closes every app without a question:
+To log out, click the status icons at the right end of the bar, then the power button, and choose **Log Out…**. This does it from a
+terminal, and closes every app without a question:
 
 ```sh
 systemctl --user stop graphical-session.target
