@@ -15,7 +15,7 @@ use zeroize::Zeroizing;
 
 use crate::{
     Family, Installed, Model, PAGES, appearance,
-    bar::{self, EDGE, PINNED, Pin, Program, TILES},
+    bar::{self, EDGE, PINNED, Pin, Program, TILES, picture},
     bluetooth::{self, Pairs},
     control::{Now, open, said},
     displays::{self, Displays},
@@ -25,6 +25,7 @@ use crate::{
     pages::{homes, is_found, is_there, page, place, title, working},
     prefs,
     row::{Said, dot, has_page, row, set, trouble},
+    shares,
     shortcuts::{self, COMMANDS, Draft, EditCommand, TakeAway},
     sound,
     strip::{self, Held, MoveItem},
@@ -100,7 +101,7 @@ impl Shown {
         match self {
             Self::Page(id) => page(id).map_or("Settings", |page| title(page, model)).into(),
             Self::Finger => fingers::title(Page::Fingerprint, model.reader()).into(),
-            Self::App(app) => app.clone().into(),
+            Self::App(app) => model.name_of(app).into(),
             Self::Shortcuts => "Keyboard Shortcuts".into(),
             Self::Command(at) if *at < model.bindings().commands.len() => "Your Own Shortcut".into(),
             Self::Command(_) => "New Shortcut".into(),
@@ -203,7 +204,6 @@ pub struct View {
     /// The layout that is to be added.
     layout: Option<String>,
     /// The apps there are, once they have been read.
-    programs: Option<Rc<Vec<Program>>>,
     /// What is searched for among the shortcuts.
     keys: Entity<TextFieldState>,
     /// What is typed of a shortcut.
@@ -300,7 +300,6 @@ impl View {
             families,
             names,
             layout: None,
-            programs: None,
             keys,
             draft,
             rule,
@@ -383,6 +382,9 @@ impl View {
         if shown == Shown::Shortcuts && !matches!(self.shown, Shown::Choice(_) | Shown::Command(_)) {
             self.keys.update(cx, |keys, cx| keys.set_text("", window, cx));
         }
+        if ![&self.shown, &shown].iter().any(|shown| matches!(shown, Shown::App(_))) {
+            self.names.update(cx, |names, cx| names.set_text("", window, cx));
+        }
         self.stop_joining(window, cx);
         self.shown = shown;
         self.scans += 1;
@@ -395,6 +397,9 @@ impl View {
         self.clear(window, cx);
         if self.shown == Shown::Page(Page::Network.id()) {
             self.scan(self.scans, cx);
+        }
+        if [Page::Apps, Page::Notifications, Page::Privacy].map(|page| Shown::Page(page.id())).contains(&self.shown) {
+            Self::read_programs(cx);
         }
     }
 
@@ -526,10 +531,7 @@ impl View {
         self.draft.shortcut.update(cx, |typed, cx| typed.set_text("", window, cx));
         self.names.update(cx, |names, cx| names.set_text("", window, cx));
         if key == PINNED {
-            let this = cx.weak_entity();
-            nd::system::spawn(async { Program::all() }, move |programs, cx| {
-                let _ = this.update(cx, |this, cx| this.offer_programs(programs, cx));
-            });
+            Self::read_programs(cx);
         }
         if appearance::has_page(record) && !appearance::is_wallpaper(key) {
             // Something may have been installed since the last time. What was there is shown until this is read.
@@ -548,10 +550,16 @@ impl View {
         }
     }
 
-    /// Takes the apps that can be pinned.
+    fn read_programs(cx: &mut Context<Self>) {
+        let this = cx.weak_entity();
+        nd::system::spawn(async { Program::all() }, move |programs, cx| {
+            let _ = this.update(cx, |this, cx| this.offer_programs(programs, cx));
+        });
+    }
+
+    /// Takes the apps that are installed.
     pub fn offer_programs(&mut self, programs: Vec<Program>, cx: &mut Context<Self>) {
-        self.programs = Some(Rc::new(programs));
-        cx.notify();
+        self.model.update(cx, |model, cx| model.offer_programs(programs, cx));
     }
 
     /// Takes what there is to choose from.
@@ -754,14 +762,20 @@ impl View {
                     }
                     groups.push(group);
                 }
+                if *id == place(Page::Privacy).id {
+                    groups.push(shares::group(&self.model, cx));
+                }
                 if *id == place(Page::Keyboard).id {
                     groups.push(self.to_shortcuts(cx));
                 }
-                for (record, apps) in self.of_apps(cx) {
-                    let rows = apps
-                        .into_iter()
-                        .map(|(app, key)| row(Said { label: app, ..Said::default() }, record, &key, &self.model, cx));
-                    groups.push(prefs::group(Some(record.about.label.into())).rows(rows.collect::<Vec<_>>()));
+                for record in on(Level::Shown).filter(|record| record.key.contains('*') && page(id) != Some(Page::Apps))
+                {
+                    let row = |app: String| {
+                        let state = self.model.read(cx);
+                        let (label, picture) = (state.name_of(&app), state.program(&app).and_then(picture));
+                        row(Said { label, picture, ..Said::default() }, record, &record.key_of(&app), &self.model, cx)
+                    };
+                    groups.push(self.of_apps("Apps", row, cx));
                 }
                 let of_all = on(Level::Advanced).filter(|record| !record.key.contains('*'));
                 advanced.extend(of_all.map(|record| self.row(record, &record.key, is_narrow, cx)));
@@ -921,7 +935,7 @@ impl View {
         }
         if key == PINNED {
             let is_locked = self.is_locked(cx);
-            let programs = self.programs.as_ref().map(|programs| programs.as_slice());
+            let programs = self.model.read(cx).programs();
             let mut parts = bar::pins(record, programs, is_locked, &self.model, cx);
             if let Some(programs) = programs {
                 let wanted = self.names.read(cx).text().trim().to_owned();
@@ -1058,40 +1072,56 @@ impl View {
         self.back(window, cx);
     }
 
-    /// What this page has for each app, when it is not the page of apps: the record, and the apps with their keys.
-    fn of_apps(&self, cx: &App) -> Vec<(&'static Record, Vec<(String, String)>)> {
-        let model = self.model.read(cx);
-        let is_here =
-            |record: &&Record| self.shown.has(record) && record.key.contains('*') && record.about.page != Page::Apps;
-        let apps = |record: &Record| model.apps().into_iter().map(|app| (app.to_owned(), record.key_of(app))).collect();
-        working().filter(is_here).map(|record| (record, apps(record))).collect()
+    /// A row for each app that is looked for: those that are installed, and those that something is set for.
+    fn of_apps(
+        &self,
+        title: impl Into<Option<&'static str>>,
+        row: impl Fn(String) -> AnyElement,
+        cx: &App,
+    ) -> prefs::Group {
+        let wanted = self.names.read(cx).text().trim().to_lowercase();
+        let state = self.model.read(cx);
+        let is_wanted = |(name, app): &(String, String)| {
+            let text = format!("{name} {app}").to_lowercase();
+            wanted.split_whitespace().all(|word| text.contains(word))
+        };
+        let group = prefs::group(title.into().map(Into::into)).above(self.names_field("Search Apps", cx));
+        let mut rows: Vec<_> = state.all_apps().into_iter().filter(is_wanted).map(|(_, app)| row(app)).collect();
+        if rows.is_empty() {
+            rows.push(prefs::row("no-apps".into(), "No Apps").dimmed(true).build(cx));
+        }
+        group.rows(rows)
     }
 
-    /// The apps that something is set for.
-    fn apps(&self, cx: &mut Context<Self>) -> prefs::Group {
-        let apps: Vec<_> = self.model.read(cx).apps().into_iter().map(ToOwned::to_owned).collect();
-        if apps.is_empty() {
-            let help = "An app is here when something is set for it alone.".to_owned();
-            return prefs::group(None).rows([prefs::row("no-apps".into(), "No Apps").help([help]).build(cx)]);
-        }
-        let rows = apps.into_iter().map(|app| {
-            let (this, to) = (cx.weak_entity(), app.clone());
-            let open = std::rc::Rc::new(move |window: &mut Window, cx: &mut App| {
+    /// The apps, each with a page of its own.
+    fn apps(&self, cx: &Context<Self>) -> prefs::Group {
+        let this = cx.weak_entity();
+        let row = |app: String| {
+            let state = self.model.read(cx);
+            let (this, to, name) = (this.clone(), app.clone(), state.name_of(&app));
+            let open = Rc::new(move |window: &mut Window, cx: &mut App| {
                 let _ = this.update(cx, |this, cx| this.show(Shown::App(to.clone()), window, cx));
             });
             let press = open.clone();
             let button = icon_button(format!("app-{app}"), Icon::ChevronRight)
-                .tooltip(app.clone())
+                .tooltip(name.clone())
                 .on_click(move |_: &ClickEvent, window, cx| open(window, cx));
-            let row = prefs::row(format!("app-{app}-row"), app).control(button);
+            let row = prefs::row(format!("app-{app}-row"), name)
+                .before(state.program(&app).and_then(picture))
+                .note(state.apps().contains(&&*app).then_some("Changed"))
+                .control(button);
             row.on_press(move |window, cx| press(window, cx)).build(cx)
-        });
-        prefs::group(None).rows(rows.collect::<Vec<_>>())
+        };
+        self.of_apps(None, row, cx)
     }
 
     /// What the user has changed on what is shown, and can change here.
     fn changed(&self, cx: &App) -> Vec<(&'static Record, String)> {
-        let is_here = |record: &Record| self.shown.has(record) && record.about.more.waits.is_none();
+        // The list says of an app that it is changed whatever page the setting is on.
+        let lists_apps = self.shown == Shown::Page(place(Page::Apps).id);
+        let is_here = |record: &Record| {
+            (self.shown.has(record) || lists_apps && record.key.contains('*')) && record.about.more.waits.is_none()
+        };
         let mut changed = self.model.read(cx).changed(is_here);
         // It has more than its page shows, and is asked about.
         changed.retain(|(record, _)| record.key != DISPLAYS);
@@ -1123,7 +1153,7 @@ impl View {
         let line = |(record, key): &(&'static Record, String)| {
             let state = model.read(cx);
             let of = state.app(record, key).filter(|app| self.shown != Shown::App((*app).to_owned()));
-            let of = of.map(|app| format!(", {app}")).unwrap_or_default();
+            let of = of.map(|app| format!(", {}", state.name_of(app))).unwrap_or_default();
             let [now, then] = [state.value(record, key), state.beneath(record, key).1].map(|value| said(record, value));
             format!("{}{of}: {now} → {then}", record.about.label)
         };
@@ -1228,7 +1258,12 @@ impl View {
         let rows = apps.into_iter().map(|app| {
             let key = record.key_of(&app);
             row(
-                Said { label: label.clone(), of: Some(app), is_found: true, ..Said::default() },
+                Said {
+                    label: label.clone(),
+                    of: Some(self.model.read(cx).name_of(&app)),
+                    is_found: true,
+                    ..Said::default()
+                },
                 record,
                 &key,
                 &self.model,
