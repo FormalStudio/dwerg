@@ -116,7 +116,12 @@ pub fn wakeups(pids: &[u32]) -> BTreeMap<String, u64> {
 
 /// The same for a shell whose clock shows the minutes and draws when one begins. The 20 seconds lie within one minute.
 pub fn wakeups_within_a_minute(pids: &[u32]) -> BTreeMap<String, u64> {
+    let is_first = std::cell::Cell::new(true);
     let has_room = || {
+        if is_first.take() {
+            let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_millis() as u64 % 60_000;
+            std::thread::sleep(Duration::from_millis(60_001 - now));
+        }
         let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs() % 60;
         // In the first second the clock may not have drawn yet.
         (1..58 - REST.as_secs()).contains(&now)
