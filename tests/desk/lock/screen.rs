@@ -38,9 +38,12 @@ const ROWS: [(u32, &str); 3] = [(16, "qwertyuiop"), (30, "asdfghjkl"), (44, "zxc
 /// Near the end of the entry on the first display, where nothing is written.
 const ENTRY: (u32, u32) = (1130, 611);
 
+/// Where the lower part of the first display begins.
+const PROMPT: u32 = 540;
+
 /// The lower part of the first display. Above it is the time, which goes on.
 fn prompt(picture: &Image) -> Image {
-    picture.part((0, 540, 1920, 540))
+    picture.part((0, PROMPT, 1920, 540))
 }
 
 struct Lock {
@@ -158,11 +161,13 @@ impl Lock {
     }
 
     fn answered(&self) {
-        let written = self.rest();
+        let written = prompt(&self.rest());
         tap(&self.desk, ENTER);
+        let entry = |prompt: &Image| prompt.at(ENTRY.0, ENTRY.1 - PROMPT);
         self.desk.until("PAM has answered", |_| {
-            let now = self.desk.capture(1);
-            now != written && now.at(ENTRY.0, ENTRY.1) == written.at(ENTRY.0, ENTRY.1)
+            // The time above it can be another one before the entry is dimmer.
+            let now = prompt(&self.desk.capture(1));
+            now != written && entry(&now) == entry(&written)
         });
     }
 
