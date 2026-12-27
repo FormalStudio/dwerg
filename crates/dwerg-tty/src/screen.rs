@@ -208,6 +208,10 @@ impl Pipe for Screen {
 fn apple_planes(mut flags: FrameFlags, primary: smithay::backend::allocator::Fourcc, client_xrgb: bool) -> FrameFlags {
     if work::needs_alpha(primary) {
         flags.remove(FrameFlags::ALLOW_OVERLAY_PLANE_SCANOUT | FrameFlags::ALLOW_CURSOR_PLANE_SCANOUT);
+        // Smithay checks ALLOW_SCANOUT before it considers the ANY modifier.
+        if flags.contains(FrameFlags::ALLOW_PRIMARY_PLANE_SCANOUT_ANY) {
+            flags.insert(FrameFlags::ALLOW_PRIMARY_PLANE_SCANOUT);
+        }
     } else if client_xrgb {
         flags.remove(FrameFlags::ALLOW_PRIMARY_PLANE_SCANOUT_ANY | FrameFlags::ALLOW_PRIMARY_PLANE_SCANOUT);
     }
@@ -388,7 +392,7 @@ impl Screen {
             (false, false) => few | FrameFlags::ALLOW_OVERLAY_PLANE_SCANOUT,
         };
         if self.apple {
-            flags = apple_planes(flags, compositor.format(), arranged.xrgb_under_overlay(renderer));
+            flags = apple_planes(flags, compositor.format(), arranged.xrgb_under_overlay(renderer, frame.size));
         }
         flags.set(FrameFlags::SKIP_TESTS, busy);
         #[expect(clippy::disallowed_methods, reason = "counted below")]
@@ -621,8 +625,11 @@ mod tests {
             assert_eq!(apple_planes(FrameFlags::empty(), code, true), FrameFlags::empty());
         }
         for code in [Fourcc::Xrgb8888, Fourcc::Xbgr8888] {
-            assert_eq!(apple_planes(all, code, true), direct);
-            assert_eq!(apple_planes(all, code, false), direct);
+            let primary = direct | FrameFlags::ALLOW_PRIMARY_PLANE_SCANOUT;
+            assert!(primary.intersects(FrameFlags::ALLOW_SCANOUT));
+            assert_eq!(apple_planes(all, code, true), primary);
+            assert_eq!(apple_planes(all, code, false), primary);
+            assert_eq!(apple_planes(FrameFlags::empty(), code, false), FrameFlags::empty());
         }
     }
 
