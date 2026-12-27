@@ -218,27 +218,27 @@ fn a_second_reader_takes_nothing_from_the_first() {
         let node = casting.nodes[0].id;
         let reader = casting.reader();
         reader.until(frames(&desk), has(RED));
-        // Many times more of them than there are buffers. Says for how many it stood still.
+        // Four buffers have been round in fewer, so one that is waited for each time is among them. A busy machine is slow
+        // now and then, but not at every fourth.
         let goes_on = |app: &mut App| {
-            let colors = [GREEN, BLUE, RED].into_iter().cycle().take(60);
-            let stands_still = colors.filter(|color| {
+            let mut in_a_row = 0;
+            for color in [GREEN, BLUE, RED].into_iter().cycle().take(100) {
                 let begun = Instant::now();
-                paint(app, &window, (120, 80), *color);
-                reader.until(frames(&desk), has(*color));
-                begun.elapsed() > Duration::from_millis(500)
-            });
-            stands_still.count()
+                paint(app, &window, (120, 80), color);
+                reader.until(frames(&desk), has(color));
+                in_a_row = if begun.elapsed() < Duration::from_millis(500) { in_a_row + 1 } else { 0 };
+                if in_a_row == 6 {
+                    return;
+                }
+            }
+            panic!("it stands still again and again, hangs: {hangs}");
         };
-        let alone = goes_on(&mut app);
         let second = if hangs { Reader::that_hangs(node) } else { casting.reader() };
         second.next(|| {
             paint(&mut app, &window, (120, 80), RED);
             desk.frame();
         });
-        let still = goes_on(&mut app);
-        // Once, and not each time that all four buffers have been round, which is 15 times. A busy machine adds some, and more
-        // of them with a second reader that works as well.
-        assert!(!hangs || still <= alone + 6, "it stood still {still} times, {alone} alone");
+        goes_on(&mut app);
         // What it had goes back late.
         drop(second);
         goes_on(&mut app);
