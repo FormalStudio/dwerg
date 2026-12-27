@@ -182,7 +182,7 @@ impl State {
         self.seats.tablets.near.as_ref().is_some_and(Near::draws)
     }
 
-    fn tool_is_on(&self) -> Option<WlSurface> {
+    pub(crate) fn tool_is_on(&self) -> Option<WlSurface> {
         self.seats.tablets.near.as_ref()?.on.clone()
     }
 

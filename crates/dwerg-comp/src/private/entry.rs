@@ -3,9 +3,9 @@
 use std::{
     env,
     fs::File,
-    io::{ErrorKind, Read},
+    io::{self, ErrorKind, Read},
     os::unix::fs::OpenOptionsExt,
-    path::PathBuf,
+    path::{Path, PathBuf},
 };
 
 /// Dwerg and Flatpak escape dashes within the id before adding their own.
@@ -30,20 +30,53 @@ pub(super) fn folders() -> Vec<PathBuf> {
         .collect()
 }
 
+/// Follow the launcher's directory order. A dash in the id can be a directory boundary or a literal dash.
+/// Descend only into matching real directories. The common case has no possible directory boundary.
+fn desktop(folder: &Path, id: &str) -> io::Result<Option<PathBuf>> {
+    if !id.contains('-') {
+        let path = folder.join(format!("{id}.desktop"));
+        return match path.symlink_metadata() {
+            Ok(_) => Ok(Some(path)),
+            Err(error) if error.kind() == ErrorKind::NotFound => Ok(None),
+            Err(error) => Err(error),
+        };
+    }
+    let entries = match std::fs::read_dir(folder) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error),
+    };
+    for entry in entries {
+        let entry = entry?;
+        let name = entry.file_name();
+        let Some(name) = name.to_str() else { continue };
+        if let Some(stem) = name.strip_suffix(".desktop") {
+            if stem == id {
+                return Ok(Some(entry.path()));
+            }
+        } else if let Some(rest) = id.strip_prefix(name).and_then(|tail| tail.strip_prefix('-'))
+            && entry.file_type()?.is_dir()
+            && let Some(file) = desktop(&entry.path(), rest)?
+        {
+            return Ok(Some(file));
+        }
+    }
+    Ok(None)
+}
+
 /// Only a desktop id, never a path from a client. The first file wins, including a hidden one.
 pub(super) fn requested(folders: &[PathBuf], id: &str) -> bool {
     const LIMIT: u64 = 1 << 20;
     if id.is_empty() || id.contains('/') {
         return true;
     }
-    let name = format!("{id}.desktop");
     for folder in folders {
-        let open = File::options().read(true).custom_flags(libc::O_NONBLOCK).open(folder.join(&name));
-        let file = match open {
-            Ok(file) => file,
-            Err(error) if error.kind() == ErrorKind::NotFound => continue,
+        let path = match desktop(folder, id) {
+            Ok(Some(path)) => path,
+            Ok(None) => continue,
             Err(_) => return true,
         };
+        let Ok(file) = File::options().read(true).custom_flags(libc::O_NONBLOCK).open(path) else { return true };
         let mut text = String::new();
         if !file.metadata().is_ok_and(|about| about.is_file())
             || !file.take(LIMIT + 1).read_to_string(&mut text).is_ok_and(|size| size as u64 <= LIMIT)
@@ -87,5 +120,22 @@ mod tests {
             .unwrap();
         assert!(!requested(&folders, app));
         assert!(requested(&folders, "../other"));
+    }
+
+    #[test]
+    fn a_nested_desktop_id_obeys_the_same_folder_precedence_as_the_launcher() {
+        let home = tempfile::tempdir().unwrap();
+        let shared = tempfile::tempdir().unwrap();
+        let nested = home.path().join("kde");
+        std::fs::create_dir(&nested).unwrap();
+        let private = "[Desktop Entry]\nX-Dwerg-Private=true";
+        let public = "[Desktop Entry]\nName=Calculator";
+        let folders = [home.path().to_owned(), shared.path().to_owned()];
+        std::fs::write(shared.path().join("kde-c.desktop"), public).unwrap();
+        std::fs::write(nested.join("c.desktop"), private).unwrap();
+        assert!(requested(&folders, "kde-c"));
+        std::fs::write(shared.path().join("kde-c.desktop"), private).unwrap();
+        std::fs::write(nested.join("c.desktop"), public).unwrap();
+        assert!(!requested(&folders, "kde-c"));
     }
 }

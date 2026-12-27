@@ -718,11 +718,11 @@ impl State {
         self.dismiss_popups_of(root);
         self.leave_window(id);
         self.window_closes(id, root);
-        self.private.forget(id);
         self.drop_tree(root);
         crate::surface::finish_frames(root, now.since_start());
         self.forget_frame(id);
         self.apply(Command::RemoveWindow(id));
+        self.private.forget(id);
     }
 
     /// The first configure of a window, or another one for what it asked for before its first picture.
