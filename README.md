@@ -55,8 +55,17 @@ for each layout in Settings.
 
 ## Catch a gesture halfway
 
-Press <kbd>Print</kbd> while you're swiping. The picture freezes under your fingers. Take your time drawing
-a rectangle. For the whole screen, start with <kbd>Shift</kbd> <kbd>Print</kbd> instead.
+Start an area capture while you're swiping. The picture freezes the moment you press the shortcut,
+so you can finish the gesture and take your time drawing a rectangle.
+
+| Capture | MacBook | Keyboard with Print |
+| --- | --- | --- |
+| Select an area | <kbd>⌘</kbd> <kbd>Control</kbd> <kbd>4</kbd> | <kbd>Print</kbd> |
+| Save the whole screen | <kbd>⌘</kbd> <kbd>Control</kbd> <kbd>3</kbd> | <kbd>Shift</kbd> <kbd>Print</kbd> |
+| Choose a window | <kbd>⌘</kbd> <kbd>Control</kbd> <kbd>5</kbd> | <kbd>Alt</kbd> <kbd>Print</kbd> |
+
+On other keyboards without Print, use <kbd>Super</kbd> in place of <kbd>⌘</kbd>.
+You can also open the picker with the camera button in Control Center.
 
 ## Keep a window to yourself
 
