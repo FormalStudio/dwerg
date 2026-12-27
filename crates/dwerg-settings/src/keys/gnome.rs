@@ -112,11 +112,15 @@ fn accelerator(text: &str) -> Option<Shortcut> {
 /// One of `keys.command`, if the shortcut and the command can both be had.
 pub(crate) fn command(name: Option<&Value>, binding: Option<&Value>, command: Option<&Value>) -> Option<Value> {
     let command: Command = command?.as_str()?.to_owned().try_into().ok()?;
+    let shortcut = accelerator(binding?.as_str()?)?;
+    if command.legacy_picker(&shortcut) {
+        return None;
+    }
     let mut table = Table::new();
     if let Some(name) = name.and_then(Value::as_str).filter(|name| !name.is_empty()) {
         table.insert("name".into(), name.into());
     }
-    table.insert("shortcut".into(), accelerator(binding?.as_str()?)?.to_string().into());
+    table.insert("shortcut".into(), shortcut.to_string().into());
     table.insert("command".into(), String::from(command).into());
     Some(table.into())
 }

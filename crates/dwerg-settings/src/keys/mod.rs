@@ -391,6 +391,19 @@ pub struct Command {
 }
 
 impl Command {
+    // Older GNOME imports contain this autostart helper. Leave the file and row indices
+    // intact, but let the desktop handle its original key even after Smile is uninstalled.
+    fn legacy_picker(&self, shortcut: &Shortcut) -> bool {
+        shortcut.key == "period"
+            && shortcut.modifiers == (Modifiers { super_: true, ..Default::default() })
+            && self.words()
+                == [
+                    "sh",
+                    "-c",
+                    "gdbus wait --session --timeout 5 it.mijorus.smile && gapplication launch it.mijorus.smile",
+                ]
+    }
+
     /// The program, and then what it is given.
     pub fn words(&self) -> &[String] {
         &self.words
@@ -515,7 +528,8 @@ impl Keys {
         let own = Action::all().filter(move |action| changed(action));
         let others = Action::all().filter(move |action| !changed(action));
         let commands = self.commands.iter().filter_map(|KeyCommand { shortcut, command, .. }| {
-            Some((shortcut.clone()?, Bound::Command(command.as_ref()?)))
+            let (key, program) = (shortcut.as_ref()?, command.as_ref()?);
+            (!program.legacy_picker(key)).then(|| (key.clone(), Bound::Command(program)))
         });
         own.flat_map(of).chain(commands).chain(others.flat_map(of))
     }
@@ -922,6 +936,25 @@ mod tests {
                 let twice = seen.iter().find(|(other, scope, _)| *other == key && scope.meets(row.scope));
                 assert_eq!(twice, None, "{}", row.name);
                 seen.push((key, row.scope, row.name));
+            }
+        }
+    }
+
+    #[test]
+    fn a_previous_gnome_picker_does_not_shadow_native_emoji() {
+        let run =
+            r#"sh -c "gdbus wait --session --timeout 5 it.mijorus.smile && gapplication launch it.mijorus.smile""#;
+        for (key, cmd, native) in
+            [("Super+period", run, true), ("Super+period", "foot", false), ("Super+x", run, false)]
+        {
+            let (settings, mistakes) = read(&format!("[[keys.command]]\nshortcut = '{key}'\ncommand = '{cmd}'"));
+            assert!(mistakes.is_empty(), "{mistakes:?}");
+            let key: Shortcut = key.parse().unwrap();
+            let (_, bound) = settings.keys.bindings().find(|(k, _)| k == &key).unwrap();
+            if native {
+                assert_eq!(bound, Bound::To(Action::Surface("emoji")));
+            } else {
+                assert!(matches!(bound, Bound::Command(_)));
             }
         }
     }
