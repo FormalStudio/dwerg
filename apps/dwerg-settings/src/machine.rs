@@ -287,6 +287,7 @@ impl Machine {
 fn is_same(one: &Ask, other: &Ask) -> bool {
     match (one, other) {
         (Ask::Device(one, _), Ask::Device(other, _)) | (Ask::Remove(one), Ask::Remove(other)) => one.path == other.path,
+        (Ask::Noise(one, _), Ask::Noise(other, _)) => one == other,
         (Ask::Forget(one), Ask::Forget(other)) => one.ssid == other.ssid,
         (Ask::Tunnel(one, _), Ask::Tunnel(other, _)) => one.path == other.path,
         (Ask::Wired(one, _), Ask::Wired(other, _)) => one == other,

@@ -331,6 +331,9 @@ impl View {
             !waits.unwrap_or(false)
         });
         let shown = Shown::Page(place(first).id);
+        if first == Page::Headphones {
+            model.update(cx, |model, cx| model.ask(Ask::RetryHeadphones, cx));
+        }
         if first == Page::About {
             Self::read_system(cx);
         }
@@ -481,6 +484,9 @@ impl View {
         self.clear(window, cx);
         if self.shown == Shown::Page(Page::Network.id()) {
             self.scan(self.scans, cx);
+        }
+        if self.shown == Shown::Page(Page::Headphones.id()) {
+            self.model.update(cx, |model, cx| model.ask(Ask::RetryHeadphones, cx));
         }
         if self.shown == Shown::Page(Page::About.id()) {
             Self::read_system(cx);
@@ -858,6 +864,7 @@ impl View {
                         });
                         groups.extend(bluetooth::groups(&self.code, &does, &self.model, cx));
                     }
+                    Some(Page::Headphones) => groups.extend(crate::headphones::groups(&self.model, cx)),
                     Some(Page::About) => groups.extend(crate::about::groups(self.system.as_ref(), is_narrow, cx)),
                     Some(Page::Power) => {
                         let battery = self.model.read(cx).battery();
@@ -1428,7 +1435,7 @@ impl View {
                 && is_there(record.about.page, self.model.read(cx))
                 && (record.key != plugins::LAYOUT || self.plugins.read(cx).has_layouts(self.model.read(cx)))
         });
-        let live: Vec<_> = [Page::Network, Page::Bluetooth, Page::Sound, Page::About]
+        let live: Vec<_> = [Page::Network, Page::Bluetooth, Page::Headphones, Page::Sound, Page::About]
             .into_iter()
             .filter(|page| is_there(*page, self.model.read(cx)) && is_found(*page, text))
             .collect();

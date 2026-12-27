@@ -7,7 +7,7 @@ use toml::Value;
 use crate::{Model, machine::Voice, prefs};
 
 /// The groups above the settings.
-pub fn groups(model: &Entity<Model>, cx: &App) -> Vec<prefs::Group> {
+pub fn devices(model: &Entity<Model>, cx: &App) -> Vec<prefs::Group> {
     let machine = model.read(cx).machine();
     let mut groups = Vec::new();
     for (way, title, id) in [(Way::Out, "Output", "output"), (Way::In, "Input", "input")] {
@@ -30,6 +30,13 @@ pub fn groups(model: &Entity<Model>, cx: &App) -> Vec<prefs::Group> {
         }
         groups.push(prefs::group(Some(title.into())).rows(rows));
     }
+    groups
+}
+
+/// Output, input and per-app volume.
+pub fn groups(model: &Entity<Model>, cx: &App) -> Vec<prefs::Group> {
+    let machine = model.read(cx).machine();
+    let mut groups = devices(model, cx);
     let apps = machine.playing().into_iter().map(|app| {
         volume(&format!("app-volume-{}", app.id), &app.name, &app.name, Voice::App(app.id), app.level, model, cx)
     });

@@ -501,3 +501,93 @@ fn devices_are_looked_for_where_a_wide_window_shows_them_again(cx: &mut TestApp)
     app.cx.run_until_idle();
     assert!(matches!(app.asked().1, Ask::Discover(true)));
 }
+
+#[nd::test]
+fn headphones_appear_with_their_own_readings_and_actions(cx: &mut TestApp) {
+    use dwerg_services::headphones::{Headset, Level, Noise};
+    let mut app = Settings::open(cx);
+    assert!(!app.text().contains("Headphones"));
+    let device = bluetooth::Device {
+        path: "/buds".into(),
+        alias: "My AirPods".into(),
+        connected: true,
+        state: bluetooth::DeviceState::Connected,
+        ..Default::default()
+    };
+    app.hear(News::Told(Told::Bluetooth(bluetooth::Bluetooth {
+        exists: true,
+        is_on: true,
+        devices: vec![device],
+        ..Default::default()
+    })));
+    assert!(!app.text().contains("Headphones"), "generic Bluetooth alone does not imply support");
+    let mut set = Headset {
+        path: "/buds".into(),
+        model: "airpods_pro_3".into(),
+        left: Some(Level { percent: 73, charging: false }),
+        right: Some(Level { percent: 79, charging: false }),
+        case: Some(Level { percent: 29, charging: true }),
+        modes: vec![Noise::Transparency, Noise::Adaptive, Noise::Cancelling],
+        mode: Some(Noise::Adaptive),
+        ..Default::default()
+    };
+    let report = |set: &Headset| News::Told(Told::Headphones(vec![set.clone()]));
+    app.hear(report(&set));
+    assert!(app.text().contains("Headphones"));
+    app.type_in("search", "AirPods");
+    app.press("open-headphones");
+    assert!(matches!(app.asked().1, Ask::RetryHeadphones));
+    let text = app.text();
+    for label in ["My AirPods", "73%", "79%", "29%", "Charging"] {
+        assert!(text.contains(label), "missing {label} in {text}");
+    }
+    let noise = "headphones-noise-/buds";
+    let list = app.node(noise).unwrap();
+    assert_eq!(list.value.as_deref(), Some("Adaptive"));
+    app.cx.emit(list.id, SelectChanged { index: 2 });
+    app.cx.run_until_idle();
+    let (number, ask) = app.asked();
+    assert!(matches!(ask, Ask::Noise(path, Noise::Cancelling) if path == "/buds"));
+    assert!(!app.node(noise).unwrap().enabled);
+    set.pending = Some(Noise::Cancelling);
+    app.hear(report(&set));
+    app.hear(News::Done(number, Ok(None)));
+    assert!(app.said(noise).contains("Changing") && !app.node(noise).unwrap().enabled);
+    set.pending = None;
+    set.unanswered = true;
+    app.hear(report(&set));
+    assert!(app.said(noise).contains("did not answer") && app.node(noise).unwrap().enabled);
+    set.worn = Some(false);
+    app.hear(report(&set));
+    assert!(!app.node(noise).unwrap().enabled && app.said(noise).contains("Put in an earbud"));
+    set.mode = None;
+    set.worn = None;
+    app.hear(report(&set));
+    assert!(app.node(noise).is_none());
+    app.press("headphones-noise-/buds-retry");
+    assert!(matches!(app.asked().1, Ask::RetryHeadphones));
+    app.press("headphones-/buds");
+    assert!(matches!(app.asked().1, Ask::Device(to, false) if to.path == "/buds"));
+    app.hear(News::Told(Told::Headphones(Vec::new())));
+    assert!(app.node("headphones-/buds").is_none() && app.node("no-headphones-row").is_some());
+    app.page(Page::Sound);
+    assert!(!app.text().contains("Headphones"));
+}
+
+#[nd::test]
+fn headphones_only_offer_supported_modes_and_audio_routes(cx: &mut TestApp) {
+    use dwerg_services::headphones::{Headset, Level};
+    let mut app = Settings::open(cx);
+    let set =
+        Headset { path: "/basic".into(), single: Some(Level { percent: 57, charging: false }), ..Default::default() };
+    app.hear(News::Told(Told::Headphones(vec![set])));
+    app.page(Page::Headphones);
+    assert!(matches!(app.asked().1, Ask::RetryHeadphones));
+    assert!(app.text().contains("57%") && !app.text().contains("Noise Control"));
+    app.hear(node(7, "Audio/Sink", &[("node.name", "speakers"), ("node.description", "Speakers")]));
+    app.hear(node(8, "Audio/Sink", &[("node.name", "bt"), ("node.description", "Headset")]));
+    let list = app.node("output").unwrap();
+    app.cx.emit(list.id, SelectChanged { index: 0 });
+    app.cx.run_until_idle();
+    assert_eq!(app.commands(), [Command::SetDefaultSink(Some("bt".into()))]);
+}

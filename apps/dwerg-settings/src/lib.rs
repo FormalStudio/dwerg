@@ -13,6 +13,7 @@ mod control;
 mod displays;
 mod fingers;
 mod gestures;
+mod headphones;
 mod installed;
 mod instance;
 mod keyboard;

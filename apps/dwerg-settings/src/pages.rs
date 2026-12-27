@@ -22,7 +22,7 @@ pub struct Place {
 
 /// A thin divider separates groups that have visible pages.
 pub const PAGES: [(&str, &[Page]); 4] = [
-    ("Connections", &[Page::Network, Page::Bluetooth]),
+    ("Connections", &[Page::Network, Page::Bluetooth, Page::Headphones]),
     ("Devices", &[Page::Displays, Page::Sound, Page::Power, Page::Pointing, Page::Keyboard]),
     (
         "Desktop",
@@ -44,6 +44,7 @@ pub fn place(page: Page) -> Place {
     let (symbol, icon) = match page {
         Page::Network => ("network-wireless-symbolic", Icon::Globe),
         Page::Bluetooth => ("bluetooth-active-symbolic", Icon::Circle),
+        Page::Headphones => ("audio-headphones-symbolic", Icon::Volume),
         Page::Displays => ("video-display-symbolic", Icon::Maximize),
         Page::Sound => ("audio-speakers-symbolic", Icon::Volume),
         Page::Power => ("system-shutdown-symbolic", Icon::Settings),
@@ -99,6 +100,7 @@ pub(crate) fn is_there(page: Page, model: &Model) -> bool {
     match page {
         Page::About => true,
         Page::Network => model.machine().has_networks(),
+        Page::Headphones => !model.machine().known().headphones.is_empty(),
         Page::Bluetooth => model.machine().known().bluetooth.exists,
         Page::Fingerprint => model.reader().is_some(),
         page => working().any(|record| record.about.page == page),
@@ -112,6 +114,9 @@ fn words(page: Page) -> &'static str {
             "about dwerg version system information hardware computer device name model processor cpu memory ram storage disk graphics gpu architecture linux distribution os kernel wayland software"
         }
         Page::Network => "wi-fi wifi wireless network internet wired ethernet vpn password airplane mode",
+        Page::Headphones => {
+            "headphones airpods earbuds noise control cancelling cancellation anc adaptive transparency battery charging case microphone"
+        }
         Page::Bluetooth => "bluetooth wireless devices headphones pair connect",
         Page::Sound => "sound volume output input device speakers headphones microphone mute apps",
         _ => "",
@@ -211,7 +216,7 @@ fn groups(page: Page) -> Vec<Together> {
         Page::Notifications => {
             &[("Banners", &["notifications.do-not-disturb", "notifications.position", "notifications.time"])]
         }
-        Page::Network | Page::Bluetooth | Page::Apps => &[],
+        Page::Network | Page::Bluetooth | Page::Headphones | Page::Apps => &[],
         Page::Privacy => &[("Screen Lock", &["lock."]), ("Permissions", &["privacy."])],
         Page::Fingerprint => &[("Screen Lock", &["lock.fingerprint"])],
         Page::Accessibility => &[("Motion", &["motion.reduced"])],

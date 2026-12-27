@@ -285,6 +285,7 @@ pub enum Level {
 pub enum Page {
     Network,
     Bluetooth,
+    Headphones,
     Displays,
     Sound,
     Power,
@@ -310,6 +311,7 @@ impl Page {
         match self {
             Self::Network => "network",
             Self::Bluetooth => "bluetooth",
+            Self::Headphones => "headphones",
             Self::Displays => "displays",
             Self::Sound => "sound",
             Self::Power => "power",
@@ -335,6 +337,7 @@ impl Page {
         match self {
             Self::Network => "Wi-Fi and Network",
             Self::Bluetooth => "Bluetooth",
+            Self::Headphones => "Headphones",
             Self::Displays => "Displays",
             Self::Sound => "Sound",
             Self::Power => "Power",
