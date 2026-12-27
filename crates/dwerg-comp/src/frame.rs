@@ -214,8 +214,8 @@ impl Progress {
             () if moves => Begins::AtOnce,
             () => Begins::Ahead,
         };
-        // Of what moves there is something new from the last frame on.
-        let since = self.changed.unwrap_or(self.shown_at);
+        // Of what moves there is something new from the last frame on, whatever else changes meanwhile.
+        let since = self.changed.filter(|_| !self.moving).unwrap_or(self.shown_at);
         Wanted { output, begins, since, video: !waits && !moves && !self.game, kind: self.kind }
     }
 }
@@ -862,5 +862,16 @@ mod tests {
         assert_eq!(wanted(Progress { game: true, ..film() }, false), (Begins::Late, false));
         assert_eq!(wanted(Progress { moving: true, ..film() }, false), (Begins::Late, false));
         assert_eq!(wanted(Progress { kind: Cost::Starts, ..Progress::default() }, false), (Begins::AtOnce, false));
+    }
+
+    #[test]
+    fn what_moves_waits_from_the_last_frame_on_whatever_changes_meanwhile() {
+        let at = |millis| Time::ZERO + Duration::from_millis(millis);
+        let since = |moving, changed| {
+            let progress = Progress { moving, changed, shown_at: at(10), ..Progress::default() };
+            progress.wanted(OutputId::new(1).unwrap(), false).since
+        };
+        assert_eq!(since(false, Some(at(17))), at(17));
+        assert_eq!([None, Some(at(17))].map(|changed| since(true, changed)), [at(10); 2]);
     }
 }
