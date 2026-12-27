@@ -1,7 +1,7 @@
 //! The side of the service: who may say what, and the files that are kept.
 
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     fs,
     io::{self, BufRead, BufReader, Read},
     ops::RangeInclusive,
@@ -45,8 +45,26 @@ pub struct Keeper {
     kept: Option<Kept>,
     access: Access,
     records: Records,
-    /// Held by the one that sends pictures, so that the others are heard meanwhile.
-    pictures: Arc<Mutex<()>>,
+    /// Who sends pictures at the moment. Each user does so once at a time, and keeps no other one from it.
+    sends: Sends,
+}
+
+type Sends = Arc<Mutex<BTreeSet<u32>>>;
+
+/// A user who sends pictures, until this is dropped.
+struct Sending(Sends, u32);
+
+impl Sending {
+    fn new(all: Sends, user: u32) -> io::Result<Self> {
+        let is_new = all.lock().unwrap_or_else(PoisonError::into_inner).insert(user);
+        if is_new { Ok(Self(all, user)) } else { Err(io::ErrorKind::ResourceBusy.into()) }
+    }
+}
+
+impl Drop for Sending {
+    fn drop(&mut self) {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner).remove(&self.1);
+    }
 }
 
 /// What an earlier one has left. A file that cannot be read is as if there were none.
@@ -67,7 +85,7 @@ impl Keeper {
     pub fn new(folder: PathBuf, greeter: u32, people: RangeInclusive<u32>, boot: String) -> Self {
         let (kept, access) = (read(&folder, LAST), read(&folder, ACCESS).unwrap_or_default());
         let records = Records::new(folder.clone(), people);
-        Self { folder, greeter, boot, kept, access, records, pictures: Arc::default() }
+        Self { folder, greeter, boot, kept, access, records, sends: Sends::default() }
     }
 
     fn opens(&mut self, from: u32, login: Login) -> io::Result<()> {
@@ -166,9 +184,9 @@ fn answer(stream: UnixStream, keeper: &Mutex<Keeper>) -> io::Result<()> {
             return send(stream.get_mut(), &records.has(from, mark));
         }
         Order::Looks => {
-            let (records, pictures) = (keeper.records.clone(), keeper.pictures.clone());
+            let (records, sends) = (keeper.records.clone(), keeper.sends.clone());
             drop(keeper);
-            let _one = pictures.try_lock().map_err(|_| io::Error::from(io::ErrorKind::ResourceBusy))?;
+            let _sending = Sending::new(sends, from)?;
             stream.get_mut().until = Instant::now() + PICTURES;
             records.keep(from, &mut stream)?;
             return send(stream.get_mut(), &());
@@ -291,6 +309,16 @@ mod tests {
         let begin = Instant::now();
         assert!(crate::known(&socket).is_err());
         assert!(begin.elapsed() < Duration::from_secs(5));
+    }
+
+    #[test]
+    fn who_sends_pictures_keeps_only_themselves_from_it() {
+        let all = Sends::default();
+        let first = Sending::new(all.clone(), 1000).unwrap();
+        assert!(Sending::new(all.clone(), 1000).is_err());
+        assert!(Sending::new(all.clone(), 1001).is_ok());
+        drop(first);
+        assert!(Sending::new(all, 1000).is_ok());
     }
 
     #[test]
