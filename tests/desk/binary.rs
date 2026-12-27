@@ -64,11 +64,17 @@ impl Dwerg {
 
 impl Drop for Dwerg {
     fn drop(&mut self) {
-        for shell in probe::children(self.child.id()) {
-            Command::new("kill").arg(shell.to_string()).status().ok();
-        }
+        let shells = probe::children(self.child.id());
+        // It would start another shell in the place of one that ends before it.
         self.child.kill().ok();
         self.child.wait().ok();
+        for shell in shells {
+            Command::new("kill").args(["-KILL", &shell.to_string()]).status().ok();
+            // One that has not reached its exec yet has the socket too, and the next compositor wants that name.
+            while std::fs::read_dir(format!("/proc/{shell}/fd")).is_ok_and(|mut all| all.next().is_some()) {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        }
     }
 }
 
