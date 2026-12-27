@@ -1,20 +1,23 @@
 //! The page of the fingerprints: those of this account, and the step in which one is added.
 
-use std::time::{Duration, Instant};
-
 use dwerg_settings::Page;
+use dwerg_ui::{
+    fingerprint::{self, Guide, Progress},
+    gpui,
+    style::{Style, StyleOptions},
+};
 use nd::{
     components::{ContextMenu, progress},
     native::Role,
     prelude::*,
 };
+use nd_backend_gpui::custom::{self, CustomCx, CustomWidget};
 
 use crate::{
     Model,
     model::Adding,
     prefs,
     reader::{End, Hint, Reader},
-    ridges::{self, Ink},
 };
 
 /// Every finger by fprintd's name, the likely ones first.
@@ -141,35 +144,26 @@ fn words(adding: &Adding, reader: &Reader) -> &'static str {
 }
 
 /// The step in which a finger is added.
-pub fn step(
-    shares: &Shares,
-    model: &Entity<Model>,
-    leave: impl Fn(&mut Window, &mut App) + 'static,
-    cx: &App,
-) -> AnyElement {
+pub fn step(model: &Entity<Model>, leave: impl Fn(&mut Window, &mut App) + 'static, cx: &App) -> AnyElement {
     let state = model.read(cx);
     let nobody = Reader::default();
     let reader = state.reader().unwrap_or(&nobody);
     let Some(adding) = state.adding() else { return div().into_any_element() };
-    let theme = cx.theme();
-    // NativeDesktop says that the desktop wants more contrast only by giving all text the same ink.
-    let is_plain = theme.text.primary == theme.text.secondary;
-    let behind = theme.surface.base;
-    // The text of a light desktop lets some of what is behind it through, and the parts of a ridge lie over each other.
-    let text_ink = behind.blend(theme.text.primary);
-    let guide = if adding.is_reading { 0.4 } else { 0.22 };
-    let guide = if is_plain { text_ink } else { behind.blend(theme.text.primary.opacity(guide)) };
-    let is_struck = matches!(adding.end, Some(End::Refused | End::Full | End::Gone | End::InUse));
-    let done = if is_plain || is_struck { text_ink } else { theme.accent };
-    let ink = Ink { guide, done, is_plain, struck: is_struck.then_some(behind) };
+    let sign = match adding.end {
+        Some(End::Refused | End::Full | End::Gone | End::InUse) => fingerprint::Adding::Blocked,
+        _ if adding.is_reading => fingerprint::Adding::Reads,
+        _ => fingerprint::Adding::Waits,
+    };
+    let print = Print { progress: adding.progress.clone(), sign, is_still: cx.reduce_motion() };
     let finger = name(&adding.finger);
     // The drawing is nothing to a screen reader. This says the same, and is not seen.
-    let spoken = progress(adding.touches.map(|_| adding.share())).id("finger-progress").label(finger.clone());
+    let spoken =
+        progress(adding.touches.map(|_| adding.progress.accepted())).id("finger-progress").label(finger.clone());
     let print = div()
         .relative()
-        .size(px(144.))
+        .size(SIDE)
         .child(div().absolute().inset_0().opacity(0.).child(spoken))
-        .child(ridges::print(px(144.), shares.now(), ink));
+        .child(nd_ui::NativeElement::new::<Print>("print", print).size(SIDE));
     let words = words(adding, reader);
     let line = div().id("finger-words").role(Role::Status, words).max_w_full();
     let line = line.child(text(words).line_height(px(20.)).text_center());
@@ -203,91 +197,48 @@ pub fn step(
     div().id("adding-finger").flex_1().min_h_0().w_full().overflow_y_scroll().child(inside).into_any_element()
 }
 
-/// How often the ink moves.
-const FRAME: Duration = Duration::from_millis(8);
-/// The desktop's spring for what settles: a mass of 1, a stiffness of 1600 and a damping of 80, which does not swing.
-const PACE: f32 = 40.;
+/// How large the drawing is.
+const SIDE: Pixels = px(144.);
 
-/// How much of the drawing is done, which follows what the reader has seen.
-pub struct Shares {
-    to: f32,
-    from: f32,
-    /// How much it changes in a second where it left `from`.
-    speed: f32,
-    since: Instant,
+/// The desktop's sign for a finger that is added. It is made of GPUI, and moves by itself.
+#[derive(Clone, Debug)]
+struct Print {
+    progress: Progress,
+    sign: fingerprint::Adding,
+    is_still: bool,
 }
 
-impl Shares {
-    /// Nothing is done.
-    pub fn new() -> Self {
-        Self { to: 0., from: 0., speed: 0., since: Instant::now() }
-    }
-
-    fn at(&self, time: f32) -> (f32, f32) {
-        let off = self.from - self.to;
-        let push = self.speed + PACE * off;
-        let fades = (-PACE * time).exp();
-        (self.to + (off + push * time) * fades, (push - PACE * (off + push * time)) * fades)
-    }
-
-    fn now(&self) -> f32 {
-        self.at(self.since.elapsed().as_secs_f32()).0
-    }
-
-    /// Goes to another share from where it is, or is there at once.
-    fn go(&mut self, to: f32, at_once: bool) {
-        let (from, speed) = if at_once { (to, 0.) } else { self.at(self.since.elapsed().as_secs_f32()) };
-        *self = Self { to, from, speed, since: Instant::now() };
-    }
-
-    fn is_still(&self) -> bool {
-        self.since.elapsed() > Duration::from_millis(300)
+impl PartialEq for Print {
+    fn eq(&self, other: &Self) -> bool {
+        let of = |print: &Self| (print.progress.accepted(), print.sign, print.is_still);
+        of(self) == of(other)
     }
 }
 
-/// Moves the ink to where the model says, and draws until it is there.
-pub fn follow(this: &Entity<Shares>, model: &Entity<Model>, cx: &mut App) {
-    let Some(to) = model.read(cx).adding().map(Adding::share) else {
-        return;
-    };
-    let was = this.read(cx).to;
-    if to == was {
-        return;
-    }
-    let at_once = to < was || cx.reduce_motion();
-    this.update(cx, |shares, cx| {
-        shares.go(to, at_once);
-        cx.notify();
-    });
-    if !at_once {
-        draw(this.clone(), this.read(cx).since, cx);
-    }
+/// What the sign moves by, or does not.
+pub fn style(is_still: bool) -> Style {
+    Style::new(&StyleOptions { reduced_motion: is_still, ..StyleOptions::default() })
 }
 
-fn draw(this: Entity<Shares>, since: Instant, _: &mut App) {
-    nd::system::after(FRAME, move |cx| {
-        if this.read(cx).since != since {
-            return;
-        }
-        this.update(cx, |_, cx| cx.notify());
-        if !this.read(cx).is_still() {
-            draw(this, since, cx);
-        }
-    });
+struct Draws {
+    moving: Style,
+    still: Style,
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
+/// Has this thread's windows draw the sign.
+pub fn register() {
+    custom::register::<Print>(Draws { moving: style(false), still: style(true) });
+}
 
-    #[test]
-    fn the_ink_goes_on_from_where_it_is() {
-        let shares = Shares { to: 0.5, from: 0., speed: 0., since: Instant::now() };
-        assert_eq!(shares.at(0.), (0., 0.));
-        let (share, speed) = shares.at(0.03);
-        assert!(share > 0.1 && share < 0.5 && speed > 0.);
-        assert!((shares.at(0.3).0 - 0.5).abs() < 0.001);
-        let next = Shares { to: 1., from: share, speed, since: Instant::now() };
-        assert!((next.at(0.).0 - share).abs() < 1e-6 && (next.at(0.).1 - speed).abs() < 1e-3);
+impl CustomWidget for Draws {
+    fn element(&self, cx: &CustomCx<'_>, _: &mut gpui::Window) -> gpui::AnyElement {
+        use gpui::IntoElement as _;
+        let Some(print) = cx.props().downcast_ref::<Print>() else { return gpui::Empty.into_any_element() };
+        let theme = cx.theme();
+        let guide = Guide { text: theme.text.primary, accent: theme.accent };
+        // NativeDesktop says that the desktop wants more contrast only by giving all text the same ink.
+        let contrast = theme.text.primary == theme.text.secondary;
+        let style = if print.is_still { &self.still } else { &self.moving };
+        print.progress.draw(print.sign, guide, contrast, SIDE, style).into_any_element()
     }
 }

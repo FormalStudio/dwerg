@@ -1,0 +1,21 @@
+# Packs what `packaging/clearstem/build` has built, in $CLEARSTEM_LIBRARIES.
+pkgname=dwerg-clearstem
+pkgver=${CLEARSTEM_VERSION:?}
+pkgrel=1
+pkgdesc="Firmer small letters for GTK's apps in Dwerg's session"
+arch=(x86_64 aarch64)
+url='https://github.com/FormalStudio/dwerg'
+license=('FTL OR GPL-2.0-or-later' 'LGPL-2.1-only OR MPL-1.1' LGPL-2.1-or-later MIT)
+depends=(glibc)
+optdepends=('cairo: text in older apps' 'freetype2: the shape of the letters' 'gtk4: text in newer apps')
+options=(!strip !debug)
+install=dwerg-clearstem.install
+
+package() {
+    install -d "$pkgdir/usr/lib"
+    cp -r "$CLEARSTEM_LIBRARIES" "$pkgdir/usr/lib/dwerg-clearstem"
+    install -Dm644 -t "$pkgdir/usr/share/libalpm/hooks" "$startdir"/dwerg-clearstem-{before,after}.hook
+    install -Dm755 "$startdir/follow" "$pkgdir/usr/share/libalpm/scripts/dwerg-clearstem"
+    install -Dm644 -t "$pkgdir/usr/share/licenses/$pkgname" "$startdir/README.md" "$startdir/patches/LICENSE"
+    cp -r "$CLEARSTEM_LICENCES/." "$pkgdir/usr/share/licenses/$pkgname"
+}

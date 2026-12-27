@@ -8,18 +8,24 @@ use std::{
 };
 
 use async_channel::Receiver;
+use dwerg_services::{
+    audio::{self, Way, Wish},
+    machine::{Ask, Told, network::Failure},
+};
 use dwerg_settings::{
     Display, Mistake, Monitor, Origin, Record, SaidOf, Settings, Watch, is_read_only, of_monitors, records, value_in,
 };
+use dwerg_ui::{fingerprint::Progress, style::Style};
 use nd::prelude::*;
 use toml::{Table, Value};
 
 use crate::{
     Output,
     appearance::is_wallpaper,
+    fingers,
+    machine::{self, Machine, Request, Voice},
     outputs,
     reader::{self, End, Hint, Order, Orders, Reader, Step},
-    ridges::before_the_last,
     shortcuts::Bindings,
     writer::{Arranged, Asked, TIME, Writer},
 };
@@ -53,6 +59,12 @@ pub enum News {
     Arranged(Option<String>),
     /// Displays wait for somebody to say that they can be seen, or have gone back.
     Asks(Option<Asked>),
+    /// A service says this of the machine.
+    Told(Told),
+    /// What the machine was asked with this number is done, or is not.
+    Done(u64, Result<Option<Told>, Failure>),
+    /// PipeWire says this.
+    Sound(audio::Event),
     /// This is the reader of fingerprints, if there is one.
     Reader(Option<Reader>),
     /// What the reader says to the finger that is added with this number.
@@ -81,32 +93,37 @@ pub struct Adding {
     pub is_to_lift: bool,
     /// How it ended.
     pub end: Option<End>,
+    /// How much of it is done, as it is drawn. It is all only once it is saved.
+    pub progress: Progress,
     is_touched: bool,
 }
 
 impl Adding {
-    fn hear(&mut self, step: Step) {
+    fn hear(&mut self, step: Step, style: &Style) {
         match step {
-            Step::Begins(touches) => (self.has_begun, self.touches) = (true, touches),
+            Step::Begins(touches) => {
+                (self.has_begun, self.touches) = (true, touches);
+                self.progress.accept(self.seen, touches, style);
+            }
             Step::Touched(is_there) => {
                 (self.is_touched, self.is_reading) = (is_there, is_there);
                 self.is_to_lift &= is_there;
             }
             Step::Seen => {
                 self.seen += 1;
+                // A touch can be told of before how many there are to be.
+                if self.has_begun {
+                    self.progress.accept(self.seen, self.touches, style);
+                }
                 (self.hint, self.is_reading, self.is_to_lift) = (None, false, self.is_touched);
             }
             Step::Missed(hint) => (self.hint, self.is_reading, self.is_to_lift) = (Some(hint), false, false),
-            Step::Ended(end) => (self.end, self.is_reading) = (Some(end), false),
-        }
-    }
-
-    /// How much of it is done. It is all only once it is saved.
-    pub fn share(&self) -> f32 {
-        match self.touches {
-            _ if self.end == Some(End::Added) => 1.,
-            Some(touches) => self.seen.min(touches - 1) as f32 / touches as f32,
-            None => (1. - 0.5_f32.powi(self.seen.min(32) as i32)) * before_the_last(),
+            Step::Ended(end) => {
+                (self.end, self.is_reading) = (Some(end), false);
+                if end == End::Added {
+                    self.progress.complete(style);
+                }
+            }
         }
     }
 }
@@ -154,6 +171,7 @@ pub struct Model {
     removing: Option<String>,
     not_removed: Option<(String, End)>,
     fingers: Option<Orders>,
+    machine: Machine,
     bindings: Bindings,
     writer: Arc<Writer>,
     _watch: Option<Watch>,
@@ -197,6 +215,7 @@ impl Model {
             removing: None,
             not_removed: None,
             fingers: None,
+            machine: Machine::default(),
             bindings: Bindings::default(),
             writer,
             _watch: watch,
@@ -213,14 +232,14 @@ impl Model {
     /// Takes what a thread says.
     pub fn hear(&mut self, news: News, cx: &mut Context<Self>) {
         let is_of_the_file = matches!(news, News::Read { .. } | News::Written { .. });
-        self.take(news);
+        self.take(news, cx);
         if is_of_the_file {
             self.bindings = Bindings::of(self);
         }
         cx.notify();
     }
 
-    fn take(&mut self, news: News) {
+    fn take(&mut self, news: News, cx: &App) {
         match news {
             News::Read { settings, mistakes, read_only } => {
                 // What was refused may be possible after somebody else has changed the file.
@@ -271,10 +290,13 @@ impl Model {
                 }
                 self.asks = asked.filter(|asked| asked.id > self.answered);
             }
+            News::Told(told) => self.machine.hear(told),
+            News::Done(number, done) => self.machine.done(number, done),
+            News::Sound(event) => self.machine.hear_sound(event),
             News::Reader(reader) => self.reader = reader,
             News::Adding(number, step) => {
                 let Some(adding) = self.adding.as_mut().filter(|adding| adding.number == number) else { return };
-                adding.hear(step);
+                adding.hear(step, &fingers::style(cx.reduce_motion()));
             }
             News::Removed(finger, error) => {
                 self.removing = None;
@@ -291,6 +313,46 @@ impl Model {
     /// The displays that are connected.
     pub fn outputs(&self) -> &[Output] {
         &self.outputs
+    }
+
+    /// The networks, Bluetooth and sound.
+    pub fn machine(&self) -> &Machine {
+        &self.machine
+    }
+
+    /// What the pages ask of the machine from now on, for whoever does it.
+    pub fn requests(&mut self) -> Receiver<Request> {
+        self.machine.requests()
+    }
+
+    /// Follows the services of the machine from now on, and has them do what is asked.
+    pub(crate) fn follow_services(&mut self) {
+        let requests = self.requests();
+        machine::follow(requests, self.writer.news());
+    }
+
+    /// Has the machine do something.
+    pub fn ask(&mut self, ask: Ask, cx: &mut Context<Self>) {
+        self.machine.ask(ask);
+        cx.notify();
+    }
+
+    /// Forgets what the machine did not do.
+    pub fn forget_refused(&mut self, cx: &mut Context<Self>) {
+        self.machine.forget_refused();
+        cx.notify();
+    }
+
+    /// Changes how loud something is.
+    pub fn change_volume(&mut self, voice: Voice, wish: Wish, most: f64, cx: &mut Context<Self>) {
+        self.machine.change(voice, wish, most);
+        cx.notify();
+    }
+
+    /// Has the sound go to a device, or come from it.
+    pub fn use_device(&mut self, way: Way, id: u32, cx: &mut Context<Self>) {
+        self.machine.use_device(way, id);
+        cx.notify();
     }
 
     /// Hears of the reader of fingerprints from now on.
