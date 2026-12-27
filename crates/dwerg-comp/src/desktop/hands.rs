@@ -317,7 +317,7 @@ impl State {
         Moves::Overview { tracker, upright, reach, way: Some((to, up, farthest)) }
     }
 
-    fn switch_output(&self, output: Option<OutputId>) -> Option<OutputId> {
+    pub(crate) fn switch_output(&self, output: Option<OutputId>) -> Option<OutputId> {
         let several = |output: &OutputId| self.desktop.layout.workspaces(*output).count() > 1;
         output
             .or_else(|| self.output_in_use())

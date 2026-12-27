@@ -542,20 +542,25 @@ fn the_wallpaper_covers_both_ends_of_a_vertical_switch() {
 
 #[test]
 fn a_swipe_on_a_single_workspace_display_follows_the_primary_axis() {
-    let desk = Desk::start(&["800x600", "640x480"]);
-    desk.control(&Command::Settings {
-        toml: "workspaces.count = 2\n[[workspaces.layout]]\nworkspace = 1\nlayout = 'scrolling'".into(),
-    });
-    let mut app = app(&desk);
-    app.window((300, 200), RED);
-    rest(&desk);
-    point(&desk, 1000., 240.);
-    assert!(desk.capture(1).bounds(rgba(RED)).is_some());
-    fingers(&desk);
-    desk.swipe_by((0., -300.), ms(200));
-    lift(&desk);
-    rest(&desk);
-    assert!(desk.capture(1).bounds(rgba(RED)).is_none());
+    for (settings, by) in [
+        ("", (0., -300.)),
+        ("workspaces.free-direction = 'vertical'\nworkspaces.scrolling-direction = 'horizontal'\n", (-300., 0.)),
+    ] {
+        let desk = Desk::start(&["800x600", "640x480"]);
+        desk.control(&Command::Settings {
+            toml: format!("{settings}workspaces.count = 2\n[[workspaces.layout]]\nworkspace = 1\nlayout = 'scrolling'"),
+        });
+        let mut app = app(&desk);
+        app.window((300, 200), RED);
+        rest(&desk);
+        point(&desk, 1000., 240.);
+        assert!(desk.capture(1).bounds(rgba(RED)).is_some());
+        fingers(&desk);
+        desk.swipe_by(by, ms(200));
+        lift(&desk);
+        rest(&desk);
+        assert!(desk.capture(1).bounds(rgba(RED)).is_none());
+    }
 }
 
 #[test]

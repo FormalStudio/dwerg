@@ -56,7 +56,7 @@ impl State {
     pub(crate) fn sideways_taken(&mut self, ahead: bool, distance: f64) -> Sideways {
         let output = self.output_in_use().filter(|_| !self.desktop.has_overview());
         let layout = self.desktop.layout();
-        let vertical = output.is_some_and(|output| self.desktop.vertical(output));
+        let vertical = self.switch_output(output).or(output).is_some_and(|output| self.desktop.vertical(output));
         let on = output.and_then(|output| Some((output, layout.active_workspace(output)?)));
         let Some((output, workspace, strip)) = on.and_then(|(output, on)| Some((output, on, layout.strip(on)?))) else {
             return if vertical { Sideways::Empty } else { Sideways::Workspaces(None) };
