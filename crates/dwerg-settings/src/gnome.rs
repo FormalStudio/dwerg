@@ -765,6 +765,29 @@ y={'a': <1>}
     }
 
     #[test]
+    fn importing_a_legacy_picker_keeps_the_other_commands() {
+        let path = "/org/gnome/settings-daemon/plugins/media-keys/custom-keybindings";
+        let dump = format!(
+            r#"{MEDIA}
+custom-keybindings=['{path}/emoji/', '{path}/terminal/']
+[org/gnome/settings-daemon/plugins/media-keys/custom-keybindings/emoji]
+binding='<Super>period'
+command='sh -c "gdbus wait --session --timeout 5 it.mijorus.smile && gapplication launch it.mijorus.smile"'
+[org/gnome/settings-daemon/plugins/media-keys/custom-keybindings/terminal]
+binding='<Super>t'
+command='foot'
+"#
+        );
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("settings.toml");
+        imported(&dump).write(&file).unwrap();
+        let (settings, mistakes) = crate::read_settings(&file, None);
+        assert!(mistakes.is_empty());
+        assert_eq!(settings.keys.commands.len(), 1);
+        assert_eq!(settings.keys.commands[0].command.as_ref().unwrap().words(), ["foot"]);
+    }
+
+    #[test]
     fn keys_from_gnome_are_the_users_own() {
         let folder =
             |number: u8| format!("/org/gnome/settings-daemon/plugins/media-keys/custom-keybindings/custom{number}/");
