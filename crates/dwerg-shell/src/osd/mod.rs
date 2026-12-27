@@ -1,8 +1,9 @@
 //! What a key for the sound or the brightness has done: an icon, the name of the device and a bar, for a moment.
 //!
 //! The shell opens it itself, with the commit that has the new picture and the new place of the bar, so there is no frame
-//! with an old one. The compositor moves the bar.
+//! with an old one. The compositor moves the bar and the icon.
 
+mod icon;
 mod key;
 
 use std::{sync::OnceLock, time::Duration};
@@ -79,6 +80,8 @@ pub struct Osd {
     is_seen: bool,
     /// The next frame has to say where the bar is, and to open it.
     owes: bool,
+    /// Held keys let one pulse finish before the next begins.
+    pulsing: Option<Glyph>,
     closes: Task<()>,
 }
 
@@ -91,14 +94,16 @@ pub(crate) fn open(display: DisplayId, cx: &mut App) -> anyhow::Result<Entity<Os
         is_open: false,
         is_seen: false,
         owes: false,
+        pulsing: None,
         closes: Task::ready(()),
     });
-    let size = whole(&Look::of(cx).desktop);
+    let size = icon::buffer(&Look::of(cx).desktop);
     let options = SurfaceOptions { role: Role::Osd, name: "".into(), display: Some(display), size };
     let (view, heard) = (osd.clone(), osd.downgrade());
     let listener = move |event, cx: &mut App| {
         let hear = |osd: &mut Osd, cx: &mut Context<Osd>| match event {
             SurfaceEvent::Update(serial) => osd.is_locked_away(serial, cx),
+            SurfaceEvent::Arrived(icon::TRACK) => osd.pulsing = None,
             SurfaceEvent::Closed(_) => osd.is_open = false,
             SurfaceEvent::Settled(State::Closed) => osd.is_seen = osd.is_open,
             _ => {}
@@ -134,6 +139,7 @@ impl Osd {
     /// `serial` tells the compositor from which picture on that is so.
     fn is_locked_away(&mut self, serial: u32, cx: &mut Context<Self>) {
         self.picture = None;
+        self.pulsing = None;
         (self.owes, self.is_open, self.is_seen) = (false, false, false);
         self.surface.iter().for_each(|surface| surface.ready(serial));
         cx.notify();
@@ -144,24 +150,34 @@ impl Osd {
         cx.notify();
         let Some(surface) = self.surface.clone() else { return };
         cx.defer(move |cx| {
-            let whole = whole(&Look::of(cx).desktop);
+            let whole = icon::buffer(&Look::of(cx).desktop);
             surface.window().update(cx, |_, window, _| surface.fit(window, whole)).ok();
         });
     }
 
     /// Has the compositor show the picture with the bar where it belongs, from the commit on that this frame ends with.
     fn cut(&mut self, pieces: Vec<Part>, time: u32) {
-        let (Some(surface), Some(picture)) = (&self.surface, &self.picture) else { return };
+        let Some(surface) = &self.surface else { return };
         let role = surface.role();
         if self.parts != pieces {
             parts::set(role, &pieces);
             self.parts = pieces;
+        }
+        let Some(picture) = &self.picture else { return };
+        if time == 0 {
+            self.pulsing = None;
+            role.set_track(icon::TRACK, f64::from(icon::END), 0, Curve::Linear);
         }
         if !std::mem::take(&mut self.owes) {
             return;
         }
         // It opens with the bar in its place, and only what can be seen moves.
         role.set_track(0, picture.level, if self.is_seen { time } else { 0 }, Curve::EaseOutQuad);
+        if time != 0 && self.pulsing != Some(picture.icon) {
+            role.set_track(icon::TRACK, 0., 0, Curve::Linear);
+            role.set_track(icon::TRACK, f64::from(icon::END), icon::DURATION, Curve::Linear);
+            self.pulsing = Some(picture.icon);
+        }
         if !self.is_open {
             role.open();
             (self.is_open, self.is_seen) = (true, true);
@@ -236,14 +252,17 @@ fn track(style: &Style) -> Hsla {
 impl Render for Osd {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let style = Look::of(cx).desktop.on(window);
-        let all = div().id("osd").size_full().bg(style.shell.osd);
-        let Some(picture) = self.picture.clone() else { return all };
+        let all = div().id("osd").size_full();
+        let osd = cx.entity();
+        let cut = |pieces, time| {
+            canvas(|_, _, _| {}, move |_, (), _, cx| osd.update(cx, |osd, _| osd.cut(pieces, time))).absolute().size_0()
+        };
+        let mut pieces = vec![icon::frame(&style)];
+        let Some(picture) = self.picture.clone() else { return all.child(cut(pieces, 0)) };
         let bar = Bar::new(&picture, &style);
         let (ink, loud) = (style.shell.on_osd, loud(&style));
         let (time, has_over) = (if style.time().is_some() { MOVES } else { 0 }, picture.most > 1.);
-        let pieces = bar.parts(ink, loud, has_over);
-        let osd = cx.entity();
-        let cut = canvas(|_, _, _| {}, move |_, (), _, cx| osd.update(cx, |osd, _| osd.cut(pieces, time)));
+        pieces.extend(bar.parts(ink, loud, has_over));
         let edge =
             div().absolute().size_full().rounded_full().border_1().border_color(style.shell.on_osd.opacity(0.02));
         let at = |Bounds { origin, size }: Bounds<Pixels>| -> Div {
@@ -256,6 +275,7 @@ impl Render for Osd {
             origin: point(left, style.shell.look.grid.snap((bar.whole.height - side) / 2.)),
             size: size(side, side),
         };
+        let source = icon::add(&mut pieces, icon, &style, &picture);
         let line = Bounds {
             origin: point(bar.piece(px(0.), bar.long).left(), style.em(NAMED.0)),
             size: size(bar.long, style.em(LINE)),
@@ -268,11 +288,11 @@ impl Render for Osd {
             .aria_numeric_value((picture.level * 100.).round())
             .aria_min_numeric_value(0.)
             .aria_max_numeric_value((picture.most * 100.).round())
-            .child(edge)
-            .child(at(icon).child(glyph(picture.icon, side, ink, STROKE * 2.)))
+            .child(div().absolute().w(bar.whole.width).h(bar.whole.height).bg(style.shell.osd).child(edge))
+            .child(at(source).child(glyph(picture.icon, side, ink, STROKE * 2.)))
             .children(name)
             .child(empty(bar.piece(px(0.), bar.full)))
             .children(has_over.then(|| empty(bar.piece(bar.over, bar.long))))
-            .child(cut.absolute().size_0())
+            .child(cut(pieces, time))
     }
 }

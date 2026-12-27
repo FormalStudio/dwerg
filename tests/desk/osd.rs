@@ -224,6 +224,37 @@ fn its_motion_is_smooth_and_can_be_turned_round() {
     golden!("2F", "osd-motion", below(&[opens, empties, turns]));
 }
 
+/// A second step within one volume band has the same drawing at rest, as do all brightness
+/// steps. With the pill already open this isolates the motion of the icon from the opening fade.
+#[test]
+fn the_waves_and_sun_move_on_repeated_steps_and_come_to_rest() {
+    let folder = tempfile::tempdir().unwrap();
+    light(folder.path(), 201);
+    let of = format!("light={}", folder.path().display());
+    let machine = ["speakers=50", &of, "osd=600"];
+    for reduced in [false, true] {
+        let settings = if reduced { "motion.reduced = true" } else { "" };
+        let stage = Scene { outputs: &["1280x800+notch=200x32"], machine: &machine, settings, ..scene() }.open();
+        for key in [UP_KEY, BRIGHTER] {
+            press(&stage, key);
+            let [x, y, ..] = rect(&stage).map(|p| p as u32);
+            let icon = || stage.desk.capture(1).part((x + 14, y + 11, 42, 42));
+            let before = icon();
+            stage.after_a_refresh();
+            stage.press(key);
+            stage.desk.advance(ms(80));
+            let moving = icon();
+            stage.desk.advance(ms(220));
+            assert!(before == icon(), "the icon did not settle for {key}");
+            assert_eq!(before == moving, reduced, "the icon for {key}, reduced motion {reduced}");
+            if key == UP_KEY {
+                let horn = |image: &Image| image.part((5, 5, 15, 32));
+                assert!(horn(&before) == horn(&moving), "only the waves should move");
+            }
+        }
+    }
+}
+
 /// Film strips below each other.
 fn below(strips: &[Image]) -> Image {
     let width = strips.iter().map(|strip| strip.width).max().unwrap();
