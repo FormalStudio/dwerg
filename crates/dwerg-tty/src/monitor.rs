@@ -227,11 +227,12 @@ fn properties(card: &DrmDeviceFd, connector: connector::Handle) -> Vec<(String, 
     named.collect()
 }
 
-/// Whether a property of a connector is to be 0 before its mode is set: the HDR that another session has left, or ours would
-/// be shown far too bright, and that its link had failed, which the kernel leaves to us to take back.
+/// Whether a property of a connector or of its pipe is to be 0 before its mode is set: the HDR and the change of colours that
+/// another session has left, or ours would be shown in them, and that its link had failed, which the kernel leaves to us to take
+/// back.
 fn is_reset(name: &CStr, value: u64) -> bool {
     match name.to_bytes() {
-        b"HDR_OUTPUT_METADATA" | b"Colorspace" => value != 0,
+        b"HDR_OUTPUT_METADATA" | b"Colorspace" | b"GAMMA_LUT" | b"DEGAMMA_LUT" | b"CTM" => value != 0,
         b"link-status" => value == FAILED,
         _ => false,
     }
@@ -239,16 +240,18 @@ fn is_reset(name: &CStr, value: u64) -> bool {
 
 /// Takes away what is not to be there when a display is lit. Not while a probe goes on: the kernel's lock on the connectors is
 /// needed.
-pub fn reset(card: &DrmDeviceFd, connector: connector::Handle) -> io::Result<()> {
-    let set = card.get_properties(connector)?;
+pub fn reset(card: &DrmDeviceFd, connector: connector::Handle, crtc: crtc::Handle) -> io::Result<()> {
     let mut request = AtomicModeReq::new();
     let mut is_set = false;
-    for (id, value) in set.iter().filter(|(_, value)| **value != 0) {
-        let info = card.get_property(*id)?;
-        if is_reset(info.name(), *value) {
-            tracing::info!(property = ?info.name(), value, "this is taken off a display");
-            request.add_raw_property(connector.into(), *id, 0);
-            is_set = true;
+    let sets = [(connector.into(), card.get_properties(connector)?), (crtc.into(), card.get_properties(crtc)?)];
+    for (of, set) in &sets {
+        for (id, value) in set.iter().filter(|(_, value)| **value != 0) {
+            let info = card.get_property(*id)?;
+            if is_reset(info.name(), *value) {
+                tracing::info!(property = ?info.name(), value, "this is taken off a display");
+                request.add_raw_property(*of, *id, 0);
+                is_set = true;
+            }
         }
     }
     if is_set { card.atomic_commit(AtomicCommitFlags::ALLOW_MODESET, request) } else { Ok(()) }
@@ -380,7 +383,7 @@ mod tests {
 
     #[test]
     fn a_display_is_lit_without_what_another_session_or_a_failed_link_has_left() {
-        let names = [c"HDR_OUTPUT_METADATA", c"Colorspace", c"link-status", c"max bpc"];
+        let names = [c"HDR_OUTPUT_METADATA", c"GAMMA_LUT", c"link-status", c"max bpc"];
         assert_eq!(names.map(|name| is_reset(name, 1)), [true, true, true, false]);
         assert_eq!(names.map(|name| is_reset(name, 0)), [false; 4]);
     }
