@@ -715,6 +715,7 @@ impl State {
             self.window_in_sight(root, true);
         }
         self.let_go_of(id);
+        self.tool_window_unmapped(root);
         self.dismiss_popups_of(root);
         self.leave_window(id);
         self.window_closes(id, root);
