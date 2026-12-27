@@ -20,7 +20,7 @@ use zbus::{
     zvariant::{OwnedValue, Value},
 };
 
-use crate::{screencast::ScreenCast, screenshot::Screenshot};
+use crate::{background::Background, screencast::ScreenCast, screenshot::Screenshot};
 
 const NAME: &str = "org.freedesktop.impl.portal.desktop.dwerg";
 const PATH: &str = "/org/freedesktop/portal/desktop";
@@ -183,6 +183,7 @@ pub async fn serve() -> zbus::Result<()> {
     let gtk = GtkProxy::builder(&bus).cache_properties(CacheProperties::No).build().await?;
     let mut others = gtk.receive_setting_changed().await?;
     bus.object_server().at(PATH, Backend { now, gtk }).await?;
+    bus.object_server().at(PATH, Background).await?;
     let casts = ScreenCast::default();
     bus.object_server().at(PATH, casts.clone()).await?;
     bus.executor().spawn(casts.follow_frontend(bus.clone()), "the frontend").detach();
