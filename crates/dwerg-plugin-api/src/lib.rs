@@ -12,7 +12,7 @@ use std::{
 
 use serde::Deserialize;
 
-pub use files::{install, list, read, remove, set_enabled};
+pub use files::{install, list, read, remove, set_enabled, update};
 
 /// A local plugin has no permissions. Reject manifests asking for features we cannot enforce.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq)]

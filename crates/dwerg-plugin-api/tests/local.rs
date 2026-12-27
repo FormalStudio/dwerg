@@ -165,3 +165,37 @@ fn layout_is_explicit_and_installation_does_not_enable_it() -> io::Result<()> {
     assert!(!installed.enabled);
     Ok(())
 }
+
+#[test]
+fn an_update_exchanges_the_pair_and_keeps_only_the_local_switch() -> io::Result<()> {
+    let example = Example::new()?;
+    install(&example.root, &example.source)?;
+    let dir = example.root.join(ID);
+    let update = || example.cli().args(["update", ID]).arg(&example.source).output();
+    fs::write(example.source.join("enabled"), "")?;
+    fs::write(example.source.join("manifest.toml"), MANIFEST.replace("1.0", "2.0"))?;
+    fs::write(example.source.join("main.js"), "function panel() { return 'new' }")?;
+    assert!(update()?.status.success());
+    let off = read(&example.root, ID)?;
+    assert!(!off.enabled);
+    assert_eq!(off.manifest.version, "2.0");
+    assert!(off.script.contains("new"));
+    set_enabled(&example.root, ID, true)?;
+    fs::write(example.source.join("main.js"), SCRIPT)?;
+    assert!(update()?.status.success());
+    let on = read(&example.root, ID)?;
+    assert!(on.enabled);
+    assert_eq!(on.script, SCRIPT);
+    for manifest in [MANIFEST.replace(ID, "other"), format!("{MANIFEST}layout = true"), String::new()] {
+        fs::write(example.source.join("manifest.toml"), manifest)?;
+        assert!(!update()?.status.success());
+        assert_eq!(read(&example.root, ID)?, on);
+    }
+    fs::write(example.source.join("manifest.toml"), MANIFEST)?;
+    fs::write(dir.join("notes"), "keep")?;
+    assert!(!update()?.status.success());
+    assert_eq!(read(&example.root, ID)?, on);
+    assert_eq!(fs::read_to_string(dir.join("notes"))?, "keep");
+    assert_eq!(fs::read_dir(&example.root)?.count(), 1);
+    Ok(())
+}

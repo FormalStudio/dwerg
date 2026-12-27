@@ -15,6 +15,11 @@ Edit the installed `main.js` in `$XDG_DATA_HOME/dwerg/plugins/greeting` (normall
 `~/.local/share/dwerg/plugins/greeting`). Saving the file updates the label without a logout.
 The installer copies the two files, so editing the original checkout has no effect.
 
+Choose **Update…** beside an installed plugin and select its new folder, or run
+`dwerg-plugin update greeting plugins/greeting`. This replaces the installed script and manifest
+together, including local edits. The plugin keeps its on/off setting. The new folder must have
+the same plugin ID and kind. A folder with extra files in the installed copy is left alone.
+
 ```sh
 dwerg-plugin disable greeting
 dwerg-plugin remove greeting

@@ -47,6 +47,17 @@ fn the_selected_layout_uses_anonymous_slots_and_follows_script_changes() {
     split(640.);
     cli("enable", "local.split");
     split(896.);
+    fs::write(source.join("main.js"), script.replace("0.7", "0.625")).unwrap();
+    assert!(
+        Command::new(program("dwerg-plugin"))
+            .env("XDG_DATA_HOME", folder)
+            .args(["update", "local.split"])
+            .arg(&source)
+            .status()
+            .unwrap()
+            .success()
+    );
+    split(800.);
     let installed = folder.join("dwerg/plugins/local.split/main.js");
     fs::write(&installed, script.replace("0.7", "0.6")).unwrap();
     split(768.);

@@ -238,7 +238,7 @@ fn keys(table: &Table, before: &str) -> Vec<String> {
 fn every_setting_has_a_control_on_its_page(cx: &mut TestApp) {
     let mut app = Settings::open(
         cx,
-        "[workspaces]\ncount = 4\ndisplays = \"separate\"\n[keyboard]\nlayouts = [\"us\", \"es\"]\n[tiling]\nlayout = \"scrolling\"\n[apps.\"org.example.Notes\"]\ngame = true\n",
+        "[workspaces]\ncount = 4\ndisplays = \"separate\"\n[keyboard]\nlayouts = [\"us\", \"es\"]\n[tiling]\nplugin = 'example.split'\nlayout = \"scrolling\"\n[apps.\"org.example.Notes\"]\ngame = true\n",
     );
     let mut missing = Vec::new();
     let pages: Vec<Page> = PAGES.iter().flat_map(|(_, pages)| *pages).copied().collect();
@@ -387,11 +387,17 @@ fn a_control_writes_its_own_key_and_the_menu_takes_it_back(cx: &mut TestApp) {
     let mut only_in_the_file = Vec::new();
     for record in shown {
         app.page_of(record);
-        if app.node(&record.key).is_none() {
+        if record.key == "tiling.plugin" {
+            // This fixture has no plugins. The desktop test installs Balanced and writes through
+            // the chooser. A missing provider must still be discoverable and resettable here.
+            assert!(app.node(&record.key).is_none());
+            app.edit("tiling.plugin = 'example.split'\n");
+            app.wait("the missing layout is listed", |app| app.node("tiling.plugin").is_some());
+        } else if app.node(&record.key).is_none() {
             // One that its page has only together with another setting.
             app.search(record.about.label);
         }
-        if !use_control(&mut app, record) {
+        if record.key != "tiling.plugin" && !use_control(&mut app, record) {
             only_in_the_file.push(&*record.key);
             continue;
         }
@@ -562,7 +568,7 @@ fn a_search_finds_what_is_only_in_the_file_too(cx: &mut TestApp) {
 
 #[nd::test]
 fn every_setting_has_one_home_and_is_found(cx: &mut TestApp) {
-    let mut app = Settings::open(cx, "");
+    let mut app = Settings::open(cx, "tiling.plugin = 'example.split'\n");
     for record in working() {
         let homes: Vec<_> = homes(record.about.page)
             .into_iter()
@@ -666,7 +672,7 @@ fn what_was_searched_for_is_there_again_after_a_choice(cx: &mut TestApp) {
 
 #[nd::test]
 fn every_setting_can_be_asked_for_by_its_key(cx: &mut TestApp) {
-    let mut app = Settings::open(cx, "[apps.\"org.example.Notes\"]\ngame = true\n");
+    let mut app = Settings::open(cx, "tiling.plugin = 'example.split'\n[apps.\"org.example.Notes\"]\ngame = true\n");
     for page in PAGES.iter().flat_map(|(_, pages)| *pages) {
         app.go_to(page.id());
         // This machine has no Wi-Fi to name it after.

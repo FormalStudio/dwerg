@@ -124,24 +124,55 @@ fn clear(root: &File, name: &str) -> io::Result<()> {
     Ok(())
 }
 
-/// Publish only the validated pair. Installing over a prior version requires an explicit removal.
+/// Install a validated pair, initially disabled. Never replace an existing installation.
 pub fn install(root: &Path, source: &Path) -> io::Result<Manifest> {
+    publish(root, source, None)
+}
+
+/// Exchange both files in one operation, keeping the local switch for the same kind of plugin.
+pub fn update(root: &Path, id: &str, source: &Path) -> io::Result<Manifest> {
+    check_id(id)?;
+    publish(root, source, Some(id))
+}
+
+fn publish(root: &Path, source: &Path, replacing: Option<&str>) -> io::Result<Manifest> {
     let (plugin, contents) = load(&directory(source, false)?, None)?;
-    let root = directory(root, true)?;
+    if replacing.is_some_and(|id| id != plugin.manifest.id) {
+        return Err(invalid("Choose an update with the same plugin ID."));
+    }
+    let root = directory(root, replacing.is_none())?;
     root.lock()?;
+    let mut on = false;
+    let flags = if let Some(id) = replacing {
+        let folder = checked_folder(&root, id)?;
+        let (current, _) = load(&folder, Some(id))?;
+        if current.manifest.layout != plugin.manifest.layout {
+            return Err(invalid("A plugin cannot switch between a menu bar item and a layout during an update."));
+        }
+        on = current.enabled;
+        RenameFlags::EXCHANGE
+    } else {
+        RenameFlags::NOREPLACE
+    };
     let staging = format!(".install-{}", std::process::id());
     fs::mkdirat(&root, &*staging, Mode::RWXU)?;
     let publish = || -> io::Result<()> {
         let folder = File::from(fs::openat(&root, &*staging, DIRECTORY, Mode::empty())?);
         create(&folder, MANIFEST, &contents)?;
         create(&folder, SCRIPT, &plugin.script)?;
+        if on {
+            create(&folder, ENABLED, "")?;
+        }
         folder.sync_all()?;
-        fs::renameat_with(&root, &*staging, &root, plugin.manifest.id.as_str(), RenameFlags::NOREPLACE)?;
+        fs::renameat_with(&root, &*staging, &root, plugin.manifest.id.as_str(), flags)?;
         Ok(())
     };
     if let Err(error) = publish() {
         let _ = clear(&root, &staging);
         return Err(error);
+    }
+    if replacing.is_some() {
+        clear(&root, &staging)?;
     }
     root.sync_all()?;
     Ok(plugin.manifest)
@@ -168,7 +199,15 @@ pub fn remove(root: &Path, id: &str) -> io::Result<()> {
     check_id(id)?;
     let root = directory(root, false)?;
     root.lock()?;
-    let folder = fs::openat(&root, id, DIRECTORY, Mode::empty())?;
+    checked_folder(&root, id)?;
+    let hidden = format!(".remove-{}", std::process::id());
+    fs::renameat_with(&root, id, &root, &*hidden, RenameFlags::NOREPLACE)?;
+    clear(&root, &hidden)?;
+    root.sync_all()
+}
+
+fn checked_folder(root: &File, id: &str) -> io::Result<File> {
+    let folder = fs::openat(root, id, DIRECTORY, Mode::empty())?;
     for entry in Dir::read_from(&folder)? {
         let entry = entry?;
         let Ok(name) = entry.file_name().to_str() else { return Err(invalid("unexpected plugin file")) };
@@ -181,8 +220,5 @@ pub fn remove(root: &Path, id: &str) -> io::Result<()> {
             return Err(invalid("unexpected plugin file"));
         }
     }
-    let hidden = format!(".remove-{}", std::process::id());
-    fs::renameat_with(&root, id, &root, &*hidden, RenameFlags::NOREPLACE)?;
-    clear(&root, &hidden)?;
-    root.sync_all()
+    Ok(folder.into())
 }

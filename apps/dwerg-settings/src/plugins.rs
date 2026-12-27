@@ -16,7 +16,7 @@ pub(crate) const LAYOUT: &str = "tiling.plugin";
 pub(crate) const BUILT_IN: &str = "Built-in";
 
 pub(crate) fn matches(text: &str) -> bool {
-    let words = "plugins extensions add-ons dwerg install";
+    let words = "plugins extensions add-ons dwerg install update";
     let text = text.to_lowercase();
     let matches = |part: &str| words.split_whitespace().any(|word| word.starts_with(part));
     text.split_whitespace().any(matches)
@@ -36,6 +36,7 @@ struct Entry {
 enum Change {
     Read,
     Install(PathBuf),
+    Update(String, PathBuf),
     Enable(String, bool),
     Remove(String),
 }
@@ -45,6 +46,7 @@ impl Change {
         match self {
             Self::Read => Ok(()),
             Self::Install(source) => api::install(root, &source).map(|_| ()),
+            Self::Update(id, source) => api::update(root, &id, &source).map(|_| ()),
             Self::Enable(id, on) => api::set_enabled(root, &id, on),
             Self::Remove(id) => api::remove(root, &id),
         }
@@ -167,7 +169,8 @@ impl Plugins {
         let list = select(LAYOUT, labels)
             .label(record.about.label)
             .selected(index)
-            .disabled(self.busy || options.len() == 1 || state.broken().is_some_and(|(_, locked)| locked))
+            // This changes only the preference. Built-in remains available while a scan runs.
+            .disabled(options.len() == 1 || state.broken().is_some_and(|(_, locked)| locked))
             .on_change(move |to: &SelectChanged, _, cx| {
                 if let Some((id, _)) = options.get(to.index).filter(|_| to.index != index) {
                     let reset = id.is_empty() && built_in_by_default;
@@ -235,6 +238,19 @@ fn row(plugins: &Entity<Plugins>, entry: &Entry, busy: bool, selected: bool, cx:
         )
     });
     let (list, id, name) = (plugins.clone(), entry.id.clone(), entry.name.clone());
+    let update = entry.enabled.map(|_| {
+        let (list, id) = (list.clone(), id.clone());
+        let title = format!("Update {} from Folder", entry.name);
+        button(format!("update-plugin-{id}"), "Update…").disabled(busy).on_click(move |_: &ClickEvent, window, cx| {
+            let (list, id) = (list.clone(), id.clone());
+            let dialog = OpenDialog::directory().title(title.clone()).prompt("Replace Installed Copy");
+            window.open_dialog(cx, dialog, move |paths, cx| {
+                if let Some(path) = paths.and_then(|paths| paths.into_iter().next()) {
+                    list.update(cx, |list, cx| list.run(Change::Update(id, path), cx));
+                }
+            });
+        })
+    });
     let remove = icon_button(format!("remove-plugin-{id}"), Icon::Trash)
         .tooltip(format!("Remove {name}"))
         .disabled(busy)
@@ -254,7 +270,7 @@ fn row(plugins: &Entity<Plugins>, entry: &Entry, busy: bool, selected: bool, cx:
     };
     prefs::row(format!("plugin-{}-row", entry.id), entry.name.clone())
         .help([detail])
-        .control(h_flex().items_center().gap(px(8.)).children(toggle).child(remove))
+        .control(h_flex().items_center().gap(px(8.)).children(update).children(toggle).child(remove))
         .build(cx)
 }
 
@@ -286,6 +302,11 @@ mod tests {
             assert_eq!(api::read(&root, id)?.enabled, on);
             assert_eq!(updated.choices("").options.len(), 1);
         }
+        fs::write(source.join("manifest.toml"), "id='example.clock'\nname='Clock'\nversion='1.3'")?;
+        let updated = Plugins::load(&root, Change::Update(id.into(), source.clone()))?;
+        assert!(updated.error.is_none());
+        assert!(updated.entries[0].detail.contains("1.3"));
+        assert_eq!(updated.entries[0].enabled, Some(false));
         let removed = Plugins::load(&root, Change::Remove(id.into()))?;
         assert!(removed.error.is_none() && removed.entries.is_empty());
         assert!(source.join("main.js").exists());
