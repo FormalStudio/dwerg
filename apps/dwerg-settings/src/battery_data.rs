@@ -211,7 +211,9 @@ fn snapshot(display: &Properties, device: &Properties, several: bool, now: i64) 
 }
 
 async fn history(bus: &Connection, path: &str, kind: &str, now: i64) -> Vec<Sample> {
-    let fetch = async |span, points: u32| -> zbus::Result<History> {
+    let fetch = async |span: u32, points: u32| -> zbus::Result<History> {
+        // UPower returns the most recent 95% of the requested span. Trim the result by timestamp below.
+        let span = (span * 100).div_ceil(95);
         let reply = bus.call_method(Some(SERVICE), path, Some(DEVICE), "GetHistory", &(kind, span, points)).await?;
         reply.body().deserialize()
     };
@@ -224,6 +226,8 @@ fn samples(long: History, recent: History, now: i64, percent: bool) -> Vec<Sampl
     let sample = |(at, value, state): (u32, f64, u32)| {
         let at = i64::from(at);
         if !(now - 10 * i64::from(DAY)..=now).contains(&at)
+            // UPower marks the start of a new session with a zero in the unknown state.
+            || (state == 0 && value == 0.)
             || !value.is_finite()
             || percent && !(0.0..=100.0).contains(&value)
         {
@@ -324,6 +328,15 @@ mod tests {
         };
         assert_eq!(combined_health([&pack(40., 40.), &pack(12., 20.)].into_iter()), Some(52. / 60. * 100.));
         assert_eq!(combined_health([&pack(40., 40.), &pack(12., 0.)].into_iter()), None);
+    }
+
+    #[test]
+    fn a_restart_marker_neither_drops_the_level_nor_hides_a_real_zero() {
+        let readings = vec![(3, 0., 0), (3, 74., 2), (4, 0., 0), (5, 0., 3)];
+        for charge in [true, false] {
+            let history = samples(vec![], readings.clone(), 5, charge);
+            assert_eq!(history.iter().map(|s| (s.at, s.value)).collect::<Vec<_>>(), [(3, 74.), (5, 0.)]);
+        }
     }
 
     #[test]
