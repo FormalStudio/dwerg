@@ -19,6 +19,8 @@
 //! * A display that is to be off is known and keeps its pipe, but nothing sets a mode on it.
 //! * A display that is new is [named](News::Comes) to the compositor and waits for its first picture, while everything else goes
 //!   on. Whatever ends that but the light is [said](News::StaysAway) as well.
+//! * What another session has left lit when this one begins stays until its display is lit, and goes when that will not be. Whatever
+//!   the driver refuses beside it is tried once more without it.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -35,6 +37,7 @@ use smithay::{
 
 use crate::{
     monitor::{Found, Monitor, rate},
+    takeover::Left,
     trial::Want,
     work::Refusal,
 };
@@ -163,8 +166,10 @@ struct Leaving<S> {
 
 /// Something for the `display` thread.
 pub enum Step<S> {
-    /// Takes the card back, and clears away what another session has left on it.
-    Clear,
+    /// Takes the card, and clears away what another session has left on it. With `takes_over` what is lit stays so.
+    Clear { takes_over: bool },
+    /// Switches pipes off that another session has left lit.
+    Free(Vec<crtc::Handle>),
     /// Asks what is on the connectors. Something was connected to the known ones, and the asked ones need not be asked again.
     Look { known: Vec<connector::Handle>, asked: Vec<connector::Handle> },
     /// Asks the driver whether it would have these displays together, or says why they cannot be.
@@ -191,11 +196,14 @@ pub struct Prepare {
     pub first: usize,
     /// Another display uses overlay planes, which it could do without.
     pub crowded: bool,
+    /// Another session has left something lit, which could go off. Then only the first mode is tried.
+    pub beside: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum AtWork {
     Clear,
+    Free,
     Look,
     /// With the number of the question.
     Test(u64),
@@ -234,6 +242,14 @@ struct Card<S> {
     at_work: Option<AtWork>,
     /// Another session had the displays, and what it left on the card is still to be cleared away.
     foreign: bool,
+    /// What is lit there stays until this session has a picture for it.
+    takes_over: bool,
+    /// What it has left there that is still lit.
+    left: Vec<Left>,
+    /// The connectors that were asked since the card was taken, however often it has stirred.
+    met: BTreeSet<u32>,
+    /// Nothing of that is to stay, since the driver has refused something beside it.
+    frees: bool,
     /// The card is not in the machine any more.
     gone: bool,
     /// The kernel has said that something is different.
@@ -271,6 +287,8 @@ pub struct Displays<S> {
     numbers: Vec<(OutputId, Identity)>,
     /// Another session has the displays.
     paused: bool,
+    /// The first card was taken. What is lit on one that comes later can be of anybody, or be a picture of this session.
+    has_begun: bool,
     /// [`known`](Self::known) says something else.
     changed: bool,
     /// Whether a display that comes is to be lit.
@@ -287,7 +305,11 @@ impl<S> Default for Card<S> {
             going: None,
             stuck: Vec::new(),
             at_work: None,
-            foreign: false,
+            foreign: true,
+            takes_over: false,
+            left: Vec::new(),
+            met: BTreeSet::new(),
+            frees: false,
             gone: false,
             look: true,
             asked: Vec::new(),
@@ -320,6 +342,7 @@ impl<S: Pipe> Default for Displays<S> {
             trials: 0,
             numbers: Vec::new(),
             paused: false,
+            has_begun: false,
             changed: false,
             lights_new: true,
             named: BTreeSet::new(),
@@ -354,8 +377,8 @@ impl<S: Pipe> Displays<S> {
     }
 
     /// A card that is opened. Its displays are looked for, once it is cleared of what another session may have left there.
-    pub fn add_card(&mut self, device: DeviceId, foreign: bool) {
-        self.cards.insert(device, Card { foreign, ..Card::default() });
+    pub fn add_card(&mut self, device: DeviceId) {
+        self.cards.insert(device, Card { takes_over: !self.has_begun, ..Card::default() });
     }
 
     /// One that is to be closed. Whatever it still had is gone with it.
@@ -369,7 +392,10 @@ impl<S: Pipe> Displays<S> {
     pub fn is_empty(&self, device: DeviceId) -> bool {
         self.entries.range((device, 0)..=(device, u32::MAX)).next().is_none()
             && self.cards.get(&device).is_none_or(|card| {
-                card.at_work.is_none() && card.leaving.is_empty() && (card.gone || !card.is_to_look())
+                card.at_work.is_none()
+                    && card.leaving.is_empty()
+                    && card.left.is_empty()
+                    && (card.gone || !card.is_to_look())
             })
     }
 
@@ -524,7 +550,13 @@ impl<S: Pipe> Displays<S> {
             let Some(mode) = monitor.modes.first().copied() else {
                 return Err(format!("{} has no mode", monitor.name));
             };
-            let free = || monitor.crtcs.iter().copied().find(|crtc| !taken.contains(crtc));
+            // One that is still lit for a display that is not in the question is the last choice.
+            let left = self.cards.get(&device).map_or(&[][..], |card| &card.left);
+            let is_lit = |crtc| left.iter().any(|it| it.crtc == crtc && it.connector != entry.connector);
+            let free = || {
+                let free = monitor.crtcs.iter().copied().filter(|crtc| !taken.contains(crtc));
+                free.min_by_key(|crtc| is_lit(*crtc))
+            };
             let Some(crtc) = now.or_else(free) else {
                 return Err(format!("the GPU cannot show {} beside the others", monitor.name));
             };
@@ -828,15 +860,23 @@ impl<S: Pipe> Displays<S> {
 
     /// Another session gets the displays.
     pub fn pause(&mut self) {
-        self.paused = true;
-        self.cards.values_mut().for_each(|card| card.foreign = !card.gone);
+        (self.paused, self.has_begun) = (true, true);
+        for card in self.cards.values_mut() {
+            (card.foreign, card.takes_over) = (!card.gone, false);
+            card.left.clear();
+        }
         for screen in self.pipes_mut() {
             screen.first = First::Unasked;
             screen.own.forget_first();
         }
     }
 
-    /// The displays are this session's again.
+    /// The session begins before the seat has given it the displays.
+    pub fn wait(&mut self) {
+        self.paused = true;
+    }
+
+    /// The displays are this session's, or again.
     pub fn resume(&mut self) {
         self.paused = false;
     }
@@ -846,6 +886,7 @@ impl<S: Pipe> Displays<S> {
         let Some(card) = self.cards.get_mut(&device) else { return Vec::new() };
         (card.gone, card.look, card.foreign) = (true, false, false);
         card.others.clear();
+        card.left.clear();
         self.ask_no_more(device);
         let all: Vec<_> = self.entries.keys().copied().filter(|(on, _)| *on == device).collect();
         all.into_iter().filter_map(|key| self.leave(key)).collect()
@@ -884,7 +925,8 @@ impl<S: Pipe> Displays<S> {
                 return None;
             }
             (card.foreign, card.at_work) = (false, Some(AtWork::Clear));
-            return Some(Step::Clear);
+            self.has_begun = true;
+            return Some(Step::Clear { takes_over: std::mem::take(&mut card.takes_over) });
         }
         // A connector that is never quiet does not keep the others from their turn.
         let is_turn = std::mem::take(&mut card.looked) || !card.look;
@@ -942,6 +984,12 @@ impl<S: Pipe> Displays<S> {
                 return Some(Step::Darken { connector, unseen });
             }
         }
+        if let Some(pipes) = self.unwanted(device) {
+            let card = self.cards.get_mut(&device)?;
+            card.left.retain(|left| !pipes.contains(&left.crtc));
+            (card.frees, card.at_work) = (false, Some(AtWork::Free));
+            return Some(Step::Free(pipes));
+        }
         let overlaid = self.pipes_of(device).any(|screen| screen.own.overlaid());
         if self.plain(device) && overlaid {
             return None;
@@ -976,7 +1024,15 @@ impl<S: Pipe> Displays<S> {
             let taken = |crtc: &&crtc::Handle| self.pipes_of(device).any(|screen| screen.crtc == **crtc);
             let leaving = self.cards.get(&device).map(|card| &card.leaving);
             let gone = |crtc: &&crtc::Handle| leaving.into_iter().flatten().any(|gone| gone.crtc == **crtc);
-            let Some(crtc) = entry.monitor.crtcs.iter().find(|crtc| !taken(crtc) && !gone(crtc)).copied() else {
+            // The one it is lit with goes on. One that another display is lit with is the last choice.
+            let left = self.cards.get(&device).map_or(&[][..], |card| &card.left);
+            let is_own = |crtc: &crtc::Handle| {
+                let left = left.iter().find(|left| left.crtc == *crtc);
+                left.map(|left| left.connector == entry.connector)
+            };
+            let free = entry.monitor.crtcs.iter().filter(|crtc| !taken(crtc) && !gone(crtc));
+            let Some(crtc) = free.min_by_key(|crtc| is_own(crtc).map_or(1, |own| if own { 0 } else { 2 })).copied()
+            else {
                 if !entry.left_out && !entry.monitor.crtcs.iter().any(|crtc| gone(&crtc)) {
                     tracing::error!(name = entry.monitor.name, "a display stays dark while others have all pipes");
                     self.entries.entry(key).and_modify(|entry| entry.left_out = true);
@@ -991,12 +1047,37 @@ impl<S: Pipe> Displays<S> {
                 first: entry.mode,
                 vary: entry.vary(),
                 crowded: !self.plain(device) && overlaid,
+                beside: !left.is_empty(),
             };
             self.entries.entry(key).and_modify(|entry| (entry.place, entry.left_out) = (Place::Preparing, false));
             self.cards.get_mut(&device)?.at_work = Some(AtWork::Prepare(id, crtc));
             return Some(Step::Prepare(Box::new(prepare)));
         }
         None
+    }
+
+    /// The pipes that another session has left lit, and that are to go: those whose display is not to be lit.
+    fn unwanted(&self, device: DeviceId) -> Option<Vec<crtc::Handle>> {
+        let card = self.cards.get(&device)?;
+        let comes = |left: &Left| {
+            let key = (device, left.connector.into());
+            self.entries.get(&key).filter(|entry| entry.on).is_some_and(|entry| match &entry.place {
+                Place::Waits => !entry.left_out && !self.is_unused(key),
+                Place::Preparing => true,
+                Place::Screen(screen) => screen.crtc == left.crtc,
+                Place::Refused => false,
+            })
+        };
+        // One that has not been asked yet may just not have been found. A card that is never quiet would keep all of them.
+        let is_known = |left: &Left| !card.look || card.met.contains(&left.connector.into());
+        let goes = |left: &&Left| card.frees || (is_known(left) && !comes(left));
+        let pipes: Vec<_> = card.left.iter().filter(goes).map(|left| left.crtc).collect();
+        (!pipes.is_empty()).then_some(pipes)
+    }
+
+    /// The thread of a card has switched off what another session had left, or could not.
+    pub fn freed(&mut self, device: DeviceId) {
+        self.is_done(device);
     }
 
     /// Whether a monitor on another connector has this number.
@@ -1021,7 +1102,7 @@ impl<S: Pipe> Displays<S> {
 
     /// The displays of a card are cleared of what another session had left, or are not ours again after all. Says of which
     /// outputs the compositor waits for a frame that nobody will see.
-    pub fn cleared(&mut self, device: DeviceId, result: &Result<(), Refusal>) -> Vec<OutputId> {
+    pub fn cleared(&mut self, device: DeviceId, result: Result<Vec<Left>, Refusal>) -> Vec<OutputId> {
         let Some(card) = self.cards.get_mut(&device) else { return Vec::new() };
         card.at_work = None;
         if let Err(Refusal::Taken) = result {
@@ -1034,6 +1115,8 @@ impl<S: Pipe> Displays<S> {
         if light == Light::Off {
             card.stuck.clear();
         }
+        (card.left, card.frees) = (result.unwrap_or_default(), false);
+        card.met.clear();
         let mut unseen = Vec::new();
         for (_, entry) in self.entries.range_mut((device, 0)..=(device, u32::MAX)) {
             entry.relight = false;
@@ -1065,6 +1148,7 @@ impl<S: Pipe> Displays<S> {
         if card.gone {
             return Vec::new();
         }
+        card.met.extend(found.iter().map(|(connector, _)| u32::from(*connector)));
         if !card.look {
             card.look = others;
             card.asked.extend(found.iter().map(|(connector, _)| *connector));
@@ -1185,6 +1269,13 @@ impl<S: Pipe> Displays<S> {
                 let first = First::Unasked;
                 Place::Screen(Screen { id, crtc, light, first, known: false, told_on: Some(true), own })
             }
+            // Without a mode it is not the others that are in its way.
+            Err(Refusal::Driver(_))
+                if !card.foreign && !card.left.is_empty() && entry.mode < entry.monitor.modes.len() =>
+            {
+                card.frees = true;
+                Place::Waits
+            }
             Err(Refusal::Driver(_)) if !card.foreign => Place::Refused,
             Err(Refusal::Room) => {
                 card.plain = Some(connector);
@@ -1204,11 +1295,17 @@ impl<S: Pipe> Displays<S> {
     /// The mode of a display is set, and its picture will be seen, or it is not.
     pub fn set(&mut self, device: DeviceId, connector: connector::Handle, result: &Result<(), Refusal>) {
         let Some(foreign) = self.is_done(device) else { return };
-        let Err(refusal) = result else { return };
         let key = (device, connector.into());
         let Some(entry) = self.entries.get_mut(&key) else { return };
         let Place::Screen(screen) = &mut entry.place else { return };
+        let Some(card) = self.cards.get_mut(&device) else { return };
+        let Err(refusal) = result else { return card.left.retain(|left| left.crtc != screen.crtc) };
         match refusal {
+            Refusal::Driver(_) if !foreign && !card.left.is_empty() => {
+                card.frees = true;
+                let same = entry.mode;
+                self.give_up(key, same);
+            }
             Refusal::Driver(_) if !foreign => {
                 let next = entry.mode.checked_add(1).unwrap_or_default();
                 self.give_up(key, next);

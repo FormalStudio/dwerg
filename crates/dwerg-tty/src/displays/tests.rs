@@ -96,7 +96,8 @@ fn say(serial: usize, mode: Option<u16>, r#use: Use) -> Display {
 }
 
 enum Doing {
-    Clear,
+    Clear(bool),
+    Free(Vec<crtc::Handle>),
     Look(Vec<connector::Handle>, Vec<connector::Handle>),
     Test,
     Prepare(Box<Prepare>),
@@ -142,6 +143,8 @@ struct World {
     /// once it has one.
     wishes: BTreeMap<usize, (bool, bool, Option<OutputId>)>,
     lights_new: bool,
+    /// The pipes that are on with something of another session from before this one, and on which socket.
+    left: BTreeMap<(DeviceId, u32), usize>,
     /// What another session had left on these could not be cleared away, so nobody knows what is on their pipes.
     unclear: BTreeSet<DeviceId>,
     /// What the compositor was told last of each display it knows.
@@ -153,7 +156,15 @@ struct World {
 
 fn on_one_card() -> Displays<Fake> {
     let mut displays = Displays::default();
-    displays.add_card(FIRST, false);
+    displays.add_card(FIRST);
+    displays
+}
+
+/// The same with nothing on it.
+fn on_one_clear_card() -> Displays<Fake> {
+    let mut displays = on_one_card();
+    assert!(matches!(displays.next(FIRST), Some(Step::Clear { takes_over: true })));
+    displays.cleared(FIRST, Ok(Vec::new()));
     displays
 }
 
@@ -172,12 +183,20 @@ impl World {
         let mut displays = on_one_card();
         let mut cards = [FIRST; SOCKETS];
         if seed.is_multiple_of(2) {
-            displays.add_card(SECOND, true);
+            displays.add_card(SECOND);
             cards[1 + dice.below(2)..].fill(SECOND);
+        }
+        let mut left = BTreeMap::new();
+        for (at, card) in cards.into_iter().enumerate() {
+            let pipe = (card, 100 + dice.below(pipes as usize) as u32);
+            if seed.is_multiple_of(3) && dice.one_in(2) {
+                left.entry(pipe).or_insert(at);
+            }
         }
         Self {
             seed,
             dice,
+            left,
             displays,
             cards,
             sockets: [Some(0), None, None],
@@ -252,11 +271,12 @@ impl World {
         self.check(!self.away, "it reaches for the card of another session");
         self.disturbed.remove(&device);
         let doing = match step {
-            Step::Clear => {
+            Step::Clear { takes_over } => {
                 self.check(self.displays.pipes_of(device).all(|screen| screen.own.home), "a part of a display is away");
                 self.flips.retain(|(on, _)| *on != device);
-                Doing::Clear
+                Doing::Clear(takes_over)
             }
+            Step::Free(pipes) => Doing::Free(pipes),
             Step::Look { known, asked } => Doing::Look(known, asked),
             Step::Test(wants) => {
                 let pipes: Vec<_> = wants.iter().flatten().filter_map(|want| Some(u32::from(want.mode?.0))).collect();
@@ -311,7 +331,8 @@ impl World {
             }
         };
         let what = match &doing {
-            Doing::Clear => "clear".into(),
+            Doing::Clear(takes_over) => format!("clear, and take over: {takes_over}"),
+            Doing::Free(pipes) => format!("free {pipes:?}"),
             Doing::Look(known, asked) => format!("look, {known:?} known and {asked:?} asked"),
             Doing::Test => "test".into(),
             Doing::Prepare(what) => format!("prepare {} from mode {}", what.monitor.identity.serial, what.first),
@@ -338,6 +359,9 @@ impl World {
         if so {
             return Ok(());
         }
+        if !self.left_on(device).is_empty() {
+            return Err(Refusal::Driver("not beside that either".into()));
+        }
         let refusals = self.refusals.entry((serial, mode, crowded)).or_default();
         *refusals += 1;
         let often = *refusals;
@@ -354,18 +378,31 @@ impl World {
         let Some(doing) = self.doing.remove(&device) else { return };
         match doing {
             Doing::Test => self.displays.tested(device, Ok(())),
-            Doing::Clear => {
+            Doing::Clear(takes_over) => {
                 let result = self.switched_off(device);
                 self.note(format!("cleared: {result:?}"));
+                if result.is_ok() && !takes_over {
+                    self.left.retain(|(on, _), _| *on != device);
+                }
+                let result = result.map(|()| self.left_on(device));
                 if result.is_ok() {
                     self.unclear.remove(&device);
                     self.on.retain(|(on, _), _| *on != device);
                 } else {
                     self.unclear.insert(device);
                 }
-                for id in self.displays.cleared(device, &result) {
+                for id in self.displays.cleared(device, result) {
                     self.waits.remove(&id);
                 }
+            }
+            Doing::Free(pipes) => {
+                let result = self.switched_off(device);
+                self.note(format!("freed: {result:?}"));
+                if !matches!(result, Err(Refusal::Taken)) {
+                    // One that the driver does not switch off is nobody's concern any more.
+                    self.left.retain(|(on, crtc), _| *on != device || !pipes.iter().any(|it| u32::from(*it) == *crtc));
+                }
+                self.displays.freed(device);
             }
             Doing::Look(known, asked) => {
                 let now: Vec<_> = (0..SOCKETS)
@@ -393,7 +430,12 @@ impl World {
                 for (place, mode) in what.monitor.modes.iter().map(number).enumerate().skip(what.first) {
                     let no_room = what.crowded && self.dice.one_in(2);
                     let so = takes(serial, mode).0 && !no_room;
-                    result = match self.answer(device, (serial, mode, what.crowded), so) {
+                    let answer = if what.beside && self.dice.one_in(2) {
+                        Err(Refusal::Driver("not beside that".into()))
+                    } else {
+                        self.answer(device, (serial, mode, what.crowded), so)
+                    };
+                    result = match answer {
                         Ok(()) => Ok((
                             Fake {
                                 device,
@@ -411,7 +453,7 @@ impl World {
                         Err(Refusal::Driver(_)) if what.crowded => Err(Refusal::Room),
                         Err(refusal) => Err(refusal),
                     };
-                    if !matches!(result, Err(Refusal::Driver(_))) {
+                    if what.beside || !matches!(result, Err(Refusal::Driver(_))) {
                         break;
                     }
                 }
@@ -424,11 +466,17 @@ impl World {
                 else {
                     return self.displays.set(device, connector, &Ok(()));
                 };
-                let result = self.answer(device, (serial, mode, false), takes(serial, mode).1);
+                let result = if !self.left_on(device).is_empty() && self.dice.one_in(4) {
+                    Err(Refusal::Driver("not beside that".into()))
+                } else {
+                    self.answer(device, (serial, mode, false), takes(serial, mode).1)
+                };
                 self.note(format!("lit: {result:?}"));
                 if result.is_ok() {
                     self.links_failed[socket(connector)] = false;
                     self.flips.push((device, crtc));
+                    let at = socket(connector);
+                    self.left.retain(|pipe, on| *pipe != (device, crtc.into()) && *on != at);
                     let id = self.displays.on(device, connector).unwrap().id;
                     self.on.insert((device, crtc.into()), id);
                 }
@@ -472,6 +520,11 @@ impl World {
             return Err(Refusal::Driver("no".into()));
         }
         result
+    }
+
+    fn left_on(&self, device: DeviceId) -> Vec<Left> {
+        let own = self.left.range((device, 0)..=(device, u32::MAX));
+        own.map(|((_, crtc), at)| Left { connector: handle(*at), crtc: from_u32(*crtc).unwrap() }).collect()
     }
 
     /// Something else is on some sockets.
@@ -786,6 +839,9 @@ impl World {
         }
         let begins = self.begin();
         self.check(!begins, "it does not come to rest");
+        // One that the driver has refused to clear away stays.
+        let stays = self.left.keys().all(|(device, _)| self.unclear.contains(device));
+        self.check(stays, "something of another session is still seen");
         self.check(self.waits.is_empty(), "the compositor waits for a frame that nobody tells it of");
         self.check(self.coming.is_empty(), "the compositor waits for a display that does not come");
         let lit = |at: usize| self.displays.entries.get(&self.key(at)).map(|entry| &entry.place);
@@ -857,6 +913,120 @@ fn any_row_of_events_leaves_each_display_right_and_those_that_stay_untouched() {
         }
         world.rest();
     }
+}
+
+/// What the thread of the first card is given to do, one after the other, when these were left lit and the driver refuses the
+/// first mode as often as is said here.
+fn steps_after(left: &[(usize, u32)], sockets: [Option<usize>; SOCKETS], refuses: usize) -> Vec<String> {
+    let mut displays = on_one_card();
+    let mut world = World { sockets, pipes: 2, ..World::new(1) };
+    let mut steps = Vec::new();
+    let mut refusals = refuses;
+    loop {
+        for news in displays.take_news() {
+            if let News::Comes(id) = news {
+                displays.ready(id);
+            }
+        }
+        let Some(step) = displays.next(FIRST) else { return steps };
+        match step {
+            Step::Clear { takes_over } => {
+                assert!(takes_over);
+                let left =
+                    left.iter().map(|(at, crtc)| Left { connector: handle(*at), crtc: from_u32(*crtc).unwrap() });
+                displays.cleared(FIRST, Ok(left.collect()));
+            }
+            Step::Look { .. } => {
+                let there = (0..SOCKETS).filter(|at| world.sockets[*at].is_some()).map(handle);
+                let found = there.map(|connector| (connector, world.found(connector))).collect();
+                displays.looked(FIRST, found, false);
+            }
+            Step::Prepare(what) => {
+                let (at, crtc) = (socket(what.connector), u32::from(what.crtc));
+                steps.push(format!("prepare {at} on {crtc} from {}", what.first));
+                let own = Fake {
+                    device: FIRST,
+                    crtc: what.crtc,
+                    id: what.id,
+                    serial: 0,
+                    mode: what.first,
+                    home: true,
+                    overlaid: false,
+                    flies: false,
+                    first: None,
+                };
+                displays.prepared(FIRST, what.connector, Ok((own, what.first)));
+            }
+            Step::Light { connector, .. } => {
+                steps.push(format!("light {}", socket(connector)));
+                let result = if refusals > 0 { Err(Refusal::Driver("no".into())) } else { Ok(()) };
+                refusals = refusals.saturating_sub(1);
+                displays.set(FIRST, connector, &result);
+                displays.seen(FIRST, connector);
+            }
+            Step::Free(pipes) => {
+                steps.push(format!("free {:?}", pipes.into_iter().map(u32::from).collect::<Vec<_>>()));
+                displays.freed(FIRST);
+            }
+            Step::PutOut(_) => displays.off(FIRST, &Ok(())),
+            Step::Test(_) | Step::Darken { .. } => panic!("nobody asked for that"),
+        }
+        world.refusals.clear();
+    }
+}
+
+#[test]
+fn what_another_session_has_left_lit_stays_until_its_display_is_lit() {
+    // On the pipe that it has, also when that is not the first one.
+    assert_eq!(steps_after(&[(0, 101)], [Some(0), None, None], 0), ["prepare 0 on 101 from 0", "light 0"]);
+    let steps = steps_after(&[(0, 101), (1, 100)], [Some(0), Some(1), None], 0);
+    assert_eq!(steps.iter().filter(|step| step.starts_with("prepare")).count(), 2, "{steps:?}");
+    assert!(steps.contains(&"prepare 0 on 101 from 0".into()) && steps.contains(&"prepare 1 on 100 from 0".into()));
+    assert!(!steps.iter().any(|step| step.starts_with("free")), "{steps:?}");
+}
+
+#[test]
+fn what_nobody_takes_over_goes_and_so_does_what_is_in_the_way() {
+    // Nothing is on that connector any more.
+    let steps = steps_after(&[(0, 100), (1, 101)], [Some(0), None, None], 0);
+    assert_eq!(steps, ["free [101]", "prepare 0 on 100 from 0", "light 0"]);
+    // The same mode once more without it, and only then the next one.
+    let steps = steps_after(&[(0, 100)], [Some(0), None, None], 2);
+    let first = ["prepare 0 on 100 from 0", "light 0"];
+    assert_eq!(steps[..5], [&first[..], &["free [100]"], &first].concat());
+    assert_eq!(steps[5..], ["prepare 0 on 100 from 1", "light 0"]);
+}
+
+#[test]
+fn a_connector_that_is_never_quiet_keeps_no_old_picture() {
+    let world = World::new(1);
+    let mut displays = on_one_card();
+    assert!(matches!(displays.next(FIRST), Some(Step::Clear { .. })));
+    displays.cleared(FIRST, Ok(vec![Left { connector: handle(1), crtc: from_u32(101).unwrap() }]));
+    assert!(matches!(displays.next(FIRST), Some(Step::Look { .. })));
+    displays.stirred(FIRST);
+    displays.looked(FIRST, vec![(handle(1), world.found(handle(1)))], false);
+    assert!(matches!(displays.next(FIRST), Some(Step::Free(_))));
+}
+
+#[test]
+fn a_card_that_comes_later_is_cleared() {
+    let mut displays = on_one_clear_card();
+    displays.add_card(SECOND);
+    assert!(matches!(displays.next(SECOND), Some(Step::Clear { takes_over: false })));
+}
+
+#[test]
+fn a_session_that_begins_away_from_the_seat_takes_over_when_it_gets_there() {
+    let mut displays = on_one_card();
+    displays.wait();
+    assert!(displays.next(FIRST).is_none());
+    displays.resume();
+    assert!(matches!(displays.next(FIRST), Some(Step::Clear { takes_over: true })));
+    displays.pause();
+    displays.cleared(FIRST, Err(Refusal::Taken));
+    displays.resume();
+    assert!(matches!(displays.next(FIRST), Some(Step::Clear { takes_over: false })), "it can be of anybody now");
 }
 
 #[test]
@@ -979,7 +1149,7 @@ fn what_the_settings_put_out_is_dark_until_it_is_the_only_one() {
 
 #[test]
 fn a_display_that_comes_takes_nothing_from_what_is_said_of_its_twin() {
-    let mut displays = on_one_card();
+    let mut displays = on_one_clear_card();
     let said = Display { model: Some("Model".into()), connector: Some("DP-1".into()), ..say(0, Some(1), Use::Extend) };
     displays.set_said(&[said]);
     let twin = |at: usize| {
@@ -1015,7 +1185,7 @@ fn a_display_that_comes_takes_nothing_from_what_is_said_of_its_twin() {
 /// Two monitors of the same kind that say the same of themselves.
 #[test]
 fn a_wish_for_a_display_is_not_one_for_its_twin() {
-    let mut displays = on_one_card();
+    let mut displays = on_one_clear_card();
     let twin = |at: usize| {
         let monitor = Monitor::fake("0", &format!("DP-{at}"), 1, vec![from_u32(100).unwrap(), from_u32(101).unwrap()]);
         (handle(at), Found::Monitor(Box::new(monitor)))
@@ -1100,7 +1270,7 @@ fn a_card_that_goes_takes_only_its_own_displays_and_comes_back_with_them() {
         assert_eq!(world.displays.known().count(), 2);
         world.displays.drop_card(SECOND);
         world.hear();
-        world.displays.add_card(SECOND, true);
+        world.displays.add_card(SECOND);
         world.refusals.clear();
         assert!(!world.displays.is_empty(SECOND), "nobody has looked");
         settled(&mut world);
@@ -1135,7 +1305,7 @@ fn a_set_is_only_taken_when_each_card_takes_its_part() {
 fn a_set_waits_for_a_card_that_is_still_cleared() {
     let mut world = on_two_cards();
     world.displays.drop_card(SECOND);
-    world.displays.add_card(SECOND, true);
+    world.displays.add_card(SECOND);
     world.displays.try_out(&[say(0, Some(1), Use::Extend)]);
     assert!(world.begin_on(FIRST));
     world.finish_on(FIRST);
