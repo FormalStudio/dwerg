@@ -776,6 +776,7 @@ impl State {
         }
         if presented.seen {
             self.is_ready();
+            self.look_for_first_picture();
             if last {
                 self.last_picture_seen(output);
             }

@@ -1,8 +1,8 @@
 [Unit]
 Description=Dwerg's login screen
-After=systemd-user-sessions.service systemd-logind.service plymouth-quit-wait.service getty@tty7.service
+After=systemd-user-sessions.service systemd-logind.service plymouth-quit-wait.service getty@tty7.service dwerg-curtain.service
 Conflicts=getty@tty7.service
-# Without it nobody is remembered, and a login works as well.
+# It has the login screen be seen. Without it that ends, and GDM comes.
 Wants=dwerg-curtain.service
 # Three starts that each saw the login screen die three times. The first may take ten seconds for each of those.
 StartLimitBurst=3

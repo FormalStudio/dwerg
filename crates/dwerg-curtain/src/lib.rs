@@ -27,10 +27,12 @@ mod held;
 mod keeper;
 mod record;
 
-pub use held::{Held, Kernel, Nowhere, Terminals};
+pub use held::{Kernel, Nowhere, SESSION, Terminals};
 pub use keeper::{Keeper, serve};
 pub use record::{FACE, Look, PAPERS, Part};
 
+/// The name of our own desktop's file, without its ending. Only this one says when it is to be seen.
+pub const DESKTOP: &str = "dwerg";
 /// Where the service listens.
 pub const SOCKET: &str = "/run/dwerg/curtain";
 /// Names another one, for tests.
@@ -41,6 +43,9 @@ const MOST: u64 = 16 * 1024;
 const PATIENCE: Duration = Duration::from_millis(500);
 /// So long the kernel may take to change the terminal.
 const CHANGE: Duration = Duration::from_secs(3);
+/// So long one that comes tries to be seen, and how often. After that a login screen of another kind is of more use.
+const COMES: Duration = Duration::from_secs(3);
+const AGAIN: Duration = Duration::from_millis(50);
 /// Pictures take longer, and nobody stands still for them.
 const PICTURES: Duration = Duration::from_secs(10);
 /// The login screen has the usual wallpaper until this one comes.
@@ -184,6 +189,24 @@ pub fn show(socket: &Path) -> io::Result<()> {
     })
 }
 
+/// The same, for as long as the service or the terminals can take. `first` is the login screen's. A session that somebody has
+/// left for another terminal meanwhile is seen when they come back, and one that no curtain is there for has its terminal
+/// already or gets it from somebody else.
+pub fn come(socket: &Path, first: bool) -> io::Result<()> {
+    let until = Instant::now() + COMES;
+    loop {
+        let Err(error) = show(socket) else { return Ok(()) };
+        let is_left = || held::active().is_ok_and(|now| !held::is_of_a_login(now));
+        if !first && (error.kind() == io::ErrorKind::NotFound || is_left()) {
+            return Ok(());
+        }
+        if Instant::now() > until {
+            return Err(error);
+        }
+        std::thread::sleep(AGAIN);
+    }
+}
+
 fn ask<T: DeserializeOwned + Send + 'static>(socket: &Path, order: &Order) -> io::Result<T> {
     let order = order.clone();
     apart(socket, PATIENCE, move |mut stream| {
@@ -212,13 +235,13 @@ fn apart<T: Send + 'static>(
 struct Talk {
     stream: UnixStream,
     until: Instant,
-    /// Files that came with what was read.
-    files: Vec<OwnedFd>,
+    /// Files that came with what was read, if any may come. To close one can take as long as whoever made it likes.
+    files: Option<Vec<OwnedFd>>,
 }
 
 impl Talk {
     fn new(stream: UnixStream, patience: Duration) -> Self {
-        Self { stream, until: Instant::now() + patience, files: Vec::new() }
+        Self { stream, until: Instant::now() + patience, files: None }
     }
 
     fn left(&self) -> io::Result<Option<Duration>> {
@@ -235,13 +258,14 @@ impl Talk {
 impl Read for Talk {
     fn read(&mut self, into: &mut [u8]) -> io::Result<usize> {
         self.stream.set_read_timeout(self.left()?)?;
+        let Some(files) = &mut self.files else { return self.stream.read(into) };
         let mut space = [MaybeUninit::uninit(); rustix::cmsg_space!(ScmRights(MOST_CARDS))];
         let mut with = RecvAncillaryBuffer::new(&mut space);
         let read = recvmsg(&self.stream, &mut [IoSliceMut::new(into)], &mut with, RecvFlags::CMSG_CLOEXEC)?.bytes;
         for message in with.drain() {
-            if let RecvAncillaryMessage::ScmRights(files) = message {
-                let room = MOST_CARDS.saturating_sub(self.files.len());
-                self.files.extend(files.take(room));
+            if let RecvAncillaryMessage::ScmRights(came) = message {
+                let room = MOST_CARDS.saturating_sub(files.len());
+                files.extend(came.take(room));
             }
         }
         Ok(read)

@@ -8,17 +8,20 @@ use std::{
         fd::{AsRawFd, OwnedFd},
         unix::fs::FileTypeExt,
     },
-    path::Path,
-    sync::{Mutex, PoisonError},
+    sync::{Arc, Mutex, PoisonError},
     time::{Duration, Instant},
 };
 
 use rustix::fs::{fstat, major};
 
-/// The terminal of the login screen, as its PAM service and `greetd.toml` have it, that of the sessions it starts, and ours.
+/// The terminal of the login screen, as `packaging/system/greeter-env.conf` has it.
 const GREETER: u32 = 7;
-const SESSION: u32 = 8;
+/// That of the sessions it starts.
+pub const SESSION: u32 = 8;
+/// Ours, as `packaging/system/dwerg-curtain.service` has it.
 const OURS: u32 = 9;
+/// Where systems have a login in text.
+const FIRST: u32 = 1;
 
 /// Nobody has anything for the displays after so long, and the old picture would only seem to hang.
 pub const HOLDS: Duration = Duration::from_secs(10);
@@ -46,11 +49,11 @@ impl Side {
 }
 
 /// The terminals of the machine.
-pub trait Terminals: Send {
+pub trait Terminals: Send + Sync {
     fn active(&self) -> io::Result<u32>;
     fn activate(&self, terminal: u32) -> io::Result<()>;
 
-    /// Whether this is the file of a graphics card.
+    /// Whether this is the file of a graphics card. Somebody else has opened it, so this can take as long as they like.
     fn is_card(&self, file: &OwnedFd) -> bool {
         let link = format!("/proc/self/fd/{}", file.as_raw_fd());
         fs::metadata(link).is_ok_and(|is| is.file_type().is_char_device())
@@ -62,20 +65,24 @@ pub trait Terminals: Send {
 pub struct Held<T> {
     terminals: T,
     files: Vec<OwnedFd>,
+    /// Somebody was let in whose session has not come yet. It is good for one.
+    is_expected: bool,
     /// Counts what was held, so that the end of one is not that of the next.
     number: u64,
 }
 
 impl<T: Terminals> Held<T> {
     pub fn new(terminals: T) -> Self {
-        Self { terminals, files: Vec::new(), number: 0 }
+        Self { terminals, files: Vec::new(), is_expected: false, number: 0 }
     }
 
-    /// Keeps what is on the displays of these cards, whose owner goes. Returns once it can go. Says which one this is.
+    /// The login screen has let somebody in.
+    pub fn expect(&mut self) {
+        self.is_expected = true;
+    }
+
+    /// Keeps what is on the displays of these [`cards`], whose owner goes. Returns once it can go. Says which one this is.
     pub fn hold(&mut self, from: Side, files: Vec<OwnedFd>) -> io::Result<u64> {
-        if files.is_empty() || !files.iter().all(|file| self.terminals.is_card(file)) {
-            return Err(io::Error::new(io::ErrorKind::InvalidInput, "that is no graphics card"));
-        }
         // Who is not seen has no picture to leave.
         self.only_at(&[from.terminal()])?;
         self.files = files;
@@ -86,16 +93,20 @@ impl<T: Terminals> Held<T> {
 
     /// Has the terminal of who comes be seen. What is held stays on the displays.
     pub fn show(&mut self, from: Side) -> io::Result<()> {
-        if from == Side::Session {
-            // It comes after the login screen, and takes the displays from nobody else.
-            self.only_at(&[OURS, GREETER, SESSION])?;
+        // A session comes once after each login, and takes the displays from nobody but the login screen.
+        if from == Side::Session && !(self.is_expected && is_of_a_login(self.terminals.active()?)) {
+            return Err(io::ErrorKind::PermissionDenied.into());
         }
-        self.change(from.terminal())
+        self.change(from.terminal())?;
+        self.is_expected = false;
+        Ok(())
     }
 
     /// Who comes has a picture on each display.
-    pub fn seen(&mut self) {
+    pub fn seen(&mut self, from: Side) -> io::Result<()> {
+        self.only_at(&[from.terminal()])?;
         self.files.clear();
+        Ok(())
     }
 
     /// Nobody has come.
@@ -103,6 +114,12 @@ impl<T: Terminals> Held<T> {
         if self.number == which && !self.files.is_empty() {
             tracing::warn!("nobody has taken the displays, so the last picture goes");
             self.files.clear();
+            // Nothing is ever on ours.
+            if self.only_at(&[OURS]).is_ok()
+                && let Err(error) = self.change(FIRST)
+            {
+                tracing::error!(%error, "the displays stay black");
+            }
         }
     }
 
@@ -131,14 +148,32 @@ impl<T: Terminals> Held<T> {
     }
 }
 
+/// These files, if they are such that can be held. Nothing is locked meanwhile.
+pub fn cards(terminals: &impl Terminals, files: Vec<OwnedFd>) -> io::Result<Vec<OwnedFd>> {
+    if files.is_empty() || !files.iter().all(|file| terminals.is_card(file)) {
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, "that is no graphics card"));
+    }
+    Ok(files)
+}
+
+/// The terminal that is seen.
+pub fn active() -> io::Result<u32> {
+    let name = fs::read_to_string("/sys/class/tty/tty0/active")?;
+    let number = name.trim().strip_prefix("tty").and_then(|number| number.parse().ok());
+    number.ok_or_else(|| io::ErrorKind::InvalidData.into())
+}
+
+/// Whether it is one of those that a login goes through.
+pub fn is_of_a_login(terminal: u32) -> bool {
+    [GREETER, SESSION, OURS].contains(&terminal)
+}
+
 /// The kernel's terminals, by the one that systemd has given to this process.
 pub struct Kernel(());
 
 impl Terminals for Kernel {
     fn active(&self) -> io::Result<u32> {
-        let name = fs::read_to_string(Path::new("/sys/class/tty/tty0/active"))?;
-        let number = name.trim().strip_prefix("tty").and_then(|number| number.parse().ok());
-        number.ok_or_else(|| io::ErrorKind::InvalidData.into())
+        active()
     }
 
     fn activate(&self, terminal: u32) -> io::Result<()> {
@@ -219,7 +254,7 @@ impl Terminals for Nowhere {
     }
 }
 
-impl Terminals for Box<dyn Terminals> {
+impl Terminals for Arc<dyn Terminals> {
     fn active(&self) -> io::Result<u32> {
         (**self).active()
     }
@@ -234,7 +269,7 @@ impl Terminals for Box<dyn Terminals> {
 }
 
 /// Lets go of a picture when its time is over.
-pub fn ends<T: Terminals + 'static>(held: &std::sync::Arc<Mutex<Held<T>>>, which: u64) {
+pub fn ends<T: Terminals + 'static>(held: &Arc<Mutex<Held<T>>>, which: u64) {
     let held = held.clone();
     let waits = std::thread::Builder::new().name("ends".into()).spawn(move || {
         std::thread::sleep(HOLDS);
@@ -247,10 +282,7 @@ pub fn ends<T: Terminals + 'static>(held: &std::sync::Arc<Mutex<Held<T>>>, which
 
 #[cfg(test)]
 pub mod tests {
-    use std::sync::{
-        Arc,
-        atomic::{AtomicU32, Ordering},
-    };
+    use std::sync::atomic::{AtomicU32, Ordering};
 
     use super::*;
 
@@ -287,12 +319,13 @@ pub mod tests {
         let mut held = Held::new(terminals.clone());
         held.show(Side::Greeter).unwrap();
         assert_eq!(terminals.active().unwrap(), GREETER);
+        held.expect();
         for (goes, comes) in [(Side::Greeter, Side::Session), (Side::Session, Side::Greeter)] {
             held.hold(goes, vec![file(), file()]).unwrap();
             assert_eq!((terminals.active().unwrap(), held.files.len()), (OURS, 2));
             held.show(comes).unwrap();
             assert_eq!((terminals.active().unwrap(), held.files.len()), (comes.terminal(), 2), "it has no picture yet");
-            held.seen();
+            held.seen(comes).unwrap();
             assert!(held.files.is_empty());
         }
     }
@@ -305,24 +338,35 @@ pub mod tests {
         assert!(held.hold(Side::Session, vec![file()]).is_err());
         assert!(held.hold(Side::Greeter, vec![file()]).is_err());
         assert_eq!((terminals.active().unwrap(), held.files.len()), (3, 0));
+        held.show(Side::Greeter).unwrap();
+        assert!(held.show(Side::Session).is_err(), "nobody was let in");
+        held.expect();
+        held.show(Side::Session).unwrap();
+        assert!(held.seen(Side::Greeter).is_err());
+        held.show(Side::Greeter).unwrap();
+        assert!(held.show(Side::Session).is_err(), "that session was there already");
+        assert_eq!(terminals.active().unwrap(), GREETER);
     }
 
     #[test]
     fn a_picture_goes_after_a_while_and_not_the_next_one_with_it() {
-        let mut held = Held::new(at(GREETER));
+        let terminals = at(GREETER);
+        let mut held = Held::new(terminals.clone());
         let first = held.hold(Side::Greeter, vec![file()]).unwrap();
+        held.expect();
         held.show(Side::Session).unwrap();
         let second = held.hold(Side::Session, vec![file()]).unwrap();
         held.expire(first);
         assert_eq!(held.files.len(), 1);
         held.expire(second);
         assert!(held.files.is_empty());
+        assert_eq!(terminals.active().unwrap(), FIRST, "nobody is left in front of a black display");
     }
 
     #[test]
     fn only_the_files_of_cards_are_held() {
-        assert!(!Nowhere.is_card(&file()));
-        let mut held = Held::new(at(GREETER));
-        assert!(held.hold(Side::Greeter, Vec::new()).is_err());
+        assert!(cards(&Nowhere, vec![file()]).is_err());
+        assert!(cards(&at(GREETER), Vec::new()).is_err());
+        assert_eq!(cards(&at(GREETER), vec![file()]).unwrap().len(), 1);
     }
 }

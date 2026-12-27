@@ -1,6 +1,7 @@
 # greetd as Dwerg's login screen, for dwerg-greeter.service. greetd's own settings are in /etc/greetd.
 [terminal]
-vt = 7
+# PAM names it, and dwerg-curtain changes to it. With a number greetd would do so itself, over the last picture.
+vt = "none"
 
 [general]
 service = "dwerg-login"

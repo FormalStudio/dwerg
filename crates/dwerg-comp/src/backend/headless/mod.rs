@@ -536,6 +536,11 @@ impl Headless {
 }
 
 impl Backend for Headless {
+    /// It has none, and a curtain that has none either takes this for one.
+    fn cards(&self) -> Vec<OwnedFd> {
+        File::open("/dev/null").into_iter().map(Into::into).collect()
+    }
+
     fn uploads_apart(&self) -> bool {
         self.apart
     }

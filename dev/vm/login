@@ -9,10 +9,13 @@ import hashlib
 import importlib.machinery
 import importlib.util
 import json
+import shlex
 import subprocess
 import sys
 import time
 from pathlib import Path
+
+from PIL import ImageStat
 
 REPO = Path(__file__).resolve().parent.parent.parent
 OUT = REPO / "artifacts/login"
@@ -130,6 +133,44 @@ def the_password_decides(m):
     session.a_logout(m)
     m.prompt()
     assert not m.sessions()
+
+
+def light(picture):
+    """How bright it is on the whole, from 0 to 255."""
+    return ImageStat.Stat(picture.convert("L")).mean[0]
+
+
+# Which terminal is seen and which displays are lit, at each change of either.
+WATCH = """cd /sys/class; last=; while [ -e /run/watch ]; do now="$(cat tty/tty0/active) $(cat drm/card*-*/enabled | tr '\\n' ' ')"
+    [ "$now" = "$last" ] || echo "$(date +%s.%N) $now" >>/run/watched; last=$now; sleep 0.005; done"""
+
+
+def no_picture_is_black_from_a_login_to_the_next(m):
+    """Neither the console nor nothing at all is seen while the displays go from one to the other, in either way."""
+    def out():
+        session.a_logout(m)
+        m.prompt()
+
+    m.write(lab.PASSWORD)
+    for way, goes in ("in", lambda: (m.enter(), m.is_let_in())), ("out", out):
+        begin = m.guest("clock")["t"]
+        m.guest("record")
+        m.guest.root(f"rm -f /run/watched; touch /run/watch; systemd-run --quiet --collect sh -c {shlex.quote(WATCH)}")
+        goes()
+        m.guest.root("rm /run/watch")
+        watched = [line.split() for line in m.guest.root("cat /run/watched").splitlines()]
+        lab.say("  terminals: " + ", ".join(f"{one[1]} at {float(one[0]) - float(watched[0][0]):.3f}" for one in watched))
+        lit = {tuple(one[2:]) for one in watched}
+        assert len(lit) == 1, f"{way}: a display went off: {watched}"
+        for output, film in m.film(begin).items():
+            least = min(light(film[0][1]), light(film[-1][1])) / 2
+            dark = [n for n, (_, picture) in enumerate(film) if light(picture) < least]
+            for n in dark[:4]:
+                film[n][1].save(OUT / f"dark-{way}-{output}-{n}.png")
+            longest = max(b[0] - a[0] for a, b in zip(film, film[1:]))
+            lab.say(f"  {way}, display {output}: {len(film)} pictures, the longest stood for {longest:.2f} s")
+            assert not dark, f"{way}: {[round(film[n][0], 3) for n in dark]} s after the begin it is dark on display {output}\n{m.words()}"
+        assert m.guest.root("systemctl is-active dwerg-curtain").strip() == "active"
 
 
 def an_expired_password_is_changed(m):
@@ -278,7 +319,7 @@ def one_that_never_works_ends_at_gdm(m):
 
 
 TESTS = [
-    the_password_decides, an_expired_password_is_changed, the_login_screen_sees_nothing_of_a_user, each_part_that_dies_ends_at_a_prompt,
+    the_password_decides, no_picture_is_black_from_a_login_to_the_next, an_expired_password_is_changed, the_login_screen_sees_nothing_of_a_user, each_part_that_dies_ends_at_a_prompt,
     a_desktop_that_does_not_start_says_so, a_module_that_hangs_can_be_left, one_that_never_works_ends_at_gdm,
 ]
 

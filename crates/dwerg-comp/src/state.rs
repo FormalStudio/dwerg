@@ -71,6 +71,9 @@ pub enum Error {
     /// A login screen that no program shows would let nobody in.
     #[error("the program of the login screen is not there")]
     Greeter,
+    /// Nobody could see it.
+    #[error("the displays were not given to it")]
+    Unseen,
 }
 
 /// How the compositor starts.
@@ -398,7 +401,7 @@ impl Compositor {
         state.grant();
         state.window_rules_changed();
         state.input_changed(None);
-        state.keep_wallpapers(options.wallpapers, options.backgrounds, options.curtain);
+        state.keep_wallpapers(options.wallpapers, options.backgrounds, options.curtain.clone());
         state.set_wallpaper(options.wallpaper);
         // The clock did not begin with the session, and every wait would be over already.
         state.touched();
@@ -418,6 +421,7 @@ impl Compositor {
         } else {
             state.open_x11();
         }
+        state.come(options.curtain)?;
         state.start_shell(&options.shell, &name)?;
         state.be_ready_soon();
         Ok(Self { event_loop, state, socket: name, _settings: watch })
@@ -449,8 +453,11 @@ impl Compositor {
     pub fn run(mut self) -> Result<(), Error> {
         self.state.flush();
         let ended = self.event_loop.run(None, &mut self.state, State::flush);
-        self.state.backend.end();
-        ended.map_err(|e| Error::Loop(e.to_string()))
+        if !self.state.picture_stays() {
+            self.state.backend.end();
+        }
+        ended.map_err(|e| Error::Loop(e.to_string()))?;
+        if self.state.was_unseen() { Err(Error::Unseen) } else { Ok(()) }
     }
 }
 

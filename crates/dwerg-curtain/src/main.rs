@@ -8,7 +8,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use dwerg_curtain::{Keeper, Kernel, Nowhere, SOCKET, serve};
+use dwerg_curtain::{Keeper, Kernel, SOCKET, serve};
 
 /// The user of the login screen, which `packaging/system/sysusers.conf` makes.
 const GREETER: &str = "dwerg-greeter";
@@ -22,14 +22,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     let boot = fs::read_to_string("/proc/sys/kernel/random/boot_id")?;
     let listener = listen(Path::new(SOCKET))?;
     let boot = boot.trim().to_owned();
-    let keeper = match Kernel::new() {
-        Ok(terminals) => Keeper::new(folder, greeter, PEOPLE, boot, terminals),
-        Err(error) => {
-            tracing::warn!(%error, "it has no terminal, so a login has a black moment");
-            Keeper::new(folder, greeter, PEOPLE, boot, Nowhere)
-        }
-    };
-    Ok(serve(&listener, keeper)?)
+    Ok(serve(&listener, Keeper::new(folder, greeter, PEOPLE, boot, Kernel::new()?))?)
 }
 
 fn listen(socket: &Path) -> io::Result<UnixListener> {

@@ -2,16 +2,22 @@
 
 use std::{
     fs,
-    io::{Read, Write},
-    os::unix::net::{UnixListener, UnixStream},
+    io::{self, Read, Write},
+    os::{
+        fd::OwnedFd,
+        unix::net::{UnixListener, UnixStream},
+    },
     path::Path,
     process,
-    sync::{Arc, Mutex, atomic::Ordering},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicU32, Ordering},
+    },
     time::{Duration, Instant},
 };
 
 use dwerg_comp::{ClockKind, control::Command};
-use dwerg_curtain::{Access, FACE, Keeper, Login, Look, Nowhere, Part, serve};
+use dwerg_curtain::{Access, FACE, Keeper, Login, Look, Nowhere, Part, Terminals, serve};
 use dwerg_test::{Desk, Image, Report, golden, program, root};
 use rustix::process::{Pid, Signal, kill_process};
 
@@ -36,7 +42,7 @@ fn greeter(mode: &str) -> (tempfile::TempDir, Desk) {
     let dir = tempfile::tempdir().unwrap();
     std::fs::write(dir.path().join("mode"), mode).unwrap();
     let program = vec![program("dwerg-lock").into(), dir.path().into()];
-    let desk = Desk::greeter(&["640x480"; 2], ClockKind::Virtual, program, &dir.path().join("curtain"));
+    let desk = Desk::greeter(&["640x480"; 2], ClockKind::Real, program, &dir.path().join("curtain"));
     (dir, desk)
 }
 
@@ -234,9 +240,14 @@ fn shipped(sessions: &[&str], people: &[&str]) -> (tempfile::TempDir, Greetd, De
 
 /// The service that knows who logged in last, in this process.
 fn remembers(folder: &Path, boot: &str) {
+    remembers_at(folder, boot, Nowhere);
+}
+
+/// The same with terminals.
+fn remembers_at(folder: &Path, boot: &str, terminals: impl Terminals + 'static) {
     let listener = UnixListener::bind(folder.join(boot)).unwrap();
     let me = rustix::process::getuid().as_raw();
-    let keeper = Keeper::new(folder.into(), me, me..=me, boot.into(), Nowhere);
+    let keeper = Keeper::new(folder.into(), me, me..=me, boot.into(), terminals);
     std::thread::spawn(move || serve(&listener, keeper));
 }
 
@@ -369,6 +380,50 @@ fn whoever_is_let_in_gets_the_session_and_nobody_else_does() {
     let answers: Vec<_> =
         greetd.asked("post_auth_message_response").iter().map(|asked| asked["response"].clone()).collect();
     assert_eq!(serde_json::json!(answers), sent);
+}
+
+/// Which terminal is seen. Any file is one of a card.
+#[derive(Clone)]
+struct Seen(Arc<AtomicU32>);
+
+impl Terminals for Seen {
+    fn active(&self) -> io::Result<u32> {
+        Ok(self.0.load(Ordering::Relaxed))
+    }
+
+    fn activate(&self, terminal: u32) -> io::Result<()> {
+        self.0.store(terminal, Ordering::Relaxed);
+        Ok(())
+    }
+
+    fn is_card(&self, _: &OwnedFd) -> bool {
+        true
+    }
+}
+
+/// The curtain holds it, on a terminal of its own.
+#[test]
+fn the_last_picture_stays_for_the_session_and_not_when_the_login_screen_is_stopped() {
+    for is_let_in in [true, false] {
+        let folder = tempfile::tempdir().unwrap();
+        let terminals = Seen(Arc::new(AtomicU32::new(7)));
+        remembers_at(folder.path(), "socket", terminals.clone());
+        let environment = [format!("DWERG_CURTAIN={}", folder.path().join("socket").display())];
+        let (_dir, greetd, mut desk) = shipped_after(None, &environment, &["dwerg"], &[]);
+        if is_let_in {
+            tap(&desk, ENTER);
+            write(&desk, "kai");
+            tap(&desk, ENTER);
+            asks(&greetd, 1);
+            write(&desk, "right");
+            assert_eq!(terminals.active().unwrap(), 7);
+            tap(&desk, ENTER);
+        } else {
+            desk.control(&Command::Terminate);
+        }
+        assert!(desk.ends());
+        assert_eq!(terminals.active().unwrap(), if is_let_in { 9 } else { 7 });
+    }
 }
 
 const PEOPLE: [&str; 5] = [
@@ -645,12 +700,14 @@ fn what_the_system_says_is_read_in_full_where_it_is_too_long_for_a_note() {
     };
     hold(900., 721.);
     button(&desk, false);
-    golden!("greeter", "message-top", rest(&desk));
+    let top = rest(&desk);
+    golden!("greeter", "message-top", top);
     assert_eq!(names(&greetd).len(), tries, "a press on the button begins no other try");
     hold(1213., 430.);
     point(&desk, 1213., 1000.);
     button(&desk, false);
     point(&desk, 960., 700.);
+    desk.until("the text goes with the thumb", |_| below(&desk) != top);
     let dragged = rest(&desk);
     golden!("greeter", "message-end", dragged);
     tap(&desk, HOME);

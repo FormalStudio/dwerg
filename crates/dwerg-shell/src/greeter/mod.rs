@@ -517,14 +517,15 @@ impl Greeter {
 
     /// Whether the last desktop came. Only ours says that it did.
     fn look_at_last(&mut self) {
-        let Some(last) = self.last.as_ref().filter(|last| last.is_unseen && last.login.desktop == sessions::OURS)
+        let Some(last) =
+            self.last.as_ref().filter(|last| last.is_unseen && last.login.desktop == dwerg_curtain::DESKTOP)
         else {
             return;
         };
         if self.who != Who::Unlisted && !matches!(&self.who, Who::Listed(person) if person.login == last.login.name) {
             self.is_now(Who::Unlisted);
         }
-        self.failed = Some(self.desktops.iter().position(|desktop| desktop.id == sessions::OURS));
+        self.failed = Some(self.desktops.iter().position(|desktop| desktop.id == dwerg_curtain::DESKTOP));
         self.prompt = true;
     }
 

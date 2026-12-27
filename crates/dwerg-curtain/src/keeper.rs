@@ -16,8 +16,8 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use tempfile::NamedTempFile;
 
 use crate::{
-    Access, CHANGE, Known, Last, Login, MOST, Order, PATIENCE, PICTURES, Talk,
-    held::{Held, Side, Terminals, ends},
+    Access, CHANGE, DESKTOP, Known, Last, Login, MOST, Order, PATIENCE, PICTURES, Talk,
+    held::{Held, Side, Terminals, cards, ends},
     record::Records,
     send,
 };
@@ -50,7 +50,8 @@ pub struct Keeper {
     kept: Option<Kept>,
     access: Access,
     records: Records,
-    held: Arc<Mutex<Held<Box<dyn Terminals>>>>,
+    terminals: Arc<dyn Terminals>,
+    held: Arc<Mutex<Held<Arc<dyn Terminals>>>>,
     /// Who sends pictures at the moment. Each user does so once at a time, and keeps no other one from it.
     sends: Sends,
 }
@@ -97,8 +98,14 @@ impl Keeper {
     ) -> Self {
         let (kept, access) = (read(&folder, LAST), read(&folder, ACCESS).unwrap_or_default());
         let records = Records::new(folder.clone(), people);
-        let held = Arc::new(Mutex::new(Held::new(Box::new(terminals) as Box<dyn Terminals>)));
-        Self { folder, greeter, boot, kept, access, records, held, sends: Sends::default() }
+        let terminals: Arc<dyn Terminals> = Arc::new(terminals);
+        let mut held = Held::new(terminals.clone());
+        if kept.as_ref().is_some_and(|kept: &Kept| kept.boot == boot && !kept.shown) {
+            // The service before this one has ended in the middle of a login.
+            held.expect();
+        }
+        let held = Arc::new(Mutex::new(held));
+        Self { folder, greeter, boot, kept, access, records, terminals, held, sends: Sends::default() }
     }
 
     fn opens(&mut self, from: u32, login: Login) -> io::Result<()> {
@@ -107,6 +114,7 @@ impl Keeper {
         if desktops.len() < PEOPLE || desktops.contains_key(&login.name) {
             desktops.insert(login.name.clone(), login.desktop.clone());
         }
+        self.held.lock().unwrap_or_else(PoisonError::into_inner).expect();
         self.keep(Kept { login, boot: self.boot.clone(), shown: false, desktops })
     }
 
@@ -187,7 +195,9 @@ pub fn serve(listener: &UnixListener, keeper: Keeper) -> io::Result<()> {
 
 fn answer(stream: UnixStream, keeper: &Mutex<Keeper>) -> io::Result<()> {
     let from = socket_peercred(&stream)?.uid.as_raw();
-    let mut stream = BufReader::new(Talk::new(stream, PATIENCE));
+    let mut stream = Talk::new(stream, PATIENCE);
+    stream.files = keeper.lock().unwrap_or_else(PoisonError::into_inner).side(from).ok().map(|_| Vec::new());
+    let mut stream = BufReader::new(stream);
     let mut order = Vec::new();
     (&mut stream).take(MOST).read_until(b'\n', &mut order)?;
     let order: Order = serde_json::from_slice(&order)?;
@@ -197,15 +207,23 @@ fn answer(stream: UnixStream, keeper: &Mutex<Keeper>) -> io::Result<()> {
         Order::Shown => keeper.shown(from)?,
         Order::Access(access) => keeper.looks(from, access)?,
         Order::Hold | Order::Show | Order::Seen => {
-            let (side, held) = (keeper.side(from)?, keeper.held.clone());
+            let (side, terminals, held) = (keeper.side(from)?, keeper.terminals.clone(), keeper.held.clone());
+            let is_ours = keeper.kept.as_ref().is_none_or(|kept| kept.login.desktop == DESKTOP);
             drop(keeper);
-            let files = std::mem::take(&mut stream.get_mut().files);
+            let files = stream.get_mut().files.take().unwrap_or_default();
+            let files = if order == Order::Hold { cards(&terminals, files)? } else { Vec::new() };
             stream.get_mut().until = Instant::now() + CHANGE;
             let mut now = held.lock().unwrap_or_else(PoisonError::into_inner);
             match order {
-                Order::Hold => ends(&held, now.hold(side, files)?),
+                Order::Hold => {
+                    ends(&held, now.hold(side, files)?);
+                    if side == Side::Greeter && !is_ours {
+                        // Another desktop waits for its terminal, and asks nobody for it.
+                        now.show(Side::Session)?;
+                    }
+                }
                 Order::Show => now.show(side)?,
-                _ => now.seen(),
+                _ => now.seen(side)?,
             }
             drop(now);
             return send(stream.get_mut(), &());
@@ -382,6 +400,10 @@ mod tests {
         crate::tell(&socket, &Order::Seen).unwrap();
         assert_eq!(rustix::io::read(&kept, &mut [0; 1]), Ok(0), "nobody has the other end any more");
         assert!(crate::tell(&socket, &Order::Hold).is_err(), "there is nothing to hold");
+        let other = Login { desktop: "gnome".into(), ..login(Some(1000)) };
+        crate::tell(&socket, &Order::Opens(other)).unwrap();
+        crate::hold(&socket, vec![kept]).unwrap();
+        assert_eq!(terminals.active().unwrap(), 8, "it does not ask for that");
     }
 
     #[test]

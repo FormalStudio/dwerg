@@ -18,6 +18,10 @@ pub(super) struct Ending {
     then: Option<Then>,
     timer: TimerId,
     pub(super) shown: BTreeSet<OutputId>,
+    /// The picture has been on every display.
+    seen: bool,
+    /// Somebody comes after this who takes the displays over.
+    followed: bool,
     /// A refusal must never open a session that was locked or asked to lock meanwhile.
     pub(super) locked: bool,
 }
@@ -38,7 +42,10 @@ impl State {
         }
         let locked = self.is_locked();
         let timer = self.after(LAST_FRAME, Self::hold_session);
-        self.lock.ending = Some(Ending { then: Some(Box::new(then)), timer, shown: BTreeSet::new(), locked });
+        // Whoever stops the login screen starts nothing after it.
+        let followed = !self.is_login_screen();
+        let (then, shown) = (Some(Box::new(then) as Then), BTreeSet::new());
+        self.lock.ending = Some(Ending { then, timer, shown, seen: false, followed, locked });
         if locked {
             self.cut_passage();
             self.lock.comes = None;
@@ -47,6 +54,18 @@ impl State {
             self.begin_leaving();
         }
         self.start_lock();
+        self.restart_frames();
+        self.check_last_picture();
+    }
+
+    /// The login screen has let somebody in. It shows no prompt any more, and what is there now stays for the session.
+    pub(super) fn open_session(&mut self) {
+        if self.lock.ending.is_some() {
+            return;
+        }
+        let timer = self.after(LAST_FRAME, Self::hold_session);
+        let (then, shown) = (Some(Box::new(Self::finish_session) as Then), BTreeSet::new());
+        self.lock.ending = Some(Ending { then, timer, shown, seen: false, followed: true, locked: true });
         self.restart_frames();
         self.check_last_picture();
     }
@@ -72,6 +91,9 @@ impl State {
     /// The clock may still be opening its display if the wait for it ran out.
     fn finish_session(&mut self) {
         self.end_lock_process();
+        if self.lock.ending.as_ref().is_some_and(|end| end.seen && end.followed) {
+            self.leave_picture();
+        }
         self.stop();
     }
 
@@ -93,6 +115,9 @@ impl State {
         let Some(end) = self.lock.ending.as_ref().filter(|end| end.then.is_some()) else { return };
         let lit = self.outputs.lit();
         if lit.iter().all(|id| self.is_off(*id) || end.shown.contains(id)) {
+            if let Some(end) = &mut self.lock.ending {
+                end.seen = true;
+            }
             self.hold_session();
         }
     }

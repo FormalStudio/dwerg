@@ -66,6 +66,11 @@ fn the_shell_hears_of_the_lock_and_so_does_one_that_comes_later() {
     assert_eq!(told(&mut first, &model), ["Locked { on: 0 }"]);
 }
 
+/// How often the lock was told that nothing of the session can be seen.
+fn covered(app: &App, lock: &DwergLockV1) -> usize {
+    app.told(lock).iter().filter(|event| **event == "Covered").count()
+}
+
 fn point(desk: &Desk, x: f64, y: f64) {
     desk.control(&Command::Pointer { x, y });
 }
@@ -343,7 +348,7 @@ fn only_the_last_connection_of_the_lock_ends_it() {
     new.sync();
     desk.frame();
     new.sync();
-    assert_eq!(new.told(&lock), ["Covered"]);
+    assert_eq!(covered(&new, &lock), 1);
     lock.destroy();
     new.sync();
     assert!(desk.report().locked.0, "the object is not the lock");
@@ -560,12 +565,12 @@ fn a_display_that_comes_shows_it_too_before_all_do() {
     let object = screens.shell.as_ref().unwrap().get_lock(&screens.handle, ());
     desk.frame();
     screens.sync();
-    assert_eq!(screens.told(&object), ["Covered"]);
+    assert_eq!(covered(&screens, &object), 1);
     desk.control(&Command::Connect { output: "640x480".into() });
     assert_eq!(desk.report().locked, (true, false));
     desk.frame();
     screens.sync();
-    assert_eq!(screens.told(&object), ["Covered"; 2]);
+    assert_eq!(covered(&screens, &object), 2);
     desk.control(&Command::Disconnect { output: 2 });
     assert_eq!(desk.report().locked, (true, true));
     desk.control(&Command::Disconnect { output: 1 });

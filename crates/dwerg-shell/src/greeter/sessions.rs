@@ -2,12 +2,10 @@
 
 use std::path::PathBuf;
 
+use dwerg_curtain::{DESKTOP, SESSION};
 use dwerg_services::apps::{App, Apps, Session};
 
 use crate::lock::login;
-
-/// Ours comes before all others.
-pub const OURS: &str = "dwerg";
 
 /// All of them, the one to begin with first. X11's are left out: greetd starts no server for them.
 pub fn installed(variable: impl Fn(&str) -> Option<String>) -> Vec<App> {
@@ -16,7 +14,7 @@ pub fn installed(variable: impl Fn(&str) -> Option<String>) -> Vec<App> {
     let folders: Vec<PathBuf> = std::env::split_paths(&shared).map(|dir| dir.join("wayland-sessions")).collect();
     let session = Session { desktops: Vec::new(), ..Session::new(variable) };
     let mut found: Vec<_> = Apps::read(&folders, &session).iter().filter(|app| app.shown).cloned().collect();
-    found.sort_by_key(|app| app.id != OURS);
+    found.sort_by_key(|app| app.id != DESKTOP);
     found
 }
 
@@ -27,6 +25,8 @@ pub fn start(app: &App) -> login::Session {
         cmd: app.exec.iter().map(|word| quoted(word)).collect(),
         env: vec![
             "XDG_SESSION_TYPE=wayland".to_owned(),
+            // greetd names no terminal, since it would change to it at once.
+            format!("XDG_VTNR={SESSION}"),
             format!("XDG_SESSION_DESKTOP={}", app.id),
             format!("DESKTOP_SESSION={}", app.id),
             format!("XDG_CURRENT_DESKTOP={desktops}"),

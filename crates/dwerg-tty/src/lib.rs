@@ -1202,6 +1202,15 @@ impl Backend for Tty {
         self.displays.paused()
     }
 
+    fn cards(&self) -> Vec<OwnedFd> {
+        let shows = |device| self.displays.screens().any(|screen| screen.info.device == device);
+        let shown = self.cards.iter().filter(|(device, _)| shows(**device));
+        let copy = |(_, card): (_, &Card)| card.fd.as_fd().try_clone_to_owned();
+        shown
+            .filter_map(|card| copy(card).inspect_err(|error| tracing::warn!(%error, "a card is not left")).ok())
+            .collect()
+    }
+
     fn end(&mut self) {
         self.go_dark();
     }

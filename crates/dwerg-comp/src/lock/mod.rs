@@ -2,6 +2,7 @@
 //! outputs show the lock's own surfaces over black and nothing else, and hands reach nothing but those. It ends when the
 //! lock's process says so on the socket it inherited, and with nothing else (`docs/design/displays.md`, "The lock").
 
+mod handover;
 mod passage;
 mod process;
 mod session;
@@ -45,6 +46,7 @@ pub struct Lock {
     covers: Option<Covers>,
     process: process::LockProcess,
     ending: Option<session::Ending>,
+    handover: handover::Handover,
     /// The connection that can end the lock: that of the last process there was.
     client: Option<ClientId>,
     objects: Vec<DwergLockV1>,
@@ -423,7 +425,10 @@ impl Dispatch2<DwergLockV1, State> for LockObject {
                 state.show_guest(Some(user).filter(|user| *user > 0));
             }
             // The session comes also when the machine is about to sleep: whoever opens it has been told to.
-            dwerg_lock_v1::Request::Unlock if state.lock.greets => state.stop(),
+            // Its connection ends with it, which libwayland cannot do in the middle of a request on it.
+            dwerg_lock_v1::Request::Unlock if state.lock.greets => {
+                state.handle.insert_idle(State::open_session);
+            }
             dwerg_lock_v1::Request::Unlock => {
                 if state.sleep.is_some() {
                     tracing::info!("the machine falls asleep, so the lock is asked for again when it wakes");

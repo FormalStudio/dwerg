@@ -3,6 +3,8 @@
 pub mod headless;
 pub mod nested;
 
+use std::os::fd::OwnedFd;
+
 use dwerg_anim::Time;
 use dwerg_layout::{OutputId, Rect};
 use dwerg_render::{Counters, DeviceId, Image, Renderer};
@@ -407,7 +409,12 @@ pub trait Backend: std::any::Any {
         false
     }
 
-    /// The session ends, and its seat is given back after this.
+    /// The files of the graphics cards that show something. What is on the displays stays there for as long as somebody has them.
+    fn cards(&self) -> Vec<OwnedFd> {
+        Vec::new()
+    }
+
+    /// The session ends, and its seat is given back after this. Not when its last picture is to stay.
     fn end(&mut self) {}
 
     /// The outputs that really went on or off since the last call. One that is new counts as on before. When there is news of

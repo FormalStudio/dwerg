@@ -3,4 +3,5 @@
 # credentials, which pam_deny would refuse.
 auth       required  pam_permit.so
 account    required  pam_permit.so
+session    required  pam_env.so conffile=/etc/dwerg/greeter-env.conf
 session    required  pam_systemd.so class=greeter type=wayland
