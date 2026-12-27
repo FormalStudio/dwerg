@@ -3,8 +3,12 @@
 use super::*;
 
 const ENTER: u32 = 28;
+const A: u32 = 30;
+const S: u32 = 31;
 const F: u32 = 33;
+const SLASH: u32 = 53;
 const UP: u32 = 103;
+const INSERT: u32 = 110;
 /// How high the desktop's title bar is.
 const BAR: f64 = 46.;
 
@@ -152,6 +156,72 @@ fn qt5() {
     it.is_moved_and_closed();
 }
 
+/// An editor of an old toolkit: it takes text, copies all of it by these keys, opens its menu and does what is chosen there,
+/// and closes.
+fn is_an_editor(it: Opened, name: &str, copies: [&[u32]; 2], second: Option<(f64, f64)>) {
+    it.click((200., 120.));
+    write(&it.desk, TYPED);
+    for keys in copies {
+        key(&it.desk, keys);
+    }
+    until("what it copied is there for others", || (pasted(&it.desk) == TYPED).then_some(()));
+    let before = still(&it.desk);
+    it.click((15., 10.));
+    keep(&changed(&it.desk, &before, "it has a menu"), &format!("{name}-menu"));
+    if let Some(at) = second {
+        it.click(at);
+        it.says("log", "chosen second");
+    } else {
+        key(&it.desk, &[ESCAPE]);
+        key(&it.desk, &[ESCAPE]);
+        // It would ask about that when it is closed.
+        key(&it.desk, &[CONTROL, S]);
+    }
+    pause(300);
+    it.is_moved_and_closed();
+}
+
+#[test]
+fn motif() {
+    let it = opened(&["sh", "-c", "cc -o HOME/motif APPS/motif.c -lXm -lXt -lX11 && exec HOME/motif"]);
+    is_an_editor(it, "motif", [&[CONTROL, SLASH], &[CONTROL, INSERT]], Some((30., 60.)));
+}
+
+#[test]
+fn tk() {
+    is_an_editor(opened(&["python3", "APPS/tk.py"]), "tk", [&[CONTROL, A], &[CONTROL, C]], Some((30., 55.)));
+}
+
+#[test]
+fn swing() {
+    let it = opened(&["sh", "-c", "exec java APPS/Swing.java"]);
+    is_an_editor(it, "swing", [&[CONTROL, A], &[CONTROL, C]], Some((30., 55.)));
+}
+
+#[test]
+fn notepad_of_wine() {
+    let made = tempfile::tempdir().unwrap();
+    let of_wine = of_wine(made.path());
+    assert!(
+        Command::new("sh")
+            .args(["-c", &format!("{of_wine}; wineboot --init; wineserver -w")])
+            .status()
+            .unwrap()
+            .success()
+    );
+    let it = opened(&[
+        "sh",
+        "-c",
+        &format!("{of_wine}; wineserver -k; touch HOME/ready.txt; exec wine notepad HOME/ready.txt"),
+    ]);
+    is_an_editor(it, "notepad", [&[CONTROL, A], &[CONTROL, C]], None);
+}
+
+/// The settings by which Wine has its folder there and asks for nothing.
+fn of_wine(folder: &Path) -> String {
+    format!("export WINEPREFIX={}/wine WINEDEBUG=-all WINEDLLOVERRIDES='mscoree,mshtml='", folder.display())
+}
+
 impl Opened {
     /// Takes it with Super so that its corner is there.
     fn carry(&self, (x, y): (f64, f64)) {
@@ -266,8 +336,7 @@ fn sdl() {
 fn wine() {
     // Its folder takes longer to make than a window may take to open.
     let made = tempfile::tempdir().unwrap();
-    let made = made.path().display();
-    let of_wine = format!("export WINEPREFIX={made}/wine WINEDEBUG=-all WINEDLLOVERRIDES='mscoree,mshtml='");
+    let (of_wine, made) = (of_wine(made.path()), made.path().display());
     let source = root().join("tests/apps/wine.c");
     let build = format!(
         "{of_wine} && winegcc -mwindows -o {made}/game {} && wineboot --init && wineserver -w",
