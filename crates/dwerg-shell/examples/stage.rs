@@ -57,6 +57,7 @@ use nd_gpui::gpui_platform;
 use nd_icons::Icon;
 
 /// A private, already connected pair of buds. Nothing here opens the real Bluetooth service.
+#[allow(clippy::expect_used, reason = "a missing command record must fail this test fixture")]
 fn headphones(log: PathBuf, cx: &mut App) -> Entity<Machine> {
     use dwerg_services::{
         headphones::{Headset, Level, Noise},
