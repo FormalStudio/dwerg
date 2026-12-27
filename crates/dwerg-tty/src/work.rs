@@ -63,6 +63,20 @@ pub type Compositor = DrmCompositor<GbmAllocator<DrmDeviceFd>, GbmFramebufferExp
 /// The formats a display's own buffers can have, the best one first.
 pub const FORMATS: [Fourcc; 4] = [Fourcc::Xrgb8888, Fourcc::Xbgr8888, Fourcc::Argb8888, Fourcc::Abgr8888];
 
+// With an overlay the Apple display controller can blend the X byte as alpha. AGX writes
+// red there for XR24, so an opaque blue pixel becomes almost black when the cursor appears.
+pub fn needs_alpha(code: Fourcc) -> bool {
+    matches!(code, Fourcc::Xrgb8888 | Fourcc::Xbgr8888)
+}
+
+fn primary_formats(apple: bool, wide: bool) -> impl Iterator<Item = Fourcc> {
+    let mut formats = FORMATS;
+    if apple {
+        formats.rotate_left(2);
+    }
+    TEN_BIT.into_iter().filter(move |_| wide).chain(formats)
+}
+
 /// Something for the `display` thread.
 pub enum Work {
     /// Takes the card back from another session, and clears away what that has left on the displays.
@@ -661,7 +675,7 @@ fn compositor(
         None,
         GbmAllocator::new(gbm.clone(), GbmBufferFlags::RENDERING | GbmBufferFlags::SCANOUT),
         GbmFramebufferExporter::new(gbm.clone(), NodeFilter::All),
-        TEN_BIT.into_iter().filter(|_| wide).chain(FORMATS),
+        primary_formats(crate::driver(device.device_fd()) == "apple", wide),
         formats.iter().copied(),
         device.cursor_size(),
         Some(gbm.clone()),
@@ -764,6 +778,17 @@ pub mod trouble {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn apple_prefers_explicit_alpha_before_either_eight_bit_x_format() {
+        use Fourcc::*;
+        assert_eq!(primary_formats(false, false).collect::<Vec<_>>(), FORMATS);
+        let apple = primary_formats(true, false).collect::<Vec<_>>();
+        assert_eq!(apple, [Argb8888, Abgr8888, Xrgb8888, Xbgr8888]);
+        assert_eq!(primary_formats(true, true).next(), Some(Xrgb2101010));
+        assert_eq!(apple.into_iter().filter(|code| needs_alpha(*code)).collect::<Vec<_>>(), [Xrgb8888, Xbgr8888]);
+        assert!(!needs_alpha(Xrgb2101010));
+    }
 
     #[test]
     fn what_breaks_off_gives_its_parts_back() {

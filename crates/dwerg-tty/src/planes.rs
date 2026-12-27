@@ -559,7 +559,42 @@ impl Planes {
     }
 }
 
+// Smithay stops at the first opaque fullscreen element. Buffers behind it
+// cannot reach the primary plane, even if a cursor is visible.
+fn visible_xrgb(candidates: impl Iterator<Item = (Option<Fourcc>, bool)>) -> bool {
+    for (format, covers_output) in candidates {
+        if format.is_some_and(super::work::needs_alpha) {
+            return true;
+        }
+        if covers_output {
+            break;
+        }
+    }
+    false
+}
+
 impl Arranged {
+    /// Only pointers and plates are offered to overlay planes. Look for an XRGB client
+    /// behind one of them, leaving a fullscreen client with nothing over it alone.
+    pub fn xrgb_under_overlay(&self, renderer: &mut Renderer, size: (i32, i32)) -> bool {
+        let mut pieces = self.pieces.iter();
+        if !pieces.any(|piece| matches!(piece, Piece::Plate(..) | Piece::Pointer(..))) {
+            return false;
+        }
+        let output = Rectangle::from_size(size.into());
+        visible_xrgb(pieces.map(|piece| {
+            let geometry = piece.geometry(1.0.into());
+            let covers = geometry.contains_rect(output) && {
+                let local = Rectangle::new(output.loc - geometry.loc, output.size);
+                let opaque = piece.opaque_regions(1.0.into());
+                opaque.iter().any(|region| region.contains_rect(local))
+                    || (opaque.len() > 1
+                        && Rectangle::subtract_rects_many_in_place(vec![local], opaque.iter().copied()).is_empty())
+            };
+            (fit(piece, renderer).map(|(format, _)| format.code), covers)
+        }))
+    }
+
     /// What became of the pointer, for the report.
     pub fn pointer(&self, states: &RenderElementStates) -> Option<String> {
         let piece = self.pieces.first().filter(|_| self.pointed)?;
@@ -598,4 +633,18 @@ fn without_blur(frame: &Frame, first: usize) -> Frame {
         }
     }
     frame
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_hidden_xrgb_window_does_not_disqualify_a_fullscreen_game_under_the_pointer() {
+        let game = Some(Fourcc::Xrgb2101010);
+        let window = (Some(Fourcc::Xrgb8888), true);
+        assert!(!visible_xrgb([(game, true), window].into_iter()));
+        assert!(visible_xrgb([(game, false), window].into_iter()));
+        assert!(visible_xrgb([window, (game, true)].into_iter()));
+    }
 }

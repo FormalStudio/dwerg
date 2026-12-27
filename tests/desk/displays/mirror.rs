@@ -1,7 +1,7 @@
 //! Displays that show what the primary one does.
 
 use dwerg_comp::control::Command;
-use dwerg_test::{Desk, Image};
+use dwerg_test::{Desk, Image, Role};
 
 use super::{
     BLUE,
@@ -109,6 +109,31 @@ fn a_mirror_shows_the_lock_and_never_what_was_there_before() {
         desk.advance(ms(1000));
         assert!(desk.capture(2).bounds(rgba(BLUE)).is_some());
     }
+}
+
+/// An OSD that has opened over one lock is still open at the next.
+#[test]
+fn the_first_picture_of_a_mirror_under_a_lock_is_without_the_osd() {
+    let (desk, mut shell) = stage();
+    say(&desk, MIRROR);
+    desk.control(&Command::LockProgram(vec!["true".into()]));
+    let osd = shell.part(Role::Osd, "volume", Some(0), (200, 40));
+    shell.fill(&osd, (200, 40), BLUE);
+    desk.advance(ms(100));
+    desk.control(&Command::Lock(true));
+    shell.sync();
+    osd.role.ready(shell.serial(&osd.role));
+    osd.role.open();
+    shell.fill(&osd, (200, 40), BLUE);
+    desk.advance(ms(300));
+    assert!(desk.capture(1).bounds(rgba(BLUE)).is_some());
+    desk.control(&Command::Lock(false));
+    desk.advance(ms(100));
+    come(&desk, "1280x800");
+    assert_eq!(pictures(&desk).len(), 1);
+    desk.control(&Command::Lock(true));
+    assert_eq!(pictures(&desk).len(), 2);
+    assert_eq!(desk.capture(2).bounds(rgba(BLUE)), None);
 }
 
 #[test]

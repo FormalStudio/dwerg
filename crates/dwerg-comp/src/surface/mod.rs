@@ -40,8 +40,9 @@ use smithay::{
     wayland::{
         buffer::BufferHandler,
         compositor::{
-            CompositorClientState, CompositorHandler, CompositorState, SurfaceAttributes, SurfaceData, TraversalAction,
-            get_children, get_parent, is_sync_subsurface, send_surface_state, with_states, with_surface_tree_upward,
+            BufferAssignment, CompositorClientState, CompositorHandler, CompositorState, SurfaceAttributes,
+            SurfaceData, TraversalAction, get_children, get_parent, is_sync_subsurface, send_surface_state,
+            with_states, with_surface_tree_upward,
         },
         dmabuf::get_dmabuf,
         fractional_scale::{FractionalScaleHandler, FractionalScaleManagerState, with_fractional_scale},
@@ -479,6 +480,14 @@ impl State {
         self.update_tree(root);
     }
 
+    /// Has no GPU show anything of a tree before it is imported again.
+    pub(crate) fn forget_pictures_of(&mut self, root: &WlSurface) {
+        let Some(tree) = self.surfaces.tree(root) else { return };
+        tree.surfaces.iter_mut().for_each(|shown| shown.commit = None);
+        let contents: Vec<_> = tree.surfaces.iter().map(|shown| shown.content).collect();
+        contents.into_iter().for_each(|content| self.remove_picture(content));
+    }
+
     pub(crate) fn update_tree(&mut self, root: &WlSurface) {
         let Some(tree) = self.surfaces.tree(root) else { return };
         let whole = tree.pieces.is_none();
@@ -807,6 +816,10 @@ impl CompositorHandler for State {
     }
 
     fn commit(&mut self, surface: &WlSurface) {
+        let draws = with_states(surface, |states| {
+            let mut attributes = states.cached_state.get::<SurfaceAttributes>();
+            matches!(attributes.current().buffer, Some(BufferAssignment::NewBuffer(_)))
+        });
         on_commit_buffer_handler::<Self>(surface);
         self.simplify_regions(surface);
         self.note_commit(surface);
@@ -818,7 +831,7 @@ impl CompositorHandler for State {
             return;
         }
         let root = root_of(surface);
-        if root == *surface && self.commit_shell(&root) {
+        if root == *surface && self.commit_shell(&root, draws) {
             self.frame_soon(&root);
         } else {
             if !self.commit_popup(&root) && !self.commit_layer(&root) {
