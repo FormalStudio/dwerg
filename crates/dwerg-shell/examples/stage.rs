@@ -2,7 +2,8 @@
 //! icon>...`. Without a text the clock goes. `speakers=40`, `headphones=40` and `microphone=40` are devices of that
 //! volume, with a minus muted, `light=<folder>` is where the light of the built-in display is, and with `osd=60` what a
 //! key has done is shown for so many seconds. `ends=5` is after how many the question before the end of the session goes on
-//! by itself, or never with `ends=still`, and with `reads=60` its button takes nothing for so many.
+//! by itself, or never with `ends=still`. With `reads=60` the button ignores presses for 60 seconds.
+//! `scans=1` repeats the Wi-Fi scan every second while the menu is open.
 //! `players=goes` follows the players of the session, and with `players=still`
 //! the time of what they play stands still too, and the bars of the sound with it, at `bars=0,0.5,1,1,0.5,0`.
 //! `cider=10767` is where Cider listens. With `tray=goes` the bar has the icons of the apps on the session's bus. With
@@ -162,6 +163,7 @@ fn main() {
             "ends" => {
                 dialogs::end::stay_for((value != "still").then(|| Duration::from_secs(value.parse().expect("seconds"))))
             }
+            "scans" => dwerg_shell::scan_every(Duration::from_secs(value.parse().expect("seconds"))),
             "reads" => dialogs::end::read_for(Duration::from_secs(value.parse().expect("seconds"))),
             "osd" => osd::stay_for(Duration::from_secs(value.parse().expect("seconds"))),
             _ => devices.push(device(devices.len() + 40, name, value)),

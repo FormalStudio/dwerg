@@ -53,4 +53,5 @@ mod switcher;
 mod window_menu;
 mod words;
 
+pub use quick::scan_every;
 pub use shell::Shell;

@@ -276,16 +276,19 @@ fn a_press_beside_everything_closes_the_menu_alone() {
 /// A scan takes power, and slows down what comes over the network.
 #[test]
 fn nobody_looks_for_networks_once_it_is_closed() {
-    let desk = Desk::open(Scene::default(), laptop());
+    let scene = Scene { machine: &["scans=1"], settings: UNTURNED, ..Scene::default() };
+    let desk = Desk::open(scene, laptop());
     desk.show();
     desk.tile(WIFI, true);
+    // Observe both the immediate scan and the timer firing before closing the menu.
+    assert_eq!(desk.machine.next(), "scan");
     assert_eq!(desk.machine.next(), "scan");
     desk.stage.desk.control(&Command::Toggle { name: "quick-settings".into() });
     desk.stage.desk.until("they close", |report| !quick(report).open);
     desk.stage.settle();
     desk.machine.asked();
-    // It looks every fifteen seconds.
-    std::thread::sleep(ms(15_500));
+    // Allow an in-flight request above, then wait for three full intervals.
+    std::thread::sleep(ms(3000));
     assert_eq!(desk.machine.asked(), [""; 0]);
 }
 
