@@ -828,6 +828,6 @@ fn the_app_grid_stays_above_the_dash_in_both_directions() {
         let at = 1. + f64::from(tick) / 20.;
         stage.desk.control(&Command::Hold { overview: Some(at), workspace: None });
         stage.desk.frame();
-        assert_eq!(pink(&stage.foot(1, 108)), 0, "grid entered the dash at {at}");
+        assert_eq!(pink(&stage.foot(1, 112)), 0, "grid entered the dash at {at}");
     }
 }

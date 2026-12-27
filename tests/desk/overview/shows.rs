@@ -334,3 +334,27 @@ fn the_icons_of_the_shell_hang_as_far_out_as_there_is_room_for() {
     assert!((top - (first + HANGS - 64.)).abs() <= 1.5, "{top} {first}");
     assert!((top + height - (last + HANGS)).abs() <= 1.5, "{top} {height} {last}");
 }
+
+#[test]
+fn the_dismissed_grid_does_not_take_a_click_on_a_preview() {
+    let desk = Desk::start(&["1280x800"]);
+    let mut app = app(&desk);
+    app.window((800, 600), RED);
+    let mut shell = parts(&desk);
+    view(&desk, 2);
+    rest(&desk);
+    point(&desk, 640., 320.);
+    let click = |shell: &mut App| {
+        shell.sync();
+        shell.forget();
+        button(&desk, true);
+        button(&desk, false);
+        shell.sync();
+        shell.told(&shell.pointer).iter().any(|event| event.starts_with("Button"))
+    };
+    assert!(click(&mut shell));
+    view(&desk, 1);
+    desk.advance(ms(150));
+    point(&desk, 640., 330.);
+    assert!(!click(&mut shell), "the fading grid took the press");
+}

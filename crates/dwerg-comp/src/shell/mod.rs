@@ -420,6 +420,7 @@ impl State {
         // A preview in the overview takes a press as a whole.
         let is_seen_only = |role| {
             matches!(role, Role::Osd | Role::DragIcon)
+                || role == Role::GridPage && self.desktop.view() != View::Apps
                 || role == Role::WindowDialog && self.desktop.view() != View::Desktop
         };
         s.is_some_and(|s| is_seen_only(s.role) || opens(s.role) && !s.open)
