@@ -20,7 +20,7 @@ use zbus::{
 const SERVICE: &str = "org.freedesktop.NetworkManager";
 const ROOT: &str = "/org/freedesktop/NetworkManager";
 
-/// Why a network was not joined.
+/// Why a network was not joined, or a device not paired.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Failure {
     /// It wants a password, and there is none for it.
@@ -29,6 +29,10 @@ pub enum Failure {
     WrongPassword,
     /// It wants a name as well as a password, or a certificate.
     Enterprise,
+    /// The code of a device was wrong, or the device said no.
+    WrongCode,
+    /// The user has ended it, here or on the device. There is nothing to say.
+    Ended,
     /// Something else.
     Other,
 }
@@ -74,6 +78,11 @@ pub async fn scan(bus: &Connection) -> zbus::Result<()> {
 /// Leaves a network that is in use.
 pub async fn leave(bus: &Connection, network: &WifiNetwork) -> zbus::Result<()> {
     NetworkManager::connect(bus, None).await?.disconnect(&network.ssid).await.map(drop)
+}
+
+/// Forgets what is saved of a network. NetworkManager leaves it by that where it is in use.
+pub async fn forget(bus: &Connection, network: &WifiNetwork) -> zbus::Result<()> {
+    NetworkManager::connect(bus, None).await?.forget(&network.ssid).await.map(drop)
 }
 
 /// Has a wired device join what it is plugged into, or leave it.

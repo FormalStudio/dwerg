@@ -21,7 +21,10 @@ use crate::{
     costs::PipeWire,
     fprintd::Fprintd,
     now_playing::players::Bus,
-    quick::{fake::Fake, laptop},
+    quick::{
+        fake::{Asks, Fake},
+        laptop,
+    },
     stage::{DOWN, ENTER},
 };
 
@@ -32,6 +35,8 @@ const DOT: [f64; 2] = [526., 221.];
 /// The colour of a switch that is on, and the button of the network "Lighthouse" on that desktop.
 const ACCENT: [u8; 3] = [0x35, 0x84, 0xe4];
 const LIGHTHOUSE: [f64; 2] = [886., 405.];
+/// The button "Pair" of the first device that is not paired.
+const PAIR: [f64; 2] = [902., 405.];
 /// The rows of "Close Window" and of the user's own shortcut, once the list has gone to them.
 const CLOSE_WINDOW: [f64; 2] = [600., 733.];
 const TERMINAL: [f64; 2] = [600., 385.];
@@ -51,6 +56,27 @@ const THUMBNAIL: [usize; 2] = [405, 480];
 struct Portal {
     style: u32,
     contrast: u32,
+}
+
+/// The store of the portal, in which two apps may share the screen without asking.
+struct Store;
+
+#[interface(name = "org.freedesktop.impl.portal.PermissionStore")]
+impl Store {
+    fn list(&self, _table: &str) -> Vec<&str> {
+        vec!["1", "2"]
+    }
+
+    fn lookup(&self, _table: &str, id: &str) -> (HashMap<&str, Vec<&str>>, Value<'static>) {
+        let text = |all: [&str; 5]| <(String, String, String, String, String)>::from(all.map(str::to_owned));
+        let display = text(["display", "Dell", "U2720Q", "", "DP-1"]);
+        let window = text(["window", "7", "org.example.Letters", "", ""]);
+        let (app, lasts, all) = match id {
+            "1" => ("org.example.Paint", 2_u32, vec![display, window]),
+            _ => ("org.example.Discs", 1, vec![window]),
+        };
+        (HashMap::new(), ("dwerg", 3_u32, Value::from((app, lasts, all))).into())
+    }
 }
 
 const LOOK: &str = "org.freedesktop.appearance";
@@ -114,6 +140,7 @@ fn start(desk: &Desk, folder: &Path, bus: &Bus, system: &str, wanted: &str) -> C
         .env("XDG_CONFIG_HOME", folder)
         .env("XDG_STATE_HOME", folder.join("state"))
         .env("XDG_DATA_HOME", folder.join("share"))
+        .env("XDG_DATA_DIRS", without_programs(folder))
         .env("ND_APP_DATA_DIR", folder.join("data"))
         .env("DBUS_SESSION_BUS_ADDRESS", &bus.address)
         .env("DBUS_SYSTEM_BUS_ADDRESS", system)
@@ -122,6 +149,29 @@ fn start(desk: &Desk, folder: &Path, bus: &Bus, system: &str, wanted: &str) -> C
         .env_remove("DISPLAY")
         .spawn()
         .unwrap()
+}
+
+/// What the machine has for all programs, except the apps, which are others on each machine.
+fn without_programs(folder: &Path) -> PathBuf {
+    let shared = folder.join("shared");
+    // It is there when the app starts for a second time.
+    if fs::create_dir(&shared).is_ok() {
+        for one in
+            fs::read_dir("/usr/share").unwrap().map(Result::unwrap).filter(|one| one.file_name() != "applications")
+        {
+            symlink(one.path(), shared.join(one.file_name())).unwrap();
+        }
+    }
+    shared
+}
+
+/// Three installed apps.
+fn programs(folder: &Path) {
+    fs::create_dir_all(folder.join("share/applications")).unwrap();
+    for (name, icon) in [("Letters", "text-editor"), ("Discs", "folder"), ("Paint", "applications-graphics")] {
+        let text = format!("[Desktop Entry]\nType=Application\nName={name}\nExec=true\nIcon={icon}\n");
+        fs::write(folder.join(format!("share/applications/org.example.{name}.desktop")), text).unwrap();
+    }
 }
 
 struct Settings {
@@ -198,6 +248,8 @@ impl Settings {
             "/org/freedesktop/portal/desktop",
             Portal { style: if style == "dark" { 1 } else { 2 }, contrast },
         );
+        let portal = portal.unwrap().name("org.freedesktop.impl.portal.PermissionStore").unwrap();
+        let portal = portal.serve_at("/org/freedesktop/impl/portal/PermissionStore", Store);
         let portal = block_on(portal.unwrap().build()).unwrap();
         let app = start(&desk, folder.path(), &bus, &fprintd.address, page);
         let file = path("dwerg/settings.toml");
@@ -366,10 +418,7 @@ fn the_bar_the_dock_and_the_workspaces_have_their_pages() {
         for sub in ["dwerg", "share/applications"] {
             fs::create_dir_all(folder.path().join(sub)).unwrap();
         }
-        for (name, icon) in [("Letters", "text-editor"), ("Discs", "folder"), ("Paint", "applications-graphics")] {
-            let text = format!("[Desktop Entry]\nType=Application\nName={name}\nExec=true\nIcon={icon}\n");
-            fs::write(folder.path().join(format!("share/applications/org.example.{name}.desktop")), text).unwrap();
-        }
+        programs(folder.path());
         let app = Settings::with(Desk::start(&[desktop]), folder, Fprintd::start("", 0, &[]), 0, wanted, style, &text);
         app.picture();
         if let Some(at) = press {
@@ -629,11 +678,14 @@ fn the_networks_devices_and_sound_of_the_machine_have_their_pages() {
         ("network", "480x760", "light"),
         ("bluetooth", DESKTOP, "light"),
         ("bluetooth", DESKTOP, "dark"),
+        ("bluetooth", "480x760", "light"),
         ("sound", DESKTOP, "light"),
         ("sound", "480x760", "dark"),
     ] {
         let machine = laptop();
         machine.wired(100);
+        machine.stranger(7, Some("Kitchen Speaker"));
+        machine.stranger(8, Some("Travel Keyboard"));
         let (app, _pipewire) = Settings::open_on_machine(desktop, &machine, page, style);
         app.desk.until("the services have told of it", |_| {
             // The first switch or slider of the page is on.
@@ -650,6 +702,56 @@ fn the_networks_devices_and_sound_of_the_machine_have_their_pages() {
             app.press(LIGHTHOUSE);
             take("settings-network-password", &app.picture());
         }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+#[test]
+fn a_device_that_is_paired_asks_the_user_in_its_row() {
+    let mut wrong = Vec::new();
+    for (name, asks, style) in [("confirm", Asks::Confirm(42_317), "light"), ("pin", Asks::Pin, "dark")] {
+        let machine = laptop();
+        machine.stranger(7, Some("Kitchen Speaker"));
+        machine.pairs(&[asks], None);
+        let (app, _pipewire) = Settings::open_on_machine(DESKTOP, &machine, "bluetooth", style);
+        std::thread::sleep(Duration::from_secs(3));
+        app.picture();
+        app.press(PAIR);
+        std::thread::sleep(Duration::from_secs(1));
+        wrong.extend(golden::check("3G", &format!("settings-bluetooth-{name}-{style}"), &app.picture()).err());
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+#[test]
+fn the_pages_of_the_system_have_what_is_theirs() {
+    let text = "[privacy]\nallowed-programs = ['/usr/bin/wl-paste']\n[apps.'org.example.Paint']\nnotifications = 'list'\n\
+                [workspaces]\ncount = 5\ndisplays = 'separate'\nnames = ['Web', 'Mail']\n\
+                [[workspaces.pin]]\nworkspace = 2\noutput = 'DP-1'\n[[workspaces.layout]]\nworkspace = 3\nlayout = 'dwindle'\n";
+    let mut wrong = Vec::new();
+    for (page, desktop, style, press) in [
+        ("privacy", DESKTOP, "light", None),
+        ("privacy", "480x760", "dark", None),
+        ("notifications", DESKTOP, "light", None),
+        ("accessibility", DESKTOP, "dark", None),
+        ("workspaces", DESKTOP, "light", None),
+        ("workspaces", DESKTOP, "light", Some(("displays", [600., 331.]))),
+        ("workspaces", DESKTOP, "dark", Some(("layouts", [600., 386.]))),
+        ("apps", DESKTOP, "light", None),
+    ] {
+        let folder = tempfile::tempdir().unwrap();
+        fs::create_dir(folder.path().join("dwerg")).unwrap();
+        programs(folder.path());
+        let app = Settings::with(Desk::start(&[desktop]), folder, Fprintd::start("", 0, &[]), 0, page, style, text);
+        // The apps are read by a thread, which no frame waits for.
+        std::thread::sleep(Duration::from_secs(1));
+        let mut more = if desktop == DESKTOP { String::new() } else { "-narrow".into() };
+        if let Some((name, at)) = press {
+            app.picture();
+            app.press(at);
+            more = format!("-{name}");
+        }
+        wrong.extend(golden::check("3G", &format!("settings-{page}{more}-{style}"), &app.picture()).err());
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }

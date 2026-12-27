@@ -1,17 +1,22 @@
 //! The window: the pages at the side, and the one that is shown or what was found.
 
-use std::{collections::BTreeSet, rc::Rc, time::Duration};
+use std::{
+    collections::BTreeSet,
+    rc::Rc,
+    time::{Duration, Instant},
+};
 
-use dwerg_services::machine::Ask;
+use dwerg_services::machine::{Ask, bluetooth::Answer};
 use dwerg_settings::{Font, Level, Page, Record, records, search};
 use nd::prelude::*;
+use rustix::process::{DumpableBehavior, set_dumpable_behavior};
 use toml::{Table, Value};
 use zeroize::Zeroizing;
 
 use crate::{
     Family, Installed, Model, PAGES, appearance,
-    bar::{self, EDGE, PINNED, Pin, Program, TILES},
-    bluetooth,
+    bar::{self, EDGE, PINNED, Pin, Program, TILES, picture},
+    bluetooth::{self, Pairs},
     control::{Now, open, said},
     displays::{self, Displays},
     fingers::{self, AddFinger},
@@ -20,12 +25,12 @@ use crate::{
     pages::{homes, is_found, is_there, page, place, title, working},
     prefs,
     row::{Said, dot, has_page, row, set, trouble},
+    shares,
     shortcuts::{self, COMMANDS, Draft, EditCommand, TakeAway},
     sound,
     strip::{self, Held, MoveItem},
     windows::{self, BUTTONS, EditRule, LAYOUT, MoveRule, RULES, RemoveRule, RuleDraft, UseDefaultLayout},
-    words,
-    workspaces::{self, NAMES},
+    words, workspaces,
 };
 
 /// How wide the window is at least for the pages beside the one that is shown.
@@ -95,7 +100,7 @@ impl Shown {
         match self {
             Self::Page(id) => page(id).map_or("Settings", |page| title(page, model)).into(),
             Self::Finger => fingers::title(Page::Fingerprint, model.reader()).into(),
-            Self::App(app) => app.clone().into(),
+            Self::App(app) => model.name_of(app).into(),
             Self::Shortcuts => "Keyboard Shortcuts".into(),
             Self::Command(at) if *at < model.bindings().commands.len() => "Your Own Shortcut".into(),
             Self::Command(_) => "New Shortcut".into(),
@@ -114,6 +119,11 @@ impl Shown {
             Self::Choice(key) => record.key == *key,
             Self::Finger | Self::Command(_) | Self::Rule(_) => false,
         }
+    }
+
+    /// Whether it says what installed apps are called.
+    fn names_apps(&self) -> bool {
+        [Page::Apps, Page::Notifications, Page::Privacy].iter().any(|page| *self == Self::Page(page.id()))
     }
 
     /// What it was opened from.
@@ -180,6 +190,8 @@ pub struct View {
     /// Where "Advanced" is open.
     open: BTreeSet<Shown>,
     part: Part,
+    /// Whether there is room for only one of the two.
+    is_narrow: bool,
     /// Whether the field to search in gets the focus once it is there.
     is_to_find: bool,
     /// What was searched for where a setting was opened from.
@@ -196,7 +208,6 @@ pub struct View {
     /// The layout that is to be added.
     layout: Option<String>,
     /// The apps there are, once they have been read.
-    programs: Option<Rc<Vec<Program>>>,
     /// What is searched for among the shortcuts.
     keys: Entity<TextFieldState>,
     /// What is typed of a shortcut.
@@ -206,6 +217,13 @@ pub struct View {
     /// Where in the bar an item is dragged to.
     held: Entity<Held>,
     joining: Joining,
+    /// What is typed for the Bluetooth device that is being paired, and what the user is asked about it.
+    code: Entity<TextFieldState>,
+    pairs: Pairs,
+    /// Whether Bluetooth devices are looked for.
+    discovers: bool,
+    /// Whether the app is kept from being read.
+    is_private: bool,
     /// How often the page of the networks was opened, for what is to end with it.
     scans: u64,
     /// A page or a setting that is to be shown.
@@ -252,6 +270,7 @@ impl View {
         };
         let (families, keys, names) = (field("Search Fonts"), field("Search Shortcuts"), field("Search"));
         let joining = Joining { to: None, password: field("Password") };
+        let code = field("Code");
         let (name, command) = (field("Terminal"), field("foot --maximized"));
         let draft = Draft { name, command, shortcut: field("Super+Shift+A"), was: None };
         let rule =
@@ -270,12 +289,17 @@ impl View {
                 model.look_for_reader();
             });
         });
+        let shown = Shown::Page(place(first).id);
+        if shown.names_apps() {
+            Self::read_programs(cx);
+        }
         Self {
             model,
-            shown: Shown::Page(place(first).id),
+            shown,
             searched,
             open: BTreeSet::new(),
             part: Part::Page,
+            is_narrow: false,
             is_to_find: false,
             left: String::new(),
             installed: None,
@@ -284,13 +308,16 @@ impl View {
             families,
             names,
             layout: None,
-            programs: None,
             keys,
             draft,
             rule,
             displays,
             held,
             joining,
+            code,
+            pairs: Pairs::default(),
+            discovers: false,
+            is_private: false,
             scans: 0,
             wanted: None,
             marked: (None, 0),
@@ -363,6 +390,10 @@ impl View {
         if shown == Shown::Shortcuts && !matches!(self.shown, Shown::Choice(_) | Shown::Command(_)) {
             self.keys.update(cx, |keys, cx| keys.set_text("", window, cx));
         }
+        let is_of_apps = |shown: &Shown| matches!(shown, Shown::App(_)) || *shown == Shown::Page(Page::Apps.id());
+        if !is_of_apps(&self.shown) || !is_of_apps(&shown) {
+            self.names.update(cx, |names, cx| names.set_text("", window, cx));
+        }
         self.stop_joining(window, cx);
         self.shown = shown;
         self.scans += 1;
@@ -376,11 +407,78 @@ impl View {
         if self.shown == Shown::Page(Page::Network.id()) {
             self.scan(self.scans, cx);
         }
+        if self.shown.names_apps() {
+            Self::read_programs(cx);
+        }
+    }
+
+    /// Whether a page is on the screen.
+    fn sees(&self, page: Page, cx: &App) -> bool {
+        let is_list = self.is_narrow && self.part == Part::List;
+        self.shown == Shown::Page(page.id()) && !is_list && !self.is_searching(cx)
+    }
+
+    /// Has Bluetooth devices looked for while their page can be seen, and ends what nobody can see any more.
+    fn follow_bluetooth(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let is_seen = self.sees(Page::Bluetooth, cx);
+        let machine = self.model.read(cx).machine();
+        let bluetooth = &machine.known().bluetooth;
+        // An adapter that is only on its way to be on refuses to look.
+        let discovers = is_seen && bluetooth.is_on && !bluetooth.turns;
+        // A moment after it is asked for there is no word of it yet.
+        let is_pairing = bluetooth.pairing.is_some() || machine.is_asked(|ask| matches!(ask, Ask::Pair(_)));
+        let wants = bluetooth.pairing.as_ref().map(|pairing| pairing.wants.clone());
+        if discovers != std::mem::replace(&mut self.discovers, discovers) {
+            self.model.update(cx, |model, cx| {
+                model.ask(Ask::Discover(discovers), cx);
+                if is_pairing && !is_seen {
+                    model.ask(Ask::Answer(Answer::No), cx);
+                }
+            });
+        }
+        let asks_code = wants.as_ref().is_some_and(bluetooth::asks_code);
+        if self.pairs.hear(wants, Instant::now()) {
+            self.code.update(cx, |code, cx| code.set_text("", window, cx));
+            if asks_code {
+                focus(bluetooth::CODE, window);
+            }
+        }
+    }
+
+    /// Keeps the app from being read by the user's other programs, and from leaving a core dump, while it can know a password
+    /// or a code.
+    fn keep_private(&mut self, cx: &App) {
+        let machine = self.model.read(cx).machine();
+        let is_private = self.joining.to.is_some()
+            || machine.wants_password().is_some()
+            || machine.known().bluetooth.pairing.is_some()
+            || machine.is_asked(|ask| matches!(ask, Ask::Join(..) | Ask::Pair(_)));
+        if is_private == std::mem::replace(&mut self.is_private, is_private) {
+            return;
+        }
+        let behavior = if is_private { DumpableBehavior::NotDumpable } else { DumpableBehavior::Dumpable };
+        if let Err(error) = set_dumpable_behavior(behavior) {
+            tracing::warn!("other programs can read this one's memory: {error}");
+        }
+    }
+
+    /// Answers the device that is being paired.
+    fn answer(&mut self, wish: bluetooth::Wish, window: &mut Window, cx: &mut Context<Self>) {
+        let pairing = self.model.read(cx).machine().known().bluetooth.pairing.as_ref();
+        let is_meant = self.pairs.is_for(pairing.map(|pairing| &pairing.wants), Instant::now());
+        let answer = match wish {
+            bluetooth::Wish::Yes | bluetooth::Wish::Send if !is_meant => return,
+            bluetooth::Wish::Yes => Answer::Yes,
+            bluetooth::Wish::Send => Answer::Code(Zeroizing::new(self.code.read(cx).text().to_string())),
+            bluetooth::Wish::No => Answer::No,
+        };
+        self.code.update(cx, |code, cx| code.set_text("", window, cx));
+        self.model.update(cx, |model, cx| model.ask(Ask::Answer(answer), cx));
     }
 
     /// Looks for networks, and again and again until another page is shown.
     fn scan(&self, scans: u64, cx: &mut Context<Self>) {
-        let is_seen = self.part != Part::List && !self.is_searching(cx);
+        let is_seen = self.sees(Page::Network, cx);
         self.model.update(cx, |model, cx| {
             if is_seen && model.machine().known().network.as_ref().is_some_and(|network| network.wifi_enabled) {
                 model.ask(Ask::Scan, cx);
@@ -442,10 +540,7 @@ impl View {
         self.draft.shortcut.update(cx, |typed, cx| typed.set_text("", window, cx));
         self.names.update(cx, |names, cx| names.set_text("", window, cx));
         if key == PINNED {
-            let this = cx.weak_entity();
-            nd::system::spawn(async { Program::all() }, move |programs, cx| {
-                let _ = this.update(cx, |this, cx| this.offer_programs(programs, cx));
-            });
+            Self::read_programs(cx);
         }
         if appearance::has_page(record) && !appearance::is_wallpaper(key) {
             // Something may have been installed since the last time. What was there is shown until this is read.
@@ -464,10 +559,16 @@ impl View {
         }
     }
 
-    /// Takes the apps that can be pinned.
+    fn read_programs(cx: &mut Context<Self>) {
+        let this = cx.weak_entity();
+        nd::system::spawn(async { Program::all() }, move |programs, cx| {
+            let _ = this.update(cx, |this, cx| this.offer_programs(programs, cx));
+        });
+    }
+
+    /// Takes the apps that are installed.
     pub fn offer_programs(&mut self, programs: Vec<Program>, cx: &mut Context<Self>) {
-        self.programs = Some(Rc::new(programs));
-        cx.notify();
+        self.model.update(cx, |model, cx| model.offer_programs(programs, cx));
     }
 
     /// Takes what there is to choose from.
@@ -604,7 +705,13 @@ impl View {
                         });
                         groups.extend(network::groups(&self.joining, &does, &self.model, cx));
                     }
-                    Some(Page::Bluetooth) => groups.extend(bluetooth::groups(&self.model, cx)),
+                    Some(Page::Bluetooth) => {
+                        let this = cx.weak_entity();
+                        let does: bluetooth::Does = Rc::new(move |wish, window, cx| {
+                            let _ = this.update(cx, |this, cx| this.answer(wish, window, cx));
+                        });
+                        groups.extend(bluetooth::groups(&self.code, &does, &self.model, cx));
+                    }
                     Some(Page::Sound) => groups.extend(sound::groups(&self.model, cx)),
                     _ => {}
                 }
@@ -664,14 +771,20 @@ impl View {
                     }
                     groups.push(group);
                 }
+                if *id == place(Page::Privacy).id {
+                    groups.push(shares::group(&self.model, cx));
+                }
                 if *id == place(Page::Keyboard).id {
                     groups.push(self.to_shortcuts(cx));
                 }
-                for (record, apps) in self.of_apps(cx) {
-                    let rows = apps
-                        .into_iter()
-                        .map(|(app, key)| row(Said { label: app, ..Said::default() }, record, &key, &self.model, cx));
-                    groups.push(prefs::group(Some(record.about.label.into())).rows(rows.collect::<Vec<_>>()));
+                for record in on(Level::Shown).filter(|record| record.key.contains('*') && page(id) != Some(Page::Apps))
+                {
+                    let row = |app: String| {
+                        let state = self.model.read(cx);
+                        let (label, picture) = (state.name_of(&app), state.program(&app).and_then(picture));
+                        row(Said { label, picture, ..Said::default() }, record, &record.key_of(&app), &self.model, cx)
+                    };
+                    groups.push(self.of_apps("Apps", row, cx));
                 }
                 let of_all = on(Level::Advanced).filter(|record| !record.key.contains('*'));
                 advanced.extend(of_all.map(|record| self.row(record, &record.key, is_narrow, cx)));
@@ -823,7 +936,7 @@ impl View {
         if key == LAYOUTS {
             return self.layouts(record, id, is_narrow, cx);
         }
-        if key == NAMES {
+        if workspaces::has_page(record) {
             return prefs::page(id, is_narrow, workspaces::page(record, self.is_locked(cx), &self.model, cx));
         }
         if key == TILES {
@@ -831,7 +944,7 @@ impl View {
         }
         if key == PINNED {
             let is_locked = self.is_locked(cx);
-            let programs = self.programs.as_ref().map(|programs| programs.as_slice());
+            let programs = self.model.read(cx).programs();
             let mut parts = bar::pins(record, programs, is_locked, &self.model, cx);
             if let Some(programs) = programs {
                 let wanted = self.names.read(cx).text().trim().to_owned();
@@ -968,40 +1081,57 @@ impl View {
         self.back(window, cx);
     }
 
-    /// What this page has for each app, when it is not the page of apps: the record, and the apps with their keys.
-    fn of_apps(&self, cx: &App) -> Vec<(&'static Record, Vec<(String, String)>)> {
-        let model = self.model.read(cx);
-        let is_here =
-            |record: &&Record| self.shown.has(record) && record.key.contains('*') && record.about.page != Page::Apps;
-        let apps = |record: &Record| model.apps().into_iter().map(|app| (app.to_owned(), record.key_of(app))).collect();
-        working().filter(is_here).map(|record| (record, apps(record))).collect()
+    /// A row for each app that is looked for: those that are installed, and those that something is set for.
+    fn of_apps(
+        &self,
+        title: impl Into<Option<&'static str>>,
+        row: impl Fn(String) -> AnyElement,
+        cx: &App,
+    ) -> prefs::Group {
+        let wanted = self.names.read(cx).text().trim().to_lowercase();
+        let state = self.model.read(cx);
+        let is_wanted = |(name, app): &(String, String)| {
+            let text = format!("{name} {app}").to_lowercase();
+            wanted.split_whitespace().all(|word| text.contains(word))
+        };
+        let group = prefs::group(title.into().map(Into::into)).above(self.names_field("Search Apps", cx));
+        let mut rows: Vec<_> = state.all_apps().into_iter().filter(is_wanted).map(|(_, app)| row(app)).collect();
+        if rows.is_empty() {
+            rows.push(prefs::row("no-apps".into(), "No Apps").dimmed(true).build(cx));
+        }
+        group.rows(rows)
     }
 
-    /// The apps that something is set for.
-    fn apps(&self, cx: &mut Context<Self>) -> prefs::Group {
-        let apps: Vec<_> = self.model.read(cx).apps().into_iter().map(ToOwned::to_owned).collect();
-        if apps.is_empty() {
-            let help = "An app is here when something is set for it alone.".to_owned();
-            return prefs::group(None).rows([prefs::row("no-apps".into(), "No Apps").help([help]).build(cx)]);
-        }
-        let rows = apps.into_iter().map(|app| {
-            let (this, to) = (cx.weak_entity(), app.clone());
-            let open = std::rc::Rc::new(move |window: &mut Window, cx: &mut App| {
+    /// The apps, each with a page of its own.
+    fn apps(&self, cx: &Context<Self>) -> prefs::Group {
+        let (this, changed) = (cx.weak_entity(), self.changed(cx));
+        let row = |app: String| {
+            let is_changed = changed.iter().any(|(record, key)| *key == record.key_of(&app));
+            let state = self.model.read(cx);
+            let (this, to, name) = (this.clone(), app.clone(), state.name_of(&app));
+            let open = Rc::new(move |window: &mut Window, cx: &mut App| {
                 let _ = this.update(cx, |this, cx| this.show(Shown::App(to.clone()), window, cx));
             });
             let press = open.clone();
             let button = icon_button(format!("app-{app}"), Icon::ChevronRight)
-                .tooltip(app.clone())
+                .tooltip(name.clone())
                 .on_click(move |_: &ClickEvent, window, cx| open(window, cx));
-            let row = prefs::row(format!("app-{app}-row"), app).control(button);
+            let row = prefs::row(format!("app-{app}-row"), name)
+                .before(state.program(&app).and_then(picture))
+                .note(is_changed.then_some("Changed"))
+                .control(button);
             row.on_press(move |window, cx| press(window, cx)).build(cx)
-        });
-        prefs::group(None).rows(rows.collect::<Vec<_>>())
+        };
+        self.of_apps(None, row, cx)
     }
 
     /// What the user has changed on what is shown, and can change here.
     fn changed(&self, cx: &App) -> Vec<(&'static Record, String)> {
-        let is_here = |record: &Record| self.shown.has(record) && record.about.more.waits.is_none();
+        // The list says of an app that it is changed whatever page the setting is on.
+        let lists_apps = self.shown == Shown::Page(place(Page::Apps).id);
+        let is_here = |record: &Record| {
+            (self.shown.has(record) || lists_apps && record.key.contains('*')) && record.about.more.waits.is_none()
+        };
         let mut changed = self.model.read(cx).changed(is_here);
         // It has more than its page shows, and is asked about.
         changed.retain(|(record, _)| record.key != DISPLAYS);
@@ -1033,7 +1163,7 @@ impl View {
         let line = |(record, key): &(&'static Record, String)| {
             let state = model.read(cx);
             let of = state.app(record, key).filter(|app| self.shown != Shown::App((*app).to_owned()));
-            let of = of.map(|app| format!(", {app}")).unwrap_or_default();
+            let of = of.map(|app| format!(", {}", state.name_of(app))).unwrap_or_default();
             let [now, then] = [state.value(record, key), state.beneath(record, key).1].map(|value| said(record, value));
             format!("{}{of}: {now} → {then}", record.about.label)
         };
@@ -1138,7 +1268,12 @@ impl View {
         let rows = apps.into_iter().map(|app| {
             let key = record.key_of(&app);
             row(
-                Said { label: label.clone(), of: Some(app), is_found: true, ..Said::default() },
+                Said {
+                    label: label.clone(),
+                    of: Some(self.model.read(cx).name_of(&app)),
+                    is_found: true,
+                    ..Said::default()
+                },
                 record,
                 &key,
                 &self.model,
@@ -1264,8 +1399,11 @@ impl Render for View {
         {
             window.scroll_into_view(cx, &format!("{key}-row"));
         }
+        self.is_narrow = is_narrow;
         let part = is_narrow.then_some(self.part);
         let is_list = part == Some(Part::List) && !is_searching;
+        self.follow_bluetooth(window, cx);
+        self.keep_private(cx);
         // A password that is typed goes when its page can not be seen.
         let is_typed = self.joining.to.is_some() || !self.joining.password.read(cx).text().is_empty();
         if is_typed && (is_list || is_searching) {

@@ -11,8 +11,7 @@ use nd::{
 use crate::{
     Choose, Model, UseDefault, appearance, bar,
     control::{self, Now, Set, control, open, press},
-    keyboard, prefs, shortcuts, windows, words,
-    workspaces::NAMES,
+    keyboard, prefs, shortcuts, windows, words, workspaces,
 };
 
 /// What a row says beside its setting.
@@ -20,6 +19,8 @@ use crate::{
 pub struct Said {
     /// Its label.
     pub label: String,
+    /// The icon of the app that it is of.
+    pub picture: Option<AnyElement>,
     /// What it is of, where that is not plain: the name of an app.
     pub of: Option<String>,
     /// Whether what is only in the file has a way to it in place of a control.
@@ -38,7 +39,7 @@ pub fn has_page(record: &Record) -> bool {
         || shortcuts::has_page(record)
         || keyboard::has_page(record)
         || bar::has_page(record)
-        || record.key == NAMES
+        || workspaces::has_page(record)
 }
 
 /// The row of a key. Its control has the key for an id, so a test and a screen reader find it.
@@ -51,6 +52,7 @@ pub fn row(said: Said, record: &'static Record, key: &str, model: &Entity<Model>
         None => record.about.label.to_owned(),
     };
     let mut row = prefs::row(format!("{key}-row"), said.label)
+        .before(said.picture)
         .help(words::under(record, state.trouble(key), state))
         .dimmed(is_idle)
         .marked(said.is_marked)

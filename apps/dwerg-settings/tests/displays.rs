@@ -2,6 +2,8 @@
 
 #![allow(clippy::unwrap_used, clippy::panic, reason = "a test ends at the first thing that is wrong")]
 
+mod yes;
+
 use std::{
     fs,
     path::PathBuf,
@@ -13,30 +15,14 @@ use async_channel::Receiver;
 use dwerg_settings::{Kind, Level, Monitor, Page, Place, Size, Trial, Turn, records};
 use dwerg_settings_app::{Asked, Mode, Model, News, Output, Showing, UseDefaultLayout, UseDisplayDefault, View};
 use nd::{
-    components::{
-        Alert, AlertResponse, ContextMenu, Menu, OpenDialog, SaveDialog,
-        services::{AlertCallback, Chrome, ChromeServices, OpenCallback, SaveCallback},
-    },
-    core::{NodeId, WindowId},
+    components::services::Chrome,
     prelude::*,
     test::{SemanticNode, TestApp, by_test_id, click},
 };
+use yes::Yes;
 
 /// So long that no test comes to its end by itself.
 const LONG: Duration = Duration::from_secs(600);
-
-/// Somebody who says yes to whatever is asked.
-struct Yes;
-
-impl ChromeServices for Yes {
-    fn set_menus(&self, _: &mut App, _: Vec<Menu>) {}
-    fn show_context_menu(&self, _: &mut App, _: WindowId, _: NodeId, _: f32, _: f32, _: ContextMenu) {}
-    fn alert(&self, cx: &mut App, _: WindowId, _: Alert, done: AlertCallback) {
-        done(AlertResponse::Button(0), cx);
-    }
-    fn open_dialog(&self, _: &mut App, _: WindowId, _: OpenDialog, _: OpenCallback) {}
-    fn save_dialog(&self, _: &mut App, _: WindowId, _: SaveDialog, _: SaveCallback) {}
-}
 
 struct Settings<'a> {
     cx: &'a mut TestApp,
@@ -375,6 +361,44 @@ fn each_display_can_have_a_layout_of_its_own(cx: &mut TestApp) {
     app.press("reset");
     app.wait("the first one has none either", |app| !app.file().contains("layout"));
     assert!(app.file().contains("scale = 1.5 # large"), "that is of another page: {}", app.file());
+}
+
+#[nd::test]
+fn a_workspace_has_a_display_of_its_own(cx: &mut TestApp) {
+    let text = "[workspaces]\ncount = 3\ndisplays = 'separate'\n[[workspaces.pin]]\nworkspace = 2\noutput = 'Acme Gone'\n\
+                [[workspaces.pin]]\nworkspace = 2\noutput = 'DP-1'\n[[workspaces.pin]]\nworkspace = 3\noutput = 'Acme Gone'\n";
+    let mut app = Settings::open(cx, text, two(), LONG);
+    app.window.root().update(app.cx, |view, cx| view.open("workspaces.pin", cx));
+    app.cx.run_until_idle();
+    app.press("workspaces.pin");
+    app.cx.run_until_idle();
+    assert_eq!(app.value("workspace-display-0"), "Primary Display");
+    assert_eq!(app.value("workspace-display-1"), "Dell One");
+    assert_eq!(app.value("workspace-display-2"), "Acme Gone", "it is not there, and still said");
+    app.choose("workspace-display-1", 2);
+    app.wait_for("Dell Two");
+    assert!(!app.file().contains("DP-1") && app.file().matches("Acme Gone").count() == 2, "{}", app.file());
+    app.choose("workspace-display-1", 0);
+    app.wait("it is on the primary one", |app| app.file().matches("[[workspaces.pin]]").count() == 1);
+    app.choose("workspace-display-2", 1);
+    app.wait_for("Dell One");
+    assert!(app.file().contains("Acme Gone"), "that one can come back: {}", app.file());
+}
+
+#[nd::test]
+fn a_display_without_workspaces_leaves_them_to_the_next(cx: &mut TestApp) {
+    let text = "[workspaces]\ncount = 1\ndisplays = 'separate'\n[[workspaces.pin]]\nworkspace = 1\noutput = 'DP-1'\n\
+                [[workspaces.pin]]\nworkspace = 1\noutput = 'DP-2'\n[[workspaces.pin]]\nworkspace = 1\noutput = 'DP-3'\n\
+                [[display]]\nconnector = 'DP-2'\nuse = 'mirror'\n";
+    let mut outputs = two();
+    outputs[0].showing = None;
+    outputs.push(display("Three", "DP-3", 3840));
+    let mut app = Settings::open(cx, text, outputs, LONG);
+    app.window.root().update(app.cx, |view, cx| view.open("workspaces.pin", cx));
+    app.cx.run_until_idle();
+    app.press("workspaces.pin");
+    app.cx.run_until_idle();
+    assert_eq!(app.value("workspace-display-0"), "Dell Three");
 }
 
 #[nd::test]

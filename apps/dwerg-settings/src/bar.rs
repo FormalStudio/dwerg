@@ -210,7 +210,8 @@ fn put_pins(change: &PinChange, model: &mut Model, cx: &mut Context<Model>) {
     }
 }
 
-fn picture(app: &Program) -> Option<AnyElement> {
+/// The icon of an app at the start of its row.
+pub fn picture(app: &Program) -> Option<AnyElement> {
     let picture = image(ImageSource::path(app.icon.as_ref()?)).still().contain().size_full();
     Some(div().flex_none().size(px(32.)).child(picture).into_any_element())
 }

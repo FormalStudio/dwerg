@@ -66,7 +66,11 @@ fn a_preview_has_its_icon_and_under_the_pointer_a_title_and_a_button() {
 
 #[test]
 fn the_icon_grows_with_the_overview_and_goes_in_the_grid_without_a_commit() {
-    let stage = one("Shopping");
+    // No icon of the grid comes to where the pictures are.
+    let settings = "appearance.style = \"dark\"\ndock.pinned = []";
+    let apps = &APPS[6..];
+    let stage = Scene { outputs: &["1280x960"], apps, windows: &["Notes: Shopping"], settings, ..Scene::default() };
+    let stage = stage.open();
     stage.overview(1);
     let hold = |at| Command::Hold { overview: Some(at), workspace: None };
     stage.desk.control(&hold(1.));

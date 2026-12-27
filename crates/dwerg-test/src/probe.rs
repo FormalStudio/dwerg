@@ -118,7 +118,8 @@ pub fn wakeups(pids: &[u32]) -> BTreeMap<String, u64> {
 pub fn wakeups_within_a_minute(pids: &[u32]) -> BTreeMap<String, u64> {
     let has_room = || {
         let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs() % 60;
-        now + REST.as_secs() < 58
+        // In the first second the clock may not have drawn yet.
+        (1..58 - REST.as_secs()).contains(&now)
     };
     // It can become quiet when there is no room any more, and does again after the clock has drawn.
     wakeups_after(pids, REST, QUIET, Duration::from_secs(100), has_room)

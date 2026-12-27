@@ -24,6 +24,7 @@ nd = { workspace = true, features = ["runtime"] }
 nd-backend-gpui.workspace = true
 nd-ui.workspace = true
 roxmltree.workspace = true
+rustix.workspace = true
 serde.workspace = true
 toml.workspace = true
 tracing.workspace = true
