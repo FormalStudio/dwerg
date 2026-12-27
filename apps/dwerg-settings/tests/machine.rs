@@ -2,24 +2,30 @@
 
 #![allow(clippy::unwrap_used, clippy::panic, reason = "a test ends at the first thing that is wrong")]
 
-use std::fs;
+mod yes;
+
+use std::{fs, rc::Rc};
 
 use async_channel::Receiver;
 use dwerg_services::{
     audio::{AudioState, Command, Defaults, Event, Node, Visual},
     machine::{
-        Ask, Told, bluetooth,
+        Ask, Told,
+        bluetooth::{self, Answer, Pairing, Wants},
         network::{
             ConnectionState, Device, DeviceKind, Failure, Link, Security, SignalStrength, Snapshot, WifiNetwork,
         },
     },
 };
 use dwerg_settings::Page;
-use dwerg_settings_app::{Model, News, PASSWORD, Request, View, place};
+use dwerg_settings_app::{CODE, Model, News, PASSWORD, Request, View, place};
 use nd::{
+    components::services::Chrome,
     prelude::*,
     test::{SemanticNode, TestApp, by_test_id, click},
 };
+use rustix::process::DumpableBehavior;
+use yes::Yes;
 
 struct Settings<'a> {
     cx: &'a mut TestApp,
@@ -166,8 +172,11 @@ fn a_network_that_is_not_known_asks_for_its_password(cx: &mut TestApp) {
     );
     app.hear(networks(vec![home.clone(), cafe, office]));
     app.page(Page::Network);
+    let is_private = || rustix::process::dumpable_behavior().unwrap() == DumpableBehavior::NotDumpable;
+    assert!(!is_private());
     app.press("network-Home");
     assert!(app.node(PASSWORD).is_some() && app.count() == 0);
+    assert!(is_private(), "nobody reads what is typed");
     app.type_in(PASSWORD, "short");
     assert!(!app.node("network-Home").unwrap().enabled, "a password that can be none is not sent");
     app.type_in(PASSWORD, "correct horse");
@@ -182,6 +191,7 @@ fn a_network_that_is_not_known_asks_for_its_password(cx: &mut TestApp) {
     assert!(!field.value.unwrap_or_default().contains("horse"), "it is typed anew");
     app.press("network-Home-stop");
     assert!(app.node(PASSWORD).is_none() && !app.said("network-Home").contains("didn’t work"));
+    assert!(!is_private());
 
     app.press("network-Cafe");
     assert!(matches!(app.asked().1, Ask::Join(to, None) if to.ssid == "Cafe"));
@@ -275,11 +285,11 @@ fn devices_are_connected_and_say_how_full_they_are(cx: &mut TestApp) {
     let mut app = Settings::open(cx);
     let headset = bluetooth::Device { path: "/headset".into(), alias: "Headset".into(), ..Default::default() };
     let told = |devices: Vec<bluetooth::Device>| {
-        let known = bluetooth::Bluetooth { exists: true, is_on: true, devices, ..Default::default() };
-        News::Told(Told::Bluetooth(known))
+        News::Told(Told::Bluetooth(bluetooth::Bluetooth { exists: true, is_on: true, devices, ..Default::default() }))
     };
     app.hear(told(vec![headset.clone()]));
     app.page(Page::Bluetooth);
+    assert!(matches!(app.asked().1, Ask::Discover(true)));
     app.press("device-/headset");
     let (number, ask) = app.asked();
     assert!(matches!(ask, Ask::Device(to, true) if to.path == "/headset"));
@@ -325,4 +335,166 @@ fn devices_and_apps_have_a_volume(cx: &mut TestApp) {
     app.cx.emit(list.id, SelectChanged { index: 0 });
     app.cx.run_until_idle();
     assert_eq!(app.commands(), [Command::SetDefaultSink(Some("bt".into()))]);
+}
+
+fn near(all: &[&bluetooth::Device], pairing: Option<(&bluetooth::Device, Wants)>) -> News {
+    let near = all.iter().copied().cloned().collect();
+    let pairing = pairing.map(|(device, wants)| Pairing { device: device.clone(), wants });
+    let bluetooth =
+        bluetooth::Bluetooth { exists: true, is_on: true, looks: true, near, pairing, ..Default::default() };
+    News::Told(Told::Bluetooth(bluetooth))
+}
+
+#[nd::test]
+fn devices_are_looked_for_while_their_page_is_seen(cx: &mut TestApp) {
+    let mut app = Settings::open(cx);
+    let speaker = bluetooth::Device { path: "/speaker".into(), alias: "Speaker".into(), ..Default::default() };
+    app.hear(near(&[], None));
+    assert_eq!(app.count(), 0, "another page is open");
+    app.page(Page::Bluetooth);
+    assert!(matches!(app.asked().1, Ask::Discover(true)));
+    assert!(app.text().contains("Looking for Devices…"));
+    app.hear(near(&[&speaker], None));
+    assert!(app.said("pair-/speaker").contains("Speaker") && !app.text().contains("Looking for Devices…"));
+    assert_eq!(app.count(), 0, "it is asked for once");
+    app.type_in("search", "blur");
+    assert!(matches!(app.asked().1, Ask::Discover(false)));
+    app.type_in("search", "");
+    assert!(matches!(app.asked().1, Ask::Discover(true)));
+    app.press("pair-/speaker");
+    assert!(matches!(app.asked().1, Ask::Pair(it) if it.path == "/speaker"));
+    app.page(Page::Sound);
+    assert!(matches!(app.asked().1, Ask::Discover(false)));
+    assert!(matches!(app.asked().1, Ask::Answer(Answer::No)), "nobody can answer it any more");
+}
+
+#[nd::test]
+fn a_device_is_paired_with_what_it_asks_for(cx: &mut TestApp) {
+    let mut app = Settings::open(cx);
+    let of = |path: &str| bluetooth::Device { path: path.into(), alias: path[1..].into(), ..Default::default() };
+    let (phone, keyboard) = (of("/phone"), of("/keyboard"));
+    let all = [&phone, &keyboard];
+    app.hear(near(&all, None));
+    app.page(Page::Bluetooth);
+    app.asked();
+    app.press("pair-/phone");
+    let (number, _) = app.asked();
+    assert!(app.said("pair-/phone").contains("Pairing…"));
+    app.hear(near(&all, Some((&phone, Wants::Confirm("012345".into())))));
+    assert!(app.said("pair-/phone").contains("012345") && !app.node("pair-/keyboard").unwrap().enabled);
+    app.press("pair-/phone-yes");
+    assert!(matches!(app.asked().1, Ask::Answer(Answer::Yes)));
+    app.hear(near(&all, None));
+    app.hear(News::Done(number, Err(Failure::Ended)));
+    assert!(!app.said("pair-/phone").contains("Try again"), "the user has ended it");
+
+    app.press("pair-/keyboard");
+    let (number, _) = app.asked();
+    app.hear(near(&all, Some((&keyboard, Wants::Pin))));
+    assert!(!app.node("pair-/keyboard-send").unwrap().enabled);
+    app.type_in(CODE, "0000");
+    app.press("pair-/keyboard-send");
+    assert!(matches!(app.asked().1, Ask::Answer(Answer::Code(code)) if *code == "0000"));
+    app.hear(near(&all, Some((&keyboard, Wants::Type { code: "4711".into(), typed: 2 }))));
+    let said = app.said("pair-/keyboard");
+    assert!(said.contains("Type 4711 on the device") && said.contains("2 of 4 typed"), "{said}");
+    app.press("pair-/keyboard-no");
+    assert!(matches!(app.asked().1, Ask::Answer(Answer::No)));
+    app.hear(near(&all, None));
+    app.hear(News::Done(number, Err(Failure::WrongCode)));
+    assert!(app.said("pair-/keyboard").contains("The code wasn’t right"));
+}
+
+#[nd::test]
+fn a_code_that_was_typed_is_not_there_for_the_next_device(cx: &mut TestApp) {
+    let mut app = Settings::open(cx);
+    let keyboard = bluetooth::Device { path: "/keyboard".into(), alias: "Keyboard".into(), ..Default::default() };
+    app.page(Page::Bluetooth);
+    for _ in 0..2 {
+        app.hear(near(&[&keyboard], Some((&keyboard, Wants::Number))));
+        assert!(!app.node("pair-/keyboard-send").unwrap().enabled);
+        app.type_in(CODE, "123456");
+        assert!(app.node("pair-/keyboard-send").unwrap().enabled);
+        app.hear(near(&[&keyboard], None));
+        assert!(app.node(CODE).is_none());
+    }
+}
+
+#[nd::test]
+fn what_is_known_is_forgotten(cx: &mut TestApp) {
+    cx.set_global(Chrome(Rc::new(Yes)));
+    let mut app = Settings::open(cx);
+    let away = WifiNetwork { visible: false, ..network("Hotel", 0, Security::Wpa2Psk, true) };
+    app.hear(networks(vec![
+        network("Home", 90, Security::Wpa2Psk, true),
+        network("Cafe", 50, Security::Open, false),
+        away,
+    ]));
+    app.page(Page::Network);
+    assert!(app.node("forget-Cafe").is_none(), "nothing is known of it");
+    assert!(app.text().contains("Not in Reach") && app.node("network-Hotel").is_none());
+    app.press("forget-Hotel");
+    let (number, ask) = app.asked();
+    assert!(matches!(ask, Ask::Forget(of) if of.ssid == "Hotel"));
+    assert!(!app.node("forget-Hotel").unwrap().enabled);
+    app.hear(News::Done(number, Err(Failure::Other)));
+    assert!(app.said("network-Hotel").contains("couldn’t be forgotten"));
+    app.press("forget-Home");
+    assert!(matches!(app.asked().1, Ask::Forget(of) if of.ssid == "Home"));
+
+    let mouse = bluetooth::Device { path: "/mouse".into(), alias: "Mouse".into(), ..Default::default() };
+    let devices = vec![mouse];
+    app.hear(News::Told(Told::Bluetooth(bluetooth::Bluetooth {
+        exists: true,
+        is_on: true,
+        devices,
+        ..Default::default()
+    })));
+    app.page(Page::Bluetooth);
+    app.asked();
+    app.press("remove-/mouse");
+    let (number, ask) = app.asked();
+    assert!(matches!(ask, Ask::Remove(of) if of.path == "/mouse"));
+    app.hear(News::Done(number, Err(Failure::Other)));
+    assert!(app.said("device-/mouse").contains("couldn’t be removed"));
+}
+
+#[nd::test]
+fn devices_are_looked_for_once_the_adapter_is_on(cx: &mut TestApp) {
+    let mut app = Settings::open(cx);
+    let told = |is_on, turns| {
+        News::Told(Told::Bluetooth(bluetooth::Bluetooth { exists: true, is_on, turns, ..Default::default() }))
+    };
+    app.hear(told(false, false));
+    app.page(Page::Bluetooth);
+    app.press("bluetooth");
+    let (number, ask) = app.asked();
+    assert!(matches!(ask, Ask::Bluetooth(true)));
+    app.hear(told(false, true));
+    assert_eq!(app.count(), 0, "it is not on yet");
+    app.hear(told(true, false));
+    app.hear(News::Done(number, Ok(None)));
+    let (number, ask) = app.asked();
+    assert!(matches!(ask, Ask::Discover(true)));
+    app.hear(News::Done(number, Err(Failure::Other)));
+    assert!(app.said("looks").contains("couldn’t be looked for"));
+    app.press("looks-again");
+    assert!(matches!(app.asked().1, Ask::Discover(true)));
+    assert!(app.node("looks-row").is_none());
+}
+
+#[nd::test]
+fn devices_are_looked_for_where_a_wide_window_shows_them_again(cx: &mut TestApp) {
+    let mut app = Settings::open(cx);
+    app.hear(near(&[], None));
+    app.page(Page::Bluetooth);
+    app.asked();
+    let window = app.window.id();
+    app.cx.resize_window(window, nd::test::Size { width: 480., height: 760. });
+    app.cx.run_until_idle();
+    app.press("back");
+    assert!(matches!(app.asked().1, Ask::Discover(false)));
+    app.cx.resize_window(window, nd::test::Size { width: 1040., height: 760. });
+    app.cx.run_until_idle();
+    assert!(matches!(app.asked().1, Ask::Discover(true)));
 }

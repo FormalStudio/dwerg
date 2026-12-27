@@ -242,6 +242,10 @@ impl Machine {
                 let one = known.bluetooth.devices.iter_mut().find(|one| one.path == to.path);
                 return one.into_iter().for_each(|one| one.connected = *on);
             }
+            Ask::Bluetooth(_) => {
+                known.bluetooth.turns = false;
+                return;
+            }
             _ => return,
         };
         // They can have told of it before.
@@ -271,7 +275,8 @@ impl Machine {
 /// Whether both are about the same thing. There is one wireless network at a time, but any number of the others.
 fn is_same(one: &Ask, other: &Ask) -> bool {
     match (one, other) {
-        (Ask::Device(one, _), Ask::Device(other, _)) => one.path == other.path,
+        (Ask::Device(one, _), Ask::Device(other, _)) | (Ask::Remove(one), Ask::Remove(other)) => one.path == other.path,
+        (Ask::Forget(one), Ask::Forget(other)) => one.ssid == other.ssid,
         (Ask::Tunnel(one, _), Ask::Tunnel(other, _)) => one.path == other.path,
         (Ask::Wired(one, _), Ask::Wired(other, _)) => one == other,
         (Ask::Join(..) | Ask::Leave(_), Ask::Join(..) | Ask::Leave(_)) => true,

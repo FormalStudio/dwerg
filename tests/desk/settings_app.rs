@@ -21,7 +21,10 @@ use crate::{
     costs::PipeWire,
     fprintd::Fprintd,
     now_playing::players::Bus,
-    quick::{fake::Fake, laptop},
+    quick::{
+        fake::{Asks, Fake},
+        laptop,
+    },
     stage::{DOWN, ENTER},
 };
 
@@ -32,6 +35,8 @@ const DOT: [f64; 2] = [526., 221.];
 /// The colour of a switch that is on, and the button of the network "Lighthouse" on that desktop.
 const ACCENT: [u8; 3] = [0x35, 0x84, 0xe4];
 const LIGHTHOUSE: [f64; 2] = [886., 405.];
+/// The button "Pair" of the first device that is not paired.
+const PAIR: [f64; 2] = [902., 405.];
 /// The rows of "Close Window" and of the user's own shortcut, once the list has gone to them.
 const CLOSE_WINDOW: [f64; 2] = [600., 733.];
 const TERMINAL: [f64; 2] = [600., 385.];
@@ -629,11 +634,14 @@ fn the_networks_devices_and_sound_of_the_machine_have_their_pages() {
         ("network", "480x760", "light"),
         ("bluetooth", DESKTOP, "light"),
         ("bluetooth", DESKTOP, "dark"),
+        ("bluetooth", "480x760", "light"),
         ("sound", DESKTOP, "light"),
         ("sound", "480x760", "dark"),
     ] {
         let machine = laptop();
         machine.wired(100);
+        machine.stranger(7, Some("Kitchen Speaker"));
+        machine.stranger(8, Some("Travel Keyboard"));
         let (app, _pipewire) = Settings::open_on_machine(desktop, &machine, page, style);
         app.desk.until("the services have told of it", |_| {
             // The first switch or slider of the page is on.
@@ -650,6 +658,23 @@ fn the_networks_devices_and_sound_of_the_machine_have_their_pages() {
             app.press(LIGHTHOUSE);
             take("settings-network-password", &app.picture());
         }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+#[test]
+fn a_device_that_is_paired_asks_the_user_in_its_row() {
+    let mut wrong = Vec::new();
+    for (name, asks, style) in [("confirm", Asks::Confirm(42_317), "light"), ("pin", Asks::Pin, "dark")] {
+        let machine = laptop();
+        machine.stranger(7, Some("Kitchen Speaker"));
+        machine.pairs(&[asks], None);
+        let (app, _pipewire) = Settings::open_on_machine(DESKTOP, &machine, "bluetooth", style);
+        std::thread::sleep(Duration::from_secs(3));
+        app.picture();
+        app.press(PAIR);
+        std::thread::sleep(Duration::from_secs(1));
+        wrong.extend(golden::check("3G", &format!("settings-bluetooth-{name}-{style}"), &app.picture()).err());
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }

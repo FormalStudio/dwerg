@@ -1,17 +1,22 @@
 //! The window: the pages at the side, and the one that is shown or what was found.
 
-use std::{collections::BTreeSet, rc::Rc, time::Duration};
+use std::{
+    collections::BTreeSet,
+    rc::Rc,
+    time::{Duration, Instant},
+};
 
-use dwerg_services::machine::Ask;
+use dwerg_services::machine::{Ask, bluetooth::Answer};
 use dwerg_settings::{Font, Level, Page, Record, records, search};
 use nd::prelude::*;
+use rustix::process::{DumpableBehavior, set_dumpable_behavior};
 use toml::{Table, Value};
 use zeroize::Zeroizing;
 
 use crate::{
     Family, Installed, Model, PAGES, appearance,
     bar::{self, EDGE, PINNED, Pin, Program, TILES},
-    bluetooth,
+    bluetooth::{self, Pairs},
     control::{Now, open, said},
     displays::{self, Displays},
     fingers::{self, AddFinger},
@@ -180,6 +185,8 @@ pub struct View {
     /// Where "Advanced" is open.
     open: BTreeSet<Shown>,
     part: Part,
+    /// Whether there is room for only one of the two.
+    is_narrow: bool,
     /// Whether the field to search in gets the focus once it is there.
     is_to_find: bool,
     /// What was searched for where a setting was opened from.
@@ -206,6 +213,13 @@ pub struct View {
     /// Where in the bar an item is dragged to.
     held: Entity<Held>,
     joining: Joining,
+    /// What is typed for the Bluetooth device that is being paired, and what the user is asked about it.
+    code: Entity<TextFieldState>,
+    pairs: Pairs,
+    /// Whether Bluetooth devices are looked for.
+    discovers: bool,
+    /// Whether the app is kept from being read.
+    is_private: bool,
     /// How often the page of the networks was opened, for what is to end with it.
     scans: u64,
     /// A page or a setting that is to be shown.
@@ -252,6 +266,7 @@ impl View {
         };
         let (families, keys, names) = (field("Search Fonts"), field("Search Shortcuts"), field("Search"));
         let joining = Joining { to: None, password: field("Password") };
+        let code = field("Code");
         let (name, command) = (field("Terminal"), field("foot --maximized"));
         let draft = Draft { name, command, shortcut: field("Super+Shift+A"), was: None };
         let rule =
@@ -276,6 +291,7 @@ impl View {
             searched,
             open: BTreeSet::new(),
             part: Part::Page,
+            is_narrow: false,
             is_to_find: false,
             left: String::new(),
             installed: None,
@@ -291,6 +307,10 @@ impl View {
             displays,
             held,
             joining,
+            code,
+            pairs: Pairs::default(),
+            discovers: false,
+            is_private: false,
             scans: 0,
             wanted: None,
             marked: (None, 0),
@@ -378,9 +398,73 @@ impl View {
         }
     }
 
+    /// Whether a page is on the screen.
+    fn sees(&self, page: Page, cx: &App) -> bool {
+        let is_list = self.is_narrow && self.part == Part::List;
+        self.shown == Shown::Page(page.id()) && !is_list && !self.is_searching(cx)
+    }
+
+    /// Has Bluetooth devices looked for while their page can be seen, and ends what nobody can see any more.
+    fn follow_bluetooth(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let is_seen = self.sees(Page::Bluetooth, cx);
+        let machine = self.model.read(cx).machine();
+        let bluetooth = &machine.known().bluetooth;
+        // An adapter that is only on its way to be on refuses to look.
+        let discovers = is_seen && bluetooth.is_on && !bluetooth.turns;
+        // A moment after it is asked for there is no word of it yet.
+        let is_pairing = bluetooth.pairing.is_some() || machine.is_asked(|ask| matches!(ask, Ask::Pair(_)));
+        let wants = bluetooth.pairing.as_ref().map(|pairing| pairing.wants.clone());
+        if discovers != std::mem::replace(&mut self.discovers, discovers) {
+            self.model.update(cx, |model, cx| {
+                model.ask(Ask::Discover(discovers), cx);
+                if is_pairing && !is_seen {
+                    model.ask(Ask::Answer(Answer::No), cx);
+                }
+            });
+        }
+        let asks_code = wants.as_ref().is_some_and(bluetooth::asks_code);
+        if self.pairs.hear(wants, Instant::now()) {
+            self.code.update(cx, |code, cx| code.set_text("", window, cx));
+            if asks_code {
+                focus(bluetooth::CODE, window);
+            }
+        }
+    }
+
+    /// Keeps the app from being read by the user's other programs, and from leaving a core dump, while it can know a password
+    /// or a code.
+    fn keep_private(&mut self, cx: &App) {
+        let machine = self.model.read(cx).machine();
+        let is_private = self.joining.to.is_some()
+            || machine.wants_password().is_some()
+            || machine.known().bluetooth.pairing.is_some()
+            || machine.is_asked(|ask| matches!(ask, Ask::Join(..) | Ask::Pair(_)));
+        if is_private == std::mem::replace(&mut self.is_private, is_private) {
+            return;
+        }
+        let behavior = if is_private { DumpableBehavior::NotDumpable } else { DumpableBehavior::Dumpable };
+        if let Err(error) = set_dumpable_behavior(behavior) {
+            tracing::warn!("other programs can read this one's memory: {error}");
+        }
+    }
+
+    /// Answers the device that is being paired.
+    fn answer(&mut self, wish: bluetooth::Wish, window: &mut Window, cx: &mut Context<Self>) {
+        let pairing = self.model.read(cx).machine().known().bluetooth.pairing.as_ref();
+        let is_meant = self.pairs.is_for(pairing.map(|pairing| &pairing.wants), Instant::now());
+        let answer = match wish {
+            bluetooth::Wish::Yes | bluetooth::Wish::Send if !is_meant => return,
+            bluetooth::Wish::Yes => Answer::Yes,
+            bluetooth::Wish::Send => Answer::Code(Zeroizing::new(self.code.read(cx).text().to_string())),
+            bluetooth::Wish::No => Answer::No,
+        };
+        self.code.update(cx, |code, cx| code.set_text("", window, cx));
+        self.model.update(cx, |model, cx| model.ask(Ask::Answer(answer), cx));
+    }
+
     /// Looks for networks, and again and again until another page is shown.
     fn scan(&self, scans: u64, cx: &mut Context<Self>) {
-        let is_seen = self.part != Part::List && !self.is_searching(cx);
+        let is_seen = self.sees(Page::Network, cx);
         self.model.update(cx, |model, cx| {
             if is_seen && model.machine().known().network.as_ref().is_some_and(|network| network.wifi_enabled) {
                 model.ask(Ask::Scan, cx);
@@ -604,7 +688,13 @@ impl View {
                         });
                         groups.extend(network::groups(&self.joining, &does, &self.model, cx));
                     }
-                    Some(Page::Bluetooth) => groups.extend(bluetooth::groups(&self.model, cx)),
+                    Some(Page::Bluetooth) => {
+                        let this = cx.weak_entity();
+                        let does: bluetooth::Does = Rc::new(move |wish, window, cx| {
+                            let _ = this.update(cx, |this, cx| this.answer(wish, window, cx));
+                        });
+                        groups.extend(bluetooth::groups(&self.code, &does, &self.model, cx));
+                    }
                     Some(Page::Sound) => groups.extend(sound::groups(&self.model, cx)),
                     _ => {}
                 }
@@ -1264,8 +1354,11 @@ impl Render for View {
         {
             window.scroll_into_view(cx, &format!("{key}-row"));
         }
+        self.is_narrow = is_narrow;
         let part = is_narrow.then_some(self.part);
         let is_list = part == Some(Part::List) && !is_searching;
+        self.follow_bluetooth(window, cx);
+        self.keep_private(cx);
         // A password that is typed goes when its page can not be seen.
         let is_typed = self.joining.to.is_some() || !self.joining.password.read(cx).text().is_empty();
         if is_typed && (is_list || is_searching) {
