@@ -148,6 +148,11 @@ impl State {
         }
     }
 
+    /// Whether there can be somebody to leave a picture to.
+    pub(super) fn has_curtain(&self) -> bool {
+        self.lock.handover.socket.is_some()
+    }
+
     /// Leaves the last picture to whoever comes next. It has been seen, and has nothing but the wallpaper and the clock.
     pub(super) fn leave_picture(&mut self) {
         let Some(socket) = &self.lock.handover.socket else { return };
@@ -176,7 +181,7 @@ impl State {
 
     /// Has the last picture be one that the login screen may show too. Says whether that is another one.
     pub(super) fn hide_paper(&mut self) -> bool {
-        let hides = self.lock.handover.socket.is_some() && !self.shows_at_login();
+        let hides = self.has_curtain() && !self.shows_at_login();
         self.lock.handover.usual_paper = hides;
         self.show_wallpaper();
         hides

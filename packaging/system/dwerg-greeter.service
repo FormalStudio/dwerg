@@ -11,6 +11,9 @@ OnFailure=gdm.service
 
 [Service]
 ExecStart=/usr/bin/greetd --config /etc/dwerg/greetd.toml
+# greetd's worker outlives a greetd that ends before it has told the worker of the login screen, and would keep that running
+# in a session of its own.
+ExecStopPost=-/usr/bin/loginctl terminate-user dwerg-greeter
 IgnoreSIGPIPE=no
 SendSIGHUP=yes
 TimeoutStopSec=30s

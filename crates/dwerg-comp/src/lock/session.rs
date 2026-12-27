@@ -12,6 +12,8 @@ use crate::{State, TimerId};
 const LAST_FRAME: Duration = Duration::from_millis(600);
 /// The same where another wallpaper has to be read and come first.
 const OTHER_PAPER: Duration = Duration::from_secs(2);
+/// How much longer a display may take that has not shown it when the session is over. Without its picture none can stay.
+const LATE: Duration = Duration::from_secs(1);
 /// Even when the manager cannot be reached.
 const HOLD: Duration = Duration::from_secs(10);
 
@@ -25,6 +27,8 @@ pub(super) struct Ending {
     pub(super) bare: BTreeSet<OutputId>,
     /// Somebody comes after this who takes the displays over.
     followed: bool,
+    /// It is over, and only a display is late.
+    is_over: bool,
     /// A refusal must never open a session that was locked or asked to lock meanwhile.
     pub(super) locked: bool,
 }
@@ -49,7 +53,7 @@ impl State {
         let hides = followed && self.hide_paper();
         let timer = self.after(if hides { OTHER_PAPER } else { LAST_FRAME }, Self::hold_session);
         let (then, shown) = (Some(Box::new(then) as Then), BTreeSet::new());
-        self.lock.ending = Some(Ending { then, timer, shown, bare: BTreeSet::new(), followed, locked });
+        self.lock.ending = Some(Ending { then, timer, shown, bare: BTreeSet::new(), followed, is_over: false, locked });
         if locked {
             self.cut_passage();
             self.lock.comes = None;
@@ -69,7 +73,8 @@ impl State {
         }
         let timer = self.after(LAST_FRAME, Self::hold_session);
         let (then, shown) = (Some(Box::new(Self::finish_session) as Then), BTreeSet::new());
-        self.lock.ending = Some(Ending { then, timer, shown, bare: BTreeSet::new(), followed: true, locked: true });
+        self.lock.ending =
+            Some(Ending { then, timer, shown, bare: BTreeSet::new(), followed: true, is_over: false, locked: true });
         self.restart_frames();
         self.check_last_picture();
     }
@@ -92,11 +97,33 @@ impl State {
         }
     }
 
-    /// The clock may still be opening its display if the wait for it ran out.
     fn finish_session(&mut self) {
+        if self.is_bare() || !self.leaves_picture() {
+            return self.finish_now();
+        }
+        let timer = self.after(LATE, Self::finish_now);
+        let Some(end) = &mut self.lock.ending else { return };
+        if std::mem::replace(&mut end.is_over, true) {
+            return self.cancel(timer);
+        }
+        let before = std::mem::replace(&mut end.timer, timer);
+        self.cancel(before);
+    }
+
+    /// Whether each display has shown a last picture that may stay.
+    fn is_bare(&self) -> bool {
+        let Some(end) = &self.lock.ending else { return false };
+        self.outputs.lit().iter().all(|id| self.is_off(*id) || end.bare.contains(id))
+    }
+
+    fn leaves_picture(&self) -> bool {
+        self.lock.ending.as_ref().is_some_and(|end| end.followed) && self.has_curtain()
+    }
+
+    /// The clock may still be opening its display if the wait for it ran out.
+    fn finish_now(&mut self) {
         self.end_lock_process();
-        let is_bare = |end: &Ending| self.outputs.lit().iter().all(|id| self.is_off(*id) || end.bare.contains(id));
-        if self.lock.ending.as_ref().is_some_and(|end| end.followed && is_bare(end)) {
+        if self.is_bare() && self.leaves_picture() {
             self.leave_picture();
         }
         self.stop();
@@ -105,8 +132,9 @@ impl State {
     /// Whether what is drawn now can be the last picture, and if so whether the clock is in it. One queued before the exit,
     /// even one of an earlier lock, cannot count.
     pub(crate) fn last_picture(&self, output: OutputId, at: Time) -> Option<bool> {
-        (self.is_ending() && !self.is_leaving() && self.paper_is_there(output, at))
-            .then(|| self.has_lock_picture(output))
+        // One that only comes is better than black, unless it is to take the place of the user's.
+        let is_hidden = !self.has_usual_paper() || self.paper_is_there(output, at);
+        (self.is_ending() && !self.is_leaving() && is_hidden).then(|| self.has_lock_picture(output))
     }
 
     pub(crate) fn last_picture_seen(&mut self, output: OutputId, is_whole: bool) {
@@ -116,6 +144,9 @@ impl State {
                 end.shown.insert(output);
                 self.check_last_picture();
             }
+        }
+        if self.lock.ending.as_ref().is_some_and(|end| end.is_over) && self.is_bare() {
+            self.finish_now();
         }
     }
 

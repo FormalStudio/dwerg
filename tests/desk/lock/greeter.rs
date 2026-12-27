@@ -470,18 +470,24 @@ fn the_last_picture_stays_for_the_session_and_not_when_the_login_screen_is_stopp
     }
 }
 
-/// The clock can take longer than the end of a session. The wallpaper is a better picture than none.
+/// The clock can take longer than the end of a session, and so can a display. The wallpaper is a better picture than none.
 #[test]
 fn a_session_leaves_its_picture_also_before_the_clock_is_in_it() {
-    let folder = tempfile::tempdir().unwrap();
-    let terminals = Seen(Arc::new(AtomicU32::new(7)));
-    remembers_at(folder.path(), "socket", terminals.clone());
-    let mut desk = Desk::with_curtain(&["640x480"; 2], ClockKind::Real, "", &folder.path().join("socket"));
-    // It shows nothing.
-    desk.control(&Command::LockProgram(vec!["cat".into()]));
-    desk.control(&Command::Terminate);
-    assert!(desk.ends());
-    assert_eq!(terminals.active().unwrap(), 9);
+    for (wallpaper, second) in [("", "@60"), ("appearance.wallpaper = \"#0000c8\"\n", "@60"), ("", "@1")] {
+        let folder = tempfile::tempdir().unwrap();
+        let terminals = Seen(Arc::new(AtomicU32::new(7)));
+        remembers_at(folder.path(), "socket", terminals.clone());
+        let socket = folder.path().join("socket");
+        let mut desk =
+            Desk::with_curtain(&["640x480", &format!("640x480{second}")], ClockKind::Real, wallpaper, &socket);
+        let is_there = |output: u32| wallpaper.is_empty() || desk.capture(output).at(320, 470) == [0, 0, 200, 255];
+        desk.until("the wallpaper is there", |_| [1, 2].into_iter().all(is_there));
+        // It shows nothing.
+        desk.control(&Command::LockProgram(vec!["cat".into()]));
+        desk.control(&Command::Terminate);
+        assert!(desk.ends());
+        assert_eq!(terminals.active().unwrap(), 9, "{wallpaper}{second}");
+    }
 }
 
 /// A session after a login screen that has left its picture, and its folder.
@@ -998,24 +1004,30 @@ fn a_session_leaves_what_the_login_screen_shows_of_its_user() {
     desk.until("nothing of it is left", |_| look(None).is_some_and(|(look, _)| look.papers.is_empty()));
 }
 
-/// Who keeps their wallpaper to themselves does not leave it on the displays either.
+/// Who keeps their wallpaper to themselves does not leave it on the displays either, also where the usual one is broken.
 #[test]
 fn the_last_picture_has_the_usual_wallpaper_where_the_login_screen_may_not_show_the_users() {
     let folder = tempfile::tempdir().unwrap();
     remembers(folder.path(), "socket");
-    for shown in [true, false] {
+    for (shown, is_broken) in [(true, false), (false, false), (false, true)] {
         let settings = format!("appearance.wallpaper = \"#0000c8\"\nprivacy.show-at-login = {shown}\n");
-        let desk = Desk::with_curtain(&["640x480"], ClockKind::Virtual, &settings, &folder.path().join("socket"));
+        let desk = Desk::with_curtain(&["640x480"], ClockKind::Real, &settings, &folder.path().join("socket"));
         desk.control(&Command::LockProgram(vec!["cat".into()]));
-        desk.advance(ms(1000));
-        let blue = || desk.capture(1).at(320, 470)[2] == 200;
-        assert!(blue());
+        if is_broken {
+            let usual = desk.dir().join("backgrounds");
+            fs::create_dir_all(&usual).unwrap();
+            ["loom-light.webp", "loom-dark.webp"].iter().for_each(|name| fs::write(usual.join(name), "none").unwrap());
+        }
+        // It is darker in the last picture.
+        let is_own = || {
+            let [red, green, blue, _] = desk.capture(1).at(320, 470);
+            blue > 100 && red.max(green) < 10
+        };
+        desk.until("the user's own is there", |_| is_own());
         let _bar = log_out(&desk);
-        desk.advance(ms(2100));
-        assert!(desk.report().holding_session);
-        assert_eq!(blue(), shown);
+        desk.until("the session is held", |report| report.holding_session);
+        desk.until("the last picture may be seen", |_| is_own() == shown);
         desk.control(&Command::EndRefused);
-        desk.advance(ms(1000));
-        assert!(blue(), "the session goes on with its own");
+        desk.until("the session goes on with its own", |_| is_own());
     }
 }

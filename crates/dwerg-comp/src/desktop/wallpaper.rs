@@ -432,15 +432,17 @@ impl State {
         self.desktop.wallpaper.ground.color()
     }
 
-    /// Has the plain colour of now where no picture is, after one that could not be read.
+    /// Has the plain colour of now where no picture is, after one that could not be read. It also takes the place of one that
+    /// may not be seen any more.
     fn show_ground(&mut self, change: u64) {
+        let hides = self.has_usual_paper() || self.is_login_screen();
         let wallpaper = &mut self.desktop.wallpaper;
         if change != wallpaper.change {
             return;
         }
         // No display waits for it any more.
         wallpaper.wanted.clear();
-        if wallpaper.papers.is_empty() && wallpaper.old.is_empty() {
+        if hides || (wallpaper.papers.is_empty() && wallpaper.old.is_empty()) {
             self.outputs.with_coming().into_iter().for_each(|output| self.hang(output, None));
         }
         self.look_at_all_soon();
