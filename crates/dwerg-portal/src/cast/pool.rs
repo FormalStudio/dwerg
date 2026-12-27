@@ -1,6 +1,7 @@
 //! The buffers of a cast, which the compositor writes and the reader has, as PipeWire asks for them.
 
 use std::{
+    cmp::Reverse,
     io,
     os::fd::{AsFd, AsRawFd},
     ptr::NonNull,
@@ -61,6 +62,10 @@ struct Buffer {
     planes: Vec<Plane>,
     /// What changed since a picture was written into it.
     old: Option<Part>,
+    /// The sequence of the picture that it went out with last.
+    sent: u64,
+    /// How many readers have it and give it back to nobody, as far as is known.
+    hung: i32,
 }
 
 impl Drop for Buffer {
@@ -111,7 +116,7 @@ impl Pool {
         let (wayland, planes) = if kind == sys::SPA_DATA_MemFd { self.shared(format)? } else { self.drawn(format)? };
         let old = Some(Part::whole(format.size));
         self.last += 1;
-        let buffer = Buffer { raw, number: self.last, wayland, planes, old };
+        let buffer = Buffer { raw, number: self.last, wayland, planes, old, sent: 0, hung: 0 };
         // SAFETY: PipeWire calls this with a buffer of its own that nobody else has until this returns, and with as many
         // blocks as it says.
         let blocks = unsafe {
@@ -227,14 +232,45 @@ impl Pool {
         self.buffers.len()
     }
 
-    /// Takes back those that so many readers have at most, but not the one that is being written. False when there are none.
-    pub fn take_back(&self, readers: u32, but: Option<Raw>) -> bool {
-        let others = self.buffers.iter().filter(|buffer| Some(buffer.raw) != but);
-        let had = others.filter_map(had_by).filter(|count| {
-            let lower = |now| (1..=readers).contains(&now).then_some(0);
-            count.fetch_update(Ordering::SeqCst, Ordering::SeqCst, lower).is_ok()
-        });
-        had.count() > 0
+    /// After a wait, takes back one that nobody has given back, but not the one that is being written. False when there is
+    /// none.
+    ///
+    /// A program fails when it gets a buffer that it still has. What it keeps is one that went out long ago, so this is the
+    /// one that went out last of those that the fewest have. PipeWire itself has the very last until the next goes out.
+    pub fn take_back(&mut self, but: Option<Raw>) -> bool {
+        let last = self.last_sent();
+        let others = self.buffers.iter_mut().filter(|buffer| Some(buffer.raw) != but && buffer.sent != last);
+        let had = others.filter_map(|buffer| Some((had(buffer)?, buffer)));
+        let Some((readers, buffer)) = had.min_by_key(|(readers, buffer)| (*readers, Reverse(buffer.sent))) else {
+            return false;
+        };
+        if !gives_up(buffer, readers) {
+            return false;
+        }
+        // Whoever hangs has the last one as well. These two go round from now on, and the others stay where they are.
+        let hung = readers.max(1);
+        buffer.hung = hung;
+        self.buffers.iter_mut().filter(|buffer| buffer.sent == last).for_each(|buffer| buffer.hung = hung);
+        true
+    }
+
+    /// Takes back those that nobody has but the readers that hang. False when there are none.
+    pub fn take_back_known(&self, but: Option<Raw>) -> bool {
+        let last = self.last_sent();
+        let known =
+            self.buffers.iter().filter(|buffer| buffer.hung > 0 && Some(buffer.raw) != but && buffer.sent != last);
+        let taken = known
+            .filter(|buffer| had(buffer).is_some_and(|readers| readers <= buffer.hung && gives_up(buffer, readers)));
+        taken.count() > 0
+    }
+
+    /// No reader hangs any more.
+    pub fn none_hangs(&mut self) {
+        self.buffers.iter_mut().for_each(|buffer| buffer.hung = 0);
+    }
+
+    fn last_sent(&self) -> u64 {
+        self.buffers.iter().map(|buffer| buffer.sent).max().unwrap_or_default()
     }
 
     /// Only this side has it. A reader that gives back later what was taken from it would leave the number too low.
@@ -245,8 +281,9 @@ impl Pool {
     }
 
     /// Writes beside the pixels what the reader is told of them.
-    pub fn tell(&self, raw: Raw, about: &About<'_>) {
-        let Some(own) = self.get(raw) else { return };
+    pub fn tell(&mut self, raw: Raw, about: &About<'_>) {
+        let Some(own) = self.buffers.iter_mut().find(|buffer| buffer.raw == raw) else { return };
+        own.sent = about.sequence;
         // SAFETY: the buffer is in the pool, so PipeWire still has it, and it was taken from the stream, so it is ours
         // until it goes back. Its metadata is as long as `size` says, which is looked at before each write.
         unsafe {
@@ -294,6 +331,20 @@ impl Pool {
             }
         }
     }
+}
+
+/// How many readers have a buffer, if it is not free. Less than none when one gave back what was taken from it.
+fn had(buffer: &Buffer) -> Option<i32> {
+    let count = had_by(buffer)?.load(Ordering::SeqCst).cast_signed();
+    (count != 0).then_some(count)
+}
+
+/// Frees a buffer that still so many have.
+fn gives_up(buffer: &Buffer, readers: i32) -> bool {
+    let free = |count: &AtomicU32| {
+        count.compare_exchange(readers.cast_unsigned(), 0, Ordering::SeqCst, Ordering::SeqCst).is_ok()
+    };
+    had_by(buffer).is_some_and(free)
 }
 
 /// How many have a buffer of the pool, which every stream of PipeWire counts beside its pixels.
