@@ -83,14 +83,24 @@ fn ends(sandbox: &Mutex<Child>) {
 struct Asked {
     sandbox: Arc<Mutex<Child>>,
     has_quit: bool,
+    is_late: bool,
 }
 
 #[interface(name = "org.freedesktop.Application")]
 impl Asked {
-    fn activate_action(&self, name: &str, _parameter: Vec<OwnedValue>, _platform: HashMap<String, OwnedValue>) {
+    fn activate_action(
+        &self,
+        name: &str,
+        _parameter: Vec<OwnedValue>,
+        _platform: HashMap<String, OwnedValue>,
+    ) -> fdo::Result<()> {
+        if self.is_late {
+            return Err(fdo::Error::NoReply("it is saving something".into()));
+        }
         if name == "quit" && self.has_quit {
             ends(&self.sandbox);
         }
+        Ok(())
     }
 }
 
@@ -127,29 +137,36 @@ fn an_app_is_asked_to_end_and_ended_when_it_cannot_be_asked() {
         })
     };
     block_on(async {
-        let serve = async |sandbox: &Arc<Mutex<Child>>, has_quit| {
-            let own = Asked { sandbox: sandbox.clone(), has_quit };
+        let serve = async |sandbox: &Arc<Mutex<Child>>, has_quit, is_late| {
+            let own = Asked { sandbox: sandbox.clone(), has_quit, is_late };
             let builder = Builder::address(&*bus.address).unwrap().name("org.example.Two_Notes").unwrap();
             let builder = builder.serve_at("/org/example/Two_Notes", own).unwrap();
             builder.serve_at("/org/example/Two_Notes", Actions(has_quit)).unwrap().build().await.unwrap()
         };
         let one = sandbox(folder, "1");
-        let served = serve(&one, true).await;
+        let served = serve(&one, true, false).await;
         assert!(end(&app("org.example.Two_Notes", &["1"], None)).await);
         assert_eq!(asked(), "", "it was asked and did so");
         served.close().await.unwrap();
 
+        let late = sandbox(folder, "4");
+        let served = serve(&late, true, true).await;
+        assert!(!end(&app("org.example.Two_Notes", &["4"], None)).await);
+        assert_eq!(asked(), "", "it was asked and can be at it still");
+        served.close().await.unwrap();
+        ends(&late);
+
         let two = sandbox(folder, "2");
         reaps(two.clone());
-        let served = serve(&two, false).await;
-        assert!(end(&app("org.example.Two_Notes", &["2"], None)).await);
-        assert_eq!(asked(), "kill org.example.Two_Notes\n", "it has nothing to be asked for");
+        let served = serve(&two, false, false).await;
+        assert!(end(&app("org.example.Two_Notes", &["1", "2"], None)).await);
+        assert_eq!(asked(), "kill 2\n", "it has nothing to be asked for, and the other one is gone");
         served.close().await.unwrap();
 
         let two = sandbox(folder, "2");
         reaps(two);
         assert!(end(&app("org.example.Call", &["2"], None)).await);
-        assert!(asked().ends_with("kill org.example.Call\n"), "nobody has its name");
+        assert!(asked().ends_with("kill 2\nkill 2\n"), "nobody has its name");
 
         let three = sandbox(folder, "3");
         assert!(!end(&app("org.example.Call", &["3"], None)).await, "it runs on");

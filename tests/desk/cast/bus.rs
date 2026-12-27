@@ -10,6 +10,7 @@ use std::{
 use async_io::block_on;
 use dwerg_test::program;
 use tempfile::TempDir;
+use x11rb::protocol::xproto::ConnectionExt as _;
 use zbus::{
     Connection as Bus, MatchRule, MessageStream,
     connection::Builder,
@@ -19,7 +20,7 @@ use zbus::{
 };
 
 use super::*;
-use crate::x11::client::x11_app;
+use crate::x11::client::{x11_app, x11_app_of_nobody};
 
 const BACKEND: &str = "org.freedesktop.impl.portal.desktop.dwerg";
 const PATH: &str = "/org/freedesktop/portal/desktop";
@@ -368,10 +369,10 @@ fn the_frontend_hears_which_sandboxed_apps_have_windows() {
         let states = answer.ok()?.body().deserialize::<HashMap<String, OwnedValue>>().unwrap();
         Some(states.into_iter().map(|(app, state)| (app, u32::try_from(state).unwrap())).collect::<Vec<_>>())
     };
-    // Until then they are not known, and that is an error and not an empty answer.
-    let mut becomes = |wanted: &[&str]| {
-        let wanted: Vec<_> = wanted.iter().map(|app| ((*app).to_owned(), 1)).collect();
-        while apps().as_ref() != Some(&wanted) {
+    // When they are not known, that is an error and not an empty answer.
+    let mut are_told = |wanted: Option<&[&str]>| {
+        let wanted = wanted.map(|apps| apps.iter().map(|app| ((*app).to_owned(), 1)).collect::<Vec<_>>());
+        while apps() != wanted {
             let told = async { changes.next().await.is_some() };
             let late = async {
                 async_io::Timer::after(Duration::from_secs(20)).await;
@@ -380,7 +381,7 @@ fn the_frontend_hears_which_sandboxed_apps_have_windows() {
             assert!(block_on(futures_lite::future::or(told, late)), "the frontend is not told: {:?}", apps());
         }
     };
-    becomes(&[]);
+    are_told(Some(&[]));
     let mut sandboxed = App::new(desk.connect_as(Client::Sandboxed).connection.clone());
     let window = sandboxed.window((200, 100), RED);
     // It says so of itself, and is not in a sandbox.
@@ -391,7 +392,17 @@ fn the_frontend_hears_which_sandboxed_apps_have_windows() {
     let x11 = x11_app(&desk);
     x11.show(x11.window("X11", (0, 0, 100, 80), BLUE));
     desk.until("all are there", |report| report.places.len() == 3);
-    becomes(&["org.example.Sandboxed"]);
+    are_told(Some(&["org.example.Sandboxed"]));
+
+    // One that is in no list of windows is a window all the same.
+    let nobody = x11_app_of_nobody(&desk);
+    let palette = nobody.window("palette", (0, 0, 100, 80), BLUE);
+    nobody.atoms(palette, "_NET_WM_STATE", &["_NET_WM_STATE_SKIP_TASKBAR"]);
+    nobody.show(palette);
+    are_told(None);
+    nobody.connection.destroy_window(palette).unwrap();
+    nobody.sync();
+    are_told(Some(&["org.example.Sandboxed"]));
 
     // It has another one left.
     let second = sandboxed.window((200, 100), RED);
@@ -399,9 +410,9 @@ fn the_frontend_hears_which_sandboxed_apps_have_windows() {
     window.xdg.destroy();
     sandboxed.sync();
     desk.settle();
-    becomes(&["org.example.Sandboxed"]);
+    are_told(Some(&["org.example.Sandboxed"]));
     second.toplevel.destroy();
     second.xdg.destroy();
     sandboxed.sync();
-    becomes(&[]);
+    are_told(Some(&[]));
 }

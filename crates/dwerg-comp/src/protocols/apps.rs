@@ -54,9 +54,13 @@ impl State {
         if self.protocols.apps.followers.contains(follower) {
             return;
         }
-        self.look_at_apps();
-        self.protocols.apps.tell(follower);
-        self.protocols.apps.followers.push(follower.clone());
+        let is_new = self.look_at_apps();
+        let apps = &mut self.protocols.apps;
+        if is_new {
+            apps.followers.iter().for_each(|other| apps.tell(other));
+        }
+        apps.tell(follower);
+        apps.followers.push(follower.clone());
     }
 
     /// Tells of the apps when they are not the same any more. Once for each turn of the event loop.
@@ -70,12 +74,12 @@ impl State {
     /// Whether there are others than before.
     fn look_at_apps(&mut self) -> bool {
         let apps = &self.protocols.apps;
-        let windows = || self.desktop.layout().windows().map(|window| window.id);
+        let windows = || self.desktop.layout().all_windows().map(|window| window.id);
         if windows().count() == apps.owners.len() && windows().all(|window| apps.owners.contains_key(&window)) {
             return false;
         }
         let before = std::mem::take(&mut self.protocols.apps.owners);
-        let windows: Vec<_> = self.desktop.layout().windows().map(|window| window.id).collect();
+        let windows: Vec<_> = self.desktop.layout().all_windows().map(|window| window.id).collect();
         let owners: BTreeMap<_, _> = windows
             .into_iter()
             .map(|window| (window, before.get(&window).cloned().unwrap_or_else(|| self.owner(window))))
@@ -88,18 +92,20 @@ impl State {
 
     fn owner(&mut self, window: WindowId) -> Owner {
         if self.xdg.x11_window(window).is_some() {
-            // The one that connected can be gone, with another one of its app that goes on.
-            let is_there = |process: &u32| Path::new("/proc").join(process.to_string()).join("cgroup").exists();
-            let process = self.x11_process_number(window).filter(is_there);
-            return process.map_or(Owner::Unknown, |process| of_program(&Program::of_process(process)));
+            let Some(process) = self.x11_process_number(window) else { return Owner::Unknown };
+            let owner = of_program(&Program::of_process(process));
+            // The one that connected can be gone, with another one of its app that goes on. One that is there still was there
+            // to be read.
+            let is_there = Path::new("/proc").join(process.to_string()).join("cgroup").exists();
+            return if is_there { owner } else { Owner::Unknown };
         }
         let client = self.xdg.surface(window).and_then(Resource::client);
         match client.as_ref().and_then(|client| client.get_data::<ClientState>()).map(|data| &data.kind) {
             Some(Kind::Sandboxed { app_id: Some(app_id), .. }) => Owner::Flatpak(app_id.clone()),
             // An older Flatpak does not speak for what it starts.
             Some(Kind::App(program)) => of_program(program),
-            Some(_) => Owner::Other,
-            None => Owner::Unknown,
+            Some(Kind::Sandboxed { app_id: None, .. }) | None => Owner::Unknown,
+            Some(Kind::Shell | Kind::Lock) => Owner::Other,
         }
     }
 }

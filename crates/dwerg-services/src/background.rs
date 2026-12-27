@@ -12,7 +12,7 @@ use futures_lite::{StreamExt, future::or};
 use zbus::{
     Connection,
     fdo::{DBusProxy, PropertiesProxy},
-    names::{InterfaceName, WellKnownName},
+    names::{InterfaceName, OwnedUniqueName, WellKnownName},
     proxy::{Builder, CacheProperties},
     zvariant::{ObjectPath, OwnedValue, Value},
 };
@@ -85,16 +85,18 @@ fn apps_of(told: Vec<HashMap<String, OwnedValue>>) -> Vec<App> {
 
 /// Asks an app to end, and has Flatpak end one that cannot be asked. Returns whether it is gone.
 pub async fn end(app: &App) -> bool {
-    if let Err(error) = quit(&app.id).await {
-        tracing::info!("an app without a window is not asked to end: {}", name_of(&error));
-        let id = app.id.clone();
-        let killed = blocking::unblock(move || kill(&id)).await;
-        if let Err(error) = killed {
-            tracing::warn!("an app without a window is not ended: {error}");
-        }
-    }
     let folder = std::env::var_os("XDG_RUNTIME_DIR").map(|folder| PathBuf::from(folder).join(".flatpak"));
     let Some(folder) = folder else { return false };
+    if let Err(error) = quit(&app.id).await {
+        tracing::info!("an app without a window is not asked to end: {}", name_of(&error));
+        // Not by the name of the app, which another one with a window can have by now.
+        for instance in app.instances.iter().filter(|instance| runs(&folder.join(instance))) {
+            let instance = instance.clone();
+            if let Err(error) = blocking::unblock(move || kill(&instance)).await {
+                tracing::warn!("an app without a window is not ended: {error}");
+            }
+        }
+    }
     let gone = || !app.instances.iter().any(|instance| runs(&folder.join(instance)));
     for _ in 0..PATIENCE.as_millis() / LOOK.as_millis() {
         if gone() {
@@ -105,21 +107,25 @@ pub async fn end(app: &App) -> bool {
     gone()
 }
 
+/// An error is one of an app that has not been asked. One that is late with its answer can be saving something.
 async fn quit(id: &str) -> zbus::Result<()> {
     let bus = crate::bus::session().await?;
-    let name = WellKnownName::try_from(id)?;
-    // The bus would start one that has not this name yet.
-    DBusProxy::new(&bus).await?.get_name_owner(name.clone().into()).await?;
+    // By the name of the app the bus would start one that is not there.
+    let app = DBusProxy::new(&bus).await?.get_name_owner(WellKnownName::try_from(id)?.into()).await?;
     let path = ObjectPath::try_from(format!("/{}", id.replace('.', "/").replace('-', "_")))?;
-    has_quit(&bus, &name, &path).await?;
+    has_quit(&bus, &app, &path).await?;
     let body = ("quit", Vec::<Value<'_>>::new(), HashMap::<&str, Value<'_>>::new());
-    bus.call_method(Some(name), path, Some("org.freedesktop.Application"), "ActivateAction", &body).await?;
-    Ok(())
+    match bus.call_method(Some(&app), path, Some("org.freedesktop.Application"), "ActivateAction", &body).await {
+        Err(error @ zbus::Error::MethodError(..)) if name_of(&error) != "org.freedesktop.DBus.Error.NoReply" => {
+            Err(error)
+        }
+        _ => Ok(()),
+    }
 }
 
 /// GTK says yes to an action that an app does not have, and only here that it has none.
-async fn has_quit(bus: &Connection, name: &WellKnownName<'_>, path: &ObjectPath<'_>) -> zbus::Result<()> {
-    let asked = bus.call_method(Some(name.clone()), path, Some("org.gtk.Actions"), "Describe", &("quit",)).await;
+async fn has_quit(bus: &Connection, app: &OwnedUniqueName, path: &ObjectPath<'_>) -> zbus::Result<()> {
+    let asked = bus.call_method(Some(app), path, Some("org.gtk.Actions"), "Describe", &("quit",)).await;
     match asked {
         Err(zbus::Error::MethodError(error, ..)) if error.as_str() != "org.freedesktop.DBus.Error.InvalidArgs" => {
             Ok(())
@@ -128,8 +134,8 @@ async fn has_quit(bus: &Connection, name: &WellKnownName<'_>, path: &ObjectPath<
     }
 }
 
-fn kill(id: &str) -> std::io::Result<()> {
-    let ended = Command::new("flatpak").args(["kill", id]).stdin(Stdio::null()).status()?;
+fn kill(instance: &str) -> std::io::Result<()> {
+    let ended = Command::new("flatpak").args(["kill", instance]).stdin(Stdio::null()).status()?;
     if ended.success() { Ok(()) } else { Err(std::io::Error::other(ended.to_string())) }
 }
 
