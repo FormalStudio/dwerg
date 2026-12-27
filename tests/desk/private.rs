@@ -142,6 +142,18 @@ fn a_dialog_inherits_its_parents_cover_even_with_a_public_id() {
         assert!(local.bounds(rgba(marker)).is_some());
         absent(&shared, marker);
     }
+
+    let other = window_at(&desk, &mut client, "org.example.Public", (200., 30.), (110, 110), GREEN);
+    dialog.toplevel.set_parent(Some(&other.toplevel));
+    dialog.surface.commit();
+    client.sync();
+    desk.advance(ms(300));
+    let local = desk.capture(1);
+    assert!(local.bounds(rgba(MENU)).is_some());
+    let shared = portal(&desk);
+    assert!(shared.bounds(rgba(GREEN)).is_some());
+    absent(&shared, MENU);
+    absent(&shared, INK);
 }
 
 #[test]
@@ -277,7 +289,7 @@ fn even_the_pixels_blended_during_close_are_independent_of_the_private_picture()
 }
 
 #[test]
-fn a_hovering_pen_keeps_the_private_cursor_local_without_pointer_focus() {
+fn a_pen_keeps_the_private_cursor_local_even_when_the_window_closes_under_its_tip() {
     use crate::{
         input::pen::{tablets, tool},
         protocols::cursor::{once, with_pointer},
@@ -286,7 +298,7 @@ fn a_hovering_pen_keeps_the_private_cursor_local_without_pointer_focus() {
     let desk = with_pointer(&["320x240"]);
     let mut client = app(&desk);
     let seat = tablets(&mut client);
-    let _vault = window_at(&desk, &mut client, VAULT, (30., 30.), (120, 90), INK);
+    let vault = window_at(&desk, &mut client, VAULT, (30., 30.), (120, 90), INK);
     desk.control(&Command::Pen(Pen::Near { x: 80., y: 60. }));
     let pen = tool(&mut client, &seat);
     let icon = client.surface();
@@ -299,6 +311,32 @@ fn a_hovering_pen_keeps_the_private_cursor_local_without_pointer_focus() {
     let shared = screencopy(&desk, SIZE);
     absent(&shared, MENU);
     absent(&shared, INK);
+
+    // The tool keeps the original surface until tip-up. Its separate cursor is still alive and can repaint.
+    desk.control(&Command::Pen(Pen::Tip { down: true }));
+    client.sync();
+    assert!(client.last(&pen, "Down").is_some());
+    vault.toplevel.destroy();
+    vault.xdg.destroy();
+    vault.surface.destroy();
+    client.sync();
+    desk.advance(ms(300));
+    assert!(desk.report().windows.is_empty());
+    client.paint(&icon, (10, 10), BLUE);
+    icon.commit();
+    client.sync();
+    let local = once(&desk, 1, |image| image.bounds(rgba(BLUE)).is_some());
+    assert_eq!(local.at(80, 60), rgba(BLUE));
+    absent(&screencopy(&desk, SIZE), BLUE);
+    let _next = window_at(&desk, &mut client, "org.example.Public", (180., 30.), (90, 90), GREEN);
+    desk.control(&Command::Pen(Pen::Tip { down: false }));
+    desk.control(&Command::Pen(Pen::Move { x: 200., y: 60., pressure: 0. }));
+    client.sync();
+    pen.set_cursor(client.serial(&pen), Some(&icon), 5, 5);
+    client.sync();
+    let shared = screencopy(&desk, SIZE);
+    assert_eq!(shared.at(200, 60), rgba(BLUE));
+    desk.control(&Command::Pen(Pen::Gone));
 }
 
 #[test]

@@ -229,11 +229,10 @@ impl State {
     /// An app can put its own pixels in the cursor as well as in a menu.
     pub(crate) fn private_pointer(&self) -> bool {
         let focus = self.seats.pointer_handle().and_then(|pointer| pointer.current_focus());
-        focus
-            .into_iter()
-            .chain(self.tool_is_on())
-            .filter_map(|surface| self.xdg.window(&self.base_of(&surface)))
-            .any(|id| self.private_window(id))
+        self.private_tool_cursor()
+            || focus
+                .and_then(|surface| self.xdg.window(&self.base_of(&surface)))
+                .is_some_and(|id| self.private_window(id))
     }
 
     pub(crate) fn private_cover(&self) -> Color {
@@ -290,5 +289,20 @@ mod tests {
         assert!(private.answer(receive.try_recv().unwrap(), false));
         assert_eq!(private.windows[&window].names[&name], Some(false));
         assert!(private.deferred.is_empty());
+    }
+
+    #[test]
+    fn unmap_cancels_the_lookup_waiting_for_a_free_slot() {
+        let (send, receive) = sync_channel(1);
+        let mut private = Private::with_sender(send);
+        let first = WindowId::new(1).unwrap();
+        let other = WindowId::new(2).unwrap();
+        private.send(Lookup { window: first, mapped: 1, name: "org.example.First".into() });
+        private.send(Lookup { window: other, mapped: 2, name: "org.example.Other".into() });
+        assert!(private.deferred.contains_key(&other));
+        private.forget(other);
+        private.answer(receive.try_recv().unwrap(), false);
+        assert!(private.deferred.is_empty());
+        assert!(receive.try_recv().is_err());
     }
 }

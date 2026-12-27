@@ -81,6 +81,8 @@ struct Near {
     tool: TabletToolHandle<State>,
     /// The surface that hears of it.
     on: Option<WlSurface>,
+    /// A pressed tool can keep a surface and a live cursor longer than its window.
+    lost_window: bool,
     /// How it is held, for a surface that it comes to.
     axes: AxisFrame,
     /// What is pressed, and who heard of it.
@@ -182,8 +184,24 @@ impl State {
         self.seats.tablets.near.as_ref().is_some_and(Near::draws)
     }
 
-    pub(crate) fn tool_is_on(&self) -> Option<WlSurface> {
+    fn tool_is_on(&self) -> Option<WlSurface> {
         self.seats.tablets.near.as_ref()?.on.clone()
+    }
+
+    /// Keep a cursor local through unmap and even a remap under a pen that is still down.
+    pub(crate) fn tool_window_unmapped(&mut self, root: &WlSurface) {
+        if self.tool_is_on().is_some_and(|surface| self.base_of(&surface) == *root)
+            && let Some(near) = &mut self.seats.tablets.near
+        {
+            near.lost_window = true;
+        }
+    }
+
+    pub(crate) fn private_tool_cursor(&self) -> bool {
+        let Some(near) = &self.seats.tablets.near else { return false };
+        let Some(surface) = &near.on else { return false };
+        // A popup can also disappear while the tool keeps it. Only a known public window can share its cursor.
+        near.lost_window || self.xdg.window(&self.base_of(surface)).is_none_or(|id| self.private_window(id))
     }
 
     fn tool_comes(&mut self, tool: &TabletToolDescriptor, tablet: &TabletDescriptor, at: Point) {
@@ -196,7 +214,7 @@ impl State {
         // Which surface it is on is found where the pointer's is.
         tool.proximity_in(self, None, tablet, &event);
         let (axes, down) = (AxisFrame::new(), BTreeMap::new());
-        self.seats.tablets.near = Some(Near { tool, on: None, axes, down, tells: false });
+        self.seats.tablets.near = Some(Near { tool, on: None, lost_window: false, axes, down, tells: false });
         self.forget_below_pointer();
     }
 
@@ -324,6 +342,9 @@ impl State {
         let tells = near.tells;
         let (tool, axes) = (near.tool.clone(), near.axes.clone());
         let comes = near.on != surface;
+        if comes {
+            near.lost_window = false;
+        }
         let before = std::mem::replace(&mut near.on, surface.clone());
         let (serial, time) = (SERIAL_COUNTER.next_serial(), self.input_time());
         let event = MotionEvent { location, serial, time };
