@@ -109,10 +109,19 @@ fn an_app_that_is_stopped_has_a_dialog_until_it_goes_on_or_is_ended() {
 /// Its connection is that of Xwayland, which other apps have too.
 #[test]
 fn an_x11_app_that_is_stopped_is_asked_and_ended_alone() {
+    is_asked_and_ended_alone(&[]);
+}
+
+#[test]
+fn an_x11_app_that_says_late_which_process_it_is_is_ended_too() {
+    is_asked_and_ended_alone(&["late"]);
+}
+
+fn is_asked_and_ended_alone(more: &[&str]) {
     let stage =
         Scene { outputs: &["1280x720"], apps: &[("Notes", "text-editor")], windows: &[], ..Scene::default() }.open();
     let display = stage.desk.report().x11.unwrap();
-    let mut app = App::runs(&stage, Process::new(program("examples/x11_window")).arg(&display));
+    let mut app = App::runs(&stage, Process::new(program("examples/x11_window")).arg(&display).args(more));
     let (other, _) = x11rb::connect(Some(&display)).unwrap();
     stage.point(640., 360.);
     use_it(&stage);
