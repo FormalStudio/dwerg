@@ -66,9 +66,14 @@ impl X11App {
 
     /// Shows a menu, which no window manager has a say in.
     pub fn menu(&self, title: &str, place: Place, color: u32) -> u32 {
-        let menu = self.create(title, place, color, true);
+        let menu = self.bare(title, place, color);
         self.show(menu);
         menu
+    }
+
+    /// Makes one that is not seen yet.
+    pub fn bare(&self, title: &str, place: Place, color: u32) -> u32 {
+        self.create(title, place, color, true)
     }
 
     fn create(&self, title: &str, (x, y, width, height): Place, color: u32, bare: bool) -> u32 {

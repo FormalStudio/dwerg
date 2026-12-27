@@ -242,8 +242,8 @@ fn networks(from: &From) -> Vec<Line> {
             let why = match refused {
                 Some(Failure::WrongPassword) => Some(words::WRONG_PASSWORD),
                 Some(Failure::Enterprise) => Some(words::ENTERPRISE),
-                Some(Failure::Other) => Some(words::NOT_JOINED),
-                Some(Failure::Password) | None => None,
+                Some(Failure::Other | Failure::WrongCode) => Some(words::NOT_JOINED),
+                Some(Failure::Password | Failure::Ended) | None => None,
             };
             lines.extend(asks.then_some(Line::Password));
             lines.extend(why.map(|why| Line::Words(why.into())));

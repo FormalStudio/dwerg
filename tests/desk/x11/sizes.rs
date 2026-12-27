@@ -20,12 +20,12 @@ use super::{
 use crate::windows::{BLUE, GREEN, RED, ms, rgba};
 
 /// 400x300 and 640x480 points of the desktop, side by side.
-const TWICE: [&str; 2] = ["800x600*2", "640x480"];
+pub(super) const TWICE: [&str; 2] = ["800x600*2", "640x480"];
 /// 640x480 each.
-const QUARTER: [&str; 2] = ["800x600*1.25", "640x480"];
+pub(super) const QUARTER: [&str; 2] = ["800x600*1.25", "640x480"];
 
 /// The displays that X11 has: name, place, and whether it is the primary one.
-fn monitors(app: &X11App) -> Vec<(String, Place, bool)> {
+pub(super) fn monitors(app: &X11App) -> Vec<(String, Place, bool)> {
     let all = app.connection.randr_get_monitors(app.root, true).unwrap().reply().unwrap().monitors;
     let mut all: Vec<_> = all
         .into_iter()
@@ -39,7 +39,7 @@ fn monitors(app: &X11App) -> Vec<(String, Place, bool)> {
 }
 
 /// Where a colour is on an output, in its pixels. What shines through behind a window can round it by one.
-fn on(desk: &Desk, output: u32, color: u32) -> Option<[f64; 4]> {
+pub(super) fn on(desk: &Desk, output: u32, color: u32) -> Option<[f64; 4]> {
     desk.frame();
     let (mut image, color) = (desk.capture(output), rgba(color));
     for pixel in image.pixels.as_chunks_mut::<4>().0 {
@@ -50,7 +50,7 @@ fn on(desk: &Desk, output: u32, color: u32) -> Option<[f64; 4]> {
     image.bounds(color)
 }
 
-fn near(is: Option<[f64; 4]>, wanted: [f64; 4], by: f64) -> bool {
+pub(super) fn near(is: Option<[f64; 4]>, wanted: [f64; 4], by: f64) -> bool {
     is.is_some_and(|is| is.iter().zip(wanted).all(|(is, wanted)| (is - wanted).abs() <= by))
 }
 
@@ -394,4 +394,47 @@ fn a_display_that_is_waited_for_stays_in_x11() {
     desk.control(&Command::Lose { output: 2 });
     desk.advance(ms(500));
     assert_eq!((monitors(&app), app.place(window)), (before, place));
+}
+
+/// Nobody tells a menu that the displays are others now, so it keeps its size and its place in X11. The first display is there
+/// at its own pixels as before.
+#[test]
+fn a_menu_stays_where_it_is_in_x11_when_a_display_comes() {
+    let desk = Desk::start(&["640x480"]);
+    let app = x11_app(&desk);
+    let menu = app.menu("menu", (300, 200, 80, 60), GREEN);
+    desk.until("it is there", |_| on(&desk, 1, GREEN) == Some([300., 200., 80., 60.]));
+    desk.control(&Command::Connect { output: "800x600*2".into() });
+    desk.until("X11 knows both", |_| monitors(&app).len() == 3);
+    desk.advance(ms(1000));
+    assert_eq!((on(&desk, 1, GREEN), app.place(menu)), (Some([300., 200., 80., 60.]), (300, 200, 80, 60)));
+    app.configure(menu, &at(400, 100).width(120).height(40));
+    desk.until("it is larger", |_| on(&desk, 1, GREEN) == Some([400., 100., 120., 40.]));
+}
+
+/// Xwayland changes no display for an app that wants a smaller mode, and stretches its picture instead.
+#[test]
+fn a_game_with_a_smaller_mode_fills_the_display() {
+    let desk = Desk::start(&["800x600"]);
+    let app = x11_app(&desk);
+    let randr = |mode_of: (u16, u16)| {
+        let all = app.connection.randr_get_screen_resources_current(app.root).unwrap().reply().unwrap();
+        let mode = all.modes.iter().find(|mode| (mode.width, mode.height) == mode_of).expect("no such mode").id;
+        let rotation = x11rb::protocol::randr::Rotation::ROTATE0;
+        app.connection
+            .randr_set_crtc_config(all.crtcs[0], 0, all.config_timestamp, 0, 0, mode, rotation, &all.outputs[..1])
+            .unwrap()
+            .reply()
+            .unwrap();
+    };
+    randr((640, 480));
+    let window = app.bare("game", (0, 0, 640, 480), BLUE);
+    app.show(window);
+    for _ in 0..3 {
+        desk.until("it fills the display", |_| on(&desk, 1, BLUE) == Some([0., 0., 800., 600.]));
+        app.connection.clear_area(false, window, 0, 0, 0, 0).unwrap();
+        app.sync();
+        desk.advance(ms(100));
+    }
+    assert_eq!(app.place(window), (0, 0, 640, 480));
 }
