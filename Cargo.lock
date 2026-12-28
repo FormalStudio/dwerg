@@ -8319,12 +8319,13 @@ dependencies = [
 
 [[package]]
 name = "ttfx"
-version = "0.4.0"
-source = "git+https://github.com/omacom/ttfx.git?rev=702b630512e76dc8edcbba47cf948e857bed8d77#702b630512e76dc8edcbba47cf948e857bed8d77"
+version = "0.5.1"
+source = "git+https://github.com/omacom/ttfx.git?rev=14ed2742596f0056b13e25d14a83ea851adc2294#14ed2742596f0056b13e25d14a83ea851adc2294"
 dependencies = [
  "clap",
  "clap_complete",
  "terminal_size",
+ "unicode-width",
 ]
 
 [[package]]

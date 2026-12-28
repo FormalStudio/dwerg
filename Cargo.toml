@@ -64,7 +64,7 @@ blocking = "1"
 calloop-wayland-source = "0.4"
 chrono = { version = "0.4", default-features = false, features = ["clock", "unstable-locales"] }
 clap = { version = "4", features = ["derive"] }
-ttfx = { git = "https://github.com/omacom/ttfx.git", rev = "702b630512e76dc8edcbba47cf948e857bed8d77", default-features = false }
+ttfx = { git = "https://github.com/omacom/ttfx.git", rev = "14ed2742596f0056b13e25d14a83ea851adc2294", default-features = false }
 cosmic-text = { version = "0.19", default-features = false, features = ["fontconfig", "std", "swash"] }
 drm = "0.14"
 drm-ffi = "0.9"
