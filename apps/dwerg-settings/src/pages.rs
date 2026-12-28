@@ -156,7 +156,7 @@ fn groups(page: Page) -> Vec<Together> {
             ("Battery", &["power.saver-on-low-battery", "bar.battery-percentage"]),
         ],
         Page::Screensaver => {
-            &[("Start", &["power.screensaver"]), ("Appearance", &["power.screensaver-style", "power.screensaver-text"])]
+            &[("", &["power.screensaver-style", "power.screensaver-text"]), ("Schedule", &["power.screensaver"])]
         }
         Page::Pointing => &[
             (

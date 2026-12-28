@@ -217,6 +217,8 @@ impl Animation {
     }
 }
 
+mod preview;
+
 const HELPER: &str = "--dwerg-ttfx";
 const LIMIT: usize = 3600;
 
@@ -224,7 +226,11 @@ const LIMIT: usize = 3600;
 /// never opens display devices or connects to the session. Only ASCII art goes in.
 pub fn effect_process() -> io::Result<bool> {
     let mut args = std::env::args_os().skip(1);
-    if args.next().as_deref() != Some(std::ffi::OsStr::new(HELPER)) {
+    let mode = args.next();
+    if mode.as_deref() == Some(std::ffi::OsStr::new("--dwerg-saver-preview")) {
+        return preview::run();
+    }
+    if mode.as_deref() != Some(std::ffi::OsStr::new(HELPER)) {
         return Ok(false);
     }
     let mut bytes = Vec::new();

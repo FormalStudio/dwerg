@@ -1,5 +1,7 @@
 //! The window: the pages at the side, and the one that is shown or what was found.
 
+mod saver;
+
 use std::{
     collections::BTreeSet,
     rc::Rc,
@@ -247,6 +249,7 @@ pub struct View {
     closes: bool,
     /// The gesture that has the picture, once one was pointed at or changed.
     gesture: Option<String>,
+    saver: saver::Preview,
     /// What each gesture did when that was last looked at.
     gestures: Vec<Option<Value>>,
     /// How often the pointer came to the row of a gesture, or left one.
@@ -373,6 +376,7 @@ impl View {
             had_token: false,
             closes: false,
             gesture: None,
+            saver: saver::Preview::default(),
             gestures: Vec::new(),
             hovers: 0,
             width: 0.,
@@ -882,7 +886,16 @@ impl View {
                 };
                 let has_displays = !displays.is_empty();
                 groups.extend(displays);
+                if *id == Page::Screensaver.id() {
+                    groups.push(prefs::group(None).above(self.saver_screen(is_narrow, cx)));
+                }
                 for (title, mut records) in page(id).map(homes).unwrap_or_default() {
+                    if *id == Page::Screensaver.id()
+                        && records.iter().any(|r| r.key == "power.screensaver")
+                        && let Some(lock) = record("lock.on-screensaver")
+                    {
+                        records.push(lock);
+                    }
                     records.retain(|record| {
                         !is_shortcut(record)
                             && (record.key != plugins::LAYOUT || self.plugins.read(cx).has_layouts(self.model.read(cx)))
@@ -892,7 +905,8 @@ impl View {
                     let is_here = |record: &&Record| is_asked(record) || words::is_shown(record, self.model.read(cx));
                     let here = records.into_iter().filter(is_here);
                     let here = here.filter(|record| !has_displays || record.key != DISPLAYS);
-                    let has_pictures = |record: &&Record| [appearance::STYLE, LAYOUT, EDGE].contains(&&*record.key);
+                    let has_pictures =
+                        |record: &&Record| [appearance::STYLE, LAYOUT, EDGE, saver::STYLE].contains(&&*record.key);
                     let (pictures, here): (Vec<_>, Vec<_>) = here.partition(has_pictures);
                     if here.iter().any(|record| record.key == RULES) {
                         let is_marked = self.marked() == Some(RULES);
@@ -924,6 +938,7 @@ impl View {
                         let draw = match &*record.key {
                             LAYOUT => windows::layouts,
                             EDGE => bar::edges,
+                            saver::STYLE => saver::gallery,
                             _ => appearance::styles,
                         };
                         let pictures = self.with(record, cx, |now, set| draw(now, is_narrow, set, &self.model, cx));
@@ -943,12 +958,6 @@ impl View {
                     if is_playing {
                         groups.extend(self.token(cx));
                     }
-                }
-                if *id == Page::Screensaver.id()
-                    && let Some(lock) = record("lock.on-screensaver")
-                {
-                    let row = self.row(lock, &lock.key, is_narrow, cx);
-                    groups.push(prefs::group(Some("Screen Lock".into())).rows([row]));
                 }
                 if *id == place(Page::Privacy).id {
                     groups.push(shares::group(&self.model, cx));
@@ -1676,6 +1685,7 @@ impl Render for View {
         (self.is_narrow, self.width) = (is_narrow, size.width);
         let part = is_narrow.then_some(self.part);
         let is_list = part == Some(Part::List) && !is_searching;
+        self.watch_saver(!is_list && !is_searching && self.shown == Shown::Page(Page::Screensaver.id()), cx);
         self.follow_bluetooth(window, cx);
         self.keep_private(cx);
         // A password that is typed goes when its page can not be seen.

@@ -437,6 +437,11 @@ With `oled` on, the page offers `bar.hide = "windows"` beside it: a bar that nev
 | `privacy.allowed-programs` | list of paths | none | s | O | never |
 | `privacy.show-at-login` | switch, for the wallpaper and the picture from the home folder on the login screen | true, false for a home folder that is encrypted by itself | s | S | never |
 
+The Screensaver page starts with a preview and a gallery of four styles. ASCII Art shows the saved text.
+Shuffle samples a new face and a short Omarchy animation, or just a new face with reduced motion.
+For Ribbons it changes the pattern. The schedule and the switch to lock on start stay together below the gallery.
+Previewing leaves the session and its idle timer alone.
+
 What holds the displays holds the machine as well: a fullscreen window, a film, a call. Behind the lock only a program that
 asked for the machine itself and "keep awake" in the quick settings do, so a film that was left open does not empty the
 battery.

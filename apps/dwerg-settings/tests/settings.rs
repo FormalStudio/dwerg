@@ -1471,8 +1471,8 @@ fn the_screensaver_keeps_its_words_when_the_style_changes(cx: &mut TestApp) {
     let field = app.need("power.screensaver-text");
     app.cx.emit(field.id, TextEditingEnded { text: "Hello, world!".into() });
     app.wait("banner text written", |app| app.file().contains("Hello, world!"));
-    let style = app.need("power.screensaver-style");
-    app.cx.emit(style.id, SelectChanged { index: 1 });
+    app.need("preview-saver");
+    app.click("power.screensaver-style=clock");
     app.wait("clock hides text", |app| app.node("power.screensaver-text").is_none());
     assert!(app.file().contains("Hello, world!"));
     app.page(Page::Privacy);

@@ -297,6 +297,22 @@ impl Settings {
         self.picture()
     }
 
+    fn sample(&self, page: &str) -> Image {
+        if page == "screensaver" {
+            self.desk.until("the ASCII preview shows its lettering", |_| {
+                let frame = self.desk.capture(1);
+                let centre = if frame.width > 740 { (frame.width + 244) / 2 } else { frame.width / 2 };
+                (105..220).any(|y| {
+                    (centre - 85..centre + 85).any(|x| {
+                        let [r, _, b, _] = frame.at(x, y);
+                        b > 100 && b.saturating_sub(r) > 20
+                    })
+                })
+            });
+        }
+        self.picture()
+    }
+
     /// The desktop once nothing on it moves.
     fn picture(&self) -> Image {
         let mut before = self.desk.capture(1);
@@ -327,11 +343,11 @@ fn its_pages_look_like_the_desktop_they_are_of() {
         for page in ["appearance", "windows", "power", "screensaver"] {
             let app = Settings::open(page, style, text);
             let name = format!("settings-{page}-{style}");
-            wrong.extend(golden::check("3G", &name, &app.picture()).err());
+            wrong.extend(golden::check("3G", &name, &app.sample(page)).err());
         }
         for page in ["appearance", "power", "screensaver"] {
             let app = Settings::open_at("480x760", page, style, text);
-            wrong.extend(golden::check("3G", &format!("settings-{page}-narrow-{style}"), &app.picture()).err());
+            wrong.extend(golden::check("3G", &format!("settings-{page}-narrow-{style}"), &app.sample(page)).err());
         }
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));

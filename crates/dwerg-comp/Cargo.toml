@@ -25,7 +25,7 @@ dwerg-protocol = { workspace = true, features = ["server"] }
 dwerg-render.workspace = true
 dwerg-scene.workspace = true
 dwerg-settings.workspace = true
-image.workspace = true
+image = { workspace = true, features = ["gif"] }
 input.workspace = true
 jxl-oxide.workspace = true
 libc.workspace = true
