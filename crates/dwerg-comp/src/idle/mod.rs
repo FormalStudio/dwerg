@@ -78,6 +78,8 @@ pub(crate) struct Idle {
     savers: Vec<(OutputId, NodeId, f64)>,
     art: BTreeMap<OutputId, saver::Saver>,
     face: u8,
+    last_style: Option<dwerg_settings::ScreensaverStyle>,
+    saver_corner: Option<(OutputId, dwerg_settings::keys::Corner)>,
     /// The displays that were switched off for the time.
     dark: BTreeSet<OutputId>,
     /// Since when all of them are.
@@ -125,6 +127,8 @@ impl Idle {
             savers: Vec::new(),
             art: BTreeMap::new(),
             face: 0,
+            last_style: None,
+            saver_corner: None,
             dark: BTreeSet::new(),
             all_dark: None,
             sent: Time::ZERO,
@@ -178,6 +182,7 @@ impl State {
 
     /// Ends the screensavers and switches the displays on. False when there was nothing of that.
     fn light(&mut self) -> bool {
+        self.idle.saver_corner = None;
         let rests = !self.idle.savers.is_empty() || !self.idle.dark.is_empty() || self.idle.all_dark.is_some();
         if !rests {
             return false;
@@ -388,6 +393,31 @@ impl State {
             self.idle.battery = None;
             self.fall_asleep();
             due.is(Some(due.now), seconds);
+        }
+    }
+
+    /// The remaining motion of the same push must not immediately wake the display.
+    pub(crate) fn pushing_saver_corner(&self, by: dwerg_layout::Point) -> bool {
+        use dwerg_settings::keys::Corner;
+        let Some((output, corner)) = self.idle.saver_corner else { return false };
+        if self.is_dark(output) || self.output_at(self.pointer()) != Some(output) {
+            return false;
+        }
+        let left = matches!(corner, Corner::TopLeft | Corner::BottomLeft);
+        let top = matches!(corner, Corner::TopLeft | Corner::TopRight);
+        (if left { by.x <= 0. } else { by.x >= 0. }) && (if top { by.y <= 0. } else { by.y >= 0. })
+    }
+
+    /// An explicit request bypasses idle delays but respects the usual lock preference.
+    pub(crate) fn start_screensaver(&mut self, on: OutputId, corner: dwerg_settings::keys::Corner) {
+        self.idle.saver_corner = Some((on, corner));
+        for output in self.outputs.ids() {
+            if !self.idle.savers.iter().any(|&(id, _, black)| id == output && black >= 1.) {
+                self.blacken(output, 1.);
+            }
+        }
+        if self.settings.lock.on_screensaver && !self.is_locked() {
+            self.lock();
         }
     }
 

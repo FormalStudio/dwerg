@@ -10,7 +10,7 @@ use toml::Value;
 use crate::{
     font::Font,
     gnome,
-    keys::{HotCorner, SCROLL},
+    keys::{CornerAction, HotCorner, SCROLL},
     record::{Applies, Colour, Either, Plugin, choices, table},
 };
 
@@ -326,8 +326,24 @@ table! {
         pub at_login: bool = false => Workspaces / Shown: "Show the Overview at Login" {
             words: "activities startup log in", applies: Applies::NextLogin,
         },
+        /// Overrides the default overview corner at the top left.
+        pub top_left: Option<CornerAction> = None => Workspaces / Shown: "Top Left" {
+            words: "hot corners pointer edge screensaver lock overview", plugin: Plugin::Never,
+        },
+        /// Overrides the default overview corner at the top right.
+        pub top_right: Option<CornerAction> = None => Workspaces / Shown: "Top Right" {
+            words: "hot corners pointer edge screensaver lock overview", plugin: Plugin::Never,
+        },
+        /// Overrides the default overview corner at the bottom left.
+        pub bottom_left: Option<CornerAction> = None => Workspaces / Shown: "Bottom Left" {
+            words: "hot corners pointer edge screensaver lock overview", plugin: Plugin::Never,
+        },
+        /// Overrides the default overview corner at the bottom right.
+        pub bottom_right: Option<CornerAction> = None => Workspaces / Shown: "Bottom Right" {
+            words: "hot corners pointer edge screensaver lock overview", plugin: Plugin::Never,
+        },
         /// The corner of a display that opens it when the pointer is pushed into it.
-        pub hot_corner: HotCorner = HotCorner::TopLeft => Workspaces / Shown: "Hot Corner" {
+        pub hot_corner: HotCorner = HotCorner::TopLeft => Workspaces / Advanced: "Default Overview Corner" {
             words: "activities pointer edge", gnome: &["org.gnome.desktop.interface enable-hot-corners"],
             import: Some(|said| Some(if said[0]?.as_bool()? { "top-left" } else { "off" }.into())),
         },

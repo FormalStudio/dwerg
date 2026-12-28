@@ -82,6 +82,11 @@ impl State {
     /// The user's hands did something.
     pub fn hands_did(&mut self, event: HandEvent) {
         use HandEvent as E;
+        if let E::PointerBy { by, .. } = &event
+            && self.pushing_saver_corner(*by)
+        {
+            return;
+        }
         let wakes = self.lands_unseen(&event);
         // The kernel and libinput let go of things as well.
         if !matches!(event, E::KeyLost { .. } | E::ButtonLost { .. } | E::TouchCancelled) {

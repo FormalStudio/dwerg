@@ -24,8 +24,8 @@ use dwerg_ui::{
     gpui::{
         AnyElement, App, AppContext, Bounds, ClickEvent, Context, DisplayId, Div, Entity, EventEmitter, FocusHandle,
         Hsla, InteractiveElement, IntoElement, KeyDownEvent, MouseMoveEvent, ParentElement, Pixels, Render,
-        Role as Name, ScrollDelta, ScrollEvent, SharedString, StatefulInteractiveElement, Styled, Window, canvas, div,
-        fill, point, prelude::FluentBuilder, px, size,
+        Role as Name, ScrollDelta, ScrollEvent, SharedString, StatefulInteractiveElement, Styled, StyledImage, Window,
+        canvas, div, fill, point, prelude::FluentBuilder, px, size,
     },
     style::{Style, Type},
 };
@@ -124,28 +124,21 @@ pub struct Shown {
 struct HeadphoneButton {
     name: String,
     low: Option<u8>,
-    buds: bool,
+    model: String,
 }
 
 impl HeadphoneButton {
     fn draw(&self, style: &Style, ink: Hsla) -> Div {
-        if !self.buds {
-            return style.bar_icons([Glyph::symbolic(Icon::Volume2, "audio-headphones-symbolic")], ink);
-        }
-        // Mirror the stems and inward-facing tips in the same 16 px slot as a symbolic icon.
-        let piece = |x, y, w, h| {
-            div().absolute().left(style.em(x)).top(style.em(y)).w(style.em(w)).h(style.em(h)).rounded_full().bg(ink)
-        };
-        let pair = div()
-            .relative()
-            .size(style.em(16.))
-            .child(piece(1., 4., 2., 11.))
-            .child(piece(13., 4., 2., 11.))
-            .child(piece(0., 1., 6., 6.))
-            .child(piece(10., 1., 6., 6.))
-            .child(piece(5., 3., 2., 4.))
-            .child(piece(9., 3., 2., 4.));
-        style.bar_icons([], ink).child(div().px(style.em(4.)).child(pair))
+        let source = (self.model.clone(), ink.l >= 0.5);
+        let side = style.em(16.);
+        let icon = dwerg_ui::gpui::img(move |window: &mut Window, cx: &mut App| {
+            window.use_asset::<quick::Silhouette>(&source, cx)
+        })
+        .size(side)
+        .with_fallback(move || {
+            glyph(Glyph::symbolic(Icon::Volume2, "audio-headphones-symbolic"), side, ink, nd_adwaita::button::STROKE)
+        });
+        style.bar_icons([], ink).child(div().px(style.em(4.)).child(icon))
     }
 }
 
@@ -173,11 +166,7 @@ impl Shown {
             .min()
             .or_else(|| device.battery.map(|b| b.as_percent().round() as u8))
             .filter(|n| *n <= 20);
-        Some(HeadphoneButton {
-            name: device.alias.to_string(),
-            low,
-            buds: set.model.starts_with("airpods_") && !set.model.starts_with("airpods_max_"),
-        })
+        Some(HeadphoneButton { name: device.alias.to_string(), low, model: set.model.clone() })
     }
 
     /// How full the battery is, if the user wants that in the bar.

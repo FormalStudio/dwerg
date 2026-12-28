@@ -51,6 +51,14 @@ table! {
         pub screensaver_style: ScreensaverStyle = ScreensaverStyle::Ascii => Screensaver / Shown: "Style" {
             words: "screensaver screen saver ascii clock ribbons blank", plugin: Plugin::Never,
         },
+        /// Choose a visible style each time the screensaver starts.
+        pub screensaver_shuffle: bool = false => Screensaver / Shown: "Shuffle Styles" {
+            note: "Choose a different style each time from ASCII Art, Clock and Ribbons.", words: "screensaver random automatic", plugin: Plugin::Never,
+        },
+        /// Change the typeface each time the banner appears.
+        pub shuffle_font: bool = true => Screensaver / Shown: "Shuffle Font" {
+            note: "Change the ASCII lettering each time the screensaver starts.", words: "screensaver random automatic", plugin: Plugin::Never,
+        },
         /// Words to render as ASCII art. Shown even when the session is locked.
         pub screensaver_text: String = "Dwerg".into() => Screensaver / Shown: "Text" {
             words: "screensaver screen saver ascii banner message", plugin: Plugin::Never,
@@ -212,7 +220,7 @@ table! {
 choices! {
     /// What is over a display before it switches off.
     pub enum ScreensaverStyle {
-        /// Custom text in a different typeface each time.
+        /// Custom text as ASCII art.
         Ascii = "ascii": "ASCII Art",
         /// The local time.
         Clock = "clock": "Clock",

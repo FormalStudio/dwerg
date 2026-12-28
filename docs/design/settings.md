@@ -256,7 +256,8 @@ started from it.
 | `workspaces.scrolling-direction` | `"horizontal"`, `"vertical"` | `"vertical"` | s | O | |
 | `[[workspaces.pin]]` | workspace number, display by its connector or by maker and model. It counts with `"separate"` and a fixed count, and of several for one number the first whose display is there | none | s, under each display | O | |
 | `overview.at-login` | switch | false **new** | s | I X | |
-| `overview.hot-corner` | `"off"`, or a corner | `"top-left"` | s | S | |
+| `overview.hot-corner` | `"off"`, or a corner | `"top-left"` | a | S | |
+| `overview.top-left`, `overview.top-right`, `overview.bottom-left`, `overview.bottom-right` | `"off"`, `"overview"`, `"apps"`, `"calendar"`, `"quick-settings"`, `"screenshot"`, `"screensaver"`, `"lock"` | overview at the default corner, off elsewhere | s | O | never |
 | `overview.middle-click-closes` | switch | false | a | I | |
 | `overview.grid-order` | `"manual"`, `"alphabetical"` | `"manual"` | s, with a reset button | X I | |
 | `overview.providers` | ordered list | all | s | S | read |
@@ -432,6 +433,8 @@ With `oled` on, the page offers `bar.hide = "windows"` beside it: a bar that nev
 | --- | --- | --- | --- | --- | --- |
 | `power.screensaver` | seconds, 0 is never | automatic: 180 on OLED or with a 300-second timeout, 300 with a longer timeout, otherwise off | s | O | never |
 | `power.screensaver-style` | `"ascii"`, `"clock"`, `"ribbons"`, `"blank"` | `"ascii"` | s | O | never |
+| `power.screensaver-shuffle` | switch | false | s | O | never |
+| `power.shuffle-font` | switch | true | s | O | never |
 | `power.screensaver-text` | text, first 128 characters | `"Dwerg"` | s | O | never |
 | `lock.on-screensaver` | switch | false | s | O | never |
 | `power.game-idle` | seconds without input, gamepads included, after which a game no longer holds off the screensaver; 0 is never | 0, or 600 with a display marked as OLED | a | O | never |

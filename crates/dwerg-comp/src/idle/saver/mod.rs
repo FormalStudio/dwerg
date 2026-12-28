@@ -37,14 +37,34 @@ impl Saver {
     }
 }
 
+fn shuffled(previous: Option<ScreensaverStyle>) -> ScreensaverStyle {
+    use ScreensaverStyle::{Ascii, Clock, Ribbons};
+    use std::hash::{BuildHasher, RandomState};
+    let mut choices = [Ascii, Clock, Ribbons];
+    let count = if let Some(index) = choices.iter().position(|&style| Some(style) == previous) {
+        choices.swap(index, 2);
+        2
+    } else {
+        3
+    };
+    choices[RandomState::new().hash_one(()) as usize % count]
+}
+
 impl State {
     pub(super) fn start_art(&mut self, output: OutputId, cover: NodeId) {
-        let kind = self.settings.power.screensaver_style;
+        let kind = if self.settings.power.screensaver_shuffle {
+            self.idle.art.values().next().map_or_else(|| shuffled(self.idle.last_style), |s| s.kind)
+        } else {
+            self.settings.power.screensaver_style
+        };
         if kind == ScreensaverStyle::Blank || self.is_login_screen() {
             return;
         }
         if self.idle.art.is_empty() {
-            self.idle.face = self.idle.face.wrapping_add(1);
+            self.idle.last_style = Some(kind);
+            if kind == ScreensaverStyle::Ascii {
+                self.idle.face = if self.settings.power.shuffle_font { self.idle.face.wrapping_add(1) } else { 0 };
+            }
         }
         let saver = Saver { cover, kind, art: None, timer: None, step: 0, banner: None, effect: None, player: None };
         self.idle.art.insert(output, saver);
@@ -188,4 +208,15 @@ impl State {
 fn position(width: f64, height: f64, w: f64, h: f64, step: u8) -> Rect {
     let fraction = |jump: u32| 0.1 + ((u32::from(step) * jump + 50) % 101) as f64 * 0.008;
     Rect::new(((width - w) * fraction(39)).round(), ((height - h) * fraction(63)).round(), w, h)
+}
+
+#[test]
+fn shuffled_styles_never_repeat_or_choose_blank() {
+    let mut previous = None;
+    for _ in 0..100 {
+        let style = shuffled(previous);
+        assert_ne!(style, ScreensaverStyle::Blank);
+        assert_ne!(Some(style), previous);
+        previous = Some(style);
+    }
 }

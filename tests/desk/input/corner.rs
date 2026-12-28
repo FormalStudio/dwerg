@@ -123,3 +123,26 @@ fn it_shows_ripples_that_are_gone_after_a_moment() {
     let rest = desk.capture(1).part((0, 0, 120, 120));
     assert!(none == rest);
 }
+
+#[test]
+fn separate_hot_corners_do_not_share_pressure_or_default_actions() {
+    let desk = Desk::start(&["640x480"]);
+    settings(&desk, "[overview]\ntop-left = 'off'\ntop-right = 'apps'\nbottom-left = 'quick-settings'");
+    go(&desk, 0., 0.);
+    push(&desk, 110);
+    assert!(done(&desk).is_empty());
+    go(&desk, 639., 0.);
+    for _ in 0..9 {
+        desk.control(&Command::PointerBy { x: 10., y: -2. });
+    }
+    go(&desk, 0., 479.);
+    desk.control(&Command::PointerBy { x: -10., y: 2. });
+    assert!(done(&desk).is_empty());
+    for _ in 0..9 {
+        desk.control(&Command::PointerBy { x: -10., y: 2. });
+    }
+    assert_eq!(done(&desk), ["corner", "quick-settings"]);
+    go(&desk, 639., 0.);
+    desk.control(&Command::PointerBy { x: 120., y: -2. });
+    assert_eq!(done(&desk), ["corner", "apps"]);
+}

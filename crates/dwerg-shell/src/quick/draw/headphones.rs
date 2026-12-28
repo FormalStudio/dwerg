@@ -9,9 +9,63 @@ use dwerg_services::{
         power::{Battery, Flow},
     },
 };
-use dwerg_ui::gpui::{Asset, RenderImage, img, svg};
+use dwerg_ui::gpui::{Asset, ImageCacheError, RenderImage, img, svg};
 use image::Frame;
 use std::{path::Path, sync::Arc};
+
+fn product(model: &str, part: &str) -> Option<image::RgbaImage> {
+    if model.is_empty() || !model.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_') {
+        return None;
+    }
+    let root = crate::quick::PRODUCTS.get().map_or(Path::new("/usr/share/dwerg/earbuds"), |dir| dir.as_path());
+    let path = root.join(format!("{model}_{part}.webp"));
+    let pixels = image::open(path).ok()?.into_rgba8();
+    if pixels.width() <= 16 || pixels.height() <= 16 {
+        return None;
+    }
+    Some(pixels)
+}
+
+/// The panel uses the product photo's outline, without its soft drop shadow.
+pub(crate) struct Silhouette;
+
+impl Asset for Silhouette {
+    type Source = (String, bool);
+    type Output = Result<Arc<RenderImage>, ImageCacheError>;
+
+    #[allow(clippy::manual_async_fn, reason = "the worker future must not borrow App")]
+    fn load((model, white): Self::Source, _: &mut App) -> impl Future<Output = Self::Output> + Send + 'static {
+        async move {
+            let photo = product(&model, "duo").or_else(|| product(&model, "whole"));
+            let pixels = photo
+                .and_then(|p| mask(p, white))
+                .ok_or_else(|| ImageCacheError::Asset(format!("no artwork for {model}").into()))?;
+            Ok(Arc::new(RenderImage::new(vec![Frame::new(pixels)])))
+        }
+    }
+}
+
+fn mask(mut photo: image::RgbaImage, white: bool) -> Option<image::RgbaImage> {
+    let (mut left, mut top) = photo.dimensions();
+    let (mut right, mut bottom) = (0, 0);
+    let ink = if white { 255 } else { 0 };
+    for (x, y, pixel) in photo.enumerate_pixels_mut() {
+        let opaque = pixel[3] >= 128;
+        *pixel = image::Rgba([ink, ink, ink, if opaque { 255 } else { 0 }]);
+        if opaque {
+            left = left.min(x);
+            top = top.min(y);
+            right = right.max(x + 1);
+            bottom = bottom.max(y + 1);
+        }
+    }
+    let (w, h) = (right.checked_sub(left)?, bottom.checked_sub(top)?);
+    let side = w.max(h);
+    let mut square = image::RgbaImage::from_pixel(side, side, image::Rgba([ink, ink, ink, 0]));
+    let crop = image::imageops::crop_imm(&photo, left, top, w, h);
+    image::imageops::replace(&mut square, &*crop, i64::from((side - w) / 2), i64::from((side - h) / 2));
+    Some(image::imageops::resize(&square, 64, 64, image::imageops::FilterType::Lanczos3))
+}
 
 /// A model's pictures are read together off the frame thread. All include an 8 px shadow.
 pub(in crate::quick) struct Art {
@@ -27,16 +81,7 @@ impl Asset for Art {
     fn load(model: String, _: &mut App) -> impl Future<Output = Self::Output> + Send + 'static {
         async move {
             let read = |part: &str| {
-                if model.is_empty() || !model.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_') {
-                    return None;
-                }
-                let root =
-                    crate::quick::PRODUCTS.get().map_or(Path::new("/usr/share/dwerg/earbuds"), |dir| dir.as_path());
-                let path = root.join(format!("{model}_{part}.webp"));
-                let mut pixels = image::open(path).ok()?.into_rgba8();
-                if pixels.width() <= 16 || pixels.height() <= 16 {
-                    return None;
-                }
+                let mut pixels = product(&model, part)?;
                 pixels.pixels_mut().for_each(|pixel| pixel.0.swap(0, 2));
                 Some(Arc::new(RenderImage::new(vec![Frame::new(pixels)])))
             };
@@ -400,5 +445,23 @@ impl Draw<'_, '_> {
                 .into_any_element(),
         );
         all
+    }
+}
+
+#[test]
+fn panel_silhouettes_use_the_product_outline_in_both_inks() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../packaging/earbuds");
+    for file in ["airpods_pro_3_duo.webp", "airpods_max_1_silver_whole.webp", "b201_black_duo.webp"] {
+        let photo = image::open(root.join(file)).unwrap().into_rgba8();
+        let dark = mask(photo.clone(), false).unwrap();
+        let light = mask(photo, true).unwrap();
+        assert_eq!(dark.dimensions(), (64, 64));
+        assert!(dark.pixels().any(|p| p[3] == 255));
+        assert!(dark.pixels().any(|p| p[3] == 0));
+        for (a, b) in dark.pixels().zip(light.pixels()) {
+            assert_eq!(a[3], b[3]);
+            assert_eq!(&a.0[..3], &[0; 3]);
+            assert_eq!(&b.0[..3], &[255; 3]);
+        }
     }
 }

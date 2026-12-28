@@ -44,7 +44,7 @@ pub fn under(record: &Record, trouble: Option<String>, model: &Model) -> Vec<Str
     let has_modifier = || model.now("windows.modifier").and_then(Value::as_str) != Some("none");
     let note = match &*record.key {
         "power.screensaver" | "switcher.workspace" if model.now(&record.key).is_some() => "",
-        "power.screensaver-text" => "Up to 128 characters. The font changes each time.",
+        "power.screensaver-text" => "Up to 128 characters.",
         "power.screensaver" => match model.now("power.screen-off").and_then(Value::as_integer) {
             Some(300) => "Starts after 3 minutes.",
             Some(seconds) if seconds > 300 => "Starts after 5 minutes, or 3 minutes on OLED displays.",
@@ -67,7 +67,10 @@ pub fn under(record: &Record, trouble: Option<String>, model: &Model) -> Vec<Str
 /// Whether a page has it now. A search finds it always.
 pub fn is_shown(record: &Record, model: &Model) -> bool {
     match &*record.key {
-        "power.screensaver-text" => model.now("power.screensaver-style").and_then(Value::as_str) == Some("ascii"),
+        "power.screensaver-text" | "power.shuffle-font" => {
+            model.now("power.screensaver-style").and_then(Value::as_str) == Some("ascii")
+                || model.now("power.screensaver-shuffle").and_then(Value::as_bool) == Some(true)
+        }
         "tiling.column-width" => windows::has_columns(model),
         "keyboard.layout-per-window" => keyboard::has_two(model),
         key => workspaces::needs(key, model).is_empty() || !model.entries(key).is_empty(),

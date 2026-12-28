@@ -158,7 +158,7 @@ impl View {
             screen = screen.child(text("Preview unavailable").text_color(rgb(0xcccccc)));
         }
         if matches!(kind, "ascii" | "ribbons") {
-            let change = button("preview-saver", "Shuffle").disabled(self.saver.waiting).on_click(cx.listener(
+            let change = button("preview-saver", "Shuffle Preview").disabled(self.saver.waiting).on_click(cx.listener(
                 |this, _: &ClickEvent, _, cx| {
                     if let Some(r) = &mut this.saver.wanted {
                         r.face = r.face.wrapping_add(1).max(1);

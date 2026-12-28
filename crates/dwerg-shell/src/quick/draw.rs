@@ -2,6 +2,7 @@
 
 mod headphones;
 pub(super) use headphones::Art;
+pub(crate) use headphones::Silhouette;
 
 use std::f32::consts::PI;
 

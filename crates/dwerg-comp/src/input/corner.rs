@@ -1,4 +1,4 @@
-//! The corner that opens the overview when the pointer is pushed into it.
+//! Actions triggered by pushing the pointer into display corners.
 
 use std::{collections::VecDeque, time::Duration};
 
@@ -7,7 +7,7 @@ use dwerg_layout::{OutputId, Point, Rect, View};
 use dwerg_scene::{Color, Content, Node, NodeId, Transform, Value};
 use dwerg_settings::{
     Action,
-    keys::{Corner, HotCorner},
+    keys::{Corner, CornerAction, HotCorner},
 };
 
 use crate::{State, desktop::Layer};
@@ -32,6 +32,7 @@ const RIPPLES: [(u64, u64, f64, f64); 3] = [(0, 830, 0.25, 1.5), (50, 1000, 0., 
 #[derive(Debug, Default)]
 pub(crate) struct Pushed {
     by: VecDeque<(Time, f64)>,
+    target: Option<(OutputId, Corner, CornerAction)>,
     /// It has done so, and has not left since.
     done: Option<Time>,
 }
@@ -85,28 +86,70 @@ impl Pushed {
 impl State {
     /// The pointer is at a place now after it was to move by this much, and so much of that was stopped at an edge.
     pub(crate) fn push_corner(&mut self, at: Point, by: Point, stopped: Point) {
-        let push = corner(self.settings.overview.hot_corner).and_then(|corner| {
-            let output = self.output_at(at).filter(|output| self.has_corner(*output, corner))?;
-            Some((output, corner, pushes(corner, self.outputs.rect(output)?, at, by, stopped)?))
+        let settings = &self.settings.overview;
+        let legacy = corner(settings.hot_corner);
+        let push = self.output_at(at).and_then(|output| {
+            let rect = self.outputs.rect(output)?;
+            [
+                (Corner::TopLeft, settings.top_left),
+                (Corner::TopRight, settings.top_right),
+                (Corner::BottomLeft, settings.bottom_left),
+                (Corner::BottomRight, settings.bottom_right),
+            ]
+            .into_iter()
+            .find_map(|(corner, choice)| {
+                let action =
+                    choice.unwrap_or(if legacy == Some(corner) { CornerAction::Overview } else { CornerAction::Off });
+                if action == CornerAction::Off {
+                    return None;
+                }
+                let pressure = pushes(corner, rect, at, by, stopped)?;
+                self.has_corner(output, corner).then_some((output, corner, action, pressure))
+            })
         });
-        let Some((output, corner, push)) = push else {
+        let Some((output, corner, action, push)) = push else {
             self.input.corner.by.clear();
             // One that has just been left still counts as pushed for a moment.
             let now = self.now();
             self.input.corner.done.take_if(|done| now - *done >= AGAIN);
             return;
         };
+        let target = Some((output, corner, action));
+        if self.input.corner.target != target {
+            self.input.corner = Pushed { target, ..Default::default() };
+        }
+        let dispatch = match action {
+            CornerAction::Off => return,
+            CornerAction::Overview | CornerAction::Saver => Action::Overview,
+            CornerAction::Apps => Action::Apps,
+            CornerAction::Calendar => Action::Surface("calendar"),
+            CornerAction::Quick => Action::Surface("quick-settings"),
+            CornerAction::Screenshot => Action::Tell("screenshot"),
+            CornerAction::Lock => Action::Lock,
+        };
         let holds = self.has_button_down();
         let game = self.desktop.view() == View::Desktop && self.has_fullscreen(output);
-        if push <= 0. || holds || game || !self.may_act(Action::Overview) || self.input.corner.done.is_some() {
+        if push <= 0.
+            || holds
+            || game
+            || self.is_locked()
+            || !self.may_act(dispatch)
+            || self.input.corner.done.is_some()
+        {
             return;
         }
         let now = self.now();
         if self.input.corner.push(now, push) {
-            self.input.corner = Pushed { by: VecDeque::new(), done: Some(now) };
+            self.input.corner = Pushed { target, by: VecDeque::new(), done: Some(now) };
             #[cfg(feature = "test-control")]
             self.input.done.push("corner".into());
-            self.show(if self.desktop.view() == View::Desktop { View::Windows } else { View::Desktop });
+            match action {
+                CornerAction::Overview => {
+                    self.show(if self.desktop.view() == View::Desktop { View::Windows } else { View::Desktop })
+                }
+                CornerAction::Saver => self.start_screensaver(output, corner),
+                _ => self.act(dispatch),
+            }
             self.ripple(output, corner);
         }
     }

@@ -597,6 +597,16 @@ impl Model {
         static DEFAULTS: LazyLock<Settings> = LazyLock::new(Settings::default);
         static OVERVIEW: LazyLock<Value> = LazyLock::new(|| "overview".into());
         static SWITCH: LazyLock<Value> = LazyLock::new(|| "workspaces".into());
+        static OFF: LazyLock<Value> = LazyLock::new(|| "off".into());
+        if let Some(corner @ ("top-left" | "top-right" | "bottom-left" | "bottom-right")) =
+            record.key.strip_prefix("overview.")
+        {
+            return Some(if self.now("overview.hot-corner").and_then(Value::as_str) == Some(corner) {
+                &OVERVIEW
+            } else {
+                &OFF
+            });
+        }
         let (fingers, axis) = match record.key.as_str() {
             "gestures.three-vertical" => (3, 0),
             "gestures.three-horizontal" => (3, 1),
@@ -614,7 +624,7 @@ impl Model {
 
     /// The value of a key of a record.
     pub fn value<'a>(&'a self, record: &'a Record, key: &str) -> Option<&'a Value> {
-        if key.starts_with("gestures.") && *self.origin(key) == Origin::Default {
+        if (key.starts_with("gestures.") || key.starts_with("overview.")) && *self.origin(key) == Origin::Default {
             return self.default_value(record);
         }
         match self.changes.get(key) {

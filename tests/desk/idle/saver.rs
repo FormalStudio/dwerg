@@ -146,3 +146,34 @@ fn a_truncated_effect_rests_on_the_letters_and_starts_again() {
         assert!(desk.capture(1) != still);
     }
 }
+
+#[test]
+fn the_screensaver_corner_obeys_lock_even_with_the_idle_timer_disabled() {
+    let desk = start(
+        &["800x600"],
+        "overview.bottom-right = 'screensaver'\npower.screensaver = 0\nlock.on-screensaver = true\nmotion.reduced = true",
+    );
+    desk.control(&Command::Pointer { x: 799., y: 599. });
+    desk.control(&Command::PointerBy { x: 150., y: 10. });
+    for _ in 0..10 {
+        desk.control(&Command::PointerBy { x: 12., y: 0. });
+        desk.advance(ms(8));
+    }
+    wait(&desk, 2);
+    assert!(desk.report().locked.0);
+    visible(&desk);
+    touch(&desk);
+    assert!(desk.report().locked.0);
+}
+
+#[test]
+fn the_font_can_stay_fixed_between_starts() {
+    let desk = start(&["800x600"], "power.screensaver = 4\npower.shuffle-font = false\nmotion.reduced = true");
+    let show = || {
+        touch(&desk);
+        wait(&desk, 6);
+        visible(&desk);
+        desk.capture(1).pixels
+    };
+    assert!(show() == show());
+}

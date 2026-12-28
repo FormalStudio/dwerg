@@ -1523,3 +1523,16 @@ fn resetting_the_screensaver_includes_its_lock_switch_only(cx: &mut TestApp) {
     app.wait("lock reset", |app| !app.file().contains("on-screensaver"));
     assert!(app.file().contains("screen-off = 600"));
 }
+
+#[nd::test]
+fn hot_corners_inherit_the_old_choice_and_override_it_individually(cx: &mut TestApp) {
+    let mut app = Settings::open(cx, "overview.hot-corner = 'bottom-right'\n");
+    app.page(Page::Workspaces);
+    assert_eq!(app.need("overview.top-left").value.as_deref(), Some("Off"));
+    assert_eq!(app.need("overview.bottom-right").value.as_deref(), Some("Overview"));
+    let node = app.need("overview.top-left");
+    app.cx.emit(node.id, SelectChanged { index: 3 });
+    app.wait("app grid assigned", |app| app.file().contains("apps"));
+    assert_eq!(app.need("overview.top-left").value.as_deref(), Some("App Grid"));
+    assert_eq!(app.need("overview.bottom-right").value.as_deref(), Some("Overview"));
+}

@@ -5,6 +5,7 @@
 //! the popup.
 
 mod draw;
+pub(crate) use draw::Silhouette;
 mod facts;
 mod headphones;
 mod layout;

@@ -155,9 +155,18 @@ fn groups(page: Page) -> Vec<Together> {
             ("Power Button and Lid", &["power.button", "power.lid"]),
             ("Battery", &["power.saver-on-low-battery", "bar.battery-percentage"]),
         ],
-        Page::Screensaver => {
-            &[("Style", &["power.screensaver-style", "power.screensaver-text"]), ("Schedule", &["power.screensaver"])]
-        }
+        Page::Screensaver => &[
+            (
+                "Style",
+                &[
+                    "power.screensaver-style",
+                    "power.screensaver-shuffle",
+                    "power.screensaver-text",
+                    "power.shuffle-font",
+                ],
+            ),
+            ("Schedule", &["power.screensaver"]),
+        ],
         Page::Pointing => &[
             (
                 "Touchpad",
@@ -212,6 +221,10 @@ fn groups(page: Page) -> Vec<Together> {
                 &["workspaces.free-direction", "workspaces.dwindle-direction", "workspaces.scrolling-direction"],
             ),
             ("Overview", &["overview."]),
+            (
+                "Hot Corners",
+                &["overview.top-left", "overview.top-right", "overview.bottom-left", "overview.bottom-right"],
+            ),
         ],
         Page::Notifications => {
             &[("Banners", &["notifications.do-not-disturb", "notifications.position", "notifications.time"])]

@@ -862,6 +862,26 @@ table! {
 }
 
 choices! {
+    /// What pushing into one display corner does.
+    pub enum CornerAction {
+        /// Off.
+        Off = "off": "Off",
+        /// Overview.
+        Overview = "overview": "Overview",
+        /// App Grid.
+        Apps = "apps": "App Grid",
+        /// Calendar and Notifications.
+        Calendar = "calendar": "Calendar and Notifications",
+        /// Quick Settings.
+        Quick = "quick-settings": "Quick Settings",
+        /// Screenshot.
+        Screenshot = "screenshot": "Screenshot",
+        /// Start Screensaver.
+        Saver = "screensaver": "Start Screensaver",
+        /// Lock Screen.
+        Lock = "lock": "Lock Screen",
+    }
+
     /// The corner of a display that opens the overview when the pointer is pushed into it.
     pub enum HotCorner {
         /// None.
