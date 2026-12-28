@@ -99,6 +99,11 @@ impl OutputInfo {
         all(self) == all(other)
     }
 
+    /// Size of the panel edges as they face the user.
+    pub(crate) fn turned_millimetres(&self) -> (i32, i32) {
+        self.transform.transform_size(Size::<i32, Physical>::from(self.millimetres)).into()
+    }
+
     /// Width and height of its mode, which are the same however it is turned.
     pub fn mode(&self) -> (i32, i32) {
         self.transform.transform_size(Size::<i32, Physical>::from(self.size)).into()

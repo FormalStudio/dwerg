@@ -5,6 +5,7 @@ mod act;
 mod bindings;
 mod command;
 pub(crate) mod corner;
+mod crossing;
 pub mod devices;
 mod event;
 mod gestures;

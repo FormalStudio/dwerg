@@ -339,7 +339,7 @@ impl State {
         self.send_relative(&pointer, &event);
         let from = self.pointer();
         let to = Point::new(from.x + by.x, from.y + by.y);
-        if self.goes_freely(to) {
+        if let Some(to) = self.goes_freely(to, true) {
             let at = self.pointer();
             let stopped = Point::new(to.x - at.x, to.y - at.y);
             self.push_corner(at, by, stopped);
@@ -349,11 +349,11 @@ impl State {
 
     /// The pointer moved to a place, as that of a tablet or of a window in another desktop does.
     pub(crate) fn pointer_goes_to(&mut self, to: Point) {
-        self.goes_freely(to);
+        self.goes_freely(to, false);
     }
 
-    /// Moves the pointer as far as it may go. False when an app or a game holds it.
-    fn goes_freely(&mut self, to: Point) -> bool {
+    /// Moves the pointer as far as it may go. Returns the intended target unless an app or a game holds it.
+    fn goes_freely(&mut self, to: Point, relative: bool) -> Option<Point> {
         let from = self.pointer();
         if let Some(Held { surface, at }) = &self.input.hold {
             let inside = |place: Point| self.point_in(surface, place).filter(|_| at.is_none());
@@ -363,15 +363,20 @@ impl State {
             } else if let Some(pointer) = self.seats.pointer_handle() {
                 self.end_relative(&pointer);
             }
-            return false;
+            return None;
         }
         if let Some(screen) = self.screen_that_holds() {
             self.pointer_moved(kept_in(&[screen], from, to));
-            return false;
+            return None;
         }
-        let outputs: Vec<_> = self.outputs.ids().into_iter().filter_map(|id| self.outputs.rect(id)).collect();
+        let ids = self.outputs.ids();
+        if relative && let Some((at, aimed)) = self.across_displays(&ids, from, to) {
+            self.pointer_moved(at);
+            return Some(aimed);
+        }
+        let outputs: Vec<_> = ids.into_iter().filter_map(|id| self.outputs.rect(id)).collect();
         self.pointer_moved(kept_in(&outputs, from, to));
-        true
+        Some(to)
     }
 
     /// Puts the pointer where the app that has it wants it, as long as that is seen there and nothing over it.
