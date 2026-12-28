@@ -289,7 +289,16 @@ impl Tray {
     /// Opens the menu of an icon, or closes it.
     pub fn open_menu(&mut self, id: u32, seat: Seat, cx: &mut Context<Self>) {
         let (Some(face), Some(icons)) = (self.face(id).cloned(), self.icons.clone()) else { return };
-        if self.closes(&seat, cx) || !face.has_menu {
+        if self.closes(&seat, cx) {
+            return;
+        }
+        if !face.has_menu {
+            cx.spawn(async move |_, _| {
+                if let Err(error) = icons.context_menu(&face.key).await {
+                    tracing::debug!("no context menu of {}: {error}", face.name);
+                }
+            })
+            .detach();
             return;
         }
         let (asked, since) = (self.asked, Instant::now());
@@ -408,7 +417,7 @@ impl Tray {
                         }
                     };
                     let row = Row::new(face.name.clone(), does(Self::press));
-                    let menu = face.has_menu.then(|| Rc::new(does(Self::open_menu)) as Run);
+                    let menu = Some(Rc::new(does(Self::open_menu)) as Run);
                     Row { picture: Some(face.picture.clone()), menu, ..row }
                 };
                 vec![there.map(row).collect()]

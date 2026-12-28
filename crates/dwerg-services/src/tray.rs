@@ -80,6 +80,13 @@ impl Icons {
         self.tray.secondary_activate(key).await
     }
 
+    /// Asks an app without a dbusmenu tree to show its own menu.
+    pub async fn context_menu(&self, key: &str) -> zbus::Result<()> {
+        let Some(Item { service, path, .. }) = self.tray.item(key) else { return Ok(()) };
+        self.bus.call_method(Some(&*service), &*path, Some(ITEM), "ContextMenu", &(0i32, 0i32)).await?;
+        Ok(())
+    }
+
     /// The menu of an icon. Until [`Self::close_menu`] it is kept as the app has it.
     pub async fn open_menu(&self, key: &str) -> zbus::Result<MenuItem> {
         let menu = self.tray.open_menu(key).await?;

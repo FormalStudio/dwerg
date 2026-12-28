@@ -85,7 +85,7 @@ impl Icon {
 
     #[zbus(property)]
     fn menu(&self) -> ObjectPath<'_> {
-        ObjectPath::from_static_str_unchecked(LIST)
+        ObjectPath::from_static_str_unchecked(if self.name == "Legacy" { "/NO_DBUSMENU" } else { LIST })
     }
 
     fn activate(&self, _x: i32, _y: i32) -> fdo::Result<()> {
@@ -94,6 +94,10 @@ impl Icon {
         }
         self.hear("click");
         Ok(())
+    }
+
+    fn context_menu(&self, _x: i32, _y: i32) {
+        self.hear("context");
     }
 
     fn secondary_activate(&self, _x: i32, _y: i32) {
@@ -275,6 +279,16 @@ pub fn discs(bar: &Image, scale: u32, color: [u8; 4]) -> Vec<f64> {
     }
     let wide = runs.into_iter().filter(|(from, to)| to - from >= 12 * scale);
     wide.map(|(from, to)| f64::from(from + to + 1) / f64::from(2 * scale)).collect()
+}
+
+#[test]
+fn an_icon_without_a_menu_tree_gets_the_context_click_itself() {
+    let bar = Bar::open("1280x720", DARK);
+    let app = bar.join("Legacy", RED, true);
+    let x = discs(&bar.stage.bar(1, 32), 1, RED)[0];
+    bar.click(x, 0., RIGHT_BUTTON);
+    app.hears(&["context"]);
+    bar.menu(false);
 }
 
 #[test]
