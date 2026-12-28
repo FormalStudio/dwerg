@@ -85,6 +85,21 @@ fn an_app_inherits_the_desktop_pointer_and_its_changes() {
 }
 
 #[test]
+fn the_primary_display_can_arrive_after_xwayland_has_started() {
+    let desk = Desk::start(&[QUARTER[0]]);
+    let app = x11_app(&desk);
+    let primary = |name| monitors(&app).iter().any(|(output, _, primary)| output == name && *primary);
+    desk.until("the first display is primary", |_| primary("HEADLESS-1"));
+    desk.control(&Command::Settings { toml: "[[display]]\nmodel = 'Headless 2'\nprimary = true".into() });
+    desk.control(&Command::Connect { output: QUARTER[1].into() });
+    desk.until("the new display is primary at its own pixels", |_| primary("HEADLESS-2"));
+    let window = app.window("game", (0, 0, 640, 480), BLUE);
+    open(&desk, &app, window, "game");
+    assert_eq!(on(&desk, 2, BLUE), Some([0., 0., 640., 480.]));
+    assert_eq!(on(&desk, 1, BLUE), None);
+}
+
+#[test]
 fn a_display_of_a_smaller_scale_is_there_at_both_sizes() {
     let desk = Desk::start(&TWICE);
     let app = x11_app(&desk);

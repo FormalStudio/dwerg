@@ -3,6 +3,7 @@
 use std::{
     io,
     path::{Path, PathBuf},
+    time::Duration,
 };
 
 use dwerg_layout::{OutputId, Rect};
@@ -18,7 +19,7 @@ use smithay::{
         },
     },
     utils::{Logical, Rectangle, Transform},
-    xwayland::XWaylandClientData,
+    xwayland::{XWaylandClientData, xwm::PrimaryOutputError},
 };
 
 use super::{
@@ -218,15 +219,30 @@ impl State {
             if let Err(error) = manager.tell_free(&screen.parts) {
                 tracing::debug!(%error, "X11 was not told what is free");
             }
-            // It does not know a display that has just come, and says so when it does.
-            if let Err(error) = manager.wm.set_randr_primary_output(primary.as_ref()) {
-                tracing::debug!(%error, "X11 has no primary display");
-            }
             manager.screen = screen;
+            state.tell_x11_primary(primary, 0);
             if !arrow {
                 state.request_arrow(cursor);
             }
         });
+    }
+
+    /// RandR can still lack the output we just advertised over Wayland. Its primary stays the same then,
+    /// so there is no primary change event to try again on. Give Xwayland up to two seconds to catch up.
+    fn tell_x11_primary(&mut self, primary: Option<Output>, attempt: u32) {
+        let Some(manager) = self.x11.manager() else { return };
+        if manager.screen.primary != primary.as_ref().map(Output::name) {
+            return;
+        }
+        match manager.wm.set_randr_primary_output(primary.as_ref()) {
+            Err(PrimaryOutputError::OutputUnknown) if attempt < 7 => {
+                self.in_real_time(Duration::from_millis(16 << attempt), move |state| {
+                    state.in_x11(|state| state.tell_x11_primary(primary, attempt + 1));
+                });
+            }
+            Err(error) => tracing::debug!(%error, "X11 has no primary display"),
+            Ok(()) => {}
+        }
     }
 
     /// Arranges the displays anew when one is new, has gone or has another place. While a window of X11 is open the scale stays,
