@@ -31,6 +31,8 @@ pub enum Item {
     Input,
     /// That the screen is shared, while it is. A press ends that.
     Sharing,
+    /// A press stops the local recording.
+    Recording,
     /// The camera, the microphone and the location, while an app uses them. It is no button.
     Privacy,
     /// The state of the system, which opens the quick settings.
@@ -104,6 +106,7 @@ impl Items {
         for items in [&mut items.start, &mut items.middle, &mut items.after, &mut items.end] {
             if let Some(privacy) = items.iter().position(|item| *item == Item::Privacy) {
                 items.insert(privacy, Item::Sharing);
+                items.insert(privacy + 1, Item::Recording);
             }
             if let Some(input) = items.iter().position(|item| *item == Item::Input && bar.lock_keys != BarLockKeys::Off)
             {
@@ -129,12 +132,12 @@ mod tests {
         let (left, center, right) = (list(&["clock", "weather"]), list(&["clock"]), list(&["status", "tray"]));
         let bar = Bar { left, center, right, ..Bar::default() };
         let items = Items::new(&bar, false);
-        let end = vec![Item::Sharing, Item::Privacy, Item::Status, Item::Tray];
+        let end = vec![Item::Sharing, Item::Recording, Item::Privacy, Item::Status, Item::Tray];
         assert_eq!(items, Items { start: vec![Item::Clock], end, ..Items::default() });
-        let all = [Item::Clock, Item::Sharing, Item::Privacy, Item::Status, Item::Tray];
+        let all = [Item::Clock, Item::Sharing, Item::Recording, Item::Privacy, Item::Status, Item::Tray];
         assert_eq!(items.all().collect::<Vec<_>>(), all);
         let bar = Bar { left: list(&["indicators", "clock"]), ..bar };
-        assert_eq!(Items::new(&bar, false).start, [Item::Sharing, Item::Privacy, Item::Clock]);
+        assert_eq!(Items::new(&bar, false).start, [Item::Sharing, Item::Recording, Item::Privacy, Item::Clock]);
     }
 
     #[test]
@@ -153,21 +156,23 @@ mod tests {
 
     #[test]
     fn a_notch_divides_the_middle_at_the_clock_or_in_halves() {
-        use Item::{Date, Input, LockKeys, Privacy, Sharing, Status, Time, Workspaces};
+        use Item::{Date, Input, LockKeys, Privacy, Recording, Sharing, Status, Time, Workspaces};
         let around = |names: &[&str]| {
             let center = names.iter().map(|name| (*name).to_owned()).collect();
             let items = Items::new(&Bar { center, left: vec![], right: vec![], ..Bar::default() }, true);
-            assert!(items.start.is_empty() && items.end.iter().all(|item| [Sharing, Privacy].contains(item)));
+            assert!(
+                items.start.is_empty() && items.end.iter().all(|item| [Sharing, Recording, Privacy].contains(item))
+            );
             (items.middle, items.after)
         };
         assert_eq!(around(&["clock"]), (vec![Date], vec![Time]));
         assert_eq!(
             around(&["input", "clock", "status"]),
-            (vec![LockKeys, Input, Date], vec![Time, Sharing, Privacy, Status])
+            (vec![LockKeys, Input, Date], vec![Time, Sharing, Recording, Privacy, Status])
         );
         assert_eq!(
             around(&["input", "status", "workspaces"]),
-            (vec![LockKeys, Input, Sharing, Privacy, Status], vec![Workspaces])
+            (vec![LockKeys, Input, Sharing, Recording, Privacy, Status], vec![Workspaces])
         );
         assert_eq!(around(&[]), (vec![], vec![]));
     }

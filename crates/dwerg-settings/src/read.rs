@@ -78,12 +78,53 @@ pub(crate) fn settings(text: Result<String, Unread>, last: &Settings) -> (Settin
     }
 }
 
+pub(crate) fn declarations(file: &Path) -> impl Iterator<Item = (Origin, std::path::PathBuf)> + '_ {
+    [("fspec", "fspec.toml"), ("Home Manager", "home-manager.toml")]
+        .into_iter()
+        .filter(move |_| file.file_name().is_some_and(|name| name == "settings.toml"))
+        .map(move |(manager, name)| (Origin::Managed(manager), file.with_file_name(name)))
+}
+
+/// A first login must not shadow declarative settings with a GNOME import.
+pub fn has_declarations(file: &Path) -> bool {
+    declarations(file).any(|(_, path)| path.symlink_metadata().is_ok())
+}
+
+pub(crate) fn layered(file: &Path, user: Result<String, Unread>, last: &Settings) -> (Settings, Vec<Mistake>) {
+    let mut layers = Vec::new();
+    let mut errors = Vec::new();
+    for (origin, path) in declarations(file) {
+        match text(&path) {
+            Ok(data) if data.is_empty() => (),
+            Ok(data) => layers.push((origin, data)),
+            Err(error) => {
+                errors.push(Mistake { origin: origin.clone(), ..error.into() });
+                if let Some(table) = last.layer(&origin) {
+                    layers.push((origin, toml::to_string(table).unwrap_or_default()));
+                }
+            }
+        }
+    }
+    let Ok(data) = user else { return settings(user, last) };
+    layers.push((Origin::User, data));
+    let (settings, mut mistakes) = Settings::from_layers(layers, last);
+    mistakes.extend(errors);
+    (settings, mistakes)
+}
+
+pub(crate) fn inherited(file: &Path, key: &str) -> Option<Value> {
+    if !has_declarations(file) {
+        return None;
+    }
+    layered(file, Ok(String::new()), &Settings::default()).0.beneath(key).map(|(_, value)| value.clone())
+}
+
 /// Reads the settings once. `kept` is the file of [`kept_file`](crate::kept_file), where a value is taken from that is
 /// wrong in the user's own. Whoever wants to know of a change starts a [`Watch`](crate::Watch) in place of this.
 pub fn read_settings(file: &Path, kept: Option<&Path>) -> (Settings, Vec<Mistake>) {
-    let (settings, mistakes) = settings(text(file), &Settings::default());
+    let (settings, mistakes) = layered(file, text(file), &Settings::default());
     match kept.filter(|_| !mistakes.is_empty()) {
-        Some(kept) => self::settings(text(file), &last(kept)),
+        Some(kept) => layered(file, text(file), &last(kept)),
         None => (settings, mistakes),
     }
 }

@@ -66,7 +66,7 @@ pub use layouts::{
     write_display, write_display_layout, write_displays, write_workspace_layout,
 };
 pub use pins::{PinChange, of_pin, write_pin};
-pub use read::read_settings;
+pub use read::{has_declarations, read_settings};
 pub use record::{
     About, Applies, Choice, Colour, Either, Field, Form, Import, Kind, Level, More, Page, Plugin, Record, Setting,
     Waits, records, reference,
@@ -125,6 +125,8 @@ pub enum Origin {
     Default,
     /// The plugin of this name.
     Plugin(String),
+    /// A declarative default supplied by a configuration manager.
+    Managed(&'static str),
     /// The user's file.
     User,
 }
@@ -239,7 +241,7 @@ impl Settings {
 
     /// What the user has said of displays, for [`of_displays`](Self::of_displays).
     pub fn displays(&self) -> String {
-        let said = self.layer(&Origin::User).and_then(|user| user.get(layouts::DISPLAYS)).cloned();
+        let said = self.layers.iter().rev().find_map(|(_, table)| table.get(layouts::DISPLAYS)).cloned();
         let all: toml::Table = said.into_iter().map(|said| (layouts::DISPLAYS.to_owned(), said)).collect();
         toml::to_string(&all).unwrap_or_default()
     }

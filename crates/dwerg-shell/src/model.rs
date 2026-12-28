@@ -217,6 +217,8 @@ pub struct Desktop {
     pub shares: BTreeMap<u32, String>,
     /// Whether the session is locked, and nobody sees what the shell shows.
     pub locked: bool,
+    /// The local screen recording, independently stoppable from portal shares.
+    pub(crate) recording: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
     /// Until when the user keeps the machine awake: nothing while not at all, and without a time for good.
     pub awake: Option<Option<Instant>>,
     /// Whether the user is asked for a password, and nothing else may ask then.

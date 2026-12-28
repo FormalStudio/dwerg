@@ -56,6 +56,7 @@ pub struct Input {
     /// The key whose action is done again and again.
     repeats: Option<(u32, TimerId)>,
     corner: corner::Pushed,
+    glide: Option<TimerId>,
     hold: Option<hold::Held>,
     inhibit: inhibit::Inhibit,
     hotkeys: hotkeys::Hotkeys,
@@ -97,6 +98,7 @@ impl Input {
             waiting: waiting::Waiting::default(),
             repeats: None,
             corner: corner::Pushed::default(),
+            glide: None,
             hold: None,
             inhibit: inhibit::Inhibit::new(display),
             hotkeys: hotkeys::Hotkeys::new(display, access),

@@ -209,7 +209,10 @@ fn groups(page: Page) -> Vec<Together> {
         Page::Windows => &[
             ("Window Layout", &["tiling.layout", crate::plugins::LAYOUT, "tiling.column-width"]),
             ("Title Bar", &["windows.buttons", "windows.buttons-side", "windows.round-corners"]),
-            ("Focus and Movement", &["windows.focus", "windows.modifier", "windows.modifier-resizes"]),
+            (
+                "Focus and Movement",
+                &["windows.focus", "windows.pointer-follows-focus", "windows.modifier", "windows.modifier-resizes"],
+            ),
             ("Tiling", &["tiling.edges", "tiling.together", "tiling.offer", "tiling.gap", "tiling.outer-gap"]),
             ("Switch Between", &["switcher.alt-tab", "switcher.super-tab", "switcher.workspace"]),
             ("Window Rules", &["windows.rule"]),

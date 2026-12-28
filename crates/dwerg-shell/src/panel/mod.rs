@@ -216,6 +216,7 @@ pub struct Panel {
     in_use: InUse,
     /// Whether the screen is shared.
     is_shared: bool,
+    recording: bool,
     /// The icons of apps, as [`Tray::faces`] has them, and the button here whose menu is open.
     faces: Vec<Face>,
     hangs: Option<Item>,
@@ -228,7 +229,7 @@ pub struct Panel {
     /// Whether its display is to have no bar. Nothing is drawn for a change then, and a screen reader hears nothing of it.
     rests: bool,
     /// The signs that are all that is seen of it, whether the screen is shared and what is used.
-    signs: Option<(bool, InUse)>,
+    signs: Option<(bool, bool, InUse)>,
     items: Items,
     /// Of each item in each ink.
     fades: Fades<(Item, Ink)>,
@@ -299,7 +300,7 @@ struct Places {
     /// The buttons of the icons of apps.
     tray: Rc<RefCell<HashMap<Item, Bounds<Pixels>>>>,
     /// That the screen is shared, and what else apps use.
-    signs: [Rc<Cell<Option<Bounds<Pixels>>>>; 2],
+    signs: [Rc<Cell<Option<Bounds<Pixels>>>>; 3],
     /// How wide what is in each of the bar's lists is.
     wide: Rc<Cell<[Pixels; 4]>>,
     /// Whether the pointer is on that.
@@ -379,11 +380,12 @@ impl Panel {
             let look = Look::of(cx);
             // Only what is cut in other pieces for a motion is drawn again when that ends.
             let cuts = moving != panel.moving && panel.has_two_inks(look);
-            let before = (panel.seen.clone(), panel.views, panel.is_shared);
+            let before = (panel.seen.clone(), panel.views, panel.is_shared, panel.recording);
             panel.is_shared = !desktop.shares.is_empty();
+            panel.recording = desktop.recording.is_some();
             panel.see(seen, moving);
-            let same =
-                before == (panel.seen.clone(), panel.views, panel.is_shared) && panel.rests == panel.is_to_rest(cx);
+            let same = before == (panel.seen.clone(), panel.views, panel.is_shared, panel.recording)
+                && panel.rests == panel.is_to_rest(cx);
             if !cuts && same {
                 return;
             }
@@ -448,6 +450,7 @@ impl Panel {
         let desktop = shown.desktop.read(cx);
         let (seen, moving) = (desktop.seen(display, cx), desktop.moving);
         let is_shared = !desktop.shares.is_empty();
+        let recording = desktop.recording.is_some();
         let news = News::new(shown.notices.read(cx), |on| on == display);
         let playing = Playing::new(shown.playing.read(cx), |on| on == display);
         let (time, icons) = (shown.clock.read(cx).time.clone(), (shown.icons(cx), false));
@@ -474,6 +477,7 @@ impl Panel {
             time,
             in_use,
             is_shared,
+            recording,
             faces,
             hangs: None,
             drives: (shown_drives, false),
@@ -604,7 +608,7 @@ impl Panel {
             }
         }
         let signs = !rests && !self.is_seen && self.bar.hide != BarHide::Never;
-        let signs = signs.then_some((self.is_shared, self.in_use));
+        let signs = signs.then_some((self.is_shared, self.recording, self.in_use));
         let rested = std::mem::replace(&mut self.rests, rests);
         let before = std::mem::replace(&mut self.signs, signs);
         if rested && rests || signs.is_some() && signs == before {
@@ -629,7 +633,7 @@ impl Panel {
 
     /// Whether it says that somebody sees, hears or finds the user, which is seen without the bar as well.
     fn has_sign(&self) -> bool {
-        self.is_shared || self.in_use != InUse::default()
+        self.is_shared || self.recording || self.in_use != InUse::default()
     }
 
     /// Whether GPUI holds on to what it draws in while nobody sees it.
@@ -743,6 +747,7 @@ impl Panel {
             Item::Drives => self.drives.0,
             Item::Headphones => self.headset.is_some(),
             Item::Sharing => self.is_shared,
+            Item::Recording => self.recording,
             Item::App(_) | Item::Others => self.all().contains(&item),
             _ => true,
         }
@@ -862,6 +867,11 @@ impl Panel {
             Item::Input => desktop.next_layout(),
             Item::Status | Item::Headphones => desktop.toggle(quick::NAME),
             Item::Sharing => desktop.end_shares(),
+            Item::Recording => {
+                if let Some(stop) = &desktop.recording {
+                    stop.store(true, std::sync::atomic::Ordering::Release);
+                }
+            }
             Item::Drives
             | Item::Plugins
             | Item::LockKeys
@@ -1048,14 +1058,22 @@ impl Panel {
                 let icon = Glyph::symbolic(Icon::Archive, "media-removable-symbolic");
                 (words::DRIVES.into(), style.bar_icons([icon], ink).into_any_element())
             }
-            Item::Sharing => {
-                if !self.is_shared {
+            Item::Sharing | Item::Recording => {
+                let recording = item == Item::Recording;
+                if !(if recording { self.recording } else { self.is_shared }) {
                     return None;
                 }
-                let icon = Glyph::symbolic(Icon::Share, "screen-shared-symbolic");
+
+                let icon = if recording {
+                    Glyph::of(Icon::Square)
+                } else {
+                    Glyph::symbolic(Icon::Share, "screen-shared-symbolic")
+                };
                 let icon = style.bar_icons([icon], dwerg_ui::bar::in_use(ink));
-                let icon = icon.when(drawn == Ink::Desktop, |icon| icon.relative().child(place(&self.places.signs[0])));
-                (words::STOP_SHARING.into(), icon.into_any_element())
+                let icon = icon.when(drawn == Ink::Desktop, |icon| {
+                    icon.relative().child(place(&self.places.signs[if recording { 2 } else { 0 }]))
+                });
+                ((if recording { "Stop Recording" } else { words::STOP_SHARING }).into(), icon.into_any_element())
             }
             Item::Tray => return None,
         };
@@ -1089,7 +1107,9 @@ impl Panel {
             .when(drawn == Ink::Desktop, |button| button.track_focus(handle))
             .when(drawn == Ink::Desktop && !self.rests, |button| {
                 let button = button.role(Name::Button).aria_label(name);
-                button.when(!matches!(item, Item::Input | Item::Sharing), |button| button.aria_expanded(open))
+                button.when(!matches!(item, Item::Input | Item::Sharing | Item::Recording), |button| {
+                    button.aria_expanded(open)
+                })
             })
             .on_mouse_move(cx.listener(move |panel, event, _, cx| {
                 panel.enter(item, event, cx);

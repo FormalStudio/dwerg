@@ -505,9 +505,13 @@ impl Model {
         self.now(key).and_then(Value::as_array).cloned().unwrap_or_default()
     }
 
-    /// Changes all of a list. One without anything goes from the file.
+    /// Changes all of a list. An empty override must still hide an inherited list.
     pub fn set_entries(&mut self, key: &str, entries: Vec<Value>, cx: &mut Context<Self>) {
-        self.set(key, (!entries.is_empty()).then_some(Value::Array(entries)), cx);
+        self.set(
+            key,
+            (!entries.is_empty() || self.settings.beneath(key).is_some()).then_some(Value::Array(entries)),
+            cx,
+        );
     }
 
     /// Where an entry of a list is after the list has changed, or none if it is there no longer. A new one, which `was`
@@ -545,7 +549,7 @@ impl Model {
         self.last += 1;
         let was = match self.changes.get(key) {
             Some(change) => change.value.clone(),
-            None => self.now(key).filter(|_| *self.origin(key) == Origin::User).cloned(),
+            None => self.now(key).filter(|_| matches!(self.origin(key), Origin::User | Origin::Managed(_))).cloned(),
         };
         self.writer.send(key, self.last, was, value.clone());
         self.changes.insert(key.to_owned(), Change { number: self.last, value, written: false });
@@ -681,7 +685,18 @@ impl Model {
             return Some(("Settings are locked.".into(), true));
         }
         let name = self.file.file_name().unwrap_or_default().to_string_lossy();
-        let mistake = self.mistakes.iter().find(|mistake| mistake.origin == Origin::User && mistake.key.is_empty())?;
+        let Some(mistake) =
+            self.mistakes.iter().find(|mistake| mistake.origin == Origin::User && mistake.key.is_empty())
+        else {
+            if let Some((source, mistake)) = self.mistakes.iter().find_map(|m| match m.origin {
+                Origin::Managed(source) => Some((source, m)),
+                _ => None,
+            }) {
+                let at = mistake.line.map_or_else(String::new, |line| format!(" on line {line}"));
+                return Some((format!("{source}{at} · {}", mistake.error), false));
+            }
+            return None;
+        };
         Some(match mistake.line {
             Some(line) => {
                 (format!("Line {line} of {name}: {}. Nothing is changed until it is right.", mistake.error), true)

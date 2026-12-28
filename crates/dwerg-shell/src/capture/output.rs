@@ -26,27 +26,32 @@ pub(super) async fn deliver(image: RgbaImage, cx: &mut AsyncApp) -> anyhow::Resu
         // GPUI's Wayland clipboard only offers text. wl-copy makes its own connection.
         let mut copy = Command::new("wl-copy");
         copy.env_remove("WAYLAND_SOCKET").args(["--type", "image/png"]);
-        output(image, folder(), &name, &mut copy)
+        output(image, folder("PICTURES", "Pictures", "Screenshots"), &name, &mut copy)
     })
     .await
 }
 
-fn folder() -> anyhow::Result<PathBuf> {
-    let absolute = |key| env::var_os(key).map(PathBuf::from).filter(|path| path.is_absolute());
+pub(super) fn folder(kind: &str, fallback: &str, sub: &str) -> anyhow::Result<PathBuf> {
+    let absolute = |key: &str| env::var_os(key).map(PathBuf::from).filter(|path| path.is_absolute());
     let home = env::home_dir().filter(|path| path.is_absolute()).context("no home for screenshots")?;
-    let pictures = absolute("XDG_PICTURES_DIR").or_else(|| {
+    let pictures = absolute(&format!("XDG_{kind}_DIR")).or_else(|| {
         let config = absolute("XDG_CONFIG_HOME").unwrap_or_else(|| home.join(".config"));
         let dirs = fs::read_to_string(config.join("user-dirs.dirs")).ok()?;
-        pictures_in(&dirs, &home)
+        directory_in(&dirs, &home, kind)
     });
-    Ok(pictures.unwrap_or_else(|| home.join("Pictures")).join("Screenshots"))
+    Ok(pictures.unwrap_or_else(|| home.join(fallback)).join(sub))
 }
 
 // xdg-user-dirs writes double-quoted paths, escaping shell metacharacters.
+#[cfg(test)]
 fn pictures_in(dirs: &str, home: &Path) -> Option<PathBuf> {
+    directory_in(dirs, home, "PICTURES")
+}
+
+fn directory_in(dirs: &str, home: &Path, kind: &str) -> Option<PathBuf> {
     dirs.lines().find_map(|line| {
         let (key, value) = line.split_once('=')?;
-        if key.trim() != "XDG_PICTURES_DIR" {
+        if key.trim() != format!("XDG_{kind}_DIR") {
             return None;
         }
         let value = value.trim().strip_prefix('"')?.strip_suffix('"')?;

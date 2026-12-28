@@ -240,7 +240,7 @@ pub fn write_displays(file: &Path, monitors: &[Monitor], all: &[(usize, Vec<Said
     are_there(monitors, all)?;
     let mut before = Vec::new();
     write(file, DISPLAYS, |said| {
-        let (new, was) = arranged(said, monitors, all);
+        let (new, was) = arranged(file, said, monitors, all);
         before = was;
         new
     })?;
@@ -262,6 +262,7 @@ type OneOf<'a> = (usize, Vec<(&'a str, Option<Value>)>);
 
 /// The list with what some displays have of their own, and what it said of that before.
 pub(crate) fn arranged<'a>(
+    file: &Path,
     said: Option<Value>,
     monitors: &[Monitor],
     all: &[OneOf<'a>],
@@ -312,7 +313,7 @@ pub(crate) fn arranged<'a>(
             }
         }
     }
-    ((!tables.is_empty()).then(|| tables.into()), before)
+    ((!tables.is_empty() || crate::read::inherited(file, DISPLAYS).is_some()).then(|| tables.into()), before)
 }
 
 /// The tables of a list. What is none counts as nothing.
@@ -384,7 +385,7 @@ fn change(file: &Path, key: &str, with: impl Fn(&mut Vec<Table>)) -> Result<(), 
     write(file, key, |said| {
         let mut tables = said.and_then(|said| said.try_into().ok()).unwrap_or_default();
         with(&mut tables);
-        (!tables.is_empty()).then(|| tables.into())
+        (!tables.is_empty() || crate::read::inherited(file, key).is_some()).then(|| tables.into())
     })?;
     Ok(())
 }
@@ -550,6 +551,18 @@ mod tests {
         for wrong in ["", "2560", "2560x", "0x1440", "2560x1440@60", "-1x5", "70000x1"] {
             assert_eq!(size(wrong), None, "{wrong}");
         }
+    }
+
+    #[test]
+    fn clearing_the_only_managed_workspace_layout_hides_it() {
+        let folder = tempfile::tempdir().unwrap();
+        let file = folder.path().join("settings.toml");
+        fs::write(folder.path().join("fspec.toml"), "[[workspaces.layout]]\nworkspace = 2\nlayout = 'free'\n").unwrap();
+        write_workspace_layout(&file, 2, None).unwrap();
+        let (settings, mistakes) = crate::read_settings(&file, None);
+        assert!(mistakes.is_empty(), "{mistakes:?}");
+        assert_eq!(settings.origin("workspaces.layout"), &Origin::User);
+        assert!(settings.workspaces.layout.is_empty());
     }
 
     #[test]

@@ -71,7 +71,13 @@ impl Tool {
                 });
                 cx.notify();
             }
+            "r" => {
+                self.video = !self.video;
+                self.annotate = false;
+                cx.notify();
+            }
             "e" => {
+                self.video = false;
                 self.annotate = !self.annotate;
                 cx.notify();
             }
@@ -246,10 +252,11 @@ impl Render for Tool {
             (Some(Mode::Screen), "Screen", Glyph::symbolic(Icon::Image, "video-display-symbolic")),
             (Some(Mode::Select), "Selection", Glyph::symbolic(Icon::Square, "edit-select-all-symbolic")),
             (Some(Mode::Window), "Window", Glyph::of(Icon::AppWindow)),
+            (None, "Record", Glyph::of(Icon::Video)),
             (None, "Annotate", Glyph::of(Icon::SquarePen)),
             (None, "Cancel", Glyph::symbolic(Icon::X, "window-close-symbolic")),
         ];
-        let labels = room.size.width >= style.em(380.) + px(210.);
+        let labels = room.size.width >= style.em(460.) + px(250.);
         let height = if labels { style.em(19.) + px(19.) } else { px(38.) };
         let mut bar = style
             .row()
@@ -266,11 +273,12 @@ impl Render for Tool {
             if mode == Some(Mode::Window) && shot.windows.is_empty() {
                 continue;
             }
+            let record = label == "Record";
             let annotate = label == "Annotate";
-            if annotate {
+            if record {
                 bar = bar.child(div().mx(px(3.)).w(px(1.)).h(px(20.)).bg(ink.opacity(0.2)));
             }
-            let active = mode == Some(shot.request.mode) || (annotate && self.annotate);
+            let active = mode == Some(shot.request.mode) || (annotate && self.annotate) || (record && self.video);
             let fg = if active { style.shell.on_accent } else { ink };
             let mut button = style
                 .row()
@@ -285,7 +293,12 @@ impl Render for Tool {
                 .rounded(height / 2.)
                 .child(glyph(icon, px(18.), fg, STROKE))
                 .on_click(cx.listener(move |tool, _, _, cx| {
-                    if annotate {
+                    if record {
+                        tool.video = !tool.video;
+                        tool.annotate = false;
+                        cx.notify();
+                    } else if annotate {
+                        tool.video = false;
                         tool.annotate = !tool.annotate;
                         cx.notify();
                     } else if let Some(mode) = mode {
@@ -297,7 +310,7 @@ impl Render for Tool {
                         tool.finish(false, cx);
                     }
                 }));
-            if mode.is_some() || annotate {
+            if mode.is_some() || annotate || record {
                 button = button.aria_toggled(active.into());
             }
             button = if active {
@@ -305,7 +318,7 @@ impl Render for Tool {
             } else {
                 button.hover(|s| s.bg(ink.opacity(0.12))).active(|s| s.bg(ink.opacity(0.2)))
             };
-            button = if (mode.is_some() || annotate) && labels {
+            button = if (mode.is_some() || annotate || record) && labels {
                 button.px(px(12.)).child(style.text(div(), Type::Title).child(label))
             } else {
                 button.w(height)

@@ -30,7 +30,7 @@
     not known is ignored. A request that is wrong in itself is a protocol error.
   </description>
 
-  <interface name="dwerg_shell_v1" version="8">
+  <interface name="dwerg_shell_v1" version="9">
     <description summary="the entry point">
       Gives wl_surfaces a role in the desktop, and hands out the model of the desktop.
     </description>
@@ -109,7 +109,7 @@
     </request>
   </interface>
 
-  <interface name="dwerg_lock_v1" version="8">
+  <interface name="dwerg_lock_v1" version="9">
     <description summary="the way out of a locked session">
       Locked is a state of the compositor. It begins before this process is started and ends with unlock and with
       nothing else: when the process ends or the object is destroyed, the outputs show a plain screen, and a new
@@ -195,7 +195,7 @@
     </request>
   </interface>
 
-  <interface name="dwerg_surface_v1" version="8">
+  <interface name="dwerg_surface_v1" version="9">
     <description summary="a picture the compositor places, scales, fades and clips">
       A surface stays mapped while it is closed, so that it can open on the frame after the key.
 
@@ -576,7 +576,7 @@
     </event>
   </interface>
 
-  <interface name="dwerg_drag_v1" version="8">
+  <interface name="dwerg_drag_v1" version="9">
     <description summary="something the pointer carries over the desktop">
       Between the shell's surfaces, and to the workspaces, which the compositor draws. Drags to and from apps are
       wl_data_device's.
@@ -660,7 +660,7 @@
     </event>
   </interface>
 
-  <interface name="dwerg_input_method_v1" version="8">
+  <interface name="dwerg_input_method_v1" version="9">
     <description summary="typing without taking the focus">
       The keyboard is borrowed on the same step that opens the popup, so nothing typed after the shortcut reaches
       the app. The app sees no change of focus: its caret and its selection stay. It is given back when the popup
@@ -762,7 +762,7 @@
     </event>
   </interface>
 
-  <interface name="dwerg_desktop_v1" version="8">
+  <interface name="dwerg_desktop_v1" version="9">
     <description summary="the model of windows, workspaces and outputs, and commands to it">
       The compositor's model is the only one. Each event carries the whole record, so a repeated one replaces the
       earlier. Numbers are never 0 and are not used twice in a session. A group of events ends in done, and the
@@ -1419,5 +1419,14 @@
       </description>
       <arg name="output" type="uint"/>
     </event>
+    <request name="recording_source" since="9">
+      <description summary="privacy-filtered video source">
+        A nonzero window selects only that window. Zero selects the specified output.
+        Unlike a local still, every frame covers private content.
+      </description>
+      <arg name="output" type="uint"/>
+      <arg name="window" type="uint"/>
+      <arg name="source" type="new_id" interface="ext_image_capture_source_v1"/>
+    </request>
   </interface>
 </protocol>

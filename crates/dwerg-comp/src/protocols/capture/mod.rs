@@ -84,6 +84,9 @@ pub(crate) enum Of {
     Window(WindowId),
 }
 
+/// Video always uses privacy filtering, including captures by the shell itself.
+pub(crate) struct Recording;
+
 /// What of it is shown.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Shows {
@@ -456,7 +459,7 @@ impl State {
             }
             // Print uses the shell's own ext session. A portal source is always for others.
             let local = stream.share.is_none()
-                && matches!(stream.owner, Owner::Session(_))
+                && matches!(&stream.owner, Owner::Session(session) if session.source().user_data().get::<Recording>().is_none())
                 && stream.wanted.first().is_some_and(|ask| self.is_shell(&ask.client))
                 && self.can_print_locally();
             if self.copy_snapshot(stream, local, &mut begun) {

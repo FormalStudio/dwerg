@@ -12,7 +12,7 @@ mod share;
 mod windows;
 
 pub(crate) use blur::blurred_parts;
-pub(crate) use capture::{Of, when_reached};
+pub(crate) use capture::{Of, Recording, when_reached};
 
 use dwerg_settings::Settings;
 use smithay::{

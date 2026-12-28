@@ -31,6 +31,7 @@ resvg = { workspace = true, features = ["raster-images"] }
 rustix.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+tempfile.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
 uuid.workspace = true
@@ -40,7 +41,6 @@ zeroize.workspace = true
 
 [dev-dependencies]
 dwerg-protocol = { workspace = true, features = ["client", "server"] }
-tempfile.workspace = true
 wayland-protocols = { workspace = true, features = ["client", "server"] }
 wayland-server.workspace = true
 wayland-sys = { version = "0.31", features = ["client"] }

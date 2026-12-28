@@ -28,7 +28,17 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         [] => false,
         ["--write"] => true,
         ["--first"] => return first(&file()?),
-        _ => return Err("usage: dwerg-import [--write | --first]".into()),
+        ["--check"] => {
+            let (_, mistakes) = dwerg_settings::read_settings(&file()?, None);
+            if mistakes.is_empty() {
+                return Ok(());
+            }
+            for mistake in mistakes {
+                writeln!(stderr(), "{:?}: {mistake}", mistake.origin)?;
+            }
+            return Err("invalid settings".into());
+        }
+        _ => return Err("usage: dwerg-import [--write | --first | --check]".into()),
     };
     let from = FromGnome::of_session()?;
     if writes {
@@ -58,7 +68,9 @@ fn first(file: &Path) -> Result<(), Box<dyn std::error::Error>> {
         made => made?,
     };
     // A link to a file that is not there is the user's too.
-    if !file.symlink_metadata().is_err_and(|error| error.kind() == ErrorKind::NotFound) {
+    if dwerg_settings::has_declarations(file)
+        || !file.symlink_metadata().is_err_and(|error| error.kind() == ErrorKind::NotFound)
+    {
         return Ok(());
     }
     let from = FromGnome::of_session()?;

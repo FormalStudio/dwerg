@@ -73,7 +73,8 @@ fn with_home(mut rules: Vec<Value>, app: &str, home: Option<&Home>) -> Vec<Value
 pub fn write_home(file: &Path, app: &str, home: Option<&Home>) -> Result<(), NotWritten> {
     let change = |said: Option<Value>| {
         let rules = if let Some(Value::Array(rules)) = said { rules } else { Vec::new() };
-        Some(Value::Array(with_home(rules, app, home)))
+        let rules = with_home(rules, app, home);
+        (!rules.is_empty() || crate::read::inherited(file, "windows.rule").is_some()).then_some(Value::Array(rules))
     };
     write(file, "windows.rule", change).map(drop)
 }

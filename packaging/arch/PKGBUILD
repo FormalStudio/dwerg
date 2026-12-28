@@ -18,6 +18,7 @@ depends=(
 )
 makedepends=(clang git nasm pkgconf rustup wayland-protocols)
 optdepends=(
+    'ffmpeg: record video from the screenshot picker'
     'ddcutil: brightness keys on external monitors'
     'dwerg-clearstem: firmer small letters in GTK apps'
     'fprintd: a finger that opens the lock'

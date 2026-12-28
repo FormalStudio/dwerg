@@ -89,12 +89,18 @@ impl Drop for Session {
     }
 }
 
+#[derive(Clone, Copy)]
+pub(super) enum Purpose {
+    Still(Option<u32>),
+    Video(u32, Option<u32>),
+}
+
 pub(super) fn take(
     (connection, globals, shm): Source,
     name: &str,
     desktop: Option<DwergDesktopV1>,
     windows: Vec<u32>,
-    serial: Option<u32>,
+    purpose: Purpose,
 ) -> Result<Pictures> {
     let mut queue = connection.new_event_queue::<Shot>();
     let handle = queue.handle();
@@ -114,7 +120,7 @@ pub(super) fn take(
         budget: Budget { remaining: WINDOW_BYTES, scratch: 0 },
         deadline: Instant::now() + Duration::from_secs(3),
     };
-    let result = shot.capture(&globals, &shm, &mut queue, desktop, windows, serial);
+    let result = shot.capture(&globals, &shm, &mut queue, desktop, windows, purpose);
     drop(shot);
     for output in outputs {
         output.release();
@@ -152,12 +158,18 @@ impl Shot {
         queue: &mut EventQueue<Self>,
         desktop: Option<DwergDesktopV1>,
         windows: Vec<u32>,
-        serial: Option<u32>,
+        purpose: Purpose,
     ) -> Result<Pictures> {
         self.sync(queue)?;
         let output = self.output.as_ref().context("the display is gone")?;
         let handle = queue.handle();
-        let source = if let Some(serial) = serial {
+        let source = if let Purpose::Video(id, window) = purpose {
+            desktop
+                .as_ref()
+                .filter(|d| d.version() >= 9)
+                .context("recording needs a newer compositor")?
+                .recording_source(id, window.unwrap_or(0), &handle, ())
+        } else if let Purpose::Still(Some(serial)) = purpose {
             desktop.as_ref().filter(|d| d.version() >= 6).context("no frozen display")?.capture_frozen(
                 serial,
                 &handle,
@@ -181,7 +193,9 @@ impl Shot {
         let mut clients = BTreeMap::new();
         let result = loop {
             for (id, source) in sources.by_ref().take(BATCH) {
-                let object = copies.create_session(&source, Options::empty(), &handle, id);
+                let options =
+                    if matches!(purpose, Purpose::Video(..)) { Options::PaintCursors } else { Options::empty() };
+                let object = copies.create_session(&source, options, &handle, id);
                 source.destroy();
                 let session = Session { id, object, size: None, xrgb: false, told: false, ready: None, copy: None };
                 self.batch.push(session);

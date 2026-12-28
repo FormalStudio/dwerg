@@ -27,6 +27,10 @@ table! {
         pub corner_radius: Either<Gnome, f64> = Either::This(Gnome::Gnome) => Windows / Advanced: "Corner Radius" {
             range: Some((0., 24.)), unit: "px", words: "round shadow frame",
         },
+        /// Whether changing focus with directional shortcuts brings the pointer along.
+        pub pointer_follows_focus: bool = false => Windows / Shown: "Move Pointer with Keyboard Focus" {
+            note: "Move the pointer to the center of the focused tile.", words: "cursor warp keyboard navigation",
+        },
         /// Whether a window gets the focus by a click, or as soon as the pointer is on it. With `mouse` it also loses it
         /// on the bare desktop.
         pub focus: Focus = Focus::Click => Windows / Shown: "Window Focus" {

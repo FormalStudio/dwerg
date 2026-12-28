@@ -162,8 +162,7 @@ pub fn has_two(model: &Model) -> bool {
 }
 
 fn put(key: &str, names: Vec<String>, model: &mut Model, cx: &mut Context<Model>) {
-    let value = (!names.is_empty()).then(|| Value::Array(names.into_iter().map(Value::String).collect()));
-    model.set(key, value, cx);
+    model.set_entries(key, names.into_iter().map(Value::String).collect(), cx);
 }
 
 fn put_layouts(names: Vec<String>, model: &mut Model, cx: &mut Context<Model>) {

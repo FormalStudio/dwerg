@@ -189,12 +189,12 @@ fn the_toolbar_never_starts_a_selection_and_cancel_never_saves() {
     let desk = studio(home.path(), "1200x800");
     let stage = &desk.stage;
     begin(&desk);
-    for x in [410., 510., 630., 743., 822.] {
+    for x in [365., 468., 578., 686., 793., 874.] {
         stage.point(x, 743.);
         stage.button(true);
         assert!(selecting(&stage.desk.report()));
         stage.button(false);
-        if x < 822. {
+        if x < 874. {
             assert!(selecting(&stage.desk.report()));
         }
     }
@@ -415,4 +415,50 @@ fn the_screenshot_banner_reopens_the_saved_image_and_cancel_leaves_it_alone() {
     stage.rest(selecting);
     stage.key(ESCAPE);
     assert!(first == saved(stage, home.path()));
+}
+
+#[test]
+fn record_then_print_covers_private_windows_on_screen_and_alone() {
+    for window in [false, true] {
+        let home = tempfile::tempdir().unwrap();
+        program_in(
+            home.path(),
+            "ffmpeg",
+            r#"
+[ -z "${WAYLAND_SOCKET:-}" ]
+cat > "$HOME/frames"
+printf video"#,
+        );
+        let desk = studio(home.path(), "1200x800");
+        let stage = &desk.stage;
+        stage.desk.control(&Command::Settings { toml: "apps.'org.example.Notes'.private = true".into() });
+        let ink = crate::private::INK;
+        stage.app.borrow_mut().commit(&stage.windows[0].surface, (400, 300), ink);
+        stage.settle();
+        let private = crate::windows::rgba(ink);
+        assert!(stage.desk.capture(1).bounds(private).is_some());
+        begin(&desk);
+        if window {
+            stage.key(4);
+        } // 3
+        stage.key(19); // R
+        stage.key(ENTER);
+        let frames = home.path().join("frames");
+        stage
+            .desk
+            .until("the encoder receives a frame", |r| !selecting(r) && frames.metadata().is_ok_and(|m| m.len() > 0));
+        stage.key(99); // Print
+        stage.desk.until("the recording was published", |_| {
+            fs::read_dir(home.path().join("Videos/Screencasts")).unwrap().flatten().any(|e| {
+                e.path().extension().is_some_and(|ext| ext == "mp4") && fs::read(e.path()).unwrap() == b"video"
+            })
+        });
+        let pixels = fs::read(frames).unwrap();
+        assert!(!pixels.as_chunks::<4>().0.contains(&private));
+        if !window {
+            assert!(pixels.len() >= 1200 * 800 * 4);
+        }
+        assert!(!home.path().join("clipboard").exists());
+        assert!(!selecting(&stage.desk.report()));
+    }
 }

@@ -94,3 +94,24 @@ fn a_window_leaves_the_tiles_and_comes_back() {
     key(&mut tiles, "Super+Left");
     assert_eq!(place(&tiles.desk, 2), [0., 0., 640., 800.]);
 }
+
+#[test]
+fn keyboard_focus_glides_to_the_tile_until_the_mouse_takes_over() {
+    let settings = "tiling.layout='scrolling'\nwindows.pointer-follows-focus=true\nkeys.lock=['Super+Ctrl+l']\nkeys.focus-right=['Super+l']";
+    let mut tiles = Tiles::with(&["1200x800"], settings, 2);
+    let at = |x, y| Command::Pointer { x, y };
+    tiles.desk.control(&at(950., 400.));
+    press(&tiles.desk, &keys(&"Super+Left".parse().unwrap()));
+    tiles.desk.advance(ms(80));
+    let x = tiles.desk.report().pointer.0;
+    assert!((301.0..949.0).contains(&x), "{x}");
+    tiles.desk.control(&at(100., 150.));
+    tiles.rest();
+    assert_eq!(tiles.desk.report().pointer, (100., 150.));
+    key(&mut tiles, "Super+l");
+    assert_eq!(focus(&tiles), 2);
+    assert_eq!(tiles.desk.report().pointer, (900., 400.));
+    tiles.desk.control(&Command::Settings { toml: "tiling.layout='scrolling'".into() });
+    key(&mut tiles, "Super+Left");
+    assert_eq!(tiles.desk.report().pointer, (900., 400.));
+}

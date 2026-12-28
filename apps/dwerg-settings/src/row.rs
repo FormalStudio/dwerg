@@ -154,10 +154,14 @@ impl Source {
         let default = || format!("Default · {}", control::said(record, model.default_value(record)));
         let (from, spoken) = match model.origin(key) {
             Origin::Default => return None,
+            Origin::Managed(name) => (format!("Set by {name}"), format!("set by {name}")),
             Origin::Plugin(name) => (format!("Set by {name}"), format!("set by {name}")),
             Origin::User => ("Set by you".into(), "set by you".into()),
         };
         let (back, undo) = match (model.origin(key), model.beneath(record, key)) {
+            (Origin::User, (Origin::Managed(name), value)) => {
+                (format!("{name} · {}", control::said(record, value)), Some("Remove My Override"))
+            }
             (Origin::User, (Origin::Plugin(name), value)) => {
                 (format!("{name} · {}", control::said(record, value)), Some("Remove My Override"))
             }

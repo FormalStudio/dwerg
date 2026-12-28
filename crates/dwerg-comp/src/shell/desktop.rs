@@ -271,6 +271,21 @@ impl Dispatch2<DwergDesktopV1, State> for Object {
         match request {
             Request::LayoutProvider { id } => state.layout_provider(object, id),
             Request::LayoutAnswer { serial, tree } => state.layout_answer(object, serial, &tree),
+            Request::RecordingSource { output, window, source } => {
+                use smithay::wayland::image_capture_source::{ImageCaptureSource, ImageCaptureSourceData};
+                let image = ImageCaptureSource::new();
+                image.add_instance(&init.init(source, ImageCaptureSourceData { source: image.clone() }));
+                image.user_data().insert_if_missing_threadsafe(|| crate::protocols::Recording);
+                if state.is_locked() {
+                    return;
+                }
+                let target = match WindowId::new(window) {
+                    Some(id) if state.desktop.layout().is_visible(id) && state.listed(Some(id)) != 0 => Of::Window(id),
+                    None if let Some(id) = OutputId::new(output) => Of::Output(id),
+                    _ => return,
+                };
+                image.user_data().insert_if_missing_threadsafe(|| target);
+            }
             Request::CaptureFrozen { serial, source } => {
                 use smithay::wayland::image_capture_source::{ImageCaptureSource, ImageCaptureSourceData};
                 let image = ImageCaptureSource::new();

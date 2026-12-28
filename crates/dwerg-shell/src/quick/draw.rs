@@ -218,7 +218,11 @@ impl Draw<'_, '_> {
             (Key::Lock, words::LOCK, Glyph::symbolic(Icon::Lock, "system-lock-screen-symbolic")),
             (Key::Power, words::POWER_MENU, Glyph::symbolic(Icon::Circle, "system-shutdown-symbolic")),
         ];
-        let shot = (Key::Screenshot, "Take Screenshot", Glyph::symbolic(Icon::Image, "camera-photo-symbolic"));
+        let shot = if self.quick.capture.read(self.cx).recording() {
+            (Key::Screenshot, "Stop Recording", Glyph::of(Icon::Square))
+        } else {
+            (Key::Screenshot, "Take Screenshot", Glyph::symbolic(Icon::Image, "camera-photo-symbolic"))
+        };
         let buttons =
             [shot].into_iter().chain(self.quick.has_settings.then_some(settings)).chain(buttons).collect::<Vec<_>>();
         let last = buttons.len() - 1;

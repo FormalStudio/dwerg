@@ -18,14 +18,18 @@ the settings are in [gnome-complaints.md](../research/gnome-complaints.md), what
 ## Where a value comes from
 
 ```
-default in code  <  plugin  <  your file
+default in code  <  plugin  <  fspec  <  Home Manager  <  your file
 ```
 
 | Layer | Where | Written by |
 | --- | --- | --- |
 | Default | code | |
 | Plugin | `~/.local/state/dwerg/plugin-settings.toml`, one table per plugin | the shell, never by hand |
-| You | `~/.config/dwerg/settings.toml` | Settings, an editor, fspec |
+| fspec | `~/.config/dwerg/fspec.toml` | fspec |
+| Home Manager | `~/.config/dwerg/home-manager.toml` | Home Manager |
+| You | `~/.config/dwerg/settings.toml` | Settings or an editor |
+
+See [declarative settings](../declarative.md) for both modules and examples.
 
 * **Only what differs is written.** The file of someone who changed four things has four lines. Resetting a setting removes its line.
 * **A plugin's values go when the plugin goes.** Turning it off drops its table, and what was below shows again. No clean-up code runs in the
@@ -685,7 +689,7 @@ As proposed, package by package. They are in `ARCHITECTURE.md`, `ROADMAP.md` and
 
 | Where | Change |
 | --- | --- |
-| `ARCHITECTURE.md`, "Settings" | Values have three layers: default, plugin, user. Both processes read `settings.toml` and `~/.local/state/dwerg/plugin-settings.toml` on a worker and swap the merged value. One record per setting is the source of checks, controls, search and permissions |
+| `ARCHITECTURE.md`, "Settings" | Managed defaults sit between plugin and user values. Both processes read `settings.toml` and `~/.local/state/dwerg/plugin-settings.toml` on a worker and swap the merged value. One record per setting is the source of checks, controls, search and permissions |
 | `ARCHITECTURE.md`, "The role protocol" | The auth dialog's role closes every popup and takes the whole picture, bar and plugin parts included. A plugin's part is drawn by the shell in the part's own role: the compositor needs no new role |
 | 0 core, `protocol/` | A layout's answer: workspace, serial, an arrangement ([tiling.md](tiling.md#a-plugin-as-window-manager)). A gesture action with two declared states |
 | 1A | A rest before the release counts as no speed, unlike GNOME (`docs/research/gnome/gestures.md`). A swipe catches a switch made by a key. Activate the workspace on release. `motion.speed`. Workspaces `together`, `primary`, `separate` |

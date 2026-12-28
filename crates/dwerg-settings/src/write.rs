@@ -69,7 +69,11 @@ pub fn write(
     mut change: impl FnMut(Option<Value>) -> Option<Value>,
 ) -> Result<Option<Value>, NotWritten> {
     let path = record::path(key).ok_or_else(|| NotWritten::Wrong(format!("{key} is no key")))?;
-    rewrite(file, |text| with(text, &path, &mut change), |_| Ok(()))
+    rewrite(
+        file,
+        |text| with(text, &path, |local| change(local.or_else(|| crate::read::inherited(file, key)))),
+        |_| Ok(()),
+    )
 }
 
 /// The same for the whole text. `change` returns the answer and the new text. `about` gets the answer right before that
@@ -189,8 +193,6 @@ pub(crate) fn with(
     let good = check::layer(&Origin::User, text, None).0;
     let old = get(&good, path);
     let new = change(old.cloned());
-    // A list of tables that has none is not there.
-    let new = new.filter(|new| new.as_array().is_none_or(|new| !new.is_empty()) || !record::is_tables(path));
     // A key that is not there can not go, but one that is none is a mistake of the caller's.
     if record::at(path).is_none() {
         return Err(NotWritten::Wrong(format!("nothing has the name {}", record::key(path))));
@@ -443,6 +445,23 @@ mod tests {
     fn set(text: &str, key: &str, new: Option<&str>) -> Result<String, NotWritten> {
         let new = new.map(|new| format!("a = {new}").parse::<Table>().unwrap()["a"].clone());
         Ok(with(text, &record::path(key).unwrap(), |_| new)?.1)
+    }
+
+    #[test]
+    fn empty_rules_override_the_manager_until_reset() {
+        let folder = tempfile::tempdir().unwrap();
+        let file = folder.path().join("settings.toml");
+        let rule = "[[windows.rule]]\napp='browser'\nworkspace=1\n";
+        fs::write(folder.path().join("fspec.toml"), rule).unwrap();
+        let read = || crate::read_settings(&file, None).0.value("windows.rule").unwrap();
+        assert_eq!(read().as_array().unwrap().len(), 1);
+        for local in ["", rule] {
+            fs::write(&file, local).unwrap();
+            write(&file, "windows.rule", |_| Some(Value::Array(Vec::new()))).unwrap();
+            assert_eq!(read(), Value::Array(Vec::new()));
+            write(&file, "windows.rule", |_| None).unwrap();
+            assert_eq!(read().as_array().unwrap().len(), 1);
+        }
     }
 
     #[test]

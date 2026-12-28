@@ -446,11 +446,6 @@ pub(crate) fn close(value: &mut Value, kind: &Kind) {
     }
 }
 
-/// Whether a place has a list of tables.
-pub(crate) fn is_tables(path: &[String]) -> bool {
-    at(path).is_some_and(|form| matches!(&form.kind, Kind::List(each) if matches!(each.kind, Kind::Table(_))))
-}
-
 /// The parts of a key, which is written as in the file: `apps."org.example.Notes".game`.
 pub(crate) fn path(key: &str) -> Option<Vec<String>> {
     // It is read as the key of a value, with nothing else beside it.

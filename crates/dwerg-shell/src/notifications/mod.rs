@@ -227,6 +227,22 @@ impl Notifications {
         }
     }
 
+    pub(crate) fn recording(&mut self, path: Option<PathBuf>, cx: &mut Context<Self>) {
+        if self.desktop.read(cx).locked {
+            return;
+        }
+        let mut notice = screenshot_notice(None);
+        notice.id = Id::Own("recording");
+        notice.title = if path.is_some() { "Recording Saved" } else { "Recording Unavailable" }.into();
+        notice.body = path
+            .map_or_else(
+                || "Check that FFmpeg with H.264 support is installed.".to_owned(),
+                |p| p.display().to_string(),
+            )
+            .into();
+        self.take_in(notice, None, cx);
+    }
+
     /// Only the latest shot has a preview. Its path lives as long as that banner.
     pub(crate) fn screenshot(&mut self, saved: Option<(PathBuf, bool, Arc<RenderImage>)>, cx: &mut Context<Self>) {
         if self.desktop.read(cx).locked {

@@ -253,10 +253,54 @@ fn is_in(part: &Rect, whole: Rect) -> bool {
 #[derive(Default)]
 pub(super) struct Tint {
     pub color: Option<[u8; 3]>,
+    candidate: Option<(Option<[u8; 3]>, u8)>,
     queued: bool,
     serial: u64,
     reading: u64,
     dirty: bool,
+}
+
+impl Tint {
+    // Accept the first background promptly. Later changes must persist across
+    // four samples, including when a single commit is followed by silence.
+    fn observe(&mut self, next: Option<[u8; 3]>) -> bool {
+        let near = |a: Option<[u8; 3]>, b: Option<[u8; 3]>| match (a, b) {
+            (Some(a), Some(b)) => a.iter().zip(b).all(|(&x, y)| x.abs_diff(y) <= 6),
+            _ => a == b,
+        };
+        if near(self.color, next) {
+            self.candidate = None;
+            return false;
+        }
+        if self.color.is_some() {
+            let (base, n) = self.candidate.filter(|(base, _)| near(*base, next)).unwrap_or((next, 0));
+            if n < 3 {
+                self.candidate = Some((base, n + 1));
+                self.dirty = true;
+                return false;
+            }
+        }
+        self.color = next;
+        self.candidate = None;
+        true
+    }
+}
+
+#[test]
+fn scrolling_past_contrasting_content_keeps_the_bar_until_a_background_settles() {
+    let mut bar = Tint::default();
+    assert!(bar.observe(Some([24; 3])));
+    for _ in 0..10 {
+        for c in [Some([180; 3]), Some([190; 3]), None, Some([27; 3])] {
+            assert!(!bar.observe(c));
+        }
+    }
+    assert_eq!(bar.color, Some([24; 3]));
+    for v in [140, 141, 139] {
+        assert!(!bar.observe(Some([v; 3])));
+    }
+    assert!(bar.observe(Some([142; 3])));
+    assert_eq!(bar.color, Some([142; 3]));
 }
 
 // The median ignores isolated text and controls. Samples are premultiplied RGBA.
@@ -329,10 +373,11 @@ impl State {
             }
             let Some(pixels) = state.backend.renderer(device).and_then(|r| r.pixels(&reading).ok()) else { return };
             let color = background(pixels);
-            if tint.color != color {
-                tint.color = color;
+            if tint.observe(color) {
                 state.frame_window(id);
                 state.redraw_all();
+            } else if tint.candidate.is_some() {
+                state.match_bar(id, true);
             }
         });
     }

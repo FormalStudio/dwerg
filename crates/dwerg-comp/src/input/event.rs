@@ -82,6 +82,11 @@ impl State {
     /// The user's hands did something.
     pub fn hands_did(&mut self, event: HandEvent) {
         use HandEvent as E;
+        if !matches!(event, E::Key { .. } | E::KeyLost { .. })
+            && let Some(timer) = self.input.glide.take()
+        {
+            self.cancel(timer);
+        }
         if let E::PointerBy { by, .. } = &event
             && self.pushing_saver_corner(*by)
         {

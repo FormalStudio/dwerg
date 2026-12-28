@@ -28,7 +28,7 @@ use rustix::{
 use crate::{
     Mistake, Origin, Settings,
     parse::parse,
-    read::{self, Unread, keep, read_settings, settings, text},
+    read::{self, Unread, keep, read_settings, text},
     write::tidy,
 };
 
@@ -99,7 +99,7 @@ impl Watch {
                 };
                 keep(&told.0);
                 while let Some(text) = files.next(&stop, is_written) {
-                    let new = self::settings(text, &told.0);
+                    let new = read::layered(&files.file, text, &told.0);
                     if new != told {
                         told = new.clone();
                         keep(&new.0);
@@ -336,6 +336,16 @@ impl Files {
 /// The folders on the way to a file, through every link, each with the names in it that can lead elsewhere: a link, the
 /// file, or the first one that is not there.
 fn folders(file: &Path) -> BTreeMap<PathBuf, BTreeSet<OsString>> {
+    let mut all = one_path(file);
+    for (_, path) in read::declarations(file) {
+        for (dir, names) in one_path(&path) {
+            all.entry(dir).or_default().extend(names);
+        }
+    }
+    all
+}
+
+fn one_path(file: &Path) -> BTreeMap<PathBuf, BTreeSet<OsString>> {
     let parts = |path: &Path| path.components().map(|part| part.as_os_str().to_owned()).collect::<VecDeque<_>>();
     let (mut folders, mut left, mut at) = (BTreeMap::<_, BTreeSet<_>>::new(), parts(file), PathBuf::from("/"));
     let mut links = 0;
@@ -858,4 +868,36 @@ mod tests {
         next(&told);
         sleeps(&thread);
     }
+}
+
+#[test]
+fn managers_reload_without_owning_the_users_overrides() {
+    use std::{fs, os::unix::fs::symlink, sync::mpsc};
+    let dir = tempfile::tempdir().unwrap();
+    let user = dir.path().join("settings.toml");
+    let fspec = dir.path().join("fspec.toml");
+    let hm = dir.path().join("home-manager.toml");
+    fs::write(&fspec, "workspaces.names=['Code']\nwindows.pointer-follows-focus=true").unwrap();
+    let (tx, rx) = mpsc::channel();
+    let (initial, errors, _watch) = Watch::start(&user, None, move |s, e| tx.send((s, e)).unwrap());
+    assert!(errors.is_empty());
+    assert_eq!(initial.origin("workspaces.names"), &Origin::Managed("fspec"));
+    let next = || rx.recv_timeout(Duration::from_secs(5)).unwrap().0;
+    let store = dir.path().join("store");
+    fs::write(&store, "workspaces.names=['Web']").unwrap();
+    symlink(&store, &hm).unwrap();
+    assert_eq!(next().origin("workspaces.names"), &Origin::Managed("Home Manager"));
+    crate::write(&user, "workspaces.names", |old| {
+        assert_eq!(old.unwrap().as_array().unwrap()[0].as_str(), Some("Web"));
+        Some(vec!["Mine"].into())
+    })
+    .unwrap();
+    assert_eq!(next().origin("workspaces.names"), &Origin::User);
+    crate::write(&user, "workspaces.names", |_| None).unwrap();
+    assert_eq!(next().origin("workspaces.names"), &Origin::Managed("Home Manager"));
+    fs::remove_file(hm).unwrap();
+    let restored = next();
+    assert!(restored.windows.pointer_follows_focus);
+    assert_eq!(restored.origin("workspaces.names"), &Origin::Managed("fspec"));
+    assert_eq!(fs::read_to_string(store).unwrap(), "workspaces.names=['Web']");
 }

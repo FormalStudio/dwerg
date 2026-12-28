@@ -73,7 +73,7 @@ impl Trial {
         let change = |text: &str| {
             let mut before = Vec::new();
             let (_, after) = with(text, &path, |said| {
-                let (new, was) = arranged(said, monitors, all);
+                let (new, was) = arranged(file, said.or_else(|| crate::read::inherited(file, DISPLAYS)), monitors, all);
                 before = was;
                 new
             })?;
@@ -143,7 +143,8 @@ impl Change {
             if text == self.after {
                 return Ok(((), self.before.clone()));
             }
-            let (_, after) = with(text, &path, |said| arranged(said.clone(), &self.monitors, &self.back(said)).0)?;
+            let (_, after) =
+                with(text, &path, |said| arranged(file, said.clone(), &self.monitors, &self.back(said)).0)?;
             Ok(((), after))
         };
         rewrite(file, change, |_| Ok(()))

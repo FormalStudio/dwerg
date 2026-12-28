@@ -3,6 +3,7 @@ mod editor;
 mod freeze;
 mod output;
 mod picker;
+mod record;
 
 use crate::{
     model::{Desktop, Target},
@@ -60,6 +61,8 @@ pub(crate) struct Tool {
     waiting: Option<Request>,
     reading: bool,
     shot: Option<Frozen>,
+    video: bool,
+    stop: Option<(Arc<std::sync::atomic::AtomicBool>, u32)>,
     annotate: bool,
     editor: Option<editor::Editor>,
     surface: Option<Surface>,
@@ -76,6 +79,11 @@ pub(crate) fn new(desktop: Entity<Desktop>, notices: Entity<Notifications>, cx: 
         cx.subscribe(&desktop, |tool: &mut Tool, _, target: &Target, cx| tool.target(target, cx)).detach();
         cx.observe(&desktop, |tool, desktop, cx| {
             let model = desktop.read(cx);
+            if let Some((stop, id)) = &tool.stop
+                && (model.locked || !model.outputs.contains_key(id))
+            {
+                stop.store(true, std::sync::atomic::Ordering::Release);
+            }
             if model.locked || tool.shot.as_ref().is_some_and(|shot| !shot.request.valid(model, cx)) {
                 tool.generation = tool.generation.wrapping_add(1);
                 tool.waiting = None;
@@ -91,6 +99,8 @@ pub(crate) fn new(desktop: Entity<Desktop>, notices: Entity<Notifications>, cx: 
             waiting: None,
             reading: false,
             shot: None,
+            video: false,
+            stop: None,
             annotate: false,
             editor: None,
             surface: None,
@@ -116,6 +126,10 @@ impl Tool {
     }
 
     fn start(&mut self, mode: Mode, on: Option<DisplayId>, serial: Option<u32>, cx: &mut Context<Self>) {
+        if let Some((stop, _)) = &self.stop {
+            stop.store(true, std::sync::atomic::Ordering::Release);
+            return;
+        }
         let model = self.desktop.read(cx);
         if self.reading || self.waiting.is_some() || self.surface.is_some() || self.shot.is_some() || model.locked {
             return;
@@ -159,7 +173,8 @@ impl Tool {
         let desktop = self.desktop.read(cx).capture_desktop();
         let windows = request.targets.iter().filter(|_| request.mode != Mode::Screen).map(|(id, _)| *id).collect();
         let pixels = cx.background_spawn(async move {
-            let (pixels, windows) = freeze::take(source, &name, desktop, windows, request.serial)?;
+            let (pixels, windows) =
+                freeze::take(source, &name, desktop, windows, freeze::Purpose::Still(request.serial))?;
             let preview = (request.mode != Mode::Screen).then(|| drawable(pixels.clone()));
             let windows = windows
                 .into_iter()
@@ -313,6 +328,8 @@ impl Tool {
     }
 
     fn remove(&mut self, cx: &mut App) {
+        self.video = false;
+        self.annotate = false;
         if let Some(image) = self.editor.take().and_then(|ed| ed.image) {
             cx.drop_image(image, None);
         }
@@ -329,6 +346,9 @@ impl Tool {
 
     fn finish(&mut self, save: bool, cx: &mut Context<Self>) {
         let Some(shot) = self.shot.as_ref() else { return };
+        if save && self.video && self.editor.is_none() {
+            return self.record(cx);
+        }
         if save {
             let Some(rect) = shot.selection() else { return };
             let pixels = if let Some((id, _)) = shot.window() {
@@ -369,6 +389,7 @@ impl Tool {
         if let Some(image) = self.editor.take().and_then(|ed| ed.image) {
             cx.defer(move |cx| cx.drop_image(image, None));
         }
+        self.video = false;
         self.surface.iter().for_each(Surface::close);
         if let Some(shot) = self.shot.take() {
             cx.defer(move |cx| {

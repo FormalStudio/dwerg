@@ -79,7 +79,16 @@ impl State {
             Action::InputNext => self.next_layout(1),
             Action::InputPrevious => self.next_layout(-1),
             Action::Float => self.toggle_floating(),
-            Action::Focus(side) => self.focus_toward(side),
+            Action::Focus(side) => {
+                let before = self.desktop.layout().focus();
+                self.focus_toward(side);
+                if let Some(window) = self.desktop.layout().focus().filter(|id| Some(*id) != before) {
+                    if let Some(timer) = self.input.glide.take() {
+                        self.cancel(timer);
+                    }
+                    self.glide_to(window, self.pointer(), self.now());
+                }
+            }
             Action::MoveTo(side) => self.move_toward(side),
             Action::IntoColumn(side) => self.ask_for_column(side),
             Action::NextSize => self.ask_layout(Ask::NextSize),
@@ -184,6 +193,41 @@ impl State {
             if layout.occupied(id) {
                 return Some(id);
             }
+        }
+    }
+
+    // Use the layout's destination, not the tile's transient position during a scroll.
+    // pointer_put updates hover without letting intermediate windows steal keyboard focus.
+    fn glide_to(&mut self, id: WindowId, from: dwerg_layout::Point, start: dwerg_anim::Time) {
+        use dwerg_layout::Point;
+        self.input.glide = None;
+        let layout = self.desktop.layout();
+        if !self.settings.windows.pointer_follows_focus
+            || self.is_locked()
+            || self.input.hold.is_some()
+            || self.hand_on().is_some()
+            || self.desktop.view() != View::Desktop
+            || layout.focus() != Some(id)
+        {
+            return;
+        }
+        let Some(window) = layout.window(id) else { return };
+        let Some(screen) = self.window_output(id).and_then(|output| self.outputs.rect(output)) else { return };
+        let rect = window.rect;
+        if !screen.meets(rect) {
+            return;
+        }
+        let x = (rect.x.max(screen.x) + (rect.x + rect.width).min(screen.x + screen.width)) / 2.;
+        let y = (rect.y.max(screen.y) + (rect.y + rect.height).min(screen.y + screen.height)) / 2.;
+        let t = if self.settings.motion.reduced { 1. } else { ((self.now() - start).as_secs_f64() / 0.18).min(1.) };
+        let ease = t * t * (3. - 2. * t);
+        let at = Point::new(from.x + (x - from.x) * ease, from.y + (y - from.y) * ease);
+        if self.is_on_output(at) {
+            self.pointer_put(at);
+        }
+        if t < 1. {
+            self.input.glide =
+                Some(self.after(std::time::Duration::from_millis(8), move |s| s.glide_to(id, from, start)));
         }
     }
 

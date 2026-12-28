@@ -78,8 +78,7 @@ fn put(at: usize, name: &str, model: &mut Model, cx: &mut Context<Model>) {
     while names.last().is_some_and(String::is_empty) {
         names.pop();
     }
-    let value = (!names.is_empty()).then(|| Value::Array(names.into_iter().map(Value::String).collect()));
-    model.set(NAMES, value, cx);
+    model.set_entries(NAMES, names.into_iter().map(Value::String).collect(), cx);
 }
 
 /// The workspace that an entry is of.
