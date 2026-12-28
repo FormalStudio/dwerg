@@ -74,6 +74,7 @@ fn the_bar_starts_the_login() {
         })
         .collect();
     assert!(steps[0] < 60 && steps[14] > 200 && steps[34] == 252, "{steps:?}");
+    assert_eq!(desk.report().pointer, (320., 240.), "login starts outside the overview corner");
 }
 
 /// An absent shell cannot hold the session up. A late bar still fades in.

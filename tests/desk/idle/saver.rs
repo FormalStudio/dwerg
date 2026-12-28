@@ -137,13 +137,8 @@ fn a_truncated_effect_rests_on_the_letters_and_starts_again() {
         eprintln!("at rest after cycle {cycle}, {:.2} MB", desk.memory());
         // The helper starts asynchronously. Follow its actual first frame
         // rather than adding the startup delay to each subsequent cycle.
-        for _ in 0..50 {
-            desk.advance(Duration::from_millis(100));
-            if desk.capture(1) != still {
-                break;
-            }
-        }
-        assert!(desk.capture(1) != still);
+        wait(&desk, 3);
+        desk.until("the first frame from the next ttfx worker", |_| desk.capture(1) != still);
     }
 }
 
@@ -175,4 +170,32 @@ fn the_font_can_stay_fixed_between_starts() {
         desk.capture(1).pixels
     };
     assert!(show() == show());
+}
+
+#[test]
+fn the_ascii_banner_starts_centered_on_a_fractional_display() {
+    let desk = start(&["1800x1200*1.5"], "power.screensaver = 4\nmotion.reduced = true");
+    wait(&desk, 5);
+    visible(&desk);
+    let frame = desk.capture(1);
+    let (mut left, mut top, mut right, mut bottom) = (frame.width, frame.height, 0, 0);
+    for (i, pixel) in frame.pixels.as_chunks::<4>().0.iter().enumerate() {
+        if pixel[2] > 40 {
+            let (x, y) = (i as u32 % frame.width, i as u32 / frame.width);
+            left = left.min(x);
+            top = top.min(y);
+            right = right.max(x);
+            bottom = bottom.max(y);
+        }
+    }
+    assert!(right - left > frame.width / 2);
+    assert!((left + right).abs_diff(frame.width) < 50);
+    assert!((top + bottom).abs_diff(frame.height) < 60);
+    if let Some(dir) = std::env::var_os("DWERG_SAVER_SHOTS") {
+        std::fs::create_dir_all(&dir).unwrap();
+        image::RgbaImage::from_raw(frame.width, frame.height, frame.pixels)
+            .unwrap()
+            .save(std::path::Path::new(&dir).join("ascii.png"))
+            .unwrap();
+    }
 }

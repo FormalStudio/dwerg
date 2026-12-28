@@ -209,20 +209,27 @@ impl State {
         }
         let at = self.seats.pointer;
         let mut next: Option<Duration> = None;
-        for output in self.outputs.ids() {
+        let outputs = self.outputs.ids();
+        let source = outputs.iter().copied().find(|&id| self.outputs.rect(id).is_some_and(|r| r.contains(at)));
+        for output in outputs {
             let Some(rect) = self.outputs.rect(output) else { continue };
-            let new = if shows { self.cursor_look(output, &mut next) } else { Some(None) };
+            let adjacent = source.filter(|&id| id != output);
+            let new = if shows { self.cursor_look(output, source, &mut next) } else { Some(None) };
             let Some(shown) = self.seats.cursor.nodes.get_mut(&output) else { continue };
             if let Some(new) = new {
                 shown.look = new;
             }
+            let node_id = shown.node;
             let place = shown.look.map(|look| {
                 let Look { id, source, size, hotspot } = look;
-                let (x, y) = (at.x - rect.x - hotspot.x, at.y - rect.y - hotspot.y);
-                let touches = x < rect.width && y < rect.height && x + size.width > 0. && y + size.height > 0.;
-                (Rect::new(x, y, size.width, size.height), Content::Picture { id, source: source.into() }, touches)
+                let image = Rect::new(at.x - hotspot.x, at.y - hotspot.y, size.width, size.height);
+                let mut image = adjacent.map_or(image, |other| self.cursor_across(other, output, image));
+                let touches = rect.meets(image);
+                image.x -= rect.x;
+                image.y -= rect.y;
+                (image, Content::Picture { id, source: source.into() }, touches)
             });
-            let Some(node) = self.scene.node_mut(shown.node) else { continue };
+            let Some(node) = self.scene.node_mut(node_id) else { continue };
             let before = node.visible.then(|| (node.rect.clone(), node.content.clone()));
             let now = place.filter(|(.., touches)| *touches).map(|(rect, content, _)| (rect.into(), content));
             if now != before {
@@ -261,13 +268,23 @@ impl State {
 
     /// What the pointer looks like on an output, or none while that is read from the theme. Shortens `next` to when a
     /// moving shape looks different.
-    fn cursor_look(&mut self, output: OutputId, next: &mut Option<Duration>) -> Option<Option<Look>> {
+    fn cursor_look(
+        &mut self,
+        output: OutputId,
+        source: Option<OutputId>,
+        next: &mut Option<Duration>,
+    ) -> Option<Option<Look>> {
         let icon = match &self.seats.cursor.image {
             CursorImageStatus::Hidden => return Some(None),
             CursorImageStatus::Surface(surface) => return Some(self.surface_look(surface)),
             CursorImageStatus::Named(icon) => *icon,
         };
-        let (scale, device) = self.outputs.info(output).map(|info| (info.scale, info.device))?;
+        let device = self.outputs.info(output)?.device;
+        // The entire sprite uses one theme frame, even when two GPUs import it.
+        let scale = sprite_scale(
+            self.outputs.info(output)?.scale,
+            source.and_then(|id| self.outputs.info(id)).map(|info| info.scale),
+        );
         let key = (icon, (self.cursor_size() * scale).round() as u32);
         let since = self.now() - self.seats.cursor.since;
         let Some(steps) = self.seats.cursor.shapes.get(&key) else {
@@ -339,9 +356,25 @@ impl State {
     }
 }
 
+fn sprite_scale(local: f64, source: Option<f64>) -> f64 {
+    source.unwrap_or(local)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn both_fragments_use_the_same_theme_frame_and_hotspot() {
+        for source in [1., 1.75] {
+            let frame = |local| {
+                let scale = sprite_scale(local, Some(source));
+                let (size, hot) = if scale == 1. { (24., 4.) } else { (36., 7.) };
+                (size / scale, hot / scale)
+            };
+            assert_eq!(frame(1.), frame(1.75));
+        }
+    }
 
     #[test]
     fn a_shape_that_moves_shows_each_picture_for_its_time() {

@@ -162,7 +162,7 @@ impl State {
         };
         command.arg0(program);
         if self.is_ending() || self.brings_clock() {
-            command.env("DWERG_LOCK_PICTURE", "1");
+            command.env("DWERG_LOCK_PICTURE", if self.is_ending() { "logout" } else { "1" });
             // A question about colors would start the portals, which begin after the desktop and end before it.
             command.env("DBUS_SESSION_BUS_ADDRESS", "disabled:");
         } else {

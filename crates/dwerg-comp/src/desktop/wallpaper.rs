@@ -101,6 +101,18 @@ fn paper_of(node: &Node) -> Option<ContentId> {
 }
 
 fn read(path: &Path, memory: u64) -> Result<DynamicImage, ImageError> {
+    let file = std::fs::File::open(path)?;
+    if file.metadata()?.is_file() {
+        return dwerg_theme::wallpaper::decode(file, memory);
+    }
+    // A provider can hold the path open with a pipe until the finished image replaces it.
+    // Wait for the writer, then open the regular file instead of seeking on the pipe.
+    use std::io::Read;
+    let mut first = [0; 1];
+    let _ = file.take(1).read(&mut first)?;
+    if !path.is_file() {
+        return Err(std::io::Error::other("wallpaper is not a regular file").into());
+    }
     dwerg_theme::wallpaper::decode(std::fs::File::open(path)?, memory)
 }
 

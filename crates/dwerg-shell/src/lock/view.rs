@@ -225,6 +225,17 @@ impl Render for Screen {
         let style = Look::of(cx).overview.on(window);
         self.share_caps(window, cx);
         let lock = self.lock.read(cx);
+        if lock.logging_out {
+            return style
+                .text(div(), Type::Title)
+                .size_full()
+                .flex()
+                .justify_center()
+                .items_center()
+                .text_color(white())
+                .child(words::LOGGING_OUT)
+                .into_any_element();
+        }
         // The time is where the login screen has it, which comes next or was there before.
         let face = if lock.picture.is_some() { portrait(window) } else { 0. };
         let (above, below) = places(window.viewport_size().height, face, &style);

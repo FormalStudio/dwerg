@@ -1251,8 +1251,9 @@ lock preference. Each display runs Omarchy's ttfx library
 in a short-lived child process with centered text, a black canvas and the effect's own colors. The helper exits
 after each reveal so its interned visuals are released. A worker reads at most 3,600 frames and settles on the
 finished lettering even when a long effect reaches that limit. Each upload permits
-one more frame. At the end the image rests for five seconds, then a different random effect begins at a
-new position. Reduce Motion bypasses ttfx and repositions the static texture every 15 seconds. Waking or
+one more frame. The terminal spans the display and the lettering stays centered. Each worker caches
+monospace glyphs in device pixels and uploads only the bounding rectangle of occupied cells. The raster
+is limited to 4096 pixels per side. After five seconds at rest, a different effect begins. Reduce Motion bypasses ttfx and repositions the static texture every 15 seconds. Waking or
 powering down removes the picture, timer and animation channel. Replies belong only to the requesting cover.
 
 `power.screensaver` sets the delay in seconds, with zero disabling it. Automatic starts at three minutes on

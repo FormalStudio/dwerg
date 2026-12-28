@@ -75,6 +75,7 @@ impl State {
     pub(crate) fn rule_window(&mut self, new: &mut NewWindow) {
         let (mut video, mut size) = (self.xdg.video(new.id), [None; 2]);
         if !self.xdg.is_ruled(new.id) {
+            let mut maximise_by_rule = false;
             let info = self.xdg.info(new.id);
             let title = Video { on_top: true, everywhere: true, suspended: false };
             video = is_picture(&info.title).then_some(title);
@@ -97,13 +98,22 @@ impl State {
                     (new.output, new.workspace) = (output, workspace);
                 }
                 match rule.state {
-                    Some(RuleState::Maximised) => new.state.maximized = true,
+                    Some(RuleState::Maximised) => maximise_by_rule = true,
                     Some(RuleState::Fullscreen) => new.state.fullscreen = true,
                     Some(RuleState::Minimised) => new.state.minimized = true,
                     None => {}
                 }
             }
             new.output = new.workspace.and_then(|workspace| self.output_with(workspace)).or(new.output);
+            if maximise_by_rule {
+                new.state.maximized = true;
+            } else if new.state.maximized
+                && !new.state.fullscreen
+                && video.is_none()
+                && self.desktop.layout().opens_tiled(new)
+            {
+                new.state.maximized = false;
+            }
         }
         self.xdg.size_by_rule(new, size.map(|side| side.map(|side| side.max(1).into())));
         if let Some(video) = &mut video {

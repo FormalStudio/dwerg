@@ -57,6 +57,8 @@ struct Waiting {
 #[derive(PartialEq)]
 pub(crate) enum Opens {
     InFront,
+    /// A fresh shell launch may follow a window rule to another workspace.
+    Follow,
     /// Behind for as long as the user is busy, as [`State::waits_for_front`] sees to. With the app that called it.
     Later(Option<ClientId>),
     Behind,
@@ -215,12 +217,23 @@ impl State {
     /// Whether a window that opens takes the focus.
     pub(crate) fn may_open_in_front(&mut self, new: &NewWindow, token: Option<&XdgActivationTokenData>) -> Opens {
         let Some(client) = self.client_of(new.id) else { return Opens::InFront };
-        let when = self.asked_for(&client, token);
+        let mut launched = false;
+        let when = self.asked_for(&client, token, &mut launched);
         if let When::Now(right) = &when {
             self.wm.asked.rights.insert(client.id(), right.clone());
         }
         if let When::Now(Right::Started(then)) = when {
             self.wm.asked.newest = Some((then, client.id()));
+            if launched
+                && self.settings.windows.focus_new != FocusNew::Never
+                && new.parent.is_none()
+                && new.standing.is_listed()
+                && new.focus
+                && !new.state.minimized
+                && !self.is_locked()
+            {
+                return Opens::Follow;
+            }
         }
         let layout = self.desktop.layout();
         let Some(used) = layout.focus() else { return Opens::InFront };
@@ -332,11 +345,13 @@ impl State {
     }
 
     /// When the user asked for a window of a client that opens now, perhaps with a token.
-    fn asked_for(&mut self, client: &Client, token: Option<&XdgActivationTokenData>) -> When {
+    fn asked_for(&mut self, client: &Client, token: Option<&XdgActivationTokenData>, launched: &mut bool) -> When {
         let id = client.id();
         let is_first = client.get_data::<ClientState>().is_some_and(|data| !data.had_window.swap(true, Relaxed));
+        let from_shell = |token: &XdgActivationTokenData| token.client_id.as_ref().is_none_or(|id| self.is_shell(id));
         let then = token.and_then(|token| self.token_is_of(token));
         if let Some(then) = then.filter(|then| self.is_unused_since(&id, *then)) {
+            *launched = token.is_some_and(from_shell);
             return self.started(id, then.at);
         }
         match self.wm.asked.rights.get(&id) {
@@ -355,7 +370,10 @@ impl State {
         };
         // An app that knows nothing of tokens has the one that it or its parent was started with all the same.
         let token = process::variable(process, "XDG_ACTIVATION_TOKEN").and_then(|token| self.take_token(token));
-        if let Some(then) = token.and_then(|token| self.token_is_of(&token)) {
+        if let Some(token) = token
+            && let Some(then) = self.token_is_of(&token)
+        {
+            *launched = token.client_id.as_ref().is_none_or(|id| self.is_shell(id));
             return if self.is_unused_since(&id, then) { self.started(id, then.at) } else { When::Before };
         }
         if is_service(client) || process::variable(process, STARTED_BY_THE_BUS).is_some() {

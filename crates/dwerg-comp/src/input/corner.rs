@@ -86,6 +86,9 @@ impl Pushed {
 impl State {
     /// The pointer is at a place now after it was to move by this much, and so much of that was stopped at an edge.
     pub(crate) fn push_corner(&mut self, at: Point, by: Point, stopped: Point) {
+        if self.ready.at_login() {
+            return;
+        }
         let settings = &self.settings.overview;
         let legacy = corner(settings.hot_corner);
         let push = self.output_at(at).and_then(|output| {

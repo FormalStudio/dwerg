@@ -946,3 +946,32 @@ fn no_app_opens_the_picker_over_a_popup_that_the_user_asked_for() {
     two.desk.advance(ms(1100));
     assert!(picker.opens_with(&two.desk, &late), "the press has had no popup");
 }
+
+#[test]
+fn a_fresh_shell_launch_follows_the_window_rule_but_an_outdated_one_does_not() {
+    for stale in [false, true] {
+        let mut two = two();
+        two.desk.control(&Command::Settings {
+            toml: "workspaces.count = 3\n[[windows.rule]]\napp = 'canarycode'\nworkspace = 3".into(),
+        });
+        let mut existing = app(&two.desk);
+        let other = existing.bare_window();
+        other.toplevel.set_app_id("canarycode".into());
+        existing.paint(&other.surface, (100, 100), GREEN);
+        other.surface.commit();
+        existing.sync();
+        assert_eq!(two.state().1, vec![3]);
+        let mut app = app(&two.desk);
+        let chosen = token(&mut two.shell, None);
+        if stale {
+            click(&two.desk, 50., 150.);
+        }
+        let window = app.bare_window();
+        window.toplevel.set_app_id("canarycode".into());
+        activate(&mut app, &chosen, &window.surface);
+        app.paint(&window.surface, (100, 100), BLUE);
+        window.surface.commit();
+        app.sync();
+        assert_eq!(two.state(), if stale { (1, vec![3, 4]) } else { (4, vec![3]) });
+    }
+}

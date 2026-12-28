@@ -566,6 +566,8 @@ impl State {
         // The layout gives it no focus on a workspace that nobody sees, and so it asks for attention.
         let opens = match new.workspace {
             _ if self.opens_in_hand(id) => Opens::InFront,
+            Some(on) if opens == Opens::Follow && self.is_out_of_sight(on) => Opens::Follow,
+            _ if opens == Opens::Follow => Opens::InFront,
             Some(on) if self.is_out_of_sight(on) => Opens::Behind,
             _ => opens,
         };
@@ -594,6 +596,11 @@ impl State {
         }
         self.identify_window(id);
         self.apply(Command::AddWindow(new));
+        // Activate the requested window directly. Visiting its workspace first would
+        // briefly give input and the selection to an unrelated window.
+        if opens == Opens::Follow {
+            self.apply(Command::ActivateWindow(id));
+        }
         self.window_opens(id);
         self.tow_opened(id);
         match opens {

@@ -470,7 +470,7 @@ the pointer only wakes. At the lock the first key counts except for Space used t
 bring up the password prompt. A held wake press never repeats into the password. A separate Space in the prompt counts.
 
 The ASCII saver draws the chosen text in a different face on each activation. Each reveal picks one of 37 ttfx effects at
-random, excluding the previous effect on that display. The finished text rests for five seconds before moving elsewhere.
+random, excluding the previous effect on that display. Effects use the full screen. The text rests in the center for five seconds between effects.
 Reduce Motion skips the effects and repositions the finished text every fifteen seconds.
 
 `session.autostart` is a view of the standard folder and not a second list, so other desktops keep seeing the same apps. It is therefore no key of the file: `dwerg_settings::Startups` reads and changes it.

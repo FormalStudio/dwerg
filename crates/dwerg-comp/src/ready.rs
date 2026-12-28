@@ -147,11 +147,16 @@ impl State {
                 self.panel_comes_late(output);
             }
         }
+        // The initial pointer is at (0,0), directly inside the default hot corner.
+        if self.pointer() == dwerg_layout::Point::default()
+            && let Some(rect) = self.desktop.layout().primary_output().and_then(|id| self.outputs.rect(id))
+        {
+            self.set_pointer(rect.center());
+            self.place_cursor();
+        }
         self.enter_session();
         self.clock_goes();
         self.stop_waiting_for_login();
-        if self.settings.overview.at_login {
-            self.show(View::Windows);
-        }
+        self.show(if self.settings.overview.at_login { View::Windows } else { View::Desktop });
     }
 }

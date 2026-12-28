@@ -23,10 +23,14 @@ pub(super) struct Saver {
     banner: Option<Arc<Banner>>,
     effect: Option<&'static str>,
     player: Option<Player>,
+    region: Option<Rect>,
 }
 
 impl Saver {
     pub(super) fn rect(&self, on: Rect, source: Rect) -> Rect {
+        if let Some(r) = self.region {
+            return Rect::new(r.x * on.width, r.y * on.height, r.width * on.width, r.height * on.height);
+        }
         let portion = match self.kind {
             ScreensaverStyle::Clock => 0.34,
             ScreensaverStyle::Ribbons => 0.84,
@@ -66,7 +70,17 @@ impl State {
                 self.idle.face = if self.settings.power.shuffle_font { self.idle.face.wrapping_add(1) } else { 0 };
             }
         }
-        let saver = Saver { cover, kind, art: None, timer: None, step: 0, banner: None, effect: None, player: None };
+        let saver = Saver {
+            cover,
+            kind,
+            art: None,
+            timer: None,
+            step: 0,
+            banner: None,
+            effect: None,
+            player: None,
+            region: None,
+        };
         self.idle.art.insert(output, saver);
         self.paint_art(output);
     }
@@ -84,31 +98,42 @@ impl State {
 
     fn paint_art(&mut self, output: OutputId) {
         let Some(saver) = self.idle.art.get(&output) else { return };
-        let Some(device) = self.outputs.info(output).map(|info| info.device) else { return };
+        let Some((device, scale)) = self.outputs.info(output).map(|info| (info.device, info.scale)) else { return };
+        let Some(on) = self.outputs.rect(output) else { return };
+        let screen = ((on.width * scale).round().max(1.) as u32, (on.height * scale).round().max(1.) as u32);
         let (cover, kind, step) = (saver.cover, saver.kind, saver.step);
         let face = self.idle.face;
         let settings = self.settings.clone();
         let banner = saver.banner.clone();
-        if kind == ScreensaverStyle::Ascii && !settings.motion.reduced && banner.is_some() {
-            self.animate_banner(output);
+        if kind == ScreensaverStyle::Ascii
+            && !settings.motion.reduced
+            && let Some(ref existing) = banner
+        {
+            self.animate_banner(output, effects::Grid::new(existing, screen, scale));
             return;
         }
         let draw = move || match kind {
             ScreensaverStyle::Ascii => {
                 let banner = banner.unwrap_or_else(|| Arc::new(art::banner(&settings.power.screensaver_text, face)));
-                (banner.still(), Some(banner))
+                let grid = effects::Grid::new(&banner, screen, scale);
+                let still = settings.motion.reduced.then(|| grid.still(&banner));
+                (still.map(|f| (f.pixels, Some(f.region))), Some((banner, grid)))
             }
-            ScreensaverStyle::Clock => (art::clock(settings.clock.format), None),
-            ScreensaverStyle::Ribbons => (art::ribbons(step), None),
+            ScreensaverStyle::Clock => (Some((art::clock(settings.clock.format), None)), None),
+            ScreensaverStyle::Ribbons => (Some((art::ribbons(step), None)), None),
             ScreensaverStyle::Blank => unreachable!(),
         };
         self.work(draw, move |state, (pixels, banner)| {
             let Some(saver) = state.idle.art.get_mut(&output).filter(|s| s.cover == cover) else { return };
-            saver.banner = banner;
-            if kind == ScreensaverStyle::Ascii && !state.settings.motion.reduced {
-                state.animate_banner(output);
-                return;
+            if let Some((banner, grid)) = banner {
+                saver.banner = Some(banner);
+                if pixels.is_none() {
+                    state.animate_banner(output, grid);
+                    return;
+                }
             }
+            let Some((pixels, region)) = pixels else { return };
+            saver.region = region;
             let size = pixels.size;
             state.upload_picture(device, Arc::new(pixels), false, move |state, id| {
                 state.show_art(output, cover, id, size);
@@ -116,19 +141,21 @@ impl State {
         });
     }
 
-    fn animate_banner(&mut self, output: OutputId) {
+    fn animate_banner(&mut self, output: OutputId, grid: effects::Grid) {
         let Some(saver) = self.idle.art.get_mut(&output) else { return };
         let Some(banner) = saver.banner.clone() else { return };
         let cover = saver.cover;
         let name = effects::pick(saver.effect);
         saver.effect = Some(name);
-        saver.player = Player::start(self.handle.clone(), banner, name, move |state, pixels| {
+        saver.player = Player::start(self.handle.clone(), banner, name, grid, move |state, pixels| {
             let Some(saver) = state.idle.art.get_mut(&output).filter(|s| s.cover == cover) else { return };
             let Some(pixels) = pixels else {
                 saver.player = None;
                 state.next_art(output);
                 return;
             };
+            let effects::Frame { pixels, region } = pixels;
+            saver.region = Some(region);
             let Some(device) = state.outputs.info(output).map(|info| info.device) else { return };
             let size = pixels.size;
             state.upload_picture(device, Arc::new(pixels), false, move |state, id| {

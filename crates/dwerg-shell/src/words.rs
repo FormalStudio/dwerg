@@ -336,6 +336,7 @@ pub const SUSPEND: &str = "Suspend";
 pub const RESTART: &str = "Restart";
 pub const POWER_OFF: &str = "Power Off";
 pub const LOG_OUT: &str = "Log Out";
+pub const LOGGING_OUT: &str = "Logging Out…";
 /// The same in the power menu, where a question comes first.
 pub const RESTART_ASKS: &str = "Restart\u{2026}";
 pub const POWER_OFF_ASKS: &str = "Power Off\u{2026}";

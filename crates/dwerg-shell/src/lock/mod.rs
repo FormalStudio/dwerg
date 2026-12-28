@@ -78,6 +78,7 @@ enum Stage {
 /// The lock, which the screens of all displays show.
 struct Lock {
     picture: Option<dwerg_services::clock::Moment>,
+    logging_out: bool,
     format: ClockFormat,
     /// Who has to prove that it is them.
     user: SharedString,
@@ -137,6 +138,7 @@ pub fn start(settings: &Settings, cx: &mut App) {
     let picture = std::env::var_os("DWERG_LOCK_PICTURE").is_some().then(dwerg_services::clock::now);
     let lock = cx.new(|cx| Lock {
         picture,
+        logging_out: std::env::var_os("DWERG_LOCK_PICTURE").is_some_and(|v| v == "logout"),
         format: ClockFormat { hours_24, date: false, weekday: false, seconds: false, ..region },
         user: user(own_id()).map_or_else(SharedString::default, |(_, shown)| shown.into()),
         layout: cx.keyboard_layout().name().to_owned().into(),

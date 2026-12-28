@@ -151,31 +151,37 @@ impl Glyphs {
     // into the eight ASCII symbols before passing through the engine.
     fn paint(&mut self, frame: &str, size: (u32, u32)) -> Pixels {
         let mut pixels = Pixels { size, data: vec![0; (size.0 * size.1 * 4) as usize] };
-        let mut color = [255; 3];
-        for (row, line) in frame.lines().take(size.1 as usize / 9).enumerate() {
-            let mut x = 0;
-            let mut rest = line;
-            while !rest.is_empty() && x + 6 <= size.0 as usize {
-                if let Some((code, tail)) = rest.strip_prefix("\x1b[").and_then(|s| s.split_once('m')) {
-                    rest = tail;
-                    if code == "0" {
-                        color = [255; 3]
-                    }
-                    if let Some(rgb) = code.strip_prefix("38;2;") {
-                        let mut parts = rgb.split(';');
-                        color = std::array::from_fn(|_| parts.next().and_then(|s| s.parse().ok()).unwrap_or(255));
-                    }
-                    continue;
-                }
-                let Some(c) = rest.chars().next() else { break };
-                rest = &rest[c.len_utf8()..];
-                if c != ' ' {
-                    stamp(&mut pixels, x, row * 9, color, &self.get(c));
-                }
-                x += 6;
-            }
-        }
+        parse(frame, (size.0 / 6, size.1 / 9), |x, y, c, color| {
+            stamp(&mut pixels, x as usize * 6, y as usize * 9, color, &self.get(c))
+        });
         pixels
+    }
+}
+
+fn parse(frame: &str, size: (u32, u32), mut cell: impl FnMut(u32, u32, char, [u8; 3])) {
+    let mut color = [255; 3];
+    for (row, line) in frame.lines().take(size.1 as usize).enumerate() {
+        let mut x = 0;
+        let mut rest = line;
+        while !rest.is_empty() && x < size.0 {
+            if let Some((code, tail)) = rest.strip_prefix("\x1b[").and_then(|s| s.split_once('m')) {
+                rest = tail;
+                if code == "0" {
+                    color = [255; 3]
+                }
+                if let Some(rgb) = code.strip_prefix("38;2;") {
+                    let mut parts = rgb.split(';');
+                    color = std::array::from_fn(|_| parts.next().and_then(|s| s.parse().ok()).unwrap_or(255));
+                }
+                continue;
+            }
+            let Some(c) = rest.chars().next() else { break };
+            rest = &rest[c.len_utf8()..];
+            if c != ' ' {
+                cell(x, row as u32, c, color);
+            }
+            x += 1;
+        }
     }
 }
 
@@ -217,7 +223,9 @@ impl Animation {
     }
 }
 
+mod grid;
 mod preview;
+pub(super) use grid::{Frame, Grid};
 
 const HELPER: &str = "--dwerg-ttfx";
 const LIMIT: usize = 3600;
@@ -238,7 +246,7 @@ pub fn effect_process() -> io::Result<bool> {
     let (name, size, input): (String, (u32, u32), String) = serde_json::from_slice(&bytes)?;
     if !NAMES.contains(&name.as_str())
         || !(64..=240).contains(&size.0)
-        || !(20..=56).contains(&size.1)
+        || !(20..=160).contains(&size.1)
         || input.lines().count() > 48
         || input.lines().any(|line| line.len() > 224 || !line.bytes().all(|b| SYMBOLS.contains(&b)))
     {
@@ -290,14 +298,15 @@ fn play(
     banner: &Banner,
     name: &str,
     asked: mpsc::Receiver<()>,
-    tell: channel::Sender<Pixels>,
+    grid: Grid,
+    tell: channel::Sender<Frame>,
 ) -> io::Result<()> {
     #[cfg(feature = "test-control")]
     let short = std::env::var_os("DWERG_TEST_SHORT_EFFECT").is_some();
     #[cfg(not(feature = "test-control"))]
     let short = false;
     let name = if short { "decrypt" } else { name };
-    let size = canvas(banner);
+    let size = grid.size;
     if banner.cells.is_empty() || asked.recv().is_err() {
         return Ok(());
     }
@@ -308,7 +317,7 @@ fn play(
     };
     serde_json::to_writer(&mut input, &(name, size, banner.input()))?;
     drop(input);
-    let mut glyphs = Glyphs::default();
+    let mut glyphs = grid::Ink::new(grid);
     let mut shown = false;
     for index in 0..LIMIT {
         let mut len = [0; 4];
@@ -327,9 +336,8 @@ fn play(
         }
         let mut bytes = vec![0; len];
         frames.read_exact(&mut bytes)?;
-        let frame = glyphs
-            .paint(std::str::from_utf8(&bytes).map_err(|_| io::ErrorKind::InvalidData)?, (size.0 * 6, size.1 * 9));
-        if !shown && index < 120 && !visible(&frame) {
+        let frame = glyphs.paint(std::str::from_utf8(&bytes).map_err(|_| io::ErrorKind::InvalidData)?);
+        if !shown && index < 120 && !visible(&frame.pixels) {
             continue;
         }
         shown = true;
@@ -341,7 +349,7 @@ fn play(
         }
     }
     // A dense banner can outlast the frame budget. Always rest on readable lettering.
-    if tell.send(banner.still()).is_ok() {
+    if tell.send(grid.still(banner)).is_ok() {
         let _ = asked.recv();
     }
     Ok(())
@@ -372,7 +380,8 @@ impl Player {
         handle: LoopHandle<'static, State>,
         banner: std::sync::Arc<Banner>,
         name: &'static str,
-        reply: impl Fn(&mut State, Option<Pixels>) + 'static,
+        grid: Grid,
+        reply: impl Fn(&mut State, Option<Frame>) + 'static,
     ) -> Option<Self> {
         let (ask, asked) = mpsc::sync_channel(1);
         let (tell, told) = channel::channel();
@@ -387,7 +396,7 @@ impl Player {
         thread::Builder::new()
             .name("ttfx".into())
             .spawn(move || {
-                if let Err(error) = play(owner, &banner, name, asked, tell) {
+                if let Err(error) = play(owner, &banner, name, asked, grid, tell) {
                     tracing::debug!(%error,"the text effect ended");
                 }
             })

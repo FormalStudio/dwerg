@@ -71,3 +71,21 @@ fn a_display_has_the_layout_that_the_file_has_for_its_monitor() {
     assert_eq!(places::<2>(&tiles).map(|[_, _, width, height]| (width, height)), [(800., 1000.); 2]);
     assert_eq!(tiles.heard().iter().zip(heard).map(|(now, was)| now - was).collect::<Vec<_>>(), [1, 1]);
 }
+
+#[test]
+fn a_restored_maximized_app_starts_in_its_column_but_can_maximize_afterwards() {
+    let mut tiles = Tiles::with(&["1280x800"], "tiling.layout = 'scrolling'\ntiling.outer-gap = 8", 0);
+    let window = tiles.app.bare_window();
+    window.toplevel.set_maximized();
+    tiles.windows.push(window);
+    tiles.drawn.push((0, BLUE));
+    tiles.answer();
+    tiles.rest();
+    let [_, y, w, h] = place(&tiles.desk, 1);
+    assert_eq!((y, h), (8., 784.));
+    assert!(w < 1280.);
+    tiles.windows[0].toplevel.set_maximized();
+    tiles.answer();
+    tiles.rest();
+    assert_eq!(place(&tiles.desk, 1), [0., 0., 1280., 800.]);
+}

@@ -136,6 +136,18 @@ impl Desktop {
         desktop
     }
 
+    /// Whether a new window belongs in a tiling layout instead of restoring an app's maximized state.
+    pub fn opens_tiled(&self, new: &NewWindow) -> bool {
+        if new.parent.is_some()
+            || new.state.sticky
+            || new.floats.unwrap_or_else(|| is_loose(new) || new.state.level != crate::Level::Normal)
+        {
+            return false;
+        }
+        let Some(workspace) = new.workspace.or_else(|| self.active_workspace(self.opens_on(new))) else { return false };
+        self.layout(workspace).is_some() && !self.is_free(workspace)
+    }
+
     /// The size a window would be given if it opened now, or none when it may choose its own.
     pub fn first_size(&self, new: &NewWindow) -> Option<Size> {
         let desktop = self.imagine(Command::AddWindow(new.clone()));
