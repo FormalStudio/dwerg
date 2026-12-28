@@ -255,6 +255,18 @@ impl Desk {
         Self::begin(options, notify, settings, "--", &[])
     }
 
+    /// Cut a long ttfx effect short to exercise completion and restart under the virtual clock.
+    pub fn short_effect() -> Self {
+        let options = DeskOptions { outputs: vec!["800x600".into()], clock: ClockKind::Virtual, shell: Vec::new() };
+        Self::begin(
+            options,
+            None,
+            "power.screensaver = 4\npower.screen-off = 0",
+            "--",
+            &[("DWERG_TEST_SHORT_EFFECT", Path::new("1"))],
+        )
+    }
+
     fn begin(
         options: DeskOptions,
         notify: Option<&Path>,

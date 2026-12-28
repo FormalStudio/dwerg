@@ -1244,7 +1244,9 @@ The compositor has the power button from logind (`handle-power-key`), so `power.
 The cover is independent of the picture. The worker shapes up to 128 characters of `power.screensaver-text` into
 a mask, then samples its density into a grid of ASCII glyphs. Each activation rotates the typeface. The other
 `power.screensaver-style` choices show local time, draw ribbons or keep the cover black. Each display runs Omarchy's ttfx library
-on a dedicated thread with centered text, a black canvas and the effect's own colors. Each upload permits
+in a short-lived child process with centered text, a black canvas and the effect's own colors. The helper exits
+after each reveal so its interned visuals are released. A worker reads at most 3,600 frames and settles on the
+finished lettering even when a long effect reaches that limit. Each upload permits
 one more frame. At the end the image rests for five seconds, then a different random effect begins at a
 new position. Reduce Motion bypasses ttfx and repositions the static texture every 15 seconds. Waking or
 powering down removes the picture, timer and animation channel. Replies belong only to the requesting cover.

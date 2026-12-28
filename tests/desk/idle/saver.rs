@@ -108,3 +108,41 @@ fn the_ascii_effect_animates_unless_motion_is_reduced() {
         assert!(on(&desk) == [true]);
     }
 }
+
+#[test]
+fn a_truncated_effect_rests_on_the_letters_and_starts_again() {
+    let letters = {
+        let desk = start(&["800x600"], "power.screensaver = 4\nmotion.reduced = true");
+        wait(&desk, 5);
+        visible(&desk);
+        desk.capture(1)
+    };
+    let desk = Desk::short_effect();
+    wait(&desk, 5);
+    visible(&desk);
+    // Each run emits one frame, then restores the banner on the next request.
+    let ink = |pixels: &[u8]| pixels.as_chunks::<4>().0.iter().filter(|p| p[2] > 0).count();
+    let expected = ink(&letters.pixels);
+    for cycle in 0..8 {
+        desk.advance(Duration::from_millis(100));
+        desk.until("the finished lettering after the cut", |_| ink(&desk.capture(1).pixels).abs_diff(expected) < 20);
+        let still = desk.capture(1);
+        if cycle == 0 {
+            assert!(still == letters);
+        }
+        // Request end-of-stream, then check the rest and the next cycle.
+        desk.advance(Duration::from_millis(100));
+        wait(&desk, 2);
+        assert!(desk.capture(1) == still);
+        eprintln!("at rest after cycle {cycle}, {:.2} MB", desk.memory());
+        // The helper starts asynchronously. Follow its actual first frame
+        // rather than adding the startup delay to each subsequent cycle.
+        for _ in 0..50 {
+            desk.advance(Duration::from_millis(100));
+            if desk.capture(1) != still {
+                break;
+            }
+        }
+        assert!(desk.capture(1) != still);
+    }
+}

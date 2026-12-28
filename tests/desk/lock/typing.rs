@@ -76,6 +76,13 @@ fn space_that_wakes_the_lock_is_not_typed_or_released_into_the_password() {
     sleep();
     desk.advance(ms(1100));
     hears(SPACE, 2);
+
+    // Input also reopens when logind has not answered in ten seconds.
+    desk.control(&Command::Sleeps(true));
+    desk.advance(ms(10_100));
+    hears(SPACE, 0);
+    desk.control(&Command::Sleeps(false));
+    hears(SPACE, 2);
 }
 
 #[test]

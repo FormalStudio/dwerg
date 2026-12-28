@@ -28,6 +28,7 @@ use smithay::{
 
 pub use self::holds::Asked;
 use crate::{State, TimerId, desktop::Layer, lock};
+pub use saver::effect_process;
 
 /// How often gamepads are looked at.
 const PADS: Duration = Duration::from_secs(5);

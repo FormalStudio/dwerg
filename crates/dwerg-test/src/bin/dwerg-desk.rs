@@ -10,6 +10,9 @@ use dwerg_comp::{ClockKind, Compositor, Options, backend::headless::Headless};
 use tracing_subscriber::{EnvFilter, filter::LevelFilter};
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
+    if dwerg_comp::idle::effect_process()? {
+        return Ok(());
+    }
     let filter = EnvFilter::builder().with_default_directive(LevelFilter::WARN.into()).from_env_lossy();
     tracing_subscriber::fmt().with_env_filter(filter).with_writer(std::io::stderr).init();
     let mut arguments = std::env::args_os().skip(1);

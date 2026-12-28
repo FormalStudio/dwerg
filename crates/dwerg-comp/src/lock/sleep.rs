@@ -111,13 +111,6 @@ impl State {
 
     /// The machine is awake again, or did not sleep after all.
     pub(crate) fn woke(&mut self) {
-        // Reopening the devices can deliver the wake key before open_hands returns.
-        let now = self.now();
-        if self.sleep.is_some()
-            && let Some(covers) = &mut self.lock.covers
-        {
-            covers.resumed = Some(now);
-        }
         self.open_hands();
         if let Some(night) = self.sleep.take() {
             self.cancel(night.next);
@@ -137,6 +130,14 @@ impl State {
     /// Hears the hands again, when they were closed for a sleep. Another session keeps them if it has them now.
     fn open_hands(&mut self) {
         let was_closed = self.sleep.as_mut().is_some_and(|night| std::mem::take(&mut night.closed));
+        // Both normal wake and the logind timeout can synchronously dispatch
+        // buffered keys. Only arm once, immediately before the first reopen.
+        if was_closed {
+            let now = self.now();
+            if let Some(covers) = &mut self.lock.covers {
+                covers.resumed = Some(now);
+            }
+        }
         if was_closed && !self.backend.is_away() {
             self.reopen_devices();
         }

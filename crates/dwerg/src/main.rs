@@ -52,6 +52,9 @@ enum Backend {
 }
 
 fn main() -> Result<ExitCode, Box<dyn std::error::Error>> {
+    if dwerg_comp::idle::effect_process()? {
+        return Ok(ExitCode::SUCCESS);
+    }
     dwerg_tty::hold_signals()?;
     tracing_subscriber::fmt()
         .with_env_filter(tracing_subscriber::EnvFilter::from_default_env())

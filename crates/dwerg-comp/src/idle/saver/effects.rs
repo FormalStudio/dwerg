@@ -1,5 +1,5 @@
-//! FormalShell's Omarchy engine, linked as a library. Only the effect thread owns
-//! ttfx's single-threaded animation state. It advances on demand after each upload.
+//! FormalShell's Omarchy engine, linked as a library. One short-lived process owns each reveal.
+//! ttfx 0.5.1 interns visuals for the lifetime of the process.
 use clap::Parser;
 use cosmic_text::{Attrs, Buffer, Color, Family, FontSystem, Metrics, Shaping, SwashCache};
 use smithay::reexports::calloop::{LoopHandle, RegistrationToken, channel};
@@ -7,6 +7,11 @@ use std::{
     hash::{BuildHasher, RandomState},
     sync::mpsc,
     thread,
+};
+use std::{
+    io::{self, Read, Write},
+    process::{Child, Command, Stdio},
+    sync::{Arc, Mutex},
 };
 use ttfx::{
     cli::Cli,
@@ -174,19 +179,16 @@ impl Glyphs {
     }
 }
 
+fn canvas(banner: &Banner) -> (u32, u32) {
+    ((banner.size.0 / 6 + 16).max(64), (banner.size.1 / 9 + 8).max(20))
+}
+
 struct Animation {
     ctx: EngineCtx,
     effect: Box<dyn Effect>,
-    size: (u32, u32),
-    glyphs: Glyphs,
 }
 impl Animation {
-    fn new(banner: &Banner, name: &str, rng: Rng) -> Option<Self> {
-        if banner.cells.is_empty() {
-            return None;
-        }
-        let cols = (banner.size.0 / 6 + 16).max(64);
-        let rows = (banner.size.1 / 9 + 8).max(20);
+    fn new(input: &str, (cols, rows): (u32, u32), name: &str, rng: Rng) -> Option<Self> {
         let cli = Cli::try_parse_from([
             "ttfx",
             "--canvas-width",
@@ -205,25 +207,154 @@ impl Animation {
             name,
         ])
         .ok()?;
-        let mut ctx =
-            EngineCtx::new(&banner.input(), cli.terminal_config(), rng, Clock::virtual_with_frame_rate(60)).ok()?;
+        let mut ctx = EngineCtx::new(input, cli.terminal_config(), rng, Clock::virtual_with_frame_rate(60)).ok()?;
         let mut effect = cli.effect?.build_effect();
         effect.build(&mut ctx).ok()?;
-        Some(Self { ctx, effect, size: (cols * 6, rows * 9), glyphs: Glyphs::default() })
+        Some(Self { ctx, effect })
     }
-    fn next(&mut self) -> Option<Pixels> {
-        let frame = self.effect.next_frame(&mut self.ctx)?;
-        Some(self.glyphs.paint(&frame, self.size))
+    fn next(&mut self) -> Option<String> {
+        self.effect.next_frame(&mut self.ctx)
     }
+}
+
+const HELPER: &str = "--dwerg-ttfx";
+const LIMIT: usize = 3600;
+
+/// Private mode of the compositor and its headless test executable. The helper
+/// never opens display devices or connects to the session. Only ASCII art goes in.
+pub fn effect_process() -> io::Result<bool> {
+    let mut args = std::env::args_os().skip(1);
+    if args.next().as_deref() != Some(std::ffi::OsStr::new(HELPER)) {
+        return Ok(false);
+    }
+    let mut bytes = Vec::new();
+    io::stdin().take(16384).read_to_end(&mut bytes)?;
+    let (name, size, input): (String, (u32, u32), String) = serde_json::from_slice(&bytes)?;
+    if !NAMES.contains(&name.as_str())
+        || !(64..=240).contains(&size.0)
+        || !(20..=56).contains(&size.1)
+        || input.lines().count() > 48
+        || input.lines().any(|line| line.len() > 224 || !line.bytes().all(|b| SYMBOLS.contains(&b)))
+    {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+    let mut anim = Animation::new(&input, size, &name, Rng::from_entropy()).ok_or(io::ErrorKind::InvalidData)?;
+    let mut out = io::stdout().lock();
+    for _ in 0..LIMIT {
+        let Some(frame) = anim.next() else {
+            // A zero length distinguishes normal completion from the frame limit or failure.
+            out.write_all(&0u32.to_le_bytes())?;
+            break;
+        };
+        out.write_all(&(frame.len() as u32).to_le_bytes())?;
+        out.write_all(frame.as_bytes())?;
+        out.flush()?;
+    }
+    Ok(true)
+}
+
+// Close a blocked reader as soon as the cover disappears. The reader thread
+// owns the wait, so waking never waits for process exit.
+#[derive(Default)]
+struct Process(Mutex<Option<Child>>);
+impl Process {
+    fn stop(&self) {
+        if let Ok(mut guard) = self.0.lock()
+            && let Some(child) = guard.as_mut()
+        {
+            let _ = child.kill();
+        }
+    }
+}
+// This guard lives only on the reader thread, including all error paths.
+struct Reap<'a>(&'a Mutex<Option<Child>>);
+impl Drop for Reap<'_> {
+    fn drop(&mut self) {
+        let child = self.0.lock().unwrap_or_else(|e| e.into_inner()).take();
+        if let Some(mut child) = child {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+    }
+}
+
+fn play(
+    process: Arc<Process>,
+    banner: &Banner,
+    name: &str,
+    asked: mpsc::Receiver<()>,
+    tell: channel::Sender<Pixels>,
+) -> io::Result<()> {
+    #[cfg(feature = "test-control")]
+    let short = std::env::var_os("DWERG_TEST_SHORT_EFFECT").is_some();
+    #[cfg(not(feature = "test-control"))]
+    let short = false;
+    let name = if short { "decrypt" } else { name };
+    let size = canvas(banner);
+    if banner.cells.is_empty() || asked.recv().is_err() {
+        return Ok(());
+    }
+    let _reap = Reap(&process.0);
+    let mut child =
+        crate::process::start(Command::new("/proc/self/exe").arg(HELPER).stdin(Stdio::piped()).stdout(Stdio::piped()))?;
+    let mut input = child.stdin.take().ok_or(io::ErrorKind::BrokenPipe)?;
+    let mut frames = child.stdout.take().ok_or(io::ErrorKind::BrokenPipe)?;
+    *process.0.lock().map_err(|_| io::ErrorKind::BrokenPipe)? = Some(child);
+    serde_json::to_writer(&mut input, &(name, size, banner.input()))?;
+    drop(input);
+    let mut glyphs = Glyphs::default();
+    let mut shown = false;
+    for index in 0..LIMIT {
+        let mut len = [0; 4];
+        if frames.read_exact(&mut len).is_err() {
+            break;
+        }
+        let len = u32::from_le_bytes(len) as usize;
+        if len == 0 {
+            if shown {
+                return Ok(());
+            }
+            break;
+        }
+        if len > 1024 * 1024 {
+            return Err(io::ErrorKind::InvalidData.into());
+        }
+        let mut bytes = vec![0; len];
+        frames.read_exact(&mut bytes)?;
+        let frame = glyphs
+            .paint(std::str::from_utf8(&bytes).map_err(|_| io::ErrorKind::InvalidData)?, (size.0 * 6, size.1 * 9));
+        if !shown && index < 120 && !visible(&frame) {
+            continue;
+        }
+        shown = true;
+        if tell.send(frame).is_err() || asked.recv().is_err() {
+            return Ok(());
+        }
+        if short {
+            break;
+        }
+    }
+    // A dense banner can outlast the frame budget. Always rest on readable lettering.
+    if tell.send(banner.still()).is_ok() {
+        let _ = asked.recv();
+    }
+    Ok(())
+}
+fn visible(frame: &Pixels) -> bool {
+    frame.data.as_chunks::<4>().0.iter().filter(|p| p[3] != 0).take(160).count() >= 160
 }
 
 pub(super) struct Player {
     ask: mpsc::SyncSender<()>,
+    process: std::sync::Weak<Process>,
     handle: LoopHandle<'static, State>,
     token: RegistrationToken,
 }
 impl Drop for Player {
     fn drop(&mut self) {
+        if let Some(process) = self.process.upgrade() {
+            process.stop();
+        }
         self.handle.remove(self.token);
     }
 }
@@ -239,30 +370,14 @@ impl Player {
     ) -> Option<Self> {
         let (ask, asked) = mpsc::sync_channel(1);
         let (tell, told) = channel::channel();
+        let child = Arc::new(Process::default());
+        let process = Arc::downgrade(&child);
         thread::Builder::new()
             .name("ttfx".into())
             .spawn(move || {
-                let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    let Some(mut anim) = Animation::new(&banner, name, Rng::from_entropy()) else { return };
-                    for index in 0..=3600 {
-                        if asked.recv().is_err() || index == 3600 {
-                            return;
-                        }
-                        let Some(mut frame) = anim.next() else { return };
-                        if index == 0 {
-                            for _ in 0..120 {
-                                if frame.data.as_chunks::<4>().0.iter().filter(|p| p[3] != 0).take(160).count() >= 160 {
-                                    break;
-                                }
-                                let Some(next) = anim.next() else { break };
-                                frame = next;
-                            }
-                        }
-                        if tell.send(frame).is_err() {
-                            return;
-                        }
-                    }
-                }));
+                if let Err(error) = play(child, &banner, name, asked, tell) {
+                    tracing::debug!(%error,"the text effect ended");
+                }
             })
             .ok()?;
         let token = handle
@@ -271,7 +386,7 @@ impl Player {
                 channel::Event::Closed => reply(state, None),
             })
             .ok()?;
-        Some(Self { ask, handle, token })
+        Some(Self { ask, handle, token, process })
     }
 }
 
@@ -288,16 +403,11 @@ mod tests {
         let banner = super::super::art::banner("Dwerg", 1);
         for name in NAMES {
             assert_ne!(pick(Some(name)), name);
-            let mut effect = Animation::new(&banner, name, Rng::seeded(71)).unwrap();
+            let size = canvas(&banner);
+            let mut glyphs = Glyphs::default();
+            let mut effect = Animation::new(&banner.input(), size, name, Rng::seeded(71)).unwrap();
             assert!(
-                (0..120).filter_map(|_| effect.next()).any(|p| p
-                    .data
-                    .as_chunks::<4>()
-                    .0
-                    .iter()
-                    .filter(|p| p[3] > 0)
-                    .count()
-                    >= 160),
+                (0..120).filter_map(|_| effect.next()).any(|s| visible(&glyphs.paint(&s, (size.0 * 6, size.1 * 9)))),
                 "{name}"
             );
         }

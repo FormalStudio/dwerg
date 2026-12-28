@@ -2,6 +2,7 @@
 //! rendering fails, when the display goes away, or when the worker answers after a wake.
 mod art;
 mod effects;
+pub use effects::effect_process;
 use effects::{Banner, Player};
 
 use std::{sync::Arc, time::Duration};
