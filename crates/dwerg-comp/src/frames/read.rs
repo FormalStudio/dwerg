@@ -128,6 +128,8 @@ fn points(Rect { x, y, width, height }: Rect, scale: f64) -> [Point; POINTS] {
     let (across, down) = (x + width / 2., y + height / 2.);
     let far = INNER + OUTER;
     let near = if scale.fract() == 0. { OUTER } else { OUTER_BETWEEN };
+    // Sample at the centre of the first pixel inside a one-point rim.
+    let inset = 1. + 0.5 / scale;
     // The middle of the pixel that an edge goes through.
     let before = |at: f64| ((at * scale + ON_PIXEL).floor() + 0.5) / scale;
     let after = |at: f64| ((at * scale - ON_PIXEL).ceil() - 0.5) / scale;
@@ -144,10 +146,10 @@ fn points(Rect { x, y, width, height }: Rect, scale: f64) -> [Point; POINTS] {
         (right - near, down),
         (across, bottom - near),
         (x + near, down),
-        (x + OUTER_BETWEEN, y + OUTER_BETWEEN),
-        (right - OUTER_BETWEEN, y + OUTER_BETWEEN),
-        (right - OUTER_BETWEEN, bottom - OUTER_BETWEEN),
-        (x + OUTER_BETWEEN, bottom - OUTER_BETWEEN),
+        (x + inset, y + inset),
+        (right - inset, y + inset),
+        (right - inset, bottom - inset),
+        (x + inset, bottom - inset),
         (before(x), down),
         (across, before(y)),
         (after(right), down),

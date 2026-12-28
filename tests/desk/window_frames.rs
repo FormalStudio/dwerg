@@ -236,9 +236,14 @@ fn a_shadow_that_an_app_does_not_tell_of_is_left_alone() {
 /// The browser puts a faint border inside its geometry. Its title bar is square just inside that border.
 #[test]
 fn the_square_title_bar_inside_a_translucent_border_is_rounded() {
-    for (display, scale) in [("480x320", 1), ("960x640*2", 2)] {
+    for (display, scale, gpu) in
+        [("480x320", 1, false), ("960x640*2", 2, false), ("480x320", 1, true), ("960x640*2", 2, true)]
+    {
         let desk = Desk::start(&[display]);
         let mut app = app(&desk);
+        if gpu {
+            desk.control(&Command::CornersByGpu { answers: true });
+        }
         let browser = Drawn {
             size: WIDE,
             pixels: |x, y| {
@@ -249,6 +254,10 @@ fn the_square_title_bar_inside_a_translucent_border_is_rounded() {
             ..PLAIN
         };
         open(&desk, &mut app, &browser);
+        if gpu {
+            desk.until("the answer of the GPU", |report| report.corners == 1);
+            desk.advance(ms(500));
+        }
         let [before, after] = both(&desk);
         let (right, top) = ((AT.0 + SIZE.0) as u32 * scale, AT.1 as u32 * scale);
         let (x, y) = (right - 2 * scale, top + 2 * scale);

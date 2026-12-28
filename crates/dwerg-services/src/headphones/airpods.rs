@@ -4,6 +4,8 @@
 //! Pro 2 AAP packet captures listed there and the Linux Bluetooth socket ABI.
 
 use std::{
+    cell::RefCell,
+    collections::VecDeque,
     io,
     os::fd::OwnedFd,
     time::{Duration, Instant},
@@ -180,7 +182,7 @@ fn destination(address: &str) -> io::Result<SocketAddrAny> {
 }
 
 /// A nonblocking AACP session. Dropping it releases the control channel.
-pub struct Channel(Async<OwnedFd>);
+pub struct Channel(Async<OwnedFd>, RefCell<VecDeque<Vec<u8>>>);
 
 const NOTIFICATIONS: &[u8] = &[4, 0, 4, 0, 15, 0, 255, 255, 255, 255, 255];
 
@@ -206,7 +208,7 @@ impl Channel {
     }
 
     async fn start(socket: Async<OwnedFd>) -> io::Result<Self> {
-        let channel = Self(socket);
+        let channel = Self(socket, RefCell::default());
         // Handshake, host capabilities (including Adaptive), then notifications.
         channel.send(&[0, 0, 4, 0, 1, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0]).await?;
         channel.ack(&[1, 0, 4, 0]).await?;
@@ -217,21 +219,29 @@ impl Channel {
     }
 
     // Wait for each acknowledgement before subscribing, as in omarchy-pods.
-    // Older models may omit an ack or push a reading first. Leave that record
-    // queued for receive rather than consuming the initial battery report.
+    // Older models may omit an ack. Buffer any early status reports until
+    // receive can interpret them with the model's capabilities.
     async fn ack(&self, prefix: &[u8]) -> io::Result<()> {
-        let mut bytes = [0; 32];
-        let peek = self.0.read_with(|fd| Ok(net::recv(fd, &mut bytes[..], RecvFlags::PEEK)?));
-        match until(Instant::now() + Duration::from_millis(500), peek).await {
-            Err(e) if e.kind() == io::ErrorKind::TimedOut => return Ok(()),
-            Err(e) => return Err(e),
-            Ok((0, _)) => return Err(io::ErrorKind::UnexpectedEof.into()),
-            Ok((n, _)) if bytes[..n].starts_with(prefix) => {
-                self.0.read_with(|fd| Ok(net::recv(fd, &mut bytes[..], RecvFlags::empty())?)).await?;
+        let deadline = Instant::now() + Duration::from_millis(500);
+        let mut bytes = [0; 512];
+        loop {
+            let read = self.0.read_with(|fd| Ok(net::recv(fd, &mut bytes[..], RecvFlags::empty())?));
+            match until(deadline, read).await {
+                Err(e) if e.kind() == io::ErrorKind::TimedOut => return Ok(()),
+                Err(e) => return Err(e),
+                Ok((0, _)) => return Err(io::ErrorKind::UnexpectedEof.into()),
+                Ok((n, _)) if bytes[..n].starts_with(prefix) => return Ok(()),
+                Ok((n, _)) => {
+                    if matches!(&bytes[..n], [4, 0, 4, 0, 4 | 6 | 9, 0, ..]) {
+                        let mut early = self.1.borrow_mut();
+                        if early.len() < 32 {
+                            early.push_back(bytes[..n].to_vec());
+                        }
+                    }
+                    futures_lite::future::yield_now().await;
+                }
             }
-            _ => {}
         }
-        Ok(())
     }
 
     async fn send(&self, packet: &[u8]) -> io::Result<()> {
@@ -244,6 +254,11 @@ impl Channel {
 
     /// Wait for one recognized push. Other notifications and incomplete records never change the snapshot.
     async fn receive(&self, model: Model, state: &mut State) -> io::Result<bool> {
+        while let Some(packet) = self.1.borrow_mut().pop_front() {
+            if state.report(model, &packet) {
+                return Ok(packet[4] == 9 && packet[6] == 0x0d);
+            }
+        }
         let mut bytes = [0; 512];
         loop {
             let (n, _) = self.0.read_with(|fd| Ok(net::recv(fd, &mut bytes[..], RecvFlags::empty())?)).await?;

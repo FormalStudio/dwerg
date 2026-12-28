@@ -117,7 +117,7 @@ fn a_control_session_reports_buds_case_and_mode_without_confirming_its_own_write
 
 fn pair() -> (Channel, Channel) {
     let (a, b) = net::socketpair(AddressFamily::UNIX, SocketType::SEQPACKET, SocketFlags::CLOEXEC, None).unwrap();
-    (Channel(Async::new(a).unwrap()), Channel(Async::new(b).unwrap()))
+    (Channel(Async::new(a).unwrap(), RefCell::default()), Channel(Async::new(b).unwrap(), RefCell::default()))
 }
 
 #[test]
@@ -406,13 +406,28 @@ fn the_single_worn_pro_3_bud_survives_early_delivery_before_the_feature_ack() {
         pods.send(&[1, 0, 4, 0]).await.unwrap();
         // Right bud in use, left and case offline, from a Pro 3.
         pods.send(&[4, 0, 4, 0, 4, 0, 3, 2, 1, 80, 2, 1, 4, 1, 0, 4, 1, 8, 1, 0, 4, 1]).await.unwrap();
-        let host = Channel::start(host.0).await.unwrap();
+        let reply = async {
+            let mut raw = [0; 32];
+            for opcode in [1, 77] {
+                pods.0.read_with(|fd| Ok(net::recv(fd, &mut raw[..], RecvFlags::empty())?)).await.unwrap();
+                assert_eq!(raw[4], opcode);
+            }
+            Timer::after(Duration::from_millis(10)).await;
+            assert_eq!(net::recv(pods.0.get_ref(), &mut raw[..], RecvFlags::DONTWAIT), Err(rustix::io::Errno::AGAIN));
+            pods.send(&[4, 0, 4, 0, 43, 0]).await.unwrap();
+            let (n, _) = pods.0.read_with(|fd| Ok(net::recv(fd, &mut raw[..], RecvFlags::empty())?)).await.unwrap();
+            assert_eq!(&raw[..n], NOTIFICATIONS);
+            pods.send(&[4, 0, 4, 0, 9, 0, 13, 3, 0, 0, 0]).await.unwrap();
+        };
+        let host = futures_lite::future::zip(Channel::start(host.0), reply).await.0.unwrap();
         let mut state = State::default();
         until(Instant::now() + Duration::from_secs(1), host.receive(model("v004cp2027").unwrap(), &mut state))
             .await
             .unwrap();
         assert_eq!(state.right, Some(Level { percent: 80, charging: false }));
         assert_eq!((state.left, state.case), (None, None));
+        host.receive(model("v004cp2027").unwrap(), &mut state).await.unwrap();
+        assert_eq!(state.noise, Some(Noise::Transparency));
     });
 }
 
