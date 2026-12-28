@@ -170,9 +170,14 @@ impl State {
         let motion = match motion {
             Moves::Begins(fingers, sum, does) => {
                 let sum = Point::new(sum.x + by.x, sum.y + by.y);
-                let upright = sum.y.abs() >= sum.x.abs();
+                let (x, y) = (sum.x.abs(), sum.y.abs());
+                // A slightly staggered landing can start a sideways swipe on the
+                // diagonal. Give it another finger-width before locking the axis.
+                let distance = x.hypot(y);
+                let diagonal = does[1] == Gesture::Sideways && x.min(y) * 1.5 >= x.max(y);
+                let upright = if diagonal { y > x * 1.2 } else { y >= x };
                 match if upright { does[0] } else { does[1] } {
-                    _ if sum.x.hypot(sum.y) < DECIDES => Moves::Begins(fingers, sum, does),
+                    _ if distance < DECIDES || diagonal && distance < 2. * DECIDES => Moves::Begins(fingers, sum, does),
                     Gesture::None => {
                         self.desktop.hands.grip.end(Hand::Touchpad);
                         return Swiped::AppNow(fingers, sum);

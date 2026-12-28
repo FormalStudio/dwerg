@@ -123,6 +123,27 @@ fn a_sideways_swipe_stays_on_the_strip_and_an_upright_one_changes_workspace() {
 }
 
 #[test]
+fn a_diagonal_start_can_still_scroll_the_strip_instead_of_opening_overview() {
+    for (fingers, vertical) in [(3, -14.), (4, -16.)] {
+        let settings = r#"
+            tiling.layout = "scrolling"
+            gestures.three-vertical = "overview"
+            gestures.four-horizontal = "sideways"
+            gestures.four-vertical = "overview"
+        "#;
+        let mut tiles = Tiles::with(&["1280x800@60"], settings, 4);
+        tiles.use_window(1);
+        tiles.rest();
+        tiles.desk.swipe(Swipe::Begin { fingers });
+        tiles.desk.swipe_by((-12., vertical), ms(8));
+        tiles.desk.swipe_by((-360., -12.), ms(200));
+        lift(&tiles.desk);
+        tiles.rest();
+        assert_eq!(left(&tiles, 4), 640., "{fingers} fingers");
+    }
+}
+
+#[test]
 fn a_strip_that_fits_does_not_turn_sideways_swipes_into_vertical_switches() {
     let mut tiles = strip(&["1280x800@60"], 2, 1);
     let _other = destination(&mut tiles, 1);
