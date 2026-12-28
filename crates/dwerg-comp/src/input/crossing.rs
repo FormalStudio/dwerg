@@ -127,6 +127,21 @@ mod tests {
     }
 
     #[test]
+    fn macbook_below_asus_preserves_physical_offsets_at_both_scales() {
+        let asus = Panel { rect: Rect::new(0., 0., 2560., 1440.), mm: (597, 336) };
+        let mac = Panel { rect: Rect::new(524., 1440., 1512., 982.), mm: (302, 196) };
+        for offset in [-150., -100., 0., 100., 150.] {
+            let x = 1280. + offset * 2560. / 597.;
+            let (on_mac, _) = transfer(asus, [mac].into_iter(), Point::new(x, 1439.), Point::new(x, 1441.)).unwrap();
+            assert!(((on_mac.x - 1280.) * 302. / 1512. - offset).abs() < 1e-6);
+            let (back, _) = transfer(mac, [asus].into_iter(), on_mac, Point::new(on_mac.x, 1439.)).unwrap();
+            assert!((back.x - x).abs() < 1e-6);
+        }
+        let (edge, _) = transfer(asus, [mac].into_iter(), Point::new(600., 1439.), Point::new(600., 1441.)).unwrap();
+        assert_eq!(edge.y, 1439.);
+    }
+
+    #[test]
     fn stacked_displays_keep_their_centres_and_unknown_sizes_use_logical_coordinates() {
         let top = Panel { rect: Rect::new(-200., -900., 1600., 900.), mm: (480, 270) };
         let bottom = Panel { rect: Rect::new(0., 0., 1200., 800.), mm: (300, 200) };

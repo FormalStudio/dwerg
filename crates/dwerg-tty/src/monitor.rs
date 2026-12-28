@@ -179,7 +179,13 @@ pub fn probe(card: &DrmDeviceFd, connector: connector::Handle, wish: impl Fn(&st
     use connector::Interface::{DSI, EmbeddedDisplayPort, LVDS};
     Found::Monitor(Box::new(Monitor {
         identity,
-        millimetres: millimetres(info.size().unwrap_or_default()),
+        millimetres: panel_size(
+            info.size().unwrap_or_default(),
+            edid.as_ref().and_then(|info| {
+                let timing = info.edid()?.detailed_timing_defs().next()?;
+                Some((timing.horiz_image_mm, timing.vert_image_mm))
+            }),
+        ),
         builtin: matches!(info.interface(), EmbeddedDisplayPort | LVDS | DSI),
         modes: in_order(info.modes(), wish(&name), &Display::default()),
         listed: info.modes().to_vec(),
@@ -202,6 +208,24 @@ fn millimetres((width, height): (u32, u32)) -> (i32, i32) {
     let ratio = [(16, 9), (16, 10), (4, 3), (5, 4), (21, 9)];
     let is_ratio = |unit: u32| ratio.iter().any(|(w, h)| (w * unit, h * unit) == (width, height));
     if width == 0 || height == 0 || is_ratio(1) || is_ratio(10) { (0, 0) } else { (width as i32, height as i32) }
+}
+
+/// KMS sometimes rounds the active image to whole centimetres. Trust finer
+/// timing dimensions only when both axes agree within that rounding error.
+fn panel_size(reported: (u32, u32), detailed: Option<(i32, i32)>) -> (i32, i32) {
+    let size = millimetres(reported);
+    let Some((w, h)) = detailed else { return size };
+    if size != (0, 0)
+        && size.0 % 10 == 0
+        && size.1 % 10 == 0
+        && size.0.abs_diff(w) <= 5
+        && size.1.abs_diff(h) <= 5
+        && millimetres((w as u32, h as u32)) != (0, 0)
+    {
+        (w, h)
+    } else {
+        size
+    }
 }
 
 fn hdr(of: &Info) -> Option<Hdr> {
@@ -374,6 +398,15 @@ mod tests {
     use dwerg_settings::Size;
 
     use super::*;
+
+    #[test]
+    fn only_a_matching_detailed_timing_refines_a_rounded_panel_size() {
+        assert_eq!(panel_size((600, 340), Some((597, 336))), (597, 336));
+        assert_eq!(panel_size((302, 196), Some((300, 200))), (302, 196));
+        assert_eq!(panel_size((600, 340), Some((160, 90))), (600, 340));
+        assert_eq!(panel_size((600, 340), None), (600, 340));
+        assert_eq!(panel_size((0, 0), Some((597, 336))), (0, 0));
+    }
 
     #[test]
     fn a_ratio_is_no_size() {
