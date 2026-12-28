@@ -445,7 +445,12 @@ Whatever a hand does wakes all displays. While the session is not locked, a pres
 with the screensaver, does nothing else: it goes to no app and has no shortcut done, since nobody saw where it would go. A
 button, a finger and the tip of a pen land where they are, and a key on the display with the window that has the keyboard, or
 the one in use without such a window. So a key for a monitor that is lit still arrives while an OLED beside it is black. Moving
-the pointer only wakes. At the lock the first key counts, since people type their password into the dark.
+the pointer only wakes. At the lock the first key counts except for Space used to wake the display, dismiss the screensaver or
+bring up the password prompt. A held wake press never repeats into the password. A separate Space in the prompt counts.
+
+The ASCII saver draws the chosen text in a different face on each activation. Each reveal picks one of ten effects at
+random, excluding the previous effect on that display. The finished text rests for five seconds before moving elsewhere.
+Reduce Motion skips the effects and repositions the finished text every fifteen seconds.
 
 `session.autostart` is a view of the standard folder and not a second list, so other desktops keep seeing the same apps. It is therefore no key of the file: `dwerg_settings::Startups` reads and changes it.
 

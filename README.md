@@ -170,7 +170,9 @@ has held up over time.
 ## Make it yours
 
 Change the theme, switch icon sets or try a new layout while your apps stay open.
-Open **Settings → Screensaver** and give it a word or two. It draws them in a different ASCII font each time.
+Open **Settings → Screensaver** and give it a word or two. Each time the screensaver starts,
+it picks a different ASCII font. Watch the letters rain down, scatter or slide into place.
+Turn on Reduce Motion to skip the effects.
 
 Put a few words of your own in the menu bar. Open **Settings → Apps → Plugins**, choose the
 [example folder](plugins/greeting) and switch on Greeting. Edit the [installed JavaScript](plugins/README.md)

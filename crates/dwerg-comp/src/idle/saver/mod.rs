@@ -1,10 +1,12 @@
 //! Artwork is a child of the opaque idle cover. The cover and authentication must work even when
 //! rendering fails, when the display goes away, or when the worker answers after a wake.
 mod art;
+mod effects;
+use effects::{Banner, Effect};
 
 use std::{sync::Arc, time::Duration};
 
-use dwerg_anim::{Curve, Motion, Style};
+use dwerg_anim::{Curve, Motion, Style, Time};
 use dwerg_layout::OutputId;
 use dwerg_scene::{Content, ContentId, Node, NodeId, Rect, Value};
 use dwerg_settings::ScreensaverStyle;
@@ -17,6 +19,10 @@ pub(super) struct Saver {
     pub(super) art: Option<(NodeId, ContentId)>,
     timer: Option<TimerId>,
     step: u8,
+    banner: Option<Arc<Banner>>,
+    effect: Effect,
+    began: Time,
+    settled: bool,
 }
 
 impl Saver {
@@ -40,7 +46,17 @@ impl State {
         if self.idle.art.is_empty() {
             self.idle.face = self.idle.face.wrapping_add(1);
         }
-        let saver = Saver { cover, kind, art: None, timer: None, step: 0 };
+        let saver = Saver {
+            cover,
+            kind,
+            art: None,
+            timer: None,
+            step: 0,
+            banner: None,
+            effect: Effect::pick(None),
+            began: self.now(),
+            settled: false,
+        };
         self.idle.art.insert(output, saver);
         self.paint_art(output);
     }
@@ -62,16 +78,25 @@ impl State {
         let (cover, kind, step) = (saver.cover, saver.kind, saver.step);
         let face = self.idle.face;
         let settings = self.settings.clone();
+        let (banner, effect) = (saver.banner.clone(), saver.effect);
+        let progress = if kind == ScreensaverStyle::Ascii && !settings.motion.reduced {
+            ((self.now() - saver.began).as_secs_f32() / 2.4).min(1.)
+        } else {
+            1.
+        };
         let draw = move || match kind {
-            ScreensaverStyle::Ascii => art::banner(&settings.power.screensaver_text, face),
-            ScreensaverStyle::Clock => art::clock(settings.clock.format),
-            ScreensaverStyle::Ribbons => art::ribbons(step),
+            ScreensaverStyle::Ascii => {
+                let banner = banner.unwrap_or_else(|| Arc::new(art::banner(&settings.power.screensaver_text, face)));
+                (banner.paint(effect, progress), Some(banner))
+            }
+            ScreensaverStyle::Clock => (art::clock(settings.clock.format), None),
+            ScreensaverStyle::Ribbons => (art::ribbons(step), None),
             ScreensaverStyle::Blank => unreachable!(),
         };
-        self.work(draw, move |state, pixels| {
-            if state.idle.art.get(&output).is_none_or(|s| s.cover != cover) {
-                return;
-            }
+        self.work(draw, move |state, (pixels, banner)| {
+            let Some(saver) = state.idle.art.get_mut(&output).filter(|s| s.cover == cover) else { return };
+            saver.banner = banner;
+            saver.settled = progress >= 1.;
             let size = pixels.size;
             state.upload_picture(device, Arc::new(pixels), false, move |state, id| {
                 state.show_art(output, cover, id, size);
@@ -87,7 +112,7 @@ impl State {
         let source = Rect::new(0., 0., size.0.into(), size.1.into());
         let rect = saver.rect(on, source);
         let mut node = Node::new(rect, Content::Picture { id, source: source.into() });
-        if !self.settings.motion.reduced {
+        if !self.settings.motion.reduced && saver.kind != ScreensaverStyle::Ascii {
             let mut fades = Motion::at(0.);
             fades.to(self.moment(), 1., Style::new(600, Curve::EaseOutQuad));
             node.opacity = Value::Own(fades);
@@ -104,42 +129,39 @@ impl State {
 
     fn next_art(&mut self, output: OutputId) {
         let saver = &self.idle.art[&output];
-        let seconds = match saver.kind {
-            ScreensaverStyle::Clock => {
+        // A single outstanding frame bounds both the worker queue and texture memory.
+        let delay = match saver.kind {
+            ScreensaverStyle::Clock => Duration::from_secs(
                 60 - std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_secs()
-                    % 60
-            }
-            _ => 15,
+                    % 60,
+            ),
+            ScreensaverStyle::Ascii if !saver.settled => Duration::from_millis(42),
+            ScreensaverStyle::Ascii if !self.settings.motion.reduced => Duration::from_secs(5),
+            _ => Duration::from_secs(15),
         };
-        let timer = self.after(Duration::from_secs(seconds), move |state| {
+        let timer = self.after(delay, move |state| {
+            let now = state.now();
             let Some(saver) = state.idle.art.get_mut(&output) else { return };
             saver.timer = None;
-            saver.step = saver.step.wrapping_add(1);
-            if saver.kind != ScreensaverStyle::Ascii {
-                state.paint_art(output);
-                return;
+            if saver.settled {
+                saver.step = saver.step.wrapping_add(1);
+                saver.began = now;
+                if saver.kind == ScreensaverStyle::Ascii {
+                    if state.settings.motion.reduced {
+                        // Only relocate the existing texture when animation is disabled.
+                        let Some((id, _)) = saver.art else { return };
+                        let Some(on) = state.outputs.rect(output) else { return };
+                        let Some(node) = state.scene.node_mut(id) else { return };
+                        let old = node.rect.at_rest();
+                        node.rect = position(on.width, on.height, old.width, old.height, saver.step).into();
+                        state.redraw(output);
+                        state.next_art(output);
+                        return;
+                    }
+                    saver.effect = Effect::pick(Some(saver.effect));
+                }
             }
-            // Reuse the banner texture. Between movements there are no frames to draw.
-            let Some((id, _)) = saver.art else { return };
-            let step = saver.step;
-            let Some(on) = state.outputs.rect(output) else { return };
-            let now = state.moment();
-            let Some(node) = state.scene.node_mut(id) else { return };
-            let old = node.rect.at_rest();
-            let to = position(on.width, on.height, old.width, old.height, step);
-            if state.settings.motion.reduced {
-                node.rect = to.into();
-            } else {
-                let glide = |from, target| {
-                    let mut motion = Motion::at(from);
-                    motion.to(now, target, Style::new(1200, Curve::EaseOutSine));
-                    Value::Own(motion)
-                };
-                node.rect.x = glide(old.x, to.x);
-                node.rect.y = glide(old.y, to.y);
-            }
-            state.redraw(output);
-            state.next_art(output);
+            state.paint_art(output);
         });
         if let Some(saver) = self.idle.art.get_mut(&output) {
             saver.timer = Some(timer);

@@ -4,13 +4,14 @@
 use cosmic_text::{Attrs, Buffer, Color, Family, FontSystem, Metrics, Shaping, Style, SwashCache, Weight, Wrap};
 use resvg::tiny_skia::{Paint, PathBuilder, Pixmap, Stroke, Transform};
 
+use super::effects::{Banner, Cell};
 use crate::desktop::{Pixels, Text, write};
 
 /// At most 192 columns and 48 rows of ASCII. Cap the shaping work too, independently of the size of the file.
 const WIDTH: usize = 384;
 const HEIGHT: usize = 144;
 
-pub(super) fn banner(text: &str, face: u8) -> Pixels {
+pub(super) fn banner(text: &str, face: u8) -> Banner {
     let words: String = text.chars().take(128).map(|c| if c.is_control() { ' ' } else { c }).collect();
     let words = if words.trim().is_empty() { "Dwerg" } else { words.trim() };
     let mut fonts = FontSystem::new();
@@ -48,7 +49,7 @@ pub(super) fn banner(text: &str, face: u8) -> Pixels {
 }
 
 // The columns of these small terminal characters share a baseline even without a monospace font.
-const GLYPHS: [[u8; 7]; 8] = [
+pub(super) const GLYPHS: [[u8; 7]; 8] = [
     [0; 7],
     [0, 0, 0, 0, 0, 4, 0],        // .
     [0, 4, 0, 0, 4, 0, 0],        // :
@@ -59,7 +60,7 @@ const GLYPHS: [[u8; 7]; 8] = [
     [14, 17, 23, 21, 23, 16, 15], // @
 ];
 
-fn ascii(mask: &[u8], face: u8) -> Pixels {
+fn ascii(mask: &[u8], face: u8) -> Banner {
     let rows = HEIGHT / 3;
     let cols = WIDTH / 2;
     let mut grid = vec![0; rows * cols];
@@ -86,14 +87,14 @@ fn ascii(mask: &[u8], face: u8) -> Pixels {
     }
     // A name made only of invisible characters can leave no ink.
     if left >= right || top >= bottom {
-        return Pixels { size: (1, 1), data: vec![0; 4] };
+        return Banner { size: (1, 1), cells: Vec::new() };
     }
     // Carry distinct display lettering through font fallback, even on installations
     // with just one font. Outline the serif face and slant the italic grid.
     let slant = |row: usize| if face % 4 == 3 { (bottom - row - 1) / 3 } else { 0 };
     let width = (right - left + slant(top)) * 6;
     let height = (bottom - top) * 9;
-    let mut data = vec![0; width * height * 4];
+    let mut cells = Vec::new();
     let tint = [[82, 179, 255], [155, 130, 255], [54, 216, 185], [237, 144, 106]][usize::from(face % 4)];
     for y in top..bottom {
         for x in left..right {
@@ -111,18 +112,10 @@ fn ascii(mask: &[u8], face: u8) -> Pixels {
             let index = if interior { 1 } else { index };
             let t = (y - top) as f32 / (bottom - top) as f32;
             let color = tint.map(|channel| (216. + (channel as f32 - 216.) * (0.25 + 0.75 * t)) as u8);
-            for (row, bits) in GLYPHS[index].iter().enumerate() {
-                for col in 0..5 {
-                    if bits & (1 << (4 - col)) != 0 {
-                        let pixel = (((y - top) * 9 + row) * width + (x - left + slant(y)) * 6 + col) * 4;
-                        data[pixel..pixel + 3].copy_from_slice(&color);
-                        data[pixel + 3] = 255;
-                    }
-                }
-            }
+            cells.push(Cell { x: (x - left + slant(y)) * 6, y: (y - top) * 9, glyph: index, color });
         }
     }
-    Pixels { size: (width as u32, height as u32), data }
+    Banner { size: (width as u32, height as u32), cells }
 }
 
 fn clock_text(now: chrono::DateTime<chrono::Utc>, format: Option<dwerg_settings::Hours>, region: &str) -> String {
@@ -209,6 +202,7 @@ mod tests {
 
     #[test]
     fn text_is_shaped_before_the_terminal_grid_is_made() {
+        let banner = |text, face| super::banner(text, face).paint(super::super::effects::Effect::Decrypt, 1.);
         let words = banner("Dwerg", 0);
         let visible = |p: &Pixels| p.data.as_chunks::<4>().0.iter().filter(|pixel| pixel[3] != 0).count();
         assert!(visible(&words) > 500);

@@ -85,3 +85,36 @@ fn a_long_screen_timeout_uses_five_minutes_unless_the_saver_is_disabled() {
     wait(&desk, 350);
     assert!(!is_black(&desk, 1));
 }
+
+#[test]
+fn the_ascii_effect_animates_then_rests_and_respects_reduced_motion() {
+    for reduced in [false, true] {
+        let desk = start(&["800x600"], &format!("power.screensaver = 4\nmotion.reduced = {reduced}"));
+        wait(&desk, 6);
+        visible(&desk);
+        let first = desk.capture(1);
+        desk.advance(Duration::from_millis(700));
+        if reduced {
+            assert!(desk.capture(1) == first);
+        } else {
+            desk.until("the lettering changes before moving to another place", |_| desk.capture(1) != first);
+        }
+        let midway = desk.capture(1);
+        wait(&desk, 3);
+        if !reduced {
+            desk.until("the final letters replace the reveal", |_| desk.capture(1) != midway);
+        }
+        let still = desk.capture(1);
+        wait(&desk, 3);
+        assert!(desk.capture(1) == still);
+        wait(&desk, 3);
+        if reduced {
+            assert!(desk.capture(1) == first);
+        } else {
+            desk.until("another reveal starts after resting", |_| desk.capture(1) != still);
+        }
+        touch(&desk);
+        wait(&desk, 1);
+        assert!(on(&desk) == [true]);
+    }
+}
