@@ -255,7 +255,6 @@ pub fn effect_process() -> io::Result<bool> {
 
 // Close a blocked reader as soon as the cover disappears. The reader thread
 // owns the wait, so waking never waits for process exit.
-#[derive(Default)]
 struct Process(Mutex<Option<Child>>);
 impl Process {
     fn stop(&self) {
@@ -267,10 +266,12 @@ impl Process {
     }
 }
 // This guard lives only on the reader thread, including all error paths.
-struct Reap<'a>(&'a Mutex<Option<Child>>);
-impl Drop for Reap<'_> {
+struct Reap {
+    process: Arc<Process>,
+}
+impl Drop for Reap {
     fn drop(&mut self) {
-        let child = self.0.lock().unwrap_or_else(|e| e.into_inner()).take();
+        let child = self.process.0.lock().unwrap_or_else(|e| e.into_inner()).take();
         if let Some(mut child) = child {
             let _ = child.kill();
             let _ = child.wait();
@@ -279,7 +280,7 @@ impl Drop for Reap<'_> {
 }
 
 fn play(
-    process: Arc<Process>,
+    owner: Reap,
     banner: &Banner,
     name: &str,
     asked: mpsc::Receiver<()>,
@@ -294,12 +295,11 @@ fn play(
     if banner.cells.is_empty() || asked.recv().is_err() {
         return Ok(());
     }
-    let _reap = Reap(&process.0);
-    let mut child =
-        crate::process::start(Command::new("/proc/self/exe").arg(HELPER).stdin(Stdio::piped()).stdout(Stdio::piped()))?;
-    let mut input = child.stdin.take().ok_or(io::ErrorKind::BrokenPipe)?;
-    let mut frames = child.stdout.take().ok_or(io::ErrorKind::BrokenPipe)?;
-    *process.0.lock().map_err(|_| io::ErrorKind::BrokenPipe)? = Some(child);
+    let (mut input, mut frames) = {
+        let mut guard = owner.process.0.lock().map_err(|_| io::ErrorKind::BrokenPipe)?;
+        let child = guard.as_mut().ok_or(io::ErrorKind::BrokenPipe)?;
+        (child.stdin.take().ok_or(io::ErrorKind::BrokenPipe)?, child.stdout.take().ok_or(io::ErrorKind::BrokenPipe)?)
+    };
     serde_json::to_writer(&mut input, &(name, size, banner.input()))?;
     drop(input);
     let mut glyphs = Glyphs::default();
@@ -370,12 +370,18 @@ impl Player {
     ) -> Option<Self> {
         let (ask, asked) = mpsc::sync_channel(1);
         let (tell, told) = channel::channel();
-        let child = Arc::new(Process::default());
-        let process = Arc::downgrade(&child);
+        // Launch alongside all other clients, before a worker can race a
+        // private Wayland socket handoff. Cancellation can always see the child.
+        let child = crate::process::start(
+            Command::new("/proc/self/exe").arg(HELPER).stdin(Stdio::piped()).stdout(Stdio::piped()),
+        )
+        .ok()?;
+        let owner = Reap { process: Arc::new(Process(Mutex::new(Some(child)))) };
+        let process = Arc::downgrade(&owner.process);
         thread::Builder::new()
             .name("ttfx".into())
             .spawn(move || {
-                if let Err(error) = play(child, &banner, name, asked, tell) {
+                if let Err(error) = play(owner, &banner, name, asked, tell) {
                     tracing::debug!(%error,"the text effect ended");
                 }
             })
