@@ -64,6 +64,7 @@ blocking = "1"
 calloop-wayland-source = "0.4"
 chrono = { version = "0.4", default-features = false, features = ["clock", "unstable-locales"] }
 clap = { version = "4", features = ["derive"] }
+ttfx = { git = "https://github.com/omacom/ttfx.git", rev = "702b630512e76dc8edcbba47cf948e857bed8d77", default-features = false }
 cosmic-text = { version = "0.19", default-features = false, features = ["fontconfig", "std", "swash"] }
 drm = "0.14"
 drm-ffi = "0.9"
@@ -148,7 +149,7 @@ dwerg-render = ["dwerg-scene", "smithay", "thiserror", "tracing"]
 dwerg-protocol = ["bitflags", "wayland-backend", "wayland-client", "wayland-protocols", "wayland-scanner", "wayland-server"]
 dwerg-comp = [
   "dwerg-anim", "dwerg-curtain", "dwerg-layout", "dwerg-scene", "dwerg-render", "dwerg-protocol", "dwerg-settings",
-  "smithay", "ash", "calloop-wayland-source", "chrono", "cosmic-text", "image", "input", "jxl-oxide", "libc", "nd-icons",
+  "smithay", "ash", "calloop-wayland-source", "chrono", "clap", "ttfx", "cosmic-text", "image", "input", "jxl-oxide", "libc", "nd-icons",
   "resvg", "rustix", "serde", "serde_json", "tempfile", "thiserror", "tracing", "wayland-client", "wayland-protocols", "xcursor",
 ]
 dwerg-tty = [
