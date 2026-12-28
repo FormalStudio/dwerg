@@ -128,8 +128,8 @@ fn points(Rect { x, y, width, height }: Rect, scale: f64) -> [Point; POINTS] {
     let (across, down) = (x + width / 2., y + height / 2.);
     let far = INNER + OUTER;
     let near = if scale.fract() == 0. { OUTER } else { OUTER_BETWEEN };
-    // Sample at the centre of the first pixel inside a one-point rim.
-    let inset = 1. + 0.5 / scale;
+    // Even on a HiDPI display the client may supply a 1× texture. Stay half a texel inside its rim.
+    let inset = 1.5;
     // The middle of the pixel that an edge goes through.
     let before = |at: f64| ((at * scale + ON_PIXEL).floor() + 0.5) / scale;
     let after = |at: f64| ((at * scale - ON_PIXEL).ceil() - 0.5) / scale;
