@@ -10,12 +10,13 @@ use dwerg_render::DeviceId;
 use rustix::fs::Dev;
 use smithay::{
     backend::{
-        allocator::{Format, Fourcc, Modifier, dmabuf::Dmabuf, format::FormatSet},
+        allocator::{Buffer as _, Format, Fourcc, Modifier, dmabuf::Dmabuf, format::FormatSet},
+        drm::DrmNode,
         renderer::ImportDma,
     },
     reexports::{
         wayland_protocols::wp::linux_dmabuf::zv1::server::zwp_linux_dmabuf_feedback_v1::TrancheFlags,
-        wayland_server::{Client, protocol::wl_surface::WlSurface},
+        wayland_server::{Client, Resource as _, protocol::wl_surface::WlSurface},
     },
     wayland::{
         compositor::{TraversalAction, with_surface_tree_upward},
@@ -36,9 +37,9 @@ use crate::{
 
 pub(super) struct Buffers {
     state: DmabufState,
-    /// What everybody but a game sees.
+    /// What native apps other than games see.
     everybody: Option<DmabufGlobal>,
-    /// What only a game sees.
+    /// What games and Xwayland see.
     games: Option<DmabufGlobal>,
     gpus: Vec<Gpu>,
     /// The kinds of pixels that the globals were made with. A client is ended for a buffer of any other, so nothing is told
@@ -64,6 +65,17 @@ impl Buffers {
 /// The GPU a client is to draw with.
 fn own(gpus: &[Gpu], game: bool) -> Option<&Gpu> {
     gpus.iter().find(|gpu| gpu.integrated != game).or(gpus.first())
+}
+
+/// Before linux-dmabuf v6 a client cannot name the device. Only a layout exclusive to another GPU tells us
+/// the client chose differently. For shared layouts we have only the global offer, even when a window later
+/// becomes a game. Import can succeed on the wrong GPU and still read stale pixels.
+fn maker(gpus: &[Gpu], game: bool, format: Format) -> Option<&Gpu> {
+    let offered = own(gpus, game)?;
+    if offered.formats.contains(&format) {
+        return Some(offered);
+    }
+    gpus.iter().find(|gpu| gpu.formats.contains(&format)).or(Some(offered))
 }
 
 /// The layouts for what is drawn on one GPU and shown by another, and those of them that a plane of that one takes.
@@ -112,7 +124,9 @@ fn readers(with_outputs: Vec<DeviceId>, offered: &[Gpu]) -> Vec<DeviceId> {
 
 fn is_games(client: &Client) -> bool {
     // Settled when it came: a global that a client has heard of and does not see any more ends it.
-    client.get_data::<ClientState>().is_some_and(|data| matches!(&data.kind, Kind::App(program) if program.game))
+    // All X11 windows share a client. It opens a GPU before we know which window is a game.
+    crate::x11::is_xwayland(client)
+        || client.get_data::<ClientState>().is_some_and(|data| matches!(&data.kind, Kind::App(program) if program.game))
 }
 
 impl State {
@@ -217,7 +231,7 @@ impl State {
         let shows = output.and_then(|output| self.outputs.info(output)).map(|info| info.device);
         let window = self.xdg.window(root).and_then(|id| self.desktop.layout().window(id));
         let fills = output.filter(|_| window.is_some_and(|window| window.state.fullscreen));
-        let game = self.is_game(root);
+        let game = self.is_game(root) || root.client().as_ref().is_some_and(crate::x11::is_xwayland);
         let buffers = &mut self.protocols.buffers;
         let own = own(&buffers.gpus, game)?;
         let shows = buffers.gpus.iter().find(|gpu| Some(gpu.device) == shows);
@@ -239,8 +253,16 @@ impl DmabufHandler for State {
         &mut self.protocols.buffers.state
     }
 
-    fn dmabuf_imported(&mut self, _: &DmabufGlobal, dmabuf: Dmabuf, notifier: ImportNotifier) {
-        let readers = readers(self.backend.devices(), &self.protocols.buffers.gpus);
+    fn dmabuf_imported(&mut self, global: &DmabufGlobal, dmabuf: Dmabuf, notifier: ImportNotifier) {
+        let buffers = &self.protocols.buffers;
+        let mut readers = readers(self.backend.devices(), &buffers.gpus);
+        if dmabuf.node().is_none()
+            && buffers.gpus.len() > 1
+            && let Some(gpu) = maker(&buffers.gpus, buffers.games == Some(*global), dmabuf.format())
+        {
+            dmabuf.set_node(DrmNode::from_dev_id(gpu.node).ok());
+            readers.sort_by_key(|device| *device != gpu.device);
+        }
         let reads = |device| {
             let renderer = self.backend.renderer(device);
             renderer.is_some_and(|renderer| renderer.gles().import_dmabuf(&dmabuf, None).is_ok())
@@ -291,6 +313,17 @@ mod tests {
             let only = [only];
             assert!([false, true].into_iter().all(|game| own(&only, game).is_some()));
         }
+    }
+
+    #[test]
+    fn a_buffer_without_a_node_follows_the_offer_unless_its_layout_says_otherwise() {
+        let both = [gpu(0, true, &[TILED, Modifier::Linear]), gpu(1, false, &[BLOCKS, Modifier::Linear])];
+        let device = |game, modifier| maker(&both, game, Format { code: Fourcc::Argb8888, modifier }).unwrap().device;
+        assert_eq!(device(true, Modifier::Linear), DeviceId(1));
+        assert_eq!(device(false, Modifier::Linear), DeviceId(0));
+        assert_eq!(device(true, TILED), DeviceId(0));
+        assert_eq!(device(false, BLOCKS), DeviceId(1));
+        assert_eq!(device(true, Modifier::Invalid), DeviceId(1));
     }
 
     #[test]

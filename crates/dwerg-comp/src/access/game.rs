@@ -35,7 +35,9 @@ impl State {
 
 fn is_games_id(app_id: &str) -> bool {
     let exe = app_id.len().checked_sub(4).and_then(|at| app_id.get(at..));
-    app_id.starts_with("steam_app_") || app_id == "gamescope" || exe.is_some_and(|end| end.eq_ignore_ascii_case(".exe"))
+    app_id.starts_with("steam_app_")
+        || matches!(app_id, "gamescope" | "steam_proton")
+        || exe.is_some_and(|end| end.eq_ignore_ascii_case(".exe"))
 }
 
 #[cfg(test)]
@@ -44,7 +46,9 @@ mod tests {
 
     #[test]
     fn a_game_is_known_by_its_app_id() {
-        assert!(["steam_app_620", "gamescope", "Celeste.exe", "GAME.EXE"].into_iter().all(is_games_id));
-        assert!(!["", "exe", "steam", "org.gnome.Nautilus", "é.ex"].into_iter().any(is_games_id));
+        assert!(["steam_app_620", "steam_proton", "gamescope", "Celeste.exe", "GAME.EXE"].into_iter().all(is_games_id));
+        assert!(
+            !["", "exe", "steam", "steam_proton_helper", "org.gnome.Nautilus", "é.ex"].into_iter().any(is_games_id)
+        );
     }
 }
