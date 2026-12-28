@@ -233,6 +233,31 @@ fn a_shadow_that_an_app_does_not_tell_of_is_left_alone() {
     assert!(before == after);
 }
 
+/// The browser puts a faint border inside its geometry. Its title bar is square just inside that border.
+#[test]
+fn the_square_title_bar_inside_a_translucent_border_is_rounded() {
+    for (display, scale) in [("480x320", 1), ("960x640*2", 2)] {
+        let desk = Desk::start(&[display]);
+        let mut app = app(&desk);
+        let browser = Drawn {
+            size: WIDE,
+            pixels: |x, y| {
+                let (x, y) = (x - MARGIN, y - MARGIN);
+                if (1..SIZE.0 - 1).contains(&x) && (1..SIZE.1 - 1).contains(&y) { BLUE } else { faint(0, 0.18) }
+            },
+            geometry: INSET,
+            ..PLAIN
+        };
+        open(&desk, &mut app, &browser);
+        let [before, after] = both(&desk);
+        let (right, top) = ((AT.0 + SIZE.0) as u32 * scale, AT.1 as u32 * scale);
+        let (x, y) = (right - 2 * scale, top + 2 * scale);
+        assert_ne!(before.at(x, y), after.at(x, y), "the browser's title bar is clipped at {scale}x");
+        assert_eq!(before.at(right + 1, y), after.at(right + 1, y), "the shadow stays");
+        assert_eq!(before.at(x, top + 30 * scale), after.at(x, top + 30 * scale), "the straight edge stays");
+    }
+}
+
 /// The shadow that is left of a corner stays, and there is some where the corner was.
 #[test]
 fn only_the_corner_is_cut_from_a_window_with_its_own_shadow() {

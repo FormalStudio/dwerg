@@ -1,4 +1,4 @@
-//! What an app drew at the corners and the edges of its window, by sixteen pixels at most. Those that a format or a region
+//! What an app drew at the corners and the edges of its window, by twenty pixels at most. Those that a format or a region
 //! tells of are not read. The others are read in memory at once, or with the GPU, which nothing waits for.
 
 use std::sync::Arc;
@@ -24,10 +24,12 @@ use crate::{
     surface::{picture_size, points as points_of, surface_size, tree_bounds},
 };
 
-/// Two in each corner, one in the middle of each edge, and one outside of it.
-const POINTS: usize = 16;
+/// Three in each corner, one in the middle of each edge, and one outside of it.
+const POINTS: usize = 20;
+/// The same corners, one point inside a client's translucent border.
+const INSET: usize = 12;
 /// The first of those outside.
-const OUTSIDE: usize = 12;
+const OUTSIDE: usize = 16;
 /// How far the inner pixel of a corner is from its two sides. That is in the picture of a corner up to a radius of 34.
 pub(super) const INNER: f64 = 10.;
 /// In the outermost pixel, at every scale up to 4.
@@ -142,6 +144,10 @@ fn points(Rect { x, y, width, height }: Rect, scale: f64) -> [Point; POINTS] {
         (right - near, down),
         (across, bottom - near),
         (x + near, down),
+        (x + OUTER_BETWEEN, y + OUTER_BETWEEN),
+        (right - OUTER_BETWEEN, y + OUTER_BETWEEN),
+        (right - OUTER_BETWEEN, bottom - OUTER_BETWEEN),
+        (x + OUTER_BETWEEN, bottom - OUTER_BETWEEN),
         (before(x), down),
         (across, before(y)),
         (after(right), down),
@@ -153,15 +159,23 @@ fn points(Rect { x, y, width, height }: Rect, scale: f64) -> [Point; POINTS] {
 /// By how much of each point is covered. A limit for all windows would be wrong: a terminal at 80% has square corners
 /// without one opaque pixel, and in the notch of a round one can lie the app's own shadow.
 fn judge(alpha: [f32; POINTS], whole: bool) -> Drawn {
-    let corner = |at: usize| match (alpha[at], alpha[at + 1]) {
-        (_, inner) if inner < SEEN => Corner::Empty,
-        (outer, inner) if outer >= inner * 0.75 => Corner::Square,
-        _ => Corner::Rounded,
-    };
+    let edges = &alpha[8..INSET];
+    let corners = std::array::from_fn(|i| {
+        let (outer, inner) = (alpha[i * 2], alpha[i * 2 + 1]);
+        if inner < SEEN {
+            return Corner::Empty;
+        }
+        // A browser can include a translucent border in its geometry, inside its own shadow.
+        // Look past it only if an adjoining edge is faint too. A small radius on an otherwise
+        // solid frame is the client's own rounding.
+        let border = !whole && (edges[i] < FILLED || edges[(i + 3) % 4] < FILLED);
+        let sample = if border { outer.max(alpha[INSET + i]) } else { outer };
+        if sample >= inner * 0.75 { Corner::Square } else { Corner::Rounded }
+    });
     Drawn {
-        corners: [corner(0), corner(2), corner(4), corner(6)],
+        corners,
         solid: std::array::from_fn(|i| alpha[i * 2 + 1] >= 1.),
-        edges: alpha[8..OUTSIDE].iter().all(|alpha| *alpha >= SEEN),
+        edges: edges.iter().all(|alpha| *alpha >= SEEN),
         whole,
         beyond: std::array::from_fn(|side| alpha[OUTSIDE + side] >= FILLED),
     }
@@ -255,15 +269,6 @@ impl State {
             })
             .collect();
         let (points, between) = (points(window, scale), between_pixels(window, scale));
-        let unknown = |i: usize| {
-            let point = points[i];
-            if let Some(side) = i.checked_sub(OUTSIDE) {
-                // An opaque region is in whole points, and says nothing of a part of one.
-                return Some(if between[side] { layers.iter().filter(|layer| layer.covers(point)).count() } else { 0 });
-            }
-            let known = layers.iter().any(|layer| layer.solid.iter().any(|part| part.contains(point)));
-            (!known).then(|| layers.iter().filter(|layer| layer.covers(point)).count())
-        };
         let all = tree_bounds(root);
         let margins = [
             window.x - all.x,
@@ -271,6 +276,20 @@ impl State {
             all.x + all.width - window.x - window.width,
             all.y + all.height - window.y - window.height,
         ];
+        let whole = margins == [0.; 4];
+        let unknown = |i: usize| {
+            let point = points[i];
+            if (INSET..OUTSIDE).contains(&i) && (whole || scale.fract() != 0.) {
+                // Only clients with their own shadow need this. Fractional scales already sample here.
+                return Some(0);
+            }
+            if let Some(side) = i.checked_sub(OUTSIDE) {
+                // An opaque region is in whole points, and says nothing of a part of one.
+                return Some(if between[side] { layers.iter().filter(|layer| layer.covers(point)).count() } else { 0 });
+            }
+            let known = layers.iter().any(|layer| layer.solid.iter().any(|part| part.contains(point)));
+            (!known).then(|| layers.iter().filter(|layer| layer.covers(point)).count())
+        };
         let wide = picture_size(root)
             .zip(surface_size(root))
             .map_or(1., |(picture, shown)| f64::from(picture.0) / shown.width);
@@ -281,7 +300,6 @@ impl State {
             return;
         }
         framed.stale = false;
-        let whole = margins == [0.; 4];
         let mut alpha = [1.; POINTS];
         let unread: Vec<_> = (0..POINTS).filter(|i| key.points[*i].is_some_and(|count| count > 0)).collect();
         (0..POINTS).filter(|i| key.points[*i] == Some(0)).for_each(|i| alpha[i] = 0.);

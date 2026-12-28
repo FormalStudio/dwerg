@@ -406,10 +406,11 @@ Chromium with its own title bar (Helium) is plain square and looks out of place 
 
 1. The buffer has no alpha channel, or the opaque region covers the corner: it is square. An opaque region that leaves the corner out settles
    nothing, since many apps set none.
-2. Otherwise twelve pixels decide. In each corner of the window geometry, the outermost pixel is compared with one on the diagonal just inside the
+2. Otherwise up to sixteen pixels decide. In each corner of the window geometry, the outermost pixel is compared with one on the diagonal just inside the
    radius. At a fractional scale it is one 1.25 points further in, since the edge can lie between pixels and the outermost one is the app's shadow then. About as opaque means square, clearly less means that the app rounds it. A fixed limit would be wrong on both sides: a
    terminal at 80% opacity has square corners without one opaque pixel, and in the notch of a GTK corner lies the
-   app's own shadow. The middle of each edge is read too, for the shadow below.
+   app's own shadow. The middle of each edge is read too, for the shadow below. A browser can include a translucent border in its geometry.
+   If the app draws its own shadow and the adjacent edge is faint, check one point further in for a square corner behind the border.
 
 **A pixel in the app's blur region counts as the window's,** opaque or not (`ext-background-effect-v1`, its region as committed, also while the effect is off). Without that, a see-through sidebar has edges that look like a shadow. It holds for
 a region that is all inside the window geometry, so one laid carelessly over an app's own shadow gives nothing: a surface larger than its geometry never gets a shadow from us. An app that rounds itself and leaves the notch out of
