@@ -74,6 +74,11 @@ fn summary(b: &Battery, green: Hsla, narrow: bool, cx: &App) -> AnyElement {
         .into_any_element()
 }
 
+// The end of the bar containing this reading, or zero before the displayed period.
+fn bar_end(age: i64, span: i64, count: usize) -> usize {
+    count.saturating_sub((age * count as i64 / span) as usize)
+}
+
 // A bar represents the mean of the samples in that interval. Empty intervals stay blank.
 fn bars(samples: &[Sample], now: i64, span: i64, count: usize) -> Vec<Option<(f32, bool)>> {
     let mut bins = vec![(0., 0_u32, false); count];
@@ -82,7 +87,7 @@ fn bars(samples: &[Sample], now: i64, span: i64, count: usize) -> Vec<Option<(f3
         if !(0..span).contains(&age) {
             continue;
         }
-        let bin = &mut bins[count - 1 - (age * count as i64 / span) as usize];
+        let bin = &mut bins[bar_end(age, span, count) - 1];
         bin.0 += s.value;
         bin.1 += 1;
         bin.2 |= s.charging;
@@ -90,13 +95,37 @@ fn bars(samples: &[Sample], now: i64, span: i64, count: usize) -> Vec<Option<(f3
     bins.into_iter().map(|(sum, n, charging)| (n > 0).then(|| ((sum / f64::from(n)) as f32, charging))).collect()
 }
 
+// UPower records changes. At a charge limit the pack can sit at 79% for hours between
+// reports. Bridge only levels within one percentage point of each other, using the last
+// and first actual readings around a gap. Neither charging activity nor watts carry over.
+fn levels(b: &Battery, span: i64, count: usize) -> Vec<Option<(f32, bool)>> {
+    let mut values = bars(&b.charge_history, b.now, span, count);
+    if values.iter().all(Option::is_none) {
+        return values;
+    }
+    let live = Sample { at: b.now, value: b.charge, charging: b.state == State::Charging };
+    values[count - 1].get_or_insert((live.value as f32, live.charging));
+    let mut previous: Option<Sample> = None;
+    for &next in b.charge_history.iter().filter(|s| s.at <= b.now).chain([&live]) {
+        if let Some(last) = previous
+            && next.at - last.at <= DAY
+            && (next.value - last.value).abs() <= 1.
+        {
+            let start = bar_end(b.now - last.at, span, count);
+            let end = bar_end(b.now - next.at, span, count).saturating_sub(1);
+            if start < end {
+                values[start..end].fill(Some((last.value as f32, false)));
+            }
+        }
+        previous = Some(next);
+    }
+    values
+}
+
 fn graph(b: &Battery, span: i64, narrow: bool, charge: bool, color: Hsla, cx: &App) -> AnyElement {
-    let (label, samples, unit) = if charge {
-        ("Battery Level", &b.charge_history, "%")
-    } else {
-        ("Power Draw and Charging", &b.rate_history, " W")
-    };
-    let values = bars(samples, b.now, span, if narrow { 36 } else { 72 });
+    let (label, unit) = if charge { ("Battery Level", "%") } else { ("Power Draw and Charging", " W") };
+    let count = if narrow { 36 } else { 72 };
+    let values = if charge { levels(b, span, count) } else { bars(&b.rate_history, b.now, span, count) };
     let peak = values.iter().flatten().map(|v| v.0).fold(0., f32::max);
     let limit = if charge { 100. } else { (peak / 4.).ceil().max(1.) * 4. };
     let ink = cx.theme().text.secondary;
@@ -239,6 +268,40 @@ mod tests {
         ];
         assert_eq!(bars(&readings, 10, 10, 5), [Some((70., false)), None, None, Some((40., false)), Some((50., true))]);
         assert_eq!(bars(&readings, 10, 10, 1), [Some((160. / 3., true))]);
+    }
+
+    #[test]
+    fn stable_charge_continues_between_sparse_reports_and_up_to_now() {
+        let mut b = crate::battery_data::example();
+        let hours_ago = |h: i64| b.now - h * 3600;
+        b.charge = 79.;
+        b.state = State::PluggedIn;
+        b.charge_history = vec![
+            Sample { at: hours_ago(25), value: 79.1, charging: false },
+            Sample { at: hours_ago(14), value: 79., charging: true },
+            Sample { at: hours_ago(9), value: 78.8, charging: false },
+            Sample { at: hours_ago(3), value: 78.7, charging: false },
+        ];
+        for count in [36, 72] {
+            let day = levels(&b, DAY, count);
+            assert!(day.iter().all(|v| matches!(v, Some((n, _)) if n.round() == 79.)));
+            assert_eq!(day.iter().filter(|v| matches!(v, Some((_, true)))).count(), 1);
+            assert_eq!(day.last(), Some(&Some((79., false))));
+        }
+        b.charge_history.truncate(1);
+        assert!(levels(&b, DAY, 72).iter().all(Option::is_none));
+    }
+
+    #[test]
+    fn unknown_changes_and_missing_days_stay_blank() {
+        let mut b = crate::battery_data::example();
+        b.charge = 65.;
+        b.charge_history = vec![
+            Sample { at: b.now - 4 * DAY, value: 79., charging: false },
+            Sample { at: b.now - DAY / 2, value: 79., charging: false },
+        ];
+        assert_eq!(levels(&b, 10 * DAY, 72).iter().flatten().count(), 3);
+        assert_eq!(levels(&b, DAY, 72).iter().flatten().count(), 2);
     }
 
     #[test]
