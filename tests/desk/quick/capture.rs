@@ -426,9 +426,11 @@ fn record_then_print_covers_private_windows_on_screen_and_alone() {
             "ffmpeg",
             r#"
 [ -z "${WAYLAND_SOCKET:-}" ]
+echo "$*" > "$HOME/args"
 cat > "$HOME/frames"
 printf video"#,
         );
+        program_in(home.path(), "pactl", r#"echo "$1""#);
         let desk = studio(home.path(), "1200x800");
         let stage = &desk.stage;
         stage.desk.control(&Command::Settings { toml: "apps.'org.example.Notes'.private = true".into() });
@@ -442,6 +444,10 @@ printf video"#,
             stage.key(4);
         } // 3
         stage.key(19); // R
+        if window {
+            stage.key(31); // S
+            stage.key(50); // M
+        }
         stage.key(ENTER);
         let frames = home.path().join("frames");
         stage
@@ -453,6 +459,11 @@ printf video"#,
                 e.path().extension().is_some_and(|ext| ext == "mp4") && fs::read(e.path()).unwrap() == b"video"
             })
         });
+        let args = fs::read_to_string(home.path().join("args")).unwrap();
+        assert_eq!(args.contains("-an "), !window);
+        assert_eq!(args.contains("get-default-sink.monitor"), window);
+        assert_eq!(args.contains("get-default-source"), window);
+        assert_eq!(args.contains("amix=inputs=2"), window);
         let pixels = fs::read(frames).unwrap();
         assert!(!pixels.as_chunks::<4>().0.contains(&private));
         if !window {

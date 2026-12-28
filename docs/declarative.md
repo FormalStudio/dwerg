@@ -47,5 +47,10 @@ Local `dwerg/settings.toml` has the final say. Run `dwerg-import --check` to val
 It defaults to off. Reduce Motion makes the move instant.
 
 Install FFmpeg with libx264 to record. Open the screenshot picker, toggle **Record** (R), then select
-a screen, a region or a window. Press Print again or use the stop button in the bar. Silent MP4 files
+a screen, a region or a window. Use **System Audio** (S) and **Microphone** (M) independently.
+Both start off for each recording. System audio captures the entire default output, even in window mode.
+The microphone uses the default input. Enabling both mixes them into one AAC track. Audio requires
+`pactl` and FFmpeg with PulseAudio support, including on PipeWire systems using pipewire-pulse.
+
+Press Print again or use the stop button in the bar. MP4 files
 go in Screencasts under the XDG Videos directory. Locking the desktop or losing the source ends capture.

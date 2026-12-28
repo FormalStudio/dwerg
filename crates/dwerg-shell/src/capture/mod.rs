@@ -62,6 +62,7 @@ pub(crate) struct Tool {
     reading: bool,
     shot: Option<Frozen>,
     video: bool,
+    audio: record::Audio,
     stop: Option<(Arc<std::sync::atomic::AtomicBool>, u32)>,
     annotate: bool,
     editor: Option<editor::Editor>,
@@ -100,6 +101,7 @@ pub(crate) fn new(desktop: Entity<Desktop>, notices: Entity<Notifications>, cx: 
             reading: false,
             shot: None,
             video: false,
+            audio: record::Audio::default(),
             stop: None,
             annotate: false,
             editor: None,
@@ -329,6 +331,7 @@ impl Tool {
 
     fn remove(&mut self, cx: &mut App) {
         self.video = false;
+        self.audio = record::Audio::default();
         self.annotate = false;
         if let Some(image) = self.editor.take().and_then(|ed| ed.image) {
             cx.drop_image(image, None);
@@ -390,6 +393,7 @@ impl Tool {
             cx.defer(move |cx| cx.drop_image(image, None));
         }
         self.video = false;
+        self.audio = record::Audio::default();
         self.surface.iter().for_each(Surface::close);
         if let Some(shot) = self.shot.take() {
             cx.defer(move |cx| {

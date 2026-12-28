@@ -1,6 +1,7 @@
 //! Only Window mode may reveal a frozen window above the rest of the desktop.
 use super::{Frozen, Mode, Tool, crop};
 use crate::look::Look;
+use dwerg_ui::gpui::prelude::FluentBuilder as _;
 use dwerg_ui::{
     gpui::{
         Bounds, Context, InteractiveElement, IntoElement, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent,
@@ -69,6 +70,10 @@ impl Tool {
                     "2" => Mode::Select,
                     _ => Mode::Window,
                 });
+                cx.notify();
+            }
+            "s" | "m" if self.video && shot.start.is_none() => {
+                self.audio.toggle(event.keystroke.key == "m");
                 cx.notify();
             }
             "r" => {
@@ -325,7 +330,44 @@ impl Render for Tool {
             };
             bar = bar.child(button);
         }
-        let toolbar = div().absolute().bottom(px(32.)).left_0().right_0().flex().justify_center().child(bar);
+        let mut toolbar =
+            div().absolute().bottom(px(32.)).left_0().right_0().flex().flex_col().items_center().gap(px(8.));
+        if self.video {
+            let mut audio =
+                style.row().occlude().gap(px(4.)).p(px(6.)).bg(panel).rounded(height / 2. + px(7.)).shadow_lg();
+            for (mic, label, icon, active) in [
+                (false, "System Audio", Icon::Volume2, self.audio.system),
+                (true, "Microphone", Icon::MicVocal, self.audio.mic),
+            ] {
+                let fg = if active { style.shell.on_accent } else { ink };
+                let button = style
+                    .row()
+                    .id(label)
+                    .role(Role::Button)
+                    .aria_label(label)
+                    .aria_toggled(active.into())
+                    .h(height)
+                    .px(px(12.))
+                    .rounded(height / 2.)
+                    .gap(px(7.))
+                    .text_color(fg)
+                    .child(glyph(Glyph::of(icon), px(18.), fg, STROKE))
+                    .when(room.size.width >= style.em(230.) + px(120.), |b| {
+                        b.child(style.text(div(), Type::Title).child(label))
+                    })
+                    .on_click(cx.listener(move |tool, _, _, cx| {
+                        tool.audio.toggle(mic);
+                        cx.notify();
+                    }));
+                audio = audio.child(if active {
+                    button.bg(style.shell.accent[0])
+                } else {
+                    button.hover(|b| b.bg(ink.opacity(0.12)))
+                });
+            }
+            toolbar = toolbar.child(audio);
+        }
+        let toolbar = toolbar.child(bar);
         div()
             .id("screenshot")
             .role(Role::Dialog)

@@ -235,10 +235,7 @@ impl Notifications {
         notice.id = Id::Own("recording");
         notice.title = if path.is_some() { "Recording Saved" } else { "Recording Unavailable" }.into();
         notice.body = path
-            .map_or_else(
-                || "Check that FFmpeg with H.264 support is installed.".to_owned(),
-                |p| p.display().to_string(),
-            )
+            .map_or_else(|| "Check FFmpeg and the selected audio devices.".to_owned(), |p| p.display().to_string())
             .into();
         self.take_in(notice, None, cx);
     }
