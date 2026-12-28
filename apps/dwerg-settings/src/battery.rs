@@ -110,6 +110,7 @@ fn levels(b: &Battery, span: i64, count: usize) -> Vec<Option<(f32, bool)>> {
         if let Some(last) = previous
             && next.at - last.at <= DAY
             && (next.value - last.value).abs() <= 1.
+            && !b.restarts.iter().any(|&at| last.at < at && at <= next.at)
         {
             let start = bar_end(b.now - last.at, span, count);
             let end = bar_end(b.now - next.at, span, count).saturating_sub(1);
@@ -290,6 +291,24 @@ mod tests {
         }
         b.charge_history.truncate(1);
         assert!(levels(&b, DAY, 72).iter().all(Option::is_none));
+    }
+
+    #[test]
+    fn stable_levels_never_bridge_a_restart_even_before_the_first_new_report() {
+        let mut b = crate::battery_data::example();
+        b.charge = 79.;
+        b.charge_history = vec![
+            Sample { at: b.now - 9 * 3600, value: 79., charging: false },
+            Sample { at: b.now - 6 * 3600, value: 79., charging: false },
+        ];
+        b.restarts = vec![b.now - 6 * 3600, b.now - 3600];
+        let day = levels(&b, DAY, 24);
+        assert_eq!(day.iter().flatten().count(), 3);
+        b.restarts.truncate(1);
+        let day = levels(&b, DAY, 24);
+        assert_eq!(day.iter().flatten().count(), 8);
+        assert!(day[15..17].iter().all(Option::is_none));
+        assert!(day[17..].iter().all(Option::is_some));
     }
 
     #[test]

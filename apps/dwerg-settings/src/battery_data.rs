@@ -70,6 +70,8 @@ pub struct Battery {
     pub watts: Option<f64>,
     /// Seconds since the Unix epoch.
     pub now: i64,
+    /// UPower history boundaries, in seconds since the Unix epoch.
+    pub restarts: Vec<i64>,
     /// Charge over the last ten days, oldest first.
     pub charge_history: Vec<Sample>,
     /// Power over the last ten days, oldest first.
@@ -149,8 +151,8 @@ async fn read(bus: &Connection) -> Option<Battery> {
         battery.health = combined_health(packs.iter().map(|(_, pack)| pack)).or(battery.health);
     }
     if device.get("HasHistory").and_then(|v| bool::try_from(v).ok()) != Some(false) {
-        battery.charge_history = history(bus, path, "charge", battery.now).await;
-        battery.rate_history = history(bus, path, "rate", battery.now).await;
+        (battery.charge_history, battery.restarts) = history(bus, path, "charge", battery.now).await;
+        battery.rate_history = history(bus, path, "rate", battery.now).await.0;
     }
     Some(battery)
 }
@@ -205,12 +207,13 @@ fn snapshot(display: &Properties, device: &Properties, several: bool, now: i64) 
         cycles,
         watts,
         now,
+        restarts: Vec::new(),
         charge_history: Vec::new(),
         rate_history: Vec::new(),
     })
 }
 
-async fn history(bus: &Connection, path: &str, kind: &str, now: i64) -> Vec<Sample> {
+async fn history(bus: &Connection, path: &str, kind: &str, now: i64) -> (Vec<Sample>, Vec<i64>) {
     let fetch = async |span: u32, points: u32| -> zbus::Result<History> {
         // UPower returns the most recent 95% of the requested span. Trim the result by timestamp below.
         let span = (span * 100).div_ceil(95);
@@ -222,25 +225,32 @@ async fn history(bus: &Connection, path: &str, kind: &str, now: i64) -> Vec<Samp
     samples(long, recent, now, kind == "charge")
 }
 
-fn samples(long: History, recent: History, now: i64, percent: bool) -> Vec<Sample> {
-    let sample = |(at, value, state): (u32, f64, u32)| {
+fn samples(long: History, recent: History, now: i64, percent: bool) -> (Vec<Sample>, Vec<i64>) {
+    let mut restarts = Vec::new();
+    let mut sample = |(at, value, state): (u32, f64, u32)| {
         let at = i64::from(at);
         if !(now - 10 * i64::from(DAY)..=now).contains(&at)
-            // UPower marks the start of a new session with a zero in the unknown state.
-            || (state == 0 && value == 0.)
             || !value.is_finite()
             || percent && !(0.0..=100.0).contains(&value)
         {
             return None;
         }
+        // Preserve the boundary even when the first real reading has the same timestamp.
+        if state == 0 && value == 0. {
+            restarts.push(at);
+            return None;
+        }
         Some(Sample { at, value: value.abs(), charging: state == 1 })
     };
-    let mut history: Vec<_> = recent.into_iter().filter_map(sample).filter(|s| s.at >= now - i64::from(DAY)).collect();
+    let mut history: Vec<_> =
+        recent.into_iter().filter_map(&mut sample).filter(|s| s.at >= now - i64::from(DAY)).collect();
     let oldest = history.iter().map(|s| s.at).min().unwrap_or(now + 1);
     history.extend(long.into_iter().filter_map(sample).filter(|s| s.at < oldest));
     history.sort_by_key(|sample| sample.at);
     history.dedup_by_key(|sample| sample.at);
-    history
+    restarts.sort_unstable();
+    restarts.dedup();
+    (history, restarts)
 }
 
 /// A fixed trace for headless views, supplied through `News::Battery` instead of the service.
@@ -272,6 +282,7 @@ pub fn example() -> Battery {
         cycles: Some(163),
         watts: Some(5.),
         now,
+        restarts: Vec::new(),
         charge_history,
         rate_history,
     }
@@ -334,7 +345,8 @@ mod tests {
     fn a_restart_marker_neither_drops_the_level_nor_hides_a_real_zero() {
         let readings = vec![(3, 0., 0), (3, 74., 2), (4, 0., 0), (5, 0., 3)];
         for charge in [true, false] {
-            let history = samples(vec![], readings.clone(), 5, charge);
+            let (history, restarts) = samples(vec![(3, 0., 0)], readings.clone(), 5, charge);
+            assert_eq!(restarts, [3, 4]);
             assert_eq!(history.iter().map(|s| (s.at, s.value)).collect::<Vec<_>>(), [(3, 74.), (5, 0.)]);
         }
     }
@@ -344,12 +356,12 @@ mod tests {
         let now = 12 * DAY;
         let long = vec![(now - 3, 10., 2), (now - 2 * DAY, 22., 2), (1, 21., 2)];
         let day = vec![(now + 1, 42., 1), (now - 3, 25., 1), (now - 5, 23., 1), (now - 8, 120., 1), (1, 20., 2)];
-        let result = samples(long.clone(), day, now.into(), true);
+        let (result, _) = samples(long.clone(), day, now.into(), true);
         assert_eq!(
             result.iter().map(|s| (s.value, s.charging)).collect::<Vec<_>>(),
             [(22., false), (23., true), (25., true)]
         );
-        assert_eq!(samples(long, vec![(now - 20, f64::NAN, 1)], now.into(), true).len(), 2);
-        assert_eq!(samples(vec![], vec![(now, -3., 2)], now.into(), false)[0].value, 3.);
+        assert_eq!(samples(long, vec![(now - 20, f64::NAN, 1)], now.into(), true).0.len(), 2);
+        assert_eq!(samples(vec![], vec![(now, -3., 2)], now.into(), false).0[0].value, 3.);
     }
 }
