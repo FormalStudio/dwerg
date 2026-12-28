@@ -34,6 +34,46 @@ fn group(app: &mut App) -> String {
 }
 
 #[test]
+fn space_that_wakes_the_lock_is_not_typed_or_released_into_the_password() {
+    let desk = Desk::start(&["640x480"]);
+    desk.control(&Command::Settings { toml: "power.screensaver = 4\npower.screen-off = 60".into() });
+    lock(&desk);
+    let mut screen = App::new(desk.connect_as(Client::Lock).connection.clone());
+    let part = screen.part(Role::Lock, "", Some(0), (0, 0));
+    screen.fill(&part, (640, 480), RED);
+    screen.sync();
+    let mut hears = |code, expected| {
+        screen.forget();
+        key(&desk, code, true);
+        desk.advance(ms(500));
+        key(&desk, code, false);
+        screen.sync();
+        let count = screen.told(&screen.keyboard).iter().filter(|event| event.starts_with("Key {")).count();
+        assert_eq!(count, expected, "key {code}");
+    };
+    let sleep = || {
+        desk.control(&Command::Sleeps(true));
+        desk.control(&Command::Sleeps(false));
+    };
+    // A saver, a powered-off display and a wake key delivered just after logind's notice.
+    for seconds in [6, 62, 0] {
+        if seconds == 0 {
+            sleep();
+        } else {
+            desk.advance(ms(seconds * 1000));
+        }
+        hears(SPACE, 0);
+        hears(SPACE, 2);
+    }
+    sleep();
+    hears(Z, 2);
+    hears(SPACE, 2);
+    sleep();
+    desk.advance(ms(1100));
+    hears(SPACE, 2);
+}
+
+#[test]
 fn the_key_locks_over_whatever_is_open() {
     let desk = Desk::start(&["640x480"]);
     // It never connects, and the session is locked all the same.

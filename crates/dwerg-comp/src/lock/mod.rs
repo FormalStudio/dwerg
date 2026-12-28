@@ -69,6 +69,8 @@ pub struct Lock {
 /// How far the lock has come to be seen.
 #[derive(Default)]
 struct Covers {
+    /// Until the first key after a resume, which may be the one that woke the computer.
+    resumed: Option<Time>,
     /// The outputs that have shown a frame which was drawn under this lock.
     shown: BTreeSet<OutputId>,
     /// All that show anything had, when it was last looked at.

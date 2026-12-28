@@ -85,6 +85,8 @@ struct Lock {
     screens: HashMap<DisplayId, AnyWindowHandle>,
     /// Whether the prompt is there and not only the time.
     prompt: bool,
+    /// Repeats of the Space that brought up the prompt are still part of that press.
+    waking_space: bool,
     /// Caps Lock is on. Only the window that has the keyboard hears of it, and every display says it.
     caps: bool,
     /// What PAM asks for.
@@ -140,6 +142,7 @@ pub fn start(settings: &Settings, cx: &mut App) {
         layout: cx.keyboard_layout().name().to_owned().into(),
         screens: HashMap::new(),
         prompt: false,
+        waking_space: false,
         caps: false,
         question: words::PASSWORD.into(),
         secret: Secret::default(),
@@ -265,6 +268,9 @@ impl Lock {
     fn key(&mut self, event: &KeyDownEvent, cx: &mut Context<Self>) {
         let (key, modifiers) = (event.keystroke.key.as_str(), event.keystroke.modifiers);
         let woken = !self.prompt;
+        if key == "space" && !event.is_held {
+            self.waking_space = woken;
+        }
         self.touched(cx);
         // While a try has to wait it can be changed, and Enter was for what was there before.
         self.entered &= key == "enter";
@@ -273,6 +279,7 @@ impl Lock {
             // One that lies on the key would use up the tries.
             "enter" if !woken && !event.is_held => self.enter(cx),
             "enter" => {}
+            "space" if self.waking_space => {}
             _ if self.stage == Stage::Looks => {}
             "backspace" if modifiers.control => self.secret.clear(),
             "backspace" => self.secret.erase(),

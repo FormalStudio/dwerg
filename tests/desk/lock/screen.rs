@@ -31,6 +31,7 @@ use crate::{
 };
 
 const BACKSPACE: u32 = 14;
+const SPACE: u32 = 57;
 const CAPS_LOCK: u32 = 58;
 /// The keys of `linux/input-event-codes.h`, by row and from the first one.
 pub(super) const ROWS: [(u32, &str); 3] = [(16, "qwertyuiop"), (30, "asdfghjkl"), (44, "zxcvbnm")];
@@ -197,6 +198,24 @@ impl Lock {
     fn waits_for_finger(&self) {
         self.desk.until("the reader waits", |_| !self.readers().is_empty());
     }
+}
+
+#[test]
+fn space_reveals_the_prompt_and_is_typed_only_afterwards() {
+    let lock = Lock::start();
+    let clock = prompt(&lock.rest());
+    lock.desk.control(&Command::Settings { toml: "[keyboard]\nrepeat = true\nrepeat-delay = 300".into() });
+    key(&lock.desk, SPACE, true);
+    lock.desk.until("space brings the prompt", |_| prompt(&lock.desk.capture(1)) != clock);
+    std::thread::sleep(Duration::from_millis(650));
+    key(&lock.desk, SPACE, false);
+    lock.desk.control(&Command::Settings { toml: "[keyboard]\nrepeat = false".into() });
+    lock.write("ri");
+    tap(&lock.desk, SPACE);
+    tap(&lock.desk, BACKSPACE);
+    lock.write("ght");
+    tap(&lock.desk, ENTER);
+    lock.opens();
 }
 
 #[test]

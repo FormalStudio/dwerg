@@ -118,8 +118,17 @@ impl State {
             self.touched();
             self.look_at_idle();
             self.redraw_all();
+            let now = self.now();
+            if let Some(covers) = &mut self.lock.covers {
+                covers.resumed = Some(now);
+            }
             self.lock.objects.iter().for_each(DwergLockV1::woke);
         }
+    }
+
+    /// logind can tell us the machine is awake before the keyboard reports the wake key.
+    pub(crate) fn first_after_sleep(&mut self) -> bool {
+        self.lock.covers.as_mut().and_then(|covers| covers.resumed.take()).is_some_and(|back| self.now() - back < WAKES)
     }
 
     /// Hears the hands again, when they were closed for a sleep. Another session keeps them if it has them now.

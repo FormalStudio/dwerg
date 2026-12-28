@@ -1,5 +1,5 @@
-//! What wakes a black display is meant for nobody: whoever pressed it could not see where it would go. At the lock it counts,
-//! since a password is typed into the dark.
+//! What wakes a black display is meant for nobody: whoever pressed it could not see where it would go. At the lock
+//! a password can be typed into the dark, but Space wakes the display without starting the password.
 
 use std::collections::BTreeSet;
 
@@ -11,6 +11,9 @@ use crate::{
     input::{HandEvent, ToolDid, ToolEvent},
     surface::root_of,
 };
+
+/// KEY_SPACE from linux/input-event-codes.h.
+const SPACE: u32 = 57;
 
 /// What went down on a black display and is not up yet.
 #[derive(Default)]
@@ -25,17 +28,20 @@ pub(super) struct WokenBy {
 }
 
 impl State {
-    /// Whether a press lands where nobody sees it: on a display that is off, or all black, with the session behind it that is
-    /// not locked. A key lands on what has the keyboard, which can be a dialog on another display than the focused window.
+    /// Whether a press lands where nobody sees it: on a display that is off, or all black, with the lock exception above.
+    /// A key lands on what has the keyboard, which can be a dialog on another display than the focused window.
     pub(crate) fn lands_unseen(&self, event: &HandEvent) -> bool {
         use HandEvent as E;
+        if self.is_locked() && !matches!(event, E::Key { key: SPACE, pressed: true }) {
+            return false;
+        }
         let hidden = |output| self.is_dark(output) || self.is_black(output);
         let output = match event {
             E::Key { .. } => match self.keyboard_focus() {
                 None => self.output_with_keys(),
                 Some(surface) => match self.output_of(&root_of(&surface)) {
                     None => {
-                        return !self.is_locked() && self.desktop.layout().outputs().any(|output| hidden(output.id));
+                        return self.desktop.layout().outputs().any(|output| hidden(output.id));
                     }
                     known => known,
                 },
@@ -45,7 +51,7 @@ impl State {
             E::Tool(tool) => self.output_at(tool.at),
             _ => return false,
         };
-        !self.is_locked() && (self.are_all_dark() || output.is_some_and(hidden))
+        self.are_all_dark() || output.is_some_and(hidden)
     }
 
     /// Whether the screensaver is all there is on an output.
@@ -112,6 +118,7 @@ impl State {
 
     /// Whether this press woke a display. Said once.
     pub(crate) fn key_woke(&mut self, key: u32) -> bool {
-        self.idle.woken_by.key.take_if(|woke| *woke == key).is_some()
+        let resumed = self.first_after_sleep();
+        self.idle.woken_by.key.take_if(|woke| *woke == key).is_some() || resumed && key == SPACE
     }
 }
