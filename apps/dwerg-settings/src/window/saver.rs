@@ -23,13 +23,18 @@ struct Request {
     face: u8,
 }
 
+// Keep the full request below the renderer’s 1 KiB stdin limit even for four-byte glyphs.
+fn lettering(value: &str) -> String {
+    value.chars().take(128).collect()
+}
+
 impl Request {
     fn read(model: &Model) -> Self {
-        let value = |key| model.now(key).and_then(Value::as_str).unwrap_or_default().to_owned();
-        let kind = value(STYLE);
+        let value = |key| model.now(key).and_then(Value::as_str).unwrap_or_default();
+        let kind = value(STYLE).to_owned();
         let text = match kind.as_str() {
-            "ascii" => value("power.screensaver-text"),
-            "clock" => value("clock.format"),
+            "ascii" => lettering(value("power.screensaver-text")),
+            "clock" => value("clock.format").to_owned(),
             _ => String::new(),
         };
         Self { kind, text, still: model.now("motion.reduced").and_then(Value::as_bool) == Some(true), face: 0 }
@@ -96,9 +101,24 @@ impl View {
             if this.update(cx, |v, _| v.saver.generation) != Some(generation) {
                 return;
             }
+            let clock = request.kind == "clock";
             nd::system::spawn(async move { request.render() }, move |result, cx| {
                 let _ = this.update(cx, |v, cx| {
                     if v.saver.generation == generation {
+                        if clock && result.is_some() {
+                            let next = cx.weak_entity();
+                            let seconds = std::time::SystemTime::now()
+                                .duration_since(std::time::UNIX_EPOCH)
+                                .unwrap_or_default()
+                                .as_secs();
+                            nd::system::after(Duration::from_secs(60 - seconds % 60), move |cx| {
+                                let _ = next.update(cx, |v, cx| {
+                                    if generation == v.saver.generation {
+                                        v.sample_saver(cx);
+                                    }
+                                });
+                            });
+                        }
                         v.saver.image = result;
                         v.saver.waiting = false;
                         cx.notify();
@@ -110,7 +130,7 @@ impl View {
 
     pub(super) fn saver_screen(&self, narrow: bool, cx: &Context<Self>) -> AnyElement {
         let kind = self.saver.wanted.as_ref().map_or("blank", |r| r.kind.as_str());
-        let width = if narrow { 320. } else { 400. };
+        let width = if narrow { 320. } else { 360. };
         let mut screen = h_flex()
             .relative()
             .justify_center()
@@ -147,7 +167,15 @@ impl View {
                     cx.notify();
                 },
             ));
-            screen = screen.child(div().absolute().right(px(10.)).bottom(px(10.)).child(change));
+            screen = screen.child(
+                div()
+                    .absolute()
+                    .right(px(10.))
+                    .bottom(px(10.))
+                    .rounded(px(9.))
+                    .bg(cx.theme().surface.base)
+                    .child(change),
+            );
         }
         h_flex().w_full().justify_center().child(screen).into_any_element()
     }
@@ -179,4 +207,15 @@ pub(super) fn gallery(now: &Now<'_>, narrow: bool, set: &Set, _model: &Entity<Mo
             _ => tile,
         }
     })
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn screensaver_preview_keeps_whole_characters_in_a_bounded_request() {
+        let words = "界🌊".repeat(20000);
+        let sample = super::lettering(&words);
+        assert_eq!(sample, "界🌊".repeat(64));
+        assert!(format!("ascii\n255\nplay\n{sample}").len() < 1024);
+    }
 }

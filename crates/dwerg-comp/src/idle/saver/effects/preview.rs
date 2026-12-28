@@ -107,7 +107,7 @@ mod tests {
         let gif = render("ascii", "Dwerg", 1, true)?;
         let frames = GifDecoder::new(Cursor::new(gif))?.into_frames().collect_frames()?;
         assert!((1..=31).contains(&frames.len()));
-        let last = frames.last().ok_or(io::ErrorKind::InvalidData)?;
+        let last = frames.last().ok_or("no frames")?;
         assert!(last.buffer().pixels().any(|pixel| pixel[2] > 50));
         assert_eq!(last.delay().numer_denom_ms(), (2500, 1));
         for kind in ["clock", "ribbons"] {
