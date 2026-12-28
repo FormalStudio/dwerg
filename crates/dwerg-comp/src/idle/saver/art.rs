@@ -202,7 +202,7 @@ mod tests {
 
     #[test]
     fn text_is_shaped_before_the_terminal_grid_is_made() {
-        let banner = |text, face| super::banner(text, face).paint(super::super::effects::Effect::Decrypt, 1.);
+        let banner = |text, face| super::banner(text, face).still();
         let words = banner("Dwerg", 0);
         let visible = |p: &Pixels| p.data.as_chunks::<4>().0.iter().filter(|pixel| pixel[3] != 0).count();
         assert!(visible(&words) > 500);

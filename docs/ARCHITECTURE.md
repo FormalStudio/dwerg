@@ -1243,9 +1243,11 @@ The compositor has the power button from logind (`handle-power-key`), so `power.
 **Screensaver.** The compositor covers each display on its own saver layer above both the session and the lock.
 The cover is independent of the picture. The worker shapes up to 128 characters of `power.screensaver-text` into
 a mask, then samples its density into a grid of ASCII glyphs. Each activation rotates the typeface. The other
-`power.screensaver-style` choices show local time, draw ribbons or keep the cover black. A banner moves every
-15 seconds, with a jump when motion is reduced. Between changes the picture needs no new frames. Waking or
-powering down removes the picture and timer. Worker replies belong only to the cover that requested them.
+`power.screensaver-style` choices show local time, draw ribbons or keep the cover black. Each display runs Omarchy's ttfx library
+on a dedicated thread with centered text, a black canvas and the effect's own colors. Each upload permits
+one more frame. At the end the image rests for five seconds, then a different random effect begins at a
+new position. Reduce Motion bypasses ttfx and repositions the static texture every 15 seconds. Waking or
+powering down removes the picture, timer and animation channel. Replies belong only to the requesting cover.
 
 `power.screensaver` sets the delay in seconds, with zero disabling it. Automatic starts at three minutes on
 OLEDs and with the ordinary five-minute screen timeout. With a longer timeout it starts after five minutes on

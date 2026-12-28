@@ -448,7 +448,7 @@ the one in use without such a window. So a key for a monitor that is lit still a
 the pointer only wakes. At the lock the first key counts except for Space used to wake the display, dismiss the screensaver or
 bring up the password prompt. A held wake press never repeats into the password. A separate Space in the prompt counts.
 
-The ASCII saver draws the chosen text in a different face on each activation. Each reveal picks one of ten effects at
+The ASCII saver draws the chosen text in a different face on each activation. Each reveal picks one of 37 ttfx effects at
 random, excluding the previous effect on that display. The finished text rests for five seconds before moving elsewhere.
 Reduce Motion skips the effects and repositions the finished text every fifteen seconds.
 

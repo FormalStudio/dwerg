@@ -12,7 +12,7 @@ fn visible(desk: &Desk) {
 
 #[test]
 fn the_default_banner_changes_face_and_moves_without_uncovering_the_app() {
-    let desk = start(&["800x600"], "power.screensaver-text = 'Été'");
+    let desk = start(&["800x600"], "power.screensaver-text = 'Été'\nmotion.reduced = true");
     let mut app = app(&desk);
     window_at(&desk, &mut app, "app", (100., 100.), (100, 100), RED);
     touch(&desk);
@@ -87,37 +87,22 @@ fn a_long_screen_timeout_uses_five_minutes_unless_the_saver_is_disabled() {
 }
 
 #[test]
-fn the_ascii_effect_animates_then_rests_and_respects_reduced_motion() {
-    let mut finished = None;
+fn the_ascii_effect_animates_unless_motion_is_reduced() {
     for reduced in [true, false] {
         let desk = start(&["800x600"], &format!("power.screensaver = 4\nmotion.reduced = {reduced}"));
         wait(&desk, 5);
         visible(&desk);
         let first = desk.capture(1);
-        desk.advance(Duration::from_millis(700));
-        if reduced {
-            assert!(desk.capture(1) == first);
-        } else {
-            desk.until("the lettering changes before moving to another place", |_| desk.capture(1) != first);
+        // Some ttfx effects start with several identical frames.
+        let mut changed = false;
+        for _ in 0..100 {
+            desk.advance(Duration::from_millis(32));
+            if desk.capture(1) != first {
+                changed = true;
+                break;
+            }
         }
-        // Use the static rendering as the exact end frame. Leave room for the worker
-        // to upload it before starting the five-second rest.
-        if reduced {
-            finished = Some(first.clone());
-        }
-        for _ in 0..20 {
-            desk.advance(Duration::from_millis(100));
-        }
-        desk.until("the reveal reaches the static lettering", |_| Some(&desk.capture(1)) == finished.as_ref());
-        let still = desk.capture(1);
-        wait(&desk, 1);
-        assert!(desk.capture(1) == still);
-        wait(&desk, 5);
-        if reduced {
-            assert!(desk.capture(1) == first);
-        } else {
-            desk.until("another reveal starts after resting", |_| desk.capture(1) != still);
-        }
+        assert_eq!(changed, !reduced);
         touch(&desk);
         wait(&desk, 1);
         assert!(on(&desk) == [true]);

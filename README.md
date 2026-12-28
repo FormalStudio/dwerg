@@ -171,7 +171,7 @@ has held up over time.
 
 Change the theme, switch icon sets or try a new layout while your apps stay open.
 Open **Settings → Screensaver** and give it a word or two. Each time the screensaver starts,
-it picks a different ASCII font. Watch the letters rain down, scatter or slide into place.
+it picks a different ASCII font. Omarchy’s [ttfx](https://github.com/omacom/ttfx) makes the letters rain down, scatter or slide into place.
 Turn on Reduce Motion to skip the effects.
 
 Put a few words of your own in the menu bar. Open **Settings → Apps → Plugins**, choose the
