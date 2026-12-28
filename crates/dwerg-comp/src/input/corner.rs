@@ -49,7 +49,7 @@ fn corner(set: HotCorner) -> Option<Corner> {
 
 /// How much of a movement went into the edges of a corner, where so much of it was stopped. None when the pointer is not
 /// there.
-fn pushes(corner: Corner, output: Rect, at: Point, by: Point, stopped: Point) -> Option<f64> {
+pub(crate) fn pushes(corner: Corner, output: Rect, at: Point, by: Point, stopped: Point) -> Option<f64> {
     let (left, top) = match corner {
         Corner::TopLeft => (true, true),
         Corner::TopRight => (false, true),

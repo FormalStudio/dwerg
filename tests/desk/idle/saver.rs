@@ -154,9 +154,8 @@ fn the_screensaver_corner_obeys_lock_even_with_the_idle_timer_disabled() {
         "overview.bottom-right = 'screensaver'\npower.screensaver = 0\nlock.on-screensaver = true\nmotion.reduced = true",
     );
     desk.control(&Command::Pointer { x: 799., y: 599. });
-    desk.control(&Command::PointerBy { x: 150., y: 10. });
-    for _ in 0..10 {
-        desk.control(&Command::PointerBy { x: 12., y: 0. });
+    for _ in 0..12 {
+        desk.control(&Command::PointerBy { x: 12., y: -1. });
         desk.advance(ms(8));
     }
     wait(&desk, 2);
