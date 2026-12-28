@@ -1,6 +1,6 @@
 //! The buttons of the top bar.
 
-use nd_adwaita::{fade::Held, icon::Glyph, icon::glyph};
+use nd_adwaita::{button::STROKE, fade::Held, glyph, icon::Glyph, morph};
 use nd_gpui::gpui::{
     AnyElement, Div, FontFeatures, Hsla, IntoElement, ParentElement, Pixels, Stateful, Styled, div, px, rgb,
 };
@@ -136,11 +136,20 @@ impl Style {
 
     /// The icons of a button of the bar, in the line's direction.
     pub fn bar_icons(&self, icons: impl IntoIterator<Item = Glyph>, ink: Hsla) -> Div {
+        self.bar_status(icons, ink, None)
+    }
+
+    /// The status indicators, with transitions only while the bar is visible.
+    pub fn bar_status(&self, icons: impl IntoIterator<Item = Glyph>, ink: Hsla, time: Option<f64>) -> Div {
         let (side, space) = (self.em(16.), self.em(4.));
-        let icon = |icon| -> AnyElement {
-            div().px(space).child(glyph(icon, side, ink, nd_adwaita::button::STROKE)).into_any_element()
+        let icon = |(index, icon)| -> AnyElement {
+            let sign = match time {
+                Some(_) => morph(("bar-icon", index), icon, side, ink, STROKE, time),
+                None => glyph(icon, side, ink, STROKE),
+            };
+            div().px(space).child(sign).into_any_element()
         };
-        self.row().gap(space).px(self.em(9.)).children(icons.into_iter().map(icon))
+        self.row().gap(space).px(self.em(9.)).children(icons.into_iter().enumerate().map(icon))
     }
 
     /// Keys of the keyboard, each by what is on it. They take the room of icons.

@@ -20,7 +20,7 @@ use dwerg_ui::{
 };
 use nd_adwaita::{Glyph, button::STROKE, glyph};
 
-pub(crate) use self::key::{BRIGHTNESS, KEYS, Key, microphone, speaker};
+pub(crate) use self::key::{BRIGHTNESS, KEYS, Key, speaker};
 use crate::{
     look::Look,
     parts::{self, Driver, Kind, Part, Stop},

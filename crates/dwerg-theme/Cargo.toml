@@ -7,8 +7,9 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
-material-colors.workspace = true
-nd-theme.workspace = true
+material-colors = { workspace = true, features = ["quantize"] }
+image.workspace = true
+jxl-oxide.workspace = true
 
 [lints]
 workspace = true

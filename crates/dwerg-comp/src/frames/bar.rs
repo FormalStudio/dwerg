@@ -124,6 +124,15 @@ fn color([r, g, b]: [u8; 3], a: f32) -> Color {
     Color { r: f32::from(r) / 255., g: f32::from(g) / 255., b: f32::from(b) / 255., a }
 }
 
+// Choose the higher contrast of black and white in linear sRGB.
+fn light_background(fill: [u8; 3]) -> bool {
+    let [r, g, b] = fill.map(|v| {
+        let c = f32::from(v) / 255.;
+        if c <= 0.04045 { c / 12.92 } else { ((c + 0.055) / 1.055).powf(2.4) }
+    });
+    0.2126 * r + 0.7152 * g + 0.0722 * b > 0.179
+}
+
 impl State {
     /// The buttons that a window has in its bar: one that has one size can not be maximized.
     fn buttons_of(&self, id: WindowId, look: &TitleBar) -> Vec<Button> {
@@ -134,9 +143,14 @@ impl State {
     /// Lays the title bar of a window that is this wide, or takes it away.
     pub(super) fn lay_title_bar(&mut self, id: WindowId, width: Option<f64>, focused: bool) {
         let Some(width) = width else { return self.drop_bar(id) };
-        let look = self.settings.title_bar();
+        let mut look = self.settings.title_bar();
         let buttons = self.buttons_of(id, &look);
         let Some(framed) = self.framing.windows.get(&id) else { return };
+        let fill = framed.tint.as_ref().and_then(|tint| tint.color).unwrap_or_else(|| rgb(&look.fill));
+        if framed.tint.as_ref().is_some_and(|tint| tint.color.is_some()) {
+            look.ink = if light_background(fill) { "#000000" } else { "#ffffff" }.into();
+            look.ink_opacity = 1.;
+        }
         let same = |bar: &Bar| bar.buttons.iter().map(|(button, ..)| button).eq(&buttons);
         if !framed.bar.as_ref().is_some_and(same) {
             let content = framed.content;
@@ -152,7 +166,7 @@ impl State {
         let middle = look.height / 2.;
         if let Some(node) = self.scene.node_mut(bar.node) {
             node.rect = Rect::new(0., 0., width, look.height).into();
-            node.content = Content::Color(color(rgb(&look.fill), 1.).into());
+            node.content = Content::Color(color(fill, 1.).into());
         }
         if let Some(node) = self.scene.node_mut(bar.face) {
             node.opacity = if focused { 1. } else { f64::from(look.unfocused_opacity) }.into();

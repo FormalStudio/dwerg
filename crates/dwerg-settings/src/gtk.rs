@@ -4,6 +4,8 @@
 //! disk before anything is written into it, and whoever comes last gives it back: the bridge itself when a line leaves
 //! the user's file, [`give_back`] at the end of the session or at the next login into another desktop.
 
+mod palette;
+
 use std::{
     collections::{BTreeMap, BTreeSet},
     ffi::OsString,
@@ -168,6 +170,7 @@ type Ledger = BTreeMap<String, Lent>;
 /// Where all of this is.
 struct Places {
     dconf: PathBuf,
+    themes: Option<PathBuf>,
     /// What is lent. There is no such file while nothing is.
     ledger: PathBuf,
     /// Locked by each session for as long as it lives.
@@ -187,6 +190,11 @@ impl Places {
         let dconf = std::env::split_paths(&programs).map(|folder| folder.join("dconf")).find(|dconf| dconf.is_file());
         Ok(Self {
             dconf: dconf.unwrap_or_else(|| "dconf".into()),
+            themes: variable("XDG_DATA_HOME")
+                .map(PathBuf::from)
+                .filter(|path| path.is_absolute())
+                .or_else(|| Some(PathBuf::from(variable("HOME")?).join(".local/share")))
+                .map(|path| path.join("themes")),
             ledger: kept.with_file_name("gnome-before.toml"),
             session: Path::new(&session).join("dwerg-gnome.lock"),
             values: config.unwrap_or_else(|| "/".into()).join("dconf"),
@@ -395,7 +403,23 @@ impl Bridge {
     ///
     /// It starts `dconf` and waits for it, so it is not for a thread that draws.
     pub fn tell(&mut self, settings: &Settings) -> io::Result<()> {
-        let wanted = said(settings, &self.themes);
+        self.tell_themed(settings, None)
+    }
+
+    /// Apply a generated GTK 3 stylesheet and the NativeDesktop colors JSON for this session.
+    pub fn tell_themed(&mut self, settings: &Settings, palette: Option<(&str, &str)>) -> io::Result<()> {
+        let mut wanted = said(settings, &self.themes);
+        if let Err(error) = self.native(palette.map(|(_, colors)| colors), is_dark(settings)) {
+            tracing::warn!("could not publish NativeDesktop palette: {error}");
+        }
+        if let Some((rules, _)) = palette {
+            match self.material(settings, rules) {
+                Ok(name) => {
+                    wanted.insert("interface/gtk-theme".into(), name.into());
+                }
+                Err(error) => tracing::warn!("could not publish GTK theme: {error}"),
+            }
+        }
         if self.said.as_ref() == Some(&wanted) {
             return Ok(());
         }

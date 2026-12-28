@@ -175,11 +175,11 @@ pub fn page(record: &Record, is_locked: bool, model: &Entity<Model>, cx: &App) -
     parts
 }
 
-/// A field for each workspace there is a fixed number of, or for one more than have a name.
+/// Dynamic workspaces can be named out of order, starting with all nine that have a number key.
 fn names_page(record: &Record, is_locked: bool, model: &Entity<Model>, cx: &App) -> Vec<AnyElement> {
     let state = model.read(cx);
     let names = names(state.now(NAMES));
-    let many = count(state).unwrap_or(names.len() + 1).clamp(names.len().max(1), MOST.max(names.len()));
+    let many = count(state).unwrap_or((names.len() + 1).max(9)).clamp(names.len().max(1), MOST.max(names.len()));
     let row = |at: usize| {
         let (label, was) = (format!("Workspace {}", at + 1), names.get(at).cloned().unwrap_or_default());
         let (model, before) = (model.clone(), was.clone());

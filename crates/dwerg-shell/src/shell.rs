@@ -289,6 +289,9 @@ impl Shell {
                     quick.update(cx, |quick, cx| quick.screenshot(mode, cx));
                 }
             }
+            name if name.starts_with("media-") => {
+                self.shown.playing.update(cx, |playing, cx| playing.media_key(name, cx));
+            }
             "focus-bar" => self.focus_bar(cx),
             "focus-dash" => self.focus_dash(cx),
             "focus-notification" => {
@@ -513,6 +516,10 @@ impl Shell {
 
     fn open_bar(&mut self, display: DisplayId, cx: &mut Context<Self>) -> anyhow::Result<Entity<Panel>> {
         let bar = panel::open(display, self.shown.clone(), &self.settings, cx)?;
+        cx.subscribe(&bar, |shell, _, _: &panel::EditWorkspaceNames, cx| {
+            shell.apps.update(cx, |apps, cx| apps.setting("workspace-names", false, cx));
+        })
+        .detach();
         // The first window opens the connection the model comes by.
         if !self.shown.desktop.read(cx).is_followed() {
             Desktop::follow(&self.shown.desktop, cx)?;

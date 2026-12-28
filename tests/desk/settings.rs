@@ -220,6 +220,19 @@ fn the_shell_of_a_session_tells_gtk_and_the_end_gives_back() {
     is(&stage, Some("'prefer-dark'"));
     stage.follow("appearance.style = \"light\"");
     is(&stage, Some("'default'"));
+    let plain = stage.bar(1, 32);
+    let native = folder.path().join("state/dwerg/theme.json");
+    let before = key("gtk-theme");
+    stage.follow("appearance.style = 'light'\nappearance.matugen-style = 'vibrant'");
+    stage.desk.until("GTK has the palette", |_| key("gtk-theme").as_deref() == Some("'.dwerg-material-a'"));
+    assert!(native.is_file());
+    assert!(stage.bar(1, 32) != plain);
+    stage.follow("appearance.style = 'light'\nappearance.matugen-style = 'monochrome'");
+    stage.desk.until("GTK reloads the palette", |_| key("gtk-theme").as_deref() == Some("'.dwerg-material-b'"));
+    stage.follow("appearance.style = 'light'");
+    stage.desk.until("GTK has its former theme", |_| key("gtk-theme") == before);
+    assert!(!native.exists());
+    assert!(stage.bar(1, 32) == plain);
     let end = |session: &Path| {
         let mut program = std::process::Command::new(dwerg_test::program("dwerg-give-back"));
         program.env("PATH", &system).env("XDG_STATE_HOME", path("state")).env("XDG_RUNTIME_DIR", session);

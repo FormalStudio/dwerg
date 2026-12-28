@@ -319,6 +319,7 @@ fn report_of(properties: &Props) -> Report {
             "Track" => Repeat::Track,
             _ => Repeat::Off,
         }),
+        can_control: is_set(properties, "CanControl").unwrap_or_default(),
         can_play: is_set(properties, "CanPlay").unwrap_or_default(),
         can_pause: is_set(properties, "CanPause").unwrap_or_default(),
         can_go_next: is_set(properties, "CanGoNext").unwrap_or_default(),

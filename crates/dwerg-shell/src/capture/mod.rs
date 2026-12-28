@@ -1,4 +1,5 @@
 //! A single frozen frame for selection, preview, clipboard and file.
+mod editor;
 mod freeze;
 mod output;
 mod picker;
@@ -59,6 +60,8 @@ pub(crate) struct Tool {
     waiting: Option<Request>,
     reading: bool,
     shot: Option<Frozen>,
+    annotate: bool,
+    editor: Option<editor::Editor>,
     surface: Option<Surface>,
     generation: u64,
     delivery: Option<dwerg_ui::gpui::Task<()>>,
@@ -66,6 +69,10 @@ pub(crate) struct Tool {
 
 pub(crate) fn new(desktop: Entity<Desktop>, notices: Entity<Notifications>, cx: &mut App) -> Entity<Tool> {
     cx.new(|cx| {
+        cx.subscribe(&notices, |tool: &mut Tool, _, edit: &crate::notifications::EditScreenshot, cx| {
+            tool.reopen(edit.0.clone(), cx)
+        })
+        .detach();
         cx.subscribe(&desktop, |tool: &mut Tool, _, target: &Target, cx| tool.target(target, cx)).detach();
         cx.observe(&desktop, |tool, desktop, cx| {
             let model = desktop.read(cx);
@@ -84,6 +91,8 @@ pub(crate) fn new(desktop: Entity<Desktop>, notices: Entity<Notifications>, cx: 
             waiting: None,
             reading: false,
             shot: None,
+            annotate: false,
+            editor: None,
             surface: None,
             generation: 0,
             delivery: None,
@@ -202,6 +211,60 @@ impl Tool {
         .detach();
     }
 
+    fn reopen(&mut self, path: std::path::PathBuf, cx: &mut Context<Self>) {
+        let model = self.desktop.read(cx);
+        if model.locked || self.waiting.is_some() || self.reading || self.surface.is_some() || self.shot.is_some() {
+            return;
+        }
+        let Some(display) = model.in_use(cx) else { return };
+        let Some((output, info)) = model.output(display, cx) else { return };
+        let room = Bounds { origin: Point::default(), size: size(px(info.size.0 as f32), px(info.size.1 as f32)) };
+        let request = Request {
+            serial: None,
+            display,
+            output,
+            name: info.name.clone(),
+            room,
+            mode: Mode::Screen,
+            targets: Vec::new(),
+        };
+        self.reading = true;
+        let generation = self.generation;
+        let read = cx.background_spawn(async move {
+            let pixels = image::open(path)?.into_rgba8();
+            let preview = drawable(pixels.clone());
+            image::ImageResult::Ok((pixels, preview))
+        });
+        cx.spawn(async move |tool, cx| {
+            let result = read.await;
+            tool.update(cx, |tool, cx| {
+                if generation != tool.generation {
+                    return;
+                }
+                tool.reading = false;
+                if !request.valid(tool.desktop.read(cx), cx) || tool.desktop.read(cx).locked {
+                    return;
+                }
+                let Ok((pixels, preview)) = result else { return tool.failed(cx) };
+                tool.editor = Some(editor::Editor::new());
+                tool.show(
+                    Frozen {
+                        request,
+                        pixels,
+                        preview,
+                        windows: Default::default(),
+                        start: None,
+                        pointer: None,
+                        selected: None,
+                    },
+                    cx,
+                );
+            })
+            .ok();
+        })
+        .detach();
+    }
+
     fn failed(&mut self, cx: &mut Context<Self>) {
         self.deliver(None, cx);
     }
@@ -250,6 +313,9 @@ impl Tool {
     }
 
     fn remove(&mut self, cx: &mut App) {
+        if let Some(image) = self.editor.take().and_then(|ed| ed.image) {
+            cx.drop_image(image, None);
+        }
         if let Some(shot) = self.shot.take() {
             cx.drop_image(shot.preview, None);
             for image in shot.windows.into_values() {
@@ -280,7 +346,28 @@ impl Tool {
                 let [x, y, w, h] = crop(rect, shot.request.room, shot.pixels.dimensions());
                 image::imageops::crop_imm(&shot.pixels, x, y, w, h).to_image()
             };
+            if self.annotate && self.editor.is_none() {
+                self.editor = Some(editor::Editor::new());
+                if let Some(shot) = self.shot.as_mut() {
+                    let old = std::mem::replace(&mut shot.preview, drawable(pixels.clone()));
+                    let windows = std::mem::take(&mut shot.windows);
+                    cx.defer(move |cx| {
+                        cx.drop_image(old, None);
+                        for image in windows.into_values() {
+                            cx.drop_image(image, None);
+                        }
+                    });
+                    shot.pixels = pixels;
+                    shot.request.mode = Mode::Screen;
+                    shot.start = None;
+                }
+                cx.notify();
+                return;
+            }
             self.deliver(Some(pixels), cx);
+        }
+        if let Some(image) = self.editor.take().and_then(|ed| ed.image) {
+            cx.defer(move |cx| cx.drop_image(image, None));
         }
         self.surface.iter().for_each(Surface::close);
         if let Some(shot) = self.shot.take() {
@@ -294,18 +381,25 @@ impl Tool {
     }
 
     fn deliver(&mut self, pixels: Option<RgbaImage>, cx: &mut Context<Self>) {
+        let mut editor = self.editor.take();
+        if let Some(image) = editor.as_mut().and_then(|ed| ed.image.take()) {
+            cx.defer(move |cx| cx.drop_image(image, None));
+        }
         let notices = self.notices.clone();
         let previous = self.delivery.take();
         self.delivery = Some(cx.spawn(async move |_, cx| {
             if let Some(previous) = previous {
                 previous.await;
             }
-            let Some(pixels) = pixels else {
+            let Some(mut pixels) = pixels else {
                 notices.update(cx, |notices, cx| notices.screenshot(None, cx));
                 return;
             };
             let thumb = cx
                 .background_spawn(async move {
+                    if let Some(editor) = editor {
+                        editor.paint(&mut pixels, 1.);
+                    }
                     let side = pixels.width().min(pixels.height());
                     let square = image::imageops::crop_imm(
                         &pixels,

@@ -4,6 +4,7 @@
 
 use std::{
     f32::consts::{PI, TAU},
+    sync::LazyLock,
     time::Duration,
 };
 
@@ -42,8 +43,24 @@ pub struct Spectrum {
     gain: Option<f32>,
 }
 
+// Every stream uses the same window and FFT size. Build both tables before PipeWire starts delivering blocks.
+static HANN: LazyLock<[f32; WINDOW]> =
+    LazyLock::new(|| std::array::from_fn(|i| 0.5 - 0.5 * (TAU * i as f32 / (WINDOW - 1) as f32).cos()));
+// Each stage reads its roots in order from half..2 * half. Slot zero is unused.
+static ROOTS: LazyLock<[(f32, f32); WINDOW]> = LazyLock::new(|| {
+    std::array::from_fn(|i| {
+        if i == 0 {
+            return (0., 0.);
+        }
+        let half = 1 << i.ilog2();
+        (-PI * (i - half) as f32 / half as f32).sin_cos()
+    })
+});
+
 impl Default for Spectrum {
     fn default() -> Self {
+        LazyLock::force(&HANN);
+        LazyLock::force(&ROOTS);
         Self { samples: [0.; WINDOW], gain: None }
     }
 }
@@ -51,9 +68,20 @@ impl Default for Spectrum {
 impl Spectrum {
     /// Takes in what has come since the last time and says how high the bars are for it.
     pub fn hear(&mut self, block: &[f32]) -> Heights {
+        self.hear_block(block, std::convert::identity)
+    }
+
+    /// Take PipeWire's little-endian samples directly into the rolling window.
+    pub(super) fn hear_le(&mut self, block: &[[u8; 4]]) -> Heights {
+        self.hear_block(block, f32::from_le_bytes)
+    }
+
+    fn hear_block<T: Copy>(&mut self, block: &[T], decode: impl Fn(T) -> f32) -> Heights {
         let new = &block[block.len().saturating_sub(WINDOW)..];
         self.samples.copy_within(new.len().., 0);
-        self.samples[WINDOW - new.len()..].copy_from_slice(new);
+        for (sample, value) in self.samples[WINDOW - new.len()..].iter_mut().zip(new) {
+            *sample = decode(*value);
+        }
         let levels = bands(&self.samples);
         let peak = levels.into_iter().fold(0., f32::max);
         let seconds = new.len() as f32 / RATE as f32;
@@ -70,10 +98,12 @@ impl Spectrum {
 
 /// The loudest tone of each band, with 3 dB more an octave, since music has that much less.
 fn bands(samples: &[f32; WINDOW]) -> Heights {
-    let hann = |i: usize| 0.5 - 0.5 * (TAU * i as f32 / (WINDOW - 1) as f32).cos();
+    let hann = &*HANN;
     let mut tones = [(0., 0.); WINDOW];
-    for (i, (tone, sample)) in tones.iter_mut().zip(samples).enumerate() {
-        tone.0 = sample * hann(i);
+    // Place samples in bit-reversed order as we window them for the transform.
+    for (i, sample) in samples.iter().enumerate() {
+        let j = i.reverse_bits() >> (usize::BITS - WINDOW.trailing_zeros());
+        tones[j].0 = sample * hann[i];
     }
     transform(&mut tones);
     let border = |band: usize| LOWEST * (HIGHEST / LOWEST).powf(band as f32 / BANDS as f32);
@@ -88,21 +118,17 @@ fn bands(samples: &[f32; WINDOW]) -> Heights {
 
 /// The Fourier transform, in place.
 fn transform(values: &mut [(f32, f32); WINDOW]) {
-    for i in 0..WINDOW {
-        let j = i.reverse_bits() >> (usize::BITS - WINDOW.trailing_zeros());
-        if i < j {
-            values.swap(i, j);
-        }
-    }
+    let roots = &*ROOTS;
     let mut half = 1;
     while half < WINDOW {
-        for k in 0..half {
-            let (sin, cos) = (-PI * k as f32 / half as f32).sin_cos();
-            for i in (k..WINDOW).step_by(half * 2) {
-                let ((re, im), (a, b)) = (values[i], values[i + half]);
+        let stage = &roots[half..2 * half];
+        for group in values.chunks_exact_mut(2 * half) {
+            let (left, right) = group.split_at_mut(half);
+            for ((first, second), &(sin, cos)) in left.iter_mut().zip(right).zip(stage) {
+                let ((re, im), (a, b)) = (*first, *second);
                 let (a, b) = (a * cos - b * sin, a * sin + b * cos);
-                values[i] = (re + a, im + b);
-                values[i + half] = (re - a, im - b);
+                *first = (re + a, im + b);
+                *second = (re - a, im - b);
             }
         }
         half *= 2;
@@ -161,6 +187,17 @@ mod tests {
         assert!(hear(0.05, 1).1 < 0.4);
         assert!((hear(0.05, 4).1 - 0.757).abs() < 0.01);
         assert!(hear(0.5, 1).0 > 0.8, "a sudden loud one goes above for a moment");
+    }
+
+    #[test]
+    fn pipewire_blocks_match_decoded_samples_across_window_boundaries() {
+        let mut bytes = Spectrum::default();
+        let mut floats = Spectrum::default();
+        for n in [480, 17, WINDOW + 1, 256] {
+            let samples = tone(750., 0.25, n);
+            let block = samples.iter().map(|sample| sample.to_le_bytes()).collect::<Vec<_>>();
+            assert_eq!(bytes.hear_le(&block), floats.hear(&samples));
+        }
     }
 
     #[test]

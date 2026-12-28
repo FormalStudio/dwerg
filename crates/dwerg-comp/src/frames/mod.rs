@@ -33,6 +33,7 @@ const TRIES: u8 = 30;
 pub(crate) struct Framing {
     windows: BTreeMap<WindowId, Framed>,
     hands: Hands,
+    tint_serial: u64,
     /// How often the corners of a window were read, which is the number of the last time as well.
     pub reads: u64,
     /// The GPU has to read them all, and whether it answers.
@@ -52,6 +53,7 @@ struct Framed {
     /// The corners of the picture that are cut off now.
     cut: Cut,
     bar: Option<Bar>,
+    tint: Option<read::Tint>,
     /// What `drawn` is of, or what is being read.
     key: Option<Key>,
     /// The number of the reading that is under way.
@@ -162,6 +164,7 @@ impl State {
             drawn: None,
             cut: Cut::default(),
             bar: None,
+            tint: None,
             key: None,
             reading: None,
             waits: None,
@@ -199,7 +202,10 @@ impl State {
         let Some((own, size)) = geometry(&root).zip(self.window_geometry(id)) else { return };
         let told = self.told_when_drawn(id);
         let scale = self.window_output(id).and_then(|output| self.outputs.info(output)).map_or(1., |info| info.scale);
-        let radius = self.settings.corner_radius(&self.xdg.info(id).app_id);
+        let app = self.xdg.info(id).app_id;
+        let radius = self.settings.corner_radius(&app);
+        let matching = told.barred && self.settings.apps.get(&app).and_then(|app| app.match_title_bar) == Some(true);
+        self.match_bar(id, matching);
         let radius = radius.filter(|_| told.barred || self.takes_frame(id, told, size));
         // One with a bar has a frame in any case.
         let radius = radius.or(told.barred.then_some(0.)).filter(|_| !told.covers);

@@ -15,7 +15,7 @@ use dwerg_ui::{
     quick::QuickPaint,
     style::{Style, Type, all_of},
 };
-use nd_adwaita::{Glyph, button::STROKE, glyph, icon::arc, scroll::page_fade};
+use nd_adwaita::{Glyph, button::STROKE, glyph, icon::arc, morph, scroll::page_fade};
 use nd_icons::Icon;
 
 use super::{
@@ -91,6 +91,7 @@ pub(super) struct Draw<'a, 'b> {
     pub quick: &'a Quick,
     pub style: &'a Style,
     pub paint: QuickPaint,
+    pub time: Option<f64>,
     pub window: &'a Window,
     pub cx: &'a Context<'b, Quick>,
 }
@@ -154,12 +155,17 @@ impl Draw<'_, '_> {
         glyph(icon, self.em(side), ink, STROKE)
     }
 
+    /// Each button has its own stable ID, including the per-app volume buttons.
+    fn changing(&self, icon: Glyph, side: f32, ink: Hsla) -> AnyElement {
+        morph("symbol", icon, self.em(side), ink, STROKE, self.time)
+    }
+
     /// An icon in the middle of a room that is so high.
     fn icon(&self, icon: Glyph, side: f32, left: f32, high: Pixels, wide: Pixels, ink: Hsla) -> Div {
         let side_ = self.em(side);
         let top = self.middle(side_, high);
         let place = Bounds { origin: point(self.em(left), top), size: size(side_, side_) };
-        at(place, wide, self.style).child(self.glyph(icon, side, ink))
+        at(place, wide, self.style).child(self.changing(icon, side, ink))
     }
 
     /// Everything but the menus.
@@ -324,7 +330,7 @@ impl Draw<'_, '_> {
         } else {
             let label = words::mute(&name);
             let button = self.button(Key::Mute(level), order, label, room, place, side / 2., flat);
-            let button = button.flex().items_center().justify_center().child(self.glyph(icon, ICON.1, ink));
+            let button = button.flex().items_center().justify_center().child(self.changing(icon, ICON.1, ink));
             all.push(button.into_any_element());
         }
         let has_more = self.quick.facts.has_more(level);
@@ -510,7 +516,7 @@ impl Draw<'_, '_> {
         let user = self.quick.user.as_ref().filter(|_| menu == Menu::Power);
         let round = match user {
             Some((picture, _)) => round.child(face::draw(Some(picture.clone()), self.em(circle), ink)),
-            None => round.child(self.glyph(icon, side, ink)),
+            None => round.child(self.changing(icon, side, ink)),
         };
         let name = user.map_or_else(|| menu.title().into(), |(_, name)| name.clone());
         let place = Bounds {
@@ -528,8 +534,8 @@ impl Draw<'_, '_> {
     fn spinner(&self, side: f32) -> Div {
         let side = self.em(side);
         let ink = self.style.shell.text;
-        let turn = self.style.time().map_or(0., |now| now.fract() as f32);
-        if self.style.time().is_some() && self.quick.is_seen {
+        let turn = self.time.map_or(0., |now| now.fract() as f32);
+        if self.time.is_some() {
             self.window.request_animation_frame();
         }
         let stroke = self.style.shell.look.grid.snap(px(2.));

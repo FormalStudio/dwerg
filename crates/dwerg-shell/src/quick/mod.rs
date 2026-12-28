@@ -1062,7 +1062,10 @@ impl Quick {
         let heard = if at.muted { 0. } else { at.volume };
         let (icon, name) = match level {
             Level::Out => (crate::osd::speaker(heard, is_rtl), words::VOLUME.into()),
-            Level::In => (crate::osd::microphone(heard), words::MICROPHONE.into()),
+            Level::In => {
+                let name = if at.muted { "microphone-disabled-symbolic" } else { "audio-input-microphone-symbolic" };
+                (Glyph::symbolic(nd_icons::Icon::MicVocal, name), words::MICROPHONE.into())
+            }
             Level::Light => (crate::osd::BRIGHTNESS, words::BRIGHTNESS.into()),
             Level::Keys => (crate::osd::KEYS, words::KEYBOARD_LIGHT.into()),
             Level::App(id) => (crate::osd::speaker(heard, is_rtl), self.facts.app(id)?.name.clone().into()),
@@ -1179,7 +1182,7 @@ impl Render for Quick {
         );
         let edge = div().absolute().top_0().left_0().w_full().h(high).rounded(radius);
         let edge = edge.border(style.shell.look.grid.hair()).border_color(style.shell.border);
-        let draw = Draw { quick: self, style: &style, paint: style.quick(), window, cx };
+        let draw = Draw { quick: self, style: &style, paint: style.quick(), time, window, cx };
         let content = if let Some((device, set)) = self.headset() {
             draw.headphones(device, set)
         } else {

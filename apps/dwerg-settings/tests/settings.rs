@@ -131,6 +131,7 @@ impl<'a> Settings<'a> {
             fonts: vec![family("Adwaita Sans", false), family("Other Mono", true), family("Other Black", false)],
             icons: vec![theme()],
             cursors: vec![theme()],
+            gtk: vec![theme()],
         };
         self.window.root().update(self.cx, |view, cx| view.offer(installed, cx));
         self.cx.run_until_idle();
@@ -651,6 +652,20 @@ fn a_font_is_looked_at_before_it_is_chosen(cx: &mut TestApp) {
 }
 
 #[nd::test]
+fn appearance_offers_installed_gtk_themes_and_material_styles(cx: &mut TestApp) {
+    let mut app = Settings::open(cx, "");
+    let style = app.need("appearance.matugen-style");
+    app.cx.emit(style.id, SelectChanged { index: 2 });
+    app.settle();
+    assert!(app.file().contains("matugen-style = \"vibrant\""));
+    app.choose("appearance.gtk3-theme");
+    click(app.cx, app.window.id(), "appearance.gtk3-theme=Other");
+    app.settle();
+    assert!(app.file().contains("gtk3-theme = \"Other\""));
+    assert_eq!(app.need("appearance.gtk3-theme=Other").checked, Some(true));
+}
+
+#[nd::test]
 fn an_accent_can_be_any_colour(cx: &mut TestApp) {
     let mut app = Settings::open(cx, "");
     let accent = "appearance.accent";
@@ -781,12 +796,23 @@ fn pinned_apps_are_added_ordered_and_removed(cx: &mut TestApp) {
 }
 
 #[nd::test]
+fn the_bar_can_open_the_names_editor_and_name_a_later_workspace_first(cx: &mut TestApp) {
+    let mut app = Settings::open(cx, "");
+    app.go_to("workspace-names");
+    app.name_workspace(2, "  Code  ");
+    let names = |text: String| text.parse::<Table>().unwrap().get("workspaces")?.get("names").cloned();
+    assert_eq!(names(app.file()), Some(Value::Array(vec!["".into(), "".into(), "Code".into()])));
+    app.name_workspace(2, "");
+    assert_eq!(names(app.file()), None);
+}
+
+#[nd::test]
 fn each_workspace_has_a_field_for_its_name(cx: &mut TestApp) {
     let mut app = Settings::open(cx, "[workspaces]\nnames = ['Web', 'Code', '', 'Mail']\n");
     app.page(Page::Workspaces);
     assert!(app.said("workspaces.names").contains("Web, Code, 3, Mail"), "{}", app.said("workspaces.names"));
     app.click("workspaces.names");
-    assert!(app.node("workspace-name-4").is_some() && app.node("workspace-name-5").is_none(), "there is one more");
+    assert!(app.node("workspace-name-8").is_some() && app.node("workspace-name-9").is_none());
     app.name_workspace(4, "Music");
     assert_eq!(app.file(), "[workspaces]\nnames = ['Web', 'Code', '', 'Mail', \"Music\"]\n");
     app.name_workspace(4, "");

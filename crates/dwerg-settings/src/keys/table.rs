@@ -387,21 +387,12 @@ pub(super) static ROWS: &[Row] = &[
         .gnome(Gnome::fixed(media!("volume-mute", "volume-mute-static"))),
     told("microphone-mute", "Mute Microphone", Always, &["XF86AudioMicMute"])
         .gnome(Gnome::fixed(media!("mic-mute", "mic-mute-static"))),
-    told("media-play", "Play or Pause", Always, &["XF86AudioPlay"])
-        .gnome(Gnome::fixed(media!("play", "play-static")))
-        .waits("2H"),
-    told("media-pause", "Pause", Always, &["XF86AudioPause"])
-        .gnome(Gnome::fixed(media!("pause", "pause-static")))
-        .waits("2H"),
-    told("media-stop", "Stop Playback", Always, &["XF86AudioStop"])
-        .gnome(Gnome::fixed(media!("stop", "stop-static")))
-        .waits("2H"),
-    told("media-next", "Next Track", Always, &["XF86AudioNext"])
-        .gnome(Gnome::fixed(media!("next", "next-static")))
-        .waits("2H"),
+    told("media-play", "Play or Pause", Always, &["XF86AudioPlay"]).gnome(Gnome::fixed(media!("play", "play-static"))),
+    told("media-pause", "Pause", Always, &["XF86AudioPause"]).gnome(Gnome::fixed(media!("pause", "pause-static"))),
+    told("media-stop", "Stop Playback", Always, &["XF86AudioStop"]).gnome(Gnome::fixed(media!("stop", "stop-static"))),
+    told("media-next", "Next Track", Always, &["XF86AudioNext"]).gnome(Gnome::fixed(media!("next", "next-static"))),
     told("media-previous", "Previous Track", Always, &["XF86AudioPrev"])
-        .gnome(Gnome::fixed(media!("previous", "previous-static")))
-        .waits("2H"),
+        .gnome(Gnome::fixed(media!("previous", "previous-static"))),
     told("brightness-up", "Brightness Up", Always, &["XF86MonBrightnessUp"])
         .gnome(Gnome::whole(shell!("screen-brightness-up"))),
     told("brightness-down", "Brightness Down", Always, &["XF86MonBrightnessDown"])

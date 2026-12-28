@@ -33,6 +33,10 @@ table! {
             // The names that only Dwerg has are none of GNOME's.
             import: Some(|said| said[0].filter(|name| !["wallpaper", "theme"].map(Some).contains(&name.as_str())).cloned()),
         },
+        /// The Material palette for the shell, NativeDesktop and GTK 3 apps, generated from the accent color.
+        pub matugen_style: MatugenStyle = MatugenStyle::Off => Appearance / Shown: "Matugen Style" {
+            note: "Use the accent color for the shell, NativeDesktop and GTK 3 apps.", words: "material colours colors scheme palette dynamic",
+        },
         /// The picture behind the windows, or a colour like `#36363a`, or Dwerg's own.
         pub wallpaper: Option<Picture> = None => Appearance / Shown: "Wallpaper" {
             words: "background picture desktop image colour",
@@ -102,8 +106,8 @@ table! {
             words: "alert beep", gnome: &["org.gnome.desktop.sound event-sounds"],
         },
         /// The theme of GTK 3's apps, by the name of its folder. The dark style takes the one of this name and `-dark`.
-        pub gtk3_theme: String = "adw-gtk3".into() => Appearance / Advanced: "Theme for Older Apps" {
-            words: "legacy applications gtk 3", gnome: &["org.gnome.desktop.interface gtk-theme"],
+        pub gtk3_theme: String = "adw-gtk3".into() => Appearance / Shown: "GTK Theme" {
+            note: "GTK 3 apps use the dark variant when available in dark mode.", words: "legacy older applications gtk 3", gnome: &["org.gnome.desktop.interface gtk-theme"],
             import: Some(|said| Some(said[0]?.as_str()?.trim_end_matches("-dark").into())),
         },
     }
@@ -368,6 +372,11 @@ table! {
             words: "double duplicate titlebar header decorations wayland",
             note: "For Wayland apps that show two title bars.",
         },
+        /// Match desktop decorations to the top of the window.
+        pub match_title_bar: Option<bool> = None => Apps / Shown: "Match Title Bar to Window" {
+            words: "automatic color colour titlebar background content",
+            note: "Uses the app’s background color when Dwerg draws the title bar.",
+        },
         /// Whether its windows get round corners where they draw square ones. Without it, as all windows.
         pub round_corners: Option<bool> = None => Apps / Advanced: "Round Window Corners" { words: "shadow frame" },
         /// Whether the pointer stays on its screen while it is fullscreen and in use. Without it that is so for a game.
@@ -478,6 +487,30 @@ choices! {
         Light = "light": "Light",
         /// Light text on dark.
         Dark = "dark": "Dark",
+    }
+
+    /// Material color schemes available for the shell.
+    pub enum MatugenStyle {
+        /// Keep the usual shell colors.
+        Off = "off": "Off",
+        /// A balanced palette with a muted accent.
+        TonalSpot = "tonal-spot": "Tonal Spot",
+        /// A bright, saturated palette.
+        Vibrant = "vibrant": "Vibrant",
+        /// An accent with a shifted hue.
+        Expressive = "expressive": "Expressive",
+        /// Preserve the source color.
+        Fidelity = "fidelity": "Fidelity",
+        /// Follow the source hue closely.
+        Content = "content": "Content",
+        /// Low saturation.
+        Neutral = "neutral": "Neutral",
+        /// Grayscale.
+        Monochrome = "monochrome": "Monochrome",
+        /// Bright accents on gray surfaces.
+        Rainbow = "rainbow": "Rainbow",
+        /// Shift the accent toward a neighboring hue.
+        FruitSalad = "fruit-salad": "Fruit Salad",
     }
 
     /// How windows are laid out.
@@ -593,7 +626,7 @@ impl Accent {
     /// Its colour, which is libadwaita's.
     pub fn rgb(self) -> [u8; 3] {
         match self {
-            // What the picture and the theme have is WP 2P.
+            // The fallback before the shell has read a picture or applied a theme.
             Self::Blue | Self::Wallpaper | Self::Theme => [0x35, 0x84, 0xe4],
             Self::Teal => [0x21, 0x90, 0xa4],
             Self::Green => [0x3a, 0x94, 0x4a],

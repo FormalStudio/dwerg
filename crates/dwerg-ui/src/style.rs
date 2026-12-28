@@ -68,6 +68,12 @@ impl Colours {
         (read, wrong)
     }
 
+    /// Keep explicit theme overrides ahead of generated colors.
+    pub fn with_defaults(&self, mut defaults: Self) -> Self {
+        defaults.0.extend(self.0.clone());
+        defaults
+    }
+
     fn get(&self, name: &str) -> Option<Hsla> {
         self.0.get(name).copied()
     }

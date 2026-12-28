@@ -6,23 +6,9 @@ mod place;
 
 use std::{
     collections::BTreeMap,
-    fs::File,
-    io::Read,
     path::{Path, PathBuf},
     sync::Arc,
 };
-
-use dwerg_anim::{Curve, Motion, Style};
-use dwerg_layout::{OutputId, Rect};
-use dwerg_render::DeviceId;
-use dwerg_scene::{Blur, Color, Content, ContentId, Node, NodeId, Time, Value};
-use dwerg_settings::{Either, Fit, Picture, Settings};
-use image::{
-    DynamicImage, ImageDecoder, ImageError, ImageReader, Limits,
-    error::{DecodingError, ImageFormatHint, LimitError, LimitErrorKind},
-    metadata::Orientation,
-};
-use jxl_oxide::{AllocTracker, EnumColourEncoding, JxlImage, JxlThreadPool, RenderingIntent};
 
 use self::{
     kept::{Cache, Kept},
@@ -31,14 +17,19 @@ use self::{
 };
 use super::upload::Pixels;
 use crate::State;
+use dwerg_anim::{Curve, Motion, Style};
+use dwerg_layout::{OutputId, Rect};
+use dwerg_render::DeviceId;
+use dwerg_scene::{Blur, Color, Content, ContentId, Node, NodeId, Time, Value};
+use dwerg_settings::{Either, Fit, Picture, Settings};
+#[cfg(test)]
+use dwerg_theme::wallpaper::SIDE;
+use image::{DynamicImage, ImageError};
 
 /// How a wallpaper comes in over the plain colour or over another one.
 const FADE: Style = Style::new(500, Curve::EaseOutQuad);
-/// The largest picture that is read, a side in pixels, and all that a decoder may take for it.
-const SIDE: u32 = 16_384;
+/// All that a decoder may take for one wallpaper.
 const MEMORY: u64 = 1 << 29;
-/// The largest file that is opened as one, in bytes.
-const LARGEST_FILE: u64 = 64 << 20;
 
 /// Behind the overview, in logical pixels.
 const RADIUS: f64 = 30.;
@@ -109,70 +100,8 @@ fn paper_of(node: &Node) -> Option<ContentId> {
     }
 }
 
-/// Reads a picture the right way up, unless that takes more memory than this.
 fn read(path: &Path, memory: u64) -> Result<DynamicImage, ImageError> {
-    // What a decoder keeps of the file beside the picture is in no count.
-    if std::fs::metadata(path)?.len() > LARGEST_FILE {
-        return Err(ImageError::Limits(LimitError::from_kind(LimitErrorKind::InsufficientMemory)));
-    }
-    if is_jpeg_xl(path)? {
-        // Its decoder works in floats: GNOME's own wallpapers, 4096 pixels wide and high, take more than half a gigabyte.
-        return read_jpeg_xl(path, memory * 2);
-    }
-    let mut reader = ImageReader::open(path)?.with_guessed_format()?;
-    let mut limits = Limits::no_limits();
-    (limits.max_image_width, limits.max_image_height, limits.max_alloc) = (Some(SIDE), Some(SIDE), Some(memory));
-    reader.limits(limits.clone());
-    let mut decoder = reader.into_decoder()?;
-    let orientation = decoder.orientation()?;
-    // A decoder counts what it needs itself, and not the picture it makes, nor the copy that is turned.
-    limits.reserve(decoder.total_bytes())?;
-    if orientation != Orientation::NoTransforms {
-        limits.reserve(decoder.total_bytes())?;
-    }
-    let mut picture = DynamicImage::from_decoder(decoder)?;
-    picture.apply_orientation(orientation);
-    Ok(picture)
-}
-
-/// Whether a file is JPEG XL, which GNOME's own wallpapers are and `image` does not read: the bare picture or a box.
-fn is_jpeg_xl(path: &Path) -> std::io::Result<bool> {
-    let mut start = Vec::new();
-    File::open(path)?.take(12).read_to_end(&mut start)?;
-    Ok(start.starts_with(b"\xff\x0a") || start == *b"\0\0\0\x0cJXL \r\n\x87\n")
-}
-
-fn read_jpeg_xl(path: &Path, memory: u64) -> Result<DynamicImage, ImageError> {
-    let wrong = |error: Box<dyn std::error::Error + Send + Sync>| {
-        ImageError::Decoding(DecodingError::new(ImageFormatHint::Name("JPEG XL".into()), error))
-    };
-    let tracker = AllocTracker::with_limit(usize::try_from(memory).unwrap_or(usize::MAX));
-    let builder = JxlImage::builder().pool(JxlThreadPool::none()).alloc_tracker(tracker);
-    let mut image = builder.open(path).map_err(wrong)?;
-    let (width, height) = (image.width(), image.height());
-    if width > SIDE || height > SIDE {
-        return Err(ImageError::Limits(LimitError::from_kind(LimitErrorKind::DimensionError)));
-    }
-    if image.pixel_format().has_black() {
-        return Err(wrong("it is in the colours of a printer".into()));
-    }
-    let mut limits = Limits::no_limits();
-    limits.max_alloc = Some(memory);
-    limits.reserve(u64::from(width) * u64::from(height) * image.pixel_format().channels() as u64)?;
-    image.request_color_encoding(EnumColourEncoding::srgb(RenderingIntent::Relative));
-    // It is the right way up already.
-    let render = image.render_frame(0).map_err(wrong)?;
-    let mut stream = render.stream();
-    let mut data = vec![0; width as usize * height as usize * stream.channels() as usize];
-    stream.write_to_buffer(&mut data);
-    let picture = match stream.channels() {
-        1 => image::GrayImage::from_raw(width, height, data).map(Into::into),
-        2 => image::GrayAlphaImage::from_raw(width, height, data).map(Into::into),
-        3 => image::RgbImage::from_raw(width, height, data).map(Into::into),
-        4 => image::RgbaImage::from_raw(width, height, data).map(Into::into),
-        _ => None,
-    };
-    picture.ok_or_else(|| wrong("it has other channels than a picture".into()))
+    dwerg_theme::wallpaper::decode(std::fs::File::open(path)?, memory)
 }
 
 /// What there is of a wallpaper at once, and what has to be made.
@@ -653,17 +582,19 @@ mod tests {
     }
 
     /// Four pixels by two, the left half red and the right one blue, as `cjxl -d 0` makes it.
-    const JPEG_XL: [u8; 31] = [
-        0xff, 0x0a, 0x08, 0x70, 0x10, 0x50, 0x5c, 0x08, 0x08, 0x00, 0x01, 0x00, 0x44, 0x00, 0x4b, 0x18, 0x8b, 0x15,
-        0xc2, 0x41, 0xc2, 0xe1, 0x05, 0x02, 0x00, 0x18, 0x61, 0x20, 0xb5, 0x21, 0x00,
-    ];
+    const JPEG_XL: &[u8] = include_bytes!("../../../dwerg-theme/src/red-blue.jxl");
 
     #[test]
     fn a_file_larger_than_any_picture_is_refused_unread() {
         let file = std::env::temp_dir().join(format!("dwerg-large-file-{}.png", std::process::id()));
         picture(4, 4).save(&file).unwrap();
         assert!(read(&file, MEMORY).is_ok());
-        File::options().append(true).open(&file).unwrap().set_len(LARGEST_FILE + 1).unwrap();
+        std::fs::File::options()
+            .append(true)
+            .open(&file)
+            .unwrap()
+            .set_len(dwerg_theme::wallpaper::LARGEST_FILE + 1)
+            .unwrap();
         let read = read(&file, MEMORY);
         std::fs::remove_file(&file).unwrap();
         assert!(matches!(read, Err(ImageError::Limits(_))));
@@ -674,7 +605,7 @@ mod tests {
         let file = std::env::temp_dir().join(format!("dwerg-jpeg-xl-{}", std::process::id()));
         let boxed = b"\0\0\0\x0cJXL \r\n\x87\n\0\0\0\x14ftypjxl \0\0\0\0jxl \0\0\0\x27jxlc";
         for start in [&[][..], boxed] {
-            std::fs::write(&file, [start, &JPEG_XL].concat()).unwrap();
+            std::fs::write(&file, [start, JPEG_XL].concat()).unwrap();
             assert_eq!(read(&file, MEMORY).unwrap().to_rgba8(), picture(4, 2));
             assert!(matches!(read(&file, 11), Err(ImageError::Limits(_) | ImageError::Decoding(_))));
         }

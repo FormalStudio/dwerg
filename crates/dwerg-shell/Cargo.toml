@@ -16,6 +16,7 @@ dwerg-protocol = { workspace = true, features = ["client"] }
 dwerg-services.workspace = true
 dwerg-curtain.workspace = true
 dwerg-settings.workspace = true
+dwerg-theme.workspace = true
 dwerg-ui.workspace = true
 icu_normalizer.workspace = true
 fast_image_resize.workspace = true

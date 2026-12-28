@@ -403,6 +403,9 @@ impl View {
         if let Some(page) = page(wanted) {
             return self.show(Shown::Page(page.id()), window, cx);
         }
+        if wanted == "workspace-names" {
+            return self.choose(workspaces::NAMES, window, cx);
+        }
         if wanted == "plugins" {
             return self.show(Shown::Plugins, window, cx);
         }
@@ -1226,7 +1229,11 @@ impl View {
                 let said = Said { label: record.about.label.to_owned(), is_chosen: true, is_narrow, ..Said::default() };
                 appearance::wallpaper_page(now, row(said, record, key, &self.model, cx), is_narrow, &self.model, cx)
             } else {
-                let themes = if key == "appearance.icons" { &installed.icons } else { &installed.cursors };
+                let themes = match key {
+                    "appearance.icons" => &installed.icons,
+                    "appearance.gtk3-theme" => &installed.gtk,
+                    _ => &installed.cursors,
+                };
                 let mut groups = appearance::themes_page(now, themes, set, cx);
                 if let Some(trouble) = trouble(key, &self.model, cx) {
                     groups.insert(0, trouble);

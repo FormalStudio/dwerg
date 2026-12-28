@@ -252,6 +252,19 @@ impl NowPlaying {
         cx.notify();
     }
 
+    /// The media keys use the same player and capabilities as the panel, even when it is closed.
+    pub(crate) fn media_key(&mut self, action: &str, cx: &mut Context<Self>) {
+        let press = match action {
+            "media-play" => Press::PlayPause,
+            "media-pause" => Press::Pause,
+            "media-stop" => Press::Stop,
+            "media-previous" => Press::Previous,
+            "media-next" => Press::Next,
+            _ => return,
+        };
+        self.press(press, cx);
+    }
+
     /// Does what a button is for.
     fn press(&mut self, press: Press, cx: &mut Context<Self>) {
         let command = self.players.press(press, Instant::now());

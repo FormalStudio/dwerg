@@ -123,6 +123,8 @@ pub struct Seen {
     pub workspaces: usize,
     /// Which of them it shows.
     pub at: usize,
+    /// Number in the settings, which can differ from the position on this display.
+    pub number: Option<u32>,
     /// Where the overview is or is going.
     pub overview: Overview,
     /// The keyboard layout, when there are several.
@@ -513,12 +515,13 @@ impl Desktop {
     /// What there is to see of it on a display.
     pub fn seen(&self, display: DisplayId, cx: &App) -> Seen {
         let (output, size) = self.output(display, cx).map(|(id, output)| (id, output.size)).unzip();
-        let (workspaces, at) = output.map_or((0, 0), |output| self.view(output));
+        let (workspaces, at, number) = output.map_or((0, 0, None), |output| self.view(output));
         Seen {
             output,
             size: size.unwrap_or_default(),
             workspaces,
             at,
+            number,
             overview: self.overview,
             layout: self.layout().filter(|_| self.layouts.len() > 1).cloned(),
             lock_keys: self.lock_keys,
@@ -551,10 +554,17 @@ impl Desktop {
         output.and_then(|output| self.display(output, cx)).or_else(|| self.primary(cx))
     }
 
-    /// How many workspaces an output has, and which one it shows.
-    pub fn view(&self, output: u32) -> (usize, usize) {
-        let of = || self.workspaces.values().filter(move |workspace| workspace.output == output);
-        (of().count(), of().find(|workspace| workspace.active).map_or(0, |workspace| workspace.index as usize))
+    /// Workspace count, local position and settings number of the active workspace.
+    pub fn view(&self, output: u32) -> (usize, usize, Option<u32>) {
+        let mut count = 0;
+        let mut active = None;
+        for workspace in self.workspaces.values().filter(|workspace| workspace.output == output) {
+            count += 1;
+            if workspace.active {
+                active = Some(workspace);
+            }
+        }
+        (count, active.map_or(0, |workspace| workspace.index as usize), active.and_then(|workspace| workspace.number))
     }
 
     /// Whether a window covers the whole display.
@@ -703,7 +713,7 @@ impl Desktop {
 
     /// Goes to the workspace that is this many further on an output, if there is one.
     pub fn step(&self, output: u32, by: i32) {
-        let (_, at) = self.view(output);
+        let (_, at, _) = self.view(output);
         let to = self.workspaces.iter().find(|(_, workspace)| {
             workspace.output == output && i64::from(workspace.index) == at as i64 + i64::from(by)
         });
@@ -849,9 +859,15 @@ pub(crate) mod tests {
         assert!(!desktop.apply(workspace(2, 1, 1)));
         assert!(!desktop.apply(on(8, 3, 0, 1)));
         assert!(desktop.apply(DesktopEvent::Done));
-        assert_eq!((desktop.view(7), desktop.view(8), desktop.view(9)), ((2, 1), (1, 0), (0, 0)));
+        assert_eq!(
+            (desktop.view(7), desktop.view(8), desktop.view(9)),
+            ((2, 1, Some(2)), (1, 0, Some(1)), (0, 0, None))
+        );
         desktop.apply(DesktopEvent::Workspace { workspace: 4, output: 9, index: 0, number: 0, active: 1 });
         desktop.apply(DesktopEvent::Done);
+        assert_eq!(desktop.view(9), (1, 0, None));
+        desktop.apply(DesktopEvent::Workspace { workspace: 3, output: 8, index: 0, number: 4, active: 1 });
+        assert_eq!(desktop.view(8), (1, 0, Some(4)));
         assert_eq!([2, 4].map(|id| desktop.workspaces[&id].number), [Some(2), None]);
     }
 }

@@ -152,9 +152,9 @@ fn run(source: &Source, tells: &Weak<Mutex<Option<Heights>>>, ends: Receiver<()>
                 let Some(data) = buffer.datas_mut().first_mut() else { continue };
                 let (from, size) = (data.chunk().offset() as usize, data.chunk().size() as usize);
                 let bytes = data.data().and_then(|bytes| bytes.get(from..from.checked_add(size)?)).unwrap_or_default();
-                let samples: Vec<_> = bytes.as_chunks().0.iter().map(|sample| f32::from_le_bytes(*sample)).collect();
+                let samples = bytes.as_chunks().0;
                 if !samples.is_empty() {
-                    tell(&tells, Some(spectrum.hear(&samples)));
+                    tell(&tells, Some(spectrum.hear_le(samples)));
                 }
             }
         })

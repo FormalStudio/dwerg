@@ -71,6 +71,10 @@ impl Tool {
                 });
                 cx.notify();
             }
+            "e" => {
+                self.annotate = !self.annotate;
+                cx.notify();
+            }
             "escape" => self.finish(false, cx),
             "enter" | "return" => {
                 // Enter without a drag is the keyboard shortcut for the whole display.
@@ -103,6 +107,10 @@ impl Tool {
 impl Render for Tool {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let Some(shot) = &self.shot else { return div().into_any_element() };
+        if let Some(ed) = &mut self.editor {
+            ed.refresh(&shot.pixels, shot.request.room, window, cx);
+            return Self::editing(&self.focus, window, cx, ed, shot.preview.clone()).into_any_element();
+        }
         let style = Look::of(cx).desktop.on(window);
         let ink = style.shell.on_osd;
         let panel = style.shell.osd;
@@ -238,9 +246,10 @@ impl Render for Tool {
             (Some(Mode::Screen), "Screen", Glyph::symbolic(Icon::Image, "video-display-symbolic")),
             (Some(Mode::Select), "Selection", Glyph::symbolic(Icon::Square, "edit-select-all-symbolic")),
             (Some(Mode::Window), "Window", Glyph::of(Icon::AppWindow)),
+            (None, "Annotate", Glyph::of(Icon::SquarePen)),
             (None, "Cancel", Glyph::symbolic(Icon::X, "window-close-symbolic")),
         ];
-        let labels = room.size.width >= style.em(280.) + px(170.);
+        let labels = room.size.width >= style.em(380.) + px(210.);
         let height = if labels { style.em(19.) + px(19.) } else { px(38.) };
         let mut bar = style
             .row()
@@ -257,10 +266,11 @@ impl Render for Tool {
             if mode == Some(Mode::Window) && shot.windows.is_empty() {
                 continue;
             }
-            if mode.is_none() {
+            let annotate = label == "Annotate";
+            if annotate {
                 bar = bar.child(div().mx(px(3.)).w(px(1.)).h(px(20.)).bg(ink.opacity(0.2)));
             }
-            let active = mode == Some(shot.request.mode);
+            let active = mode == Some(shot.request.mode) || (annotate && self.annotate);
             let fg = if active { style.shell.on_accent } else { ink };
             let mut button = style
                 .row()
@@ -275,7 +285,10 @@ impl Render for Tool {
                 .rounded(height / 2.)
                 .child(glyph(icon, px(18.), fg, STROKE))
                 .on_click(cx.listener(move |tool, _, _, cx| {
-                    if let Some(mode) = mode {
+                    if annotate {
+                        tool.annotate = !tool.annotate;
+                        cx.notify();
+                    } else if let Some(mode) = mode {
                         if let Some(shot) = &mut tool.shot {
                             shot.choose(mode);
                             cx.notify();
@@ -284,7 +297,7 @@ impl Render for Tool {
                         tool.finish(false, cx);
                     }
                 }));
-            if mode.is_some() {
+            if mode.is_some() || annotate {
                 button = button.aria_toggled(active.into());
             }
             button = if active {
@@ -292,7 +305,7 @@ impl Render for Tool {
             } else {
                 button.hover(|s| s.bg(ink.opacity(0.12))).active(|s| s.bg(ink.opacity(0.2)))
             };
-            button = if mode.is_some() && labels {
+            button = if (mode.is_some() || annotate) && labels {
                 button.px(px(12.)).child(style.text(div(), Type::Title).child(label))
             } else {
                 button.w(height)

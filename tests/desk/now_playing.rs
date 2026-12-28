@@ -924,6 +924,18 @@ fn asked(band: &Band) -> i64 {
 }
 
 #[test]
+fn media_keys_reach_the_player_with_the_panel_closed() {
+    let band = Band::new();
+    let stage = band.open(Scene { outputs: &[SCREEN[0]], ..Scene::default() });
+    // Linux input codes for previous, play/pause, next, pause and stop.
+    for (code, command) in [(165, "previous"), (164, "play-pause"), (163, "next"), (201, "pause"), (166, "stop")] {
+        stage.key(code);
+        assert_eq!(band.told(), command);
+    }
+    assert!(!is_open(&stage));
+}
+
+#[test]
 fn keys_go_through_the_panel_as_in_the_extension() {
     let band = Band::new();
     let stage = band.open(Scene { outputs: &[SCREEN[0]], focus: Some("focus-bar"), ..Scene::default() });

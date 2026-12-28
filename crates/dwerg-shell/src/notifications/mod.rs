@@ -10,7 +10,7 @@ mod store;
 
 use std::{
     collections::VecDeque,
-    path::{Path, PathBuf},
+    path::PathBuf,
     rc::{Rc, Weak},
     sync::Arc,
     time::Duration,
@@ -124,6 +124,9 @@ pub(crate) struct Sender {
 
 /// The clock of a display has another place.
 pub(crate) struct Moved;
+
+pub(crate) struct EditScreenshot(pub PathBuf);
+impl EventEmitter<EditScreenshot> for Notifications {}
 
 impl EventEmitter<Moved> for Notifications {}
 
@@ -464,7 +467,7 @@ impl Notifications {
             if !self.desktop.read(cx).locked
                 && let Some(Picture::File(path)) = &kept.notice.picture
             {
-                cx.open_url(&file_uri(path));
+                cx.emit(EditScreenshot(path.to_path_buf()));
             }
             return;
         }
@@ -637,7 +640,7 @@ fn drawn(picture: &Picture) -> Option<Arc<RenderImage>> {
 fn screenshot_notice(saved: Option<(PathBuf, bool)>) -> Notice {
     let (title, body, picture) = match saved {
         Some((path, copied)) => {
-            let body = if copied { "Copied to clipboard" } else { "Couldn’t copy to clipboard" };
+            let body = if copied { "Copied to clipboard · Click to edit" } else { "Couldn’t copy · Click to edit" };
             ("Saved to Screenshots", body, Some(Picture::File(path.into())))
         }
         None => ("Couldn’t save screenshot", "", None),
@@ -662,19 +665,6 @@ fn screenshot_notice(saved: Option<(PathBuf, bool)>) -> Notice {
     }
 }
 
-fn file_uri(path: &Path) -> String {
-    use std::os::unix::ffi::OsStrExt;
-    let mut uri = String::from("file://");
-    for &byte in path.as_os_str().as_bytes() {
-        if byte.is_ascii_alphanumeric() || b"/-._~".contains(&byte) {
-            uri.push(char::from(byte));
-        } else {
-            uri.push_str(&format!("%{byte:02X}"));
-        }
-    }
-    uri
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -682,7 +672,6 @@ mod tests {
     #[test]
     fn only_a_saved_screenshot_has_a_target_and_neither_stays_in_history() {
         let path = PathBuf::from("/home/a/Pictures #1/50% ¿.png");
-        assert_eq!(file_uri(&path), "file:///home/a/Pictures%20%231/50%25%20%C2%BF.png");
         let saved = screenshot_notice(Some((path.clone(), true)));
         assert!(saved.is_passing);
         assert!(matches!(saved.picture, Some(Picture::File(file)) if file.as_ref() == path.as_path()));

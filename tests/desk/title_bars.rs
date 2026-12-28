@@ -628,3 +628,26 @@ fn a_title_that_changes_is_drawn_again_and_one_too_long_ends_before_the_buttons(
     let picture = desk.capture(1);
     assert!(!written(&picture, (101, 94, 16, 18)) && !written(&picture, (255, 94, 9, 18)));
 }
+
+#[test]
+fn matching_a_bar_follows_commits_and_live_app_settings() {
+    let desk = Desk::start(&["640x480"]);
+    let mut app = app(&desk);
+    ground(&mut app, &desk, "apps.notes.match-title-bar = true");
+    let (window, _decoration) = barred(&desk, &mut app, "notes", AT, SIZE, BLUE);
+    let _other = barred(&desk, &mut app, "other", (350., 80.), SIZE, GREEN);
+    desk.advance(ms(1000));
+    desk.frame();
+    assert_eq!(desk.capture(1).at(130, 90), rgba(BLUE));
+    assert_eq!(desk.capture(1).at(380, 90), rgba(FILL));
+    app.paint(&window.surface, SIZE, RED);
+    window.surface.commit();
+    app.sync();
+    desk.frame();
+    desk.advance(ms(500));
+    desk.frame();
+    assert_eq!(desk.capture(1).at(130, 90), rgba(RED));
+    settings(&desk, "");
+    desk.frame();
+    assert_eq!(desk.capture(1).at(130, 90), rgba(FILL));
+}

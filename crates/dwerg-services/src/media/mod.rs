@@ -105,6 +105,7 @@ struct Report {
     art_url: String,
     length: Option<Duration>,
     track: Option<OwnedObjectPath>,
+    can_control: bool,
     can_play: bool,
     can_pause: bool,
     can_go_next: bool,
@@ -359,6 +360,8 @@ impl Player {
         let link = self.kopuz.as_mut().filter(|link| link.state().is_some());
         match press {
             Press::PlayPause => self.can_toggle().then_some(What::Call("PlayPause")),
+            Press::Pause => self.report.can_pause.then_some(What::Call("Pause")),
+            Press::Stop => self.report.can_control.then_some(What::Call("Stop")),
             Press::Next => self.report.can_go_next.then_some(What::Call("Next")),
             Press::Previous => self.report.can_go_previous.then_some(What::Call("Previous")),
             Press::Seek(to) => {
@@ -386,6 +389,10 @@ impl Player {
 pub enum Press {
     /// To play, or to pause.
     PlayPause,
+    /// To pause without resuming an already paused player.
+    Pause,
+    /// To stop playback.
+    Stop,
     /// The next track.
     Next,
     /// The track before.
@@ -649,7 +656,16 @@ mod tests {
 
     #[test]
     fn a_player_is_only_told_what_it_can_do() {
-        let all = [Press::PlayPause, Press::Next, Press::Previous, Press::Like, Press::Shuffle, Press::Repeat];
+        let all = [
+            Press::PlayPause,
+            Press::Pause,
+            Press::Stop,
+            Press::Next,
+            Press::Previous,
+            Press::Like,
+            Press::Shuffle,
+            Press::Repeat,
+        ];
         let told = |report: Report| {
             let mut heard = Heard::new(&["a"]);
             heard.hear("a", News::Report(report));
@@ -657,7 +673,8 @@ mod tests {
         };
         assert_eq!(told(song("A", true)), []);
         assert_eq!(told(Report { can_play: true, ..song("A", true) }), []);
-        assert_eq!(told(Report { can_pause: true, ..song("A", true) }), [Press::PlayPause]);
+        assert_eq!(told(Report { can_pause: true, ..song("A", true) }), [Press::PlayPause, Press::Pause]);
+        assert_eq!(told(Report { can_control: true, ..song("A", false) }), [Press::Stop]);
         assert_eq!(told(Report { can_play: true, ..song("A", false) }), [Press::PlayPause]);
         let modes = Report { shuffle: Some(false), repeat: Some(Repeat::Off), can_go_next: true, ..song("A", true) };
         assert_eq!(told(modes), [Press::Next, Press::Shuffle, Press::Repeat]);

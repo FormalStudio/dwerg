@@ -187,9 +187,9 @@ table! {
                 _ => Some("dynamic".into()),
             }),
         },
-        /// Their names, from the first one on.
+        /// Display names by workspace number, shown beside the dots in the bar. Leave a name empty to skip it.
         pub names: Vec<String> = Vec::new() => Workspaces / Shown: "Names" {
-            words: "virtual desktops", gnome: &["org.gnome.desktop.wm.preferences workspace-names"],
+            words: "workspace display names rename labels virtual desktops bar", gnome: &["org.gnome.desktop.wm.preferences workspace-names"],
         },
         /// Which displays have them.
         pub displays: Workspread = Workspread::Primary => Workspaces / Shown: "Displays" {

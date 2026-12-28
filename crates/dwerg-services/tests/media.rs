@@ -101,6 +101,7 @@ fn a_player_does_what_it_is_told() {
         follow(&bus, async |own, players| {
             until(players, |players| title(players).is_some()).await;
             press(own, players, Press::PlayPause).await;
+            assert_eq!(hears.recv().unwrap(), "play-pause");
             until(players, |players| players.current().unwrap().is_playing()).await;
             press(own, players, Press::Next).await;
             press(own, players, Press::Shuffle).await;

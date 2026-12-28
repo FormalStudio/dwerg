@@ -258,7 +258,9 @@ started from it.
 | `overview.grid-order` | `"manual"`, `"alphabetical"` | `"manual"` | s, with a reset button | X I | |
 | `overview.providers` | ordered list | all | s | S | read |
 
-The bar has the name of the workspace in view after its dots. One without a name has the dots alone.
+Right-click the workspace dots in the bar to open **Settings > Workspaces > Names**. The active name appears beside
+the dots. Names follow workspace numbers across displays. For example, `workspaces.names = ["Web", "", "Code"]`
+leaves the second workspace with dots alone.
 
 ### Windows
 
@@ -292,6 +294,7 @@ The bar has the name of the workspace in view after its dots. One without a name
 | `switcher.display` | `"primary"`, `"pointer"` | `"primary"` | a | I | |
 | `apps."<id>".game` | `"auto"`, switch | `"auto"` | a | O | |
 | `apps."<id>".own-title-bar` | switch | follow the Wayland app’s request | s | | Force client decorations for an app that shows two title bars. |
+| `apps."<id>".match-title-bar` | switch | false | s | | Match Dwerg's title bar to the top of the window. Apps that draw their own bars keep control of them. |
 | `apps."<id>".tearing` | `"asked"`, `"always"`, `"never"`; only while the app is scanned out | `"asked"` | a | O | |
 | `apps."<id>".hold-pointer` | switch: the pointer stays on the screen of the fullscreen app in use | true for a game, else false | a | O | |
 | `apps."<id>".all-keys` | switch: gets all keys, the desktop's too, when it asks for them | none: the user is asked, and the answer is written here | a | O | never |
@@ -323,7 +326,7 @@ The bar has the name of the workspace in view after its dots. One without a name
 | `appearance.style` | `"light"`, `"dark"`, `"sun"`, or two times | `"light"`: GNOME's dark shell and light apps | s | S X I | |
 | `appearance.theme` | `"gnome"`, `"wallpaper"`, or the name of a fixed theme such as `"flexoki"` | `"gnome"` | s | T X O | |
 | `appearance.accent` | one of GNOME's nine, a colour, `"wallpaper"`, `"theme"` | `"blue"`; `"theme"` when the theme is not GNOME's | s | S X | |
-| `appearance.wallpaper-scheme` | `"tonal"`, `"content"`, `"vibrant"`, `"expressive"`, `"neutral"`, `"monochrome"` | `"tonal"` | s, with the theme `"wallpaper"` | O | |
+| `appearance.matugen-style` | `"off"`, `"tonal-spot"`, `"content"`, `"vibrant"`, `"expressive"`, `"neutral"`, `"monochrome"`, `"fidelity"`, `"rainbow"`, `"fruit-salad"` | `"off"` | s, generates the shell, NativeDesktop and GTK 3 palettes from the accent, including `"wallpaper"` | O | |
 | `appearance.wallpaper-colour` | 1 to 4, the picture's strongest colours in order, or a colour | 1 | s, as swatches | O | |
 | `appearance.recolour` | list of `"gtk"`, `"qt"`, `"terminals"`, `"matugen"` | all | s | O | never |
 | `appearance.colours.<token>` | colour | the theme's | f | X O | |
@@ -334,7 +337,7 @@ The bar has the name of the workspace in view after its dots. One without a name
 | `appearance.background-colour` | colour | `"#242429"` | a | T | |
 | `appearance.icons`, `.cursor`, `.cursor-size` | name, name, px | ours, ours, 24 | s | T G O | |
 | `appearance.sounds`, `.event-sounds` | name, switch | freedesktop, true | s | T S | |
-| `appearance.gtk3-theme` | name; `"Adwaita"` is dark only with `gnome-themes-extra`, as in GNOME | `"adw-gtk3"`, if installed | a, not while `recolour` has `"gtk"` and the theme is not GNOME's | T | |
+| `appearance.gtk3-theme` | name; `"Adwaita"` is dark only with `gnome-themes-extra`, as in GNOME | `"adw-gtk3"`, if installed | s, installed themes under Appearance | T | |
 | `fonts.interface`, `.document`, `.monospace` | font and size | GNOME's | s | T O | |
 | `fonts.scale` | 0.5 to 3 | 1 | s | S T | |
 | `fonts.hinting`, `.antialiasing` | as in Tweaks | `"slight"`, `"greyscale"` | a | T | |
@@ -380,6 +383,13 @@ The bar has the name of the workspace in view after its dots. One without a name
 | `private.mirrored` | switch: a mirrored display gets the shared picture | true | s, on Privacy and Displays | O | never |
 | `apps."<id>".private` | `"auto"`: password managers and apps that say so, switch | `"auto"` | s, also in the window menu | O | never |
 | `clipboard.history` | 0 to 500 entries | 50 **new** | s | X I O | never |
+
+Press Print or Super+Ctrl+4 to freeze the screen. Choose **Annotate** (E) before selecting a region,
+window or screen, or click a screenshot banner to edit the saved copy. Draw (D), arrow (A), box (R),
+oval (E), highlight (H) and redact (G) use the original image resolution. Ctrl+Z undoes a mark,
+Ctrl+Shift+Z restores it and Escape cancels. Enter saves a new PNG and copies it to the clipboard.
+Editing from the banner leaves the earlier file intact. To keep sensitive information out of that
+first file, turn on Annotate before selecting the area.
 
 **`apps."<id>".notifications` is one choice** and not GNOME's five switches: `"banner"` shows them as GNOME does, `"list"` puts them in the message list only, `"off"` ends them unseen,
 and `"always"` gives the app its banner over a game and with Do Not Disturb. Critical notifications have that by themselves, and calls have it over a game.

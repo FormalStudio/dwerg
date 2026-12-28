@@ -569,6 +569,7 @@ impl State {
         for root in committed.collect::<Vec<_>>() {
             self.update_tree(&root);
             if let Some(id) = self.xdg.window(&root) {
+                self.bar_committed(id);
                 self.frame_window(id);
             }
             self.lay_previews(&root);

@@ -58,6 +58,7 @@ mod tests {
     #[test]
     fn guides_for_gnome_and_plain_words_find_a_setting() {
         for (text, key) in [
+            ("workspace display names", "workspaces.names"),
             ("button-layout", "windows.buttons"),
             ("minimize", "keys.minimise"),
             ("minimize button", "windows.buttons"),

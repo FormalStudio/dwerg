@@ -22,10 +22,10 @@ use dwerg_ui::{
     bar::{MARGIN, OPEN},
     dots::Dots,
     gpui::{
-        AnyElement, App, AppContext, Bounds, ClickEvent, Context, DisplayId, Div, Entity, FocusHandle, Hsla,
-        InteractiveElement, IntoElement, KeyDownEvent, MouseMoveEvent, ParentElement, Pixels, Render, Role as Name,
-        ScrollDelta, ScrollEvent, SharedString, StatefulInteractiveElement, Styled, Window, canvas, div, fill, point,
-        prelude::FluentBuilder, px, size,
+        AnyElement, App, AppContext, Bounds, ClickEvent, Context, DisplayId, Div, Entity, EventEmitter, FocusHandle,
+        Hsla, InteractiveElement, IntoElement, KeyDownEvent, MouseMoveEvent, ParentElement, Pixels, Render,
+        Role as Name, ScrollDelta, ScrollEvent, SharedString, StatefulInteractiveElement, Styled, Window, canvas, div,
+        fill, point, prelude::FluentBuilder, px, size,
     },
     style::{Style, Type},
 };
@@ -194,6 +194,10 @@ impl Shown {
         }))
     }
 }
+
+/// A secondary click on the workspace indicator opens its names in Settings.
+pub(crate) struct EditWorkspaceNames;
+impl EventEmitter<EditWorkspaceNames> for Panel {}
 
 /// The bar of one display.
 pub struct Panel {
@@ -962,7 +966,7 @@ impl Panel {
                     .then(|| (self.sign(item, drawn, words::in_use(camera, microphone, location), icons), None));
             }
             Item::Workspaces => {
-                let Seen { workspaces: count, at, .. } = self.seen;
+                let Seen { workspaces: count, at, number, .. } = self.seen;
                 if count == 0 {
                     return None;
                 }
@@ -972,8 +976,9 @@ impl Panel {
                     Ink::Desktop => pill.child(row.child(place(&self.places.dots))).child(place(&self.places.lit)),
                     Ink::Overview => pill.child(row),
                 };
-                let name = self.names.get(at).filter(|name| !name.is_empty());
-                let pill = pill.children(name.map(|name| style.bar_name(name.clone())));
+                let name = number.and_then(|n| self.names.get(n as usize - 1)).filter(|name| !name.trim().is_empty());
+                let pill =
+                    pill.children(name.map(|name| style.bar_name(name.clone()).max_w(style.em(200.)).truncate()));
                 (words::activities(at + 1, count, name.map(String::as_str)), pill.into_any_element())
             }
             Item::Clock => {
@@ -1023,7 +1028,8 @@ impl Panel {
                 (label, face.into_any_element())
             }
             Item::Status => {
-                let icons = style.bar_icons(self.icons.0.iter().copied(), ink).relative().h_full();
+                let time = style.time().filter(|_| self.is_seen && !self.rests);
+                let icons = style.bar_status(self.icons.0.iter().copied(), ink, time).relative().h_full();
                 let icons = icons.children(self.charge.map(|charge| style.bar_text_of_icon(words::percent(charge))));
                 let icons = if drawn == Ink::Desktop { icons.child(place(&self.places.status)) } else { icons };
                 (words::system(self.charge), icons.into_any_element())
@@ -1146,7 +1152,13 @@ impl Panel {
                 }))
             })
             .when(item == Item::Workspaces, |button| {
-                button.on_scroll(cx.listener(|panel, event: &ScrollEvent, _, cx| panel.scroll(event, cx)))
+                button
+                    .on_aux_click(cx.listener(|_, event: &ClickEvent, _, cx| {
+                        if event.is_right_click() {
+                            cx.emit(EditWorkspaceNames);
+                        }
+                    }))
+                    .on_scroll(cx.listener(|panel, event: &ScrollEvent, _, cx| panel.scroll(event, cx)))
             });
         let button = follow(button, (item, drawn), |panel: &mut Self| &mut panel.fades, cx);
         Some((style.bar_button(button, ink, fill, ring, content).into_any_element(), hover))

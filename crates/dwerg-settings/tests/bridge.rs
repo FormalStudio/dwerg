@@ -473,3 +473,43 @@ fn what_is_given_back_is_on_the_disk_before_it_is_forgotten() {
     let (synced, forgotten) = (last("syncfs"), last("unlink"));
     assert!(synced.is_some() && synced < forgotten, "{text}{}", String::from_utf8_lossy(&traced.stderr));
 }
+
+#[test]
+fn material_changes_live_and_returns_the_selected_theme_without_touching_user_css() {
+    use std::{fs, path::PathBuf};
+    let gnome = gnome();
+    let env = gnome.session("Dwerg");
+    let home = PathBuf::from(env("HOME").unwrap());
+    let json = PathBuf::from(env("XDG_STATE_HOME").unwrap()).join("dwerg/theme.json");
+    let css = home.join(".config/gtk-3.0/gtk.css");
+    fs::create_dir_all(css.parent().unwrap()).unwrap();
+    fs::write(&css, "/* personal */").unwrap();
+    let base = home.join(".themes/Custom/gtk-3.0/gtk.css");
+    fs::create_dir_all(base.parent().unwrap()).unwrap();
+    fs::write(&base, "").unwrap();
+    let chosen = settings("appearance.gtk3-theme = 'Custom'");
+    let mut bridge = Bridge::start(&env).unwrap().unwrap();
+    let first = ("window { color: red; }", r##"{"light":{"text":"#ff0000"}}"##);
+    bridge.tell_themed(&chosen, Some(first)).unwrap();
+    let check = |slot: &str| assert!(gnome.keys().contains(&format!("interface/gtk-theme='{slot}'")));
+    check(".dwerg-material-a");
+    let theme = home.join(".local/share/themes/.dwerg-material-a/gtk-3.0/gtk.css");
+    let rules = fs::read_to_string(theme).unwrap();
+    assert!(rules.contains(base.to_str().unwrap()) && rules.ends_with(first.0));
+    assert!(fs::read_to_string(&json).unwrap().contains(first.1));
+    bridge.tell_themed(&chosen, Some(first)).unwrap();
+    check(".dwerg-material-a");
+    bridge.tell_themed(&chosen, Some(("window { color: blue; }", "{}"))).unwrap();
+    check(".dwerg-material-b");
+    bridge.tell(&chosen).unwrap();
+    check("Custom");
+    assert!(!json.exists());
+    fs::write(&json, "{}").unwrap();
+    bridge.tell_themed(&chosen, Some(first)).unwrap();
+    bridge.tell(&chosen).unwrap();
+    assert_eq!(fs::read_to_string(&json).unwrap(), "{}");
+    assert_eq!(fs::read_to_string(css).unwrap(), "/* personal */");
+    drop(bridge);
+    end(&gnome);
+    check("Colloid-Dark");
+}

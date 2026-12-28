@@ -39,6 +39,21 @@ pub fn open(settings: &str, second: &str, clock: &str) -> Stage {
     stage
 }
 
+#[test]
+fn pinned_workspaces_keep_their_names_when_both_are_the_first_dot() {
+    let settings = format!(
+        "{DARK}bar.displays = 'all'\nworkspaces.count = 2\nworkspaces.displays = 'separate'\n\
+        workspaces.pin = [{{ workspace = 2, output = 'HEADLESS-2' }}]\n"
+    );
+    let names = |one, two| format!("{settings}workspaces.names = ['{one}', '{two}']");
+    let stage = open(&names("Web", "Mail"), "1280x720", STILL);
+    let labels = || [1, 2].map(|output| stage.bar(output, 32).part((0, 0, 200, 32)));
+    let [web, mail] = labels();
+    assert!(web != mail);
+    stage.follow(&names("Mail", "Web"));
+    assert!(labels() == [mail, web]);
+}
+
 /// A maximized window on each display.
 pub fn maximized(stage: &Stage) -> [Window; 2] {
     let windows = [("Notes", 320.), ("Mail", 1600.)].map(|(name, x)| {

@@ -72,7 +72,16 @@ fn gtk() -> Option<Sender<Settings>> {
             Ok(None) => return,
             Err(error) => return told(Err(error)),
         };
-        hand_over(&from, AGAIN, |settings| bridge.tell(settings).map_err(|error| told(Err(error))));
+        let mut last = None;
+        let mut palette = None;
+        hand_over(&from, AGAIN, |settings| {
+            if last.as_ref() != Some(&settings.appearance) {
+                palette = crate::look::application_colors(&settings.appearance);
+                last = Some(settings.appearance.clone());
+            }
+            let theme = palette.as_ref().map(|(css, colors)| (css.as_str(), colors.as_str()));
+            bridge.tell_themed(settings, theme).map_err(|error| told(Err(error)))
+        });
     };
     let thread = std::thread::Builder::new().name("gtk".into()).spawn(run);
     thread.inspect_err(|error| tracing::warn!("GTK's apps do not follow the settings: {error}")).ok().map(|_| to)

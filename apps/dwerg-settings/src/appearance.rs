@@ -29,7 +29,7 @@ const DARK_WALLPAPER: &str = "appearance.wallpaper-dark";
 pub fn has_page(record: &Record) -> bool {
     is_wallpaper(&record.key)
         || is_font(&record.key)
-        || matches!(&*record.key, "appearance.icons" | "appearance.cursor")
+        || matches!(&*record.key, "appearance.icons" | "appearance.cursor" | "appearance.gtk3-theme")
 }
 
 /// Whether it is a wallpaper.
@@ -207,21 +207,22 @@ pub fn accents(now: &Now<'_>, set: &Set, cx: &App) -> AnyElement {
         h_flex().h(px(38.)).items_center().child(well)
     });
     let source = others.iter().find(|choice| choice.value == value).map(|choice| choice.label);
-    // The two others are blue until there are colours from a picture and from a theme.
-    let items = [("Choose Color…", hex(accent(now.value)))];
+    let items = [("Choose Color…", hex(accent(now.value))), ("From Wallpaper", "wallpaper".into())];
     let key = SharedString::from(now.key.to_owned());
     let more = menu_button(format!("{}-more", now.key), Icon::Ellipsis, move |menu, _, _| {
         items.iter().fold(menu, |menu, (label, value)| menu.item(*label, Put(key.clone(), value.clone().into())))
     });
     let more = more.tooltip(source.unwrap_or("More Colors"));
     let more = match source {
-        Some(_) => disc(more, accent(now.value), true),
-        None => {
+        Some(_) if value != "wallpaper" => disc(more, accent(now.value), true),
+        _ => {
             let ink = cx.theme().text.primary;
             let face = h_flex().size_full().justify_center().items_center().rounded_full().bg(ink.opacity(0.08));
-            let more = more.disabled(now.disabled).rounded_full();
-            let more = faced(more, face.child(icon(Icon::Ellipsis, 16.).text_color(ink)));
-            cell(None, more.size(px(28.)).into_any_element())
+            let selected = value == "wallpaper";
+            let more = more.checked(selected).disabled(now.disabled).rounded_full();
+            let more =
+                faced(more, face.child(icon(if selected { Icon::Image } else { Icon::Ellipsis }, 16.).text_color(ink)));
+            cell(selected.then_some(ink), more.size(px(28.)).into_any_element())
         }
     };
     let id = now.key.to_owned();

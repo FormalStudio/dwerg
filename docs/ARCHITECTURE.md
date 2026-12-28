@@ -273,16 +273,16 @@ crates/
   dwerg-scene      nodes, materials, sampling at a time, damage           anim, layout
   dwerg-render     a sampled scene as Smithay render elements, counters   scene, smithay's renderer
   dwerg-protocol   the XML and both generated sides                       wayland-scanner
-  dwerg-comp       state, protocols, input, frames, headless and nested   all above, settings, smithay, wayland-client, chrono, clap, ttfx, cosmic-text, libc, image, input, jxl-oxide, nd-icons, resvg, tempfile, xcursor
+  dwerg-comp       state, protocols, input, frames, headless and nested   all above, settings, smithay, wayland-client, chrono, clap, ttfx, cosmic-text, libc, image, input, theme, nd-icons, resvg, tempfile, xcursor
   dwerg-tty        the DRM backend: planes, VRR, flip clock               comp, render, settings, smithay, drm-ffi, libc, libdisplay-info, zbus (rtkit)
   dwerg-bus        logind for the compositor, on a thread of its own      comp, async-io, rustix, zbus
   dwerg            the binary, which picks a backend and starts the bus   comp, settings, tty, bus
   dwerg-ui         controls only a shell has: panel items, dots, tiles    nd-gpui, nd-adwaita, nd-gesture, unicode-bidi, unicode-segmentation
-  dwerg-shell      panel, dash, popups, lock, greeter                     anim, ui, protocol, services, settings, nd-icons, image, resvg, serde, serde_json
+  dwerg-shell      panel, dash, popups, lock, greeter                     anim, ui, protocol, services, settings, theme, nd-icons, image, resvg, serde, serde_json
   dwerg-services   audio, players, network, power, tray, notifications    FormalShell's fs-* crates, zbus, async-io, async-channel, blocking, chrono, futures-lite, image, openh264, pipewire, pure-rust-locales, re_mp4, serde_json, sha1_smol, ureq, url, zeroize
   dwerg-settings   records, layers, the files, watched by both processes  serde, shlex, toml, tempfile, rustix,
                                                                    libc
-  dwerg-theme      palettes from a picture or a theme, files for toolkits nd-theme, material-colors
+  dwerg-theme      palettes from a picture or a theme, files for toolkits image, jxl-oxide, material-colors
   dwerg-headphones the protocols of AirPods, Nothing and CMF              made by 2J
   dwerg-session    the systemd session, its end, restore, report          settings (which programs start with it), zbus
   dwerg-curtain    what outlives the change between login and session      libc, rustix, serde, serde_json, tempfile

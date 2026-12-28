@@ -575,6 +575,32 @@ fn from_the_right_with_larger_text_it_looks_right() {
 }
 
 #[test]
+fn the_speaker_changes_shape_in_the_bar_and_beside_the_slider() {
+    let held = Held::new();
+    let desk = Desk::open(Scene { environment: &[&held.variable()], ..Scene::default() }, laptop());
+    desk.show();
+    let [x, y, ..] = rect(&desk.stage).map(|side| side as u32);
+    desk.stage.point(f64::from(x + 35), f64::from(y + 83));
+    let frame = |millis| {
+        held.hold(millis);
+        desk.stage.desk.advance(ms(60));
+        let image = desk.stage.desk.capture(1);
+        [image.part((1600, 0, 320, 32)), image.part((x + 27, y + 75, 16, 16))]
+    };
+    let before = frame(0);
+    for pressed in [true, false] {
+        desk.stage.desk.control(&Command::Button { code: LEFT, pressed });
+    }
+    desk.stage.desk.advance(ms(60));
+    let middle = frame(60);
+    let after = frame(500);
+    for (i, place) in ["bar", "slider"].into_iter().enumerate() {
+        assert!(before[i] != after[i], "mute changes the {place} icon");
+        assert!(before[i] != middle[i] && middle[i] != after[i], "the {place} icon has an intermediate shape");
+    }
+}
+
+#[test]
 fn the_sliders_follow_the_pointer_the_wheel_and_the_keys() {
     let desk = Desk::open(Scene::default(), laptop());
     desk.show();

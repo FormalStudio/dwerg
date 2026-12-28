@@ -108,7 +108,7 @@ pub(crate) fn speaker(heard: f64, is_rtl: bool) -> Glyph {
     Glyph::symbolic(icon, if is_rtl { turned } else { name })
 }
 
-pub(crate) fn microphone(heard: f64) -> Glyph {
+fn microphone(heard: f64) -> Glyph {
     match (heard * 3.).ceil() as u32 {
         0 => Glyph::symbolic(Icon::MicVocal, "microphone-sensitivity-muted-symbolic"),
         1 => Glyph::symbolic(Icon::MicVocal, "microphone-sensitivity-low-symbolic"),

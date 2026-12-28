@@ -189,12 +189,12 @@ fn the_toolbar_never_starts_a_selection_and_cancel_never_saves() {
     let desk = studio(home.path(), "1200x800");
     let stage = &desk.stage;
     begin(&desk);
-    for x in [468., 570., 682., 762.] {
+    for x in [410., 510., 630., 743., 822.] {
         stage.point(x, 743.);
         stage.button(true);
         assert!(selecting(&stage.desk.report()));
         stage.button(false);
-        if x < 762. {
+        if x < 822. {
             assert!(selecting(&stage.desk.report()));
         }
     }
@@ -365,4 +365,54 @@ fn the_shade_beside_a_selection_stays_even_while_dragging() {
         stage.key(ESCAPE);
         stage.button(false);
     }
+}
+
+#[test]
+fn annotating_a_selection_redacts_native_pixels_before_copying() {
+    let home = tempfile::tempdir().unwrap();
+    let desk = studio(home.path(), "1800x1200*1.5");
+    let stage = &desk.stage;
+    begin(&desk);
+    stage.key(18); // E
+    stage.point(300., 200.);
+    stage.button(true);
+    stage.point(900., 600.);
+    stage.button(false);
+    stage.settle();
+    assert!(selecting(&stage.desk.report()));
+    assert!(!home.path().join("clipboard").exists());
+    stage.key(34); // G
+    stage.point(540., 290.);
+    stage.button(true);
+    // Release on the toolbar. Returning to the image without pressing
+    // must not shrink the redaction away from its center.
+    stage.point(660., 760.);
+    stage.button(false);
+    stage.point(550., 310.);
+    stage.settle();
+    stage.key(ENTER);
+    let picture = saved(stage, home.path());
+    assert_eq!((picture.width, picture.height), (900, 600));
+    assert_eq!(picture.at(450, 300), [0, 0, 0, 255]);
+    assert_ne!(picture.at(10, 10), [0, 0, 0, 255]);
+}
+
+#[test]
+fn the_screenshot_banner_reopens_the_saved_image_and_cancel_leaves_it_alone() {
+    let home = tempfile::tempdir().unwrap();
+    let desk = studio(home.path(), "1200x800");
+    let stage = &desk.stage;
+    begin(&desk);
+    stage.key(ENTER);
+    let first = saved(stage, home.path());
+    let banner = |report: &Report| {
+        report.surfaces.iter().find(|s| s.role == u32::from(dwerg_test::Role::Banner) && s.open).and_then(|s| s.rect)
+    };
+    stage.rest(|r| banner(r).is_some());
+    let [x, y, w, h] = banner(&stage.desk.report()).unwrap();
+    stage.point(x + w / 2., y + h / 2.);
+    stage.click(LEFT);
+    stage.rest(selecting);
+    stage.key(ESCAPE);
+    assert!(first == saved(stage, home.path()));
 }

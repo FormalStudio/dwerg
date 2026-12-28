@@ -20,6 +20,8 @@ pub struct Installed {
     pub icons: Vec<Theme>,
     /// By their names.
     pub cursors: Vec<Theme>,
+    /// Built-in and installed GTK 3 themes.
+    pub gtk: Vec<Theme>,
 }
 
 /// A family of fonts.
@@ -48,7 +50,12 @@ impl Installed {
     /// Looks for all of it, with pictures of cursors for a size. It reads many files.
     pub fn read(cursor: u32) -> Self {
         let folders = theme_folders("icons");
-        Self { fonts: fonts(), icons: icons(&folders), cursors: cursors(&folders, cursor) }
+        Self {
+            fonts: fonts(),
+            icons: icons(&folders),
+            cursors: cursors(&folders, cursor),
+            gtk: gtk(&theme_folders("themes")),
+        }
     }
 }
 
@@ -160,6 +167,20 @@ fn theme(id: String, index: &Index, samples: Vec<ImageSource>) -> Theme {
 fn sorted(mut themes: Vec<Theme>) -> Vec<Theme> {
     themes.sort_by_cached_key(|theme| (theme.name.to_lowercase(), theme.id.clone()));
     themes
+}
+
+fn gtk(folders: &[PathBuf]) -> Vec<Theme> {
+    // These are bundled into GTK itself even when no theme package is installed.
+    let mut names = BTreeSet::from(["Adwaita".to_owned(), "HighContrast".to_owned(), "HighContrastInverse".to_owned()]);
+    for (id, folder) in themes(folders) {
+        if id.starts_with('.') {
+            continue;
+        }
+        if (0..=24).step_by(2).any(|minor| folder.join(format!("gtk-3.{minor}/gtk.css")).is_file()) {
+            names.insert(id);
+        }
+    }
+    sorted(names.into_iter().map(|id| Theme { name: id.clone(), id, samples: Vec::new() }).collect())
 }
 
 fn icons(folders: &[PathBuf]) -> Vec<Theme> {
@@ -284,6 +305,21 @@ mod tests {
         assert_eq!(mine.samples, files.map(|file| ImageSource::path(folder.path().join(file))));
         let [points] = &cursors(&folders, 24)[..] else { panic!("only one has cursors") };
         assert_eq!((&*points.id, &*points.name, points.samples.len()), ("Points", "Points", 0));
+    }
+
+    #[test]
+    fn only_gtk_three_themes_are_offered_once_alongside_the_builtins() {
+        let home = tempfile::tempdir().unwrap();
+        let folders = [home.path().join("user"), home.path().join("system")];
+        for name in
+            ["user/Custom/gtk-3.0", "system/Custom/gtk-3.0", "system/Four/gtk-4.0", "system/Custom-dark/gtk-3.24"]
+        {
+            let at = home.path().join(name);
+            fs::create_dir_all(&at).unwrap();
+            fs::write(at.join("gtk.css"), "").unwrap();
+        }
+        let ids = gtk(&folders).into_iter().map(|theme| theme.id).collect::<Vec<_>>();
+        assert_eq!(ids, ["Adwaita", "Custom", "Custom-dark", "HighContrast", "HighContrastInverse"]);
     }
 
     #[test]

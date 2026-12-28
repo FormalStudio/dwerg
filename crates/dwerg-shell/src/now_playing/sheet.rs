@@ -23,7 +23,7 @@ use nd_adwaita::{
     Fades, Glyph,
     button::STROKE,
     ease::{OUT_QUAD, bezier},
-    glyph, ring,
+    glyph, morph, ring,
 };
 use nd_icons::Icon;
 
@@ -808,7 +808,11 @@ impl Sheet {
         if key == Key::Like && !on {
             face.push(round(side).rounded_none().child(glyph(sign, side * scale, ink.opacity(0.45), STROKE)));
         }
-        face.push(round(side).rounded_none().child(glyph(sign, side * scale, ink, STROKE)));
+        let icon = match key {
+            Key::Play | Key::Repeat | Key::Like => morph("state", sign, side * scale, ink, STROKE, paint.style.time()),
+            _ => glyph(sign, side * scale, ink, STROKE),
+        };
+        face.push(round(side).rounded_none().child(icon));
         self.pressable(key, name.into(), div().flex_none().size(whole), cx).children(face)
     }
 

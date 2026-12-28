@@ -1818,9 +1818,9 @@ dependencies = [
  "dwerg-render",
  "dwerg-scene",
  "dwerg-settings",
+ "dwerg-theme",
  "image",
  "input",
- "jxl-oxide",
  "libc",
  "nd-icons",
  "resvg",
@@ -2041,6 +2041,7 @@ dependencies = [
  "dwerg-protocol",
  "dwerg-services",
  "dwerg-settings",
+ "dwerg-theme",
  "dwerg-ui",
  "fast_image_resize",
  "icu_normalizer",
@@ -2102,8 +2103,9 @@ dependencies = [
 name = "dwerg-theme"
 version = "0.1.0"
 dependencies = [
+ "image",
+ "jxl-oxide",
  "material-colors",
- "nd-theme",
 ]
 
 [[package]]

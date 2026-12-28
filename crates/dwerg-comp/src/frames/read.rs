@@ -1,7 +1,7 @@
 //! What an app drew at the corners and the edges of its window, by twenty pixels at most. Those that a format or a region
 //! tells of are not read. The others are read in memory at once, or with the GPU, which nothing waits for.
 
-use std::sync::Arc;
+use std::{sync::Arc, time::Duration};
 
 use dwerg_layout::{OutputId, Point, Rect, WindowId};
 use dwerg_render::{ContentId, DeviceId, Offscreen, Reading};
@@ -250,7 +250,112 @@ fn is_in(part: &Rect, whole: Rect) -> bool {
         && part.y + part.height <= whole.y + whole.height
 }
 
+#[derive(Default)]
+pub(super) struct Tint {
+    pub color: Option<[u8; 3]>,
+    queued: bool,
+    serial: u64,
+    reading: u64,
+    dirty: bool,
+}
+
+// The median ignores isolated text and controls. Samples are premultiplied RGBA.
+fn background(pixels: &[u8]) -> Option<[u8; 3]> {
+    let mut colors = pixels
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .filter(|p| p[3] >= 128)
+        .map(|p| [0, 1, 2].map(|i| (u16::from(p[i]) * 255 / u16::from(p[3])).min(255) as u8))
+        .collect::<Vec<_>>();
+    if colors.len() < POINTS / 2 {
+        return None;
+    }
+    let middle = colors.len() / 2;
+    Some(std::array::from_fn(|i| colors.select_nth_unstable_by_key(middle, |c| c[i]).1[i]))
+}
+
 impl State {
+    pub(crate) fn bar_committed(&mut self, id: WindowId) {
+        if let Some(tint) = self.framing.windows.get_mut(&id).and_then(|f| f.tint.as_mut()) {
+            tint.dirty = true;
+        }
+    }
+
+    pub(super) fn match_bar(&mut self, id: WindowId, enabled: bool) {
+        let Some(frame) = self.framing.windows.get_mut(&id) else { return };
+        if !enabled {
+            frame.tint = None;
+            return;
+        }
+        let tint = frame.tint.get_or_insert_with(|| Tint { dirty: true, ..Tint::default() });
+        if tint.queued || !tint.dirty {
+            return;
+        }
+        tint.queued = true;
+        self.framing.tint_serial += 1;
+        let serial = self.framing.tint_serial;
+        tint.serial = serial;
+        // Sample only after commits, coalescing bursts and including the last change.
+        self.after(Duration::from_millis(125), move |state| state.sample_bar(id, serial));
+    }
+
+    fn sample_bar(&mut self, id: WindowId, serial: u64) {
+        let Some(tint) = self.framing.windows.get_mut(&id).and_then(|f| f.tint.as_mut()) else { return };
+        if tint.serial != serial {
+            return;
+        }
+        tint.queued = false;
+        tint.reading = serial;
+        if !std::mem::take(&mut tint.dirty) {
+            return;
+        }
+        let Some(root) = self.xdg.surface(id) else { return };
+        let Some(window) = super::geometry(root) else { return };
+        let scale = self.window_output(id).and_then(|output| self.outputs.info(output)).map_or(1., |info| info.scale);
+        let layers = Self::frame_layers(&self.surfaces, root, window, scale);
+        let points = std::array::from_fn(|i| {
+            Point::new(
+                window.x + window.width * (i as f64 + 0.5) / POINTS as f64,
+                window.y + (if i % 2 == 0 { 3_f64 } else { 7_f64 }).min(window.height / 2.),
+            )
+        });
+        let quads = quads(&layers, &points, &std::array::from_fn::<_, POINTS, _>(|i| i));
+        let Some((device, reading, _picture)) = self.begin_corners(self.window_gpu(id), quads) else { return };
+        when_reached(&self.handle.clone(), self, &reading.ready.clone(), move |state| {
+            let Some(tint) = state.framing.windows.get_mut(&id).and_then(|f| f.tint.as_mut()) else { return };
+            if tint.reading != serial {
+                return;
+            }
+            let Some(pixels) = state.backend.renderer(device).and_then(|r| r.pixels(&reading).ok()) else { return };
+            let color = background(pixels);
+            if tint.color != color {
+                tint.color = color;
+                state.frame_window(id);
+                state.redraw_all();
+            }
+        });
+    }
+
+    fn frame_layers<'a>(
+        surfaces: &'a crate::surface::Surfaces,
+        root: &'a WlSurface,
+        window: Rect,
+        scale: f64,
+    ) -> Vec<Layer<'a>> {
+        let pictures = surfaces.laid(root).0;
+        let layers: Vec<_> = surfaces.seen_in(root).filter(|(surface, ..)| surface.is_alive()).collect();
+        pictures
+            .iter()
+            .filter_map(|laid| {
+                let (surface, node, rect) = *layers.iter().find(|(_, node, _)| *node == laid.node)?;
+                let solid = solid(surface, rect, window);
+                let rect = on_pixels(rect, scale);
+                Some(Layer { surface, node, content: laid.content, source: laid.source, rect, solid })
+            })
+            .collect()
+    }
+
     /// Finds out what the app of a window has drawn, unless that is known.
     pub(super) fn look_at_corners(&mut self, id: WindowId, root: &WlSurface, window: Rect, told: Told, scale: f64) {
         let resized = self.pulled_size(id).is_some();
@@ -259,17 +364,7 @@ impl State {
         if resized && framed.drawn.is_some() {
             return;
         }
-        let pictures = self.surfaces.laid(root).0;
-        let layers: Vec<_> = self.surfaces.seen_in(root).filter(|(surface, ..)| surface.is_alive()).collect();
-        let layers: Vec<_> = pictures
-            .iter()
-            .filter_map(|laid| {
-                let (surface, node, rect) = *layers.iter().find(|(_, node, _)| *node == laid.node)?;
-                let solid = solid(surface, rect, window);
-                let rect = on_pixels(rect, scale);
-                Some(Layer { surface, node, content: laid.content, source: laid.source, rect, solid })
-            })
-            .collect();
+        let layers = Self::frame_layers(&self.surfaces, root, window, scale);
         let (points, between) = (points(window, scale), between_pixels(window, scale));
         let all = tree_bounds(root);
         let margins = [
@@ -309,8 +404,7 @@ impl State {
         if unread.is_empty() {
             return self.corners_known(id, judge(alpha, whole));
         }
-        self.framing.reads += 1;
-        let number = self.framing.reads;
+
         let in_memory = unread.iter().all(|i| {
             let mut covering = layers.iter().filter(|layer| layer.covers(points[*i]));
             let read = covering.try_fold(0., |below, layer| Some(over(below, layer.alpha(points[*i])?)));
@@ -318,10 +412,12 @@ impl State {
         });
         #[cfg(feature = "test-control")]
         let in_memory = in_memory && self.framing.by_gpu.is_none();
-        if in_memory {
+        let quads = (!in_memory).then(|| quads(&layers, &points, &unread));
+        self.framing.reads += 1;
+        let number = self.framing.reads;
+        let Some(quads) = quads else {
             return self.corners_known(id, judge(alpha, whole));
-        }
-        let quads = quads(&layers, &points, &unread);
+        };
         self.read_with_gpu(id, number, quads, alpha, unread, whole);
     }
 
@@ -454,6 +550,15 @@ fn quads(layers: &[Layer<'_>], points: &[Point; POINTS], unread: &[usize]) -> Ve
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn text_does_not_change_the_bar_and_transparent_content_uses_the_theme() {
+        let mut pixels = [[12, 25, 36, 255]; POINTS];
+        pixels[..6].fill([255; 4]);
+        assert_eq!(background(pixels.as_flattened()), Some([12, 25, 36]));
+        pixels[6..].fill([0; 4]);
+        assert_eq!(background(pixels.as_flattened()), None);
+    }
 
     #[test]
     fn a_corner_is_square_when_it_is_about_as_opaque_as_the_window() {

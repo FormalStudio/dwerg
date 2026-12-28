@@ -27,6 +27,14 @@ fn argument(stage: &Stage, key: &str) {
 }
 
 #[test]
+fn right_clicking_the_workspace_dots_opens_the_names_editor() {
+    let (_bin, stage) = open();
+    stage.point(24., 15.);
+    stage.click(RIGHT_BUTTON);
+    argument(&stage, "workspace-names");
+}
+
+#[test]
 fn settings_gets_the_page_or_the_key_of_the_row() {
     let (_bin, stage) = open();
     for (text, key) in [

@@ -121,8 +121,21 @@ pub struct Player {
 #[interface(name = "org.mpris.MediaPlayer2.Player")]
 impl Player {
     async fn play_pause(&mut self, #[zbus(signal_emitter)] emitter: SignalEmitter<'_>) {
+        self.told.send("play-pause".into()).unwrap();
         self.track.status = if self.track.status == "Playing" { "Paused" } else { "Playing" };
         self.playback_status_changed(&emitter).await.unwrap();
+    }
+
+    fn pause(&self) {
+        self.told.send("pause".into()).unwrap();
+    }
+
+    fn stop(&self) {
+        self.told.send("stop".into()).unwrap();
+    }
+
+    fn previous(&self) {
+        self.told.send("previous".into()).unwrap();
     }
 
     fn next(&self) {
@@ -170,6 +183,11 @@ impl Player {
 
     #[zbus(property)]
     fn can_go_previous(&self) -> bool {
+        true
+    }
+
+    #[zbus(property)]
+    fn can_control(&self) -> bool {
         true
     }
 
