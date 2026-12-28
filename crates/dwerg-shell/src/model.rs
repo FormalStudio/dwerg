@@ -711,12 +711,22 @@ impl Desktop {
         self.command(|desktop| self.shares.keys().for_each(|share| desktop.end_share(*share)));
     }
 
-    /// Goes to the workspace that is this many further on an output, if there is one.
-    pub fn step(&self, output: u32, by: i32) {
+    /// Scroll to the nearest occupied workspace in this direction on this output.
+    pub fn step(&self, output: u32, by: i32, together: bool) {
         let (_, at, _) = self.view(output);
-        let to = self.workspaces.iter().find(|(_, workspace)| {
-            workspace.output == output && i64::from(workspace.index) == at as i64 + i64::from(by)
-        });
+        let to = self
+            .workspaces
+            .iter()
+            .filter(|(id, workspace)| {
+                workspace.output == output
+                    && (workspace.index as usize).cmp(&at) == by.cmp(&0)
+                    && self.windows.values().any(|window| {
+                        window.workspace == **id
+                            || together
+                                && self.workspaces.get(&window.workspace).is_some_and(|w| w.index == workspace.index)
+                    })
+            })
+            .min_by_key(|(_, workspace)| (workspace.index as usize).abs_diff(at));
         if let Some((id, _)) = to {
             self.command(|desktop| desktop.activate_workspace(*id));
         }

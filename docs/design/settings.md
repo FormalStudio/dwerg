@@ -133,6 +133,9 @@ a shortcut from GNOME comes before a plugin's and before that of an action nobod
 | `apps."<id>".scroll-speed` | 0.05 to 5 | 1 | a | O | |
 | `apps."<id>".touchpad-scroll-speed`, `apps."<id>".mouse-scroll-speed` | 0.05 to 5 | inherit the shared app factor | a | O | |
 
+Swipes, scrolling over the workspace dots and relative keyboard shortcuts skip empty workspaces.
+A minimized window still counts. Use Super with a number to visit an empty workspace, or move a window there.
+
 The direction of the workspace you leave sets the default gestures. With vertical switching, three or four fingers
 up and down switch workspaces. Sideways swipes open the overview, except that three fingers on a scrolling desktop
 move the columns and stop at either end. A gesture set explicitly takes precedence on its axis.

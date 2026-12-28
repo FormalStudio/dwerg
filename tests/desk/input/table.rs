@@ -60,7 +60,9 @@ fn scene() -> Scene {
         if number == 5 {
             open(&mut app);
         }
-        press(&desk, &keys(&"Super+End".parse().unwrap()));
+        if number < 9 {
+            press(&desk, &keys(&format!("Super+{}", number + 1).parse().unwrap()));
+        }
     }
     press(&desk, &keys(&"Super+5".parse().unwrap()));
     let window = open(&mut app);

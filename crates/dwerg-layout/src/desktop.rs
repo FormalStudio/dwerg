@@ -898,6 +898,18 @@ impl Desktop {
         self.workspaces.iter().filter(move |w| w.output == output)
     }
 
+    /// A relative switch can visit this workspace. Minimized windows still belong to it.
+    pub fn occupied(&self, id: WorkspaceId) -> bool {
+        let Some(space) = self.workspaces.iter().find(|space| space.id == id) else { return false };
+        if !space.windows.is_empty() || self.rules.displays != Displays::Together {
+            return !space.windows.is_empty();
+        }
+        let index = self.workspaces(space.output).take_while(|w| w.id != id).count();
+        self.screens.keys().any(|output| {
+            *output != space.output && self.workspaces(*output).nth(index).is_some_and(|w| !w.windows.is_empty())
+        })
+    }
+
     /// The workspace with a number, counted from 1: that of the key Super and the number. With [`Displays::Separate`]
     /// and a fixed count it can be on any output, else it is one of the output in use or, where that has a single
     /// one, of the primary output.

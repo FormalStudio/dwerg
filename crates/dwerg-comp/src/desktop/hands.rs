@@ -66,9 +66,17 @@ struct Switch {
     upright: bool,
     distance: f64,
     /// The workspaces that it counts.
-    order: Vec<WorkspaceId>,
+    order: Vec<(usize, WorkspaceId)>,
     /// Where the hand was last on the desktop, when it is one that points.
     last: Point,
+}
+
+// Overview shows all numbered previews, but a gesture takes one step between occupied ones.
+fn slide_index(order: &[(usize, WorkspaceId)], value: f64) -> f64 {
+    let i = (value as usize).min(order.len().saturating_sub(1));
+    let Some(&(from, _)) = order.get(i) else { return value };
+    let span = order.get(i + 1).map_or(1, |(to, _)| to - from);
+    from as f64 + (value - i as f64) * if value < 0. { 1. } else { span as f64 }
 }
 
 #[derive(Debug)]
@@ -330,26 +338,49 @@ impl State {
     fn switch_taken(&mut self, output: Option<OutputId>, upright: bool, distance: f64, last: Point) -> Option<Moves> {
         let output = self.switch_output(output)?;
         let shown = self.moment();
+        let order = self.switch_order(output);
+        let tracker = self.switch_tracker(output, distance, shown, &order)?;
         let screen = self.desktop.screens.get_mut(&output)?;
         screen.held = true;
         if let Some(rests) = screen.rests.take() {
             self.cancel(rests);
         }
-        let tracker = self.switch_tracker(output, distance, shown)?;
         if !self.settings.motion.reduced {
-            self.slide_to(output, tracker.value());
+            self.slide_to(output, slide_index(&order, tracker.value()));
         }
         self.arrange();
-        let order = self.desktop.screens.get(&output)?.order();
         Some(Moves::Switch(Switch { output, tracker, upright, distance, order, last }))
     }
 
-    fn switch_tracker(&self, output: OutputId, distance: f64, shown: dwerg_anim::Time) -> Option<Tracker> {
+    fn switch_order(&self, output: OutputId) -> Vec<(usize, WorkspaceId)> {
+        let layout = &self.desktop.layout;
+        let active = layout.active_workspace(output);
+        self.desktop
+            .screens
+            .get(&output)
+            .into_iter()
+            .flat_map(|screen| screen.order())
+            .enumerate()
+            .filter(|(_, id)| Some(*id) == active || layout.occupied(*id))
+            .collect()
+    }
+
+    fn switch_tracker(
+        &self,
+        output: OutputId,
+        distance: f64,
+        shown: dwerg_anim::Time,
+        order: &[(usize, WorkspaceId)],
+    ) -> Option<Tracker> {
         let screen = self.desktop.screens.get(&output)?;
         let value = self.scene.progress(screen.slide)?.sample(shown).value;
-        let stops = (0..screen.spaces.len()).map(|i| i as f64).collect();
+        let i = order.partition_point(|(at, _)| (*at as f64) <= value).saturating_sub(1);
+        let from = order.get(i)?.0 as f64;
+        let span = order.get(i + 1).map_or(1., |(to, _)| *to as f64 - from);
+        let start = i as f64 + (value - from) / if value < from { 1. } else { span };
+        let stops = (0..order.len()).map(|i| i as f64).collect();
         let long = self.desktop.view != View::Desktop;
-        Some(Tracker::new(TrackerConfig { stops, distance, fling: FLING, long }, self.hand_time(), value))
+        Some(Tracker::new(TrackerConfig { stops, distance, fling: FLING, long }, self.hand_time(), start))
     }
 
     /// The workspaces of an output give way by some pixels while something on the one in front is pulled past its end.
@@ -421,18 +452,17 @@ impl State {
 
     fn switch_moved(&mut self, mut switch: Switch, by: f64) -> Moves {
         let output = switch.output;
-        let Some(screen) = self.desktop.screens.get(&output) else { return Moves::Nothing };
         // One came or went under the finger.
-        let now = screen.order();
+        let now = self.switch_order(output);
         if now != switch.order {
             switch.order = now;
-            let again = self.switch_tracker(output, switch.distance, self.now());
+            let again = self.switch_tracker(output, switch.distance, self.now(), &switch.order);
             let Some(again) = again else { return Moves::Nothing };
             switch.tracker = again;
         }
         let value = switch.tracker.update(self.hand_time(), by);
         if !self.settings.motion.reduced {
-            self.slide_to(output, value);
+            self.slide_to(output, slide_index(&switch.order, value));
             self.redraw_all();
         }
         Moves::Switch(switch)
@@ -450,9 +480,12 @@ impl State {
                 let release = release(tracker);
                 let Some(screen) = self.desktop.screens.get_mut(&output) else { return };
                 (screen.held, screen.release) = (false, Some(release));
-                let to = order.get(release.target as usize).copied();
+                let to = order.get(release.target as usize).map(|(_, id)| *id);
                 let active = self.desktop.layout.active_workspace(output);
-                let there = |id: &WorkspaceId| self.desktop.layout.workspaces(output).any(|other| other.id == *id);
+                let there = |id: &WorkspaceId| {
+                    self.desktop.layout.occupied(*id)
+                        && self.desktop.layout.workspaces(output).any(|other| other.id == *id)
+                };
                 match to.filter(|to| Some(*to) != active && there(to)) {
                     Some(to) => self.apply(Command::ActivateWorkspace(to)),
                     None => self.arrange(),

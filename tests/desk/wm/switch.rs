@@ -28,8 +28,8 @@ pub(super) const F9: u32 = 67;
 const UP: u32 = 103;
 const RIGHT: u32 = 106;
 const DOWN: u32 = 108;
-pub(super) const PAGE_UP: u32 = 104;
-pub(super) const PAGE_DOWN: u32 = 109;
+pub(super) const ONE: u32 = 2;
+pub(super) const TWO: u32 = 3;
 const VOLUME_UP: u32 = 115;
 pub(super) const SUPER: u32 = 125;
 /// GNOME's blue.
@@ -378,7 +378,7 @@ fn it_goes_to_minimized_windows_other_workspaces_and_the_dialog_in_use() {
 
     // On an empty workspace nothing is in use, so the first one is the one used last.
     key(&desk, SUPER, true);
-    tap(&desk, PAGE_DOWN);
+    tap(&desk, TWO);
     key(&desk, SUPER, false);
     with_alt(&desk, &[TAB]);
     assert_eq!(used(&desk), 3);
@@ -442,7 +442,7 @@ fn the_settings_say_what_it_goes_through_and_where_it_opens() {
     let mut app = app(&desk);
     windows(&desk, &mut app, &["a", "b", "b"]);
     key(&desk, SUPER, true);
-    tap(&desk, PAGE_DOWN);
+    tap(&desk, TWO);
     key(&desk, SUPER, false);
     windows(&desk, &mut app, &["a", "c"]);
     let mut goes = |modifier: u32| {
@@ -709,7 +709,7 @@ fn what_is_on_all_workspaces_what_has_no_name_and_a_dialog_of_nothing_have_their
     model.set_window_state(3, WindowState::Sticky, 1);
     shell.sync();
     key(&desk, SUPER, true);
-    tap(&desk, PAGE_DOWN);
+    tap(&desk, TWO);
     key(&desk, SUPER, false);
     let mut last = app(&desk);
     windows(&desk, &mut last, &["c"]);

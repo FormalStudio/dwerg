@@ -364,12 +364,12 @@ fn caps_lock_and_num_lock_are_in_the_bar_while_they_are_on() {
 #[test]
 fn a_workspace_with_a_name_has_it_after_the_dots() {
     const SUPER: u32 = 125;
-    const PAGE_DOWN: u32 = 109;
+    const TWO: u32 = 3;
     let settings = "appearance.style = \"dark\"\nworkspaces.names = [\"Mail\", \"\"]";
     let stage = Scene { outputs: &["1280x720*2"], settings, ..Scene::default() }.open();
     let begin = || stage.bar(1, 64).part((0, 0, 320, 64));
     let named = begin();
-    for (code, pressed) in [(SUPER, true), (PAGE_DOWN, true), (PAGE_DOWN, false), (SUPER, false)] {
+    for (code, pressed) in [(SUPER, true), (TWO, true), (TWO, false), (SUPER, false)] {
         stage.desk.control(&Command::Key { code, pressed });
     }
     stage.settle();

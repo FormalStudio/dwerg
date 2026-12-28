@@ -112,6 +112,10 @@ fn together_all_outputs_switch_in_step() {
     go(&mut desktop, 1, 1);
     open(&mut desktop, 2);
     assert_eq!((shape(&desktop, 1), shape(&desktop, 2)), ("|[2]|".into(), "1|[]|".into()));
+    for output in [1, 2] {
+        let occupied: Vec<_> = row(&desktop, output).into_iter().map(|id| desktop.occupied(id)).collect();
+        assert_eq!(occupied, [true, true, false]);
+    }
     // The focus goes to the other output with the switch, because that is where the window is.
     go(&mut desktop, 1, 0);
     assert_eq!(desktop.focus(), Some(w(1)));

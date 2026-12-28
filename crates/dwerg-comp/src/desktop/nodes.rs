@@ -589,7 +589,20 @@ impl DesktopState {
         let old_slide = Sample { speed: speed.unwrap_or(old_slide.speed), ..old_slide };
         let sliding = self.slides(scene, screen, now);
         let stays = |i: usize| !new && (sliding || (old_slide.value - i as f64).abs() < 1.);
-        let order = merged(&before, &ids, stays);
+        // The dots and overview keep every number. On the desktop a single pull
+        // should reveal the next occupied space, with no blank pages in between.
+        let visible: Vec<_> = self
+            .layout
+            .workspaces(output)
+            .filter(|w| {
+                self.play
+                    || w.id == active
+                    || self.layout.occupied(w.id)
+                    || before.iter().position(|id| *id == w.id).is_some_and(stays)
+            })
+            .map(|w| w.id)
+            .collect();
+        let order = merged(&before, &visible, stays);
         let at = |list: &[WorkspaceId]| list.iter().position(|id| *id == active).unwrap_or(0) as f64;
         let ends = [(screen.slide, &before, &order), (screen.dots, &screen.known, &ids)];
         for (progress, before, after) in ends {

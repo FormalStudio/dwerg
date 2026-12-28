@@ -128,6 +128,7 @@ fn a_strip_goes_on_as_fast_as_the_fingers_were() {
 #[test]
 fn a_workspace_takes_its_tiles_along_as_fast_as_the_fingers_were() {
     let mut tiles = horizontal(4, 1);
+    let _other = super::swipes::destination(&mut tiles, 1);
     tiles.desk.swipe(Swipe::Begin { fingers: 4 });
     on_by(&tiles, 20., 4, 2);
     let mut ways = on_by(&tiles, 20., 3, 2);

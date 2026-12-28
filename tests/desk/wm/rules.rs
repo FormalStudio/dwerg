@@ -7,7 +7,7 @@ use wayland_protocols::xdg::shell::client::xdg_toplevel::{ResizeEdge, XdgTopleve
 
 use super::{
     BLUE, ESCAPE, GREEN, LEFT, answer, app, asked, button, carry, drag, ms, pair, place, pointer, pull,
-    switch::{ALT, F9, PAGE_DOWN, PAGE_UP, SUPER, TAB, key, tap, used},
+    switch::{ALT, F9, ONE, SUPER, TAB, TWO, key, tap, used},
 };
 use crate::windows::{
     click,
@@ -88,9 +88,9 @@ fn is_on_the_next(desk: &Desk) -> bool {
         key(desk, SUPER, false);
         desk.advance(ms(2000));
     };
-    goes(PAGE_DOWN);
+    goes(TWO);
     let is_there = in_front(desk, 600, 400) == "blue";
-    goes(PAGE_UP);
+    goes(ONE);
     is_there
 }
 

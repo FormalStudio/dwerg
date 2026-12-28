@@ -59,6 +59,19 @@ pub(super) fn strip(outputs: &[&str], count: usize, focus: u32) -> Tiles {
     tiles
 }
 
+// Give a relative swipe somewhere to go without changing the strip being tested.
+pub(super) fn destination(tiles: &mut Tiles, focus: u32) -> App {
+    tiles.model.activate_workspace(tiles.next_workspace());
+    tiles.shell.sync();
+    tiles.rest();
+    let mut other = app(&tiles.desk);
+    other.window((300, 200), 0xffab_cdef);
+    tiles.rest();
+    tiles.use_window(focus);
+    tiles.rest();
+    other
+}
+
 /// The horizontal alternative lets a second swipe leave the strip at its end.
 pub(super) fn horizontal(count: usize, focus: u32) -> Tiles {
     let toml = r#"
@@ -76,6 +89,7 @@ pub(super) fn horizontal(count: usize, focus: u32) -> Tiles {
 #[test]
 fn a_sideways_swipe_stays_on_the_strip_and_an_upright_one_changes_workspace() {
     let mut tiles = strip(&["1280x800@60"], 4, 1);
+    let _other = destination(&mut tiles, 1);
     swipe(&tiles, 2., 200);
     tiles.rest();
     assert_eq!(left(&tiles, 4), 640.);
@@ -98,7 +112,7 @@ fn a_sideways_swipe_stays_on_the_strip_and_an_upright_one_changes_workspace() {
     assert!(at[0] == 640. && at[1] < 0., "{at:?}");
     lift(&tiles.desk);
     assert!(!is_in_front(&mut tiles));
-    // The empty workspace has no columns to move, but still must not switch sideways.
+    // The second workspace has no overflow, but still must not switch sideways.
     swipe(&tiles, -0.4, 80);
     assert!(!is_in_front(&mut tiles));
     tiles.desk.swipe(Swipe::Begin { fingers: 4 });
@@ -111,6 +125,7 @@ fn a_sideways_swipe_stays_on_the_strip_and_an_upright_one_changes_workspace() {
 #[test]
 fn a_strip_that_fits_does_not_turn_sideways_swipes_into_vertical_switches() {
     let mut tiles = strip(&["1280x800@60"], 2, 1);
+    let _other = destination(&mut tiles, 1);
     swipe(&tiles, 0.4, 80);
     assert!(is_in_front(&mut tiles));
     tiles.desk.control(&Command::Settings {
@@ -160,6 +175,7 @@ fn a_strip_is_where_the_fingers_are_and_stops_at_a_column() {
 #[test]
 fn the_end_gives_way_and_the_next_swipe_goes_to_the_workspace() {
     let mut tiles = horizontal(4, 2);
+    let _other = destination(&mut tiles, 2);
     // Three widths over one that is left.
     fingers(&tiles.desk);
     tiles.desk.swipe_by((-3. * WIDTH, 0.), ms(400));
@@ -185,6 +201,7 @@ fn the_end_gives_way_and_the_next_swipe_goes_to_the_workspace() {
 #[test]
 fn a_second_flick_is_caught_or_goes_to_the_workspace() {
     let mut tiles = horizontal(5, 3);
+    let _other = destination(&mut tiles, 3);
     swipe(&tiles, 1., 60);
     assert_eq!(left(&tiles, 5), 640., "it goes to the end");
     tiles.desk.advance(ms(50));
@@ -216,6 +233,7 @@ fn a_second_flick_is_caught_or_goes_to_the_workspace() {
 #[test]
 fn a_strip_that_fits_leaves_the_swipe_to_the_workspaces() {
     let mut tiles = horizontal(2, 1);
+    let _other = destination(&mut tiles, 1);
     swipe(&tiles, 0.4, 80);
     assert!(!is_in_front(&mut tiles));
     swipe(&tiles, -0.4, 80);
@@ -283,6 +301,7 @@ fn only_the_wallpaper_shows_before_the_first_workspace_and_after_the_last() {
     assert_eq!([rest.at(1, 400), rest.at(1278, 400)], [first, second]);
     assert_eq!(pulled(&tiles, 1, -1.), [rgba(WALLPAPER.1), second]);
     // Here another one follows.
+    let _other = destination(&mut tiles, 1);
     fingers(&tiles.desk);
     tiles.desk.swipe_by((-0.03 * WIDTH - 16., 0.), ms(200));
     tiles.desk.advance(ms(16));

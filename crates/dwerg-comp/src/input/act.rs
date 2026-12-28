@@ -67,10 +67,10 @@ impl State {
                 }
             }
             Action::Workspace(number) => self.go_to_number(number.into(), Self::go_to),
-            Action::WorkspaceNext => self.go_to(self.workspace_beside(1)),
-            Action::WorkspacePrevious => self.go_to(self.workspace_beside(-1)),
-            Action::WorkspaceFirst => self.go_to(self.workspaces_in_use().first().copied()),
-            Action::WorkspaceLast => self.go_to(self.workspaces_in_use().last().copied()),
+            Action::WorkspaceNext => self.go_to(self.occupied_beside(1)),
+            Action::WorkspacePrevious => self.go_to(self.occupied_beside(-1)),
+            Action::WorkspaceFirst => self.go_to(self.occupied_workspaces().first().copied()),
+            Action::WorkspaceLast => self.go_to(self.occupied_workspaces().last().copied()),
             Action::ToWorkspace(number) => self.go_to_number(number.into(), Self::take_to),
             Action::ToWorkspaceNext => self.take_to(self.workspace_beside(1)),
             Action::ToWorkspacePrevious => self.take_to(self.workspace_beside(-1)),
@@ -167,6 +167,24 @@ impl State {
     fn workspaces_in_use(&self) -> Vec<WorkspaceId> {
         let layout = self.desktop.layout();
         self.output_of_keys().into_iter().flat_map(|output| layout.workspaces(output)).map(|of| of.id).collect()
+    }
+
+    fn occupied_workspaces(&self) -> Vec<WorkspaceId> {
+        self.workspaces_in_use().into_iter().filter(|id| self.desktop.layout().occupied(*id)).collect()
+    }
+
+    fn occupied_beside(&self, by: isize) -> Option<WorkspaceId> {
+        let layout = self.desktop.layout();
+        let active = layout.active_workspace(self.output_of_keys()?)?;
+        let all = self.workspaces_in_use();
+        let mut at = all.iter().position(|id| *id == active)?;
+        loop {
+            at = at.checked_add_signed(by)?;
+            let id = *all.get(at)?;
+            if layout.occupied(id) {
+                return Some(id);
+            }
+        }
     }
 
     fn workspace_beside(&self, by: isize) -> Option<WorkspaceId> {

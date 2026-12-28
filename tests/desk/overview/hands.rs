@@ -142,6 +142,15 @@ fn a_shell_that_comes_during_a_motion_hears_its_end() {
     assert_eq!(told(&mut shell, &model), [WINDOWS.into(), settled(WINDOWS)]);
 }
 
+fn fill_second(desk: &Desk, app: &mut App) {
+    super_and(desk, TWO);
+    rest(desk);
+    app.window((240, 160), GREEN);
+    rest(desk);
+    super_and(desk, 2);
+    rest(desk);
+}
+
 /// Three windows, and the overview half way open.
 fn half_open() -> (Desk, App) {
     let desk = Desk::start(&["1280x800"]);
@@ -231,7 +240,11 @@ fn in_front(shell: &mut App, model: &DwergDesktopV1) -> u32 {
 
 #[test]
 fn a_drag_on_the_wallpaper_switches_and_a_short_one_goes_back() {
-    let (desk, _app) = half_open();
+    let (desk, mut app) = half_open();
+    view(&desk, 0);
+    rest(&desk);
+    fill_second(&desk, &mut app);
+    view(&desk, 1);
     rest(&desk);
     let mut shell = shell(&desk);
     let model = shell.shell.as_ref().unwrap().get_desktop(&shell.handle, ());
@@ -264,6 +277,7 @@ fn dragging_the_wallpaper_follows_the_configured_vertical_axis() {
     desk.control(&Command::Settings { toml: "workspaces.free-direction = \"vertical\"".into() });
     let mut app = app(&desk);
     app.window((500, 400), RED);
+    fill_second(&desk, &mut app);
     rest(&desk);
     view(&desk, 1);
     rest(&desk);
@@ -321,8 +335,52 @@ fn super_with_a_number_and_a_swipe_go_to_a_workspace() {
     swipe(-100., 800);
     assert_eq!(in_front(&mut shell, &model), 0, "a short and slow one");
     swipe(-260., 800);
+    assert_eq!(in_front(&mut shell, &model), 0, "the dynamic spare stays empty");
+    super_and(&desk, TWO);
     assert_eq!(in_front(&mut shell, &model), 1);
     assert!(told(&mut shell, &model).iter().all(|event| event.contains("Settled")), "the overview has not moved");
+}
+
+#[test]
+fn relative_switches_skip_empty_workspaces_but_numbers_can_open_them() {
+    let desk = Desk::start(&["800x600"]);
+    desk.control(&Command::Settings { toml: "workspaces.count = 6".into() });
+    let mut app = app(&desk);
+    let mut shell = shell(&desk);
+    let model = shell.shell.as_ref().unwrap().get_desktop(&shell.handle, ());
+    for (number, color) in [(2, RED), (5, BLUE)] {
+        super_and(&desk, number + 1);
+        rest(&desk);
+        app.window((300, 200), color);
+        rest(&desk);
+    }
+    let swipe = |by| {
+        fingers(&desk);
+        desk.swipe_by((by, 0.), ms(600));
+        lift(&desk);
+        rest(&desk);
+    };
+    swipe(300.);
+    assert_eq!(in_front(&mut shell, &model), 1);
+    swipe(-300.);
+    assert_eq!(in_front(&mut shell, &model), 4);
+    swipe(-300.);
+    assert_eq!(in_front(&mut shell, &model), 4);
+    view(&desk, 1);
+    rest(&desk);
+    swipe(300.);
+    assert_eq!(in_front(&mut shell, &model), 1);
+    swipe(-300.);
+    assert_eq!(in_front(&mut shell, &model), 4);
+    view(&desk, 0);
+    rest(&desk);
+    // Page Up, Page Down, Home, End, then an explicit Super+3.
+    for (code, index) in [(104, 1), (109, 4), (102, 1), (107, 4), (4, 2)] {
+        super_and(&desk, code);
+        assert_eq!(slides_to(&desk, &mut shell, &model), index);
+    }
+    swipe(-300.);
+    assert_eq!(in_front(&mut shell, &model), 4);
 }
 
 #[test]
@@ -425,7 +483,8 @@ fn an_overview_that_is_caught_stands_still_until_it_is_let_go() {
 
 #[test]
 fn of_two_fingers_on_a_screen_the_first_has_the_switch() {
-    let (desk, _app, mut shell, model) = two_workspaces();
+    let (desk, mut app, mut shell, model) = two_workspaces();
+    fill_second(&desk, &mut app);
     view(&desk, 1);
     rest(&desk);
     let to = |finger: u32, x: f64| desk.touch(Touch::Move { finger, x, y: 795. });
@@ -552,6 +611,7 @@ fn a_swipe_on_a_single_workspace_display_follows_the_primary_axis() {
         });
         let mut app = app(&desk);
         app.window((300, 200), RED);
+        fill_second(&desk, &mut app);
         rest(&desk);
         point(&desk, 1000., 240.);
         assert!(desk.capture(1).bounds(rgba(RED)).is_some());

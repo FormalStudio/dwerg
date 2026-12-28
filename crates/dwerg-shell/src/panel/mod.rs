@@ -218,6 +218,7 @@ pub struct Panel {
     bar: Bar,
     /// What the workspaces are called, from the first one on.
     names: Vec<String>,
+    together: bool,
     notch: Option<Notch>,
     playing: Option<Playing>,
     /// The time and the state of the system. GPUI draws a window for each change of an entity that it was drawn from, so
@@ -478,6 +479,7 @@ impl Panel {
             charge,
             bar,
             names: settings.workspaces.names.clone(),
+            together: settings.workspaces.displays == dwerg_settings::Workspread::Together,
             notch: None,
             playing,
             time,
@@ -686,6 +688,7 @@ impl Panel {
     pub fn set(&mut self, settings: &Settings, cx: &mut Context<Self>) {
         self.bar.clone_from(&settings.bar);
         self.names.clone_from(&settings.workspaces.names);
+        self.together = settings.workspaces.displays == dwerg_settings::Workspread::Together;
         self.charge = self.shown.charge(&self.bar, cx);
         self.arrange(false, cx);
     }
@@ -902,7 +905,7 @@ impl Panel {
         let waits = self.stepped.is_some_and(|last| last.elapsed() < STEP);
         let Some(output) = self.seen.output.filter(|_| by != 0. && !waits) else { return };
         self.stepped = Some(Instant::now());
-        self.shown.desktop.read(cx).step(output, if by < 0. { 1 } else { -1 });
+        self.shown.desktop.read(cx).step(output, if by < 0. { 1 } else { -1 }, self.together);
     }
 
     fn key(&mut self, event: &KeyDownEvent, rtl: bool, window: &mut Window, cx: &mut Context<Self>) {
