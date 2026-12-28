@@ -120,6 +120,35 @@ pub struct Shown {
     pub background: Entity<Background>,
 }
 
+#[derive(PartialEq)]
+struct HeadphoneButton {
+    name: String,
+    low: Option<u8>,
+    buds: bool,
+}
+
+impl HeadphoneButton {
+    fn draw(&self, style: &Style, ink: Hsla) -> Div {
+        if !self.buds {
+            return style.bar_icons([Glyph::symbolic(Icon::Volume2, "audio-headphones-symbolic")], ink);
+        }
+        // Mirror the stems and inward-facing tips in the same 16 px slot as a symbolic icon.
+        let piece = |x, y, w, h| {
+            div().absolute().left(style.em(x)).top(style.em(y)).w(style.em(w)).h(style.em(h)).rounded_full().bg(ink)
+        };
+        let pair = div()
+            .relative()
+            .size(style.em(16.))
+            .child(piece(1., 4., 2., 11.))
+            .child(piece(13., 4., 2., 11.))
+            .child(piece(0., 1., 6., 6.))
+            .child(piece(10., 1., 6., 6.))
+            .child(piece(5., 3., 2., 4.))
+            .child(piece(9., 3., 2., 4.));
+        style.bar_icons([], ink).child(div().px(style.em(4.)).child(pair))
+    }
+}
+
 impl Shown {
     /// The icons of the machine's state, in their order.
     fn icons(&self, cx: &App) -> Vec<Glyph> {
@@ -133,7 +162,7 @@ impl Shown {
         tiles::status(self.machine.read(cx).known(), self.desktop.read(cx).awake.is_some(), sound)
     }
 
-    fn headset(&self, cx: &App) -> Option<(String, Option<u8>)> {
+    fn headset(&self, cx: &App) -> Option<HeadphoneButton> {
         let known = self.machine.read(cx).known();
         let set = quick::connected(known, self.status.read(cx).showing_headphones.as_deref())?;
         let device = known.bluetooth.devices.iter().find(|it| it.path == set.path)?;
@@ -144,7 +173,11 @@ impl Shown {
             .min()
             .or_else(|| device.battery.map(|b| b.as_percent().round() as u8))
             .filter(|n| *n <= 20);
-        Some((device.alias.to_string(), low))
+        Some(HeadphoneButton {
+            name: device.alias.to_string(),
+            low,
+            buds: set.model.starts_with("airpods_") && !set.model.starts_with("airpods_max_"),
+        })
     }
 
     /// How full the battery is, if the user wants that in the bar.
@@ -172,7 +205,7 @@ pub struct Panel {
     news: News,
     /// Of the machine, and whether what opens from them is open here.
     icons: (Vec<Glyph>, bool),
-    headset: Option<(String, Option<u8>)>,
+    headset: Option<HeadphoneButton>,
     headset_open: bool,
     /// How full the battery is, when the bar is to say so.
     charge: Option<u8>,
@@ -981,11 +1014,12 @@ impl Panel {
                 (words::keyboard(&layout.name), style.bar_text(layout.short.clone()).into_any_element())
             }
             Item::Headphones => {
-                let (name, low) = self.headset.as_ref()?;
-                let icon = Glyph::symbolic(Icon::Volume2, "audio-headphones-symbolic");
+                let button = self.headset.as_ref()?;
                 let face =
-                    style.bar_icons([icon], ink).children(low.map(|n| style.bar_text_of_icon(words::percent(n))));
-                let label = low.map_or_else(|| name.clone().into(), |n| words::with(name, &words::percent(n)));
+                    button.draw(style, ink).children(button.low.map(|n| style.bar_text_of_icon(words::percent(n))));
+                let label = button
+                    .low
+                    .map_or_else(|| button.name.clone().into(), |n| words::with(&button.name, &words::percent(n)));
                 (label, face.into_any_element())
             }
             Item::Status => {

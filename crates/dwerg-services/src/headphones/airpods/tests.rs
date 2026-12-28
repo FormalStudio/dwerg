@@ -64,6 +64,9 @@ fn a_control_session_reports_buds_case_and_mode_without_confirming_its_own_write
     async_io::block_on(async {
         let (host, pods) =
             net::socketpair(AddressFamily::UNIX, SocketType::SEQPACKET, SocketFlags::CLOEXEC, None).unwrap();
+        for ack in [&[1, 0, 4, 0][..], &[4, 0, 4, 0, 43, 0]] {
+            net::send(&pods, ack, SendFlags::NOSIGNAL).unwrap();
+        }
         let channel = Channel::start(Async::new(host).unwrap()).await.unwrap();
         let packet = |expected: &[u8]| {
             let mut buffer = [0; 32];
@@ -71,8 +74,8 @@ fn a_control_session_reports_buds_case_and_mode_without_confirming_its_own_write
             assert_eq!(&buffer[..n], expected);
         };
         packet(&[0, 0, 4, 0, 1, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
-        packet(&[4, 0, 4, 0, 77, 0, 255, 0, 0, 0, 0, 0, 0, 0]);
-        packet(&[4, 0, 4, 0, 15, 0, 255, 255, 255, 255]);
+        packet(&[4, 0, 4, 0, 77, 0, 215, 0, 0, 0, 0, 0, 0, 0]);
+        packet(&[4, 0, 4, 0, 15, 0, 255, 255, 255, 255, 255]);
 
         let pro2 = model("v004cp2014").unwrap();
         let mut state = State::default();
@@ -392,6 +395,42 @@ fn a_reconnection_clears_the_previous_advanced_request() {
         let session = run(connect, model, commands, report, RETRIES, CONNECT);
         futures_lite::future::zip(session, simulate).await;
         Ok(())
+    }))
+    .unwrap();
+}
+
+#[test]
+fn the_single_worn_pro_3_bud_survives_early_delivery_before_the_feature_ack() {
+    async_io::block_on(async {
+        let (host, pods) = pair();
+        pods.send(&[1, 0, 4, 0]).await.unwrap();
+        // Right bud in use, left and case offline, from a Pro 3.
+        pods.send(&[4, 0, 4, 0, 4, 0, 3, 2, 1, 80, 2, 1, 4, 1, 0, 4, 1, 8, 1, 0, 4, 1]).await.unwrap();
+        let host = Channel::start(host.0).await.unwrap();
+        let mut state = State::default();
+        until(Instant::now() + Duration::from_secs(1), host.receive(model("v004cp2027").unwrap(), &mut state))
+            .await
+            .unwrap();
+        assert_eq!(state.right, Some(Level { percent: 80, charging: false }));
+        assert_eq!((state.left, state.case), (None, None));
+    });
+}
+
+#[test]
+fn a_mode_without_battery_gets_another_subscription() {
+    let (channel, peer) = pair();
+    let (send, commands) = async_channel::unbounded();
+    let model = model("v004cp2027").unwrap();
+    let mut state = State { noise: Some(Noise::Transparency), ..State::default() };
+    let simulate = async move {
+        let mut bytes = [0; 32];
+        let (n, _) = peer.0.read_with(|fd| Ok(net::recv(fd, &mut bytes[..], RecvFlags::empty())?)).await.unwrap();
+        assert_eq!(&bytes[..n], NOTIFICATIONS);
+        send.close();
+    };
+    async_io::block_on(until(Instant::now() + Duration::from_secs(5), async {
+        let listen = channel.follow(model, &commands, &mut state, &|_, _, _| {}, CONFIRM);
+        futures_lite::future::zip(listen, simulate).await.0
     }))
     .unwrap();
 }

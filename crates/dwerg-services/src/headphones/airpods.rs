@@ -182,6 +182,8 @@ fn destination(address: &str) -> io::Result<SocketAddrAny> {
 /// A nonblocking AACP session. Dropping it releases the control channel.
 pub struct Channel(Async<OwnedFd>);
 
+const NOTIFICATIONS: &[u8] = &[4, 0, 4, 0, 15, 0, 255, 255, 255, 255, 255];
+
 impl Channel {
     /// Connect to a paired device on PSM 0x1001 and request pushed reports.
     pub async fn connect(address: &str) -> io::Result<Self> {
@@ -207,9 +209,29 @@ impl Channel {
         let channel = Self(socket);
         // Handshake, host capabilities (including Adaptive), then notifications.
         channel.send(&[0, 0, 4, 0, 1, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0]).await?;
-        channel.send(&[4, 0, 4, 0, 0x4d, 0, 0xff, 0, 0, 0, 0, 0, 0, 0]).await?;
-        channel.send(&[4, 0, 4, 0, 0x0f, 0, 0xff, 0xff, 0xff, 0xff]).await?;
+        channel.ack(&[1, 0, 4, 0]).await?;
+        channel.send(&[4, 0, 4, 0, 0x4d, 0, 0xd7, 0, 0, 0, 0, 0, 0, 0]).await?;
+        channel.ack(&[4, 0, 4, 0, 0x2b, 0]).await?;
+        channel.send(NOTIFICATIONS).await?;
         Ok(channel)
+    }
+
+    // Wait for each acknowledgement before subscribing, as in omarchy-pods.
+    // Older models may omit an ack or push a reading first. Leave that record
+    // queued for receive rather than consuming the initial battery report.
+    async fn ack(&self, prefix: &[u8]) -> io::Result<()> {
+        let mut bytes = [0; 32];
+        let peek = self.0.read_with(|fd| Ok(net::recv(fd, &mut bytes[..], RecvFlags::PEEK)?));
+        match until(Instant::now() + Duration::from_millis(500), peek).await {
+            Err(e) if e.kind() == io::ErrorKind::TimedOut => return Ok(()),
+            Err(e) => return Err(e),
+            Ok((0, _)) => return Err(io::ErrorKind::UnexpectedEof.into()),
+            Ok((n, _)) if bytes[..n].starts_with(prefix) => {
+                self.0.read_with(|fd| Ok(net::recv(fd, &mut bytes[..], RecvFlags::empty())?)).await?;
+            }
+            _ => {}
+        }
+        Ok(())
     }
 
     async fn send(&self, packet: &[u8]) -> io::Result<()> {
@@ -297,6 +319,11 @@ async fn run<F: Future<Output = io::Result<Channel>>>(
                     return;
                 }
                 failures = 0;
+                // Only the case keeps its last reading across control sessions.
+                // A stale bud level would suppress the new subscription retry.
+                state.left = None;
+                state.right = None;
+                state.single = None;
                 state.worn = None;
                 state.noise = None;
                 state.unanswered = false;
@@ -331,9 +358,13 @@ impl Channel {
         }
         let mut wanted: Option<(Noise, Instant)> = None;
         let mut setting_until: Option<Instant> = None;
+        let mut retry = Some(Instant::now() + Duration::from_secs(2));
         loop {
+            if state.left.is_some() || state.right.is_some() || state.single.is_some() {
+                retry = None;
+            }
             let deadline = async {
-                if let Some(until) = wanted.map(|w| w.1).into_iter().chain(setting_until).min() {
+                if let Some(until) = wanted.map(|w| w.1).into_iter().chain(setting_until).chain(retry).min() {
                     Timer::at(until).await;
                     Event::Expired
                 } else {
@@ -382,6 +413,10 @@ impl Channel {
                 }
                 Event::Expired => {
                     let now = Instant::now();
+                    if retry.is_some_and(|at| at <= now) {
+                        retry = None;
+                        until(now + confirm, self.send(NOTIFICATIONS)).await?;
+                    }
                     if wanted.is_some_and(|(_, at)| at <= now) {
                         state.unanswered = true;
                         wanted = None;
