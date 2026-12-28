@@ -106,6 +106,13 @@ const REST: u32 = 4;
 /// How long after a frame the next one is still of the same video or motion, in refreshes. A film's are five apart at 120 Hz.
 const PLAYS: u32 = 6;
 
+/// A surface commit asks every display to redraw. An idle monitor can reserve several milliseconds on the
+/// compositor thread for a picture that has not changed. Give the live scanout its turn first, for at most
+/// one refresh of the idle monitor so that a real change there cannot be deferred indefinitely.
+fn yields_to_scanout(kind: Kind, pace: Pace, since: Time, now: Time) -> bool {
+    kind == Kind::Rested && matches!(pace, Pace::Fixed { period, .. } if now < since + period)
+}
+
 /// A display with a mode.
 pub struct Screen {
     pub info: OutputInfo,
@@ -283,8 +290,13 @@ impl Screen {
         self.compositor.as_ref().is_some_and(|compositor| compositor.vrr_enabled())
     }
 
+    /// A variable display taking its pictures straight from a fullscreen window.
+    pub fn scanning_out(&self) -> bool {
+        self.window.is_some() && self.varies() && self.flight.is_none()
+    }
+
     /// Its next frame for the plan.
-    pub fn job(&mut self, now: Time, wanted: &Wanted) -> Option<Job> {
+    pub fn job(&mut self, now: Time, wanted: &Wanted, scanout: bool) -> Option<Job> {
         let rested = now > self.flipped_at + self.clock.period() * REST;
         self.kind = if wanted.kind == Kind::Follows && rested { Kind::Rested } else { wanted.kind };
         let pending = self.flight.as_ref().map(|last| if last.drawing { Pending::Drawing } else { Pending::Drawn });
@@ -324,7 +336,7 @@ impl Screen {
             needs,
             margin: self.costs.margin().max(needs).max(ahead.unwrap_or_default()),
             at_once: wanted.begins == Begins::AtOnce,
-            gives_way: now < self.lit_at + NEW,
+            gives_way: now < self.lit_at + NEW || (scanout && yields_to_scanout(self.kind, pace, wanted.since, now)),
         })
     }
 
@@ -612,6 +624,54 @@ impl Screen {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_resting_monitor_does_not_hold_a_ready_scanout_to_its_refresh() {
+        use dwerg_render::{DeviceId, OutputId};
+
+        let us = Duration::from_micros;
+        let now = Time::from_start(us(100_000));
+        let period = us(16_672);
+        let next = now + us(14_344);
+        let fixed = Pace::Fixed { next, period };
+        let variable = Pace::Variable { from: now, steps: None };
+        let yields = |kind, pace, age| yields_to_scanout(kind, pace, now, now + age);
+        assert!(!yields(Kind::Rested, fixed, period));
+        assert!(!yields(Kind::Follows, fixed, us(10)));
+        assert!(!yields(Kind::Rested, variable, us(10)));
+
+        // Two GPUs share the compositor thread. The idle monitor expects a cold redraw, although a
+        // new game buffer usually changes nothing there.
+        let game = Job {
+            output: OutputId::new(1).unwrap(),
+            device: DeviceId(0),
+            pace: variable,
+            since: now,
+            pending: None,
+            free: now,
+            thread: us(2083),
+            gpu: us(147),
+            usual: us(503),
+            needs: latch::MARGIN,
+            margin: latch::MARGIN,
+            at_once: false,
+            gives_way: false,
+        };
+        let monitor = Job {
+            output: OutputId::new(2).unwrap(),
+            device: DeviceId(1),
+            pace: fixed,
+            thread: us(5690),
+            gpu: us(2611),
+            usual: us(1265),
+            margin: us(5510),
+            gives_way: yields(Kind::Rested, fixed, us(12_957)),
+            ..game
+        };
+        let plans = latch::plan(now, &latch::Busy::default(), &[game, monitor]);
+        assert_eq!(plans[0].draw_at, now);
+        assert_eq!(plans[1].shown_at, next);
+    }
 
     #[test]
     fn only_a_single_plane_may_show_eight_bit_xrgb_on_apple() {

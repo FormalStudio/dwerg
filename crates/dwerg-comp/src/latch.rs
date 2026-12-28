@@ -113,8 +113,8 @@ pub struct Job {
     /// thread waiting for 3 ms behind another program's, its own that drive the display too. A fixed display is not known to
     /// need that, and there a client that draws after its callback would come a refresh later.
     pub at_once: bool,
-    /// It is planned into what the others leave, and never moves one of them. For a display that was just lit: with room for
-    /// its frames, those of a display that stays would begin earlier and show older input.
+    /// It is planned into what the others leave, and never moves one of them. For a newly lit display, or one waking
+    /// beside a fullscreen window that is scanned out at a variable rate.
     pub gives_way: bool,
 }
 

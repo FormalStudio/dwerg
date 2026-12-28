@@ -193,6 +193,8 @@ pub struct Wanted {
     pub begins: Begins,
     /// Since when there is something new to show.
     pub since: Time,
+    /// The fullscreen window committed since its last frame. A redraw requested by another window does not count.
+    pub fresh: bool,
     /// It can be one of a video: no hand waits, nothing of the desktop moves, and no game or window that tears is seen.
     pub video: bool,
     /// What that one is. Whether it comes after a rest is for the backend to know.

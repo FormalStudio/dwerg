@@ -1121,9 +1121,13 @@ impl Backend for Tty {
 
     fn plan(&mut self, wanted: &[Wanted], now: Time) -> Vec<Schedule> {
         let displays = &mut self.displays;
+        let scanout = wanted.len() > 1
+            && displays.lit().any(|screen| {
+                screen.scanning_out() && wanted.iter().any(|frame| frame.fresh && frame.output == screen.info.id)
+            });
         let mut job = |wanted: &Wanted| {
             let device = displays.lit_mut(wanted.output)?.info.device;
-            if displays.ours(device) { displays.lit_mut(wanted.output)?.job(now, wanted) } else { None }
+            if displays.ours(device) { displays.lit_mut(wanted.output)?.job(now, wanted, scanout) } else { None }
         };
         let jobs: Vec<_> = wanted.iter().filter_map(&mut job).collect();
         let until = |(device, card): (&DeviceId, &Card)| {

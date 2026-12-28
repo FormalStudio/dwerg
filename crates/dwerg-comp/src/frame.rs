@@ -207,6 +207,12 @@ impl Progress {
         (self.dirty || self.moving) && !matches!(self.stage, Stage::Failed(_))
     }
 
+    /// A redraw can already be planned for an unrelated commit. The first new picture of the fullscreen
+    /// window changes its priority even if nothing else in that plan changed.
+    fn fullscreen_commit(&mut self) -> bool {
+        !std::mem::replace(&mut self.fresh, true) && self.wants()
+    }
+
     /// The next one for the backend. `waits` says that a hand waits for it.
     fn wanted(&self, output: OutputId, waits: bool) -> Wanted {
         let moves = self.moving || matches!(self.kind, Cost::Opens | Cost::Starts);
@@ -217,7 +223,7 @@ impl Progress {
         };
         // Of what moves there is something new from the last frame on, whatever else changes meanwhile.
         let since = self.changed.filter(|_| !self.moving).unwrap_or(self.shown_at);
-        Wanted { output, begins, since, video: !waits && !moves && !self.game, kind: self.kind }
+        Wanted { output, begins, since, fresh: self.fresh, video: !waits && !moves && !self.game, kind: self.kind }
     }
 }
 
@@ -487,11 +493,17 @@ impl State {
             return;
         }
         let (root, logs) = (root_of(surface), self.frames.log.is_some());
+        let mut replan = false;
         for progress in self.frames.outputs.values_mut() {
-            progress.fresh |= progress.window.as_ref() == Some(&root);
+            if progress.window.as_ref() == Some(&root) {
+                replan |= progress.fullscreen_commit();
+            }
             if logs && !progress.committed.contains(&root) {
                 progress.committed.push(root.clone());
             }
+        }
+        if replan {
+            self.replan();
         }
     }
 
@@ -868,6 +880,17 @@ mod tests {
         assert_eq!(wanted(Progress { game: true, ..film() }, false), (Begins::Late, false));
         assert_eq!(wanted(Progress { moving: true, ..film() }, false), (Begins::Late, false));
         assert_eq!(wanted(Progress { kind: Cost::Starts, ..Progress::default() }, false), (Begins::AtOnce, false));
+    }
+
+    #[test]
+    fn a_redraw_beside_a_paused_game_is_not_a_fresh_game_frame() {
+        let output = OutputId::new(1).unwrap();
+        let mut game = Progress { dirty: true, played: true, game: true, ..Progress::default() };
+        assert!(!game.wanted(output, false).fresh);
+        assert!(game.fullscreen_commit(), "the pending redraw needs a new plan");
+        assert!(game.wanted(output, false).fresh);
+        assert!(!game.fullscreen_commit(), "one new plan covers further commits");
+        assert!(!Progress::default().fullscreen_commit(), "the first redraw will plan it");
     }
 
     #[test]
