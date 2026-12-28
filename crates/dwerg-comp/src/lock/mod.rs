@@ -69,7 +69,7 @@ pub struct Lock {
 /// How far the lock has come to be seen.
 #[derive(Default)]
 struct Covers {
-    /// Until the first key after a resume, which may be the one that woke the computer.
+    /// Until the first key or press on the lock after a resume.
     resumed: Option<Time>,
     /// The outputs that have shown a frame which was drawn under this lock.
     shown: BTreeSet<OutputId>,
@@ -261,6 +261,9 @@ impl State {
 
     /// Somebody presses on the lock.
     pub(crate) fn lock_pressed(&mut self, output: Option<OutputId>) {
+        if let Some(covers) = &mut self.lock.covers {
+            covers.resumed = None;
+        }
         if self.lock.used != output {
             self.lock.used = output;
             self.refresh_focus();

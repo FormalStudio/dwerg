@@ -111,6 +111,13 @@ impl State {
 
     /// The machine is awake again, or did not sleep after all.
     pub(crate) fn woke(&mut self) {
+        // Reopening the devices can deliver the wake key before open_hands returns.
+        let now = self.now();
+        if self.sleep.is_some()
+            && let Some(covers) = &mut self.lock.covers
+        {
+            covers.resumed = Some(now);
+        }
         self.open_hands();
         if let Some(night) = self.sleep.take() {
             self.cancel(night.next);
@@ -118,10 +125,6 @@ impl State {
             self.touched();
             self.look_at_idle();
             self.redraw_all();
-            let now = self.now();
-            if let Some(covers) = &mut self.lock.covers {
-                covers.resumed = Some(now);
-            }
             self.lock.objects.iter().for_each(DwergLockV1::woke);
         }
     }

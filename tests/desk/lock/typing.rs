@@ -7,7 +7,7 @@ use wayland_protocols::wp::pointer_constraints::zv1::client::zwp_pointer_constra
     Lifetime, ZwpPointerConstraintsV1,
 };
 
-use super::{RED, SUPER, key, lock, point, secret, tap};
+use super::{RED, SUPER, button, key, lock, point, secret, tap};
 use crate::windows::{app, client::App, ms, shell, window_at};
 
 /// `KEY_L`, `KEY_Z` and `KEY_SPACE` of `linux/input-event-codes.h`.
@@ -67,6 +67,11 @@ fn space_that_wakes_the_lock_is_not_typed_or_released_into_the_password() {
     }
     sleep();
     hears(Z, 2);
+    hears(SPACE, 2);
+    sleep();
+    point(&desk, 150., 150.);
+    button(&desk, true);
+    button(&desk, false);
     hears(SPACE, 2);
     sleep();
     desk.advance(ms(1100));
