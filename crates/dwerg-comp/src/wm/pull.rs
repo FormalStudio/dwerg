@@ -39,7 +39,7 @@ pub(super) struct Pull {
     /// The hand went on since the last frame.
     moved: bool,
     /// The hand has let go.
-    ends: bool,
+    pub(super) ends: bool,
 }
 
 struct Answer {
@@ -130,6 +130,13 @@ impl State {
         pull.together.pull(pull.corner_for(hand));
         pull.moved = true;
         self.redraw_all();
+    }
+
+    pub(super) fn scale_pull(&mut self, scale: f64) {
+        let Some(pull) = &self.wm.pull else { return };
+        let Some(from) = pull.alone else { return };
+        let sign = if pull.sides.left { -1. } else { 1. };
+        self.pull_to(Point::new(sign * from.width * (scale - 1.), 0.));
     }
 
     /// A frame is about to be drawn, with the border where the hand is now.
@@ -255,6 +262,9 @@ impl State {
         let height = if sides.top { from.y + from.height - to.y.max(top) } else { to.y - from.y };
         let width = if sides.left || sides.right { width } else { from.width };
         let height = if sides.top || sides.bottom { height } else { from.height };
+        if let Some(rect) = self.player_size(window, from, sides, width, height) {
+            return rect;
+        }
         let width = width.min(most.width).max(limits.0.width).max(LEAST);
         let height = height.min(most.height).max(limits.0.height).max(LEAST);
         sized(from, sides, Size::new(width, height))
@@ -378,6 +388,7 @@ impl State {
         for window in pull.told.into_keys() {
             self.window_placed(window);
         }
+        self.fit_videos();
         self.window_put(pull.window);
     }
 

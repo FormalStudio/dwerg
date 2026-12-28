@@ -80,7 +80,7 @@ impl State {
     /// What of a window's frame a node of the scene is, for a point that nothing in front takes.
     pub(crate) fn framed_at(&self, node: NodeId, at: Point) -> Option<Below> {
         let border = || self.border_at(node, at).map(|(window, sides)| Below::Border(window, sides));
-        self.bar_at(node, at).or_else(border)
+        self.bar_at(node, at).or_else(border).or_else(|| self.player_tab(node).map(|id| Below::Bar(id, None)))
     }
 
     fn reaches_of(&self, id: WindowId) -> [f64; 4] {

@@ -1,6 +1,6 @@
 //! What the user's file says of windows.
 
-use dwerg_comp::control::{Command, Level};
+use dwerg_comp::control::{Command, Level, Pinch, Touch};
 use dwerg_protocol::client::dwerg_desktop_v1::{DwergDesktopV1, WindowState};
 use dwerg_test::Desk;
 use wayland_protocols::xdg::shell::client::xdg_toplevel::{ResizeEdge, XdgToplevel};
@@ -67,11 +67,17 @@ fn opens(app: &mut App, name: &str, says: impl Fn(&XdgToplevel)) -> Window {
     window
 }
 
-/// Whether a green window that is used after it lies under the blue one in the middle.
+fn centre(desk: &Desk) -> (u32, u32) {
+    let [x, y, w, h] = desk.report().places[0].1;
+    ((x + w / 2.) as u32, (y + h / 2.) as u32)
+}
+
+/// Whether a green window that is used after it lies under the blue one.
 fn is_over_the_next(desk: &Desk, app: &mut App) -> bool {
-    let next = window_at(desk, app, "green", (400., 250.), (300, 200), GREEN);
+    let (x, y) = centre(desk);
+    let next = window_at(desk, app, "green", (x as f64 - 150., y as f64 - 100.), (300, 200), GREEN);
     desk.advance(ms(500));
-    let front = in_front(desk, 600, 400);
+    let front = in_front(desk, x, y);
     next.toplevel.destroy();
     next.xdg.destroy();
     next.surface.destroy();
@@ -80,7 +86,7 @@ fn is_over_the_next(desk: &Desk, app: &mut App) -> bool {
     front == "blue"
 }
 
-/// Whether the blue window in the middle is seen on the next workspace as well.
+/// Whether the blue window is seen on the next workspace as well.
 fn is_on_the_next(desk: &Desk) -> bool {
     let goes = |code: u32| {
         key(desk, SUPER, true);
@@ -89,7 +95,8 @@ fn is_on_the_next(desk: &Desk) -> bool {
         desk.advance(ms(2000));
     };
     goes(TWO);
-    let is_there = in_front(desk, 600, 400) == "blue";
+    let (x, y) = centre(desk);
+    let is_there = in_front(desk, x, y) == "blue";
     goes(ONE);
     is_there
 }
@@ -443,13 +450,13 @@ fn a_video_in_a_window_of_its_own_stays_over_the_one_in_use_until_it_would_hide_
         video(toplevel);
         toplevel.set_maximized();
     });
-    let _green = window_at(&desk, &mut app, "green", (400., 250.), (300, 200), GREEN);
-    assert_eq!(in_front(&desk, 600, 400), "green", "one that opens so large is like any other");
+    let _green = window_at(&desk, &mut app, "green", (900., 540.), (300, 200), GREEN);
+    assert_eq!(in_front(&desk, 1100, 650), "green", "one that opens so large is like any other");
 
     let small = opens(&mut app, "browser", video);
     desk.advance(ms(500));
-    click(&desk, 410., 260.);
-    assert_eq!((desk.report().windows.last().unwrap().0, in_front(&desk, 600, 400)), (2, "blue"));
+    click(&desk, 925., 560.);
+    assert_eq!((desk.report().windows.last().unwrap().0, in_front(&desk, 1100, 650)), (2, "blue"));
 
     // Another title does not keep it there.
     small.toplevel.set_title("Something else".into());
@@ -461,9 +468,9 @@ fn a_video_in_a_window_of_its_own_stays_over_the_one_in_use_until_it_would_hide_
     small.surface.commit();
     app.sync();
     desk.advance(ms(500));
-    let _next = window_at(&desk, &mut app, "green", (400., 250.), (300, 200), GREEN);
+    let _next = window_at(&desk, &mut app, "green", (900., 540.), (300, 200), GREEN);
     desk.advance(ms(500));
-    assert_eq!(in_front(&desk, 600, 400), "green");
+    assert_eq!(in_front(&desk, 1100, 650), "green");
 }
 
 #[test]
@@ -578,23 +585,201 @@ fn a_video_that_goes_to_a_display_where_it_is_large_does_not_stay_over_the_other
 }
 
 #[test]
-fn a_video_stays_in_the_hand_that_makes_it_large() {
+fn a_video_keeps_its_shape_and_corner_when_pulled_by_one_side() {
     let desk = Desk::start(&["1280x800"]);
     let mut app = app(&desk);
-    let window = begins(&mut app, "browser", video);
-    shows(&mut app, &window, (700, 500));
+    let window = opens(&mut app, "browser", video);
     desk.advance(ms(500));
     let [left, top, width, height] = place(&desk, 1);
-    pull(&desk, &mut app, &window, (left + width - 2., top + height - 2.), ResizeEdge::BottomRight);
-    for (x, y) in [(1200., 780.), (1240., 790.)] {
-        drag(&desk, x, y);
+    pull(&desk, &mut app, &window, (left + 2., top + height / 2.), ResizeEdge::Left);
+    for wider in [120., 180.] {
+        drag(&desk, left + 2. - wider, top + height / 2.);
         app.sync();
+        assert_eq!(asked(&app, &window), ((width + wider) as i32, (height + wider / 1.5) as i32));
         answer(&mut app, &window, BLUE);
         desk.advance(ms(100));
     }
-    assert_eq!(place(&desk, 1), [left, top, 1242. - left, 792. - top]);
     button(&desk, false);
     app.sync();
+    assert_eq!(place(&desk, 1), [left - 180., top - 120., 480., 320.]);
+}
+
+#[test]
+fn a_player_moves_by_its_body_and_returns_from_both_edges() {
+    let desk = Desk::start(&["1280x800"]);
+    let mut app = app(&desk);
+    let _window = opens(&mut app, "browser", video);
+    desk.advance(ms(500));
+    assert_eq!(place(&desk, 1), [964., 584., 300., 200.]);
+    click(&desk, 1100., 670.);
+    app.sync();
+    assert!(app.last(&app.pointer, "Button {").unwrap().contains("Released"));
+    pointer(&desk, 1000., 740.);
+    button(&desk, true);
+    pointer(&desk, 1230., 740.);
+    app.sync();
+    assert_eq!(place(&desk, 1), [964., 584., 300., 200.]);
+    assert!(app.last(&app.pointer, "Button {").unwrap().contains("Pressed"));
+    button(&desk, false);
+    let move_to = |x, y| {
+        let (a, b) = centre(&desk);
+        pointer(&desk, a.into(), b.into());
+        button(&desk, true);
+        pointer(&desk, x, y);
+        desk.advance(ms(300));
+        button(&desk, false);
+        desk.advance(ms(650));
+    };
+    move_to(350., 280.);
+    assert_eq!(place(&desk, 1), [16., 16., 300., 200.]);
+    for (edge, tab, centre) in [(0., 16., 166), (1279., 1264., 1114)] {
+        move_to(edge, 240.);
+        assert_ne!(in_front(&desk, centre, 116), "blue");
+        click(&desk, tab, 240.);
+        desk.advance(ms(650));
+        assert_eq!(in_front(&desk, centre, 116), "blue");
+    }
+}
+
+#[test]
+fn a_flick_hides_the_player_and_returns_the_keyboard_to_the_app() {
+    let desk = Desk::start(&["1280x800", "1280x800"]);
+    let mut app = app(&desk);
+    settings(
+        &desk,
+        r#"
+        workspaces.displays = "separate"
+        windows.focus = "sloppy"
+        [[windows.rule]]
+        app = "chat"
+        output = "HEADLESS-2"
+        [[windows.rule]]
+        app = "notes"
+        output = "HEADLESS-1"
+        [[windows.rule]]
+        app = "browser"
+        output = "HEADLESS-1"
+    "#,
+    );
+    let _other = opens(&mut app, "other", |_| {});
+    let _chat = opens(&mut app, "chat", |_| {});
+    let notes = opens(&mut app, "notes", |_| {});
+    let _window = opens(&mut app, "browser", video);
+    desk.advance(ms(500));
+    assert!(place(&desk, 2)[0] >= 1280.);
+    pointer(&desk, 1150., 680.);
+    button(&desk, true);
+    for step in 0..27 {
+        desk.advance(ms(16));
+        pointer(&desk, 1130. - f64::from(step) * 40., 680.);
+    }
+    button(&desk, false);
+    desk.advance(ms(650));
+    assert_ne!(in_front(&desk, 166, 684), "blue");
+    pointer(&desk, 16., 680.);
+    desk.advance(ms(100));
+    assert_eq!(used(&desk), 3);
+    notes.toplevel.destroy();
+    notes.xdg.destroy();
+    notes.surface.destroy();
+    app.sync();
+    desk.advance(ms(100));
+    assert_eq!(used(&desk), 1);
+    desk.control(&Command::Touch(Touch::Down { finger: 1, x: 16., y: 680. }));
+    desk.control(&Command::Touch(Touch::Up { finger: 1 }));
+    desk.advance(ms(650));
+    assert_eq!(in_front(&desk, 166, 684), "blue");
+}
+
+#[test]
+fn a_player_stays_over_fullscreen_and_does_not_hide_between_displays() {
+    let desk = Desk::start(&["1280x800", "1280x800"]);
+    let mut app = app(&desk);
+    let _window = opens(&mut app, "browser", video);
+    let game = begins(&mut app, "game", |top| top.set_fullscreen(None));
+    app.paint(&game.surface, (1280, 800), GREEN);
+    game.surface.commit();
+    app.sync();
+    desk.advance(ms(500));
+    assert_eq!(in_front(&desk, 1100, 650), "blue");
+    pointer(&desk, 1100., 650.);
+    button(&desk, true);
+    drag(&desk, 1279., 650.);
+    button(&desk, false);
+    desk.advance(ms(650));
+    assert_eq!(in_front(&desk, 1100, 650), "blue");
+    pointer(&desk, 1100., 650.);
+    button(&desk, true);
+    drag(&desk, 1500., 650.);
+    desk.advance(ms(300));
+    button(&desk, false);
+    desk.advance(ms(650));
+    assert_eq!(place(&desk, 1), [1296., 584., 300., 200.]);
+}
+
+#[test]
+fn fingers_move_a_player_and_both_kinds_of_pinch_resize_it() {
+    let desk = Desk::start(&["1280x800"]);
+    let mut app = app(&desk);
+    let window = opens(&mut app, "browser", video);
+    desk.advance(ms(500));
+    let touch = |event| desk.control(&Command::Touch(event));
+    touch(Touch::Down { finger: 1, x: 1100., y: 650. });
+    touch(Touch::Move { finger: 1, x: 350., y: 300. });
+    desk.advance(ms(350));
+    touch(Touch::Up { finger: 1 });
+    desk.advance(ms(650));
+    assert_eq!(place(&desk, 1), [16., 16., 300., 200.]);
+    pointer(&desk, 170., 100.);
+    let pinch = |event| desk.control(&Command::Pinch(event));
+    pinch(Pinch::Begin { fingers: 2 });
+    pinch(Pinch::Move { scale: 1.5 });
+    pinch(Pinch::End { cancelled: false });
+    app.sync();
+    assert_eq!(asked(&app, &window), (450, 300));
+    answer(&mut app, &window, BLUE);
+    desk.advance(ms(500));
+    assert_eq!(place(&desk, 1), [16., 16., 450., 300.]);
+    touch(Touch::Down { finger: 1, x: 100., y: 150. });
+    touch(Touch::Down { finger: 2, x: 250., y: 150. });
+    touch(Touch::Down { finger: 3, x: 180., y: 140. });
+    touch(Touch::Move { finger: 3, x: 700., y: 400. });
+    touch(Touch::Up { finger: 3 });
+    touch(Touch::Move { finger: 2, x: 200., y: 150. });
+    touch(Touch::Up { finger: 2 });
+    touch(Touch::Up { finger: 1 });
+    app.sync();
+    assert_eq!(asked(&app, &window), (300, 200));
+    answer(&mut app, &window, BLUE);
+    desk.advance(ms(500));
+    assert_eq!(place(&desk, 1), [16., 16., 300., 200.]);
+}
+
+#[test]
+fn cancelling_a_pinch_preserves_even_a_large_initial_player() {
+    let desk = Desk::start(&["1280x800"]);
+    let mut app = app(&desk);
+    let window = begins(&mut app, "browser", video);
+    app.paint(&window.surface, (700, 500), BLUE);
+    window.surface.commit();
+    app.sync();
+    desk.advance(ms(500));
+    let before = place(&desk, 1);
+    pointer(&desk, 900., 500.);
+    let pinch = |event| desk.control(&Command::Pinch(event));
+    pinch(Pinch::Begin { fingers: 2 });
+    pinch(Pinch::Move { scale: 0.5 });
+    desk.advance(ms(100));
+    app.sync();
+    assert_eq!(asked(&app, &window), (350, 250));
+    answer(&mut app, &window, BLUE);
+    desk.advance(ms(100));
+    pinch(Pinch::End { cancelled: true });
+    app.sync();
+    assert_eq!(asked(&app, &window), (700, 500));
+    answer(&mut app, &window, BLUE);
+    desk.advance(ms(500));
+    assert_eq!(place(&desk, 1), before);
 }
 
 #[test]

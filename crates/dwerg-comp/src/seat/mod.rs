@@ -79,6 +79,7 @@ pub struct Seats {
     pointer: Point,
     /// Where it was when the button went down that a surface has it by.
     pressed_at: Point,
+    player: Option<WindowId>,
     /// The surface that was under the pointer last and the point in it, or that there was none, so that a frame in which
     /// nothing moved below it is not a movement. None when the pointer itself moved.
     sent: Option<Option<(WlSurface, Point)>>,
@@ -91,6 +92,7 @@ pub struct Seats {
     swallowed_fingers: BTreeSet<u32>,
     /// The fingers that are down.
     fingers: BTreeMap<u32, fingers::Down>,
+    pinch: Option<fingers::Pinch>,
     /// Keys whose press the focused surface did not hear of.
     taken_keys: BTreeSet<u32>,
     /// The client that got the last press, until the keyboard goes to somebody else.
@@ -131,12 +133,14 @@ impl Seats {
             seat,
             pointer: Point::default(),
             pressed_at: Point::default(),
+            player: None,
             sent: None,
             moved_below: false,
             pressed_buttons: BTreeSet::new(),
             swallowed_buttons: BTreeSet::new(),
             swallowed_fingers: BTreeSet::new(),
             fingers: BTreeMap::new(),
+            pinch: None,
             taken_keys: BTreeSet::new(),
             used: None,
             pressed: None,
@@ -264,6 +268,9 @@ impl State {
         self.set_pointer(to);
         if self.pointer_holds() {
             self.drag_moved(to);
+        }
+        if let Some(id) = self.seats.player {
+            self.drag_player(id, Holder::Button(0x110), self.seats.pressed_at, to);
         }
         if self.pointer_has_window() {
             self.window_dragged_by_pointer(from, to);
@@ -433,7 +440,12 @@ impl State {
         }
         // What holds the pointer gets the press, whatever is drawn there.
         let held = if matches!(hand, Hand::Button(_)) { self.pointer_holder().cloned() } else { None };
-        let (under, border) = match (held, self.found_at(at)) {
+        let found = self.found_at(at);
+        let tab = match &found {
+            Some(Below::Bar(id, None)) if held.is_none() => Some(*id),
+            _ => None,
+        };
+        let (under, border) = match (held, found) {
             (Some(held), _) => (Some(held), None),
             (None, Some(Below::Surface(surface, _))) => (Some(surface), None),
             (None, Some(Below::Border(window, _) | Below::Bar(window, _))) => (None, self.xdg.surface(window).cloned()),
@@ -460,6 +472,9 @@ impl State {
         if self.overview_pressed(root.as_ref(), at, hand) {
             return false;
         }
+        if tab.is_some_and(|id| self.restore_player(id)) {
+            return false;
+        }
         self.pressed_on(root.as_ref());
         self.layer_pressed(root.as_ref());
         self.seats.used = client;
@@ -471,6 +486,7 @@ impl State {
 
     /// A button of the pointer went down or up, with its number from `linux/input-event-codes.h`.
     pub(crate) fn pointer_button(&mut self, button: u32, pressed: bool) {
+        self.seats.player = None;
         let (down, serial) = (Down::Button(button), SERIAL_COUNTER.next_serial());
         if if pressed { self.sets_off_hotkey(down, serial) } else { self.ends_hotkey(down, serial) } {
             return;
@@ -516,6 +532,9 @@ impl State {
             self.seats.pressed_buttons.insert(button);
         } else {
             self.seats.pressed_buttons.remove(&button);
+        }
+        if begins && button == 0x110 {
+            self.seats.player = self.player_at(self.pointer());
         }
         self.send_button(&pointer, button, pressed);
         if !pressed {
@@ -597,6 +616,7 @@ impl State {
     /// The buttons that are down have nothing to do with a surface any more, and nobody hears when they are let go. For
     /// when the pointer is on none.
     pub(crate) fn swallow_buttons(&mut self) {
+        self.seats.player = None;
         let Some(pointer) = self.seats.pointer_handle() else { return };
         for button in std::mem::take(&mut self.seats.pressed_buttons) {
             self.send_button(&pointer, button, false);

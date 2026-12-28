@@ -37,6 +37,18 @@ they slip away again.
   </picture>
 </p>
 
+## Keep watching
+
+Drag a picture-in-picture video towards a corner and let go. Pinch to resize it. Need that corner back?
+Flick the video off the side of the screen and tap the little arrow to bring it back.
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: light)" srcset="docs/images/pip-light.webp">
+    <img src="docs/images/pip-dark.webp" width="860" alt="A player snaps to the top left, slips off the edge and returns when its arrow is clicked">
+  </picture>
+</p>
+
 ## Let your windows sort themselves
 
 Hold <kbd>Super</kbd> and tap <kbd>T</kbd>. Your windows tile themselves, or line up on a strip that you scroll with three

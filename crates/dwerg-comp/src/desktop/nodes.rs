@@ -849,9 +849,17 @@ impl DesktopState {
                 node.transform.origin = Point::default();
                 node.transform.scale = value(&shown.scale);
                 let in_strip = part == Part::Strip;
-                let by = (Value::Own(shown.by.0), Value::Own(shown.by.1));
-                node.transform.x = if in_strip { space.strip.value(self.overview, plans.len()) } else { by.0 };
-                node.transform.y = by.1;
+                // A stashed player still has its ordinary preview.
+                let offset = |motion: Motion| {
+                    if self.play && motion.target() != 0. {
+                        Value::Shared { progress: self.overview, stops: vec![(0., motion), (1., Motion::at(0.))] }
+                    } else {
+                        Value::Own(motion)
+                    }
+                };
+                node.transform.x =
+                    if in_strip { space.strip.value(self.overview, plans.len()) } else { offset(shown.by.0) };
+                node.transform.y = offset(shown.by.1);
                 // Beside its workspace is another one then.
                 node.confined = in_strip && (self.play || sliding);
                 node.transform.stretch = (value(&shown.across), value(&shown.down));

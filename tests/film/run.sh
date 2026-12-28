@@ -26,7 +26,7 @@ box="docker run --rm --init --cpus 4 --cpu-shares 256 --network none --shm-size 
 # Each in a container of its own: a desktop waits until all programs beside it are at rest.
 $box --name dwerg-film-$$-list "$image" "/src/$test" --list --format terse "${1-}" | sed -n 's/: test$//p' |
     xargs -I{} $box --name dwerg-film-$$-take -e DWERG_PATIENCE=90 -e LP_NUM_THREADS=2 -e RAYON_NUM_THREADS=4 -e FILM_APPS="/src/$apps" "$image" nice -n 19 "/src/$test" --nocapture --exact {}
-for film in hero-dark hero-light layouts-dark layouts-light music-dark music-light notifications-dark notifications-light unlock-dark unlock-light \
+for film in pip-dark pip-light hero-dark hero-light layouts-dark layouts-light music-dark music-light notifications-dark notifications-light unlock-dark unlock-light \
     welcome-dark welcome-light search-dark search-light; do
     [ "artifacts/film/$film.mkv" -nt "$test" ] || continue
     mode=auto

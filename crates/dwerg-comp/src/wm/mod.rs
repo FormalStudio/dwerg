@@ -13,6 +13,7 @@ mod hover;
 mod lift;
 mod mark;
 mod offer;
+mod pip;
 mod pull;
 pub(crate) mod rules;
 mod sizes;
@@ -31,6 +32,7 @@ use crate::TimerId;
 #[derive(Default)]
 pub struct Wm {
     hold: Option<hand::Hold>,
+    players: pip::Players,
     lift: Option<lift::Lift>,
     mark: Option<mark::Mark>,
     drift: Option<drift::Drift>,

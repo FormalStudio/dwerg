@@ -11,7 +11,7 @@ use crate::{State, surface::tree_size};
 const PICTURES: &str = include_str!("video-titles.txt");
 
 fn is_picture(title: &str) -> bool {
-    PICTURES.lines().any(|line| line == title)
+    PICTURES.lines().any(|line| !line.starts_with('#') && line.eq_ignore_ascii_case(title))
 }
 
 /// What the title of a video gives its window, as far as neither a rule nor the user says something else of it.
@@ -27,7 +27,7 @@ pub(crate) struct Video {
 
 impl Video {
     fn give(&self, state: WindowState) -> WindowState {
-        let level = if self.suspended { Level::Normal } else { Level::Above };
+        let level = if self.suspended { Level::Normal } else { Level::OverFullscreen };
         WindowState {
             level: if self.on_top { level } else { state.level },
             sticky: if self.everywhere { !self.suspended } else { state.sticky },
@@ -154,6 +154,7 @@ impl State {
                 self.xdg.set_video(window, Some(Video { suspended, ..video }));
                 self.apply_for_an_app(Command::SetState { window, state });
             }
+            self.fit_player(window, suspended);
         }
     }
 

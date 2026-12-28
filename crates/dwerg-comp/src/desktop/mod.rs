@@ -225,6 +225,9 @@ impl State {
 
     /// The same for what an app has asked for, which the user need not have wanted.
     pub(crate) fn apply_for_an_app(&mut self, mut command: Command) {
+        if let Command::ActivateWindow(id) = command {
+            self.restore_player(id);
+        }
         self.command_is_aimed(&command);
         self.keep_video(&mut command);
         // The user picks a window, which may be the one in use beside a layer surface that has the keyboard.
@@ -296,6 +299,7 @@ impl State {
             self.layers.window_used();
         }
         self.fit_videos();
+        self.focus_beside_player();
         self.refresh_focus();
         self.holds_changed();
         self.redraw_all();
@@ -351,6 +355,16 @@ impl State {
 
     /// A window's picture has this size now.
     pub(crate) fn resized(&mut self, id: WindowId, size: Size) {
+        // A player can grow out of its corner into an ordinary window in one commit.
+        if self.xdg.video(id).is_some()
+            && !self.is_in_hand(id)
+            && let Some(window) = self.desktop.layout().window(id)
+            && window.rect.size() != size
+            && let Some(output) = self.window_output(id).and_then(|on| self.desktop.layout().output(on))
+        {
+            let rect = dwerg_layout::Rect { width: size.width, height: size.height, ..window.rect };
+            return self.apply(Command::SetRect { window: id, rect: rect.moved_into(output.beside_bar()) });
+        }
         self.apply(Command::SetSize { window: id, size });
     }
 

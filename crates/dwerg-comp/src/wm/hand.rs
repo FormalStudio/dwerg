@@ -50,6 +50,7 @@ pub(super) struct Hold {
     from: Point,
     at: Point,
     does: Does,
+    motion: dwerg_anim::Hand,
 }
 
 #[derive(Clone, Copy)]
@@ -200,7 +201,7 @@ impl State {
     pub(crate) fn take_window(&mut self, window: WindowId, sides: Option<Edges>, holder: Holder, from: Point) {
         let window = if sides.is_some() { window } else { self.desktop.layout().whole_of(window) };
         let fullscreen = self.desktop.layout().window(window).is_none_or(|window| window.state.fullscreen);
-        let busy = self.wm.hold.is_some() || self.is_modal();
+        let busy = self.wm.hold.is_some() || self.wm.pull.as_ref().is_some_and(|pull| !pull.ends) || self.is_modal();
         if busy || self.desktop.view() != View::Desktop || fullscreen {
             return;
         }
@@ -212,7 +213,15 @@ impl State {
         self.end_held(Reason::Desktop);
         self.wm.dropped.remove(&window);
         let does = sides.map_or(Does::Tugs, Does::Pulls);
-        self.wm.hold = Some(Hold { holder, window, from, at: from, does });
+        self.wm.hold = Some(Hold {
+            holder,
+            window,
+            from,
+            at: from,
+            does,
+            motion: dwerg_anim::Hand::at(self.now(), from.x, from.y),
+        });
+        self.catch_player(window);
         self.take_hand(holder);
         if let Some(sides) = sides {
             self.set_cursor(CursorImageStatus::Named(shape(sides)));
@@ -264,7 +273,14 @@ impl State {
         let at = Point::new(rect.x + (rect.width / 2.).round(), rect.y + (rect.height / 2.).round());
         self.put_pointer_near(at);
         let does = if resize { Does::Chooses } else { Does::Tugs };
-        self.wm.hold = Some(Hold { holder: Holder::Keys, window, from: at, at, does });
+        self.wm.hold = Some(Hold {
+            holder: Holder::Keys,
+            window,
+            from: at,
+            at,
+            does,
+            motion: dwerg_anim::Hand::at(self.now(), at.x, at.y),
+        });
         self.take_hand(Holder::Keys);
         self.set_cursor(CursorImageStatus::Named(CursorIcon::Move));
     }
@@ -412,7 +428,9 @@ impl State {
 
     /// The hand went somewhere else.
     pub(crate) fn window_dragged(&mut self, to: Point) {
+        let now = self.now();
         let Some(hold) = &mut self.wm.hold else { return };
+        hold.motion.moved(now, to.x, to.y);
         hold.at = to;
         let (window, from, does) = (hold.window, hold.from, hold.does);
         match does {
@@ -553,10 +571,16 @@ impl State {
                 if to.is_none() && self.xdg.is_sizeless(hold.window) {
                     self.wm.dropped.insert(hold.window, (hold.at, grip));
                 }
+                let speed = hold.motion.speed(self.now());
+                let landing = self.land_player(hold.window, hold.at, speed);
                 let output = self.output_at(kept_in(&self.displays(), hold.at, hold.at));
                 match output.and_then(|output| self.desktop.layout().active_workspace(output)) {
                     Some(on) => self.drop_at(hold.window, on, to),
                     None => self.apply(Command::Hold(None)),
+                }
+                if let Some((from, hide)) = landing {
+                    self.fit_videos();
+                    self.settle_player(hold.window, from, hide, speed);
                 }
             }
         }
@@ -625,6 +649,7 @@ impl State {
             self.desktop.forget_lifted(window);
             self.set_preview_down(false);
         }
+        self.forget_player(window);
         self.tow_lost(window);
         self.wm.late.remove(&window);
         self.wm.dropped.remove(&window);

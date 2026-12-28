@@ -113,7 +113,45 @@ macro_rules! films {
     };
 }
 
-films!(hero, layouts, switcher, lock, arrival);
+films!(hero, layouts, switcher, lock, arrival, pip);
+
+fn pip(style: &str) {
+    use super::{Do, LEFT, photo};
+    let mut set = Set::new(style == "dark", "");
+    let apps = std::path::PathBuf::from(std::env::var_os("FILM_APPS").unwrap());
+    set.open(apps.join("notes").to_str().unwrap(), &[], [180., 96., 850., 580.]);
+    set.desk.control(&Do::ShowPointer);
+    let mut app = set.desk.connect();
+    let player = app.window("Picture-in-Picture", (384, 216), 0xff000000);
+    let image = app.pixels((384, 216), |x, y| {
+        let [r, g, b] = photo::paint("Quay 1", x as f32 / 384., y as f32 / 216.);
+        u32::from_be_bytes([255, (255. * r) as u8, (255. * g) as u8, (255. * b) as u8])
+    });
+    player.surface.attach(Some(&image), 0, 0);
+    player.surface.damage_buffer(0, 0, 384, 216);
+    player.surface.commit();
+    app.sync();
+    set.go((1072., 676.), 400);
+    set.hold(400);
+    set.roll(&format!("pip-{style}"));
+    set.hold(340);
+    let drag = |set: &mut Set, to, duration| {
+        set.desk.control(&Do::Button { code: LEFT, pressed: true });
+        set.go(to, duration);
+        set.hold(120);
+        set.desk.control(&Do::Button { code: LEFT, pressed: false });
+        set.hold(560);
+    };
+    drag(&mut set, (400., 280.), 620);
+    set.go((208., 152.), 300);
+    drag(&mut set, (0., 310.), 420);
+    set.go((120., 360.), 240);
+    set.hold(380);
+    set.go((16., 310.), 240);
+    set.click();
+    set.hold(700);
+    set.cut();
+}
 
 fn arrival(name: &str) {
     use std::time::Duration;

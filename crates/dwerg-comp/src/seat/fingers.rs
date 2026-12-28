@@ -1,6 +1,6 @@
 //! Fingers: on a screen, and three or more on a touchpad.
 
-use dwerg_layout::{OutputId, Point};
+use dwerg_layout::{OutputId, Point, WindowId};
 use smithay::{
     backend::input::TouchSlot,
     input::{
@@ -23,10 +23,22 @@ use crate::{
 /// A finger that is on a screen.
 pub(super) struct Down {
     serial: Serial,
+    player: Option<WindowId>,
     /// Where on the desktop it was put.
     at: Point,
     /// The surface that was there.
     pub on: Option<WlSurface>,
+}
+
+pub(super) struct Pinch {
+    id: WindowId,
+    fingers: [u32; 2],
+    points: [Point; 2],
+    start: f64,
+}
+
+fn span([a, b]: [Point; 2]) -> f64 {
+    (a.x - b.x).hypot(a.y - b.y)
 }
 
 impl State {
@@ -38,7 +50,7 @@ impl State {
         let Some(touch) = self.touch() else { return };
         self.long_press_ends();
         let alone = self.seats.fingers.is_empty() && self.seats.swallowed_fingers.is_empty();
-        if !self.press(at, Hand::Finger(finger)) {
+        if self.seats.pinch.is_some() || !self.press(at, Hand::Finger(finger)) {
             self.seats.swallowed_fingers.insert(finger);
             if alone && self.presses_overview(Hand::Finger(finger)) {
                 self.long_press_begins(finger, at);
@@ -52,7 +64,22 @@ impl State {
         if alone && on.is_none() && frame.is_none() {
             self.long_press_begins(finger, at);
         }
-        self.seats.fingers.insert(finger, Down { serial, at, on });
+        let player = self.player_at(at);
+        if let Some(id) = player
+            && self.seats.fingers.len() == 1
+            && let Some((&first, down)) = self.seats.fingers.first_key_value()
+            && down.player == player
+        {
+            let points = [down.at, at];
+            let start = span(points);
+            if start > 1. && self.pinch_player(id) {
+                self.lose_fingers();
+                self.seats.swallowed_fingers.extend([first, finger]);
+                self.seats.pinch = Some(Pinch { id, fingers: [first, finger], points, start });
+                return;
+            }
+        }
+        self.seats.fingers.insert(finger, Down { serial, at, on, player });
         let event = DownEvent { slot: slot(finger), location, serial, time: self.input_time() };
         self.note_touch(focus.as_ref().map(|(surface, _)| surface), serial);
         touch.down(self, focus, &event);
@@ -69,6 +96,19 @@ impl State {
     /// A finger moved on a screen. The surface it was put on hears of it, wherever it is now.
     pub(crate) fn touch_moved(&mut self, finger: u32, to: Point) {
         self.long_press_moves(finger, to);
+        if let Some(pinch) = &mut self.seats.pinch
+            && let Some(index) = pinch.fingers.iter().position(|f| *f == finger)
+        {
+            pinch.points[index] = to;
+            let (id, scale) = (pinch.id, span(pinch.points) / pinch.start);
+            return self.scale_player(id, scale);
+        }
+        if self.seats.fingers.len() == 1
+            && let Some(down) = self.seats.fingers.get(&finger)
+            && let Some(id) = down.player
+        {
+            self.drag_player(id, Holder::Finger(slot(finger)), down.at, to);
+        }
         let (carries, has_window) =
             (self.holds(Holder::Finger(slot(finger))), self.holds_window(Holder::Finger(slot(finger))));
         if carries {
@@ -100,6 +140,9 @@ impl State {
         self.long_press_ends();
         let Some(touch) = self.touch() else { return };
         self.seats.fingers.remove(&finger);
+        if let Some(pinch) = self.seats.pinch.take_if(|pinch| pinch.fingers.contains(&finger)) {
+            self.release_player(pinch.id, false);
+        }
         if self.seats.swallowed_fingers.remove(&finger) {
             return self.overview_released(Hand::Finger(finger));
         }
@@ -140,6 +183,9 @@ impl State {
     /// No surface hears of the fingers that are down any more.
     pub(crate) fn lose_fingers(&mut self) {
         self.long_press_ends();
+        if let Some(pinch) = self.seats.pinch.take() {
+            self.release_player(pinch.id, true);
+        }
         self.seats.fingers.clear();
         self.seats.behind.fingers.clear();
         if let Some(touch) = self.touch() {

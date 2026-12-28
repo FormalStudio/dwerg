@@ -40,6 +40,9 @@ struct Shown {
 impl State {
     /// The hand has a window at this point.
     pub(super) fn aim(&mut self, window: WindowId, at: Point) {
+        if self.is_player(window) {
+            return;
+        }
         let output = self.output_at(at);
         let edge = output.and_then(|output| Some((output, self.edge(output, window, at)?)));
         if let Some(output) = output {
