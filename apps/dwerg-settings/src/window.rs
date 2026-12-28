@@ -478,6 +478,9 @@ impl View {
         self.stop_joining(window, cx);
         self.token.update(cx, |token, cx| token.set_text("", window, cx));
         self.kept = self.kept.filter(|kept| *kept == Kept::Saving);
+        if matches!(&shown, Shown::Choice(key) if appearance::is_wallpaper(key)) {
+            self.model.update(cx, |model, _| model.scan_wallpapers(true));
+        }
         self.shown = shown;
         self.gesture = None;
         self.hovers += 1;
@@ -1227,7 +1230,27 @@ impl View {
         let groups = self.with(record, cx, |now, set| {
             if appearance::is_wallpaper(key) {
                 let said = Said { label: record.about.label.to_owned(), is_chosen: true, is_narrow, ..Said::default() };
-                appearance::wallpaper_page(now, row(said, record, key, &self.model, cx), is_narrow, &self.model, cx)
+                let mut parts = appearance::wallpaper_page(
+                    now,
+                    row(said, record, key, &self.model, cx),
+                    is_narrow,
+                    &self.model,
+                    cx,
+                );
+                if let Some(folder) = crate::window::record(crate::gallery::FOLDER) {
+                    let row = self.row(folder, &folder.key, is_narrow, cx);
+                    parts.push(prefs::group(None).rows([row]).build(cx));
+                }
+                let room = if is_narrow { self.width - 36. } else { self.width - f32::from(SIDEBAR) - 48. };
+                let columns = if room >= 536. {
+                    4
+                } else if room >= 400. {
+                    3
+                } else {
+                    2
+                };
+                parts.extend(self.model.read(cx).gallery.sections(now, set, &self.model, columns, cx));
+                parts
             } else {
                 let themes = match key {
                     "appearance.icons" => &installed.icons,

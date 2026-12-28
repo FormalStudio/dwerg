@@ -653,10 +653,38 @@ impl State {
             focus: said.as_ref().is_none_or(|said| said.focus),
             standing,
             floats: None,
-            modal: said.map_or_else(|| entry.toplevel.xdg().is_some_and(is_modal), |said| said.modal),
+            modal: said.as_ref().map_or_else(|| entry.toplevel.xdg().is_some_and(is_modal), |said| said.modal),
         };
         if in_hand.is_none() {
+            // A saved position selects the output. It does not opt a resizable main window out of tiling.
+            let main = said.filter(|said| {
+                said.main
+                    && !state.fullscreen
+                    && max_size.is_none_or(|max| max.width > min_size.width && max.height > min_size.height)
+                    && !self.is_game(entry.toplevel.wl_surface())
+            });
+            let saved = main.as_ref().and_then(|_| new.place.take());
             self.rule_window(&mut new);
+            if let Some(main) = main {
+                let tiled = self.desktop.layout().opens_tiled(&new);
+                let requested = new.size;
+                // A drag out of a tile restores this size, even if the client never gave a position.
+                // Keep explicit floating placements and each dimension specified by a rule.
+                if (tiled || main.hinted)
+                    && let Some(area) = new.output.and_then(|output| self.desktop.layout().work_area(output))
+                {
+                    let [width, height] = self.xdg.windows[&id].told;
+                    if width.is_none() {
+                        new.size.width = new.size.width.min(area.width.max(min_size.width));
+                    }
+                    if height.is_none() {
+                        new.size.height = new.size.height.min(area.height.max(min_size.height));
+                    }
+                }
+                if !tiled && new.size == requested {
+                    new.place = saved;
+                }
+            }
         }
         #[cfg(feature = "test-control")]
         if let Some(wish) = self.xdg.wishes.get(&self.xdg.info(id).app_id) {

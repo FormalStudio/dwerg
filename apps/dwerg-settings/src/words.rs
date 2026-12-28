@@ -43,6 +43,13 @@ pub fn under(record: &Record, trouble: Option<String>, model: &Model) -> Vec<Str
     let is = |value: Option<&str>| model.now(&record.key).and_then(Value::as_str) == value;
     let has_modifier = || model.now("windows.modifier").and_then(Value::as_str) != Some("none");
     let note = match &*record.key {
+        "appearance.matugen-style" if is(Some("off")) => "Tint windows using the accent color or wallpaper.",
+        "appearance.matugen-style" if model.now("appearance.accent").and_then(Value::as_str) == Some("wallpaper") => {
+            "Window colors follow the current wallpaper."
+        }
+        "appearance.matugen-style" => {
+            "Window colors follow the selected accent. Choose From Wallpaper for automatic colors."
+        }
         "power.screensaver" | "switcher.workspace" if model.now(&record.key).is_some() => "",
         "power.screensaver-text" => "Up to 128 characters.",
         "power.screensaver" => match model.now("power.screen-off").and_then(Value::as_integer) {

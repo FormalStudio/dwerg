@@ -50,7 +50,7 @@ const APPLY: [f64; 2] = [948., 23.];
 const CLOSE: [f64; 2] = [1017., 23.];
 const WALLPAPERS: &str = "[appearance]\nwallpaper = \"Hills.png\"\nwallpaper-dark = \"Hills at Night.png\"\n";
 /// The middle of the small wallpaper before its name.
-const THUMBNAIL: [usize; 2] = [412, 448];
+const THUMBNAIL: [usize; 2] = [412, 580];
 
 /// The portal, which says whether apps are dark, 1 for that and 2 for light, and whether they need more contrast.
 struct Portal {
@@ -370,10 +370,10 @@ fn a_wallpaper_is_seen_in_the_row_that_names_it() {
 fn a_page_on_which_something_is_chosen_shows_what_there_is() {
     let mut wrong = Vec::new();
     for (name, style, clicks, row) in [
-        ("wallpaper", "light", 0, 456.),
-        ("font", "dark", 0, 645.),
-        ("icons", "light", 5, 638.),
-        ("cursor", "dark", 5, 693.),
+        ("wallpaper", "light", 0, 580.),
+        ("font", "dark", 5, 527.),
+        ("icons", "light", 10, 507.),
+        ("cursor", "dark", 10, 562.),
     ] {
         let app = Settings::open("appearance", style, WALLPAPERS);
         app.picture();

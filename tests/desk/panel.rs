@@ -315,6 +315,19 @@ fn nothing_of_the_bar_is_under_the_notch_however_much_there_is() {
     }
 }
 
+#[test]
+fn only_the_notched_bar_stays_black_with_a_theme() {
+    let settings = "appearance.matugen-style = 'expressive'\nbar.displays = 'all'";
+    let outputs = &["1512x982+notch=184x32", "1280x720"];
+    let stage = Scene { outputs, settings, ..Scene::default() }.open();
+    assert_ne!(stage.bar(2, 32).at(350, 1), [0, 0, 0, 255]);
+    for at in [0., 0.5, 1.] {
+        stage.desk.control(&Command::Hold { overview: Some(at), workspace: None });
+        stage.desk.frame();
+        assert_eq!(stage.bar(1, 37).at(350, 1), [0, 0, 0, 255]);
+    }
+}
+
 /// A bar that is lower first moves every window when it grows.
 #[test]
 fn the_bar_is_as_high_as_the_notch_in_its_first_picture() {

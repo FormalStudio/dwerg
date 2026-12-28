@@ -12,6 +12,8 @@ use crate::parts::{Attach, Driver, Kind, Part, Stop};
 /// Everything the pieces depend on.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Pieces {
+    /// The black strip around the camera stays opaque even during the overview transition.
+    pub notched: bool,
     /// How high the line under it is.
     pub hairline: Pixels,
     /// Its colours over the desktop.
@@ -66,7 +68,8 @@ impl Pieces {
         for (rect, color) in [(whole, Some(self.desktop.fill)), (line, self.desktop.line)] {
             if let Some(color) = color {
                 let stop = Stop::solid(rect, px(0.), color);
-                parts.push(by_overview(Kind::Solid, Size::default(), stop, stop.faint(0.)));
+                let open = if self.notched { stop } else { stop.faint(0.) };
+                parts.push(by_overview(Kind::Solid, Size::default(), stop, open));
             }
         }
         if let Some((rect, share)) = self.lit {
@@ -129,6 +132,7 @@ mod tests {
         let (hairline, lit) = (px(1.), Some((row, 0.28)));
         let (desktop, overview) = (style.bar, overview.bar.ink);
         Pieces {
+            notched: false,
             hairline,
             desktop,
             overview,

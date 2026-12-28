@@ -77,6 +77,26 @@ fn the_border_is_as_far_behind_as_the_slowest_app_that_is_in_time() {
 }
 
 #[test]
+fn one_window_can_follow_the_hand_without_queueing_sizes() {
+    let mut border = Together::new([w(1)], at(0));
+    for x in 1..=50 {
+        border.pull(at(x));
+        border.follow_hand();
+        let sent = border.next(ms(x.into()));
+        assert_eq!(sent.len(), usize::from(x == 1));
+        assert_eq!(border.shown(), at(x));
+        assert!(!border.fits(w(1)));
+    }
+    border.answered(w(1), ms(51));
+    assert_eq!(border.next(ms(51)), [(w(1), at(50))]);
+    assert_eq!(border.shown(), at(50));
+    border.answered(w(1), ms(60));
+    assert!(border.next(ms(60)).is_empty());
+    assert!(border.fits(w(1)));
+    assert_eq!(border.due(), None);
+}
+
+#[test]
 fn nobody_waits_twice_for_an_app_that_is_late() {
     let late = pull(&[Some(10), Some(300)], 1000);
     // The first size went out at 1, and the next one 100 later.

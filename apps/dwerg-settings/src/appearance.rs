@@ -57,6 +57,7 @@ impl Model {
     pub(crate) fn load_wallpapers(&mut self, folder: &std::path::Path) {
         use dwerg_settings::Scheme::{Dark, Light};
 
+        self.gallery.defaults(folder);
         for (key, style) in [(WALLPAPER, Light), (DARK_WALLPAPER, Dark)] {
             if let Some(file) = style.wallpaper_in(folder) {
                 self.wallpapers.insert(key, file);
@@ -67,7 +68,7 @@ impl Model {
 
 /// What is behind the windows in a style.
 pub struct Backdrop {
-    picture: Option<PathBuf>,
+    pub(crate) picture: Option<PathBuf>,
     ground: Hsla,
     is_whole: bool,
 }
@@ -119,13 +120,12 @@ pub fn thumbnail(key: &str, is_narrow: bool, model: &Entity<Model>, cx: &App) ->
 
 /// The two styles as pictures beside each other.
 pub fn styles(now: &Now<'_>, is_narrow: bool, set: &Set, model: &Entity<Model>, cx: &App) -> AnyElement {
-    let state = model.read(cx);
-    let accent = accent(state.now("appearance.accent"));
+    let accent = cx.theme().accent;
     let height = if is_narrow { 110. } else { 144. };
     pictures(now, height, set, cx, |style| {
         let is_dark = style == "dark";
         let scheme = if is_dark { Scheme::Dark } else { Scheme::Light };
-        let backdrop = Backdrop::of_style(is_dark, state).draw(px(9.), model);
+        let backdrop = Backdrop::of_style(is_dark, model.read(cx)).draw(px(9.), model);
         div().size_full().child(backdrop).child(miniature(scheme, accent, height / 144.))
     })
 }
@@ -162,14 +162,19 @@ fn miniature(scheme: Scheme, accent: Hsla, scale: f32) -> Div {
         spread_radius: px(0.),
         inset: false,
     };
-    at(46., 23., 163., 99.)
+    let sample = div()
+        .relative()
+        .flex_none()
+        .w(px(163. * scale))
+        .h(px(99. * scale))
         .rounded(px(6. * scale))
         .bg(of.surface)
         .shadow(vec![shadow])
         .child(sidebar)
         .child(line(92., 10., 31.))
         .child(at(147., 7., 10., 10.).rounded_full().bg(of.text_primary.opacity(0.12)))
-        .child(card)
+        .child(card);
+    h_flex().absolute().inset_0().items_center().justify_center().child(sample)
 }
 
 /// The accents as discs, and what else there is in a menu behind them.
@@ -226,7 +231,7 @@ pub fn accents(now: &Now<'_>, set: &Set, cx: &App) -> AnyElement {
         }
     };
     let id = now.key.to_owned();
-    let row = h_flex().id(id).role(Role::Group, now.name.clone()).flex_wrap().justify_end();
+    let row = h_flex().id(id).role(Role::Group, now.name.clone()).w_full().flex_wrap();
     row.children(discs).children(well).child(more).into_any_element()
 }
 
@@ -238,9 +243,21 @@ pub fn wallpaper_page(
     model: &Entity<Model>,
     cx: &App,
 ) -> Vec<AnyElement> {
-    let (width, height) = if is_narrow { (320., 180.) } else { (448., 252.) };
-    let preview = Backdrop::of(now.key, model.read(cx)).draw(px(12.), model);
+    let (width, height) = if is_narrow { (320., 180.) } else { (400., 225.) };
+    let backdrop = Backdrop::of(now.key, model.read(cx));
+    let value = now.value.cloned().or_else(|| backdrop.picture.as_ref()?.to_str().map(Value::from));
+    let preview = backdrop.draw(px(12.), model);
     let preview = h_flex().w_full().justify_center().child(div().w(px(width)).h(px(height)).child(preview));
+    let other = if now.key == WALLPAPER { DARK_WALLPAPER } else { WALLPAPER };
+    let same = value.as_ref() == model.read(cx).now(other);
+    let set = crate::row::set(other, model);
+    let both = button(
+        "wallpaper-both",
+        if same && value.is_some() { "Used for Light and Dark" } else { "Use for Light and Dark" },
+    )
+    .disabled(now.disabled || same || value.is_none())
+    .on_click(move |_: &ClickEvent, _, cx| set(Ok(value.clone()), cx));
+    let preview = v_flex().w_full().items_center().gap(px(14.)).child(preview).child(both);
     vec![preview.into_any_element(), prefs::group(None).rows([row]).build(cx)]
 }
 

@@ -21,6 +21,10 @@ pub(crate) struct Said {
     pub modal: bool,
     /// Where it wants to be on the desktop, when it said so.
     pub place: Option<Point>,
+    /// A normal main window, eligible for tiling even if it gives a position.
+    pub main: bool,
+    /// Its position came from size hints, not just a configure request.
+    pub hinted: bool,
     /// What the user can do with it.
     pub standing: Standing,
     /// Whether it gets the keyboard when it opens.
@@ -79,6 +83,8 @@ pub(super) fn said_by(window: &X11Surface, own: Point, asked: bool, silent: bool
         parent: window.is_transient_for().filter(|_| !bare),
         modal: window.is_modal(),
         place: (bare || asked || hinted).then_some(own),
+        hinted,
+        main: !bare && kind == Normal && !skipped && window.is_transient_for().is_none() && !window.is_modal(),
         standing: match (bare || aside, skipped) {
             (false, false) => Standing::Listed,
             (false, true) if types => Standing::Unlisted,

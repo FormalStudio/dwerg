@@ -179,6 +179,7 @@ pub struct Row {
     is_dimmed: bool,
     is_marked: bool,
     note: Option<SharedString>,
+    subtitle: Option<SharedString>,
     control: Option<AnyElement>,
     below: Option<AnyElement>,
     press: Option<Handler>,
@@ -198,6 +199,7 @@ pub fn row(id: String, label: impl Into<SharedString>) -> Row {
         is_dimmed: false,
         is_marked: false,
         note: None,
+        subtitle: None,
         control: None,
         below: None,
         press: None,
@@ -248,6 +250,12 @@ impl Row {
         self
     }
 
+    /// A filename gets its own line so its length cannot squeeze the label.
+    pub fn subtitle(mut self, value: impl Into<SharedString>) -> Self {
+        self.subtitle = Some(value.into());
+        self
+    }
+
     /// The control at the end.
     pub fn control(mut self, control: impl IntoElement) -> Self {
         self.control = Some(control.into_any_element());
@@ -290,6 +298,7 @@ impl Row {
             .justify_center()
             .gap(px(2.))
             .child(first)
+            .children(self.subtitle.map(|line| small(line).truncate()))
             .children(self.help.into_iter().map(small))
             .children(self.below);
         let mut beside_control = h_flex()

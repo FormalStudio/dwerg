@@ -361,6 +361,39 @@ fn a_window_is_read_again_when_its_app_has_drawn_it_for_another_scale() {
     assert_ne!(after.at(126, 99), blue, "nothing of it is left over the notch");
 }
 
+/// The old picture can reach the new display first. The browser then redraws its title bar
+/// at a new width, keeping the same shadow margins and the same opaque regions.
+#[test]
+fn the_browser_can_lose_its_own_rounding_after_a_display_change() {
+    let desk = Desk::start(&["960x640*2"]);
+    let mut app = app(&desk);
+    let rounded = Drawn { size: WIDE, pixels: |x, y| shadowed(x, y, [12.; 4]), geometry: INSET, ..PLAIN };
+    let window = open(&desk, &mut app, &rounded);
+    desk.control(&Command::Swap { output: 1, by: "640x400".into() });
+    desk.frame();
+    app.sync();
+    let before = desk.report().corners;
+    let width = SIZE.0 - 40;
+    window.xdg.set_window_geometry(MARGIN, MARGIN, width, SIZE.1);
+    app.paint_with(&window.surface, (width + 2 * MARGIN, WIDE.1), |x, y| {
+        if (MARGIN..MARGIN + width).contains(&x) && (MARGIN..MARGIN + SIZE.1).contains(&y) {
+            BLUE
+        } else {
+            faint(0, 0.1)
+        }
+    });
+    window.surface.commit();
+    app.sync();
+    desk.frame();
+    let picture = desk.capture(2);
+    let (_, [x, y, w, _]) = desk.report().places[0];
+    let (right, top) = ((x + w) as u32, y as u32);
+    assert_ne!(picture.at(right - 2, top + 2), picture.at(right - 20, top + 2), "the square corner is cut");
+    window.surface.commit();
+    app.sync();
+    assert_eq!(desk.report().corners, before + 1, "read the new size once");
+}
+
 /// The right edge is at 271.25 pixels first, and then at 272.5: the app has it on the pixel before, and then on the one after.
 #[test]
 fn a_window_is_read_again_when_its_app_makes_it_another_part_of_a_pixel_wider() {

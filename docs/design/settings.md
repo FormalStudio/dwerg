@@ -137,7 +137,8 @@ a shortcut from GNOME comes before a plugin's and before that of an action nobod
 | `apps."<id>".scroll-speed` | 0.05 to 5 | 1 | a | O | |
 | `apps."<id>".touchpad-scroll-speed`, `apps."<id>".mouse-scroll-speed` | 0.05 to 5 | inherit the shared app factor | a | O | |
 
-Swipes, scrolling over the workspace dots and relative keyboard shortcuts skip empty workspaces.
+On the desktop, swipes skip empty workspaces. In the overview, a swipe can land on any preview, including the empty one at the end.
+Scrolling over the workspace dots and relative keyboard shortcuts skip empty workspaces.
 A minimized window still counts. Use Super with a number to visit an empty workspace, or move a window there.
 
 The direction of the workspace you leave sets the default gestures. With vertical switching, three or four fingers
@@ -341,6 +342,7 @@ leaves the second workspace with dots alone.
 | `appearance.radius` | 0 to 2, a factor | 1 | a | X | |
 | `appearance.blur` | 0 to 1 | 1 **new** | s | X I | |
 | `appearance.wallpaper`, `.wallpaper-dark` | file (JPEG, PNG, WebP, JPEG XL) or a colour | ours | s | S | |
+| `appearance.wallpaper-folder` | folder | none | s, pictures here and one folder below appear alongside Dwerg’s collection | O | |
 | `appearance.wallpaper-fit` | `"fill"`, `"fit"`, `"centre"`, `"tile"`, `"span"` | `"fill"` | s | T | |
 | `appearance.background-colour` | colour | `"#242429"` | a | T | |
 | `appearance.icons`, `.cursor`, `.cursor-size` | name, name, px | ours, ours, 24 | s | T G O | |

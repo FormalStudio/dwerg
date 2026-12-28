@@ -194,7 +194,7 @@ fn groups(page: Page) -> Vec<Together> {
         ],
         Page::Appearance => &[
             ("Style", &["appearance.style", "appearance.accent", "appearance.matugen-style", "appearance.gtk3-theme"]),
-            ("Background", &["appearance.wallpaper", "appearance.wallpaper-dark"]),
+            ("Background", &["appearance.wallpaper", "appearance.wallpaper-dark", "appearance.wallpaper-folder"]),
             ("Fonts", &["fonts.interface", "fonts.document", "fonts.monospace", "fonts.scale"]),
             ("Icons and Pointer", &["appearance.icons", "appearance.cursor", "appearance.cursor-size"]),
             ("Effects", &["appearance.blur"]),

@@ -291,7 +291,11 @@ fn one(now: &Now<'_>, kind: &Kind, id: String, file: &std::path::Path, set: &Set
             .into_any_element(),
         (Kind::File, _) => {
             let path = now.value.and_then(Value::as_str).unwrap_or_default();
-            let name = path.rsplit('/').next().unwrap_or(path).to_owned();
+            let name = if is_wallpaper(now.key) {
+                "Choose…".to_owned()
+            } else {
+                path.rsplit('/').next().unwrap_or(path).to_owned()
+            };
             button(id, if name.is_empty() { "Choose…".into() } else { name })
                 .tooltip(path.to_owned())
                 .disabled(disabled)

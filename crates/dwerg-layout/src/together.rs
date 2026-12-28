@@ -45,6 +45,15 @@ impl Together {
         self.wanted = to;
     }
 
+    /// A single window can follow the hand with its last picture. Keep the outstanding
+    /// request so the app still gets only the newest size when it answers.
+    pub fn follow_hand(&mut self) {
+        if self.windows.len() == 1 {
+            self.asked = self.wanted;
+            self.shown = self.wanted;
+        }
+    }
+
     /// Where the pointer pulled the border last.
     pub fn wanted(&self) -> Point {
         self.wanted

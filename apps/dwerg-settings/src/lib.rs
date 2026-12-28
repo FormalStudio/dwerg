@@ -12,6 +12,7 @@ mod cider;
 mod control;
 mod displays;
 mod fingers;
+mod gallery;
 mod gestures;
 mod headphones;
 mod installed;

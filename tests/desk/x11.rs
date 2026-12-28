@@ -447,8 +447,72 @@ fn a_window_moves_and_resizes_by_its_app_and_by_the_hand() {
     };
     drag(8, (100., 100.), (200., 70.));
     is((250, 130, 300, 240));
+    let wm_state = app.atom("WM_STATE");
+    let changes = ChangeWindowAttributesAux::new().event_mask(x11rb::protocol::xproto::EventMask::PROPERTY_CHANGE);
+    app.connection.change_window_attributes(window, &changes).unwrap();
+    app.events();
     drag(4, (549., 369.), (40., -30.));
     is((250, 130, 340, 210));
+    assert!(!app.events().iter().any(|e| matches!(e, Event::PropertyNotify(p) if p.atom == wm_state)));
+}
+
+/// A desktop client like Steam restores its last monitor's geometry and draws its own title bar.
+#[test]
+fn a_restored_x11_window_tiles_and_its_title_bar_can_maximize_and_drag() {
+    for source in ["hint", "configure", "size"] {
+        restored(source);
+    }
+}
+
+fn restored(source: &str) {
+    let desk = Desk::start(&["1600x1000*2"]);
+    let app = x11_app(&desk);
+    desk.control(&Command::Settings {
+        toml: "tiling.layout = 'scrolling'\ntiling.outer-gap = 8\ntiling.column-width = 0.6666666666666666\n[[windows.rule]]\napp = '*'\ntitle = 'size'\nwidth = 620".into(),
+    });
+    // A lone scrolling column always fills the display.
+    let first = app.window("first", (0, 0, 600, 450), GREEN);
+    open(&desk, &app, first, "first");
+    let window = app.window(source, (240, 920, 1900, 1150), BLUE);
+    if source == "configure" {
+        app.configure(window, &at(250, 930));
+    }
+    app.atoms(window, "_NET_WM_WINDOW_TYPE", &["_NET_WM_WINDOW_TYPE_NORMAL"]);
+    let mut hints = [0; 18];
+    hints[..7].copy_from_slice(&[u32::from(source == "hint") | 16, 240, 920, 0, 0, 1060, 640]);
+    app.numbers(window, AtomEnum::WM_NORMAL_HINTS.into(), AtomEnum::WM_SIZE_HINTS, &hints);
+    let tile = open(&desk, &app, window, source);
+    assert_eq!((tile.1, tile.3), (8, 484));
+    assert!((520..540).contains(&tile.2), "{tile:?}");
+    let there = app.place(window);
+    assert_eq!(there, (tile.0 * 2, 16, tile.2 * 2, 968));
+    app.configure(window, &at(240, 920).width(1900).height(1150));
+    desk.advance(ms(500));
+    assert_eq!(app.place(window), there);
+
+    let toggle = || {
+        let [one, other] = ["_NET_WM_STATE_MAXIMIZED_VERT", "_NET_WM_STATE_MAXIMIZED_HORZ"].map(|name| app.atom(name));
+        app.ask(window, "_NET_WM_STATE", [2, one, other, 1, 0]);
+        desk.advance(ms(500));
+    };
+    toggle();
+    assert_eq!(app.place(window), (0, 0, 1600, 1000));
+    toggle();
+    assert_eq!(app.place(window), there);
+
+    pointer(&desk, 400., 24.);
+    button(&desk, true);
+    app.connection.ungrab_pointer(x11rb::CURRENT_TIME).unwrap();
+    app.ask(window, "_NET_WM_MOVERESIZE", [800, 48, 8, 1, 1]);
+    pointer(&desk, 450., 94.);
+    desk.advance(ms(500));
+    let held = place(&desk, source);
+    assert_eq!(held.1, 78);
+    assert!(held.2 <= 800 && held.3 <= 500, "{source}: {held:?}");
+    if source == "size" {
+        assert_eq!(held.2, 620);
+    }
+    button(&desk, false);
 }
 
 #[test]

@@ -72,13 +72,16 @@ pub(super) struct Drawn {
     pub beyond: [bool; 4],
 }
 
-/// What a reading is good for. Not the size, nor who has the focus.
+/// What a reading is good for.
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct Key {
     told: Told,
     /// The scale of its display, and how many hundredths of a pixel its picture has for a point. The picture for another
     /// display comes later than the move there.
     drawn_for: (f64, i64),
+    /// A client with a shadow can redraw its own frame when resized. The new geometry
+    /// and buffer scale can already be known while the scene still has the old picture.
+    shadowed_picture: Option<(Rect, Rect)>,
     /// How far its size is from whole pixels, see [`apart`]. An edge between two can be on either of them.
     apart: [i64; 2],
     /// What is outside of the window's geometry on each side.
@@ -436,7 +439,16 @@ impl State {
             .zip(surface_size(root))
             .map_or(1., |(picture, shown)| f64::from(picture.0) / shown.width);
         let drawn_for = (scale, (wide * 100.).round() as i64);
-        let key = Key { told, drawn_for, apart: apart(window, scale), margins, points: std::array::from_fn(unknown) };
+        let shadowed_picture =
+            layers.iter().find(|layer| !whole && layer.surface == root).map(|layer| (layer.source, layer.rect));
+        let key = Key {
+            told,
+            drawn_for,
+            shadowed_picture,
+            apart: apart(window, scale),
+            margins,
+            points: std::array::from_fn(unknown),
+        };
         let Some(framed) = self.framing.windows.get_mut(&id) else { return };
         if framed.key.as_ref() == Some(&key) && !framed.stale && (framed.tries == 0 || framed.reading.is_some()) {
             return;

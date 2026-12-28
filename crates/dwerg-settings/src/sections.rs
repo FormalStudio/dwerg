@@ -57,6 +57,10 @@ table! {
             // A colour is that of both styles.
             import: Some(|said| if gnome::is_plain(said[1]) { None } else { picture(said[0]?) }),
         },
+        /// Where Settings looks for pictures for either style.
+        pub wallpaper_folder: Option<PathBuf> = None => Appearance / Shown: "Wallpaper Folder" {
+            words: "background pictures directory gallery",
+        },
         /// How the picture goes on a display.
         pub wallpaper_fit: Fit = Fit::Fill => Appearance / Advanced: "Picture Fit" {
             words: "background picture zoom scale stretch size wallpaper adjustment", gnome: &["org.gnome.desktop.background picture-options"],

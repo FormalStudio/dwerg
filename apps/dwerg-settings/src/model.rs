@@ -35,6 +35,8 @@ use crate::{
 /// What the threads beside the one that draws have to say.
 #[derive(Debug)]
 pub enum News {
+    /// A scan of the wallpaper folder, with its request number.
+    Wallpapers(u64, Result<Vec<PathBuf>, String>),
     /// Charge, health and history for the system battery.
     Battery(Option<Battery>),
     /// The file says something else now.
@@ -161,6 +163,7 @@ pub struct Model {
     read_only: bool,
     changes: BTreeMap<String, Change>,
     refused: BTreeMap<String, Refused>,
+    pub(crate) gallery: crate::gallery::Gallery,
     pub(crate) wallpapers: BTreeMap<&'static str, PathBuf>,
     /// Pictures that can not be shown.
     unseen: BTreeSet<PathBuf>,
@@ -217,6 +220,7 @@ impl Model {
             read_only: is_read_only(file),
             changes: BTreeMap::new(),
             refused: BTreeMap::new(),
+            gallery: Default::default(),
             wallpapers: BTreeMap::new(),
             unseen: BTreeSet::new(),
             last: 0,
@@ -255,6 +259,7 @@ impl Model {
         let is_of_the_file = matches!(news, News::Read { .. } | News::Written { .. });
         self.take(news, cx);
         if is_of_the_file {
+            self.scan_wallpapers(false);
             self.bindings = Bindings::of(self);
         }
         cx.notify();
@@ -311,6 +316,7 @@ impl Model {
                 }
                 self.asks = asked.filter(|asked| asked.id > self.answered);
             }
+            News::Wallpapers(scan, files) => self.gallery.loaded(scan, files),
             News::Battery(battery) => self.battery = battery,
             News::Told(told) => {
                 if let Told::Headphones(sets) = &told {

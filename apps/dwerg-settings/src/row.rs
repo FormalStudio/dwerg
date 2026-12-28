@@ -77,12 +77,36 @@ pub fn row(said: Said, record: &'static Record, key: &str, model: &Entity<Model>
             .tooltip(format!("{name}, {value}"))
             .on_click(move |_: &ClickEvent, window, cx| _ = cx.dispatch_action(window.id(), &open));
         let picture = appearance::is_wallpaper(key).then(|| appearance::thumbnail(key, said.is_narrow, model, cx));
-        let row = row.before(picture).note(Some(value)).control(with_retry(button, key, model, cx));
+        let row = if picture.is_some() { row.subtitle(value) } else { row.note(Some(value)) };
+        let row = row.before(picture).control(with_retry(button, key, model, cx));
         return row.on_press(move |window, cx| _ = cx.dispatch_action(window.id(), &press)).build(cx);
+    }
+    if key == crate::gallery::FOLDER {
+        let path = now.value.and_then(toml::Value::as_str);
+        if let Some(path) = path {
+            row = row.subtitle(path.rsplit('/').next().unwrap_or(path));
+        }
+        let choose =
+            button(key.to_owned(), "Choose…").disabled(now.disabled).on_click(move |_: &ClickEvent, window, cx| {
+                let set = set.clone();
+                window.open_dialog(cx, OpenDialog::directory().prompt("Choose Wallpaper Folder"), move |paths, cx| {
+                    if let Some(folder) = paths.and_then(|paths| paths.into_iter().next()) {
+                        set(
+                            folder
+                                .into_os_string()
+                                .into_string()
+                                .map(|path| Some(path.into()))
+                                .map_err(|_| "The folder name isn’t UTF-8.".to_owned()),
+                            cx,
+                        );
+                    }
+                });
+            });
+        return row.control(with_retry(choose, key, model, cx)).build(cx);
     }
     if key == "appearance.accent" {
         let accents = with_retry(appearance::accents(&now, &set, cx), key, model, cx);
-        return if said.is_narrow { row.below(accents) } else { row.control(accents) }.build(cx);
+        return row.below(accents).build(cx);
     }
     if key == windows::BUTTONS {
         let picture = windows::picture_of_buttons(state, cx);

@@ -291,6 +291,11 @@ fn use_control(app: &mut Settings<'_>, record: &Record) -> bool {
         app.act(&MoveItem { item: (*item).into(), to: None, before: None });
         return true;
     }
+    if record.key == "appearance.wallpaper-folder" {
+        app.cx.set_global(Chrome(Rc::new(Yes)));
+        app.click(&record.key);
+        return true;
+    }
     let node = app.need(&record.key);
     match node.role {
         Role::Switch => click(app.cx, app.window.id(), &record.key),
@@ -663,6 +668,50 @@ fn appearance_offers_installed_gtk_themes_and_material_styles(cx: &mut TestApp) 
     app.settle();
     assert!(app.file().contains("gtk3-theme = \"Other\""));
     assert_eq!(app.need("appearance.gtk3-theme=Other").checked, Some(true));
+}
+
+#[nd::test]
+fn the_accent_swatches_leave_the_label_a_line_of_its_own(cx: &mut TestApp) {
+    let mut app = Settings::open(cx, "[appearance]\naccent = 'blue'\n");
+    for width in [744., 480., 1080.] {
+        app.cx.resize_window(app.window.id(), nd::test::Size { width, height: 900. });
+        app.cx.run_until_idle();
+        let row = app.need("appearance.accent-row").bounds.unwrap();
+        let blue = app.need("appearance.accent=blue").bounds.unwrap();
+        let more = app.need("appearance.accent-more").bounds.unwrap();
+        assert!(row.size.height < 100., "{width}: {row:?}");
+        assert!(blue.origin.y >= row.origin.y + 20., "{width}: {blue:?}");
+        assert!(more.origin.x + more.size.width <= row.origin.x + row.size.width);
+    }
+}
+
+#[nd::test]
+fn a_picture_from_a_folder_can_be_used_for_both_styles(cx: &mut TestApp) {
+    let dir = tempfile::tempdir().unwrap();
+    let dark = dir.path().join("Dark");
+    fs::create_dir(&dark).unwrap();
+    let path = dark.join("A Large Body of Water Surrounded By Mountains.PNG");
+    image::RgbImage::new(24, 16).save(&path).unwrap();
+    fs::write(dir.path().join("note.txt"), "not a picture").unwrap();
+    let day = dir.path().join("day.png");
+    fs::copy(&path, &day).unwrap();
+    let mut app =
+        Settings::open(cx, &format!("[appearance]\nwallpaper-folder = {:?}\nwallpaper = {day:?}\n", dir.path()));
+    app.choose("appearance.wallpaper-dark");
+    let id = format!("wallpaper-false-{}", path.display());
+    app.wait("the gallery is ready", |app| app.node(&id).is_some());
+    assert_eq!(app.need(&format!("wallpaper-false-{}", day.display())).checked, Some(true));
+    app.click(&id);
+    app.settle();
+    assert_eq!(app.need(&id).checked, Some(true));
+    assert_eq!(app.model.read(app.cx).now("appearance.wallpaper").unwrap().as_str(), day.to_str());
+    app.click("wallpaper-both");
+    app.settle();
+    let saved: Table = app.file().parse().unwrap();
+    for key in ["wallpaper", "wallpaper-dark"] {
+        assert_eq!(saved["appearance"][key].as_str(), path.to_str());
+    }
+    assert!(!app.need("wallpaper-both").enabled);
 }
 
 #[nd::test]

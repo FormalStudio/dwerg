@@ -653,7 +653,10 @@ impl Panel {
 
     /// The style of the moment for this bar.
     fn style(&self, look: &Look) -> Style {
-        let style = look.bar(self.notch.is_some()).clone();
+        let mut style = look.bar(self.notch.is_some()).clone();
+        if self.notch.is_some() {
+            style.bar.fill = dwerg_ui::gpui::black();
+        }
         let height = match self.bar.height {
             Either::This(_) => self.notch.map(|notch| notch.height().max(style.bar_height())),
             Either::That(height) => Some(px(height as f32).max(style.em(24.))),
@@ -1299,6 +1302,7 @@ impl Panel {
         let signs = signs.filter(|_| self.bar.hide != BarHide::Never && !self.rests);
         let gap = style.em(4.);
         Pieces {
+            notched: self.notch.is_some(),
             desktop: style.bar,
             overview: Look::of(cx).overview.bar.ink,
             // Half a pixel, as far as the display has one.

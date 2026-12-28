@@ -208,6 +208,10 @@ impl Manager {
         if before.is_none_or(|(before, ..)| before != rect) {
             surface.configure(rect)?;
         }
+        // set_hidden rewrites WM_STATE even when nothing but the geometry changed.
+        if before.is_some_and(|(_, was, focused)| was == state && focused == active) {
+            return Ok(());
+        }
         surface.set_maximized(state.maximized)?;
         surface.set_fullscreen(state.fullscreen)?;
         surface.set_hidden(state.minimized)?;

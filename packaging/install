@@ -15,6 +15,7 @@ for example in greeting balanced; do
     install -Dm644 -t "$root/usr/share/dwerg/examples/$example" "$source_dir/manifest.toml" "$source_dir/main.js"
 done
 install -Dm644 -t "$root/usr/share/backgrounds/dwerg" "$here"/backgrounds/*.webp
+install -Dm644 -t "$root/usr/share/backgrounds/dwerg/thumbnails" "$here"/backgrounds/thumbnails/*.webp
 install -Dm644 -t "$root/usr/share/dwerg/earbuds" "$here"/earbuds/*.webp
 install -Dm644 -t "$root/usr/share/dbus-1/services" "$here"/dbus/*
 install -Dm644 -t "$root/usr/lib/systemd/user" "$here"/systemd/*

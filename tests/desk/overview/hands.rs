@@ -339,10 +339,16 @@ fn super_with_a_number_and_a_swipe_go_to_a_workspace() {
     super_and(&desk, TWO);
     assert_eq!(in_front(&mut shell, &model), 1);
     assert!(told(&mut shell, &model).iter().all(|event| event.contains("Settled")), "the overview has not moved");
+    swipe(300., 600);
+    assert_eq!(in_front(&mut shell, &model), 0);
+    view(&desk, 1);
+    rest(&desk);
+    swipe(-300., 600);
+    assert_eq!(in_front(&mut shell, &model), 1, "the dynamic spare is reachable in the overview");
 }
 
 #[test]
-fn relative_switches_skip_empty_workspaces_but_numbers_can_open_them() {
+fn swipes_skip_empty_workspaces_on_the_desktop_and_visit_each_in_the_overview() {
     let desk = Desk::start(&["800x600"]);
     desk.control(&Command::Settings { toml: "workspaces.count = 6".into() });
     let mut app = app(&desk);
@@ -368,9 +374,15 @@ fn relative_switches_skip_empty_workspaces_but_numbers_can_open_them() {
     assert_eq!(in_front(&mut shell, &model), 4);
     view(&desk, 1);
     rest(&desk);
+    for index in [3, 2, 1] {
+        swipe(300.);
+        assert_eq!(in_front(&mut shell, &model), index);
+    }
+    for index in [2, 3, 4, 5] {
+        swipe(-300.);
+        assert_eq!(in_front(&mut shell, &model), index);
+    }
     swipe(300.);
-    assert_eq!(in_front(&mut shell, &model), 1);
-    swipe(-300.);
     assert_eq!(in_front(&mut shell, &model), 4);
     view(&desk, 0);
     rest(&desk);

@@ -153,6 +153,10 @@ impl State {
             let now = self.now().since_start();
             let Some(pull) = &mut self.wm.pull else { return };
             pull.moved = false;
+            // Xwayland has another round trip before the new picture reaches us.
+            if self.xdg.x11_window(pull.window).is_some() {
+                pull.together.follow_hand();
+            }
             let ask = pull.together.next(now);
             let (asked, shown) = (pull.together.asked(), pull.together.shown());
             if shown == pull.asked.0 {

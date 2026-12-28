@@ -17,6 +17,10 @@ impl ChromeServices for Yes {
     fn alert(&self, cx: &mut App, _: WindowId, _: Alert, done: AlertCallback) {
         done(AlertResponse::Button(0), cx);
     }
-    fn open_dialog(&self, _: &mut App, _: WindowId, _: OpenDialog, _: OpenCallback) {}
+    fn open_dialog(&self, cx: &mut App, _: WindowId, dialog: OpenDialog, done: OpenCallback) {
+        if dialog.directories {
+            done(Some(vec!["/pictures".into()]), cx);
+        }
+    }
     fn save_dialog(&self, _: &mut App, _: WindowId, _: SaveDialog, _: SaveCallback) {}
 }

@@ -71,7 +71,7 @@ struct Switch {
     last: Point,
 }
 
-// Overview shows all numbered previews, but a gesture takes one step between occupied ones.
+// The desktop can still have empty previews in flight. Map the gesture back to their screen positions.
 fn slide_index(order: &[(usize, WorkspaceId)], value: f64) -> f64 {
     let i = (value as usize).min(order.len().saturating_sub(1));
     let Some(&(from, _)) = order.get(i) else { return value };
@@ -357,6 +357,12 @@ impl State {
         Some(Moves::Switch(Switch { output, tracker, upright, distance, order, last }))
     }
 
+    // A removed preview can still be on screen under the fingers. The dynamic spare is still in the layout.
+    fn swipe_destination(&self, output: OutputId, id: WorkspaceId) -> bool {
+        let layout = &self.desktop.layout;
+        (self.desktop.view != View::Desktop || layout.occupied(id)) && layout.workspaces(output).any(|w| w.id == id)
+    }
+
     fn switch_order(&self, output: OutputId) -> Vec<(usize, WorkspaceId)> {
         let layout = &self.desktop.layout;
         let active = layout.active_workspace(output);
@@ -366,7 +372,7 @@ impl State {
             .into_iter()
             .flat_map(|screen| screen.order())
             .enumerate()
-            .filter(|(_, id)| Some(*id) == active || layout.occupied(*id))
+            .filter(|(_, id)| Some(*id) == active || self.swipe_destination(output, *id))
             .collect()
     }
 
@@ -487,11 +493,7 @@ impl State {
                 (screen.held, screen.release) = (false, Some(release));
                 let to = order.get(release.target as usize).map(|(_, id)| *id);
                 let active = self.desktop.layout.active_workspace(output);
-                let there = |id: &WorkspaceId| {
-                    self.desktop.layout.occupied(*id)
-                        && self.desktop.layout.workspaces(output).any(|other| other.id == *id)
-                };
-                match to.filter(|to| Some(*to) != active && there(to)) {
+                match to.filter(|to| Some(*to) != active && self.swipe_destination(output, *to)) {
                     Some(to) => self.apply(Command::ActivateWorkspace(to)),
                     None => self.arrange(),
                 }

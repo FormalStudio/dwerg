@@ -305,7 +305,9 @@ A new window is given its size before its first picture, from the arrangement it
 3. **The limit is 100 ms,** which [no app has needed](#how-fast-apps-answer). After it the others go on without the late one. That window is stretched until it answers, and it is not waited for again during this pull unless it answers in time once.
 4. A border that moves only the windows of one column, or a free pair, is the same thing with a smaller set.
 
-So the border can lag behind the pointer by the answer of the slowest app that is still in time. The alternative is a border under the pointer with a hole or a cut on one side of it, which is what people call flicker.
+When only one X11 window resizes, its frame follows the pointer while Xwayland delivers the next picture. The app still has only one size to answer.
+
+A shared border can lag behind the pointer by the answer of the slowest app that is still in time. The alternative is a border under the pointer with a hole or a cut on one side of it, which is what people call flicker.
 
 **Edges are on whole pixels, also while they move,** and both neighbours round the same number. Otherwise a line of wallpaper shimmers between them. The offset of a strip is rounded too: it is a shift without a change of size, and text stays sharp in it.
 
