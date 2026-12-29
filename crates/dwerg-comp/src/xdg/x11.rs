@@ -88,6 +88,29 @@ impl Xdg {
         Some(id)
     }
 
+    /// The Steam desktop client's main window. Dialogs, games and the Big Picture UI have their own input.
+    pub(crate) fn steam_main(&self, id: WindowId) -> bool {
+        let Some(entry) = self.windows.get(&id) else { return false };
+        let Some(window) = entry.toplevel.x11() else { return false };
+        let said = &window.said;
+        said.main && !entry.wants_bar && said.info.app_id == "steam" && said.info.title == "Steam"
+    }
+
+    /// The ARM client sends no _NET_WM_MOVERESIZE on the empty part of its top row.
+    /// Its minimum height is 600 UI units, even when its UI scale differs from the output's.
+    pub(crate) fn steam_bar(&self, surface: &WlSurface, at: Point) -> Option<WindowId> {
+        let id = self.window(surface)?;
+        if !self.steam_main(id) {
+            return None;
+        }
+        let of = of_x11(surface)?;
+        let scale = f64::from(of.limits.min.1) / 600.;
+        let (width, _) = size_in_x11(surface, of)?;
+        // Leave the menus on the left, the account and buttons on the right, and the top resize edge.
+        let middle = 314. * scale..f64::from(width) - 430. * scale;
+        (middle.contains(&at.x) && (4. * scale..32. * scale).contains(&at.y)).then_some(id)
+    }
+
     /// The number in X11 of a window that is one of X11.
     pub(crate) fn x11_window(&self, window: WindowId) -> Option<u32> {
         self.windows.get(&window)?.toplevel.x11().map(|window| window.number)

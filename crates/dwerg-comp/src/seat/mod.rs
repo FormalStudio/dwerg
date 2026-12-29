@@ -245,7 +245,17 @@ impl State {
 
     /// The border or the title bar of a window at a point, for a hand that nothing else has.
     pub(crate) fn frame_below(&self, at: Point) -> Option<Below> {
-        let found = self.found_at(at).filter(|found| !matches!(found, Below::Surface(..)))?;
+        let found = match self.found_at(at)? {
+            Below::Surface(surface, point) => {
+                let id = self.xdg.steam_bar(&surface, point)?;
+                let window = self.desktop.layout().window(id)?;
+                if window.state.fullscreen || self.desktop.view() != View::Desktop {
+                    return None;
+                }
+                Below::Bar(id, None)
+            }
+            frame => frame,
+        };
         let menu = self.typists_menu().is_some() || self.menu().is_some() || self.shell_popup().is_some();
         (!menu && self.pointer_holder().is_none()).then_some(found)
     }

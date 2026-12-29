@@ -1,7 +1,7 @@
 //! A border that is pulled. The windows it is of get one size and no other until all have answered, and what the screen
 //! shows is from one moment: the picture of an app that was faster waits for the others ([`Together`]).
 
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, time::Duration};
 
 use dwerg_layout::{Command, Edges, Point, Rect, Size, Together, WindowId};
 use smithay::{
@@ -36,6 +36,8 @@ pub(super) struct Pull {
     /// Answers that nobody has seen yet.
     held: Vec<Answer>,
     timer: Option<TimerId>,
+    /// Until the hand pauses, scale the last picture without making the client redraw at intermediate sizes.
+    preview_until: Option<Duration>,
     /// The hand went on since the last frame.
     moved: bool,
     /// The hand has let go.
@@ -108,6 +110,7 @@ impl State {
             asked: (at, places),
             held: Vec::new(),
             timer: None,
+            preview_until: None,
             moved: false,
             ends: false,
         });
@@ -159,12 +162,20 @@ impl State {
         loop {
             let now = self.now().since_start();
             let Some(pull) = &mut self.wm.pull else { return };
+            // Steam reallocates its large X11 buffers on every configure. Keep a single border
+            // under the pointer and send the real size on a pause or release.
+            if pull.moved && pull.told.len() == 1 && self.xdg.steam_main(pull.window) {
+                pull.preview_until = Some(now + Duration::from_millis(80));
+            }
+            if pull.ends || pull.preview_until.is_some_and(|until| now >= until) {
+                pull.preview_until = None;
+            }
             pull.moved = false;
             // Xwayland has another round trip before the new picture reaches us.
             if self.xdg.x11_window(pull.window).is_some() {
                 pull.together.follow_hand();
             }
-            let ask = pull.together.next(now);
+            let ask = if pull.preview_until.is_some() { Vec::new() } else { pull.together.next(now) };
             let (asked, shown) = (pull.together.asked(), pull.together.shown());
             if shown == pull.asked.0 {
                 pull.shown.clone_from(&pull.asked.1);
@@ -186,7 +197,7 @@ impl State {
             }
         }
         let Some(pull) = &mut self.wm.pull else { return };
-        let (before, due) = (pull.timer.take(), pull.together.due());
+        let (before, due) = (pull.timer.take(), pull.preview_until.or_else(|| pull.together.due()));
         let done = pull.ends && due.is_none() && pull.together.shown() == pull.together.asked();
         if let Some(before) = before {
             self.cancel(before);

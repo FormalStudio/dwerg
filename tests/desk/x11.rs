@@ -515,6 +515,69 @@ fn restored(source: &str) {
     button(&desk, false);
 }
 
+fn steam_window(desk: &Desk, app: &X11App, scale: u16) -> u32 {
+    let window = app.window("Steam", (0, 0, 1100 * scale, 640 * scale), BLUE);
+    app.text(window, AtomEnum::WM_CLASS.into(), "steamwebhelper\0steam\0");
+    app.atoms(window, "_NET_WM_WINDOW_TYPE", &["_NET_WM_WINDOW_TYPE_NORMAL"]);
+    let mut hints = [0; 18];
+    hints[0] = 16;
+    hints[5] = 1010 * u32::from(scale);
+    hints[6] = 600 * u32::from(scale);
+    app.numbers(window, AtomEnum::WM_NORMAL_HINTS.into(), AtomEnum::WM_SIZE_HINTS, &hints);
+    app.configure(window, &at(40 * i32::from(scale), 50 * i32::from(scale)));
+    assert_eq!(open(desk, app, window, "Steam"), (40, 50, 1100, 640));
+    window
+}
+
+#[test]
+fn steam_moves_without_a_client_message_and_keeps_its_controls() {
+    let desk = Desk::start(&["2600x1600*2"]);
+    let app = x11_app(&desk);
+    let window = steam_window(&desk, &app, 2);
+    for (x, y) in [(70., 66.), (1090., 66.), (560., 100.)] {
+        app.events();
+        click(&desk, x, y);
+        assert!(app.events().iter().any(|e| matches!(e, Event::ButtonPress(p) if p.event == window)));
+    }
+    pointer(&desk, 560., 66.);
+    button(&desk, true);
+    pointer(&desk, 640., 136.);
+    desk.advance(ms(100));
+    assert_eq!(place(&desk, "Steam"), (120, 120, 1100, 640));
+    button(&desk, false);
+}
+
+#[test]
+fn steam_resize_previews_each_frame_and_sends_only_the_latest_size() {
+    let desk = Desk::start(&["1300x800"]);
+    let app = x11_app(&desk);
+    // x11_app disables the desktop frame, including the border that starts a resize.
+    desk.control(&Command::Settings { toml: "windows.round-corners = true".into() });
+    let window = steam_window(&desk, &app, 1);
+    let shown = |width: u16| {
+        let [x, y, w, h] = seen(&desk, BLUE).unwrap();
+        // The hairline covers the outermost pixels.
+        assert!((x - 40.).abs() <= 2. && (y - 50.).abs() <= 2. && (h - 640.).abs() <= 4.);
+        assert!((w - f64::from(width)).abs() <= 4., "got {w}, wanted {width}");
+    };
+    pointer(&desk, 1143., 250.);
+    button(&desk, true);
+    for by in [10, 20, 30, 40, 50, 60, 70, 80] {
+        pointer(&desk, 1143. + f64::from(by), 250.);
+        desk.advance(ms(16));
+        shown(1100 + by);
+        assert_eq!(app.place(window).2, 1100);
+    }
+    desk.advance(ms(250));
+    assert_eq!(app.place(window).2, 1180);
+    pointer(&desk, 1203., 250.);
+    desk.advance(ms(16));
+    button(&desk, false);
+    desk.advance(ms(32));
+    assert_eq!(app.place(window), (40, 50, 1160, 640));
+    shown(1160);
+}
+
 #[test]
 fn an_x11_title_bar_keeps_the_button_grab_across_a_key_press() {
     let desk = Desk::start(&["800x600"]);
