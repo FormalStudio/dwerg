@@ -15,6 +15,9 @@ decisions rest on. `docs/GAPS.md` is the plan and state of the mission that clos
   measured it.
 - Comments state a constraint the code cannot. No em dashes anywhere.
 - Build output stays in `target/`, run artifacts in `artifacts/`. Neither is committed.
+- `meshtop build` runs one build at a time for the whole account, other projects' included, and each starts in a
+  fresh directory. Put all the checks of a step in one invocation (`sh -c 'cargo test -p a && cargo clippy -p a'`),
+  scope them to the crates you changed, and do not build after every edit.
 - Never open a window or start a compositor on the owner's own session (the MacBook's or g815's).
   Test headless.
 - The README is for people who come across Dwerg, so it shows what makes them curious and leaves out how it was built. When
