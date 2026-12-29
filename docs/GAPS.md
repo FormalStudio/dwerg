@@ -108,6 +108,14 @@ which also keeps two agents out of one crate.
 Opus is Claude Opus 5.6, Codex is GPT-6.3 Astra, Claude Pulse is Opus 5.6 on the second account. Screens, motion and
 pictures are Codex's, services and the compositor are Opus's, and each family reviews the other's work.
 
+Since 2026-12-29 the lead runs the tasks itself. The mission run finished `kit-time`, `p3e`, `agents` and `qt` and then
+stood still: CanaryCode never took the four results in, so nothing that waited on them started (the fault is being
+fixed in CanaryCode). The run was stopped. The plan with every brief is kept in `artifacts/mission/plan.json`, and
+`artifacts/mission/brief <task>` prints one. The lead starts each task as a delegated child when the tasks it depends on
+have reported, up to four of Opus and two of Codex at once, and until Claude Pulse has usage again on 2027-01-01 its
+three reviews go to Opus on the main account. `artifacts/` is not committed: if it is lost, the table above and
+sections A to C say what each task builds, and the briefs are rewritten from them.
+
 ## Its rules
 
 * Workers leave their edits uncommitted. The lead commits and pushes a group when its review approves.
