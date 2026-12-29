@@ -145,6 +145,9 @@ What a day of work needs. The GNOME session stays installed. 2J and 2P keep the 
 Installer packages beyond Arch, Intel, AMD and NVIDIA hardware, translation, right-to-left layout, the
 settings import for any GNOME user, touch screens, documentation for plugin authors and their index, a first public release.
 
+The owner's own distribution, with its installer, live environment and site, is in [`DISTRO.md`](DISTRO.md). What was
+missing on 2026-12-29 and the mission that builds it is in [`GAPS.md`](GAPS.md) until its rows stand in the tables above.
+
 ## What can go wrong, and when we would know
 
 | Risk | Shows up in | If it happens |

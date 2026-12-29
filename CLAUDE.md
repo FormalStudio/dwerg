@@ -2,7 +2,8 @@
 
 Dwerg is a Wayland desktop in Rust: a Smithay compositor, a GPUI shell, NativeDesktop apps.
 `docs/VISION.md` is what it has to be. `docs/research/` holds the measurements and comparisons
-decisions rest on.
+decisions rest on. `docs/GAPS.md` is the plan and state of the mission that closes what was missing on
+2026-12-29, and `docs/DISTRO.md` is the distribution Dwerg is built for and what is planned after it.
 
 ## Rules
 
