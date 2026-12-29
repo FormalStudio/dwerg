@@ -51,6 +51,20 @@ most others had code.
 | Earbuds connect to this machine by themselves when their case opens nearby | 2J. The design had a "Connect" button there: the button stays for a headset that plays elsewhere | `earbuds` |
 | An app store over the sources a machine already has, with FormalSpec and without it | New: `crates/dwerg-store`, `apps/dwerg-store`. Decisions in `DISTRO.md`, "The app store" | `store`, started beside the mission |
 
+State of `earbuds` on 2026-12-29: built, reviewed twice by the other model family and approved after its fixes (80 tests,
+16 golden pictures, clean lints on g815). It is not committed yet: fifteen of its files also hold changes of mission
+tasks that are still running (`keyring.rs`, `sections.rs`, `shell.rs`, `stage.rs` and others), so it lands in the commit
+of the group those files belong to. No real headset was used. Left for the owner's MacBook, after the package is updated
+and Bluetooth restarted:
+
+1. Connect the AirPods once with the keyring unlocked, sign in again, open the case with both buds charging: one
+   automatic connection.
+2. Disconnect in Dwerg, close the case out of range, wait eight seconds, open it nearby: it connects again.
+3. Pause the phone with a bud in the ear: Dwerg offers Connect and leaves the phone its headset.
+4. Connect a Nothing or CMF headset once: its picture shows, earbuds connect by themselves, a charging headband only
+   gets the offer, and the microphone still works through PipeWire.
+5. Both buds crossing 20 % together: one moment and one announcement naming both.
+
 ## The mission
 
 It runs in CanaryCode from the chat "Map-based time zone setting", on branch `desktop-controls`, in one working tree.
