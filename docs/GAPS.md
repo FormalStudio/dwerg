@@ -49,6 +49,7 @@ most others had code.
 | --- | --- | --- |
 | The moment when a headset connects, as FormalShell shows one | 2J, `docs/design/earbuds/spec.md`, "Moment" | `earbuds`, started beside the mission |
 | Earbuds connect to this machine by themselves when their case opens nearby | 2J. The design had a "Connect" button there: the button stays for a headset that plays elsewhere | `earbuds` |
+| An app store over the sources a machine already has, with FormalSpec and without it | New: `crates/dwerg-store`, `apps/dwerg-store`. Decisions in `DISTRO.md`, "The app store" | `store`, started beside the mission |
 
 ## The mission
 

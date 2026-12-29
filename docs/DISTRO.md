@@ -46,6 +46,23 @@ session:
 The Updates section of About (firmware through fwupd, packages through pacman with a polkit helper) is the
 distribution's updater.
 
+## The app store
+
+Asked for on 2026-12-29: a store in the manner of Bazaar, written with NativeDesktop, that works with FormalSpec and
+without it. It has no repository of its own and never will: it shows what the machine's existing sources carry.
+
+| Question | Decision |
+| --- | --- |
+| Where it lives | `crates/dwerg-store` (catalog, sources, transactions, no UI) and `apps/dwerg-store` (the app) |
+| Sources | Every source the machine already has: the distro's repositories (pacman's sync databases on Arch, CachyOS's included), the AUR, every Flatpak remote (Flathub first). Names, icons, pictures and ratings come from AppStream, which those sources publish |
+| With FormalSpec | An install is `fspec app install <id>`: a commit to the spec, applied, pushed. Search is `fspec search`. Where the entry goes in the spec is a setting: the file, and this machine or this user |
+| Without FormalSpec | The same transactions run directly: Flatpak for the user, the distro's package manager through polkit, an AUR package built as the user and installed the same way |
+| Which of the two | Decided when it starts: FormalSpec when `fspec` is installed and the machine has a spec, and a switch in the store's settings |
+| Updates | One list with the Updates page of Settings, from the same crate |
+| Bazaar, GNOME Software, Discover | GPL. Read for behaviour, never copied |
+
+Task `store`, started beside the gaps mission. Design in `docs/design/store/`, facts in `docs/research/store.md`.
+
 ## Parts still to design
 
 | Part | Questions it has to answer |
