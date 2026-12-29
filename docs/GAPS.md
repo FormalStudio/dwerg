@@ -104,6 +104,9 @@ pictures are Codex's, services and the compositor are Opus's, and each family re
 * g815 is the testbed, handed over by the owner for this mission: a real Dwerg session on its screens is allowed
   there, and nowhere else. It is not reinstalled or wiped, and its Windows side and `~/Developer/no-claims` are left
   alone.
+* g815 builds around the clock for the owner's account since 2026-12-29 (`ANYTIME` in the dotfiles'
+  `modules/meshtop/build.py`), and a build takes a free builder instead of one queue for the account. When the owner
+  says so, building and testing move to the MacBook: `ANYTIME` names `mbp14` then, and the hardware pass runs there.
 * NativeDesktop may change. Its pin in `Cargo.toml` moves only when the lead has published the change: workers write
   it in the worktree `nativedesktop-wt/dwerg-mission` and name it in their report.
 
