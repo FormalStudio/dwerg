@@ -320,7 +320,8 @@ leaves the second workspace with dots alone.
   buttons; Settings says so once.
 * `windows.focus-new = "asked"`: a window that opens because of a click or a key gets the focus, proven by its activation token. Any other marks its icon.
 * Every `[[windows.rule]]` that fits counts, a later one over an earlier one. Of workspace and output the last rule that names one of them decides both, and one that names both means that
-  workspace of that display. Where each number is there once, with `"separate"` and a fixed count, the number decides. Rules count once for each window, at its first picture. A dialog takes no size and no place from them: it is with its window.
+  workspace of that display. Where each number is there once, with `"separate"` and a fixed count, the number decides. Workspace and output rules apply again when an app
+  hides a window and shows it again, including from the tray. Other rules count once for each window, at its first picture. A dialog takes no size and no place from them. It is with its window.
 * An app chooses its own id and title, so any app can be the one a rule is for. The most it gains is what the rule gives: a place on top or on every workspace, and no permission.
 * A window with the title that Firefox or Chromium give a video in a window of its own, in any language, is on top and on every workspace without a rule. Any app can say that title, so it is
   a window like the others while it covers more than half of a display or has a dialog. The window menu and a rule decide over it. `dev/video-titles.py` collects the titles.

@@ -1023,7 +1023,24 @@ fn a_window_on_a_workspace_that_nobody_sees_asks_to_be_looked_at() {
 }
 
 #[test]
-fn a_rule_counts_once_for_each_window() {
+fn a_window_that_returns_from_the_tray_opens_on_its_assigned_workspace() {
+    let desk = Desk::start(&["1280x800"]);
+    settings(&desk, "workspaces.count = 3\n[[windows.rule]]\napp = \"chat\"\nworkspace = 2");
+    let mut app = app(&desk);
+    let chat = opens(&mut app, "chat", |_| {});
+    assert!(is_on_the_next(&desk));
+
+    chat.surface.attach(None, 0, 0);
+    chat.surface.commit();
+    app.sync();
+    chat.toplevel.set_app_id("chat".into());
+    chat.surface.commit();
+    draws(&desk, &mut app, &chat, (300, 200));
+    assert!(is_on_the_next(&desk));
+}
+
+#[test]
+fn size_and_state_rules_count_once_for_each_window() {
     let desk = Desk::start(&["1280x800"]);
     settings(
         &desk,
