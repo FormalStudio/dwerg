@@ -76,8 +76,25 @@ if [ "$slots" -gt 0 ] && command -v flock >/dev/null; then
     done
     exec 8>&-
 fi
+# Under a daemon that runs as root, what the container writes in the checkout belongs to root, and its user cannot remove
+# a build copy afterwards. A rootless daemon and Docker Desktop map the owner themselves, and there uid 0 is the user.
+owner=
+if [ "$(uname -s)" = Linux ] && ! docker info --format '{{.SecurityOptions}}' 2>/dev/null | grep -q rootless; then
+    owner=$(id -u):$(id -g)
+fi
+# The command runs beside the shell so that a stop still reaches the chown.
+inside='
+"$@" &
+job=$!
+trap "kill $job 2>/dev/null" TERM INT
+wait $job
+code=$?
+if kill -0 $job 2>/dev/null; then wait $job; fi
+[ -z "$DWERG_OWNER" ] || find /src -xdev -user 0 -exec chown -h "$DWERG_OWNER" {} +
+exit $code'
 exec docker run --rm --init --cpus "$cpus" --cpu-shares 256 \
     -e CARGO_BUILD_JOBS="$cpus" -e NEXTEST_TEST_THREADS="$cpus" \
     -e CARGO_INCREMENTAL -e CARGO_PROFILE_DEV_DEBUG -e CARGO_TERM_COLOR -e CARGO_TARGET_DIR -e DWERG_BLESS \
     -e RUSTC_WRAPPER="${RUSTC_WRAPPER-sccache}" -e SCCACHE_DIR=/cache/sccache -e SCCACHE_CACHE_SIZE=5G \
-    -v "$PWD:/src" -v "${DWERG_CACHE:-dwerg-box}:/cache" "$image" nice -n 19 "$@"
+    -e DWERG_OWNER="$owner" \
+    -v "$PWD:/src" -v "${DWERG_CACHE:-dwerg-box}:/cache" "$image" sh -c "$inside" box nice -n 19 "$@"

@@ -108,6 +108,9 @@ pictures are Codex's, services and the compositor are Opus's, and each family re
 * g815 builds around the clock for the owner's account since 2026-12-29 (`ANYTIME` in the dotfiles'
   `modules/meshtop/build.py`), and a build takes a free builder instead of one queue for the account. When the owner
   says so, building and testing move to the MacBook: `ANYTIME` names `mbp14` then, and the hardware pass runs there.
+* While it is lent out g815 runs three builds at once with six jobs each (the number beside its name in `ANYTIME`),
+  since thirteen builds stood in line behind one. A latency budget that fails with two other builds running is run
+  again alone before anything is changed for it.
 * NativeDesktop may change. Its pin in `Cargo.toml` moves only when the lead has published the change: workers write
   it in the worktree `nativedesktop-wt/dwerg-mission` and name it in their report.
 
