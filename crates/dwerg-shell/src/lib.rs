@@ -12,6 +12,7 @@ mod calendar;
 mod capture;
 pub mod chimes;
 mod choices;
+mod clipboard;
 pub mod dash;
 mod desktop_menu;
 mod dialog;

@@ -6,6 +6,8 @@
 //!
 //! The model of the desktop comes from [`desktop`].
 
+pub(crate) mod clipboard;
+
 use std::{
     cell::{Cell, RefCell},
     collections::HashMap,
@@ -496,6 +498,7 @@ struct Shared {
     desktops: HashMap<ObjectId, Listener<DesktopEvent>>,
     locks: HashMap<ObjectId, Listener<LockEvent>>,
     drags: HashMap<ObjectId, Listener<DragEvent>>,
+    clipboard: Option<Listener<clipboard::Transfer>>,
     typing: HashMap<ObjectId, Listener<TypingEvent>>,
     tokens: HashMap<ObjectId, Then>,
     waits: HashMap<ObjectId, Waiting>,
@@ -581,6 +584,12 @@ impl Link {
             }
             Event::Drag(id, event) => {
                 let listener = self.0.borrow().drags.get(&id).cloned();
+                if let Some(listener) = listener {
+                    listener(event, cx);
+                }
+            }
+            Event::Clipboard(event) => {
+                let listener = self.0.borrow().clipboard.clone();
                 if let Some(listener) = listener {
                     listener(event, cx);
                 }
@@ -767,6 +776,7 @@ enum Event {
     Lock(ObjectId, LockEvent),
     Drag(ObjectId, DragEvent),
     Typing(ObjectId, TypingEvent),
+    Clipboard(clipboard::Transfer),
     Token(ObjectId, String),
     Idle(ObjectId, Idle),
 }

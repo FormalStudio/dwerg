@@ -12,6 +12,13 @@ Version 8 sends local brightness keys as `action_on(name, output)` with the disp
 Earlier versions use `action(name)` and the focused display. All-display keys continue to use `action`.
 External monitors need ddcutil and a readable DDC bus for their DRM connector.
 
+## Clipboard history
+
+Version 10 adds `dwerg_input_method_v1.paste`. The shell restores the chosen bytes with
+`ext-data-control-v1` on the same connection first. The compositor sends the paste shortcut
+only while the original surface still has focus and the popup is open. The selection stays available
+for subsequent pastes. The clipboard popup is omitted from screen shares and recordings.
+
 ## Bar menus
 
 Version 8 sends `popup_on(output)` immediately before a popup opens. The shell uses the compositor's choice to

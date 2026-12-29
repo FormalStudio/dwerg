@@ -129,7 +129,7 @@ pub fn draw(picture: &Entity<Picture>, side: Pixels, ink: Hsla, window: &Window,
     }
 }
 
-fn drawable(mut picture: RgbaImage) -> Arc<RenderImage> {
+pub(crate) fn drawable(mut picture: RgbaImage) -> Arc<RenderImage> {
     // GPUI has them blue first.
     picture.pixels_mut().for_each(|pixel| pixel.0.swap(0, 2));
     Arc::new(RenderImage::new(vec![Frame::new(picture)]))

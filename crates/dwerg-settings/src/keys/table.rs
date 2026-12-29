@@ -114,7 +114,7 @@ pub(super) static ROWS: &[Row] = &[
     popup("quick-settings", "Quick Settings", &["Super+s"]).gnome(Gnome::whole(shell!("toggle-quick-settings"))),
     popup("calendar", "Calendar", &["Super+v", "Super+m"]).gnome(Gnome::whole(shell!("toggle-message-tray"))),
     popup("emoji", "Emoji Picker", &["Super+period"]),
-    popup("clipboard", "Clipboard History", &[]).waits("4C"),
+    popup("clipboard", "Clipboard History", &["Super+ñ"]),
     popup("run", "Run a Command", &["Alt+F2"]).gnome(Gnome::whole(wm!("panel-run-dialog"))).waits("3D"),
     popup("log-out", "Log Out", &["Ctrl+Alt+Delete"]).gnome(Gnome::whole(media!("logout"))),
     told("focus-notification", "Go to the Notification", OverPopups, &["Super+n"])

@@ -272,6 +272,11 @@ impl State {
         // The user may have gone somewhere else while this was on its way.
         let same = open && into == focus.as_ref();
         let mut in_field = false;
+        if matches!(request, dwerg_input_method_v1::Request::Paste) {
+            let way = if same && focus.is_some() { self.paste_clipboard() } else { Way::NotDelivered };
+            object.committed(way);
+            return;
+        }
         let way = match &request {
             dwerg_input_method_v1::Request::Commit { text } if same && focus.is_none() => self.copy_text(text),
             dwerg_input_method_v1::Request::Commit { text } if same => {

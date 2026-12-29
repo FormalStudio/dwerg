@@ -39,7 +39,7 @@ const LONG_PRESS: Duration = Duration::from_millis(400);
 const SAYS_COPIED: Duration = Duration::from_secs(1);
 
 /// XKB's numbers of the keys that type nothing.
-mod keys {
+pub(crate) mod keys {
     pub const BACKSPACE: u32 = 0xff08;
     pub const TAB: u32 = 0xff09;
     pub const ENTER: u32 = 0xff0d;
@@ -54,15 +54,16 @@ mod keys {
     pub const ALT: [u32; 2] = [0xffe9, 0xffea];
     const TAB_BACK: u32 = 0xfe20;
     const PAD_ENTER: u32 = 0xff8d;
-    const PAD_LEFT: u32 = 0xff96;
-    const PAD_PAGE_DOWN: u32 = 0xff9b;
+    const PAD_HOME: u32 = 0xff95;
+    const PAD_END: u32 = 0xff9c;
 
     /// The key of the same name that is not on the number pad.
     pub fn plain(sym: u32) -> u32 {
         match sym {
             TAB_BACK => TAB,
             PAD_ENTER => ENTER,
-            PAD_LEFT..=PAD_PAGE_DOWN => sym - PAD_LEFT + LEFT,
+            PAD_HOME..=PAD_END => sym - PAD_HOME + 0xff50,
+            0xff9f => 0xffff, // Delete
             sym => sym,
         }
     }

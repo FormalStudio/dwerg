@@ -18,6 +18,15 @@ const APPLICATION: &str = "org.freedesktop.Application";
 /// The action that opens the emoji picker.
 pub const EMOJI_PICKER: &str = "emoji-picker";
 
+/// The picker an app wants to open with the token of a press.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Picker {
+    /// Emoji and characters.
+    Emoji,
+    /// Past copies.
+    Clipboard,
+}
+
 /// No token of the compositor's is longer. One goes on to it in a Wayland message, which ends the connection when it is
 /// over 4096 bytes.
 const LONGEST_TOKEN: usize = 256;
@@ -43,8 +52,8 @@ impl Asks {
         Ok(Self { bus, messages })
     }
 
-    /// The token of the next app that asks for the emoji picker, or none when the bus is gone.
-    pub async fn next(&mut self) -> zbus::Result<Option<String>> {
+    /// The token of the next app that asks for a picker, or none when the bus is gone.
+    pub async fn next(&mut self) -> zbus::Result<Option<(Picker, String)>> {
         while let Some(message) = self.messages.next().await {
             let message = message?;
             if message.message_type() != Type::MethodCall {
@@ -68,7 +77,7 @@ impl Asks {
 }
 
 /// The token in a call, if it has one, or what is wrong with the call.
-fn asked(call: &Message) -> Result<Option<String>, (&'static str, String)> {
+fn asked(call: &Message) -> Result<Option<(Picker, String)>, (&'static str, String)> {
     let header = call.header();
     let is = |name: Option<&str>, wanted: &str| name == Some(wanted);
     let at_path = is(header.path().map(|path| path.as_str()), PATH);
@@ -80,16 +89,17 @@ fn asked(call: &Message) -> Result<Option<String>, (&'static str, String)> {
     let said = body.deserialize::<(&str, Vec<Value<'_>>, HashMap<&str, Value<'_>>)>();
     let invalid = |why: String| ("org.freedesktop.DBus.Error.InvalidArgs", why);
     let (action, _, platform) = said.map_err(|error| invalid(error.to_string()))?;
-    if action != EMOJI_PICKER {
-        // Without its name, which can be as long as a message.
-        return Err(invalid(format!("the only action is {EMOJI_PICKER}")));
-    }
+    let picker = match action {
+        EMOJI_PICKER => Picker::Emoji,
+        "clipboard-history" => Picker::Clipboard,
+        _ => return Err(invalid("unknown picker".into())),
+    };
     // GTK has the second one from when tokens were of X11.
     let token = ["activation-token", "desktop-startup-id"].iter().find_map(|name| match platform.get(name) {
         Some(Value::Str(token)) => Some(token.as_str()),
         _ => None,
     });
-    Ok(token.filter(|token| !token.is_empty() && token.len() <= LONGEST_TOKEN).map(ToOwned::to_owned))
+    Ok(token.filter(|token| !token.is_empty() && token.len() <= LONGEST_TOKEN).map(|token| (picker, token.to_owned())))
 }
 
 #[cfg(test)]
@@ -108,7 +118,9 @@ mod tests {
     fn an_app_hands_over_its_token_by_either_name() {
         for name in ["activation-token", "desktop-startup-id"] {
             let asks = call(PATH, EMOJI_PICKER, [(name, Value::from("a-token"))].into());
-            assert_eq!(asked(&asks).unwrap().as_deref(), Some("a-token"));
+            assert_eq!(asked(&asks).unwrap(), Some((Picker::Emoji, "a-token".into())));
+            let history = call(PATH, "clipboard-history", [(name, Value::from("a-token"))].into());
+            assert_eq!(asked(&history).unwrap(), Some((Picker::Clipboard, "a-token".into())));
         }
     }
 

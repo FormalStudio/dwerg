@@ -37,6 +37,14 @@ not, and GNOME's settings stay as they are. `dwerg-import` prints what it would 
 Super opens the overview, whose dash has the apps that GNOME has there at first. A click starts one. Everything else is found by typing in
 the overview: `console` and Enter for GNOME's terminal, `settings` for those of Dwerg.
 
+Press **Super+ñ** (Cmd+ñ on a Mac keyboard) to revisit copied text, files and images. Type to search, move with
+the arrows and press Enter to paste. Click once to preview an item or twice to paste it.
+Shift+Enter puts the item back on the clipboard without pasting.
+Ctrl+P pins or unpins the selection. Delete removes it. **Clear recent** keeps your pins.
+
+Dwerg keeps up to 50 recent copies in memory. Only pins survive a restart. Copies marked sensitive by a password
+manager are skipped. To use a different key, change **Clipboard History** in keyboard shortcuts.
+
 To log out, click the status icons at the right end of the bar, then the power button, and choose **Log Out…**. This does it from a
 terminal, and closes every app without a question:
 

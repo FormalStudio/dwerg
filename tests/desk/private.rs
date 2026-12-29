@@ -241,6 +241,20 @@ fn a_banner_with_a_local_screenshot_stays_out_of_the_shared_picture() {
 }
 
 #[test]
+fn clipboard_history_stays_out_of_the_shared_picture() {
+    let desk = Desk::start(&["640x480"]);
+    let mut shell = crate::windows::shell(&desk);
+    let before = portal(&desk);
+    let history = shell.part(dwerg_test::Role::Popup, "clipboard", None, (320, 200));
+    shell.fill(&history, (320, 200), INK);
+    desk.control(&Command::Toggle { name: "clipboard".into() });
+    shell.sync();
+    desk.advance(ms(500));
+    assert!(desk.capture(1).bounds(rgba(INK)).is_some());
+    assert!(portal(&desk) == before);
+}
+
+#[test]
 fn an_x11_window_is_covered_by_its_class() {
     let desk = Desk::start(&["640x480"]);
     let x11 = crate::x11::client::x11_app(&desk);

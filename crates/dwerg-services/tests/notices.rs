@@ -345,7 +345,7 @@ fn a_name_stays_with_who_has_it_and_then_stays_here() {
         let interface = Some("org.freedesktop.Application");
         let calls = app.call_method(Some(asked::NAME), asked::PATH, interface, "ActivateAction", &said);
         let (heard, answer) = future::zip(asks.next(), calls).await;
-        assert_eq!(heard.unwrap().as_deref(), Some("a-token"));
+        assert_eq!(heard.unwrap(), Some((asked::Picker::Emoji, "a-token".into())));
         answer.unwrap();
     });
 }

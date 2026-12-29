@@ -99,6 +99,18 @@ impl State {
             keyboard.inject_text_keysyms(self, &letters, time);
             return Way::Typed;
         }
+        self.paste_clipboard()
+    }
+
+    /// The history has already replaced the selection, including for Xwayland.
+    pub(crate) fn paste_clipboard(&mut self) -> Way {
+        let Some((focus, keyboard)) = self.keyboard_focus().zip(self.seats.keyboard_handle()) else {
+            return Way::NotDelivered;
+        };
+        if self.is_locked() || is_shells(&focus) {
+            return Way::NotDelivered;
+        }
+        self.reads_by_seat();
         let window = self.xdg.window(&self.xdg.base(&focus));
         let shift = window.is_some_and(|window| is_terminal(&self.xdg.info(window).app_id));
         let key = (0..=LAST_LETTER).find(|key| self.letter(*key) == Some('v')).unwrap_or(V);

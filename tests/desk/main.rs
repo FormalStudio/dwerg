@@ -10,6 +10,7 @@
 //! | `idle`, `lock` | 2K |
 //! | `cast`, `sharing` | 3B |
 //! | `emoji` | 2I |
+//! | `clipboard_history` | 4C |
 //! | `frame_ring` | 2A |
 //! | `memory` | 1G |
 //! | `chimes`, `notices`, `osd` | 2F |
@@ -39,6 +40,7 @@ mod bench;
 mod binary;
 mod cast;
 mod chimes;
+mod clipboard_history;
 mod costs;
 mod damage;
 mod dash;

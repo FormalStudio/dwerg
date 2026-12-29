@@ -478,7 +478,10 @@ impl State {
                     }));
             if (surface.role == Role::Banner
                 || switcher
-                || matches!(surface.name.as_str(), "screenshot" | "calendar" | "sharing" | "authentication"))
+                || matches!(
+                    surface.name.as_str(),
+                    "screenshot" | "clipboard" | "calendar" | "sharing" | "authentication"
+                ))
                 && let Some(node) = surface.node
                 && self.scene.node(node).is_some_and(|node| node.visible)
             {

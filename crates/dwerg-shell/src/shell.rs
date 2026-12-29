@@ -1,6 +1,6 @@
 use std::{collections::HashMap, path::PathBuf, rc::Rc, time::Duration};
 
-use dwerg_services::asked::Asks;
+use dwerg_services::asked::{Asks, Picker as Requested};
 use dwerg_settings::{BarDisplays, Settings};
 use dwerg_ui::gpui::{App, AppContext, Context, DisplayId, Entity, Task};
 
@@ -8,6 +8,7 @@ use crate::{
     apps::Apps,
     calendar::{self, Calendar},
     choices::{self, Choices, Row},
+    clipboard::Clipboard,
     dash::{self, Dash, Typed},
     desktop_menu::DesktopMenu,
     dialogs::end::{self, Ends},
@@ -62,6 +63,7 @@ pub struct Shell {
     sharing: Option<Entity<Sharing>>,
     switcher: Option<Entity<Switcher>>,
     emoji: Option<Entity<Picker>>,
+    clipboard: Option<Entity<Clipboard>>,
     osds: HashMap<DisplayId, Entity<Osd>>,
     _playing: Entity<now_playing::Views>,
     _hanging: Entity<Hanging>,
@@ -123,6 +125,7 @@ impl Shell {
             sharing: None,
             switcher: None,
             emoji: None,
+            clipboard: None,
             osds: HashMap::new(),
             _playing: playing,
             _hanging: hanging,
@@ -184,10 +187,17 @@ impl Shell {
         cx.spawn(async move |cx| {
             let heard = async {
                 let mut asks = Asks::start().await?;
-                while let Some(token) = asks.next().await? {
-                    let open = |shell: &mut Self, cx: &mut Context<Self>| {
-                        if let Some(emoji) = &shell.emoji {
-                            emoji.update(cx, |emoji, cx| emoji.open_for_app(token, cx));
+                while let Some((picker, token)) = asks.next().await? {
+                    let open = |shell: &mut Self, cx: &mut Context<Self>| match picker {
+                        Requested::Emoji => {
+                            if let Some(emoji) = &shell.emoji {
+                                emoji.update(cx, |emoji, cx| emoji.open_for_app(token, cx));
+                            }
+                        }
+                        Requested::Clipboard => {
+                            if let Some(history) = &shell.clipboard {
+                                history.update(cx, |history, cx| history.open_for_app(token, cx));
+                            }
                         }
                     };
                     if shell.update(cx, open).is_err() {
@@ -197,7 +207,7 @@ impl Shell {
                 anyhow::Ok(())
             };
             if let Err(error) = heard.await {
-                tracing::warn!("no app can open the emoji picker: {error}");
+                tracing::warn!("no app can open a picker: {error}");
             }
         })
         .detach();
@@ -269,6 +279,9 @@ impl Shell {
             }
             if let Some(emoji) = &self.emoji {
                 emoji.update(cx, |emoji, cx| emoji.measure(cx));
+            }
+            if let Some(history) = &self.clipboard {
+                history.update(cx, |history, cx| history.measure(cx));
             }
             if let Some(layouts) = &self.layouts {
                 layouts.update(cx, |layouts, cx| layouts.measure(cx));
@@ -493,6 +506,12 @@ impl Shell {
             match switcher::open(self.shown.desktop.clone(), self.apps.clone(), cx) {
                 Ok(switcher) => self.switcher = Some(switcher),
                 Err(error) => tracing::error!("no switcher: {error:#}"),
+            }
+        }
+        if self.clipboard.is_none() {
+            match Clipboard::open(self.shown.desktop.clone(), cx) {
+                Ok(history) => self.clipboard = Some(history),
+                Err(error) => tracing::error!("no clipboard history: {error:#}"),
             }
         }
         if self.emoji.is_none() {

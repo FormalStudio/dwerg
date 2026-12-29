@@ -627,3 +627,38 @@ fn a_wayland_app_that_does_not_read_what_it_pastes_stops_nobody() {
     out.read_to_end(&mut content).unwrap();
     assert!(!content.is_empty() && large().starts_with(&content), "{} bytes", content.len());
 }
+
+#[test]
+fn clipboard_history_restores_the_selection_before_ctrl_v_in_an_x11_app() {
+    use crate::stage::{ENTER, Scene};
+    use dwerg_comp::control::Command;
+
+    let stage = Scene { outputs: &["1024x768"], windows: &[], ..Scene::default() }.open();
+    let desk = &stage.desk;
+    let (mut owner, manager, device) = clicked(desk, "first");
+    let copy = source(&mut owner, &manager, &[TEXT], b"from history");
+    device.set_selection(Some(&copy), 0);
+    desk.until("the shell reads the copy", |_| {
+        owner.sync();
+        owner.last(&copy, "Send").is_some()
+    });
+    drop(owner);
+    let (x11, window) = with_window(desk);
+    let own = x11.hidden(window);
+    desk.control(&Command::Toggle { name: "clipboard".into() });
+    let open = |report: &dwerg_test::Report| report.surfaces.iter().any(|s| s.name == "clipboard" && s.open);
+    stage.rest(open);
+    x11.events();
+    stage.press(ENTER);
+    stage.rest(|r| !open(r));
+    let presses: Vec<_> = x11
+        .events()
+        .into_iter()
+        .filter_map(|event| match event {
+            Event::KeyPress(key) => Some((key.detail, u16::from(key.state))),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(presses, [(47 + 8, 4)], "Ctrl+V");
+    assert_eq!(x11.paste(own, "CLIPBOARD", "UTF8_STRING"), Some(b"from history".into()));
+}

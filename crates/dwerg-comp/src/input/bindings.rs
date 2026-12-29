@@ -291,7 +291,7 @@ mod tests {
 
     #[test]
     fn a_shortcut_is_the_key_with_its_symbol_in_each_layout_and_else_the_american_one() {
-        let keys = "close = [\"Super+q\"]\nclipboard = [\"Super+ñ\"]\nfullscreen = [\"Super+[\"]";
+        let keys = "close = [\"Super+q\"]\nfullscreen = [\"Super+[\"]";
         // Spanish, French, and Greek, which has no Latin letters at all.
         let of = bindings("es,fr,gr", "", keys);
         let free = |layout, with, key| name(&of, layout, with, key, Scope::Free);
