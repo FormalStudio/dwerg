@@ -86,7 +86,7 @@ impl Tool {
     }
 
     pub(super) fn record(&mut self, cx: &mut Context<Self>) {
-        let Some(shot) = self.shot.as_ref() else { return };
+        let Some(shot) = self.shots.first() else { return };
         let Some(rect) = shot.selection() else { return };
         let dimensions = shot.pixels.dimensions();
         let region = crop(rect, shot.request.room, dimensions);

@@ -1001,9 +1001,9 @@ impl State {
     }
 
     /// The dialog that is open.
-    fn dialog(&self) -> Option<&WlSurface> {
+    fn dialog(&self) -> Option<&RoleSurface> {
         let mut all = self.shell.surfaces.iter();
-        all.find(|s| s.role == Role::Dialog && s.node.is_some() && s.open).map(|s| &s.surface)
+        all.find(|s| s.role == Role::Dialog && s.node.is_some() && s.open)
     }
 
     /// Whether all input is for the lock, also before there is anything of it, or for a dialog.
@@ -1024,7 +1024,16 @@ impl State {
         if self.is_locked() {
             return self.shell.surfaces.iter().any(|s| s.role == Role::Lock && s.surface == *base);
         }
-        self.dialog().is_none_or(|dialog| dialog == base)
+        let Some(dialog) = self.dialog() else { return true };
+        // One screenshot picker has a dialog on every display. Other dialogs stay exclusive.
+        dialog.surface == *base
+            || dialog.name == "screenshot"
+                && dialog.surface.id().same_client_as(&base.id())
+                && self
+                    .shell
+                    .surfaces
+                    .iter()
+                    .any(|s| s.role == Role::Dialog && s.name == dialog.name && s.open && s.surface == *base)
     }
 
     /// What is open by itself closes when the session is locked. A dialog stays for afterwards. What an OSD says can be

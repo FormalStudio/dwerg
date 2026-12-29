@@ -94,6 +94,62 @@ fn escape_saves_nothing_and_enter_takes_the_display_without_the_popup() {
 }
 
 #[test]
+fn print_can_select_on_another_display_at_its_native_scale() {
+    let home = tempfile::tempdir().unwrap();
+    let desk = studio_with(home.path(), &["1200x800", "1800x1200*1.5"], UNTURNED);
+    let stage = &desk.stage;
+    let frozen = stage.desk.capture(2).part((300, 225, 600, 450));
+    stage.key(99); // Print
+    stage.rest(selecting);
+    stage.point(1200. + 200., 150.);
+    stage.button(true);
+    stage.point(1200. + 600., 450.);
+    stage.button(false);
+    let picture = saved(stage, home.path());
+    assert_eq!((picture.width, picture.height), (600, 450));
+    assert!(picture == frozen, "the selection came from the wrong display or scale");
+}
+
+#[test]
+fn enter_follows_the_pointer_across_displays_and_escape_closes_both() {
+    let home = tempfile::tempdir().unwrap();
+    let desk = studio_with(home.path(), &["1200x800", "1000x700"], UNTURNED);
+    let stage = &desk.stage;
+    begin(&desk);
+    stage.point(1500., 300.);
+    stage.point(300., 300.);
+    stage.key(ESCAPE);
+    stage.rest(|r| !selecting(r));
+    assert!(!home.path().join("clipboard").exists());
+    begin(&desk);
+    stage.point(1500., 300.);
+    stage.key(ENTER);
+    let picture = saved(stage, home.path());
+    assert_eq!((picture.width, picture.height), (1000, 700));
+}
+
+#[test]
+fn window_mode_can_pick_a_window_after_crossing_displays() {
+    let home = tempfile::tempdir().unwrap();
+    let desk = studio_with(home.path(), &["1200x800", "1200x800"], UNTURNED);
+    let stage = &desk.stage;
+    crate::windows::wish(&stage.desk, "org.example.Other", (1500., 200.));
+    let other = stage.app.borrow_mut().window("org.example.Other", (400, 300), 0xff0252d8);
+    stage.settle();
+    let [x, y, w, h] = stage.desk.capture(2).bounds([2, 82, 216, 255]).unwrap();
+    stage.point(300., 300.);
+    stage.key(99);
+    stage.rest(selecting);
+    stage.key(4); // 3, Window
+    stage.app.borrow_mut().commit(&other.surface, (400, 300), 0xffff0000);
+    stage.point(1200. + x + w / 2., y + h / 2.);
+    stage.click(LEFT);
+    let picture = saved(stage, home.path());
+    assert!(picture.bounds([2, 82, 216, 255]).is_some());
+    assert!(picture.width < 1200);
+}
+
+#[test]
 fn dragging_backwards_crops_the_frozen_picture_at_the_displays_native_scale() {
     let home = tempfile::tempdir().unwrap();
     let desk = studio(home.path(), "1800x1200*1.5");
@@ -368,27 +424,31 @@ fn the_shade_beside_a_selection_stays_even_while_dragging() {
 }
 
 #[test]
-fn annotating_a_selection_redacts_native_pixels_before_copying() {
+fn annotating_on_the_other_display_redacts_native_pixels_before_copying() {
     let home = tempfile::tempdir().unwrap();
-    let desk = studio(home.path(), "1800x1200*1.5");
+    let desk = studio_with(home.path(), &["1200x800", "1800x1200*1.5"], UNTURNED);
     let stage = &desk.stage;
     begin(&desk);
     stage.key(18); // E
-    stage.point(300., 200.);
+    stage.point(1200. + 300., 200.);
     stage.button(true);
-    stage.point(900., 600.);
-    stage.button(false);
-    stage.settle();
-    assert!(selecting(&stage.desk.report()));
+    stage.point(1200. + 900., 600.);
+    // Press G inside the half second in which an abruptly removed dialog would suppress keys.
+    stage.desk.control(&Command::Button { code: LEFT, pressed: false });
+    stage.desk.advance(ms(100));
+    let report = stage.desk.report();
+    let mut open = report.surfaces.iter().filter(|s| s.name == "screenshot" && s.open);
+    assert_eq!(open.next().unwrap().output, 2);
+    assert!(open.next().is_none());
     assert!(!home.path().join("clipboard").exists());
     stage.key(34); // G
-    stage.point(540., 290.);
+    stage.point(1200. + 540., 290.);
     stage.button(true);
     // Release on the toolbar. Returning to the image without pressing
     // must not shrink the redaction away from its center.
-    stage.point(660., 760.);
+    stage.point(1200. + 660., 760.);
     stage.button(false);
-    stage.point(550., 310.);
+    stage.point(1200. + 550., 310.);
     stage.settle();
     stage.key(ENTER);
     let picture = saved(stage, home.path());

@@ -15,9 +15,6 @@ use nd_icons::Icon;
 
 impl Frozen {
     fn choose(&mut self, mode: Mode) {
-        if mode == Mode::Window && self.windows.is_empty() {
-            return;
-        }
         self.request.mode = mode;
         self.start = None;
         self.pointer = None;
@@ -61,9 +58,31 @@ impl Frozen {
 }
 
 impl Tool {
+    fn activate(&mut self, output: u32, cx: &mut Context<Self>) -> Option<&mut Frozen> {
+        if self.closing || self.editor.is_some() {
+            return None;
+        }
+        let active = self.shots.first()?;
+        if active.request.output != output {
+            if active.start.is_some() {
+                return None;
+            }
+            let mode = active.request.mode;
+            let index = self.shots.iter().position(|shot| shot.request.output == output)?;
+            self.shots.swap(0, index);
+            self.shots[0].choose(mode);
+            cx.notify();
+        }
+        self.shots.first_mut()
+    }
+
     fn key(&mut self, event: &KeyDownEvent, cx: &mut Context<Self>) {
-        let Some(shot) = self.shot.as_mut() else { return };
-        match event.keystroke.key.as_str() {
+        let key = event.keystroke.key.as_str();
+        if key == "3" && self.shots.iter().all(|shot| shot.windows.is_empty()) {
+            return;
+        }
+        let Some(shot) = self.shots.first_mut() else { return };
+        match key {
             key @ ("1" | "2" | "3") => {
                 shot.choose(match key {
                     "1" => Mode::Screen,
@@ -117,7 +136,19 @@ impl Tool {
 
 impl Render for Tool {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let Some(shot) = &self.shot else { return div().into_any_element() };
+        if self.closing {
+            return div().into_any_element();
+        }
+        // The first render of each window precedes open_surface returning its handle.
+        let Some(index) = self
+            .shots
+            .iter()
+            .position(|shot| shot.surface.as_ref().is_none_or(|surface| surface.window() == window.window_handle()))
+        else {
+            return div().into_any_element();
+        };
+        let shot = &self.shots[index];
+        let output = shot.request.output;
         if let Some(ed) = &mut self.editor {
             ed.refresh(&shot.pixels, shot.request.room, window, cx);
             return Self::editing(&self.focus, window, cx, ed, shot.preview.clone()).into_any_element();
@@ -125,6 +156,20 @@ impl Render for Tool {
         let style = Look::of(cx).desktop.on(window);
         let ink = style.shell.on_osd;
         let panel = style.shell.osd;
+        let release = move |tool: &mut Self, event: &MouseUpEvent, _: &mut Window, cx: &mut Context<Self>| {
+            if let Some(shot) = tool.shots.first_mut()
+                && shot.request.output == output
+                && shot.start.is_some()
+            {
+                shot.pointer = Some(event.position);
+                if shot.selection().is_some() {
+                    tool.finish(true, cx);
+                } else {
+                    shot.start = None;
+                    cx.notify();
+                }
+            }
+        };
         let mut canvas = div()
             .id("capture-canvas")
             .size_full()
@@ -132,8 +177,8 @@ impl Render for Tool {
             .child(img(shot.preview.clone()).size_full())
             .on_mouse_down(
                 MouseButton::Left,
-                cx.listener(|tool, event: &MouseDownEvent, _, cx| {
-                    if let Some(shot) = &mut tool.shot {
+                cx.listener(move |tool, event: &MouseDownEvent, _, cx| {
+                    if let Some(shot) = tool.activate(output, cx) {
                         shot.start = Some(event.position);
                         shot.pointer = shot.start;
                         shot.selected = None;
@@ -141,8 +186,8 @@ impl Render for Tool {
                     }
                 }),
             )
-            .on_mouse_move(cx.listener(|tool, event: &MouseMoveEvent, _, cx| {
-                if let Some(shot) = &mut tool.shot {
+            .on_mouse_move(cx.listener(move |tool, event: &MouseMoveEvent, _, cx| {
+                if let Some(shot) = tool.activate(output, cx) {
                     // Moving a crosshair over a frozen desktop needs no redraw.
                     if shot.request.mode != Mode::Window && shot.start.is_none() {
                         return;
@@ -155,24 +200,26 @@ impl Render for Tool {
                     }
                 }
             }))
-            .on_mouse_up(
-                MouseButton::Left,
-                cx.listener(|tool, event: &MouseUpEvent, _, cx| {
-                    if let Some(shot) = &mut tool.shot
-                        && shot.start.is_some()
-                    {
-                        shot.pointer = Some(event.position);
-                        if shot.selection().is_some() {
-                            tool.finish(true, cx);
-                        } else {
-                            shot.start = None;
-                            cx.notify();
-                        }
-                    }
-                }),
-            );
+            .on_mouse_up(MouseButton::Left, cx.listener(release))
+            .on_mouse_up_out(MouseButton::Left, cx.listener(release));
+        let dialog = div()
+            .id("screenshot")
+            .role(Role::Dialog)
+            .aria_label("Take Screenshot")
+            .relative()
+            .size_full()
+            .track_focus(&self.focus)
+            .on_key_down(cx.listener(|tool, event, _, cx| tool.key(event, cx)))
+            .on_mouse_down(MouseButton::Right, cx.listener(|tool, _, _, cx| tool.finish(false, cx)));
+        canvas = if self.shots[0].request.mode == Mode::Select {
+            canvas.cursor_crosshair()
+        } else {
+            canvas.cursor_default()
+        };
+        if index != 0 {
+            return dialog.child(canvas).into_any_element();
+        }
         let room = shot.request.room;
-        canvas = if shot.request.mode == Mode::Select { canvas.cursor_crosshair() } else { canvas.cursor_default() };
         if let Some((id, rect)) = shot.window()
             && let Some(image) = shot.windows.get(&id)
         {
@@ -275,7 +322,7 @@ impl Render for Tool {
             .rounded(height / 2. + px(7.))
             .shadow_lg();
         for (mode, label, icon) in modes {
-            if mode == Some(Mode::Window) && shot.windows.is_empty() {
+            if mode == Some(Mode::Window) && self.shots.iter().all(|shot| shot.windows.is_empty()) {
                 continue;
             }
             let record = label == "Record";
@@ -307,7 +354,7 @@ impl Render for Tool {
                         tool.annotate = !tool.annotate;
                         cx.notify();
                     } else if let Some(mode) = mode {
-                        if let Some(shot) = &mut tool.shot {
+                        if let Some(shot) = tool.shots.first_mut() {
                             shot.choose(mode);
                             cx.notify();
                         }
@@ -368,18 +415,7 @@ impl Render for Tool {
             toolbar = toolbar.child(audio);
         }
         let toolbar = toolbar.child(bar);
-        div()
-            .id("screenshot")
-            .role(Role::Dialog)
-            .aria_label("Take Screenshot")
-            .relative()
-            .size_full()
-            .track_focus(&self.focus)
-            .on_key_down(cx.listener(|tool, event, _, cx| tool.key(event, cx)))
-            .on_mouse_down(MouseButton::Right, cx.listener(|tool, _, _, cx| tool.finish(false, cx)))
-            .child(canvas)
-            .children(shot.start.is_none().then_some(toolbar))
-            .into_any_element()
+        dialog.child(canvas).children(shot.start.is_none().then_some(toolbar)).into_any_element()
     }
 }
 
@@ -394,6 +430,7 @@ mod tests {
         let pixels = image::RgbaImage::new(100, 100);
         let preview = super::super::drawable(pixels.clone());
         let mut shot = Frozen {
+            surface: None,
             request: super::super::Request {
                 serial: None,
                 display: DisplayId::from(1),

@@ -183,7 +183,7 @@ impl Editor {
 
 impl Tool {
     fn edit_drag(&mut self, at: Point<Pixels>, start: bool, end: bool, cx: &mut Context<Self>) {
-        let Some(shot) = self.shot.as_mut() else { return };
+        let Some(shot) = self.shots.first_mut() else { return };
         let Some(ed) = self.editor.as_mut() else { return };
         let p = ed.pos(at, &shot.pixels);
         if start {
