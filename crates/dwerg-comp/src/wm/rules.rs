@@ -70,18 +70,27 @@ impl State {
         said.flat_map(of).collect()
     }
 
-    /// Has a new window as the rules of the user want it. Of two that say something else the last one counts. They count
-    /// once for each window: one that comes back is as its app has it.
+    /// The last matching placement wins each time the app maps the window. Repeating other rules could, for
+    /// example, minimise a window just as the user brings it back from the tray.
     pub(crate) fn rule_window(&mut self, new: &mut NewWindow) {
-        let (mut video, mut size) = (self.xdg.video(new.id), [None; 2]);
-        if !self.xdg.is_ruled(new.id) {
-            let mut maximise_by_rule = false;
-            let info = self.xdg.info(new.id);
-            let title = Video { on_top: true, everywhere: true, suspended: false };
-            video = is_picture(&info.title).then_some(title);
-            // A dialog is where its window is, and as large as it wants.
-            let rules = self.settings.windows.rules_for(&info.app_id, &info.title).filter(|_| new.parent.is_none());
-            for rule in rules {
+        let first = !self.xdg.is_ruled(new.id);
+        let info = self.xdg.info(new.id);
+        let mut video = if first {
+            is_picture(&info.title).then_some(Video { on_top: true, everywhere: true, suspended: false })
+        } else {
+            self.xdg.video(new.id)
+        };
+        let mut size = [None; 2];
+        let mut maximise_by_rule = false;
+        // A dialog is where its window is, and as large as it wants.
+        let rules = self.settings.windows.rules_for(&info.app_id, &info.title).filter(|_| new.parent.is_none());
+        for rule in rules {
+            let output = rule.output.as_deref().and_then(|name| self.output_called(name));
+            let workspace = rule.workspace.and_then(|number| self.workspace_numbered(number, output));
+            if output.or(workspace.and_then(|workspace| self.output_with(workspace))).is_some() {
+                (new.output, new.workspace) = (output, workspace);
+            }
+            if first {
                 size = [rule.width.or(size[0]), rule.height.or(size[1])];
                 new.floats = rule.floating.or(new.floats);
                 if let Some(on_top) = rule.on_top {
@@ -92,11 +101,6 @@ impl State {
                     new.state.sticky = everywhere;
                     video.iter_mut().for_each(|video| video.everywhere = false);
                 }
-                let output = rule.output.as_deref().and_then(|name| self.output_called(name));
-                let workspace = rule.workspace.and_then(|number| self.workspace_numbered(number, output));
-                if output.or(workspace.and_then(|workspace| self.output_with(workspace))).is_some() {
-                    (new.output, new.workspace) = (output, workspace);
-                }
                 match rule.state {
                     Some(RuleState::Maximised) => maximise_by_rule = true,
                     Some(RuleState::Fullscreen) => new.state.fullscreen = true,
@@ -104,7 +108,9 @@ impl State {
                     None => {}
                 }
             }
-            new.output = new.workspace.and_then(|workspace| self.output_with(workspace)).or(new.output);
+        }
+        new.output = new.workspace.and_then(|workspace| self.output_with(workspace)).or(new.output);
+        if first {
             if maximise_by_rule {
                 new.state.maximized = true;
             } else if new.state.maximized
