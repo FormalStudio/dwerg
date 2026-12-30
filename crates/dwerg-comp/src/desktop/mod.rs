@@ -22,9 +22,9 @@ pub(crate) use grip::Hand;
 pub(crate) use hands::{DRAGS, FLING, Swiped};
 pub(crate) use message::{Text, write};
 pub(crate) use nodes::Seen;
-pub(crate) use upload::{Pixels, Room};
 #[cfg(feature = "test-control")]
 pub use upload::Uploads;
+pub(crate) use upload::{Pixels, Room};
 
 use self::wallpaper::Ground;
 use crate::{State, TimerId, strip::LongPress};
