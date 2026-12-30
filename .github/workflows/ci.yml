@@ -33,7 +33,7 @@ permissions:
 env:
   DWERG_CACHE: /home/runner/dwerg-cache
   # A command someone typed publishes nothing.
-  DWERG_PUBLISH: ${{ inputs.run && '' || '1' }}
+  DWERG_PUBLISH: ${{ !inputs.run && '1' || '' }}
   CARGO_INCREMENTAL: 0
   # The target directory is in the cache already, and both do not fit into what a repository may keep.
   RUSTC_WRAPPER: ""
