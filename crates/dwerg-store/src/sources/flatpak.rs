@@ -45,6 +45,12 @@ impl Remote {
     fn id(&self) -> RemoteId {
         RemoteId::new(&*self.name, self.reach)
     }
+
+    /// Whether it is Flathub itself, whose word on who makes an app counts. Any remote can have its name.
+    fn is_flathub(&self) -> bool {
+        let url = url::Url::parse(&self.url);
+        url.is_ok_and(|url| url.scheme() == "https" && url.host_str() == Some("dl.flathub.org") && url.port().is_none())
+    }
 }
 
 /// Flatpak.
@@ -257,7 +263,7 @@ impl Source for Flatpak {
                     installed_size,
                     installed: None,
                     aur: None,
-                    verified: component.verified,
+                    verified: component.verified && remote.is_flathub(),
                 };
                 let app = App { offers: vec![offer], ..component.app.clone() };
                 listings.push(Listing { app, aliases: component.aliases.clone() });
@@ -344,6 +350,29 @@ mod tests {
             (size("1.1 GB"), size("83.6 kB"), size("12 bytes"), size("?")),
             (Some(1_100_000_000), Some(83_600), Some(12), None)
         );
+    }
+
+    #[test]
+    fn flathub_is_told_by_its_address() {
+        let is_flathub = |name: &str, url: &str| {
+            Remote { name: name.into(), title: "Flathub".into(), url: url.into(), reach: Reach::User }.is_flathub()
+        };
+        assert!(
+            is_flathub("flathub", "https://dl.flathub.org/repo/")
+                && is_flathub("hub", "https://dl.flathub.org/beta-repo/")
+        );
+        for other in [
+            "http://dl.flathub.org/repo/",
+            "https://flathub.org/repo/",
+            "https://dl.flathub.org.example.org/repo/",
+            "https://dl.flathub.org@example.org/repo/",
+            "https://dl.flathub.org:8443/repo/",
+            "https://example.org/dl.flathub.org/",
+            "file:///dl.flathub.org",
+            "",
+        ] {
+            assert!(!is_flathub("flathub", other), "{other}");
+        }
     }
 
     #[test]

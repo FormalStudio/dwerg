@@ -67,7 +67,7 @@ pub fn groups(model: &Entity<Model>, cx: &App) -> Vec<prefs::Group> {
         let menu = move |menu: ContextMenu, _: &mut Window, _: &mut App| {
             left.iter().fold(menu, |menu, (id, name)| menu.item(*name, AddFinger((*id).into())))
         };
-        let add = menu_button("add-finger", Icon::Plus, menu).tooltip("Add Fingerprint");
+        let add = menu_button("add-finger", Icon::Plus, menu).tooltip("Add Fingerprint").focusable();
         rows.push(prefs::row("add-finger-row".into(), "Add Fingerprint").control(add).build(cx));
     }
     vec![prefs::group(Some("Fingerprints".into())).rows(rows)]
@@ -85,9 +85,11 @@ fn saved(finger: &str, model: &Entity<Model>, cx: &App) -> AnyElement {
     });
     let title = format!("Remove {label}?");
     let row = prefs::row(format!("{finger}-row"), label.clone()).help(trouble);
+    let disabled = state.is_removing(&finger);
     let remove = icon_button(format!("remove-{finger}"), Icon::Trash)
         .tooltip(format!("Remove {label}"))
-        .disabled(state.is_removing(&finger))
+        .tab_stop(!disabled)
+        .disabled(disabled)
         .on_click(move |_: &ClickEvent, window, cx| {
             let (model, finger) = (model.clone(), finger.clone());
             let body = "It no longer unlocks anything on this computer.";
@@ -173,6 +175,7 @@ pub fn step(model: &Entity<Model>, leave: impl Fn(&mut Window, &mut App) + 'stat
         let (this, again) = (this.clone(), again.clone());
         leaves("finger-again", name)
             .variant(ButtonVariant::Accent)
+            .focusable()
             .on_click(move |_: &ClickEvent, _, cx| this.update(cx, |model, cx| model.add_finger(&again, cx)))
     };
     let (first, second) = match adding.end {
@@ -183,7 +186,7 @@ pub fn step(model: &Entity<Model>, leave: impl Fn(&mut Window, &mut App) + 'stat
         Some(End::InUse | End::Failed) => ("Cancel", Some("Try Again")),
         None => ("Cancel", None),
     };
-    let first = leaves("finger-leave", first).on_click(move |_: &ClickEvent, window, cx| leave(window, cx));
+    let first = leaves("finger-leave", first).focusable().on_click(move |_: &ClickEvent, window, cx| leave(window, cx));
     let column = v_flex()
         .w_full()
         .max_w(px(600.))
@@ -194,7 +197,7 @@ pub fn step(model: &Entity<Model>, leave: impl Fn(&mut Window, &mut App) + 'stat
         .child(h_flex().mt(px(16.)).gap(px(12.)).child(first).children(second.map(goes_on)));
     let inside = v_flex().w_full().min_h_full().flex_none().px(px(18.)).pt(px(24.)).pb(px(32.)).items_center();
     let inside = inside.justify_center().child(column);
-    div().id("adding-finger").flex_1().min_h_0().w_full().overflow_y_scroll().child(inside).into_any_element()
+    prefs::scroll("adding-finger".into(), "Add Fingerprint".into(), inside)
 }
 
 /// How large the drawing is.

@@ -228,7 +228,8 @@ impl State {
         self.tell_modifiers();
     }
 
-    fn field(&self) -> (bool, Purpose) {
+    /// Whether a text field is in use, and what for.
+    pub(crate) fn field(&self) -> (bool, Purpose) {
         let field = self.text_field();
         // An app can say that a field is secret with its hint alone, whatever it is for.
         let secret = (ContentHint::HiddenText | ContentHint::SensitiveData).bits();
@@ -250,6 +251,7 @@ impl State {
             }
         }
         self.forget_commits();
+        self.tell_field(false);
     }
 
     /// The app hears of something else than commits next, from the user or from a program that types.

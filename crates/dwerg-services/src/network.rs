@@ -15,7 +15,7 @@ use zbus::{
     zvariant::{DynamicType, ObjectPath, OwnedObjectPath, OwnedValue, Type as Signature, Value},
 };
 
-pub use enterprise::{Authority, Enterprise, EnterpriseError, Inner, Keeps, Method, Profile, profiles, read, save};
+pub use enterprise::{Authority, Enterprise, EnterpriseError, Inner, Keeps, Method, Profile, profiles, read, save, save_again};
 
 use crate::{
     bus::name_of,

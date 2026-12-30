@@ -259,7 +259,7 @@ impl Alpm {
             };
             // A page with which a network asks for a login is no list, and half of one is worse than the one from before.
             let fetched = fetched.and_then(|bytes| {
-                database(&bytes[..], name).map_err(|error| Error::failed(server, error))?;
+                database(&bytes[..], name).map_err(|error| Error::failed(web::host(server), error))?;
                 Ok(bytes)
             });
             match fetched {

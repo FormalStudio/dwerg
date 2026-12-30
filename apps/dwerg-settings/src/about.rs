@@ -84,6 +84,7 @@ pub(crate) fn device(view: &View, narrow: bool, cx: &Context<View>) -> Option<pr
         .label("Device Name")
         .text(draft.clone())
         .select_on_focus(0..draft.chars().count())
+        .tab_stop(!device.saving)
         .disabled(device.saving)
         .on_change(cx.listener(|view, change: &TextChanged, _, cx| {
             view.device.draft = Some(change.text.to_string());
@@ -100,9 +101,11 @@ pub(crate) fn device(view: &View, narrow: bool, cx: &Context<View>) -> Option<pr
             "Save"
         };
         let name = draft.clone();
+        let disabled = device.saving || name.trim().is_empty();
         button("save-device-name", label)
             .accent()
-            .disabled(device.saving || name.trim().is_empty())
+            .tab_stop(!disabled)
+            .disabled(disabled)
             .on_click(cx.listener(move |view, _: &ClickEvent, _, cx| view.rename(&name, cx)))
     });
     let controls =

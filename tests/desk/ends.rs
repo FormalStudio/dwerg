@@ -89,6 +89,36 @@ fn both(desk: &Desk, scale: f64) -> Image {
 }
 
 #[test]
+fn an_app_can_ask_to_log_out_but_escape_keeps_the_session() {
+    let desk = Desk::open(Scene { machine: &["ends=1"], ..Scene::default() }, laptop());
+    let bus = async_io::block_on(zbus::connection::Builder::address(&*desk.machine.address).unwrap().build()).unwrap();
+    let args = (
+        "ask-log-out",
+        Vec::<zbus::zvariant::Value<'_>>::new(),
+        std::collections::HashMap::<&str, zbus::zvariant::Value<'_>>::new(),
+    );
+    let asked = || {
+        async_io::block_on(bus.call_method(
+            Some("org.dwerg.Shell"),
+            "/org/dwerg/Shell",
+            Some("org.freedesktop.Application"),
+            "ActivateAction",
+            &args,
+        ))
+    };
+    desk.stage.desk.until("the shell accepts the request", |_| asked().is_ok());
+    desk.stage.desk.until("Log Out opens", is_open);
+    assert!(asked().is_err(), "another app request must not close the dialog");
+    sleep(ms(2500));
+    desk.stage.settle();
+    assert!(is_open(&desk.stage.desk.report()), "only the user can confirm an app request");
+    assert!(goes_on(&desk.stage));
+    desk.stage.key(ESCAPE);
+    closes(&desk);
+    assert!(goes_on(&desk.stage));
+}
+
+#[test]
 fn it_looks_right_in_both_schemes_at_both_scales() {
     for (scheme, settings) in [("dark", DARK), ("light", LIGHT)] {
         for scale in [1, 2] {
@@ -165,6 +195,8 @@ fn it_waits_for_good_when_an_app_would_lose_something() {
     // The user can still have it so.
     desk.stage.key(RIGHT);
     assert_eq!(ends(&desk), ["end LogOut"]);
+    let told = desk.machine.told_apps();
+    assert!(!told.is_empty() && told.iter().all(|told| told == "Asks"), "{told:?}");
 }
 
 /// What was asked about is not what would happen now, so it is asked again and nothing is lost.
@@ -214,8 +246,17 @@ fn enter_and_escape_and_asking_once_more_take_it_back() {
         desk.stage.desk.until("the dialog opens", is_open);
         desk.stage.settle();
         sleep(READ);
+        assert_eq!(desk.machine.told_apps(), ["Asks"]);
         takes_back();
         closes(&desk);
+        let begun = std::time::Instant::now();
+        let mut told = Vec::new();
+        while told.is_empty() {
+            assert!(begun.elapsed() < Duration::from_secs(20), "the apps do not hear that the session stays");
+            sleep(ms(5));
+            told = desk.machine.told_apps();
+        }
+        assert_eq!(told, ["Stays"]);
     }
     assert!(goes_on(&desk.stage));
 }

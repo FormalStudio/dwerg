@@ -132,6 +132,7 @@ list, borrow keys and type. So:
   [`dwerg-share-v1`](../protocol/dwerg-share-v1.xml) instead, which nobody else sees: it names the app, the shell asks the user, and the compositor gives out sources for what was chosen.
   The compositor keeps the list and ends a share itself, before the portal is told ([the rules](PROTOCOL.md#sharing-the-screen)).
   * The portal takes questions about casts and pictures only from the owner of `org.freedesktop.portal.Desktop`, since the question says which app it is for and what that was allowed before.
+  * It is told that the session is about to end by the shell, and that it ends or stays by the compositor. It knows them by the owner of `org.dwerg.Shell` and `org.gnome.SessionManager`, and since the bus gives a name to whoever asks first, by the process as well: the compositor's listens on the Wayland socket, and the shell's is a child of that. While somebody else has such a name nobody is let in by it: apps are not told then, and the session ends all the same.
   * It draws nothing. What it asks for an app, such as which app opens a file or which keys it may have, goes to the shell as `org.dwerg.Asks`, which takes it only from the owner of the portal backend's name, and each dialog names the app. A share is never asked that way: the compositor asks for those itself.
   * Global shortcuts are the compositor's `xx-hotkey-v1`, and what holds off idle or sleep is in the same list as for apps without a sandbox, so neither has rules of its own.
   * *What that does not stop:* a program outside of a sandbox can write into the store where the frontend keeps what was allowed, or take the frontend's name before it starts. It can write the user's settings too, which allow a program all pictures. The wall is for sandboxed apps, which reach neither.
@@ -224,7 +225,7 @@ Keeping a popup mapped buys the first frame and costs its buffers, 10 to 14 MB o
 | `dwerg-shell --login` | one, a process for each try at greetd | from the first key |
 | `dwerg-portal` | main, D-Bus, one that sleeps until `settings.toml` changes, one for each cast with PipeWire and a Wayland connection of its own, one for each session with shortcuts or captured input, and one for each app that uses `libei`. The compositor writes a cast's pictures straight into PipeWire's buffers, so nothing of PipeWire is in the compositor | from the first app that asks to the end of the session, since apps ask once and are told of changes after that |
 | `Xwayland` | its own | from the first X11 client to a while after the last |
-| `dwerg-plugin-host` | one, a process per plugin in a sandbox without network, files or bus | while evaluating a panel label |
+| `dwerg-plugin-host` | one, a process per plugin in a sandbox without network, files or bus | while evaluating a panel label, what a plugin asks the shell to fetch, its view or its reminders |
 
 **Why one compositor thread.** The spike's frame takes 0.27 ms of processor time on that thread, and `formalwm`'s
 takes 0.75 ms of GPU time idle and 1.46 ms while a window is dragged under quick settings, on the integrated Intel chip of the
@@ -286,13 +287,13 @@ crates/
   dwerg-ui         controls only a shell has: panel items, dots, tiles    nd-gpui, nd-adwaita, nd-gesture, unicode-bidi, unicode-segmentation
   dwerg-shell      panel, dash, popups, lock, greeter                     anim, ui, protocol, services, settings, setup, theme, nd-icons, image, resvg, serde, serde_json
   dwerg-setup-ui   region and keyboard pickers for Settings and setup     setup, nd, nd-adwaita
-  dwerg-services   audio, players, network, power, tray, notifications,   setup, settings (the proxy), store, ipp (CUPS), FormalShell's fs-* crates, zbus, aes, cbc, hkdf, num-bigint and sha2 (gcr's exchange), async-io, async-channel, base64, blocking, chrono, futures-lite, getrandom, image, openh264, pipewire, pure-rust-locales, re_mp4, serde_json, sha1_smol, shlex, ureq, url, zeroize
+  dwerg-services   audio, players, network, power, tray, notifications,   setup, settings (the proxy), store, ipp (CUPS), FormalShell's fs-* crates, zbus, aes, cbc, hkdf, num-bigint and sha2 (gcr's exchange), async-io, async-channel, base64, blocking, calcard, chrono, futures-lite, getrandom, image, openh264, pipewire, pure-rust-locales, re_mp4, roxmltree, serde_json, sha1_smol, shlex, ureq, url, zeroize
   dwerg-settings   records, layers, the files, watched by both processes  theme, serde, shlex, toml, tempfile, rustix,
                                                                    libc
   dwerg-theme      palettes from a picture or a theme, files for toolkits image, jxl-oxide, material-colors
   dwerg-headphones the protocols of AirPods, Nothing and CMF              made by 2J
   dwerg-session    the systemd session, its end, restore, report, housekeeping   settings (which programs start with it), theme (what Qt has), async-channel, futures-lite, rustix, zbus, libc (terminal signals for live)
-  dwerg-store      the app store without windows: sources, engines        settings, async-channel, blocking, flate2, quick-xml, rustix, ruzstd, serde_json, tar, ureq, url
+  dwerg-store      the app store without windows: sources, engines        settings, async-channel, blocking, flate2, fspec-gate (what a built package gives the rights of root), quick-xml, rustix, ruzstd, serde_json, sha2, tar, ureq, url
   dwerg-curtain    what outlives the change between login and session      libc, rustix, serde, serde_json, tempfile
   dwerg-portal     the portal backend                                     protocol, settings, theme, async-channel, futures-lite, gbm, image, pipewire, reis, rustix, serde, serde_json, wayland-client, wayland-protocols, xkbcommon, zbus
   dwerg-plugin-api local installation and manifests                     rustix, serde, toml
@@ -300,8 +301,8 @@ crates/
   dwerg-test       virtual clock, scripted clients, golden images, gates  comp, render
   dwerg-wlcs       the compositor as Mir's conformance suite loads it     comp, layout, settings, wlcs
 apps/
-  dwerg-settings   the Settings app, package `dwerg-settings-app`         plugin-api, protocol, services, settings, setup, setup-ui, ui, nd, nd-backend-gpui, nd-ui, async-channel, async-executor, chrono, roxmltree, rustix, toml, xkbcommon, zeroize
-  dwerg-store      the Store app, package `dwerg-store-app`               store, nd, nd-adwaita, nd-icons, async-channel, async-io, tracing, tracing-subscriber
+  dwerg-settings   the Settings app, package `dwerg-settings-app`         plugin-api, protocol, services, settings, setup, setup-ui, ui, nd, nd-backend-gpui, nd-ui, async-channel, async-executor, async-lock (one authorization at a time on Users), chrono, roxmltree, rustix, toml, xkbcommon, zeroize
+  dwerg-store      the Store app, package `dwerg-store-app`               store, nd, nd-adwaita, nd-backend-gpui (held keys and the time a question was presented), nd-icons, async-channel, async-io, tracing, tracing-subscriber
 ```
 
 The first three know no Wayland and no GPU. `dwerg-layout` takes a command and returns what changed; the compositor and
@@ -317,6 +318,12 @@ and its tests in its own directory. A new module costs one line in `state.rs`, w
 
 One async stack: async-io, with GPUI's executor in the shell and zbus' own on the compositor's `bus` thread. No tokio. The compositor itself knows no D-Bus: `dwerg-comp` has the trait and the end of the queue, and `dwerg-bus` the rest.
 It locks, unlocks and draws without a bus, with one that goes away, and with one that never answers.
+
+**Signals are taken off a connection as they come,** by `bus::hear` in `dwerg-services`. zbus reads a connection with one task, which waits while the queue of one stream is full, and answers to calls come by that same task. Whoever asks something while its own stream is full waits for ever. So one task per reader takes the signals into an inbox and never waits.
+
+* All rules of a reader go into one `hear`, which joins them by the position in which they came. Two of them have no order between each other, and a departure could overtake what its sender said.
+* An inbox has a limit in number and in size. What only the last of matters is merged to one. Ends, presses and departures keep their place in the order.
+* Past the limit the reader is told, and reads what is there now or gives up with a word in the log.
 
 **Settings** come in three layers: the default in code, then what plugins have set (`~/.local/state/dwerg/plugin-settings.toml`, written by
 the shell), then the user's own file (`~/.config/dwerg/settings.toml`). Both processes read both files on a worker and swap the merged

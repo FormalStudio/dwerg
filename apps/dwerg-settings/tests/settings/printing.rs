@@ -91,6 +91,35 @@ fn printers_show_warnings_and_only_offer_cancel_for_your_own_jobs(cx: &mut TestA
 }
 
 #[nd::test]
+fn a_failed_add_leaves_an_empty_list_with_a_way_to_try_again(cx: &mut TestApp) {
+    let mut app = Settings::open(cx, "");
+    app.window.root().update(app.cx, |view, cx| {
+        view.offer_printing(
+            |request| match request {
+                PrintRequest::Read => {
+                    let mut state = office::printers();
+                    state.printers.clear();
+                    Ok(state)
+                }
+                _ => Err(Error::Refused),
+            },
+            office::nearby(),
+            cx,
+        )
+    });
+    app.go_to("printers");
+    until(&mut app, "no printers", |a| a.node("add-printer").is_some());
+    app.click("add-printer");
+    app.click("add-found-0");
+    until(&mut app, "denied", |a| a.node("print-error").is_some());
+    if app.node("add-found-0").is_some() {
+        app.click("back");
+    }
+    app.need("no-printers");
+    app.need("add-printer");
+}
+
+#[nd::test]
 fn missing_cups_has_no_actions_and_a_refusal_keeps_the_queue(cx: &mut TestApp) {
     let mut app = Settings::open(cx, "");
     app.window.root().update(app.cx, |view, cx| view.offer_printing(|_| Err(Error::Missing), Vec::new(), cx));
@@ -112,6 +141,7 @@ fn missing_cups_has_no_actions_and_a_refusal_keeps_the_queue(cx: &mut TestApp) {
     app.click("make-default");
     until(&mut app, "denied", |a| a.node("print-error").is_some());
     assert!(app.need("make-default").enabled);
+    assert_eq!(app.need("retry-printing").name, "Try Again");
     app.click("retry-printing");
     until(&mut app, "refreshed", |a| a.node("print-error").is_none() && a.node("job-7").is_some());
 }

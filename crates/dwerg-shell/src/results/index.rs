@@ -19,6 +19,8 @@ pub(crate) struct Item {
     pub id: SharedString,
     pub name: SharedString,
     pub icon: SharedString,
+    /// Whether only its launcher knows of it.
+    pub is_game: bool,
     pub(super) words: Words,
 }
 
@@ -95,11 +97,12 @@ pub(super) fn catalog<'a>(apps: impl Iterator<Item = &'a Installed>) -> Vec<Item
                 id: app.id.clone().into(),
                 name: one_line(&app.name),
                 icon: app.icon.clone().into(),
+                is_game: app.game,
                 words: Words::new(&app.name, &other),
             }
         })
         .collect();
-    items.sort_by(|a, b| a.words.name.cmp(&b.words.name));
+    items.sort_by(|a, b| (a.is_game, &a.words.name).cmp(&(b.is_game, &b.words.name)));
     for i in 0..items.len() {
         let same = |other: &Item| items[i].words.name == other.words.name;
         if i > 0 && same(&items[i - 1]) || items.get(i + 1).is_some_and(same) {

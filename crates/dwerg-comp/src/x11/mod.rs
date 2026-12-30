@@ -16,6 +16,7 @@ mod manager;
 mod place;
 mod said;
 mod screen;
+mod tray;
 mod typing;
 mod watch;
 
@@ -55,6 +56,7 @@ use arrange::Screens;
 use display::Display;
 use manager::Manager;
 use screen::Outputs;
+use tray::Tray;
 use watch::Watch;
 
 /// How long Xwayland stays after its last client, in seconds. Many a script starts one small program after the other.
@@ -83,6 +85,7 @@ pub struct X11 {
     /// The displays as X11 has them, which are there before Xwayland is.
     screens: Screens,
     outputs: Outputs,
+    tray: Tray,
     /// How many calls into the module are under way.
     depth: u32,
     /// It has ended or one of them panicked, so what the module holds is not used any more and goes in a moment.
@@ -116,6 +119,7 @@ impl X11 {
             copied: [None, None],
             screens: Screens::default(),
             outputs: Outputs::default(),
+            tray: Tray::default(),
             depth: 0,
             lost: false,
             #[cfg(feature = "test-control")]

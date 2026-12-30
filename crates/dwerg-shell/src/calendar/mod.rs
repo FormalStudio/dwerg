@@ -3,16 +3,21 @@
 //! [`list`] says where each card belongs and [`motion`] where it is on its way there. The popup is as high as the list
 //! needs, so while that changes the shell says with every frame how much of its picture is the popup.
 
+mod below;
 mod list;
 mod month;
 mod motion;
 mod world;
 
-use std::collections::{HashMap, HashSet};
+use std::{
+    collections::{HashMap, HashSet},
+    rc::Rc,
+};
 
+use dwerg_plugin_api::{Row, Section};
 use dwerg_services::{
     calendar::{Ago, Month},
-    clock::{Locale, Moment, NaiveDate, locale},
+    clock::{ClockFormat, Locale, Moment, NaiveDate, locale},
 };
 use dwerg_ui::{
     glide::Glide,
@@ -39,7 +44,10 @@ use crate::{
         Kept, LIST, Moved, Notifications, Sender,
         card::{self, Card, Cards, Hands, Key, On},
     },
-    panel::Clock,
+    panel::{
+        Clock,
+        plugins::{self, Agenda, Board},
+    },
     parts::{self, Driver, Kind, Part, Stop},
     surface::{Role, State, Surface, SurfaceEvent, SurfaceOptions, open_surface},
     words,
@@ -78,6 +86,8 @@ enum Do {
     Before,
     /// Goes to the one after.
     After,
+    /// Shows what is on a day. It is the day that is looked at, wherever that is.
+    Day,
 }
 
 impl Do {
@@ -88,6 +98,7 @@ impl Do {
             Self::Today => "today",
             Self::Before => "before",
             Self::After => "after",
+            Self::Day => "selected-day",
         }
     }
 
@@ -95,10 +106,11 @@ impl Do {
     fn order(self) -> isize {
         match self {
             Self::Fold => 0,
-            Self::Clear => isize::MAX - 4,
-            Self::Today => isize::MAX - 3,
-            Self::Before => isize::MAX - 2,
-            Self::After => isize::MAX - 1,
+            Self::Clear => isize::MAX - 5,
+            Self::Today => isize::MAX - 4,
+            Self::Before => isize::MAX - 3,
+            Self::After => isize::MAX - 2,
+            Self::Day => isize::MAX - 1,
         }
     }
 }
@@ -122,6 +134,13 @@ pub(crate) struct Calendar {
     week_numbers: bool,
     first_day: Option<dwerg_services::calendar::Weekday>,
     world: world::Clocks,
+    /// The user's events, if a plugin shows them, and the day that they are shown of.
+    agenda: Option<Rc<Agenda>>,
+    selected: NaiveDate,
+    format: ClockFormat,
+    /// What plugins have to show, each with its name.
+    sections: Vec<(SharedString, Vec<Row>)>,
+    below: ScrollHandle,
     /// GPUI draws a view again for whatever it has read, and the clock can go every second.
     now: Moment,
     today: NaiveDate,
@@ -150,6 +169,13 @@ pub(crate) struct Calendar {
     parts: Vec<Part>,
 }
 
+/// How the user has times written.
+fn format_of(wanted: &dwerg_settings::Clock) -> ClockFormat {
+    let format = ClockFormat::of_region(locale(|name| std::env::var(name).ok()));
+    let hours_24 = wanted.format.map_or(format.hours_24, |hours| hours == dwerg_settings::Hours::Day);
+    ClockFormat { hours_24, ..format }
+}
+
 /// Makes it, closed.
 pub(crate) fn open(
     notices: Entity<Notifications>,
@@ -163,6 +189,8 @@ pub(crate) fn open(
         cx.observe(&notices, |_, _, cx| cx.notify()).detach();
         cx.subscribe(&notices, |calendar: &mut Calendar, _, Moved, cx| calendar.hang(cx)).detach();
         cx.observe(&clock, |calendar, _, cx| calendar.read_clock(cx)).detach();
+        let board = plugins::board(cx);
+        cx.observe(&board, |calendar, board, cx| calendar.read_board(&board, cx)).detach();
         let now = clock.read(cx).now();
         let today = now.date_naive();
         Calendar {
@@ -174,6 +202,11 @@ pub(crate) fn open(
             week_numbers,
             first_day: world::first(wanted.first_day),
             world: world::Clocks::new(wanted, now),
+            agenda: None,
+            selected: today,
+            format: format_of(wanted),
+            sections: Vec::new(),
+            below: ScrollHandle::new(),
             now,
             today,
             month: Month::of(today),
@@ -195,7 +228,7 @@ pub(crate) fn open(
         }
     });
     let style = &Look::of(cx).desktop;
-    let height = month::HIGH + calendar.read(cx).world.height();
+    let height = month::HIGH + calendar.read(cx).below();
     let first = size(style.em(LINE) + month::wide(week_numbers, style), style.em(height));
     let options = SurfaceOptions { role: Role::Popup, name: LIST.into(), display: None, size: first };
     let (view, heard) = (calendar.clone(), calendar.downgrade());
@@ -237,6 +270,9 @@ impl Calendar {
             SurfaceEvent::Settled(State::Closed) if !self.is_open => {
                 self.is_seen = false;
                 (self.month, self.open_app) = (Month::of(self.today), None);
+                self.selected = self.today;
+                self.below.set_offset(point(px(0.), px(0.)));
+                self.look_at_month(cx);
                 self.expanded.clear();
                 self.scroll.set_offset(point(px(0.), px(0.)));
                 cx.notify();
@@ -255,7 +291,65 @@ impl Calendar {
         self.week_numbers = wanted.week_numbers;
         self.first_day = world::first(wanted.first_day);
         self.world = world::Clocks::new(wanted, self.now);
+        self.format = format_of(wanted);
         cx.notify();
+    }
+
+    fn read_board(&mut self, board: &Entity<Board>, cx: &mut Context<Self>) {
+        let board = board.read(cx);
+        self.agenda = board.agenda.clone();
+        let section = |(_, section): (&String, &Section)| (section.title.clone().into(), section.rows.clone());
+        self.sections = board.sections().filter(|(_, section)| !section.rows.is_empty()).map(section).collect();
+        cx.notify();
+    }
+
+    /// Has the events of the month that is shown read, unless they are.
+    fn look_at_month(&self, cx: &mut Context<Self>) {
+        let month = self.month;
+        plugins::board(cx).update(cx, |board, _| board.look_at(month));
+    }
+
+    fn select(&mut self, day: NaiveDate, window: &mut Window, cx: &mut Context<Self>) {
+        self.selected = day;
+        if self.month != Month::of(day) {
+            self.month = Month::of(day);
+            self.look_at_month(cx);
+        }
+        self.below.set_offset(point(px(0.), px(0.)));
+        window.focus(&self.own.focus(Do::Day, cx), cx);
+        cx.notify();
+    }
+
+    /// The arrows go from day to day while one has the keyboard.
+    fn step_day(&mut self, key: &str, rtl: bool, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.agenda.is_none() || self.own.focused(window) != Some(Do::Day) {
+            return false;
+        }
+        let days = match key {
+            "left" => {
+                if rtl {
+                    1
+                } else {
+                    -1
+                }
+            }
+            "right" => {
+                if rtl {
+                    -1
+                } else {
+                    1
+                }
+            }
+            "up" => -7,
+            "down" => 7,
+            _ => return false,
+        };
+        let steps = self.selected.iter_days().nth(usize::try_from(days).unwrap_or_default());
+        let back = || self.selected.iter_days().rev().nth(usize::try_from(-days).unwrap_or_default());
+        if let Some(day) = if days < 0 { back() } else { steps } {
+            self.select(day, window, cx);
+        }
+        true
     }
 
     /// Shows the time that it is, when that makes a difference.
@@ -269,6 +363,9 @@ impl Calendar {
         if self.today != today {
             if self.month == Month::of(self.today) {
                 self.month = Month::of(today);
+            }
+            if self.selected == self.today {
+                self.selected = today;
             }
             self.today = today;
             cx.notify();
@@ -303,15 +400,24 @@ impl Calendar {
                 window.focus(&self.all, cx);
                 self.notices.update(cx, Notifications::clear);
             }
-            Do::Today => self.month = Month::of(self.today),
-            Do::Before => self.month = self.month.step(-1),
-            Do::After => self.month = self.month.step(1),
+            Do::Today => (self.month, self.selected) = (Month::of(self.today), self.today),
+            // The day goes along, so that the keyboard has one to come to.
+            Do::Before | Do::After => {
+                self.month = self.month.step(if what == Do::Before { -1 } else { 1 });
+                self.selected = if self.month == Month::of(self.today) { self.today } else { self.month.first() };
+            }
+            Do::Day => {}
+        }
+        if matches!(what, Do::Today | Do::Before | Do::After) {
+            self.below.set_offset(point(px(0.), px(0.)));
+            self.look_at_month(cx);
         }
         cx.notify();
     }
 
     fn key(&mut self, event: &KeyDownEvent, rtl: bool, window: &mut Window, cx: &mut Context<Self>) {
         match event.keystroke.key.as_str() {
+            key if self.step_day(key, rtl, window, cx) => {}
             "escape" => self.surface.iter().for_each(Surface::close),
             "pageup" => self.press_own(Do::Before, window, cx),
             "pagedown" => self.press_own(Do::After, window, cx),
@@ -358,7 +464,7 @@ impl Calendar {
         let style = Look::of(cx).desktop.on(window);
         let wide = self.wide(&style);
         let style = style.fitted(wide, self.most.width);
-        let minimum = style.em(month::HIGH + self.world.height().min(88.));
+        let minimum = style.em(month::HIGH + self.below().min(88.));
         style.fitted(minimum, self.most.height)
     }
 
@@ -510,7 +616,7 @@ impl Render for Calendar {
         self.hands.keep(|(number, ..)| motion.has(&Thing::Card(*number)));
 
         let [around, under] = [AROUND, UNDER].map(|length| style.em(length));
-        let month_height = style.em(month::HIGH + self.world.height());
+        let month_height = style.em(month::HIGH + self.below());
         let wanted = month_height.max(around + list_high + under).min(self.most.height.max(px(1.)));
         let is_empty = piles.is_empty() && !self.motion.is_leaving();
         let high = self.whole.sample(Whole::Popup, wanted, time);
@@ -640,7 +746,7 @@ impl Render for Calendar {
             .child(at(line, whole, &style).bg(style.calendar().line))
             .child(column)
             .children(self.month(style.em(LINE), whole, &style, window, cx))
-            .children(self.world.draw(whole, month_wide, high, &style, cx))
+            .children(self.draw_below(whole, month_wide, high, &style, cx))
             .child(cut.absolute().size_0())
     }
 }

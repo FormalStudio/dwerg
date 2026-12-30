@@ -674,6 +674,9 @@ fn the_end_of_the_day_names_who_holds_it_up() {
         assert_eq!(fake.next(), "suspend");
         let updates = Blocker { who: "Software".into(), why: "installs updates".into() };
         assert_eq!(machine.blockers(End::LogOut).await, []);
+        assert_eq!(fake.told_apps(), ["Asks"], "the apps hear of it first");
+        machine.stays().await;
+        assert_eq!(fake.told_apps(), ["Stays"]);
         assert_eq!(machine.blockers(End::PowerOff).await, std::slice::from_ref(&updates));
         // One app twice with the same, one with something else, and one that only keeps the machine awake.
         let letter = ("org.gnome.TextEditor", "a letter is not saved", 1);

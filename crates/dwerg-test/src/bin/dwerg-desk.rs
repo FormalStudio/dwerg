@@ -2,6 +2,7 @@
 //! `dwerg-desk <control socket> <wayland socket> <real|virtual> <output>... [-- <shell> <argument>...]`, or
 //! `--greeter <program> <argument>...` at the end for the login screen. The settings of a session are `settings.toml` beside the control
 //! socket, and wallpapers are kept in `DWERG_DESK_WALLPAPERS` if that is set, and the look of the user in `DWERG_CURTAIN`.
+//! The windows of the session are kept in the file `DWERG_DESK_SESSION`, if that is set.
 //! With `DWERG_DESK_LOCK` it has this program for its lock, and starts while another session has the displays.
 
 use std::{ffi::OsString, path::PathBuf};
@@ -46,6 +47,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         settings,
         backgrounds,
         wallpapers: std::env::var_os("DWERG_DESK_WALLPAPERS").map(PathBuf::from),
+        session: std::env::var_os("DWERG_DESK_SESSION").map(PathBuf::from),
         curtain: std::env::var_os("DWERG_CURTAIN").map(PathBuf::from),
         control: Some(control),
         ..Default::default()

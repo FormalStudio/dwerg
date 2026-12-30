@@ -3,22 +3,27 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs::{self, DirBuilder, OpenOptions},
-    io::{self, Read, Write},
+    io::{self, Write},
     os::unix::fs::DirBuilderExt,
     path::{Component, Path, PathBuf},
+    string::FromUtf8Error,
     time::SystemTime,
 };
 
+use sha2::{Digest, Sha256};
+
 use crate::{
-    BuildScript, Error, Job, OfferId, Phase, Progress, Question,
+    BuildScript, Error, Job, NotText, OfferId, Phase, Progress, Question,
     archive::{self, Limits},
     engine::direct::{Direct, package_of, workshop},
     environment::tail,
+    helper::{MOST_SHOWN, Recipe, Told},
     program::{self, End},
     sources::{
         alpm::{Package, Repositories, without_version},
         aur::Info,
     },
+    transaction::spelled,
 };
 
 /// The largest file of a script that is shown whole.
@@ -35,6 +40,23 @@ struct Plan {
 
 /// How large a snapshot may be. It has scripts, patches and pictures, and no sources.
 const LIMITS: Limits = Limits { bytes: 256 << 20, entries: 10_000, entry: 64 << 20 };
+
+/// A script as it came, before anything was built.
+#[derive(Debug)]
+struct Source {
+    /// For the user to read.
+    script: BuildScript,
+    /// For the gate, with the bytes of what is in it.
+    recipe: Recipe,
+}
+
+/// A package that was built and waits to be installed.
+struct Waiting<'a> {
+    info: &'a Info,
+    file: String,
+    /// Whether it is there only because another one needs it.
+    needed: bool,
+}
 
 /// The folder of one transaction, which goes with it.
 struct Workshop(PathBuf);
@@ -84,11 +106,17 @@ impl Direct {
         }
         let all = workshop(&self.environment);
         let workshop = Workshop::new(&all).map_err(|error| Error::failed("AUR", error))?;
-        let mut scripts = Vec::new();
-        for (base, _) in &bases {
+        let (mut scripts, mut recipes) = (Vec::new(), Vec::new());
+        for (base, infos) in &bases {
             job.check()?;
             tell(Phase::Downloading, Some(base));
-            scripts.push(unpack(&self.aur.snapshot(base)?, base, &workshop.0.join(base))?);
+            let Source { script, mut recipe } = unpack(&self.aur.snapshot(base)?, base, &workshop.0.join(base))?;
+            self.name_all(&mut recipe, infos)?;
+            scripts.push(script);
+            recipes.push(recipe);
+        }
+        if recipes.iter().flat_map(|recipe| recipe.files.values()).map(String::len).sum::<usize>() > MOST_SHOWN {
+            return Err(Error::Unsupported("nothing is built: its scripts are longer than anybody can read".into()));
         }
         if let Some(refusal) = scripts.iter().find_map(BuildScript::refusal) {
             return Err(refusal);
@@ -101,27 +129,65 @@ impl Direct {
             self.helper(job, only, "install-needed", &needed)?;
             job.changed();
         }
+        // The user is asked about as many of them at once as can wait for that: until another one is built with them.
+        let mut waiting: Vec<Waiting> = Vec::new();
         for (base, infos) in bases {
             job.check()?;
+            let mut needs = infos.iter().flat_map(|info| info.depends.iter().chain(&info.make_depends));
+            if needs.any(|need| waiting.iter().any(|it| it.info.package().satisfies(need))) {
+                self.install_waiting(job, only, &recipes, &mut waiting)?;
+            }
             tell(Phase::Building, Some(base));
             let files = self.make(job, base, &workshop.0.join(base), &all)?;
-            let (mut asked, mut besides) = (Vec::new(), Vec::new());
             for info in infos {
-                let file = made(&files, &info.name)?;
                 // One that is there already keeps the reason that it is there for.
                 let is_there = local.iter().any(|package| package.name == info.name);
-                if is_there || wanted.contains(&&*info.name) { asked.push(file) } else { besides.push(file) }
-            }
-            job.check()?;
-            if !besides.is_empty() {
-                self.helper(job, only, "install-needed-files", &besides)?;
-                job.changed();
-            }
-            if !asked.is_empty() {
-                self.helper(job, only, "install-files", &asked)?;
-                job.changed();
+                let needed = !is_there && !wanted.contains(&&*info.name);
+                waiting.push(Waiting { info, file: made(&files, &info.name)?.to_owned(), needed });
             }
         }
+        self.install_waiting(job, only, &recipes, &mut waiting)
+    }
+
+    fn install_waiting(
+        &self,
+        job: &Job,
+        offer: Option<&OfferId>,
+        recipes: &[Recipe],
+        waiting: &mut Vec<Waiting>,
+    ) -> Result<(), Error> {
+        job.check()?;
+        let is_from = |recipe: &&Recipe| waiting.iter().any(|it| it.info.package_base == recipe.base);
+        let told = Told {
+            needed: waiting.iter().filter(|it| it.needed).map(|it| it.info.name.clone()).collect(),
+            recipes: recipes.iter().filter(is_from).cloned().collect(),
+        };
+        let files: Vec<_> = waiting.iter().map(|it| &*it.file).collect();
+        self.install_built(job, offer, &files, &told)?;
+        job.changed();
+        waiting.clear();
+        Ok(())
+    }
+
+    /// Completes the names of what a script makes. The gate trusts a package with what belongs to another of these, so that the
+    /// script says so is not enough: the AUR has to know them as its own.
+    fn name_all(&self, recipe: &mut Recipe, infos: &[&Info]) -> Result<(), Error> {
+        let summary = recipe.files.get(".SRCINFO").map(String::as_str).unwrap_or_default();
+        let named = summary.lines().filter_map(|line| line.trim().strip_prefix("pkgname = "));
+        let more: BTreeSet<_> = named.filter(|name| !infos.iter().any(|info| info.name == *name)).collect();
+        let base = &recipe.base;
+        let mut names: Vec<_> = infos.iter().map(|info| info.name.clone()).collect();
+        if !more.is_empty() {
+            let more: Vec<_> = more.into_iter().collect();
+            let known = self.aur.info(&more)?;
+            let is_its = |name: &&str| known.iter().any(|info| info.name == **name && info.package_base == *base);
+            if let Some(name) = more.iter().find(|name| !is_its(name)) {
+                let name = spelled(name, &[]);
+                return Err(Error::Unsupported(format!("{base} is not built: the AUR does not know its {name}")));
+            }
+            names.extend(more.into_iter().map(str::to_owned));
+        }
+        recipe.names = names;
         Ok(())
     }
 
@@ -167,13 +233,14 @@ impl Direct {
         let mut command = self.environment.command("makepkg")?;
         command.args(["--noconfirm", "--nocheck", "--nocolor", "--force"]).current_dir(script_folder(folder));
         command.env("PKGDEST", &made).env("SRCDEST", folder.join("sources")).env("BUILDDIR", folder.join("build"));
-        command.env("SRCPKGDEST", &made).env("LOGDEST", folder).env("PKGEXT", ".pkg.tar.zst");
+        command.env("SRCPKGDEST", &made).env("LOGDEST", folder).env("PKGEXT", ".pkg.tar");
         let mut said = Vec::new();
         let status = program::run(job, "makepkg", command, End::Kill, self.environment.silence_of_a_build(), |line| {
             let _ = writeln!(write, "{line}");
             if line.starts_with("==> ERROR") {
                 said.push(line.to_owned());
             }
+            None
         })?;
         if !status.success() {
             tracing::warn!("{base}: {}", tail(&said.join("\n")));
@@ -187,7 +254,7 @@ impl Direct {
 }
 
 /// Unpacks a script into a new folder, and reads all of it.
-fn unpack(snapshot: &[u8], base: &str, folder: &Path) -> Result<BuildScript, Error> {
+fn unpack(snapshot: &[u8], base: &str, folder: &Path) -> Result<Source, Error> {
     let failed = |error: io::Error| Error::failed("AUR", format!("{base}: {error}"));
     let mut script =
         BuildScript { package: base.into(), files: Vec::new(), not_text: Vec::new(), unreadable: Vec::new() };
@@ -212,9 +279,16 @@ fn unpack(snapshot: &[u8], base: &str, folder: &Path) -> Result<BuildScript, Err
         fs::create_dir_all(file.parent().unwrap_or(&place))?;
         // One of a name that is there already would be run in the place of the one that is shown.
         OpenOptions::new().write(true).create_new(true).open(file)?.write_all(&content)?;
-        match String::from_utf8(content).ok().filter(|text| text.len() <= SHOWN && !text.contains('\0')) {
-            Some(text) => script.files.push((name, text)),
-            None => script.unreadable.push(name),
+        let size = content.len();
+        match String::from_utf8(content).map_err(FromUtf8Error::into_bytes) {
+            Ok(text) if text.len() <= SHOWN && !text.contains('\0') => script.files.push((name, text)),
+            Ok(text) if !text.contains('\0') => script.unreadable.push(name),
+            _ if name == "PKGBUILD" || name.ends_with(".install") => script.unreadable.push(name),
+            other => {
+                let bytes = other.map_or_else(|bytes| bytes, String::into_bytes);
+                let sha256 = Sha256::digest(&bytes).iter().map(|byte| format!("{byte:02x}")).collect();
+                script.not_text.push(NotText { name, size: size as u64, sha256 });
+            }
         }
         Ok(())
     });
@@ -224,10 +298,11 @@ fn unpack(snapshot: &[u8], base: &str, folder: &Path) -> Result<BuildScript, Err
     if !place.join("PKGBUILD").is_file() {
         return Err(Error::failed("AUR", format!("{base} has no PKGBUILD")));
     }
-    Ok(script.spelled())
+    let recipe = Recipe { base: base.into(), names: Vec::new(), files: script.files.iter().cloned().collect() };
+    Ok(Source { script: script.spelled(), recipe })
 }
 
-/// The file with a package, by its name and by what is in it.
+/// The file that says it has a package. The gate finds out whether it does.
 fn made<'a>(files: &'a [String], name: &str) -> Result<&'a str, Error> {
     let wrong = |why: &str| Error::failed("makepkg", format!("{name}: {why}"));
     let mut fitting = files.iter().filter(|file| package_of(Path::new(file)) == Some(name));
@@ -235,25 +310,7 @@ fn made<'a>(files: &'a [String], name: &str) -> Result<&'a str, Error> {
     if fitting.next().is_some() {
         return Err(wrong("the script made it more than once"));
     }
-    match named_inside(Path::new(file)) {
-        Ok(Some(inside)) if inside == name => Ok(file),
-        Ok(_) => Err(wrong("the file has another package in it")),
-        Err(error) => Err(wrong(&error.to_string())),
-    }
-}
-
-/// The name that a package gives itself. It is among the first files in it.
-fn named_inside(file: &Path) -> io::Result<Option<String>> {
-    let mut archive = tar::Archive::new(archive::unpacked(io::BufReader::new(fs::File::open(file)?))?);
-    for entry in archive.entries()?.take(16) {
-        let entry = entry?;
-        if &*entry.path_bytes() == b".PKGINFO" {
-            let mut text = String::new();
-            entry.take(1 << 20).read_to_string(&mut text)?;
-            return Ok(text.lines().find_map(|line| line.strip_prefix("pkgname = ")).map(str::to_owned));
-        }
-    }
-    Ok(None)
+    Ok(file)
 }
 
 /// Where the files of a script are, apart from what is made with them.
@@ -377,22 +434,27 @@ mod tests {
 
     fn script(files: &[(&str, &[u8])]) -> Result<BuildScript, Error> {
         let dir = tempfile::tempdir().unwrap();
-        unpack(&gzip(&tar(files)), "app", &dir.path().join("app"))
+        unpack(&gzip(&tar(files)), "app", &dir.path().join("app")).map(|source| source.script)
     }
 
     #[test]
     fn a_file_that_can_not_be_shown_is_named() {
         let long = vec![b'a'; SHOWN + 1];
-        let shown =
-            script(&[("app/PKGBUILD", b"a"), ("app/logo.png", b"\xff\xfe"), ("app/long.patch", &long)]).unwrap();
+        let files: [(&str, &[u8]); 4] = [
+            ("app/PKGBUILD", b"a"),
+            ("app/logo.png", b"\xff\xfe"),
+            ("app/long.patch", &long),
+            ("app/a.install", b"\xff"),
+        ];
+        let shown = script(&files).unwrap();
         assert_eq!(shown.files, [("PKGBUILD".to_owned(), "a".to_owned())]);
         assert_eq!(
             (shown.unreadable.as_slice(), shown.is_shown()),
-            (&["logo.png".into(), "long.patch".into()][..], false)
+            (&["long.patch".into(), "a.install".into()][..], false)
         );
+        assert_eq!((&*shown.not_text[0].name, shown.not_text[0].size, shown.not_text.len()), ("logo.png", 2, 1));
         for hidden in [&b"a\0b"[..], b"\xff", &long] {
             assert!(!script(&[("app/PKGBUILD", hidden)]).unwrap().is_shown());
-            assert!(!script(&[("app/PKGBUILD", b"install=logo.png"), ("app/logo.png", hidden)]).unwrap().is_shown());
         }
     }
 
@@ -402,6 +464,15 @@ mod tests {
         let shown = script(&[("app/PKGBUILD", text), ("app/c\u{202e}", b"")]).unwrap();
         let files = [("PKGBUILD", "a\\u{d}\n\t# \\u{202e}b\\u{200b}"), ("c\\u{202e}", "")];
         assert_eq!(shown.files, files.map(|(name, text)| (name.to_owned(), text.to_owned())));
+    }
+
+    #[test]
+    fn the_gate_gets_what_is_in_a_file_and_not_how_it_is_spelled() {
+        let dir = tempfile::tempdir().unwrap();
+        let files = gzip(&tar(&[("app/PKGBUILD", "a\u{202e}".as_bytes()), ("app/b", b""), ("app/c", b"\xff")]));
+        let recipe = unpack(&files, "app", &dir.path().join("app")).unwrap().recipe;
+        let expected = [("PKGBUILD", "a\u{202e}"), ("b", "")].map(|(name, text)| (name.to_owned(), text.to_owned()));
+        assert_eq!((&*recipe.base, recipe.files), ("app", expected.into()));
     }
 
     #[test]
@@ -431,24 +502,11 @@ mod tests {
     }
 
     #[test]
-    fn the_package_is_the_one_that_it_says_it_is() {
-        let dir = tempfile::tempdir().unwrap();
-        let write = |file: &str, name: &str| {
-            let about = format!("# made by makepkg\npkgname = {name}\npkgver = 1-1\n");
-            let file = dir.path().join(file);
-            fs::write(&file, gzip(&tar(&[(".BUILDINFO", b""), (".PKGINFO", about.as_bytes())]))).unwrap();
-            file.to_str().unwrap().to_owned()
-        };
-        // The signature comes first, as it can in a folder.
-        let signature = write("app-1-1-any.pkg.tar.zst.sig", "app");
-        let app = write("app-1-1-any.pkg.tar.zst", "app");
-        let debug = write("app-debug-1-1-any.pkg.tar.zst", "app-debug");
-        let files = [signature, debug, app.clone()];
-        assert_eq!(made(&files, "app"), Ok(&*app));
+    fn a_package_that_was_not_made_or_twice_is_an_error() {
+        let files = ["app-1-1-any.pkg.tar.sig", "app-debug-1-1-any.pkg.tar", "app-1-1-any.pkg.tar"].map(str::to_owned);
+        assert_eq!(made(&files, "app"), Ok(&*files[2]));
         assert!(made(&files, "other").is_err());
-        let other = [write("lib-1-1-any.pkg.tar.zst", "app")];
-        assert!(made(&other, "lib").is_err());
-        let twice = [app, write("app-2-1-any.pkg.tar.zst", "app")];
+        let twice = ["app-1-1-any.pkg.tar", "app-2-1-any.pkg.tar"].map(str::to_owned);
         assert!(made(&twice, "app").is_err());
     }
 

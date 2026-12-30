@@ -100,6 +100,13 @@ fn every_key_that_gtk_reads_has_what_the_settings_say() {
 }
 
 #[test]
+fn gtk_reads_what_the_user_needs_to_see_more() {
+    let gnome = Gnome::new(&[], &[]);
+    let _bridge = begin(&gnome, "[accessibility]\nhigh-contrast = true\nlarge-text = true");
+    assert_eq!(gnome.keys(), ["a11y/interface/high-contrast=true", "interface/text-scaling-factor=1.25"]);
+}
+
+#[test]
 fn gnome_is_as_it_was_after_a_session() {
     let gnome = gnome();
     let before = gnome.keys();

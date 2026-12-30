@@ -173,6 +173,7 @@ impl State {
         if self.is_locked() {
             return false;
         }
+        self.let_go_of_stuck();
         self.cut_passage();
         self.lock.comes = None;
         self.give_up_clock();

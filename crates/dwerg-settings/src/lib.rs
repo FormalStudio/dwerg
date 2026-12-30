@@ -88,8 +88,8 @@ pub use sections::{GamePower, GameRefresh, OverlayPlane, Tearing};
 pub use sections::{Live, LiveLock};
 pub use startups::{Startup, Startups};
 pub use system::{
-    Dynamic, Lid, Lock, Night, NightLight, Notifications, Position, Power, PowerButton, ScreensaverStyle, Session,
-    Sound, Times, UntilClosed, UpdateCheck, Updates, WorkspaceDirection, Workspaces, Workspread,
+    Dynamic, Housekeeping, Lid, Lock, Night, NightLight, Notifications, Position, Power, PowerButton, ScreensaverStyle,
+    Session, Sound, Times, UntilClosed, UpdateCheck, Updates, WorkspaceDirection, Workspaces, Workspread,
 };
 pub use trial::{Trial, take_back};
 pub use watch::Watch;
@@ -214,6 +214,8 @@ record::table! {
         pub input: Input,
         /// The app store.
         pub store: Store,
+        /// What is seen to while nobody looks.
+        pub housekeeping: Housekeeping,
         /// What the next login begins with.
         pub session: Session,
         /// New versions of what is installed.

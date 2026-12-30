@@ -72,9 +72,20 @@ fn gtk() -> Option<Sender<Settings>> {
             Ok(None) => return,
             Err(error) => return told(Err(error)),
         };
+        let qt = dwerg_theme::qt::Writer::start(|name| std::env::var_os(name));
+        let qt = qt.unwrap_or_else(|error| {
+            tracing::warn!("Qt's apps do not follow the settings: {error}");
+            None
+        });
         let mut last = None;
         let mut palette = None;
         hand_over(&from, AGAIN, |settings| {
+            if let Some(qt) = &qt {
+                let installed =
+                    dwerg_theme::qt::Installed::find(Path::new("/"), std::env::var_os("QT_PLUGIN_PATH").as_deref());
+                let done = qt.tell(&crate::look::for_qt(settings), installed);
+                done.unwrap_or_else(|error| tracing::warn!("Qt's apps do not follow all settings: {error}"));
+            }
             if last.as_ref() != Some(&settings.appearance) {
                 palette = crate::look::application_colors(&settings.appearance);
                 last = Some(settings.appearance.clone());

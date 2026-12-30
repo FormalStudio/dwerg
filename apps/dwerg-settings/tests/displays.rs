@@ -413,3 +413,20 @@ fn a_rule_names_a_display_by_what_it_is(cx: &mut TestApp) {
     app.press("keep-rule");
     app.wait_for("output = \"Dell Two\"");
 }
+
+#[nd::test]
+fn the_colour_of_a_display_is_written_and_given_back(cx: &mut TestApp) {
+    let text = format!("{MINE}profile = \"/calibrated/Mine.icc\"\nwhite-point = 5200\n");
+    let mut app = Settings::open(cx, &text, two(), LONG);
+    assert_eq!((app.value("display-profile"), app.value("display-white-point")), ("Mine".into(), "5200 K".into()));
+    app.choose("display-profile", 1);
+    app.wait_for("profile = \"\"");
+    assert_eq!(app.value("display-profile"), "None");
+    app.choose("display-profile", 0);
+    app.wait("the system's counts again", |app| !app.file().contains("profile"));
+    assert_eq!(app.value("display-profile"), "Automatic");
+    app.choose("display-white-point", 4);
+    app.wait_for("white-point = 6500");
+    app.press("display-2");
+    assert_eq!(app.value("display-white-point"), "Automatic", "the other one has its own");
+}

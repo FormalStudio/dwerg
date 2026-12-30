@@ -1122,6 +1122,21 @@ impl<S: Pipe> Displays<S> {
         others.find(|(_, entry)| entry.id == Some(had)).map(|((device, _), _)| *device)
     }
 
+    /// Gives the monitors of the last session numbers that they have as soon as they are there.
+    pub fn recall(&mut self, known: &[(OutputId, Identity)]) -> Vec<(OutputId, OutputId)> {
+        let there = self.numbers.clone();
+        let mut new = Vec::new();
+        let numbers = dwerg_comp::renumbered(&there, known, |_, identity| {
+            let is_free = |id: &OutputId| there.iter().chain(&new).all(|(other, _)| other != id);
+            let id = (1..).filter_map(OutputId::new).find(is_free)?;
+            new.push((id, identity.clone()));
+            Some(id)
+        });
+        // Those that were seen in this session are at the end.
+        self.numbers.splice(..0, new);
+        numbers
+    }
+
     /// The number a monitor had before in this session, or a new one.
     fn number(&self, key: Key, identity: &Identity) -> Option<OutputId> {
         let free = self.numbers.iter().filter(|(id, _)| !self.is_of_another(key, *id));

@@ -1,5 +1,6 @@
 //! What each tile of the quick settings is of, and what it says.
 
+use dwerg_protocol::client::dwerg_desktop_v1::NightLight;
 use dwerg_services::machine::{
     Known,
     network::{ConnectionState, DeviceKind, Snapshot, WifiNetwork},
@@ -20,6 +21,7 @@ pub(crate) enum What {
     Bluetooth,
     Profile,
     Dark,
+    Night,
     Extra,
     Quiet,
     Awake,
@@ -39,12 +41,13 @@ impl What {
                 "bluetooth" => Self::Bluetooth,
                 "power-mode" => Self::Profile,
                 "dark-style" => Self::Dark,
+                "night-light" => Self::Night,
                 "do-not-disturb" => Self::Quiet,
                 "keep-awake" => Self::Awake,
                 "keyboard-light" => Self::Keys,
                 "airplane-mode" => Self::Airplane,
                 // Parts of the shell that bring their own.
-                "night-light" | "window-layout" => continue,
+                "window-layout" => continue,
                 other => {
                     tracing::warn!("the quick settings have no tile {other:?}");
                     continue;
@@ -66,6 +69,7 @@ impl What {
 pub(crate) struct Around<'a> {
     pub known: &'a Known,
     pub is_dark: bool,
+    pub night: Option<NightLight>,
     pub extra: Option<bool>,
     pub is_quiet: bool,
     /// Until when the machine stays awake, as it is written, while the user wants that.
@@ -90,7 +94,7 @@ impl Tile {
         order.iter().filter_map(|what| Self::new(*what, around)).collect()
     }
 
-    fn new(what: What, Around { known, is_dark, extra, is_quiet, awake }: Around) -> Option<Self> {
+    fn new(what: What, Around { known, is_dark, night, extra, is_quiet, awake }: Around) -> Option<Self> {
         let tile = |icon, title: &'static str, line: Option<SharedString>, is_on, has_menu| {
             Some(Self { what, icon, title: title.into(), line, is_on, has_menu })
         };
@@ -140,6 +144,15 @@ impl Tile {
             What::Dark => {
                 let icon = Glyph::symbolic(Icon::Moon, "weather-clear-night-symbolic");
                 tile(icon, words::DARK_STYLE, None, is_dark, false)
+            }
+            What::Night => {
+                let (icon, line, is_on) = match night? {
+                    NightLight::Off => ("night-light-disabled-symbolic", None, false),
+                    NightLight::Skipped => ("night-light-disabled-symbolic", Some(words::UNTIL_TOMORROW), false),
+                    NightLight::Nowhere => ("night-light-symbolic", Some(words::NOWHERE), true),
+                    _ => ("night-light-symbolic", None, true),
+                };
+                tile(Glyph::symbolic(Icon::Moon, icon), words::NIGHT_LIGHT, line.map(Into::into), is_on, false)
             }
             What::Quiet => {
                 let icon = Glyph::symbolic(Icon::BellOff, "notifications-disabled-symbolic");
@@ -296,8 +309,12 @@ mod tests {
     fn extra_brightness_only_appears_for_a_supported_panel() {
         let order = What::of(&["dark-style".into(), "do-not-disturb".into()]);
         let known = Known::default();
-        let tiles =
-            |extra| Tile::all(&order, Around { known: &known, is_dark: false, extra, is_quiet: false, awake: None });
+        let tiles = |extra| {
+            Tile::all(
+                &order,
+                Around { known: &known, is_dark: false, night: None, extra, is_quiet: false, awake: None },
+            )
+        };
         assert_eq!(tiles(None).len(), 2);
         for on in [true, false] {
             let tiles = tiles(Some(on));

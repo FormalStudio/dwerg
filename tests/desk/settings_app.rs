@@ -1,8 +1,8 @@
 //! The Settings app in a window on the desktop.
 
 mod maintenance;
-mod printing;
 mod network;
+mod printing;
 pub(crate) mod users;
 
 use std::{
@@ -403,6 +403,41 @@ fn region_pictures() {
     page.desk.until("Settings read the system clock and language", |_| ready.try_recv().is_ok());
     page.desk.settle();
     golden!("settings/region", "page", page.without_its_scroll_bar());
+    page.press([528., 190.]);
+    // Leave out the clock below the map, which shows the current minute.
+    golden!("settings/region", "in-settings", page.without_its_scroll_bar().part((244, 0, 796, 448)));
+}
+
+#[test]
+fn sidebar_at_760() {
+    let page = Settings::open_at("1040x760", "about", "light", "motion.reduced = true");
+    golden!("settings/about", "sidebar", page.picture().part((0, 0, 244, 760)));
+    // A real Tab walk must move the scroll view back to the first row and then reveal About
+    // again. Look for the long blue edge of the focused row, clear of the pane's own outline.
+    let mut at_top = false;
+    let mut frames = Vec::new();
+    for _ in 0..32 {
+        for pressed in [true, false] {
+            page.desk.control(&control::Command::Key { code: crate::stage::TAB, pressed });
+        }
+        let image = page.picture().part((0, 0, 244, 760));
+        let edge = |y| {
+            (60..180).step_by(10).all(|x| {
+                let [r, _, b, _] = image.at(x, y);
+                b.saturating_sub(r) > 35
+            })
+        };
+        if (56..98).any(edge) {
+            at_top = true;
+        }
+        if at_top && image.at(211, 738)[0] < 225 && (712..754).any(edge) {
+            return;
+        }
+        frames.push(image);
+    }
+    let file = dwerg_test::root().join("artifacts/golden/sidebar-tabs.png");
+    golden::write(&file, &Image::row(&frames)).unwrap();
+    panic!("Tab never revealed the focus outline on both ends of the sidebar (first row seen: {at_top})");
 }
 
 #[test]

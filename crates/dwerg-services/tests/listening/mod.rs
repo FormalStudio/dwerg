@@ -8,6 +8,8 @@ use std::{
     time::{Duration, Instant},
 };
 
+use rustix::process::{Pid, Signal, kill_process};
+
 /// Has a stream get its ports by itself, which a session manager does otherwise. For the process that listens too.
 pub const PORTS: (&str, &str) = ("PIPEWIRE_PROPS", "{ adapter.auto-port-config = { mode = dsp } }");
 
@@ -21,12 +23,9 @@ pub const EAR: &str = "now-playing-spectrum";
 pub struct Running(Child);
 
 impl Running {
-    /// Sends it a signal, like `STOP`.
-    pub fn signal(&self, name: &str) {
-        let mut kill = Command::new("kill");
-        #[allow(clippy::disallowed_methods, reason = "a test has nothing to protect what it starts from")]
-        let done = kill.args(["-s", name, &self.0.id().to_string()]).status().unwrap();
-        assert!(done.success());
+    /// Sends it a signal.
+    pub fn signal(&self, signal: Signal) {
+        kill_process(Pid::from_child(&self.0), signal).unwrap();
     }
 }
 
@@ -64,7 +63,9 @@ pub fn serve(folder: &Path) -> Running {
 
 fn tone(folder: &Path, name: &str, tones: &[&str]) -> Command {
     let test = std::env::current_exe().unwrap();
-    let mut app = command(test.ancestors().nth(2).unwrap().join("examples/tone"), folder);
+    let program = test.ancestors().nth(2).unwrap().join("examples/tone");
+    assert!(program.exists(), "the example `tone` is not built: run `just build`");
+    let mut app = command(program, folder);
     app.arg(name).args(tones);
     app
 }

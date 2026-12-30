@@ -230,7 +230,7 @@ async fn fate_of(
 }
 
 #[cfg(test)]
-mod tests {
+pub mod tests {
     use std::{
         future::Future,
         io::{BufRead, BufReader},
@@ -241,7 +241,7 @@ mod tests {
 
     use super::*;
 
-    fn with_a_bus(does: impl AsyncFnOnce(&dyn Fn() -> Pin<Box<dyn Future<Output = Connection>>>)) {
+    pub fn with_a_bus(does: impl AsyncFnOnce(&dyn Fn() -> Pin<Box<dyn Future<Output = Connection>>>)) {
         let dir = tempfile::tempdir().unwrap();
         let address = format!("unix:path={}", dir.path().join("bus").display());
         let mut daemon = std::process::Command::new("dbus-daemon");

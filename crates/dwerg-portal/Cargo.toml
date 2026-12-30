@@ -11,18 +11,25 @@ async-channel.workspace = true
 async-io.workspace = true
 dwerg-protocol = { workspace = true, features = ["client"] }
 dwerg-settings.workspace = true
+dwerg-theme.workspace = true
 futures-lite.workspace = true
 gbm.workspace = true
 image.workspace = true
 pipewire = { workspace = true, features = ["v0_3_33"] }
-rustix = { workspace = true, features = ["event", "fs", "time"] }
+reis.workspace = true
+rustix = { workspace = true, features = ["event", "fs", "net", "process", "time"] }
+serde.workspace = true
+serde_json.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
 wayland-client.workspace = true
 wayland-protocols = { workspace = true, features = ["client", "staging"] }
+xkbcommon.workspace = true
 zbus.workspace = true
 
 [dev-dependencies]
+dwerg-bus.workspace = true
+dwerg-comp = { workspace = true, features = ["test-control"] }
 tempfile.workspace = true
 
 [lints]

@@ -10,14 +10,13 @@ use dwerg_settings::{Clock, FirstDay, Hours};
 use dwerg_setup::Zones;
 use dwerg_ui::{
     gpui::{
-        AnyElement, Bounds, Context, InteractiveElement, IntoElement, ParentElement, Pixels, Role, ScrollHandle,
-        SharedString, StatefulInteractiveElement, Styled, div, point, px, size,
+        AnyElement, InteractiveElement, IntoElement, ParentElement, Role, SharedString, StatefulInteractiveElement,
+        Styled, div,
     },
     style::{Style, Type},
 };
-use nd_adwaita::scroll::page_fade;
 
-use super::{Calendar, LINE, at, month};
+use super::below::ROW;
 
 pub(super) fn first(day: FirstDay) -> Option<Weekday> {
     Some(match day {
@@ -32,16 +31,11 @@ pub(super) fn first(day: FirstDay) -> Option<Weekday> {
     })
 }
 
-const ROW: f32 = 34.;
-const HEADING: f32 = 30.;
-const FOOT: f32 = 16.;
-
 pub(super) struct Clocks {
     zones: Vec<String>,
     hours_24: bool,
     rows: Vec<[SharedString; 3]>,
     last: Option<(i64, i32)>,
-    scroll: ScrollHandle,
 }
 
 impl Clocks {
@@ -50,13 +44,7 @@ impl Clocks {
             || ClockFormat::of_region(locale(|name| std::env::var(name).ok())).hours_24,
             |hours| hours == Hours::Day,
         );
-        let mut clocks = Self {
-            zones: wanted.world_clocks.clone(),
-            hours_24,
-            rows: Vec::new(),
-            last: None,
-            scroll: ScrollHandle::new(),
-        };
+        let mut clocks = Self { zones: wanted.world_clocks.clone(), hours_24, rows: Vec::new(), last: None };
         clocks.update(now);
         clocks
     }
@@ -84,24 +72,13 @@ impl Clocks {
         true
     }
 
+    /// How high the rows are together.
     pub fn height(&self) -> f32 {
-        if self.rows.is_empty() { 0. } else { HEADING + ROW * self.rows.len() as f32 + FOOT }
+        ROW * self.rows.len() as f32
     }
 
-    pub fn draw(
-        &self,
-        whole: Pixels,
-        wide: Pixels,
-        high: Pixels,
-        style: &Style,
-        cx: &Context<Calendar>,
-    ) -> Option<AnyElement> {
-        let top = style.em(month::HIGH);
-        let view = high - top - style.em(HEADING + FOOT);
-        if self.rows.is_empty() || view <= px(0.) {
-            return None;
-        }
-        let rows = self.rows.iter().enumerate().map(|(index, [city, offset, time])| {
+    pub fn rows(&self, style: &Style) -> Vec<AnyElement> {
+        let row = |(index, [city, offset, time]): (usize, &[SharedString; 3])| {
             let city_text = style.text(div().flex_1().min_w_0().truncate(), Type::Body).child(city.clone());
             let difference =
                 style.text(div().flex_none(), Type::Caption).text_color(style.calendar().heading).child(offset.clone());
@@ -119,27 +96,9 @@ impl Clocks {
                 .child(city_text)
                 .child(difference)
                 .child(clock)
-        });
-        let heading = style
-            .text(style.at_start(div().h(style.em(HEADING)).flex().items_center()), Type::Title)
-            .text_color(style.calendar().heading)
-            .child("World Clocks");
-        let height = style.em(self.rows.len() as f32 * ROW);
-        let list = div()
-            .id("world-clocks")
-            .role(Role::List)
-            .aria_label("World Clocks")
-            .size_full()
-            .overflow_y_scroll()
-            .track_scroll(&self.scroll)
-            .on_scroll(cx.listener(|_, _, _, cx| cx.notify()))
-            .child(div().h(height).children(rows));
-        let past = -self.scroll.offset().y;
-        let fade = |hidden: Pixels, top| page_fade(style.shell.surface, px(0.), view, hidden.max(px(0.)), top);
-        let clocks =
-            div().relative().h(view).child(list).children(fade(past, true)).children(fade(height - view - past, false));
-        let room = Bounds::new(point(style.em(LINE), top), size(wide, high - top));
-        Some(at(room, whole, style).px(style.em(25.)).child(heading).child(clocks).into_any_element())
+                .into_any_element()
+        };
+        self.rows.iter().enumerate().map(row).collect()
     }
 }
 

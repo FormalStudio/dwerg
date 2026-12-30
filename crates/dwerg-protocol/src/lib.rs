@@ -8,7 +8,7 @@
 pub const VERSION: u32 = 12;
 
 // The macros below read these files without telling Cargo, which would not build again after a change to one.
-const _: [&str; 7] = [
+const _: [&str; 8] = [
     include_str!("../../../protocol/dwerg-shell-v1.xml"),
     include_str!("../../../protocol/dwerg-drag-items-v1.xml"),
     include_str!("../../../protocol/dwerg-open-origin-v1.xml"),
@@ -16,6 +16,7 @@ const _: [&str; 7] = [
     include_str!("../../../protocol/dwerg-share-v1.xml"),
     include_str!("../../../protocol/xx-hotkey-v1.xml"),
     include_str!("../../../protocol/xdg-session-management-v1.xml"),
+    include_str!("../../../protocol/dwerg-saved-session-v1.xml"),
 ];
 
 /// The compositor's side.
@@ -235,5 +236,37 @@ pub mod session {
         use self::__interfaces::*;
 
         wayland_scanner::generate_client_code!("../../protocol/xdg-session-management-v1.xml");
+    }
+}
+
+/// What is kept of a session for the next login, from `protocol/dwerg-saved-session-v1.xml`.
+#[allow(missing_docs, non_camel_case_types, non_upper_case_globals, unused, clippy::all)]
+pub mod saved {
+    /// The compositor's side.
+    #[cfg(feature = "server")]
+    pub mod server {
+        use wayland_server::{self, protocol::*};
+
+        pub mod __interfaces {
+            use wayland_server::protocol::__interfaces::*;
+            wayland_scanner::generate_interfaces!("../../protocol/dwerg-saved-session-v1.xml");
+        }
+        use self::__interfaces::*;
+
+        wayland_scanner::generate_server_code!("../../protocol/dwerg-saved-session-v1.xml");
+    }
+
+    /// The side of the Settings app.
+    #[cfg(feature = "client")]
+    pub mod client {
+        use wayland_client::{self, protocol::*};
+
+        pub mod __interfaces {
+            use wayland_client::protocol::__interfaces::*;
+            wayland_scanner::generate_interfaces!("../../protocol/dwerg-saved-session-v1.xml");
+        }
+        use self::__interfaces::*;
+
+        wayland_scanner::generate_client_code!("../../protocol/dwerg-saved-session-v1.xml");
     }
 }

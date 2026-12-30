@@ -9,8 +9,8 @@ use dwerg_comp::{
 };
 use dwerg_test::{Desk, DeskOptions, Report, Role, budget, probe, program};
 
-/// The first three are the shell's own, and the last stands in for one that is only there while something plays.
-const POPUPS: [&str; 4] = ["emoji", "calendar", "quick-settings", "now-playing"];
+/// The first four are the shell's own, and the last stands in for one that is only there while something plays.
+const POPUPS: [&str; 5] = ["emoji", "calendar", "quick-settings", "clipboard", "now-playing"];
 const GREEN: [u8; 4] = [0x2e, 0xc2, 0x7e, 255];
 
 /// The owner's displays, or one that is small. It comes back once all that is kept ready has a picture, none of it opened
@@ -39,7 +39,7 @@ fn toggle(desk: &Desk, name: &str) {
 }
 
 #[test]
-fn seven_popups_that_are_kept_ready_take_little_memory() {
+fn eight_popups_that_are_kept_ready_take_little_memory() {
     let (desk, report) = start(&["3024x1964@60*2", "3840x2160@60*2"], ClockKind::Real);
     for name in POPUPS {
         let surface = report.surfaces.iter().find(|s| s.name == name).unwrap();
@@ -65,7 +65,7 @@ fn seven_popups_that_are_kept_ready_take_little_memory() {
     let second = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs() % 60;
     std::thread::sleep(Duration::from_secs(12_u64.saturating_sub(second)));
     budget!("memory", "kept-popups-buffers-at-rest", buffers());
-    let name = POPUPS[3];
+    let name = POPUPS[4];
     toggle(&desk, name);
     std::thread::sleep(Duration::from_millis(400));
     let [x, y, ..] = desk.report().surfaces.iter().find(|s| s.name == name).unwrap().rect.unwrap();
@@ -98,12 +98,12 @@ fn a_popup_that_is_wanted_at_once_is_never_seen_at_another_scale() {
 fn a_popup_that_is_kept_ready_opens_on_the_next_frame_with_what_is_new() {
     let (desk, _) = start(&["1280x800@60"], ClockKind::Virtual);
     let rest = || desk.advance(Duration::from_millis(500));
-    let stand_ins = &POPUPS[3..];
+    let stand_ins = &POPUPS[4..];
     for name in stand_ins {
         toggle(&desk, name);
         rest();
     }
-    toggle(&desk, POPUPS[3]);
+    toggle(&desk, POPUPS[4]);
     rest();
     desk.control(&Command::Reset);
     let drew = |report: &Report, name: &str| report.commits.iter().any(|commit| commit.1 == name);

@@ -11,5 +11,8 @@ material-colors = { workspace = true, features = ["quantize"] }
 image.workspace = true
 jxl-oxide.workspace = true
 
+[dev-dependencies]
+tempfile.workspace = true
+
 [lints]
 workspace = true

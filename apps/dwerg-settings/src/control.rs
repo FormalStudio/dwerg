@@ -6,8 +6,7 @@ use toml::Value;
 
 use crate::{
     appearance::is_wallpaper,
-    bar, gestures, keyboard,
-    prefs::faced,
+    bar, gestures, keyboard, prefs,
     providers::{self, PROVIDERS},
     shortcuts::spoken,
     strip, workspaces,
@@ -138,9 +137,11 @@ pub fn pictures(now: &Now<'_>, height: f32, set: &Set, cx: &App, face: impl Fn(&
         let (set, value) = (set.clone(), choice.value);
         let press = std::rc::Rc::new(move |cx: &mut App| set(Ok(Some(value.into())), cx));
         let tap = press.clone();
-        let button = icon_button(format!("{}={}", now.key, choice.value), Icon::Circle)
+        let key = format!("{}={}", now.key, choice.value);
+        let button = icon_button(key.clone(), Icon::Circle)
             .tooltip(choice.label)
             .checked(is_picked)
+            .tab_stop(!now.disabled)
             .disabled(now.disabled)
             .on_click(move |_: &ClickEvent, _, cx| press(cx));
         let ring = div().absolute().inset_0().rounded(px(14.)).border(px(3.)).border_color(theme.accent);
@@ -151,7 +152,7 @@ pub fn pictures(now: &Now<'_>, height: f32, set: &Set, cx: &App, face: impl Fn(&
             .w_full()
             .h(px(height + 10.))
             .children(is_picked.then_some(ring))
-            .child(div().absolute().inset(px(5.)).child(faced(button, face).size_full()));
+            .child(div().absolute().inset(px(5.)).child(prefs::preview_button(key, button, face).size_full()));
         let column = v_flex().flex_1().min_w_0().gap(px(6.)).items_center().child(picture).child(text(choice.label));
         if now.disabled { column } else { column.on_tap(move |_, _, cx| tap(cx)) }
     });
@@ -194,16 +195,10 @@ pub fn press(now: &Now<'_>, set: &Set) -> Option<impl Fn(&mut App) + use<>> {
 fn toggle(now: &Now<'_>, on: bool, value: impl Fn(bool) -> Value + 'static, set: &Set) -> AnyElement {
     let set = set.clone();
     let control = switch(now.key.to_owned());
-    let control = if now.record.about.page == dwerg_settings::Page::Accessibility {
-        control.tab_stop(!now.disabled)
-    } else {
-        control
-    };
-    let control =
-        if now.record.about.page == dwerg_settings::Page::Region { control.tab_stop(!now.disabled) } else { control };
     control
         .label(now.name.clone())
         .checked(on)
+        .tab_stop(!now.disabled)
         .disabled(now.disabled)
         .on_toggle(move |to: &Toggled, _, cx| set(Ok(Some(value(to.checked))), cx))
         .into_any_element()
@@ -234,20 +229,18 @@ fn choose(
     let (to, title) = (set.clone(), now.record.about.label);
     let list = select(now.key.to_owned(), labels);
     let list =
-        if now.record.about.page == dwerg_settings::Page::Accessibility { list.tab_stop(!now.disabled) } else { list };
-    let list = if now.record.about.page == dwerg_settings::Page::Region { list.tab_stop(!now.disabled) } else { list };
-    let list = list.selected(selected).label(now.name.clone()).disabled(now.disabled).on_change(
-        move |to_: &SelectChanged, window, cx| match entries.get(to_.index) {
-            Some(entry) => to(Ok(entry.value.clone()), cx),
-            // Picked once more, it stays what the user made of it.
-            None if to_.index == selected => {}
-            None => match starts.get(to_.index - entries.len()) {
-                Some(Some(value)) => to(Ok(Some(value.clone())), cx),
-                Some(None) => pick(title, window, cx, to.clone()),
-                None => {}
+        list.selected(selected).label(now.name.clone()).tab_stop(!now.disabled).disabled(now.disabled).on_change(
+            move |to_: &SelectChanged, window, cx| match entries.get(to_.index) {
+                Some(entry) => to(Ok(entry.value.clone()), cx),
+                // Picked once more, it stays what the user made of it.
+                None if to_.index == selected => {}
+                None => match starts.get(to_.index - entries.len()) {
+                    Some(Some(value)) => to(Ok(Some(value.clone())), cx),
+                    Some(None) => pick(title, window, cx, to.clone()),
+                    None => {}
+                },
             },
-        },
-    );
+        );
     match other.filter(|_| has_own) {
         Some(at) => h_flex()
             .gap_2()
@@ -281,12 +274,15 @@ fn one(now: &Now<'_>, kind: &Kind, id: String, file: &std::path::Path, set: &Set
             let number = number.unwrap_or(least);
             let control = slider(id, number as f32);
             let control = if input_speed(now.record) { control.step(step as f32) } else { control };
-            let control =
-                control.range(least as f32..=most as f32).label(label).disabled(disabled).w(px(180.)).on_change(
-                    move |to: &SliderChanged, _, cx| {
-                        set(Ok(Some(Value::Float(round(f64::from(to.value), step).clamp(least, most)))), cx);
-                    },
-                );
+            let control = control
+                .range(least as f32..=most as f32)
+                .label(label)
+                .tab_stop(!disabled)
+                .disabled(disabled)
+                .w(px(180.))
+                .on_change(move |to: &SliderChanged, _, cx| {
+                    set(Ok(Some(Value::Float(round(f64::from(to.value), step).clamp(least, most)))), cx);
+                });
             let said = text(said(now.record, now.value)).text_color_secondary();
             h_flex().gap_3().items_center().child(said).child(control).into_any_element()
         }
@@ -308,6 +304,7 @@ fn one(now: &Now<'_>, kind: &Kind, id: String, file: &std::path::Path, set: &Set
                 })
                 .with_field(if is_whole || times > 1. { 0 } else { 2 })
                 .label(label)
+                .tab_stop(!disabled)
                 .disabled(disabled)
                 .on_change(move |to: &StepperChanged, _, cx| {
                     let value =
@@ -326,6 +323,7 @@ fn one(now: &Now<'_>, kind: &Kind, id: String, file: &std::path::Path, set: &Set
         }
         (Kind::Colour, _) => color_well(id, now.value.and_then(Value::as_str).and_then(colour).unwrap_or_default())
             .label(label)
+            .tab_stop(!disabled)
             .disabled(disabled)
             .on_change(move |to: &ColorChanged, _, cx| set(Ok(Some(hex(to.color).into())), cx))
             .into_any_element(),
@@ -338,6 +336,7 @@ fn one(now: &Now<'_>, kind: &Kind, id: String, file: &std::path::Path, set: &Set
             };
             button(id, if name.is_empty() { "Choose…".into() } else { name })
                 .tooltip(path.to_owned())
+                .tab_stop(!disabled)
                 .disabled(disabled)
                 .on_click(move |_: &ClickEvent, window, cx| pick(title, window, cx, set.clone()))
                 .into_any_element()
@@ -349,6 +348,7 @@ fn one(now: &Now<'_>, kind: &Kind, id: String, file: &std::path::Path, set: &Set
                     .text(was)
                     .label(label)
                     .placeholder(if now.record.default.is_none() { AUTOMATIC } else { "" })
+                    .tab_stop(!disabled)
                     .disabled(disabled)
                     .w(px(220.))
                     .on_end_editing(move |to: &TextEditingEnded, _, cx| {
@@ -361,6 +361,7 @@ fn one(now: &Now<'_>, kind: &Kind, id: String, file: &std::path::Path, set: &Set
             None => {
                 let file = file.to_owned();
                 button(id, "Edit in File…")
+                    .tab_stop(!disabled)
                     .disabled(disabled)
                     .on_click(move |_: &ClickEvent, _, _| open(&file))
                     .into_any_element()

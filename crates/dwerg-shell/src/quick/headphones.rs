@@ -4,7 +4,7 @@ use std::{collections::HashMap, time::Instant};
 
 use dwerg_services::{
     headphones::{Headset, Noise},
-    machine::bluetooth::{Device, DeviceState},
+    machine::bluetooth::Device,
 };
 use dwerg_ui::{
     glide::Glide,
@@ -63,7 +63,7 @@ pub(super) fn modes(set: &Headset) -> Vec<Row> {
     set.modes.iter().map(|mode| Row::new(Does::Noise(set.path.clone(), *mode), None, name(*mode))).collect()
 }
 
-pub(super) fn height(set: &Headset) -> f32 {
+pub(super) fn height(set: &Headset, explanation: bool) -> f32 {
     // Header, product pictures, readings, optional switch, optional explanation, disconnect and margin.
     19. + 38.
         + 12.
@@ -71,7 +71,7 @@ pub(super) fn height(set: &Headset) -> f32 {
         + 12.
         + 36.
         + if set.modes.is_empty() { 0. } else { 18. + 56. + 8. + 15. }
-        + if status(set).is_some() { 29. } else { 0. }
+        + if explanation { 29. } else { 0. }
         + 18.
         + 38.
         + 19.
@@ -160,12 +160,30 @@ impl Drag {
 }
 
 impl Quick {
+    pub(super) fn headset_line(&self, device: &Device, set: &Headset) -> Option<&'static str> {
+        if !device.connected
+            && self.facts.machine.nearby.iter().any(|it| it.set.path == set.path && it.busy == Some(true))
+        {
+            return Some("Playing on another device");
+        }
+        status(set)
+    }
+
+    pub(super) fn headset_height(&self) -> Option<f32> {
+        let (device, set) = self.headset()?;
+        Some(height(set, self.headset_line(device, set).is_some()))
+    }
+
     pub(super) fn headset(&self) -> Option<(&Device, &Headset)> {
         let path = self.headphones.open.as_ref()?;
         let known = &self.facts.machine;
-        let device =
-            known.bluetooth.devices.iter().find(|it| &it.path == path && it.state == DeviceState::Connected)?;
-        let set = known.headphones.iter().find(|it| &it.path == path)?;
+        let device = known.bluetooth.devices.iter().find(|it| &it.path == path)?;
+        let set = known
+            .headphones
+            .iter()
+            .find(|it| &it.path == path)
+            .or_else(|| known.nearby.iter().map(|it| &it.set).find(|it| &it.path == path))
+            .or_else(|| self.moments.selected.as_ref().filter(|set| &set.path == path))?;
         Some((device, set))
     }
 

@@ -10,6 +10,8 @@ const SPACE: u32 = 57;
 const SUPER: u32 = 125;
 const PREVIOUS: u32 = 104;
 const NEXT: u32 = 109;
+/// `KEY_2`. Only a number leads to a workspace without a window.
+const TWO: u32 = 3;
 
 fn is_open(report: &Report) -> bool {
     report.surfaces.iter().any(|surface| surface.name == "window-menu" && surface.open)
@@ -178,13 +180,13 @@ fn each_row_is_what_it_says() {
     stage.app.borrow_mut().sync();
     stage.settle();
     assert!(is_seen(&stage));
-    go(&stage, NEXT);
+    go(&stage, TWO);
     assert!(!is_seen(&stage), "it is on one workspace");
 
     // Always on Visible Workspace.
     let stage = Scene { outputs: &["960x640"], ..Scene::default() }.open();
     choose(&stage, 5);
-    go(&stage, NEXT);
+    go(&stage, TWO);
     assert!(is_seen(&stage));
 
     // Move to Workspace Right.

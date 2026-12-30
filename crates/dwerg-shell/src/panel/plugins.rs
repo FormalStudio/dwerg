@@ -1,12 +1,15 @@
 //! One watch and one set of labels for all displays. Only the sibling host sees the script as code.
 
+mod board;
+mod labels;
+
 use std::{
     env,
     fs::File,
     io::{self, Read, Seek, Write},
     os::fd::OwnedFd,
     path::{Path, PathBuf},
-    process::{Command, Stdio},
+    process::{Child, Command, Stdio},
     sync::Arc,
     time::{Duration, Instant},
 };
@@ -17,7 +20,7 @@ use dwerg_ui::gpui::{App, AppContext, Context, Entity, Task};
 use rustix::{
     event::{PollFd, PollFlags, poll},
     fs::{
-        MemfdFlags, OFlags, fcntl_setfl,
+        MemfdFlags, OFlags, SealFlags, fcntl_add_seals, fcntl_setfl, ftruncate,
         inotify::{CreateFlags, WatchFlags, add_watch, init},
         memfd_create,
     },
@@ -26,6 +29,11 @@ use rustix::{
     time::Timespec,
 };
 
+pub(super) use self::labels::Labels;
+pub(crate) use self::{
+    board::{Agenda, Board, board, set},
+    labels::symbol,
+};
 use super::Status;
 use crate::model::{Desktop, LayoutQuestion};
 
@@ -54,6 +62,7 @@ impl Provider {
 
 const LAYOUT_TIME: Duration = Duration::from_millis(100);
 const MAX_TREE: usize = 3500;
+const MAX_REPLY: u64 = 32 * 1024;
 
 impl Status {
     /// Start once in the desktop shell. Recovery mode does not even open the plugins directory.
@@ -74,6 +83,15 @@ impl Status {
     /// The first bar has opened the desktop connection. Only this one subscription answers questions.
     pub(crate) fn connect_plugins(&mut self, id: &str, desktop: &Entity<Desktop>, cx: &mut Context<Self>) {
         if self.broker.host.is_some() {
+            let board = board(cx);
+            cx.observe(&board, |status, board, cx| {
+                let items = board.read(cx).views.values().filter_map(|view| view.bar.clone()).collect();
+                if status.plugins.items != items {
+                    status.plugins.items = items;
+                    cx.notify();
+                }
+            })
+            .detach();
             cx.subscribe(desktop, |this, desktop, question: &LayoutQuestion, cx| {
                 this.answer(desktop, question, cx);
             })
@@ -122,13 +140,15 @@ impl Status {
         self.broker.watch = Some(cx.spawn(async move |status, cx| {
             let result: io::Result<()> = async {
                 loop {
-                    let (watch, labels) = worker.spawn(async move { scan(&api::root()?, &host()?) }).await?;
+                    let found = worker.spawn(async move { scan(&api::root()?, &host()?) }).await?;
+                    let Scan { watch, label, views } = found;
                     if status
                         .update(cx, |status, cx| {
-                            if *status.plugins != *labels {
-                                status.plugins = labels.into();
+                            if *status.plugins.text != *label {
+                                status.plugins.text = label.into();
                                 cx.notify();
                             }
+                            board(cx).update(cx, |board, cx| board.enable(views, host, cx));
                         })
                         .is_err()
                     {
@@ -234,9 +254,16 @@ fn layout(root: &Path, id: &str) -> io::Result<LayoutScan> {
     Ok((watch, provider))
 }
 
-fn scan(root: &Path, host: &Path) -> io::Result<(Async<OwnedFd>, String)> {
+struct Scan {
+    watch: Async<OwnedFd>,
+    label: String,
+    /// Those that are on and have something else to show than a label.
+    views: Vec<api::Plugin>,
+}
+
+fn scan(root: &Path, host: &Path) -> io::Result<Scan> {
     let (fd, flags) = watch(root)?;
-    let mut labels = Vec::new();
+    let (mut labels, mut views) = (Vec::new(), Vec::new());
     for id in api::list(root)? {
         // Watch incomplete and disabled entries too, so repairs and enabling are live.
         if add_watch(&fd, root.join(&id), flags).is_err() {
@@ -246,36 +273,47 @@ fn scan(root: &Path, host: &Path) -> io::Result<(Async<OwnedFd>, String)> {
         if !plugin.enabled || plugin.manifest.layout {
             continue;
         }
+        if plugin.manifest.has_view() {
+            views.push(plugin);
+            continue;
+        }
         match run(host, &plugin.script) {
             Ok(label) if !label.trim().is_empty() => labels.push(label),
             Ok(_) => {}
             Err(error) => tracing::warn!("plugin {id} has no label: {error}"),
         }
     }
-    Ok((Async::new(fd)?, labels.join("   ")))
+    Ok(Scan { watch: Async::new(fd)?, label: labels.join("   "), views })
 }
 
 fn run(host: &Path, script: &str) -> io::Result<String> {
     run_host(host, script, None, Instant::now())
 }
 
-fn run_host(host: &Path, script: &str, count: Option<u32>, started: Instant) -> io::Result<String> {
-    let (timeout, limit) = if count.is_some() { (LAYOUT_TIME, MAX_TREE) } else { (Duration::from_secs(1), 32 * 4) };
-    if started.elapsed() >= timeout {
-        return Err(io::ErrorKind::TimedOut.into());
-    }
+/// Calls a function of the script with JSON, for JSON.
+fn call(host: &Path, script: &str, name: &str, input: &str) -> io::Result<String> {
+    // It has room for the largest reply, and cannot be made larger.
+    let mut output = File::from(memfd_create("dwerg-plugin", MemfdFlags::CLOEXEC | MemfdFlags::ALLOW_SEALING)?);
+    ftruncate(&output, MAX_REPLY)?;
+    fcntl_add_seals(&output, SealFlags::GROW | SealFlags::SHRINK)?;
+    let given = [script, input].join("\0");
+    let mut command = Command::new(host);
+    let command = command.args(["--call", name]).stdout(output.try_clone()?);
+    finish(command, given.as_bytes(), Duration::from_secs(1), Instant::now())?;
+    let mut reply = String::new();
+    output.rewind()?;
+    output.read_to_string(&mut reply)?;
+    reply.truncate(reply.trim_end_matches('\0').len());
+    Ok(reply)
+}
+
+/// Runs the host to its end, or to the deadline.
+fn finish(command: &mut Command, given: &[u8], timeout: Duration, started: Instant) -> io::Result<Child> {
     // A full input pipe must never keep us from enforcing the deadline.
     let mut input = File::from(memfd_create("dwerg-plugin", MemfdFlags::CLOEXEC)?);
-    input.write_all(script.as_bytes())?;
+    input.write_all(given)?;
     input.rewind()?;
-    let mut command = Command::new(host);
-    if let Some(count) = count {
-        command.arg("--layout").arg(count.to_string());
-    }
-    let mut child =
-        command.env_clear().current_dir("/").stdin(input).stdout(Stdio::piped()).stderr(Stdio::null()).spawn()?;
-    // The entire valid reply fits even in the smallest pipe. A host blocked on
-    // excess output is killed on the same deadline as a stalled script.
+    let mut child = command.env_clear().current_dir("/").stdin(input).stderr(Stdio::null()).spawn()?;
     let ended = pidfd_open(Pid::from_child(&child), PidfdFlags::empty()).and_then(|fd| {
         let left = timeout.saturating_sub(started.elapsed());
         let limit = Timespec { tv_sec: left.as_secs() as _, tv_nsec: left.subsec_nanos().into() };
@@ -290,6 +328,21 @@ fn run_host(host: &Path, script: &str, count: Option<u32>, started: Instant) -> 
     if !child.wait()?.success() {
         return Err(io::Error::other("host failed"));
     }
+    Ok(child)
+}
+
+fn run_host(host: &Path, script: &str, count: Option<u32>, started: Instant) -> io::Result<String> {
+    let (timeout, limit) = if count.is_some() { (LAYOUT_TIME, MAX_TREE) } else { (Duration::from_secs(1), 32 * 4) };
+    if started.elapsed() >= timeout {
+        return Err(io::ErrorKind::TimedOut.into());
+    }
+    let mut command = Command::new(host);
+    if let Some(count) = count {
+        command.arg("--layout").arg(count.to_string());
+    }
+    // The entire valid reply fits even in the smallest pipe. A host blocked on
+    // excess output is killed on the same deadline as a stalled script.
+    let mut child = finish(command.stdout(Stdio::piped()), script.as_bytes(), timeout, started)?;
     let mut label = String::new();
     let output = child.stdout.take().ok_or_else(|| io::Error::other("missing plugin output"))?;
     fcntl_setfl(&output, OFlags::NONBLOCK)?;
@@ -312,6 +365,19 @@ mod tests {
 
     use super::*;
 
+    /// Reads until nothing more changes. Another test of this process can start a program while one of the files is open
+    /// for writing. The program has the file until it runs, and its end is one more change.
+    fn quiet<T>(read: impl Fn() -> T, watch: impl Fn(&T) -> &Async<OwnedFd>) -> T {
+        for _ in 0..20 {
+            let found = read();
+            let mut events = [PollFd::new(watch(&found), PollFlags::IN)];
+            if poll(&mut events, Some(&Timespec { tv_sec: 0, tv_nsec: 20_000_000 })).unwrap() == 0 {
+                return found;
+            }
+        }
+        panic!("reading sets off its own watch");
+    }
+
     #[test]
     fn recovery_never_starts_the_watcher_or_host() {
         let status = Status::with_plugins(true, || panic!("started in recovery"));
@@ -327,11 +393,9 @@ mod tests {
         fs::write(package.join("main.js"), "morning").unwrap();
         let root = dir.path().join("dwerg/plugins");
         let labels = |expected: &str| {
-            let (watch, label) = scan(&root, Path::new("/bin/cat")).unwrap();
-            assert_eq!(label, expected);
-            let mut events = [PollFd::new(&watch, PollFlags::IN)];
-            assert_eq!(poll(&mut events, Some(&Timespec::default())).unwrap(), 0);
-            watch
+            let found = quiet(|| scan(&root, Path::new("/bin/cat")).unwrap(), |found| &found.watch);
+            assert_eq!(found.label, expected);
+            found.watch
         };
         let changed = |watch: Async<OwnedFd>| {
             let mut events = [PollFd::new(&watch, PollFlags::IN)];
@@ -373,21 +437,21 @@ mod tests {
         let root = dir.path().join("plugins");
         api::install(&root, &package).unwrap();
         let look = |id| {
-            assert!(scan(&root, Path::new("/bin/cat")).unwrap().1.is_empty());
+            assert!(scan(&root, Path::new("/bin/cat")).unwrap().label.is_empty());
             layout(&root, id).unwrap().1.map(|p| p.script.clone())
         };
         assert!(look("split").is_none());
         api::set_enabled(&root, "split", true).unwrap();
         assert!(look("other").is_none());
         assert_eq!(look("split").as_deref(), Some("not a panel label"));
-        let (_, active) = layout(&root, "split").unwrap();
-        let active = active.unwrap();
+        let current = || quiet(|| layout(&root, "split").unwrap().1.unwrap(), |active| &active.watch);
+        let active = current();
         assert!(active.current());
         api::set_enabled(&root, "split", false).unwrap();
         assert!(look("split").is_none());
         api::set_enabled(&root, "split", true).unwrap();
         assert!(!active.current());
-        assert!(layout(&root, "split").unwrap().1.unwrap().current());
+        assert!(current().current());
     }
 
     #[test]
@@ -417,7 +481,7 @@ exec /bin/cat
         let (_, active) = layout(&root, "split").unwrap();
         let active = active.unwrap();
         std::thread::scope(|scope| {
-            let labels = scope.spawn(|| scan(&root, &host).unwrap().1);
+            let labels = scope.spawn(|| scan(&root, &host).unwrap().label);
             let start = Instant::now();
             while !host.with_extension("started").exists() {
                 assert!(start.elapsed() < Duration::from_secs(2));
@@ -446,6 +510,33 @@ exec /bin/cat
             run_host(&host, tree, Some(2), Instant::now() - LAYOUT_TIME).unwrap_err().kind(),
             io::ErrorKind::TimedOut
         );
+    }
+
+    #[test]
+    fn a_plugin_with_permissions_has_no_label_and_its_reply_is_bounded() {
+        let dir = tempfile::tempdir().unwrap();
+        let package = dir.path().join("package");
+        fs::create_dir(&package).unwrap();
+        let manifest = "id='sky'\nname='Sky'\nversion='1'\n[permissions]\nplaces=true";
+        fs::write(package.join("manifest.toml"), manifest).unwrap();
+        fs::write(package.join("main.js"), "not a label").unwrap();
+        let root = dir.path().join("plugins");
+        api::install(&root, &package).unwrap();
+        let look = || scan(&root, Path::new("/bin/cat")).unwrap();
+        assert!(look().views.is_empty());
+        api::set_enabled(&root, "sky", true).unwrap();
+        let Scan { label, views, .. } = look();
+        assert!(label.is_empty());
+        assert_eq!(views[0].manifest.id, "sky");
+
+        let host = dir.path().join("host");
+        let fake = |then: &str| {
+            fs::write(&host, format!("#!/bin/sh\n[ \"$*\" = '--call view' ] || exit 1\n{then}\n")).unwrap();
+            fs::set_permissions(&host, fs::Permissions::from_mode(0o700)).unwrap();
+            call(&host, "script", "view", "{}")
+        };
+        assert_eq!(fake("tr '\\0' '|'").unwrap(), "script|{}");
+        assert!(fake("head -c 40000 /dev/zero").is_err(), "there is no room for more");
     }
 
     #[test]

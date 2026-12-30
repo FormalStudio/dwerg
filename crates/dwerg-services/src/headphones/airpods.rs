@@ -182,7 +182,7 @@ fn destination(address: &str) -> io::Result<SocketAddrAny> {
 }
 
 /// A nonblocking AACP session. Dropping it releases the control channel.
-pub struct Channel(Async<OwnedFd>, RefCell<VecDeque<Vec<u8>>>);
+pub struct Channel(Async<OwnedFd>, RefCell<VecDeque<Vec<u8>>>, Option<(String, super::identity::Keys)>);
 
 const NOTIFICATIONS: &[u8] = &[4, 0, 4, 0, 15, 0, 255, 255, 255, 255, 255];
 
@@ -207,8 +207,8 @@ impl Channel {
         Self::start(socket).await
     }
 
-    async fn start(socket: Async<OwnedFd>) -> io::Result<Self> {
-        let channel = Self(socket, RefCell::default());
+    pub(super) async fn start(socket: Async<OwnedFd>) -> io::Result<Self> {
+        let channel = Self(socket, RefCell::default(), None);
         // Handshake, host capabilities (including Adaptive), then notifications.
         channel.send(&[0, 0, 4, 0, 1, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0]).await?;
         channel.ack(&[1, 0, 4, 0]).await?;
@@ -244,6 +244,12 @@ impl Channel {
         }
     }
 
+    pub(super) async fn request_identity(&mut self, address: &str, keys: &super::identity::Keys) -> io::Result<()> {
+        self.send(&[4, 0, 4, 0, 0x30, 0, 5, 0]).await?;
+        self.2 = Some((address.into(), keys.clone()));
+        Ok(())
+    }
+
     async fn send(&self, packet: &[u8]) -> io::Result<()> {
         let sent = self.0.write_with(|fd| Ok(net::send(fd, packet, SendFlags::NOSIGNAL)?)).await?;
         if sent != packet.len() {
@@ -253,17 +259,22 @@ impl Channel {
     }
 
     /// Wait for one recognized push. Other notifications and incomplete records never change the snapshot.
-    async fn receive(&self, model: Model, state: &mut State) -> io::Result<bool> {
+    pub(super) async fn receive(&self, model: Model, state: &mut State) -> io::Result<bool> {
         while let Some(packet) = self.1.borrow_mut().pop_front() {
             if state.report(model, &packet) {
                 return Ok(packet[4] == 9 && packet[6] == 0x0d);
             }
         }
-        let mut bytes = [0; 512];
+        let mut bytes = zeroize::Zeroizing::new([0; 512]);
         loop {
             let (n, _) = self.0.read_with(|fd| Ok(net::recv(fd, &mut bytes[..], RecvFlags::empty())?)).await?;
             if n == 0 {
                 return Err(io::ErrorKind::UnexpectedEof.into());
+            }
+            if let Some((address, keys)) = &self.2
+                && bytes[..n].starts_with(&[4, 0, 4, 0, 0x31, 0])
+            {
+                keys.receive(address, &bytes[..n]);
             }
             if state.report(model, &bytes[..n]) {
                 return Ok(bytes[4] == 9 && bytes[6] == 0x0d);
@@ -300,11 +311,19 @@ async fn until<T>(deadline: Instant, work: impl Future<Output = io::Result<T>>) 
 /// If another program keeps control, the coordinator retries on the next panel opening.
 pub(super) async fn serve(
     address: &str,
+    keys: &super::identity::Keys,
     model: Model,
     commands: Receiver<Command>,
     report: impl Fn(State, Option<Noise>, bool),
 ) {
-    run(|| Channel::connect(address), model, commands, report, RETRIES, CONNECT).await;
+    let connect = || async {
+        let mut channel = Channel::connect(address).await?;
+        if !model.single {
+            channel.request_identity(address, keys).await?;
+        }
+        Ok(channel)
+    };
+    run(connect, model, commands, report, RETRIES, CONNECT).await;
 }
 
 async fn run<F: Future<Output = io::Result<Channel>>>(

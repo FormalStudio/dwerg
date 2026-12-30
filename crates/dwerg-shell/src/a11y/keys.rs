@@ -2,7 +2,10 @@
 
 use std::{io::Write, os::fd::AsFd};
 
-use dwerg_settings::{Keyboard, keys::SystemKeyboard};
+use dwerg_settings::{
+    Keyboard,
+    keys::{SystemKeyboard, layout_of_symbol},
+};
 use wayland_protocols_misc::zwp_virtual_keyboard_v1::client::zwp_virtual_keyboard_v1::ZwpVirtualKeyboardV1;
 use xkbcommon::xkb;
 
@@ -258,9 +261,7 @@ impl Device {
         };
         if self.map != Some(symbol) {
             let mut file = tempfile::tempfile()?;
-            let text = symbol.map_or_else(String::new, |c| format!(
-                "xkb_keymap {{ xkb_keycodes {{ minimum=8; maximum=255; <K>=38; }}; xkb_types {{ include \"complete\" }}; \
-                 xkb_compat {{ include \"complete\" }}; xkb_symbols {{ key <K> {{ [ U{:04X} ] }}; }}; }};",c as u32));
+            let text = symbol.map_or_else(String::new, |c| layout_of_symbol(code, &format!("U{:04X}", c as u32)));
             file.write_all(text.as_bytes())?;
             file.write_all(&[0])?;
             self.keyboard.keymap(u32::from(symbol.is_some()), file.as_fd(), text.len() as u32 + 1);

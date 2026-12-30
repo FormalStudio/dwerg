@@ -8,7 +8,9 @@ use std::{
     sync::atomic::{AtomicUsize, Ordering},
 };
 
-use dwerg_plugin_api::{install, list, read, remove, set_enabled};
+use dwerg_plugin_api::{
+    Account, forget_values, install, is_address, list, read, remove, set_enabled, set_value, values,
+};
 
 const ID: &str = "dev.example.clock";
 const MANIFEST: &str = r#"
@@ -108,7 +110,12 @@ fn bad_packages_never_become_visible() -> io::Result<()> {
         assert!(set_enabled(root, bad, true).is_err());
         assert!(remove(root, bad).is_err());
     }
-    for extra in ["[permissions]\nnetwork = ['example.org']", "main = '../other'", &" ".repeat(16384)] {
+    for extra in [
+        "[permissions]\nshell = true",
+        "[permissions]\nnetwork = ['*.example.org']",
+        "main = '../other'",
+        &" ".repeat(16384),
+    ] {
         fs::write(&manifest, format!("{MANIFEST}{extra}"))?;
         assert!(run().is_err());
     }
@@ -231,4 +238,124 @@ fn a_reader_always_sees_one_enabled_installation_during_updates() -> io::Result<
         }
         writer.join().map_err(|_| io::Error::other("update thread panicked"))?
     })
+}
+
+const WEATHER: &str = r#"
+id = "dev.example.clock"
+name = "Weather"
+version = "1.0"
+credits = "Somebody"
+
+[permissions]
+network = ["api.example.org"]
+location = true
+
+[[setting]]
+id = "here"
+label = "Current Location"
+type = "toggle"
+grants = "location"
+
+[[setting]]
+id = "units"
+label = "Units"
+type = "choice"
+default = "auto"
+options = [{ id = "auto", label = "Automatic" }, { id = "metric", label = "Metric" }]
+
+[[setting]]
+id = "accounts"
+label = "Accounts"
+type = "accounts"
+"#;
+
+#[test]
+fn settings_have_defaults_and_take_only_what_they_are_for() -> io::Result<()> {
+    let example = Example::new()?;
+    fs::write(example.source.join("manifest.toml"), WEATHER)?;
+    let manifest = install(&example.root, &example.source)?;
+    let root = example.home.join("config/dwerg/plugins");
+    let show = || Ok::<_, io::Error>(values(&root, &manifest)?.to_string());
+    assert_eq!(show()?, "accounts = []\nhere = false\nunits = \"auto\"\n");
+    assert!(!manifest.may_locate(&values(&root, &manifest)?) && !manifest.may_locate(&toml::Table::new()));
+    set_value(&root, &manifest, "units", Some("metric".into()))?;
+    set_value(&root, &manifest, "here", Some(true.into()))?;
+    let account = Account { url: "https://dav.example.org".into(), user: "me".into() };
+    set_value(&root, &manifest, "accounts", Some(vec![account.to_value()].into()))?;
+    let now = values(&root, &manifest)?;
+    assert!(manifest.may_locate(&now));
+    assert_eq!((now["here"].as_bool(), now["units"].as_str()), (Some(true), Some("metric")));
+    assert_eq!(Account::all(now.get("accounts")), [account]);
+    for (key, value) in [("units", "other".into()), ("here", "yes".into()), ("nothing", toml::Value::from(1))] {
+        assert!(set_value(&root, &manifest, key, Some(value)).is_err());
+    }
+    // A password has no place in the file, neither as a key nor in the address.
+    let mut table = toml::Table::new();
+    for (key, value) in [("url", "https://dav.example.org"), ("user", "me"), ("password", "x")] {
+        table.insert(key.into(), value.into());
+    }
+    assert!(set_value(&root, &manifest, "accounts", Some(vec![toml::Value::Table(table)].into())).is_err());
+    for bad in ["https://me:x@dav.example.org", "http://dav.example.org", "https://", "file:///etc", "https://a b"] {
+        assert!(!is_address(bad), "{bad}");
+    }
+    assert!(is_address("webcal://example.org/a.ics") && is_address("http://127.0.0.1:80/"));
+    fs::write(root.join(format!("{ID}.toml")), "here = 'broken'\nunits = 'metric'\n")?;
+    assert_eq!(show()?, "accounts = []\nhere = false\nunits = \"metric\"\n");
+    forget_values(&root, ID)?;
+    assert_eq!(show()?, "accounts = []\nhere = false\nunits = \"auto\"\n");
+    Ok(())
+}
+
+#[test]
+fn an_update_that_asks_for_more_is_off_until_the_user_agrees() -> io::Result<()> {
+    let example = Example::new()?;
+    let manifest = example.source.join("manifest.toml");
+    fs::write(&manifest, WEATHER)?;
+    install(&example.root, &example.source)?;
+    set_enabled(&example.root, ID, true)?;
+    let update = || dwerg_plugin_api::update(&example.root, ID, &example.source);
+    fs::write(&manifest, WEATHER.replace("1.0", "2.0"))?;
+    update()?;
+    assert!(read(&example.root, ID)?.enabled, "it asks for the same");
+    fs::write(&manifest, WEATHER.replace("location = true", "location = true\nevents = true"))?;
+    update()?;
+    assert!(!read(&example.root, ID)?.enabled);
+    // One that is on already for something else would say where the user is.
+    let other = "[[setting]]\nid = \"bar\"\nlabel = \"Bar\"\ntype = \"toggle\"\n";
+    fs::write(&manifest, format!("{WEATHER}{other}"))?;
+    update()?;
+    set_enabled(&example.root, ID, true)?;
+    let moved = WEATHER.replace("grants = \"location\"\n", "");
+    fs::write(&manifest, format!("{moved}{other}grants = \"location\"\n"))?;
+    update()?;
+    assert!(!read(&example.root, ID)?.enabled);
+    fs::write(&manifest, MANIFEST)?;
+    assert!(update().is_err(), "a label is another kind");
+    Ok(())
+}
+
+#[test]
+fn a_manifest_with_a_wrong_setting_is_refused() -> io::Result<()> {
+    let example = Example::new()?;
+    for (from, to) in [
+        ("default = \"auto\"", "default = \"other\""),
+        ("id = \"units\"", "id = \"here\""),
+        ("grants = \"location\"", "grants = \"events\""),
+        ("location = true", "location = false"),
+        ("grants = \"location\"\n", ""),
+        ("grants = \"location\"", "grants = \"location\"\ndefault = true"),
+        ("type = \"accounts\"", "type = \"passwords\""),
+        ("type = \"accounts\"", "type = \"accounts\"\nsecret = true"),
+        ("network = [\"api.example.org\"]", "network = [\"https://api.example.org\"]"),
+        ("network = [\"api.example.org\"]", "layout = true"),
+    ] {
+        assert!(WEATHER.contains(from));
+        fs::write(example.source.join("manifest.toml"), WEATHER.replace(from, to))?;
+        assert!(install(&example.root, &example.source).is_err(), "{to}");
+    }
+    for name in ["weather", "calendar"] {
+        let folder = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../plugins").join(name).canonicalize()?;
+        assert!(install(&example.root, &folder)?.has_view());
+    }
+    Ok(())
 }

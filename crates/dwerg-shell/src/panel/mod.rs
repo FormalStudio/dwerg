@@ -4,7 +4,7 @@ mod drives;
 mod items;
 mod notch;
 mod pieces;
-mod plugins;
+pub(crate) mod plugins;
 mod seat;
 mod time;
 mod tray;
@@ -75,7 +75,7 @@ const STEP: Duration = Duration::from_millis(150);
 pub struct Status {
     /// Those that it has whatever the machine does, for a picture of it.
     given: Option<Vec<Glyph>>,
-    plugins: SharedString,
+    plugins: plugins::Labels,
     broker: plugins::Broker,
     pub(crate) seats: Seats,
     pub(crate) request_headphones: Option<bool>,
@@ -210,7 +210,7 @@ pub struct Panel {
     headset_open: bool,
     /// How full the battery is, when the bar is to say so.
     charge: Option<u8>,
-    plugins: SharedString,
+    plugins: plugins::Labels,
     /// What the user has set.
     bar: Bar,
     /// What the workspaces are called, from the first one on.
@@ -1025,9 +1025,8 @@ impl Panel {
                 if self.plugins.is_empty() {
                     return None;
                 }
-                let text = style.bar_text(self.plugins.clone()).max_w(style.em(200.)).truncate();
-                let text = style.text(text, Type::Title).text_color(ink);
-                return Some((self.sign(item, drawn, self.plugins.clone(), text), None));
+                let labels = self.plugins.draw(style, ink);
+                return Some((self.sign(item, drawn, self.plugins.spoken(), labels), None));
             }
             Item::LockKeys => {
                 if let Some((short, name)) = &self.seen.sticky {

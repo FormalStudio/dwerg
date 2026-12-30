@@ -252,6 +252,17 @@ impl Notifications {
         }
     }
 
+    pub(crate) fn switch_failed(&mut self, cx: &mut Context<Self>) {
+        let notice = Notice {
+            id: Id::Own("switch-user"),
+            title: "Couldn’t switch users".into(),
+            body: "Try again from the power menu.".into(),
+            is_passing: false,
+            ..screenshot_notice(None)
+        };
+        self.take_in(notice, None, cx);
+    }
+
     pub(crate) fn recording(&mut self, path: Option<PathBuf>, cx: &mut Context<Self>) {
         if self.desktop.read(cx).locked {
             return;

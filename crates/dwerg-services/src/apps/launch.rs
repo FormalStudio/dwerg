@@ -209,7 +209,7 @@ impl Run<'_> {
 
 /// Where the compositor leaves the display for X11 apps. The shell has none in `DISPLAY`, since Mesa connects to that when
 /// Vulkan starts.
-const X11_DISPLAY: &str = "DWERG_X11_DISPLAY";
+pub(crate) const X11_DISPLAY: &str = "DWERG_X11_DISPLAY";
 
 fn give_x11(command: &mut Command, display: Option<OsString>) {
     if let Some(display) = display {

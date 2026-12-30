@@ -2,10 +2,10 @@
 
 use std::{cmp::Reverse, path::PathBuf, rc::Rc};
 
-use dwerg_setup::wifi::{JoinError, Security, Step, WifiNetwork, can_be_password};
+use dwerg_setup::wifi::{JoinError, Security, Step, WifiNetwork, can_be_password, outdated};
 use nd::{components::spinner, prelude::*};
 
-use crate::user_form::password_entry;
+use crate::user_form::password_row;
 
 pub const PASSWORD: &str = "network-password";
 pub const HIDDEN: &str = "network-hidden-join";
@@ -40,6 +40,7 @@ pub fn marks(network: &WifiNetwork, cx: &App) -> Option<AnyElement> {
             .gap(px(6.))
             .text_color(cx.theme().text.secondary)
             .children(lock)
+            .children(outdated(network.security).map(|label| text(label).text_size(px(13.))))
             .children(band.map(|label| text(label).text_size(px(13.))))
             .into_any_element()
     })
@@ -56,8 +57,10 @@ pub fn list(
     for one in networks(all) {
         let (select, network) = (choose.clone(), one.clone());
         let label = if one.connected() { "Connected" } else { "Connect" };
+        let disabled = one.connected() || one.state.is_changing();
         let act = button(format!("network-{}", one.ssid), label)
-            .disabled(one.connected() || one.state.is_changing())
+            .tab_stop(!disabled)
+            .disabled(disabled)
             .tooltip(format!("{label}: {}", one.ssid))
             .on_click(move |_: &ClickEvent, window, cx| select(Some(&network), window, cx));
         let row = h_flex()
@@ -80,11 +83,20 @@ pub fn list(
     }
     let hidden = button(HIDDEN, "Join a Hidden Network…")
         .bezel(Bezel::Borderless)
+        .focusable()
         .on_click(move |_: &ClickEvent, window, cx| choose(None, window, cx));
-    list.child(h_flex().min_h(px(54.)).px(px(16.)).items_center().child(hidden)).into_any_element()
+    list.child(
+        h_flex()
+            .min_h(px(54.))
+            .px(px(16.))
+            .items_center()
+            .child(icon(Icon::Plus, 16.).text_color(cx.theme().text.secondary))
+            .child(hidden.ml(px(-5.))),
+    )
+    .into_any_element()
 }
 
-pub fn progress(step: Step, reduced: bool) -> AnyElement {
+pub fn progress(step: Step, reduced: bool, cancel: impl Fn(&mut Window, &mut App) + 'static) -> AnyElement {
     let label = match step {
         Step::Preparing => "Connecting…",
         Step::Authenticating => "Checking credentials…",
@@ -92,7 +104,18 @@ pub fn progress(step: Step, reduced: bool) -> AnyElement {
         Step::Checking => "Checking the connection…",
     };
     let wheel = (!reduced).then(|| div().size(px(16.)).child(spinner().id("wifi-progress").circular().label(label)));
-    h_flex().items_center().gap(px(12.)).children(wheel).child(text(label)).into_any_element()
+    let cancel = Rc::new(cancel);
+    let escape = cancel.clone();
+    let stop = button("wifi-cancel", "Cancel").focusable().on_click(move |_, w, cx| cancel(w, cx));
+    h_flex()
+        .w_full()
+        .items_center()
+        .gap(px(12.))
+        .on_action(move |_: &nd::actions::Cancel, w, cx| escape(w, cx))
+        .children(wheel)
+        .child(text(label).flex_1())
+        .child(stop)
+        .into_any_element()
 }
 
 pub fn failure(error: JoinError) -> &'static str {
@@ -104,6 +127,7 @@ pub fn failure(error: JoinError) -> &'static str {
         JoinError::NoDevice => "No Wi-Fi adapter is available.",
         JoinError::NoAddress => "The network didn’t give this computer an address.",
         JoinError::Timeout => "The network took too long to respond.",
+        JoinError::Changed => "The saved settings for this network were changed. Try again.",
         JoinError::Refused => "You don’t have permission to join this network.",
         JoinError::Other => "Couldn’t connect to the network.",
     }
@@ -235,7 +259,7 @@ impl Form {
     ) -> AnyElement {
         let name =
             path(profile).file_name().map_or_else(|| "Choose File…".into(), |name| name.to_string_lossy().into_owned());
-        let pick = button(id, name).on_click(cx.listener(move |_, _, window, cx| {
+        let pick = button(id, name).focusable().on_click(cx.listener(move |_, _, window, cx| {
             let weak = cx.weak_entity();
             window.open_dialog(cx, OpenDialog::file().title(title).prompt("Choose"), move |files, cx| {
                 if let Some(chosen) = files.and_then(|files| files.into_iter().next()) {
@@ -250,14 +274,24 @@ impl Form {
     }
 
     pub fn view(&mut self, error: Option<&'static str>, act: Act, cx: &mut Context<Self>) -> AnyElement {
+        let valid = self.valid(cx);
+        let join = act.clone();
+        let submit = move |_: &TextSubmitted, window: &mut Window, cx: &mut App| {
+            if valid {
+                join(true, window, cx);
+            }
+        };
         let mut fields = v_flex().w_full().gap(px(12.));
         let input = |id: &'static str, title: &'static str, state: &Entity<TextFieldState>| {
-            form_field(title).w_full().control(text_field(id).w_full().label(title).bind(state))
+            form_field(title)
+                .w_full()
+                .control(text_field(id).w_full().label(title).bind(state).on_submit(submit.clone()))
         };
         if self.hidden {
             let security = select("wifi-security", SECURITY.map(Security::label))
                 .label("Security")
                 .selected(SECURITY.iter().position(|s| *s == self.security).unwrap_or_default())
+                .focusable()
                 .on_change(cx.listener(|form, event: &SelectChanged, window, cx| {
                     if let Some(&next) = SECURITY.get(event.index)
                         && next != form.security
@@ -275,6 +309,7 @@ impl Form {
             let method = select("wifi-method", ["PEAP", "TTLS", "TLS"])
                 .label("Authentication")
                 .selected(self.profile.method as usize)
+                .focusable()
                 .on_change(cx.listener(|form, event: &SelectChanged, window, cx| {
                     form.profile.method = match event.index {
                         1 => Method::Ttls,
@@ -288,6 +323,7 @@ impl Form {
                 let inner = select("wifi-inner", ["PAP", "CHAP", "MSCHAP", "MSCHAPv2"])
                     .label("Inner Authentication")
                     .selected(self.profile.inner)
+                    .focusable()
                     .on_change(cx.listener(|form, event: &SelectChanged, _, cx| {
                         form.profile.inner = event.index;
                         cx.notify();
@@ -312,6 +348,7 @@ impl Form {
             let ca = select("wifi-trust", ["System Certificates", "From File", "No CA certificate"])
                 .label("CA Certificate")
                 .selected(self.profile.trust as usize)
+                .focusable()
                 .on_change(cx.listener(|form, event: &SelectChanged, _, cx| {
                     form.profile.trust = match event.index {
                         1 => Trust::File,
@@ -329,13 +366,23 @@ impl Form {
                 let title =
                     if self.profile.trust == Trust::System { "Server Domain" } else { "Server Domain (Optional)" };
                 fields = fields.child(input("wifi-server", title, &self.server));
+                if self.profile.trust == Trust::System && self.server.read(cx).text().trim().is_empty() {
+                    fields = fields.child(
+                        text("Enter the server domain to verify the network.")
+                            .id("wifi-domain-hint")
+                            .text_size(px(13.))
+                            .text_color(cx.theme().text.secondary),
+                    );
+                }
             }
         }
         if self.security.is_secured() {
-            fields = fields.child(password_entry(
+            let entry = if self.visible { text_field(PASSWORD) } else { secure_field(PASSWORD) };
+            let entry = entry.bind(&self.password).label(password).w_full().on_submit(submit);
+            fields = fields.child(password_row(
                 PASSWORD,
                 password,
-                &self.password,
+                entry,
                 self.visible,
                 false,
                 None,
@@ -346,7 +393,11 @@ impl Form {
             ));
         }
         let label = if self.editing { "Save" } else { "Connect" };
-        fields.child(actions("wifi-join", label, self.valid(cx), error, act, cx)).into_any_element()
+        let cancel = act.clone();
+        fields
+            .on_action(move |_: &nd::actions::Cancel, w, cx| cancel(false, w, cx))
+            .child(actions("wifi-join", label, valid, error, act, cx))
+            .into_any_element()
     }
 
     pub fn clear_password(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -365,9 +416,11 @@ pub fn actions(
     cx: &App,
 ) -> AnyElement {
     let cancel = act.clone();
-    let stop = button(format!("{id}-stop"), "Cancel").on_click(move |_: &ClickEvent, w, cx| cancel(false, w, cx));
+    let stop =
+        button(format!("{id}-stop"), "Cancel").focusable().on_click(move |_: &ClickEvent, w, cx| cancel(false, w, cx));
     let send = button(id.to_owned(), if error.is_some() { "Try Again" } else { label })
         .variant(ButtonVariant::Accent)
+        .tab_stop(valid)
         .disabled(!valid)
         .on_click(move |_: &ClickEvent, w, cx| act(true, w, cx));
     v_flex()
@@ -384,11 +437,44 @@ mod tests {
     use super::*;
     use nd::test::{TestApp, click};
 
-    struct Installer(Entity<Form>);
+    struct Joining(Rc<std::cell::Cell<bool>>);
+
+    impl Render for Joining {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let cancelled = self.0.clone();
+            progress(Step::Preparing, true, move |_, _| cancelled.set(true))
+        }
+    }
+
+    #[nd::test]
+    fn progress_always_offers_cancel(cx: &mut TestApp) {
+        let window = cx.open_window_with(WindowOptions::main("joining"), |_, cx| cx.new(|_| Joining(Rc::default())));
+        cx.run_until_idle();
+        let id = window.id();
+        assert_eq!(cx.focus_order(id), [cx.node_with_id(id, "wifi-cancel").unwrap().0]);
+        click(cx, id, "wifi-cancel");
+        assert!(window.root().read(cx).0.replace(false));
+        assert!(cx.focus_id(id, "wifi-cancel"));
+        cx.dispatch_keystroke(id, &gpui::Keystroke::parse("escape").unwrap());
+        assert!(window.root().read(cx).0.get());
+    }
+
+    struct Installer(Entity<Form>, Rc<std::cell::Cell<usize>>);
 
     impl Render for Installer {
         fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-            self.0.update(cx, |form, cx| form.view(None, Rc::new(|_, _, _| {}), cx))
+            let calls = self.1.clone();
+            self.0.update(cx, |form, cx| {
+                form.view(
+                    None,
+                    Rc::new(move |join, _, _| {
+                        if join {
+                            calls.set(calls.get() + 1);
+                        }
+                    }),
+                    cx,
+                )
+            })
         }
     }
 
@@ -400,7 +486,7 @@ mod tests {
         let window = cx.open_window_with(WindowOptions::main("installer"), move |_, cx| {
             cx.new(|cx| {
                 cx.observe(&view, |_, _, cx| cx.notify()).detach();
-                Installer(view)
+                Installer(view, Rc::default())
             })
         });
         cx.run_until_idle();
@@ -419,6 +505,23 @@ mod tests {
         assert!(!form.read(cx).valid(cx));
         write(cx, "wifi-name", "Office");
         assert!(form.read(cx).valid(cx));
+        let order = cx.focus_order(id);
+        let stops = ["wifi-name", "wifi-security", PASSWORD, "network-password-reveal", "wifi-join-stop", "wifi-join"];
+        assert_eq!(order, stops.map(|key| cx.node_with_id(id, key).unwrap().0));
+        for &expected in &order {
+            cx.dispatch_keystroke(id, &gpui::Keystroke::parse("tab").unwrap());
+            assert_eq!(cx.focused(id), Some(expected));
+        }
+        cx.blur(id);
+        for &expected in order.iter().rev() {
+            cx.dispatch_keystroke(id, &gpui::Keystroke::parse("shift-tab").unwrap());
+            assert_eq!(cx.focused(id), Some(expected));
+        }
+        let password = cx.node_with_id(id, PASSWORD).unwrap().0;
+        let text = form.read(cx).password.read(cx).text().clone();
+        cx.emit(password, TextSubmitted { text });
+        cx.run_until_idle();
+        assert_eq!(window.root().read(cx).1.get(), 1);
         click(cx, id, "network-password-reveal");
         cx.run_until_idle();
         assert!(form.read(cx).visible);
@@ -427,7 +530,9 @@ mod tests {
         write(cx, IDENTITY, "mira");
         write(cx, PASSWORD, "office secret");
         assert!(!form.read(cx).valid(cx));
+        assert!(cx.node_with_id(id, "wifi-domain-hint").is_some());
         write(cx, "wifi-server", "example.org");
+        assert!(cx.node_with_id(id, "wifi-domain-hint").is_none());
         assert!(form.read(cx).valid(cx));
         choose(cx, "wifi-trust", 1);
         assert!(!form.read(cx).valid(cx));

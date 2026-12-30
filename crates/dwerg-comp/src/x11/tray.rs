@@ -1,0 +1,167 @@
+//! The icons of old programs. The shell has the tray that they look for (`xembed.rs` in `dwerg-services`), since the bar
+//! shows them. Here the windows with these icons are kept from the desktop, and the menu that a program opens at a click on
+//! its icon comes to be at the bar.
+
+use std::time::{Duration, Instant};
+
+use dwerg_layout::{OutputId, Point, Rect, WindowId};
+use smithay::{
+    reexports::{
+        wayland_server::{Resource as _, backend::ClientId},
+        x11rb::{
+            self,
+            connection::Connection as _,
+            errors::ReplyError,
+            protocol::xproto::{AtomEnum, ClientMessageEvent, ConfigureWindowAux, ConnectionExt as _, EventMask},
+        },
+    },
+    xwayland::{X11Surface, xwm::WmWindowType},
+};
+
+use super::{
+    manager::{note, without_shadow},
+    place::hung,
+    screen::rect_of,
+};
+use crate::State;
+
+/// How long after a click a program can take to open its menu.
+const OPENS: Duration = Duration::from_secs(5);
+/// No menu is as small as this, in points of X11. Some programs have such a window for other things.
+const SPECK: i32 = 8;
+
+/// What the shell knows of X11, and what it has asked for.
+#[derive(Default)]
+pub(super) struct Tray {
+    /// The scale that the shell was told, or 0.
+    told: f64,
+    click: Option<Click>,
+    /// The menu that opened last at an icon.
+    menu: Option<WindowId>,
+}
+
+/// A click on an icon, in X11: where its menu goes, and what is free on that display.
+struct Click {
+    at: Point,
+    free: Rect,
+    since: Instant,
+}
+
+impl Tray {
+    /// Whether the user has just clicked on an icon, and on nothing since.
+    pub fn is_used(&self) -> bool {
+        self.click.as_ref().is_some_and(|click| click.since.elapsed() < OPENS)
+    }
+}
+
+impl State {
+    /// Points of X11 for each of the desktop's while programs can connect to it, or else 0.
+    pub(crate) fn x11_runs(&self) -> f64 {
+        let server = self.x11.server.as_ref().filter(|_| !self.x11.lost);
+        if server.is_some_and(|server| server.manager.is_some()) { self.x11.scale() } else { 0. }
+    }
+
+    /// Tells the shell whether X11 runs when that is news. It can not look, since that would start it.
+    pub(crate) fn tell_x11_runs(&mut self) {
+        let now = self.x11_runs();
+        if std::mem::replace(&mut self.x11.tray.told, now) != now {
+            self.shell_desktops().filter(|to| to.version() >= 11).for_each(|to| to.x11(now));
+        }
+    }
+
+    /// The menu that a program opens next belongs to this point of the desktop. Gives the nearest free one in X11: a program
+    /// does not hear of a menu that was moved, so the best is one that needs no move.
+    pub(crate) fn hang_x11_menus(&mut self, at: Point, on: OutputId) -> (i32, i32) {
+        let screens = &self.x11.screens;
+        let free = self.desktop.layout().work_area(on).or_else(|| self.outputs.rect(on)).unwrap_or_default();
+        let free = rect_of(screens.to_x11(free).to_f64());
+        let at = screens.to_x11(Rect::new(at.x, at.y, 1., 1.)).loc;
+        let within = |at: i32, from: f64, length: f64| f64::from(at).min(from + length - 1.).max(from);
+        let at = Point::new(within(at.x, free.x, free.width), within(at.y, free.y, free.height));
+        self.x11.tray.click = Some(Click { at, free, since: Instant::now() });
+        (at.x as i32, at.y as i32)
+    }
+
+    /// Whether a window is one of the tray's, with an icon in it. The bar shows that.
+    pub(super) fn is_x11_icon(&mut self, window: &X11Surface) -> bool {
+        let Some(manager) = self.x11.manager() else { return false };
+        let has = || -> Result<bool, ReplyError> {
+            let (window, mark) = (window.window_id(), manager.atoms._DWERG_TRAY);
+            Ok(manager.wm.connection().get_property(false, window, mark, AtomEnum::ANY, 0, 0)?.reply()?.type_ != 0)
+        };
+        has().unwrap_or(false)
+    }
+
+    /// Puts a window that opens to the icon that was clicked on, if it is the menu of that. Gives its place on the desktop.
+    pub(super) fn hang_x11_menu(&mut self, window: &X11Surface) -> Option<Point> {
+        use WmWindowType::{Dnd, Notification, Tooltip};
+        let whole = window.last_configure();
+        let rect = without_shadow(window, whole);
+        if !window.is_override_redirect()
+            || matches!(window.window_type(), Some(Dnd | Notification | Tooltip))
+            || rect.size.w < SPECK
+            || rect.size.h < SPECK
+            || !self.x11.tray.is_used()
+        {
+            return None;
+        }
+        let Click { at, free, .. } = self.x11.tray.click.take()?;
+        let to = hung(rect_of(rect.to_f64()), at, free);
+        let to = smithay::utils::Point::from((to.x.round() as i32, to.y.round() as i32));
+        if to != rect.loc {
+            let corner = whole.loc + (to - rect.loc);
+            let connection = self.x11.manager()?.wm.connection();
+            let place = ConfigureWindowAux::new().x(corner.x).y(corner.y);
+            let moved = connection.configure_window(window.window_id(), &place).and_then(|_| connection.flush());
+            note(Some(moved));
+        }
+        let (place, _) = self.place_of_x11(window, smithay::utils::Rectangle::new(to, rect.size), false);
+        Some(Point::new(place.x, place.y))
+    }
+
+    pub(super) fn x11_menu_hangs(&mut self, id: Option<WindowId>) {
+        self.x11.tray.menu = id;
+    }
+
+    /// The user has pressed on something. A program hears nothing of a press outside of X11, so the menu at its icon would
+    /// stay: the tray is told, which has a way to close it.
+    pub(crate) fn pressed_beside_x11(&mut self, on: Option<&ClientId>) {
+        self.x11.tray.click = None;
+        if self.x11_menu().is_some() && !on.is_some_and(|client| self.x11.is_server(client)) {
+            self.close_x11_menu();
+        }
+    }
+
+    /// Escape closes the menu at an icon. False when there is none, or when its program has the keyboard: that closes what is
+    /// innermost by itself.
+    pub(crate) fn escapes_x11_menu(&mut self) -> bool {
+        let Some(menu) = self.x11_menu().filter(|_| !self.is_locked()) else { return false };
+        if self.x11.manager().is_none_or(|manager| manager.has_keyboard(menu)) {
+            return false;
+        }
+        self.close_x11_menu();
+        // A program that keeps it open does not get to keep the key too.
+        self.x11.tray.menu = None;
+        true
+    }
+
+    /// The window of the menu that is open at an icon.
+    fn x11_menu(&self) -> Option<u32> {
+        self.xdg.x11_window(self.x11.tray.menu?)
+    }
+
+    fn close_x11_menu(&mut self) {
+        let told = self.in_x11(|state| -> Result<(), ReplyError> {
+            let Some(manager) = state.x11.manager() else { return Ok(()) };
+            let (connection, atoms) = (manager.wm.connection(), &manager.atoms);
+            let tray = connection.get_selection_owner(atoms._NET_SYSTEM_TRAY_S0)?.reply()?.owner;
+            if tray != x11rb::NONE {
+                let word = ClientMessageEvent::new(32, tray, atoms._DWERG_TRAY, [0; 5]);
+                connection.send_event(false, tray, EventMask::NO_EVENT, word)?;
+                connection.flush()?;
+            }
+            Ok(())
+        });
+        note(told);
+    }
+}

@@ -51,6 +51,7 @@ pub fn group(
     );
     let button = button("save-cider-token", "Save")
         .variant(ButtonVariant::Accent)
+        .tab_stop(is_ready)
         .disabled(!is_ready)
         .on_click(move |_: &ClickEvent, window, cx| save(window, cx));
     let line = h_flex().w_full().gap(px(8.)).items_center().mt(px(4.));

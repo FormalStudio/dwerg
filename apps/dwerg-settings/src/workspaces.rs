@@ -148,6 +148,7 @@ pub fn page(record: &Record, is_locked: bool, model: &Entity<Model>, cx: &App) -
             let list = select(format!("workspace-layout-{at}"), labels)
                 .selected(picked.map_or(0, |at| at + 1))
                 .label(format!("Window Layout, {label}"))
+                .tab_stop(!is_locked)
                 .disabled(is_locked);
             let list = list.on_change(move |to: &SelectChanged, _, cx| {
                 let layout = to.index.checked_sub(1).and_then(|at| LAYOUTS.get(at));
@@ -186,6 +187,7 @@ fn names_page(record: &Record, is_locked: bool, model: &Entity<Model>, cx: &App)
             .text(was)
             .label(format!("Name of {label}"))
             .placeholder("No Name")
+            .tab_stop(!is_locked)
             .disabled(is_locked)
             .w(px(220.))
             .on_end_editing(move |to: &TextEditingEnded, _, cx| {

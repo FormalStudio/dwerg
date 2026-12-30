@@ -139,7 +139,7 @@ impl State {
         self.hand_rests();
         self.long_press_ends();
         let Some(touch) = self.touch() else { return };
-        self.seats.fingers.remove(&finger);
+        let is_known = self.seats.fingers.remove(&finger).is_some();
         if let Some(pinch) = self.seats.pinch.take_if(|pinch| pinch.fingers.contains(&finger)) {
             self.release_player(pinch.id, false);
         }
@@ -153,6 +153,10 @@ impl State {
             self.drop_window();
         }
         self.bar_released(Hand::Finger(finger), None);
+        // One that was cancelled is none of those that the grab of the others counts.
+        if !is_known {
+            return;
+        }
         let event = UpEvent { slot: slot(finger), serial: SERIAL_COUNTER.next_serial(), time: self.input_time() };
         touch.up(self, &event);
         touch.frame(self);

@@ -38,6 +38,11 @@ impl Month {
         Self(day.with_day(1).unwrap_or(day))
     }
 
+    /// Its first day.
+    pub fn first(self) -> NaiveDate {
+        self.0
+    }
+
     /// The one so many months later, or before.
     pub fn step(self, months: i32) -> Self {
         let by = Months::new(months.unsigned_abs());

@@ -13,6 +13,7 @@
 
 mod carried;
 mod frame;
+mod magnify;
 mod node;
 mod progress;
 mod scene;

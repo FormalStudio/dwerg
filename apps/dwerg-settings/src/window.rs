@@ -2,15 +2,19 @@
 
 #[path = "accessibility.rs"]
 mod accessibility;
+#[cfg(test)]
+#[allow(clippy::unwrap_used, reason = "a missing test bus ends the test")]
+#[path = "../../../crates/dwerg-setup/tests/daemon/mod.rs"]
+mod daemon;
 #[path = "default_apps.rs"]
 mod default_apps;
 #[path = "printers.rs"]
 pub(crate) mod printers;
-#[path = "startup.rs"]
-mod startup;
 #[path = "region.rs"]
 mod region;
 mod saver;
+#[path = "startup.rs"]
+mod startup;
 #[path = "users.rs"]
 mod users;
 
@@ -91,6 +95,7 @@ actions!(settings, [Find, Leave, Back]);
 /// The keys of the window.
 pub(crate) fn bind_keys(cx: &mut App) {
     region::register(cx);
+    prefs::bind_scroll_keys(cx);
     cx.bind_keys([
         KeyBinding::new("ctrl-f", Find, Some("Settings")),
         KeyBinding::new("escape", Leave, Some("Settings")),
@@ -327,6 +332,10 @@ pub struct View {
     wanted: Option<String>,
     /// The setting that is marked, and how often one was.
     marked: (Option<String>, u64),
+    /// The laid-out pane excludes the toolbar and the window shadow.
+    sidebar_height: f32,
+    /// The selected page, pane height and sidebar length at the last automatic scroll.
+    sidebar_at: Option<(&'static str, f32, usize)>,
     /// The size of the window when the marked one was last brought into view.
     seen_in: Option<(f32, f32)>,
     /// The setting that was asked for, which its page has until another one is shown.
@@ -408,9 +417,10 @@ impl View {
         let this = cx.weak_entity();
         window.on_should_close(move |_, cx| {
             let waits = this.update(cx, |this, cx| {
+                let waits = this.kept == Some(Kept::Saving) && !std::mem::replace(&mut this.closes, true);
                 // The app outlives its window while it installs updates, and polkit's authorization with it.
-                this.lock_users(cx);
-                this.kept == Some(Kept::Saving) && !std::mem::replace(&mut this.closes, true)
+                this.close_users(waits, cx);
+                waits
             });
             !waits.unwrap_or(false)
         });
@@ -476,6 +486,8 @@ impl View {
             scans: 0,
             wanted: None,
             marked: (None, 0),
+            sidebar_height: 0.,
+            sidebar_at: None,
             seen_in: None,
             asked: None,
         }
@@ -486,6 +498,11 @@ impl View {
         self.plugins = cx.new(|_| Plugins::at(root));
         cx.observe(&self.plugins, |_, _, cx| cx.notify()).detach();
         self.plugins.update(cx, Plugins::refresh);
+    }
+
+    /// Has the passwords of plugins' accounts kept by somebody else than the user's keyring.
+    pub fn keep_passwords_with(&mut self, keyring: plugins::Keyring, cx: &mut Context<Self>) {
+        self.plugins.update(cx, |plugins, _| plugins.keep_passwords_with(keyring));
     }
 
     /// Shows a page by its id, or a setting by its key, as soon as the window draws.
@@ -566,6 +583,9 @@ impl View {
 
     /// Shows a page.
     pub fn show(&mut self, shown: Shown, window: &mut Window, cx: &mut Context<Self>) {
+        if self.shown.page() == Some(Page::Region.id()) && shown.page() != self.shown.page() {
+            self.leave_region();
+        }
         if shown.page() == Some(Page::Region.id()) && self.shown.page() != shown.page() {
             Self::read_region(cx);
         }
@@ -733,23 +753,19 @@ impl View {
             self.joining.visit = None;
         }
         let field = self.joining.password.read(cx);
-        if std::mem::take(&mut self.joining.submitted) && !hidden {
-            if let Some(details) = &self.joining.details {
-                details.update(cx, |d, cx| d.submit(window, cx));
-            } else {
-                let machine = self.model.read(cx).machine();
-                let target = self
-                    .joining
-                    .to
-                    .as_ref()
-                    .and_then(|(name, _)| machine.network(name))
-                    .or_else(|| machine.wants_password());
-                if let Some(n) = target
-                    && self.joining.asks(n, machine)
-                    && dwerg_setup::wifi::can_be_password(n.security, field.text())
-                {
-                    self.join(Wish::Send(n.ssid.clone()), window, cx);
-                }
+        if std::mem::take(&mut self.joining.submitted) && !hidden && self.joining.details.is_none() {
+            let machine = self.model.read(cx).machine();
+            let target = self
+                .joining
+                .to
+                .as_ref()
+                .and_then(|(name, _)| machine.network(name))
+                .or_else(|| machine.wants_password());
+            if let Some(n) = target
+                && self.joining.asks(n, machine)
+                && dwerg_setup::wifi::can_be_password(n.security, field.text())
+            {
+                self.join(Wish::Send(n.ssid.clone()), window, cx);
             }
         }
     }
@@ -791,7 +807,12 @@ impl View {
             let closes = this.update(cx, |this, cx| {
                 this.kept = Some(if is_kept { Kept::Saved } else { Kept::Refused });
                 cx.notify();
-                std::mem::take(&mut this.closes) && is_kept
+                let closes = std::mem::take(&mut this.closes) && is_kept;
+                if closes {
+                    // Nobody is asked whether it closes this time.
+                    this.close_users(false, cx);
+                }
+                closes
             });
             if closes.unwrap_or(false) {
                 cx.close_window(window);
@@ -995,7 +1016,7 @@ impl View {
         search_field("search", &self.searched).label("Search Settings").select_on_focus(0..length)
     }
 
-    fn list(&self, selected: Option<&'static str>, cx: &mut Context<Self>) -> impl IntoElement {
+    fn list(&mut self, selected: Option<&'static str>, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let model = self.model.read(cx);
         let mut nodes = Vec::new();
         for (group, pages) in PAGES {
@@ -1018,13 +1039,48 @@ impl View {
                 source_node(place.id, crate::pages::short_title(page, title(page, model))).icon(icon)
             }));
         }
-        source_list("pages").nodes(nodes).selected_opt(selected.map(Into::into)).on_select(cx.listener(
-            |this, to: &SourceSelected, window, cx| {
-                if let Some(page) = page(&to.id) {
-                    this.show(Shown::Page(place(page).id), window, cx);
+        let height = self.sidebar_height;
+        let fades = height > 0. && dwerg_setup_ui::navigation::list_height(&nodes, cx) > px(height);
+        let selection = selected.map(|key| (key, height, nodes.len()));
+        if selection != self.sidebar_at {
+            self.sidebar_at = selection;
+            if let Some(key) = selected {
+                window.scroll_into_view(cx, &dwerg_setup_ui::navigation::row_id("pages", key));
+            }
+        }
+        let view = cx.weak_entity();
+        let list = dwerg_setup_ui::navigation::results(
+            "pages",
+            nodes,
+            selected.map(Into::into),
+            move |to, activate, window, cx| {
+                if activate && let Some(page) = page(&to.id) {
+                    let _ = view.update(cx, |this, cx| this.show(Shown::Page(place(page).id), window, cx));
                 }
             },
-        ))
+        );
+        let pane = div()
+            .relative()
+            .size_full()
+            .on_resize(cx.listener(|this, size: &nd_ui::Resized, _, cx| {
+                if this.sidebar_height != size.height {
+                    this.sidebar_height = size.height;
+                    cx.notify();
+                }
+            }))
+            .child(list);
+        if !fades {
+            return pane.into_any_element();
+        }
+        let ground = cx.theme().surface.sidebar;
+        let fade = |angle| {
+            div().absolute().left_0().right_0().h(px(10.)).bg(gpui::linear_gradient(
+                angle,
+                gpui::linear_color_stop(ground, 0.),
+                gpui::linear_color_stop(ground.opacity(0.), 1.),
+            ))
+        };
+        pane.child(fade(180.).top_0()).child(fade(0.).bottom_0()).into_any_element()
     }
 
     fn page(&self, is_narrow: bool, cx: &mut Context<Self>) -> AnyElement {
@@ -1274,6 +1330,7 @@ impl View {
         };
         let button = icon_button("advanced", icon)
             .tooltip(name)
+            .focusable()
             .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| toggle(this, cx)));
         let this = cx.weak_entity();
         let press = move |_: &mut Window, cx: &mut App| {
@@ -1367,6 +1424,7 @@ impl View {
         let press = open.clone();
         let button = icon_button("shortcuts", Icon::ChevronRight)
             .tooltip("Keyboard Shortcuts")
+            .focusable()
             .on_click(move |_: &ClickEvent, window, cx| open(window, cx));
         let row = prefs::row("shortcuts-row".into(), "Keyboard Shortcuts").control(button);
         prefs::group(None).rows([row.on_press(move |window, cx| press(window, cx)).build(cx)])
@@ -1560,19 +1618,23 @@ impl View {
         });
         let names = set.into_iter().chain(installed.fonts.iter().filter(is_it).map(|family| &*family.name));
         let nodes = names.map(|name| source_node(name.to_owned(), name.to_owned()));
-        let list = source_list("families").nodes(nodes).selected(font.family().to_owned()).on_select(cx.listener(
-            |this, to: &SourceSelected, _, cx| {
-                let Shown::Choice(key) = this.shown else { return };
-                if this.is_locked(cx) {
-                    return;
-                }
-                let font = this.looked_at(key, cx);
-                if font.family() != &*to.id {
-                    this.font = Some(Font { families: to.id.to_string(), size: font.size, ..Font::default() });
-                    cx.notify();
-                }
-            },
-        ));
+        let selected = cx.listener(|this, to: &SourceSelected, _, cx| {
+            let Shown::Choice(key) = this.shown else { return };
+            if this.is_locked(cx) {
+                return;
+            }
+            let font = this.looked_at(key, cx);
+            if font.family() != &*to.id {
+                this.font = Some(Font { families: to.id.to_string(), size: font.size, ..Font::default() });
+                cx.notify();
+            }
+        });
+        let list = dwerg_setup_ui::navigation::results(
+            "families",
+            nodes.collect(),
+            Some(font.family().to_owned().into()),
+            move |row, _, window, cx| selected(row, window, cx),
+        );
         let this = cx.weak_entity();
         let to: appearance::ToFont = Rc::new(move |font, cx| {
             let _ = this.update(cx, |this, cx| {
@@ -1658,6 +1720,7 @@ impl View {
             let press = open.clone();
             let button = icon_button(format!("app-{app}"), Icon::ChevronRight)
                 .tooltip(name.clone())
+                .focusable()
                 .on_click(move |_: &ClickEvent, window, cx| open(window, cx));
             let row = prefs::row(format!("app-{app}-row"), name)
                 .before(state.program(&app).and_then(picture))
@@ -1685,8 +1748,10 @@ impl View {
     }
 
     fn reset(&self, cx: &mut Context<Self>) -> AnyElement {
+        let disabled = self.is_locked(cx) || self.changed(cx).is_empty() && self.changed_displays(cx).is_empty();
         let button = button("reset", "Reset This Page…")
-            .disabled(self.is_locked(cx) || self.changed(cx).is_empty() && self.changed_displays(cx).is_empty())
+            .tab_stop(!disabled)
+            .disabled(disabled)
             .on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.ask_to_reset(window, cx)));
         h_flex().justify_center().child(button).into_any_element()
     }
@@ -1766,6 +1831,7 @@ impl View {
         }
         if pages.is_empty() {
             let clear = button("clear-search", "Clear Search")
+                .focusable()
                 .on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.clear(window, cx)));
             let title = format!("No Results for “{text}”");
             return status_page(title).icon(Icon::Search).child(clear).into_any_element();
@@ -1809,16 +1875,18 @@ impl View {
         }
         if record.key == COMMANDS {
             let this = cx.weak_entity();
-            let open = button(record.key.clone(), "Open Shortcuts").on_click(move |_: &ClickEvent, window, cx| {
-                let _ = this.update(cx, |this, cx| this.show(Shown::Shortcuts, window, cx));
-            });
+            let open =
+                button(record.key.clone(), "Open Shortcuts").focusable().on_click(move |_: &ClickEvent, window, cx| {
+                    let _ = this.update(cx, |this, cx| this.show(Shown::Shortcuts, window, cx));
+                });
             return vec![prefs::row(format!("{COMMANDS}-row"), label).control(open).build(cx)];
         }
         if record.key == RULES {
             let this = cx.weak_entity();
-            let open = button(record.key.clone(), "Open Window Rules").on_click(move |_: &ClickEvent, _, cx| {
-                let _ = this.update(cx, |this, cx| this.open(RULES, cx));
-            });
+            let open =
+                button(record.key.clone(), "Open Window Rules").focusable().on_click(move |_: &ClickEvent, _, cx| {
+                    let _ = this.update(cx, |this, cx| this.open(RULES, cx));
+                });
             return vec![prefs::row(format!("{RULES}-row"), label).control(open).build(cx)];
         }
         if strip::is_list(&record.key) {
@@ -1859,17 +1927,19 @@ impl View {
     /// A button in place of a control, that opens the page with it.
     fn opens(&self, id: String, name: &'static str, to: Page, cx: &Context<Self>) -> Button {
         let this = cx.weak_entity();
-        button(id, name).on_click(move |_: &ClickEvent, window, cx| {
+        button(id, name).focusable().on_click(move |_: &ClickEvent, window, cx| {
             let _ = this.update(cx, |this, cx| this.show(Shown::Page(place(to).id), window, cx));
         })
     }
 
     fn plugins_button(&self, label: &'static str, cx: &Context<Self>) -> Button {
-        button("plugins", label).tooltip("Manage Plugins").on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
-            let query = this.searched.read(cx).text().to_string();
-            this.show(Shown::Plugins, window, cx);
-            this.left = query;
-        }))
+        button("plugins", label).tooltip("Manage Plugins").focusable().on_click(cx.listener(
+            |this, _: &ClickEvent, window, cx| {
+                let query = this.searched.read(cx).text().to_string();
+                this.show(Shown::Plugins, window, cx);
+                this.left = query;
+            },
+        ))
     }
 
     /// What is done with all of what is shown, at the end of the header.
@@ -1887,16 +1957,20 @@ impl View {
             return vec![self.plugins_button("Plugins", cx)];
         }
         if matches!(self.shown, Shown::Choice(key) if appearance::is_font(key)) {
+            let disabled = self.font.is_none() || self.is_locked(cx);
             let select = button("select-font", "Select")
                 .variant(ButtonVariant::Accent)
-                .disabled(self.font.is_none() || self.is_locked(cx))
+                .tab_stop(!disabled)
+                .disabled(disabled)
                 .on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.take_font(window, cx)));
             return vec![select];
         }
         if self.shown == Shown::Choice(LAYOUTS) {
+            let disabled = self.layout.is_none() || self.is_locked(cx);
             let add = button("add-layout", "Add")
                 .variant(ButtonVariant::Accent)
-                .disabled(self.layout.is_none() || self.is_locked(cx))
+                .tab_stop(!disabled)
+                .disabled(disabled)
                 .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
                     if let Some(name) = this.layout.take() {
                         this.model.update(cx, |model, cx| keyboard::add(name, model, cx));
@@ -1906,9 +1980,11 @@ impl View {
             return vec![add];
         }
         if let Shown::Command(at) = self.shown {
+            let disabled = self.is_locked(cx) || !self.draft.is_right(cx);
             let keep = button("keep-command", if self.draft.was.is_none() { "Add" } else { "Save" })
                 .variant(ButtonVariant::Accent)
-                .disabled(self.is_locked(cx) || !self.draft.is_right(cx))
+                .tab_stop(!disabled)
+                .disabled(disabled)
                 .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                     this.draft.keep(at, &this.model, cx);
                     this.finish_page(window, cx);
@@ -1916,9 +1992,11 @@ impl View {
             return vec![keep];
         }
         if let Shown::Rule(at) = self.shown {
+            let disabled = self.is_locked(cx) || !self.rule.is_right(cx);
             let keep = button("keep-rule", if self.rule.was.is_none() { "Add" } else { "Save" })
                 .variant(ButtonVariant::Accent)
-                .disabled(self.is_locked(cx) || !self.rule.is_right(cx))
+                .tab_stop(!disabled)
+                .disabled(disabled)
                 .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                     this.rule.keep(at, &this.model, cx);
                     this.finish_page(window, cx);
@@ -1929,9 +2007,11 @@ impl View {
             let [cancel, apply] = [self.displays.clone(), self.displays.clone()];
             return vec![
                 button("cancel-displays", "Cancel")
+                    .focusable()
                     .on_click(move |_: &ClickEvent, _, cx| cancel.update(cx, Displays::cancel)),
                 button("apply-displays", "Apply")
                     .variant(ButtonVariant::Accent)
+                    .focusable()
                     .on_click(move |_: &ClickEvent, _, cx| apply.update(cx, Displays::apply)),
             ];
         }
@@ -1943,6 +2023,7 @@ impl View {
         let back = |cx: &mut Context<Self>| {
             icon_button("back", Icon::symbolic("go-previous-symbolic", Icon::ArrowLeft))
                 .tooltip("Back")
+                .focusable()
                 .on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.back(window, cx)))
         };
         let toolbar = toolbar().title(title);
@@ -1954,11 +2035,18 @@ impl View {
                 } else {
                     let find = icon_button("find", Icon::symbolic("system-search-symbolic", Icon::Search))
                         .tooltip("Search Settings")
+                        .focusable()
                         .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.find(cx)));
                     let label = text("Settings").text_size(px(15.)).font_weight(FontWeight::BOLD);
                     toolbar.leading(find).leading(label.w(SIDEBAR - px(96.)).text_center())
                 };
-                let toolbar = toolbar.navigation(toolbar_sidebar_toggle());
+                let toggle = icon_button("toggle-sidebar", Icon::PanelLeft)
+                    .tooltip("Toggle Sidebar")
+                    .focusable()
+                    .on_click(|_, window, cx| {
+                        cx.dispatch_action(window.id(), &nd::actions::ToggleSidebar);
+                    });
+                let toolbar = toolbar.navigation(toggle);
                 let is_below = self.shown.above().is_some() && !self.is_searching(cx);
                 let toolbar = if is_below { toolbar.navigation(back(cx)) } else { toolbar };
                 if ends.is_empty() {
@@ -1971,6 +2059,7 @@ impl View {
             Some(Part::Page) => {
                 let find = icon_button("find", Icon::symbolic("system-search-symbolic", Icon::Search))
                     .tooltip("Search Settings")
+                    .focusable()
                     .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.find(cx)));
                 let toolbar = toolbar.navigation(back(cx)).flexible_space();
                 if ends.is_empty() {
@@ -2036,11 +2125,12 @@ impl Render for View {
         let content = if is_searching {
             self.found(&text, is_narrow, cx)
         } else if is_list {
-            div().flex_1().w_full().min_h_0().child(self.list(None, cx)).into_any_element()
+            div().flex_1().w_full().min_h_0().child(self.list(None, window, cx)).into_any_element()
         } else {
             self.page(is_narrow, cx)
         };
-        let window = scaffold()
+        let window_ref = &*window;
+        let window = dwerg_setup_ui::navigation::follow_tab(scaffold())
             .key_context("Settings")
             .on_action(cx.listener(|this, change: &region::ChangeClock, _, cx| this.change_clock(change, cx)))
             .on_action(cx.listener(|this, UseDefault(key): &UseDefault, _, cx| {
@@ -2098,23 +2188,12 @@ impl Render for View {
                 if this.leave(window, cx) {
                     return;
                 }
-                if matches!(
-                    this.shown,
-                    Shown::Choice(_)
-                        | Shown::Region(_)
-                        | Shown::Network(_)
-                        | Shown::User(_)
-                        | Shown::Plugins
-                        | Shown::Plugin(..)
-                        | Shown::Printer(..)
-                        | Shown::AddPrinter
-                        | Shown::FileTypes
-                        | Shown::AddStartup
-                        | Shown::Finger
-                        | Shown::Command(_)
-                        | Shown::Rule(_)
-                ) {
+                if this.shown.above().is_some() {
                     this.back(window, cx);
+                } else if this.shown.page() == Some(Page::Network.id())
+                    && (this.joining.to.is_some() || this.model.read(cx).machine().wants_password().is_some())
+                {
+                    this.join(Wish::Stop, window, cx);
                 } else {
                     cx.propagate();
                 }
@@ -2133,7 +2212,9 @@ impl Render for View {
                 shown => shown.page(),
             };
             window.sidebar(
-                sidebar().min_w(SIDEBAR).child(div().size_full().px(px(4.)).pt(px(4.)).child(self.list(selected, cx))),
+                sidebar()
+                    .min_w(SIDEBAR)
+                    .child(div().size_full().px(px(4.)).pt(px(4.)).child(self.list(selected, window_ref, cx))),
             )
         };
         let window = match displays::question(&self.model, cx) {

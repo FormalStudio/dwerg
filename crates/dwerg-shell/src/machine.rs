@@ -111,9 +111,19 @@ impl Machine {
         cx.spawn(async move |_| services.blockers(end).await)
     }
 
+    /// Has the apps know that the session does not end after all.
+    pub(crate) fn stays(&self, cx: &App) {
+        let Some(services) = self.services.clone() else { return };
+        cx.spawn(async move |_| services.stays().await).detach();
+    }
+
     /// What is known of it.
     pub fn known(&self) -> &Known {
         &self.known
+    }
+
+    pub(crate) fn connect_headset(&self, device: services::bluetooth::Device, cx: &mut Context<Self>) -> Task<Done> {
+        (self.send)(Ask::Device(device, true), cx)
     }
 
     /// Takes in what a service says.

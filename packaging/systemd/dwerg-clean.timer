@@ -1,0 +1,10 @@
+[Unit]
+Description=Delete old thumbnails and temporary files once a day
+Documentation=https://github.com/FormalStudio/dwerg
+PartOf=graphical-session.target
+
+[Timer]
+# One that was missed while the machine was off comes after the login.
+OnCalendar=daily
+Persistent=true
+RandomizedDelaySec=30min

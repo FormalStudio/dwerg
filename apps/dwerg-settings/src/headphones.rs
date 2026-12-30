@@ -71,12 +71,13 @@ fn connection(set: &Headset, device: Option<&Device>, model: &Entity<Model>, cx:
     let disconnect = |ask: &Ask| matches!(ask, Ask::Device(it, false) if it.path == set.path);
     let help = machine.refused(disconnect).map(|_| "Couldn’t disconnect. Try again.".to_owned());
     let model = model.clone();
-    let button = button(id, "Disconnect")
-        .tooltip(format!("Disconnect {name}"))
-        .disabled(machine.is_asked(disconnect))
-        .on_click(move |_: &ClickEvent, _, cx| {
-            model.update(cx, |model, cx| model.ask(Ask::Device(to.clone(), false), cx));
-        });
+    let disabled = machine.is_asked(disconnect);
+    let button =
+        button(id, "Disconnect").tooltip(format!("Disconnect {name}")).tab_stop(!disabled).disabled(disabled).on_click(
+            move |_: &ClickEvent, _, cx| {
+                model.update(cx, |model, cx| model.ask(Ask::Device(to.clone(), false), cx));
+            },
+        );
     row.help(help).control(button).build(cx)
 }
 
@@ -101,7 +102,7 @@ fn noise(set: &Headset, model: &Entity<Model>, cx: &App) -> AnyElement {
         }
         let status = "Another app controls these headphones";
         let model = model.clone();
-        let retry = button(format!("{id}-retry"), "Retry").on_click(move |_: &ClickEvent, _, cx| {
+        let retry = button(format!("{id}-retry"), "Retry").focusable().on_click(move |_: &ClickEvent, _, cx| {
             model.update(cx, |model, cx| model.ask(Ask::RetryHeadphones, cx));
         });
         return row.help([status.into()]).control(retry).build(cx);
@@ -117,10 +118,12 @@ fn noise(set: &Headset, model: &Entity<Model>, cx: &App) -> AnyElement {
         None
     };
     let (to, path, modes) = (model.clone(), set.path.clone(), set.modes.clone());
+    let disabled = pending || set.worn == Some(false);
     let control = select(id, set.modes.iter().copied().map(name))
         .label("Noise Control")
         .selected(selected.unwrap_or_default())
-        .disabled(pending || set.worn == Some(false))
+        .tab_stop(!disabled)
+        .disabled(disabled)
         .on_change(move |change: &SelectChanged, _, cx| {
             if let Some(&mode) = modes.get(change.index) {
                 to.update(cx, |model, cx| model.ask(Ask::Noise(path.clone(), mode), cx));

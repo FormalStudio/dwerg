@@ -117,7 +117,10 @@ fn a_control_session_reports_buds_case_and_mode_without_confirming_its_own_write
 
 fn pair() -> (Channel, Channel) {
     let (a, b) = net::socketpair(AddressFamily::UNIX, SocketType::SEQPACKET, SocketFlags::CLOEXEC, None).unwrap();
-    (Channel(Async::new(a).unwrap(), RefCell::default()), Channel(Async::new(b).unwrap(), RefCell::default()))
+    (
+        Channel(Async::new(a).unwrap(), RefCell::default(), None),
+        Channel(Async::new(b).unwrap(), RefCell::default(), None),
+    )
 }
 
 #[test]

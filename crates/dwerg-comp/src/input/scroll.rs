@@ -49,6 +49,10 @@ impl State {
     /// Scrolls what is under the pointer.
     pub(crate) fn scroll(&mut self, scroll: Scroll) {
         self.look_below_pointer();
+        let turned = (scroll.source == AxisSource::Wheel).then_some(scroll.turned[1]);
+        if self.zoom_scrolls(turned, scroll.by[1], scroll.natural) {
+            return;
+        }
         if scroll.source == AxisSource::Wheel && self.wheel_through_workspaces(scroll.turned[1]) {
             return;
         }

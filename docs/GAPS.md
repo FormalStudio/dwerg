@@ -25,6 +25,15 @@ most others had code.
 | Printers | A Printers page, and the print notifications `COVERAGE.md` said "no at first" to | CUPS | `system`, `ui-printers` |
 | Apps | Default apps for file types and links, start at login, the Plugins page in the sidebar | `mimeapps.list`, `session.autostart` | `system`, `ui-printers` |
 
+Planned for Network: two networks of one name with different security get a row each. `fs-network` (FormalShell,
+`crates/fs-network/src/manager.rs`, `wifi_networks`) makes one row for each name and device now, with the security of
+the access point in use or else of the strongest one. A stronger open access point that takes the name of a secured
+network hides that one, and the row says "Not Secure". Nobody is joined to it for the other: `dwerg-setup` compares the
+security with what the user has chosen, and a press on the row of a secured network does nothing once that row is an
+open one. The change is to group by name and security there and to mark as known only the row that a saved profile is
+for, then to move the pin in `Cargo.toml` and to let the Settings page and the quick settings tell the two rows apart,
+which both find by the name.
+
 ## B. Roadmap packages that had no code
 
 | Package | What was missing | Task |

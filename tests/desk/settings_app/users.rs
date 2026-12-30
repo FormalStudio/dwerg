@@ -42,6 +42,7 @@ fn users_pictures() {
         called(accounts::Call::Unlock);
         app.picture();
         if count == 3 {
+            golden!(GROUP, "unlocked", app.without_its_scroll_bar());
             app.press([510., 601.]);
             golden!(GROUP, "remove", app.without_its_scroll_bar());
             continue;

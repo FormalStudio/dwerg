@@ -41,7 +41,11 @@ white, second text `#c2c2c4`.
 * **Connected:** 3 s. The case is left out when it has not reported since the lid was last open.
 * **A case opens and the headset is not connected here:** 6 s, with a "Connect" button in place of the line: 32 px high,
   16 px corners, white at 13 %. It turns into "Connecting…", then "Connected", without the moment moving.
-* **Battery low:** 3 s, once at 20 % and once at 10 %, never while charging.
+  With `headphones.auto-connect` on (the default), connect once when the case opens with both paired, trusted buds
+  charging inside. Otherwise offer Connect. On failure show "Connect failed" and offer Connect again.
+  After a manual disconnect, wait for the next opening after a close or a loss of contact lasting eight seconds.
+* **Battery low:** 3 s, once per bud at 20 % and once at 10 %, never while charging. When both cross together,
+  show one moment and announce both readings.
 * The pointer on it holds it. Leaving it closes it 1 s later. It never takes the keyboard.
 * Not while the panel is open, not on the lock screen, not in Do Not Disturb. The low battery one ignores Do Not Disturb.
 

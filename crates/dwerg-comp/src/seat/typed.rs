@@ -7,6 +7,7 @@
 
 use std::collections::BTreeSet;
 
+use dwerg_settings::keys::layout_of_symbol;
 use smithay::{
     backend::input::{Event, InputEvent, KeyState, KeyboardKeyEvent},
     input::keyboard::{KeymapFile, KeymapFileId, SerializedMods, xkb},
@@ -29,7 +30,7 @@ use smithay::{
     },
 };
 
-use super::{XKB_KEYS, silent::Silence};
+use super::{XKB_KEYS, layout_text, silent::Silence};
 use crate::{
     State,
     access::{Access, Restricted},
@@ -60,18 +61,9 @@ impl Symbols {
     }
 }
 
-/// A layout with one key, which has this symbol. It names all it needs itself: this is made between two inputs, where
-/// nothing may be read from the disk. Xwayland refuses a layout without virtual modifiers or a compatibility map, and xkbcommon
-/// only writes the parts of that map that a key uses.
+/// A layout with one key, which has this symbol. This is made between two inputs, where nothing may be read from the disk.
 fn layout_of(symbol: u32) -> Option<KeymapFile> {
-    let (key, name) = (SYMBOL_KEY + XKB_KEYS, xkb::keysym_get_name(symbol.into()));
-    let text = format!(
-        "xkb_keymap {{ xkb_keycodes {{ minimum = 8; maximum = 255; <K> = {key}; }}; \
-         xkb_types {{ virtual_modifiers NumLock; \
-         type \"ONE_LEVEL\" {{ modifiers = none; level_name[Level1] = \"Any\"; }}; }}; \
-         xkb_compat {{ virtual_modifiers NumLock; interpret {name} {{ repeat = False; }}; }}; \
-         xkb_symbols {{ key <K> {{ type = \"ONE_LEVEL\", [ {name} ] }}; }}; }};"
-    );
+    let text = layout_of_symbol(SYMBOL_KEY, &xkb::keysym_get_name(symbol.into()));
     let context = xkb::Context::new(xkb::CONTEXT_NO_DEFAULT_INCLUDES | xkb::CONTEXT_NO_ENVIRONMENT_NAMES);
     let (format, flags) = (xkb::KEYMAP_FORMAT_TEXT_V1, xkb::KEYMAP_COMPILE_NO_FLAGS);
     xkb::Keymap::new_from_string(&context, text, format, flags).map(|keymap| KeymapFile::new(&keymap))
@@ -239,7 +231,11 @@ impl State {
             if told.map_or(seats.id(), |at| self.seats.typed.told[at].1) == keymap.id() {
                 continue;
             }
-            send_keymap(&keymap, &to);
+            if keymap.id() == seats.id() {
+                send_keymap(&keymap, &to);
+            } else {
+                was_sent(layout_text::send(&keymap, &to));
+            }
             if let Some(at) = told {
                 self.seats.typed.told.remove(at);
             }
@@ -361,7 +357,11 @@ fn asks_secret(surface: &WlSurface, hint: ContentHint, purpose: ContentPurpose) 
 }
 
 fn send_keymap(keymap: &KeymapFile, to: &WlKeyboard) {
-    if let Err(error) = keymap.send(to) {
+    was_sent(keymap.send(to));
+}
+
+fn was_sent(sent: std::io::Result<()>) {
+    if let Err(error) = sent {
         tracing::warn!(%error, "an app was not given the layout of what types into it");
     }
 }

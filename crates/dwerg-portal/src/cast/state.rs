@@ -34,12 +34,13 @@ use wayland_protocols::wp::linux_dmabuf::zv1::client::{
 };
 
 use dwerg_protocol::share::client::{
+    dwerg_control_v1::{self, DwergControlV1},
     dwerg_share_manager_v1::DwergShareManagerV1,
     dwerg_share_v1::{self, DwergShareV1, Kind, Purpose, Refusal, Yes},
 };
 
 use super::{
-    Event, Known, Node, Pointer as Wants, Wish,
+    Control, Event, Known, Node, Pointer as Wants, Wish,
     format::Format,
     pointer::Pointer,
     pool::{Part, Pool},
@@ -76,15 +77,19 @@ pub(super) struct Share {
     shm: WlShm,
     dmabuf: Option<(Connection, ZwpLinuxDmabufV1)>,
     share: DwergShareV1,
+    control: Option<Control>,
 }
 
 pub(super) struct State {
     of: Share,
     pointer: Wants,
-    core: CoreRc,
+    /// Nothing where the app asked for nothing to see.
+    core: Option<CoreRc>,
     hears: Hears,
     chosen: Vec<Chosen>,
     yes: Yes,
+    /// It was granted without anything to see.
+    needs_none: bool,
     /// One for each of those once it is granted. One that has ended leaves its place.
     streams: Vec<Option<Stream>>,
     tell: Tell,
@@ -100,7 +105,7 @@ impl State {
         let handle = queue.handle();
         let shm = globals.bind(&handle, 1..=1, ())?;
         let dmabuf = globals.bind(&handle, 3..=3, ()).ok().map(|dmabuf| (connection.clone(), dmabuf));
-        let shares: DwergShareManagerV1 = globals.bind(&handle, 1..=1, ())?;
+        let shares: DwergShareManagerV1 = globals.bind(&handle, 2..=2, ())?;
         let share = shares.create_share(&handle, ());
         shares.destroy();
         share.set_app(wish.app_id.clone());
@@ -119,11 +124,16 @@ impl State {
         if wish.lasts {
             share.offer_to_remember();
         }
-        share.ask(Purpose::Cast);
-        Ok((queue, Share { globals, handle, shm, dmabuf, share }))
+        let control = (!wish.devices.is_empty()).then(|| {
+            share.set_devices(wish.devices);
+            share.restore_devices(wish.known_devices);
+            Control { connection: connection.clone(), object: share.get_control(&handle, ()), zones: Vec::new() }
+        });
+        share.ask(if control.is_some() { Purpose::Control } else { Purpose::Cast });
+        Ok((queue, Share { globals, handle, shm, dmabuf, share, control }))
     }
 
-    pub fn new(of: Share, pointer: Wants, tell: Tell, timer: Rc<OwnedFd>, core: CoreRc, hears: Hears) -> Self {
+    pub fn new(of: Share, pointer: Wants, tell: Tell, timer: Rc<OwnedFd>, core: Option<CoreRc>, hears: Hears) -> Self {
         let (chosen, streams) = (Vec::new(), Vec::new());
         Self {
             of,
@@ -132,6 +142,7 @@ impl State {
             hears,
             chosen,
             yes: Yes::Once,
+            needs_none: false,
             streams,
             tell,
             has_started: false,
@@ -162,9 +173,10 @@ impl State {
     }
 
     fn stream(&self, number: usize) -> Result<Stream, Box<dyn std::error::Error>> {
+        let core = self.core.as_ref().ok_or("the app asked for nothing to see")?;
         let sessions = self.sessions(number)?;
         let pool = Pool::new(self.of.shm.clone(), self.of.dmabuf.clone(), self.of.handle.clone());
-        Ok(Stream::new(number, sessions, pool, &self.core, &self.hears)?)
+        Ok(Stream::new(number, sessions, pool, core, &self.hears)?)
     }
 
     /// The pictures of something that was chosen, and those of the pointer on it.
@@ -190,7 +202,7 @@ impl State {
             let (id, size) = stream.as_ref()?.as_node()?;
             Some(Node { id, size, logical: chosen.logical, at: chosen.at, known: chosen.known.clone() })
         });
-        nodes.collect::<Option<Vec<_>>>().filter(|nodes| !nodes.is_empty())
+        nodes.collect::<Option<Vec<_>>>().filter(|nodes| !nodes.is_empty() || self.needs_none)
     }
 
     fn get(&mut self, number: usize) -> Option<&mut Stream> {
@@ -251,6 +263,7 @@ impl State {
             && let Some(nodes) = self.nodes()
         {
             self.has_started = true;
+            self.of.control.iter().for_each(|control| (self.tell)(Event::Controls(control.clone())));
             (self.tell)(Event::Started(nodes, self.yes));
         }
     }
@@ -279,6 +292,21 @@ impl Dispatch<WlRegistry, GlobalListContents> for State {
     }
 }
 
+impl Dispatch<DwergControlV1, ()> for State {
+    fn event(
+        state: &mut Self,
+        _: &DwergControlV1,
+        event: dwerg_control_v1::Event,
+        (): &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        if let (dwerg_control_v1::Event::Zone { x, y, width, height }, Some(control)) = (event, &mut state.of.control) {
+            control.zones.push([x, y, width, height]);
+        }
+    }
+}
+
 impl Dispatch<DwergShareV1, ()> for State {
     fn event(
         state: &mut Self,
@@ -303,6 +331,7 @@ impl Dispatch<DwergShareV1, ()> for State {
             }
             Said::Granted { yes } => {
                 state.yes = yes.into_result().unwrap_or(Yes::Once);
+                state.needs_none = state.of.control.is_some() && state.chosen.is_empty();
                 state.begin();
             }
             Said::Refused { why } => {

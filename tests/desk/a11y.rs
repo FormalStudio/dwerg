@@ -1,25 +1,33 @@
 //! Zoom, keys for hands that shake or press one at a time, what a screen reader has of the keys, and the windows of an input
 //! method at the caret.
 
+use std::{
+    fs::File,
+    os::{fd::OwnedFd, unix::fs::FileExt as _},
+};
+
 use dwerg_comp::control::{Command, Touch};
 use dwerg_protocol::client::dwerg_desktop_v1::DwergDesktopV1;
 use dwerg_test::{Client, Desk, Role, budget};
 use wayland_client::protocol::wl_surface::WlSurface;
 use wayland_protocols::wp::text_input::zv3::client::zwp_text_input_v3::{ContentHint, ContentPurpose};
 use wayland_protocols_misc::zwp_input_method_v2::client::zwp_input_popup_surface_v2::ZwpInputPopupSurfaceV2;
+use x11rb::protocol::{Event as XEvent, xproto::ConnectionExt as _};
 
 use crate::{
     input::{
         press,
-        typed::{Method, field, focused, method, told},
+        typed::{Method, field, focused, keyboard, method, told, types},
     },
     windows::{BLUE, GREEN, LEFT, RED, app, client::App, ms, plain, rgba, shell, window_at},
+    x11::client::x11_app,
 };
 
 /// From `linux/input-event-codes.h`.
 const EIGHT: u32 = 9;
 const MINUS: u32 = 12;
 const EQUAL: u32 = 13;
+const Q: u32 = 16;
 const A: u32 = 30;
 const SHIFT: u32 = 42;
 const ALT: u32 = 56;
@@ -507,8 +515,28 @@ impl wayland_client::Dispatch<wayland_client::protocol::wl_keyboard::WlKeyboard,
     }
 }
 
-fn typed_by(app: &App) -> impl FnMut() -> String + use<> {
-    use std::{fs::File, os::unix::fs::FileExt};
+fn text_of(layout: OwnedFd, size: u32) -> String {
+    let mut data = vec![0; size as usize - 1];
+    File::from(layout).read_exact_at(&mut data, 0).unwrap();
+    String::from_utf8(data).unwrap()
+}
+
+/// The layouts that an app was given since the last time.
+fn layouts_of(app: &App) -> impl FnMut() -> Vec<String> + use<> {
+    use wayland_client::protocol::wl_keyboard::Event;
+    let (to, from) = std::sync::mpsc::channel();
+    let keyboard = app.seat.get_keyboard(&app.handle, Letters(to));
+    move || {
+        let _keep = &keyboard;
+        let layouts = from.try_iter().filter_map(|event| match event {
+            Event::Keymap { fd, size, .. } => Some(text_of(fd, size)),
+            _ => None,
+        });
+        layouts.collect()
+    }
+}
+
+pub(crate) fn typed_by(app: &App) -> impl FnMut() -> String + use<> {
     use wayland_client::{
         WEnum,
         protocol::wl_keyboard::{Event, KeyState},
@@ -523,12 +551,10 @@ fn typed_by(app: &App) -> impl FnMut() -> String + use<> {
         for event in from.try_iter() {
             match event {
                 Event::Keymap { fd, size, .. } => {
-                    let mut data = vec![0; size as usize - 1];
-                    File::from(fd).read_exact_at(&mut data, 0).unwrap();
                     let context = xkb::Context::new(xkb::CONTEXT_NO_FLAGS);
                     let map = xkb::Keymap::new_from_string(
                         &context,
-                        String::from_utf8(data).unwrap(),
+                        text_of(fd, size),
                         xkb::KEYMAP_FORMAT_TEXT_V1,
                         xkb::KEYMAP_COMPILE_NO_FLAGS,
                     )
@@ -612,6 +638,61 @@ fn shell_keyboard_types_into_the_touched_field_without_taking_its_focus() {
         input.commit();
         app.sync();
         stage.rest(|r| !r.surfaces.iter().any(|s| s.name == "keyboard" && s.open));
+    }
+}
+
+/// The board closes when an X11 app has the focus, since that tells of no field. So a program types there with the layout
+/// that a Wayland app was given for the board's key.
+#[test]
+fn shell_keyboard_types_by_layouts_that_every_kind_of_app_reads() {
+    let settings = "accessibility.on-screen-keyboard = true\nkeyboard.layouts = ['us']";
+    let stage = crate::stage::Scene { outputs: &["1000x720"], settings, windows: &[], ..Default::default() }.open();
+    let desk = &stage.desk;
+    set(desk, settings);
+    let (mut app, _) = focused(desk);
+    let mut typed = typed_by(&app);
+    let mut layouts = layouts_of(&app);
+    let input = field(&mut app, ContentPurpose::Normal);
+    input.set_cursor_rectangle(20, 20, 1, 16);
+    input.commit();
+    app.sync();
+    stage.rest(|r| r.surfaces.iter().any(|s| s.name == "keyboard" && s.open));
+    layouts();
+
+    tap(desk, 57., 485.);
+    stage.settle();
+    app.sync();
+    assert_eq!(typed(), "q");
+    assert_eq!(layouts(), [""; 0], "it has a key on the layout in use");
+    desk.touch(Touch::Down { finger: 0, x: 254., y: 485. });
+    std::thread::sleep(ms(550));
+    stage.settle();
+    desk.touch(Touch::Move { finger: 0, x: 129., y: 550. });
+    desk.touch(Touch::Up { finger: 0 });
+    stage.settle();
+    app.sync();
+    assert_eq!(typed(), "é");
+    let accent = layouts().remove(0);
+
+    let x11 = x11_app(desk);
+    x11.show(x11.window("X11", (400, 50, 200, 200), BLUE));
+    desk.until("it is there", |report| report.windows.iter().any(|(.., title)| title == "X11"));
+    stage.settle();
+    assert!(!desk.report().surfaces.iter().any(|s| s.name == "keyboard" && s.open));
+    x11.events();
+    let mut program = shell(desk);
+    for (layout, key, symbol) in [(None, Q, 0x71), (Some(accent.as_str()), A, 0xe9)] {
+        let keyboard = keyboard(&mut program, layout);
+        types(&mut program, &keyboard, key);
+        desk.settle();
+        let pressed = x11.events().into_iter().find_map(|event| match event {
+            XEvent::KeyPress(key) => Some(key.detail),
+            _ => None,
+        });
+        let map = x11.connection.get_keyboard_mapping(pressed.unwrap(), 1).unwrap().reply().unwrap();
+        assert_eq!(map.keysyms[0], symbol);
+        keyboard.destroy();
+        program.sync();
     }
 }
 

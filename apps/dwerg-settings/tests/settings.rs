@@ -6,6 +6,8 @@
 mod fprintd;
 #[path = "settings/maintenance.rs"]
 mod maintenance;
+#[path = "settings/plugins.rs"]
+mod plugins;
 #[path = "settings/printing.rs"]
 mod printing;
 mod yes;
@@ -804,6 +806,117 @@ fn what_was_searched_for_is_there_again_after_a_choice(cx: &mut TestApp) {
     assert!(app.said("appearance.cursor").contains("Other"));
     app.type_in("search", "");
     assert!(app.node("search").is_some(), "clearing the restored query keeps the field open");
+}
+
+#[nd::test]
+fn sidebar_activates_with_space_and_return_and_escape_closes_a_subpage(cx: &mut TestApp) {
+    let mut app = Settings::open(cx, "");
+    let id = app.window.id();
+    assert!(app.cx.focus_id(id, "pages-results"));
+    app.cx.dispatch_keystroke(id, &gpui::Keystroke::parse("tab").unwrap());
+    app.cx.run_until_idle();
+    app.need("keyboard-focus-ring");
+    let focused = app.cx.focused(id).unwrap();
+    let tree = app.tree();
+    assert!(!tree.find(focused).unwrap().name.is_empty());
+    app.cx.pointer_down(id);
+    app.cx.run_until_idle();
+    assert!(app.node("keyboard-focus-ring").is_none());
+    for (key, page) in [("space", Page::Keyboard), ("enter", Page::Appearance)] {
+        assert!(app.cx.focus_id(id, &format!("pages-choice-{}", page.id())));
+        app.cx.dispatch_keystroke(id, &gpui::Keystroke::parse(key).unwrap());
+        app.cx.run_until_idle();
+        assert!(
+            app.need("pages").iter().any(
+                |row| row.selected == Some(true) && row.name == dwerg_settings_app::short_title(page, page.title())
+            )
+        );
+    }
+    app.page(Page::Keyboard);
+    app.click("shortcuts");
+    app.need("search-shortcuts");
+    app.cx.dispatch_keystroke(id, &gpui::Keystroke::parse("escape").unwrap());
+    app.cx.run_until_idle();
+    app.need("shortcuts");
+}
+
+#[nd::test]
+fn tab_and_shift_tab_walk_every_settings_page_in_reading_order(cx: &mut TestApp) {
+    let mut app = Settings::open(cx, "tiling.plugin = 'example.split'");
+    app.pair_headphones();
+    app.offer_maintenance();
+    use dwerg_services::machine::bluetooth;
+    use dwerg_services::machine::network::{ConnectionState, Device, DeviceKind, Snapshot};
+    app.model.update(app.cx, |model, cx| {
+        let mut adapter = model.machine().known().bluetooth.clone();
+        adapter.looks = true;
+        adapter.near.push(bluetooth::Device { path: "/speaker".into(), alias: "Speaker".into(), ..Default::default() });
+        model.hear(News::Told(Told::Bluetooth(adapter)), cx);
+        let wifi = Device {
+            path: Default::default(),
+            interface: "wlan0".into(),
+            hw_address: String::new(),
+            kind: DeviceKind::Wifi,
+            state: ConnectionState::Disconnected,
+            nm_state: 30,
+            connection: None,
+        };
+        let snapshot = Snapshot { wifi_enabled: true, devices: vec![wifi], networks: Vec::new() };
+        model.hear(News::Told(Told::Network(Some(snapshot))), cx);
+    });
+    app.cx.run_until_idle();
+    let id = app.window.id();
+    let mut skipped = Vec::new();
+    for &page in PAGES.iter().flat_map(|(_, pages)| *pages) {
+        app.page(page);
+        let root = app.tree();
+        let order = app.cx.focus_order(id);
+        let mut last = None;
+        for node in root.iter().filter(|n| {
+            n.enabled
+                && nd_ui::semantics::part_owner(n.id).is_none()
+                && matches!(
+                    n.role,
+                    Role::Button
+                        | Role::TextField
+                        | Role::Checkbox
+                        | Role::Switch
+                        | Role::Slider
+                        | Role::ScrollArea
+                        | Role::RadioButton
+                        | Role::PopUpButton
+                        | Role::ComboBox
+                        | Role::SegmentedControl
+                        | Role::Incrementor
+                        | Role::DatePicker
+                        | Role::ColorWell
+                        | Role::SearchBox
+                        | Role::ListItem
+                )
+        }) {
+            let Some(at) = order.iter().position(|&n| n == node.id) else {
+                skipped.push(format!("{page:?} skips {} {:?} {}", node.kind, node.test_id, node.name));
+                continue;
+            };
+            assert!(last.is_none_or(|before| before < at), "{page:?} out of order at {node:?}");
+            last = Some(at);
+        }
+        let row = app.need(&format!("pages-choice-{}", page.id()));
+        assert!(order.contains(&row.id), "{page:?}");
+        app.cx.blur(id);
+        let key = |name| gpui::Keystroke::parse(name).unwrap();
+        for &expected in &order {
+            app.cx.dispatch_keystroke(id, &key("tab"));
+            assert_eq!(app.cx.focused(id), Some(expected), "{page:?}");
+        }
+        app.cx.blur(id);
+        for &expected in order.iter().rev() {
+            app.cx.dispatch_keystroke(id, &key("shift-tab"));
+            assert_eq!(app.cx.focused(id), Some(expected), "{page:?}");
+        }
+        app.cx.run_until_idle();
+    }
+    assert!(skipped.is_empty(), "{}", skipped.join("\n"));
 }
 
 #[nd::test]
@@ -1720,12 +1833,13 @@ fn a_saved_session_can_be_forgotten(cx: &mut TestApp) {
     app.cx.set_global(Chrome(Rc::new(Yes)));
     app.page(Page::Privacy);
     app.need("session.restore");
-    app.click("forget-session");
-    app.wait("it is gone", |_| !session.exists());
-    assert!(app.need("forget-session-row").subtree_text().contains("Forgotten"));
+    let is_said = |app: &mut Settings| app.need("forget-session-row").subtree_text().contains("Forgotten");
     // One that is not there is as good as forgotten.
-    app.click("forget-session");
-    assert!(app.need("forget-session-row").subtree_text().contains("Forgotten"));
+    for _ in 0..2 {
+        app.click("forget-session");
+        app.wait("it is forgotten", is_said);
+        assert!(!session.exists());
+    }
     app.search("saved session");
     app.need("forget-session");
 }

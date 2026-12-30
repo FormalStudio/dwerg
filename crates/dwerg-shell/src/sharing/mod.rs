@@ -20,12 +20,12 @@ use crate::{
     dialog::{self, Read, WIDTH, plain},
     focus,
     look::Look,
-    model::{Desktop, SharePurpose, ShareQuestion},
+    model::{Desktop, ShareKind, SharePurpose, ShareQuestion},
     parts::{self, Driver, Kind, Part, Stop},
     surface::{Role, State, Surface, SurfaceEvent, SurfaceOptions, open_surface},
     words,
 };
-use choice::{Choice, Chosen, choices, marked, marks};
+use choice::{Choice, Chosen, choices, is_plain, marked, marks};
 
 /// A thing to choose, as it is in the list.
 #[derive(Clone, Debug, PartialEq)]
@@ -203,7 +203,7 @@ impl Sharing {
 
     fn answer(&mut self, answer: Answer, cx: &mut Context<Self>) {
         let Some((question, _)) = &self.shown else { return };
-        if answer == Answer::Allow && self.chosen.is_empty() {
+        if answer == Answer::Allow && !self.is_ready() {
             return;
         }
         let (serial, chosen) = (question.serial, self.chosen.clone());
@@ -277,7 +277,14 @@ impl Sharing {
         }
         let lowest = outputs.map(|(_, height)| height).min().unwrap_or_default();
         let style = Look::of(cx).desktop.on(window);
-        size(WIDTH, look::height(&self.texts(), self.items.len(), self.has_switch(), px(lowest as f32), &style, window))
+        let is_plain = self.shown.as_ref().is_some_and(|(question, _)| is_plain(question));
+        let rows = (!is_plain).then_some(self.items.len());
+        size(WIDTH, look::height(&self.texts(), rows, self.has_switch(), px(lowest as f32), &style, window))
+    }
+
+    /// Whether a yes can be given now.
+    fn is_ready(&self) -> bool {
+        !self.chosen.is_empty() || self.shown.as_ref().is_some_and(|(question, _)| is_plain(question))
     }
 
     fn has_switch(&self) -> bool {
@@ -305,8 +312,17 @@ impl Sharing {
 
     fn texts(&self) -> dialog::Texts {
         let Some((question, app)) = &self.shown else { return Default::default() };
-        let text = if question.several { words::SHARE_SEVERAL } else { words::SHARE_ONE };
-        [words::SHARE.into(), app.clone(), text.into()]
+        let has = |kind| question.kinds.contains(kind);
+        let control =
+            |start| words::control(start, has(ShareKind::Keyboard), has(ShareKind::Pointer), has(ShareKind::Touch));
+        let (title, text) = match question.purpose {
+            SharePurpose::Control if is_plain(question) => (words::CONTROL, control(words::CONTROL_ALONE)),
+            SharePurpose::Control => (words::CONTROL, control(words::CONTROL_AND_SHARE)),
+            SharePurpose::Capture => (words::CAPTURE, words::CAPTURE_TEXT.into()),
+            _ if question.several => (words::SHARE, words::SHARE_SEVERAL.into()),
+            _ => (words::SHARE, words::SHARE_ONE.into()),
+        };
+        [title.into(), app.clone(), text]
     }
 
     /// Has the compositor put the windows into the picture, from the commit on that this frame ends with.
@@ -342,15 +358,22 @@ impl Sharing {
         let list = look::list(rows.collect::<Vec<_>>(), &self.scroll);
         let list = list.on_scroll(cx.listener(|_, _, _, cx| cx.notify()));
         let remember = self.remember(&style, window, cx);
+        let is_control = self.shown.as_ref().is_some_and(|(question, _)| question.purpose == SharePurpose::Control);
         let buttons = [false, true].map(|yes| {
             let answers = cx.listener(move |sharing, _, _, cx| {
                 if sharing.read.is_taken() {
                     sharing.answer(if yes { Answer::Allow } else { Answer::Deny }, cx);
                 }
             });
-            let label = if yes { words::SHARE_YES } else { words::CANCEL };
+            let label = if !yes {
+                words::CANCEL
+            } else if is_control {
+                words::ALLOW
+            } else {
+                words::SHARE_YES
+            };
             let button = dialog::button(label, &self.buttons[usize::from(yes)], &style, window, answers);
-            if yes && self.chosen.is_empty() { look::off(button) } else { button }
+            if yes && !self.is_ready() { look::off(button) } else { button }
         });
         let (sharing, scroll, room) = (cx.entity(), self.scroll.clone(), window.viewport_size());
         let cut = canvas(
@@ -360,6 +383,7 @@ impl Sharing {
                 sharing.update(cx, |sharing, _| sharing.cut(room, &seen));
             },
         );
+        let list = (!self.shown.as_ref().is_some_and(|(question, _)| is_plain(question))).then_some(list);
         look::card(self.texts(), list, remember, buttons, &style).child(cut.absolute().size_0())
     }
 

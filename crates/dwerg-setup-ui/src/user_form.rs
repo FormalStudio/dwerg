@@ -104,6 +104,18 @@ pub fn password_entry(
 ) -> AnyElement {
     let entry = if visible { text_field(id) } else { secure_field(id) };
     let entry = entry.bind(field).label(title).disabled(disabled).tab_stop(!disabled).w_full();
+    password_row(id, title, entry, visible, disabled, error, toggle)
+}
+
+pub(crate) fn password_row(
+    id: &'static str,
+    title: &'static str,
+    entry: TextField,
+    visible: bool,
+    disabled: bool,
+    error: Option<&'static str>,
+    toggle: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> AnyElement {
     let (symbol, fallback, action) = if visible {
         ("view-conceal-symbolic", Icon::EyeOff, "Hide Password")
     } else {
@@ -486,6 +498,22 @@ mod tests {
             cx.emit(node, TextChanged { text: value.to_owned().into() });
             cx.run_until_idle();
         };
+        let order = cx.focus_order(id);
+        for node in nd::test::tree(cx, id).iter().filter(|n| {
+            n.enabled
+                && matches!(n.role, nd::native::Role::Button | nd::native::Role::TextField | nd::native::Role::Switch)
+        }) {
+            assert!(order.contains(&node.id), "Tab skips {node:?}");
+        }
+        for &expected in &order {
+            cx.dispatch_keystroke(id, &gpui::Keystroke::parse("tab").unwrap());
+            assert_eq!(cx.focused(id), Some(expected));
+        }
+        cx.blur(id);
+        for &expected in order.iter().rev() {
+            cx.dispatch_keystroke(id, &gpui::Keystroke::parse("shift-tab").unwrap());
+            assert_eq!(cx.focused(id), Some(expected));
+        }
         write(cx, FULL_NAME, "Jo Smith");
         assert_eq!(&**form.read(cx).login.read(cx).text(), "jo2");
         write(cx, PASSWORD, "two words and 34!");

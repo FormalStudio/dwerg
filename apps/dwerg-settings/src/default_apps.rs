@@ -106,7 +106,8 @@ impl Menu {
         let labels = self.choices.iter().map(|(_, label)| label.clone());
         let ids: Vec<_> = self.choices.iter().map(|(id, _)| id.clone()).collect();
         let target = self.target.clone();
-        let menu = select(id, labels).label(label).selected(index).disabled(busy || ids.len() == 1).on_change(
+        let disabled = busy || ids.len() == 1;
+        let menu = select(id, labels).label(label).selected(index).tab_stop(!disabled).disabled(disabled).on_change(
             cx.listener(move |view, to: &SelectChanged, _, cx| {
                 if let Some(id) = ids.get(to.index).filter(|_| to.index != index) {
                     view.change_app(Change::Set(target.clone(), id.clone()), cx);
@@ -249,6 +250,7 @@ impl View {
         let rows = snapshot.roles.iter().map(|menu| menu.row(self.applications.busy, self.is_narrow, cx));
         let open = icon_button("other-types", Icon::ChevronRight)
             .tooltip("Other File Types")
+            .focusable()
             .on_click(cx.listener(|view, _: &ClickEvent, window, cx| view.show(Shown::FileTypes, window, cx)));
         let weak = cx.weak_entity();
         let types = prefs::row("other-types-row".into(), "Other File Types…")
@@ -278,10 +280,11 @@ impl View {
             filtered.take(count + 1).map(|menu| menu.row(self.applications.busy, self.is_narrow, cx)).collect();
         if rows.len() > count {
             rows.pop();
-            let more = button("more-types", "Show More").on_click(cx.listener(|view, _: &ClickEvent, _, cx| {
-                view.applications.more += 40;
-                cx.notify();
-            }));
+            let more =
+                button("more-types", "Show More").focusable().on_click(cx.listener(|view, _: &ClickEvent, _, cx| {
+                    view.applications.more += 40;
+                    cx.notify();
+                }));
             rows.push(h_flex().justify_center().py(px(10.)).child(more).into_any_element());
         }
         if rows.is_empty() {
@@ -299,9 +302,12 @@ impl View {
             let mut row = prefs::row(format!("default-{kind}-row"), menu.target.label());
             if menu.reset {
                 let key = kind.clone();
-                let reset = button(format!("reset-{kind}"), "Reset").disabled(self.applications.busy).on_click(
-                    cx.listener(move |view, _: &ClickEvent, _, cx| view.change_app(Change::Reset(key.clone()), cx)),
-                );
+                let reset = button(format!("reset-{kind}"), "Reset")
+                    .tab_stop(!self.applications.busy)
+                    .disabled(self.applications.busy)
+                    .on_click(
+                        cx.listener(move |view, _: &ClickEvent, _, cx| view.change_app(Change::Reset(key.clone()), cx)),
+                    );
                 row = row.control(reset);
             }
             Some(row.build(cx))

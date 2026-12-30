@@ -18,7 +18,7 @@ use dwerg_comp::{
     ClockKind, Compositor, Options,
     a11y::keys::KeyEvent,
     backend::headless::Headless,
-    bus::{Bus, End, Sleep},
+    bus::{Bus, End, Needs, Sleep},
     input::HandEvent,
 };
 use dwerg_settings::{Origin, Settings};
@@ -485,6 +485,8 @@ impl Bus for Slow {
     fn lit_at_lock(&mut self) {}
 
     fn input_method_hangs(&mut self) {}
+
+    fn apps_need(&mut self, _: Vec<Needs>) {}
 
     fn key(&mut self, _: KeyEvent) {}
 }

@@ -1,5 +1,5 @@
 //! Changes the packages of the distribution, as root. polkit asks the user before it starts (`packaging/store`), so all
-//! that it gets is taken for something that anybody could have written: it knows the seven things of
+//! that it gets is taken for something that anybody could have written: it knows the six things of
 //! [`VERBS`](helper::VERBS) and takes names and files for them, and nothing else. No shell is involved.
 
 use std::{
@@ -40,5 +40,5 @@ fn run() -> io::Result<bool> {
         kept: "/var/cache/dwerg-store".into(),
         asker: std::env::var("PKEXEC_UID").ok().and_then(|uid| uid.parse().ok()),
     };
-    helper::serve(change, &place, io::stdin(), &mut say)
+    helper::serve(change, &place, &fspec_gate::Machine::live(), io::stdin(), &mut say)
 }

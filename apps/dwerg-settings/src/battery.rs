@@ -162,6 +162,7 @@ pub fn limit(mut row: prefs::Row, now: &Now<'_>, model: &Entity<Model>, cx: &App
         .step(1.)
         .with_field(0)
         .label("Stop charging at (%)")
+        .tab_stop(!now.disabled)
         .disabled(now.disabled)
         .on_change(move |change: &StepperChanged, _, cx| set(Ok(Some((change.value.round() as i64).into())), cx));
     let level = h_flex().items_center().gap_2().child(level).child(text("%").text_color(cx.theme().text.secondary));
@@ -198,7 +199,7 @@ pub fn modes(model: &Entity<Model>, cx: &App) -> Option<prefs::Group> {
         } else {
             icon_button(format!("mode-{id}"), if selected { Icon::Check } else { Icon::Circle }).checked(selected)
         };
-        let button = button.tooltip(title).on_click(move |_: &ClickEvent, _, cx| click(cx));
+        let button = button.tooltip(title).focusable().on_click(move |_: &ClickEvent, _, cx| click(cx));
         prefs::row(format!("mode-{id}-row"), title)
             .icon(Icon::symbolic(icon, Icon::Settings))
             .help([help.to_owned()])
@@ -438,6 +439,7 @@ pub fn groups(b: &Battery, range: usize, narrow: bool, cx: &Context<View>) -> Ve
     let period = segmented("battery-period", ["Last 24 Hours", "Last 10 Days"])
         .selected(range)
         .label("Battery history")
+        .focusable()
         .on_change(cx.listener(|view, change: &SelectChanged, _, cx| {
             view.battery_range = change.index;
             cx.notify();

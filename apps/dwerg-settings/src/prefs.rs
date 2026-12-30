@@ -13,13 +13,70 @@ const COLUMN: Pixels = px(568.);
 type Handler = Box<dyn Fn(&mut Window, &mut App)>;
 type Build = Box<dyn Fn(ContextMenu) -> ContextMenu>;
 
+#[derive(Clone, Debug, PartialEq, Action)]
+#[action(namespace = settings, no_json)]
+struct Scroll(i8);
+
+#[derive(Clone, Debug, PartialEq, Action)]
+#[action(namespace = settings, no_json)]
+struct Wheel(i8);
+
+pub fn bind_scroll_keys(cx: &mut App) {
+    let area = Some("SettingsScroll");
+    cx.bind_keys([
+        KeyBinding::new("up", Scroll(-1), area),
+        KeyBinding::new("down", Scroll(1), area),
+        KeyBinding::new("pageup", Scroll(-8), area),
+        KeyBinding::new("pagedown", Scroll(8), area),
+        KeyBinding::new("space", Scroll(8), area),
+        KeyBinding::new("enter", Scroll(8), area),
+    ]);
+}
+
+/// The keys belong to the scroll area only while it has focus, never to its child controls.
+pub fn scroll(id: String, label: String, inside: Div) -> AnyElement {
+    deferred(move |window, cx| {
+        let focused = dwerg_setup_ui::navigation::has_ring(window, cx, &id);
+        let area = div()
+            .id(id.clone())
+            .role(Role::ScrollArea, label)
+            .focusable()
+            .size_full()
+            .overflow_y_scroll()
+            .when(focused, |area| {
+                area.key_context("SettingsScroll")
+                    .on_action(move |step: &Scroll, window, cx| {
+                        cx.dispatch_action(window.id(), &Wheel(step.0));
+                    })
+                    .on_action(|step: &Wheel, window, cx| {
+                        let window = window.id();
+                        let dy = f32::from(step.0) * 54.;
+                        cx.defer(move |cx| {
+                            if let Some(node) = cx.focused(window) {
+                                let _ = cx.perform(node, &nd_ui::semantics::SemanticAction::Scroll { dx: 0., dy });
+                            }
+                        });
+                    })
+            })
+            .child(inside);
+        div()
+            .relative()
+            .flex_1()
+            .min_h_0()
+            .w_full()
+            .child(area)
+            .child(dwerg_setup_ui::navigation::ring(id))
+            .into_any_element()
+    })
+}
+
 /// The groups of a page under each other, which scroll. The id is that of the page, so that another one starts at its top.
 pub fn page(id: String, is_narrow: bool, groups: Vec<AnyElement>) -> AnyElement {
     let side = if is_narrow { px(18.) } else { px(24.) };
     let column = v_flex().w_full().max_w(COLUMN).mx_auto().gap(px(30.)).children(groups);
     let inside =
         v_flex().w_full().flex_none().px(side).pt(if is_narrow { px(18.) } else { px(30.) }).pb(px(32.)).child(column);
-    div().id(id).flex_1().min_h_0().w_full().overflow_y_scroll().child(inside).into_any_element()
+    scroll(id.clone(), id, inside)
 }
 
 /// A page that does not scroll itself, for one with a list that does.
@@ -182,6 +239,7 @@ pub struct Row {
     subtitle: Option<SharedString>,
     control: Option<AnyElement>,
     below: Option<AnyElement>,
+    icon_on_first_line: bool,
     press: Option<Handler>,
     menu: Option<Build>,
 }
@@ -202,6 +260,7 @@ pub fn row(id: String, label: impl Into<SharedString>) -> Row {
         subtitle: None,
         control: None,
         below: None,
+        icon_on_first_line: false,
         press: None,
         menu: None,
     }
@@ -262,6 +321,12 @@ impl Row {
         self
     }
 
+    /// Keep the icon beside the name when an editor opens under it.
+    pub fn icon_on_first_line(mut self) -> Self {
+        self.icon_on_first_line = true;
+        self
+    }
+
     /// A control that has no room at the end, under the label.
     pub fn below(mut self, control: AnyElement) -> Self {
         self.below = Some(control);
@@ -289,8 +354,18 @@ impl Row {
         let interactive = self.press.is_some() && !self.is_dimmed;
         let label = text(self.label.clone()).text_color(ink);
         // The room for a press on what is beside the label does not move the label.
-        let first = h_flex().items_center().child(div().min_w_0().child(label)).children(self.beside);
-        let words = v_flex()
+        let mut leading = self.icon.map(|of| icon(of, 16.).text_color(theme.text.secondary));
+        let mut first = h_flex().items_center();
+        let mut words = v_flex();
+        if self.icon_on_first_line
+            && let Some(of) = leading.take()
+        {
+            // Reserve the same 16 px and gap for the editor as for the name.
+            words = words.ml(px(28.));
+            first = first.child(div().ml(px(-28.)).mr(px(12.)).child(of));
+        }
+        let first = first.child(div().min_w_0().child(label)).children(self.beside);
+        let words = words
             .flex_1()
             .min_w_0()
             .min_h(px(if self.before.is_some() { 66. } else { 54. }))
@@ -307,7 +382,7 @@ impl Row {
             .items_center()
             .gap(px(12.))
             .children(self.before)
-            .children(self.icon.map(|of| icon(of, 16.).text_color(theme.text.secondary)))
+            .children(leading)
             .child(words)
             .children(self.note.map(|note| {
                 let value = text(note).text_size(px(14.)).text_color(theme.text.secondary).truncate();
@@ -363,11 +438,16 @@ pub fn menu_button(
     menu: impl Fn(ContextMenu) -> ContextMenu + 'static,
 ) -> Button {
     let at = id.clone();
-    icon_button(id, icon).tooltip(name).on_click(move |_: &ClickEvent, window, cx| {
+    icon_button(id, icon).tooltip(name).focusable().on_click(move |_: &ClickEvent, window, cx| {
         let Some((node, frame)) = cx.node_with_id(window.id(), &at) else { return };
         let y = frame.map_or(0., |frame| frame.size.height);
         show_context_menu(cx, window.id(), node, 0., y, menu(ContextMenu::default()));
     })
+}
+
+/// Keep the ring above an opaque preview that covers the native button.
+pub fn preview_button(id: String, button: Button, face: impl IntoElement) -> Div {
+    faced(button, face).child(dwerg_setup_ui::navigation::ring(id))
 }
 
 /// A button that looks like something else, and is as large as this is. One without an icon writes its tooltip, and one with

@@ -8,7 +8,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use dwerg_setup::wifi::is_temporary;
+use dwerg_setup::wifi::{Security, fits, is_temporary};
 use fs_dbus::{Props, prop};
 use zbus::{Connection, zvariant::OwnedObjectPath};
 use zeroize::Zeroizing;
@@ -284,15 +284,23 @@ impl Enterprise {
     }
 
     /// Writes it into a profile, which can be a new one.
-    fn write(&self, all: &mut Settings, is_strong: bool) -> zbus::Result<()> {
+    fn write(&self, all: &mut Settings, security: Security, is_new: bool) -> zbus::Result<()> {
         let connection = all.entry(CONNECTION.into()).or_default();
         connection.insert("type".into(), value(WIFI)?);
         connection.insert("id".into(), value(&*self.network)?);
         let wifi = all.entry(WIFI.into()).or_default();
         wifi.insert("ssid".into(), value(self.network.as_bytes())?);
         wifi.insert("hidden".into(), value(self.hidden)?);
-        let management = if is_strong { "wpa-eap-suite-b-192" } else { "wpa-eap" };
-        all.entry(SECURITY.into()).or_default().insert("key-mgmt".into(), value(management)?);
+        // NetworkManager itself asks for all else that 192 bits need.
+        let management = if security == Security::Wpa3SuiteB192 { "wpa-eap-suite-b-192" } else { "wpa-eap" };
+        let protects = all.entry(SECURITY.into()).or_default();
+        protects.insert("key-mgmt".into(), value(management)?);
+        match security {
+            // Without it `wpa-eap` is for WPA too.
+            Security::Wpa2Eap if is_new => _ = protects.insert("proto".into(), value(vec!["rsn"])?),
+            Security::WpaEap => _ = protects.remove("proto"),
+            _ => {}
+        }
         let eap = all.entry(EAP.into()).or_default();
         eap.retain(|key, _| !SAID.contains(&&**key));
         eap.extend(self.setting()?);
@@ -365,12 +373,12 @@ pub async fn read(bus: &Connection, profile: &OwnedObjectPath) -> Result<Enterpr
     Enterprise::of(&call::<Settings>(bus, profile, PROFILE, "GetSettings", &()).await?)
 }
 
-/// Saves a profile, in the place of another one or as a new one that is the user's own. `is_strong` is a network of WPA3 with
-/// 192 bits. To join it is [`join`](crate::machine::network::join) without a password.
+/// Saves a profile, in the place of another one or as a new one that is the user's own. `security` is what the network has.
+/// A new profile for WPA2 joins nothing weaker, and one that was saved keeps what it may join. To join it is [`join`](crate::machine::network::join) without a password.
 pub async fn save(
     bus: &Connection,
     what: &Enterprise,
-    is_strong: bool,
+    security: Security,
     profile: Option<&OwnedObjectPath>,
 ) -> Result<OwnedObjectPath, EnterpriseError> {
     what.check()?;
@@ -378,7 +386,7 @@ pub async fn save(
         let mut all = call::<Settings>(bus, profile, PROFILE, "GetSettings", &()).await?;
         // What is there and not known here would be lost.
         Enterprise::of(&all)?;
-        what.write(&mut all, is_strong)?;
+        what.write(&mut all, security, false)?;
         // NetworkManager keeps the secrets that it has where none is given.
         call::<()>(bus, profile, PROFILE, "Update", &all).await?;
         return Ok(profile.clone());
@@ -389,6 +397,20 @@ pub async fn save(
     if let Some(owner) = owner() {
         connection.insert("permissions".into(), value(vec![format!("user:{owner}:")])?);
     }
-    what.write(&mut all, is_strong)?;
+    what.write(&mut all, security, true)?;
     Ok(call(bus, SETTINGS, SAVED, "AddConnection", &all).await?)
+}
+
+/// Saves a profile again that a join has made and that did not work, for the next try. Another program can have changed it
+/// since: one that is not for this network with this security any more, or that is gone, stays as it is, and there is a new
+/// one.
+pub async fn save_again(
+    bus: &Connection,
+    what: &Enterprise,
+    security: Security,
+    made: &OwnedObjectPath,
+) -> Result<OwnedObjectPath, EnterpriseError> {
+    let all = call::<Settings>(bus, made, PROFILE, "GetSettings", &()).await;
+    let is_it = all.is_ok_and(|all| fits(&all, &what.network, security));
+    save(bus, what, security, is_it.then_some(made)).await
 }

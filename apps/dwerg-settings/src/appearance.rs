@@ -187,26 +187,28 @@ pub fn accents(now: &Now<'_>, set: &Set, cx: &App) -> AnyElement {
         let ring = ring.map(|ring| div().absolute().inset(px(1.)).rounded_full().border(px(2.)).border_color(ring));
         div().relative().flex_none().size(px(38.)).p(px(5.)).children(ring).child(inside)
     };
-    let disc = |button: Button, colour: Hsla, is_picked: bool| {
+    let disc = |id: String, button: Button, colour: Hsla, is_picked: bool| {
         let ink = if colour.l > 0.72 { gpui::black() } else { gpui::white() };
         let face = div().size_full().rounded_full().bg(colour);
         let face = if is_picked { check(colour, ink, 28.) } else { face };
-        let button = button.checked(is_picked).disabled(now.disabled).rounded_full();
-        cell(is_picked.then_some(colour), faced(button, face).size(px(28.)).into_any_element())
+        let button = button.checked(is_picked).tab_stop(!now.disabled).disabled(now.disabled).rounded_full();
+        cell(is_picked.then_some(colour), prefs::preview_button(id, button, face).size(px(28.)).into_any_element())
     };
     let (named, others): (Vec<&Choice>, Vec<&Choice>) =
         choices.iter().partition(|choice| !matches!(choice.value, "wallpaper" | "theme"));
     let discs = named.into_iter().map(|choice| {
         let (set, to) = (set.clone(), choice.value);
-        let button = icon_button(format!("{}={}", now.key, choice.value), Icon::Circle)
+        let id = format!("{}={}", now.key, choice.value);
+        let button = icon_button(id.clone(), Icon::Circle)
             .tooltip(choice.label)
             .on_click(move |_: &ClickEvent, _, cx| set(Ok(Some(to.into())), cx));
-        disc(button, accent(Some(&choice.value.into())), value == choice.value)
+        disc(id, button, accent(Some(&choice.value.into())), value == choice.value)
     });
     let well = own.then(|| {
         let set = set.clone();
         let well = color_well(format!("{}-own", now.key), accent(now.value))
             .label(format!("{}, own color", now.name))
+            .tab_stop(!now.disabled)
             .disabled(now.disabled)
             .on_change(move |to: &ColorChanged, _, cx| set(Ok(Some(hex(to.color).into())), cx));
         h_flex().h(px(38.)).items_center().child(well)
@@ -214,19 +216,23 @@ pub fn accents(now: &Now<'_>, set: &Set, cx: &App) -> AnyElement {
     let source = others.iter().find(|choice| choice.value == value).map(|choice| choice.label);
     let items = [("Choose Color…", hex(accent(now.value))), ("From Wallpaper", "wallpaper".into())];
     let key = SharedString::from(now.key.to_owned());
-    let more = menu_button(format!("{}-more", now.key), Icon::Ellipsis, move |menu, _, _| {
+    let more_id = format!("{}-more", now.key);
+    let more = menu_button(more_id.clone(), Icon::Ellipsis, move |menu, _, _| {
         items.iter().fold(menu, |menu, (label, value)| menu.item(*label, Put(key.clone(), value.clone().into())))
     });
     let more = more.tooltip(source.unwrap_or("More Colors"));
     let more = match source {
-        Some(_) if value != "wallpaper" => disc(more, accent(now.value), true),
+        Some(_) if value != "wallpaper" => disc(more_id, more, accent(now.value), true),
         _ => {
             let ink = cx.theme().text.primary;
             let face = h_flex().size_full().justify_center().items_center().rounded_full().bg(ink.opacity(0.08));
             let selected = value == "wallpaper";
-            let more = more.checked(selected).disabled(now.disabled).rounded_full();
-            let more =
-                faced(more, face.child(icon(if selected { Icon::Image } else { Icon::Ellipsis }, 16.).text_color(ink)));
+            let more = more.checked(selected).tab_stop(!now.disabled).disabled(now.disabled).rounded_full();
+            let more = prefs::preview_button(
+                more_id,
+                more,
+                face.child(icon(if selected { Icon::Image } else { Icon::Ellipsis }, 16.).text_color(ink)),
+            );
             cell(selected.then_some(ink), more.size(px(28.)).into_any_element())
         }
     };
@@ -251,11 +257,13 @@ pub fn wallpaper_page(
     let other = if now.key == WALLPAPER { DARK_WALLPAPER } else { WALLPAPER };
     let same = value.as_ref() == model.read(cx).now(other);
     let set = crate::row::set(other, model);
+    let disabled = now.disabled || same || value.is_none();
     let both = button(
         "wallpaper-both",
         if same && value.is_some() { "Used for Light and Dark" } else { "Use for Light and Dark" },
     )
-    .disabled(now.disabled || same || value.is_none())
+    .tab_stop(!disabled)
+    .disabled(disabled)
     .on_click(move |_: &ClickEvent, _, cx| set(Ok(value.clone()), cx));
     let preview = v_flex().w_full().items_center().gap(px(14.)).child(preview).child(both);
     vec![preview.into_any_element(), prefs::group(None).rows([row]).build(cx)]
@@ -284,6 +292,7 @@ pub fn themes_page(now: &Now<'_>, themes: &[Theme], set: &Set, cx: &App) -> Vec<
         let button = icon_button(format!("{}={}", now.key, id.unwrap_or_default()), Icon::Check)
             .tooltip(name.clone())
             .checked(is_picked)
+            .tab_stop(!now.disabled)
             .disabled(now.disabled)
             .on_click(move |_: &ClickEvent, _, cx| press(cx));
         let button = if is_picked {
@@ -332,19 +341,22 @@ pub fn font_page(now: &Now<'_>, font: &Font, families: &[Family], to: &ToFont, c
     let labels: Vec<_> =
         styles.iter().map(|style| if style.is_empty() { "Regular" } else { style }.to_owned()).collect();
     let (of_style, of_size, before, other) = (to.clone(), to.clone(), font.clone(), font.clone());
-    let style =
-        select(format!("{}-style", now.key), labels).selected(at).label("Style").disabled(now.disabled).on_change(
-            move |to: &SelectChanged, _, cx| {
-                if let Some(style) = styles.get(to.index) {
-                    of_style(Font { style: style.clone(), ..before.clone() }, cx);
-                }
-            },
-        );
+    let style = select(format!("{}-style", now.key), labels)
+        .selected(at)
+        .label("Style")
+        .tab_stop(!now.disabled)
+        .disabled(now.disabled)
+        .on_change(move |to: &SelectChanged, _, cx| {
+            if let Some(style) = styles.get(to.index) {
+                of_style(Font { style: style.clone(), ..before.clone() }, cx);
+            }
+        });
     let size = stepper(format!("{}-size", now.key), size)
         .range(4. ..=96.)
         .step(1.)
         .with_field(1)
         .label("Size")
+        .tab_stop(!now.disabled)
         .disabled(now.disabled)
         .on_change(move |to: &StepperChanged, _, cx| of_size(Font { size: Some(to.value), ..other.clone() }, cx));
     let rows = [

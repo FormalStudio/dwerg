@@ -43,10 +43,10 @@ impl Follower {
         self.app.sync();
         let of = |event: &str| {
             let after = |name: &str| event.split(&format!("{name}: ")).nth(1)?.split([',', ' ', '}']).next();
-            let serial = after("serial")?.parse().unwrap();
+            let serial = || after("serial")?.parse().ok();
             match event.split(' ').next()? {
-                "Question" => Some((serial, Some(after("app_id")?.trim_matches('"').to_owned()))),
-                "QuestionGone" => Some((serial, None)),
+                "Question" => Some((serial()?, Some(after("app_id")?.trim_matches('"').to_owned()))),
+                "QuestionGone" => Some((serial()?, None)),
                 _ => None,
             }
         };

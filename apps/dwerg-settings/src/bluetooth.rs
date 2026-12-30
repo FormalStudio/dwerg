@@ -106,7 +106,7 @@ pub fn groups(code: &Entity<TextFieldState>, does: &Does, model: &Entity<Model>,
     if others.is_empty() && machine.refused(|ask| matches!(ask, Ask::Discover(true))).is_some() {
         let row = prefs::row("looks-row".into(), "Devices couldn’t be looked for.");
         let model = model.clone();
-        let again = button("looks-again", "Try Again").on_click(move |_: &ClickEvent, _, cx| {
+        let again = button("looks-again", "Try Again").focusable().on_click(move |_: &ClickEvent, _, cx| {
             model.update(cx, |model, cx| model.ask(Ask::Discover(true), cx));
         });
         others.push(row.control(again).build(cx));
@@ -140,17 +140,18 @@ fn near_by(
             _ => Some("It couldn’t be paired. Check that it is on and in reach.".to_owned()),
         });
         let (model, to) = (model.clone(), device.clone());
-        let act = button(id, "Pair")
-            .tooltip(format!("Pair: {}", device.label()))
-            // There is one pairing at a time.
-            .disabled(pairing.is_some() || machine.is_asked(|ask| matches!(ask, Ask::Pair(_))))
-            .on_click(move |_: &ClickEvent, _, cx| model.update(cx, |model, cx| model.ask(Ask::Pair(to.clone()), cx)));
+        // There is one pairing at a time.
+        let busy = pairing.is_some() || machine.is_asked(|ask| matches!(ask, Ask::Pair(_)));
+        let act =
+            button(id, "Pair").tooltip(format!("Pair: {}", device.label())).tab_stop(!busy).disabled(busy).on_click(
+                move |_: &ClickEvent, _, cx| model.update(cx, |model, cx| model.ask(Ask::Pair(to.clone()), cx)),
+            );
         return row.help(help).control(act).build(cx);
     }
     let says = |wish: Wish, name: &'static str| {
         let does = does.clone();
         let button = button(format!("{id}-{wish:?}").to_lowercase(), name);
-        button.on_click(move |_: &ClickEvent, window, cx| does(wish, window, cx))
+        button.focusable().on_click(move |_: &ClickEvent, window, cx| does(wish, window, cx))
     };
     let cancel = says(Wish::No, "Cancel");
     let (said, control) = match wants.unwrap_or(&Wants::Nothing) {
@@ -184,7 +185,7 @@ fn near_by(
                     submit(Wish::Send, window, cx);
                 }
             });
-            let send = says(Wish::Send, "Pair").variant(ButtonVariant::Accent).disabled(!is_right);
+            let send = says(Wish::Send, "Pair").variant(ButtonVariant::Accent).tab_stop(is_right).disabled(!is_right);
             let field = div().flex_1().min_w(px(140.)).child(field);
             (said.to_owned(), h_flex().child(field).child(cancel).child(send))
         }
@@ -226,9 +227,11 @@ fn device(device: &Device, machine: &Machine, model: &Entity<Model>, cx: &App) -
     let label = if device.connected { "Disconnect" } else { "Connect" };
     let title = format!("Remove “{}”?", device.label());
     let (of, gone) = (model.clone(), device.clone());
+    let disabled = machine.is_asked(is_removed);
     let remove = icon_button(format!("remove-{}", device.path), Icon::Trash)
         .tooltip(format!("Remove {}", device.label()))
-        .disabled(machine.is_asked(is_removed))
+        .tab_stop(!disabled)
+        .disabled(disabled)
         .on_click(move |_: &ClickEvent, window, cx| {
             let (of, gone) = (of.clone(), gone.clone());
             let body = "To use it with this computer again, pair it again.";
@@ -239,10 +242,11 @@ fn device(device: &Device, machine: &Machine, model: &Entity<Model>, cx: &App) -
             });
         });
     let (model, to, on) = (model.clone(), device.clone(), !device.connected);
-    let act =
-        button(id, label).tooltip(format!("{label}: {}", device.label())).on_click(move |_: &ClickEvent, _, cx| {
+    let act = button(id, label).tooltip(format!("{label}: {}", device.label())).focusable().on_click(
+        move |_: &ClickEvent, _, cx| {
             model.update(cx, |model, cx| model.ask(Ask::Device(to.clone(), on), cx));
-        });
+        },
+    );
     row.control(h_flex().gap(px(8.)).items_center().child(act).child(remove)).build(cx)
 }
 

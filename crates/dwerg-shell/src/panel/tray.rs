@@ -6,7 +6,10 @@ use std::{
     time::{Duration, Instant},
 };
 
-use dwerg_services::tray::{self, CheckState, Event, Host, Icons, MenuItem, Status, Toggle};
+use dwerg_services::{
+    tray::{self, CheckState, Event, Host, Icons, MenuItem, Status, Toggle},
+    xembed::Bridge,
+};
 use dwerg_settings::{Bar, BarTray};
 use dwerg_ui::gpui::{
     App, AppContext, AsyncApp, Bounds, Context, DisplayId, Entity, Pixels, SharedString, Task, WeakEntity,
@@ -36,6 +39,9 @@ pub struct Tray {
     is_host: bool,
     host: Option<Task<()>>,
     icons: Option<Icons>,
+    /// Points of X11 for each of the desktop's while that runs, and the tray for its old programs.
+    x11: Option<f64>,
+    old: Option<Bridge>,
     faces: Vec<Face>,
     /// How many icons there have been.
     count: u32,
@@ -62,6 +68,8 @@ pub struct Face {
     has_menu: bool,
     /// Whether a click opens the menu too.
     is_menu: bool,
+    /// Whether it is the window of an old program.
+    is_old: bool,
 }
 
 /// Where in the bar a menu hangs.
@@ -137,6 +145,8 @@ impl Tray {
             is_host,
             host: None,
             icons: None,
+            x11: None,
+            old: None,
             faces: Vec::new(),
             count: 0,
             popup,
@@ -161,8 +171,31 @@ impl Tray {
         } else if !hosts && self.host.take().is_some() {
             self.popup.read(cx).close();
             self.icons = None;
+            self.serve_old();
             self.faces.clear();
             cx.notify();
+        }
+    }
+
+    /// Has a tray for the old programs of X11 whenever that runs.
+    pub(crate) fn follow_x11(&mut self, desktop: &Entity<Desktop>, cx: &mut Context<Self>) {
+        cx.observe(desktop, |tray, desktop, cx| {
+            let now = desktop.read(cx).x11;
+            if std::mem::replace(&mut tray.x11, now) != now {
+                tray.serve_old();
+            }
+        })
+        .detach();
+    }
+
+    fn serve_old(&mut self) {
+        match (self.x11.filter(|_| self.icons.is_some()), &self.old) {
+            (None, _) => self.old = None,
+            (Some(scale), Some(old)) => old.set_scale(scale),
+            (Some(scale), None) => match Bridge::start(scale) {
+                Ok(old) => self.old = Some(old),
+                Err(error) => tracing::warn!("no icons of old apps in the bar: {error}"),
+            },
         }
     }
 
@@ -171,6 +204,7 @@ impl Tray {
         let icons = host.icons();
         tray.update(cx, |tray, cx| {
             tray.icons = Some(icons);
+            tray.serve_old();
             tray.see(cx);
         })?;
         while let Some(event) = host.next().await {
@@ -186,6 +220,7 @@ impl Tray {
         }
         tray.update(cx, |tray, cx| {
             tray.icons = None;
+            tray.serve_old();
             tray.see(cx);
         })?;
         anyhow::bail!("the bus is gone")
@@ -214,7 +249,8 @@ impl Tray {
             };
             let has_menu = item.has_menu();
             let is_menu = has_menu && item.item_is_menu;
-            self.faces.push(Face { id, name, picture, key: item.key, app: item.id, has_menu, is_menu });
+            let is_old = tray::is_old(&item);
+            self.faces.push(Face { id, name, picture, key: item.key, app: item.id, has_menu, is_menu, is_old });
         }
         let is_gone = |key: &str| !self.faces.iter().any(|face| face.key == key);
         match self.open.as_ref().map(|open| &open.of) {
@@ -256,9 +292,13 @@ impl Tray {
         if self.closes(&seat, cx) {
             return;
         }
+        if face.is_old {
+            let press = async move |at| icons.press(&face.key, None, at).await.map(drop);
+            return ask_at(&seat, face.name, press, cx);
+        }
         let (tray, asked) = (cx.weak_entity(), self.asked);
         activation_token(&face.app, cx, move |token, cx| {
-            cx.spawn(async move |cx| match icons.press(&face.key, token).await {
+            cx.spawn(async move |cx| match icons.press(&face.key, token, (0, 0)).await {
                 Ok(true) => {}
                 Ok(false) if face.has_menu => {
                     let menu = |tray: &mut Self, cx: &mut Context<Self>| {
@@ -276,14 +316,9 @@ impl Tray {
     }
 
     /// Does what a click on an icon with the middle button is for.
-    pub fn press_middle(&self, id: u32, cx: &App) {
+    pub fn press_middle(&self, id: u32, seat: &Seat, cx: &mut App) {
         let (Some(face), Some(icons)) = (self.face(id).cloned(), self.icons.clone()) else { return };
-        cx.spawn(async move |_| {
-            if let Err(error) = icons.press_middle(&face.key).await {
-                tracing::warn!("the icon of {} does nothing: {error}", face.name);
-            }
-        })
-        .detach();
+        ask_at(seat, face.name, async move |at| icons.press_middle(&face.key, at).await, cx);
     }
 
     /// Opens the menu of an icon, or closes it.
@@ -293,13 +328,7 @@ impl Tray {
             return;
         }
         if !face.has_menu {
-            cx.spawn(async move |_, _| {
-                if let Err(error) = icons.context_menu(&face.key).await {
-                    tracing::debug!("no context menu of {}: {error}", face.name);
-                }
-            })
-            .detach();
-            return;
+            return ask_at(&seat, face.name, async move |at| icons.context_menu(&face.key, at).await, cx);
         }
         let (asked, since) = (self.asked, Instant::now());
         cx.spawn(async move |tray, cx| {
@@ -455,6 +484,25 @@ impl Tray {
             .detach();
         });
     }
+}
+
+/// Asks an app for something of its own at its icon. One of X11 is told where that is, and what it opens comes to be there.
+fn ask_at<T, E>(seat: &Seat, name: SharedString, ask: T, cx: &mut App)
+where
+    T: AsyncFnOnce((i32, i32)) -> Result<(), E> + 'static,
+    E: std::fmt::Display,
+{
+    let Bounds { origin, size } = seat.rect;
+    let at = [origin.x + size.width / 2., origin.y + size.height].map(|at| f64::from(at.as_f32()));
+    let then = move |at, cx: &mut App| {
+        cx.spawn(async move |_| {
+            if let Err(error) = ask(at).await {
+                tracing::debug!("the icon of {name} does nothing: {error}");
+            }
+        })
+        .detach();
+    };
+    seat.desktop.update(cx, |desktop, cx| desktop.place_x11(seat.bar.role(), at.into(), then, cx));
 }
 
 /// Makes the rows of an app's menu, with those of each menu in it that is unfolded below its own.

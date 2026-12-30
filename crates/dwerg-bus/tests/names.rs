@@ -6,6 +6,7 @@ use std::{
     io::{BufRead, BufReader},
     path::Path,
     process::{Child, Command, Stdio},
+    sync::mpsc,
     time::{Duration, Instant},
 };
 
@@ -13,7 +14,10 @@ use dwerg_bus::Places;
 use dwerg_comp::{ClockKind, Compositor, Options, backend::headless::Headless, input::HandEvent};
 use dwerg_settings::Settings;
 use tempfile::TempDir;
-use zbus::{Connection, Message, connection::Builder, zvariant::OwnedObjectPath};
+use zbus::{
+    Connection, Message, MessageStream, connection::Builder, export::ordered_stream::OrderedStreamExt,
+    zvariant::OwnedObjectPath,
+};
 
 const SCREENSAVER: [&str; 3] =
     ["org.freedesktop.ScreenSaver", "/org/freedesktop/ScreenSaver", "org.freedesktop.ScreenSaver"];
@@ -58,6 +62,10 @@ struct Machine {
 impl Machine {
     /// Whose display goes off after a second, with more lines for its settings.
     fn start(more: &str) -> Self {
+        Self::with(more, Options::default())
+    }
+
+    fn with(more: &str, options: Options) -> Self {
         let dir = tempfile::tempdir().unwrap();
         let daemon = Daemon::start(dir.path());
         // SAFETY: this is the only thread there is yet.
@@ -65,7 +73,7 @@ impl Machine {
         let toml = "[power]\nscreen-off = 1\ngame-idle = 10\n[lock]\non-screen-off = false\n".to_owned() + more;
         let (settings, mistakes) = Settings::from_layers([(dwerg_settings::Origin::User, toml)], &Settings::default());
         assert!(mistakes.is_empty());
-        let options = Options { clock: ClockKind::Real, ..Options::default() };
+        let options = Options { clock: ClockKind::Real, ..options };
         let outputs = ["640x480".parse().unwrap()];
         let mut compositor = Compositor::new(options, |_| Headless::open(&outputs, ClockKind::Real)).unwrap();
         compositor.state().set_settings(settings);
@@ -281,4 +289,100 @@ fn a_program_that_asks_without_an_end_costs_the_desktop_nothing() {
     ask(&bus, SCREENSAVER, &("player", "a film")).unwrap();
     machine.touch();
     assert!(machine.stays_on(), "others are heard");
+}
+
+/// The keys that a program hears of: whether each went up, its keysym and its character.
+fn keys_of(bus: &Connection) -> mpsc::Receiver<(bool, u32, u32)> {
+    let (tells, heard) = mpsc::channel();
+    let mut messages = MessageStream::from(bus);
+    std::thread::spawn(move || {
+        while let Some(Ok(message)) = async_io::block_on(messages.next()) {
+            let is_key = message.header().member().is_some_and(|member| member == "KeyEvent");
+            if is_key {
+                let (released, _, keysym, character, _): (bool, u32, u32, u32, u16) =
+                    message.body().deserialize().unwrap();
+                if tells.send((released, keysym, character)).is_err() {
+                    return;
+                }
+            }
+        }
+    });
+    heard
+}
+
+#[test]
+fn a_screen_reader_hears_of_keys_until_it_leaves_and_nobody_else_does() {
+    const MONITOR: [&str; 3] =
+        ["org.freedesktop.a11y.Manager", "/org/freedesktop/a11y/Manager", "org.freedesktop.a11y.KeyboardMonitor"];
+    const A: (u32, u32) = (0x61, 0x61);
+    let says = tempfile::tempdir().unwrap();
+    fs::write(says.path().join("mode"), "works").unwrap();
+    let lock = vec![dwerg_test::program("dwerg-lock").into(), says.path().into()];
+    let options = Options { lock, ..Options::default() };
+
+    let mut machine = Machine::with("", options);
+    let (reader, other) = (machine.program(), machine.program());
+    machine.until("the name is there", |_| {
+        let there =
+            call(&reader, ["org.freedesktop.DBus", "/", "org.freedesktop.DBus"], "NameHasOwner", &(MONITOR[0],));
+        there.unwrap().body().deserialize::<bool>().unwrap()
+    });
+    assert!(call(&reader, MONITOR, "WatchKeyboard", &()).is_err(), "it has not said that it is one");
+    async_io::block_on(reader.request_name("org.gnome.Orca.KeyboardMonitor")).unwrap();
+    assert!(call(&other, MONITOR, "WatchKeyboard", &()).is_err());
+    let (heard, others) = (keys_of(&reader), keys_of(&other));
+    let hears = |machine: &mut Machine, count: usize| {
+        let mut all = Vec::new();
+        machine.until("the keys are heard", |_| {
+            all.extend(heard.try_iter());
+            all.len() >= count
+        });
+        all
+    };
+    let pressed = |machine: &mut Machine| {
+        let begin = Instant::now();
+        // What was asked for is on its way to the compositor.
+        machine.until("a moment", |_| begin.elapsed() > Duration::from_millis(200));
+        machine.touch();
+    };
+    call(&reader, MONITOR, "WatchKeyboard", &()).unwrap();
+    pressed(&mut machine);
+    assert_eq!(hears(&mut machine, 2), [(false, A.0, A.1), (true, A.0, A.1)]);
+    call(&reader, MONITOR, "UnwatchKeyboard", &()).unwrap();
+    call(&reader, MONITOR, "SetKeyGrabs", &(vec![0xff63u32], vec![(A.0, 0u32)])).unwrap();
+    pressed(&mut machine);
+    assert_eq!(hears(&mut machine, 2).len(), 2);
+
+    // Nothing that is typed at the lock is told, whatever it has asked for.
+    call(&reader, MONITOR, "GrabKeyboard", &()).unwrap();
+    call(&reader, MONITOR, "WatchKeyboard", &()).unwrap();
+    machine.compositor.state().lock();
+    assert!(machine.compositor.state().is_locked());
+    pressed(&mut machine);
+    let begin = Instant::now();
+    machine.until("a moment", |_| begin.elapsed() > Duration::from_millis(300));
+    assert_eq!((heard.try_iter().count(), others.try_iter().count()), (0, 0));
+}
+
+/// Stands in for the service that keeps house, and hands on what it is told.
+struct House(mpsc::Sender<Vec<(String, bool, bool)>>);
+
+#[zbus::interface(name = "org.dwerg.Housekeeping")]
+impl House {
+    fn windows(&self, apps: Vec<(String, bool, bool)>) {
+        self.0.send(apps).unwrap();
+    }
+}
+
+#[test]
+fn whoever_keeps_house_hears_of_all_apps_each_time_it_comes() {
+    let mut machine = Machine::start("");
+    for _ in 0..2 {
+        let (tells, hears) = mpsc::channel();
+        let builder = Builder::address(&*address(machine.dir.path())).unwrap();
+        let builder = builder.serve_at("/org/dwerg/Housekeeping", House(tells)).unwrap();
+        let house = async_io::block_on(builder.name("org.dwerg.Housekeeping").unwrap().build()).unwrap();
+        machine.until("it is told", |_| hears.try_recv().is_ok_and(|apps| apps.is_empty()));
+        async_io::block_on(house.close()).unwrap();
+    }
 }

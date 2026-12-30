@@ -543,14 +543,23 @@ impl Screen {
         let is_at = at == list.at;
         let twins = people.iter().filter(|other| other.name == person.name).count() > 1;
         let arrow = is_at.then(|| onward(style));
-        let name = style.text(div(), Type::Title).line_clamp(if twins { 1 } else { 2 }).child(person.name.clone());
-        let login = twins.then(|| style.text(div(), Type::Caption).truncate().child(person.login.clone()));
+        let open = self.greeter.read(cx).of(&person.login).is_some();
+        let detail = match (twins, open) {
+            (true, true) => Some(format!("{} · {}", person.login, words::LOGGED_IN)),
+            (true, false) => Some(person.login.clone()),
+            (false, true) => Some(words::LOGGED_IN.to_owned()),
+            _ => None,
+        };
+        let spoken = detail.as_ref().map_or_else(|| person.name.clone(), |line| format!("{}, {line}", person.name));
+        let lines = if detail.is_some() { 1 } else { 2 };
+        let name = style.text(div(), Type::Title).line_clamp(lines).child(person.name.clone());
+        let login = detail.map(|line| style.text(div(), Type::Caption).truncate().child(line));
         let names = div().flex_1().min_w_0().flex().flex_col().child(name).children(login);
         let row = style
             .row()
             .id(("person", at))
             .role(Name::ListBoxOption)
-            .aria_label(if twins { format!("{}, {}", person.name, person.login) } else { person.name.clone() })
+            .aria_label(spoken)
             .aria_selected(is_at)
             .absolute()
             .left_0()

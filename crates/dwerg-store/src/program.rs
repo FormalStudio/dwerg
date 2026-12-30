@@ -47,14 +47,15 @@ fn leave(mut child: Child) {
 }
 
 /// Runs it to its end, or until it has said nothing for `silence`. It can end well after a cancel, when it was done before it
-/// heard of that. `line` has each line that it says, on whichever of its two ways.
+/// heard of that. `line` has each line that it says, on whichever of its two ways, and returns what it is told then. Only one
+/// that ends by a word listens.
 pub fn run(
     job: &Job,
     name: &str,
     mut command: Command,
     end: End,
     silence: Duration,
-    mut line: impl FnMut(&str),
+    mut line: impl FnMut(&str) -> Option<String>,
 ) -> Result<ExitStatus, Error> {
     let failed = |error: io::Error| Error::failed(name, error);
     let (says, said) = io::pipe().map_err(failed)?;
@@ -78,18 +79,23 @@ pub fn run(
             goes = true;
             write(&input, helper::GO);
         }
-        line(said);
+        if let Some(word) = line(said) {
+            write(&input, &word);
+        }
     };
     let told = pieces(says);
     let mut rest = Vec::new();
     let is_late = loop {
         match told.recv_timeout(silence) {
             Ok(Ok(piece)) => {
+                // A line can be long, so what had no end in it is not looked at again.
+                let mut from = rest.len();
                 rest.extend_from_slice(&piece);
                 // A bar that is drawn over and over has no other end of its lines.
-                while let Some(at) = rest.iter().position(|byte| matches!(byte, b'\n' | b'\r')) {
-                    let one: Vec<_> = rest.drain(..=at).collect();
-                    line(String::from_utf8_lossy(&one[..at]).trim_end());
+                while let Some(at) = rest[from..].iter().position(|byte| matches!(byte, b'\n' | b'\r')) {
+                    let one: Vec<_> = rest.drain(..=from + at).collect();
+                    line(String::from_utf8_lossy(&one[..from + at]).trim_end());
+                    from = 0;
                 }
             }
             Ok(Err(error)) => {

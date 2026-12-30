@@ -1,0 +1,40 @@
+id = "weather"
+name = "Weather"
+version = "1.0"
+credits = "Weather data by Open-Meteo.com"
+
+[permissions]
+network = ["api.open-meteo.com"]
+places = true
+location = true
+
+[[setting]]
+id = "cities"
+label = "World Clock Cities"
+type = "toggle"
+default = true
+
+[[setting]]
+id = "here"
+label = "Current Location"
+type = "toggle"
+default = false
+grants = "location"
+
+[[setting]]
+id = "units"
+label = "Temperature"
+type = "choice"
+default = "auto"
+options = [
+    { id = "auto", label = "Automatic" },
+    { id = "celsius", label = "Celsius" },
+    { id = "fahrenheit", label = "Fahrenheit" },
+]
+
+[[setting]]
+id = "bar"
+label = "Show in Bar"
+help = "The first place"
+type = "toggle"
+default = false

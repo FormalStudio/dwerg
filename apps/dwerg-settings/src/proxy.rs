@@ -14,6 +14,7 @@ pub(crate) fn label(mode: ProxyMode) -> &'static str {
 }
 
 pub(super) struct Draft {
+    original: Proxy,
     mode: ProxyMode,
     script: Entity<TextFieldState>,
     servers: [(Entity<TextFieldState>, Entity<TextFieldState>); 3],
@@ -32,11 +33,13 @@ impl Draft {
                 cx.observe(&field, |_, _, cx| cx.notify()).detach();
                 field
             };
+            let original = now.clone();
             let servers = [now.http, now.https, now.socks].map(|server| {
                 let port = if server.port == 0 { String::new() } else { server.port.to_string() };
                 (field(server.host), field(port))
             });
             Self {
+                original,
                 mode: now.mode,
                 script: field(now.script),
                 servers,
@@ -62,7 +65,7 @@ impl Draft {
 
     fn apply(&mut self, cx: &mut Context<Self>) {
         let value = self.value(cx);
-        if self.pending || value.check().is_err() {
+        if self.pending || value == self.original || value.check().is_err() {
             return;
         }
         self.pending = true;
@@ -83,6 +86,7 @@ impl Draft {
         let mode = segmented("proxy-mode", LABELS)
             .label("Proxy Mode")
             .selected(self.mode as usize)
+            .tab_stop(!self.pending)
             .disabled(self.pending)
             .on_change(cx.listener(|draft, event: &SelectChanged, _, cx| {
                 if let Some(&mode) = MODES.get(event.index) {
@@ -94,7 +98,13 @@ impl Draft {
         let mode = h_flex().w_full().justify_center().child(mode);
         let mut parts = vec![mode.into_any_element()];
         let field = |id: String, title: String, hint: &'static str, state: &Entity<TextFieldState>| {
-            text_field(id).label(title).placeholder(hint).bind(state).disabled(self.pending).w_full()
+            text_field(id)
+                .label(title)
+                .placeholder(hint)
+                .bind(state)
+                .tab_stop(!self.pending)
+                .disabled(self.pending)
+                .w_full()
         };
         let row = |id: &str, title: &str, hint: &'static str, state: &Entity<TextFieldState>| {
             let control = field(id.into(), title.into(), hint, state);
@@ -132,7 +142,8 @@ impl Draft {
                 );
             }
         }
-        let mistake = self.value(cx).check().err().map(|why| match why {
+        let value = self.value(cx);
+        let mistake = value.check().err().map(|why| match why {
             ProxyMistake::Script => "Enter a URL starting with http://, https:// or file:///.",
             ProxyMistake::NoServer => "Enter at least one proxy server.",
             ProxyMistake::Host => "Enter a host name or address without a scheme.",
@@ -147,9 +158,11 @@ impl Draft {
         } else {
             "Apply"
         };
+        let disabled = self.pending || value == self.original || mistake.is_some();
         let apply = button("proxy-apply", label)
             .variant(ButtonVariant::Accent)
-            .disabled(self.pending || mistake.is_some())
+            .tab_stop(!disabled)
+            .disabled(disabled)
             .on_click(cx.listener(|draft, _, _, cx| draft.apply(cx)));
         let actions = h_flex()
             .w_full()
@@ -217,8 +230,11 @@ mod tests {
             cx.emit(node, TextChanged { text: value.to_owned().into() });
             cx.run_until_idle();
         };
+        let enabled = |cx: &mut TestApp| nd::test::by_test_id(cx, id, "proxy-apply").unwrap().enabled;
+        assert!(!enabled(cx));
         mode(cx, 1);
         write(cx, "proxy-url", "https://example.org/proxy.pac");
+        assert!(enabled(cx));
         mode(cx, 2);
         write(cx, "proxy-http-host", "proxy.example.org");
         write(cx, "proxy-http-port", "65536");

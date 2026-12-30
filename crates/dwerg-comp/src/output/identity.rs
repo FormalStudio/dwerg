@@ -2,9 +2,10 @@
 
 use dwerg_layout::OutputId;
 use dwerg_settings::Monitor;
+use serde::{Deserialize, Serialize};
 
 /// What a display says it is, and where it hangs.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Identity {
     /// Its maker from the EDID, or nothing without one.
     pub maker: String,

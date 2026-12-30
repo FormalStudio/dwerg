@@ -4,7 +4,7 @@
 use super::*;
 
 /// The secrets of a profile, which NetworkManager gives nobody who only asks for the profile.
-const SECRETS: [&str; 3] = ["psk", "password", "private-key-password"];
+const SECRETS: [&str; 4] = ["psk", "wep-key0", "password", "private-key-password"];
 
 fn copy(all: &Settings, is: impl Fn(&str) -> bool) -> Settings {
     let part = |of: &Props| {
@@ -57,6 +57,37 @@ pub(super) fn forget_volatile(state: &mut State, gone: Option<BTreeMap<String, P
     }
 }
 
+/// `NM_DEVICE_STATE_REASON_SSID_NOT_FOUND`.
+pub(super) const NOT_FOUND: u32 = 53;
+
+/// Whether a connection needs newer security than the access points of its name have.
+pub(super) fn is_unheard(state: &State, active: &str) -> bool {
+    let profile = || {
+        let of = state.table.get(active)?.get(ACTIVATED)?.get("Connection")?;
+        state.settings.get(<&ObjectPath>::try_from(of).unwrap().as_str())
+    };
+    let Some(profile) = profile() else { return false };
+    let Some(security) = profile.get("802-11-wireless-security") else { return false };
+    let protocols = security.get("proto").map(|it| Vec::<String>::try_from(it.try_clone().unwrap()).unwrap());
+    let allows = |one: &str| protocols.as_ref().is_none_or(|all| all.is_empty() || all.iter().any(|it| it == one));
+    let is_heard = |point: &Props| {
+        let flags = |name| point.get(name).map_or(0, |flags| u32::try_from(flags).unwrap());
+        match <&str>::try_from(&security["key-mgmt"]).unwrap() {
+            "sae" => flags("RsnFlags") & 0x400 != 0,
+            "wpa-psk" => {
+                allows("rsn") && flags("RsnFlags") & 0x500 != 0 || allows("wpa") && flags("WpaFlags") & 0x100 != 0
+            }
+            "wpa-eap" => {
+                allows("rsn") && flags("RsnFlags") & 0x200 != 0 || allows("wpa") && flags("WpaFlags") & 0x200 != 0
+            }
+            _ => true,
+        }
+    };
+    let ssid = profile["802-11-wireless"].get("ssid");
+    let mut points = state.table.values().filter_map(|of| of.get(POINT)).filter(|of| of.get("Ssid") == ssid).peekable();
+    points.peek().is_some() && !points.any(is_heard)
+}
+
 impl Fake {
     /// The wireless device can do this, in NetworkManager's bits: 0x40 is an access point.
     pub fn wifi_can(&self, bits: u32) {
@@ -95,6 +126,35 @@ impl Fake {
         let all = state.settings.get_mut(&at).unwrap();
         all.get_mut("802-11-wireless-security").unwrap().insert("psk".into(), value(password));
         at
+    }
+
+    /// What is saved at this path has this `key-mgmt` now, or no security.
+    pub fn secures(&self, at: &str, management: Option<&str>) {
+        let mut state = self.state.lock().unwrap();
+        let all = state.settings.get_mut(at).unwrap();
+        let Some(management) = management else {
+            all.remove("802-11-wireless-security");
+            return;
+        };
+        let security = all.entry("802-11-wireless-security".into()).or_default();
+        security.insert("key-mgmt".into(), value(management));
+    }
+
+    /// What is saved at this path may use these of `wpa` and `rsn`.
+    pub fn protects(&self, at: &str, protocols: &[&str]) {
+        let mut state = self.state.lock().unwrap();
+        let security = state.settings.get_mut(at).unwrap().get_mut("802-11-wireless-security").unwrap();
+        security.insert("proto".into(), value(protocols.to_vec()));
+    }
+
+    /// The access point at this path has the first WPA now, with the same numbers as [`network`](Self::network).
+    pub fn ages(&self, path: &str, security: u32) {
+        self.put(path, POINT, props([("RsnFlags", value(0_u32)), ("WpaFlags", value(security))]));
+    }
+
+    /// The access point at this path has WEP now.
+    pub fn weakens(&self, path: &str) {
+        self.put(path, POINT, props([("RsnFlags", value(0_u32)), ("Flags", value(1_u32))]));
     }
 
     /// The profile that the wireless device runs.

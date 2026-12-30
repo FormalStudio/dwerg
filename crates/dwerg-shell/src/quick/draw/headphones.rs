@@ -70,7 +70,7 @@ fn mask(mut photo: image::RgbaImage, white: bool) -> Option<image::RgbaImage> {
 /// A model's pictures are read together off the frame thread. All include an 8 px shadow.
 pub(in crate::quick) struct Art {
     row: Option<Arc<RenderImage>>,
-    parts: Vec<Option<Arc<RenderImage>>>,
+    pub(in crate::quick) parts: Vec<Option<Arc<RenderImage>>>,
 }
 
 impl Asset for Art {
@@ -414,7 +414,7 @@ impl Draw<'_, '_> {
             self.noise(set, room, track, 2, false, &mut all);
             next = track.bottom() + self.em(8. + 15.);
         }
-        if let Some(why) = headphones::status(set) {
+        if let Some(why) = self.quick.headset_line(device, set) {
             let label = Bounds {
                 origin: point(self.em(AROUND), next + self.em(14.)),
                 size: size(self.em(INSIDE), self.em(15.)),
@@ -431,7 +431,8 @@ impl Draw<'_, '_> {
         }
         let rect =
             Bounds { origin: point(self.em(AROUND), next + self.em(18.)), size: size(self.em(INSIDE), self.em(ROUND)) };
-        let end = self.button(Key::Disconnect, 8, "Disconnect".into(), room, rect, self.em(ROUND / 2.), |held| {
+        let action = if device.connected { "Disconnect" } else { "Connect" };
+        let end = self.button(Key::Disconnect, 8, action.into(), room, rect, self.em(ROUND / 2.), |held| {
             self.paint.tile(false, held)
         });
         all.push(
@@ -441,7 +442,7 @@ impl Draw<'_, '_> {
                 .items_center()
                 .justify_center()
                 .text_color(shell.text)
-                .child("Disconnect")
+                .child(action)
                 .into_any_element(),
         );
         all

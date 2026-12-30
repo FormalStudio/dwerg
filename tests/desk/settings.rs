@@ -199,7 +199,7 @@ fn the_clock_follows_the_file() {
 
 /// With a `dconf` that keeps its keys as files.
 #[test]
-fn the_shell_of_a_session_tells_gtk_and_the_end_gives_back() {
+fn the_shell_of_a_session_tells_gtk_and_qt_and_the_end_gives_back() {
     let folder = tempfile::tempdir().unwrap();
     let path = |name: &str| folder.path().join(name).display().to_string();
     let dconf = include_str!("../../crates/dwerg-settings/tests/gnome/dconf.sh");
@@ -209,6 +209,7 @@ fn the_shell_of_a_session_tells_gtk_and_the_end_gives_back() {
     let environment = [
         format!("PATH={system}"),
         format!("XDG_STATE_HOME={}", path("state")),
+        format!("XDG_CONFIG_HOME={}", path("config")),
         "XDG_CURRENT_DESKTOP=Dwerg".into(),
         "DBUS_SESSION_BUS_ADDRESS=there".into(),
     ];
@@ -218,8 +219,12 @@ fn the_shell_of_a_session_tells_gtk_and_the_end_gives_back() {
     };
     let stage = Scene { settings: "appearance.style = \"dark\"", environment: &environment, ..Scene::default() }.open();
     is(&stage, Some("'prefer-dark'"));
+    let of_qt = folder.path().join("config/kdeglobals");
+    let qt_has = |name: &str| fs::read_to_string(&of_qt).is_ok_and(|text| text.contains(name));
+    assert!(qt_has("ColorScheme=DwergDark"), "Qt is told first");
     stage.follow("appearance.style = \"light\"");
     is(&stage, Some("'default'"));
+    assert!(qt_has("ColorScheme=DwergLight"));
     let plain = stage.bar(1, 32);
     let native = folder.path().join("state/dwerg/theme.json");
     let before = key("gtk-theme");
@@ -236,12 +241,15 @@ fn the_shell_of_a_session_tells_gtk_and_the_end_gives_back() {
     let end = |session: &Path| {
         let mut program = std::process::Command::new(dwerg_test::program("dwerg-give-back"));
         program.env("PATH", &system).env("XDG_STATE_HOME", path("state")).env("XDG_RUNTIME_DIR", session);
+        program.env("XDG_CONFIG_HOME", path("config")).env("XDG_DATA_HOME", path("data"));
         assert!(program.status().unwrap().success());
     };
     end(stage.desk.dir());
     is(&stage, Some("'default'"));
+    assert!(of_qt.exists());
     drop(stage);
     end(folder.path());
+    assert!(!of_qt.exists());
     assert_eq!(key("color-scheme"), None);
 }
 

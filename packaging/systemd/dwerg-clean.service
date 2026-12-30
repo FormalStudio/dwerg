@@ -1,0 +1,16 @@
+[Unit]
+Description=Delete old thumbnails and temporary files
+Documentation=https://github.com/FormalStudio/dwerg
+PartOf=graphical-session.target
+After=graphical-session.target
+StartLimitIntervalSec=0
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/dwerg-session clean
+# It ends with this while the machine saves power.
+RestartForceExitStatus=75
+SuccessExitStatus=75
+RestartSec=1h
+Nice=19
+IOSchedulingClass=idle

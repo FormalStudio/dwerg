@@ -34,7 +34,7 @@ use crate::{
     background::Background,
     capture::InputCapture,
     chooser::{AppChooser, DynamicLauncher},
-    inhibit::Inhibit,
+    inhibit::{Inhibit, SessionEnd},
     notification::Notification,
     remote::RemoteDesktop,
     screencast::ScreenCast,
@@ -291,8 +291,9 @@ async fn serve_others(bus: &Connection) -> zbus::Result<()> {
     bus.executor().spawn(shortcuts.sessions.follow_frontend(bus.clone()), "the frontend").detach();
     let inhibit = Inhibit::default();
     server.at(PATH, inhibit.clone()).await?;
+    server.at(PATH, SessionEnd(inhibit.clone())).await?;
     bus.executor().spawn(inhibit.clone().follow_frontend(bus.clone()), "the frontend").detach();
-    bus.executor().spawn(inhibit.follow_lock(bus.clone()), "the lock").detach();
+    bus.executor().spawn(inhibit.follow_saver(bus.clone()), "the screensaver").detach();
     let notifications = Notification::default();
     server.at(PATH, notifications.clone()).await?;
     bus.executor().spawn(notifications.follow(bus.clone()), "notifications").detach();

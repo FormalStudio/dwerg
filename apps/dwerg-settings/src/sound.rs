@@ -19,11 +19,13 @@ pub fn devices(model: &Entity<Model>, cx: &App) -> Vec<prefs::Group> {
         let used = devices.iter().position(|device| device.is_used).unwrap_or_default();
         let (to, ids) = (model.clone(), devices.iter().map(|device| device.id).collect::<Vec<_>>());
         let name = format!("{title} Device");
-        let list = select(id, names).selected(used).label(name.clone()).on_change(move |new: &SelectChanged, _, cx| {
-            if let Some(id) = ids.get(new.index) {
-                to.update(cx, |model, cx| model.use_device(way, *id, cx));
-            }
-        });
+        let list = select(id, names).selected(used).label(name.clone()).focusable().on_change(
+            move |new: &SelectChanged, _, cx| {
+                if let Some(id) = ids.get(new.index) {
+                    to.update(cx, |model, cx| model.use_device(way, *id, cx));
+                }
+            },
+        );
         let mut rows = vec![prefs::row(format!("{id}-row"), name).control(list).build(cx)];
         if let Some(device) = machine.device(way) {
             rows.push(volume(&format!("{id}-volume"), "Volume", title, Voice::Device(way), device.level, model, cx));
@@ -70,12 +72,14 @@ fn volume(id: &str, label: &str, of: &str, voice: Voice, level: Level, model: &E
     };
     let button = icon_button(format!("{id}-mute"), symbol)
         .tooltip(format!("{} {of}", if level.muted { "Unmute" } else { "Mute" }))
+        .focusable()
         .on_click(move |_: &ClickEvent, _, cx| mute(0., cx));
     // One can be louder than what is the loudest here, and is not made quieter by being looked at.
     let slider = slider(id.to_owned(), level.volume as f32)
         .range(0. ..=most.max(level.volume) as f32)
         .label(format!("{of} Volume"))
         .w(px(180.))
+        .focusable()
         .on_change(move |to: &SliderChanged, _, cx| slide(to.value, cx));
     let said = if level.muted { "Muted".to_owned() } else { format!("{}%", (level.volume * 100.).round()) };
     let said = text(said).text_color(cx.theme().text.secondary);

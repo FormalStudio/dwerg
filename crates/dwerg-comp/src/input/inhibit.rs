@@ -4,6 +4,7 @@
 use dwerg_layout::WindowId;
 use dwerg_settings::{Action, keys::Works};
 use smithay::{
+    input::keyboard::ModifiersState,
     reexports::wayland_server::{DisplayHandle, Resource, backend::ClientId, protocol::wl_surface::WlSurface},
     wayland::keyboard_shortcuts_inhibit::{
         KeyboardShortcutsInhibitHandler, KeyboardShortcutsInhibitState, KeyboardShortcutsInhibitor,
@@ -11,6 +12,7 @@ use smithay::{
     },
 };
 
+use super::{bindings::Does, hotkeys};
 use crate::{
     State,
     access::{About, Who},
@@ -67,6 +69,12 @@ impl State {
 
     fn who_has(&self, surface: &WlSurface) -> Option<(ClientId, Who)> {
         Some((surface.client()?.id(), self.who(surface)?))
+    }
+
+    /// Whether a key gets the user out of an app that has everything, with this held.
+    pub(crate) fn is_way_back(&self, key: u32, held: &ModifiersState) -> bool {
+        let does = self.input.bindings.find(self.input.layout, key, hotkeys::held(held), self.key_scope());
+        matches!(does, Some(Does::Action(action)) if is_never_an_apps(*action))
     }
 
     /// Whether an app has the keys of the desktop.

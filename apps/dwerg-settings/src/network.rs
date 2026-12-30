@@ -112,6 +112,7 @@ pub fn groups(joining: &Joining, does: &Does, model: &Entity<Model>, cx: &mut Ap
         let open = does.clone();
         let hidden = button(wifi_join::HIDDEN, "Join a Hidden Network…")
             .bezel(Bezel::Borderless)
+            .focusable()
             .on_click(move |_: &ClickEvent, w, cx| open(Wish::Open(Edit::Hidden), w, cx));
         groups.push(prefs::group(None).above(h_flex().w_full().justify_center().child(hidden).into_any_element()));
     }
@@ -147,6 +148,7 @@ pub fn groups(joining: &Joining, does: &Does, model: &Entity<Model>, cx: &mut Ap
     let open = does.clone();
     let arrow = icon_button("network-proxy", Icon::symbolic("go-next-symbolic", Icon::ChevronRight))
         .tooltip("Network Proxy")
+        .focusable()
         .on_click(move |_: &ClickEvent, w, cx| open(Wish::Open(Edit::Proxy), w, cx));
     let proxy = prefs::row("network-proxy-row".into(), "Network Proxy")
         .note(mode)
@@ -168,6 +170,7 @@ fn details(network: &WifiNetwork, does: &Does) -> Option<AnyElement> {
     Some(
         icon_button(format!("network-details-{name}"), Icon::symbolic("emblem-system-symbolic", Icon::Settings))
             .tooltip(format!("Details for {name}"))
+            .focusable()
             .on_click(move |_: &ClickEvent, w, cx| open(Wish::Open(edit.clone()), w, cx))
             .into_any_element(),
     )
@@ -189,6 +192,7 @@ pub fn toggled(
     let control = switch(id.to_owned())
         .label(name.to_owned())
         .checked(is_on)
+        .tab_stop(!disabled)
         .disabled(disabled)
         .on_toggle(move |to: &Toggled, _, cx| turn(to.checked, cx));
     let row = row.control(control);
@@ -221,6 +225,7 @@ fn forget(network: &WifiNetwork, model: &Entity<Model>, cx: &App) -> AnyElement 
     let is_asked = model.read(cx).machine().is_asked(|ask| matches!(ask, Ask::Forget(of) if of.ssid == name));
     icon_button(format!("forget-{name}"), Icon::Trash)
         .tooltip(format!("Forget {name}"))
+        .tab_stop(!is_asked)
         .disabled(is_asked)
         .on_click(move |_: &ClickEvent, window, cx| {
             let (model, network) = (model.clone(), network.clone());
@@ -286,7 +291,7 @@ fn wireless(network: &WifiNetwork, joining: &Joining, does: &Does, model: &Entit
         return row.note(Some(on_its_way)).control(div().size(px(16.)).child(wheel)).build(cx);
     }
     if asks {
-        return row.below(password(network, &id, joining, does, cx)).build(cx);
+        return row.icon_on_first_line().below(password(network, &id, joining, does, cx)).build(cx);
     }
     let retry = machine.not_joined(&name).is_some();
     let (label, wish) = if is_joined {
@@ -299,11 +304,13 @@ fn wireless(network: &WifiNetwork, joining: &Joining, does: &Does, model: &Entit
     let join = does.clone();
     let act = button(id, label)
         .tooltip(format!("{label}: {name}"))
+        .focusable()
         .on_click(move |_: &ClickEvent, w, cx| join(wish.clone(), w, cx));
     let sign_in = portal.map(|_| {
         let (open, ssid) = (does.clone(), name.clone());
         button(format!("portal-{name}"), "Sign In")
             .variant(ButtonVariant::Accent)
+            .focusable()
             .on_click(move |_: &ClickEvent, w, cx| open(Wish::SignIn(ssid.clone()), w, cx))
     });
     let forget = network.known.then(|| forget(network, model, cx));

@@ -7,7 +7,7 @@ pub use watch::watch_backlight;
 use std::{path::PathBuf, pin::Pin, process::Child};
 
 use dwerg_services::brightness::{Backlight, LIGHTS};
-use dwerg_ui::gpui::{AppContext, Context, Entity};
+use dwerg_ui::gpui::{AppContext, Context, Entity, EventEmitter};
 
 use crate::model::{Desktop, ExtraBrightness};
 
@@ -32,6 +32,11 @@ pub struct Light {
     watch_crashes: bool,
     watcher: Option<Child>,
 }
+
+/// The user has made it this bright, from 0 to 1.
+pub(crate) struct ByHand(pub f64);
+
+impl EventEmitter<ByHand> for Light {}
 
 /// The compositor owns gain. Only the shell knows which normal backlight level to return to.
 #[derive(Default)]
@@ -173,7 +178,17 @@ impl Light {
             self.extra.on = false;
             self.end_gain(cx);
         }
+        cx.emit(ByHand(light.share(to)));
         self.go(light, to, cx)
+    }
+
+    /// Makes it as bright as the light of the room asks for, which is nobody's choice.
+    pub(crate) fn follow_room(&mut self, share: f64, cx: &mut Context<Self>) {
+        let Some(light) = self.light.clone() else { return };
+        let to = light.at(share);
+        if self.shows.is_none_or(|shows| light.at(shows) != to) {
+            self.go(light, to, cx);
+        }
     }
 
     /// Makes it a step brighter or darker, and says how bright it is then, from 0 to 1. Nothing without such a display.

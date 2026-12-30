@@ -3,7 +3,13 @@
 //! What could leave a display dark is only noted at first. It is written with "Apply", and goes back by itself unless
 //! somebody says that it can be seen. All else is written at once.
 
-use std::{collections::BTreeMap, rc::Rc};
+mod profiles;
+
+use std::{
+    collections::BTreeMap,
+    path::{Path, PathBuf},
+    rc::Rc,
+};
 
 use dwerg_settings::{Display, Monitor, Place, Said, Size, Turn, Use, Vary};
 use nd::{components::ContextMenu, native::Role, prelude::*};
@@ -13,14 +19,14 @@ use crate::{
     Asked, Model, Output, UseDisplayDefault,
     appearance::{Backdrop, WALLPAPER},
     outputs::Mode,
-    prefs::{self, faced},
+    prefs,
 };
 
 /// What could leave a display dark.
 const ASKED: [&str; 3] = ["use", "mode", "rate"];
 
 /// What of a display is on this page, with what it is called.
-const HERE: [(&str, &str); 9] = [
+const HERE: [(&str, &str); 11] = [
     ("use", "Use As"),
     ("primary", "Primary Display"),
     ("mode", "Resolution"),
@@ -29,10 +35,16 @@ const HERE: [(&str, &str); 9] = [
     ("transform", "Orientation"),
     ("vrr", "Variable Refresh Rate"),
     ("oled", "OLED Display"),
+    ("profile", "Color Profile"),
+    ("white-point", "White Point"),
     ("place", "Arrangement"),
 ];
 
 const SCALES: [f64; 10] = [1., 1.25, 1.5, 1.75, 2., 2.25, 2.5, 3., 3.5, 4.];
+
+/// In kelvin, with what is called so.
+const WHITES: [(i64, &str); 5] =
+    [(5000, "5000 K, Warm"), (5500, "5500 K"), (6500, "6500 K, Daylight"), (7500, "7500 K"), (9300, "9300 K, Cool")];
 
 const TURNS: [(Turn, &str); 8] = [
     (Turn::Normal, "Landscape"),
@@ -160,13 +172,17 @@ fn beside(area: Area, others: &[(usize, Area)]) -> Option<(Side, usize)> {
     })
 }
 
+/// Whether a display is one with the machine.
+pub fn is_built_in(monitor: &Monitor) -> bool {
+    ["eDP", "LVDS", "DSI"].iter().any(|kind| monitor.connector.starts_with(kind))
+}
+
 /// What each display is called. Two that are alike have their connectors for it.
 pub fn names(outputs: &[Output]) -> Vec<String> {
     let name = |monitor: &Monitor| {
         let Monitor { make, model, connector, .. } = monitor;
-        let is_built_in = ["eDP", "LVDS", "DSI"].iter().any(|kind| connector.starts_with(kind));
         match format!("{make} {model}").trim() {
-            _ if is_built_in => "Built-in Display".to_owned(),
+            _ if is_built_in(monitor) => "Built-in Display".to_owned(),
             "" => connector.clone(),
             name => name.to_owned(),
         }
@@ -204,6 +220,10 @@ pub struct Displays {
     noted: BTreeMap<usize, BTreeMap<&'static str, Option<Value>>>,
     /// The one that is dragged, and how far.
     moved: Option<(usize, (i32, i32))>,
+    /// The colour profiles that are installed.
+    profiles: Vec<PathBuf>,
+    /// Why the last one was not added.
+    not_added: Option<String>,
 }
 
 /// What a control of a row does with a new value.
@@ -223,8 +243,25 @@ impl Displays {
             cx.notify();
         })
         .detach();
-        let mut this = Self { model, monitors: Vec::new(), picked: 0, noted: BTreeMap::new(), moved: None };
+        let mut this = Self {
+            model,
+            monitors: Vec::new(),
+            picked: 0,
+            noted: BTreeMap::new(),
+            moved: None,
+            profiles: Vec::new(),
+            not_added: None,
+        };
         this.look(cx);
+        let displays = cx.entity();
+        nd::system::spawn(async { profiles::installed(&profiles::folders(|name| std::env::var_os(name)).1) }, {
+            move |found, cx| {
+                displays.update(cx, |this, cx| {
+                    this.profiles = found;
+                    cx.notify();
+                });
+            }
+        });
         this
     }
 
@@ -264,7 +301,37 @@ impl Displays {
         cx.notify();
     }
 
+    /// Gives the display that is picked a colour profile that is a file somewhere.
+    fn add_profile(displays: &Entity<Self>, from: PathBuf, cx: &mut App) {
+        let (at, displays) = (displays.read(cx).monitors.get(displays.read(cx).picked).cloned(), displays.clone());
+        let added = async move {
+            let (own, all) = profiles::folders(|name| std::env::var_os(name));
+            let added = profiles::add(&from, own.as_deref(), &all);
+            (added, profiles::installed(&all))
+        };
+        nd::system::spawn(added, move |(added, found), cx| {
+            displays.update(cx, |this, cx| {
+                this.profiles = found;
+                let text = added.and_then(|file| {
+                    file.into_os_string().into_string().map_err(|_| "The file name isn’t UTF-8.".to_owned())
+                });
+                match text {
+                    // Another display can be picked by now.
+                    Ok(file) if let Some(at) = this.monitors.iter().position(|one| Some(one) == at.as_ref()) => {
+                        this.not_added = None;
+                        let value = vec![(at, vec![("profile", Some(file.into()))])];
+                        this.model.update(cx, |model, cx| model.arrange(value, false, cx));
+                    }
+                    Ok(_) => {}
+                    Err(why) => this.not_added = Some(why),
+                }
+                cx.notify();
+            });
+        });
+    }
+
     fn pick(&mut self, at: usize, cx: &mut Context<Self>) {
+        self.not_added = None;
         self.picked = at;
         cx.notify();
     }
@@ -386,6 +453,9 @@ fn said(name: &str, value: &Value) -> String {
         ("rate", _) => value.as_float().map_or_else(|| value.to_string(), |rate| rate_said((rate * 1000.) as u32)),
         ("mode", Value::String(size)) => size.replace('x', " × "),
         ("place", _) => "Your Own".into(),
+        ("profile", Value::String(file)) if file.is_empty() => "None".into(),
+        ("profile", Value::String(file)) => profiles::name(Path::new(file)),
+        ("white-point", _) => format!("{value} K"),
         ("transform", _) => {
             let turn = |(turn, _): &&(Turn, &str)| self::value(*turn).as_ref() == Some(value);
             TURNS.iter().find(turn).map_or_else(|| value.to_string(), |(_, label)| (*label).into())
@@ -489,6 +559,9 @@ impl Rows<'_> {
             rows.push(self.list("vrr", offered.collect(), self.display.vrr.and_then(is)));
         }
         rows.push(self.toggle("oled", self.display.oled == Some(true), false));
+        if used != Use::Mirror {
+            rows.extend([self.profile(), self.white()]);
+        }
         rows
     }
 
@@ -521,6 +594,7 @@ impl Rows<'_> {
         select(format!("display-{name}"), labels)
             .selected(picked)
             .label(format!("{}, {}", Self::label(name), self.name))
+            .tab_stop(!is_locked)
             .disabled(is_locked)
             .on_change(move |to: &SelectChanged, _, cx| {
                 if let Some((_, value)) = offered.get(to.index) {
@@ -534,6 +608,7 @@ impl Rows<'_> {
         let control = switch(format!("display-{name}"))
             .label(format!("{}, {}", Self::label(name), self.name))
             .checked(is_on)
+            .tab_stop(!(self.is_locked || is_fixed))
             .disabled(self.is_locked || is_fixed)
             .on_toggle(move |to: &Toggled, _, cx| put(to.checked.then(|| true.into()), cx));
         self.row(name).control(control).build(self.cx)
@@ -546,6 +621,58 @@ impl Rows<'_> {
             trouble.map(not_saved).or_else(|| is_last.then(|| "The only display that is on stays on.".to_owned()));
         let list = self.select("use", offered, now, self.is_locked || is_last);
         self.row("use").help(help).control(list).build(self.cx)
+    }
+
+    fn profile(&self) -> AnyElement {
+        let this = self.displays.read(self.cx);
+        let own = self.display.profile.as_deref();
+        let given = own.filter(|file| !file.as_os_str().is_empty() && !this.profiles.iter().any(|one| one == file));
+        let files: Vec<_> = this.profiles.iter().map(PathBuf::as_path).chain(given).collect();
+        let is_twin = |name: &str| files.iter().filter(|file| profiles::name(file) == name).count() > 1;
+        // Two of the same name have their folders for it.
+        let called = |file: &Path| match (profiles::name(file), file.parent()) {
+            (name, Some(folder)) if is_twin(&name) => format!("{name} ({})", folder.display()),
+            (name, _) => name,
+        };
+        let offered = files.iter().filter_map(|file| Some((called(file), Some(file.to_str()?.into()))));
+        let mut offered: Vec<Offered> =
+            [("Automatic".to_owned(), None), ("None".to_owned(), Some("".into()))].into_iter().chain(offered).collect();
+        let now = own.and_then(Path::to_str).map(Into::into);
+        let picked = offered.iter().position(|(_, value)| *value == now).unwrap_or(0);
+        offered.push(("Add Profile…".to_owned(), None));
+        let (put, displays) = (self.put("profile"), self.displays.clone());
+        let labels: Vec<_> = offered.iter().map(|(label, _)| label.clone()).collect();
+        let list = select("display-profile", labels)
+            .selected(picked)
+            .label(format!("{}, {}", Self::label("profile"), self.name))
+            .tab_stop(!self.is_locked)
+            .disabled(self.is_locked)
+            .on_change(move |to: &SelectChanged, window, cx| {
+                if to.index + 1 == offered.len() {
+                    let displays = displays.clone();
+                    let dialog = OpenDialog::file().prompt("Add Color Profile").extensions(profiles::ENDS);
+                    window.open_dialog(cx, dialog, move |paths, cx| {
+                        if let Some(file) = paths.and_then(|paths| paths.into_iter().next()) {
+                            Displays::add_profile(&displays, file, cx);
+                        }
+                    });
+                } else if let Some((_, value)) = offered.get(to.index) {
+                    put(value.clone(), cx);
+                }
+            });
+        self.row("profile").help(this.not_added.clone()).control(list).build(self.cx)
+    }
+
+    fn white(&self) -> AnyElement {
+        let now = self.display.white_point.map(i64::from);
+        let mut offered: Vec<_> = WHITES.map(|(kelvin, label)| (kelvin, label.to_owned())).into();
+        if let Some(now) = now.filter(|now| WHITES.iter().all(|(kelvin, _)| kelvin != now)) {
+            offered.push((now, format!("{now} K")));
+            offered.sort_unstable_by_key(|(kelvin, _)| *kelvin);
+        }
+        let offered = offered.into_iter().map(|(kelvin, label)| (label, Some(Value::Integer(kelvin))));
+        let offered = [("Automatic".to_owned(), None)].into_iter().chain(offered).collect();
+        self.list("white-point", offered, now.map(Value::Integer))
     }
 
     /// The switch of the primary display can only be turned on: another one is made it instead.
@@ -572,6 +699,7 @@ impl Rows<'_> {
         let list = select("display-position", labels)
             .selected(picked)
             .label(format!("Position, {}", self.name))
+            .tab_stop(!self.is_locked)
             .disabled(self.is_locked)
             .on_change(move |to: &SelectChanged, _, cx| {
                 let Some((side, at, _)) = places.get(to.index) else { return };
@@ -690,14 +818,16 @@ fn arrangement(displays: &Entity<Displays>, is_narrow: bool, is_locked: bool, cx
         let picture = Backdrop::of(WALLPAPER, this.model.read(cx)).draw(px(6.), &this.model);
         let face = div().relative().size_full().child(picture).child(shade).child(number);
         let to = displays.clone();
-        let button = icon_button(format!("display-{}", at + 1), Icon::Circle)
+        let key = format!("display-{}", at + 1);
+        let button = icon_button(key.clone(), Icon::Circle)
             .tooltip(format!("{}, {}", at + 1, names[at]))
             .checked(is_picked)
+            .focusable()
             .on_click(move |_: &ClickEvent, _, cx| to.update(cx, |displays, cx| displays.pick(at, cx)));
         let (tapped, dragged) = (displays.clone(), displays.clone());
         let tile = put(&Area { x: area.x + right, y: area.y + down, ..*area })
             .children(is_picked.then_some(ring))
-            .child(faced(button, face).size_full())
+            .child(prefs::preview_button(key, button, face).size_full())
             .on_tap(move |_, _, cx| tapped.update(cx, |displays, cx| displays.pick(at, cx)));
         if is_locked || areas.len() < 2 {
             return tile;
@@ -736,6 +866,7 @@ fn arrangement(displays: &Entity<Displays>, is_narrow: bool, is_locked: bool, cx
     let dark = (0..all.len()).filter(|at| areas.iter().all(|(one, _)| one != at)).map(|at| {
         let to = displays.clone();
         button(format!("display-{}", at + 1), format!("{} · {}", at + 1, names[at]))
+            .focusable()
             .on_click(move |_: &ClickEvent, _, cx| to.update(cx, |displays, cx| displays.pick(at, cx)))
     });
     let dark: Vec<_> = dark.collect();
@@ -775,11 +906,14 @@ pub fn question(model: &Entity<Model>, cx: &App) -> Option<AnyElement> {
     let buttons = h_flex()
         .w_full()
         .gap(px(12.))
-        .child(button("display-revert", "Revert").flex_1().on_click(move |_: &ClickEvent, _, cx| revert(cx)))
+        .child(
+            button("display-revert", "Revert").flex_1().focusable().on_click(move |_: &ClickEvent, _, cx| revert(cx)),
+        )
         .child(
             button("display-keep", "Keep Changes")
                 .variant(ButtonVariant::Accent)
                 .flex_1()
+                .focusable()
                 .on_click(move |_: &ClickEvent, _, cx| keep(cx)),
         );
     let surface = &cx.theme().surface;

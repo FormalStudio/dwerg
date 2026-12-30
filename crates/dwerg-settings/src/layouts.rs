@@ -1,6 +1,6 @@
 //! What is said of single displays and single workspaces, each a table in a list, and which one is for which monitor.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use toml::{Table, Value};
 
@@ -54,6 +54,15 @@ table! {
         pub layout: Option<TilingLayout> = None => Windows / Shown: "Layout" { words: "tiling", plugin: Plugin::Read },
         /// Whether it is an OLED, which wears out where a picture stands still. Without an answer it is none.
         pub oled: Option<bool> = None => Displays / Shown: "OLED" { words: "burn-in screensaver" },
+        /// The file of its colour profile. Without it, the one that the system has for it. An empty one is none.
+        pub profile: Option<PathBuf> = None => Displays / Shown: "Color Profile" {
+            words: "colour icc icm calibration colorimeter colord gamut", plugin: Plugin::Never,
+        },
+        /// The temperature of its white, in kelvin. Without it, 6500, and on a built-in panel nearer to the light in the room
+        /// where a sensor sees its colour.
+        pub white_point: Option<u32> = None => Displays / Shown: "White Point" {
+            range: Some((3000., 10_000.)), unit: "K", words: "colour temperature warm cold true tone ambient",
+        },
     }
 
     /// The layout of one workspace: `[[workspaces.layout]]`. It does nothing without either.

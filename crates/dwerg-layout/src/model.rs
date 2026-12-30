@@ -1,11 +1,13 @@
 use std::num::NonZeroU32;
 
+use serde::{Deserialize, Serialize};
+
 use crate::{Insets, Point, Rect, Side, Size};
 
 macro_rules! id {
     ($(#[$doc:meta])* $name:ident) => {
         $(#[$doc])*
-        #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+        #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
         pub struct $name(NonZeroU32);
 
         impl $name {
@@ -48,7 +50,7 @@ impl WorkspaceId {
 }
 
 /// A display and what of it can be used.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Output {
     /// Its number.
     pub id: OutputId,
@@ -104,7 +106,7 @@ pub struct Workspace {
 }
 
 /// What a window is at the moment. Every combination is possible, and fullscreen counts before maximized.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WindowState {
     /// Not shown, but in the switcher.
     pub minimized: bool,
@@ -119,7 +121,7 @@ pub struct WindowState {
 }
 
 /// What a window is over. Within a level the one used last is in front.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub enum Level {
     /// The windows behind it.
     #[default]
@@ -264,7 +266,7 @@ pub struct Window {
 }
 
 /// Where the user put a window.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Given {
     /// Its place within the output.
     pub place: Rect,

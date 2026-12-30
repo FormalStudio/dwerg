@@ -376,6 +376,7 @@ impl Settings {
         let dark = self.appearance.style == Scheme::Dark;
         let colour = |name: &str| self.appearance.colours.get(name).map(|colour| colour.as_str().to_owned());
         let themed = colour("text");
+        let text = self.fonts.scale * self.accessibility.text();
         TitleBar {
             dark,
             fill: colour("window").unwrap_or_else(|| if dark { "#222226" } else { "#fafafb" }.into()),
@@ -385,8 +386,8 @@ impl Settings {
             button_opacity: if dark { [0.1, 0.15, 0.3] } else { [0.08, 0.12, 0.24] },
             unfocused_opacity: 0.5,
             // Room for the title, and 6 over and under it.
-            height: (18. * self.fonts.scale + 12.).max(46.).round(),
-            text_size: 44. / 3. * self.fonts.scale,
+            height: (18. * text + 12.).max(46.).round(),
+            text_size: 44. / 3. * text,
             buttons: (self.windows.title_buttons(), self.windows.buttons_side),
         }
     }

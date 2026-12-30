@@ -12,7 +12,7 @@ use std::{
 
 pub(crate) use hints::{Fields, Hints};
 pub(crate) use jobs::Jobs;
-pub(crate) use launcher::Launchers;
+pub(crate) use launcher::{Key as LauncherKey, Launchers};
 pub(crate) use lock::Screen;
 pub use lock::{LockRow, Rows, follow_lock};
 use serde::{Deserialize, Serialize};
@@ -465,6 +465,11 @@ pub(crate) async fn identity(bus: &zbus::Connection, owner: &str) -> Option<Stri
     let proxy = zbus::fdo::DBusProxy::new(bus).await.ok()?;
     let pid = proxy.get_connection_unix_process_id(owner.try_into().ok()?).await.ok()?;
     crate::media::unit::app_of(pid)
+}
+
+pub(crate) async fn connected(bus: &zbus::Connection, owner: &str) -> Option<bool> {
+    let proxy = zbus::fdo::DBusProxy::new(bus).await.ok()?;
+    proxy.name_has_owner(owner.try_into().ok()?).await.ok()
 }
 
 #[cfg(test)]

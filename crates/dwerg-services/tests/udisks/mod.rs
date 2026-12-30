@@ -141,6 +141,17 @@ impl Filesystem {
         self.mount_points_changed(&emitter).await.ok();
         Ok(())
     }
+
+    async fn mount(
+        &mut self,
+        _options: Options<'_>,
+        #[zbus(signal_emitter)] emitter: zbus::object_server::SignalEmitter<'_>,
+    ) -> String {
+        self.heard.lock().unwrap().push("mount".into());
+        self.at.push("/run/media/me/New".into());
+        self.mount_points_changed(&emitter).await.ok();
+        "/run/media/me/New".into()
+    }
 }
 
 /// It ends with this.
@@ -191,6 +202,20 @@ impl Disks {
     pub fn twice(&self) {
         self.drive("Twice", "usb", false);
         self.volume("sdd1", "Twice", "Site", &["/run/media/me/Site", "/srv"], None);
+    }
+
+    /// One that nobody has mounted yet.
+    pub fn new_one(&self) {
+        self.drive("New", "usb", false);
+        self.volume("sde1", "New", "New", &[], None);
+    }
+
+    /// Pulls it out.
+    pub fn pull_out_the_new_one(&self) {
+        let server = self.bus.object_server();
+        block_on(server.remove::<Filesystem, _>(path("sde1"))).unwrap();
+        block_on(server.remove::<Block, _>(path("sde1"))).unwrap();
+        block_on(server.remove::<Drive, _>(path("New"))).unwrap();
     }
 
     fn drive(&self, name: &'static str, bus: &'static str, ejectable: bool) {

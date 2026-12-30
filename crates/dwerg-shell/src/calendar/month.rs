@@ -9,7 +9,7 @@ use dwerg_ui::{
     },
     style::{Style, Type, all_of},
 };
-use nd_adwaita::{Glyph, button::STROKE, glyph};
+use nd_adwaita::{Glyph, button::STROKE, fade::Held, glyph};
 use nd_icons::Icon;
 
 use super::{Calendar, Do};
@@ -106,13 +106,21 @@ impl Calendar {
             }
             for (column, day) in week.days.iter().enumerate() {
                 let cell = cell(row, first + column as f32);
-                all.push(self.day(day, cell, row * 7 + column, style).into_any_element());
+                all.push(self.day(day, cell, row * 7 + column, style, window, cx).into_any_element());
             }
         }
         all
     }
 
-    fn day(&self, day: &Day, cell: Div, at: usize, style: &Style) -> Stateful<Div> {
+    fn day(
+        &self,
+        day: &Day,
+        cell: Div,
+        at: usize,
+        style: &Style,
+        window: &Window,
+        cx: &Context<Self>,
+    ) -> Stateful<Div> {
         let paint = style.calendar();
         let is_today = day.date == self.today;
         let (step, ink) = match day {
@@ -121,7 +129,7 @@ impl Calendar {
             Day { is_free: true, .. } => (Type::Number, paint.free),
             _ => (Type::Number, style.shell.text),
         };
-        style
+        let cell = style
             .text(cell, step)
             .id(("day", at))
             .role(Name::Cell)
@@ -132,7 +140,31 @@ impl Calendar {
             .rounded_full()
             .when(is_today, |cell| cell.bg(style.shell.accent[0]).aria_selected(true))
             .text_color(ink)
-            .child(SharedString::from(day.number()))
+            .child(SharedString::from(day.number()));
+        let Some(agenda) = &self.agenda else { return cell };
+        let (date, has_events) = (day.date, agenda.days.contains(&day.date));
+        let is_selected = date == self.selected;
+        let dot = has_events.then(|| {
+            let side = style.em(4.);
+            let dot = div().size(side).rounded_full().bg(ink);
+            div().absolute().left_0().right_0().bottom(style.em(4.)).flex().justify_center().child(dot)
+        });
+        let spoken = day.spoken(self.locale);
+        let spoken = if has_events { words::with_events(&spoken) } else { spoken.into() };
+        let cell = cell
+            .aria_label(spoken)
+            .cursor_default()
+            .children(dot)
+            .on_click(cx.listener(move |calendar, _, window, cx| calendar.select(date, window, cx)));
+        if !is_selected {
+            return cell;
+        }
+        let handle = self.own.focus(Do::Day, cx).tab_index(Do::Day.order());
+        let ring = window.last_input_was_keyboard() && handle.is_focused(window);
+        cell.aria_selected(true)
+            .track_focus(&handle)
+            .when(!is_today, |cell| cell.bg(paint.button(false, Held::default())))
+            .children(ring.then(|| style.shell.focus_ring(false, style.em(DAYS.2 / 2.))))
     }
 
     /// A button of the popup's own in this place, `flat` for one without a colour of its own.

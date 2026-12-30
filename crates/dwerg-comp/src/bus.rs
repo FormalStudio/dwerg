@@ -56,10 +56,24 @@ pub enum Sleep {
     Hibernate,
 }
 
+/// What an app needs of the processor.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Needs {
+    /// The systemd unit it runs in.
+    pub unit: String,
+    /// Something of it is seen, or it holds the displays or the machine. One that is not in the list has no window.
+    pub every_core: bool,
+    /// Whether it is taken for a game, or starts them.
+    pub game: bool,
+}
+
 /// Takes what the compositor has to say. Each method returns at once, whatever the bus does.
 pub trait Bus {
     /// Every display shows the lock, or the session is there again.
     fn locked(&mut self, locked: bool);
+
+    /// The screensaver is all there is on every display that is on, or it is over.
+    fn screensaver(&mut self, _is_on: bool) {}
 
     /// Nothing of the session is seen any more, so the machine may sleep. The answer to the [`News::Sleeps`] of that number,
     /// and to no other: one that comes late must not have the next sleep begin before the lock is seen.
@@ -87,6 +101,9 @@ pub trait Bus {
 
     /// The input method does not answer, and typing goes on without it. For the user.
     fn input_method_hangs(&mut self);
+
+    /// These are all the apps with a window or a hold, and what each needs.
+    fn apps_need(&mut self, apps: Vec<Needs>);
 
     /// A key went down or up that a screen reader wants to hear of.
     fn key(&mut self, event: KeyEvent);

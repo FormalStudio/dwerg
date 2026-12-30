@@ -153,7 +153,7 @@ impl Screenshot {
 }
 
 /// A path as a URI. What is not plain in it is written as its bytes.
-fn uri_of(path: &Path) -> String {
+pub(crate) fn uri_of(path: &Path) -> String {
     use std::os::unix::ffi::OsStrExt;
     let plain = |byte: u8| byte.is_ascii_alphanumeric() || b"/-._~".contains(&byte);
     let mut uri = String::from("file://");

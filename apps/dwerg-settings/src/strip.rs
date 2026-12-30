@@ -235,6 +235,7 @@ pub fn group(
         let options = move |open: ContextMenu| menu(open, &lists, &of);
         let button =
             prefs::menu_button(format!("item-{item}"), format!("{}, options", label(item)), Icon::Circle, options)
+                .tab_stop(!is_locked)
                 .disabled(is_locked);
         let ground = div().size_full().rounded(px(8.)).bg(ink.opacity(0.12)).child(face(item, ink));
         let line = over.as_ref().and_then(|(list, side)| {

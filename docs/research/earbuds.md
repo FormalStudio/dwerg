@@ -149,7 +149,45 @@ differs, and the panel shows the text for the model:
 * 4, 5, Pro 3: both buds in the case, lid open, tap the front of the case twice.
 * Max: hold the noise control button for about 5 seconds.
 
+### AirPods case advertisements
+
+Offsets start after the little-endian company number `4C 00` in the manufacturer data. The layout and the activity
+values come from [LibrePods' Linux BLE reader](https://github.com/FormalStudio/librepods/tree/ed9ea365278340a0fc3a81f6343d5c5e12160503/linux/ble).
+
+| Byte | Meaning |
+| --- | --- |
+| 0 to 2 | `07 19 01`, proximity pairing, 25 payload bytes, version 1 |
+| 3, 4 | Product ID, little-endian |
+| 5 | `0x40` reporting bud in case, `0x20` left primary, `0x04` both in case |
+| 6 | Low nibble primary, high nibble secondary battery in tens of percent. Values over 10 are unavailable |
+| 7 | Low nibble case battery. Charging flags `0x10` primary, `0x20` secondary, `0x40` case |
+| 8 | With the reporting bud docked, bit 3 set means closed. Bits 0 to 2 count openings |
+| 9 | Colour |
+| 10 | 0 disconnected, 4 linked and idle, 5 music, 6 call, 7 ringing, 9 hanging up |
+| 11 to 26 | Encrypted data, unused here |
+
+Only an open case, both buds docked and both charging, with activity 0 or 4, permits automatic connection.
+A paused phone with a bud out gets the Connect button. The first sighting of buds already out can offer Connect
+during the first ten seconds of login or wake. Restarting BlueZ does not start that clock.
+
+The paired public address and the advertising address may be separate BlueZ devices. On the paired AAP channel,
+[operation 0x30 requests the keys and 0x31 returns them](https://github.com/kavishdevar/librepods/blob/main/docs/opcodes.md).
+The request payload is `05 00`. The response starts with a count. Each 20-byte record has a two-byte type and
+two-byte length in little-endian order, then 16 bytes. Type 1 is the identity resolving key, least significant
+octet first. Keep only this key in the user's keyring. Match the private address with
+[Bluetooth Core, Vol 3, Part H, §2.2.2 and sample D.7](https://www.bluetooth.com/wp-content/uploads/Files/Specification/HTML/Core-60/out/en/host/security-manager-specification.html)
+and require the same adapter and product. Retry a locked lookup or failed write on keyring unlock, on the next
+sighting or on reconnect. Check unresolved sightings again when the key arrives.
+
 ### Workarounds on BlueZ
+
+* **Monitor availability.** [BlueZ 5.88](https://github.com/bluez/bluez/blob/5.88/src/main.conf) exposes
+  [AdvertisementMonitor1](https://github.com/bluez/bluez/blob/5.88/doc/org.bluez.AdvertisementMonitor.rst) with
+  `Experimental=true` under `[General]`. The package supplies the equivalent `bluetoothd --experimental` in a
+  systemd drop-in. An explicit local setting takes precedence. Enter at −77 dBm for one second and leave after
+  eight seconds without a signal of at least −85 dBm. The drop-in excludes the extra
+  [5.88 plugins](https://github.com/bluez/bluez/blob/5.88/Makefile.plugins) so Dwerg can open the Fast Pair
+  message stream and PipeWire keeps the hands-free role.
 
 * **Battery.** BlueZ has no `Battery1` for AirPods. All of it comes from the control channel or the advertisement.
 * **Advertisements beside a live connection.** Active discovery makes the sound crackle. Use
@@ -170,6 +208,16 @@ differs, and the panel shows the text for the model:
 The control channel is RFCOMM, service `aeac4a03-dff5-498f-843a-34487cf133eb`. A frame is `55 60 01`, a command, a
 length, an operation number, the data and a CRC-16. Replies are `0x40xx`, writes `0xF0xx`, pushes `0xE0xx`. The colour
 and model come from Google Fast Pair (`df21fe2c-2515-4fdb-8886-f12c4d67927c`) and are read, never written.
+
+In [Fast Pair service data](https://developers.google.com/nearby/fast-pair/specifications/service/provider)
+(`FE2C`), byte 0 is the version and flags. In version 0, walk the following fields by their high-nibble length.
+[Battery notifications](https://developers.google.com/nearby/fast-pair/specifications/extensions/batterynotification)
+use `33` to show and `34` to hide. The next three bytes give left, right and case. Bit 7 means charging and
+bits 0 to 6 hold the percentage, with 127 unknown. Hide can mean removal or closing. Only two charging buds
+confirm closing. The RFCOMM channel supplies no Fast Pair account key. Accept only a paired device with the
+Nothing control service that BlueZ has already identified. Keep its confirmed model for the session. Automatic
+connection requires a model with distinct left and right buds in the catalog. Headbands, neckbands and unknown
+models get the Connect button even when the advertisement includes two charging readings.
 
 ### Reading and setting
 

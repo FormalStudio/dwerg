@@ -466,7 +466,12 @@ pub enum Client {
     Sandboxed,
     /// The portal.
     Portal,
+    /// An app in the unit [`APP_UNIT`].
+    App,
 }
+
+/// The unit of a [`Client::App`].
+pub const APP_UNIT: &str = "app-dwerg-org.example.Notes@1.service";
 
 /// The answer to a command.
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -587,6 +592,8 @@ pub struct Report {
     pub actions: Vec<String>,
     /// The keysyms a screen reader heard of since the last reset, and whether each went up.
     pub heard_keys: Vec<(u32, bool)>,
+    /// What the bus was told last of the apps: the unit of each, whether it needs every core, and whether it is a game.
+    pub needs: Vec<(String, bool, bool)>,
 }
 
 /// One output.
@@ -760,6 +767,7 @@ impl State {
                 let kind = match client {
                     Client::Shell => Kind::Shell,
                     Client::Portal => Kind::portal(),
+                    Client::App => Kind::App(Program { unit: Some(APP_UNIT.into()), ..Program::default() }),
                     Client::Lock => Kind::Lock,
                     Client::Sandboxed => Kind::Sandboxed {
                         engine: None,
@@ -1116,6 +1124,7 @@ impl State {
             wallpapers: self.wallpapers(),
             actions: self.input.done.clone(),
             heard_keys: log.map_or_else(Vec::new, |log| log.heard_keys.clone()),
+            needs: self.told_needs().iter().map(|app| (app.unit.clone(), app.every_core, app.game)).collect(),
         }
     }
 }

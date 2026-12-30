@@ -1,0 +1,43 @@
+id = "calendar"
+name = "Calendar"
+version = "1.0"
+
+[permissions]
+events = true
+
+[[setting]]
+id = "files"
+label = "Calendar Files"
+type = "files"
+
+[[setting]]
+id = "links"
+label = "Subscriptions"
+type = "links"
+
+[[setting]]
+id = "accounts"
+label = "CalDAV Accounts"
+help = "Use an app password if your provider has them"
+type = "accounts"
+
+[[setting]]
+id = "reminders"
+label = "Reminders"
+type = "toggle"
+default = true
+
+[[setting]]
+id = "lead"
+label = "Remind Me"
+help = "For events that have no reminder of their own"
+type = "choice"
+default = "10"
+options = [
+    { id = "never", label = "Never" },
+    { id = "0", label = "At the Start" },
+    { id = "5", label = "5 Minutes Before" },
+    { id = "10", label = "10 Minutes Before" },
+    { id = "30", label = "30 Minutes Before" },
+    { id = "60", label = "1 Hour Before" },
+]

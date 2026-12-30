@@ -74,9 +74,12 @@ sha2 = "0.10"
 ash = { version = "=0.38.0", default-features = false, features = ["loaded", "std"] }
 bitflags = "2"
 blocking = "1"
+# Reads calendars, expands what recurs and knows the time zones of both.
+calcard = { version = "0.3.14", default-features = false }
 calloop-wayland-source = "0.4"
 chrono = { version = "0.4", default-features = false, features = ["clock", "unstable-locales"] }
 clap = { version = "4", features = ["derive"] }
+fspec-gate = { git = "https://github.com/FormalStudio/formalspec", rev = "1ed88eb56b42df5e59523c20d0fada440aa4b8cb" }
 ttfx = { git = "https://github.com/omacom/ttfx.git", rev = "14ed2742596f0056b13e25d14a83ea851adc2294", default-features = false }
 cosmic-text = { version = "0.19", default-features = false, features = ["fontconfig", "std", "swash"] }
 drm = "0.14"
@@ -108,7 +111,7 @@ quick-xml = "0.41"
 re_mp4 = "0.6"
 # The version that Smithay has.
 reis = "0.7.1"
-rustix = { version = "1", features = ["event", "fs", "mm", "net", "param", "pipe", "process", "stdio", "system", "thread", "time"] }
+rustix = { version = "1", features = ["event", "fs", "mm", "net", "param", "pipe", "process", "rand", "stdio", "system", "thread", "time"] }
 resvg = { version = "0.46", default-features = false }
 roxmltree = "0.21"
 # The lists of CachyOS are packed with Zstandard.
@@ -195,7 +198,7 @@ dwerg-services = [
   "dwerg-settings", "dwerg-setup",
   "async-channel", "async-io", "blocking", "chrono", "futures-lite", "image", "openh264", "pipewire", "pure-rust-locales", "re_mp4", "rustix",
   "zbus", "tracing", "thiserror", "serde", "serde_json", "sha1_smol", "ureq", "url", "zeroize", "dwerg-store", "ipp",
-  "aes", "base64", "cbc", "getrandom", "hkdf", "num-bigint", "sha2", "shlex", "x11rb",
+  "aes", "base64", "calcard", "cbc", "getrandom", "hkdf", "num-bigint", "roxmltree", "sha2", "shlex", "x11rb",
   "fs-audio", "fs-bluez", "fs-dbus", "fs-kopuz", "fs-media", "fs-menu", "fs-mpris", "fs-network", "fs-notifd",
   "fs-system", "fs-tray", "fs-upower",
 ]
@@ -209,19 +212,19 @@ dwerg-settings-app = [
   "dwerg-store",
   "dwerg-setup", "dwerg-setup-ui", "chrono",
   "futures-lite",
-  "dwerg-plugin-api",
-  "async-channel", "async-executor", "async-io", "dwerg-services", "dwerg-settings", "dwerg-ui", "fontdb", "image",
+  "dwerg-plugin-api", "dwerg-protocol",
+  "async-channel", "async-executor", "async-io", "async-lock", "dwerg-services", "dwerg-settings", "dwerg-ui", "fontdb", "image",
   "nd", "nd-backend-gpui", "nd-ui", "qrcodegen", "roxmltree", "rustix", "serde", "toml", "tracing", "tracing-subscriber", "wayland-client",
   "wayland-protocols-wlr", "xcursor", "xkbcommon", "zbus", "zeroize",
 ]
 dwerg-store = [
-  "dwerg-settings", "async-channel", "blocking", "flate2", "quick-xml", "rustix", "ruzstd", "serde", "serde_json", "tar", "thiserror",
-  "tracing", "ureq", "url",
+  "dwerg-settings", "async-channel", "blocking", "flate2", "fspec-gate", "quick-xml", "rustix", "ruzstd", "serde", "serde_json", "sha2", "tar",
+  "thiserror", "tracing", "ureq", "url",
 ]
-dwerg-store-app = ["async-channel", "async-io", "dwerg-store", "dwerg-theme", "image", "zbus", "nd", "nd-adwaita", "nd-icons", "tracing", "tracing-subscriber"]
+dwerg-store-app = ["async-channel", "async-io", "dwerg-store", "dwerg-theme", "image", "zbus", "nd", "nd-adwaita", "nd-backend-gpui", "nd-icons", "tracing", "tracing-subscriber"]
 dwerg-theme = ["image", "jxl-oxide", "material-colors", "serde", "serde_json", "thiserror", "toml"]
 dwerg-curtain = ["libc", "rustix", "serde", "serde_json", "tempfile", "tracing", "tracing-subscriber"]
-dwerg-session = ["dwerg-curtain", "dwerg-settings", "dwerg-setup", "dwerg-theme", "zbus", "async-io", "clap", "libc", "serde", "serde_json", "tracing", "tracing-subscriber"]
+dwerg-session = ["dwerg-curtain", "dwerg-settings", "dwerg-setup", "dwerg-theme", "zbus", "async-channel", "async-io", "clap", "futures-lite", "libc", "rustix", "serde", "serde_json", "tracing", "tracing-subscriber"]
 dwerg-portal = [
   "dwerg-protocol", "dwerg-settings", "dwerg-theme", "async-channel", "async-io", "futures-lite", "gbm", "image", "pipewire", "reis",
   "rustix", "serde", "serde_json", "tracing", "tracing-subscriber", "wayland-client", "wayland-protocols", "xkbcommon", "zbus",

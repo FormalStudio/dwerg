@@ -17,9 +17,9 @@ use rustix::{
 use serde::Deserialize;
 
 use crate::{
-    App, AppId, BuildScript, BuiltItem, BuiltPackage, Engine, EngineKind, Environment, Error, Icon, Job, Kind, Listing,
-    NotText, Offer, OfferId, Outcome, Phase, Place, Preferences, Progress, Question, Reach, Record, RemoteId, Removal,
-    Scope, SourceId, SpecEntry, StoreList,
+    App, AppId, BuildScript, BuiltPackage, Engine, EngineKind, Environment, Error, Icon, Job, Kind, Listing, NotText,
+    Offer, OfferId, Outcome, Phase, Place, Preferences, Progress, Question, Reach, Record, RemoteId, Removal, Scope,
+    SourceId, SpecEntry, StoreList,
     environment::tail,
     program,
     sources::{
@@ -27,7 +27,6 @@ use crate::{
         aur::Aur,
         flatpak::{is_whole, is_word, remotes},
     },
-    transaction::spelled,
 };
 
 /// The engine for a machine that has a spec.
@@ -431,7 +430,7 @@ impl FormalSpec {
             is_new = true;
         }
         let unseen: Vec<_> =
-            built.iter().filter(|it| !approved.built.contains(it)).map(|it| shown(&it.package)).collect();
+            built.iter().filter(|it| !approved.built.contains(it)).map(|it| it.package.spelled()).collect();
         if !unseen.is_empty() {
             job.ask(Question::Built(unseen))?;
             is_new = true;
@@ -692,29 +691,6 @@ fn follow(job: &Job, stream: UnixStream, quiet: &mut Quiet, mut told: impl FnMut
         told(&operation);
     }
     None
-}
-
-/// What was built, as the user can be shown it. The JSON of fspec has every character as it is in the package.
-fn shown(built: &BuiltPackage) -> BuiltPackage {
-    let line = |text: &String| spelled(text, &[]);
-    let item = |it: &BuiltItem| BuiltItem {
-        path: line(&it.path),
-        why: line(&it.why),
-        mode: line(&it.mode),
-        owner: line(&it.owner),
-        size: it.size,
-        sha256: line(&it.sha256),
-        link: it.link.as_ref().map(line),
-        text: it.text.as_ref().map(|text| spelled(text, &['\n', '\t'])),
-        files: it.files,
-    };
-    BuiltPackage {
-        package: line(&built.package),
-        version: line(&built.version),
-        file: line(&built.file),
-        hash: line(&built.hash),
-        items: built.items.iter().map(item).collect(),
-    }
 }
 
 /// What a phase is here.

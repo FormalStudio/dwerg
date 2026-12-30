@@ -2,6 +2,7 @@
 mod actions;
 mod fit;
 mod grid;
+mod providers;
 mod settings;
 
 use std::{fs, time::Duration};

@@ -24,6 +24,8 @@ pub struct Asked {
     pub machine: bool,
     /// Who it is, as far as it can be read.
     pub program: Program,
+    /// The apps that it says it asks for.
+    pub apps: Vec<String>,
 }
 
 /// How many surfaces can hold the displays at a time.
@@ -36,6 +38,18 @@ pub(super) struct Holds {
     asked: Vec<Asked>,
     /// The user wants the machine awake, for good or until then.
     awake: Option<Option<(Time, TimerId)>>,
+}
+
+impl Holds {
+    /// The surfaces that something of `idle-inhibit` is for.
+    pub fn surfaces(&self) -> impl Iterator<Item = &WlSurface> {
+        self.surfaces.keys()
+    }
+
+    /// All that programs ask for on the buses.
+    pub fn asked(&self) -> &[Asked] {
+        &self.asked
+    }
 }
 
 /// What is held now.

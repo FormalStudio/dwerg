@@ -3,7 +3,7 @@
 pub mod client;
 mod clipboard;
 mod drag;
-mod faults;
+pub mod faults;
 mod sizes;
 mod toast;
 mod typing;

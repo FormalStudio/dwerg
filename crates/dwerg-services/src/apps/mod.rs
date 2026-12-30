@@ -14,7 +14,11 @@ use std::{
 
 use rustix::fs::OFlags;
 
+use crate::games;
+
+pub(crate) use entry::groups;
 pub use entry::{Action, App, NEW_WINDOW, Session};
+pub(crate) use launch::X11_DISPLAY;
 pub use launch::{Start, start};
 pub use watch::Watch;
 
@@ -73,6 +77,15 @@ impl Apps {
         self.0.values()
     }
 
+    /// Has these games among the apps, and no longer those that it had. A game that a desktop file starts is that app already.
+    pub fn set_games(&mut self, games: &[App]) {
+        self.0.retain(|_, app| !app.game);
+        let there: HashSet<_> = self.iter().filter_map(|app| games::started_by(&app.exec)).collect();
+        for game in games.iter().filter(|game| !there.contains(&game.id)) {
+            self.0.entry(game.id.clone()).or_insert_with(|| game.clone());
+        }
+    }
+
     /// The app a window with this `app_id` belongs to.
     ///
     /// An app should use its id there. Many use the class they had on X11, the name of their program or only the end of
@@ -113,7 +126,7 @@ const RUNNERS: [&str; 9] = ["sh", "bash", "env", "python", "python3", "node", "j
 const MOST: u64 = 1 << 20;
 
 /// The text of a desktop file.
-fn text(file: &Path) -> io::Result<String> {
+pub(crate) fn text(file: &Path) -> io::Result<String> {
     // To open a pipe would wait for somebody who writes into it.
     let file = File::options().read(true).custom_flags(OFlags::NONBLOCK.bits() as i32).open(file)?;
     if !file.metadata()?.is_file() {

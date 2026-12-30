@@ -339,7 +339,7 @@ impl Outputs {
     }
 }
 
-fn rect_of(rect: Rectangle<f64, Logical>) -> Rect {
+pub(super) fn rect_of(rect: Rectangle<f64, Logical>) -> Rect {
     Rect::new(rect.loc.x, rect.loc.y, rect.size.w, rect.size.h)
 }
 

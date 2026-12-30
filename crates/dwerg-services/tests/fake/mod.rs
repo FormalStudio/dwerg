@@ -30,13 +30,14 @@ pub mod connect;
 
 const LONG: Duration = Duration::from_secs(30);
 
-const NAMES: [&str; 6] = [
+const NAMES: [&str; 7] = [
     "org.freedesktop.UPower",
     "org.freedesktop.UPower.PowerProfiles",
     "org.freedesktop.NetworkManager",
     "org.bluez",
     "org.freedesktop.login1",
     "org.gnome.SessionManager",
+    "org.freedesktop.impl.portal.desktop.dwerg",
 ];
 
 const UPOWER: &str = "/org/freedesktop/UPower";
@@ -44,6 +45,8 @@ const BATTERY: &str = "/org/freedesktop/UPower/devices/DisplayDevice";
 const KEYS: &str = "/org/freedesktop/UPower/KbdBacklight";
 const PROFILES: &str = "/org/freedesktop/UPower/PowerProfiles";
 const NETWORK: &str = "/org/freedesktop/NetworkManager";
+const SESSION: &str = "/org/freedesktop/login1/session/own";
+const USER: &str = "/org/freedesktop/login1/user/self";
 pub const WIFI: &str = "/org/freedesktop/NetworkManager/Devices/1";
 pub const WIRED: &str = "/org/freedesktop/NetworkManager/Devices/2";
 const ACTIVE: &str = "/org/freedesktop/NetworkManager/ActiveConnection";
@@ -126,6 +129,8 @@ struct State {
     holds: Vec<Hold>,
     /// The apps that ask for something of the session: their id, why, and the flags. Without a list nobody answers.
     busy: Option<Vec<(String, String, u32)>>,
+    /// What the portal is to tell the apps of the end of the session.
+    portal: Vec<String>,
     /// Whom BlueZ asks while it pairs: a name on the bus and a path.
     agent: Option<(String, String)>,
     /// What the next device asks for, and BlueZ's error in the end.
@@ -193,6 +198,7 @@ impl Fake {
             can: ["yes"; 3],
             holds: Vec::new(),
             busy: Some(Vec::new()),
+            portal: Vec::new(),
             agent: None,
             pairs: (Vec::new(), None),
             is_cancelled: false,
@@ -222,6 +228,8 @@ impl Fake {
         machine.put(UPOWER, NAMES[0], props([("OnBattery", value(false))]));
         machine.put(NETWORK, MANAGER, props([("WirelessEnabled", value(true))]));
         machine.put(NETWORK, MANAGER, props([("ActiveConnections", value(Vec::<OwnedObjectPath>::new()))]));
+        let session = ("own", path(SESSION).into_inner());
+        machine.put(USER, "org.freedesktop.login1.User", props([("Display", value(session))]));
         for name in NAMES {
             block_on(machine.bus.request_name(name)).unwrap();
         }
@@ -442,6 +450,11 @@ impl Fake {
     pub fn busy(&self, apps: Option<&[(&str, &str, u32)]>) {
         let own = |(id, why, flags): &(&str, &str, u32)| ((*id).into(), (*why).into(), *flags);
         self.state.lock().unwrap().busy = apps.map(|apps| apps.iter().map(own).collect());
+    }
+
+    /// What the portal was to tell the apps of the end of the session, since this was asked last.
+    pub fn told_apps(&self) -> Vec<String> {
+        std::mem::take(&mut self.state.lock().unwrap().portal)
     }
 
     /// What it is asked for next.
@@ -776,8 +789,10 @@ async fn answer(bus: &Connection, state: &Arc<Mutex<State>>, message: &Message) 
             std::thread::spawn(move || block_on(pair(&bus, &state, &message, &at)));
         }
         ("org.freedesktop.login1.Manager", "GetSession") => {
-            reply!(&path("/org/freedesktop/login1/session/own"));
+            reply!(&path(SESSION));
         }
+        ("org.freedesktop.login1.Manager", "GetUser") => reply!(&path(USER)),
+        ("org.freedesktop.NetworkManager.AgentManager", "RegisterWithCapabilities") => reply!(&()),
         ("org.freedesktop.login1.Manager", "ListSessions") => {
             let sessions = under("org.freedesktop.login1.Session");
             let all: Vec<_> = sessions.into_iter().map(|p| ("own", 1000u32, "lina", "seat0", p)).collect();
@@ -810,6 +825,15 @@ async fn answer(bus: &Connection, state: &Arc<Mutex<State>>, message: &Message) 
                 ("GetFlags", Some((.., flags))) => reply!(flags),
                 _ => unknown(bus, message).await,
             }
+        }
+        ("org.dwerg.Portal.SessionEnd", _) => {
+            // The portal knows the shell by its name, which not every test has given to somebody.
+            let names = zbus::fdo::DBusProxy::new(bus).await.unwrap();
+            if let Ok(shell) = names.get_name_owner("org.dwerg.Shell".try_into().unwrap()).await {
+                assert_eq!(message.header().sender(), Some(&*shell), "only the shell says how the session ends");
+            }
+            state.lock().unwrap().portal.push(member.to_string());
+            reply!(&());
         }
         _ if around::answer(bus, state, message, &interface, &member).await => {}
         _ if connect::answer(bus, state, message, &at, &member).await => {}
@@ -930,7 +954,10 @@ async fn begin(bus: &Connection, state: &Mutex<State>, of: &str, device: &str) -
 
 /// It gets where it was going, or fails.
 async fn go_on(bus: &Connection, state: &Mutex<State>, active: &str, device: &str) {
-    let joins = state.lock().unwrap().joins;
+    let joins = {
+        let state = state.lock().unwrap();
+        if connect::is_unheard(&state, active) { Joins::Fails(connect::NOT_FOUND) } else { state.joins }
+    };
     let changes = async |to: u32, from: u32, why: u32| {
         if device != "/" {
             put(bus, state, device, DEVICE, props([("State", value(to))])).await;

@@ -80,11 +80,21 @@ pub(super) struct Fields {
     reveal: bool,
 }
 
+fn suggestion() -> Zeroizing<String> {
+    use rustix::rand::{GetRandomFlags, getrandom};
+    const LETTERS: &[u8; 32] = b"abcdefghijkmnpqrstuvwxyz23456789";
+    let mut bytes = Zeroizing::new([0u8; 16]);
+    if getrandom(&mut bytes[..], GetRandomFlags::empty()) != Ok(bytes.len()) {
+        return Zeroizing::default();
+    }
+    Zeroizing::new(bytes.iter().map(|b| char::from(LETTERS[usize::from(b & 31)])).collect())
+}
+
 impl Fields {
     pub fn new(last: Option<Hotspot>, cx: &mut Context<Sharing>) -> Self {
         let last = last.unwrap_or_else(|| Hotspot {
             name: "Dwerg".into(),
-            password: Zeroizing::default(),
+            password: suggestion(),
             protection: Protection::Wpa2,
         });
         let mut field = |value: &str| {
@@ -131,7 +141,7 @@ impl Sharing {
         self.running = now;
     }
 
-    fn details(&mut self, cx: &mut Context<Self>) {
+    fn details(&mut self, start: bool, cx: &mut Context<Self>) {
         if self.pending {
             return;
         }
@@ -151,6 +161,9 @@ impl Sharing {
                         if this.running.as_ref().is_none_or(|r| last.as_ref().is_some_and(|h| h.name == r.name)) =>
                     {
                         this.fields = Some(Fields::new(last, cx));
+                        if start {
+                            this.turn(true, cx);
+                        }
                     }
                     _ => this.error = Some("Couldn’t read the hotspot settings. Try again."),
                 }
@@ -173,7 +186,7 @@ impl Sharing {
         }
         let Some(bus) = self.bus.clone() else { return };
         let start = if on {
-            let Some(fields) = &self.fields else { return self.details(cx) };
+            let Some(fields) = &self.fields else { return self.details(true, cx) };
             let value = fields.value(cx);
             if let Err(error) = value.check() {
                 self.error = Some(why(error));
@@ -209,12 +222,14 @@ impl Sharing {
         let state = switch("hotspot")
             .label("Wi-Fi Hotspot")
             .checked(active)
+            .tab_stop(!disabled)
             .disabled(disabled)
             .on_toggle(cx.listener(|this, event: &Toggled, _, cx| this.turn(event.checked, cx)));
         let settings = icon_button("hotspot-details", Icon::symbolic("emblem-system-symbolic", Icon::Settings))
             .tooltip(if self.fields.is_some() { "Hide Details" } else { "Hotspot Details" })
+            .tab_stop(!disabled)
             .disabled(disabled)
-            .on_click(cx.listener(|this, _, _, cx| this.details(cx)));
+            .on_click(cx.listener(|this, _, _, cx| this.details(false, cx)));
         let actions = h_flex().items_center().gap(px(12.)).child(settings).child(state);
         let help = reason.or(self.error).or(self.pending.then_some("Updating…")).map(str::to_owned).or(status);
         let row = prefs::row("hotspot-row".into(), "Wi-Fi Hotspot").help(help).dimmed(disabled);
@@ -223,7 +238,12 @@ impl Sharing {
         };
         let mut form = v_flex().w_full().gap(px(12.)).py(px(10.));
         if !active {
-            let name = text_field("hotspot-name").label("Network Name").w_full().bind(&fields.name).disabled(disabled);
+            let name = text_field("hotspot-name")
+                .label("Network Name")
+                .w_full()
+                .bind(&fields.name)
+                .tab_stop(!disabled)
+                .disabled(disabled);
             form = form.child(form_field("Network Name").w_full().control(name));
         }
         let value = fields.value(cx);
@@ -231,7 +251,8 @@ impl Sharing {
             if value.check().is_ok() {
                 let show = fields.reveal;
                 let title = if show { "Hide Password" } else { "Show Password" };
-                let reveal = button("hotspot-reveal", title).on_click(cx.listener(|this, _, _, cx| this.reveal(cx)));
+                let reveal =
+                    button("hotspot-reveal", title).focusable().on_click(cx.listener(|this, _, _, cx| this.reveal(cx)));
                 let secret = if show { value.password.to_string() } else { "••••••••".to_owned() };
                 let line = h_flex()
                     .w_full()
@@ -254,9 +275,11 @@ impl Sharing {
                 None,
                 cx.listener(|this, _, _, cx| this.reveal(cx)),
             );
+            let cannot_start = disabled || value.check().is_err();
             let start = button("hotspot-start", "Turn On")
                 .variant(ButtonVariant::Accent)
-                .disabled(disabled || value.check().is_err())
+                .tab_stop(!cannot_start)
+                .disabled(cannot_start)
                 .on_click(cx.listener(|this, _, _, cx| this.turn(true, cx)));
             form = form.child(password).child(h_flex().w_full().justify_end().child(start));
         }
@@ -274,6 +297,13 @@ impl Sharing {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn a_new_hotspot_has_a_fresh_usable_suggestion() {
+        let first = suggestion();
+        assert_ne!(first, suggestion());
+        assert!(Hotspot { name: "Dwerg".into(), password: first, protection: Protection::Wpa2 }.check().is_ok());
+    }
+
     #[test]
     fn hotspot_join_code_escapes_each_field() {
         let hotspot =

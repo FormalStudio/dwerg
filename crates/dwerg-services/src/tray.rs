@@ -8,6 +8,8 @@ pub use fs_tray::{
 };
 use fs_tray::{Tray, TrayEvents};
 
+use crate::xembed;
+
 const ITEM: &str = "org.kde.StatusNotifierItem";
 const UNKNOWN_METHOD: &str = "org.freedesktop.DBus.Error.UnknownMethod";
 
@@ -63,27 +65,31 @@ impl Icons {
         self.tray.items()
     }
 
-    /// Does what a click on an icon is for, with a token that lets a window of its app take the focus. False when the app
-    /// knows no such thing, and then its menu is all there is.
-    pub async fn press(&self, key: &str, token: Option<String>) -> zbus::Result<bool> {
+    /// Does what a click on an icon is for, with a token that lets a window of its app take the focus. `at` is where the icon
+    /// is, for apps of X11. False when the app knows no such thing, and then its menu is all there is.
+    pub async fn press(&self, key: &str, token: Option<String>, at: (i32, i32)) -> zbus::Result<bool> {
         let Some(Item { service, path, .. }) = self.tray.item(key) else { return Ok(true) };
         self.give(key, token).await?;
         // The crate has this call too, but does not say when an app lacks it.
-        match self.bus.call_method(Some(&*service), &*path, Some(ITEM), "Activate", &(0i32, 0i32)).await {
+        match self.bus.call_method(Some(&*service), &*path, Some(ITEM), "Activate", &at).await {
             Err(zbus::Error::MethodError(name, _, _)) if name.as_str() == UNKNOWN_METHOD => Ok(false),
             done => done.map(|_| true),
         }
     }
 
     /// Does what a click with the middle button is for.
-    pub async fn press_middle(&self, key: &str) -> zbus::Result<()> {
-        self.tray.secondary_activate(key).await
+    pub async fn press_middle(&self, key: &str, at: (i32, i32)) -> zbus::Result<()> {
+        self.ask(key, "SecondaryActivate", at).await
     }
 
     /// Asks an app without a dbusmenu tree to show its own menu.
-    pub async fn context_menu(&self, key: &str) -> zbus::Result<()> {
+    pub async fn context_menu(&self, key: &str, at: (i32, i32)) -> zbus::Result<()> {
+        self.ask(key, "ContextMenu", at).await
+    }
+
+    async fn ask(&self, key: &str, what: &str, at: (i32, i32)) -> zbus::Result<()> {
         let Some(Item { service, path, .. }) = self.tray.item(key) else { return Ok(()) };
-        self.bus.call_method(Some(&*service), &*path, Some(ITEM), "ContextMenu", &(0i32, 0i32)).await?;
+        self.bus.call_method(Some(&*service), &*path, Some(ITEM), what, &at).await?;
         Ok(())
     }
 
@@ -131,4 +137,9 @@ impl Icons {
             tracing::debug!("an app does not hear of its menu: {error}");
         }
     }
+}
+
+/// Whether an icon is the window of an old program, which [`xembed`] has put here.
+pub fn is_old(item: &Item) -> bool {
+    item.path == xembed::PATH
 }

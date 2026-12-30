@@ -61,6 +61,8 @@ x11rb::atom_manager! {
         _GTK_WORKAREAS_D0,
         _NET_SUPPORTED,
         _NET_FRAME_EXTENTS,
+        _NET_SYSTEM_TRAY_S0,
+        _DWERG_TRAY,
     }
 }
 
@@ -134,12 +136,20 @@ impl Manager {
         Ok(time.value32().and_then(|mut time| time.next()) == Some(0))
     }
 
-    /// Whether a window is of the X11 client whose window fills a display in the output for games. Each client has a range of
-    /// numbers to itself.
+    /// The X11 client that a window is of. Each has a range of numbers to itself.
+    fn client(&self, window: u32) -> u32 {
+        window & !self.wm.connection().setup().resource_id_mask
+    }
+
+    /// Whether a window is of the X11 client whose window fills a display in the output for games.
     fn plays(&self, window: &X11Surface, on: Option<OutputId>) -> bool {
-        let of = |window: u32| window & !self.wm.connection().setup().resource_id_mask;
-        let client = of(window.window_id());
-        self.windows.iter().any(|(number, known)| known.plays_on == on && of(*number) == client)
+        let client = self.client(window.window_id());
+        self.windows.iter().any(|(number, known)| known.plays_on == on && self.client(*number) == client)
+    }
+
+    /// Whether the client of a window has the keyboard, in whichever of its windows.
+    pub fn has_keyboard(&self, window: u32) -> bool {
+        self.focused.is_some_and(|focused| self.client(focused) == self.client(window))
     }
 
     pub fn window(&self, number: u32) -> Option<&X11Surface> {
@@ -489,7 +499,7 @@ fn shadow(window: &X11Surface) -> [i32; 4] {
 }
 
 /// The place of a window without its shadow.
-fn without_shadow(window: &X11Surface, mut rect: Rectangle<i32, Logical>) -> Rectangle<i32, Logical> {
+pub(super) fn without_shadow(window: &X11Surface, mut rect: Rectangle<i32, Logical>) -> Rectangle<i32, Logical> {
     let [left, top, right, below] = shadow(window);
     rect.loc += (left, top).into();
     rect.size.w = (rect.size.w - left - right).max(1);
@@ -507,15 +517,23 @@ impl XWaylandShellHandler for State {
 
     fn surface_associated(&mut self, _: XwmId, surface: WlSurface, window: X11Surface) {
         self.unmap_x11_window(&window);
+        if self.is_x11_icon(&window) {
+            return;
+        }
         if is_picture(&window) && self.wants_x11_picture() {
             return self.hang_x11_picture(&window, surface);
         }
-        let (said, scale) = self.say_x11_window(&window);
+        let hangs = self.hang_x11_menu(&window);
+        let (mut said, scale) = self.say_x11_window(&window);
+        said.place = hangs.or(said.place);
         let of = OfX11 { scale, limits: Manager::limits(&window) };
         let id = self.xdg.add_x11_window(surface.clone(), window.window_id(), said, of);
         if let Some(known) = self.x11_window(&window) {
             known.id = id;
             known.peer = known.peer.take().or_else(|| peer(&window));
+        }
+        if hangs.is_some() {
+            self.x11_menu_hangs(id);
         }
         // It can have a picture already.
         self.commit_window(&surface);
@@ -586,7 +604,10 @@ impl XwmHandler for State {
     }
 
     fn map_window_request(&mut self, _: XwmId, window: X11Surface) {
-        note(Some(window.set_mapped(true)));
+        // X11 itself shows the icons again when the tray that had them is gone.
+        if !self.is_x11_icon(&window) {
+            note(Some(window.set_mapped(true)));
+        }
     }
 
     /// It is there with its surface.
@@ -805,7 +826,8 @@ impl XwmHandler for State {
     fn active_window_request(&mut self, _: XwmId, window: X11Surface, _: u32, _: Option<X11Surface>) {
         let Some(id) = self.laid_x11_window(&window) else { return };
         let used = self.desktop.layout().focus();
-        if used.is_none_or(|used| self.xdg.x11_window(used).is_some()) {
+        // A click on its icon in the bar says that the user wants it.
+        if self.x11.tray.is_used() || used.is_none_or(|used| self.xdg.x11_window(used).is_some()) {
             self.apply_for_an_app(Command::ActivateWindow(id));
         } else {
             self.ask_for_attention(id);

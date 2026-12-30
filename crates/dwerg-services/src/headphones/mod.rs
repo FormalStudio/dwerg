@@ -2,8 +2,14 @@
 mod advanced;
 mod airpods;
 pub(crate) mod bridge;
+mod events;
+mod identity;
+mod nearby;
+mod nothing;
 pub use advanced::{Advanced, Setting};
 pub use airpods::{Level, Noise};
+pub use events::{Battery, Event, Events};
+pub use nearby::Nearby;
 
 use crate::machine::bluetooth::Bluetooth;
 use async_channel::{Receiver, Sender};
@@ -60,10 +66,17 @@ pub(crate) enum Command {
 type Commands = BTreeMap<String, (Sender<Command>, Advanced)>;
 #[derive(Default, Clone)]
 pub(crate) struct Control {
+    lids: Rc<RefCell<nearby::Lids>>,
+    keys: identity::Keys,
+    models: Rc<RefCell<BTreeMap<String, String>>>,
     commands: Rc<RefCell<Commands>>,
     retries: Rc<RefCell<BTreeMap<String, Sender<()>>>>,
 }
 impl Control {
+    pub(crate) fn leave_alone(&self, path: &str) {
+        self.lids.borrow_mut().leave_alone(path);
+    }
+
     pub(crate) fn retry(&self) {
         for tx in self.retries.borrow().values() {
             let _ = tx.try_send(());
@@ -126,6 +139,7 @@ pub(crate) async fn follow(
     control: &Control,
     changes: Receiver<Devices>,
     tell: impl Fn(Vec<Headset>),
+    near: impl Fn(Vec<Nearby>),
 ) -> zbus::Result<()> {
     let session = session(bus).await?;
     let mut active = session.receive_property_changed::<bool>("Active").await;
@@ -146,21 +160,66 @@ pub(crate) async fn follow(
             let Ok(owner) = Connection::session().await else { return };
             let Ok(server) = bridge::Server::start(&owner).await else { return };
             let (tx, rx) = async_channel::bounded(1);
+            let snapshot = RefCell::new((Vec::new(), false));
             let publish = |items: Vec<Headset>| {
-                let _ = tx.force_send(items.clone());
+                snapshot.borrow_mut().0 = items.clone();
+                let _ = tx.force_send(snapshot.borrow().clone());
                 tell(items);
             };
-            or(watch(bus, control, &changes, &mut devices, &publish), server.serve(&owner, control, rx)).await;
+            let available = |active| {
+                snapshot.borrow_mut().1 = active;
+                let _ = tx.force_send(snapshot.borrow().clone());
+            };
+            let channels = or(watch(bus, control, &changes, &mut devices, &publish), server.serve(&owner, control, rx));
+            let monitor = nearby::follow(bus, &owner, control, &near, &available);
+            or(channels, or(monitor, control.keys.persist(&owner))).await;
         };
         or(inactive, work).await;
         control.commands.borrow_mut().clear();
         control.retries.borrow_mut().clear();
+        near(Vec::new());
         tell(Vec::new());
     }
     Ok(())
 }
 
 type Job<'a> = Pin<Box<dyn Future<Output = ()> + 'a>>;
+
+enum Accessory {
+    Apple(airpods::Model),
+    Nothing(Vec<String>),
+}
+
+async fn identify(bus: &Connection, path: &str) -> Option<Accessory> {
+    let Ok(device) = Proxy::new(bus, "org.bluez", path, "org.bluez.Device1").await else {
+        return std::future::pending().await;
+    };
+    // Either property can arrive after Connected.
+    let apple = async {
+        let mut aliases = device.receive_property_changed::<String>("Modalias").await;
+        while let Some(value) = aliases.next().await {
+            if let Ok(id) = value.get().await
+                && let Some(model) = airpods::model(&id)
+            {
+                return Some(Accessory::Apple(model));
+            }
+        }
+        std::future::pending().await
+    };
+    let nothing = async {
+        let mut services = device.receive_property_changed::<Vec<String>>("UUIDs").await;
+        while let Some(value) = services.next().await {
+            if let Ok(ids) = value.get().await
+                && ids.iter().any(|id| id.eq_ignore_ascii_case(nothing::CONTROL))
+            {
+                return Some(Accessory::Nothing(ids));
+            }
+        }
+        std::future::pending().await
+    };
+    or(apple, nothing).await
+}
+
 async fn watch(
     bus: &Connection,
     control: &Control,
@@ -194,28 +253,32 @@ async fn watch(
                     loop {
                         let (retry, again) = async_channel::bounded(1);
                         control.retries.borrow_mut().insert(path.clone(), retry);
-                        let identify = async {
-                            let Ok(device) = Proxy::new(bus, "org.bluez", path.as_str(), "org.bluez.Device1").await
-                            else {
-                                return std::future::pending().await;
-                            };
-                            // If discovery is still in progress the property may arrive after Connected.
-                            let mut aliases = device.receive_property_changed::<String>("Modalias").await;
-                            while let Some(value) = aliases.next().await {
-                                if let Ok(id) = value.get().await
-                                    && let Some(model) = airpods::model(&id)
-                                {
-                                    return Some(model);
-                                }
-                            }
-                            std::future::pending().await
-                        };
                         let restart = async {
                             let _ = again.recv().await;
                             None
                         };
-                        let Some(model) = or(restart, identify).await else { continue };
+                        let Some(accessory) = or(restart, identify(bus, &path)).await else { continue };
                         control.retries.borrow_mut().remove(&path);
+                        let model = match accessory {
+                            Accessory::Apple(model) => {
+                                control.keys.retry();
+                                model
+                            }
+                            Accessory::Nothing(ids) => {
+                                nothing::serve(&path, &ids, |set| {
+                                    if !set.model.is_empty() {
+                                        control.models.borrow_mut().insert(path.clone(), set.model.clone());
+                                    }
+                                    known.borrow_mut().insert(path.clone(), set);
+                                    publish();
+                                })
+                                .await;
+                                let (retry, again) = async_channel::bounded(1);
+                                control.retries.borrow_mut().insert(path.clone(), retry);
+                                let _ = again.recv().await;
+                                continue;
+                            }
+                        };
                         let (tx, rx) = async_channel::bounded(1);
                         control.commands.borrow_mut().insert(path.clone(), (tx, Advanced::default()));
                         let report = |state: airpods::State, pending, control_held| {
@@ -243,7 +306,7 @@ async fn watch(
                             publish();
                         };
                         report(airpods::State::default(), None, false);
-                        airpods::serve(&address, model, rx, report).await;
+                        airpods::serve(&address, &control.keys, model, rx, report).await;
                         control.commands.borrow_mut().remove(&path);
                         let (retry, again) = async_channel::bounded(1);
                         control.retries.borrow_mut().insert(path.clone(), retry);

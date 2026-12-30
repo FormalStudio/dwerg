@@ -3,8 +3,8 @@
 
 use std::{collections::HashMap, time::Duration};
 
-pub use dwerg_setup::wifi::can_be_password;
 use dwerg_setup::wifi::{JoinError, Wifi};
+pub use dwerg_setup::wifi::{can_be_password, outdated};
 use fs_dbus::{Watched, watch};
 pub use fs_network::{
     ConnectionState, Device, DeviceKind, Link, NetworkManager, Security, SignalStrength, Snapshot, WifiNetwork,

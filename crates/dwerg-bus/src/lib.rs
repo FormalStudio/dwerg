@@ -8,17 +8,18 @@
 #![warn(missing_docs)]
 
 mod a11y;
+mod housekeeping;
 mod logind;
 mod names;
 mod notice;
 mod words;
 
 use std::{
-    cell::Cell,
+    cell::{Cell, RefCell},
     future::{Future, pending, poll_fn},
     io,
     sync::{
-        Arc, Mutex, PoisonError,
+        Arc, Mutex, MutexGuard, PoisonError,
         atomic::{AtomicBool, AtomicU64, Ordering},
     },
     task::Poll,
@@ -29,16 +30,20 @@ use std::{
 use async_io::{Async, Timer};
 use dwerg_comp::{
     a11y::keys::KeyEvent,
-    bus::{Bus, End, News, Sleep, Teller},
+    bus::{Bus, End, Needs, News, Sleep, Teller},
 };
 use rustix::{
     event::{EventfdFlags, eventfd},
     fd::OwnedFd,
 };
-use zbus::{Connection, connection::Builder, names::UniqueName};
+use zbus::{Connection, connection::Builder, names::UniqueName, proxy::MethodFlags};
 
 /// How long to wait for a bus that is not there, at first and at most.
 const AGAIN: [Duration; 2] = [Duration::from_secs(1), Duration::from_secs(60)];
+
+const PORTAL: &str = "org.freedesktop.impl.portal.desktop.dwerg";
+/// How long the portal may take to tell the apps of the end.
+const PORTAL_ANSWERS: Duration = Duration::from_millis(500);
 
 /// Where the buses are, and which session this is.
 #[derive(Clone, Debug, Default)]
@@ -55,7 +60,9 @@ pub struct Places {
 /// What the compositor said last.
 struct Facts {
     locked: AtomicBool,
-    /// Since when it is, for the programs of the session. They hear of each change.
+    /// The screensaver is on.
+    saver: AtomicBool,
+    /// Since when it is locked or the screensaver is on, for the programs of the session. They hear of each change.
     since: Mutex<Option<Instant>>,
     lock_changed: Async<OwnedFd>,
     /// Somebody woke the displays at the lock.
@@ -89,16 +96,39 @@ struct Facts {
     key: Async<OwnedFd>,
     /// Who has asked for keys.
     readers: Mutex<Vec<UniqueName<'static>>>,
+    /// All apps with a window, and what they need.
+    apps: Mutex<Vec<Needs>>,
+    apps_changed: Async<OwnedFd>,
+}
+
+impl Facts {
+    fn apps(&self) -> MutexGuard<'_, Vec<Needs>> {
+        self.apps.lock().unwrap_or_else(PoisonError::into_inner)
+    }
 }
 
 struct Told(Arc<Facts>);
 
+impl Told {
+    fn active_changed(&self) {
+        let is_active = [&self.0.locked, &self.0.saver].iter().any(|one| one.load(Ordering::Acquire));
+        let mut since = self.0.since.lock().unwrap_or_else(PoisonError::into_inner);
+        *since = is_active.then(|| since.unwrap_or_else(Instant::now));
+        drop(since);
+        wake(&self.0.lock_changed);
+    }
+}
+
 impl Bus for Told {
     fn locked(&mut self, locked: bool) {
         self.0.locked.store(locked, Ordering::Release);
-        *self.0.since.lock().unwrap_or_else(PoisonError::into_inner) = locked.then(Instant::now);
         wake(&self.0.changed);
-        wake(&self.0.lock_changed);
+        self.active_changed();
+    }
+
+    fn screensaver(&mut self, is_on: bool) {
+        self.0.saver.store(is_on, Ordering::Release);
+        self.active_changed();
     }
 
     fn may_sleep(&mut self, night: u64) {
@@ -144,6 +174,11 @@ impl Bus for Told {
         wake(&self.0.method_hangs);
     }
 
+    fn apps_need(&mut self, apps: Vec<Needs>) {
+        *self.0.apps() = apps;
+        wake(&self.0.apps_changed);
+    }
+
     fn key(&mut self, event: KeyEvent) {
         self.0.key(event);
     }
@@ -173,6 +208,7 @@ pub fn start(places: Places, teller: Teller) -> io::Result<Box<dyn Bus>> {
     let (locked, lid_is_loginds, nights, may_sleep, asked) = Default::default();
     let [changed, asks, suspend, power_off, method_hangs] = [event()?, event()?, event()?, event()?, event()?];
     let facts = Facts {
+        saver: AtomicBool::new(false),
         since: Mutex::default(),
         lock_changed: event()?,
         lit: event()?,
@@ -195,6 +231,8 @@ pub fn start(places: Places, teller: Teller) -> io::Result<Box<dyn Bus>> {
         keys: Mutex::default(),
         key: event()?,
         readers: Mutex::default(),
+        apps: Mutex::default(),
+        apps_changed: event()?,
     };
     let facts = Arc::new(facts);
     let told = Told(facts.clone());
@@ -223,9 +261,14 @@ async fn serve(places: &Places, facts: &Arc<Facts>, teller: &Teller) {
     };
     // A call that comes right behind a name is lost for ever unless something was served before the connection was there.
     let lock = || user()?.serve_at(names::LOCK, names::Lock { facts: facts.clone(), teller: teller.clone() });
+    // The portal takes it from nobody but who has our names.
+    let named = RefCell::new(None);
     let names = stay("the session's bus", lock, async |bus, wait| {
+        named.replace(Some(bus.clone()));
         let names = names::serve(bus, event()?, facts, teller, || wait.set(AGAIN[0]));
-        let ended = first(names, a11y::serve(bus, facts, teller)).await;
+        let others = first(a11y::serve(bus, facts, teller), housekeeping::serve(bus, facts));
+        let ended = first(names, others).await;
+        named.take();
         if ended.is_err() {
             facts.readers_leave(None, teller);
             // Whoever asked for something is not heard of any more.
@@ -233,28 +276,55 @@ async fn serve(places: &Places, facts: &Arc<Facts>, teller: &Teller) {
         }
         ended
     });
+    let tells = |what| {
+        let bus = named.borrow().clone();
+        async move { tell_apps(bus, what).await }
+    };
     let leaving = async {
         let off = || async { woken(&facts.shut_down).await.map(|()| true) };
         let logout = || async { woken(&facts.log_out).await.map(|()| false) };
         while let Ok(off) = first(off(), logout()).await {
             if off {
                 let restart = facts.restart.load(Ordering::Acquire);
+                tells("Ends").await;
                 let request = async {
                     let bus = connect(system()).await?;
                     beside(&bus, logind::shut_down(&bus, restart)).await
                 };
                 if let Err(error) = request.await {
                     tracing::warn!("the machine stays on: {error}");
+                    tells("Stays").await;
                     teller.tell(News::EndRefused);
                     wake(if restart { &facts.restart_refused } else { &facts.power_off_refused });
                 }
-            } else if let Err(error) = log_out(user()).await {
-                tracing::warn!("the session manager could not be told to stop: {error}");
+            } else {
+                tells("Ends").await;
+                if let Err(error) = log_out(user()).await {
+                    tracing::warn!("the session manager could not be told to stop: {error}");
+                }
             }
         }
         pending().await
     };
     first(first(leaving, notice::serve(user, facts)), first(machine, names)).await;
+}
+
+/// Has the portal tell the apps that follow the session that it ends, or stays after all. Without a portal none does, and one
+/// that hangs holds up nothing.
+async fn tell_apps(bus: Option<Connection>, what: &str) {
+    let tells = async {
+        let bus = bus.ok_or_else(|| zbus::Error::Failure("the session's bus is not there".into()))?;
+        let portal =
+            zbus::Proxy::new(&bus, PORTAL, "/org/freedesktop/portal/desktop", "org.dwerg.Portal.SessionEnd").await?;
+        portal.call_with_flags::<_, _, ()>(what, MethodFlags::NoAutoStart.into(), &()).await.map(drop)
+    };
+    let late = async {
+        Timer::after(PORTAL_ANSWERS).await;
+        Err(zbus::Error::InputOutput(Arc::new(io::ErrorKind::TimedOut.into())))
+    };
+    if let Err(error) = first(tells, late).await {
+        tracing::debug!("no app hears from the portal what becomes of the session: {error}");
+    }
 }
 
 /// The apps still have their display until systemd sends SIGTERM to the compositor itself.

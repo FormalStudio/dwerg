@@ -1,0 +1,677 @@
+//! The tray that X11 programs from before StatusNotifier look for, as Wine, GTK 2 and Qt 4 have it: they hand over a window
+//! with their icon (the system tray protocol of freedesktop.org, over XEmbed). Each becomes a StatusNotifier item.
+//!
+//! It is a client of the desktop's own Xwayland, on a thread that is there while that runs. The windows with the icons are
+//! mapped, since X11 has no picture of others, and the compositor shows none that has the property `_DWERG_TRAY`. A click goes to the window as
+//! events of X11, and the menu that its app opens then is placed by the compositor, which was told of the click before.
+
+mod item;
+mod picture;
+
+use std::{
+    collections::{HashMap, VecDeque},
+    error::Error,
+    io,
+    thread::Builder,
+    time::{Duration, Instant},
+};
+
+use async_channel::{Receiver, Sender, unbounded};
+use async_io::{Async, Timer, block_on};
+use futures_lite::future::or;
+use x11rb::{
+    connection::{Connection as _, RequestConnection as _},
+    properties::WmSizeHints,
+    protocol::{
+        Event,
+        damage::{ConnectionExt as _, ReportLevel},
+        xfixes::{ClientDisconnectFlags, ConnectionExt as _},
+        xproto::{
+            AtomEnum, BUTTON_PRESS_EVENT, BUTTON_RELEASE_EVENT, ButtonPressEvent, ClientMessageEvent, ColormapAlloc,
+            ConfigureWindowAux, ConnectionExt as _, CreateWindowAux, ENTER_NOTIFY_EVENT, EnterNotifyEvent, EventMask,
+            ImageFormat, ImageOrder, KeyButMask, LEAVE_NOTIFY_EVENT, MOTION_NOTIFY_EVENT, MapState, NotifyDetail,
+            NotifyMode, PropMode, SetMode, StackMode, VisualClass, Visualid, WindowClass,
+        },
+        xtest::{self, ConnectionExt as _},
+    },
+    rust_connection::RustConnection,
+    wrapper::ConnectionExt as _,
+};
+use zbus::zvariant::Value;
+
+pub(crate) use item::PATH;
+
+use crate::{apps::X11_DISPLAY, notify};
+use item::{Face, Published};
+use picture::{BEHIND, picture};
+
+/// The side of an icon in the bar, on a display with a scale of 1.
+const SIDE: f64 = 16.;
+/// The largest side that a program can want for its icon.
+const LARGEST: u16 = 256;
+/// How often the picture of an icon is read at most. Some are a film.
+const READS: Duration = Duration::from_millis(100);
+/// How long a program can make its balloon, in bytes.
+const LONGEST: usize = 4096;
+/// How many windows in each other a click looks through.
+const DEEPEST: u32 = 16;
+
+/// What programs ask of a tray, and tell a program in it.
+const DOCK: u32 = 0;
+const BALLOON: u32 = 1;
+const NO_BALLOON: u32 = 2;
+const EMBEDDED: u32 = 0;
+/// The bit of `_XEMBED_INFO` with which a window wants to be seen.
+const MAPPED: u32 = 1;
+
+type Done<T = ()> = Result<T, Box<dyn Error>>;
+
+x11rb::atom_manager! {
+    Atoms: AtomsCookie {
+        MANAGER,
+        UTF8_STRING,
+        _NET_WM_NAME,
+        _NET_SYSTEM_TRAY_OPCODE,
+        _NET_SYSTEM_TRAY_MESSAGE_DATA,
+        _NET_SYSTEM_TRAY_ORIENTATION,
+        _NET_SYSTEM_TRAY_VISUAL,
+        _XEMBED,
+        _XEMBED_INFO,
+        // The compositor shows no window that has it, and sends it when the user presses beside the menu of an icon.
+        _DWERG_TRAY,
+    }
+}
+
+/// What the thread is to do.
+enum Do {
+    Press { window: u32, button: u8, at: (i16, i16) },
+    Scale(f64),
+    End,
+}
+
+/// The tray of an Xwayland, for as long as this is there and that runs.
+pub struct Bridge(Sender<Do>);
+
+impl Bridge {
+    /// Opens it, once Xwayland runs. `scale` is how many points of X11 there are for each of the desktop's.
+    pub fn start(scale: f64) -> io::Result<Self> {
+        let display = std::env::var(X11_DISPLAY).map_err(io::Error::other)?;
+        let (does, asked) = unbounded();
+        let own = does.clone();
+        Builder::new().name("xembed".into()).spawn(move || {
+            let ended =
+                Tray::open(&display, scale, own).and_then(|tray| tray.map_or(Ok(()), |tray| tray.serve(&asked)));
+            if let Err(error) = ended {
+                // It is how one hears that Xwayland has ended.
+                tracing::debug!("the tray for X11 has ended: {error}");
+            }
+        })?;
+        Ok(Self(does))
+    }
+
+    /// Windows of X11 have another scale from now on.
+    pub fn set_scale(&self, scale: f64) {
+        self.0.try_send(Do::Scale(scale)).ok();
+    }
+}
+
+impl Drop for Bridge {
+    fn drop(&mut self) {
+        self.0.try_send(Do::End).ok();
+    }
+}
+
+struct Icon {
+    /// The window around it. It has the same depth, without which an old program can not draw what is behind it.
+    frame: u32,
+    size: (u16, u16),
+    shown: bool,
+    /// Something was drawn on it since its picture was read.
+    is_new: bool,
+    read: Option<Instant>,
+    published: Published,
+}
+
+/// A text that comes in pieces.
+struct Balloon {
+    id: u32,
+    left: usize,
+    timeout: i32,
+    text: Vec<u8>,
+}
+
+struct Tray {
+    x: RustConnection,
+    root: u32,
+    atoms: Atoms,
+    owner: u32,
+    selection: u32,
+    /// Where nothing is but a click that has to go beside a menu.
+    beside: u32,
+    colours: HashMap<Visualid, u32>,
+    has_test: bool,
+    scale: f64,
+    icons: HashMap<u32, Icon>,
+    balloons: HashMap<u32, Balloon>,
+    notices: HashMap<(u32, u32), u32>,
+    /// What came while something else was waited for.
+    waiting: VecDeque<Event>,
+    does: Sender<Do>,
+    pressed: (i16, i16),
+}
+
+enum Woken {
+    X11(io::Result<()>),
+    Do(Do),
+    Time,
+}
+
+impl Tray {
+    /// None when there is a tray already.
+    fn open(display: &str, scale: f64, does: Sender<Do>) -> Done<Option<Self>> {
+        let (x, screen) = RustConnection::connect(Some(display))?;
+        // Xwayland ends some time after its last client, and this is to be none.
+        if x.xfixes_query_version(6, 0)?.reply()?.major_version >= 6 {
+            x.xfixes_set_client_disconnect_mode(ClientDisconnectFlags::TERMINATE)?.check()?;
+            // It begins to wait when a client goes. The one that it was started for can have gone before this one came, which
+            // has ended that wait.
+            drop(RustConnection::connect(Some(display))?);
+        }
+        x.damage_query_version(1, 1)?.reply()?;
+        let has_test = x.extension_information(xtest::X11_EXTENSION_NAME)?.is_some();
+        let atoms = Atoms::new(&x)?.reply()?;
+        let selection = x.intern_atom(false, format!("_NET_SYSTEM_TRAY_S{screen}").as_bytes())?.reply()?.atom;
+        let there = &x.setup().roots[screen];
+        let root = there.root;
+        let deep = there.allowed_depths.iter().filter(|depth| depth.depth == 32).flat_map(|depth| &depth.visuals);
+        let visual = deep.into_iter().find(|visual| visual.class == VisualClass::TRUE_COLOR);
+        let visual = visual.map_or(there.root_visual, |visual| visual.visual_id);
+        let [owner, beside] = [x.generate_id()?, x.generate_id()?];
+        for window in [owner, beside] {
+            let more = CreateWindowAux::new().override_redirect(1).event_mask(EventMask::PROPERTY_CHANGE);
+            x.create_window(0, window, root, -1, -1, 1, 1, 0, WindowClass::INPUT_ONLY, x11rb::COPY_FROM_PARENT, &more)?;
+        }
+        x.change_property32(PropMode::REPLACE, owner, atoms._NET_SYSTEM_TRAY_ORIENTATION, AtomEnum::CARDINAL, &[0])?;
+        x.change_property32(PropMode::REPLACE, owner, atoms._NET_SYSTEM_TRAY_VISUAL, AtomEnum::VISUALID, &[visual])?;
+        let mut tray = Self {
+            x,
+            root,
+            atoms,
+            owner,
+            selection,
+            beside,
+            colours: HashMap::new(),
+            has_test,
+            scale,
+            icons: HashMap::new(),
+            balloons: HashMap::new(),
+            notices: HashMap::new(),
+            waiting: VecDeque::new(),
+            does,
+            pressed: (0, 0),
+        };
+        let time = tray.now()?;
+        let x = &tray.x;
+        if x.get_selection_owner(selection)?.reply()?.owner != x11rb::NONE {
+            tracing::info!("X11 has a tray of somebody else");
+            return Ok(None);
+        }
+        x.set_selection_owner(owner, selection, time)?;
+        if x.get_selection_owner(selection)?.reply()?.owner != owner {
+            return Ok(None);
+        }
+        // Programs that were there before it wait for this.
+        let news = ClientMessageEvent::new(32, root, tray.atoms.MANAGER, [time, selection, owner, 0, 0]);
+        x.send_event(false, root, EventMask::STRUCTURE_NOTIFY, news)?;
+        x.flush()?;
+        Ok(Some(tray))
+    }
+
+    fn serve(mut self, asked: &Receiver<Do>) -> Done {
+        let socket = Async::new(rustix::io::dup(self.x.stream())?)?;
+        block_on(async {
+            loop {
+                if let Some(event) =
+                    self.waiting.pop_front().map_or_else(|| self.x.poll_for_event(), |e| Ok(Some(e)))?
+                {
+                    if matches!(&event, Event::SelectionClear(lost) if lost.selection == self.selection) {
+                        return self.let_go();
+                    }
+                    note(self.hear(event).await);
+                    continue;
+                }
+                let next = self.read_one().await;
+                // What was asked for has brought events along, and then nobody would hear of them.
+                if next == Some(Duration::ZERO) {
+                    continue;
+                }
+                self.x.flush()?;
+                let time = async {
+                    match next {
+                        Some(next) => drop(Timer::after(next).await),
+                        None => std::future::pending().await,
+                    }
+                    Woken::Time
+                };
+                let x11 = async { Woken::X11(socket.readable().await) };
+                let does = async { Woken::Do(asked.recv().await.unwrap_or(Do::End)) };
+                match or(x11, or(does, time)).await {
+                    Woken::X11(ready) => ready?,
+                    Woken::Time => {}
+                    Woken::Do(Do::End) => return self.let_go(),
+                    Woken::Do(Do::Press { window, button, at }) => note(self.press(window, button, at)),
+                    Woken::Do(Do::Scale(scale)) => {
+                        self.scale = scale;
+                        let all: Vec<_> = self.icons.keys().copied().collect();
+                        all.into_iter().for_each(|window| note(self.fit(window)));
+                    }
+                }
+            }
+        })
+    }
+
+    /// Gives the windows back, for a tray that comes after this one.
+    fn let_go(&mut self) -> Done {
+        for (window, icon) in self.icons.drain() {
+            self.x.unmap_window(window)?;
+            self.x.delete_property(window, self.atoms._DWERG_TRAY)?;
+            self.x.reparent_window(window, self.root, 0, 0)?;
+            self.x.change_save_set(SetMode::DELETE, window)?;
+            self.x.destroy_window(icon.frame)?;
+        }
+        Ok(self.x.sync()?)
+    }
+
+    /// The time of the X server. An event that names none, or the same as the one before it, is half of a double click.
+    fn now(&mut self) -> Done<u32> {
+        let (mark, owner) = (self.atoms._DWERG_TRAY, self.owner);
+        self.x.change_property8(PropMode::APPEND, owner, mark, AtomEnum::STRING, &[])?;
+        self.x.flush()?;
+        loop {
+            match self.x.wait_for_event()? {
+                Event::PropertyNotify(told) if told.window == owner && told.atom == mark => return Ok(told.time),
+                other => self.waiting.push_back(other),
+            }
+        }
+    }
+
+    async fn hear(&mut self, event: Event) -> Done {
+        match event {
+            Event::ClientMessage(said) if said.type_ == self.atoms._NET_SYSTEM_TRAY_OPCODE && said.format == 32 => {
+                let [_, what, one, two, three] = said.data.as_data32();
+                match what {
+                    DOCK => self.dock(one).await?,
+                    BALLOON => {
+                        let left = usize::try_from(two)?;
+                        let timeout = i32::try_from(one).unwrap_or(-1);
+                        if left <= LONGEST && self.icons.contains_key(&said.window) {
+                            self.balloons.insert(said.window, Balloon { id: three, left, timeout, text: Vec::new() });
+                        }
+                    }
+                    NO_BALLOON => {
+                        self.balloons.remove(&said.window);
+                        let shown = self.notices.remove(&(said.window, one));
+                        if let Some((notice, icon)) = shown.zip(self.icons.get(&said.window)) {
+                            notify::close(&icon.published.bus, notice).await;
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            Event::ClientMessage(said)
+                if said.type_ == self.atoms._NET_SYSTEM_TRAY_MESSAGE_DATA && said.format == 8 =>
+            {
+                let Some(balloon) = self.balloons.get_mut(&said.window) else { return Ok(()) };
+                let piece = said.data.as_data8();
+                let piece = &piece[..balloon.left.min(piece.len())];
+                balloon.text.extend_from_slice(piece);
+                balloon.left -= piece.len();
+                if balloon.left == 0
+                    && let Some(balloon) = self.balloons.remove(&said.window)
+                {
+                    self.tell(said.window, balloon).await?;
+                }
+            }
+            Event::ClientMessage(said) if said.type_ == self.atoms._DWERG_TRAY => self.press_beside()?,
+            Event::DamageNotify(drawn) => {
+                self.x.damage_subtract(drawn.damage, x11rb::NONE, x11rb::NONE)?;
+                if let Some(icon) = self.icons.get_mut(&drawn.drawable) {
+                    icon.is_new = true;
+                }
+            }
+            Event::PropertyNotify(told) if told.atom == self.atoms._XEMBED_INFO => {
+                if self.icons.contains_key(&told.window) {
+                    self.follow_wish(told.window)?;
+                }
+            }
+            Event::PropertyNotify(told) if [AtomEnum::WM_NAME.into(), self.atoms._NET_WM_NAME].contains(&told.atom) => {
+                self.show(told.window, None).await?;
+            }
+            Event::MapNotify(told) => self.seen(told.window, true).await?,
+            Event::UnmapNotify(told) => self.seen(told.window, false).await?,
+            Event::ConfigureNotify(told) => {
+                if let Some(icon) = self.icons.get_mut(&told.window)
+                    && icon.size != (told.width, told.height)
+                {
+                    icon.size = (told.width, told.height);
+                    icon.is_new = true;
+                    let size = ConfigureWindowAux::new().width(u32::from(told.width)).height(u32::from(told.height));
+                    self.x.configure_window(icon.frame, &size)?;
+                }
+            }
+            Event::ReparentNotify(told) => {
+                if self.icons.get(&told.window).is_some_and(|icon| icon.frame != told.parent) {
+                    self.forget(told.window)?;
+                }
+            }
+            Event::DestroyNotify(told) => self.forget(told.window)?,
+            _ => {}
+        }
+        Ok(())
+    }
+
+    fn forget(&mut self, window: u32) -> Done {
+        if let Some(icon) = self.icons.remove(&window) {
+            self.x.destroy_window(icon.frame)?;
+        }
+        self.balloons.remove(&window);
+        self.notices.retain(|(of, _), _| *of != window);
+        Ok(())
+    }
+
+    async fn seen(&mut self, window: u32, shown: bool) -> Done {
+        if let Some(icon) = self.icons.get_mut(&window) {
+            icon.shown = shown;
+            icon.is_new = shown;
+            self.show(window, None).await?;
+        }
+        Ok(())
+    }
+
+    /// Takes a window in.
+    async fn dock(&mut self, window: u32) -> Done {
+        if self.icons.contains_key(&window) {
+            return Ok(());
+        }
+        let hears = EventMask::STRUCTURE_NOTIFY | EventMask::PROPERTY_CHANGE;
+        let hears = x11rb::protocol::xproto::ChangeWindowAttributesAux::new().event_mask(hears);
+        self.x.change_window_attributes(window, &hears)?.check()?;
+        let visual = self.x.get_window_attributes(window)?.reply()?.visual;
+        let depth = self.x.get_geometry(window)?.reply()?.depth;
+        let size = self.size_for(window)?;
+        let colours = match self.colours.get(&visual) {
+            Some(colours) => *colours,
+            None => {
+                let colours = self.x.generate_id()?;
+                self.x.create_colormap(ColormapAlloc::NONE, colours, self.root, visual)?.check()?;
+                self.colours.insert(visual, colours);
+                colours
+            }
+        };
+        let frame = self.x.generate_id()?;
+        let more = CreateWindowAux::new()
+            .override_redirect(1)
+            .colormap(colours)
+            .border_pixel(0)
+            .background_pixel(if depth == 32 { 0 } else { BEHIND });
+        let kind = WindowClass::INPUT_OUTPUT;
+        self.x.create_window(depth, frame, self.root, 0, 0, size.0, size.1, 0, kind, visual, &more)?;
+        for window in [frame, window] {
+            let mark = self.atoms._DWERG_TRAY;
+            self.x.change_property32(PropMode::REPLACE, window, mark, AtomEnum::CARDINAL, &[1])?;
+        }
+        // Without this the end of the shell would be that of the window, and many a program does not make another.
+        self.x.change_save_set(SetMode::INSERT, window)?;
+        self.x.reparent_window(window, frame, 0, 0)?.check()?;
+        let place = ConfigureWindowAux::new().x(0).y(0).width(u32::from(size.0)).height(u32::from(size.1));
+        self.x.configure_window(window, &place.border_width(0))?;
+        self.x.configure_window(frame, &ConfigureWindowAux::new().stack_mode(StackMode::BELOW))?;
+        self.x.map_window(frame)?;
+        let damage = self.x.generate_id()?;
+        self.x.damage_create(damage, window, ReportLevel::NON_EMPTY)?;
+        let word = [x11rb::CURRENT_TIME, EMBEDDED, 0, frame, 0];
+        let word = ClientMessageEvent::new(32, window, self.atoms._XEMBED, word);
+        self.x.send_event(false, window, EventMask::NO_EVENT, word)?;
+        let (id, title) = self.names(window)?;
+        let face = Face { id, title, ..Face::default() };
+        let published = Published::new(window, face, self.does.clone()).await?;
+        let icon = Icon { frame, size, shown: false, is_new: false, read: None, published };
+        self.icons.insert(window, icon);
+        self.follow_wish(window)
+    }
+
+    /// Shows a window as its program wants it. One that says nothing wants to be seen.
+    fn follow_wish(&self, window: u32) -> Done {
+        let name = self.atoms._XEMBED_INFO;
+        let info = self.x.get_property(false, window, name, AtomEnum::ANY, 0, 2)?.reply()?;
+        let flags = info.value32().and_then(|mut words| words.nth(1));
+        if flags.is_none_or(|flags| flags & MAPPED != 0) {
+            self.x.map_window(window)?;
+        } else {
+            self.x.unmap_window(window)?;
+        }
+        Ok(())
+    }
+
+    /// The size of an icon: that in the bar, or a larger one that its program insists on.
+    fn size_for(&self, window: u32) -> Done<(u16, u16)> {
+        let side = (SIDE * self.scale).round().clamp(1., LARGEST.into()) as i32;
+        let hints = WmSizeHints::get_normal_hints(&self.x, window)?.reply_unchecked()?;
+        let least = hints.and_then(|hints| hints.min_size).unwrap_or_default();
+        let side = |least: i32| u16::try_from(side.max(least)).unwrap_or(LARGEST).min(LARGEST);
+        Ok((side(least.0), side(least.1)))
+    }
+
+    fn fit(&self, window: u32) -> Done {
+        let (width, height) = self.size_for(window)?;
+        // The frame follows it.
+        let size = ConfigureWindowAux::new().width(u32::from(width)).height(u32::from(height));
+        self.x.configure_window(window, &size)?;
+        Ok(())
+    }
+
+    /// What a program calls itself, and what the icon is called.
+    fn names(&self, window: u32) -> Done<(String, String)> {
+        let text = |name: u32| -> Done<Vec<u8>> {
+            Ok(self.x.get_property(false, window, name, AtomEnum::ANY, 0, 256)?.reply()?.value)
+        };
+        let latin = |bytes: Vec<u8>| bytes.into_iter().map(char::from).collect::<String>();
+        let class = latin(text(AtomEnum::WM_CLASS.into())?);
+        let class = class.split('\0').rfind(|name| !name.is_empty()).unwrap_or("X11").to_owned();
+        let title = String::from_utf8(text(self.atoms._NET_WM_NAME)?).unwrap_or_default();
+        let title = if title.is_empty() { latin(text(AtomEnum::WM_NAME.into())?) } else { title };
+        Ok((class, title))
+    }
+
+    /// Says what is known of an icon now, with another picture if there is one.
+    async fn show(&mut self, window: u32, picture: Option<picture::Picture>) -> Done {
+        if !self.icons.contains_key(&window) {
+            return Ok(());
+        }
+        let (_, title) = self.names(window)?;
+        let Some(icon) = self.icons.get_mut(&window) else { return Ok(()) };
+        let before = icon.published.face();
+        let picture = picture.or_else(|| before.picture.clone());
+        let face = Face { id: before.id.clone(), title, picture, shown: icon.shown };
+        Ok(icon.published.show(face).await?)
+    }
+
+    /// Reads the picture of one icon that has another, if it is time for that. Gives how long it is until the next one.
+    async fn read_one(&mut self) -> Option<Duration> {
+        let wait = |icon: &Icon| icon.read.map_or(Duration::ZERO, |read| READS.saturating_sub(read.elapsed()));
+        let new = self.icons.iter().filter(|(_, icon)| icon.is_new && icon.shown);
+        let (window, wait) = new.map(|(window, icon)| (*window, wait(icon))).min_by_key(|(_, wait)| *wait)?;
+        if !wait.is_zero() {
+            return Some(wait);
+        }
+        if let Some(icon) = self.icons.get_mut(&window) {
+            icon.is_new = false;
+            icon.read = Some(Instant::now());
+        }
+        match self.picture_of(window) {
+            Ok(Some(picture)) => note(self.show(window, Some(picture)).await),
+            Ok(None) => {}
+            Err(error) => note(Err(error)),
+        }
+        Some(Duration::ZERO)
+    }
+
+    fn picture_of(&self, window: u32) -> Done<Option<picture::Picture>> {
+        let there = self.x.get_geometry(window)?.reply()?;
+        let (width, height) = (there.width.min(LARGEST), there.height.min(LARGEST));
+        let image = self.x.get_image(ImageFormat::Z_PIXMAP, window, 0, 0, width, height, u32::MAX)?.reply()?;
+        let setup = self.x.setup();
+        let format = setup.pixmap_formats.iter().find(|format| format.depth == image.depth);
+        if format.is_none_or(|format| format.bits_per_pixel != 32) {
+            return Err(format!("an icon with a depth of {} is not known", image.depth).into());
+        }
+        let number =
+            if setup.image_byte_order == ImageOrder::LSB_FIRST { u32::from_le_bytes } else { u32::from_be_bytes };
+        let pixels: Vec<u32> = image.data.as_chunks().0.iter().copied().map(number).collect();
+        Ok(picture(&pixels, width.into(), image.depth == 32))
+    }
+
+    /// Clicks on an icon. What its program opens then belongs to this point, which is at the edge of the bar.
+    fn press(&mut self, window: u32, button: u8, at: (i16, i16)) -> Done {
+        let Some(&Icon { frame, size: (width, height), .. }) = self.icons.get(&window) else { return Ok(()) };
+        // Some programs go by the lower edge of their icon, and others by the pointer.
+        let corner = (i32::from(at.0) - i32::from(width) / 2, i32::from(at.1) - i32::from(height));
+        let place = ConfigureWindowAux::new().x(corner.0).y(corner.1).stack_mode(StackMode::ABOVE);
+        self.x.configure_window(frame, &place)?;
+        self.pressed = at;
+        let time = self.now()?;
+        let middle = ((width / 2) as i16, (height / 2) as i16);
+        match self.listener(window, middle)? {
+            Some((to, at_it)) => self.send_click(to, button, time, at, at_it)?,
+            // GTK 3 hears of buttons through the second version of XInput, whose events nobody can send.
+            None if self.has_test => {
+                self.move_and_click(button, (corner.0 as i16 + middle.0, corner.1 as i16 + middle.1))?;
+            }
+            None => tracing::debug!("nobody hears a click on an old icon"),
+        }
+        // There it would be over the windows that are near to the bar.
+        self.x.configure_window(frame, &ConfigureWindowAux::new().stack_mode(StackMode::BELOW))?;
+        Ok(self.x.flush()?)
+    }
+
+    /// The innermost window at a point that wants to hear of buttons, and the point in it.
+    fn listener(&self, icon: u32, at: (i16, i16)) -> Done<Option<(u32, (i16, i16))>> {
+        let wanted = u32::from(EventMask::BUTTON_PRESS) | u32::from(EventMask::BUTTON_RELEASE);
+        let (mut window, mut at, mut found) = (icon, at, None);
+        for _ in 0..DEEPEST {
+            if u32::from(self.x.get_window_attributes(window)?.reply()?.all_event_masks) & wanted != 0 {
+                found = Some((window, at));
+            }
+            let mut inner = None;
+            for child in self.x.query_tree(window)?.reply()?.children.into_iter().rev() {
+                let place = self.x.get_geometry(child)?.reply()?;
+                let there = (at.0.saturating_sub(place.x), at.1.saturating_sub(place.y));
+                let is_in = |at: i16, length: u16| at >= 0 && i32::from(at) < i32::from(length);
+                if is_in(there.0, place.width)
+                    && is_in(there.1, place.height)
+                    && self.x.get_window_attributes(child)?.reply()?.map_state == MapState::VIEWABLE
+                {
+                    inner = Some((child, there));
+                    break;
+                }
+            }
+            let Some(next) = inner else { break };
+            (window, at) = next;
+        }
+        Ok(found)
+    }
+
+    fn send_click(&self, to: u32, button: u8, time: u32, at: (i16, i16), at_it: (i16, i16)) -> Done {
+        // For a program that asks where the pointer is. X11 has it where it left the last window of X11.
+        self.x.warp_pointer(x11rb::NONE, self.root, 0, 0, 0, 0, at.0, at.1)?;
+        let crosses = |kind: u8| EnterNotifyEvent {
+            response_type: kind,
+            detail: NotifyDetail::NONLINEAR,
+            sequence: 0,
+            time,
+            root: self.root,
+            event: to,
+            child: x11rb::NONE,
+            root_x: at.0,
+            root_y: at.1,
+            event_x: at_it.0,
+            event_y: at_it.1,
+            state: KeyButMask::default(),
+            mode: NotifyMode::NORMAL,
+            same_screen_focus: 1,
+        };
+        let presses = |kind: u8, state: KeyButMask| ButtonPressEvent {
+            response_type: kind,
+            detail: button,
+            sequence: 0,
+            time,
+            root: self.root,
+            event: to,
+            child: x11rb::NONE,
+            root_x: at.0,
+            root_y: at.1,
+            event_x: at_it.0,
+            event_y: at_it.1,
+            state,
+            same_screen: true,
+        };
+        let held = KeyButMask::from(1_u16 << (7 + button));
+        self.x.send_event(false, to, EventMask::ENTER_WINDOW, crosses(ENTER_NOTIFY_EVENT))?;
+        self.x.send_event(false, to, EventMask::BUTTON_PRESS, presses(BUTTON_PRESS_EVENT, KeyButMask::default()))?;
+        self.x.send_event(false, to, EventMask::BUTTON_RELEASE, presses(BUTTON_RELEASE_EVENT, held))?;
+        self.x.send_event(false, to, EventMask::LEAVE_WINDOW, crosses(LEAVE_NOTIFY_EVENT))?;
+        Ok(())
+    }
+
+    /// Has the X server itself make a click, on the window that is uppermost there.
+    fn move_and_click(&self, button: u8, (x, y): (i16, i16)) -> Done {
+        self.x.xtest_fake_input(MOTION_NOTIFY_EVENT, 0, x11rb::CURRENT_TIME, self.root, x, y, 0)?;
+        for kind in [BUTTON_PRESS_EVENT, BUTTON_RELEASE_EVENT] {
+            self.x.xtest_fake_input(kind, button, x11rb::CURRENT_TIME, self.root, x, y, 0)?;
+        }
+        Ok(())
+    }
+
+    /// The user has pressed on something that is not of X11. A program whose menu is open holds the pointer of X11 and hears of
+    /// this click, which is on a window of this tray and does nothing else.
+    fn press_beside(&mut self) -> Done {
+        if !self.has_test {
+            return Ok(());
+        }
+        let at = (self.pressed.0, self.pressed.1.saturating_sub(2));
+        let place = ConfigureWindowAux::new().x(i32::from(at.0)).y(i32::from(at.1)).stack_mode(StackMode::ABOVE);
+        self.x.configure_window(self.beside, &place)?;
+        self.x.map_window(self.beside)?;
+        self.move_and_click(item::LEFT, at)?;
+        self.x.unmap_window(self.beside)?;
+        Ok(self.x.flush()?)
+    }
+
+    /// Shows a balloon as a notification.
+    async fn tell(&mut self, window: u32, balloon: Balloon) -> Done {
+        let Some(icon) = self.icons.get(&window) else { return Ok(()) };
+        let text = String::from_utf8_lossy(&balloon.text);
+        let (first, rest) = text.trim().split_once('\n').unwrap_or((text.trim(), ""));
+        let rest = rest.trim().replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;");
+        let face = icon.published.face();
+        let name = if face.title.is_empty() { &face.id } else { &face.title };
+        let mut hints = HashMap::<&str, Value<'_>>::new();
+        if let Some((width, height, bytes)) = &face.picture {
+            let coloured: Vec<u8> = bytes.as_chunks().0.iter().flat_map(|[a, r, g, b]| [*r, *g, *b, *a]).collect();
+            hints.insert("image-data", Value::from((*width, *height, width * 4, true, 8, 4, coloured)));
+        }
+        let none: [&str; 0] = [];
+        let what = &(name, 0_u32, "", first, rest, &none[..], hints, balloon.timeout);
+        let [name, path] = ["org.freedesktop.Notifications", "/org/freedesktop/Notifications"];
+        let said = icon.published.bus.call_method(Some(name), path, Some(name), "Notify", what).await?;
+        self.notices.insert((window, balloon.id), said.body().deserialize()?);
+        Ok(())
+    }
+}
+
+/// What goes wrong with one icon is mostly that its window is gone, which is heard of in another way.
+fn note(done: Done) {
+    if let Err(error) = done {
+        tracing::debug!("an old icon: {error}");
+    }
+}
