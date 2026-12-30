@@ -1,0 +1,37 @@
+[package]
+name = "dwerg-store-app"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "dwerg-store"
+path = "src/main.rs"
+
+[dependencies]
+async-channel.workspace = true
+async-io.workspace = true
+dwerg-store.workspace = true
+dwerg-theme.workspace = true
+image.workspace = true
+zbus.workspace = true
+nd = { workspace = true, features = ["runtime"] }
+nd-adwaita.workspace = true
+nd-backend-gpui.workspace = true
+nd-icons.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+
+[build-dependencies]
+nd = { workspace = true, features = ["build"] }
+
+[dev-dependencies]
+gpui_platform = { package = "gpui-pre-platform", version = "=0.3.11", default-features = false, features = ["test-support"] }
+nd-theme.workspace = true
+nd = { workspace = true, features = ["test"] }
+tempfile.workspace = true
+
+[lints]
+workspace = true

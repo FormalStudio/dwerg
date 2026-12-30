@@ -1,0 +1,4 @@
+[app]
+id = "org.dwerg.Store"
+display_name = "Store"
+categories = ["Settings", "PackageManager"]

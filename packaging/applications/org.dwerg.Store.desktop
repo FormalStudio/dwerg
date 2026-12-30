@@ -1,0 +1,10 @@
+[Desktop Entry]
+Name=Store
+Comment=Find, install and update apps
+Exec=/usr/bin/dwerg-store
+Icon=org.dwerg.Store
+Type=Application
+OnlyShowIn=Dwerg;
+Categories=Settings;PackageManager;
+Keywords=Apps;Software;Flatpak;AUR;Updates;
+StartupNotify=true

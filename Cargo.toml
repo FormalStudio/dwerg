@@ -219,7 +219,7 @@ dwerg-store = [
   "dwerg-settings", "async-channel", "blocking", "flate2", "fspec-gate", "quick-xml", "rustix", "ruzstd", "serde", "serde_json", "sha2", "tar",
   "thiserror", "tracing", "ureq", "url",
 ]
-dwerg-store-app = ["async-channel", "async-io", "dwerg-store", "dwerg-theme", "image", "zbus", "nd", "nd-adwaita", "nd-icons", "tracing", "tracing-subscriber"]
+dwerg-store-app = ["async-channel", "async-io", "dwerg-store", "dwerg-theme", "image", "zbus", "nd", "nd-adwaita", "nd-backend-gpui", "nd-icons", "tracing", "tracing-subscriber"]
 dwerg-theme = ["image", "jxl-oxide", "material-colors", "serde", "serde_json", "thiserror", "toml"]
 dwerg-curtain = ["libc", "rustix", "serde", "serde_json", "tempfile", "tracing", "tracing-subscriber"]
 dwerg-session = ["dwerg-curtain", "dwerg-settings", "dwerg-setup", "dwerg-theme", "zbus", "async-io", "clap", "libc", "serde", "serde_json", "tracing", "tracing-subscriber"]
