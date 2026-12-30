@@ -50,6 +50,18 @@ fn copied(stage: &Stage, size: (u32, u32)) -> Image {
     picture.unwrap()
 }
 
+/// Goes on until the tool begins to close, and no further on a slow machine: it fades for a moment, and the picture of a
+/// press that nobody asks for is dropped after 3 s.
+fn escape(stage: &Stage) {
+    stage.press(ESCAPE);
+    let closes = (0..60).any(|_| {
+        stage.desk.frame();
+        stage.desk.settle();
+        !selecting(&stage.desk.report())
+    });
+    assert!(closes, "the tool stays");
+}
+
 /// A desk with the overview open and one window on the last display. On a single one it is far from where its preview is.
 struct Over {
     desk: Desk,
@@ -260,9 +272,8 @@ fn escape_leaves_the_overview_and_the_next_press_opens_the_tool_again() {
         same(&format!("the overview after a escape on {outputs}"), &over.picture(), &before);
         assert!(clipboard(&stage.desk).is_none());
         stage.press(PRINT);
-        stage.desk.until("the tool opens", selecting);
-        stage.press(ESCAPE);
-        stage.desk.until("the tool closes", |report| !selecting(report));
+        stage.rest(selecting);
+        escape(stage);
         stage.press(PRINT);
         stage.desk.until("the tool opens", selecting);
         stage.press(ENTER);
@@ -281,8 +292,8 @@ fn a_second_press_while_the_tool_is_open_does_not_use_up_the_next_one() {
     stage.press(PRINT);
     stage.rest(selecting);
     stage.press(PRINT);
-    stage.press(ESCAPE);
-    stage.desk.until("the tool closes", |report| !selecting(report));
+    stage.desk.settle();
+    escape(stage);
     stage.press(PRINT);
     stage.desk.until("the tool opens", selecting);
     stage.press(ENTER);
