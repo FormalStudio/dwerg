@@ -103,10 +103,11 @@ which that list does not have.
 | Feature | Need | Package |
 | --- | --- | --- |
 | Lock on key, idle, suspend | must | 2K |
+| Switch user | | 3P, on the lock screen 2K |
 | Clock, prompt, typed character counts | must | 2K, GNOME's look 3A |
 | Fingerprint and smart card | should | 2K. Smart card: **no** |
 | Notifications on the lock screen | should | 3A |
-| Greeter | must | 3A. Until then GDM |
+| Greeter | must | 3A, for whoever chooses it. GDM stays the default and the fallback |
 | Enterprise login, web login | skip | **no** |
 | End session dialog and inhibitors | must | 2F, the end itself 2U |
 | Polkit agent | must | 2L |
@@ -129,7 +130,7 @@ which that list does not have.
 | On-screen keyboard | should | 4D |
 | Text scale and reduced motion | must | 1D |
 | High contrast | should | 4D, `accessibility.high-contrast` for the shell, GTK and the portal |
-| Screen reader | should | 4D. Its keys are there, the shell's tree is not |
+| Screen reader | should | 4D. Its keys, and names, roles and states for the bar, quick settings and dialogs |
 | Magnifier | should | 4D, by Super+Alt+8 and Super+Alt+scroll, for each output on its own |
 | Sticky, slow, bounce keys | should | 4D, the compositor's half |
 | Dwell click, mouse keys | skip | **no** |
@@ -282,6 +283,8 @@ From [`design/nativedesktop-apps.md`](design/nativedesktop-apps.md). Nothing her
 | Password managers and chosen windows hidden from a share or a recording ([design](design/private-sharing.md)) | 3N |
 | Banners hidden from others and shown to the user | 3N |
 | What others see, Stop and Pause in the sharing indicator | 3N, its place 2M |
+| A desktop used from another machine that shows and unlocks its own lock screen | 3B, the lock 2K |
+| A window that asks whether something covers it | 2D |
 
 ## GNOME's apps for settings
 
@@ -290,6 +293,20 @@ From [`design/nativedesktop-apps.md`](design/nativedesktop-apps.md). Nothing her
 | Settings | 3G |
 | Tweaks | 3G, switch by switch in [`design/settings.md`](design/settings.md) |
 | Extensions, Extension Manager | 4A, as the Plugins page of Settings |
+
+## GNOME's pages for settings
+
+The pages of GNOME's Settings that have a package of their own. 3G has the rest.
+
+| Page | Package |
+| --- | --- |
+| Time zone, date and time, language and formats | 3O |
+| Users | 3P |
+| Network: captive portal, hotspot, 802.1X, proxy, joining and details | 3Q |
+| Bluetooth: pairing, device details, sending and receiving files | 3Q |
+| Updates and device name on About, charge limit, hibernation, power mode | 3R |
+| Printers | 3R |
+| Default apps, start at login | 3R |
 
 ## Session services
 
