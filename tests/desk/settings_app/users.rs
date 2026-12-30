@@ -131,7 +131,7 @@ fn the_picture_picker_shows_the_pictures_without_their_file_names() {
     app.desk.until("all pictures loaded", |_| {
         let frame = app.desk.capture(1);
         (0..15).all(|i| {
-            let [r, g, b, _] = frame.at(526 + 58 * (i % 5), 237 + 58 * (i / 5));
+            let [r, g, b, _] = frame.at(526 + 58 * (i % 5), 250 + 58 * (i / 5));
             r.max(g).max(b) - r.min(g).min(b) > 40
         })
     });
@@ -148,7 +148,9 @@ fn the_picture_picker_shows_the_pictures_without_their_file_names() {
     golden!(GROUP, "icons", grid);
     app.press([642., 295.]);
     app.desk.until("the selected picture is in the preview", |_| app.desk.capture(1).at(642, 117) == grid.at(642, 295));
-    golden!(GROUP, "selected", app.picture());
+    let selected = app.picture();
+    assert_eq!(selected.at(642, 295), grid.at(642, 295));
+    golden!(GROUP, "selected", selected);
 }
 
 #[test]

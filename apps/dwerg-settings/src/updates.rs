@@ -266,7 +266,6 @@ fn software_error(error: &dwerg_store::Error) -> &'static str {
         Error::Unsupported(_) => "This update isn’t supported on this device.",
         Error::Build { .. } => "The package didn’t build.",
         Error::Failed { program, .. } if program == "fspec" => "FormalSpec couldn’t verify the change.",
-        Error::Failed { program, .. } if program == "fwupd" => "The firmware service couldn’t check for updates.",
         Error::Partly { error, .. } => software_error(error),
         _ => "The update service couldn’t complete the request.",
     }
@@ -338,11 +337,16 @@ pub(crate) fn group(
             issues.push((*reason).to_owned());
         }
     }
-    let sources = found.failed.iter().map(|(name, error)| {
-        let source = if name == "fwupd" { "Firmware" } else { name };
-        format!("Couldn’t check {source}. {}", software_error(error))
-    });
-    issues.extend(sources);
+    for (name, error) in &found.failed {
+        let issue = if name == "fwupd" {
+            "The firmware service (fwupd) couldn’t check for updates.".to_owned()
+        } else {
+            format!("Couldn’t check {name}. {}", software_error(error))
+        };
+        if !issues.contains(&issue) {
+            issues.push(issue);
+        }
+    }
     if found.offline && found.failed.is_empty() && (count > 0 || refused > 0 || found.restart) {
         issues.push("No network connection.".to_owned());
     }
@@ -480,7 +484,7 @@ pub(crate) fn group(
                     Icon::Settings,
                 ))
                 .help([format!("{kind} · {version}")])
-                .help(reasons.get(&update.offer).map(|reason| format!("Can’t install this update. {reason}")))
+                .help(reasons.get(&update.offer).map(|reason| (*reason).to_owned()))
                 .build(cx),
         );
     }

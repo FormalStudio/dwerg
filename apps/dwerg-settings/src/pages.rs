@@ -267,7 +267,11 @@ fn groups(page: Page) -> Vec<Together> {
         ],
         Page::Network | Page::Bluetooth | Page::Apps | Page::Users | Page::Printers | Page::Plugins => &[],
         Page::Headphones => &[("Connection", &["headphones.auto-connect"])],
-        Page::Privacy => &[("Screen Lock", &["lock."]), ("Login", &["session."]), ("Permissions", &["privacy."])],
+        Page::Privacy => &[
+            ("Screen Lock", &["lock."]),
+            ("Login", &["session.", "privacy.show-at-login"]),
+            ("Permissions", &["privacy."]),
+        ],
         Page::Fingerprint => &[("Screen Lock", &["lock.fingerprint"])],
         Page::Accessibility => &[
             ("Seeing", &["accessibility.high-contrast", "accessibility.large-text", "accessibility.screen-reader"]),

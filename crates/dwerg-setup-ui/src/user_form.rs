@@ -353,16 +353,17 @@ impl UserForm {
                     .disabled(disabled)
                     .size_full()
                     .on_click(cx.listener(move |form, _, _, cx| form.load(path.clone(), cx)));
-                let ring = selected
-                    .then(|| div().absolute().inset_0().rounded_full().border(px(2.)).border_color(cx.theme().accent));
+                let ring = selected.then(|| {
+                    div().absolute().inset(px(2.)).rounded_full().border(px(2.)).border_color(cx.theme().accent)
+                });
                 div()
                     .relative()
                     .flex_none()
                     .size(px(52.))
                     .p(px(4.))
-                    .children(ring)
-                    .child(avatar(person, 44.).id(format!("portrait-{i}")))
                     .child(div().absolute().inset_0().child(choose))
+                    .child(avatar(person, 44.).id(format!("portrait-{i}")))
+                    .children(ring)
             });
             h_flex().w_full().max_w(px(284.)).flex_wrap().justify_center().gap(px(6.)).children(buttons)
         });
