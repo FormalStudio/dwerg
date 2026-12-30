@@ -7,7 +7,7 @@ use async_io::{Timer, block_on};
 use dwerg_comp::control::Command;
 use dwerg_test::{Image, Role, budget, golden, program};
 use futures_lite::{StreamExt, future::or};
-use std::time::Duration;
+use std::{sync::mpsc, time::Duration};
 use zbus::{Connection, MatchRule, MessageStream, message::Type, zvariant::OwnedObjectPath};
 
 const SERVER: &str = "org.kde.JobViewServer";
@@ -523,9 +523,29 @@ fn a_slow_script_keeps_its_number_past_the_grace_period() {
     for n in [20, 30, 40] {
         // The bus executor expires the record on real time, independent of the compositor clock.
         std::thread::sleep(Duration::from_secs(11));
+        assert!(!desk.rows().contains("Backup"));
         ids.push(once(&desk, "Backup", first, value(n)));
+        desk.stage.rest(|_| true);
+        let rows = desk.rows();
+        assert!(rows.contains(&format!("\"Fraction\":0.{}", n / 10)), "step {n} is a live activity: {rows}");
     }
     assert_eq!(ids, [first; 4]);
+}
+
+#[test]
+fn an_expired_replay_cannot_lend_its_number_to_another_app() {
+    let desk = Desk::open(DARK, "1280x720");
+    // As on a fresh shell, the first number is still free when a script brings its old number back.
+    for id in [1, u32::MAX] {
+        assert_eq!(once(&desk, "Backup", id, activity(43)), id);
+    }
+    desk.stage.rest(|_| true);
+    assert_eq!(desk.rows().matches("Fraction").count(), 2);
+    std::thread::sleep(Duration::from_secs(11));
+    assert!(!desk.rows().contains("Backup"));
+    let other = once(&desk, "Other", 0, Hints::new());
+    assert!(![0, 1, u32::MAX].contains(&other), "issued a reserved number {other}");
+    assert_eq!(once(&desk, "Backup", 1, activity(54)), 1);
 }
 
 #[test]
@@ -614,6 +634,91 @@ fn ctrl_c_ends_a_wrapper_whose_shell_hangs() {
     assert!(Run::new("kill").args(["-CONT", &shell]).status().unwrap().success());
     assert!(waits, "the wrapper waited for the shell");
     assert_eq!(ended.and_then(|status| status.signal()), Some(libc::SIGINT), "the wrapper must stay interruptible");
+}
+
+struct Calls {
+    heard: mpsc::Sender<(String, String)>,
+    stall_completion: bool,
+}
+
+#[zbus::interface(name = "org.freedesktop.Notifications")]
+impl Calls {
+    #[allow(clippy::too_many_arguments, reason = "the arguments of org.freedesktop.Notifications.Notify")]
+    async fn notify(
+        &self,
+        app: &str,
+        replaces: u32,
+        icon: &str,
+        title: &str,
+        body: &str,
+        actions: Vec<String>,
+        hints: std::collections::HashMap<String, zbus::zvariant::OwnedValue>,
+        timeout: i32,
+    ) -> u32 {
+        let fields = format!("{app} {replaces} {icon} {title} {body} {actions:?} {hints:?} {timeout}");
+        self.heard.send((title.to_owned(), fields)).unwrap();
+        if self.stall_completion && replaces != 0 {
+            Timer::after(Duration::from_secs(4)).await;
+        }
+        1
+    }
+}
+
+fn listen(bus: &Bus, stall_completion: bool) -> (Connection, mpsc::Receiver<(String, String)>) {
+    let (heard, calls) = mpsc::channel();
+    let server = zbus::connection::Builder::address(&*bus.address)
+        .unwrap()
+        .serve_at(PATH, Calls { heard, stall_completion })
+        .unwrap()
+        .name(NAME)
+        .unwrap();
+    (block_on(server.build()).unwrap(), calls)
+}
+
+#[test]
+fn a_stalled_completion_preserves_the_command_status() {
+    use std::{process::Command as Run, time::Instant};
+    for interrupt in [false, true] {
+        let bus = Bus::start();
+        let (_server, calls) = listen(&bus, true);
+        let mut run = terminal(&bus).args(["sh", "-c", "exit 42"]).spawn().unwrap();
+        for _ in 0..2 {
+            calls.recv_timeout(Duration::from_secs(5)).unwrap();
+        }
+        let started = Instant::now();
+        if interrupt {
+            assert!(Run::new("kill").args(["-s", "INT", "--", &format!("-{}", run.id())]).status().unwrap().success());
+        }
+        let status = run.wait().unwrap();
+        assert_eq!(status.code(), Some(42));
+        assert!(started.elapsed() < Duration::from_secs(2), "waited for the stalled completion notice");
+    }
+}
+
+#[test]
+fn only_the_program_name_or_the_chosen_title_leaves_the_terminal() {
+    use std::process::Command as Run;
+    let bus = Bus::start();
+    let (_server, calls) = listen(&bus, false);
+    let marker = "REDACTION_TEST_MARKER";
+    for (program_path, chosen, title, outcome, code) in
+        [("/bin/true", None, "true", "finished", 0), ("/bin/false", Some("Build photos"), "Build photos", "failed", 1)]
+    {
+        let mut run = Run::new(program("dwerg-session"));
+        run.env("DBUS_SESSION_BUS_ADDRESS", &bus.address).env("RUST_LOG", "debug").arg("live");
+        if let Some(text) = chosen {
+            run.args(["--title", text]);
+        }
+        let output = run.args(["--", program_path, &format!("--password={marker}")]).output().unwrap();
+        assert_eq!(output.status.code(), Some(code));
+        assert!(!String::from_utf8_lossy(&output.stderr).contains(marker));
+        assert!(!String::from_utf8_lossy(&output.stdout).contains(marker));
+        for expected in [title.to_owned(), format!("{title} {outcome}")] {
+            let (summary, fields) = calls.recv_timeout(Duration::from_secs(2)).unwrap();
+            assert!(!fields.contains(marker), "the notification included a command argument");
+            assert_eq!(summary, expected);
+        }
+    }
 }
 
 #[test]

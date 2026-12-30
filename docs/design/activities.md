@@ -170,7 +170,11 @@ An adapter for each fills the same store:
 | Launcher progress | while `progress-visible` is true. Only if the app has no richer one running, else the same copy were there twice | a title: it is the app's name. No buttons |
 | KDE's jobs | each one. Dwerg answers `org.kde.JobViewServer`, both versions, if nobody has the name | |
 | Dwerg's own recording (3F) | always | |
-| `dwerg-session live -- just build` | always: a `task` with the command as its title, the time since it began, and at the end the result. The command keeps its terminal, its signals and its exit code | a percentage |
+| `dwerg-session live -- just build` | a `task` titled `just`, with elapsed time and the result. The command keeps its terminal, signals and exit code | a percentage |
+
+`dwerg-session live [--title TEXT] -- <command>` shows only the program's base name by default.
+The path and arguments stay out of the activity and the completion notice. To choose the text that appears
+in the bar, notifications and, when enabled, on the lock screen, use `dwerg-session live --title "Build photos" -- just build`.
 
 **What stays outside,** and is not guessed at:
 

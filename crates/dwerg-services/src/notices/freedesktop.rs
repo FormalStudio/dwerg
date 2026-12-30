@@ -1,6 +1,6 @@
 //! The numbered endpoint keeps the vendor hints beside the ordinary notification until promotion.
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     path::Path,
     sync::{Arc, Mutex},
     time::{Duration, Instant},
@@ -35,6 +35,7 @@ struct Record {
 #[derive(Default)]
 struct Registry {
     next: u32,
+    replayed: BTreeSet<u32>,
     records: BTreeMap<u32, Record>,
     hints: Hints,
 }
@@ -42,7 +43,13 @@ struct Registry {
 type Shared = Arc<Mutex<Registry>>;
 
 impl Registry {
-    fn number(&mut self, owner: &str, replaces: u32, name: &str, tag: &Option<(String, String)>) -> u32 {
+    fn number(
+        &mut self,
+        owner: &str,
+        replaces: u32,
+        name: &str,
+        tag: &Option<(String, String)>,
+    ) -> zbus::fdo::Result<u32> {
         // A sender may outlive the shell or wait longer than a one-shot activity stays visible.
         if replaces != 0
             && self.records.get(&replaces).is_none_or(|r| {
@@ -51,17 +58,24 @@ impl Registry {
                     || r.retired.is_some() && r.script.as_ref().is_some_and(|(who, _, _)| &**who == name)
             })
         {
-            return replaces;
+            // A replay can arrive out of order. Its number stays taken even after its record expires.
+            if replaces > self.next {
+                self.replayed.insert(replaces);
+            }
+            return Ok(replaces);
         }
         if tag.is_some()
             && let Some((&id, _)) = self.records.iter().find(|(_, r)| &r.tag == tag && !r.live)
         {
-            return id;
+            return Ok(id);
         }
         loop {
-            self.next = self.next.wrapping_add(1).max(1);
-            if !self.records.contains_key(&self.next) {
-                return self.next;
+            self.next = self
+                .next
+                .checked_add(1)
+                .ok_or_else(|| zbus::fdo::Error::LimitsExceeded("No notification numbers left".into()))?;
+            if !self.replayed.remove(&self.next) {
+                return Ok(self.next);
             }
         }
     }
@@ -104,7 +118,7 @@ impl Endpoint {
         mut hints: Fields,
         expire_timeout: i32,
         #[zbus(header)] header: Header<'_>,
-    ) -> u32 {
+    ) -> zbus::fdo::Result<u32> {
         let owner = header.sender().map(ToString::to_string).unwrap_or_default();
         let image = ["image-data", "image_data", "icon_data"].into_iter().find_map(|k| pixels(hints.remove(k)?));
         let string = |key| get::<&str>(&hints, key);
@@ -158,7 +172,7 @@ impl Endpoint {
         });
         let (id, live, was) = {
             let mut registry = self.records.lock().unwrap_or_else(|e| e.into_inner());
-            let id = registry.number(&owner, replaces_id, &notice.app_name, &tag);
+            let id = registry.number(&owner, replaces_id, &notice.app_name, &tag)?;
             notice.id = Id::Number(id);
             let now = Instant::now();
             let mut live = registry.hints.read(id, &owner, &notice, &hints, expire_timeout, now);
@@ -197,7 +211,7 @@ impl Endpoint {
             None => Delivery::Notice(Event::Shown(notice)),
         };
         let _ = self.out.send(event).await;
-        id
+        Ok(id)
     }
 
     async fn close_notification(
@@ -395,8 +409,11 @@ impl Server {
                                         async_io::Timer::at(deadline).await;
                                         let Some(records) = records.upgrade() else { return };
                                         let mut registry = records.lock().unwrap_or_else(|e| e.into_inner());
-                                        if registry.records.get(&id).is_some_and(|r| r.owner == who) {
-                                            registry.remove(id);
+                                        if registry.records.get(&id).is_some_and(|r| r.owner == who)
+                                            && let Some(record) = registry.records.remove(&id)
+                                            && let Some((name, ..)) = record.script
+                                        {
+                                            registry.hints.retire(id, name);
                                         }
                                     },
                                     "retire one-shot notification",

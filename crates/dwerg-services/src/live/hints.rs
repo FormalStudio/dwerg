@@ -2,7 +2,8 @@
 use super::{Activity, Kind, Progress, Source, State};
 use crate::notices::{Act, Notice, get, text};
 use std::{
-    collections::HashMap,
+    collections::{HashMap, VecDeque},
+    sync::Arc,
     time::{Duration, Instant, UNIX_EPOCH},
 };
 use zbus::zvariant::{OwnedValue, Value};
@@ -12,9 +13,20 @@ pub(crate) type Fields = HashMap<String, OwnedValue>;
 #[derive(Default)]
 pub(crate) struct Hints {
     values: HashMap<u32, (Instant, i32, bool)>,
+    // Keep only the last percentage of recent one-shot activities after their visible grace.
+    retired: VecDeque<(u32, Arc<str>, i32)>,
 }
 
 impl Hints {
+    pub fn retire(&mut self, id: u32, name: Arc<str>) {
+        if let Some((_, last, true)) = self.values.remove(&id) {
+            if self.retired.len() == 256 {
+                self.retired.pop_front();
+            }
+            self.retired.push_back((id, name, last));
+        }
+    }
+
     pub fn forget(&mut self, id: u32) {
         self.values.remove(&id);
     }
@@ -31,13 +43,15 @@ impl Hints {
         let string = |key| get::<&str>(fields, key);
         let kind = string("x-dwerg-live");
         let value = get::<i32>(fields, "value").filter(|n| (0..=100).contains(n));
+        let previous = self.retired.iter().position(|(key, ..)| *key == id).and_then(|i| self.retired.remove(i));
         if kind.is_none() {
             if fields.contains_key("x-canonical-private-synchronous") || (timeout > 0 && timeout < 3000) {
                 self.forget(id);
                 return None;
             }
             let n = value?;
-            let (start, last, live) = self.values.entry(id).or_insert((now, n, false));
+            let resumed = previous.is_some_and(|(_, name, last)| name == notice.app_name && n >= last);
+            let (start, last, live) = self.values.entry(id).or_insert((now, n, resumed));
             if n < *last {
                 *start = now;
                 *live = false;

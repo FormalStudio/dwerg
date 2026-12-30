@@ -3,8 +3,9 @@ use std::{
     collections::HashMap,
     ffi::OsString,
     os::unix::process::ExitStatusExt,
+    path::Path,
     process::{Command, ExitCode},
-    time::SystemTime,
+    time::{Duration, SystemTime},
 };
 use zbus::{Connection, zvariant::Value};
 
@@ -23,37 +24,27 @@ async fn send(bus: &Connection, id: u32, title: &str, state: &str, started: i64)
     bus.call_method(Some(NAME), PATH, Some(NAME), "Notify", &body).await?.body().deserialize()
 }
 
-fn terminal_signals(handler: Option<extern "C" fn(libc::c_int)>) -> std::io::Result<()> {
-    let handler = handler.map_or(libc::SIG_DFL, |f| f as *const () as libc::sighandler_t);
-    for signal in [libc::SIGINT, libc::SIGQUIT] {
-        // SAFETY: the only handlers are SIG_DFL and a static C function that touches no state.
-        if unsafe { libc::signal(signal, handler) } == libc::SIG_ERR {
-            return Err(std::io::Error::last_os_error());
-        }
-    }
-    Ok(())
-}
-
-pub fn run(args: Vec<OsString>) -> ExitCode {
-    let title = args.iter().map(|arg| arg.to_string_lossy()).collect::<Vec<_>>().join(" ");
+pub fn run(args: Vec<OsString>, title: Option<String>) -> ExitCode {
+    let title = title.unwrap_or_else(|| {
+        Path::new(&args[0]).file_name().map_or_else(|| "Command".into(), |name| name.to_string_lossy().into_owned())
+    });
     let started = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).unwrap_or_default().as_millis() as i64;
     let live = async_io::block_on(async {
         let bus = Connection::session().await.ok()?;
         let id = send(&bus, 0, &title, "running", started).await.ok()?;
         Some((bus, id))
     });
-    // Both bus calls must stay interruptible. During the command, exec resets caught signals
-    // in the child, whereas SIG_IGN would survive exec and silence Ctrl+C there too.
+    // The first bus call stays interruptible. From here through exit, only the child's status counts.
+    // exec resets caught signals in the child, whereas SIG_IGN would silence Ctrl+C there too.
     extern "C" fn wait_for_child(_: libc::c_int) {}
-    if let Err(error) = terminal_signals(Some(wait_for_child)) {
-        tracing::error!("cannot catch a terminal signal: {error}");
-        return ExitCode::FAILURE;
+    for signal in [libc::SIGINT, libc::SIGQUIT] {
+        // SAFETY: the handler has the C signal ABI, touches no state and lives until process exit.
+        if unsafe { libc::signal(signal, wait_for_child as *const () as libc::sighandler_t) } == libc::SIG_ERR {
+            tracing::error!("cannot catch a terminal signal: {}", std::io::Error::last_os_error());
+            return ExitCode::FAILURE;
+        }
     }
     let outcome = Command::new(&args[0]).args(&args[1..]).status();
-    if let Err(error) = terminal_signals(None) {
-        tracing::error!("cannot restore terminal signals: {error}");
-        return ExitCode::FAILURE;
-    }
     let (state, code) = match outcome {
         Ok(status) if status.success() => ("done", 0),
         Ok(status) if matches!(status.signal(), Some(libc::SIGINT | libc::SIGQUIT)) => {
@@ -71,7 +62,13 @@ pub fn run(args: Vec<OsString>) -> ExitCode {
             "done" => format!("{title} finished"),
             _ => title,
         };
-        let _ = async_io::block_on(send(&bus, id, &title, state, started));
+        let notify = async {
+            let _ = send(&bus, id, &title, state, started).await;
+        };
+        let limit = async {
+            async_io::Timer::after(Duration::from_millis(500)).await;
+        };
+        async_io::block_on(crate::leader::first(notify, limit));
     }
     ExitCode::from(code as u8)
 }

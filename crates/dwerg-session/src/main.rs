@@ -41,6 +41,9 @@ enum What {
     Report,
     /// Run a command with its elapsed time in the bar.
     Live {
+        /// Show this title in the bar and notifications. Defaults to the program name without arguments.
+        #[arg(long, value_name = "TEXT")]
+        title: Option<String>,
         #[arg(required = true, trailing_var_arg = true)]
         command: Vec<std::ffi::OsString>,
     },
@@ -73,7 +76,7 @@ fn main() -> ExitCode {
     let done = match Arguments::parse().what {
         None => leader::through_login_shell(),
         Some(What::Lead) => leader::lead(),
-        Some(What::Live { command }) => return live::run(command),
+        Some(What::Live { title, command }) => return live::run(command, title),
         Some(What::Greet) => greet::greet(),
         Some(What::Display) => {
             is_seen();
