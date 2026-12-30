@@ -6,7 +6,10 @@ use std::{
     time::{Duration, Instant},
 };
 
+use async_io::block_on;
 use dwerg_curtain::NO_GREETER;
+use dwerg_setup::Sessions;
+use zbus::connection::Builder;
 
 use crate::Failure;
 
@@ -17,20 +20,67 @@ const TRIES: u32 = 3;
 const USELESS: &str = "the login screen does not work on this machine";
 const WAIT: Duration = Duration::from_millis(500);
 
+/// How long logind may take for an answer.
+const ANSWERS: Duration = Duration::from_secs(5);
+
 pub fn greet() -> Result<(), Failure> {
-    keep(LIVED, WAIT, || {
+    let logind = block_on(async { Builder::system()?.method_timeout(ANSWERS).build().await });
+    let sessions = logind.map(|bus| Sessions::new(&bus));
+    let sessions = sessions.inspect_err(|error| tracing::warn!("nobody says who is logged in: {error}")).ok();
+    let is_beside = dwerg_curtain::is_beside();
+    if is_beside && sessions.as_ref().is_some_and(gives_way) {
+        return Ok(());
+    }
+    let ended = keep(LIVED, WAIT, || {
+        if let Some(sessions) = &sessions {
+            waits(sessions);
+        }
         let mut compositor = Command::new("dwerg");
         compositor.arg("--greeter");
         compositor
+    });
+    if let (Err(_), true, Some(sessions)) = (&ended, is_beside, &sessions) {
+        // GDM comes in place of the first login screen only, and nothing else would be seen on this terminal.
+        goes_back(sessions);
+    }
+    ended
+}
+
+/// After the session of a second user the login screen that the machine started with can be there, and one is enough.
+fn gives_way(sessions: &Sessions) -> bool {
+    let own = std::env::var("XDG_SESSION_ID").unwrap_or_else(|_| "auto".into());
+    block_on(sessions.go_to_another_login_screen(&own)).unwrap_or_else(|error| {
+        tracing::warn!("this login screen comes also when there is another one: {error}");
+        false
     })
+}
+
+/// A session can end while the one of somebody else is seen, and the login screen after it takes the displays from nobody.
+fn waits(sessions: &Sessions) {
+    if let Err(error) = block_on(sessions.wait_until_none_is_seen()) {
+        tracing::warn!("the login screen comes whoever is seen: {error}");
+    }
+}
+
+fn goes_back(sessions: &Sessions) {
+    let goes = async {
+        match sessions.open().await?.first() {
+            Some(session) => sessions.return_to(session).await,
+            None => Ok(()),
+        }
+    };
+    if let Err(error) = block_on(goes) {
+        tracing::error!("no session comes in place of the login screen: {error}");
+    }
 }
 
 /// Runs it until it has let somebody in.
 fn keep(lived: Duration, wait: Duration, mut program: impl FnMut() -> Command) -> Result<(), Failure> {
     let mut short = 0;
     loop {
+        let mut program = program();
         let begin = Instant::now();
-        let ended = program().status();
+        let ended = program.status();
         match &ended {
             Ok(status) if status.success() => return Ok(()),
             Ok(status) if status.code() == Some(NO_GREETER.into()) => return Err(USELESS.into()),

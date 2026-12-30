@@ -110,7 +110,7 @@ which that list does not have.
 | Enterprise login, web login | skip | **no** |
 | End session dialog and inhibitors | must | 2F, the end itself 2U |
 | Polkit agent | must | 2L |
-| Keyring prompt | must | 3D. Until then `gcr-prompter`, which D-Bus starts |
+| Keyring prompt | must | 3D, in the place of `gcr-prompter` |
 | Network secret agent | must | 3D |
 | Mount password, busy drive | should | 3D |
 | Removable drive notification | should | 3D |
@@ -124,14 +124,14 @@ which that list does not have.
 | Feature | Need | Package |
 | --- | --- | --- |
 | Input source switcher | must | 2B, shown by 2M |
-| Input methods with candidates | should | 2B for the protocol, 4D for the popup |
+| Input methods with candidates | should | 2B for the protocol, 4D for the popup, which is there |
 | Programs that type (`wtype`, an input method that hands keys on) | should | 2B |
 | On-screen keyboard | should | 4D |
 | Text scale and reduced motion | must | 1D |
-| High contrast | should | 4D |
-| Screen reader | should | 4D |
-| Magnifier | should | 4D |
-| Sticky, slow, bounce keys | should | 4D |
+| High contrast | should | 4D, `accessibility.high-contrast` for the shell, GTK and the portal |
+| Screen reader | should | 4D. Its keys are there, the shell's tree is not |
+| Magnifier | should | 4D, by Super+Alt+8 and Super+Alt+scroll, for each output on its own |
+| Sticky, slow, bounce keys | should | 4D, the compositor's half |
 | Dwell click, mouse keys | skip | **no** |
 
 ### Left out on purpose
@@ -301,9 +301,9 @@ From [`design/nativedesktop-apps.md`](design/nativedesktop-apps.md). Nothing her
 | `org.kde.StatusNotifierWatcher` | 2M |
 | `org.freedesktop.ScreenSaver`, `gsd-screensaver-proxy` | 2K |
 | `org.gnome.ScreenSaver` | yes, by the lock. GTK's portal asks for it, and GNOME's own service, which ends without GNOME's shell, would leave a start pending on the user's bus that hangs the next GNOME session, 2E |
-| `org.gnome.keyring.SystemPrompter` | 3D, `gcr-prompter` until then |
+| `org.gnome.keyring.SystemPrompter`, `PrivatePrompter` | 3D. The login's process has both before and after the shell, so the bus never starts `gcr-prompter` |
 | polkit agent | 2L |
-| `org.freedesktop.a11y.Manager` | 4D |
+| `org.freedesktop.a11y.Manager` | yes, by the compositor, for the program with Orca's name. What is typed at the lock or into a password is told to nobody |
 | `org.gtk.MountOperationHandler` | 3D |
 | `org.gnome.Mutter.*` | **no**. `ext-idle-notify-v1` is 2K, output management 2C, casts 3B |
 | `org.gnome.Shell` and its other names, `org.gnome.Shell.Extensions` | **no** |
@@ -322,7 +322,8 @@ From [`design/nativedesktop-apps.md`](design/nativedesktop-apps.md). Nothing her
 | `gsd-color` | 3E |
 | `gsd-keyboard` | 2B |
 | `gsd-rfkill` | 2F |
-| `gsd-print-notifications`, `gsd-printer` | **no** at first |
+| `gsd-print-notifications` | `printers` of `dwerg-services` |
+| `gsd-printer` | **no**: CUPS finds and adds printers without it |
 | `gsd-disk-utility-notify` | **no** at first |
 | `gsd-sharing`, `gsd-wwan`, `gsd-a11y-settings`, `gsd-usb-protection`, `gsd-smartcard`, `gsd-sound` | **no** |
 | Portal: Settings | 2L |

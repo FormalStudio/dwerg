@@ -3,9 +3,18 @@
 use std::path::PathBuf;
 
 use dwerg_curtain::{DESKTOP, SESSION};
-use dwerg_services::apps::{App, Apps, Session};
+use dwerg_services::{
+    apps::{App, Apps, Session},
+    bus,
+};
+use dwerg_setup::Sessions;
 
 use crate::lock::login;
+
+/// Has this one be seen in place of the login screen.
+pub async fn return_to(session: dwerg_setup::Session) -> Result<(), dwerg_setup::Error> {
+    Sessions::new(&bus::system().await?).return_to(&session).await
+}
 
 /// All of them, the one to begin with first. X11's are left out: greetd starts no server for them.
 pub fn installed(variable: impl Fn(&str) -> Option<String>) -> Vec<App> {
@@ -18,19 +27,20 @@ pub fn installed(variable: impl Fn(&str) -> Option<String>) -> Vec<App> {
     found
 }
 
-/// What greetd is to start for it.
-pub fn start(app: &App) -> login::Session {
+/// What greetd is to start for it. Beside the first login screen the session has the terminal that greetd found for both.
+pub fn start(app: &App, is_beside: bool) -> login::Session {
     let desktops = if app.desktops.is_empty() { app.name.clone() } else { app.desktops.join(":") };
+    // greetd names no terminal at the first one, since it would change to it at once.
+    let terminal = (!is_beside).then(|| format!("XDG_VTNR={SESSION}"));
+    let env = [
+        "XDG_SESSION_TYPE=wayland".to_owned(),
+        format!("XDG_SESSION_DESKTOP={}", app.id),
+        format!("DESKTOP_SESSION={}", app.id),
+        format!("XDG_CURRENT_DESKTOP={desktops}"),
+    ];
     login::Session {
         cmd: app.exec.iter().map(|word| quoted(word)).collect(),
-        env: vec![
-            "XDG_SESSION_TYPE=wayland".to_owned(),
-            // greetd names no terminal, since it would change to it at once.
-            format!("XDG_VTNR={SESSION}"),
-            format!("XDG_SESSION_DESKTOP={}", app.id),
-            format!("DESKTOP_SESSION={}", app.id),
-            format!("XDG_CURRENT_DESKTOP={desktops}"),
-        ],
+        env: env.into_iter().chain(terminal).collect(),
     }
 }
 
@@ -62,7 +72,9 @@ mod tests {
         let data = dir.path().display().to_string();
         let found = installed(|name| (name == "XDG_DATA_DIRS").then(|| data.clone()));
         assert_eq!(found.iter().map(|app| app.id.as_str()).collect::<Vec<_>>(), ["dwerg", "a"]);
-        let session = start(&found[0]);
+        let has_terminal = |is_beside| start(&found[0], is_beside).env.contains(&"XDG_VTNR=8".to_owned());
+        assert!(has_terminal(false) && !has_terminal(true));
+        let session = start(&found[0], false);
         assert_eq!(session.cmd, ["'/bin/dwerg'", r"'it'\''s'"]);
         assert!(session.env.contains(&"XDG_CURRENT_DESKTOP=Dwerg:GNOME".to_owned()));
     }

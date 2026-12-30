@@ -180,7 +180,7 @@ pub struct Desk {
 const SOCKET: &str = "wayland-test";
 
 /// How long anything may take: 30 seconds, or `DWERG_PATIENCE` for an emulated machine.
-fn patience() -> Duration {
+pub fn patience() -> Duration {
     Duration::from_secs(std::env::var("DWERG_PATIENCE").map_or(30, |seconds| seconds.parse().unwrap()))
 }
 
@@ -236,6 +236,13 @@ impl Desk {
         )
     }
 
+    /// Starts one that keeps its windows in this file, and has those of the session before from there.
+    pub fn with_session(outputs: &[&str], settings: &str, file: &Path) -> Self {
+        let outputs = outputs.iter().map(ToString::to_string).collect();
+        let options = DeskOptions { outputs, clock: ClockKind::Virtual, shell: Vec::new() };
+        Self::begin(options, None, settings, "--", &[("DWERG_DESK_SESSION", file)])
+    }
+
     /// Starts one that leaves with this curtain what the login screen shows of its user.
     pub fn with_curtain(outputs: &[&str], clock: ClockKind, settings: &str, curtain: &Path) -> Self {
         let outputs = outputs.iter().map(ToString::to_string).collect();
@@ -248,6 +255,13 @@ impl Desk {
         let outputs = outputs.iter().map(ToString::to_string).collect();
         let options = DeskOptions { outputs, clock: ClockKind::Virtual, shell: Vec::new() };
         Self::begin(options, None, "", "--", &[("XDG_DATA_HOME", data), ("XDG_DATA_DIRS", data)])
+    }
+
+    /// Starts on a machine whose batteries and chargers are in this folder, as in `/sys/class/power_supply`.
+    pub fn with_power(outputs: &[&str], folder: &Path) -> Self {
+        let outputs = outputs.iter().map(ToString::to_string).collect();
+        let options = DeskOptions { outputs, clock: ClockKind::Virtual, shell: Vec::new() };
+        Self::begin(options, None, "", "--", &[("DWERG_TEST_POWER_SUPPLY", folder)])
     }
 
     /// Like the session itself, with settings in place before the first frame.

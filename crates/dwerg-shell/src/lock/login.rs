@@ -89,6 +89,7 @@ fn listen(wire: &UnixStream, greetd: &UnixStream) -> io::Result<()> {
                 Ok(session) => outcome(ask(greetd, &Request::StartSession(&session))?),
                 Err(error) => Said::Unavailable(format!("no session: {error}")),
             },
+            Order::Leave => outcome(ask(greetd, &Request::CancelSession)?),
             // To a question that is not asked any more, or for the lock's.
             Order::Answer(_) | Order::Begin => continue,
         };
@@ -247,6 +248,22 @@ mod tests {
             json!({"type": "start_session", "cmd": ["dwerg-session"], "env": ["XDG_VTNR=8"]}),
         ];
         assert_eq!(asked, expected);
+    }
+
+    #[test]
+    fn whoever_has_a_session_already_gets_no_other_one() {
+        let asked = talk(
+            vec![success(), message(SECRET, "Password: "), success(), success()],
+            vec![
+                Ok(Order::User("kai".into())),
+                Err(Said::Asks { text: "Password: ".into(), echo: false }),
+                answer("a"),
+                Err(Said::Right),
+                Ok(Order::Leave),
+                Err(Said::Right),
+            ],
+        );
+        assert_eq!(asked[3], json!({"type": "cancel_session"}));
     }
 
     #[test]

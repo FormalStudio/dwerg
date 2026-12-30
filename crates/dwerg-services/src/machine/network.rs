@@ -3,8 +3,9 @@
 
 use std::{collections::HashMap, time::Duration};
 
+pub use dwerg_setup::wifi::can_be_password;
+use dwerg_setup::wifi::{JoinError, Wifi};
 use fs_dbus::{Watched, watch};
-use fs_network::ConnectError;
 pub use fs_network::{
     ConnectionState, Device, DeviceKind, Link, NetworkManager, Security, SignalStrength, Snapshot, WifiNetwork,
 };
@@ -39,29 +40,16 @@ pub enum Failure {
 
 /// Joins a network by its name: with this password, or with what is known of it.
 pub async fn join(bus: &Connection, network: &WifiNetwork, password: Option<&str>) -> Result<(), Failure> {
-    if !network.known && network.security.is_enterprise() {
-        return Err(Failure::Enterprise);
-    }
-    let joined = async {
-        // What is saved belongs to this user, who may save nothing for all without an administrator's password.
-        let manager = NetworkManager::connect(bus, std::env::var("USER").ok()).await?;
-        match password {
-            Some(password) => manager.connect_psk(&network.ssid, password).await,
-            None => manager.connect_saved(&network.ssid).await,
-        }
-    };
-    joined.await.map_err(|error| match error {
-        ConnectError::SecretsRequired => Failure::Password,
-        ConnectError::WrongPassword => Failure::WrongPassword,
-        ConnectError::Failed(why) => {
-            tracing::warn!("a wireless network is not joined: {why:?}");
+    // What is saved belongs to this user, who may save nothing for all without an administrator's password.
+    let wifi = Wifi::new(bus, std::env::var("USER").ok()).await.map_err(|_| Failure::Other)?;
+    wifi.join(network, password, |_| ()).await.map_err(|error| match error {
+        JoinError::NeedsPassword => Failure::Password,
+        JoinError::WrongPassword => Failure::WrongPassword,
+        JoinError::NeedsIdentity => Failure::Enterprise,
+        error => {
+            tracing::warn!("a wireless network is not joined: {error}");
             Failure::Other
         }
-        ConnectError::Timeout => {
-            tracing::warn!("a wireless network is not joined in time");
-            Failure::Other
-        }
-        _ => Failure::Other,
     })
 }
 
@@ -89,18 +77,6 @@ pub async fn forget(bus: &Connection, network: &WifiNetwork) -> zbus::Result<()>
 pub async fn use_wired(bus: &Connection, device: &str, on: bool) -> zbus::Result<()> {
     let manager = NetworkManager::connect(bus, None).await?;
     if on { manager.connect_wired(device).await } else { manager.disconnect_wired(device).await }
-}
-
-/// Whether a password for it can be one: WPA takes from 8 to 63 characters, or the key itself in 64 digits.
-pub fn can_be_password(security: Security, password: &str) -> bool {
-    match security {
-        Security::Wep => matches!(password.len(), 5 | 10 | 13 | 26),
-        Security::Sae => !password.is_empty(),
-        _ => {
-            (8..=63).contains(&password.len())
-                || password.len() == 64 && password.bytes().all(|it| it.is_ascii_hexdigit())
-        }
-    }
 }
 
 /// Tells of the devices and the networks in reach now and each time that they change. Nothing is what a machine without

@@ -12,29 +12,41 @@ license=(MIT)
 # libglvnd, vulkan-icd-loader and wayland. rtkit gives the compositor its priority, and
 # dconf writes GNOME's settings.
 depends=(
-    dbus dconf fontconfig freetype2 gcc-libs glibc libdisplay-info.so libglvnd libinput.so libjxl libpam.so noto-fonts-emoji
+    dbus dconf fontconfig freetype2 gcc-libs glibc libcrypt.so libdisplay-info.so libglvnd libinput.so libjxl libpam.so noto-fonts-emoji
     libpipewire-0.3.so libseat.so libudev.so libwayland-server.so libxcb libxkbcommon.so libxkbcommon-x11.so mesa rtkit systemd util-linux
     vulkan-driver vulkan-icd-loader wayland wl-clipboard xdg-desktop-portal xdg-desktop-portal-gtk xorg-xwayland
 )
 makedepends=(clang git nasm pkgconf rustup wayland-protocols)
 optdepends=(
+    'archlinux-appstream-data: names, pictures and descriptions of the apps of the repositories in the store'
+    'avahi: printers of the network'
+    'base-devel: build packages of the AUR in the store'
+    'bluez-obex: files over Bluetooth'
+    'cups: printers'
+    'cups-pk-helper: add printers as a user who is no administrator of CUPS'
+    'dnsmasq: share the connection as a Wi-Fi hotspot'
     'ffmpeg: record video from the screenshot picker'
     'libpulse: select system and microphone audio for recordings'
     'ddcutil: brightness keys on external monitors'
     'dwerg-clearstem: firmer small letters in GTK apps'
+    'flatpak: apps of Flathub and other remotes in the store'
     'fprintd: a finger that opens the lock'
+    'fwupd: newer firmware for the parts of the machine'
+    'geoclue: sunset for the night light, and the time zone where the machine is'
     'gcr-4: the ssh agent that GNOME uses'
     'gdm: the default login screen and fallback for the Dwerg greeter'
     'greetd: run the optional Dwerg login screen'
+    'iio-sensor-proxy: brightness that follows the light in the room'
     'gnome-keyring: a place for passwords'
     'pipewire-audio: the sounds of the volume keys and of notifications'
+    'polkit: install packages from the store'
     'sound-theme-freedesktop: these sounds'
     'trove: a file chooser, in place of the one of GTK'
     'wireplumber: sound, with pipewire'
 )
 backup=(
-    etc/dwerg/greetd.toml etc/dwerg/greeter-env.conf etc/nvidia/nvidia-application-profiles-rc.d/50-dwerg.json
-    etc/pam.d/dwerg etc/pam.d/dwerg-fingerprint etc/pam.d/dwerg-greeter etc/pam.d/dwerg-login
+    etc/dwerg/greetd.toml etc/dwerg/greeter-env.conf etc/dwerg/switch.toml etc/geoclue/conf.d/90-dwerg.conf etc/nvidia/nvidia-application-profiles-rc.d/50-dwerg.json
+    etc/pam.d/dwerg etc/pam.d/dwerg-fingerprint etc/pam.d/dwerg-greeter etc/pam.d/dwerg-login etc/pam.d/dwerg-switch
 )
 # Cargo leaves the function names in, without which a crash says nothing.
 options=(!strip !debug !lto)
@@ -51,7 +63,7 @@ build() {
     cd "$_root"
     DWERG_VERSION=$pkgver CARGO_PROFILE_RELEASE_STRIP=debuginfo CARGO_TARGET_DIR=$srcdir/target \
         cargo build --release --locked --package dwerg --package dwerg-plugin-api --package dwerg-plugin-host --package dwerg-curtain --package dwerg-shell --package dwerg-session --package dwerg-settings \
-        --package dwerg-settings-app --package dwerg-portal
+        --package dwerg-settings-app --package dwerg-store --package dwerg-store-app --package dwerg-portal --package dwerg-services
 }
 
 package() {

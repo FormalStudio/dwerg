@@ -20,6 +20,7 @@
 //! [`Watch`] hands it whenever the file changes; nothing changes in place. [`write`](fn@write) changes one key of the file.
 #![warn(missing_docs)]
 
+mod access;
 mod check;
 mod edit;
 mod encrypted;
@@ -33,6 +34,8 @@ mod layouts;
 mod list;
 mod parse;
 mod pins;
+mod providers;
+mod proxy;
 mod read;
 mod record;
 mod search;
@@ -53,6 +56,7 @@ use std::{
 
 pub use toml::Value;
 
+pub use access::{Accessibility, KeyFeedback, ZoomFollow};
 pub use check::Mistake;
 pub use encrypted::shows_at_login;
 pub use finger::is_touch_id;
@@ -66,6 +70,8 @@ pub use layouts::{
     write_display, write_display_layout, write_displays, write_workspace_layout,
 };
 pub use pins::{PinChange, of_pin, write_pin};
+pub use providers::{FILES, of_providers, providers};
+pub use proxy::{Proxy, ProxyMistake, ProxyMode, ProxyServer, ProxyStore};
 pub use read::{has_declarations, read_settings};
 pub use record::{
     About, Applies, Choice, Colour, Either, Field, Form, Import, Kind, Level, More, Page, Plugin, Record, Setting,
@@ -74,13 +80,16 @@ pub use record::{
 pub use search::search;
 pub use sections::{
     Accent, Antialiasing, App, AppNotices, Appearance, BACKGROUNDS, Bar, BarDisplays, BarEdge, BarHide, BarLockKeys,
-    BarTray, Click, Clock, Dock, Drag, Fit, Follow, Fonts, Hinting, Hours, MatugenStyle, Motion, Never, NowPlaying,
-    Overview, PICTURES, Picture, Privacy, QuickSettings, Scheme, ScreenEdges, Tiling, TilingLayout,
+    BarTray, Click, Clock, Dock, Drag, FirstDay, Fit, Follow, Fonts, Headphones, Hinting, Hours, MatugenStyle, Motion,
+    Never, NowPlaying, Overview, PICTURES, Picture, Privacy, QuickSettings, Scheme, ScreenEdges, Store, StoreEngine,
+    StoreList, Tiling, TilingLayout,
 };
+pub use sections::{GamePower, GameRefresh, OverlayPlane, Tearing};
+pub use sections::{Live, LiveLock};
 pub use startups::{Startup, Startups};
 pub use system::{
-    Dynamic, Lid, Lock, Night, NightLight, Notifications, Position, Power, PowerButton, ScreensaverStyle, Sound, Times,
-    UntilClosed, WorkspaceDirection, Workspaces, Workspread,
+    Dynamic, Lid, Lock, Night, NightLight, Notifications, Position, Power, PowerButton, ScreensaverStyle, Session,
+    Sound, Times, UntilClosed, UpdateCheck, Updates, WorkspaceDirection, Workspaces, Workspread,
 };
 pub use trial::{Trial, take_back};
 pub use watch::Watch;
@@ -118,6 +127,11 @@ pub fn kept_file(variable: impl Fn(&str) -> Option<OsString>) -> Option<PathBuf>
     Some(folder.join("dwerg/last-settings.toml"))
 }
 
+/// Where the windows of a session are kept for the next login, beside the file of [`kept_file`].
+pub fn session_beside(kept: &Path) -> PathBuf {
+    kept.with_file_name("session.json")
+}
+
 /// Where a value comes from. A later one wins over an earlier one.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Origin {
@@ -142,6 +156,8 @@ record::table! {
         pub apps: BTreeMap<String, App>,
         /// How things move.
         pub motion: Motion,
+        /// Connections to paired headphones.
+        pub headphones: Headphones,
         /// How windows share a workspace.
         pub tiling: Tiling,
         /// What differs for single displays.
@@ -152,6 +168,8 @@ record::table! {
         pub fonts: Fonts,
         /// The top bar.
         pub bar: Bar,
+        /// Live activities.
+        pub live: Live,
         /// The song in the bar.
         pub now_playing: NowPlaying,
         /// What opens from the icons at the end of the bar.
@@ -194,6 +212,14 @@ record::table! {
         pub pointing_stick: PointingStick,
         /// Single devices.
         pub input: Input,
+        /// The app store.
+        pub store: Store,
+        /// What the next login begins with.
+        pub session: Session,
+        /// New versions of what is installed.
+        pub updates: Updates,
+        /// Accessibility.
+        pub accessibility: Accessibility,
     }
 }
 

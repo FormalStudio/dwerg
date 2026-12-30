@@ -8,6 +8,7 @@ publish.workspace = true
 
 [dependencies]
 anyhow.workspace = true
+async-channel.workspace = true
 async-io.workspace = true
 clap.workspace = true
 dwerg-anim.workspace = true
@@ -16,6 +17,7 @@ dwerg-protocol = { workspace = true, features = ["client"] }
 dwerg-services.workspace = true
 dwerg-curtain.workspace = true
 dwerg-settings.workspace = true
+dwerg-setup.workspace = true
 dwerg-theme.workspace = true
 dwerg-ui.workspace = true
 icu_normalizer.workspace = true
@@ -25,6 +27,7 @@ libc.workspace = true
 nd-adwaita.workspace = true
 nd-gpui = { workspace = true, features = ["platform"] }
 nd-icons.workspace = true
+nd-system.workspace = true
 nd-theme.workspace = true
 pam-sys2.workspace = true
 resvg = { workspace = true, features = ["raster-images"] }
@@ -37,6 +40,9 @@ tracing-subscriber.workspace = true
 uuid.workspace = true
 wayland-client.workspace = true
 wayland-protocols = { workspace = true, features = ["client"] }
+wayland-protocols-misc = { workspace = true, features = ["client"] }
+xkbcommon.workspace = true
+zbus.workspace = true
 zeroize.workspace = true
 
 [dev-dependencies]

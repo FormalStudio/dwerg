@@ -1,26 +1,46 @@
-//! What apps are told of the user's settings: dark or light, the accent, contrast and reduced motion. The rest, such as
-//! the fonts, is GNOME's own keys, which the shell writes and GTK's backend reads.
+//! What apps are told of the user's settings: dark or light, the accent, contrast and reduced motion, and the proxy. The
+//! rest, such as the fonts, is GNOME's own keys, which the shell writes and GTK's backend reads. That has a list of its own
+//! of what it tells, and the proxy is not on it.
 //!
 //! GTK's backend has dark and contrast as well, from those keys, and they can say something else for a while. So it is
 //! asked from here and not by the portal itself, which would pass on what both say.
 
 use std::{
     collections::HashMap,
+    io,
+    path::Path,
     sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError},
 };
 
-use dwerg_settings::{Scheme, Settings, Watch};
+use async_io::Async;
+use dwerg_settings::{Proxy, ProxyStore, Scheme, Settings, Watch};
+use rustix::{
+    fs::inotify::{CreateFlags, WatchFlags, add_watch, init},
+    io::Errno,
+};
 use zbus::{
-    Connection, connection,
+    Connection, MatchRule, MessageStream, connection,
     export::ordered_stream::OrderedStreamExt,
     fdo, interface,
+    message::Type,
     object_server::SignalEmitter,
     proxy,
     proxy::CacheProperties,
     zvariant::{OwnedValue, Value},
 };
 
-use crate::{background::Background, screencast::ScreenCast, screenshot::Screenshot};
+use crate::{
+    access::{Access, Account},
+    background::Background,
+    capture::InputCapture,
+    chooser::{AppChooser, DynamicLauncher},
+    inhibit::Inhibit,
+    notification::Notification,
+    remote::RemoteDesktop,
+    screencast::ScreenCast,
+    screenshot::Screenshot,
+    shortcuts::GlobalShortcuts,
+};
 
 const NAME: &str = "org.freedesktop.impl.portal.desktop.dwerg";
 pub(crate) const PATH: &str = "/org/freedesktop/portal/desktop";
@@ -46,6 +66,7 @@ trait Gtk {
 struct Look {
     dark: bool,
     accent: (f64, f64, f64),
+    high_contrast: bool,
     reduced_motion: bool,
 }
 
@@ -54,6 +75,7 @@ impl Look {
         Self {
             dark: settings.appearance.style == Scheme::Dark,
             accent: rgb(settings.appearance.accent_rgb()),
+            high_contrast: settings.accessibility.high_contrast,
             reduced_motion: settings.motion.reduced,
         }
     }
@@ -63,8 +85,7 @@ impl Look {
             // Light is GNOME's, which is no preference: an app that is dark by itself, like one for films, stays so.
             ("color-scheme", u32::from(self.dark).into()),
             ("accent-color", self.accent.into()),
-            // The setting for more of it is WP 4D.
-            ("contrast", 0_u32.into()),
+            ("contrast", u32::from(self.high_contrast).into()),
             ("reduced-motion", u32::from(self.reduced_motion).into()),
         ]
     }
@@ -75,11 +96,11 @@ fn rgb([red, green, blue]: [u8; 3]) -> (f64, f64, f64) {
     (part(red), part(green), part(blue))
 }
 
-/// Whether an app asks for our keys. A name can end in a star, and none at all is everything.
-fn are_asked_for(namespaces: &[String]) -> bool {
+/// Whether an app asks for the keys of a namespace. A name can end in a star, and none at all is everything.
+fn is_asked_for(namespaces: &[String], namespace: &str) -> bool {
     let is_ours = |name: &String| match name.strip_suffix('*') {
-        Some(start) => APPEARANCE.starts_with(start),
-        None => name.is_empty() || name == APPEARANCE,
+        Some(start) => namespace.starts_with(start),
+        None => name.is_empty() || name == namespace,
     };
     namespaces.is_empty() || namespaces.iter().any(is_ours)
 }
@@ -88,9 +109,82 @@ fn lock(now: &Mutex<Option<Look>>) -> MutexGuard<'_, Option<Look>> {
     now.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
+/// The schemas of the proxy.
+const PROXY: [&str; 4] = [
+    "org.gnome.system.proxy",
+    "org.gnome.system.proxy.http",
+    "org.gnome.system.proxy.https",
+    "org.gnome.system.proxy.socks",
+];
+
+/// The proxy that apps were told of last. It is read when the first one asks.
+type Told = Arc<Mutex<Option<Proxy>>>;
+
+/// As it is now. `dconf` is a program, and its answer can take a while.
+async fn read_proxy() -> Option<Proxy> {
+    let (says, said) = async_channel::bounded(1);
+    let reads = move || says.try_send(ProxyStore::default().read()).unwrap_or_default();
+    std::thread::Builder::new().name("proxy".into()).spawn(reads).ok()?;
+    let read = said.recv().await.ok()?;
+    read.map_err(|error| tracing::warn!("apps are not told of the proxy: {error}")).ok()
+}
+
+async fn proxy_of(told: &Told) -> Proxy {
+    let known = told.lock().unwrap_or_else(PoisonError::into_inner).clone();
+    if let Some(known) = known {
+        return known;
+    }
+    let Some(read) = read_proxy().await else { return Proxy::default() };
+    // What a change has brought meanwhile is newer.
+    told.lock().unwrap_or_else(PoisonError::into_inner).get_or_insert(read).clone()
+}
+
+/// Its keys, in the types of GNOME's schemas.
+fn proxy_keys(proxy: &Proxy) -> Vec<(String, &'static str, Value<'static>)> {
+    let typed = |value: dwerg_settings::Value| match value {
+        dwerg_settings::Value::Boolean(is) => Some(is.into()),
+        dwerg_settings::Value::Integer(number) => i32::try_from(number).ok().map(Value::from),
+        dwerg_settings::Value::String(text) => Some(text.into()),
+        dwerg_settings::Value::Array(all) => {
+            let all = all.iter().filter_map(|one| one.as_str().map(str::to_owned));
+            Some(all.collect::<Vec<_>>().into())
+        }
+        _ => None,
+    };
+    proxy.keys().into_iter().filter_map(|(schema, key, value)| Some((schema, key, typed(value)?))).collect()
+}
+
+/// Tells apps of another proxy as soon as dconf has it, whoever has written it.
+async fn follow_proxy(bus: &Connection, told: &Told) -> zbus::Result<()> {
+    let rule = MatchRule::builder()
+        .msg_type(Type::Signal)
+        .interface("ca.desrt.dconf.Writer")?
+        .member("Notify")?
+        .path("/ca/desrt/dconf/Writer/user")?
+        .build();
+    let mut changes = MessageStream::for_match_rule(rule, bus, None).await?;
+    let to = SignalEmitter::new(bus, PATH)?;
+    while let Some(change) = futures_lite::StreamExt::next(&mut changes).await {
+        let change = change?;
+        let body = change.body();
+        let Ok((start, ends, _)) = body.deserialize::<(String, Vec<String>, String)>() else { continue };
+        if !ProxyStore::is_about(&start, &ends) {
+            continue;
+        }
+        let Some(now) = read_proxy().await else { continue };
+        let before = told.lock().unwrap_or_else(PoisonError::into_inner).replace(now.clone());
+        let before = before.as_ref().map(proxy_keys).unwrap_or_default();
+        for (schema, key, value) in proxy_keys(&now).into_iter().filter(|key| !before.contains(key)) {
+            Backend::setting_changed(&to, &schema, key, value).await?;
+        }
+    }
+    Ok(())
+}
+
 struct Backend {
     /// Nothing is the defaults, for a user without a home.
     now: Arc<Mutex<Option<Look>>>,
+    proxy: Told,
     gtk: GtkProxy<'static>,
 }
 
@@ -108,19 +202,33 @@ impl Backend {
             Namespaces::new()
         });
         all.remove(APPEARANCE);
-        if are_asked_for(&namespaces) {
+        if is_asked_for(&namespaces, APPEARANCE) {
             let ours = self.keys().into_iter().map(|(key, value)| Ok((key.to_owned(), value.try_to_owned()?)));
             all.insert(APPEARANCE.into(), ours.collect::<zbus::zvariant::Result<_>>().map_err(zbus::Error::from)?);
+        }
+        if PROXY.iter().any(|schema| is_asked_for(&namespaces, schema)) {
+            for (schema, key, value) in proxy_keys(&proxy_of(&self.proxy).await) {
+                if is_asked_for(&namespaces, &schema) {
+                    let value = value.try_to_owned().map_err(zbus::Error::from)?;
+                    all.entry(schema).or_default().insert(key.to_owned(), value);
+                }
+            }
         }
         Ok(all)
     }
 
     async fn read(&self, namespace: &str, key: &str) -> fdo::Result<OwnedValue> {
+        let missing = || fdo::Error::Failed(format!("there is no {namespace} {key}"));
+        if PROXY.contains(&namespace) {
+            let all = proxy_keys(&proxy_of(&self.proxy).await);
+            let one = all.into_iter().find(|(schema, name, _)| schema == namespace && *name == key);
+            return Ok(one.ok_or_else(missing)?.2.try_to_owned().map_err(zbus::Error::from)?);
+        }
         if namespace != APPEARANCE {
             return Ok(self.gtk.read(namespace, key).await?);
         }
         let ours = self.keys().into_iter().find(|(name, _)| *name == key);
-        let (_, value) = ours.ok_or_else(|| fdo::Error::Failed(format!("there is no {namespace} {key}")))?;
+        let (_, value) = ours.ok_or_else(missing)?;
         Ok(value.try_to_owned().map_err(zbus::Error::from)?)
     }
 
@@ -138,6 +246,56 @@ async fn tell(bus: &Connection, before: &Look, now: &Look) -> zbus::Result<()> {
     for ((key, value), _) in now.keys().into_iter().zip(before.keys()).filter(|(now, before)| now != before) {
         Backend::setting_changed(&to, APPEARANCE, key, value).await?;
     }
+    Ok(())
+}
+
+/// Tells Qt 6 and KDE's apps each time that the shell has written other colours for them, which only then read their file
+/// again. The value is no news: they take all of it from the file.
+async fn tell_qt(bus: &Connection, folder: &Path) -> zbus::Result<()> {
+    std::fs::create_dir_all(folder)?;
+    let watch = init(CreateFlags::NONBLOCK | CreateFlags::CLOEXEC).map_err(io::Error::from)?;
+    add_watch(&watch, folder, WatchFlags::MOVED_TO).map_err(io::Error::from)?;
+    let watch = Async::new(watch)?;
+    let to = SignalEmitter::new(bus, PATH)?;
+    loop {
+        watch.readable().await?;
+        let mut is_written = false;
+        let mut events = [0; 4096];
+        loop {
+            match rustix::io::read(watch.get_ref(), &mut events) {
+                // The names of the events are padded with zeros.
+                Ok(length) => is_written |= events[..length].windows(5).any(|name| name == b"ours\0"),
+                Err(Errno::AGAIN) => break,
+                Err(Errno::INTR) => {}
+                Err(error) => return Err(io::Error::from(error).into()),
+            }
+        }
+        if is_written {
+            Backend::setting_changed(&to, "org.kde.kdeglobals.General", "ColorScheme", "Dwerg".into()).await?;
+        }
+    }
+}
+
+/// What keeps to itself.
+async fn serve_others(bus: &Connection) -> zbus::Result<()> {
+    let server = bus.object_server();
+    server.at(PATH, Access).await?;
+    server.at(PATH, Account).await?;
+    server.at(PATH, AppChooser).await?;
+    server.at(PATH, DynamicLauncher).await?;
+    let captures = InputCapture::default();
+    server.at(PATH, captures.clone()).await?;
+    bus.executor().spawn(captures.sessions.follow_frontend(bus.clone()), "the frontend").detach();
+    let shortcuts = GlobalShortcuts::default();
+    server.at(PATH, shortcuts.clone()).await?;
+    bus.executor().spawn(shortcuts.sessions.follow_frontend(bus.clone()), "the frontend").detach();
+    let inhibit = Inhibit::default();
+    server.at(PATH, inhibit.clone()).await?;
+    bus.executor().spawn(inhibit.clone().follow_frontend(bus.clone()), "the frontend").detach();
+    bus.executor().spawn(inhibit.follow_lock(bus.clone()), "the lock").detach();
+    let notifications = Notification::default();
+    server.at(PATH, notifications.clone()).await?;
+    bus.executor().spawn(notifications.follow(bus.clone()), "notifications").detach();
     Ok(())
 }
 
@@ -175,7 +333,17 @@ pub async fn serve() -> zbus::Result<()> {
     let bus = connection::Builder::session()?.serve_at(PATH, Screenshot)?.build().await?;
     let gtk = GtkProxy::builder(&bus).cache_properties(CacheProperties::No).build().await?;
     let mut others = gtk.receive_setting_changed().await?;
-    bus.object_server().at(PATH, Backend { now, gtk }).await?;
+    let proxy = Told::default();
+    bus.object_server().at(PATH, Backend { now, proxy: proxy.clone(), gtk }).await?;
+    {
+        let (bus, own) = (bus.clone(), bus.clone());
+        let tells = async move {
+            if let Err(error) = follow_proxy(&bus, &proxy).await {
+                tracing::error!("apps are not told of another proxy: {error}");
+            }
+        };
+        own.executor().spawn(tells, "the proxy").detach();
+    }
     let background = Background::default();
     bus.object_server().at(PATH, background.clone()).await?;
     if let Err(error) = background.follow(bus.clone()) {
@@ -183,9 +351,20 @@ pub async fn serve() -> zbus::Result<()> {
     }
     let casts = ScreenCast::default();
     bus.object_server().at(PATH, casts.clone()).await?;
-    bus.executor().spawn(casts.follow_frontend(bus.clone()), "the frontend").detach();
+    bus.executor().spawn(casts.sessions.clone().follow_frontend(bus.clone()), "the frontend").detach();
+    bus.object_server().at(PATH, RemoteDesktop::new(casts)).await?;
+    serve_others(&bus).await?;
     // It is set only here.
     let _ = apps.set(bus.clone());
+    if let Some(folder) = dwerg_theme::qt::told_folder(variable) {
+        let (bus, own) = (bus.clone(), bus.clone());
+        let tells = async move {
+            if let Err(error) = tell_qt(&bus, &folder).await {
+                tracing::error!("Qt's apps are not told of other colours: {error}");
+            }
+        };
+        own.executor().spawn(tells, "Qt's colours").detach();
+    }
     bus.request_name(NAME).await?;
     let to = SignalEmitter::new(&bus, PATH)?;
     while let Some(signal) = others.next().await {

@@ -24,6 +24,9 @@ dwerg-shell = { path = "crates/dwerg-shell" }
 dwerg-services = { path = "crates/dwerg-services" }
 dwerg-curtain = { path = "crates/dwerg-curtain" }
 dwerg-settings = { path = "crates/dwerg-settings" }
+dwerg-setup = { path = "crates/dwerg-setup" }
+dwerg-setup-ui = { path = "crates/dwerg-setup-ui" }
+dwerg-store = { path = "crates/dwerg-store" }
 dwerg-theme = { path = "crates/dwerg-theme" }
 dwerg-plugin-api = { path = "crates/dwerg-plugin-api" }
 # For the tests of other crates only.
@@ -40,6 +43,7 @@ nd-backend-gpui = { git = "https://github.com/FormalStudio/NativeDesktop", rev =
 nd-gesture = { git = "https://github.com/FormalStudio/NativeDesktop", rev = "c284ef44988b194d8954d62be9fffbfcf8c1272c" }
 nd-gpui = { git = "https://github.com/FormalStudio/NativeDesktop", rev = "c284ef44988b194d8954d62be9fffbfcf8c1272c" }
 nd-icons = { git = "https://github.com/FormalStudio/NativeDesktop", rev = "c284ef44988b194d8954d62be9fffbfcf8c1272c" }
+nd-system = { git = "https://github.com/FormalStudio/NativeDesktop", rev = "c284ef44988b194d8954d62be9fffbfcf8c1272c" }
 nd-theme = { git = "https://github.com/FormalStudio/NativeDesktop", rev = "c284ef44988b194d8954d62be9fffbfcf8c1272c" }
 nd-ui = { git = "https://github.com/FormalStudio/NativeDesktop", rev = "c284ef44988b194d8954d62be9fffbfcf8c1272c" }
 
@@ -57,6 +61,15 @@ anyhow = "1"
 async-channel = "2"
 async-executor = "1"
 async-io = "2"
+async-lock = "3"
+# The versions that the lock file has for others.
+aes = "0.8"
+base64 = "0.22"
+cbc = { version = "0.1", features = ["alloc"] }
+getrandom = "0.3"
+hkdf = "0.12"
+num-bigint = "0.4"
+sha2 = "0.10"
 # The version that wgpu has. The library is loaded when it is needed.
 ash = { version = "=0.38.0", default-features = false, features = ["loaded", "std"] }
 bitflags = "2"
@@ -70,6 +83,7 @@ drm = "0.14"
 drm-ffi = "0.9"
 # In the version that resvg has.
 fontdb = { version = "0.23", default-features = false, features = ["fontconfig", "memmap"] }
+flate2 = "1"
 futures-lite = "2"
 gbm = { version = "0.18", default-features = false, features = ["drm-support"] }
 icu_normalizer = { version = "2", default-features = false, features = ["compiled_data"] }
@@ -77,23 +91,33 @@ icu_normalizer = { version = "2", default-features = false, features = ["compile
 input = { version = "0.10", default-features = false, features = ["libinput_1_30", "udev"] }
 fast_image_resize = "6.2.0"
 image = { version = "0.25.10", default-features = false, features = ["jpeg", "png", "webp"] }
+ipp = { version = "8", default-features = false }
 jxl-oxide = { version = "0.12.6", default-features = false }
 libc = "0.2"
 libdisplay-info = "0.4"
 material-colors = "0.5"
+moxcms = "0.8.2"
 openh264 = "0.9.10"
 pam-sys2 = "1"
 pipewire = "0.10.1"
 png = "0.18"
 pure-rust-locales = "0.8.2"
+qrcodegen = "1.8"
+# The version that others have.
+quick-xml = "0.41"
 re_mp4 = "0.6"
+# The version that Smithay has.
+reis = "0.7.1"
 rustix = { version = "1", features = ["event", "fs", "mm", "net", "param", "pipe", "process", "stdio", "system", "thread", "time"] }
 resvg = { version = "0.46", default-features = false }
 roxmltree = "0.21"
+# The lists of CachyOS are packed with Zstandard.
+ruzstd = { version = "0.9", default-features = false, features = ["std"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha1_smol = "1"
 shlex = "2"
+tar = { version = "0.4", default-features = false }
 tempfile = "3"
 thiserror = "2"
 toml = "0.9"
@@ -143,13 +167,13 @@ lto = "thin"
 # changes in a commit of its own that says why, together with the table in docs/ARCHITECTURE.md.
 [workspace.metadata.dwerg.deps]
 dwerg-anim = []
-dwerg-layout = ["dwerg-anim"]
+dwerg-layout = ["dwerg-anim", "serde"]
 dwerg-scene = ["dwerg-anim", "dwerg-layout"]
 dwerg-render = ["dwerg-scene", "smithay", "thiserror", "tracing"]
 dwerg-protocol = ["bitflags", "wayland-backend", "wayland-client", "wayland-protocols", "wayland-scanner", "wayland-server"]
 dwerg-comp = [
   "dwerg-anim", "dwerg-curtain", "dwerg-layout", "dwerg-scene", "dwerg-render", "dwerg-protocol", "dwerg-settings",
-  "smithay", "ash", "calloop-wayland-source", "chrono", "clap", "ttfx", "cosmic-text", "image", "input", "dwerg-theme", "libc", "nd-icons",
+  "smithay", "ash", "calloop-wayland-source", "chrono", "clap", "ttfx", "cosmic-text", "image", "input", "dwerg-theme", "libc", "moxcms", "nd-icons",
   "resvg", "rustix", "serde", "serde_json", "tempfile", "thiserror", "tracing", "wayland-client", "wayland-protocols", "xcursor",
 ]
 dwerg-tty = [
@@ -160,31 +184,47 @@ dwerg-bus = ["dwerg-comp", "async-io", "rustix", "tracing", "zbus"]
 dwerg = ["dwerg-bus", "dwerg-comp", "dwerg-curtain", "dwerg-settings", "dwerg-tty", "clap", "tracing-subscriber"]
 dwerg-ui = ["nd-gpui", "nd-theme", "nd-adwaita", "nd-gesture", "unicode-bidi", "unicode-segmentation"]
 dwerg-shell = [
-  "dwerg-anim", "dwerg-curtain", "dwerg-ui", "dwerg-protocol", "dwerg-services", "dwerg-settings", "dwerg-theme",
+  "nd-system", "async-channel",
+  "dwerg-anim", "dwerg-curtain", "dwerg-ui", "dwerg-protocol", "dwerg-services", "dwerg-settings", "dwerg-setup", "dwerg-theme",
   "dwerg-plugin-api",
   "nd-gpui", "nd-theme", "nd-adwaita", "nd-icons", "anyhow", "async-io", "clap", "fast_image_resize", "icu_normalizer",
-  "image", "libc", "pam-sys2", "resvg", "rustix", "serde", "serde_json", "tracing", "tracing-subscriber", "uuid",
-  "wayland-client", "wayland-protocols", "zeroize",
+  "image", "libc", "pam-sys2", "resvg", "rustix", "serde", "serde_json", "tempfile", "tracing", "tracing-subscriber", "uuid",
+  "wayland-client", "wayland-protocols", "wayland-protocols-misc", "xkbcommon", "zbus", "zeroize",
 ]
 dwerg-services = [
+  "dwerg-settings", "dwerg-setup",
   "async-channel", "async-io", "blocking", "chrono", "futures-lite", "image", "openh264", "pipewire", "pure-rust-locales", "re_mp4", "rustix",
-  "zbus", "tracing", "thiserror", "serde", "serde_json", "sha1_smol", "ureq", "url", "zeroize",
+  "zbus", "tracing", "thiserror", "serde", "serde_json", "sha1_smol", "ureq", "url", "zeroize", "dwerg-store", "ipp",
+  "aes", "base64", "cbc", "getrandom", "hkdf", "num-bigint", "sha2", "shlex", "x11rb",
   "fs-audio", "fs-bluez", "fs-dbus", "fs-kopuz", "fs-media", "fs-menu", "fs-mpris", "fs-network", "fs-notifd",
   "fs-system", "fs-tray", "fs-upower",
 ]
-dwerg-settings = ["libc", "rustix", "serde", "shlex", "tempfile", "thiserror", "toml", "tracing"]
+dwerg-settings = ["dwerg-theme", "libc", "rustix", "serde", "shlex", "tempfile", "thiserror", "toml", "tracing"]
+dwerg-setup = [
+  "dwerg-settings", "async-io", "async-lock", "chrono", "fs-network", "futures-lite", "icu_normalizer", "image", "jiff", "pure-rust-locales",
+  "roxmltree", "rustix", "serde", "tempfile", "thiserror", "tracing", "xkbcommon", "zbus", "zeroize",
+]
+dwerg-setup-ui = ["dwerg-setup", "nd", "nd-adwaita"]
 dwerg-settings-app = [
+  "dwerg-store",
+  "dwerg-setup", "dwerg-setup-ui", "chrono",
+  "futures-lite",
   "dwerg-plugin-api",
   "async-channel", "async-executor", "async-io", "dwerg-services", "dwerg-settings", "dwerg-ui", "fontdb", "image",
-  "nd", "nd-backend-gpui", "nd-ui", "roxmltree", "rustix", "serde", "toml", "tracing", "tracing-subscriber", "wayland-client",
+  "nd", "nd-backend-gpui", "nd-ui", "qrcodegen", "roxmltree", "rustix", "serde", "toml", "tracing", "tracing-subscriber", "wayland-client",
   "wayland-protocols-wlr", "xcursor", "xkbcommon", "zbus", "zeroize",
 ]
+dwerg-store = [
+  "dwerg-settings", "async-channel", "blocking", "flate2", "quick-xml", "rustix", "ruzstd", "serde", "serde_json", "tar", "thiserror",
+  "tracing", "ureq", "url",
+]
+dwerg-store-app = ["async-channel", "async-io", "dwerg-store", "dwerg-theme", "image", "zbus", "nd", "nd-adwaita", "nd-icons", "tracing", "tracing-subscriber"]
 dwerg-theme = ["image", "jxl-oxide", "material-colors", "serde", "serde_json", "thiserror", "toml"]
 dwerg-curtain = ["libc", "rustix", "serde", "serde_json", "tempfile", "tracing", "tracing-subscriber"]
-dwerg-session = ["dwerg-curtain", "dwerg-settings", "zbus", "async-io", "clap", "serde", "serde_json", "tracing", "tracing-subscriber"]
+dwerg-session = ["dwerg-curtain", "dwerg-settings", "dwerg-setup", "dwerg-theme", "zbus", "async-io", "clap", "libc", "serde", "serde_json", "tracing", "tracing-subscriber"]
 dwerg-portal = [
-  "dwerg-protocol", "dwerg-settings", "async-channel", "async-io", "futures-lite", "gbm", "image", "pipewire", "rustix",
-  "tracing", "tracing-subscriber", "wayland-client", "wayland-protocols", "zbus",
+  "dwerg-protocol", "dwerg-settings", "dwerg-theme", "async-channel", "async-io", "futures-lite", "gbm", "image", "pipewire", "reis",
+  "rustix", "serde", "serde_json", "tracing", "tracing-subscriber", "wayland-client", "wayland-protocols", "xkbcommon", "zbus",
 ]
 dwerg-plugin-api = ["rustix", "serde", "toml"]
 dwerg-plugin-host = ["landlock", "libc", "rquickjs", "seccompiler"]

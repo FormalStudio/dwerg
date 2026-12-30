@@ -6,7 +6,11 @@ use std::io;
 pub use dwerg_protocol::server::dwerg_desktop_v1::End;
 use smithay::reexports::calloop::channel::{self, SyncSender};
 
-use crate::{Error, State, idle::Asked};
+use crate::{
+    Error, State,
+    a11y::keys::{KeyEvent, Wants},
+    idle::Asked,
+};
 
 /// How many facts wait at most. More of them hold up the thread that brings them and nothing else.
 const WAIT: usize = 16;
@@ -25,6 +29,8 @@ pub enum News {
     Asked(Vec<Asked>),
     /// logind refused to end the session.
     EndRefused,
+    /// A screen reader, by its name on the bus, wants this of the keys.
+    Keys(String, Wants),
 }
 
 /// Brings [`News`] to the compositor, from any thread.
@@ -36,6 +42,18 @@ impl Teller {
     pub fn tell(&self, news: News) -> bool {
         self.0.send(news).is_ok()
     }
+}
+
+/// How the machine is to sleep. What it can not do is a plain [`Self::Suspend`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Sleep {
+    /// With its memory on.
+    #[default]
+    Suspend,
+    /// The same, and it hibernates after a while.
+    ThenHibernate,
+    /// With its memory on the disk, and off.
+    Hibernate,
 }
 
 /// Takes what the compositor has to say. Each method returns at once, whatever the bus does.
@@ -56,7 +74,7 @@ pub trait Bus {
     fn is_asleep(&mut self, night: u64);
 
     /// The machine is to sleep.
-    fn suspend(&mut self);
+    fn suspend(&mut self, how: Sleep);
 
     /// The machine is to be turned off.
     fn power_off(&mut self);
@@ -69,6 +87,9 @@ pub trait Bus {
 
     /// The input method does not answer, and typing goes on without it. For the user.
     fn input_method_hangs(&mut self);
+
+    /// A key went down or up that a screen reader wants to hear of.
+    fn key(&mut self, event: KeyEvent);
 }
 
 /// The buses, once there are any.
@@ -84,6 +105,7 @@ impl State {
             channel::Event::Msg(News::Woke) => state.woke(),
             channel::Event::Msg(News::Asked(asked)) => state.asked_on_bus(asked),
             channel::Event::Msg(News::EndRefused) => state.end_refused(),
+            channel::Event::Msg(News::Keys(who, wants)) => state.wants_keys(who, wants),
             channel::Event::Closed => {}
         };
         self.handle.insert_source(news, heard).map_err(|error| Error::Loop(error.to_string()))?;

@@ -1,6 +1,8 @@
 //! What an app asks the shell for on the user's bus, as it would ask any app: an action of
 //! `org.freedesktop.Application`, with the token of the press that it is for. Anybody on the bus can call this, so nothing
 //! here says that the user wanted it. That the token does, which only the compositor can read.
+//!
+//! To switch users takes none: logind locks a session for any program of its user, and lets them bring another one.
 
 use std::collections::HashMap;
 
@@ -17,6 +19,48 @@ const APPLICATION: &str = "org.freedesktop.Application";
 
 /// The action that opens the emoji picker.
 pub const EMOJI_PICKER: &str = "emoji-picker";
+
+/// The action that locks the session and has the login screen come for somebody else. It is answered once that is done.
+pub const SWITCH_USER: &str = "switch-user";
+
+/// What somebody wants of the shell.
+#[derive(Debug)]
+pub enum Request {
+    /// A picker, with the token of the press.
+    Open(Picker, String),
+    /// The login screen beside this session.
+    SwitchUser(Answer),
+}
+
+/// Whoever asked waits for this.
+#[derive(Debug)]
+pub struct Answer {
+    bus: Connection,
+    call: Message,
+}
+
+impl Answer {
+    /// Says that it is done, or why it is not.
+    pub async fn give(self, done: Result<(), String>) {
+        let header = self.call.header();
+        let answered = match done {
+            Ok(()) => self.bus.reply(&header, &()).await,
+            Err(why) => self.bus.reply_error(&header, "org.freedesktop.DBus.Error.Failed", &why).await,
+        };
+        if let Err(error) = answered {
+            tracing::debug!(%error, "whoever asked has no answer");
+        }
+    }
+}
+
+/// What a call asks for.
+#[derive(Debug, PartialEq, Eq)]
+enum Wanted {
+    Open(Picker, String),
+    SwitchUser,
+    /// A picker without the token of a press.
+    Nothing,
+}
 
 /// The picker an app wants to open with the token of a press.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -52,32 +96,36 @@ impl Asks {
         Ok(Self { bus, messages })
     }
 
-    /// The token of the next app that asks for a picker, or none when the bus is gone.
-    pub async fn next(&mut self) -> zbus::Result<Option<(Picker, String)>> {
+    /// What is asked for next, or none when the bus is gone.
+    pub async fn next(&mut self) -> zbus::Result<Option<Request>> {
         while let Some(message) = self.messages.next().await {
             let message = message?;
             if message.message_type() != Type::MethodCall {
                 continue;
             }
             let header = message.header();
-            let (token, answered) = match asked(&message) {
-                Ok(token) => (token, self.bus.reply(&header, &()).await),
-                Err((error, why)) => (None, self.bus.reply_error(&header, error, &why).await),
+            let (wanted, answered) = match asked(&message) {
+                Ok(Wanted::SwitchUser) => {
+                    let answer = Answer { bus: self.bus.clone(), call: message.clone() };
+                    return Ok(Some(Request::SwitchUser(answer)));
+                }
+                Ok(wanted) => (wanted, self.bus.reply(&header, &()).await),
+                Err((error, why)) => (Wanted::Nothing, self.bus.reply_error(&header, error, &why).await),
             };
             // One caller that can not be answered ends nothing for the others.
             if let Err(error) = answered {
                 tracing::debug!(%error, "an app has no answer");
             }
-            if token.is_some() {
-                return Ok(token);
+            if let Wanted::Open(picker, token) = wanted {
+                return Ok(Some(Request::Open(picker, token)));
             }
         }
         Ok(None)
     }
 }
 
-/// The token in a call, if it has one, or what is wrong with the call.
-fn asked(call: &Message) -> Result<Option<(Picker, String)>, (&'static str, String)> {
+/// What a call wants, or what is wrong with it.
+fn asked(call: &Message) -> Result<Wanted, (&'static str, String)> {
     let header = call.header();
     let is = |name: Option<&str>, wanted: &str| name == Some(wanted);
     let at_path = is(header.path().map(|path| path.as_str()), PATH);
@@ -92,14 +140,16 @@ fn asked(call: &Message) -> Result<Option<(Picker, String)>, (&'static str, Stri
     let picker = match action {
         EMOJI_PICKER => Picker::Emoji,
         "clipboard-history" => Picker::Clipboard,
-        _ => return Err(invalid("unknown picker".into())),
+        SWITCH_USER => return Ok(Wanted::SwitchUser),
+        _ => return Err(invalid("unknown action".into())),
     };
     // GTK has the second one from when tokens were of X11.
     let token = ["activation-token", "desktop-startup-id"].iter().find_map(|name| match platform.get(name) {
         Some(Value::Str(token)) => Some(token.as_str()),
         _ => None,
     });
-    Ok(token.filter(|token| !token.is_empty() && token.len() <= LONGEST_TOKEN).map(|token| (picker, token.to_owned())))
+    let token = token.filter(|token| !token.is_empty() && token.len() <= LONGEST_TOKEN);
+    Ok(token.map_or(Wanted::Nothing, |token| Wanted::Open(picker, token.to_owned())))
 }
 
 #[cfg(test)]
@@ -118,9 +168,9 @@ mod tests {
     fn an_app_hands_over_its_token_by_either_name() {
         for name in ["activation-token", "desktop-startup-id"] {
             let asks = call(PATH, EMOJI_PICKER, [(name, Value::from("a-token"))].into());
-            assert_eq!(asked(&asks).unwrap(), Some((Picker::Emoji, "a-token".into())));
+            assert_eq!(asked(&asks).unwrap(), Wanted::Open(Picker::Emoji, "a-token".into()));
             let history = call(PATH, "clipboard-history", [(name, Value::from("a-token"))].into());
-            assert_eq!(asked(&history).unwrap(), Some((Picker::Clipboard, "a-token".into())));
+            assert_eq!(asked(&history).unwrap(), Wanted::Open(Picker::Clipboard, "a-token".into()));
         }
     }
 
@@ -128,9 +178,14 @@ mod tests {
     fn what_is_no_token_is_none() {
         let long = "x".repeat(LONGEST_TOKEN + 1);
         for value in [Value::from(""), Value::from(&*long), Value::from(7u32)] {
-            assert_eq!(asked(&call(PATH, EMOJI_PICKER, [("activation-token", value)].into())), Ok(None));
+            assert_eq!(asked(&call(PATH, EMOJI_PICKER, [("activation-token", value)].into())), Ok(Wanted::Nothing));
         }
-        assert_eq!(asked(&call(PATH, EMOJI_PICKER, Platform::new())), Ok(None));
+        assert_eq!(asked(&call(PATH, EMOJI_PICKER, Platform::new())), Ok(Wanted::Nothing));
+    }
+
+    #[test]
+    fn somebody_else_can_be_let_in_without_a_token() {
+        assert_eq!(asked(&call(PATH, SWITCH_USER, Platform::new())), Ok(Wanted::SwitchUser));
     }
 
     #[test]

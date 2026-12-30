@@ -95,10 +95,16 @@ pub struct App {
     pub single_window: bool,
     /// Whether it is for the user to start. The others are here for their windows' names and icons.
     pub shown: bool,
+    /// Whether it is a game that its launcher knows of and no desktop file. It is found by its name and in no list.
+    pub game: bool,
     /// What else it can do.
     pub actions: Vec<Action>,
     /// What `XDG_CURRENT_DESKTOP` is in it, when it is a session to log into.
     pub desktops: Vec<String>,
+    /// The types of files that it opens, and of addresses as `x-scheme-handler/https`.
+    pub types: Vec<String>,
+    /// What it is, by the names of the Desktop Menu Specification.
+    pub categories: Vec<String>,
 }
 
 impl App {
@@ -150,8 +156,11 @@ impl App {
             class: entry.text("StartupWMClass").unwrap_or_default(),
             single_window: entry.is("SingleMainWindow") || entry.is("X-GNOME-SingleWindow"),
             shown,
+            game: false,
             actions: actions.collect(),
             desktops: entry.list("DesktopNames"),
+            types: entry.list("MimeType"),
+            categories: entry.list("Categories"),
             exec,
             on_bus,
             icon,
@@ -205,7 +214,7 @@ impl<'a> Group<'a> {
     }
 }
 
-fn groups(text: &str) -> HashMap<&str, HashMap<&str, &str>> {
+pub(crate) fn groups(text: &str) -> HashMap<&str, HashMap<&str, &str>> {
     let mut groups: HashMap<&str, HashMap<&str, &str>> = HashMap::new();
     let mut group = None;
     for line in text.lines().map(str::trim_end).filter(|line| !line.starts_with('#')) {

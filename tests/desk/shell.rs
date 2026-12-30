@@ -187,3 +187,25 @@ fn a_shell_that_answers_stays() {
     std::thread::sleep(HANGS);
     assert_eq!(desk.report().shell, shell);
 }
+
+/// Another session can have the displays before this one has drawn on any.
+#[test]
+fn the_shell_stays_without_a_display_and_has_a_panel_on_the_next() {
+    let shell = vec![program("dwerg-shell").into()];
+    let desk = Desk::with(DeskOptions { outputs: vec!["640x480".into()], clock: ClockKind::Real, shell });
+    let panel = |report: &Report| {
+        let is_there = report.surfaces.iter().any(|s| s.role == u32::from(Role::Panel) && s.picture.is_some());
+        report.shell.filter(|_| is_there)
+    };
+    let first = desk.until("it has a panel", |report| panel(report).is_some()).shell.unwrap();
+    desk.control(&Command::Disconnect { output: 1 });
+    std::thread::sleep(Duration::from_secs(1));
+    assert_eq!(desk.report().shell, Some(first), "it ended with its panel");
+
+    std::process::Command::new("kill").args(["-9", &first.to_string()]).status().unwrap();
+    let begun = desk.until("there is another", |report| report.shell.is_some_and(|shell| shell != first)).shell;
+    std::thread::sleep(Duration::from_secs(2));
+    assert_eq!(desk.report().shell, begun, "it ended without a panel");
+    desk.control(&Command::Connect { output: "640x480".into() });
+    desk.until("the display has a panel", |report| panel(report) == begun);
+}

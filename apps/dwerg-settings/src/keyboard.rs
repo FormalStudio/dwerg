@@ -49,7 +49,6 @@ struct Together {
 }
 
 /// What XKB has.
-#[derive(Debug, Default, PartialEq)]
 struct Rules {
     /// By their labels.
     layouts: Vec<Named>,
@@ -59,12 +58,13 @@ struct Rules {
 static RULES: LazyLock<Rules> = LazyLock::new(|| {
     let context = xkb::Context::new(xkb::CONTEXT_NO_FLAGS);
     let files = context.include_paths().map(|folder| folder.join("rules/evdev.xml"));
-    files.filter_map(|file| std::fs::read_to_string(file).ok()).find_map(|text| Rules::read(&text)).unwrap_or_else(
-        || {
-            tracing::warn!("XKB has no list of its layouts");
-            Rules::default()
-        },
-    )
+    let options = files.filter_map(|file| std::fs::read_to_string(file).ok()).find_map(|text| read_options(&text));
+    let options = options.unwrap_or_else(|| {
+        tracing::warn!("XKB has no list of its options");
+        Vec::new()
+    });
+    let layouts = dwerg_setup::layouts().into_iter().map(|one| Named { name: one.layout.into(), label: one.label });
+    Rules { layouts: layouts.collect(), options }
 });
 
 static SYSTEM: LazyLock<SystemKeyboard> = LazyLock::new(SystemKeyboard::of_this);
@@ -79,28 +79,16 @@ fn named(node: Node<'_, '_>) -> Option<Named> {
     Some(Named { name: text("name")?, label: text("description")? })
 }
 
-impl Rules {
-    fn read(text: &str) -> Option<Self> {
-        let options = ParsingOptions { allow_dtd: true, ..ParsingOptions::default() };
-        let file = Document::parse_with_options(text, options).ok()?;
-        let all = |list, one| children(file.root_element(), list).flat_map(move |list| children(list, one));
-        let mut layouts = Vec::new();
-        for layout in all("layoutList", "layout") {
-            // The one that somebody writes in a file of their own is `custom`, and is in the list also where there is none.
-            let Some(plain) = named(layout).filter(|one| one.name != "custom") else { continue };
-            let variants = children(layout, "variantList").flat_map(|list| children(list, "variant")).filter_map(named);
-            let variants = variants.map(|one| Named { name: format!("{}({})", plain.name, one.name), ..one });
-            layouts.extend(variants);
-            layouts.push(plain);
-        }
-        layouts.sort_by(|one, other| one.label.cmp(&other.label));
-        let groups = all("optionList", "group").filter_map(|group| {
-            let is_many = group.attribute("allowMultipleSelection") == Some("true");
-            let options = children(group, "option").filter_map(named).collect();
-            Some(Together { label: named(group)?.label, is_many, options })
-        });
-        Some(Self { layouts, options: groups.collect() })
-    }
+fn read_options(text: &str) -> Option<Vec<Together>> {
+    let options = ParsingOptions { allow_dtd: true, ..ParsingOptions::default() };
+    let file = Document::parse_with_options(text, options).ok()?;
+    let groups = children(file.root_element(), "optionList").flat_map(|list| children(list, "group"));
+    let groups = groups.filter_map(|group| {
+        let is_many = group.attribute("allowMultipleSelection") == Some("true");
+        let options = children(group, "option").filter_map(named).collect();
+        Some(Together { label: named(group)?.label, is_many, options })
+    });
+    Some(groups.collect())
 }
 
 /// Whether it is one of the two that are chosen here.
@@ -236,6 +224,51 @@ fn is_in(one: &Named, wanted: &str) -> bool {
     wanted.to_lowercase().split_whitespace().all(|word| text.contains(word))
 }
 
+pub fn methods(
+    engines: &dwerg_services::engines::Engines,
+    wanted: &str,
+    locked: bool,
+    model: &Entity<Model>,
+    cx: &App,
+) -> Option<AnyElement> {
+    const KEY: &str = "keyboard.input-methods";
+    let enabled = set_here(KEY, model.read(cx));
+    if engines.framework.is_none() && enabled.is_empty() {
+        return None;
+    }
+    let mut choices = engines.choices.clone();
+    for id in &enabled {
+        if !choices.iter().any(|(name, _)| name == id) {
+            choices.push((id.clone(), id.clone()));
+        }
+    }
+    let status =
+        engines.framework.map_or_else(|| "No input method is running".into(), |name| format!("{name} is running"));
+    let header = prefs::row("input-framework".into(), status).build(cx);
+    let rows = choices.into_iter().filter_map(|(id, label)| {
+        if !format!("{label} {id}").to_lowercase().contains(&wanted.to_lowercase()) {
+            return None;
+        }
+        let model = model.clone();
+        let row = format!("engine-{id}-row");
+        let control = switch(format!("engine-{id}"))
+            .label(label.clone())
+            .checked(enabled.contains(&id))
+            .tab_stop(!locked)
+            .disabled(locked)
+            .on_toggle(move |to: &Toggled, _, cx| {
+                model.update(cx, |model, cx| {
+                    let mut methods = set_here(KEY, model);
+                    methods.retain(|name| name != &id);
+                    methods.extend(to.checked.then(|| id.clone()));
+                    put(KEY, methods, model, cx);
+                });
+            });
+        Some(prefs::row(row, label).control(control).build(cx))
+    });
+    Some(prefs::group(Some("Input Methods".into())).rows([header]).rows(rows).build(cx))
+}
+
 /// The options that somebody looks for, each with a switch.
 pub fn options(wanted: &str, is_locked: bool, model: &Entity<Model>, cx: &App) -> Vec<prefs::Group> {
     let state = model.read(cx);
@@ -287,23 +320,16 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_list_of_xkb_has_the_names() {
+    fn the_list_of_xkb_has_the_options() {
         let text = r#"<?xml version="1.0"?><!DOCTYPE xkbConfigRegistry SYSTEM "xkb.dtd">
-<xkbConfigRegistry version="1.1"><layoutList><layout><configItem><name>us</name><description>English (US)</description>
-</configItem><variantList><variant><configItem><name>chr</name><description>Cherokee</description></configItem></variant>
-</variantList></layout></layoutList><optionList><group allowMultipleSelection="false"><configItem><name>caps</name>
+<xkbConfigRegistry version="1.1"><optionList><group allowMultipleSelection="false"><configItem><name>caps</name>
 <description>Caps Lock behavior</description></configItem><option><configItem><name>caps:escape</name>
 <description>Make Caps Lock an additional Esc</description></configItem></option></group></optionList></xkbConfigRegistry>"#;
         let named = |name: &str, label: &str| Named { name: name.into(), label: label.into() };
         let options = vec![named("caps:escape", "Make Caps Lock an additional Esc")];
-        assert_eq!(
-            Rules::read(text).unwrap(),
-            Rules {
-                layouts: vec![named("us(chr)", "Cherokee"), named("us", "English (US)")],
-                options: vec![Together { label: "Caps Lock behavior".into(), is_many: false, options }],
-            }
-        );
-        assert_eq!(Rules::read("<a"), None);
+        let group = Together { label: "Caps Lock behavior".into(), is_many: false, options };
+        assert_eq!(read_options(text).unwrap(), [group]);
+        assert_eq!(read_options("<a"), None);
     }
 
     #[test]
@@ -324,6 +350,7 @@ mod tests {
             RULES.layouts.len(),
             RULES.options.len()
         );
+        assert_eq!(label("us(chr)"), "Cherokee");
         for one in &RULES.layouts {
             assert!(KeyboardLayout::try_from(one.name.clone()).is_ok(), "{one:?}");
         }

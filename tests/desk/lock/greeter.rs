@@ -23,6 +23,9 @@ use rustix::process::{Pid, Signal, kill_process};
 
 #[path = "../../../crates/dwerg-services/tests/logind/mod.rs"]
 mod logind;
+#[path = "../../../crates/dwerg-setup/tests/logind/mod.rs"]
+#[allow(dead_code, reason = "the login screen needs a part of it")]
+mod sessions;
 
 use self::logind::Logind;
 use super::{A, ENTER, ESCAPE, button, passage::log_out, point, screen::ROWS, tap};
@@ -1151,5 +1154,148 @@ fn the_last_picture_has_the_usual_wallpaper_where_the_login_screen_may_not_show_
         desk.until("the last picture may be seen", |_| is_own() == shown);
         desk.control(&Command::EndRefused);
         desk.until("the session goes on with its own", |_| is_own());
+    }
+}
+
+/// A machine where Inés has a session, in this state.
+fn with_ines(is_locked: bool) -> (Bus, sessions::Logind, zbus::Connection) {
+    let (bus, logind) = (Bus::start(), sessions::Logind::default());
+    let machine = async_io::block_on(async {
+        let machine = logind.on(&bus.address).await;
+        logind.opens(&machine, sessions::One { is_locked, ..sessions::One::desktop("4", 1002, "ines") }).await;
+        machine
+    });
+    (bus, logind, machine)
+}
+
+fn choose(desk: &Desk, letter: &str) {
+    write(desk, letter);
+    tap(desk, ENTER);
+}
+
+/// Its lock asks who it is, or this one does where it has none. Neither starts a second one.
+#[test]
+fn whoever_has_a_session_open_gets_back_to_it() {
+    let (bus, logind, _machine) = with_ines(true);
+    let environment = [format!("DBUS_SYSTEM_BUS_ADDRESS={}", bus.address)];
+    let (_dir, greetd, mut desk) = shipped_after(Some((ines("dwerg"), true)), &environment, &["dwerg"], &PEOPLE);
+    let returns = || desk.until("the session comes", |_| logind.take() == ["activate 4"]);
+    tap(&desk, ENTER);
+    rest(&desk);
+    choose(&desk, "i");
+    returns();
+    assert!(names(&greetd).is_empty(), "a password was asked for twice");
+    rest(&desk);
+
+    logind.change("4", |one| one.is_locked = false);
+    tap(&desk, ENTER);
+    rest(&desk);
+    choose(&desk, "i");
+    asks(&greetd, 1);
+    write(&desk, "wrong");
+    tap(&desk, ENTER);
+    rest(&desk);
+    assert!(logind.take().is_empty(), "it is open to anybody");
+    write(&desk, "a");
+    asks(&greetd, 2);
+    tap(&desk, BACKSPACE);
+    write(&desk, "right");
+    tap(&desk, ENTER);
+    returns();
+    assert!(greetd.asked("start_session").is_empty(), "there are two");
+    assert_eq!(greetd.asked("cancel_session").len(), 3, "greetd still waits for a session");
+    rest(&desk);
+    assert!(desk.is_alive() && desk.report().locked.0);
+
+    tap(&desk, ENTER);
+    rest(&desk);
+    choose(&desk, "l");
+    asks(&greetd, 3);
+    write(&desk, "right");
+    tap(&desk, ENTER);
+    assert!(desk.ends());
+    assert_eq!(started(&greetd), serde_json::json!(["'/usr/bin/dwerg-session'"]));
+}
+
+/// A key begins another try once the first one is over.
+fn tries_again(desk: &Desk, greetd: &Greetd) {
+    let begin = Instant::now();
+    while greetd.asked("create_session").len() < 2 {
+        assert!(greetd.asked("start_session").is_empty(), "there are two");
+        assert!(begin.elapsed() < Duration::from_secs(60), "it waits for logind for ever");
+        tap(desk, A);
+        std::thread::sleep(ms(100));
+    }
+}
+
+/// logind says that Inés has a session, and is not there any more for what comes after that.
+#[test]
+fn whoever_logs_in_while_logind_goes_gets_no_second_session() {
+    let (bus, logind, _machine) = with_ines(false);
+    let environment = [format!("DBUS_SYSTEM_BUS_ADDRESS={}", bus.address)];
+    let (_dir, greetd, mut desk) = shipped_after(Some((ines("dwerg"), true)), &environment, &["dwerg"], &PEOPLE);
+    tap(&desk, ENTER);
+    rest(&desk);
+    choose(&desk, "i");
+    asks(&greetd, 1);
+    logind.goes_after_the_list();
+    write(&desk, "right");
+    tap(&desk, ENTER);
+    tries_again(&desk, &greetd);
+    assert!(greetd.asked("start_session").is_empty(), "there are two");
+    assert!(desk.is_alive() && desk.report().locked.0);
+}
+
+/// Whoever is let in while logind is slow has their session still, and does not get a second one that would be refused.
+#[test]
+fn whoever_logs_in_while_logind_is_silent_gets_no_second_session() {
+    for answers in [true, false] {
+        let (bus, logind, _machine) = with_ines(false);
+        let environment = [format!("DBUS_SYSTEM_BUS_ADDRESS={}", bus.address)];
+        let (_dir, greetd, mut desk) = shipped_after(Some((ines("dwerg"), true)), &environment, &["dwerg"], &PEOPLE);
+        tap(&desk, ENTER);
+        rest(&desk);
+        choose(&desk, "i");
+        asks(&greetd, 1);
+        logind.keeps_silent(if answers { 2 } else { usize::MAX });
+        write(&desk, "right");
+        tap(&desk, ENTER);
+        if answers {
+            desk.until("the session comes", |_| logind.take() == ["activate 4"]);
+        } else {
+            tries_again(&desk, &greetd);
+            assert!(logind.take().is_empty());
+        }
+        assert!(greetd.asked("start_session").is_empty(), "there are two");
+        assert!(desk.is_alive() && desk.report().locked.0);
+    }
+}
+
+/// The one that comes for a second user shows at once who there is, and ends also when the first one goes back.
+#[test]
+fn a_login_screen_beside_a_session_ends_with_either_of_them() {
+    for is_new in [false, true] {
+        let (bus, logind, _machine) = with_ines(true);
+        let environment = [format!("DBUS_SYSTEM_BUS_ADDRESS={}", bus.address), "XDG_VTNR=3".into()];
+        let (_dir, greetd, mut desk) = shipped_after(None, &environment, &["dwerg"], &PEOPLE[2..4]);
+        // Without a key.
+        rest(&desk);
+        assert!(names(&greetd).is_empty());
+        if is_new {
+            tap(&desk, HOME);
+            tap(&desk, ENTER);
+            asks(&greetd, 1);
+            write(&desk, "right");
+            tap(&desk, ENTER);
+        } else {
+            choose(&desk, "i");
+        }
+        assert!(desk.ends());
+        assert_eq!(logind.take().is_empty(), is_new);
+        let started = greetd.asked("start_session");
+        assert_eq!(started.len(), usize::from(is_new));
+        for session in started {
+            assert!(!session["env"].to_string().contains("XDG_VTNR"), "greetd has found a terminal: {session}");
+        }
     }
 }

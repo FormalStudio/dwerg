@@ -36,7 +36,7 @@ pub const PAGES: [(&str, &[Page]); 4] = [
             Page::Apps,
         ],
     ),
-    ("System", &[Page::Privacy, Page::Fingerprint, Page::Accessibility, Page::Region, Page::About]),
+    ("System", &[Page::Privacy, Page::Users, Page::Fingerprint, Page::Accessibility, Page::Region, Page::About]),
 ];
 
 /// Where a page is. A new one does not build before it has a line here.
@@ -58,6 +58,7 @@ pub fn place(page: Page) -> Place {
         Page::Notifications => ("preferences-system-notifications-symbolic", Icon::BellOff),
         Page::Apps => ("view-app-grid-symbolic", Icon::Inbox),
         Page::Privacy => ("preferences-system-privacy-symbolic", Icon::Lock),
+        Page::Users => ("system-users-symbolic", Icon::User),
         Page::Fingerprint => ("auth-fingerprint-symbolic", Icon::Lock),
         Page::Accessibility => ("preferences-desktop-accessibility-symbolic", Icon::User),
         Page::About => ("help-about-symbolic", Icon::Circle),
@@ -84,6 +85,7 @@ pub fn short_title(page: Page, full: &'static str) -> &'static str {
 pub(crate) fn title(page: Page, model: &Model) -> &'static str {
     match page {
         Page::Fingerprint => fingers::title(page, model.reader()),
+        Page::Region => "Time & Region",
         Page::Power if model.battery().is_some() => "Battery",
         Page::Network if !model.machine().has_wifi() => "Network",
         page => page.title(),
@@ -98,9 +100,17 @@ pub fn working() -> impl Iterator<Item = &'static Record> {
 /// Whether this machine has anything that a page is for.
 pub(crate) fn is_there(page: Page, model: &Model) -> bool {
     match page {
-        Page::About => true,
+        Page::About | Page::Users => true,
         Page::Network => model.machine().has_networks(),
-        Page::Headphones => !model.machine().known().headphones.is_empty(),
+        Page::Headphones => {
+            let known = model.machine().known();
+            !known.headphones.is_empty()
+                || known
+                    .bluetooth
+                    .devices
+                    .iter()
+                    .any(|device| device.paired && matches!(device.icon.as_str(), "audio-headphones" | "audio-headset"))
+        }
         Page::Bluetooth => model.machine().known().bluetooth.exists,
         Page::Fingerprint => model.reader().is_some(),
         page => working().any(|record| record.about.page == page),
@@ -111,14 +121,19 @@ pub(crate) fn is_there(page: Page, model: &Model) -> bool {
 fn words(page: Page) -> &'static str {
     match page {
         Page::About => {
-            "about dwerg version system information hardware computer device name model processor cpu memory ram storage disk graphics gpu architecture linux distribution os kernel wayland software"
+            "about dwerg version system information hardware computer device name model processor cpu memory ram storage disk graphics gpu architecture linux distribution os kernel wayland software updates firmware restart"
         }
-        Page::Network => "wi-fi wifi wireless network internet wired ethernet vpn password airplane mode",
+        Page::Power => "power mode profile performance balanced battery saver",
+        Page::Network => {
+            "wi-fi wifi wireless network internet wired ethernet vpn password airplane mode hotspot sharing proxy automatic manual socks enterprise certificate hidden sign in"
+        }
         Page::Headphones => {
             "headphones airpods earbuds noise control cancelling cancellation anc adaptive transparency battery charging case microphone level personalised personalized volume one airpod"
         }
         Page::Bluetooth => "bluetooth wireless devices headphones pair connect",
         Page::Sound => "sound volume output input device speakers headphones microphone mute apps",
+        Page::Users => "users accounts name login administrator password profile picture avatar add remove",
+        Page::Region => "time date zone language formats region locale automatic network clock ntp",
         _ => "",
     }
 }
@@ -145,14 +160,18 @@ struct Together {
 /// What a page shows, in its order. What is advanced comes after it, in the order of the file.
 fn groups(page: Page) -> Vec<Together> {
     let groups: &[(&'static str, &'static [&'static str])] = match page {
-        Page::Displays => {
-            &[("Displays", &["display"]), ("Night Light", &["night-light.when", "night-light.temperature"])]
-        }
+        Page::Displays => &[
+            ("Displays", &["display"]),
+            ("Brightness", &["power.automatic-brightness"]),
+            ("Night Light", &["night-light.when", "night-light.temperature"]),
+        ],
         Page::Sound => &[("Volume", &["sound.maximum"]), ("Sounds", &["appearance.event-sounds", "appearance.sounds"])],
         Page::Power => &[
+            ("Battery Care", &["power.charge-limit"]),
             ("Screen", &["power.screen-off", "power.dim"]),
             ("Automatic Suspend", &["power.suspend-battery", "power.suspend-plugged"]),
             ("Power Button and Lid", &["power.button", "power.lid"]),
+            ("Hibernation", &["power.hibernate-after"]),
             ("Battery", &["power.saver-on-low-battery", "bar.battery-percentage"]),
         ],
         Page::Screensaver => &[
@@ -189,6 +208,7 @@ fn groups(page: Page) -> Vec<Together> {
         Page::Keyboard => &[
             ("Layouts", &[LAYOUTS, "keyboard.layout-per-window"]),
             ("Typing", &["keyboard."]),
+            ("Backlight", &["power.automatic-keyboard-light"]),
             ("Super Key", &["keys.super", "keys.super-right"]),
             ("Your Own", &[COMMANDS]),
         ],
@@ -230,14 +250,38 @@ fn groups(page: Page) -> Vec<Together> {
             ),
         ],
         Page::Notifications => {
-            &[("Banners", &["notifications.do-not-disturb", "notifications.position", "notifications.time"])]
+            &[
+                ("Banners", &["notifications.do-not-disturb", "notifications.position", "notifications.time"]),
+                ("Live Activities", &["live.lock-screen"]),
+            ]
         }
-        Page::Network | Page::Bluetooth | Page::Headphones | Page::Apps => &[],
-        Page::Privacy => &[("Screen Lock", &["lock."]), ("Permissions", &["privacy."])],
+        Page::Network | Page::Bluetooth | Page::Apps | Page::Users => &[],
+        Page::Headphones => &[("Connection", &["headphones.auto-connect"])],
+        Page::Privacy => &[("Screen Lock", &["lock."]), ("Login", &["session."]), ("Permissions", &["privacy."])],
         Page::Fingerprint => &[("Screen Lock", &["lock.fingerprint"])],
-        Page::Accessibility => &[("Motion", &["motion.reduced"])],
-        Page::About => &[],
-        Page::Region => &[("Date and Time", &["clock."])],
+        Page::Accessibility => &[
+            ("Seeing", &["accessibility.high-contrast", "accessibility.large-text", "accessibility.screen-reader"]),
+            ("Zoom", &["accessibility.zoom", "accessibility.zoom-factor", "accessibility.zoom-follow"]),
+            ("Motion", &["motion.reduced"]),
+            ("Hearing", &["accessibility.visual-alerts"]),
+            ("Typing", &["accessibility."]),
+        ],
+        Page::About => &[("Software Updates", &["updates.check"])],
+        Page::Region => &[
+            (
+                "Date and Time",
+                &[
+                    "clock.automatic-zone",
+                    "clock.format",
+                    "clock.date",
+                    "clock.weekday",
+                    "clock.seconds",
+                    "clock.week-numbers",
+                ],
+            ),
+            ("Language and Formats", &["clock.first-day"]),
+            ("World Clocks", &["clock.world-clocks"]),
+        ],
     };
     groups.iter().map(|&(title, keys)| Together { title, keys }).collect()
 }

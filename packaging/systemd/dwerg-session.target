@@ -6,4 +6,5 @@ After=dwerg-leader.service dwerg.service
 Before=graphical-session.target
 # GNOME's session wants the second one by itself, and the first is on for everybody.
 Wants=gnome-keyring-daemon.socket gcr-ssh-agent.socket
+Wants=dwerg-update-check.timer
 CollectMode=inactive-or-failed

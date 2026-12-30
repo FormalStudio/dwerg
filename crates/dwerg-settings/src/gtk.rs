@@ -32,7 +32,7 @@ const FORKS: Duration = Duration::from_secs(1);
 /// A key of GNOME's, the settings it is made from, and its value. That is nothing where GNOME has none that fits.
 type Key = (&'static str, &'static [&'static str], fn(&Settings, &Themes) -> Option<Value>);
 
-const KEYS: [Key; 20] = [
+const KEYS: [Key; 21] = [
     ("interface/color-scheme", &["appearance.style"], |of, _| {
         Some(if is_dark(of) { "prefer-dark" } else { "default" }.into())
     }),
@@ -51,7 +51,12 @@ const KEYS: [Key; 20] = [
     ("interface/font-name", &["fonts.interface"], |of, _| Some((&*of.fonts.interface).into())),
     ("interface/document-font-name", &["fonts.document"], |of, _| Some((&*of.fonts.document).into())),
     ("interface/monospace-font-name", &["fonts.monospace"], |of, _| Some((&*of.fonts.monospace).into())),
-    ("interface/text-scaling-factor", &["fonts.scale"], |of, _| Some(of.fonts.scale.into())),
+    ("interface/text-scaling-factor", &["fonts.scale", "accessibility.large-text"], |of, _| {
+        Some((of.fonts.scale * of.accessibility.text()).into())
+    }),
+    ("a11y/interface/high-contrast", &["accessibility.high-contrast"], |of, _| {
+        Some(of.accessibility.high_contrast.into())
+    }),
     ("interface/font-hinting", &["fonts.hinting"], |of, _| {
         Some(
             match of.fonts.hinting {
@@ -167,6 +172,43 @@ struct Lent {
 
 type Ledger = BTreeMap<String, Lent>;
 
+/// Runs `dconf`, for a time that has an end. Files and no pipes, since what it has started may outlive it.
+pub(crate) fn run(dconf: &mut Command, sent: &str) -> io::Result<()> {
+    let mut input = tempfile::tempfile()?;
+    input.write_all(sent.as_bytes())?;
+    input.rewind()?;
+    let mut errors = tempfile::tempfile()?;
+    let mut runs = dconf.stdin(input).stderr(errors.try_clone()?).spawn()?;
+    let start = Instant::now();
+    let ended = loop {
+        if let Some(ended) = runs.try_wait()? {
+            break ended;
+        }
+        if start.elapsed() > LONGEST {
+            runs.kill()?;
+            runs.wait()?;
+            return Err(io::Error::new(ErrorKind::TimedOut, format!("no answer to {dconf:?}")));
+        }
+        std::thread::sleep(Duration::from_millis(1));
+    };
+    if ended.success() {
+        return Ok(());
+    }
+    let mut why = Vec::new();
+    errors.rewind()?;
+    errors.read_to_end(&mut why)?;
+    Err(io::Error::other(format!("{dconf:?}: {ended}, {}", String::from_utf8_lossy(&why).trim())))
+}
+
+pub(crate) fn ask(dconf: &mut Command) -> io::Result<String> {
+    let mut told = tempfile::tempfile()?;
+    run(dconf.stdout(told.try_clone()?), "")?;
+    let mut text = String::new();
+    told.rewind()?;
+    told.read_to_string(&mut text)?;
+    Ok(text)
+}
+
 /// Where all of this is.
 struct Places {
     dconf: PathBuf,
@@ -254,47 +296,10 @@ impl Places {
         File::open(self.folder())?.sync_all()
     }
 
-    /// Runs `dconf`, for a time that has an end. Files and no pipes, since what it has started may outlive it.
-    fn run(&self, dconf: &mut Command, sent: &str) -> io::Result<()> {
-        let mut input = tempfile::tempfile()?;
-        input.write_all(sent.as_bytes())?;
-        input.rewind()?;
-        let mut errors = tempfile::tempfile()?;
-        let mut runs = dconf.stdin(input).stderr(errors.try_clone()?).spawn()?;
-        let start = Instant::now();
-        let ended = loop {
-            if let Some(ended) = runs.try_wait()? {
-                break ended;
-            }
-            if start.elapsed() > LONGEST {
-                runs.kill()?;
-                runs.wait()?;
-                return Err(io::Error::new(ErrorKind::TimedOut, format!("no answer to {dconf:?}")));
-            }
-            std::thread::sleep(Duration::from_millis(1));
-        };
-        if ended.success() {
-            return Ok(());
-        }
-        let mut why = Vec::new();
-        errors.rewind()?;
-        errors.read_to_end(&mut why)?;
-        Err(io::Error::other(format!("{dconf:?}: {ended}, {}", String::from_utf8_lossy(&why).trim())))
-    }
-
-    fn ask(&self, dconf: &mut Command) -> io::Result<String> {
-        let mut told = tempfile::tempfile()?;
-        self.run(dconf.stdout(told.try_clone()?), "")?;
-        let mut text = String::new();
-        told.rewind()?;
-        told.read_to_string(&mut text)?;
-        Ok(text)
-    }
-
     /// Has `dconf` write. It prints nothing then, and has the lock as its output: should this process die, the next one
     /// waits until what is left of it has said to the service what it had to say.
     fn change(&self, arguments: &[&str], sent: &str, lock: &File) -> io::Result<()> {
-        self.run(Command::new(&self.dconf).args(arguments).stdout(lock.try_clone()?), sent)
+        run(Command::new(&self.dconf).args(arguments).stdout(lock.try_clone()?), sent)
     }
 
     /// What the user has set, as GLib writes it, and nothing of what the system has for everybody. It is what is on the
@@ -302,13 +307,13 @@ impl Places {
     fn now(&self) -> io::Result<BTreeMap<String, String>> {
         let profile = self.session.with_file_name("dwerg-gnome.profile");
         fs::write(&profile, "user-db:user\n")?;
-        let dump = self.ask(Command::new(&self.dconf).args(["dump", FOLDER]).env("DCONF_PROFILE", profile))?;
+        let dump = ask(Command::new(&self.dconf).args(["dump", FOLDER]).env("DCONF_PROFILE", profile))?;
         Ok(gnome::lines(&dump).map(|(folder, key, value)| (format!("{folder}/{key}"), value.to_owned())).collect())
     }
 
     /// The keys that the user may not change. One of them in a write, and `dconf` writes nothing at all.
     fn locked(&self) -> io::Result<BTreeSet<String>> {
-        let locked = self.ask(Command::new(&self.dconf).args(["list-locks", FOLDER]))?;
+        let locked = ask(Command::new(&self.dconf).args(["list-locks", FOLDER]))?;
         Ok(locked.lines().filter_map(|key| key.strip_prefix(FOLDER)).map(ToOwned::to_owned).collect())
     }
 
@@ -523,7 +528,7 @@ pub fn lent_file(variable: impl Fn(&str) -> Option<OsString>) -> Option<PathBuf>
 }
 
 /// A value as GLib reads it.
-fn variant(value: &Value) -> String {
+pub(crate) fn variant(value: &Value) -> String {
     match value {
         Value::String(text) => {
             let escape = |c: char| match c {

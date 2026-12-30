@@ -10,10 +10,14 @@ mod facts;
 mod headphones;
 mod layout;
 mod menu;
+pub(crate) use menu::device_icon;
+#[path = "../headphones/mod.rs"]
+mod moment;
 pub(crate) mod tiles;
 
 use std::{cell::RefCell, collections::HashMap, path::PathBuf, sync::OnceLock, time::Duration};
 
+use dwerg_protocol::client::dwerg_desktop_v1::NightLight;
 use dwerg_services::{
     audio::{Level as Loudness, Way as Sounds, Wish},
     machine::{
@@ -46,14 +50,14 @@ use crate::{
     chimes,
     dialogs::end as ends,
     face, focus,
-    lock::{self, Private, Secret},
+    lock::{Private, Secret},
     look::Look,
     model::Wanted,
     notifications::card::Hands,
     panel::Shown,
     parts::{self, Driver, Kind, Part, Stop},
     surface::{Role, State, Surface, SurfaceEvent, SurfaceOptions, open_surface},
-    words,
+    upkeep, words,
 };
 
 /// What the compositor and the keys in the settings call it.
@@ -61,6 +65,16 @@ pub(crate) const NAME: &str = "quick-settings";
 
 /// The id of the Settings app.
 const SETTINGS: &str = "org.dwerg.Settings";
+
+async fn switch_user() -> zbus::Result<()> {
+    use dwerg_services::{asked, bus};
+    use zbus::zvariant::Value;
+
+    let args = (asked::SWITCH_USER, Vec::<Value<'_>>::new(), HashMap::<&str, Value<'_>>::new());
+    let application = Some("org.freedesktop.Application");
+    bus::session().await?.call_method(Some(asked::NAME), asked::PATH, application, "ActivateAction", &args).await?;
+    Ok(())
+}
 
 const RADIUS: f32 = 36.;
 /// Networks are looked for this often while they are shown, and it takes this many seconds until they are found.
@@ -179,6 +193,7 @@ pub(crate) struct Quick {
     asked: Option<Size<Pixels>>,
     menu: Option<Menu>,
     headphones: headphones::Panel,
+    pub(crate) moments: moment::Moments,
     whole: Glide<Whole>,
     hands: Hands<Key>,
     all: FocusHandle,
@@ -197,7 +212,9 @@ pub(crate) struct Quick {
     scanned: Option<f64>,
     parts: Vec<Part>,
     /// The picture and the name of the user, who has the menu that ends the session when there is one.
-    user: Option<(PathBuf, SharedString)>,
+    user: Option<face::Profile>,
+    can_switch: bool,
+    reading_users: Option<Task<()>>,
     /// The row for the apps without a window stays until its menu has closed.
     is_away: bool,
     /// Whether the Settings app is there to be opened.
@@ -213,12 +230,14 @@ pub(crate) fn open(
     file: Option<PathBuf>,
     tiles: &[String],
     most: u32,
+    auto: bool,
     cx: &mut App,
 ) -> anyhow::Result<Entity<Quick>> {
     let quick = cx.new(|cx| {
         cx.observe(&shown.machine, |quick: &mut Quick, _, cx| {
             quick.follow_join(cx);
             quick.look(cx);
+            quick.follow_headphones(cx);
         })
         .detach();
         cx.observe(&shown.sound, |quick, _, cx| quick.look(cx)).detach();
@@ -226,11 +245,16 @@ pub(crate) fn open(
         cx.observe(&shown.desktop, |quick, desktop, cx| {
             if desktop.read(cx).locked {
                 quick.after_close = None;
+                quick.hide_moment(cx);
             }
             quick.look(cx);
         })
         .detach();
-        cx.observe(&shown.notices, |quick, _, cx| quick.look(cx)).detach();
+        cx.observe(&shown.notices, |quick, _, cx| {
+            quick.look(cx);
+            quick.check_moment(cx);
+        })
+        .detach();
         cx.observe(&shown.clock, |quick, _, cx| quick.look(cx)).detach();
         cx.observe(&shown.background, |quick, _, cx| quick.look(cx)).detach();
         cx.observe(&shown.status, |quick, _, cx| {
@@ -265,6 +289,7 @@ pub(crate) fn open(
             asked: None,
             menu: None,
             headphones: headphones::Panel::default(),
+            moments: moment::Moments::new(auto),
             whole: Glide::default(),
             hands: Hands::default(),
             all: cx.focus_handle(),
@@ -279,19 +304,9 @@ pub(crate) fn open(
             scanned: None,
             parts: Vec::new(),
             user: None,
+            can_switch: false,
+            reading_users: None,
         }
-    });
-    // An account can come from a directory in the network, which takes its time to answer.
-    let user = cx.background_spawn(async {
-        let (login, shown) = lock::user(lock::own_id())?;
-        Some((face::picture(login.to_str().ok()?, true)?, shown.into()))
-    });
-    quick.update(cx, |_, cx| {
-        cx.spawn(async move |quick, cx| {
-            let user = user.await;
-            quick.update(cx, |quick: &mut Quick, _| quick.user = user).ok();
-        })
-        .detach();
     });
     let style = &Look::of(cx).desktop;
     let first = quick.read(cx).size(style, cx);
@@ -304,6 +319,7 @@ pub(crate) fn open(
     quick.update(cx, |quick, cx| {
         quick.surface = Some(surface);
         quick.hang(cx);
+        quick.follow_headphones(cx);
     });
     Ok(quick)
 }
@@ -357,9 +373,15 @@ impl Quick {
             return;
         }
         let Some(wants) = self.shown.status.update(cx, |status, _| status.request_headphones.take()) else { return };
-        let path = connected(&self.facts.machine, None).filter(|_| wants).map(|set| set.path.clone());
+        let path = self
+            .moments
+            .request
+            .take()
+            .filter(|_| wants)
+            .or_else(|| connected(&self.facts.machine, None).filter(|_| wants).map(|set| set.path.clone()));
         self.open_menu(path.as_ref().map(|_| Menu::Of(What::Bluetooth)), cx);
         self.headphones.open = path;
+        self.check_moment(cx);
         let shown = self.headphones.open.is_some();
         self.mark_headphones(shown, cx);
         let handle = if shown {
@@ -391,6 +413,7 @@ impl Quick {
                 self.shown.light.update(cx, |light, cx| light.look(cx));
                 // The menu of the power button has all of its rows when it opens, of which the keyboard gets the first.
                 self.ask(Ask::Able, cx);
+                self.read_users(cx);
                 self.look(cx);
                 self.focus_on(self.all.clone(), cx);
                 self.bar_request(cx);
@@ -414,6 +437,8 @@ impl Quick {
                 }
                 (self.menu, self.every) = (None, false);
                 self.headphones = headphones::Panel::default();
+                self.moments.selected = None;
+                self.moments.request = None;
                 self.scrolls.borrow_mut().clear();
                 self.hands
                     .keep(|key| !matches!(key, Key::Row(_) | Key::Level(Level::App(_)) | Key::Mute(Level::App(_))));
@@ -503,6 +528,29 @@ impl Quick {
         });
     }
 
+    fn read_users(&mut self, cx: &mut Context<Self>) {
+        let reading = cx.background_spawn(async {
+            let accounts = face::accounts().await;
+            let several = accounts.iter().filter(|a| !a.is_locked || a.chooses_password).nth(1).is_some();
+            let can_switch = if several && let Ok(bus) = dwerg_services::bus::system().await {
+                dwerg_services::machine::session::can_switch_user(&bus).await.unwrap_or(false)
+            } else {
+                false
+            };
+            (face::Profile::own(&accounts), can_switch)
+        });
+        self.reading_users = Some(cx.spawn(async move |quick, cx| {
+            let (user, can_switch) = reading.await;
+            quick
+                .update(cx, |quick, cx| {
+                    quick.user = user;
+                    quick.can_switch = can_switch;
+                    cx.notify();
+                })
+                .ok();
+        }));
+    }
+
     fn open_menu(&mut self, menu: Option<Menu>, cx: &mut Context<Self>) {
         self.stop(cx);
         self.menu = menu;
@@ -510,6 +558,7 @@ impl Quick {
         match menu {
             Some(Menu::Power) => {
                 self.ask(Ask::Able, cx);
+                self.read_users(cx);
             }
             Some(Menu::Of(What::Wifi)) => self.scan(cx),
             Some(Menu::Of(What::Bluetooth)) => self.ask(Ask::RetryHeadphones, cx),
@@ -590,8 +639,12 @@ impl Quick {
                 self.apps.update(cx, |apps, cx| apps.setting("headphones", false, cx));
             }
             Key::Disconnect => {
-                if let Some((device, _)) = self.headset() {
-                    self.ask(Ask::Device(device.clone(), false), cx);
+                if let Some((device, set)) = self.headset() {
+                    if device.connected {
+                        self.ask(Ask::Device(device.clone(), false), cx);
+                    } else {
+                        self.connect_buds(device.clone(), set.clone(), cx);
+                    }
                     self.back_to_devices(window, cx);
                 }
             }
@@ -616,6 +669,7 @@ impl Quick {
                 let Some(at) = rows.iter().position(|row| row.does.number() == number) else { return };
                 if let Does::Headphones(path) = &rows[at].does {
                     self.headphones.open = Some(path.clone());
+                    self.check_moment(cx);
                     self.mark_headphones(true, cx);
                     self.headphones.drag = None;
                     window.focus(&self.hands.focus(Key::HeadphonesBack, cx), cx);
@@ -684,6 +738,13 @@ impl Quick {
             What::Dark => {
                 let to = if Look::of(cx).desktop.is_dark() { "light" } else { "dark" };
                 return self.write("appearance.style", to.into(), cx);
+            }
+            What::Night => {
+                let desktop = self.shown.desktop.read(cx);
+                return match desktop.night {
+                    None | Some(NightLight::Off) => self.write("night-light.when", "sun".into(), cx),
+                    now => desktop.skip_night_light(now != Some(NightLight::Skipped)),
+                };
             }
             What::Quiet => {
                 let to = !self.shown.notices.read(cx).is_quiet();
@@ -760,7 +821,17 @@ impl Quick {
             }
             Does::Suspend => {
                 self.close();
-                Some(Ask::Suspend)
+                Some(Ask::Suspend(upkeep::usual_sleep(cx)))
+            }
+            Does::SwitchUser => {
+                self.close();
+                cx.background_spawn(async {
+                    if let Err(error) = switch_user().await {
+                        tracing::warn!(%error, "could not switch users");
+                    }
+                })
+                .detach();
+                None
             }
             Does::End(end) => {
                 self.close();
@@ -991,6 +1062,7 @@ impl Quick {
         let joins = self.joins.as_ref().map(|joins| (&*joins.name, joins.asks.is_some(), facts.refused(&joins.name)));
         menu.lines(&menu::From {
             known: &facts.machine,
+            can_switch: self.can_switch,
             joins,
             all: self.every,
             is_awake: facts.awake == Some(None),
@@ -1009,6 +1081,7 @@ impl Quick {
                 known: &facts.machine,
                 is_dark: Look::of(cx).desktop.is_dark(),
                 is_quiet: facts.is_quiet,
+                night: facts.night,
                 extra: facts.extra,
                 awake: facts.awake_until.as_ref(),
             },
@@ -1032,7 +1105,7 @@ impl Quick {
         let wide = style.em(layout::WIDE);
         let rows = Layout::least(&self.bands(&self.tiles(cx)), |length| style.em(length));
         let high = rows + style.em(layout::GAP) + style.em(draw::LEAST);
-        let high = self.headset().map_or(high, |(_, set)| high.max(style.em(headphones::height(set))));
+        let high = self.headset_height().map_or(high, |height| high.max(style.em(height)));
         style.fitted(wide, self.room.width.min(wide * (self.room.height / high)))
     }
 
@@ -1108,7 +1181,7 @@ impl Render for Quick {
         if self.headphones.open.is_some() && self.headset().is_none() {
             self.back_to_devices(window, cx);
         }
-        let panel = self.headset().map(|(_, set)| em(headphones::height(set)));
+        let panel = self.headset_height().map(em);
         let bluetooth = self.menu == Some(Menu::Of(What::Bluetooth));
         if bluetooth {
             // Wearing detection can disable the selected mode while the keyboard is on it.
@@ -1121,8 +1194,10 @@ impl Render for Quick {
             }
             let sets = &self.facts.machine.headphones;
             self.headphones.follow(sets, time, window);
-            self.headphones.art.retain(|name, _| sets.iter().any(|set| &set.model == name));
-            for set in sets {
+            let models =
+                || sets.iter().chain(self.facts.machine.nearby.iter().map(|it| &it.set)).chain(&self.moments.selected);
+            self.headphones.art.retain(|name, _| models().any(|set| &set.model == name));
+            for set in models() {
                 if let Some(art) = window.use_asset::<draw::Art>(&set.model, cx) {
                     self.headphones.art.insert(set.model.clone(), art);
                 }

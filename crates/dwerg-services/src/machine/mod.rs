@@ -28,7 +28,10 @@ use self::{
     radios::Radios,
     session::{Able, Blocker, End},
 };
-use crate::bus;
+use crate::{
+    bus,
+    power_care::{self, Sleep},
+};
 
 /// Something about the machine, which counts until it is told again.
 #[derive(Clone, Debug, PartialEq)]
@@ -47,6 +50,10 @@ pub enum Told {
     Bluetooth(Bluetooth),
     /// Per-device controls on the active desktop.
     Headphones(Vec<Headset>),
+    /// The active desktop has registered a BlueZ advertisement monitor.
+    HeadphoneMonitor(bool),
+    /// Fresh case and wearing advertisements on the active desktop.
+    Nearby(Vec<headphones::Nearby>),
     /// What airplane mode turns off.
     Radios(Radios),
     /// What the power menu can have it do.
@@ -99,7 +106,7 @@ pub enum Ask {
     /// Looks at what the power menu can have it do.
     Able,
     /// Sleeps.
-    Suspend,
+    Suspend(Sleep),
 }
 
 /// What is known of the machine.
@@ -119,6 +126,10 @@ pub struct Known {
     pub bluetooth: Bluetooth,
     /// Connected headphones.
     pub headphones: Vec<Headset>,
+    /// See [`Told::HeadphoneMonitor`].
+    pub headphone_monitor: bool,
+    /// See [`Told::Nearby`].
+    pub nearby: Vec<headphones::Nearby>,
     /// See [`Told::Radios`].
     pub radios: Radios,
     /// See [`Told::Able`].
@@ -146,6 +157,8 @@ impl Known {
             Told::Network(it) => self.network = it,
             Told::Tunnels(it) => self.tunnels = it,
             Told::Headphones(it) => self.headphones = it,
+            Told::HeadphoneMonitor(it) => self.headphone_monitor = it,
+            Told::Nearby(it) => self.nearby = it,
             Told::Bluetooth(it) => self.bluetooth = it,
             Told::Radios(it) => self.radios = it,
             Told::Able(it) => self.able = it,
@@ -250,9 +263,20 @@ impl Machine {
         let (tx, rx) = async_channel::bounded(1);
         let accessories = async {
             if let Some(control) = &self.headphones {
-                let _ = headphones::follow(bus, control, rx, |items| tell(Told::Headphones(items))).await;
+                let _ = headphones::follow(
+                    bus,
+                    control,
+                    rx,
+                    |items| tell(Told::Headphones(items)),
+                    |items| tell(Told::Nearby(items)),
+                )
+                .await;
             } else if let Ok(session) = self.session().await {
-                let _ = headphones::bridge::follow(&session, |items| tell(Told::Headphones(items))).await;
+                let _ = headphones::bridge::follow(&session, |items, available| {
+                    tell(Told::HeadphoneMonitor(available));
+                    tell(Told::Headphones(items));
+                })
+                .await;
             }
         };
         let mut last = None;
@@ -326,6 +350,13 @@ impl Machine {
             }
             Ask::Bluetooth(on) => self.turn_bluetooth(on).await?,
             Ask::Device(device, on) => {
+                if !on {
+                    if let Some(control) = &self.headphones {
+                        control.leave_alone(&device.path);
+                    } else if let Ok(session) = self.session().await {
+                        let _ = headphones::bridge::leave_alone(&session, &device.path).await;
+                    }
+                }
                 self.control()?.connect(&device, on).await.map_err(refused)?;
             }
             Ask::Discover(on) => self.control()?.look(on).await.map_err(refused)?,
@@ -336,7 +367,7 @@ impl Machine {
             Ask::Remove(device) => self.control()?.remove(&device).await.map_err(refused)?,
             Ask::Airplane(on) => self.switch(radios::Kind::All, on)?,
             Ask::Able => return session::able(&bus().await?).await.map(|able| Some(Told::Able(able))).map_err(failed),
-            Ask::Suspend => session::suspend(&bus().await?).await.map_err(failed)?,
+            Ask::Suspend(how) => power_care::sleep(&bus().await?, how).await.map_err(failed)?,
         }
         Ok(None)
     }

@@ -25,6 +25,9 @@ use zbus::{
     zvariant::{DynamicType, ObjectPath, OwnedObjectPath, OwnedValue, Value},
 };
 
+pub mod around;
+pub mod connect;
+
 const LONG: Duration = Duration::from_secs(30);
 
 const NAMES: [&str; 6] = [
@@ -583,18 +586,27 @@ async fn answer(bus: &Connection, state: &Arc<Mutex<State>>, message: &Message) 
         (_, "GetDisplayDevice") => reply!(&path(BATTERY)),
         (_, "GetDevices") => reply!(&under(DEVICE)),
         (_, "GetAllAccessPoints") => reply!(&under(POINT)),
-        (_, "ListConnections") => reply!(&under(SAVED)),
+        (_, "ListConnections") => {
+            // The newest first: nobody may count on an order.
+            let mut all = under(SAVED);
+            all.reverse();
+            reply!(&all);
+        }
         (_, "GetSettings") => {
             let all: Option<Settings> = {
                 let state = state.lock().unwrap();
-                state.settings.get(&at).map(|all| all.iter().map(|(name, of)| (name.clone(), copy(of))).collect())
+                state.settings.get(&at).map(connect::without_secrets)
             };
             match all {
                 Some(all) => reply!(&all),
                 None => unknown(bus, message).await,
             }
         }
-        (_, "Update") => reply!(&()),
+        (_, "Update") => {
+            let new: Settings = body.deserialize().unwrap();
+            connect::update(&mut state.lock().unwrap().settings, &at, new);
+            reply!(&());
+        }
         (_, "Delete") => {
             let active = {
                 let mut state = state.lock().unwrap();
@@ -650,8 +662,12 @@ async fn answer(bus: &Connection, state: &Arc<Mutex<State>>, message: &Message) 
             let active: OwnedObjectPath = body.deserialize().unwrap();
             let of = {
                 let state = state.lock().unwrap();
-                let of = &state.table[active.as_str()][ACTIVATED]["Connection"];
-                <&ObjectPath>::try_from(of).unwrap().to_string()
+                let of = state.table.get(active.as_str()).map(|of| &of[ACTIVATED]["Connection"]);
+                of.map(|of| <&ObjectPath>::try_from(of).unwrap().to_string())
+            };
+            let Some(of) = of else {
+                let error = "org.freedesktop.NetworkManager.ConnectionNotActive";
+                return bus.reply_error(&header, error, &"it is over").await.unwrap();
             };
             ask(format!("leave {}", name_of(state, &of).unwrap_or_default()));
             reply!(&());
@@ -759,6 +775,14 @@ async fn answer(bus: &Connection, state: &Arc<Mutex<State>>, message: &Message) 
             // It is asked for other things meanwhile.
             std::thread::spawn(move || block_on(pair(&bus, &state, &message, &at)));
         }
+        ("org.freedesktop.login1.Manager", "GetSession") => {
+            reply!(&path("/org/freedesktop/login1/session/own"));
+        }
+        ("org.freedesktop.login1.Manager", "ListSessions") => {
+            let sessions = under("org.freedesktop.login1.Session");
+            let all: Vec<_> = sessions.into_iter().map(|p| ("own", 1000u32, "lina", "seat0", p)).collect();
+            reply!(&all);
+        }
         (_, "CanSuspend") => reply!(&{ state.lock().unwrap().can[0] }),
         (_, "CanReboot") => reply!(&{ state.lock().unwrap().can[1] }),
         (_, "CanPowerOff") => reply!(&{ state.lock().unwrap().can[2] }),
@@ -787,6 +811,8 @@ async fn answer(bus: &Connection, state: &Arc<Mutex<State>>, message: &Message) 
                 _ => unknown(bus, message).await,
             }
         }
+        _ if around::answer(bus, state, message, &interface, &member).await => {}
+        _ if connect::answer(bus, state, message, &at, &member).await => {}
         _ => unknown(bus, message).await,
     }
 }
@@ -894,6 +920,7 @@ async fn begin(bus: &Connection, state: &Mutex<State>, of: &str, device: &str) -
     let new = [("Connection", value(path(of).into_inner())), ("State", value(1_u32))];
     put(bus, state, &active, ACTIVATED, props(new)).await;
     if device != "/" {
+        connect::replaces(&mut state.lock().unwrap(), device);
         let new = [("State", value(50_u32)), ("ActiveConnection", value(path(&active).into_inner()))];
         put(bus, state, device, DEVICE, props(new)).await;
     }
@@ -927,7 +954,8 @@ async fn go_on(bus: &Connection, state: &Mutex<State>, active: &str, device: &st
 async fn end(bus: &Connection, state: &Mutex<State>, active: &str) {
     let on = {
         let mut state = state.lock().unwrap();
-        state.table.remove(active);
+        let gone = state.table.remove(active);
+        connect::forget_volatile(&mut state, gone);
         let is_on = |object: &BTreeMap<String, Props>| {
             let it = object.get(DEVICE).and_then(|of| of.get("ActiveConnection"));
             it.is_some_and(|it| <&ObjectPath>::try_from(it).is_ok_and(|it| it.as_str() == active))

@@ -3,10 +3,13 @@
 
 use std::{
     cell::{Cell, RefCell},
+    io::ErrorKind,
+    sync::atomic::{AtomicBool, Ordering},
     time::Duration,
 };
 
 use async_io::Timer;
+use dwerg_setup::Sessions;
 use futures_lite::future::{or, zip};
 use zbus::{Connection, proxy, zvariant::OwnedObjectPath};
 
@@ -18,7 +21,13 @@ use crate::bus::name_of;
     default_path = "/org/freedesktop/login1",
     gen_blocking = false
 )]
-pub(super) trait Manager {
+pub(crate) trait Manager {
+    fn can_hibernate(&self) -> zbus::Result<String>;
+    fn can_hybrid_sleep(&self) -> zbus::Result<String>;
+    fn can_suspend_then_hibernate(&self) -> zbus::Result<String>;
+    fn hibernate(&self, interactive: bool) -> zbus::Result<()>;
+    fn hybrid_sleep(&self, interactive: bool) -> zbus::Result<()>;
+    fn suspend_then_hibernate(&self, interactive: bool) -> zbus::Result<()>;
     fn can_suspend(&self) -> zbus::Result<String>;
     fn can_reboot(&self) -> zbus::Result<String>;
     fn can_power_off(&self) -> zbus::Result<String>;
@@ -173,7 +182,43 @@ async fn in_time<T: Default>(asks: impl Future<Output = zbus::Result<T>>) -> T {
     })
 }
 
-/// Has the machine sleep.
-pub async fn suspend(system: &Connection) -> zbus::Result<()> {
-    ManagerProxy::new(system).await?.suspend(true).await
+/// What logind calls this session. The shell runs under the user's systemd, so its process does not say it.
+fn own() -> String {
+    std::env::var("XDG_SESSION_ID").ok().filter(|id| !id.is_empty()).unwrap_or_else(|| "auto".into())
+}
+
+/// Whether a login screen for somebody else can come beside this session.
+pub async fn can_switch_user(system: &Connection) -> Result<bool, dwerg_setup::Error> {
+    Sessions::new(system).can_switch_user(&own()).await
+}
+
+/// How long logind may take to say who is logged in. Somebody waits for that at the login screen, and can log in without it.
+const ANSWERS: Duration = Duration::from_secs(2);
+
+/// The desktops that are open on this machine. None on one that has no logind, where nobody can have any. Any other error
+/// says nothing about who has one, and neither does a logind that was there before and is not now.
+pub async fn open_sessions() -> Result<Vec<dwerg_setup::Session>, dwerg_setup::Error> {
+    static WAS_THERE: AtomicBool = AtomicBool::new(false);
+    let asks = async { Sessions::new(&crate::bus::system().await?).open().await };
+    let late = async {
+        Timer::after(ANSWERS).await;
+        Err(dwerg_setup::Error::System(ErrorKind::TimedOut.into()))
+    };
+    let open = or(asks, late).await;
+    let is_absent = match &open {
+        Err(dwerg_setup::Error::Missing(_)) => true,
+        Err(dwerg_setup::Error::Bus(zbus::Error::Connection(error, _))) => error.kind() == ErrorKind::NotFound,
+        _ => false,
+    };
+    if !is_absent {
+        WAS_THERE.store(true, Ordering::Relaxed);
+    } else if !WAS_THERE.load(Ordering::Relaxed) {
+        return Ok(Vec::new());
+    }
+    open.inspect_err(|error| tracing::warn!("nobody says who is logged in: {error}"))
+}
+
+/// Locks this session and has a login screen come beside it, where whoever has a session gets back to it. Nothing here ends.
+pub async fn switch_user(system: &Connection) -> Result<(), dwerg_setup::Error> {
+    Sessions::new(system).switch_user(&own()).await
 }

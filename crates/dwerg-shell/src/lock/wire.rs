@@ -23,6 +23,8 @@ pub enum Order {
     User(String),
     /// Open the session of who was let in, as [`super::login::Session`] writes it. Only at the login screen.
     Open(String),
+    /// Forget who was let in: they have a session already. Only at the login screen.
+    Leave,
 }
 
 /// From the conversation.
@@ -36,7 +38,8 @@ pub enum Said {
     Warns(String),
     /// It is not the user, and that is said only after so long.
     Waits(Duration),
-    /// It is the user. After [`Order::Open`] the session begins once the login screen has gone.
+    /// It is the user. After [`Order::Open`] the session begins once the login screen has gone, and after
+    /// [`Order::Leave`] none does.
     Right,
     /// It is not, or it was not found out.
     Wrong,
@@ -67,6 +70,7 @@ impl Order {
             Self::Answer(text) => pack(b'a', text),
             Self::User(name) => pack(b'u', name),
             Self::Open(session) => pack(b'o', session),
+            Self::Leave => pack(b'l', ""),
         }
     }
 
@@ -83,6 +87,7 @@ impl Order {
             b'a' => Ok(Self::Answer(Zeroizing::new(text.to_owned()))),
             b'u' => Ok(Self::User(text.to_owned())),
             b'o' => Ok(Self::Open(text.to_owned())),
+            b'l' => Ok(Self::Leave),
             _ => Err(io::ErrorKind::InvalidData.into()),
         }
     }
@@ -157,6 +162,7 @@ mod tests {
         assert!(matches!(Order::read(&**user), Ok(Order::User(name)) if name == "kai"));
         let open = Order::Open("{}".into()).pack();
         assert!(matches!(Order::read(&**open), Ok(Order::Open(session)) if session == "{}"));
+        assert!(matches!(Order::read(&**Order::Leave.pack()), Ok(Order::Leave)));
     }
 
     #[test]

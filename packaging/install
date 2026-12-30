@@ -5,10 +5,12 @@
 set -eu
 from=$1 root=$2
 here=$(dirname "$0")
-for program in dwerg dwerg-plugin dwerg-plugin-host dwerg-curtain dwerg-shell dwerg-session dwerg-give-back dwerg-import dwerg-settings; do
+for program in dwerg dwerg-plugin dwerg-plugin-host dwerg-curtain dwerg-shell dwerg-session dwerg-give-back dwerg-import dwerg-settings dwerg-store dwerg-update-check; do
     install -Dm755 "$from/$program" "$root/usr/bin/$program"
 done
 install -Dm755 "$from/dwerg-portal" "$root/usr/lib/xdg-desktop-portal-dwerg"
+install -Dm755 "$from/dwerg-store-helper" "$root/usr/lib/dwerg/dwerg-store-helper"
+install -Dm755 "$from/dwerg-power-helper" "$root/usr/lib/dwerg/dwerg-power-helper"
 # Examples are available to copy through Settings, outside the user's active plugin directory.
 for example in greeting balanced; do
     source_dir="$here/../plugins/$example"
@@ -25,10 +27,14 @@ for kind in scalable symbolic; do
 done
 # For the next login into another desktop, when the power went before the session could do it.
 install -Dm644 -t "$root/etc/xdg/autostart" "$here/autostart/dwerg-give-back.desktop"
+install -Dm644 -t "$root/etc/geoclue/conf.d" "$here"/geoclue/*
+install -Dm644 -t "$root/usr/share/polkit-1/rules.d" "$here"/polkit/*
+install -Dm644 -t "$root/usr/share/polkit-1/actions" "$here"/store/*.policy "$here"/power/*.policy
 install -Dm644 -t "$root/etc/pam.d" "$here"/pam/*
 install -Dm644 -t "$root/usr/lib/systemd/system" "$here"/system/*.service
+install -Dm644 "$here/system/bluetooth.conf" "$root/usr/lib/systemd/system/bluetooth.service.d/50-dwerg.conf"
 install -Dm644 "$here/system/sysusers.conf" "$root/usr/lib/sysusers.d/dwerg.conf"
-install -Dm644 -t "$root/etc/dwerg" "$here"/system/greetd.toml "$here"/system/greeter-env.conf
+install -Dm644 -t "$root/etc/dwerg" "$here"/system/greetd.toml "$here"/system/switch.toml "$here"/system/greeter-env.conf
 install -Dm644 -t "$root/usr/share/wayland-sessions" "$here/wayland-sessions/dwerg.desktop"
 install -Dm644 -t "$root/etc/nvidia/nvidia-application-profiles-rc.d" "$here"/nvidia/*
 install -Dm644 -t "$root/usr/share/xdg-desktop-portal" "$here/xdg-desktop-portal/dwerg-portals.conf"

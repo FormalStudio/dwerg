@@ -1,6 +1,10 @@
 use std::{collections::HashMap, path::PathBuf, rc::Rc, time::Duration};
 
-use dwerg_services::asked::{Asks, Picker as Requested};
+use dwerg_services::{
+    asked::{Asks, Picker as Requested, Request},
+    bus,
+    machine::session,
+};
 use dwerg_settings::{BarDisplays, Settings};
 use dwerg_ui::gpui::{App, AppContext, Context, DisplayId, Entity, Task};
 
@@ -11,7 +15,10 @@ use crate::{
     clipboard::Clipboard,
     dash::{self, Dash, Typed},
     desktop_menu::DesktopMenu,
-    dialogs::end::{self, Ends},
+    dialogs::{
+        end::{self, Ends},
+        run::{self, Run},
+    },
     displays::Ways,
     emoji::{self, Picker},
     hanging::Hanging,
@@ -25,9 +32,12 @@ use crate::{
     previews::{self, Previews},
     question::{self, Ask},
     quick::{self, Quick},
+    results::providers,
     search::{self, Leaves, Search},
     sharing::{self, Sharing},
+    surroundings,
     switcher::{self, Switcher},
+    upkeep,
     window_menu::{Said, WindowMenu},
 };
 
@@ -63,10 +73,13 @@ pub struct Shell {
     sharing: Option<Entity<Sharing>>,
     switcher: Option<Entity<Switcher>>,
     emoji: Option<Entity<Picker>>,
+    game_power: crate::game_panel::Power,
     clipboard: Option<Entity<Clipboard>>,
+    run: Option<Entity<Run>>,
     osds: HashMap<DisplayId, Entity<Osd>>,
     _playing: Entity<now_playing::Views>,
     _hanging: Entity<Hanging>,
+    access: crate::a11y::Access,
 }
 
 impl Shell {
@@ -74,6 +87,7 @@ impl Shell {
     /// `file`.
     pub fn start(settings: Settings, file: Option<PathBuf>, shown: Shown, cx: &mut App) -> Entity<Self> {
         Look::set(&settings, cx);
+        providers::set(&settings, cx);
         let desktop = shown.desktop.clone();
         shown.light.update(cx, |light, cx| light.connect(&desktop, cx));
         let saves = cx.new(|_| Saves::new(file.clone()));
@@ -93,10 +107,15 @@ impl Shell {
         let hanging = cx.new(|cx| Hanging::new(desktop.clone(), apps.clone(), cx));
         let (playing, sound) = (shown.playing.clone(), shown.sound.clone());
         playing.update(cx, |playing, cx| playing.set(&settings.now_playing, cx));
-        shown.tray.update(cx, |tray, cx| tray.set(&settings.bar, cx));
+        shown.tray.update(cx, |tray, cx| {
+            tray.set(&settings.bar, cx);
+            tray.follow_x11(&desktop, cx);
+        });
         shown.drives.update(cx, |drives, cx| drives.set(&settings.bar, cx));
         let playing = cx.new(|cx| now_playing::Views::new(playing, desktop.clone(), apps.clone(), sound, cx));
+        let access = crate::a11y::Access::start(&desktop, &settings, cx);
         let shell = cx.new(|cx| Self {
+            access,
             settings,
             shown,
             apps,
@@ -125,7 +144,9 @@ impl Shell {
             sharing: None,
             switcher: None,
             emoji: None,
+            game_power: crate::game_panel::Power::default(),
             clipboard: None,
+            run: None,
             osds: HashMap::new(),
             _playing: playing,
             _hanging: hanging,
@@ -135,6 +156,11 @@ impl Shell {
         cx.observe_displays(move |_, cx| covered.update(cx, |shell, cx| shell.cover(cx))).detach();
         let primary = shell.clone();
         cx.observe(&desktop, move |_, cx| primary.update(cx, |shell, cx| shell.cover_primary(cx))).detach();
+        let wanted = shell.clone();
+        cx.observe(&desktop, move |desktop, cx| {
+            wanted.update(cx, |shell, cx| shell.game_power.follow(desktop.read(cx), &shell.settings, cx));
+        })
+        .detach();
         let wanted = shell.clone();
         cx.subscribe(&desktop, move |_, Wanted(name), cx| wanted.update(cx, |shell, cx| shell.make(name, cx))).detach();
         let asked = shell.clone();
@@ -148,6 +174,34 @@ impl Shell {
         let asked = shell.clone();
         cx.subscribe(&desktop, move |_, of: &MenuOfDesktop, cx| {
             asked.update(cx, |shell, cx| shell.open_desktop_menu(*of, cx));
+        })
+        .detach();
+        let listening = shell.clone();
+        cx.subscribe(&desktop, move |desktop, event: &crate::a11y::Event, cx| {
+            use crate::a11y::Event;
+            listening.update(cx, |shell, cx| match *event {
+                Event::Layout => shell.access.refresh(&desktop, &shell.settings, cx),
+                Event::Field(state, output, purpose) => {
+                    shell.access.field(&desktop, &shell.settings, state, output, purpose, cx);
+                }
+                Event::Sound => shell.shown.chimes.update(cx, |chimes, cx| {
+                    chimes.play(dwerg_services::chimes::Chime::Named("bell".into()), cx);
+                }),
+                Event::Zoom(output, level) => {
+                    let display = desktop.read(cx).outputs.get(&output).and_then(|o| desktop.read(cx).display(o, cx));
+                    if let Some(osd) = display.and_then(|id| shell.osds.get(&id)) {
+                        osd.update(cx, |osd, cx| osd.zoom(level, cx));
+                    }
+                }
+            });
+        })
+        .detach();
+        let alerts = shell.clone();
+        cx.subscribe(&shell.read(cx).shown.notices.clone(), move |_, _: &notifications::Rings, cx| {
+            let shell = alerts.read(cx);
+            if shell.settings.accessibility.visual_alerts {
+                shell.shown.desktop.read(cx).visual_alert();
+            }
         })
         .detach();
         Self::hear_apps(&shell, cx);
@@ -187,7 +241,21 @@ impl Shell {
         cx.spawn(async move |cx| {
             let heard = async {
                 let mut asks = Asks::start().await?;
-                while let Some((picker, token)) = asks.next().await? {
+                while let Some(request) = asks.next().await? {
+                    let (picker, token) = match request {
+                        Request::Open(picker, token) => (picker, token),
+                        Request::SwitchUser(answer) => {
+                            let switches = async {
+                                let done = async { session::switch_user(&bus::system().await?).await }.await;
+                                if let Err(error) = &done {
+                                    tracing::warn!("nobody else can be let in: {error}");
+                                }
+                                answer.give(done.map_err(|error| error.to_string())).await;
+                            };
+                            cx.background_spawn(switches).detach();
+                            continue;
+                        }
+                    };
                     let open = |shell: &mut Self, cx: &mut Context<Self>| match picker {
                         Requested::Emoji => {
                             if let Some(emoji) = &shell.emoji {
@@ -236,7 +304,9 @@ impl Shell {
     pub fn set_settings(&mut self, settings: Settings, cx: &mut Context<Self>) {
         let before = std::mem::replace(&mut self.settings, settings);
         let settings = &self.settings;
+        self.game_power.follow(self.shown.desktop.read(cx), settings, cx);
         let is_other = Look::set(settings, cx);
+        self.access.set(&self.shown.desktop, &before, settings, cx);
         if before.tiling.plugin != settings.tiling.plugin && self.shown.desktop.read(cx).is_followed() {
             self.shown.status.update(cx, |status, cx| {
                 status.watch_plugins(&settings.tiling.plugin, &self.shown.desktop, cx);
@@ -244,14 +314,19 @@ impl Shell {
         }
         if before.clock != settings.clock {
             self.shown.clock.update(cx, |clock, cx| clock.set(&settings.clock, cx));
-            let numbers = settings.clock.week_numbers;
             self.calendar.iter().for_each(|calendar| {
-                calendar.update(cx, |calendar, cx| calendar.set_week_numbers(numbers, cx));
+                calendar.update(cx, |calendar, cx| calendar.configure(&settings.clock, cx));
             });
         }
         if let Some(quick) = &self.quick {
-            quick.update(cx, |quick, cx| quick.set(&settings.quick_settings.tiles, settings.sound.maximum, cx));
+            quick.update(cx, |quick, cx| {
+                quick.moments.auto = settings.headphones.auto_connect;
+                quick.set(&settings.quick_settings.tiles, settings.sound.maximum, cx);
+            });
         }
+        surroundings::set(settings, cx);
+        upkeep::set(settings, cx);
+        providers::set(settings, cx);
         self.shown.chimes.update(cx, |chimes, _| chimes.set(settings));
         self.shown.notices.update(cx, |notices, cx| notices.set(settings, cx));
         self.shown.playing.update(cx, |playing, cx| playing.set(&settings.now_playing, cx));
@@ -283,6 +358,9 @@ impl Shell {
             if let Some(history) = &self.clipboard {
                 history.update(cx, |history, cx| history.measure(cx));
             }
+            if let Some(run) = &self.run {
+                run.update(cx, |run, cx| run.measure(cx));
+            }
             if let Some(layouts) = &self.layouts {
                 layouts.update(cx, |layouts, cx| layouts.measure(cx));
             }
@@ -305,6 +383,15 @@ impl Shell {
             name if name.starts_with("media-") => {
                 self.shown.playing.update(cx, |playing, cx| playing.media_key(name, cx));
             }
+            "live" => {
+                let primary = self.shown.desktop.read(cx).primary(cx).and_then(|id| self.bars.get(&id));
+                if let Some(bar) = primary.or_else(|| self.bars.values().next()) {
+                    bar.update(cx, |bar, cx| bar.show_live(cx));
+                }
+            }
+            "screen-reader" => crate::a11y::toggle_reader(self.apps.read(cx).file(), cx),
+            "source-next" => crate::a11y::cycle(&self.shown.desktop, 1, cx),
+            "source-previous" => crate::a11y::cycle(&self.shown.desktop, -1, cx),
             "focus-bar" => self.focus_bar(cx),
             "focus-dash" => self.focus_dash(cx),
             "focus-notification" => {
@@ -361,6 +448,18 @@ impl Shell {
         match name {
             Layouts::NAME => make_row(&mut self.layouts, desktop, cx),
             Ways::NAME => make_row(&mut self.displays, desktop, cx),
+            "game" => {
+                let file = self.apps.read(cx).file().map(ToOwned::to_owned);
+                if let Err(error) =
+                    crate::game_panel::open(desktop.clone(), self.shown.notices.clone(), &self.settings, file, cx)
+                {
+                    tracing::error!("game panel: {error:#}");
+                }
+            }
+            Run::NAME if self.run.is_none() => match run::open(self.apps.clone(), cx) {
+                Ok(run) => self.run = Some(run),
+                Err(error) => tracing::error!("no popup for commands: {error:#}"),
+            },
             _ => {
                 if let (Some(end), Some(ends)) = (end::named(name), &self.ends) {
                     ends.update(cx, |ends, cx| ends.ask(end, cx));
@@ -488,7 +587,7 @@ impl Shell {
         }
         if self.calendar.is_none() {
             let Shown { notices, clock, desktop, .. } = self.shown.clone();
-            match calendar::open(notices, clock, desktop, self.settings.clock.week_numbers, cx) {
+            match calendar::open(notices, clock, desktop, &self.settings.clock, cx) {
                 Ok(calendar) => self.calendar = Some(calendar),
                 Err(error) => tracing::error!("no calendar: {error:#}"),
             }
@@ -497,7 +596,7 @@ impl Shell {
             let (shown, apps, settings) = (self.shown.clone(), self.apps.clone(), &self.settings);
             let file = apps.read(cx).file().map(ToOwned::to_owned);
             let tiles = &settings.quick_settings.tiles;
-            match quick::open(shown, apps, file, tiles, settings.sound.maximum, cx) {
+            match quick::open(shown, apps, file, tiles, settings.sound.maximum, settings.headphones.auto_connect, cx) {
                 Ok(quick) => self.quick = Some(quick),
                 Err(error) => tracing::error!("no quick settings: {error:#}"),
             }

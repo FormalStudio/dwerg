@@ -1,0 +1,15 @@
+[Unit]
+Description=Dwerg's login screen for another user (%i)
+After=systemd-user-sessions.service systemd-logind.service dwerg-curtain.service
+# Each switch is one start, and somebody can go back and forth all day.
+StartLimitIntervalSec=0
+
+[Service]
+ExecStart=/usr/bin/greetd --config /etc/dwerg/switch.toml
+# greetd ends with a failure when its login screen has let nobody in, which is so each time somebody goes back to a session
+# that is open.
+SuccessExitStatus=1
+IgnoreSIGPIPE=no
+SendSIGHUP=yes
+TimeoutStopSec=30s
+KeyringMode=shared

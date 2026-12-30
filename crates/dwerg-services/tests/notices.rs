@@ -345,7 +345,19 @@ fn a_name_stays_with_who_has_it_and_then_stays_here() {
         let interface = Some("org.freedesktop.Application");
         let calls = app.call_method(Some(asked::NAME), asked::PATH, interface, "ActivateAction", &said);
         let (heard, answer) = future::zip(asks.next(), calls).await;
-        assert_eq!(heard.unwrap(), Some((asked::Picker::Emoji, "a-token".into())));
+        let Ok(Some(asked::Request::Open(asked::Picker::Emoji, token))) = heard else { panic!("{heard:?}") };
+        assert_eq!(token, "a-token");
         answer.unwrap();
+        for why in [None, Some("no login screen")] {
+            let said = (asked::SWITCH_USER, Vec::<Value<'_>>::new(), HashMap::<&str, Value<'_>>::new());
+            let calls = app.call_method(Some(asked::NAME), asked::PATH, interface, "ActivateAction", &said);
+            let gives = async {
+                let Ok(Some(asked::Request::SwitchUser(answer))) = asks.next().await else { panic!("not heard") };
+                answer.give(why.map_or(Ok(()), |why| Err(why.into()))).await;
+            };
+            let (answer, ()) = future::zip(calls, gives).await;
+            let failed = answer.err().map(|error| error.to_string());
+            assert_eq!(failed.is_some_and(|error| error.contains("no login screen")), why.is_some());
+        }
     });
 }

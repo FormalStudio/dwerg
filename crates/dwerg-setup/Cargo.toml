@@ -1,0 +1,35 @@
+[package]
+name = "dwerg-setup"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+async-io.workspace = true
+async-lock.workspace = true
+chrono.workspace = true
+dwerg-settings.workspace = true
+fs-network.workspace = true
+futures-lite.workspace = true
+icu_normalizer.workspace = true
+image.workspace = true
+# Reads the files of tzdata from any folder, which chrono does for the machine's own zone only.
+jiff = { version = "1", default-features = false, features = ["std"] }
+pure-rust-locales.workspace = true
+roxmltree.workspace = true
+rustix.workspace = true
+serde.workspace = true
+tempfile.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+xkbcommon.workspace = true
+zbus.workspace = true
+zeroize.workspace = true
+
+[dev-dependencies]
+tracing-subscriber.workspace = true
+
+[lints]
+workspace = true

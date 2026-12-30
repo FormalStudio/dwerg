@@ -7,6 +7,7 @@
 //! again after a while.
 #![warn(missing_docs)]
 
+mod a11y;
 mod logind;
 mod names;
 mod notice;
@@ -26,12 +27,15 @@ use std::{
 };
 
 use async_io::{Async, Timer};
-use dwerg_comp::bus::{Bus, End, News, Teller};
+use dwerg_comp::{
+    a11y::keys::KeyEvent,
+    bus::{Bus, End, News, Sleep, Teller},
+};
 use rustix::{
     event::{EventfdFlags, eventfd},
     fd::OwnedFd,
 };
-use zbus::{Connection, connection::Builder};
+use zbus::{Connection, connection::Builder, names::UniqueName};
 
 /// How long to wait for a bus that is not there, at first and at most.
 const AGAIN: [Duration; 2] = [Duration::from_secs(1), Duration::from_secs(60)];
@@ -70,6 +74,7 @@ struct Facts {
     asks: Async<OwnedFd>,
     /// The machine is to sleep.
     suspend: Async<OwnedFd>,
+    sleep: Mutex<Sleep>,
     /// It is to be turned off.
     power_off: Async<OwnedFd>,
     shut_down: Async<OwnedFd>,
@@ -79,6 +84,11 @@ struct Facts {
     method_hangs: Async<OwnedFd>,
     restart_refused: Async<OwnedFd>,
     power_off_refused: Async<OwnedFd>,
+    /// The keys that a screen reader has not heard of yet.
+    keys: Mutex<Vec<KeyEvent>>,
+    key: Async<OwnedFd>,
+    /// Who has asked for keys.
+    readers: Mutex<Vec<UniqueName<'static>>>,
 }
 
 struct Told(Arc<Facts>);
@@ -106,7 +116,8 @@ impl Bus for Told {
         wake(&self.0.asks);
     }
 
-    fn suspend(&mut self) {
+    fn suspend(&mut self, how: Sleep) {
+        *self.0.sleep.lock().unwrap_or_else(PoisonError::into_inner) = how;
         wake(&self.0.suspend);
     }
 
@@ -131,6 +142,10 @@ impl Bus for Told {
 
     fn input_method_hangs(&mut self) {
         wake(&self.0.method_hangs);
+    }
+
+    fn key(&mut self, event: KeyEvent) {
+        self.0.key(event);
     }
 }
 
@@ -172,10 +187,14 @@ pub fn start(places: Places, teller: Teller) -> io::Result<Box<dyn Bus>> {
         changed,
         asks,
         suspend,
+        sleep: Mutex::default(),
         power_off,
         method_hangs,
         restart_refused: event()?,
         power_off_refused: event()?,
+        keys: Mutex::default(),
+        key: event()?,
+        readers: Mutex::default(),
     };
     let facts = Arc::new(facts);
     let told = Told(facts.clone());
@@ -205,8 +224,10 @@ async fn serve(places: &Places, facts: &Arc<Facts>, teller: &Teller) {
     // A call that comes right behind a name is lost for ever unless something was served before the connection was there.
     let lock = || user()?.serve_at(names::LOCK, names::Lock { facts: facts.clone(), teller: teller.clone() });
     let names = stay("the session's bus", lock, async |bus, wait| {
-        let ended = names::serve(bus, event()?, facts, teller, || wait.set(AGAIN[0])).await;
+        let names = names::serve(bus, event()?, facts, teller, || wait.set(AGAIN[0]));
+        let ended = first(names, a11y::serve(bus, facts, teller)).await;
         if ended.is_err() {
+            facts.readers_leave(None, teller);
             // Whoever asked for something is not heard of any more.
             teller.tell(News::Asked(Vec::new()));
         }

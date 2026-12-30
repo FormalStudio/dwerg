@@ -185,6 +185,16 @@ pub fn hold(socket: &Path, cards: Vec<OwnedFd>) -> io::Result<()> {
     })
 }
 
+/// Whether this process has a terminal beside those that the service changes between: it is another login screen, for a second
+/// user, or the session after one. greetd has it be seen then.
+pub fn is_beside() -> bool {
+    std::env::var("XDG_VTNR").is_ok_and(|terminal| is_another(&terminal))
+}
+
+fn is_another(terminal: &str) -> bool {
+    terminal.parse().is_ok_and(|terminal| !held::is_of_a_login(terminal))
+}
+
 /// Has this side be seen, in place of the one that has gone.
 pub fn show(socket: &Path) -> io::Result<()> {
     apart(socket, CHANGE, move |mut stream| {
@@ -197,6 +207,9 @@ pub fn show(socket: &Path) -> io::Result<()> {
 /// left for another terminal meanwhile is seen when they come back, and one that is started by somebody else has its terminal
 /// from them. A service that has died comes back within that time.
 pub fn come(socket: &Path, first: bool) -> io::Result<()> {
+    if is_beside() {
+        return Ok(());
+    }
     come_from(socket, first, COMES, held::active)
 }
 
@@ -310,6 +323,11 @@ fn receive<T: DeserializeOwned>(stream: &mut impl Read) -> io::Result<T> {
 #[allow(clippy::unwrap_used, reason = "a test ends at the first thing that is wrong")]
 mod tests {
     use super::{held::OURS, *};
+
+    #[test]
+    fn a_login_screen_for_a_second_user_has_another_terminal() {
+        assert_eq!(["2", "7", "8", "9", "", "x"].map(is_another), [true, false, false, false, false, false]);
+    }
 
     /// It can have died with the picture of the login screen, whose terminal nobody else leaves for the session.
     #[test]

@@ -1,10 +1,19 @@
 //! The lid, and what is waited for before the machine sleeps.
 
+use std::{
+    fs,
+    time::{Duration, Instant},
+};
+
 use dwerg_comp::control::Command;
 use dwerg_test::{Client, Desk};
+use rustix::fs::{CWD, FileType, Mode, mknodat};
 
 use super::{RED, lock, tap};
-use crate::windows::{app, client::App, ms, shell, window_at};
+use crate::{
+    overview::wallpaper::hang,
+    windows::{app, client::App, ms, shell, window_at},
+};
 
 /// `KEY_POWER` of `linux/input-event-codes.h`.
 const POWER: u32 = 116;
@@ -116,6 +125,86 @@ fn logind_has_the_lid_while_that_is_alone_and_is_to_suspend() {
     assert_eq!(has(), (false, false));
     set("suspend");
     assert_eq!(has(), (true, true));
+}
+
+/// logind knows no lid that suspends first and hibernates later.
+#[test]
+fn a_lid_that_hibernates_is_the_compositors_for_as_long_as_it_is_closed() {
+    for toml in ["[power]\nlid = \"hibernate\"", "[power]\nhibernate-after = 7200"] {
+        let desk = Desk::start(&["640x480+notch=60x20"]);
+        desk.control(&Command::LockProgram(vec!["true".into()]));
+        desk.control(&Command::Settings { toml: toml.into() });
+        let slept = || desk.report().fell_asleep;
+        desk.advance(ms(1000));
+        desk.control(&Command::Lid(true));
+        let first = slept();
+        assert!(first > 0 && desk.report().locked.0 && !desk.report().lid_is_loginds, "{toml}");
+        desk.advance(ms(29_000));
+        assert_eq!(slept(), first);
+        desk.advance(ms(2000));
+        let second = slept();
+        assert!(second > first, "it woke with nobody there, or did not sleep");
+        desk.control(&Command::Lid(false));
+        desk.advance(ms(60_000));
+        assert_eq!(slept(), second);
+        desk.control(&Command::Connect { output: "800x600".into() });
+        desk.control(&Command::Lid(true));
+        desk.advance(ms(60_000));
+        assert_eq!(slept(), second, "there is a monitor");
+    }
+}
+
+/// Whether it runs on battery is asked once the displays are dark. A pipe in the place of a file of the battery's holds the
+/// answer up.
+#[test]
+fn a_late_answer_of_the_battery_does_nothing_once_the_lid_was_opened() {
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    enum Lid {
+        Stays,
+        Opens,
+        OpensAndCloses,
+    }
+    for lid in [Lid::Stays, Lid::Opens, Lid::OpensAndCloses] {
+        let machine = tempfile::tempdir().unwrap();
+        let battery = machine.path().join("BAT0");
+        fs::create_dir(&battery).unwrap();
+        fs::write(battery.join("type"), "Battery\n").unwrap();
+        let pipe = battery.join("scope");
+        mknodat(CWD, &pipe, FileType::Fifo, Mode::RUSR | Mode::WUSR, 0).unwrap();
+        let desk = Desk::with_power(&["640x480+notch=60x20"], machine.path());
+        desk.control(&Command::LockProgram(vec!["true".into()]));
+        let toml = "[power]\nlid = \"hibernate\"\nscreen-off = 10\nsuspend-plugged = 0\nsuspend-battery = 0";
+        desk.control(&Command::Settings { toml: toml.into() });
+        desk.advance(ms(1000));
+        desk.control(&Command::Lid(true));
+        desk.advance(ms(31_000));
+        let slept = || desk.report().fell_asleep;
+        // This waits until the worker has it open too.
+        let held = fs::File::options().write(true).open(&pipe).unwrap();
+        if lid != Lid::Stays {
+            desk.control(&Command::Lid(false));
+            desk.advance(ms(1000));
+        }
+        if lid == Lid::OpensAndCloses {
+            desk.control(&Command::Lid(true));
+            desk.advance(ms(1000));
+        }
+        let before = slept();
+        fs::remove_file(&pipe).unwrap();
+        drop(held);
+        if lid == Lid::Stays {
+            desk.until("the machine sleeps on battery", |report| report.fell_asleep > before);
+        } else {
+            // The worker does one thing after the other, so its answer is here before this picture.
+            hang(&desk, "red.png", (640, 480), |_, _| [255, 0, 0, 255]);
+            let begin = Instant::now();
+            while desk.report().wallpapers == 0 {
+                assert!(begin.elapsed() < Duration::from_secs(60), "it does not come");
+                desk.advance(ms(0));
+            }
+            assert_eq!(slept(), before, "{lid:?}");
+        }
+    }
 }
 
 #[test]

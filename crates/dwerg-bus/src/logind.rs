@@ -1,9 +1,12 @@
 //! logind: what asks for the lock comes as a signal of the session, everybody can read there whether it is locked, and the
 //! machine sleeps only once we have said that nothing of the session is on a display.
 
-use std::{cell::Cell, sync::atomic::Ordering};
+use std::{
+    cell::Cell,
+    sync::{PoisonError, atomic::Ordering},
+};
 
-use dwerg_comp::bus::{News, Teller};
+use dwerg_comp::bus::{News, Sleep, Teller};
 use zbus::{
     Connection,
     export::ordered_stream::OrderedStreamExt,
@@ -26,6 +29,14 @@ trait Manager {
     fn inhibit(&self, what: &str, who: &str, why: &str, mode: &str) -> zbus::Result<OwnedFd>;
 
     fn suspend(&self, interactive: bool) -> zbus::Result<()>;
+
+    fn hibernate(&self, interactive: bool) -> zbus::Result<()>;
+
+    fn suspend_then_hibernate(&self, interactive: bool) -> zbus::Result<()>;
+
+    fn can_hibernate(&self) -> zbus::Result<String>;
+
+    fn can_suspend_then_hibernate(&self) -> zbus::Result<String>;
 
     fn power_off(&self, interactive: bool) -> zbus::Result<()>;
 
@@ -53,6 +64,23 @@ trait Session {
 pub async fn shut_down(bus: &Connection, restart: bool) -> zbus::Result<()> {
     let manager = ManagerProxy::new(bus).await?;
     if restart { manager.reboot(false).await } else { manager.power_off(false).await }
+}
+
+/// Has the machine sleep. Where it can not hibernate, or has no room on a disk for it now, it only sleeps.
+async fn sleep(manager: &ManagerProxy<'_>, how: Sleep) -> zbus::Result<()> {
+    let can = match how {
+        Sleep::Suspend => return manager.suspend(false).await,
+        Sleep::ThenHibernate => manager.can_suspend_then_hibernate().await,
+        Sleep::Hibernate => manager.can_hibernate().await,
+    };
+    match (can.as_deref(), how) {
+        (Ok("yes"), Sleep::Hibernate) => manager.hibernate(false).await,
+        (Ok("yes"), _) => manager.suspend_then_hibernate(false).await,
+        _ => {
+            tracing::info!("the machine can not hibernate, so it only sleeps: {can:?}");
+            manager.suspend(false).await
+        }
+    }
 }
 
 /// Takes one of logind's inhibitors. Without it the machine does what it would have done without us.
@@ -154,7 +182,8 @@ pub async fn serve(
     let sends_to_sleep = async {
         loop {
             woken(&facts.suspend).await?;
-            if let Err(error) = manager.suspend(false).await {
+            let how = *facts.sleep.lock().unwrap_or_else(PoisonError::into_inner);
+            if let Err(error) = sleep(&manager, how).await {
                 tracing::warn!("the machine does not sleep: {error}");
             }
             forget(&facts.suspend);

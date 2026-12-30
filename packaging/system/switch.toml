@@ -1,0 +1,13 @@
+# greetd as Dwerg's login screen beside a session that goes on, for dwerg-switch@.service.
+[terminal]
+# The first that nobody uses, for this login screen and for the session after it. greetd has it be seen.
+vt = "next"
+
+[general]
+service = "dwerg-login"
+
+[default_session]
+service = "dwerg-switch"
+user = "dwerg-greeter"
+# With a terminal of its own greetd has everything said there, where nobody reads it.
+command = "/usr/bin/systemd-cat --identifier=dwerg-switch /usr/bin/dwerg-session greet"

@@ -6,6 +6,7 @@
 //! they are drawn with. Each part of the shell is a module of its own beside them.
 #![warn(missing_docs)]
 
+mod a11y;
 pub mod apps;
 pub mod background;
 mod calendar;
@@ -21,6 +22,7 @@ mod displays;
 mod emoji;
 mod face;
 mod focus;
+mod game_panel;
 pub mod greeter;
 mod grid;
 mod hanging;
@@ -29,6 +31,7 @@ mod icon;
 mod label;
 mod layouts;
 pub mod light;
+mod live;
 pub mod lock;
 pub mod look;
 pub mod machine;
@@ -54,9 +57,12 @@ mod sharing;
 mod shell;
 pub mod sound;
 pub mod surface;
+pub mod surroundings;
 mod switcher;
+pub mod upkeep;
 mod window_menu;
 mod words;
 
 pub use quick::{headphone_pictures, scan_every};
+pub use results::providers::wait_for_providers;
 pub use shell::Shell;

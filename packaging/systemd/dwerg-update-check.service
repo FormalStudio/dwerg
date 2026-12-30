@@ -1,0 +1,15 @@
+[Unit]
+Description=Look for updates
+Documentation=https://github.com/FormalStudio/dwerg
+PartOf=graphical-session.target
+After=graphical-session.target
+# Without a network it is tried again, and the timer has it start over the next day.
+StartLimitIntervalSec=0
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/dwerg-update-check
+Restart=on-failure
+RestartSec=30min
+Nice=10
+IOSchedulingClass=idle

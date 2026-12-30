@@ -95,6 +95,34 @@ next try, the end of the login screen and a new one until somebody ended the mod
 after PAM's no, and never let anybody change a password that had expired. `packaging/greetd` has a patch for each of the first two together
 and one for the third. Neither is upstream yet, and with greetd's own package the login screen works, without these three.
 
+## A second user
+
+"Switch User" is the action `switch-user` of the shell on the user's bus (`org.freedesktop.Application.ActivateAction` at
+`org.dwerg.Shell`, no token), and `switch_user` in `dwerg-services`. It answers once the login screen is seen, or says why there is none.
+One switch runs at a time, so two that are asked for together end at one login screen.
+`dwerg-setup` (`Sessions`) does it, in this order:
+
+1. It finds the login screen: one that is there already, or a new one by whatever started this session, which its PAM service
+   says (`dwerg-login`, or GDM's, if GDM is still on the bus). With neither it stops here.
+2. It locks the session through logind, and goes on once `LockedHint` is set. A session that has not locked after 5 s stays where it is.
+3. An existing login screen is activated. Dwerg's own new one is `dwerg-switch@1` to `@4.service`, and GDM's is `CreateTransientDisplay`.
+   Both only say that they have begun, so it waits up to 12 s until logind has the login screen as the active session.
+
+**One greetd has one session,** so the second user has a greetd of their own, with `/etc/dwerg/switch.toml`. It has `vt = "next"`: greetd finds a
+free terminal, has it be seen, and names it to both of its sessions. `packaging/polkit` lets whoever is at the displays start these four units.
+
+**Who has a session gets back to it.** With any session open the login screen begins with the list. Somebody whose session is
+locked is taken there without a password, since its lock asks for one. If it is not locked, PAM asks here first, greetd is told to
+forget the login (`cancel_session`), and then the session comes. No second one is started. If logind does
+not say who has a session, it is asked three times, and after that nobody is let in: a second session would be refused. The login screen for a second user ends after
+either, and greetd's exit code 1 is no failure for that unit.
+
+**A login screen takes the displays from nobody.** When a session ends while another user's is seen, `dwerg-session greet` waits
+until no desktop is seen before it starts the compositor. When the second user's session ends and the first login screen is there, that one is
+activated and the second greetd ends.
+
+**The picture does not stay** on the way to a second user: the curtain knows the terminals 7 to 9 only, so there is a black moment.
+
 ## What I need
 
 * **From 2E:** the package `greetd` as optional, both PAM services, the two users (`sysusers.d`), both units with

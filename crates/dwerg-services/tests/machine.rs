@@ -17,6 +17,7 @@ use dwerg_services::machine::{
     power::{Battery, Flow, Keys, Profile},
     session::{Able, Blocker, End},
 };
+use dwerg_services::power_care::Sleep;
 use futures_lite::future;
 use zbus::connection::Builder;
 
@@ -669,7 +670,7 @@ fn the_end_of_the_day_names_who_holds_it_up() {
         let mut known = Known::default();
         machine.run(Ask::Able).await.unwrap().into_iter().for_each(|told| known.hear(told));
         assert_eq!(known.able, Able { suspend: Some(vec![]), restart: true, power_off: false });
-        machine.run(Ask::Suspend).await.unwrap();
+        machine.run(Ask::Suspend(Sleep::Suspend)).await.unwrap();
         assert_eq!(fake.next(), "suspend");
         let updates = Blocker { who: "Software".into(), why: "installs updates".into() };
         assert_eq!(machine.blockers(End::LogOut).await, []);

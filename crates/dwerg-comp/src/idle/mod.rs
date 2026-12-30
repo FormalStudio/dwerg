@@ -27,7 +27,7 @@ use smithay::{
 };
 
 pub use self::holds::Asked;
-use crate::{State, TimerId, desktop::Layer, lock};
+use crate::{State, TimerId, bus::Sleep, desktop::Layer, lock};
 pub use saver::effect_process;
 
 /// How often gamepads are looked at.
@@ -354,10 +354,15 @@ impl State {
     }
 
     /// Has the machine sleep. The lock comes now, and not when logind says that it is time.
-    pub(crate) fn fall_asleep(&mut self) {
+    pub(crate) fn fall_asleep(&mut self, how: Sleep) {
         self.idle.sent = self.now();
         self.lock();
-        self.tell_bus(|bus| bus.suspend());
+        self.tell_bus(|bus| bus.suspend(how));
+    }
+
+    /// How it sleeps unless something else is asked for.
+    pub(crate) fn usual_sleep(&self) -> Sleep {
+        if self.settings.power.hibernate_after > 0 { Sleep::ThenHibernate } else { Sleep::Suspend }
     }
 
     /// When that was last, in milliseconds.
@@ -391,7 +396,7 @@ impl State {
         if due.is(Some(since), seconds) {
             tracing::info!("nobody was there for {seconds} s, so the machine sleeps");
             self.idle.battery = None;
-            self.fall_asleep();
+            self.fall_asleep(self.usual_sleep());
             due.is(Some(due.now), seconds);
         }
     }

@@ -94,6 +94,7 @@ after every session**:
 * A key that the administrator has locked is left out, and told once.
 * A theme is named only when it is installed. A font's hinting and smoothing need `font-rendering = 'manual'` beside them, which goes with them and only then.
 * Nothing is written outside of a session of Dwerg's, such as by a shell in a window or in a test.
+* The files of Qt's apps are borrowed in the same way ([ARCHITECTURE.md](../ARCHITECTURE.md#how-it-reaches-a-running-app)), and `dwerg-give-back` gives them back as well.
 
 `just gnome` runs the tests of this with the real `dconf`, on a bus of its own in a container.
 
@@ -168,6 +169,7 @@ move the columns and stop at either end. A gesture set explicitly takes preceden
 | --- | --- | --- | --- | --- | --- |
 | `keyboard.layouts` | list of layout and variant | the system's | s | S | read |
 | `keyboard.layout-per-window` | switch | false | s | S | |
+| `power.automatic-keyboard-light` | switch, where there is a light sensor | false | s | S | never |
 | `keyboard.options` | list of xkb options | none | s, as a list with search | T G | never |
 | `keyboard.repeat`, `.repeat-delay`, `.repeat-rate` | switch, ms, per second | true, 500, 33 | s | S | |
 | `keyboard.num-lock` | `"remember"`, `"on"`, `"off"` | `"remember"` | a | G | |
@@ -202,6 +204,7 @@ are shown on both rows, and the second stays unbound. An action can be for free 
 | `clock.format` | `"24h"`, `"12h"` | the region's | s | S | |
 | `clock.date`, `clock.weekday`, `clock.seconds` | switch | true, false, false | s | S | |
 | `clock.week-numbers` | switch | false | s | S | |
+| `clock.automatic-zone` | switch | false | s | S | never |
 | `clock.first-day` | a day, or `"region"` | `"region"` | s | S | |
 
 A tile is a name: `wired`, `wi-fi`, `vpn`, `bluetooth`, `power-mode`, `night-light`, `dark-style`, `do-not-disturb`, `keep-awake`,
@@ -265,7 +268,7 @@ started from it.
 | `overview.top-left`, `overview.top-right`, `overview.bottom-left`, `overview.bottom-right` | `"off"`, `"overview"`, `"apps"`, `"calendar"`, `"quick-settings"`, `"screenshot"`, `"screensaver"`, `"lock"` | overview at the default corner, off elsewhere | s | O | never |
 | `overview.middle-click-closes` | switch | false | a | I | |
 | `overview.grid-order` | `"manual"`, `"alphabetical"` | `"manual"` | s, with a reset button | X I | |
-| `overview.providers` | ordered list | all | s | S | read |
+| `overview.providers` | ordered list of the ids of apps that find something, and `files` for the user's files. One with a `-` in front is not asked, and those that are not in it come after the others | all | s | S | read |
 
 Right-click the workspace dots in the bar to open **Settings > Workspaces > Names**. The active name appears beside
 the dots. Names follow workspace numbers across displays. For example, `workspaces.names = ["Web", "", "Code"]`
@@ -309,7 +312,6 @@ leaves the second workspace with dots alone.
 | `apps."<id>".all-keys` | switch: gets all keys, the desktop's too, when it asks for them | none: the user is asked, and the answer is written here | a | O | never |
 | `apps."<id>".overlays` | switch: a sandboxed app may draw over others and see which game runs | none: the user is asked at its first hotkey, and the answer is written here | a | O | never |
 | `apps."<id>".vrr` | `"display"`: as the display's `vrr`, `"on"`, `"off"` | `"display"` | a, and in the game panel | O | never |
-| `apps."<id>".frame-limit` | none, or 20 to 1,000; only if [the spike](games.md#the-frame-limit) allows it | none | a, and in the game panel | O | never |
 | `apps."<id>".power-profile` | `"unchanged"`, `"performance"`, `"power-saver"`, while the app is in front | `"unchanged"` | a, and in the game panel | O | never |
 | `apps."<id>".overlay-plane` | `"auto"`, `"off"` | `"auto"` | a, and in the game panel | O | never |
 | `apps."<id>".x11-scale` | `"auto"`: the same size on every screen, and one to one when fullscreen, `"same-size"`: also when fullscreen, `"own-pixels"`: always one to one, for an app that does not follow the size of text | `"auto"` | a, for X11 apps | O | |
@@ -386,6 +388,7 @@ leaves the second workspace with dots alone.
 | `live.lock-screen` | `"all"`, `"names"`, `"none"`: what is under way, on the lock | `"names"` | s | O | never |
 | `apps."<id>".live` | switch: [live activities](activities.md) of this app | true | s, also in the activity's menu | O | read |
 | `sound.volume-step`, `sound.maximum` | 1 to 20%, 100 or 150% | 6, 100 | a, s | G S | |
+| `headphones.auto-connect` | switch for [trusted earbuds](earbuds/spec.md) | true | s, on Headphones | S | |
 | `capture.save` | `"both"`, `"clipboard"`, `"file"` | `"both"` | s, also in the capture bar | I | |
 | `capture.folder` | folder | Pictures/Screenshots | s | I | never |
 | `capture.audio` | `"none"`, `"system"`, `"microphone"`, `"both"` | `"none"` | in the capture bar | I | never |
@@ -424,6 +427,11 @@ monitors use DDC/CI through `ddcutil`. The shell checks the result and retries d
 `white-point`, `hdr-gain`, `safe-area`, `oled`, `profile` and `layout`, which is shown with the layouts under Windows and tiling. Of these `make`, `model`, `serial` and `connector` say which monitor it is for, and one with a connector alone is for whatever nothing else is said of. All shown except them, `safe-area` and `hdr-gain`. From S and O. Plugins may read `scale`, `rate` and `place` and set nothing: a new mode
 goes black for a moment, which is a dropped frame.
 
+`profile` is an ICC file with a matrix and curves. Without it the display has the one that colord knows for it, and `""` is none. "Add Profile…" copies a file to `~/.local/share/icc` first. `white-point` is
+in kelvin. Without it a display has 6500, and a built-in one goes half of the way to the colour of the light in the room where a sensor sees that.
+
+"Off Until Tomorrow" of the night light is no setting: its tile in the quick settings leaves out the night that is on or the next one.
+
 With `oled` on, the page offers `bar.hide = "windows"` beside it: a bar that never leaves is what such a panel wears out around.
 
 `[[gpu]]` is for a machine where the guess about its GPUs is wrong, and is shown nowhere but in the file. It holds `pci` (`0000:02:00.0`, since card numbers change), `for`
@@ -433,6 +441,7 @@ With `oled` on, the page offers `bar.hide = "windows"` beside it: a bar that nev
 | --- | --- | --- | --- | --- | --- |
 | `night-light.when` | `"off"`, `"sun"`, or two times | `"off"` | s | S | |
 | `night-light.temperature` | 1700 to 4700 K | 2700 | s | S G | |
+| `power.automatic-brightness` | switch, for the built-in display and where there is a light sensor | true | s | S | never |
 
 ### Power, lock and session
 
@@ -448,8 +457,11 @@ With `oled` on, the page offers `bar.hide = "windows"` beside it: a bar that nev
 | `power.screen-off` | seconds, 0 is never | 300 | s | S | never |
 | `power.suspend-plugged`, `power.suspend-battery` | seconds without input, while nothing holds the machine; 0 is never | 900 | s | S G | never |
 | `power.dim` | switch, for the last fifth of `screen-off` | true | s | S | never |
-| `power.lid`, `power.lid-docked` | `"suspend"`, `"lock"`, `"nothing"` | `"suspend"`, `"nothing"` | s | I | never |
-| `power.button` | `"suspend"`, `"ask"`, `"power-off"`, `"nothing"` | `"suspend"` | s | S | never |
+| `power.hibernate-after` | seconds asleep before the machine hibernates, where it can; 0 is never | 0 | s | S | never |
+| `power.charge-limit` | 50 to 100 percent, where the battery has a limit; 100 is none | 100 | s | S | never |
+| `updates.check` | `"daily"`, `"weekly"`, `"never"` | `"daily"` | s | S | never |
+| `power.lid`, `power.lid-docked` | `"suspend"`, `"hibernate"`, `"lock"`, `"nothing"` | `"suspend"`, `"nothing"` | s | I | never |
+| `power.button` | `"suspend"`, `"hibernate"`, `"ask"`, `"power-off"`, `"nothing"` | `"suspend"` | s | S | never |
 | `power.saver-on-low-battery` | switch | true | s | S | never |
 | `power.critical` | `"suspend"`, `"hibernate"`, `"power-off"` | the system's | a | G | never |
 | `lock.on-screen-off`, `lock.delay` | switch, seconds | true, 0 | s | S | never |
@@ -459,6 +471,8 @@ With `oled` on, the page offers `bar.hide = "windows"` beside it: a bar that nev
 | `session.confirm-logout` | switch | true | a | G | never |
 | `privacy.allowed-programs` | list of paths | none | s | O | never |
 | `privacy.show-at-login` | switch, for the wallpaper and the picture from the home folder on the login screen | true, false for a home folder that is encrypted by itself | s | S | never |
+
+Under `session.restore` is Forget Saved Session. It removes the file, and with it the places of windows that are closed. Those that are open at the logout are kept again.
 
 The Screensaver page starts with a preview and a gallery of four styles. ASCII Art shows the saved text.
 Shuffle samples a new face and a short Omarchy animation, or just a new face with reduced motion.
@@ -716,7 +730,7 @@ As proposed, package by package. They are in `ARCHITECTURE.md`, `ROADMAP.md` and
 | 3G | The pages and the Plugins page above. It finishes after 4A for that page |
 | 3H | `dock.*`; dash and dock as one part |
 | 3K | `live.lock-screen`, `apps."<id>".live`, the item `live` in `bar.left`, the action `live` in `keys` without a shortcut |
-| 3M | `apps."<id>".vrr`, `.frame-limit`, `.power-profile`, `.overlay-plane`; the action `game-panel` in `keys`, on Super+G |
+| 3M | `apps."<id>".vrr`, `.power-profile`, `.overlay-plane`; the action `game-panel` in `keys`, on Super+G |
 | 3N | `private.*`, `apps."<id>".private`, `capture.hide-private`, `private` in a window rule |
 | 4A | The plugins' layer and `plugins.may-change`; what [plugins.md](../research/plugins.md) adds: settings, parts, gesture actions, `motion.curves` (another set than GNOME's comes only from a plugin), layouts, `sensors`, `apps`, and their hostile tests |
 | 4B | After weather: sensors, an app menu, a face for GSConnect |

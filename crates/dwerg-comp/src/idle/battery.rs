@@ -3,6 +3,10 @@
 use std::{fs, path::Path};
 
 pub(crate) fn is_used() -> bool {
+    #[cfg(feature = "test-control")]
+    if let Some(folder) = std::env::var_os("DWERG_TEST_POWER_SUPPLY") {
+        return is_used_in(Path::new(&folder));
+    }
     is_used_in(Path::new("/sys/class/power_supply"))
 }
 

@@ -87,6 +87,9 @@ impl Desk {
         let gtk = block_on(gtk.build()).unwrap();
         let mut portal = Command::new(env!("CARGO_BIN_EXE_dwerg-portal"));
         portal.env("DBUS_SESSION_BUS_ADDRESS", &address).env("HOME", home);
+        // Its `dconf` is the one of the test.
+        let path = std::env::join_paths([home.join("bin"), "/usr/bin".into(), "/bin".into()]).unwrap();
+        portal.env("PATH", path);
         portal.env_remove("XDG_CONFIG_HOME").env_remove("XDG_STATE_HOME");
         Self { app: block_on(on_bus().build()).unwrap(), gtk, _portal: start(&mut portal), _bus: bus }
     }
@@ -171,6 +174,118 @@ fn an_app_hears_of_each_change_once_and_only_from_the_users_file() {
     let (_, key, value) = next();
     assert_eq!(key, "accent-color");
     assert_eq!(value, desk.read(LOOK, "accent-color").unwrap());
+    write(home.path(), "[appearance]\nstyle = \"light\"\naccent = \"red\"\n[accessibility]\nhigh-contrast = true\n");
+    let (namespace, key, value) = next();
+    assert_eq!((&*namespace, &*key, u32::try_from(&value).unwrap()), (LOOK, "contrast", 1));
+    assert_eq!(u32::try_from(desk.read(LOOK, "contrast").unwrap()).unwrap(), 1);
+}
+
+/// A `dconf` that keeps the proxy in a file, and says of each run what it was.
+fn dconf(home: &Path) -> std::path::PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+    let (folder, kept) = (home.join("bin"), home.join("proxy"));
+    fs::create_dir_all(&folder).unwrap();
+    let program = folder.join("dconf");
+    let kept = kept.display();
+    let text = format!(
+        "#!/bin/sh\ncase \"$1 $2\" in\n'dump /system/proxy/') cat '{kept}' 2>/dev/null || :;;\n\
+         'load /system/proxy/') cat > '{kept}.new' && mv '{kept}.new' '{kept}';;\n*) exit 1;;\nesac\n"
+    );
+    fs::write(&program, text).unwrap();
+    fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).unwrap();
+    program
+}
+
+#[test]
+fn an_app_reads_the_proxy_and_hears_of_another_one() {
+    use dwerg_settings::{Proxy, ProxyMode, ProxyServer, ProxyStore};
+    const PROXY: &str = "org.gnome.system.proxy";
+    let home = tempfile::tempdir().unwrap();
+    let store = ProxyStore::with(dconf(home.path()));
+    let desk = Desk::start(home.path());
+    let text = |namespace: &str, key: &str| String::try_from(desk.read(namespace, key).unwrap()).unwrap();
+    assert_eq!(text(PROXY, "mode"), "none");
+    assert!(desk.read(PROXY, "no-such-key").is_err());
+
+    let rule = "type='signal',sender='org.freedesktop.impl.portal.desktop.dwerg',member='SettingChanged'";
+    let mut heard = block_on(MessageStream::for_match_rule(rule, &desk.app, None)).unwrap();
+    let mut proxy = Proxy {
+        mode: ProxyMode::Manual,
+        http: ProxyServer { host: "proxy.example.org".into(), port: 3128 },
+        socks: ProxyServer { host: "10.0.0.1".into(), port: 1080 },
+        ignored: vec!["localhost".into(), "*.example.org".into()],
+        ..Proxy::default()
+    };
+    // dconf's service says it to everybody, whoever has written.
+    let write = |proxy: &Proxy, start: &str, ends: &[&str]| {
+        store.write(proxy).unwrap();
+        let body = (start, ends, "tag");
+        let (path, name) = ("/ca/desrt/dconf/Writer/user", "ca.desrt.dconf.Writer");
+        block_on(desk.gtk.emit_signal(None::<&str>, path, name, "Notify", &body)).unwrap();
+    };
+    write(&proxy, "/org/gnome/desktop/interface/", &["font-name"]);
+    write(&proxy, "/system/proxy/", &["mode", "http/host"]);
+    let mut changed = Vec::new();
+    for _ in 0..7 {
+        let message = block_on(heard.next()).unwrap().unwrap();
+        let (namespace, key, _): (String, String, OwnedValue) = message.body().deserialize().unwrap();
+        changed.push(format!("{} {key}", namespace.strip_prefix(PROXY).unwrap()));
+    }
+    changed.sort();
+    let all = [" ignore-hosts", " mode", ".http enabled", ".http host", ".http port", ".socks host", ".socks port"];
+    assert_eq!(changed, all);
+
+    assert_eq!(
+        (text(PROXY, "mode"), text("org.gnome.system.proxy.http", "host")),
+        ("manual".into(), "proxy.example.org".into())
+    );
+    let ports = i32::try_from(desk.read("org.gnome.system.proxy.socks", "port").unwrap());
+    assert_eq!(ports.unwrap(), 1080);
+    let all = desk.all(&["org.gnome.system.*"]);
+    let ignored = all[PROXY]["ignore-hosts"].try_clone().unwrap();
+    assert_eq!(Vec::<String>::try_from(ignored).unwrap(), proxy.ignored);
+    assert_eq!(all["org.gnome.system.proxy.https"].len(), 2);
+    assert!(!desk.all(&[LOOK]).contains_key(PROXY));
+    assert_eq!(store.read().unwrap(), proxy);
+
+    proxy.mode = ProxyMode::Off;
+    write(&proxy, "/system/proxy/mode", &[""]);
+    let message = block_on(heard.next()).unwrap().unwrap();
+    let (namespace, key, value): (String, String, OwnedValue) = message.body().deserialize().unwrap();
+    assert_eq!((&*namespace, &*key, <&str>::try_from(&value).unwrap()), (PROXY, "mode", "none"));
+}
+
+#[test]
+fn qts_apps_hear_of_other_colours_once_they_are_in_their_file() {
+    let home = tempfile::tempdir().unwrap();
+    let desk = Desk::start(home.path());
+    let rule = "type='signal',sender='org.freedesktop.impl.portal.desktop.dwerg',member='SettingChanged'";
+    let mut heard = block_on(MessageStream::for_match_rule(rule, &desk.app, None)).unwrap();
+    let path = home.path().to_owned();
+    let writer = dwerg_theme::qt::Writer::start(|name| match name {
+        "XDG_CURRENT_DESKTOP" => Some("Dwerg".into()),
+        "HOME" | "XDG_RUNTIME_DIR" => Some(path.clone().into()),
+        _ => None,
+    });
+    let writer = writer.unwrap().unwrap();
+    let colours = |dark| dwerg_theme::qt::Colours::new(dwerg_theme::qt::gnome([0x35, 0x84, 0xe4], dark), dark);
+    let font = dwerg_theme::qt::Font { family: "Inter".into(), style: String::new(), points: 11. };
+    for dark in [false, true] {
+        let look = dwerg_theme::qt::Look {
+            dark,
+            light_colours: colours(false),
+            dark_colours: colours(true),
+            interface: font.clone(),
+            monospace: font.clone(),
+            icons: None,
+        };
+        writer.tell(&look, dwerg_theme::qt::Installed::default()).unwrap();
+        let message = block_on(heard.next()).unwrap().unwrap();
+        let (namespace, key, _): (String, String, OwnedValue) = message.body().deserialize().unwrap();
+        assert_eq!((&*namespace, &*key), ("org.kde.kdeglobals.General", "ColorScheme"));
+        let now = fs::read_to_string(home.path().join(".config/kdeglobals")).unwrap();
+        assert!(now.contains(if dark { "ColorScheme=DwergDark" } else { "ColorScheme=DwergLight" }));
+    }
 }
 
 /// The frontend makes one right then, and answers no app before it has its own answer.

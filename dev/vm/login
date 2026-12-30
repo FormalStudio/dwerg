@@ -8,6 +8,7 @@ import argparse
 import hashlib
 import importlib.machinery
 import importlib.util
+import io
 import json
 import shlex
 import subprocess
@@ -15,7 +16,7 @@ import sys
 import time
 from pathlib import Path
 
-from PIL import ImageStat
+from PIL import Image, ImageStat
 
 REPO = Path(__file__).resolve().parent.parent.parent
 OUT = REPO / "artifacts/login"
@@ -77,6 +78,14 @@ class Machine(session.Machine):
         size = self.guest("shot", output=0)["size"]
         (OUT / f"{name}.png").write_bytes(self.guest.picture(size))
 
+    def is_drawn(self, what):
+        """Waits until something is on the display and rests there."""
+        deadline = time.time() + 30
+        while light(Image.open(io.BytesIO(self.guest.picture(self.guest("shot", output=0)["size"])))) < 0.2:
+            assert time.time() < deadline, f"{what} is black\n{self.words()}"
+            time.sleep(0.2)
+        self.rest()
+
     def write(self, text):
         self.guest("type", text=text, gap=30)
 
@@ -84,7 +93,7 @@ class Machine(session.Machine):
         self.guest("key", keys="Return")
 
     def words(self):
-        return self.guest.root("journalctl -b --no-pager -o short-precise -n 60 _SYSTEMD_UNIT=dwerg-greeter.service + _COMM=greetd + _UID=$(id -u dwerg-greeter) + UNIT=dwerg-greeter.service")
+        return self.guest.root("journalctl -b --no-pager -o short-precise -n 60 _SYSTEMD_UNIT=dwerg-greeter.service + _COMM=greetd + _UID=$(id -u dwerg-greeter) + SYSLOG_IDENTIFIER=dwerg-switch + UNIT=dwerg-greeter.service")
 
     def sessions(self):
         """Those of the user, which a login makes."""
@@ -330,6 +339,84 @@ def the_login_screen_sees_nothing_of_a_user(m):
         m.guest.root("rm /home/lab/.config/dwerg/settings.toml")
 
 
+def two_users_go_back_and_forth(m):
+    """Each has one session, which goes on and is locked while the other's is seen. Neither says a password twice."""
+    def seen():
+        path = "$(loginctl show-seat seat0 --value -p ActiveSession)"
+        shown = m.guest.root(f"loginctl show-session {path} -p Name -p Class -p LockedHint -p VTNr || true")
+        return dict(line.split("=", 1) for line in shown.splitlines())
+
+    def comes(name, kind, but=None):
+        deadline = time.time() + 40
+        while (now := seen()).get("Name") != name or now.get("Class") != kind or now["VTNr"] == but:
+            assert time.time() < deadline, f"{now} is seen, not {name}\n{m.words()}"
+            time.sleep(0.1)
+        m.rest()
+        return now
+
+    def switches(user):
+        ask = "busctl --user call org.dwerg.Shell /org/dwerg/Shell org.freedesktop.Application ActivateAction 'sava{sv}' switch-user 0 0"
+        bus = f"/run/user/{m.guest.root(f'id -u {user}').strip()}"
+        m.guest.root(f"runuser -u {user} -- env XDG_RUNTIME_DIR={bus} DBUS_SESSION_BUS_ADDRESS=unix:path={bus}/bus {ask}")
+        now = comes("dwerg-greeter", "greeter")
+        for one in json.loads(m.guest.root("loginctl list-sessions --json=short")):
+            if one["user"] == user and one["class"] == "user":
+                hint = m.guest.root(f"loginctl show-session {one['session']} --value -p LockedHint").strip()
+                assert hint == "yes", f"the session of {user} is open to anybody"
+        return now
+
+    def units():
+        listed = m.guest.root("systemctl list-units --plain --no-legend 'dwerg-switch@*' || true").splitlines()
+        return [tuple(line.split()[0:3:2]) for line in listed]
+
+    m.logs_in()
+    first = seen()
+    m.guest.root(f"useradd -m mia && echo mia:{lab.PASSWORD} | chpasswd")
+    try:
+        beside = switches("lab")
+        m.picture("beside")
+        assert beside["VTNr"] not in ("7", "8", "9"), beside
+        m.write("m")
+        m.enter()
+        m.rest()
+        m.write(lab.PASSWORD)
+        m.enter()
+        mia = comes("mia", "user")
+        m.is_drawn("the desktop of the second user")
+        m.picture("second")
+        assert mia["VTNr"] == beside["VTNr"], (mia, beside)
+        assert units() == [("dwerg-switch@1.service", "active")], units()
+
+        switches("mia")
+        m.write("l")
+        m.enter()
+        back = comes("lab", "user")
+        m.is_drawn("the lock of the first user")
+        assert back["VTNr"] == first["VTNr"] and back["LockedHint"] == "yes", back
+        m.picture("back")
+        assert units() == [("dwerg-switch@1.service", "active")], units()
+        m.write(lab.PASSWORD)
+        m.enter()
+        m.until("it opens", "[ $(loginctl show-session $(loginctl show-seat seat0 --value -p ActiveSession) --value -p LockedHint) = no ]")
+        assert len(m.sessions()) == 1, m.sessions()
+
+        # The first login screen is there after a logout, and knows who else is.
+        session.a_logout(m)
+        assert comes("dwerg-greeter", "greeter")["VTNr"] == "7"
+        m.write("m")
+        m.enter()
+        assert comes("mia", "user")["VTNr"] == mia["VTNr"]
+        m.write(lab.PASSWORD)
+        m.enter()
+        m.rest()
+        # And once more when the second one is over, whose own ends.
+        m.guest.root("loginctl terminate-session $(loginctl show-seat seat0 --value -p ActiveSession)")
+        assert comes("dwerg-greeter", "greeter")["VTNr"] == "7"
+        m.until("the second login screen is gone", "! systemctl is-active -q dwerg-switch@1")
+    finally:
+        m.guest.root("systemctl stop 'dwerg-switch@*'; loginctl terminate-user mia; sleep 1; userdel -rf mia || true")
+
+
 def one_that_never_works_ends_at_gdm(m):
     """It is the last test: GDM has the display afterwards."""
     m.guest.root("systemctl stop dwerg-greeter; mount --bind /usr/bin/false /usr/bin/dwerg; systemctl reset-failed; systemctl start dwerg-greeter")
@@ -346,7 +433,7 @@ def one_that_never_works_ends_at_gdm(m):
 
 TESTS = [
     the_password_decides, no_picture_is_black_from_a_login_to_the_next, an_expired_password_is_changed, one_that_is_stopped_as_it_starts_leaves_nothing, the_login_screen_sees_nothing_of_a_user, each_part_that_dies_ends_at_a_prompt,
-    a_desktop_that_does_not_start_says_so, a_module_that_hangs_can_be_left, one_that_never_works_ends_at_gdm,
+    a_desktop_that_does_not_start_says_so, a_module_that_hangs_can_be_left, two_users_go_back_and_forth, one_that_never_works_ends_at_gdm,
 ]
 
 

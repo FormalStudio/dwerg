@@ -24,9 +24,10 @@ use dwerg_protocol::client::dwerg_lock_v1::{self, DwergLockV1, Event as LockEven
 use dwerg_services::{
     apps::App as Desktop,
     clock::{ClockFormat, Ticks, locale},
-    machine::off::Off,
+    machine::{off::Off, session::open_sessions},
 };
 use dwerg_settings::{Origin, Settings};
+use dwerg_setup::Session as Open;
 use dwerg_ui::{
     gpui::{AnyWindowHandle, App, AppContext, Context, DisplayId, Entity, KeyDownEvent, SharedString, Task, px, size},
     style::{Style, StyleOptions},
@@ -56,6 +57,9 @@ const LARGE: f64 = 1.5;
 const GOES: Duration = Duration::from_secs(10);
 /// The machine has not ended when this process is still there after so long.
 const ENDS: Duration = Duration::from_secs(60);
+/// How often logind is asked who has a desktop before nobody is let into another one, and the time between.
+const LOOKS: usize = 3;
+const LOOKS_AGAIN: Duration = Duration::from_millis(500);
 /// So that the frame with the time alone is seen before the compositor ends: two of 60 Hz.
 const LAST: Duration = Duration::from_millis(34);
 
@@ -158,6 +162,14 @@ struct Greeter {
     /// Whose wallpaper the compositor was told to show, and the one that is next in the list.
     shown: Option<u32>,
     previews: Option<(u32, Task<()>)>,
+    /// The desktops that are open behind this one, as far as was last known.
+    open: Vec<Open>,
+    /// It is there for a second user, beside the login screen that the machine started with, and ends with one login.
+    is_beside: bool,
+    /// Whoever was let in has this one already, and greetd is told to forget them.
+    has_already: Option<Open>,
+    /// It goes to one that is open, or looks for it.
+    returns: Option<Task<()>>,
     /// Somebody is let in, and this process ends.
     over: Option<Task<()>>,
 }
@@ -207,6 +219,10 @@ pub fn start(cx: &mut App) {
         way: None,
         shown: None,
         previews: None,
+        open: Vec::new(),
+        is_beside: dwerg_curtain::is_beside(),
+        has_already: None,
+        returns: None,
         over: None,
     });
     cx.observe(&greeter, |greeter, cx| greeter.update(cx, Greeter::shows)).detach();
@@ -309,6 +325,7 @@ impl Greeter {
                 // Who else is logged in decides how the machine may be ended.
                 let minute = |_: &mut Self, cx: &mut Context<Self>| {
                     Self::look_at_ends(cx);
+                    Self::look_at_open(cx);
                     cx.notify();
                 };
                 if greeter.update(cx, minute).is_err() {
@@ -325,17 +342,24 @@ impl Greeter {
             (
                 people::with_looks(people::everybody(), &dwerg_curtain::socket()),
                 sessions::installed(|name| std::env::var(name).ok()),
+                async_io::block_on(open_sessions()),
             )
         });
         cx.spawn(async move |greeter, cx| {
-            let (people, desktops) = read.await;
+            let (people, desktops, open) = read.await;
             greeter
                 .update(cx, |greeter, cx| {
                     (greeter.people, greeter.desktops) = (people, desktops);
+                    greeter.open = open.unwrap_or_default();
                     // Whoever writes a name already is not interrupted.
                     if greeter.stage == Stage::Rest && greeter.secret.text().is_empty() {
                         greeter.choose_first();
                         greeter.look_at_last();
+                        if greeter.is_beside && !greeter.prompt {
+                            // Somebody has just asked for it.
+                            greeter.prompt = true;
+                            greeter.stays(cx);
+                        }
                         if greeter.prompt && greeter.failed.is_none() {
                             greeter.begin(cx);
                         }
@@ -345,6 +369,67 @@ impl Greeter {
                 .ok();
         })
         .detach();
+    }
+
+    /// Finds out who has a desktop open.
+    fn look_at_open(cx: &mut Context<Self>) {
+        let read = cx.background_spawn(open_sessions());
+        cx.spawn(async move |greeter, cx| {
+            // Without an answer what was known before still counts.
+            let Ok(open) = read.await else { return };
+            greeter.update(cx, |greeter, cx| greeter.has_open(open, cx)).ok();
+        })
+        .detach();
+    }
+
+    fn has_open(&mut self, open: Vec<Open>, cx: &mut Context<Self>) {
+        if self.open == open || !self.can_leave() || self.returns.is_some() {
+            return;
+        }
+        self.open = open;
+        if self.failed.is_some() || !self.secret.text().is_empty() {
+            return;
+        }
+        match &self.who {
+            _ if !self.prompt => self.choose_first(),
+            // The first key can have begun a login for them before this was known.
+            Who::Listed(person) if self.of(&person.login).is_some() && self.stage != Stage::Looks => self.switch(cx),
+            _ => {}
+        }
+        cx.notify();
+    }
+
+    /// The desktop that somebody has open.
+    fn of(&self, login: &str) -> Option<&Open> {
+        self.open.iter().find(|open| open.login == login)
+    }
+
+    /// Goes to a desktop that is open. One that is locked asks there who it is.
+    fn return_to(&mut self, open: Open, cx: &mut Context<Self>) {
+        let goes = cx.background_spawn(sessions::return_to(open.clone()));
+        self.returns = Some(cx.spawn(async move |greeter, cx| {
+            let gone = goes.await;
+            greeter
+                .update(cx, |greeter, cx| {
+                    greeter.returns = None;
+                    let was_let_in = std::mem::replace(&mut greeter.stage, Stage::Rest) == Stage::Opens;
+                    match gone {
+                        Ok(()) if greeter.is_beside => greeter.ends_with(None, cx),
+                        Ok(()) => greeter.leave(cx),
+                        Err(error) => {
+                            tracing::error!("a session that is open does not come: {error}");
+                            greeter.open.retain(|other| *other != open);
+                            if was_let_in {
+                                greeter.ended(words::NO_SESSION.into(), cx);
+                            } else {
+                                greeter.begin(cx);
+                            }
+                        }
+                    }
+                    cx.notify();
+                })
+                .ok();
+        }));
     }
 
     /// The compositor says something.
@@ -519,6 +604,8 @@ impl Greeter {
     fn choose_first(&mut self) {
         let first = match &self.people[..] {
             [] => Who::Unlisted,
+            // Whoever comes to a machine that somebody else uses is most likely not the last one.
+            all if !self.open.is_empty() => Who::Choosing(List::new(None, all)),
             [only] => Who::Listed(only.clone()),
             all => {
                 let last = self.last.as_ref().map(|last| &last.login.name);
@@ -571,7 +658,7 @@ impl Greeter {
     /// A try that was under way is over, and nothing is left of what was written.
     fn stop(&mut self) {
         self.secret.clear();
-        (self.talk, self.slow, self.note) = (None, None, None);
+        (self.talk, self.slow, self.note, self.returns, self.has_already) = (None, None, None, None, None);
         (self.entered, self.expired, self.stage) = (false, false, Stage::Rest);
     }
 
@@ -588,7 +675,8 @@ impl Greeter {
         self.stop();
         self.failed = None;
         let from = if let Who::Listed(person) = &self.who { Some(person.clone()) } else { None };
-        self.is_now(if self.people.len() > 1 { Who::Choosing(List::new(from, &self.people)) } else { Who::Unlisted });
+        let has_list = self.people.len() > 1 || (!self.people.is_empty() && !self.open.is_empty());
+        self.is_now(if has_list { Who::Choosing(List::new(from, &self.people)) } else { Who::Unlisted });
         cx.notify();
     }
 
@@ -741,6 +829,9 @@ impl Greeter {
 
     /// Somebody is there, so the prompt is.
     fn touched(&mut self, on: DisplayId, cx: &mut Context<Self>) {
+        if !self.prompt {
+            Self::look_at_open(cx);
+        }
         (self.prompt, self.owner, self.is_boot) = (true, Some(on), false);
         self.stays(cx);
         if self.stage == Stage::Rest && self.failed.is_none() {
@@ -778,6 +869,12 @@ impl Greeter {
             Who::Named(name) => name.clone(),
             Who::Unlisted | Who::Choosing(_) => return,
         };
+        if self.returns.is_some() {
+            return;
+        }
+        if let Some(open) = self.of(&login).filter(|open| open.is_locked).cloned() {
+            return self.return_to(open, cx);
+        }
         let talk = match Talk::login().and_then(|talk| talk.send(&Order::User(login)).map(|()| talk)) {
             Ok(talk) => talk,
             Err(error) => {
@@ -876,6 +973,10 @@ impl Greeter {
     }
 
     fn hears(&mut self, said: Said, cx: &mut Context<Self>) {
+        // Whatever greetd says to that, nothing of its own begins before this has ended.
+        if let Some(open) = self.has_already.take() {
+            return self.return_to(open, cx);
+        }
         match said {
             Said::Asks { text, echo } => {
                 self.answered();
@@ -927,6 +1028,7 @@ impl Greeter {
         self.secret.clear();
         self.answered();
         (self.talk, self.stage, self.entered, self.expired) = (None, Stage::Rest, false, false);
+        (self.returns, self.has_already) = (None, None);
         if let Who::Named(_) = self.who {
             // The name can be what was wrong.
             (self.who, self.question) = (Who::Unlisted, words::USERNAME.into());
@@ -937,12 +1039,41 @@ impl Greeter {
         cx.notify();
     }
 
-    /// Has greetd start the session once this is gone.
+    /// Opens a session for whoever was let in, unless they have one: then that one comes.
     fn open(&mut self, cx: &mut Context<Self>) {
         self.secret.clear();
         self.answered();
         (self.stage, self.asks, self.reads) = (Stage::Opens, None, None);
-        let order = self.desktops.get(self.desktop).map(|desktop| sessions::start(desktop).order());
+        self.returns = Some(cx.spawn(async move |greeter, cx| {
+            let mut open = cx.background_spawn(open_sessions()).await;
+            for _ in 1..LOOKS {
+                if open.is_ok() {
+                    break;
+                }
+                cx.background_executor().timer(LOOKS_AGAIN).await;
+                open = cx.background_spawn(open_sessions()).await;
+            }
+            greeter
+                .update(cx, |greeter, cx| {
+                    greeter.returns = None;
+                    // They can have one, and a second one would be refused after the login screen has gone.
+                    let Ok(open) = open else { return greeter.ended(words::NO_SESSION.into(), cx) };
+                    greeter.open = open;
+                    let own = greeter.login_name().and_then(|login| greeter.of(&login)).cloned();
+                    if own.is_some() {
+                        greeter.has_already = own;
+                        greeter.send(&Order::Leave, cx);
+                    } else {
+                        greeter.start(cx);
+                    }
+                })
+                .ok();
+        }));
+    }
+
+    /// Has greetd start the session once this is gone.
+    fn start(&mut self, cx: &mut Context<Self>) {
+        let order = self.desktops.get(self.desktop).map(|desktop| sessions::start(desktop, self.is_beside).order());
         match order {
             Some(Ok(order)) => self.send(&order, cx),
             Some(Err(error)) => {
@@ -950,6 +1081,14 @@ impl Greeter {
                 self.ended(words::NO_SESSION.into(), cx);
             }
             None => self.ended(words::NO_SESSION.into(), cx),
+        }
+    }
+
+    fn login_name(&self) -> Option<String> {
+        match &self.who {
+            Who::Listed(person) => Some(person.login.clone()),
+            Who::Named(name) => Some(name.clone()),
+            Who::Unlisted | Who::Choosing(_) => None,
         }
     }
 
@@ -963,14 +1102,18 @@ impl Greeter {
         Some(Login { name, id, desktop: self.desktops.get(self.desktop)?.id.clone() })
     }
 
-    /// The process ends with the compositor, which has heard of it then.
     fn let_in(&mut self, cx: &mut Context<Self>) {
+        self.ends_with(self.login(), cx);
+    }
+
+    /// The process ends with the compositor, which has heard then who was let in, if that is a login of its own.
+    fn ends_with(&mut self, login: Option<Login>, cx: &mut Context<Self>) {
         let Some(way) = &self.way else {
             tracing::error!("the compositor cannot be told that somebody is let in");
             return cx.quit();
         };
         (self.prompt, self.alone) = (false, None);
-        let (way, login) = (way.clone(), self.login());
+        let way = way.clone();
         let fades = cx.background_executor().timer(motion::LET_IN.duration + LAST);
         self.over = Some(cx.spawn(async move |_, cx| {
             // It has to be known before the session is there, and is waited for only so long.

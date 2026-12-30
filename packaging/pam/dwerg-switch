@@ -1,0 +1,5 @@
+#%PAM-1.0
+# The session of Dwerg's login screen for another user, as dwerg-greeter. greetd says which terminal it has.
+auth       required  pam_permit.so
+account    required  pam_permit.so
+session    required  pam_systemd.so class=greeter type=wayland

@@ -1,0 +1,10 @@
+[Unit]
+Description=Look for updates once a day
+Documentation=https://github.com/FormalStudio/dwerg
+PartOf=graphical-session.target
+
+[Timer]
+# One that was missed while the machine was off comes after the login. How often it really looks is in the settings.
+OnCalendar=daily
+Persistent=true
+RandomizedDelaySec=15min

@@ -132,6 +132,8 @@ list, borrow keys and type. So:
   [`dwerg-share-v1`](../protocol/dwerg-share-v1.xml) instead, which nobody else sees: it names the app, the shell asks the user, and the compositor gives out sources for what was chosen.
   The compositor keeps the list and ends a share itself, before the portal is told ([the rules](PROTOCOL.md#sharing-the-screen)).
   * The portal takes questions about casts and pictures only from the owner of `org.freedesktop.portal.Desktop`, since the question says which app it is for and what that was allowed before.
+  * It draws nothing. What it asks for an app, such as which app opens a file or which keys it may have, goes to the shell as `org.dwerg.Asks`, which takes it only from the owner of the portal backend's name, and each dialog names the app. A share is never asked that way: the compositor asks for those itself.
+  * Global shortcuts are the compositor's `xx-hotkey-v1`, and what holds off idle or sleep is in the same list as for apps without a sandbox, so neither has rules of its own.
   * *What that does not stop:* a program outside of a sandbox can write into the store where the frontend keeps what was allowed, or take the frontend's name before it starts. It can write the user's settings too, which allow a program all pictures. The wall is for sandboxed apps, which reach neither.
 * **The exception: a view of the game.** Discord's overlay finds the game through `zwlr_foreign_toplevel_manager_v1`. A program without the privilege is offered that global
   with the windows taken for [a game](#games) in it and no others. Of each it hears four things: the app id, whether it is in use, whether it is fullscreen, and which output it is on. That is all the overlay needs, by the strings in its client. Where a title belongs the app id is sent again, for a client that waits for one. Its requests do nothing.
@@ -145,6 +147,10 @@ list, borrow keys and type. So:
     * A field for a password in the search entry would be closed too, by the purpose or the hint of `text-input-v3`.
   * **An input method hears nothing of a password,** in any app: not that there is a field, not the text around the caret, no key and no modifier. A field is one for a password with the purpose `Password` or `Pin`, or the hint `HiddenText`. `SensitiveData` alone asks only that nothing is stored, as an app can of a private window, so its field works like any other and the input method is told of the hint; in a field of the shell's it means a password too. A password manager can still type into it.
   * **An input method that does not answer loses the keyboard** (`seat/silent.rs`), since it has the user's keys before the app does. Two signs count: something lies unread in its socket for 1 s after a key, or five letters over at least 3 s brought no request of any kind. A key alone that brings none is no sign, as it can be used without a word. The app gets the keys that were kept, in order and with their modifiers: 64 at most, for that app only, and in no log. One notification says so. The input method has the keyboard again half a second after its last request, once it has read everything.
+  * **What an input method shows is at the caret** (`protocols/input_method.rs`), under it or over it, above everything but the lock. A press on it changes no focus and closes no menu.
+* **A screen reader hears of keys over D-Bus** (`a11y/keys.rs`, `org.freedesktop.a11y.Manager`), and any program of the user can say that it is one. So where a password is typed, at the lock and in a dialog of the desktop it hears of its own commands alone: Insert, Caps Lock, what is pressed with one of them, and keys that type nothing.
+* **Sticky, slow and bounce keys come before everything that hears of a key** (`input/access.rs`), so bindings, the shell and apps all get the same.
+* **Zoom is done to the frame once it is sampled** (`a11y/zoom.rs`). Places on the desktop stay what they are, so a click needs no conversion and only a touch is mapped. What programs capture is not larger.
   * An app is given the program's layout before its keys, and that of the user back before a real key. The real keyboard's own state is never touched, so a program that ends with Ctrl held leaves nothing stuck.
 * **Programs that arrange the displays** (`crates/dwerg-comp/src/protocols/displays.rs`), as `wlr-randr` and `kanshi` do, get `wlr-output-management-v1` without being asked about.
   Any program outside a sandbox can write the same into the user's settings, so a question would protect nothing. A sandboxed app does not see it.
@@ -198,8 +204,8 @@ Keeping a popup mapped buys the first frame and costs its buffers, 10 to 14 MB o
   shell draws it again in the background.
 * **If the key comes before that is done,** the popup still opens on the next frame, with the picture there is, scaled. The sharp one replaces it
   when it arrives. The size on the screen is the same, so nothing moves.
-* **Kept:** quick settings, calendar, emoji picker, switcher, the panel of Now Playing, and the OSD once per output, since it shows on
-  all of them at once. With his two displays that is seven surfaces, budgeted together [below](#budgets).
+* **Kept:** quick settings, calendar, emoji picker, switcher, the panel of Now Playing, the clipboard, and the OSD once per output, since
+  it shows on all of them at once. With his two displays that is eight surfaces, budgeted together [below](#budgets).
 * **Opened once there is a display.** The compositor sends `finished` to a surface that follows the output in use while there is none, and on a
   real card the shell starts before the first display is lit. A popup that was made then never shows.
 * **Made when asked:** the headphones panel, dialogs, window menus and tray menus, which are a click away and may take the
@@ -216,7 +222,7 @@ Keeping a popup mapped buys the first frame and costs its buffers, 10 to 14 MB o
 | `dwerg-shell --authenticate` | one, a process for each of the lock's two PAM conversations | the reader's while locked, the password's from the first key |
 | `dwerg --greeter`, `dwerg-shell --greeter` | the same two binaries as the login screen, under a user of its own | until somebody is let in |
 | `dwerg-shell --login` | one, a process for each try at greetd | from the first key |
-| `dwerg-portal` | main, D-Bus, one that sleeps until `settings.toml` changes, and one for each cast with PipeWire and a Wayland connection of its own. The compositor writes a cast's pictures straight into PipeWire's buffers, so nothing of PipeWire is in the compositor | from the first app that asks to the end of the session, since apps ask once and are told of changes after that |
+| `dwerg-portal` | main, D-Bus, one that sleeps until `settings.toml` changes, one for each cast with PipeWire and a Wayland connection of its own, one for each session with shortcuts or captured input, and one for each app that uses `libei`. The compositor writes a cast's pictures straight into PipeWire's buffers, so nothing of PipeWire is in the compositor | from the first app that asks to the end of the session, since apps ask once and are told of changes after that |
 | `Xwayland` | its own | from the first X11 client to a while after the last |
 | `dwerg-plugin-host` | one, a process per plugin in a sandbox without network, files or bus | while evaluating a panel label |
 
@@ -273,26 +279,29 @@ crates/
   dwerg-scene      nodes, materials, sampling at a time, damage           anim, layout
   dwerg-render     a sampled scene as Smithay render elements, counters   scene, smithay's renderer
   dwerg-protocol   the XML and both generated sides                       wayland-scanner
-  dwerg-comp       state, protocols, input, frames, headless and nested   all above, settings, smithay, wayland-client, chrono, clap, ttfx, cosmic-text, libc, image, input, theme, nd-icons, resvg, tempfile, xcursor
+  dwerg-comp       state, protocols, input, frames, headless and nested   all above, settings, smithay, wayland-client, chrono, clap, ttfx, cosmic-text, libc, moxcms (ICC), image, input, theme, nd-icons, resvg, tempfile, xcursor
   dwerg-tty        the DRM backend: planes, VRR, flip clock               comp, render, settings, smithay, drm-ffi, libc, libdisplay-info, zbus (rtkit)
   dwerg-bus        logind for the compositor, on a thread of its own      comp, async-io, rustix, zbus
   dwerg            the binary, which picks a backend and starts the bus   comp, settings, tty, bus
   dwerg-ui         controls only a shell has: panel items, dots, tiles    nd-gpui, nd-adwaita, nd-gesture, unicode-bidi, unicode-segmentation
-  dwerg-shell      panel, dash, popups, lock, greeter                     anim, ui, protocol, services, settings, theme, nd-icons, image, resvg, serde, serde_json
-  dwerg-services   audio, players, network, power, tray, notifications    FormalShell's fs-* crates, zbus, async-io, async-channel, blocking, chrono, futures-lite, image, openh264, pipewire, pure-rust-locales, re_mp4, serde_json, sha1_smol, ureq, url, zeroize
-  dwerg-settings   records, layers, the files, watched by both processes  serde, shlex, toml, tempfile, rustix,
+  dwerg-shell      panel, dash, popups, lock, greeter                     anim, ui, protocol, services, settings, setup, theme, nd-icons, image, resvg, serde, serde_json
+  dwerg-setup-ui   region and keyboard pickers for Settings and setup     setup, nd, nd-adwaita
+  dwerg-services   audio, players, network, power, tray, notifications,   setup, settings (the proxy), store, ipp (CUPS), FormalShell's fs-* crates, zbus, aes, cbc, hkdf, num-bigint and sha2 (gcr's exchange), async-io, async-channel, base64, blocking, chrono, futures-lite, getrandom, image, openh264, pipewire, pure-rust-locales, re_mp4, serde_json, sha1_smol, shlex, ureq, url, zeroize
+  dwerg-settings   records, layers, the files, watched by both processes  theme, serde, shlex, toml, tempfile, rustix,
                                                                    libc
   dwerg-theme      palettes from a picture or a theme, files for toolkits image, jxl-oxide, material-colors
   dwerg-headphones the protocols of AirPods, Nothing and CMF              made by 2J
-  dwerg-session    the systemd session, its end, restore, report          settings (which programs start with it), zbus
+  dwerg-session    the systemd session, its end, restore, report          settings (which programs start with it), theme (what Qt has), zbus, libc (terminal signals for live)
+  dwerg-store      the app store without windows: sources, engines        settings, async-channel, blocking, flate2, quick-xml, rustix, ruzstd, serde_json, tar, ureq, url
   dwerg-curtain    what outlives the change between login and session      libc, rustix, serde, serde_json, tempfile
-  dwerg-portal     the portal backend                                     protocol, settings, async-channel, futures-lite, gbm, image, pipewire, rustix, wayland-client, wayland-protocols, zbus
+  dwerg-portal     the portal backend                                     protocol, settings, theme, async-channel, futures-lite, gbm, image, pipewire, reis, rustix, serde, serde_json, wayland-client, wayland-protocols, xkbcommon, zbus
   dwerg-plugin-api local installation and manifests                     rustix, serde, toml
   dwerg-plugin-host  QuickJS and its sandbox, one process per evaluation   landlock, libc, rquickjs, seccompiler
   dwerg-test       virtual clock, scripted clients, golden images, gates  comp, render
   dwerg-wlcs       the compositor as Mir's conformance suite loads it     comp, layout, settings, wlcs
 apps/
-  dwerg-settings   the Settings app, package `dwerg-settings-app`         plugin-api, services, settings, ui, nd, nd-backend-gpui, nd-ui, async-channel, async-executor, roxmltree, rustix, toml, xkbcommon, zeroize
+  dwerg-settings   the Settings app, package `dwerg-settings-app`         plugin-api, services, settings, setup, setup-ui, ui, nd, nd-backend-gpui, nd-ui, async-channel, async-executor, chrono, roxmltree, rustix, toml, xkbcommon, zeroize
+  dwerg-store      the Store app, package `dwerg-store-app`               store, nd, nd-adwaita, nd-icons, async-channel, async-io, tracing, tracing-subscriber
 ```
 
 The first three know no Wayland and no GPU. `dwerg-layout` takes a command and returns what changed; the compositor and
@@ -507,7 +516,8 @@ app, to the value the portal's signal gives it; Qt got the signal itself. The wh
 | NativeDesktop | `~/.local/state/dwerg/theme.json`, [below](#the-file-apps-read) | `nd-theme` watches its folder | its own live test does this for an app's file |
 | **GTK 4, libadwaita** | `~/.config/gtk-4.0/dwerg.css`, imported by `gtk.css` | GTK reads `gtk.css` once, but parses it again, imports included, when a media feature changes. The portal's `contrast` therefore goes from 0 to 2 and back at once. GTK takes 2 as "less", which no style sheet asks for, and libadwaita turns high contrast on for 1 only. 2 is not a value the portal defines, so it does not stay | new colours within 12 ms of the change; high contrast stays off |
 | **GTK 3** | a theme of ours, on top of `adw-gtk3` if that is installed | GTK 3 reads a theme when its **name** changes, so there are two, `dwerg-a` and `dwerg-b`, used in turn | yes |
-| **Qt 6** | a `kdeglobals` in a folder of ours, added to `XDG_CONFIG_DIRS` | Qt's own KDE theme, built into it, reads it again after the portal's signal for `org.kde.kdeglobals.General`, `ColorScheme`. The session sets `QT_QPA_PLATFORMTHEME=kde` and `KDE_SESSION_VERSION=6` | new colours after 99 ms. No package is needed. `qt6ct` waits 3 s after a change of its file (`qt6ctplatformtheme.cpp`), so it is not used |
+| **Qt 6**, KDE's apps | our keys in the user's `kdeglobals`, since that one goes before any in `XDG_CONFIG_DIRS` | Qt's own KDE theme, built into it, reads it again after the portal's signal for `org.kde.kdeglobals.General`, `ColorScheme`, which `dwerg-portal` sends once the file is written. The session sets `QT_QPA_PLATFORMTHEME=kde` and `KDE_SESSION_VERSION=6`, unless the user has named a theme | new colours after 99 ms. No package is needed |
+| **qt5ct, qt6ct** | a colour scheme and our keys in their file, where they are installed | they watch their folder, and wait 3 s after a change (`qt6ctplatformtheme.cpp`). The session names them only when each Qt that is there has its own and Plasma's is not installed, since a Qt without the theme that is named has no colours | new colours and fonts, with Qt 6.8.2 and 5.15.15 on Debian 13 |
 | Ghostty, kitty, Alacritty | a colour file that their config imports | `SIGUSR2`, `SIGUSR1`, and Alacritty watches its files | read in their documents and source, not run |
 | Everything else | dark or light, and the accent, through the Settings portal | its signal | libadwaita takes the nearest of its nine accents from it |
 
@@ -526,7 +536,8 @@ the first frame is right, and starts no `gsettings` and waits for no portal. Any
 **What cannot follow while it runs,** and gets the colours when it is started again:
 
 * An app with GTK 4 older than 4.20, whose style sheets have no media features, and one that was started before `gtk.css` had the import.
-* Qt 5. It reads the file at its start and has no listener.
+* Qt 5 without qt5ct. It reads the file at its start and has no listener.
+* Kvantum. Its colours are in its themes, so where it is the user's style it only gets the dark or the light one of the user's theme.
 * Terminals not named above, and programs inside a terminal with colours of their own.
 
 **What gets dark, light and at most the accent:** Flatpak apps, which cannot see these files unless the user opens the folders to them, Firefox, Chromium and Electron.
@@ -535,7 +546,9 @@ the first frame is right, and starts no `gsettings` and waits for no portal. Any
 top of `gtk.css` or of a terminal's config. What follows that line in the file wins over ours. When the file cannot be written, or
 defines the same colours itself as the owner's `gtk.css` does today, Settings says so and shows the line. Going back to GNOME's
 colours removes the files for GTK and terminals, the line and the theme's name, and puts back the theme that was set before. A running GTK 4 app then shows its
-defaults (tested). Qt 6 is the exception: without the file its KDE theme would be light on a dark desktop, so the file stays and holds GNOME's colours.
+defaults (tested). Qt is the exception: without the file its KDE theme would be light on a dark desktop, so its files hold GNOME's colours until the end of the session. They are also the
+exception to the one line: KConfig, qt5ct and qt6ct have no import, so our keys go among the user's. What the file was is in `~/.local/state/dwerg/qt` before that, and
+`dwerg-give-back` puts it back byte for byte, or key by key where somebody has changed the file since.
 
 ### One change on the screen
 
@@ -938,6 +951,8 @@ the shell with bar, dash, previews and search on the panel, before and after the
   On the panel three such first frames missed no refresh, and one of four popups opened after a rest missed one. Each window that drew also wakes the shell
   once or twice in the ten seconds after, and the compositor with it.
 * **CI holds the swapchains only,** `kept-popups-buffers-at-rest` in `budgets/memory.toml`: drawn in software they are 61 MB in use and 2 at rest. What the driver takes it cannot see.
+  The clipboard, kept since it opens from a key, adds 18 MB while in use (77.7 MB measured with it on 2026-12-29, 59.6 without), so
+  `kept-popups-buffers` allows 88; at rest nothing changes, as its buffers go after ten seconds like the others'.
 
 **The same changes with the software renderer,** Dwerg at `f144d7cc` and `effe4ba3`, by `dev/lab/shell-memory --times 3` on GitHub's machines. No GPU driver was
 measured: the figures from the laptop above are from an earlier build of the patches. Medians in MB of the unoptimized programs, before and after, on x86-64 and aarch64:
@@ -1065,6 +1080,9 @@ and never gave a toast the keyboard. xwayland-satellite had 0 of 8 and gave it t
 The compositor holds the X11 display from its start and starts Xwayland on the first connection, so a day without X11 does not pay its 49 MB. Xwayland ends ten seconds after its last client, and the next one finds the same display. When it does not take a client that connects within a second and a half, it is ended and started anew.
 It ends only when every connection that is left has said that it does not count (XFixes 6, the terminate mode), which the window manager's does.
 **The shell and the lock have no `DISPLAY`.** Mesa's Vulkan layer for choosing a device connects to the one it finds, which would start Xwayland at the login and keep it. The shell has the name in `DWERG_X11_DISPLAY` and gives it to the apps that it launches.
+
+**Old tray icons** (Wine, GTK 2, Qt 4) are windows that their programs dock in the owner of `_NET_SYSTEM_TRAY_S0`. That is a thread of the shell, there while Xwayland runs and the bar has a tray. It makes a StatusNotifier item of each, so the bar has one kind of icon. It marks the windows with `_DWERG_TRAY`, and the compositor shows none that has it. It asks X11 to end without regard to its
+connection, so Xwayland still ends after its last app. A click goes to the icon as X11 events. The menu that opens is placed by the compositor, and a press beside it, which X11 does not see, is told to the tray, which clicks beside the menu within X11. Escape does the same, unless the menu's program has the keyboard and hears of it.
 The scene, the overview and tiling still know one kind of window, since the X11 module offers its own through the
 interface xdg windows use, with three things more: a place the client asked for, a layer (normal, above, over fullscreen), and what the user can do with it: find it in the lists, only use it where it is, or only see it.
 
@@ -1182,6 +1200,27 @@ GDM starts `dwerg-session`, which is **the login for as long as it lives**, and 
 * **What is set is taken back.** `dwerg-session` writes down each variable with its value from before. At the end each gets that value again, or goes, unless somebody has changed it since. The user's systemd can go on after a logout, and GNOME would find ours otherwise. For the same reason services that the bus or a socket started in this session, which the display's name in their environment tells, are stopped with it: they start again when somebody asks. One that ran before the login and was started again in it is started once more. One that the user began stays, also with a name on the bus, if the bus cannot start it by that, and so do one that is not done yet and one that serves a single connection of a socket. The ssh agent is among those that are stopped, so **the keys that were added to it in the session are gone after it.**
 * **The bus has no environment of its own** with `dbus-broker`, which starts its services through systemd. With `dbus-daemon`, services without a unit would not find the display.
 * **The keyring and the ssh agent** are the ones GNOME uses, by their sockets. Chromium and Electron use the keyring only on a desktop they know, so `GNOME_DESKTOP_SESSION_ID` is set, which they and `xdg-open` look at last.
+* **What the system asks goes through the shell.** The agents in `dwerg-services` (`agents/`) speak gcr's prompter, NetworkManager's
+  secret agent and GTK's mount handler, and put each question to the shell as one typed request, over a channel inside of the process:
+  an answer can be a password, which is on no bus but where the caller's own protocol has it. gcr's is encrypted there. The process of the
+  login has both names of gcr's prompter before the shell takes them and after it ends, so the bus never starts `gcr-prompter`. That is
+  why `packaging/dbus` has no file for them: it would be in the way of gcr's own. polkit's comes before any other question.
+* **Networks and Bluetooth** are services without a page of their own (`dwerg-services`). `network` offers the sign-in page of a
+  network once for each connection, by NetworkManager's `Connectivity`, and takes the notification back when all of the internet
+  is there. `hotspot` and `network/enterprise` write NetworkManager's own profiles. Every secret is in those or with its secret
+  agent, and in no file or log of Dwerg's. The list and the join are in `dwerg-setup` (`wifi`), so an installer has them without
+  a session. The proxy is in `org.gnome.system.proxy`, where GTK and Chromium look for it, and the portal serves the same keys
+  since the GTK one does not. `bluetooth_agent` is BlueZ's default agent, and answers before BlueZ gives up after 60 s. `obex`
+  keeps obexd running for as long as there is a BlueZ, takes no file that the user was not asked about, and gives a file its name
+  in Downloads when all of it is there.
+* **The care of the machine** is four more of them. `updates` puts what `dwerg-store` has newer beside the firmware that fwupd has,
+  and has no way of its own to install a package. Nothing of it stays in memory: `dwerg-update-check.timer` starts a program once a
+  day, which looks when `updates.check` says so and tells the user once of each new version. A kernel whose modules are gone, a
+  systemd that is newer than the start and firmware that waits for one are what "restart needed" means. `power_care` keeps the
+  battery at `power.charge-limit`, by UPower where that has a mark and else by the kernel's file. That file and the time in
+  `power.hibernate-after`, which is a file of systemd's, are root's, so `dwerg-power-helper` writes both and nothing else, through
+  polkit. Hibernation is there only when logind says yes. `printers` speaks IPP with CUPS over its socket, which knows the user from
+  the kernel, and goes to `cups-pk-helper` with what CUPS refuses. `default_apps` changes single lines of the user's `mimeapps.list`.
 
 * **What starts with it** is in the standard autostart folders, of which `session.autostart` is a view (`dwerg-settings`, `Startups`), so other desktops start the same programs. systemd makes a unit of each file. It knows no delay and no program that is turned off by GNOME's key, so `dwerg-session` adds both to the units for as long as the session lasts.
 * **The compositor's right to `SCHED_RR`** comes from rtkit, over the system's bus, as for GNOME's. It is asked beside the start and nothing waits for it; without it the thread is an ordinary one. The file has no capability: every library that the user has the compositor load, by a variable of EGL's or GBM's, would have it too, and libxkbcommon would not find the user's own layouts.
@@ -1194,6 +1233,8 @@ GDM starts `dwerg-session`, which is **the login for as long as it lives**, and 
 greetd has PAM and starts both sessions, by a unit and settings of ours (`packaging/system/dwerg-greeter.service`, `greetd.toml`), so another use of greetd is left alone. The greeter's user, `dwerg-greeter`, is the boundary: it has no file of anybody's and no right but greetd's socket. Only greetd's `start_session` after PAM's yes begins a session, so no end of a process lets anybody in.
 **The curtain** (`dwerg-curtain`) is what outlives the change from the login screen to a session and back: a service with a user, a terminal and a socket of its own. It holds the last picture, as the file of the card, until the next one has shown a picture on each display, and changes the terminal in between. It also keeps who logged in last, whether their desktop came (the session says `Shown`), what somebody needs to use the login screen (large text, contrast, less motion), and what each session leaves of its user's look.
 `dwerg-session greet` starts the compositor again when it dies. After three short lives in a row it ends, and after the third such end systemd starts GDM instead. `dev/vm/login` runs this with a real greetd, and [greeter.md](research/greeter.md) has the plan for the rest.
+**Another user** comes in without a logout: `switch-user` on the shell's bus locks the session and brings a login screen beside it, by a greetd of its own (`dwerg-switch@.service`) or by GDM where that started the session. Whoever has a session open gets back to it there, and no second one is started. [greeter.md](research/greeter.md#a-second-user) has the rules.
+**Users** are AccountsService's (`dwerg-setup`, `Users`), so Settings and an installer add and change them in the same way. Only a hash of a password goes to it. Users change their own through `passwd`, since PAM can write it only in a program of root's.
 
 ## When something crashes
 
@@ -1223,7 +1264,13 @@ What makes that rare matters more:
   dispatch boundary; Dwerg pins it.
 * The scene and the layout have no `unsafe` and no indexing by a client's numbers.
 * A lost GPU context is rebuilt from shm and dmabufs the clients still hold; it is not a crash.
-* Windows' places are written when they change, so session restore works after a crash too.
+* Windows' places are written when they change, so session restore works after a crash too. They are in
+  `~/.local/state/dwerg/session.json`, which is replaced in one step, 3 s after a change and at the logout. The next session begins
+  with the whole layout of the last one and room in it for each window: workspaces, orders, shares, widths, stacking and the homes on
+  monitors that are away. A window takes its old place when its app opens it, by its name in `xdg-session-management-v1`, or by its app
+  and the order in which the app's windows open. After 60 s nobody is waited for, and a window that comes then is a new one. Apps are not
+  started: that is for autostart and for the user. When systemd stops the apps before the compositor, what was there before the first of
+  them closed is what is kept, if that was less than 10 s ago. A file that cannot be understood is renamed to `session.json.corrupt`.
 
 **The lock.** Locked is a state of the compositor, not of a surface. The compositor starts `dwerg-shell --lock` with an
 inherited socket, and only that connection can unlock, not one of an earlier lock and not logind's `Unlock` signal. If the process dies the outputs show a plain screen and it starts

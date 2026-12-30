@@ -25,6 +25,16 @@ pub async fn system() -> zbus::Result<Connection> {
     kept(&BUS, Builder::system).await
 }
 
+/// One of its own to the machine's, for what has to be somebody else there: BlueZ takes one agent from each.
+pub(crate) async fn another_to_system() -> zbus::Result<Connection> {
+    Builder::system()?.method_timeout(PATIENCE).build().await
+}
+
+/// One of its own that waits for as long as an answer takes: somebody types a password, or a firmware is written.
+pub(crate) async fn patient_to_system() -> zbus::Result<Connection> {
+    Builder::system()?.build().await
+}
+
 /// The connection there is for as long as it holds, and then another one.
 async fn kept(bus: &Kept, new: fn() -> zbus::Result<Builder<'static>>) -> zbus::Result<Connection> {
     let kept = || bus.lock().unwrap_or_else(PoisonError::into_inner);

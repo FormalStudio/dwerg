@@ -522,6 +522,7 @@ y={'a': <1>}
             "night-light.when = \"21:30-06:00\"",
             "night-light.temperature = 3200",
             "power.suspend-plugged = 0",
+            "power.button = \"hibernate\"",
             "keyboard.layouts = [\"es\"]",
         ];
         let sorted = |mut lines: Vec<String>| {
@@ -530,8 +531,7 @@ y={'a': <1>}
         };
         assert_eq!(sorted(values), sorted(wanted.map(Into::into).into()));
         // What the two extensions wrote is neither there nor among these.
-        let left =
-            ["org.gnome.settings-daemon.plugins.power power-button-action", "org.gnome.shell enabled-extensions"];
+        let left = ["org.gnome.shell enabled-extensions"];
         assert_eq!(from.left, left);
         let (settings, mistakes) =
             crate::Settings::from_layers([(crate::Origin::User, from.to_string())], &crate::Settings::default());

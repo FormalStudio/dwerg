@@ -19,6 +19,7 @@ use dwerg_shell::{
     privacy::Privacy,
     settings,
     sound::Sound,
+    surroundings, upkeep,
 };
 use dwerg_ui::gpui::{App, AppContext, QuitMode};
 use nd_gpui::gpui_platform;
@@ -76,16 +77,14 @@ fn main() -> ExitCode {
     if let Err(error) = dwerg_shell::memory::keep_small() {
         tracing::warn!("takes more memory than it needs: {error}");
     }
-    let alone = arguments.lock || arguments.greeter;
-    if alone {
+    if arguments.lock || arguments.greeter {
         lock::keep_private();
     }
     if arguments.no_plugins {
         tracing::info!("starts without plugins");
     }
-    // Without a display the lock has no window, and the next one gets its own.
-    let quits = if alone { QuitMode::Explicit } else { QuitMode::Default };
-    gpui_platform::application().with_quit_mode(quits).run(move |cx: &mut App| {
+    // Without a display there is no window, and the next display gets its own.
+    gpui_platform::application().with_quit_mode(QuitMode::Explicit).run(move |cx: &mut App| {
         if arguments.greeter {
             return greeter::start(cx);
         }
@@ -115,10 +114,16 @@ fn main() -> ExitCode {
             drives: cx.new(|cx| Drives::new(true, cx)),
             background: cx.new(|cx| Background::new(true, cx)),
         };
+        surroundings::start(&settings, &shown, cx);
+        upkeep::start(&settings, cx);
+        let machine = shown.machine.clone();
         let shell = Shell::start(settings, file, shown, cx);
         changes.reach(&shell, cx);
         shell.update(cx, |shell, cx| {
             shell.after_panels(cx, move |cx| {
+                if let Err(error) = dialogs::ask::start(desktop.clone(), machine, cx) {
+                    tracing::error!("nothing but polkit can ask the user: {error:#}");
+                }
                 if let Err(error) = dialogs::auth::start(desktop, Places::default(), cx) {
                     tracing::error!("no dialog for polkit: {error:#}");
                 }

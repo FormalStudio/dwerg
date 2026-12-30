@@ -7,10 +7,16 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
+aes.workspace = true
 async-channel.workspace = true
 async-io.workspace = true
+base64.workspace = true
 blocking.workspace = true
+cbc.workspace = true
 chrono.workspace = true
+dwerg-settings.workspace = true
+dwerg-setup.workspace = true
+dwerg-store.workspace = true
 fs-audio.workspace = true
 fs-bluez.workspace = true
 fs-dbus.workspace = true
@@ -20,7 +26,11 @@ fs-notifd.workspace = true
 fs-tray.workspace = true
 fs-upower.workspace = true
 futures-lite.workspace = true
+getrandom.workspace = true
+hkdf.workspace = true
 image.workspace = true
+ipp.workspace = true
+num-bigint.workspace = true
 openh264.workspace = true
 pipewire.workspace = true
 pure-rust-locales.workspace = true
@@ -29,10 +39,13 @@ rustix.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sha1_smol.workspace = true
+sha2.workspace = true
+shlex.workspace = true
 thiserror.workspace = true
 tracing.workspace = true
 ureq.workspace = true
 url.workspace = true
+x11rb = { workspace = true, features = ["damage", "xfixes", "xtest"] }
 zbus.workspace = true
 zeroize.workspace = true
 

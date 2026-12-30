@@ -7,7 +7,7 @@ use dwerg_anim::Time;
 use dwerg_protocol::server::dwerg_lock_v1::DwergLockV1;
 use dwerg_settings::{Action, Lid, PowerButton};
 
-use crate::{State, TimerId, backend::OutputInfo, idle::battery};
+use crate::{State, TimerId, backend::OutputInfo, bus::Sleep, idle::battery};
 
 /// How long nothing is heard of a hand before the machine sleeps, and how often logind is asked after that whether it still
 /// will. On most machines this clock stands still while it does.
@@ -117,6 +117,7 @@ impl State {
             self.comes_back();
             self.touched();
             self.look_at_idle();
+            self.look_at_colours();
             self.redraw_all();
             self.lock.objects.iter().for_each(DwergLockV1::woke);
         }
@@ -173,6 +174,7 @@ impl State {
         if closed {
             let power = &self.settings.power;
             self.lid_does(if self.has_monitor() { power.lid_docked } else { power.lid });
+            self.share_lid();
         } else {
             self.touched();
         }
@@ -181,9 +183,21 @@ impl State {
     fn lid_does(&mut self, what: Lid) {
         match what {
             // logind does it when the lid is alone.
-            Lid::Suspend if self.has_monitor() => self.fall_asleep(),
+            Lid::Suspend if self.has_monitor() || self.usual_sleep() != Sleep::Suspend => {
+                self.fall_asleep(self.usual_sleep());
+            }
+            Lid::Hibernate => self.fall_asleep(Sleep::Hibernate),
             Lid::Suspend | Lid::Lock => self.lock(),
             Lid::Nothing => {}
+        }
+    }
+
+    /// Whether a lid that is alone has the machine sleep in a way that logind has no word for with a lid. It is ours then.
+    fn lid_hibernates(&self) -> bool {
+        match self.settings.power.lid {
+            Lid::Suspend => self.usual_sleep() != Sleep::Suspend,
+            Lid::Hibernate => true,
+            Lid::Lock | Lid::Nothing => false,
         }
     }
 
@@ -195,7 +209,12 @@ impl State {
             self.lid_waits(LOST);
         }
         let is_alone = self.lid.is_known && !has_monitor && self.lid.waits.is_none();
-        let is_loginds = is_alone && self.settings.power.lid == Lid::Suspend;
+        // As logind does it: as long as the lid is closed the machine sleeps again, after a wake that nobody was there for
+        // and after a sleep that failed.
+        if is_alone && self.lid.closed && self.lid_hibernates() {
+            self.lid_waits(BEGINS);
+        }
+        let is_loginds = is_alone && self.settings.power.lid == Lid::Suspend && !self.lid_hibernates();
         if std::mem::replace(&mut self.lid.is_loginds, is_loginds) == is_loginds {
             return;
         }
@@ -214,9 +233,11 @@ impl State {
         let timer = self.after(time, |state| {
             state.lid.waits = None;
             if !state.has_monitor() {
-                state.lid_does(state.settings.power.lid);
                 if state.are_all_dark() {
+                    state.lid_does(if state.lid_hibernates() { Lid::Lock } else { state.settings.power.lid });
                     state.lid_waits_on_a_desk();
+                } else {
+                    state.lid_does(state.settings.power.lid);
                 }
             }
             state.share_lid();
@@ -235,9 +256,15 @@ impl State {
     /// that was taken along runs on battery.
     fn lid_waits_on_a_desk(&mut self) {
         self.lid_waits(BEGINS);
-        self.work(battery::is_used, |state, battery| {
-            if battery && !state.has_monitor() {
+        let asked_in = self.lid.waits.map(|(timer, _)| timer);
+        self.work(battery::is_used, move |state, battery| {
+            // A driver can take longer than the lid stays closed.
+            let is_same = state.lid.closed && state.lid.waits.map(|(timer, _)| timer) == asked_in;
+            if battery && is_same && !state.has_monitor() {
                 state.lid_waits_no_more();
+                if state.lid_hibernates() {
+                    state.lid_does(state.settings.power.lid);
+                }
                 state.share_lid();
             }
         });
@@ -267,7 +294,8 @@ impl State {
             return;
         }
         match self.settings.power.button {
-            PowerButton::Suspend => self.fall_asleep(),
+            PowerButton::Suspend => self.fall_asleep(self.usual_sleep()),
+            PowerButton::Hibernate => self.fall_asleep(Sleep::Hibernate),
             // The dialog asks nothing of who has not come in yet. It has no keys, and so is not in the table that says over
             // what an action works. Logging out asks the same.
             PowerButton::Ask if self.may_act(Action::Surface("log-out")) => self.act(Action::Surface("power-off")),

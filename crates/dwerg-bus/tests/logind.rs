@@ -16,8 +16,9 @@ use std::{
 use dwerg_bus::Places;
 use dwerg_comp::{
     ClockKind, Compositor, Options,
+    a11y::keys::KeyEvent,
     backend::headless::Headless,
-    bus::{Bus, End},
+    bus::{Bus, End, Sleep},
     input::HandEvent,
 };
 use dwerg_settings::{Origin, Settings};
@@ -97,6 +98,9 @@ struct Asked {
     /// Whether it still says that the machine is about to sleep, when it is asked.
     prepares: Arc<Mutex<bool>>,
     suspends: Arc<Mutex<u32>>,
+    /// What logind says to whether the machine can hibernate.
+    can: Arc<Mutex<&'static str>>,
+    hibernates: Arc<Mutex<Vec<&'static str>>>,
     /// How long it is until logind answers that.
     takes: Arc<Mutex<Duration>>,
     ends: Arc<Mutex<u32>>,
@@ -156,6 +160,22 @@ impl Manager {
             *self.0.takes.lock().unwrap()
         };
         async_io::Timer::after(takes).await;
+    }
+
+    fn can_hibernate(&self) -> &str {
+        *self.0.can.lock().unwrap()
+    }
+
+    fn can_suspend_then_hibernate(&self) -> &str {
+        *self.0.can.lock().unwrap()
+    }
+
+    fn hibernate(&self, _interactive: bool) {
+        self.0.hibernates.lock().unwrap().push("at once");
+    }
+
+    fn suspend_then_hibernate(&self, _interactive: bool) {
+        self.0.hibernates.lock().unwrap().push("after a while");
     }
 
     async fn reboot(&self, interactive: bool) -> fdo::Result<()> {
@@ -457,7 +477,7 @@ impl Bus for Slow {
         self.0.borrow_mut().is_asleep(night);
     }
 
-    fn suspend(&mut self) {}
+    fn suspend(&mut self, _: Sleep) {}
 
     fn power_off(&mut self) {}
     fn end_session(&mut self, _: End) {}
@@ -465,6 +485,8 @@ impl Bus for Slow {
     fn lit_at_lock(&mut self) {}
 
     fn input_method_hangs(&mut self) {}
+
+    fn key(&mut self, _: KeyEvent) {}
 }
 
 impl Machine {
@@ -570,6 +592,36 @@ fn the_power_button_turns_the_machine_off_when_the_settings_say_so() {
     key(&mut machine.compositor, POWER, true);
     machine.until("it is to be turned off", |_| *logind.asked.ends.lock().unwrap() == 1);
     assert_eq!(*logind.asked.suspends.lock().unwrap(), 1);
+}
+
+#[test]
+fn the_machine_hibernates_where_it_can_and_only_sleeps_elsewhere() {
+    let dir = tempfile::tempdir().unwrap();
+    let _daemon = Daemon::start(dir.path());
+    let logind = Logind::start(dir.path());
+    let mut machine = Machine::start(dir, Some("7"));
+    machine.until("it holds up sleep", |_| logind.asked.holds_up_sleep());
+    let suspends = || *logind.asked.suspends.lock().unwrap();
+    let hibernates = || logind.asked.hibernates.lock().unwrap().clone();
+    let mut press = |toml: &str| {
+        let (settings, mistakes) = Settings::from_layers([(Origin::User, toml.to_owned())], &Settings::default());
+        assert_eq!(mistakes, []);
+        machine.compositor.state().set_settings(settings);
+        key(&mut machine.compositor, POWER, true);
+        key(&mut machine.compositor, POWER, false);
+        let before = suspends() as usize + hibernates().len();
+        machine.until("logind is asked", |_| suspends() as usize + hibernates().len() > before);
+        // Until logind has answered nothing else is asked of it.
+        machine.rests();
+    };
+    *logind.asked.can.lock().unwrap() = "na";
+    press("[power]\nbutton = \"hibernate\"");
+    press("[power]\nhibernate-after = 7200");
+    assert_eq!((suspends(), hibernates()), (2, vec![]));
+    *logind.asked.can.lock().unwrap() = "yes";
+    press("[power]\nbutton = \"hibernate\"");
+    press("[power]\nhibernate-after = 7200");
+    assert_eq!((suspends(), hibernates()), (2, vec!["at once", "after a while"]));
 }
 
 /// The machine would go to sleep in the hands of whoever has just come back to it.

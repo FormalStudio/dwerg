@@ -4,7 +4,7 @@ use toml::Value;
 
 use crate::{
     layouts::{WorkspaceLayout, WorkspacePin},
-    record::{Either, Kind, Plugin, Setting, Waits, choices, table},
+    record::{Either, Kind, Plugin, Setting, choices, table},
 };
 
 /// A day, the longest that anything here waits.
@@ -24,7 +24,7 @@ table! {
     /// The colder and warmer light of the displays.
     pub struct NightLight {
         /// When the displays are warmer: never, from sunset to sunrise, or from one time to another as `20:00-06:00`.
-        pub when: Either<Night, Times> = Either::This(Night::Off) => Displays / Shown: "Night Light" { waits: Some(Waits::For("3E")),
+        pub when: Either<Night, Times> = Either::This(Night::Off) => Displays / Shown: "Night Light" {
             words: "blue warm colour color temperature schedule",
             gnome: &[
                 "org.gnome.settings-daemon.plugins.color night-light-enabled",
@@ -35,7 +35,7 @@ table! {
             import: Some(night),
         },
         /// How warm, in kelvin. Less is warmer.
-        pub temperature: u32 = 2700 => Displays / Shown: "Color Temperature" { waits: Some(Waits::For("3E")),
+        pub temperature: u32 = 2700 => Displays / Shown: "Color Temperature" {
             range: Some((1700., 4700.)), unit: "K", words: "night light warm blue",
             gnome: &["org.gnome.settings-daemon.plugins.color night-light-temperature"],
         },
@@ -96,10 +96,11 @@ table! {
         },
         /// What the power button does.
         pub button: PowerButton = PowerButton::Suspend => Power / Shown: "Power Button" {
-            words: "sleep shut down", gnome: &["org.gnome.settings-daemon.plugins.power power-button-action"],
+            words: "sleep shut down hibernate", gnome: &["org.gnome.settings-daemon.plugins.power power-button-action"],
             plugin: Plugin::Never,
             import: Some(|said| Some(match said[0]?.as_str()? {
                 "suspend" => "suspend",
+                "hibernate" => "hibernate",
                 "interactive" => "ask",
                 "nothing" => "nothing",
                 _ => return None,
@@ -113,10 +114,31 @@ table! {
         pub lid_docked: Lid = Lid::Nothing => Power / Advanced: "When the Lid Closes with an External Display" {
             words: "laptop sleep suspend lock dock monitor closed another", plugin: Plugin::Never,
         },
+        /// How long the machine sleeps before it hibernates, where it can. Counts each time it goes to sleep, whatever had it
+        /// do so.
+        pub hibernate_after: u32 = 0 => Power / Shown: "Hibernate After" {
+            note: "Suspend uses a little power. Hibernation uses none and takes longer to wake.",
+            range: DAY, zero: "Never", unit: "s", words: "hibernation sleep suspend battery drain disk", plugin: Plugin::Never,
+        },
+        /// How full the battery is charged, in percent, where the machine has a limit for it.
+        pub charge_limit: u32 = 100 => Power / Shown: "Charge Limit" {
+            note: "A battery that is not charged all the way lasts for more years.",
+            range: Some((50., 100.)), unit: "%", words: "battery health threshold maximum stop charging 80", plugin: Plugin::Never,
+        },
         /// Whether a battery that is low turns on the power saver.
-        pub saver_on_low_battery: bool = true => Power / Shown: "Power Saver on Low Battery" { waits: Some(Waits::For("3E")),
+        pub saver_on_low_battery: bool = true => Power / Shown: "Power Saver on Low Battery" {
             words: "battery low profile automatic", plugin: Plugin::Never,
             gnome: &["org.gnome.settings-daemon.plugins.power power-saver-profile-on-low-battery"],
+        },
+        /// Whether the built-in display follows the light in the room, where a sensor sees it. A brightness that the user
+        /// sets is kept as the distance from that.
+        pub automatic_brightness: bool = true => Displays / Shown: "Automatic Brightness" {
+            words: "ambient light sensor adaptive dim bright", plugin: Plugin::Never,
+            gnome: &["org.gnome.settings-daemon.plugins.power ambient-enabled"],
+        },
+        /// Whether the keyboard is lit in the dark and not in the light, where a sensor sees it.
+        pub automatic_keyboard_light: bool = false => Keyboard / Shown: "Automatic Keyboard Light" {
+            words: "ambient light sensor backlight keys glow", plugin: Plugin::Never,
         },
     }
 
@@ -139,6 +161,24 @@ table! {
         pub fingerprint: bool = true => Fingerprint / Shown: "Unlock with Fingerprint" {
             note: "Applies to the lock screen, not to password dialogs.",
             words: "touch id finger biometric", plugin: Plugin::Never,
+        },
+    }
+
+    /// What the next login begins with.
+    pub struct Session {
+        /// Whether windows come back where they were.
+        pub restore: bool = true => Privacy / Shown: "Restore Windows After Login" {
+            note: "Windows go back to their display, workspace and size when their app opens them again.",
+            words: "session logout log out reopen remember position forget saved", plugin: Plugin::Never,
+        },
+    }
+
+    /// New versions of what is installed.
+    pub struct Updates {
+        /// How often they are looked for.
+        pub check: UpdateCheck = UpdateCheck::Daily => About / Shown: "Check for Updates" {
+            note: "You get one notification when there are updates. Nothing is installed by itself.",
+            words: "software system firmware packages upgrade automatic new version", plugin: Plugin::Never,
         },
     }
 
@@ -260,6 +300,8 @@ choices! {
     pub enum PowerButton {
         /// Has the machine sleep.
         Suspend = "suspend": "Suspend",
+        /// Has it write its memory to the disk and go off. Where it can not, it sleeps.
+        Hibernate = "hibernate": "Hibernate",
         /// Asks.
         Ask = "ask": "Ask What to Do",
         /// Turns it off.
@@ -268,10 +310,22 @@ choices! {
         Nothing = "nothing": "Do Nothing",
     }
 
+    /// How often updates are looked for.
+    pub enum UpdateCheck {
+        /// Once a day.
+        Daily = "daily": "Daily",
+        /// Once a week.
+        Weekly = "weekly": "Weekly",
+        /// Only when the user asks.
+        Never = "never": "Never",
+    }
+
     /// What happens when the lid is closed.
     pub enum Lid {
         /// The session is locked and the machine sleeps.
         Suspend = "suspend": "Suspend",
+        /// The session is locked and the machine hibernates. Where it can not, it sleeps.
+        Hibernate = "hibernate": "Hibernate",
         /// The session is locked.
         Lock = "lock": "Lock",
         /// Nothing.

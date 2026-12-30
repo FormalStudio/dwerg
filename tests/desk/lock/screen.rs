@@ -625,7 +625,7 @@ fn one_that_is_killed_leaves_no_conversation_behind() {
 }
 
 #[test]
-fn the_last_picture_has_a_clock_and_cannot_ask_for_a_password() {
+fn the_last_picture_says_that_the_session_ends_and_cannot_ask_for_a_password() {
     use crate::windows::shell;
     use dwerg_protocol::client::dwerg_desktop_v1::End;
 
@@ -641,8 +641,9 @@ fn the_last_picture_has_a_clock_and_cannot_ask_for_a_password() {
     lock.desk.frame();
     let picture = lock.desk.capture(1);
     let ground = picture.at(30, 30);
-    assert!(picture.part((0, 100, 1920, 440)).pixels.as_chunks::<4>().0.iter().any(|p| p[0] > 200));
-    assert!(prompt(&picture).pixels.as_chunks::<4>().0.iter().all(|p| *p == ground));
+    let part = |top, height| picture.part((0, top, 1920, height)).pixels.as_chunks::<4>().0.to_vec();
+    assert!(part(500, 80).iter().any(|p| p[0] > 200), "it says nothing");
+    assert!(part(0, 500).iter().chain(&part(580, 500)).all(|p| *p == ground), "there is more than the words");
     lock.write("right");
     tap(&lock.desk, ENTER);
     lock.desk.advance(Duration::from_secs(2));
