@@ -28,6 +28,9 @@ use dwerg_protocol::client::{
     dwerg_shell_v1::DwergShellV1,
     dwerg_surface_v1::{self, DwergSurfaceV1, Visibility},
 };
+use dwerg_protocol::origin::client::{
+    dwerg_open_origin_manager_v1::DwergOpenOriginManagerV1, dwerg_open_origin_v1::DwergOpenOriginV1,
+};
 use dwerg_ui::gpui::{
     AnyWindowHandle, App, AsyncApp, Bounds, DisplayId, Entity, Global, Pixels, Point, Render, SharedString, Size,
     Window, WindowBackgroundAppearance, WindowBounds, WindowKind, WindowOptions, WindowVisibility, point, px, size,
@@ -122,6 +125,27 @@ impl fmt::Debug for Surface {
 }
 
 impl Surface {
+    pub(crate) fn child(
+        &self,
+        cx: &App,
+    ) -> anyhow::Result<
+        impl Fn(&WlSurface) -> anyhow::Result<wayland_client::protocol::wl_subsurface::WlSubsurface> + use<>,
+    > {
+        let link = cx.global::<Link>().0.borrow();
+        let wayland = link.wayland.as_ref().context("the parent window is gone")?;
+        let queue = wayland.queue.clone();
+        let globals = wayland.globals.clone();
+        let parent = self.surface.clone();
+        Ok(move |child: &WlSurface| {
+            let compositor: wayland_client::protocol::wl_subcompositor::WlSubcompositor =
+                globals.bind(&queue, 1..=1, ())?;
+            let sub = compositor.get_subsurface(child, &parent, &queue, ());
+            compositor.destroy();
+            sub.set_desync();
+            Ok(sub)
+        })
+    }
+
     /// GPUI's window.
     pub fn window(&self) -> AnyWindowHandle {
         self.window
@@ -301,6 +325,64 @@ impl Drop for Drag {
     }
 }
 
+pub(crate) struct Origin(DwergOpenOriginV1);
+
+impl Origin {
+    pub fn place(&self, bounds: Option<Bounds<Pixels>>) {
+        if !self.0.is_alive() {
+            return;
+        }
+        if let Some(Bounds { origin, size }) = bounds {
+            self.0.set_rectangle(origin.x.into(), origin.y.into(), size.width.into(), size.height.into(), 4.);
+        } else {
+            self.0.unset();
+        }
+        wayland_flush(&self.0);
+    }
+}
+
+impl Drop for Origin {
+    fn drop(&mut self) {
+        if self.0.is_alive() {
+            self.0.destroy();
+            wayland_flush(&self.0);
+        }
+    }
+}
+
+impl Surface {
+    pub(crate) fn prepare_file(&self, area: Option<Bounds<Pixels>>, cx: &App) {
+        let shared = cx.global::<Link>().0.borrow();
+        let Some(manager) = shared.wayland.as_ref().and_then(|wayland| wayland.origins.as_ref()) else { return };
+        let Bounds { origin, size } = area.unwrap_or_default();
+        manager.prepare(&self.surface, origin.x.into(), origin.y.into(), size.width.into(), size.height.into(), 4.);
+        wayland_flush(manager);
+    }
+
+    pub(crate) fn file_origin(&self, token: &str, cx: &App) -> Option<Origin> {
+        let shared = cx.global::<Link>().0.borrow();
+        let wayland = shared.wayland.as_ref()?;
+        Some(Origin(wayland.origins.as_ref()?.get_origin(&self.surface, token.to_owned(), &wayland.queue, ())))
+    }
+
+    pub(crate) fn file_token(&self, cx: &mut App, then: impl FnOnce(Option<String>, &mut App) + 'static) {
+        let link = cx.default_global::<Link>().clone();
+        let mut shared = link.0.borrow_mut();
+        if let Some(wayland) = &shared.wayland
+            && let Some(activation) = &wayland.activation
+        {
+            let token = activation.get_activation_token(&wayland.queue, ());
+            token.set_surface(&self.surface);
+            token.commit();
+            wayland_flush(&token);
+            shared.tokens.insert(token.id(), Box::new(then));
+        } else {
+            drop(shared);
+            then(None, cx);
+        }
+    }
+}
+
 /// What GPUI is told of every surface and popup of the shell.
 pub fn window(kind: WindowKind, size: Size<Pixels>) -> WindowOptions {
     WindowOptions {
@@ -464,7 +546,9 @@ struct Wayland {
     shm: Option<wayland_client::protocol::wl_shm::WlShm>,
     shell: DwergShellV1,
     activation: Option<XdgActivationV1>,
+    origins: Option<DwergOpenOriginManagerV1>,
     idle: Option<(ExtIdleNotifierV1, WlSeat)>,
+    virtual_keys: Option<(ZwpVirtualKeyboardManagerV1, WlSeat)>,
     connection: Connection,
     queue: QueueHandle<Heard>,
     /// Until the first window is there and something can read it.
@@ -650,6 +734,8 @@ fn connect(connection: &Connection) -> anyhow::Result<Wayland> {
     wake_gpui(connection)?;
     Ok(Wayland {
         shm: globals.bind(&queue, 1..=1, ()).ok(),
+        origins: globals.bind(&queue, 1..=1, ()).ok(),
+        virtual_keys: globals.bind(&queue, 1..=1, ()).ok().zip(globals.bind(&queue, 1..=1, ()).ok()),
         globals: Arc::new(globals),
         shell,
         activation,
@@ -794,6 +880,38 @@ enum Idle {
 #[derive(Default)]
 struct Heard(Vec<Event>);
 
+use wayland_protocols_misc::zwp_virtual_keyboard_v1::client::{
+    zwp_virtual_keyboard_manager_v1::ZwpVirtualKeyboardManagerV1, zwp_virtual_keyboard_v1::ZwpVirtualKeyboardV1,
+};
+
+delegate_noop!(Heard: ignore ZwpVirtualKeyboardManagerV1);
+delegate_noop!(Heard: ignore ZwpVirtualKeyboardV1);
+
+pub(crate) fn virtual_keyboard(cx: &App) -> Option<ZwpVirtualKeyboardV1> {
+    let shared = cx.global::<Link>().0.borrow();
+    let wayland = shared.wayland.as_ref()?;
+    let (manager, seat) = wayland.virtual_keys.as_ref()?;
+    Some(manager.create_virtual_keyboard(seat, &wayland.queue, ()))
+}
+
+delegate_noop!(Heard: ignore DwergOpenOriginManagerV1);
+
+impl Dispatch<DwergOpenOriginV1, ()> for Heard {
+    fn event(
+        _: &mut Self,
+        origin: &DwergOpenOriginV1,
+        _: <DwergOpenOriginV1 as Proxy>::Event,
+        (): &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        if origin.is_alive() {
+            origin.destroy();
+            wayland_flush(origin);
+        }
+    }
+}
+
 impl Dispatch<DwergSurfaceV1, ()> for Heard {
     fn event(
         heard: &mut Self,
@@ -909,6 +1027,8 @@ delegate_noop!(Heard: XdgActivationV1);
 delegate_noop!(Heard: ExtIdleNotifierV1);
 delegate_noop!(Heard: ignore WlSeat);
 delegate_noop!(Heard: ignore wayland_client::protocol::wl_shm::WlShm);
+delegate_noop!(Heard: wayland_client::protocol::wl_subcompositor::WlSubcompositor);
+delegate_noop!(Heard: wayland_client::protocol::wl_subsurface::WlSubsurface);
 
 #[cfg(test)]
 mod tests {

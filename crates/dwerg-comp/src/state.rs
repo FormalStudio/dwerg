@@ -27,6 +27,7 @@ use crate::{
     backend::{Backend, BackendError},
     bar::Hiding,
     bus::{Bus, Buses, Teller},
+    color::Colours,
     desktop::DesktopState,
     drag::Drags,
     fifo::Fifo,
@@ -40,6 +41,7 @@ use crate::{
     process,
     protocols::Protocols,
     ready::Ready,
+    restore::Restore,
     seat::Seats,
     settings,
     shell::Shell,
@@ -107,6 +109,8 @@ pub struct Options {
     pub wallpapers: Option<PathBuf>,
     /// Where the curtain listens, which keeps what the login screen shows of a user. None to neither tell nor ask it.
     pub curtain: Option<PathBuf>,
+    /// Where the windows of the session are kept for the next one, or none to keep them nowhere.
+    pub session: Option<PathBuf>,
     /// The path of the test control socket.
     #[cfg(feature = "test-control")]
     pub control: Option<PathBuf>,
@@ -153,6 +157,7 @@ pub struct State {
     pub settings: Arc<Settings>,
     pub(crate) timers: Timers,
     pub(crate) frames: Frames,
+    pub(crate) game_panel: crate::game_panel::Panel,
     pub(crate) scene: Scene,
     pub(crate) access: Access,
     pub(crate) surfaces: Surfaces,
@@ -172,15 +177,19 @@ pub struct State {
     pub(crate) lid: LidSwitch,
     pub(crate) idle: Idle,
     pub(crate) buses: Buses,
+    pub(crate) colours: Colours,
     pub(crate) seats: Seats,
     pub(crate) input: Input,
     pub(crate) desktop: DesktopState,
     pub(crate) drag: Drags,
+    pub(crate) preview: crate::preview::Preview,
     pub(crate) wm: Wm,
     pub(crate) strips: Strips,
     pub(crate) protocols: Protocols,
     pub(crate) private: crate::private::Private,
     pub(crate) ready: Ready,
+    pub(crate) restore: Restore,
+    pub(crate) a11y: crate::a11y::A11y,
 }
 
 impl State {
@@ -236,6 +245,9 @@ impl State {
         self.look_at_idle();
         self.show_backdrops();
         self.rules_changed();
+        if before.session != self.settings.session {
+            self.restore_setting_changed();
+        }
         if before.apps != self.settings.apps {
             self.reconsider_title_bars();
             self.apps_changed();
@@ -243,6 +255,8 @@ impl State {
         if before.display != self.settings.display {
             self.settings_said_displays(&before.display);
         }
+        self.look_at_colours();
+        self.a11y_changed(&before);
         self.frames_changed();
         if before.motion.reduced != self.settings.motion.reduced || before.workspaces != self.settings.workspaces {
             // What is on its way or under a hand is at its place then.
@@ -378,6 +392,7 @@ impl Compositor {
             settings: settings.clone(),
             timers: Timers::new(options.clock, handle.clone()),
             frames: Frames::default(),
+            game_panel: crate::game_panel::Panel::default(),
             scene,
             surfaces: Surfaces::new(&dh),
             sync: Sync::default(),
@@ -395,21 +410,26 @@ impl Compositor {
             lid: LidSwitch::default(),
             idle: Idle::new(&dh),
             buses: Buses::default(),
+            colours: Colours::default(),
             seats: Seats::new(&dh, options.pointer, &access),
             input: Input::new(&dh, &access),
             desktop,
             drag: Drags::new(&dh),
+            preview: crate::preview::Preview::new(&dh),
             wm: Wm::default(),
             strips: Strips::default(),
             private: crate::private::Private::new(&handle)?,
             protocols: Protocols::new(&dh, &access, &settings),
             access,
             ready: Ready::of_this_unit(),
+            restore: Restore::new(&dh),
+            a11y: crate::a11y::A11y::default(),
             backend,
             signal: event_loop.get_signal(),
             handle,
             display: dh,
         };
+        state.recall(options.session);
         state.rules_changed();
         state.backend.set_displays(&settings.display);
         state.grant();
@@ -488,13 +508,17 @@ impl State {
         self.look_at_drag();
         self.look_below_pointer();
         self.look_at_questions();
+        self.look_at_captures();
         self.ask_layout_provider();
         self.look_at_inhibitors();
         self.look_at_methods();
+        self.place_input_panel();
+        self.place_method_popups();
         self.tell_names();
         self.tell_lists();
         self.tell_apps();
         self.tell_x11_screen();
+        self.tell_x11_runs();
         self.outputs.are_told();
         if let Err(error) = self.display.flush_clients() {
             tracing::warn!(%error, "clients could not be told");

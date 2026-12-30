@@ -217,6 +217,18 @@ impl Xdg {
         }
     }
 
+    /// The numbers up to this one are those of windows before.
+    pub(crate) fn count_from(&mut self, last: WindowId) {
+        self.last = self.last.max(last.raw());
+    }
+
+    /// Whether a window has had its first commit.
+    pub(crate) fn has_begun(&self, window: WindowId) -> bool {
+        self.windows.get(&window).is_some_and(|entry| {
+            entry.mapped || entry.toplevel.xdg().is_none_or(ToplevelSurface::is_initial_configure_sent)
+        })
+    }
+
     /// The surface of a window.
     pub fn surface(&self, window: WindowId) -> Option<&WlSurface> {
         self.windows.get(&window).map(|entry| entry.toplevel.wl_surface())
@@ -264,6 +276,17 @@ impl Xdg {
     /// The object that its app answers with.
     pub(crate) fn client(&self, window: WindowId) -> Option<ShellClient> {
         self.windows.get(&window)?.toplevel.xdg().map(ToplevelSurface::client)
+    }
+
+    pub(crate) fn with_app_id<T>(&self, window: WindowId, read: impl FnOnce(&str) -> T) -> T {
+        let Some(entry) = self.windows.get(&window) else { return read("") };
+        match &entry.toplevel {
+            Toplevel::X11(window) => read(&window.said.info.app_id),
+            Toplevel::Xdg(toplevel) => with_states(toplevel.wl_surface(), |states| {
+                let data = states.data_map.get::<XdgToplevelSurfaceData>().and_then(|data| data.lock().ok());
+                read(data.as_ref().and_then(|data| data.app_id.as_deref()).unwrap_or_default())
+            }),
+        }
     }
 
     /// What a window says of itself.
@@ -555,6 +578,7 @@ impl State {
         let bar = self.bar_height(id);
         let mut size = Size::new(own.width, own.height + bar);
         let Some(mut new) = self.new_window(id, size) else { return };
+        let before = self.window_before(id, &new);
         let borderless = !new.state.fullscreen && !new.state.maximized && self.is_borderless(id, new.output, own);
         if borderless {
             (size, new.size) = (own, own);
@@ -563,6 +587,7 @@ impl State {
         let allowed = new.focus && new.standing.takes_focus();
         let token = self.token_of_opening(id);
         let opens = self.may_open_in_front(&new, token.as_ref());
+        let is_called = token.is_some() && matches!(opens, Opens::InFront | Opens::Follow);
         // The layout gives it no focus on a workspace that nobody sees, and so it asks for attention.
         let opens = match new.workspace {
             _ if self.opens_in_hand(id) => Opens::InFront,
@@ -571,16 +596,17 @@ impl State {
             Some(on) if self.is_out_of_sight(on) => Opens::Behind,
             _ => opens,
         };
-        new.focus &= opens == Opens::InFront;
+        // One of the last session has its turn among the others of that.
+        new.focus &= opens == Opens::InFront || before.is_some();
         // A dialog is seen on its window, if that is.
         let is_seen = |parent| self.xdg.surface(parent).is_some_and(|root| !self.shown_on(root).is_empty());
-        let asks = allowed && opens == Opens::Behind && !new.parent.is_some_and(is_seen);
+        let asks = before.is_none() && allowed && opens == Opens::Behind && !new.parent.is_some_and(is_seen);
         // What its first configure said. One that is maximized for its own size has one to go back to, and so has one that
         // a rule gives a size.
         let told = NewWindow { size: Size::default(), ..new.clone() };
         let is_open =
             self.xdg.windows.get(&id).is_some_and(|entry| entry.told.contains(&None) && entry.toplevel.xdg().is_some());
-        let sizeless = !borderless && is_open && self.desktop.layout().first_size(&told).is_some();
+        let sizeless = !borderless && before.is_none() && is_open && self.desktop.layout().first_size(&told).is_some();
         let Some(entry) = self.xdg.windows.get_mut(&id) else { return };
         (entry.size, entry.sizeless, entry.borderless) = (size, sizeless, borderless);
         entry.resize = owes.then(|| SERIAL_COUNTER.next_serial());
@@ -595,16 +621,27 @@ impl State {
             self.xdg.still.insert(id);
         }
         self.identify_window(id);
-        self.apply(Command::AddWindow(new));
+        if let Some(awaited) = before {
+            // The app of an X11 window was not asked for a size yet, and is as soon as this one has its place.
+            if self.xdg.x11_window(id).is_some()
+                && let Some((_, own)) = self.as_before(awaited, &new)
+            {
+                new.size = own;
+            }
+            self.apply(Command::ReturnWindow { awaited, window: new });
+            self.is_back(awaited);
+        } else {
+            self.apply(Command::AddWindow(new));
+        }
         // Activate the requested window directly. Visiting its workspace first would
         // briefly give input and the selection to an unrelated window.
-        if opens == Opens::Follow {
+        if opens == Opens::Follow || before.is_some() && is_called {
             self.apply(Command::ActivateWindow(id));
         }
         self.window_opens(id);
         self.tow_opened(id);
         match opens {
-            Opens::Later(by) if allowed => self.waits_for_front(id, by),
+            Opens::Later(by) if allowed && before.is_none() => self.waits_for_front(id, by),
             _ if asks => self.ask_for_attention(id),
             _ => {}
         }
@@ -665,6 +702,7 @@ impl State {
             });
             let saved = main.as_ref().and_then(|_| new.place.take());
             self.rule_window(&mut new);
+            self.place_by_name(&mut new);
             if let Some(main) = main {
                 let tiled = self.desktop.layout().opens_tiled(&new);
                 let requested = new.size;
@@ -745,6 +783,7 @@ impl State {
     }
 
     fn unmap_window(&mut self, id: WindowId, root: &WlSurface) {
+        self.window_goes(id, root);
         let now = self.now();
         if self.fifo.note_shown(root, true, now) {
             self.window_in_sight(root, true);
@@ -763,8 +802,15 @@ impl State {
 
     /// The first configure of a window, or another one for what it asked for before its first picture.
     fn configure_unmapped(&mut self, id: WindowId) {
-        let Some(new) = self.new_window(id, Size::default()) else { return };
-        let size = self.desktop.layout().first_size(&new);
+        let Some(mut new) = self.new_window(id, Size::default()) else { return };
+        let before = self.window_before(id, &new).and_then(|awaited| self.as_before(awaited, &new));
+        self.tell_restored(id, before.is_some());
+        let size = if let Some((window, _)) = before {
+            (new.state, new.output) = (window.state, self.output_with(window.workspace));
+            Some(window.rect.size())
+        } else {
+            self.desktop.layout().first_size(&new)
+        };
         let bounds = self.bounds(new.output, new.state.fullscreen);
         let bar = self.xdg.windows.get(&id).map_or(0., |entry| self.bar_for(entry, &new.state));
         let Some(entry) = self.xdg.windows.get_mut(&id) else { return };
@@ -930,6 +976,10 @@ impl XdgShellHandler for State {
         self.stop_asking(id);
         self.bar_switched(id);
         self.tow_lost(id);
+        self.is_not_back(id);
+        // While what it is called is still known.
+        self.window_goes(id, toplevel.wl_surface());
+        self.window_is_gone(toplevel.wl_surface());
         if self.xdg.windows.remove(&id).is_some_and(|entry| entry.mapped) {
             self.unmap_window(id, toplevel.wl_surface());
         }

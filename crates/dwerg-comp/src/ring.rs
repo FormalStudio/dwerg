@@ -30,6 +30,8 @@ pub(crate) struct Record {
     pub scanout: Scanout,
     /// Whether the fullscreen window has a new picture in it.
     pub fresh: bool,
+    pub panel: bool,
+    pub click_us: u32,
 }
 
 const _: () = assert!(size_of::<Record>() == 64);
@@ -66,7 +68,7 @@ impl Ring {
     }
 
     /// From the oldest to the newest.
-    fn iter(&self) -> impl Iterator<Item = &Record> {
+    pub(crate) fn iter(&self) -> impl Iterator<Item = &Record> {
         self.records[self.next..].iter().chain(&self.records[..self.next])
     }
 
@@ -185,7 +187,19 @@ mod tests {
         let changed = n * 4 * MS;
         let [began, handed, drawn, seen] = [1, 2, 3, 4].map(|stage| changed + stage * MS);
         let (since_input, scanout) = (Some(500), Scanout::Desktop);
-        Record { changed, began, handed, drawn, planned: seen, seen, since_input, scanout, fresh: n < 50 }
+        Record {
+            changed,
+            began,
+            handed,
+            drawn,
+            planned: seen,
+            seen,
+            since_input,
+            scanout,
+            fresh: n < 50,
+            panel: false,
+            click_us: 0,
+        }
     }
 
     fn at(ms: u64) -> Time {

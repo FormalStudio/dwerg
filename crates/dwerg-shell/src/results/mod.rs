@@ -3,6 +3,8 @@
 mod calc;
 mod index;
 mod more;
+mod preview;
+pub(crate) mod providers;
 mod system;
 
 const SYSTEM_ACTIONS: bool = true;
@@ -31,13 +33,22 @@ use crate::{
 
 pub(crate) use index::Item;
 use index::{History, catalog, fold, now};
+use providers::{Outside, Stage};
 
 pub(crate) struct Results {
     apps: Entity<Apps>,
+    preview: std::rc::Rc<std::cell::RefCell<preview::Preview>>,
+    listing: Option<dwerg_ui::gpui::Task<()>>,
     history: History,
     desktop: Entity<Desktop>,
     machine: Entity<Machine>,
+    /// Those of the shell itself, and after them what came from outside.
     more: Vec<more::Row>,
+    local: usize,
+    text: String,
+    /// Whether others are asked for this text, now or in a moment.
+    asks: bool,
+    outside: Outside,
     items: Vec<Item>,
     found: Vec<usize>,
     selected: usize,
@@ -46,12 +57,18 @@ pub(crate) struct Results {
 
 impl Results {
     pub fn new(apps: Entity<Apps>, desktop: Entity<Desktop>, machine: Entity<Machine>, cx: &App) -> Self {
-        let items = catalog(apps.read(cx).shown());
+        let items = catalog(apps.read(cx).found());
         Self {
             apps,
             desktop,
             machine,
             more: Vec::new(),
+            local: 0,
+            text: String::new(),
+            asks: false,
+            outside: Outside::new(cx),
+            preview: Default::default(),
+            listing: None,
             history: History::load(),
             items,
             found: Vec::new(),
@@ -82,20 +99,42 @@ impl Results {
 
     pub fn refresh(&mut self, text: &str, cx: &App) {
         let current = self.at(self.selected).map(|app| app.id.clone());
-        self.items = catalog(self.apps.read(cx).shown());
-        self.find(text, cx);
+        // Opening the viewer changes the dock. Its caller must keep both the files and the selection.
+        let row = self.selected.checked_sub(self.found.len()).filter(|&i| i < self.more.len());
+        self.items = catalog(self.apps.read(cx).found());
+        self.find_apps(&fold(text));
         if let Some(id) = current {
             self.selected = self.found.iter().position(|&i| self.items[i].id == id).unwrap_or_default();
+        } else if let Some(i) = row {
+            self.selected = self.found.len() + i;
         }
     }
 
     pub fn find(&mut self, text: &str, cx: &App) {
-        self.selected = 0;
         self.navigating = false;
-        self.found.clear();
         let query = fold(text);
+        let mut outside = self.more.split_off(self.local);
+        if self.text != text {
+            text.clone_into(&mut self.text);
+            outside.retain(|row| providers::is_question(text, &query) && row.fits(&query));
+        }
         self.more = more::find(text, &query, SYSTEM_ACTIONS.then_some(&self.machine.read(cx).known().able));
-        if query.is_empty() || self.more.first().is_some_and(more::Row::answer) {
+        self.local = self.more.len();
+        self.asks = !self.is_answer() && providers::is_question(text, &query);
+        if !self.is_answer() {
+            self.more.append(&mut outside);
+        }
+        self.find_apps(&query);
+    }
+
+    fn is_answer(&self) -> bool {
+        self.more.first().is_some_and(more::Row::answer)
+    }
+
+    fn find_apps(&mut self, query: &str) {
+        self.selected = 0;
+        self.found.clear();
+        if query.is_empty() || self.is_answer() {
             return;
         }
         let time = now();
@@ -104,14 +143,14 @@ impl Results {
             .iter()
             .enumerate()
             .filter_map(|(i, app)| {
-                let rank = app.words.score(&query)? + self.history.bonus(&app.id, time);
+                let rank = app.words.score(query)? + self.history.bonus(&app.id, time);
                 Some((-rank, i))
             })
             .collect();
         matches.sort_unstable();
-        let exact_app = matches.first().is_some_and(|(_, i)| self.items[*i].words.exact(&query));
+        let exact_app = matches.first().is_some_and(|(_, i)| self.items[*i].words.exact(query));
         self.found.extend(matches.into_iter().map(|(_, i)| i));
-        if !exact_app && self.more.first().is_some_and(|row| row.exact(&query)) {
+        if !exact_app && self.more[..self.local].first().is_some_and(|row| row.exact(query)) {
             self.selected = self.found.len();
         }
     }
@@ -120,16 +159,18 @@ impl Results {
         self.items.get(*self.found.get(index)?)
     }
 
+    /// Whether there is room for both. What may still come has it from the start, so that it moves nothing.
     pub fn has_both_sections(&self) -> bool {
-        !self.more.is_empty() && !self.found.is_empty()
+        (self.asks || !self.more.is_empty()) && !self.found.is_empty()
     }
 
+    /// The apps of the grid. Games are only found.
     pub fn items(&self) -> &[Item] {
-        &self.items
+        &self.items[..self.items.partition_point(|item| !item.is_game)]
     }
 
     pub fn start(&mut self, id: &SharedString, another: bool, cx: &mut App) {
-        let Some(app) = self.apps.read(cx).shown().find(|app| app.id == id.as_str()) else { return };
+        let Some(app) = self.apps.read(cx).found().find(|app| app.id == id.as_str()) else { return };
         let new = another && app.opens_windows();
         self.history.choose(id, cx);
         self.apps.update(cx, |apps, cx| {
@@ -142,6 +183,9 @@ impl Results {
     }
 
     pub fn key(&mut self, event: &KeyDownEvent, rtl: bool, cx: &mut Context<Search>) -> bool {
+        if self.file_key(event, rtl, cx) {
+            return true;
+        }
         let total = self.found.len() + self.more.len();
         if total == 0 {
             return false;
@@ -178,6 +222,9 @@ impl Results {
 
     /// The first section has a fixed origin. Later sections can append below it.
     pub fn draw(&mut self, top: Pixels, style: &Style, window: &Window, cx: &Context<Search>) -> Div {
+        if !self.navigating || self.selected_file().is_none() {
+            self.preview.borrow_mut().place(None, cx);
+        }
         let wide = window.viewport_size().width;
         let mut row = div()
             .absolute()
@@ -188,10 +235,15 @@ impl Results {
             .text_color(style.shell.text);
         let high = window.viewport_size().height - top;
         if self.found.is_empty() && self.more.is_empty() {
-            return style.text(row.pt(style.em(40.)), Type::Heading).child(words::NO_RESULTS);
+            let said = match self.outside.stage {
+                Stage::Done => words::NO_RESULTS,
+                Stage::Asked => "",
+                Stage::Slow => words::SEARCHING,
+            };
+            return style.text(row.pt(style.em(40.)), Type::Heading).child(said);
         }
         if self.found.is_empty() {
-            return row.child(self.rows(wide, high, style, cx));
+            return row.child(self.rows(wide, high, style, window, cx));
         }
         // Reserve room for at least one setting and its page controls on short displays.
         let apps_high = if self.has_both_sections() {
@@ -239,7 +291,7 @@ impl Results {
             below += px(34.);
         }
         if !self.more.is_empty() {
-            row = row.child(self.rows(wide, high - below.min(apps_high), style, cx));
+            row = row.child(self.rows(wide, high - below.min(apps_high), style, window, cx));
         }
         row
     }

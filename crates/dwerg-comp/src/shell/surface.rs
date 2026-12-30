@@ -48,6 +48,12 @@ impl Dispatch2<DwergSurfaceV1, State> for Object {
                     return object.post_error(Error::AlreadyConstructed, "it has an input method");
                 }
                 s.typing = Some(Typing::new(method));
+                if s.name == "game"
+                    && s.open
+                    && let Some(i) = state.shell.surfaces.iter().position(|s| s.object == *object)
+                {
+                    state.start_typing(i);
+                }
                 return state.refresh_focus();
             }
             Request::StartDrag { id, icon, hotspot_x, hotspot_y, serial } => {

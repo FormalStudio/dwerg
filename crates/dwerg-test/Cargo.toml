@@ -49,11 +49,14 @@ fs-kopuz.workspace = true
 futures-lite.workspace = true
 image.workspace = true
 libc.workspace = true
+nd-system.workspace = true
 dwerg-portal.workspace = true
 dwerg-curtain.workspace = true
 dwerg-settings.workspace = true
 pipewire.workspace = true
-x11rb.workspace = true
+reis.workspace = true
+x11rb = { workspace = true, features = ["xinput"] }
+xkbcommon.workspace = true
 zbus.workspace = true
 
 [lints]

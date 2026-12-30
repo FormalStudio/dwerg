@@ -59,6 +59,19 @@ impl State {
         self.protocols.activation.opening.remove(&window)
     }
 
+    pub(crate) fn origin_token(&self, token: &str, surface: &WlSurface) -> bool {
+        let token = XdgActivationToken::from(token.to_owned());
+        let Some(data) = self.protocols.activation.state.data_for_token(&token) else { return false };
+        let Some((on, serial)) = &self.preview.press else { return false };
+        let Some(client) = surface.client() else { return false };
+        on == surface
+            && self.pressed().is_some_and(|press| press.last == *serial)
+            && data.client_id.as_ref() == Some(&client.id())
+            && data.surface.as_ref() == Some(surface)
+            && (self.is_shell(&client.id()) || data.serial.as_ref().is_some_and(|(s, _)| s == serial))
+            && self.token_is_of(data).is_some()
+    }
+
     /// A token by its name. It works once.
     pub(crate) fn take_token(&mut self, token: String) -> Option<XdgActivationTokenData> {
         let (token, state) = (XdgActivationToken::from(token), &mut self.protocols.activation.state);
@@ -130,6 +143,7 @@ impl XdgActivationHandler for State {
             return self.open_for_app(&surface, &data);
         };
         if self.desktop.layout().window(window).is_none() {
+            self.activate_preview(token.as_str(), window);
             self.protocols.activation.state.remove_token(&token);
             self.protocols.activation.opening.insert(window, data);
             return;

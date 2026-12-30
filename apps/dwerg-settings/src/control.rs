@@ -4,7 +4,14 @@ use dwerg_settings::{Kind, PICTURES, Record};
 use nd::{native::Role, prelude::*};
 use toml::Value;
 
-use crate::{appearance::is_wallpaper, bar, gestures, keyboard, prefs::faced, shortcuts::spoken, strip, workspaces};
+use crate::{
+    appearance::is_wallpaper,
+    bar, gestures, keyboard,
+    prefs::faced,
+    providers::{self, PROVIDERS},
+    shortcuts::spoken,
+    strip, workspaces,
+};
 
 /// What a name in the file, or a number in it, means to a person.
 #[derive(Clone, Debug, PartialEq)]
@@ -56,7 +63,7 @@ fn shape(record: &Record) -> Shape<'_> {
     };
     let has_default = record.default.is_some();
     match kinds[..] {
-        [Kind::Switch] if has_default => return Shape::Switch,
+        [Kind::Switch] if has_default || record.key == "apps.*.live" => return Shape::Switch,
         [Kind::Whole] if has_default && more.zero == "Off" => return Shape::OnOrOff,
         // Nothing in the field is nothing in the file.
         [Kind::Text] => return Shape::One(kinds[0]),
@@ -94,7 +101,7 @@ fn shape(record: &Record) -> Shape<'_> {
 /// The control. Its id is the key.
 pub fn control(now: &Now<'_>, file: &std::path::Path, set: &Set) -> AnyElement {
     match shape(now.record) {
-        Shape::Switch => toggle(now, now.value == Some(&Value::Boolean(true)), Value::Boolean, set),
+        Shape::Switch => toggle(now, switched_on(now), Value::Boolean, set),
         Shape::OnOrOff => {
             let on = now.record.default.clone().unwrap_or(Value::Integer(1));
             toggle(now, now.value != Some(&Value::Integer(0)), move |is| if is { on.clone() } else { 0.into() }, set)
@@ -109,6 +116,17 @@ pub fn control(now: &Now<'_>, file: &std::path::Path, set: &Set) -> AnyElement {
             choose(now, entries, &others, true, file, set)
         }
     }
+}
+
+pub fn without_hibernate(now: &Now<'_>, file: &std::path::Path, set: &Set) -> AnyElement {
+    let Shape::Choose(mut entries, others) = shape(now.record) else { return control(now, file, set) };
+    let hibernate = Some(Value::from("hibernate"));
+    entries.retain(|entry| entry.value != hibernate);
+    // The compositor suspends instead when the file asks for hibernation on a machine without it.
+    let fallback = Value::from("suspend");
+    let value = if now.value == hibernate.as_ref() { Some(&fallback) } else { now.value };
+    let now = Now { name: now.name.clone(), value, ..*now };
+    choose(&now, entries, &others, true, file, set)
 }
 
 /// The choices of a setting as pictures beside each other. `face` draws one for a value.
@@ -155,10 +173,14 @@ pub fn list(now: &Now<'_>, file: &std::path::Path, set: &Set) -> AnyElement {
     }
 }
 
+fn switched_on(now: &Now<'_>) -> bool {
+    now.value.and_then(Value::as_bool).unwrap_or(now.record.key == "apps.*.live")
+}
+
 /// What a press on the row does, for a control that is on or off.
 pub fn press(now: &Now<'_>, set: &Set) -> Option<impl Fn(&mut App) + use<>> {
     let to = match shape(now.record) {
-        Shape::Switch => Value::Boolean(now.value != Some(&Value::Boolean(true))),
+        Shape::Switch => Value::Boolean(!switched_on(now)),
         Shape::OnOrOff if now.value == Some(&Value::Integer(0)) => {
             now.record.default.clone().unwrap_or(Value::Integer(1))
         }
@@ -171,7 +193,15 @@ pub fn press(now: &Now<'_>, set: &Set) -> Option<impl Fn(&mut App) + use<>> {
 
 fn toggle(now: &Now<'_>, on: bool, value: impl Fn(bool) -> Value + 'static, set: &Set) -> AnyElement {
     let set = set.clone();
-    switch(now.key.to_owned())
+    let control = switch(now.key.to_owned());
+    let control = if now.record.about.page == dwerg_settings::Page::Accessibility {
+        control.tab_stop(!now.disabled)
+    } else {
+        control
+    };
+    let control =
+        if now.record.about.page == dwerg_settings::Page::Region { control.tab_stop(!now.disabled) } else { control };
+    control
         .label(now.name.clone())
         .checked(on)
         .disabled(now.disabled)
@@ -202,19 +232,22 @@ fn choose(
         entries.iter().map(|entry| entry.label.clone()).chain(others.iter().map(|kind| name(kind))).collect();
     let starts: Vec<_> = others.iter().map(|kind| start(kind, now.record)).collect();
     let (to, title) = (set.clone(), now.record.about.label);
+    let list = select(now.key.to_owned(), labels);
     let list =
-        select(now.key.to_owned(), labels).selected(selected).label(now.name.clone()).disabled(now.disabled).on_change(
-            move |to_: &SelectChanged, window, cx| match entries.get(to_.index) {
-                Some(entry) => to(Ok(entry.value.clone()), cx),
-                // Picked once more, it stays what the user made of it.
-                None if to_.index == selected => {}
-                None => match starts.get(to_.index - entries.len()) {
-                    Some(Some(value)) => to(Ok(Some(value.clone())), cx),
-                    Some(None) => pick(title, window, cx, to.clone()),
-                    None => {}
-                },
+        if now.record.about.page == dwerg_settings::Page::Accessibility { list.tab_stop(!now.disabled) } else { list };
+    let list = if now.record.about.page == dwerg_settings::Page::Region { list.tab_stop(!now.disabled) } else { list };
+    let list = list.selected(selected).label(now.name.clone()).disabled(now.disabled).on_change(
+        move |to_: &SelectChanged, window, cx| match entries.get(to_.index) {
+            Some(entry) => to(Ok(entry.value.clone()), cx),
+            // Picked once more, it stays what the user made of it.
+            None if to_.index == selected => {}
+            None => match starts.get(to_.index - entries.len()) {
+                Some(Some(value)) => to(Ok(Some(value.clone())), cx),
+                Some(None) => pick(title, window, cx, to.clone()),
+                None => {}
             },
-        );
+        },
+    );
     match other.filter(|_| has_own) {
         Some(at) => h_flex()
             .gap_2()
@@ -235,7 +268,9 @@ fn one(now: &Now<'_>, kind: &Kind, id: String, file: &std::path::Path, set: &Set
     // A compact field beside Automatic/Custom lets a user enter an exact correction such as 21%.
     let correction = now.record.key.starts_with("apps.") && now.record.key.ends_with("scroll-speed");
     match (kind, more.range) {
-        (Kind::Number, Some((least, most))) if now.record.key != "fonts.scale" && !correction => {
+        (Kind::Number, Some((least, most)))
+            if !matches!(&*now.record.key, "fonts.scale" | "accessibility.zoom-factor") && !correction =>
+        {
             let step = if now.record.key.ends_with("scroll-speed") {
                 0.01
             } else if input_speed(now.record) {
@@ -262,7 +297,9 @@ fn one(now: &Now<'_>, kind: &Kind, id: String, file: &std::path::Path, set: &Set
             let times = if correction || is_share(now.record) { 100. } else { 1. };
             let control = stepper(id, number.unwrap_or(least) * times)
                 .range(least * times..=most * times)
-                .step(if more.unit == "ms" {
+                .step(if now.record.key == "accessibility.zoom-factor" {
+                    0.25
+                } else if more.unit == "ms" {
                     50.
                 } else if times > 1. && !correction {
                     5.
@@ -281,7 +318,10 @@ fn one(now: &Now<'_>, kind: &Kind, id: String, file: &std::path::Path, set: &Set
                 .gap_2()
                 .items_center()
                 .child(control)
-                .child(text(if times > 1. { "%" } else { more.unit }).text_color_secondary())
+                .children(
+                    (times > 1. || !more.unit.is_empty())
+                        .then(|| text(if times > 1. { "%" } else { more.unit }).text_color_secondary()),
+                )
                 .into_any_element()
         }
         (Kind::Colour, _) => color_well(id, now.value.and_then(Value::as_str).and_then(colour).unwrap_or_default())
@@ -481,6 +521,9 @@ pub fn said(record: &Record, value: Option<&Value>) -> String {
     }
     if bar::has_page(record) {
         return bar::said(&record.key, value);
+    }
+    if record.key == PROVIDERS {
+        return providers::said(value);
     }
     if strip::is_list(&record.key) {
         return strip::said(value);

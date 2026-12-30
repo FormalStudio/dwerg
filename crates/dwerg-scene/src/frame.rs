@@ -40,6 +40,10 @@ pub struct Fullscreen {
     pub game: bool,
     /// Whether it asked to be shown at once, in the middle of a refresh.
     pub tears: bool,
+    /// Override the display setting while this game fills it.
+    pub variable: Option<bool>,
+    /// Allow a separate overlay plane.
+    pub overlays: bool,
 }
 
 /// Quads that follow each other and are drawn as one picture.

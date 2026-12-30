@@ -77,11 +77,17 @@ enum Stage {
 
 /// The lock, which the screens of all displays show.
 struct Lock {
+    keyboard: dwerg_settings::Keyboard,
+    on_screen: bool,
+    live: dwerg_services::live::Rows,
+    live_tick: Option<Task<()>>,
+    live_seen: std::collections::HashSet<DisplayId>,
     picture: Option<dwerg_services::clock::Moment>,
     logging_out: bool,
     format: ClockFormat,
     /// Who has to prove that it is them.
     user: SharedString,
+    profile: Option<crate::face::Profile>,
     layout: SharedString,
     screens: HashMap<DisplayId, AnyWindowHandle>,
     /// Whether the prompt is there and not only the time.
@@ -137,10 +143,16 @@ pub fn start(settings: &Settings, cx: &mut App) {
     let hours_24 = settings.clock.format.map_or(region.hours_24, |hours| hours == Hours::Day);
     let picture = std::env::var_os("DWERG_LOCK_PICTURE").is_some().then(dwerg_services::clock::now);
     let lock = cx.new(|cx| Lock {
+        keyboard: settings.keyboard.clone(),
+        on_screen: settings.accessibility.on_screen_keyboard,
+        live: Default::default(),
+        live_tick: None,
+        live_seen: Default::default(),
         picture,
         logging_out: std::env::var_os("DWERG_LOCK_PICTURE").is_some_and(|v| v == "logout"),
         format: ClockFormat { hours_24, date: false, weekday: false, seconds: false, ..region },
         user: user(own_id()).map_or_else(SharedString::default, |(_, shown)| shown.into()),
+        profile: None,
         layout: cx.keyboard_layout().name().to_owned().into(),
         screens: HashMap::new(),
         prompt: false,
@@ -183,6 +195,33 @@ pub fn start(settings: &Settings, cx: &mut App) {
         cover(&lock, cx);
         return;
     }
+    let profile = cx.background_spawn(async { crate::face::Profile::own(&crate::face::accounts().await) });
+    let owner = lock.downgrade();
+    cx.spawn(async move |cx| {
+        if let Some(profile) = profile.await {
+            owner
+                .update(cx, |lock, cx| {
+                    lock.user = profile.name.clone();
+                    lock.profile = Some(profile);
+                    cx.notify();
+                })
+                .ok();
+        }
+    })
+    .detach();
+    let on_lock = lock.downgrade();
+    cx.spawn(async move |cx| {
+        let _ = dwerg_services::live::follow_lock(|rows| {
+            on_lock
+                .update(cx, |lock, cx| {
+                    lock.live = rows;
+                    lock.draw_live(cx);
+                })
+                .ok();
+        })
+        .await;
+    })
+    .detach();
     let typed = lock.clone();
     cx.on_keyboard_layout_change(move |cx| {
         let layout = cx.keyboard_layout().name().to_owned();
@@ -207,7 +246,10 @@ pub fn start(settings: &Settings, cx: &mut App) {
 /// Gives every display its screen.
 fn cover(lock: &Entity<Lock>, cx: &mut App) {
     let displays: Vec<_> = cx.displays().iter().map(|display| display.id()).collect();
-    lock.update(cx, |lock, _| lock.screens.retain(|display, _| displays.contains(display)));
+    lock.update(cx, |lock, _| {
+        lock.screens.retain(|display, _| displays.contains(display));
+        lock.live_seen.retain(|display| displays.contains(display));
+    });
     for display in displays {
         if lock.read(cx).screens.contains_key(&display) {
             continue;
@@ -215,7 +257,22 @@ fn cover(lock: &Entity<Lock>, cx: &mut App) {
         let options =
             SurfaceOptions { role: Role::Lock, name: "".into(), display: Some(display), size: size(px(0.), px(0.)) };
         let shown = lock.clone();
-        match open_surface(cx, options, |_, _| {}, |window, cx| Screen::new(shown, window, cx)) {
+        let screen = lock.downgrade();
+        let visible = move |event, cx: &mut App| {
+            if let surface::SurfaceEvent::Seen(seen) = event {
+                screen
+                    .update(cx, |lock, cx| {
+                        if seen {
+                            lock.live_seen.insert(display);
+                        } else {
+                            lock.live_seen.remove(&display);
+                        }
+                        lock.draw_live(cx);
+                    })
+                    .ok();
+            }
+        };
+        match open_surface(cx, options, visible, |window, cx| Screen::new(shown, window, cx)) {
             Ok(surface) => {
                 lock.update(cx, |lock, _| lock.screens.insert(display, surface.window()));
             }
@@ -247,6 +304,24 @@ fn cover(lock: &Entity<Lock>, cx: &mut App) {
 }
 
 impl Lock {
+    fn draw_live(&mut self, cx: &mut Context<Self>) {
+        if self.prompt || self.live_seen.is_empty() {
+            self.live_tick = None;
+            cx.notify();
+            return;
+        }
+        let now = std::time::SystemTime::now();
+        let after =
+            self.live.rows.iter().filter(|row| row.paused.is_none()).filter_map(|row| row.progress.tick(now)).min();
+        self.live_tick = after.map(|after| {
+            cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(after).await;
+                this.update(cx, Self::draw_live).ok();
+            })
+        });
+        cx.notify();
+    }
+
     /// Draws the time when it is another one.
     fn tick(&self, cx: &mut Context<Self>) {
         cx.spawn(async move |lock, cx| {
@@ -296,9 +371,27 @@ impl Lock {
         cx.notify();
     }
 
+    // The lock runs without the desktop shell. Its keys stay in this process.
+    fn local_key(&mut self, key: crate::a11y::Key, cx: &mut Context<Self>) {
+        use crate::a11y::Key;
+        if !self.prompt || self.stage == Stage::Looks {
+            return;
+        }
+        self.touched(cx);
+        self.entered &= key == Key::Return;
+        match key {
+            Key::Letter(c) => self.secret.write(c.encode_utf8(&mut [0; 4])),
+            Key::Erase => self.secret.erase(),
+            Key::Return => self.enter(cx),
+            _ => {}
+        }
+        cx.notify();
+    }
+
     /// Somebody is there, so the prompt is, and PAM is asked what it wants to know.
     fn touched(&mut self, cx: &mut Context<Self>) {
         self.prompt = true;
+        self.live_tick = None;
         self.alone = Some(cx.spawn(async move |lock, cx| {
             cx.background_executor().timer(LEFT_ALONE).await;
             lock.update(cx, Self::leave).ok();
@@ -326,7 +419,7 @@ impl Lock {
         }
         (self.prompt, self.entered, self.alone) = (false, false, None);
         self.note = None;
-        cx.notify();
+        self.draw_live(cx);
     }
 
     /// Ends the one that was left when it is not done by then.

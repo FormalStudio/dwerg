@@ -77,6 +77,9 @@ async fn session(folder: &Path) -> Result<(), Failure> {
     if let Err(error) = restore::keep_screen_saver(&bus).await {
         tracing::warn!("org.gnome.ScreenSaver can be started in this session: {error}");
     }
+    if let Err(error) = restore::keep_prompter(&bus).await {
+        tracing::warn!("gcr's own prompter can be started in this session: {error}");
+    }
     // A machine that lost its power or its systemd in a session has never done this.
     restore::environment(&manager, folder).await?;
     restore::note_services(&manager, folder).await?;
@@ -87,7 +90,9 @@ async fn session(folder: &Path) -> Result<(), Failure> {
     write(&folder.join(restore::CHANGES), serde_json::to_vec(&changes)?)?;
     manager.set_environment(&assignments(&changes)).await?;
 
+    crate::preview::service(&bus, folder, true).await;
     let ran = run(&bus, &manager).await;
+    crate::preview::service(&bus, folder, false).await;
     // Nothing of this session is to be there when the login screen starts the next one.
     let stopped = manager.stop_unit(SESSION, "replace").await;
     let ended = at_rest(&manager, &[LEADER, "dwerg.service", ANY], END).await;

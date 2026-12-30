@@ -76,6 +76,9 @@ impl State {
     }
 
     pub(crate) fn window_opens(&mut self, id: WindowId) {
+        if self.open_preview(id) {
+            return;
+        }
         let Some(inside) = self.window_inside(id).filter(|_| self.has_effects(id)) else { return };
         let Some(window) = self.desktop.layout().window(id) else { return };
         let (rect, dialog) = (window.rect, window.parent.is_some());
@@ -91,6 +94,9 @@ impl State {
     /// A window is about to be gone. Its last pictures go by and by.
     pub(crate) fn window_closes(&mut self, id: WindowId, root: &WlSurface) {
         self.forget_size(id);
+        if self.close_preview(id, root) {
+            return;
+        }
         let layout = self.desktop.layout();
         let window = layout.window(id).filter(|_| self.has_effects(id) && layout.is_visible(id));
         let Some((rect, dialog)) = window.map(|window| (window.rect, window.parent.is_some())) else { return };
@@ -124,6 +130,7 @@ impl State {
     /// The windows were laid out again: those that leave go back to where they were among them, and nobody sees them in the
     /// overview.
     pub(crate) fn stack_leaving(&mut self) {
+        self.stack_returning();
         if self.desktop.has_overview() {
             self.forget_leaving(|_| true);
         }

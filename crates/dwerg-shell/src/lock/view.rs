@@ -15,7 +15,9 @@ use nd_adwaita::{Glyph, glyph};
 use nd_icons::Icon;
 
 use super::{Lock, Stage};
+use crate::a11y::{Board, Key, board_height};
 use crate::{look::Look, words};
+use dwerg_ui::gpui::{DispatchPhase, TouchDragEvent, TouchPhase, canvas};
 
 /// How far down the time and what is under it begin, as shares of the display.
 const CLOCK: f32 = 0.14;
@@ -43,6 +45,9 @@ pub(crate) fn portrait(window: &Window) -> f32 {
 pub struct Screen {
     lock: Entity<Lock>,
     focus: FocusHandle,
+    board: Option<Entity<Board>>,
+    hidden: bool,
+    source: usize,
 }
 
 impl Screen {
@@ -51,8 +56,35 @@ impl Screen {
             cx.observe(&lock, |_, _, cx| cx.notify()).detach();
             let focus = cx.focus_handle();
             window.focus(&focus, cx);
-            Self { lock, focus }
+            Self { lock, focus, board: None, hidden: false, source: 0 }
         })
+    }
+
+    fn open_board(&mut self, cx: &mut Context<Self>) {
+        if self.board.is_some() {
+            return;
+        }
+        let keyboard = self.lock.read(cx).keyboard.clone();
+        let count = keyboard.layouts.len();
+        let board = cx.new(|_| Board::local(&keyboard, self.source, count > 1));
+        cx.subscribe(&board, move |screen, _, key, cx| {
+            match *key {
+                Key::Hide => {
+                    screen.hidden = true;
+                    screen.board = None;
+                }
+                Key::Next if count > 1 => {
+                    screen.source = (screen.source + 1) % count;
+                    screen.board = None;
+                    screen.open_board(cx);
+                }
+                key => screen.lock.update(cx, |lock, cx| lock.local_key(key, cx)),
+            }
+            cx.notify();
+        })
+        .detach();
+        self.board = Some(board);
+        cx.notify();
     }
 
     /// Tells the other displays what this one hears of Caps Lock while it has the keyboard.
@@ -224,6 +256,32 @@ impl Render for Screen {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let style = Look::of(cx).overview.on(window);
         self.share_caps(window, cx);
+        if !self.lock.read(cx).prompt {
+            self.board = None;
+            self.hidden = false;
+        } else if self.lock.read(cx).on_screen && !self.hidden && window.is_window_active() {
+            self.open_board(cx);
+        }
+        let screen = cx.weak_entity();
+        let touch = canvas(
+            |_, _, _| {},
+            move |_, _, window, _| {
+                window.on_mouse_event(move |event: &TouchDragEvent, phase, _, cx| {
+                    if phase == DispatchPhase::Bubble && event.phase == TouchPhase::Started {
+                        screen
+                            .update(cx, |screen, cx| {
+                                if screen.board.is_none() {
+                                    screen.lock.update(cx, Lock::touched);
+                                    screen.open_board(cx);
+                                }
+                            })
+                            .ok();
+                    }
+                });
+            },
+        )
+        .absolute()
+        .size_full();
         let lock = self.lock.read(cx);
         if lock.logging_out {
             return style
@@ -237,8 +295,11 @@ impl Render for Screen {
                 .into_any_element();
         }
         // The time is where the login screen has it, which comes next or was there before.
-        let face = if lock.picture.is_some() { portrait(window) } else { 0. };
-        let (above, below) = places(window.viewport_size().height, face, &style);
+        let show_face = lock.prompt && lock.profile.is_some();
+        let face = if lock.picture.is_some() || show_face { portrait(window) } else { 0. };
+        let height = window.viewport_size().height;
+        let room = if self.board.is_some() { height - board_height(height) } else { height };
+        let (above, below) = places(room, face, &style);
         let at = |top| div().absolute().top(top).left_0().w_full().flex().justify_center();
         let now = lock.picture.unwrap_or_else(dwerg_services::clock::now);
         let clock = above.map(|above| at(above).child(clock(&lock.format, &now, &style)));
@@ -253,6 +314,10 @@ impl Render for Screen {
         } else {
             hint(&style).into_any_element()
         };
+        let top = below + style.em(if lock.takes_fingers { 124. } else { 64. });
+        let rows = (!lock.prompt)
+            .then(|| crate::live::lock_rows(&lock.live, window.viewport_size().height - top, &style))
+            .flatten();
         let pressed = |screen: &mut Self, cx: &mut Context<Self>| screen.lock.update(cx, Lock::touched);
         div()
             .id("lock")
@@ -269,7 +334,16 @@ impl Render for Screen {
             .text_color(white())
             .child(layout.child(lock.layout.clone()))
             .children(clock)
+            .children(
+                lock.profile
+                    .as_ref()
+                    .filter(|_| show_face && below >= style.em(face + 12.))
+                    .map(|profile| at(below - style.em(face + 12.)).child(profile.draw(style.em(face), white()))),
+            )
             .child(at(below).child(inside))
+            .children(rows.map(|rows| at(top).child(rows)))
+            .child(touch)
+            .children(self.board.clone())
             .into_any_element()
     }
 }

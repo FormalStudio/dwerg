@@ -1,0 +1,57 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<protocol name="dwerg_open_origin_v1">
+  <interface name="dwerg_open_origin_manager_v1" version="1">
+    <description summary="where a toplevel comes from">
+      A caller can name the part of its own surface out of which the
+      window activated by a recent xdg_activation_v1 token should grow.
+      The receiver of the token needs no knowledge of this protocol.
+    </description>
+    <request name="destroy" type="destructor"/>
+    <request name="get_origin">
+      <description summary="associate a single activation with its source">
+        The token must have been requested for this surface and the last
+        press on it. A refused origin gets done and has no effect on activation.
+      </description>
+      <arg name="id" type="new_id" interface="dwerg_open_origin_v1"/>
+      <arg name="surface" type="object" interface="wl_surface"/>
+      <arg name="token" type="string"/>
+    </request>
+    <request name="prepare">
+      <description summary="mark the file that has the keyboard in search">
+        For the session shell only. The next unmodified Space on this
+        surface can lift the icon before the caller receives the key.
+        An empty rectangle withdraws it. This grants no activation.
+      </description>
+      <arg name="surface" type="object" interface="wl_surface"/>
+      <arg name="x" type="fixed"/>
+      <arg name="y" type="fixed"/>
+      <arg name="width" type="fixed"/>
+      <arg name="height" type="fixed"/>
+      <arg name="radius" type="fixed"/>
+    </request>
+  </interface>
+  <interface name="dwerg_open_origin_v1" version="1">
+    <request name="destroy" type="destructor">
+      <description summary="stop sending changes">
+        Once the window has opened its last rectangle still counts.
+      </description>
+    </request>
+    <request name="set_rectangle">
+      <description summary="the part to lift or return to">
+        In logical coordinates of the surface. Update when the selection
+        moves or scrolls. A rectangle outside the surface acts as unset.
+      </description>
+      <arg name="x" type="fixed"/>
+      <arg name="y" type="fixed"/>
+      <arg name="width" type="fixed"/>
+      <arg name="height" type="fixed"/>
+      <arg name="radius" type="fixed"/>
+    </request>
+    <request name="unset"/>
+    <event name="done">
+      <description summary="no more updates are needed">
+        The client should destroy this object.
+      </description>
+    </event>
+  </interface>
+</protocol>

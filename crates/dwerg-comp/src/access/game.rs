@@ -16,20 +16,25 @@ impl State {
     /// Whether a window is taken for a game: by what the user says of its app, else by its content, its app id, or the
     /// process it comes from.
     pub(crate) fn is_game(&self, root: &WlSurface) -> bool {
-        let Some(window) = self.xdg.window(root) else { return false };
-        let app_id = self.xdg.info(window).app_id;
-        if let Some(said) = self.settings.apps.get(&app_id).and_then(|app| app.game) {
-            return said;
+        self.game_profile(root).0
+    }
+
+    pub(crate) fn game_profile(&self, root: &WlSurface) -> (bool, Option<&dwerg_settings::App>) {
+        let Some(window) = self.xdg.window(root) else { return (false, None) };
+        let (app, known) = self.xdg.with_app_id(window, |id| (self.settings.apps.get(id), is_games_id(id)));
+        if let Some(said) = app.and_then(|app| app.game) {
+            return (said, app.filter(|_| said));
         }
         let content = with_states(root, |states| {
             let cached = states.cached_state.has::<ContentTypeSurfaceCachedState>();
             cached.then(|| *states.cached_state.get::<ContentTypeSurfaceCachedState>().current().content_type())
         });
-        content == Some(Type::Game) || is_games_id(&app_id) || {
+        let game = content == Some(Type::Game) || known || {
             let client = root.client();
             let data = client.as_ref().and_then(|client| client.get_data::<ClientState>());
             data.is_some_and(|data| matches!(&data.kind, Kind::App(program) if program.game))
-        }
+        };
+        (game, app.filter(|_| game))
     }
 }
 

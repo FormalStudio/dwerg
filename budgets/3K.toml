@@ -1,0 +1,27 @@
+[visible]
+limit = 1
+unit = "commits of the bar for one visible change"
+
+[rounded]
+limit = 0
+unit = "commits of the bar for a change smaller than the visible unit"
+
+[standing]
+limit = 0
+unit = "wakeups in 20 s for a stationary activity"
+
+[memory]
+limit = 2048
+unit = "KiB for 32 activities"
+
+[closed]
+limit = 0
+unit = "surfaces of the larger view retained while closed"
+
+[timer]
+limit = 1
+unit = "wakeups per visible second, or minute above an hour"
+
+[latency]
+limit = 1
+unit = "frames to show a fresh notification update"

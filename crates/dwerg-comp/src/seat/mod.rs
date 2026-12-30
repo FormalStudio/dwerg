@@ -95,6 +95,7 @@ pub struct Seats {
     pinch: Option<fingers::Pinch>,
     /// Keys whose press the focused surface did not hear of.
     taken_keys: BTreeSet<u32>,
+    game_super: Option<(u32, Serial, InputTime)>,
     /// The client that got the last press, until the keyboard goes to somebody else.
     used: Option<ClientId>,
     /// The last of all presses, with those before it.
@@ -142,6 +143,7 @@ impl Seats {
             fingers: BTreeMap::new(),
             pinch: None,
             taken_keys: BTreeSet::new(),
+            game_super: None,
             used: None,
             pressed: None,
             below_menus: None,
@@ -269,7 +271,8 @@ impl State {
     pub(crate) fn menus_let(&self, surface: &WlSurface) -> bool {
         let holder = self.typists_menu().or_else(|| self.menu()).or_else(|| self.shell_popup());
         let same = |holder: &WlSurface| surface.id().same_client_as(&holder.id());
-        self.is_locked() || holder.is_none_or(same) || self.shell_typist().is_some_and(same)
+        let is_let = self.is_locked() || holder.is_none_or(same) || self.shell_typist().is_some_and(same);
+        is_let || self.is_method_popup(&root_of(surface)) || self.is_input_panel(&root_of(surface))
     }
 
     /// The pointer moved to a place on the desktop.
@@ -407,7 +410,8 @@ impl State {
             self.seats.sent = Some(seen);
             self.place_tool(at, tool);
             // A pointer that is locked goes nowhere, whatever becomes of the surface below it.
-            let stays = self.pointer_is_locked()
+            let stays = !self.borrows_pointer()
+                && self.pointer_is_locked()
                 && under.as_ref().map(|(surface, _)| surface) == pointer.current_focus().as_ref();
             if !stays {
                 self.send_motion(&pointer, at, under.clone());
@@ -424,6 +428,9 @@ impl State {
     }
 
     fn send_motion(&mut self, pointer: &PointerHandle<Self>, at: Point, under: Option<(WlSurface, Point)>) {
+        if self.borrows_pointer() {
+            return self.panel_motion(under);
+        }
         let grabbed = pointer.grab_start_data().and_then(|start| start.focus).map(|(surface, _)| surface);
         let (location, focus) = self.hand_for(at, under, grabbed.as_ref());
         let event = MotionEvent { location, serial: SERIAL_COUNTER.next_serial(), time: self.input_time() };
@@ -437,6 +444,9 @@ impl State {
         }
         let (root, point) = self.surfaces.in_root(surface, point)?;
         let window = self.xdg.window(&root).or_else(|| self.labelled(&root, point))?;
+        if self.over_search(window) {
+            return None;
+        }
         Some(self.desktop.layout().whole_of(window))
     }
 
@@ -449,8 +459,25 @@ impl State {
             return true;
         }
         // What holds the pointer gets the press, whatever is drawn there.
-        let held = if matches!(hand, Hand::Button(_)) { self.pointer_holder().cloned() } else { None };
+        let held = if matches!(hand, Hand::Button(_)) && !self.game_panel.active() {
+            self.pointer_holder().cloned()
+        } else {
+            None
+        };
         let found = self.found_at(at);
+        // Choosing from what an input method shows leaves the field and everything around it as it is.
+        if held.is_none()
+            && matches!(&found, Some(Below::Surface(on, _)) if self.is_method_popup(&root_of(on)) || self.is_input_panel(&root_of(on)))
+        {
+            return true;
+        }
+        // Touching an already focused entry does not re-enable GPUI's text input.
+        if matches!(hand, Hand::Finger(_))
+            && matches!(&found, Some(Below::Surface(on, _)) if crate::input::hotkeys::is_shells(on) && Some(on) == self.keyboard_focus().as_ref())
+            && self.text_field().is_some()
+        {
+            self.tell_field(true);
+        }
         let tab = match &found {
             Some(Below::Bar(id, None)) if held.is_none() => Some(*id),
             _ => None,
@@ -463,6 +490,7 @@ impl State {
         };
         let root = under.as_ref().map(|surface| self.xdg.base(&root_of(surface))).or(border);
         let client = root.as_ref().and_then(Resource::client).map(|client| client.id());
+        self.pressed_beside_x11(client.as_ref());
         // A press beside a menu leaves what the menu hangs from. The popup that types is an exception, so that one press is
         // enough to be back in the app.
         let typists = self.typists_menu().is_some();
@@ -529,6 +557,12 @@ impl State {
             self.seats.swallowed_buttons.insert(button);
             return;
         }
+        if begins
+            && !self.game_panel.active()
+            && let Some(root) = pointer.current_focus()
+        {
+            self.frames.game_press(&root, self.now());
+        }
         if begins && (self.window_grabbed(button) || self.menu_pressed(Hand::Button(button), self.seats.pointer)) {
             self.seats.swallowed_buttons.insert(button);
             return;
@@ -563,6 +597,9 @@ impl State {
         if pressed && !pointer.is_grabbed() {
             self.seats.pressed_at = self.pointer();
         }
+        if self.borrows_pointer() {
+            return self.panel_button(&event);
+        }
         pointer.button(self, &event);
         pointer.frame(self);
         if pressed {
@@ -578,6 +615,7 @@ impl State {
     }
 
     fn note_press(&mut self, on: Option<&WlSurface>, last: Serial) {
+        self.preview.press = on.cloned().map(|surface| (surface, last));
         self.app_used(on);
         if let Some(window) = on.and_then(|on| self.xdg.window(&self.base_of(on))) {
             self.app_was_used(window);
@@ -636,6 +674,9 @@ impl State {
 
     /// A wheel turned, or two fingers moved.
     pub(crate) fn pointer_axis(&mut self, frame: AxisFrame) {
+        if self.borrows_pointer() {
+            return;
+        }
         self.drag_scrolls(frame.axis);
         let Some(pointer) = self.seats.pointer_handle() else { return };
         self.send_scroll(&pointer, frame);
@@ -654,25 +695,37 @@ impl State {
         } else if self.is_locked() {
             self.lock_used();
         }
+        let deferred = self.seats.game_super.take_if(|(held, ..)| pressed || *held == key);
         let ended = pressed
             && (self.key_woke(key)
                 || self.is_for_what_went()
                 || self.key_goes_through(key)
-                || key == ESCAPE && self.escapes()
+                || key == ESCAPE && (self.escapes() || self.escapes_x11_menu())
                 || self.key_moves_window(key)
                 || self.key_is_bound(key)
                 || self.sets_off_hotkey(Down::Key(key), serial)
                 || key == ESCAPE && self.leave_overview());
+        if let Some((held, down, at)) = deferred
+            && !ended
+            && !self.borrows_keys()
+            && self.seats.taken_keys.remove(&held)
+        {
+            keyboard.input_forward_bypassing_grab(self, (held + XKB_KEYS).into(), KeyState::Pressed, down, at, true);
+        }
         // A release goes where the press went.
         let taken = if pressed { ended || self.borrows_keys() } else { self.seats.taken_keys.remove(&key) };
         if !taken {
             if pressed {
                 self.hears_else();
                 self.note_press(keyboard.current_focus().as_ref(), serial);
+                self.preview_key(key);
             }
             let hears = self.who_hears(key, pressed);
             if hears == Hears::App {
                 self.reads_by_seat();
+                if pressed && let Some(root) = keyboard.current_focus() {
+                    self.frames.game_press(&root, self.now());
+                }
             }
             let typed = keyboard.input_intercept(KeyboardSource::MAIN, self, code, state, |_, modifiers, key| {
                 (key.modified_sym(), *modifiers)
@@ -706,7 +759,7 @@ impl State {
         });
         // The app does not hear of the key, and has to know what is held with the next one that it does hear of. While a
         // popup has borrowed the keys that waits until it gives them back.
-        if typed.is_some_and(|(_, changed)| changed) && !self.borrows_keys() {
+        if typed.is_some_and(|(_, changed)| changed) && !self.borrows_keys() && self.seats.game_super.is_none() {
             keyboard.advertise_modifier_state(self);
         }
         self.look_at_layout();
@@ -722,6 +775,29 @@ impl State {
     fn escapes(&mut self) -> bool {
         let hears = self.x11_drags();
         self.empty_hands() && !hears
+    }
+
+    // Only the following key can tell whether Super belongs to the panel or the game.
+    pub(crate) fn defer_game_super(&mut self, key: u32) {
+        self.seats.game_super = Some((key, SERIAL_COUNTER.next_serial(), self.input_time()));
+    }
+
+    pub(crate) fn release_game_keys(&mut self) {
+        self.seats.game_super = None;
+        let Some(keyboard) = self.seats.keyboard_handle() else { return };
+        for code in keyboard.pressed_keys() {
+            let key = code.raw().saturating_sub(XKB_KEYS);
+            if self.seats.taken_keys.insert(key) {
+                keyboard.input_forward_bypassing_grab(
+                    self,
+                    code,
+                    KeyState::Released,
+                    SERIAL_COUNTER.next_serial(),
+                    self.input_time(),
+                    false,
+                );
+            }
+        }
     }
 
     /// The surface that has the keyboard.
@@ -753,11 +829,13 @@ impl State {
         if let Some(keyboard) = self.seats.keyboard_handle()
             && keyboard.current_focus() != focus
         {
+            self.seats.game_super = None;
             self.leaves_typed();
             keyboard.set_focus(self, focus.clone(), SERIAL_COUNTER.next_serial());
             self.field_changed();
         }
         self.x11_focus(focus.as_ref());
+        self.game_focus_changed();
         self.refresh_pointer();
     }
 

@@ -7,6 +7,43 @@ use std::{
 
 use toml::Value;
 
+choices! {
+    /// Variable refresh while a game fills a display.
+    pub enum GameRefresh {
+        /// Use the display setting.
+        Display = "display": "As Usual",
+        /// Enable variable refresh.
+        On = "on": "On",
+        /// Keep the refresh fixed.
+        Off = "off": "Off",
+    }
+    /// When a game may tear.
+    pub enum Tearing {
+        /// Follow the game's hint.
+        Asked = "asked": "When Requested",
+        /// Allow every flip to tear.
+        Always = "always": "Always",
+        /// Synchronise every flip.
+        Never = "never": "Never",
+    }
+    /// Temporary power profile.
+    pub enum GamePower {
+        /// Keep the user's choice.
+        Unchanged = "unchanged": "As Usual",
+        /// Prefer speed.
+        Performance = "performance": "Performance",
+        /// Prefer battery life.
+        Saver = "power-saver": "Power Saver",
+    }
+    /// Hardware composition over a game.
+    pub enum OverlayPlane {
+        /// Try the plane when available.
+        Auto = "auto": "Automatic",
+        /// Compose overlays with the game.
+        Off = "off": "Off",
+    }
+}
+
 use crate::{
     font::Font,
     gnome,
@@ -116,6 +153,23 @@ table! {
         },
     }
 
+    /// Connections to paired headphones.
+    pub struct Headphones {
+        /// Connect nearby trusted earbuds when the case opens.
+        pub auto_connect: bool = true => Headphones / Shown: "Connect Automatically" {
+            note: "Connect trusted earbuds when you open the case with both earbuds charging.",
+            words: "automatic bluetooth earbuds airpods case",
+        },
+    }
+
+    /// What is under way.
+    pub struct Live {
+        /// How much of an activity is visible before unlocking.
+        pub lock_screen: LiveLock = LiveLock::Names => Notifications / Shown: "Live Activities on the Lock Screen" {
+            words: "privacy progress timer downloads", plugin: Plugin::Never,
+        },
+    }
+
     /// How things move.
     pub struct Motion {
         /// No motion that is only for show.
@@ -208,7 +262,7 @@ table! {
     /// The top bar.
     pub struct Bar {
         /// Its items from the edge where a line of text begins.
-        pub left: Vec<String> = list(&["workspaces"]) => Bar / Shown: "Start of the Bar" {
+        pub left: Vec<String> = list(&["workspaces", "live"]) => Bar / Shown: "Start of the Bar" {
             words: "top panel items left", plugin: Plugin::Read,
         },
         /// Its items in the middle.
@@ -299,9 +353,22 @@ table! {
         pub seconds: bool = false => Region / Shown: "Seconds in the Bar" {
             words: "clock", gnome: &["org.gnome.desktop.interface clock-show-seconds"],
         },
+        /// Whether the time zone is that of where the machine is.
+        pub automatic_zone: bool = false => Region / Shown: "Automatic Time Zone" {
+            words: "clock location travel timezone", plugin: Plugin::Never,
+            gnome: &["org.gnome.desktop.datetime automatic-timezone"],
+        },
         /// The number of the week in the calendar.
         pub week_numbers: bool = false => Region / Shown: "Week Numbers" {
             words: "calendar", gnome: &["org.gnome.desktop.calendar show-weekdate"],
+        },
+        /// The first column of the calendar.
+        pub first_day: FirstDay = FirstDay::Region => Region / Shown: "First Day of the Week" {
+            words: "calendar start monday sunday",
+        },
+        /// The time zones to show under the month, in order.
+        pub world_clocks: Vec<String> = Vec::new() => Region / Shown: "World Clocks" {
+            words: "calendar city country timezone time zone",
         },
     }
 
@@ -346,6 +413,17 @@ table! {
         pub bottom_right: Option<CornerAction> = None => Workspaces / Shown: "Bottom Right" {
             words: "hot corners pointer edge screensaver lock overview", plugin: Plugin::Never,
         },
+        /// What finds something for its search beside the desktop itself, by the ids of the apps, with `files` for the user's
+        /// files. The order is that of their results, and one with a `-` in front is not asked. The others come after these.
+        pub providers: Vec<String> = Vec::new() => Workspaces / Shown: "Search Results" {
+            words: "providers find apps files order", plugin: Plugin::Read,
+            gnome: &[
+                "org.gnome.desktop.search-providers sort-order",
+                "org.gnome.desktop.search-providers disabled",
+                "org.gnome.desktop.search-providers enabled",
+            ],
+            import: Some(crate::providers::of_gnome),
+        },
         /// The corner of a display that opens it when the pointer is pushed into it.
         pub hot_corner: HotCorner = HotCorner::TopLeft => Workspaces / Advanced: "Default Overview Corner" {
             words: "activities pointer edge", gnome: &["org.gnome.desktop.interface enable-hot-corners"],
@@ -381,12 +459,24 @@ table! {
 
     /// What differs for one app: `[apps."steam_app_620"]`.
     pub struct App {
+        /// Whether its ongoing work appears in the bar and on the lock screen.
+        pub live: Option<bool> = None => Apps / Shown: "Live Activities" {
+            words: "progress timer download", plugin: Plugin::Read,
+        },
         /// Hide this app in shared pictures. Without a choice, hide password managers and apps that ask for it.
         pub private: Option<bool> = None => Apps / Shown: "Hide While Sharing" {
             words: "private screen capture recording", plugin: Plugin::Never,
         },
         /// Whether its windows are games. Without it that is told from what is known of them.
         pub game: Option<bool> = None => Apps / Advanced: "Is a Game" { words: "gaming fullscreen" },
+        /// Whether the display adapts its refresh rate to this game.
+        pub vrr: Option<GameRefresh> = None => Apps / Advanced: "Variable Refresh" { plugin: Plugin::Never },
+        /// Whether the game can change its picture in the middle of a refresh.
+        pub tearing: Option<Tearing> = None => Apps / Advanced: "Tearing" { plugin: Plugin::Never },
+        /// The power profile held while this game is in front.
+        pub power_profile: Option<GamePower> = None => Apps / Advanced: "Power Mode" { plugin: Plugin::Never },
+        /// Whether the display can show other surfaces on a plane over this game.
+        pub overlay_plane: Option<OverlayPlane> = None => Apps / Advanced: "Overlay Plane" { plugin: Plugin::Never },
         /// Let this Wayland app draw its own title bar even when it asks the desktop for one.
         pub own_title_bar: Option<bool> = None => Apps / Shown: "Use App’s Own Title Bar" {
             words: "double duplicate titlebar header decorations wayland",
@@ -430,7 +520,55 @@ table! {
     }
 }
 
+table! {
+    /// The app store: where it writes down what it installs.
+    pub struct Store {
+        /// What installs and removes apps. FormalSpec writes them into the spec of the machine as well, where there is one.
+        pub engine: StoreEngine = StoreEngine::Automatic => Apps / File: "Install Apps With" {
+            words: "store software fspec formalspec spec declarative flatpak packages", plugin: Plugin::Never,
+        },
+        /// The file of the spec that lists the apps, from the folder of the spec on, like `hosts/laptop/apps.star`.
+        pub spec_file: Option<String> = None => Apps / File: "File for Installed Apps" {
+            words: "store fspec formalspec spec apps.star", plugin: Plugin::Never,
+        },
+        /// Whose list an app goes in.
+        pub spec_list: StoreList = StoreList::Automatic => Apps / File: "Add Installed Apps To" {
+            words: "store fspec formalspec spec host user machine", plugin: Plugin::Never,
+        },
+    }
+}
+
 choices! {
+    /// What is shown of a live activity before unlocking.
+    pub enum LiveLock {
+        /// Include titles and details unless private.
+        All = "all": "Show Details",
+        /// App name and progress only.
+        Names = "names": "App Names Only",
+        /// No activities.
+        None = "none": "Hide",
+    }
+
+    /// What installs the apps of the store.
+    pub enum StoreEngine {
+        /// FormalSpec where the machine has a spec.
+        Automatic = "automatic": "Automatic",
+        /// FormalSpec.
+        FormalSpec = "formalspec": "FormalSpec",
+        /// The package managers.
+        Direct = "direct": "Package Managers",
+    }
+
+    /// The list of a spec that has the apps of the store.
+    pub enum StoreList {
+        /// The user's where the spec gives them one, else the machine's.
+        Automatic = "automatic": "Automatic",
+        /// The machine's.
+        Machine = "machine": "This Computer",
+        /// The user's.
+        User = "user": "This User",
+    }
+
     /// What becomes of the notifications of an app.
     pub enum AppNotices {
         /// They have a banner whatever the user is doing.
@@ -621,6 +759,26 @@ choices! {
         Greyscale = "greyscale": "Standard",
         /// With the three colours of a pixel.
         Subpixel = "subpixel": "Subpixel",
+    }
+
+    /// What a week starts with.
+    pub enum FirstDay {
+        /// Follow the region's formats.
+        Region = "region": "Region Default",
+        /// Monday.
+        Monday = "monday": "Monday",
+        /// Tuesday.
+        Tuesday = "tuesday": "Tuesday",
+        /// Wednesday.
+        Wednesday = "wednesday": "Wednesday",
+        /// Thursday.
+        Thursday = "thursday": "Thursday",
+        /// Friday.
+        Friday = "friday": "Friday",
+        /// Saturday.
+        Saturday = "saturday": "Saturday",
+        /// Sunday.
+        Sunday = "sunday": "Sunday",
     }
 
     /// How many hours the clock counts to.

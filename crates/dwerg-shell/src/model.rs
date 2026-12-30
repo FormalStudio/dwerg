@@ -4,18 +4,20 @@
 //! change once, at the compositor's `done`.
 
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, VecDeque},
+    path::Path,
     time::{Duration, Instant},
 };
 
 pub use dwerg_protocol::client::dwerg_desktop_v1::{ShareKind, SharePurpose, SwitcherMode, WindowAction, WindowState};
 use dwerg_protocol::client::{
     dwerg_desktop_v1::{
-        Answer, Arrangement, DwergDesktopV1, End as Leave, OutputFlags, OverviewState, Question as About,
+        Answer, Arrangement, DwergDesktopV1, End as Leave, NightLight, OutputFlags, OverviewState, Question as About,
     },
     dwerg_input_method_v1::Modifiers,
+    dwerg_surface_v1::DwergSurfaceV1,
 };
-use dwerg_services::machine::session::End;
+use dwerg_services::{colord, machine::session::End};
 use dwerg_ui::gpui::{App, Context, DisplayId, Entity, EventEmitter, SharedString};
 use uuid::Uuid;
 use wayland_client::{Proxy, WEnum};
@@ -23,6 +25,7 @@ use wayland_client::{Proxy, WEnum};
 use crate::{
     look::Look,
     surface::{self, DesktopEvent},
+    words,
 };
 
 /// A display.
@@ -131,6 +134,7 @@ pub struct Seen {
     pub layout: Option<Layout>,
     /// What is on of Caps Lock and Num Lock.
     pub lock_keys: LockKeys,
+    pub(crate) sticky: Option<(SharedString, SharedString)>,
 }
 
 /// Something that only the user can allow an app.
@@ -176,11 +180,15 @@ pub struct Displays {
     pub others: u32,
 }
 
+type PlaceInX11 = Box<dyn FnOnce((i32, i32), &mut App)>;
+
 /// All of it, by the compositor's numbers.
 #[derive(Default)]
 pub struct Desktop {
     /// The displays.
     pub outputs: BTreeMap<u32, Output>,
+    /// What each of them says that it is.
+    pub(crate) monitors: BTreeMap<u32, colord::Display>,
     /// The compositor's actual choice, including the fallback when no window has focus.
     popup_on: Option<u32>,
     /// The workspaces of all displays.
@@ -199,7 +207,10 @@ pub struct Desktop {
     pub can: Option<WindowAction>,
     /// The keyboard layouts, in the order they are switched in.
     pub layouts: Vec<Layout>,
-    layout: usize,
+    pub(crate) layout: usize,
+    pub(crate) sources: crate::a11y::Sources,
+    sticky: Option<(SharedString, SharedString)>,
+    zoom: BTreeMap<u32, f64>,
     lock_keys: LockKeys,
     /// What the key that chooses a layout for windows has selected last: the workspace and the layout's name.
     pub selected: Option<(u32, String)>,
@@ -214,15 +225,23 @@ pub struct Desktop {
     /// The same for what an app may see.
     share_question: Option<ShareQuestion>,
     /// What is shared now, each with the app it is for.
-    pub shares: BTreeMap<u32, String>,
+    pub shares: BTreeMap<u32, SharePurpose>,
     /// Whether the session is locked, and nobody sees what the shell shows.
     pub locked: bool,
     /// The local screen recording, independently stoppable from portal shares.
     pub(crate) recording: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
     /// Until when the user keeps the machine awake: nothing while not at all, and without a time for good.
     pub awake: Option<Option<Instant>>,
+    /// What the night light does, once the compositor has said so.
+    pub(crate) night: Option<NightLight>,
+    /// Points of X11 for each of the desktop's, while that runs.
+    pub(crate) x11: Option<f64>,
+    /// Who waits to hear where a point is in X11, in the order in which they have asked.
+    x11_places: VecDeque<PlaceInX11>,
     /// Whether the user is asked for a password, and nothing else may ask then.
     proves: bool,
+    /// Whether an agent's question is open, which only one of polkit's comes before.
+    agents_ask: bool,
     /// Whether all of it has come once.
     whole: bool,
     commands: Option<DwergDesktopV1>,
@@ -332,7 +351,65 @@ impl Desktop {
                     let mode = crate::capture::Mode::named(&name);
                     cx.emit(Target::Frozen(output, serial, mode));
                 }
+                DesktopEvent::X11Place { x, y } => {
+                    if let Some(then) = desktop.x11_places.pop_front() {
+                        cx.defer(move |cx| then((x, y), cx));
+                    }
+                }
+                DesktopEvent::GameFrames {
+                    window,
+                    output,
+                    flags,
+                    fps,
+                    average,
+                    p99,
+                    worst,
+                    hitches,
+                    click,
+                    reason,
+                    driver,
+                    card,
+                    graph,
+                } => cx.emit(crate::game_panel::Sample {
+                    window,
+                    output,
+                    flags,
+                    fps,
+                    average,
+                    p99,
+                    worst,
+                    hitches,
+                    click,
+                    reason,
+                    driver,
+                    card,
+                    graph,
+                }),
                 DesktopEvent::PopupOn { output } => desktop.popup_on = Some(output),
+                DesktopEvent::TextField { state: WEnum::Value(state), output, purpose: WEnum::Value(purpose) } => {
+                    cx.emit(crate::a11y::Event::Field(state, output, purpose));
+                }
+                DesktopEvent::Zoom { output, level } => {
+                    // Output descriptions repeat the level even when only the work area changed.
+                    if desktop.zoom.insert(output, level).is_some_and(|before| before != level) {
+                        cx.emit(crate::a11y::Event::Zoom(output, level));
+                    }
+                }
+                DesktopEvent::StickyKeys { latched, locked, .. } => {
+                    desktop.sticky = crate::a11y::sticky(latched.into(), locked.into());
+                    cx.notify();
+                }
+                DesktopEvent::KeyFeedback {
+                    way: WEnum::Value(dwerg_protocol::client::dwerg_desktop_v1::KeyFeedbackWay::Sound),
+                    ..
+                } => cx.emit(crate::a11y::Event::Sound),
+                DesktopEvent::ActiveLayout { index } => {
+                    if desktop.layout != index as usize {
+                        cx.emit(crate::a11y::Event::Layout);
+                    }
+                    desktop.layout = index as usize;
+                    cx.notify();
+                }
                 DesktopEvent::Action { name } => cx.emit(Action(name, None)),
                 DesktopEvent::ActionOn { name, output } => cx.emit(Action(name, Some(output))),
                 DesktopEvent::LayoutQuestion { serial, count } => cx.emit(LayoutQuestion { serial, count }),
@@ -377,7 +454,18 @@ impl Desktop {
                 let [primary, built_in] = [OutputFlags::Primary, OutputFlags::Builtin].map(|one| flags.contains(one));
                 self.outputs.insert(output, Output { name, description, size: (width, height), primary, built_in });
             }
-            DesktopEvent::OutputRemoved { output } => drop(self.outputs.remove(&output)),
+            DesktopEvent::OutputRemoved { output } => {
+                self.outputs.remove(&output);
+                self.monitors.remove(&output);
+                self.zoom.remove(&output);
+            }
+            DesktopEvent::Monitor { output, maker, model, serial } => {
+                let connector = self.outputs.get(&output).map(|output| output.name.clone()).unwrap_or_default();
+                self.monitors.insert(output, colord::Display { maker, model, serial, connector });
+            }
+            DesktopEvent::NightLight { state: WEnum::Value(state) } => {
+                return self.night.replace(state) != Some(state);
+            }
             DesktopEvent::Workspace { workspace, output, index, number, active } => {
                 let number = Some(number).filter(|number| *number != 0);
                 self.workspaces.insert(workspace, Workspace { output, index, number, active: active != 0 });
@@ -483,8 +571,12 @@ impl Desktop {
                     Some(ShareQuestion { serial, app_id, purpose, kinds, several, can_be_remembered });
                 return true;
             }
-            DesktopEvent::Share { share, app_id } => {
-                self.shares.insert(share, app_id);
+            DesktopEvent::Share { share, .. } => {
+                self.shares.insert(share, SharePurpose::Cast);
+                return true;
+            }
+            DesktopEvent::ShareIs { share, purpose: WEnum::Value(purpose) } => {
+                self.shares.insert(share, purpose);
                 return true;
             }
             DesktopEvent::ShareGone { share } => return self.shares.remove(&share).is_some(),
@@ -498,6 +590,10 @@ impl Desktop {
                     seconds => Some(Some(Instant::now() + Duration::from_secs(seconds.into()))),
                 };
                 return true;
+            }
+            DesktopEvent::X11 { scale } => {
+                let scale = (scale > 0.).then_some(scale);
+                return std::mem::replace(&mut self.x11, scale) != scale;
             }
             DesktopEvent::Done => {
                 self.whole = true;
@@ -525,7 +621,8 @@ impl Desktop {
             at,
             number,
             overview: self.overview,
-            layout: self.layout().filter(|_| self.layouts.len() > 1).cloned(),
+            layout: self.sources.shown(self),
+            sticky: self.sticky.clone(),
             lock_keys: self.lock_keys,
         }
     }
@@ -593,6 +690,14 @@ impl Desktop {
         self.layouts.get(self.layout)
     }
 
+    pub(crate) fn select_layout(&self, index: usize) {
+        self.command(|desktop| desktop.set_layout(index as u32));
+    }
+
+    pub(crate) fn visual_alert(&self) {
+        self.newer(11, |desktop| desktop.visual_alert());
+    }
+
     /// Goes to the next keyboard layout.
     pub fn next_layout(&self) {
         let next = (self.layout + 1) % self.layouts.len().max(1);
@@ -653,18 +758,30 @@ impl Desktop {
 
     /// The question to show now.
     pub fn asks(&self) -> Option<&Question> {
-        self.question.as_ref().filter(|_| !self.proves)
+        self.question.as_ref().filter(|_| !self.proves && !self.agents_ask)
     }
 
     /// Whether something else than the end of the session is asked now.
     pub fn is_asking(&self) -> bool {
-        self.proves || self.question.is_some() || self.share_question.is_some()
+        self.proves || self.agents_ask || self.question.is_some() || self.share_question.is_some()
     }
 
     /// Whether the user is asked for a password from now on.
     pub fn set_proves(&mut self, proves: bool, cx: &mut Context<Self>) {
         self.proves = proves;
         cx.notify();
+    }
+
+    /// Whether polkit asks for a password now.
+    pub fn is_proving(&self) -> bool {
+        self.proves
+    }
+
+    /// Whether an agent asks something from now on.
+    pub fn set_agents_ask(&mut self, asks: bool, cx: &mut Context<Self>) {
+        if std::mem::replace(&mut self.agents_ask, asks) != asks {
+            cx.notify();
+        }
     }
 
     /// Answers the question of this serial, if it is still open.
@@ -677,7 +794,7 @@ impl Desktop {
 
     /// The question what to share, to show now.
     pub fn asks_to_share(&self) -> Option<&ShareQuestion> {
-        self.share_question.as_ref().filter(|_| !self.proves)
+        self.share_question.as_ref().filter(|_| !self.proves && !self.agents_ask)
     }
 
     /// Chooses a display for it.
@@ -705,6 +822,23 @@ impl Desktop {
         if self.share_question.take_if(|open| open.serial == serial).is_some() {
             self.command(|desktop| desktop.answer(serial, answer));
             cx.notify();
+        }
+    }
+
+    /// Whether an app may show the session to somebody.
+    pub fn is_seen_by_others(&self) -> bool {
+        self.shares.values().any(|purpose| *purpose != SharePurpose::Capture)
+    }
+
+    /// What the stop of everything that is shared says: that of the most that an app can do.
+    pub fn stop_label(&self) -> &'static str {
+        let has = |of| self.shares.values().any(|purpose| *purpose == of);
+        if has(SharePurpose::Control) {
+            words::STOP_CONTROL
+        } else if has(SharePurpose::Capture) && !has(SharePurpose::Cast) {
+            words::STOP_CAPTURE
+        } else {
+            words::STOP_SHARING
         }
     }
 
@@ -783,6 +917,40 @@ impl Desktop {
 
     pub(crate) fn set_extra_brightness(&self, enabled: bool) {
         self.newer(4, |desktop| desktop.set_extra_brightness(enabled.into()));
+    }
+
+    pub(crate) fn set_place(&self, latitude: f64, longitude: f64) {
+        self.newer(11, |desktop| desktop.set_place(latitude, longitude));
+    }
+
+    /// Has no night light until tomorrow, or takes that back.
+    pub(crate) fn skip_night_light(&self, skip: bool) {
+        self.newer(11, |desktop| desktop.skip_night_light(skip.into()));
+    }
+
+    /// The colour of the light in the room in kelvin, or 0.
+    pub(crate) fn set_room_light(&self, kelvin: u32) {
+        self.newer(11, |desktop| desktop.set_room_light(kelvin));
+    }
+
+    pub(crate) fn offer_colour_profile(&self, output: u32, file: Option<&Path>) {
+        let file = file.and_then(Path::to_str).map(ToOwned::to_owned);
+        self.newer(11, |desktop| desktop.offer_colour_profile(output, file));
+    }
+
+    /// Has the next menu of X11 open at a point of the bar, and says where that is in X11. Without X11 that is nowhere.
+    pub(crate) fn place_x11(
+        &mut self,
+        panel: &DwergSurfaceV1,
+        (x, y): (f64, f64),
+        then: impl FnOnce((i32, i32), &mut App) + 'static,
+        cx: &mut Context<Self>,
+    ) {
+        if self.x11.is_none() {
+            return cx.defer(move |cx| then((0, 0), cx));
+        }
+        self.x11_places.push_back(Box::new(then));
+        self.command(|desktop| desktop.place_x11(panel, x, y));
     }
 
     /// Opens or closes the popup of this name on the output in use, as its key does.

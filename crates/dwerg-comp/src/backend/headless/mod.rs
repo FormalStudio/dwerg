@@ -63,6 +63,8 @@ pub struct HeadlessOutput {
     pub notch: Option<(i32, i32)>,
     /// Whether its rate is variable.
     pub vrr: bool,
+    /// Simulate a primary and an overlay plane for fullscreen games.
+    pub planes: bool,
     /// Whether it then takes frames only at steps.
     pub steps: bool,
     /// The frame that is seen too late, counted from 1.
@@ -122,6 +124,7 @@ impl FromStr for HeadlessOutput {
         let (mut passes, mut holds, mut steps, mut late, mut hangs) = (1, None, false, None, None);
         let (mut refuses, mut drops) = (None, None);
         let (mut stays, mut twin, mut gpu) = (false, false, 0);
+        let mut planes = false;
         for part in parts {
             match part.split_once('=') {
                 Some(("notch", size)) => notch = Some(pair(size).ok_or_else(wrong)?),
@@ -135,6 +138,7 @@ impl FromStr for HeadlessOutput {
                 Some(("late", frame)) => late = Some(frame.parse().ok().filter(|n| *n > 0).ok_or_else(wrong)?),
                 Some(("hangs", frame)) => hangs = Some(frame.parse().ok().filter(|n| *n > 0).ok_or_else(wrong)?),
                 None if part == "vrr" => vrr = true,
+                None if part == "planes" => planes = true,
                 None if part == "stays" => stays = true,
                 None if part == "twin" => twin = true,
                 None if part == "steps" && vrr => steps = true,
@@ -147,6 +151,7 @@ impl FromStr for HeadlessOutput {
             size: pair(size).ok_or_else(wrong)?,
             refresh: refresh.parse().ok().filter(|r| (1..=1000).contains(r)).ok_or_else(wrong)?,
             scale: scale.parse().ok().filter(|s| (0.5..=8.).contains(s)).ok_or_else(wrong)?,
+            planes,
             notch,
             vrr,
             steps,
@@ -172,6 +177,7 @@ struct Screen {
     drops: Option<(i32, i32)>,
     info: OutputInfo,
     target: Offscreen,
+    planes: bool,
     vrr: bool,
     steps: bool,
     late: Option<i32>,
@@ -400,6 +406,7 @@ impl Headless {
             drops,
             info,
             target,
+            planes: output.planes,
             vrr,
             steps,
             late,
@@ -725,9 +732,20 @@ impl Backend for Headless {
         let presented = Presented { at, sequence, kind: Kind::Vsync, seen: true, made };
         let submission = if changed { Submission::Timed(presented) } else { Submission::Unchanged };
         let device = screen.info.device;
+        let way = if screen.planes
+            && let Some(game) = frame.fullscreen.as_ref().filter(|window| window.game)
+        {
+            let above = frame.quads[..game.quads.start].iter().rev().find(|q| Some(q.node) != frame.cursor);
+            match above {
+                Some(quad) if !game.overlays => Way::Over(quad.node),
+                _ => Way::Scanout,
+            }
+        } else {
+            Way::without_planes(frame)
+        };
         self.busy.thread = thread;
         self.busy.devices.insert(device, gpu);
-        Ok(Submitted { submission, counters, way: Way::without_planes(frame) })
+        Ok(Submitted { submission, counters, way })
     }
 
     fn lock(&mut self) {
@@ -799,6 +817,7 @@ mod tests {
             refresh: 120,
             scale: 2.,
             notch,
+            planes: false,
             vrr,
             steps,
             late,

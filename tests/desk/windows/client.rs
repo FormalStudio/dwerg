@@ -21,7 +21,16 @@ use dwerg_protocol::items::client::{
     dwerg_drag_item_offer_v1::DwergDragItemOfferV1, dwerg_drag_item_source_v1::DwergDragItemSourceV1,
     dwerg_drag_items_manager_v1::DwergDragItemsManagerV1,
 };
-use dwerg_protocol::share::client::{dwerg_share_manager_v1::DwergShareManagerV1, dwerg_share_v1::DwergShareV1};
+use dwerg_protocol::origin::client::{
+    dwerg_open_origin_manager_v1::DwergOpenOriginManagerV1, dwerg_open_origin_v1::DwergOpenOriginV1,
+};
+use dwerg_protocol::session::client::{
+    xdg_session_manager_v1::XdgSessionManagerV1, xdg_session_v1::XdgSessionV1,
+    xdg_toplevel_session_v1::XdgToplevelSessionV1,
+};
+use dwerg_protocol::share::client::{
+    dwerg_control_v1::DwergControlV1, dwerg_share_manager_v1::DwergShareManagerV1, dwerg_share_v1::DwergShareV1,
+};
 use rustix::fs::MemfdFlags;
 use wayland_client::{
     Connection, Dispatch, DispatchError, EventQueue, Proxy, QueueHandle,
@@ -159,6 +168,7 @@ use wayland_protocols_misc::{
     zwp_input_method_v2::client::{
         zwp_input_method_keyboard_grab_v2::ZwpInputMethodKeyboardGrabV2,
         zwp_input_method_manager_v2::ZwpInputMethodManagerV2, zwp_input_method_v2::ZwpInputMethodV2,
+        zwp_input_popup_surface_v2::ZwpInputPopupSurfaceV2,
     },
     zwp_virtual_keyboard_v1::client::{
         zwp_virtual_keyboard_manager_v1::ZwpVirtualKeyboardManagerV1, zwp_virtual_keyboard_v1::ZwpVirtualKeyboardV1,
@@ -754,6 +764,7 @@ use wayland_protocols::wp::primary_selection::zv1::client::{
 };
 
 keep! {
+    DwergControlV1,
     DwergShareManagerV1,
     DwergShareV1,
     ExtBackgroundEffectManagerV1,
@@ -826,11 +837,15 @@ keep! {
     ZwpConfinedPointerV1,
     ZwpLockedPointerV1,
     ZwpPointerConstraintsV1,
+    XdgSessionManagerV1,
+    XdgSessionV1,
+    XdgToplevelSessionV1,
     XxHotkeyManagerV1,
     XxHotkeyV1,
     ZwpInputMethodKeyboardGrabV2,
     ZwpInputMethodManagerV2,
     ZwpInputMethodV2,
+    ZwpInputPopupSurfaceV2,
     ZwpVirtualKeyboardManagerV1,
     ZwpVirtualKeyboardV1,
     ZwpKeyboardShortcutsInhibitManagerV1,
@@ -862,6 +877,8 @@ keep! {
     DwergDragItemOfferV1,
     DwergDragItemSourceV1,
     DwergDragItemsManagerV1,
+    DwergOpenOriginManagerV1,
+    DwergOpenOriginV1,
     DwergDragV1,
     DwergLockV1,
     DwergInputMethodV1,

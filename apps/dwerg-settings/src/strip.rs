@@ -24,8 +24,9 @@ const STATUS: &str = "status";
 /// It keeps its place in a list, and there is nothing to see of it.
 const PLUGINS: &str = "plugins";
 
-const ITEMS: [(&str, &str); 8] = [
+const ITEMS: [(&str, &str); 9] = [
     ("workspaces", "Workspaces"),
+    ("live", "Live Activities"),
     ("clock", "Clock"),
     ("now-playing", "Now Playing"),
     ("tray", "App Icons"),
@@ -185,6 +186,7 @@ fn face(item: &str, ink: Hsla) -> Div {
             draw("audio-volume-high-symbolic", Icon::Volume),
             draw("battery-symbolic", Icon::Settings),
         ]),
+        "live" => face.child(draw("folder-download-symbolic", Icon::Clock)),
         "clock" => face.child(draw("preferences-system-time-symbolic", Icon::Clock)),
         "now-playing" => face.child(draw("folder-music-symbolic", Icon::Music)),
         "tray" => face.child(draw("view-app-grid-symbolic", Icon::Ellipsis)),

@@ -197,6 +197,9 @@ impl State {
 
     /// Lets go of a pointer that is not to be held any more, and holds one for the surface that it is on.
     pub(crate) fn look_at_hold(&mut self, on: Option<(&WlSurface, Point)>) {
+        if self.game_panel.active() {
+            return;
+        }
         if let Some(held) = &self.input.hold {
             if self.may_hold(&held.surface) {
                 return;
@@ -269,6 +272,9 @@ impl State {
     /// Where the pointer is in the surface that holds it. A locked one goes with the window, and with nothing that the app
     /// moves in it. A confined one that is not in its part any more, since the app moved that, is free.
     pub(crate) fn held_pointer(&mut self) -> Option<(WlSurface, Point)> {
+        if self.game_panel.active() {
+            return None;
+        }
         self.look_at_hold(None);
         let Held { surface, at } = self.input.hold.as_ref()?;
         let surface = surface.clone();
@@ -336,7 +342,9 @@ impl State {
             delta_unaccel: (raw.x, raw.y).into(),
             time: self.input_time(),
         };
-        self.send_relative(&pointer, &event);
+        if !self.game_panel.active() {
+            self.send_relative(&pointer, &event);
+        }
         let from = self.pointer();
         let to = Point::new(from.x + by.x, from.y + by.y);
         if let Some(to) = self.goes_freely(to, true) {
@@ -354,6 +362,14 @@ impl State {
 
     /// Moves the pointer as far as it may go. Returns the intended target unless an app or a game holds it.
     fn goes_freely(&mut self, to: Point, relative: bool) -> Option<Point> {
+        if self.game_panel.active() {
+            if let Some(rect) =
+                self.game_in_front().and_then(|id| self.window_output(id)).and_then(|id| self.outputs.rect(id))
+            {
+                self.pointer_put(kept_in(&[rect], self.pointer(), to));
+            }
+            return None;
+        }
         let from = self.pointer();
         if let Some(Held { surface, at }) = &self.input.hold {
             let inside = |place: Point| self.point_in(surface, place).filter(|_| at.is_none());

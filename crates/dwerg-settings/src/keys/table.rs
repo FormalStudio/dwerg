@@ -113,9 +113,11 @@ pub(super) static ROWS: &[Row] = &[
     .gnome(Gnome::whole(shell!("shift-overview-down"))),
     popup("quick-settings", "Quick Settings", &["Super+s"]).gnome(Gnome::whole(shell!("toggle-quick-settings"))),
     popup("calendar", "Calendar", &["Super+v", "Super+m"]).gnome(Gnome::whole(shell!("toggle-message-tray"))),
+    told("live", "Live Activities", OverPopups, &[]),
     popup("emoji", "Emoji Picker", &["Super+period"]),
+    row(Surface("game"), "game-panel", "Game Panel", Works::OverPopups, &["Super+g"]),
     popup("clipboard", "Clipboard History", &["Super+ñ"]),
-    popup("run", "Run a Command", &["Alt+F2"]).gnome(Gnome::whole(wm!("panel-run-dialog"))).waits("3D"),
+    popup("run", "Run a Command", &["Alt+F2"]).gnome(Gnome::whole(wm!("panel-run-dialog"))),
     popup("log-out", "Log Out", &["Ctrl+Alt+Delete"]).gnome(Gnome::whole(media!("logout"))),
     told("focus-notification", "Go to the Notification", OverPopups, &["Super+n"])
         .gnome(Gnome::whole(shell!("focus-active-notification"))),
@@ -363,15 +365,12 @@ pub(super) static ROWS: &[Row] = &[
     row(RestoreShortcuts, "restore-shortcuts", "Take Shortcuts Back from an App", OnWindows, &["Super+Escape"])
         .gnome(Gnome::whole(&["org.gnome.mutter.wayland.keybindings restore-shortcuts"])),
     row(StopInputCapture, "stop-input-capture", "Stop Input Capture", Always, &["Super+Shift+Escape"])
-        .gnome(Gnome::whole(mutter!("cancel-input-capture")))
-        .waits("3B"),
-    row(Zoom, "zoom", "Zoom", Always, &["Super+Alt+8"]).gnome(Gnome::whole(media!("magnifier"))).waits("4D"),
+        .gnome(Gnome::whole(mutter!("cancel-input-capture"))),
+    row(Zoom, "zoom", "Zoom", Always, &["Super+Alt+8"]).gnome(Gnome::whole(media!("magnifier"))),
     row(ZoomIn, "zoom-in", "Zoom In", Always, &["Super+Alt+equal"])
-        .gnome(Gnome::whole(media!("magnifier-zoom-in")))
-        .waits("4D"),
+        .gnome(Gnome::whole(media!("magnifier-zoom-in"))),
     row(ZoomOut, "zoom-out", "Zoom Out", Always, &["Super+Alt+minus"])
-        .gnome(Gnome::whole(media!("magnifier-zoom-out")))
-        .waits("4D"),
+        .gnome(Gnome::whole(media!("magnifier-zoom-out"))),
     told("screen-reader", "Screen Reader", Always, &["Super+Alt+s"])
         .gnome(Gnome::whole(media!("screenreader")))
         .waits("4D"),
@@ -402,12 +401,9 @@ pub(super) static ROWS: &[Row] = &[
     told("brightness-down-here", "Brightness Down on This Display", Always, &["Shift+XF86MonBrightnessDown"])
         .gnome(Gnome::whole(shell!("screen-brightness-down-monitor"))),
     told("keyboard-light-up", "Keyboard Light Up", Always, &["XF86KbdBrightnessUp"])
-        .gnome(Gnome::fixed(media!("keyboard-brightness-up", "keyboard-brightness-up-static")))
-        .waits("3E"),
+        .gnome(Gnome::fixed(media!("keyboard-brightness-up", "keyboard-brightness-up-static"))),
     told("keyboard-light-down", "Keyboard Light Down", Always, &["XF86KbdBrightnessDown"])
-        .gnome(Gnome::fixed(media!("keyboard-brightness-down", "keyboard-brightness-down-static")))
-        .waits("3E"),
+        .gnome(Gnome::fixed(media!("keyboard-brightness-down", "keyboard-brightness-down-static"))),
     told("keyboard-light", "Keyboard Light On or Off", Always, &["XF86KbdLightOnOff"])
-        .gnome(Gnome::fixed(media!("keyboard-brightness-toggle", "keyboard-brightness-toggle-static")))
-        .waits("3E"),
+        .gnome(Gnome::fixed(media!("keyboard-brightness-toggle", "keyboard-brightness-toggle-static"))),
 ];

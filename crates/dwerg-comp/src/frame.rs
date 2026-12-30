@@ -82,9 +82,16 @@ pub(crate) struct Log {
     /// Each commit of a surface of the shell: its role, its name and the output it was on.
     pub commits: Vec<(u32, String, OutputId)>,
     #[cfg(feature = "test-control")]
+    pub game_graph_commits: u32,
+    #[cfg(feature = "test-control")]
+    pub game_wakeups: u32,
+    #[cfg(feature = "test-control")]
     pub first_buffers: Vec<(usize, Time)>,
     #[cfg(feature = "test-control")]
     pub drawn: Vec<(String, (u32, u32), bool)>,
+    /// The keys a screen reader heard of, and whether each went up.
+    #[cfg(feature = "test-control")]
+    pub heard_keys: Vec<(u32, bool)>,
     /// How many updates the shell was sent.
     pub updates: u32,
     /// Rectangles that were gone through in the regions that apps want blurred, once for each time.
@@ -142,6 +149,8 @@ struct Progress {
     changed: Option<Time>,
     /// The fullscreen window in the last one, and whether it has committed since.
     window: Option<WlSurface>,
+    since_window: u64,
+    click: Option<Time>,
     fresh: bool,
     /// What the ring gets of the last one when it is seen.
     record: Option<Record>,
@@ -186,6 +195,19 @@ fn pause(failed: u32) -> Duration {
 }
 
 impl Frames {
+    pub(crate) fn game_history(&self, output: OutputId, root: &WlSurface) -> (Option<&Ring>, u64) {
+        let Some(p) = self.outputs.get(&output).filter(|p| p.window.as_ref() == Some(root)) else {
+            return (None, 0);
+        };
+        (Some(&p.ring), p.since_window)
+    }
+
+    pub(crate) fn game_press(&mut self, root: &WlSurface, now: Time) {
+        for p in self.outputs.values_mut().filter(|p| p.window.as_ref() == Some(root)) {
+            p.click.get_or_insert(now);
+        }
+    }
+
     fn shows(&self, nodes: &[NodeId]) -> bool {
         self.outputs.values().any(|progress| progress.shows(nodes))
     }
@@ -332,6 +354,7 @@ impl State {
         progress.kind = Cost::Follows;
         progress.overview = self.desktop.overview_moves();
         let carried = self.pose_drag(shown_at);
+        self.preview_frame(shown_at);
         let shows = self.outputs.shown_by(output);
         let locked = self.locked_nodes(shows).filter(|_| !self.leaves(shows));
         let frame = if self.ready.at_login() {
@@ -347,13 +370,19 @@ impl State {
             if locked.is_some() { (None, None) } else { self.fullscreen_in(output, &frame).unzip() };
         frame.fullscreen = fullscreen;
         frame.moving |= self.panel_frame(output, shown_at);
-        let window = window.flatten();
+        let window = window.flatten().or_else(|| {
+            let id = self.desktop.layout().focus()?;
+            let root = self.xdg.surface(id)?;
+            (self.window_output(id) == Some(output) && self.is_game(root)).then(|| root.clone())
+        });
         self.bring_pictures(&frame);
         let since_input = self.input.waiting.since(drawn_at);
         let owes_lock = self.owes_lock(output);
         let last_picture = self.last_picture(shows, shown_at);
+        let magnified = self.magnified(shows, &frame);
+        let shown = magnified.as_ref().unwrap_or(&frame);
         let Some(progress) = self.frames.outputs.get_mut(&output) else { return };
-        let Submitted { submission, counters, way } = match self.backend.submit(&frame) {
+        let Submitted { submission, counters, way } = match self.backend.submit(shown) {
             Ok(done) => done,
             Err(error) => {
                 if let BackendError::Render(_) = error {
@@ -390,10 +419,14 @@ impl State {
         };
         let seen_at = presented.at;
         let captured = self.capture(output, &frame);
-        let scanout = self.scanout(output, &frame, way);
+        let scanout = self.scanout(output, shown, way);
         *self.frames.scanouts.entry((output, scanout)).or_default() += u64::from(changed);
         if let Some(progress) = self.frames.outputs.get_mut(&output) {
             let fresh = std::mem::take(&mut progress.fresh) || window != progress.window;
+            if window != progress.window {
+                progress.since_window = nanos(drawn_at);
+                progress.click = None;
+            }
             progress.window = window;
             let before = progress.ring.last().map(|last| last.seen).filter(|_| moves);
             let since = progress.changed.take().map(nanos).or(before);
@@ -401,11 +434,12 @@ impl State {
                 let [began, planned] = [drawn_at, shown_at].map(nanos);
                 let (changed, fresh) = (since.unwrap_or(began), fresh && progress.window.is_some());
                 let [handed, drawn, seen] = [began; 3];
-                Record { changed, began, handed, drawn, planned, seen, since_input, scanout, fresh }
+                let panel = self.game_panel.active();
+                Record { changed, began, handed, drawn, planned, seen, since_input, scanout, fresh, panel, click_us: 0 }
             });
         }
         if self.frames.log.is_some() {
-            let (stale, commits, places) = (self.stale(output), self.new_in(output), self.places(&frame));
+            let (stale, commits, places) = (self.stale(output), self.new_in(output), self.places(shown));
             let record = FrameRecord {
                 output,
                 drawn_at,
@@ -493,6 +527,13 @@ impl State {
             return;
         }
         let (root, logs) = (root_of(surface), self.frames.log.is_some());
+        #[cfg(feature = "test-control")]
+        if root != *surface
+            && self.shell_name(&root).is_some_and(|(_, name)| name == "game")
+            && let Some(log) = &mut self.frames.log
+        {
+            log.game_graph_commits += 1;
+        }
         let mut replan = false;
         for progress in self.frames.outputs.values_mut() {
             if progress.window.as_ref() == Some(&root) {
@@ -772,7 +813,13 @@ impl State {
             if let Some(record) = record {
                 let (handed, drawn) =
                     presented.made.map_or((record.began, record.began), |(a, b)| (nanos(a), nanos(b)));
-                progress.ring.push(Record { handed, drawn, seen: nanos(presented.at), ..record });
+                let mut click_us = 0;
+                if record.fresh
+                    && let Some(at) = progress.click.take()
+                {
+                    click_us = ((presented.at - at).as_micros().min(u32::MAX as u128) as u32).max(1);
+                }
+                progress.ring.push(Record { handed, drawn, seen: nanos(presented.at), click_us, ..record });
             }
         }
         if presented.sequence > 0 {

@@ -1,0 +1,39 @@
+[closed]
+limit = 0
+unit = "frame messages after close"
+
+[closed-buffers]
+limit = 0
+unit = "additional bytes of picture buffers after close"
+
+[closed-commits]
+limit = 0
+unit = "panel and graph commits after close"
+
+[closed-wakeups]
+limit = 0
+unit = "panel timer callbacks after close"
+
+[messages]
+limit = 10
+unit = "frame messages per second"
+
+[scanout]
+limit = 1
+unit = "frames to restore scanout"
+
+[updates]
+limit = 10
+unit = "graph commits per second"
+
+[memory]
+limit = 8388608
+unit = "bytes of panel buffers on the game's GPU"
+
+[open]
+limit = 50
+unit = "milliseconds from shortcut to panel"
+
+[missed]
+limit = 0
+unit = "missed game pictures during opening"

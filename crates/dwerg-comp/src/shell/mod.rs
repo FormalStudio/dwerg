@@ -51,6 +51,18 @@ use crate::{
 };
 
 impl RoleSurface {
+    fn is_input(&self) -> bool {
+        self.role == Role::Osd && matches!(self.name.as_str(), "keyboard" | "candidates")
+    }
+
+    fn above_keyboard(&self) -> bool {
+        self.role == Role::Dialog || self.role == Role::Popup && self.placement == Placement::Center
+    }
+
+    fn is_moment(&self) -> bool {
+        self.role == Role::Osd && self.name == "headphones"
+    }
+
     fn has_results(&self) -> bool {
         self.role == Role::Search && self.parts.iter().any(|p| p.kind == dwerg_surface_v1::Kind::Picture)
     }
@@ -228,6 +240,8 @@ struct Ghost {
 /// What the shell has made, and what it follows.
 pub struct Shell {
     surfaces: Vec<RoleSurface>,
+    keyboard: Option<(OutputId, f64)>,
+    lifted: Option<(WindowId, Rect, Rect)>,
     ghosts: Vec<Ghost>,
     desktops: Vec<DwergDesktopV1>,
     brightness: brightness::Brightness,
@@ -286,6 +300,8 @@ impl Shell {
         display.create_global::<State, DwergShellV1, _>(dwerg_protocol::VERSION, Global(filter));
         Self {
             surfaces: Vec::new(),
+            keyboard: None,
+            lifted: None,
             ghosts: Vec::new(),
             desktops: Vec::new(),
             brightness: Default::default(),
@@ -411,6 +427,9 @@ impl State {
 
     /// Whether a surface lets the pointer through to what is behind it.
     pub(crate) fn shell_ignores_pointer(&self, root: &WlSurface) -> bool {
+        if self.xdg.window(root).is_some_and(|id| self.over_search(id)) {
+            return false;
+        }
         let s = self.shell.index(root).map(|i| &self.shell.surfaces[i]);
         // The cover extends beyond the search buffer. Nothing underneath it should take that press.
         if self.desktop.view() != View::Desktop
@@ -422,11 +441,13 @@ impl State {
         }
         // A preview in the overview takes a press as a whole.
         let is_seen_only = |role| {
-            matches!(role, Role::Osd | Role::DragIcon)
+            role == Role::DragIcon
                 || role == Role::GridPage && self.desktop.view() != View::Apps
                 || role == Role::WindowDialog && self.desktop.view() != View::Desktop
         };
-        s.is_some_and(|s| is_seen_only(s.role) || opens(s.role) && !s.open)
+        s.is_some_and(|s| {
+            is_seen_only(s.role) || s.role == Role::Osd && !s.is_moment() && !s.is_input() || opens(s.role) && !s.open
+        })
     }
 
     /// The role of a surface, by its number in the protocol, and its name.
@@ -662,6 +683,9 @@ impl State {
         }
         if was_open {
             self.shell.surfaces[i].object.closed(Reason::Request);
+            if self.shell.surfaces[i].name == "game" {
+                self.game_closed();
+            }
             self.stop_typing(i);
         }
         if was_open || timer.is_some() {
@@ -700,6 +724,11 @@ impl State {
         };
         let size = frame.as_ref().map_or(size, |frame| frame.first().size());
         let spot = match s.role {
+            Role::Osd if s.name == "candidates" => self.text_field().and_then(|field| field.caret).map(|caret| {
+                let local = Rect { x: caret.x - output.x, y: caret.y - output.y, ..caret };
+                let keyboard = self.outputs.reserved(s.on, Reserver::Keyboard);
+                Spot::beside(local, size.height, output.height - keyboard.bottom)
+            }),
             Role::BarItem => self.anchor(i).map(Spot::Under),
             Role::Popup | Role::Banner | Role::Switcher => s.spot.or_else(|| self.spot(i)),
             _ => None,
@@ -710,7 +739,32 @@ impl State {
         let info = self.outputs.info(s.on).filter(|_| self.bar_is_at_bottom());
         let low_bar = info.map(|info| f64::from(info.size.1) / info.scale);
         let taken = place::Taken { top, bottom, low_bar };
-        let rect = place::rect(s.role, size, output.size(), taken, spot);
+        let owner = s.caller().filter(|id| self.desktop.layout().is_visible(*id));
+        let output = if s.above_keyboard() && !marks(s, &self.outputs) {
+            let reserved = self.outputs.reserved(s.on, Reserver::Keyboard).bottom;
+            Rect { height: (output.height - reserved).max(0.), ..output }
+        } else {
+            output
+        };
+        let spot = if s.role == Role::Popup && s.placement == Placement::Center {
+            Some(Spot::Middle(Rect::new(0., 0., output.width, output.height)))
+        } else {
+            spot
+        };
+        let rect = match owner.and_then(|id| self.desktop.layout().window(id)).filter(|w| w.rect.meets(output)) {
+            Some(window) => {
+                let over = window.rect.centered(size).moved_into(output);
+                Rect::new((over.x - output.x).round(), (over.y - output.y).round(), size.width, size.height)
+            }
+            None if s.is_input() && s.name == "keyboard" => Rect::new(
+                ((output.width - size.width) / 2.).round(),
+                output.height - bottom - size.height,
+                size.width,
+                size.height,
+            ),
+            None if s.is_input() => place::rect(Role::Popup, size, output.size(), taken, spot),
+            None => place::rect(s.role, size, output.size(), taken, spot),
+        };
         let (rect, picture) = match &frame {
             Some(frame) => frame.laid(Point::new(rect.x, rect.y)),
             None => (rect.into(), RectValue::from(Rect::default())),
@@ -762,6 +816,103 @@ impl State {
         }
         if changed {
             self.place_hanging(i);
+        }
+    }
+
+    pub(crate) fn is_input_panel(&self, root: &WlSurface) -> bool {
+        self.shell.index(root).is_some_and(|i| self.shell.surfaces[i].is_input())
+    }
+
+    fn keep_field_visible(&mut self, keyboard: Option<(OutputId, f64)>) {
+        use dwerg_layout::Command;
+        let window = self.desktop.layout().focus().filter(|id| {
+            self.keyboard_focus().is_some_and(|focus| self.xdg.window(&self.xdg.base(&focus)) == Some(*id))
+        });
+        let pan = keyboard.and_then(|(on, height)| {
+            let id = window?;
+            let layout = self.desktop.layout();
+            let rect = layout.window(id).filter(|w| w.state.fullscreen)?.rect;
+            if self.window_output(id) != Some(on) {
+                return None;
+            }
+            let caret = self.text_field()?.caret?;
+            let lift = self.desktop.pan.filter(|(old, _)| *old == id).map_or(0., |(_, lift)| lift);
+            let bottom = rect.y + rect.height - height - layout.output(on)?.bar.bottom;
+            let hidden = (caret.y + lift + caret.height + 12. - bottom).ceil();
+            (hidden > 0.).then_some((id, hidden.min(height)))
+        });
+        self.pan_for_keyboard(pan);
+        if let Some((id, before, raised)) = self.shell.lifted {
+            let untouched = self.desktop.layout().window(id).is_some_and(|w| w.rect == raised);
+            if keyboard.is_none() || window != Some(id) || !untouched {
+                self.shell.lifted = None;
+                if untouched {
+                    self.apply(Command::SetRect { window: id, rect: before });
+                }
+            }
+        }
+        let (Some((on, _)), Some(window)) = (keyboard, window) else { return };
+        let layout = self.desktop.layout();
+        if layout.is_placed(window) || layout.is_held(window) || self.window_output(window) != Some(on) {
+            return;
+        }
+        let Some(output) = layout.output(on) else { return };
+        let Some(rect) = layout.window(window).map(|w| w.rect) else { return };
+        let Some(caret) = self.text_field().and_then(|f| f.caret) else { return };
+        let area = output.work_area();
+        let hidden = (caret.y + caret.height + 12. - area.y - area.height).ceil();
+        if hidden > 0. && rect.meets(caret) {
+            let raised = Rect { y: rect.y - hidden, ..rect };
+            let original = self.shell.lifted.map_or(rect, |(_, original, _)| original);
+            self.shell.lifted = Some((window, original, raised));
+            self.apply(Command::SetRect { window, rect: raised });
+        }
+    }
+
+    pub(crate) fn place_input_panel(&mut self) {
+        let keyboard = self
+            .shell
+            .surfaces
+            .iter()
+            .find(|s| s.open && s.is_input() && s.name == "keyboard")
+            .and_then(|s| Some((s.on, self.scene.node(s.node?)?.rect.at_rest().height)));
+        if keyboard != self.shell.keyboard {
+            if let Some((on, _)) = self.shell.keyboard.take() {
+                self.reserve(on, Reserver::Keyboard, Insets::default());
+            }
+            if let Some((on, bottom)) = keyboard {
+                self.reserve(on, Reserver::Keyboard, Insets { bottom, ..Insets::default() });
+            }
+            self.shell.keyboard = keyboard;
+            for i in 0..self.shell.surfaces.len() {
+                let s = &self.shell.surfaces[i];
+                if s.open && s.above_keyboard() {
+                    self.place_again(i);
+                }
+            }
+        }
+        if keyboard.is_some() || self.shell.lifted.is_some() || self.desktop.pan.is_some() {
+            self.keep_field_visible(keyboard);
+        }
+        for i in 0..self.shell.surfaces.len() {
+            let s = &self.shell.surfaces[i];
+            if !s.open || !s.is_input() {
+                continue;
+            }
+            let candidates = s.name == "candidates";
+            if self.is_locked()
+                || candidates && (self.is_private() || self.text_field().and_then(|f| f.caret).is_none())
+            {
+                self.set_open(i, false, Reason::Desktop);
+            } else if candidates && let Some(id) = s.node {
+                let on = s.on;
+                let before = self.scene.node(id).map(|node| node.rect.at_rest());
+                self.place_again(i);
+                if self.scene.node(id).map(|node| node.rect.at_rest()) != before {
+                    self.forget_below_pointer();
+                    self.redraw(on);
+                }
+            }
         }
     }
 
@@ -954,7 +1105,7 @@ impl State {
                 && (s.open || visible(s.role, view) && self.shell.bars.shows(s))
                 && match s.role {
                     Role::Lock | Role::Dialog | Role::Search => true,
-                    Role::Popup => s.typing.is_none(),
+                    Role::Popup => s.typing.is_none() && s.name != "game",
                     Role::WindowDialog => focus.is_some() && s.window() == focus,
                     _ => s.keyboard,
                 }
@@ -968,7 +1119,13 @@ impl State {
         // Search always wants the keyboard, so a dash behind it would never get what it asks for.
         let order =
             [Role::Dialog, Role::Popup, Role::Dash, Role::Search, Role::Banner, Role::Panel, Role::WindowDialog];
-        order.into_iter().find_map(of).map(|s| s.surface.clone())
+        let first = order.into_iter().find_map(of)?;
+        if first.role == Role::Search
+            && let Some(viewer) = self.preview_focus()
+        {
+            return Some(viewer);
+        }
+        Some(first.surface.clone())
     }
 
     /// A press outside of an open popup or of the switcher closes it. True when it did, and then the press goes no
@@ -1006,6 +1163,10 @@ impl State {
         all.find(|s| s.role == Role::Dialog && s.node.is_some() && s.open)
     }
 
+    pub(crate) fn private_dialog_field(&self) -> bool {
+        self.dialog().is_some_and(|s| matches!(s.name.as_str(), "ask" | "authentication"))
+    }
+
     /// Whether all input is for the lock, also before there is anything of it, or for a dialog.
     pub(crate) fn is_modal(&self) -> bool {
         self.is_locked() || self.dialog().is_some()
@@ -1025,6 +1186,10 @@ impl State {
             return self.shell.surfaces.iter().any(|s| s.role == Role::Lock && s.surface == *base);
         }
         let Some(dialog) = self.dialog() else { return true };
+        // It is for a field of the dialog, or it would not be there.
+        if self.is_method_popup(base) || self.is_input_panel(base) {
+            return true;
+        }
         // One screenshot picker has a dialog on every display. Other dialogs stay exclusive.
         dialog.surface == *base
             || dialog.name == "screenshot"

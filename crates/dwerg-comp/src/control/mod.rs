@@ -31,6 +31,7 @@ use smithay::{
 
 use crate::{
     Error, FrameRecord, State, Timings,
+    a11y::keys::Wants,
     access::{Kind, Program},
     backend::{self, headless::Headless},
     fifo::may_tear,
@@ -202,6 +203,17 @@ pub enum Command {
         done: Option<String>,
         /// What it is not done with. It takes the place of what that was before.
         open: Option<String>,
+    },
+    /// A screen reader wants this of the keys, in place of what it wanted before.
+    WatchKeys {
+        /// To hear of each of them.
+        all: bool,
+        /// To have each of them.
+        grabs: bool,
+        /// The keysyms of its own.
+        modifiers: Vec<u32>,
+        /// Keysyms with the modifiers of XKB.
+        strokes: Vec<(u32, u32)>,
     },
     /// Open or close the shell's surface of this name, as its key does.
     Toggle {
@@ -519,6 +531,8 @@ pub struct Report {
     pub limits: Vec<(u32, [f64; 4])>,
     /// Where each of them is at rest, without its shadow: number, then left, top, width and height on the desktop.
     pub places: Vec<(u32, [f64; 4])>,
+    /// On which workspace of which output each of them is: the numbers of the window, the workspace and the output.
+    pub on: Vec<(u32, u32, u32)>,
     /// How long each answer to a size took while a border was pulled, in nanoseconds: number of the window, then that.
     pub answers: Vec<(u32, u64)>,
     /// Commits that wait for their buffer.
@@ -543,6 +557,10 @@ pub struct Report {
     pub timings: Vec<(u32, Timings)>,
     /// Each commit of a surface of the shell since the last reset, also of one that is gone: role, name and output.
     pub commits: Vec<(u32, String, u32)>,
+    /// Commits of the game popup's graph since the last reset.
+    pub game_graph_commits: u32,
+    /// Game panel timer callbacks since the last reset, including ones after close.
+    pub game_wakeups: u32,
     /// Index in commits and time in nanoseconds when a shell surface gets its first buffer.
     pub first_buffers: Vec<(usize, u64)>,
     /// Each picture of a surface of the shell since the last reset, at its commit and when it opens with it: the surface's
@@ -567,6 +585,8 @@ pub struct Report {
     pub copies: Vec<Found>,
     /// What keys, gestures and the corner had the desktop do since the last reset.
     pub actions: Vec<String>,
+    /// The keysyms a screen reader heard of since the last reset, and whether each went up.
+    pub heard_keys: Vec<(u32, bool)>,
 }
 
 /// One output.
@@ -854,6 +874,11 @@ impl State {
                     return Err("no text field is in use".into());
                 }
             }
+            Command::WatchKeys { all, grabs, modifiers, strokes } => {
+                for wants in [Wants::All(all), Wants::Grab(grabs), Wants::Some { modifiers, strokes }] {
+                    self.wants_keys("reader".into(), wants);
+                }
+            }
             Command::Toggle { name } => self.toggle_surface(&name, Reason::Key),
             Command::Overview { view } => self.show(match view {
                 0 => View::Desktop,
@@ -1055,6 +1080,12 @@ impl State {
             windows: self.desktop.layout().windows().map(|w| window(w.id)).collect(),
             limits: self.desktop.layout().windows().map(limits).collect(),
             places: self.desktop.layout().all_windows().map(place).collect(),
+            on: self
+                .desktop
+                .layout()
+                .all_windows()
+                .filter_map(|w| Some((w.id.raw(), w.workspace.raw(), self.output_with(w.workspace)?.raw())))
+                .collect(),
             answers: self.wm.answers.iter().map(|(id, took)| (id.raw(), took.as_nanos() as u64)).collect(),
             waiting: self.sync.waiting(),
             games: those(&|surface| self.is_game(surface)),
@@ -1076,12 +1107,15 @@ impl State {
                 .collect(),
             drawn: log.iter().flat_map(|log| &log.drawn).cloned().collect(),
             commits: log.iter().flat_map(|log| &log.commits).map(|c| (c.0, c.1.clone(), c.2.raw())).collect(),
+            game_graph_commits: log.map_or(0, |log| log.game_graph_commits),
+            game_wakeups: log.map_or(0, |log| log.game_wakeups),
             updates: log.map_or(0, |log| log.updates),
             rectangles: log.map_or(0, |log| log.rectangles.get()),
             corners: self.framing.reads,
             sent: log.map_or([0; 2], |log| [log.sent[1], log.sent[2]]),
             wallpapers: self.wallpapers(),
             actions: self.input.done.clone(),
+            heard_keys: log.map_or_else(Vec::new, |log| log.heard_keys.clone()),
         }
     }
 }

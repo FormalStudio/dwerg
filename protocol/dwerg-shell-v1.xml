@@ -30,7 +30,7 @@
     not known is ignored. A request that is wrong in itself is a protocol error.
   </description>
 
-  <interface name="dwerg_shell_v1" version="10">
+  <interface name="dwerg_shell_v1" version="12">
     <description summary="the entry point">
       Gives wl_surfaces a role in the desktop, and hands out the model of the desktop.
     </description>
@@ -109,7 +109,7 @@
     </request>
   </interface>
 
-  <interface name="dwerg_lock_v1" version="10">
+  <interface name="dwerg_lock_v1" version="12">
     <description summary="the way out of a locked session">
       Locked is a state of the compositor. It begins before this process is started and ends with unlock and with
       nothing else: when the process ends or the object is destroyed, the outputs show a plain screen, and a new
@@ -195,7 +195,7 @@
     </request>
   </interface>
 
-  <interface name="dwerg_surface_v1" version="10">
+  <interface name="dwerg_surface_v1" version="12">
     <description summary="a picture the compositor places, scales, fades and clips">
       A surface stays mapped while it is closed, so that it can open on the frame after the key.
 
@@ -576,7 +576,7 @@
     </event>
   </interface>
 
-  <interface name="dwerg_drag_v1" version="10">
+  <interface name="dwerg_drag_v1" version="12">
     <description summary="something the pointer carries over the desktop">
       Between the shell's surfaces, and to the workspaces, which the compositor draws. Drags to and from apps are
       wl_data_device's.
@@ -660,7 +660,7 @@
     </event>
   </interface>
 
-  <interface name="dwerg_input_method_v1" version="10">
+  <interface name="dwerg_input_method_v1" version="12">
     <description summary="typing without taking the focus">
       The keyboard is borrowed on the same step that opens the popup, so nothing typed after the shortcut reaches
       the app. The app sees no change of focus: its caret and its selection stay. It is given back when the popup
@@ -769,7 +769,7 @@
     </request>
   </interface>
 
-  <interface name="dwerg_desktop_v1" version="10">
+  <interface name="dwerg_desktop_v1" version="12">
     <description summary="the model of windows, workspaces and outputs, and commands to it">
       The compositor's model is the only one. Each event carries the whole record, so a repeated one replaces the
       earlier. Numbers are never 0 and are not used twice in a session. A group of events ends in done, and the
@@ -1246,23 +1246,29 @@
       <entry name="cast" value="0" summary="an app wants to follow displays or windows"/>
       <entry name="area" value="1" summary="one picture of a display or of a piece of it"/>
       <entry name="colour" value="2" summary="the colour of one pixel"/>
+      <entry name="control" value="3" since="11" summary="an app wants to do what the user's hands do"/>
+      <entry name="capture" value="4" since="11" summary="an app wants what the hands do past the edge of a display"/>
     </enum>
 
     <enum name="share_kind" bitfield="true">
       <entry name="display" value="1"/>
       <entry name="window" value="2"/>
+      <entry name="keyboard" value="4" since="11" summary="this and those after it are for control and capture"/>
+      <entry name="pointer" value="8" since="11"/>
+      <entry name="touch" value="16" since="11"/>
     </enum>
 
     <event name="share_question">
       <description summary="an app wants to see something of the session">
         A question like the others: one is open at a time, until answer or question_gone, and all that question says of its
         dialog holds. The user chooses with choose_display, choose_window or choose_area before the answer, which is
-        allow only with something chosen; without that it counts as deny. Nothing is shown to the app before it.
+        allow only with something chosen; without that it counts as deny. Where kinds have neither display nor window there
+        is nothing to choose. Nothing is shown to the app before it.
       </description>
       <arg name="serial" type="uint" summary="from the same row as that of question"/>
       <arg name="app_id" type="string" summary="as the portal says it, which can be nothing"/>
       <arg name="purpose" type="uint" enum="share_purpose"/>
-      <arg name="kinds" type="uint" enum="share_kind" summary="what the app takes, for a cast"/>
+      <arg name="kinds" type="uint" enum="share_kind" summary="what the app takes, for a cast, control and capture"/>
       <arg name="several" type="uint" summary="1 when it takes more than one"/>
       <arg name="can_be_remembered" type="uint" summary="1 when the user can say so with remember"/>
     </event>
@@ -1309,6 +1315,14 @@
       </description>
       <arg name="share" type="uint"/>
       <arg name="app_id" type="string" summary="which can be nothing"/>
+    </event>
+
+    <event name="share_is" since="11">
+      <description summary="what the share that was told just now is for">
+        Only for one that is no cast. It comes right after share.
+      </description>
+      <arg name="share" type="uint"/>
+      <arg name="purpose" type="uint" enum="share_purpose"/>
     </event>
 
     <event name="share_gone">
@@ -1435,5 +1449,150 @@
       <arg name="window" type="uint"/>
       <arg name="source" type="new_id" interface="ext_image_capture_source_v1"/>
     </request>
+    <enum name="night_light" since="11">
+      <entry name="off" value="0" summary="the settings want none"/>
+      <entry name="day" value="1" summary="it waits for the night"/>
+      <entry name="night" value="2" summary="the displays are warmer, or on their way there or back"/>
+      <entry name="skipped" value="3" summary="off until the night is over"/>
+      <entry name="nowhere" value="4" summary="it goes by the sun, and nobody has said where the machine is"/>
+    </enum>
+    <event name="monitor" since="11">
+      <description summary="what an output says that it is">
+        Follows its output event. Each string can be empty.
+      </description>
+      <arg name="output" type="uint"/>
+      <arg name="maker" type="string"/>
+      <arg name="model" type="string"/>
+      <arg name="serial" type="string"/>
+    </event>
+    <event name="night_light" since="11">
+      <description summary="what the night light does">
+        Sent at bind and on change.
+      </description>
+      <arg name="state" type="uint" enum="night_light"/>
+    </event>
+    <request name="set_place" since="11">
+      <description summary="where the machine is, for sunset and sunrise">
+        In degrees. The compositor keeps it for as long as it runs. A place that is not on the earth takes it back.
+      </description>
+      <arg name="latitude" type="fixed" summary="to the north"/>
+      <arg name="longitude" type="fixed" summary="to the east"/>
+    </request>
+    <request name="skip_night_light" since="11">
+      <description summary="no night light until tomorrow">
+        A nonzero value leaves out the night that is on, or else the next one. Zero takes that back, and so does another
+        schedule in the settings.
+      </description>
+      <arg name="skip" type="uint"/>
+    </request>
+    <request name="set_room_light" since="11">
+      <description summary="the colour of the light in the room">
+        The laptop's own display goes half of the way there, unless the settings name a white for it.
+      </description>
+      <arg name="kelvin" type="uint" summary="or zero when nobody knows"/>
+    </request>
+    <request name="offer_colour_profile" since="11">
+      <description summary="the profile that the machine has for a display">
+        The compositor uses it while the settings name none. The path is absolute.
+      </description>
+      <arg name="output" type="uint"/>
+      <arg name="path" type="string" allow-null="true" summary="of an ICC file, or null for none"/>
+    </request>
+    <enum name="key_feedback" since="11">
+      <description summary="what became of a key with the help for typing"/>
+      <entry name="accepted" value="0" summary="slow keys: it was held for long enough"/>
+      <entry name="rejected" value="1" summary="slow or bounce keys: it does not count"/>
+      <entry name="latched" value="2" summary="sticky keys: a modifier holds for the next key"/>
+      <entry name="locked" value="3" summary="sticky keys: it holds until it is pressed again"/>
+      <entry name="unlocked" value="4" summary="sticky keys: it holds no more"/>
+      <entry name="sticky_off" value="5" summary="two keys at once have turned sticky keys off"/>
+    </enum>
+    <enum name="key_feedback_way" since="11">
+      <entry name="sound" value="1" summary="the shell plays a short sound"/>
+      <entry name="flash" value="2" summary="the compositor has the displays light up, the shell does nothing"/>
+    </enum>
+    <enum name="field_state" since="11">
+      <entry name="none" value="0" summary="no text field has the focus"/>
+      <entry name="focused" value="1" summary="one has, by a key, a click or the app"/>
+      <entry name="touched" value="2" summary="one has, and the last press was a finger's"/>
+    </enum>
+    <event name="zoom" since="11">
+      <description summary="how much larger an output shows everything">
+        Follows its output event, and comes on change. 1 is no zoom.
+      </description>
+      <arg name="output" type="uint"/>
+      <arg name="level" type="fixed"/>
+    </event>
+    <event name="sticky_keys" since="11">
+      <description summary="the modifiers that stick">
+        Sent at bind and on change. They are off while the settings say so, and once two keys at once have turned them off,
+        until the setting is turned off and on again.
+      </description>
+      <arg name="on" type="uint"/>
+      <arg name="latched" type="uint" enum="dwerg_input_method_v1.modifiers" summary="for the next key"/>
+      <arg name="locked" type="uint" enum="dwerg_input_method_v1.modifiers" summary="until they are pressed again"/>
+    </event>
+    <event name="key_feedback" since="11">
+      <description summary="a key was held back, or a modifier sticks or not">
+        Only while the settings name a way for it.
+      </description>
+      <arg name="kind" type="uint" enum="key_feedback"/>
+      <arg name="way" type="uint" enum="key_feedback_way"/>
+    </event>
+    <event name="text_field" since="11">
+      <description summary="a text field has the focus, or none has">
+        For an on-screen keyboard. Comes again when a field that has the focus is touched again.
+      </description>
+      <arg name="state" type="uint" enum="field_state"/>
+      <arg name="output" type="uint" summary="the one with the caret, or 0"/>
+      <arg name="purpose" type="uint" enum="dwerg_input_method_v1.purpose"/>
+    </event>
+    <event name="x11" since="11">
+      <description summary="whether X11 runs">
+        Sent at bind and on change. The shell has the tray for old programs, and to connect without this would start Xwayland.
+      </description>
+      <arg name="scale" type="fixed" summary="points of X11 for each of the desktop's, or 0 while it does not run"/>
+    </event>
+    <request name="place_x11" since="11">
+      <description summary="the next menu of X11 belongs to this point of the bar">
+        For a click on an icon whose program opens its menu itself. The menu that opens within 5 s, before another press, comes
+        to be there. Each request is answered with x11_place.
+      </description>
+      <arg name="panel" type="object" interface="dwerg_surface_v1"/>
+      <arg name="x" type="fixed"/>
+      <arg name="y" type="fixed"/>
+    </request>
+    <event name="x11_place" since="11">
+      <description summary="where the point of place_x11 is for a program of X11">
+        The nearest one that the bar does not cover. One for each request, in their order.
+      </description>
+      <arg name="x" type="int"/>
+      <arg name="y" type="int"/>
+    </event>
+    <request name="visual_alert" since="11">
+      <description summary="flash the displays for a sound"/>
+    </request>
+    <event name="game_frames" since="12">
+      <description summary="the last thirty seconds of game pictures">
+        Sent at most ten times per second while the game popup is open.
+        Times are microseconds. A zero click means no sample. Flags from bit zero
+        indicate variable refresh capability, active variable refresh, tearing and X11.
+        Each of 300 native endian uints gives the peak time in 100 ms, oldest first.
+        Only the graph height is clipped at 50000. Bits 30 and 31 mark a hitch and an open panel.
+      </description>
+      <arg name="window" type="uint"/>
+      <arg name="output" type="uint"/>
+      <arg name="flags" type="uint"/>
+      <arg name="fps" type="uint"/>
+      <arg name="average" type="uint"/>
+      <arg name="p99" type="uint"/>
+      <arg name="worst" type="uint"/>
+      <arg name="hitches" type="uint"/>
+      <arg name="click" type="uint"/>
+      <arg name="reason" type="string"/>
+      <arg name="driver" type="string"/>
+      <arg name="card" type="string" summary="DRM card name on this display"/>
+      <arg name="graph" type="array"/>
+    </event>
   </interface>
 </protocol>

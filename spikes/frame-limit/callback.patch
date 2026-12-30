@@ -1,0 +1,30 @@
+--- a/tests/desk/main.rs
++++ b/tests/desk/main.rs
+@@ -66,6 +66,8 @@
+ mod idle;
+ mod input;
+ mod latch;
++#[path = "../../spikes/frame-limit/clients.rs"]
++mod limit_spike;
+ mod live;
+ mod lock;
+ mod memory;
+--- a/crates/dwerg-comp/src/frame.rs
++++ b/crates/dwerg-comp/src/frame.rs
+@@ -791,9 +791,13 @@
+             feedback.presented::<_, Monotonic>(at, refresh, presented.sequence, presented.kind);
+         }
+         let shown = self.surfaces.trees().filter(|(root, nodes)| progress.shows(nodes) && !elsewhere.contains(root));
+-        for ((surface, _), on) in shown.filter_map(|tree| Some((tree, on?))) {
+-            send_frames_surface_tree(surface, on, at, None, |_, _| Some(on.clone()));
+-        }
++        let waiting: Vec<_> = shown.filter_map(|(root,_)| Some((root.clone(), on?.clone()))).collect();
++        self.after(Duration::from_millis(10), move |state| {
++            let time = state.now().since_start();
++            for (surface, on) in waiting {
++                send_frames_surface_tree(&surface, &on, time, None, |_, _| Some(on.clone()));
++            }
++        });
+         if locked {
+             self.lock_shown(output);
+         }

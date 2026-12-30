@@ -2,15 +2,22 @@
 
 #![allow(clippy::unwrap_used, clippy::panic, reason = "a test ends at the first thing that is wrong")]
 
+#[allow(dead_code, reason = "only the private bus is used here")]
+mod fprintd;
+#[path = "settings/maintenance.rs"]
+mod maintenance;
+#[path = "settings/printing.rs"]
+mod printing;
 mod yes;
 
 use std::{fs, os::unix::fs::PermissionsExt, path::PathBuf, rc::Rc, time::Duration};
 
 use async_channel::Receiver;
-use dwerg_settings::{Kind, Level, Page, Record, records};
+use dwerg_services::machine::{Told, power::Keys};
+use dwerg_settings::{Kind, Level, Monitor, Page, Place, Record, Size, Turn, records};
 use dwerg_settings_app::{
-    Family, Find, Installed, Leave, Model, MoveItem, MoveLayout, MoveRule, News, PAGES, Pin, Program, Put, Reader,
-    RemoveLayout, RemoveRule, Theme, UseDefault, View, homes, place, working,
+    Family, Find, Installed, Leave, Mode, Model, MoveItem, MoveLayout, MoveRule, News, Output, PAGES, Pin, Program,
+    Put, Reader, RemoveLayout, RemoveRule, Showing, Theme, UseDefault, View, homes, place, working,
 };
 use nd::{
     components::services::Chrome,
@@ -33,16 +40,45 @@ struct Settings<'a> {
 
 impl<'a> Settings<'a> {
     fn open(cx: &'a mut TestApp, text: &str) -> Self {
+        Self::open_with(cx, text, None)
+    }
+
+    fn open_with(cx: &'a mut TestApp, text: &str, kept: Option<PathBuf>) -> Self {
         let folder = tempfile::tempdir().unwrap();
         let file = folder.path().join("settings.toml");
         fs::write(&file, text).unwrap();
-        let (model, news) = Model::open(&file, None);
+        let (model, news) = Model::open(&file, kept);
         let model = cx.new(|_| model);
         let window = dwerg_settings_app::open(cx, model.clone(), Page::Appearance);
         // Without a reader the page of the fingerprints is not there.
         model.update(cx, |model, cx| model.hear(News::Reader(Some(Reader::default())), cx));
         cx.run_until_idle();
         Self { cx, window, model, news, file, _folder: folder }
+    }
+
+    fn offer_maintenance(&mut self) {
+        use dwerg_services::{
+            power_care::{ChargeLimit, Hibernation},
+            updates::Found,
+        };
+        self.model.update(self.cx, |model, cx| {
+            let sleep = Hibernation { hibernate: true, after_suspend: true, hybrid: false };
+            model.offer_power(None, ChargeLimit::Any { now: 100 }, sleep, cx);
+            let found = Found { software: Some(Vec::new()), ..Default::default() };
+            model.offer_updates(None, found, Default::default(), cx);
+        });
+    }
+
+    fn pair_headphones(&mut self) {
+        use dwerg_services::machine::bluetooth::{Bluetooth, Device};
+
+        let buds = Device { path: "/buds".into(), icon: "audio-headset".into(), paired: true, ..Default::default() };
+        let adapter = Bluetooth { exists: true, is_on: true, devices: vec![buds], ..Default::default() };
+        self.model.update(self.cx, |model, cx| {
+            model.hear(News::Told(Told::Bluetooth(adapter)), cx);
+            model.hear(News::Told(Told::HeadphoneMonitor(true)), cx);
+        });
+        self.cx.run_until_idle();
     }
 
     /// Asks for a page or a setting, as another start of the app does.
@@ -241,6 +277,18 @@ fn every_setting_has_a_control_on_its_page(cx: &mut TestApp) {
         cx,
         "[workspaces]\ncount = 4\ndisplays = \"separate\"\n[keyboard]\nlayouts = [\"us\", \"es\"]\n[tiling]\nplugin = 'example.split'\nlayout = \"scrolling\"\n[apps.\"org.example.Notes\"]\ngame = true\n",
     );
+    app.pair_headphones();
+    app.offer_maintenance();
+    let monitor = Monitor { connector: "eDP-1".into(), ..Monitor::default() };
+    let mode = Mode { size: Size { width: 1920, height: 1080 }, rate: 60_000, is_preferred: true };
+    let showing = Showing { mode: Some(mode), place: Place(0, 0), turn: Turn::Normal, scale: 1., varies: false };
+    for news in [
+        News::Outputs(vec![Output { monitor, modes: vec![mode], showing: Some(showing) }]),
+        News::Told(Told::Keys(Some(Keys { now: 1, most: 3 }))),
+    ] {
+        app.model.update(app.cx, |model, cx| model.hear(news, cx));
+    }
+    app.cx.run_until_idle();
     let mut missing = Vec::new();
     let pages: Vec<Page> = PAGES.iter().flat_map(|(_, pages)| *pages).copied().collect();
     for record in records().iter().filter(|record| record.about.level != Level::File) {
@@ -263,6 +311,7 @@ fn every_setting_has_a_control_on_its_page(cx: &mut TestApp) {
             };
             // Its place is a list and not a control.
             let id = match &*key {
+                "display" => "display-profile",
                 "keys.command" => "add-command",
                 "windows.rule" => "add-rule",
                 key => key,
@@ -365,6 +414,14 @@ fn use_control(app: &mut Settings<'_>, record: &Record) -> bool {
                 }
                 None if record.key == "quick-settings.tiles" => app.click("tile-dark-style"),
                 None if record.key == "dock.pinned" => app.add_pin(),
+                None if record.key == "overview.providers" => app.click("provider-files"),
+                None if record.key == "clock.world-clocks" => {
+                    app.type_in("city-search", "Tokyo");
+                    let cities = app.need("cities");
+                    app.cx.emit(cities.id, SourceSelected { id: "Asia/Tokyo".into() });
+                    app.cx.run_until_idle();
+                    app.click("apply-region");
+                }
                 None if record.key == "workspaces.names" => app.name_workspace(0, "Web"),
                 None if record.key == "workspaces.layout" => {
                     let node = app.need("workspace-layout-0");
@@ -389,6 +446,8 @@ fn use_control(app: &mut Settings<'_>, record: &Record) -> bool {
 #[nd::test]
 fn a_control_writes_its_own_key_and_the_menu_takes_it_back(cx: &mut TestApp) {
     let mut app = Settings::open(cx, "");
+    app.pair_headphones();
+    app.offer_maintenance();
     let shown = working().filter(|record| record.about.level != Level::File && !record.key.contains('*'));
     let mut only_in_the_file = Vec::new();
     for record in shown {
@@ -586,6 +645,8 @@ fn a_search_finds_what_is_only_in_the_file_too(cx: &mut TestApp) {
 #[nd::test]
 fn every_setting_has_one_home_and_is_found(cx: &mut TestApp) {
     let mut app = Settings::open(cx, "tiling.plugin = 'example.split'\n");
+    app.pair_headphones();
+    app.offer_maintenance();
     for record in working() {
         let homes: Vec<_> = homes(record.about.page)
             .into_iter()
@@ -748,6 +809,8 @@ fn what_was_searched_for_is_there_again_after_a_choice(cx: &mut TestApp) {
 #[nd::test]
 fn every_setting_can_be_asked_for_by_its_key(cx: &mut TestApp) {
     let mut app = Settings::open(cx, "tiling.plugin = 'example.split'\n[apps.\"org.example.Notes\"]\ngame = true\n");
+    app.pair_headphones();
+    app.offer_maintenance();
     for page in PAGES.iter().flat_map(|(_, pages)| *pages) {
         app.go_to(page.id());
         // This machine has no Wi-Fi to name it after.
@@ -896,7 +959,7 @@ fn a_workspace_has_a_layout_while_there_is_a_fixed_number(cx: &mut TestApp) {
 
 #[nd::test]
 fn tiles_are_hidden_and_ordered(cx: &mut TestApp) {
-    let mut app = Settings::open(cx, "quick-settings.tiles = ['wi-fi', 'night-light', 'of-a-plugin']\n");
+    let mut app = Settings::open(cx, "quick-settings.tiles = ['wi-fi', 'window-layout', 'of-a-plugin']\n");
     app.page(Page::Bar);
     assert!(app.said("quick-settings.tiles").contains("2 Tiles"), "{}", app.said("quick-settings.tiles"));
     app.click("quick-settings.tiles");
@@ -905,10 +968,44 @@ fn tiles_are_hidden_and_ordered(cx: &mut TestApp) {
     assert!(!app.need("tile-wired-up").enabled, "it is hidden");
     app.click("tile-of-a-plugin-up");
     app.settle();
-    assert_eq!(app.file(), "quick-settings.tiles = ['of-a-plugin', 'night-light', 'wi-fi']\n");
+    assert_eq!(app.file(), "quick-settings.tiles = ['of-a-plugin', 'window-layout', 'wi-fi']\n");
     app.click("tile-dark-style");
     app.settle();
-    assert_eq!(app.file(), "quick-settings.tiles = ['of-a-plugin', 'night-light', 'wi-fi', \"dark-style\"]\n");
+    assert_eq!(app.file(), "quick-settings.tiles = ['of-a-plugin', 'window-layout', 'wi-fi', \"dark-style\"]\n");
+}
+
+#[nd::test]
+fn what_finds_results_is_ordered_and_turned_off(cx: &mut TestApp) {
+    let mut app = Settings::open(cx, "overview.providers = ['-a.Gone', '-a.Mail']\n");
+    app.page(Page::Workspaces);
+    assert!(app.said("overview.providers").contains("2 Off"), "{}", app.said("overview.providers"));
+    app.click("overview.providers");
+    app.cx.run_until_idle();
+    let program = |id: &str, name: &str| Program { id: id.into(), name: name.into(), class: id.into(), icon: None };
+    let programs = vec![program("a.Mail", "Mail"), program("a.Web", "Web")];
+    let found = [("a.Mail", true), ("a.Lost", true), ("a.Web", false)].map(|(id, is_on)| (id.to_owned(), is_on));
+    app.window.root().update(app.cx, |view, cx| {
+        view.offer_programs(programs, cx);
+        view.offer_providers(found.into(), cx);
+    });
+    app.cx.run_until_idle();
+    assert!(app.said("provider-a.Mail").contains("Mail"), "{}", app.text());
+    for gone in ["provider-a.Gone", "provider-a.Lost"] {
+        assert!(app.node(gone).is_none(), "{gone} is not installed");
+    }
+    assert!(!app.need("provider-a.Mail-up").enabled && !app.need("provider-a.Web-down").enabled);
+    app.click("provider-a.Web-up");
+    app.settle();
+    let list = |app: &Settings| {
+        let file: Table = app.file().parse().unwrap();
+        let list = file["overview"]["providers"].as_array().unwrap();
+        list.iter().map(|id| id.as_str().unwrap()).collect::<Vec<_>>().join(" ")
+    };
+    // The one that lost its app is off and on as before, wherever it stands.
+    assert_eq!(list(&app), "-a.Gone -a.Mail -a.Web a.Lost files");
+    app.click("provider-a.Mail");
+    app.settle();
+    assert_eq!(list(&app), "-a.Gone a.Mail -a.Web a.Lost files");
 }
 
 #[nd::test]
@@ -943,6 +1040,31 @@ fn the_edge_of_the_bar_is_a_picture(cx: &mut TestApp) {
     app.click("bar.edge=bottom");
     app.settle();
     assert_eq!(app.file(), "[bar]\nedge = \"bottom\"\n");
+}
+
+#[nd::test]
+fn accessibility_links_and_input_methods(cx: &mut TestApp) {
+    let mut app = Settings::open(cx, "");
+    for key in ["fonts.scale", "keyboard.repeat", "mouse.double-click"] {
+        app.page(Page::Accessibility);
+        app.click(&format!("access-{key}"));
+        assert!(app.node(key).is_some(), "{key}");
+    }
+    app.page(Page::Keyboard);
+    app.click("keyboard.layouts");
+    let engines = dwerg_services::engines::Engines {
+        framework: Some("IBus"),
+        choices: vec![("ibus:anthy".into(), "Anthy".into())],
+    };
+    app.window.root().update(app.cx, |view, cx| view.offer_engines(engines, cx));
+    app.cx.run_until_idle();
+    assert!(app.text().contains("IBus is running"));
+    app.click("engine-ibus:anthy");
+    app.settle();
+    assert!(app.file().contains("ibus:anthy"));
+    app.click("engine-ibus:anthy");
+    app.settle();
+    assert!(!app.file().contains("ibus:anthy"));
 }
 
 #[nd::test]
@@ -1385,6 +1507,21 @@ fn plugins_open_from_apps_search_and_a_direct_request(cx: &mut TestApp) {
 }
 
 #[nd::test]
+fn live_activities_are_on_until_the_app_is_switched_off(cx: &mut TestApp) {
+    let mut app = Settings::open(cx, "[apps.\"org.example.Files\"]\ngame = true\n");
+    app.page(Page::Apps);
+    app.click("app-org.example.Files");
+    let key = "apps.\"org.example.Files\".live";
+    assert_eq!(app.need(key).role, Role::Switch);
+    app.click(key);
+    app.settle();
+    assert!(app.file().contains("live = false"), "{}", app.file());
+    app.click(key);
+    app.settle();
+    assert!(!app.file().contains("live = false"), "{}", app.file());
+}
+
+#[nd::test]
 fn every_app_that_is_installed_can_be_set(cx: &mut TestApp) {
     let mut app = Settings::open(cx, "[apps.\"org.example.Gone\"]\ngame = true\n");
     let program = |id: &str, name: &str| Program { id: id.into(), name: name.into(), class: id.into(), icon: None };
@@ -1571,6 +1708,26 @@ fn resetting_the_screensaver_includes_its_lock_switch_only(cx: &mut TestApp) {
     app.click("reset");
     app.wait("lock reset", |app| !app.file().contains("on-screensaver"));
     assert!(app.file().contains("screen-off = 600"));
+}
+
+#[nd::test]
+fn a_saved_session_can_be_forgotten(cx: &mut TestApp) {
+    let folder = tempfile::tempdir().unwrap();
+    let kept = folder.path().join("last-settings.toml");
+    let session = dwerg_settings::session_beside(&kept);
+    fs::write(&session, "{}").unwrap();
+    let mut app = Settings::open_with(cx, "", Some(kept));
+    app.cx.set_global(Chrome(Rc::new(Yes)));
+    app.page(Page::Privacy);
+    app.need("session.restore");
+    app.click("forget-session");
+    app.wait("it is gone", |_| !session.exists());
+    assert!(app.need("forget-session-row").subtree_text().contains("Forgotten"));
+    // One that is not there is as good as forgotten.
+    app.click("forget-session");
+    assert!(app.need("forget-session-row").subtree_text().contains("Forgotten"));
+    app.search("saved session");
+    app.need("forget-session");
 }
 
 #[nd::test]

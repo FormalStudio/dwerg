@@ -13,6 +13,11 @@ use crate::{State, strip::Part};
 const GONE: f64 = 0.2;
 
 impl DesktopState {
+    /// The copies of a window must show the same last frames as the window itself.
+    pub(crate) fn leave_spread(&mut self, id: WindowId) -> Vec<NodeId> {
+        self.across.remove(&id).into_iter().flat_map(BTreeMap::into_values).collect()
+    }
+
     /// The outputs that a window lies on beside its own.
     pub(crate) fn beyond(&self, id: WindowId) -> Vec<OutputId> {
         self.across.get(&id).into_iter().flat_map(BTreeMap::keys).copied().collect()

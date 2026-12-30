@@ -5,15 +5,17 @@
 //! (`docs/ROADMAP.md`), and PROTOCOL.md says how to ask for a change.
 
 /// The version of the global this code was generated for.
-pub const VERSION: u32 = 10;
+pub const VERSION: u32 = 12;
 
 // The macros below read these files without telling Cargo, which would not build again after a change to one.
-const _: [&str; 5] = [
+const _: [&str; 7] = [
     include_str!("../../../protocol/dwerg-shell-v1.xml"),
     include_str!("../../../protocol/dwerg-drag-items-v1.xml"),
+    include_str!("../../../protocol/dwerg-open-origin-v1.xml"),
     include_str!("../../../protocol/dwerg-test-v1.xml"),
     include_str!("../../../protocol/dwerg-share-v1.xml"),
     include_str!("../../../protocol/xx-hotkey-v1.xml"),
+    include_str!("../../../protocol/xdg-session-management-v1.xml"),
 ];
 
 /// The compositor's side.
@@ -136,6 +138,38 @@ pub mod share {
     }
 }
 
+/// The place a window opens from, in the surface that started it.
+#[allow(missing_docs, non_camel_case_types, non_upper_case_globals, unused, clippy::all)]
+pub mod origin {
+    /// The compositor's side.
+    #[cfg(feature = "server")]
+    pub mod server {
+        use wayland_server::{self, protocol::*};
+
+        pub mod __interfaces {
+            use wayland_server::protocol::__interfaces::*;
+            wayland_scanner::generate_interfaces!("../../protocol/dwerg-open-origin-v1.xml");
+        }
+        use self::__interfaces::*;
+
+        wayland_scanner::generate_server_code!("../../protocol/dwerg-open-origin-v1.xml");
+    }
+
+    /// An app's side.
+    #[cfg(feature = "client")]
+    pub mod client {
+        use wayland_client::{self, protocol::*};
+
+        pub mod __interfaces {
+            use wayland_client::protocol::__interfaces::*;
+            wayland_scanner::generate_interfaces!("../../protocol/dwerg-open-origin-v1.xml");
+        }
+        use self::__interfaces::*;
+
+        wayland_scanner::generate_client_code!("../../protocol/dwerg-open-origin-v1.xml");
+    }
+}
+
 /// What is said of the things in a drag between apps, from `protocol/dwerg-drag-items-v1.xml`. Every app can use it.
 #[allow(missing_docs, non_camel_case_types, non_upper_case_globals, unused, clippy::all)]
 pub mod items {
@@ -165,5 +199,41 @@ pub mod items {
         use self::__interfaces::*;
 
         wayland_scanner::generate_client_code!("../../protocol/dwerg-drag-items-v1.xml");
+    }
+}
+
+/// `xdg-session-management-v1` of wayland-protocols, whose crate has the file and no module for it.
+#[allow(missing_docs, non_camel_case_types, non_upper_case_globals, unused, clippy::all)]
+pub mod session {
+    /// The compositor's side.
+    #[cfg(feature = "server")]
+    pub mod server {
+        use wayland_protocols::xdg::shell::server::xdg_toplevel;
+        use wayland_server::{self, protocol::*};
+
+        pub mod __interfaces {
+            use wayland_protocols::xdg::shell::server::__interfaces::*;
+            use wayland_server::protocol::__interfaces::*;
+            wayland_scanner::generate_interfaces!("../../protocol/xdg-session-management-v1.xml");
+        }
+        use self::__interfaces::*;
+
+        wayland_scanner::generate_server_code!("../../protocol/xdg-session-management-v1.xml");
+    }
+
+    /// An app's side, for the tests.
+    #[cfg(feature = "client")]
+    pub mod client {
+        use wayland_client::{self, protocol::*};
+        use wayland_protocols::xdg::shell::client::xdg_toplevel;
+
+        pub mod __interfaces {
+            use wayland_client::protocol::__interfaces::*;
+            use wayland_protocols::xdg::shell::client::__interfaces::*;
+            wayland_scanner::generate_interfaces!("../../protocol/xdg-session-management-v1.xml");
+        }
+        use self::__interfaces::*;
+
+        wayland_scanner::generate_client_code!("../../protocol/xdg-session-management-v1.xml");
     }
 }

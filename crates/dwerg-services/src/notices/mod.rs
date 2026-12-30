@@ -5,7 +5,7 @@
 
 mod freedesktop;
 mod gtk;
-mod text;
+pub(crate) mod text;
 
 use std::{collections::HashMap, fmt, sync::Arc};
 
@@ -24,6 +24,12 @@ const NAMED: usize = 4096;
 pub enum Id {
     /// By `org.freedesktop.Notifications`, which gives out numbers.
     Number(u32),
+    /// An entry for ongoing work in the message list.
+    Live(crate::live::Source),
+    /// Lost the activity's connection while work was still under way.
+    Stopped(crate::live::Source),
+    /// A crash reported by the desktop, keyed by the application.
+    Crash(Arc<str>),
     /// By `org.gtk.Notifications`: the app, and its own name for it.
     Named(Arc<str>, Arc<str>),
     /// The desktop's own.
@@ -35,6 +41,9 @@ impl fmt::Debug for Id {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Number(number) => write!(f, "{number}"),
+            Self::Live(_) => write!(f, "live activity"),
+            Self::Stopped(_) => write!(f, "stopped activity"),
+            Self::Crash(_) => write!(f, "app crash"),
             Self::Named(app, _) => write!(f, "one of {app}"),
             Self::Own(name) => write!(f, "{name}"),
         }
@@ -190,11 +199,56 @@ impl Notices {
         hear: impl Fn(Event),
         there: impl FnOnce(Arc<Self>),
     ) -> zbus::Result<()> {
+        Self::with_activities(
+            serves,
+            reaches,
+            &hear,
+            |_, notice| {
+                if let Some(notice) = notice {
+                    hear(Event::Shown(notice));
+                }
+            },
+            there,
+        )
+        .await
+    }
+
+    /// The shell takes live updates separately from notices which go straight into the message list.
+    pub async fn serve_live(
+        address: Option<&str>,
+        hear: impl Fn(Event),
+        live: impl Fn(crate::live::Change, Option<Box<Notice>>),
+        there: impl FnOnce(Arc<Self>),
+    ) -> zbus::Result<()> {
+        let (serves, reaches) = match address {
+            Some(address) => (Builder::address(address)?, Builder::address(address)?.build().await?),
+            None => (Builder::session()?, bus::session().await?),
+        };
+        Self::with_activities(serves, reaches, hear, live, there).await
+    }
+
+    /// The lock process may only ask for this filtered snapshot.
+    pub fn publish(&self, rows: crate::live::Rows) {
+        self.numbered.publish(rows);
+    }
+
+    /// Sends a live button press to the job or notification it came from.
+    pub async fn press(&self, source: &crate::live::Source, key: &str, token: Option<&str>) {
+        self.numbered.press(source, key, token).await;
+    }
+
+    async fn with_activities(
+        serves: Builder<'_>,
+        reaches: Connection,
+        hear: impl Fn(Event),
+        live: impl Fn(crate::live::Change, Option<Box<Notice>>),
+        there: impl FnOnce(Arc<Self>),
+    ) -> zbus::Result<()> {
         let (numbered, said) = freedesktop::Server::start(serves).await?;
         let (named, told) = gtk::Server::start(numbered.connection(), reaches).await?;
         let notices = Arc::new(Self { numbered, named });
         there(notices.clone());
-        futures_lite::future::or(notices.numbered.follow(said, &hear), async {
+        futures_lite::future::or(notices.numbered.follow(said, &hear, &live), async {
             while let Ok(event) = told.recv().await {
                 hear(event);
             }
@@ -208,7 +262,7 @@ impl Notices {
         match id {
             Id::Number(number) => self.numbered.end(*number, why).await,
             // An app that names its notices is not told.
-            Id::Named(..) | Id::Own(_) => {}
+            Id::Named(..) | Id::Own(_) | Id::Live(_) | Id::Stopped(_) | Id::Crash(_) => {}
         }
     }
 
@@ -227,7 +281,7 @@ impl Notices {
 }
 
 /// What a hint or a property has, of the type that it should have.
-fn get<'a, T>(of: &'a HashMap<String, OwnedValue>, name: &str) -> Option<T>
+pub(crate) fn get<'a, T>(of: &'a HashMap<String, OwnedValue>, name: &str) -> Option<T>
 where
     T: TryFrom<&'a zbus::zvariant::Value<'a>>,
 {

@@ -1,5 +1,10 @@
 //! The Settings app in a window on the desktop.
 
+mod maintenance;
+mod printing;
+mod network;
+pub(crate) mod users;
+
 use std::{
     collections::HashMap,
     fs,
@@ -133,8 +138,18 @@ fn hills(file: &Path, is_night: bool) {
 
 /// Starts the app at a page or a setting.
 fn start(desk: &Desk, folder: &Path, bus: &Bus, system: &str, wanted: &str) -> Child {
-    Command::new(program("dwerg-settings"))
+    let (binary, wanted) = if let Some(scene) = wanted.strip_prefix("wifi:") {
+        ("examples/network", scene)
+    } else if let Some(scene) = wanted.strip_prefix("maintenance:") {
+        ("examples/maintenance", scene)
+    } else if let Some(scene) = wanted.strip_prefix("printing:") {
+        ("examples/printing", scene)
+    } else {
+        wanted.strip_prefix("map:").map_or(("dwerg-settings", wanted), |zone| ("examples/region", zone))
+    };
+    Command::new(program(binary))
         .arg(wanted)
+        .envs((wanted == "about").then_some(("DWERG_STORE_FAKE", "1")))
         .env("XDG_RUNTIME_DIR", desk.dir())
         .env("WAYLAND_DISPLAY", desk.socket())
         .env("XDG_CONFIG_HOME", folder)
@@ -335,19 +350,92 @@ impl Drop for Settings {
     }
 }
 
+struct RegionalClock;
+
+#[interface(name = "org.freedesktop.timedate1")]
+impl RegionalClock {
+    #[zbus(property)]
+    fn timezone(&self) -> &str {
+        "Atlantic/Canary"
+    }
+    #[zbus(property, name = "NTP")]
+    fn ntp(&self) -> bool {
+        true
+    }
+    #[zbus(property, name = "CanNTP")]
+    fn can_ntp(&self) -> bool {
+        true
+    }
+}
+
+struct RegionalLanguage(std::sync::mpsc::Sender<()>);
+
+#[interface(name = "org.freedesktop.locale1")]
+impl RegionalLanguage {
+    #[zbus(property)]
+    fn locale(&self) -> Vec<&str> {
+        let _ = self.0.send(());
+        vec!["LANG=en_GB.UTF-8", "LC_TIME=es_ES.UTF-8"]
+    }
+}
+
+#[test]
+fn region_pictures() {
+    let (read, ready) = std::sync::mpsc::channel();
+    let folder = tempfile::tempdir().unwrap();
+    fs::create_dir(folder.path().join("dwerg")).unwrap();
+    let system = Fprintd::start("", 0, &[]);
+    let builder = connection::Builder::address(&*system.address)
+        .unwrap()
+        .serve_at("/org/freedesktop/timedate1", RegionalClock)
+        .unwrap()
+        .serve_at("/org/freedesktop/locale1", RegionalLanguage(read))
+        .unwrap()
+        .name("org.freedesktop.timedate1")
+        .unwrap()
+        .name("org.freedesktop.locale1")
+        .unwrap();
+    let _services = block_on(builder.build()).unwrap();
+    let desk = Desk::start(&["1040x960"]);
+    let toml = "[[windows.rule]]\napp = 'org.dwerg.Settings'\nstate = 'maximised'";
+    desk.control(&control::Command::Settings { toml: toml.into() });
+    let page = Settings::with(desk, folder, system, 0, "region", "light", "");
+    page.desk.until("Settings read the system clock and language", |_| ready.try_recv().is_ok());
+    page.desk.settle();
+    golden!("settings/region", "page", page.without_its_scroll_bar());
+}
+
+#[test]
+fn region_pictures_map() {
+    for scheme in ["light", "dark"] {
+        for width in [360, 600, 900] {
+            let size = format!("{width}x{}", width / 2 + 222);
+            let app = Settings::open_at(&size, "map:Atlantic/Canary", scheme, "");
+            golden!("settings/region", &format!("map-{scheme}-{width}"), app.picture());
+        }
+    }
+    for (name, zone) in [("west", "Pacific/Fiji"), ("east", "Pacific/Pago_Pago"), ("search", "search")] {
+        let app = Settings::open_at("600x522", &format!("map:{zone}"), "light", "");
+        golden!("settings/region", name, app.picture());
+    }
+}
+
 #[test]
 fn its_pages_look_like_the_desktop_they_are_of() {
+    let group = |page: &str| if page == "power" { "settings/power" } else { "3G" };
     let text = "[appearance]\nblur = 0.6\nwallpaper = \"Hills.png\"\nwallpaper-dark = \"Hills at Night.png\"\n[tiling]\ngap = 8.0\n[power]\nscreen-off = 600\n";
     let mut wrong = Vec::new();
     for style in ["light", "dark"] {
         for page in ["appearance", "windows", "power", "screensaver"] {
             let app = Settings::open(page, style, text);
             let name = format!("settings-{page}-{style}");
-            wrong.extend(golden::check("3G", &name, &app.sample(page)).err());
+            wrong.extend(golden::check(group(page), &name, &app.sample(page)).err());
         }
         for page in ["appearance", "power", "screensaver"] {
             let app = Settings::open_at("480x760", page, style, text);
-            wrong.extend(golden::check("3G", &format!("settings-{page}-narrow-{style}"), &app.sample(page)).err());
+            wrong.extend(
+                golden::check(group(page), &format!("settings-{page}-narrow-{style}"), &app.sample(page)).err(),
+            );
         }
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
@@ -473,10 +561,11 @@ fn items_of_the_bar_are_dragged_and_have_a_menu() {
     app.picture();
     let has = |text: &str| fs::read_to_string(&app.file).unwrap().contains(text);
     app.drag(CLOCK, FREE);
-    app.desk.until("the clock is at the start", |_| has("left = [\"workspaces\", \"clock\"]") && has("center = []"));
-    // It is the second one there.
-    app.drag([442., 134.], SHELF);
-    app.desk.until("the clock is hidden", |_| has("left = [\"workspaces\"]"));
+    let is_at_start = || has("left = [\"workspaces\", \"live\", \"clock\"]") && has("center = []");
+    app.desk.until("the clock is at the start", |_| is_at_start());
+    // It is the third one there.
+    app.drag([480., 134.], SHELF);
+    app.desk.until("the clock is hidden", |_| has("left = [\"workspaces\", \"live\"]"));
     app.picture();
     wrong.extend(golden::check("3G", "settings-bar-hidden", &app.without_its_scroll_bar()).err());
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
@@ -589,7 +678,7 @@ fn the_dot_beside_a_label_has_a_menu_with_the_way_back() {
     app.picture();
     app.press(DOT);
     app.picture();
-    golden::check("3G", "settings-dot-menu", &app.without_its_scroll_bar()).unwrap();
+    golden::check("settings/power", "settings-dot-menu", &app.without_its_scroll_bar()).unwrap();
 }
 
 #[test]
@@ -795,7 +884,6 @@ fn the_pages_of_the_system_have_what_is_theirs() {
         ("privacy", DESKTOP, "light", None),
         ("privacy", "480x760", "dark", None),
         ("notifications", DESKTOP, "light", None),
-        ("accessibility", DESKTOP, "dark", None),
         ("workspaces", DESKTOP, "light", None),
         ("workspaces", DESKTOP, "light", Some(("displays", [600., 299.]))),
         ("workspaces", DESKTOP, "dark", Some(("layouts", [600., 354.]))),
@@ -885,5 +973,26 @@ fn the_plugins_page_selects_a_layout_and_restores_the_builtin() {
             let id = file.get("tiling").and_then(|t| t.get("plugin")).and_then(toml::Value::as_str);
             id.unwrap_or_default() == if chosen { "balanced" } else { "" }
         });
+    }
+}
+
+#[test]
+fn accessibility_page_and_its_typing_options() {
+    let enabled = "[accessibility]\nzoom=true\nslow-keys=true\nsticky-keys=true\nbounce-keys=true";
+    for (name, width, style, text) in [
+        ("default", DESKTOP, "dark", ""),
+        ("page", "1040x1600", "light", enabled),
+        ("compact", "480x760", "dark", enabled),
+    ] {
+        let folder = tempfile::tempdir().unwrap();
+        fs::create_dir(folder.path().join("dwerg")).unwrap();
+        let desk = Desk::start(&[width]);
+        if width != DESKTOP {
+            let toml = "[[windows.rule]]\napp = 'org.dwerg.Settings'\nstate = 'maximised'";
+            desk.control(&control::Command::Settings { toml: toml.into() });
+        }
+        let app = Settings::with(desk, folder, Fprintd::start("", 0, &[]), 0, "accessibility", style, text);
+        std::thread::sleep(Duration::from_secs(1));
+        golden!("settings/accessibility", name, app.picture());
     }
 }

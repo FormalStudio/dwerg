@@ -28,6 +28,9 @@ const RUNNING: [&str; 2] = ["active", "activating"];
 /// GNOME's service for this name ends at once without GNOME's shell, and dbus-broker can wait for it for as long as the bus is
 /// there, with everybody who asks in the next session. So nobody may start it in this one.
 const SCREEN_SAVER: &str = "org.gnome.ScreenSaver";
+/// By these gcr asks for the password of a keyring, and the bus starts gcr's own prompter for whoever calls one that nobody
+/// has. So the shell's is the only one in this session, and while that starts nobody asks.
+const PROMPTERS: [&str; 2] = ["org.gnome.keyring.SystemPrompter", "org.gnome.keyring.PrivatePrompter"];
 /// By this one the compositor knows from whom it may take the other.
 const LOGIN: &str = "org.dwerg.Login";
 
@@ -54,6 +57,18 @@ pub async fn keep_screen_saver(bus: &Connection) -> zbus::Result<()> {
         return Ok(());
     }
     bus.request_name_with_flags(SCREEN_SAVER, RequestNameFlags::AllowReplacement.into()).await?;
+    Ok(())
+}
+
+/// The same for the names of gcr's prompter, which the shell takes over.
+pub async fn keep_prompter(bus: &Connection) -> zbus::Result<()> {
+    if DBusProxy::new(bus).await?.name_has_owner("org.gnome.Shell".try_into()?).await? {
+        return Ok(());
+    }
+    for name in PROMPTERS {
+        // One that is left from before ends by itself, and lets nobody have it until then.
+        bus.request_name_with_flags(name, RequestNameFlags::AllowReplacement.into()).await?;
+    }
     Ok(())
 }
 
@@ -88,10 +103,14 @@ pub fn restore() -> Result<(), Failure> {
         if let Err(error) = keep_screen_saver(&bus).await {
             tracing::warn!("{SCREEN_SAVER} is not kept to the end: {error}");
         }
+        if let Err(error) = keep_prompter(&bus).await {
+            tracing::warn!("gcr's prompter can start before the end: {error}");
+        }
         let manager = ManagerProxy::new(&bus).await?;
         // After a crash systemd leaves it running when one of its services is just starting, and then no desktop can start.
         let stopped = manager.stop_unit(ANY, "replace").await.map(drop).map_err(Failure::from);
         // The services come after the environment, which those that start again get.
+        crate::preview::service(&bus, &folder, false).await;
         let environment = environment(&manager, &folder).await;
         let services = services(&bus, &manager, &folder).await;
         let autostart = autostart::forget(&manager).await;
@@ -265,6 +284,36 @@ mod tests {
                 assert_eq!(name(change.new_owner()).as_deref(), Some(&*owner));
                 before = owner;
             }
+        });
+    }
+
+    /// As the shell takes them, and ends in whatever way.
+    #[test]
+    fn gcrs_prompter_is_never_started_between_the_login_and_its_end() {
+        with_a_bus(async |connect| {
+            let (login, shell, other) = (connect().await, connect().await, connect().await);
+            let names = DBusProxy::new(&other).await.unwrap();
+            let owner = async |name: &str| names.get_name_owner(name.try_into().unwrap()).await.unwrap().to_string();
+            let name_of = |bus: &Connection| bus.unique_name().unwrap().to_string();
+            keep_prompter(&login).await.unwrap();
+            for name in PROMPTERS {
+                assert_eq!(owner(name).await, name_of(&login));
+                shell.request_name_with_flags(name, RequestNameFlags::ReplaceExisting.into()).await.unwrap();
+                assert_eq!(owner(name).await, name_of(&shell));
+            }
+            let path = "/org/gnome/keyring/Prompter";
+            shell.close().await.unwrap();
+            for name in PROMPTERS {
+                let asked = other.call_method(Some(name), path, Some("org.example.Asks"), "Asks", &()).await;
+                assert!(matches!(asked, Err(zbus::Error::MethodError(..))));
+                assert_eq!(owner(name).await, name_of(&login), "it has it again without a moment between");
+            }
+            login.close().await.unwrap();
+            // GNOME has its own prompter.
+            let (gnome, login) = (connect().await, connect().await);
+            gnome.request_name("org.gnome.Shell").await.unwrap();
+            keep_prompter(&login).await.unwrap();
+            assert!(!names.name_has_owner(PROMPTERS[0].try_into().unwrap()).await.unwrap());
         });
     }
 

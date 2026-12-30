@@ -34,7 +34,7 @@ What Dwerg does for a game by itself is in [`ARCHITECTURE.md`](../ARCHITECTURE.m
  114 a second     slowest 1%: 11 ms     worst: 31 ms     hitches: 2
  Click to picture: 4 ms or more         Straight to the screen
 
- Variable refresh   Tearing   Frame limit   Screen   Power   Overlays
+ Variable refresh   Tearing   Screen   Power   Overlays
 ```
 
 | Action | |
@@ -79,23 +79,22 @@ It is opaque and without blur, because blur reads the game's picture.
 * The graph's height is 50 ms. A longer time is cut there, with its number beside it.
 * With tearing, a flip in the middle of a picture counts at the time it happened.
 * Gamepads are missing from "Click to picture". With no key and no click in 30 s the number is not there.
-* **No advice.** The panel shows and does not say why. One exception, since the user can do something about it at once: a frame limit that the game does not keep.
+* **No advice.** The panel shows and does not say why.
 
 ## A profile for each game
 
-Six rows, each with the value that counts now. "As usual" means that nothing is written for this game. All of them are in Settings, on the app's page, as well.
+Five rows on a display with variable refresh and four elsewhere. Each shows the value that counts now. "As usual" means that nothing is written for this game. All of them are in Settings, on the app's page, as well.
 
 | Row | Key | Values | Default | |
 | --- | --- | --- | --- | --- |
 | Variable refresh | `apps."<id>".vrr` **new** | `"display"`, `"on"`, `"off"` | `"display"`: what `[[display]].vrr` says | not there if the screen cannot |
 | Tearing | `apps."<id>".tearing` | `"asked"`, `"always"`, `"never"` | `"asked"` | planned |
-| Frame limit | `apps."<id>".frame-limit` **new** | none, or 20 to 1,000 | none | [see below](#the-frame-limit) |
 | Screen | `[[windows.rule]]` with `output` | a connected one | the game's own choice | planned. Counts at the next start |
 | Power | `apps."<id>".power-profile` **new** | `"unchanged"`, `"performance"`, `"power-saver"` | `"unchanged"` | held only while the game is in front |
 | Overlays | `apps."<id>".overlay-plane` **new** | `"auto"`, `"off"` | `"auto"` | off: the compositor draws them. For a driver that shows them wrongly |
 
 * **For an X11 game** the screen is one of [its two outputs](../ARCHITECTURE.md#sizes-in-x11): always the one for games. The user sees one name.
-* **Power** goes through `HoldProfile`, so the user's own choice is back when the game leaves the front, also after a crash of the shell. If the user picks a profile meanwhile, that counts and ours is let go.
+* **Power** goes through `HoldProfile`, so the user's own choice is back when the game leaves the front, also after a crash of the shell. If the user picks a profile meanwhile, it stays in effect even after a switch away and back. A new game window or a change to its saved power mode can request a hold again.
 * The switch of variable refresh can be seen for a moment on many monitors. It happens at once all the same, since the user asked for it.
 * "Reset" at the end of the row takes all of this game's lines out of the file.
 
@@ -108,10 +107,11 @@ GAMES.md says why one wants it: a limit below the screen's rate, with variable r
 From outside a compositor can only do one thing: tell the game later that it may draw. A game that waits for that keeps the limit. One that does not wait (`MAILBOX`, `IMMEDIATE`, which is what VSync off means) goes on as fast as it can.
 Holding back its buffers would slow down that one too, but only after its queue is full, and a full queue is what costs VSync its 10 ms.
 
-So this row is **decided by a spike,** the first step of 3M: Cyberpunk and one native game, VSync on and off, X11 and Wayland, a limit from outside against the game's own; time between frames and click to picture.
+**3M leaves the limit out.** On a 100 Hz headless display the [callback experiment](../../spikes/frame-limit/README.md) aimed for 50 fps over 500 ms. A Wayland client waiting for callbacks showed 25 pictures, the same as with its own limit. Both measured 9 ms median and 20 ms worst from input to the next picture. The added delay of 0 ms meets the original 2 ms test for a waiting game.
 
-* If the outside limit is within 2 ms of the game's own for games that wait, the row comes, and says "This game doesn't keep to it. Use the limit in its settings." when it sees that.
-* If not, the row does not come, and `frame-limit` does not exist.
+The control also has to hold the chosen rate on Xwayland and in games that keep submitting pictures. The free-running Wayland client showed 50 pictures and the X11 client showed 27 instead of 25. Delaying callbacks alone cannot promise that rate across both paths. There is no profile key or panel row.
+
+The X11 client used window damage. The remaining hardware comparison is a native game and Cyberpunk under Proton with VSync on and off, measuring flip intervals and visible input response against each game's own limit.
 
 ## Notifications while playing
 
@@ -158,7 +158,7 @@ On a machine with two GPUs the shell draws on the integrated one, and the game's
 
 ## Settings
 
-The four new keys are in the table above: `vrr`, `frame-limit`, `power-profile`, `overlay-plane`, all under `apps."<id>"`, level advanced, plugin never. And:
+The three new keys in the table above are `vrr`, `power-profile` and `overlay-plane`, all under `apps."<id>"`, level advanced, plugin never. And:
 
 | Key | Type | Default | Level | From | Plugin |
 | --- | --- | --- | --- | --- | --- |
@@ -180,7 +180,7 @@ In `budgets/3M.toml`:
 **The desktop,** `tests/desk/game_panel.rs`, with the scripted game of 2C:
 
 * Opened and closed 100 times: the game hears no `leave`, no configure and no change of its state; a key that was held is released once and not pressed again; relative motion stops and goes on; the lock of the pointer is the same object.
-* Frames with known times, some never shown, one 60 ms long: the numbers against ones worked out by hand.
+* Compare frames of known duration against numbers worked out by hand. Check that the 60 ms and 200 ms hitches each have their own number in both themes.
 * With an overlay plane, and with one that refuses: the closed list's log has the right row, and scanout is back in the frame after it closed.
 * Each row of the profile: written, in force, and gone after "Reset". The power hold ends when the game loses the front, ends, or the shell is killed, against a mocked daemon.
 * Notifications: 0, 1 and 4 of them, a look away of 5 s and of 15 s, a call in the middle.
@@ -209,6 +209,6 @@ In `budgets/3M.toml`:
 
 ## Not proven
 
-* The limit from outside, see above.
+* How the [frame limit experiment](#the-frame-limit) compares with real games on a GPU.
 * That the overlay plane takes the panel beside a game on NVIDIA. 2R finds out which planes there are.
 * That no game notices released keys while it keeps the focus. The list to try is in [gaming-x11.md](../research/gaming-x11.md).

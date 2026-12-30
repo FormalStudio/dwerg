@@ -663,6 +663,9 @@ impl State {
         if self.is_icon(root) {
             return self.output_of_icon(root);
         }
+        if self.is_method_popup(root) {
+            return self.output_of_method_popup(root);
+        }
         let base = self.xdg.base(root);
         let of_window = || self.window_output(self.xdg.window(&base)?);
         self.shell_output(&base).or_else(|| self.layers.output(&base)).or_else(of_window)
@@ -835,7 +838,7 @@ impl CompositorHandler for State {
         if root == *surface && self.commit_shell(&root, draws) {
             self.frame_soon(&root);
         } else {
-            if !self.commit_popup(&root) && !self.commit_layer(&root) {
+            if !self.commit_method_popup(&root) && !self.commit_popup(&root) && !self.commit_layer(&root) {
                 self.commit_window(&root);
             }
             self.surfaces.note_commit(&root);
@@ -847,6 +850,9 @@ impl CompositorHandler for State {
         if root == *surface {
             // It can have become a game.
             self.tell_feedback(&root);
+        }
+        if root != *surface && self.waits_for_game(&root) {
+            return;
         }
         self.refresh_pointer();
         self.redraw_all();
@@ -863,6 +869,7 @@ impl CompositorHandler for State {
         self.forget_unseen(surface);
         self.forget_waits(surface);
         self.forget_turns(surface);
+        self.preview_source_lost(surface);
         self.shell_surface_lost(surface);
         self.x11_surface_lost(surface);
         self.window_surface_lost(surface);
@@ -874,6 +881,7 @@ impl CompositorHandler for State {
             self.hide_cursor();
         }
         self.icon_lost(surface);
+        self.method_popup_lost(surface);
         self.drop_tree(surface);
         self.surfaces.note_commit(&root_of(surface));
         self.refresh_pointer();

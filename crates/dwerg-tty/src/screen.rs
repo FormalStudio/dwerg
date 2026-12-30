@@ -1,16 +1,20 @@
 //! One display that is lit, or about to be: its frames, when they are begun and when they were seen.
 
-use std::{os::fd::OwnedFd, time::Duration};
+use std::{os::fd::OwnedFd, sync::Arc, time::Duration};
 
 use dwerg_comp::{
     backend::{BackendError, Begins, OutputInfo, Wanted, Way},
+    color::Colour,
     latch::{self, Costs, Job, Kind, Pace, Pending},
 };
 use dwerg_render::{Counters, Frame, Renderer, Time};
 use smithay::{
     backend::{
         allocator::format::FormatSet,
-        drm::compositor::{FrameFlags, PrimaryPlaneElement},
+        drm::{
+            DrmDeviceFd,
+            compositor::{FrameFlags, PrimaryPlaneElement},
+        },
         renderer::{
             element::{Element as _, Id, RenderElement as _, RenderElementPresentationState, UnderlyingStorage},
             utils::{Buffer, CommitCounter},
@@ -22,6 +26,7 @@ use smithay::{
 
 use crate::{
     clock::FlipClock,
+    ctm::Tint,
     displays::Pipe,
     monitor,
     planes::{Piece, Planes},
@@ -151,12 +156,13 @@ pub struct Screen {
     pub scanout: FormatSet,
     pub vrr: Vrr,
     pub sunlight: Sunlight,
+    pub tint: Tint,
     /// This frame carries a change of colour space in a separate buffer, outside Smithay's swapchain.
     pub switching: bool,
     /// The picture of a fullscreen window that was scanned out last, and since when.
     window: Option<((Id, CommitCounter), Time)>,
     /// Whether the last frame waited for no refresh.
-    tore: bool,
+    pub(crate) tore: bool,
     /// The last frame, for [`Backend::capture`](dwerg_comp::backend::Backend::capture).
     pub last: Option<Frame>,
     /// Until when the pointer waits, for which there is a timer.
@@ -193,6 +199,7 @@ impl Pipe for Screen {
         }
         self.early = None;
         self.switching = false;
+        self.tint.lost();
         self.flight.take().is_some_and(|flight| flight.asked_for)
     }
 
@@ -264,6 +271,7 @@ impl Screen {
             scanout,
             vrr,
             sunlight: Sunlight::default(),
+            tint: Tint::default(),
             switching: false,
             window: None,
             tore: false,
@@ -283,6 +291,17 @@ impl Screen {
         if self.info.transform != transform {
             self.info = self.info.clone().turned(transform);
         }
+    }
+
+    /// Shows its frames in this colour, once the last one was seen. In the brightness for sunlight they are written in another
+    /// way, which none of it is made for.
+    pub fn colour(&mut self, card: &DrmDeviceFd, colour: &Arc<Colour>) {
+        if self.flight.is_some() || self.compositor.is_none() {
+            return;
+        }
+        let is_bright = self.sunlight.wanted.is_some() || self.sunlight.active.is_some();
+        let colour = if is_bright { &Arc::default() } else { colour };
+        self.tint.show(card, self.crtc, &self.info.name, colour);
     }
 
     /// Whether its rate is variable at the moment.
@@ -365,6 +384,8 @@ impl Screen {
         compositor.set_output_mode_source(work::mode_source(self.info.mode(), self.info.transform));
         let game = frame.fullscreen.as_ref().is_some_and(|window| window.game);
         self.vrr.saw(game, false);
+        self.vrr.override_game(frame.fullscreen.as_ref().and_then(|window| window.variable));
+        let plain = plain || frame.fullscreen.as_ref().is_some_and(|window| !window.overlays);
         if !busy && !asking {
             self.vrr.sync(&self.info.name, &mut Display(compositor, self.connector));
         }

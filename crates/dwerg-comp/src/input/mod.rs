@@ -1,6 +1,7 @@
 //! What the user's hands mean to the desktop: key bindings, Super alone, gestures, the corner, and the layouts of the
 //! keyboard. What is not for the desktop goes on to [`crate::seat`].
 
+mod access;
 mod act;
 mod bindings;
 mod command;
@@ -83,6 +84,7 @@ pub struct Input {
     wheel: scroll::Wheel,
     /// Num Lock as it was last, once there are devices.
     num_lock: Option<bool>,
+    assist: access::Assist,
     /// The names of the actions so far.
     #[cfg(feature = "test-control")]
     pub(crate) done: Vec<String>,
@@ -115,6 +117,7 @@ impl Input {
             at: None,
             wheel: scroll::Wheel::default(),
             num_lock: None,
+            assist: access::Assist::default(),
             #[cfg(feature = "test-control")]
             done: Vec::new(),
         }
@@ -133,6 +136,9 @@ impl State {
         }
         if before.is_some_and(|before| of_devices(before) != of_devices(&self.settings)) {
             self.set_up_devices();
+        }
+        if let Some(before) = before {
+            self.assist_changed(before);
         }
     }
 
@@ -238,6 +244,13 @@ impl State {
     /// Whether a key that went down is the desktop's, and nobody else hears of it. Does what it is bound to.
     pub(crate) fn key_is_bound(&mut self, key: u32) -> bool {
         if self.input.bindings.is_super(self.input.layout, key).is_some() {
+            let reserved = self.app_has_all_keys()
+                && self.game_in_front().is_some()
+                && self.settings.keys.shortcuts(Action::Surface("game")).iter().any(|key| key.modifiers.super_);
+            if reserved {
+                self.defer_game_super(key);
+                return true;
+            }
             return self.works_over() != Works::Always && !self.app_has_all_keys();
         }
         if key == POWER {
@@ -255,8 +268,10 @@ impl State {
     pub(crate) fn key_is_bound_with(&mut self, key: u32, held: Modifiers) -> bool {
         let (over, is_apps) = (self.works_over(), self.app_has_all_keys());
         let does = self.input.bindings.find(self.input.layout, key, held, self.key_scope()).cloned();
-        match does.filter(|does| !is_apps || matches!(does, Does::Action(action) if inhibit::is_never_an_apps(*action)))
-        {
+        let panel = matches!(does, Some(Does::Action(Action::Surface("game")))) && self.game_in_front().is_some();
+        match does.filter(|does| {
+            panel || !is_apps || matches!(does, Does::Action(action) if inhibit::is_never_an_apps(*action))
+        }) {
             Some(Does::Action(action)) if self.act_for_hands(action) => {
                 // A switch that did not begin has nothing to go on with.
                 if action.repeats() && (self.is_switching() || !matches!(action, Action::Switch { .. })) {

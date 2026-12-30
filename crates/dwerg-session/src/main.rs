@@ -8,6 +8,8 @@ mod autostart;
 mod environment;
 mod greet;
 mod leader;
+mod live;
+mod preview;
 mod report;
 mod restore;
 mod systemd;
@@ -37,6 +39,11 @@ enum What {
     Display,
     /// Writes how the desktop does on this machine. It names no window, app, file or person.
     Report,
+    /// Run a command with its elapsed time in the bar.
+    Live {
+        #[arg(required = true, trailing_var_arg = true)]
+        command: Vec<std::ffi::OsString>,
+    },
     /// Takes back what the session did to the user's systemd.
     #[command(hide = true)]
     Restore,
@@ -66,6 +73,7 @@ fn main() -> ExitCode {
     let done = match Arguments::parse().what {
         None => leader::through_login_shell(),
         Some(What::Lead) => leader::lead(),
+        Some(What::Live { command }) => return live::run(command),
         Some(What::Greet) => greet::greet(),
         Some(What::Display) => {
             is_seen();

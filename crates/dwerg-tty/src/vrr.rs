@@ -21,6 +21,7 @@ pub trait Control {
 #[derive(Debug)]
 pub struct Vrr {
     when: Vary,
+    forced: Option<bool>,
     /// A game was scanned out and has not left the screen since. A menu over it is no reason to switch, which can be seen.
     game: bool,
     /// It is not tried again in this mode.
@@ -29,12 +30,16 @@ pub struct Vrr {
 
 impl Vrr {
     pub fn new(when: Vary) -> Self {
-        Self { when, game: false, refused: false }
+        Self { when, game: false, refused: false, forced: None }
     }
 
     /// The settings say something else.
     pub fn set(&mut self, when: Vary) {
         self.when = when;
+    }
+
+    pub fn override_game(&mut self, forced: Option<bool>) {
+        self.forced = forced;
     }
 
     /// Whether the display or its driver has no variable rate, as far as that was tried.
@@ -54,7 +59,7 @@ impl Vrr {
             Vary::Games => self.game,
             Vary::Off => false,
         };
-        let wanted = wanted && !self.refused;
+        let wanted = self.forced.unwrap_or(wanted) && !self.refused;
         if wanted == control.is_on() {
             return;
         }
@@ -158,6 +163,22 @@ mod tests {
 
     fn capable() -> Fake {
         Fake { capable: true, ..Fake::default() }
+    }
+
+    #[test]
+    fn game_panel_overrides_a_display_only_for_the_game() {
+        let (mut vrr, mut display) = (Vrr::new(Vary::Off), capable());
+        for (forced, on) in [(Some(true), true), (None, false), (Some(true), true), (Some(false), false)] {
+            vrr.override_game(forced);
+            vrr.sync("DP-1", &mut display);
+            assert_eq!(display.on, on);
+        }
+        vrr.set(Vary::Always);
+        vrr.sync("DP-1", &mut display);
+        assert!(!display.on);
+        vrr.override_game(None);
+        vrr.sync("DP-1", &mut display);
+        assert!(display.on);
     }
 
     #[test]

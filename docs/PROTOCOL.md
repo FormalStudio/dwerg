@@ -19,6 +19,26 @@ Version 10 adds `dwerg_input_method_v1.paste`. The shell restores the chosen byt
 only while the original surface still has focus and the popup is open. The selection stays available
 for subsequent pastes. The clipboard popup is omitted from screen shares and recordings.
 
+## Night light and colour
+
+Version 11 has the shell say what only D-Bus knows: `set_place` for sunset and sunrise, `set_room_light` with the colour that a
+light sensor sees, and `offer_colour_profile` with what colord has for a display, which it knows by the `monitor` event. The compositor keeps the schedule and tells
+`night_light(state)`. `skip_night_light` is the tile's "off until tomorrow". It is no setting, so it is forgotten with the compositor.
+
+## Accessibility
+
+Version 11 also tells the shell what the compositor does for other eyes and hands: `zoom(output, level)`, `sticky_keys(on, latched, locked)`,
+`key_feedback(kind, way)` and `text_field(state, output, purpose)`. The shell plays the sound for `key_feedback` when `way` is `sound`, since the
+compositor has none, and does nothing for `flash`. `sticky_keys` with `on` 0 while the setting is on means that two keys at once turned them off, so
+the shell writes the setting. `text_field` says `touched` when the last press was a finger's, which is when an on-screen keyboard comes.
+
+## Old tray icons
+
+Version 11 has the shell serve X11 programs that dock a window as their icon (`xembed.rs` in `dwerg-services`). `x11(scale)` says that Xwayland runs and how many
+points it has for each of the desktop's, or 0. The shell must not connect before that, since a connection starts it. Before a click on such an
+icon goes to its program the shell sends `place_x11(panel, x, y)`, and the compositor answers `x11_place(x, y)`: the point in X11's coordinates where the
+click is to be. The first menu of X11 that opens after that, within 5 s and before another press, comes to be at that point.
+
 ## Bar menus
 
 Version 8 sends `popup_on(output)` immediately before a popup opens. The shell uses the compositor's choice to
@@ -181,6 +201,20 @@ The shell asks `xdg_activation_v1` for a token before it starts an app, and give
 the shell's own client asked for is good without a serial, since the shell starts nothing unless the user asked for it, with a key as well
 as with the pointer. Without the global the app starts without a token.
 
+## Opening from an icon
+
+Any app can bind `dwerg_open_origin_manager_v1` from [dwerg-open-origin-v1.xml](../protocol/dwerg-open-origin-v1.xml).
+The caller asks `xdg_activation_v1` for a token with its surface and the serial of the last key or press on it. It calls
+`get_origin` with that surface and token, sets the rectangle and gives the same token to the viewer. Only one origin can use
+the press. A refused origin gets `done` and leaves activation alone. Only the shell can `prepare` the selected file for the
+next Space, so the icon can lift before the key reaches search. An empty rectangle clears that selection.
+
+`set_rectangle` gives the position, size and corner radius in surface coordinates. The compositor clips the picture to the
+surface. Send it again after scrolling or changing the selection, or `unset` if the icon is out of sight. The first picture of
+the activated window grows from the icon. If it takes more than 1.5 s, the icon goes back and the window opens as usual.
+Closing uses the last rectangle without waiting for an answer. The caller destroys the origin on `done`.
+See [Quick preview](design/quick-preview.md) for what the viewer and the session bus do.
+
 ## Dragging
 
 | Between | How |
@@ -265,6 +299,16 @@ different:
 * A screenshot, an area and a colour give one picture of each display, in shared memory, and are over after ten seconds. So a portal that goes on
   asking follows nothing, and what can be followed is always in the bar.
 * A cast that is restored is granted while the session is locked. Its first picture comes after the unlock.
+
+Two more kinds of shares give an app no picture, or not only that. `purpose` in the question says which, and `share_is` follows `share` for them, so the bar
+can say what it stops:
+
+* **`control`: the app does what hands do.** The kinds say with which devices, and it can have displays and windows beside them. Without those there is nothing
+  to choose, and `allow` alone is a yes. What it does goes the way of a real mouse and keyboard, but never into the dialog that asks the user something,
+  nor to the lock. It ends with the share: what was held is let go.
+* **`capture`: the app has what the hands do,** from when the pointer goes over a barrier at an edge of the displays until the app releases it. The desktop hears
+  of none of it meanwhile. The barriers count for the zones that the app was told of, and are gone when the displays are others. The way back is the user's:
+  `stop-input-capture` (Super+Shift+Escape), which no app can take, ends it and turns the barriers off until the app enables them again.
 
 The same global tells the portal which sandboxed apps have windows (`follow_apps`), so that its frontend can end one that has none and may not go on
 without. An app is known by its sandbox, or by the scope that Flatpak runs it in, for one that came through Xwayland or whose Flatpak is older. With a

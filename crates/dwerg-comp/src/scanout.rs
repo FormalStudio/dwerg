@@ -67,8 +67,21 @@ impl State {
         let (window, quads) = windows.find_map(seen)?;
         let id = self.desktop.layout().used().map(|it| it.id).find(|id| self.window_node(*id) == Some(window));
         let root = id.and_then(|id| self.xdg.surface(id));
-        let (game, tears) = (root.is_some_and(|root| self.is_game(root)), root.is_some_and(may_tear));
-        Some((Fullscreen { quads, game, tears }, root.cloned()))
+        let (game, app) = root.map(|root| self.game_profile(root)).unwrap_or_default();
+        let tears = root.is_some_and(may_tear);
+        use dwerg_settings::{GameRefresh, OverlayPlane, Tearing};
+        let variable = match app.and_then(|app| app.vrr) {
+            Some(GameRefresh::On) => Some(true),
+            Some(GameRefresh::Off) => Some(false),
+            _ => None,
+        };
+        let tears = match app.and_then(|app| app.tearing) {
+            Some(Tearing::Always) => true,
+            Some(Tearing::Never) => false,
+            _ => tears,
+        };
+        let overlays = app.and_then(|app| app.overlay_plane) != Some(OverlayPlane::Off);
+        Some((Fullscreen { quads, game, tears, variable, overlays }, root.cloned()))
     }
 
     /// Which row of the list a frame is.
@@ -102,7 +115,7 @@ impl State {
                     (Layer::LayerOverlay, Scanout::Overlay),
                     (Layer::Banner, Scanout::Overlay),
                     (Layer::Osd, Scanout::Overlay),
-                    (Layer::Popup, Scanout::Asked),
+                    (Layer::Popup, if self.game_panel.active() { Scanout::Overlay } else { Scanout::Asked }),
                     (Layer::Drag, Scanout::Asked),
                     (Layer::Dialog, Scanout::Asked),
                     (Layer::Saver, Scanout::Asked),

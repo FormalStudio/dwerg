@@ -249,6 +249,7 @@ impl State {
         let mut changes = BTreeMap::new();
         changes.extend(private.iter().filter_map(|id| self.window_content(*id)).map(|node| (node, cover)));
         changes.extend(self.private_leaving().map(|node| (node, cover)));
+        changes.extend(self.preview.hidden().map(|node| (node, Replacement::Omit)));
         changes.extend(self.private_popups(&private).map(|node| (node, cover)));
         self.private_parts(&private, &mut changes);
         if self.private_pointer() {

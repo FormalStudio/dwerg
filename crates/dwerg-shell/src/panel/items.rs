@@ -7,6 +7,8 @@ use dwerg_settings::{Bar, BarLockKeys};
 pub enum Item {
     /// The workspaces, which open the overview.
     Workspaces,
+    /// Ongoing work in the space left by the other items.
+    Live,
     /// The date and the time, which open the calendar.
     Clock,
     /// The date alone, before a notch that the clock is divided by.
@@ -64,6 +66,7 @@ impl Items {
             for name in names {
                 let item = match name.as_str() {
                     "workspaces" => Item::Workspaces,
+                    "live" => Item::Live,
                     "clock" => Item::Clock,
                     "now-playing" => Item::NowPlaying,
                     "input" => Item::Input,

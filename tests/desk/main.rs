@@ -3,7 +3,9 @@
 //!
 //! | File | Package |
 //! | --- | --- |
+//! | `a11y` | 4D |
 //! | `access`, `guests` | 1H |
+//! | `ask` | 3D |
 //! | `auth` | 2L |
 //! | `bench` | 1E |
 //! | `binary`, `damage`, `frames`, `latch`, `shell` | the core owner |
@@ -12,16 +14,20 @@
 //! | `emoji` | 2I |
 //! | `clipboard_history` | 4C |
 //! | `frame_ring` | 2A |
+//! | `game_panel` | 3M |
 //! | `memory` | 1G |
 //! | `chimes`, `notices`, `osd` | 2F |
 //! | `now_playing` | 2H |
+//! | `headphones` | 2J |
 //! | `input` | 2B |
 //! | `overview` | 1F |
 //! | `displays` | 2T |
 //! | `drag` | 2Q |
 //! | `costs`, `dash`, `panel`, `previews`, `search`, `stage` | 1D |
+//! | `preview` | 3L |
 //! | `private` | 3N |
 //! | `protocols` | 2D |
+//! | `restore` | 4E |
 //! | `results` | 3C |
 //! | `settings` | 2G |
 //! | `settings_app` | 3G |
@@ -31,10 +37,13 @@
 //! | `title_bars`, `window_frames` | 2N |
 //! | `hanging`, `switcher`, `window_menu`, `wm` | 2C |
 //! | `x11` | 2O |
+//! | `xembed` | 3I |
 
 #![allow(clippy::unwrap_used, clippy::expect_used, reason = "a test ends at the first thing that is wrong")]
 
+mod a11y;
 mod access;
+mod ask;
 mod auth;
 mod bench;
 mod binary;
@@ -53,11 +62,14 @@ mod ends;
 mod fprintd;
 mod frame_ring;
 mod frames;
+mod game_panel;
 mod guests;
 mod hanging;
+mod headphones;
 mod idle;
 mod input;
 mod latch;
+mod live;
 mod lock;
 mod memory;
 mod notices;
@@ -66,10 +78,12 @@ mod osd;
 mod overview;
 mod panel;
 mod plugin_layout;
+mod preview;
 mod previews;
 mod private;
 mod protocols;
 mod quick;
+mod restore;
 mod results;
 mod roles;
 mod search;
@@ -89,3 +103,4 @@ mod window_menu;
 mod windows;
 mod wm;
 mod x11;
+mod xembed;

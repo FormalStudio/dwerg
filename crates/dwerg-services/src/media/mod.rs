@@ -13,7 +13,7 @@ pub mod film;
 mod kopuz;
 mod mpris;
 pub mod spectrum;
-mod unit;
+pub(crate) mod unit;
 
 use std::{
     path::PathBuf,

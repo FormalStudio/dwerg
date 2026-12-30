@@ -621,7 +621,8 @@ impl State {
 
     /// Whether a surface is a window that is a preview now, or a popup of one. It gets no input.
     pub(crate) fn is_preview(&self, surface: &WlSurface) -> bool {
-        self.desktop.view != View::Desktop && self.xdg.window(&self.xdg.base(&root_of(surface))).is_some()
+        self.desktop.view != View::Desktop
+            && self.xdg.window(&self.xdg.base(&root_of(surface))).is_some_and(|id| !self.over_search(id))
     }
 
     /// Goes back from the apps to the windows and from there to the desktop. The search has the key first, to clear what is

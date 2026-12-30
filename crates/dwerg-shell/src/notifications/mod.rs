@@ -77,6 +77,7 @@ struct Plays {
 
 /// All that is known of the notices.
 pub struct Notifications {
+    pub(crate) live: Entity<crate::live::Activities>,
     desktop: Entity<Desktop>,
     apps: Option<Entity<Apps>>,
     settings: Wanted,
@@ -139,7 +140,15 @@ impl Notifications {
     /// Without any.
     pub fn new(desktop: Entity<Desktop>, times: Times, cx: &mut Context<Self>) -> Self {
         cx.observe(&desktop, |this, _, cx| this.look_at_desktop(cx)).detach();
+        let live = cx.new(|cx| crate::live::Activities::new(desktop.clone(), cx));
+        cx.observe(&live, |this, _, cx| {
+            if this.is_listed {
+                this.list_live(cx);
+            }
+        })
+        .detach();
         Self {
+            live,
             desktop,
             apps: None,
             settings: Wanted::default(),
@@ -171,15 +180,29 @@ impl Notifications {
                     this.update(&mut cx.clone(), |this, cx| this.hear(event, cx)).ok();
                 }
             };
-            let there = |server| {
-                this.update(cx, |this, _| this.server = Some(server)).ok();
-            };
-            let served = async {
-                match bus {
-                    None => Notices::serve(hear, there).await,
-                    Some(bus) => Notices::serve_at(&bus, hear, there).await,
+            let live = {
+                let (this, cx) = (this.clone(), cx.clone());
+                move |change, notice| {
+                    this.update(&mut cx.clone(), |this, cx| {
+                        let messages = this.live.update(cx, |live, cx| live.hear(change, notice, cx));
+                        for event in messages {
+                            this.hear(event, cx);
+                        }
+                    })
+                    .ok();
                 }
             };
+            let there = |server: Arc<Notices>| {
+                this.update(cx, |this, cx| {
+                    this.live.update(cx, |live, cx| {
+                        live.server = Some(server.clone());
+                        live.refresh(cx);
+                    });
+                    this.server = Some(server);
+                })
+                .ok();
+            };
+            let served = Notices::serve_live(bus.as_deref(), hear, live, there);
             if let Err(error) = served.await {
                 tracing::error!("no notifications: {error}");
             }
@@ -191,11 +214,13 @@ impl Notifications {
     pub(crate) fn know(&mut self, apps: Entity<Apps>, cx: &mut Context<Self>) {
         // Names and icons are the apps'.
         cx.observe(&apps, |_, _, cx| cx.notify()).detach();
+        self.live.update(cx, |live, _| live.apps = Some(apps.clone()));
         self.apps = Some(apps);
     }
 
     /// Has other settings.
     pub(crate) fn set(&mut self, settings: &Settings, cx: &mut Context<Self>) {
+        self.live.update(cx, |live, cx| live.configure(settings, cx));
         let rule = |(id, app): (&String, &dwerg_settings::App)| Some((id.clone(), app.notifications?));
         let wanted =
             Wanted { all: settings.notifications.clone(), apps: settings.apps.iter().filter_map(rule).collect() };
@@ -297,8 +322,9 @@ impl Notifications {
     }
 
     /// One has come, or is another one now.
-    fn take_in(&mut self, notice: Notice, picture: Option<Arc<RenderImage>>, cx: &mut Context<Self>) {
-        let number = self.number_of(&notice.id).unwrap_or_else(|| {
+    fn take_in(&mut self, mut notice: Notice, picture: Option<Arc<RenderImage>>, cx: &mut Context<Self>) {
+        let same_exit = exit_number(&self.store, &mut notice);
+        let number = same_exit.or_else(|| self.number_of(&notice.id)).unwrap_or_else(|| {
             self.last += 1;
             self.last
         });
@@ -377,7 +403,7 @@ impl Notifications {
         // A banner shown during a call stays silent even after sharing ends.
         self.rang = Rc::downgrade(&kept.notice);
         if verdict == Verdict::Banner
-            && self.desktop.read(cx).shares.is_empty()
+            && !self.desktop.read(cx).is_seen_by_others()
             && let Some(chime) = kept.notice.chime.clone()
         {
             cx.emit(Rings(chime));
@@ -398,6 +424,35 @@ impl Notifications {
         self.go_on(cx);
     }
 
+    fn list_live(&mut self, cx: &mut Context<Self>) {
+        let active = self.live.read(cx).listed();
+        let old: Vec<_> = self
+            .store
+            .groups()
+            .iter()
+            .flat_map(|group| &group.all)
+            .filter(|k| matches!(k.notice.id, Id::Live(_)) && k.notice.stays)
+            .map(|k| (k.notice.id.clone(), k.number))
+            .collect();
+        if active.is_empty() && old.is_empty() {
+            return;
+        }
+        for (_, number) in &old {
+            self.store.take(*number);
+        }
+        for notice in active {
+            let number = old.iter().find(|(id, _)| id == &notice.id).map(|(_, n)| *n).unwrap_or_else(|| {
+                self.last += 1;
+                self.last
+            });
+            for gone in self.store.put(Kept { number, notice: Rc::new(notice), picture: None }) {
+                self.end(&gone, End::Expired, cx);
+            }
+            self.store.read(Some(number));
+        }
+        cx.notify();
+    }
+
     /// The groups of the list.
     pub(crate) fn groups(&self) -> &[Group] {
         self.store.groups()
@@ -406,6 +461,10 @@ impl Notifications {
     /// Whether the clock says that there is something new.
     pub(crate) fn has_news(&self) -> bool {
         self.store.has_unread() && !self.settings.all.do_not_disturb
+    }
+
+    pub(crate) fn waiting(&self) -> usize {
+        self.held.iter().filter(|n| self.store.get(**n).is_some()).count()
     }
 
     /// Whether the user wants none now.
@@ -423,6 +482,7 @@ impl Notifications {
     /// The user looks at the list, or no more.
     pub(crate) fn set_listed(&mut self, listed: bool, cx: &mut Context<Self>) {
         self.is_listed = listed;
+        self.list_live(cx);
         self.store.read(None);
         // All of them are there to be seen.
         self.held.clear();
@@ -475,6 +535,12 @@ impl Notifications {
     /// Does what a press on a notice is for, or goes to its app.
     pub(crate) fn open(&mut self, number: u64, cx: &mut Context<Self>) {
         let Some(kept) = self.get(number) else { return };
+        if let Id::Live(source) = &kept.notice.id
+            && kept.notice.stays
+        {
+            self.live.update(cx, |live, cx| live.press(source, "default", cx));
+            return;
+        }
         if kept.notice.id == SCREENSHOT {
             self.forget(number, cx);
             if !self.desktop.read(cx).locked
@@ -502,6 +568,12 @@ impl Notifications {
     /// Presses a button of a notice.
     pub(crate) fn press(&mut self, number: u64, button: usize, cx: &mut Context<Self>) {
         let Some(kept) = self.get(number) else { return };
+        if let Id::Live(source) = &kept.notice.id
+            && kept.notice.stays
+        {
+            self.live.update(cx, |live, cx| live.toggle_hidden(source, cx));
+            return;
+        }
         if let Some(button) = kept.notice.buttons.get(button) {
             self.act(&kept, button.act.clone(), cx);
         }
@@ -524,6 +596,9 @@ impl Notifications {
     }
 
     fn app_of(&self, notice: &Notice, cx: &App) -> Option<(Entity<Apps>, crate::apps::Found)> {
+        if notice.app.as_deref().is_some_and(|id| id.starts_with(':')) {
+            return None;
+        }
         let apps = self.apps.as_ref()?;
         Some((apps.clone(), apps.read(cx).find(notice.app.as_deref(), &notice.app_name)?))
     }
@@ -678,9 +753,47 @@ fn screenshot_notice(saved: Option<(PathBuf, bool)>) -> Notice {
     }
 }
 
+fn exit_number(store: &Store, notice: &mut Notice) -> Option<u64> {
+    if !matches!(notice.id, Id::Stopped(_) | Id::Crash(_)) {
+        return None;
+    }
+    store
+        .groups()
+        .iter()
+        .flat_map(|group| &group.all)
+        .find(|kept| crate::live::merge_exit(notice, &kept.notice))
+        .map(|kept| kept.number)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn live_exit_and_crash_leave_a_single_message_in_either_order() {
+        let app: Arc<str> = "org.example.Files".into();
+        let mut crash = (*store::tests::kept(1, "Files", Urgency::Normal).notice).clone();
+        crash.app = Some(app.clone());
+        crash.id = Id::Crash(app);
+        crash.title = "Files quit unexpectedly".into();
+        let mut stopped = crash.clone();
+        stopped.id = Id::Stopped(dwerg_services::live::Source::Notice(4));
+        stopped.title = "Photos".into();
+        stopped.body = "Stopped at 43%".into();
+        for pair in [[&crash, &stopped], [&stopped, &crash]] {
+            let mut store = Store::default();
+            for (i, event) in pair.into_iter().enumerate() {
+                let mut notice = event.clone();
+                let number = exit_number(&store, &mut notice).unwrap_or(i as u64);
+                store.put(Kept { number, notice: Rc::new(notice), picture: None });
+            }
+            assert_eq!(store.groups().len(), 1);
+            let all = &store.groups()[0].all;
+            assert_eq!(all.len(), 1);
+            assert_eq!(all[0].notice.title, crash.title);
+            assert_eq!(all[0].notice.body, stopped.body);
+        }
+    }
 
     #[test]
     fn only_a_saved_screenshot_has_a_target_and_neither_stays_in_history() {

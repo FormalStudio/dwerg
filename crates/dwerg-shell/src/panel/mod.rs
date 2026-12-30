@@ -196,6 +196,14 @@ pub struct Panel {
     /// Whether the overview is on its way.
     moving: bool,
     news: News,
+    live: crate::live::Compact,
+    live_room: Pixels,
+    live_level: u8,
+    live_growth: Option<Instant>,
+    live_hover: Option<dwerg_ui::gpui::Task<()>>,
+    live_retry: Option<dwerg_ui::gpui::Task<()>>,
+    live_title: Option<Surface>,
+    live_motion: crate::live::RingMotion,
     /// Of the machine, and whether what opens from them is open here.
     icons: (Vec<Glyph>, bool),
     headset: Option<HeadphoneButton>,
@@ -216,6 +224,8 @@ pub struct Panel {
     in_use: InUse,
     /// Whether the screen is shared.
     is_shared: bool,
+    /// What the stop of that says.
+    stops: &'static str,
     recording: bool,
     /// The icons of apps, as [`Tray::faces`] has them, and the button here whose menu is open.
     faces: Vec<Face>,
@@ -287,6 +297,7 @@ impl Highlight {
 /// Where the compositor draws something, once that is laid out.
 #[derive(Clone, Default)]
 struct Places {
+    live_ring: crate::live::RingPosition,
     /// The pill of the workspaces.
     lit: Rc<Cell<Option<Bounds<Pixels>>>>,
     /// The row of dots in it.
@@ -380,11 +391,12 @@ impl Panel {
             let look = Look::of(cx);
             // Only what is cut in other pieces for a motion is drawn again when that ends.
             let cuts = moving != panel.moving && panel.has_two_inks(look);
-            let before = (panel.seen.clone(), panel.views, panel.is_shared, panel.recording);
+            let before = (panel.seen.clone(), panel.views, panel.is_shared, panel.recording, panel.stops);
             panel.is_shared = !desktop.shares.is_empty();
+            panel.stops = desktop.stop_label();
             panel.recording = desktop.recording.is_some();
             panel.see(seen, moving);
-            let same = before == (panel.seen.clone(), panel.views, panel.is_shared, panel.recording)
+            let same = before == (panel.seen.clone(), panel.views, panel.is_shared, panel.recording, panel.stops)
                 && panel.rests == panel.is_to_rest(cx);
             if !cuts && same {
                 return;
@@ -414,6 +426,27 @@ impl Panel {
             let news = News::new(notices.read(cx), |on| panel.is_here(on, cx));
             if panel.news != news {
                 panel.news = news;
+                panel.draw(cx);
+            }
+        })
+        .detach();
+        let activities = shown.notices.read(cx).live.clone();
+        let closed = activities.downgrade();
+        cx.on_release(move |panel, cx| {
+            panel.hide_live_title(cx);
+            closed.update(cx, |live, cx| live.bar_seen(panel.display, false, cx)).ok();
+        })
+        .detach();
+        cx.observe(&activities, |panel, live, cx| {
+            let compact = &live.read(cx).compact;
+            if panel.live != *compact && panel.items.all().any(|item| item == Item::Live) {
+                let dismiss = compact.title != panel.live.title || compact.open.is_some();
+                panel.live = compact.clone();
+                if dismiss {
+                    panel.hide_live_title(cx);
+                }
+                panel.update_live_level(&panel.style(Look::of(cx)), cx);
+                panel.keep_focus(panel.all(), cx);
                 panel.draw(cx);
             }
         })
@@ -449,7 +482,7 @@ impl Panel {
         let items = Items::new(&bar, false);
         let desktop = shown.desktop.read(cx);
         let (seen, moving) = (desktop.seen(display, cx), desktop.moving);
-        let is_shared = !desktop.shares.is_empty();
+        let (is_shared, stops) = (!desktop.shares.is_empty(), desktop.stop_label());
         let recording = desktop.recording.is_some();
         let news = News::new(shown.notices.read(cx), |on| on == display);
         let playing = Playing::new(shown.playing.read(cx), |on| on == display);
@@ -467,6 +500,14 @@ impl Panel {
             seen: Seen::default(),
             moving: false,
             news,
+            live: activities.read(cx).compact.clone(),
+            live_room: px(0.),
+            live_level: 0,
+            live_growth: None,
+            live_hover: None,
+            live_retry: None,
+            live_title: None,
+            live_motion: Default::default(),
             icons,
             charge,
             bar,
@@ -477,6 +518,7 @@ impl Panel {
             time,
             in_use,
             is_shared,
+            stops,
             recording,
             faces,
             hangs: None,
@@ -584,6 +626,8 @@ impl Panel {
             SurfaceEvent::Notch(hole) => self.set_notch(Notch::new(hole), cx),
             SurfaceEvent::Seen(seen) => {
                 self.is_seen = seen;
+                let live = self.shown.notices.read(cx).live.clone();
+                live.update(cx, |live, cx| live.bar_seen(self.display, seen, cx));
                 self.draw(cx);
             }
             SurfaceEvent::Update(serial) => {
@@ -613,6 +657,9 @@ impl Panel {
         let before = std::mem::replace(&mut self.signs, signs);
         if rested && rests || signs.is_some() && signs == before {
             return;
+        }
+        if rests {
+            self.hide_live_title(cx);
         }
         if rests && self.keyboard {
             self.set_keyboard(false, cx);
@@ -703,6 +750,7 @@ impl Panel {
             self.set_keyboard(false, cx);
         }
         (self.items, self.room) = (items, None);
+        self.live = self.shown.notices.read(cx).live.read(cx).compact.clone();
         self.make_focus(&[], cx);
         self.signs = None;
         self.draw(cx);
@@ -747,6 +795,7 @@ impl Panel {
         match item {
             Item::Input => self.seen.layout.is_some(),
             Item::NowPlaying => self.playing.is_some(),
+            Item::Live => self.live_level > 0,
             Item::Drives => self.drives.0,
             Item::Headphones => self.headset.is_some(),
             Item::Sharing => self.is_shared,
@@ -792,6 +841,7 @@ impl Panel {
             Item::NowPlaying => self.playing.as_ref().is_some_and(|playing| playing.is_open),
             Item::Status => self.icons.1,
             Item::Headphones => self.headset_open,
+            Item::Live => self.live.open == Some(self.display),
             Item::Drives => self.drives.1,
             _ => self.hangs == Some(item),
         }
@@ -810,17 +860,31 @@ impl Panel {
     }
 
     fn browse(&mut self, item: Item, cx: &mut App) {
-        if !self.all().contains(&item) {
+        if item == Item::Live || !self.all().contains(&item) {
             return;
         }
-        const MENUS: [Item; 6] =
-            [Item::Clock, Item::Headphones, Item::Status, Item::NowPlaying, Item::Drives, Item::Others];
+        const MENUS: [Item; 7] =
+            [Item::Clock, Item::Live, Item::Headphones, Item::Status, Item::NowPlaying, Item::Drives, Item::Others];
         let menu = if matches!(item, Item::Date | Item::Time) { Item::Clock } else { item };
         let browsing = self.hangs.is_some() || MENUS.into_iter().any(|button| self.open_here(button));
         if MENUS.contains(&menu) && !self.open_here(menu) && browsing {
             self.pending_menu = Some(menu);
             self.press(item, false, cx);
         }
+    }
+
+    fn hide_live_title(&mut self, cx: &mut App) {
+        self.live_hover = None;
+        if let Some(title) = self.live_title.take() {
+            title.window().update(cx, |_, window, _| window.remove_window()).ok();
+        }
+    }
+
+    pub(crate) fn show_live(&self, cx: &mut App) {
+        let Some(seat) = self.seat_of(Item::Live, true) else { return };
+        let under = crate::popup::Under { bar: seat.bar, display: seat.display, rect: seat.rect };
+        let live = self.shown.notices.read(cx).live.clone();
+        live.update(cx, |live, cx| live.toggle(under, cx));
     }
 
     /// Does what a click on the item does.
@@ -843,6 +907,16 @@ impl Panel {
             if switch {
                 return;
             }
+        }
+        if item == Item::Live {
+            return self.show_live(cx);
+        }
+        if item == Item::Input && self.shown.desktop.read(cx).sources.available() {
+            if let Some(seat) = self.seat_of(item, by_key) {
+                let under = crate::popup::Under { bar: seat.bar, display: seat.display, rect: seat.rect };
+                crate::a11y::menu(seat.desktop, under, by_key, cx);
+            }
+            return;
         }
         if item == Item::Drives {
             if let Some(seat) = self.seat_of(item, by_key) {
@@ -875,7 +949,8 @@ impl Panel {
                     stop.store(true, std::sync::atomic::Ordering::Release);
                 }
             }
-            Item::Drives
+            Item::Live
+            | Item::Drives
             | Item::Plugins
             | Item::LockKeys
             | Item::Privacy
@@ -916,7 +991,7 @@ impl Panel {
         let opens_menu = matches!(key, "down" | "menu") || key == "f10" && event.keystroke.modifiers.shift;
         if key == "escape" {
             self.set_keyboard(false, cx);
-        } else if key == "down" && matches!(at, Some(Item::NowPlaying | Item::Others | Item::Drives)) {
+        } else if key == "down" && matches!(at, Some(Item::Live | Item::NowPlaying | Item::Others | Item::Drives)) {
             at.into_iter().for_each(|item| self.press(item, true, cx));
         } else if opens_menu && at.is_some_and(|item| self.open_menu(item, true, cx)) {
         } else if !focus::step(event, rtl, window, cx) {
@@ -941,6 +1016,11 @@ impl Panel {
         let news = self.news.has_some.then_some(ink);
         let spoken = |clock: SharedString| if news.is_some() { words::with_news(&clock) } else { clock };
         let (name, content): (SharedString, AnyElement) = match item {
+            Item::Live => {
+                let position = (drawn == Ink::Desktop && !self.moving).then(|| self.places.live_ring.clone());
+                let content = self.live.draw(self.live_level, style, ink, position)?;
+                (self.live.title.clone(), content.into_any_element())
+            }
             Item::Plugins => {
                 if self.plugins.is_empty() {
                     return None;
@@ -950,6 +1030,10 @@ impl Panel {
                 return Some((self.sign(item, drawn, self.plugins.clone(), text), None));
             }
             Item::LockKeys => {
+                if let Some((short, name)) = &self.seen.sticky {
+                    let keys = style.text(style.bar_text(short.clone()), Type::Title).text_color(ink);
+                    return Some((self.sign(item, drawn, name.clone(), keys), None));
+                }
                 let LockKeys { caps, num } = self.seen.lock_keys;
                 let num = num && self.bar.lock_keys == BarLockKeys::Both;
                 let keys = [caps.then_some("A"), num.then_some("1")].into_iter().flatten();
@@ -1076,7 +1160,8 @@ impl Panel {
                 let icon = icon.when(drawn == Ink::Desktop, |icon| {
                     icon.relative().child(place(&self.places.signs[if recording { 2 } else { 0 }]))
                 });
-                ((if recording { "Stop Recording" } else { words::STOP_SHARING }).into(), icon.into_any_element())
+                let label = if recording { "Stop Recording" } else { self.stops };
+                (label.into(), icon.into_any_element())
             }
             Item::Tray => return None,
         };
@@ -1084,6 +1169,8 @@ impl Panel {
         let opens = self.open_here(item);
         let open = lit || opens;
         let is_tray = matches!(item, Item::App(_) | Item::Others);
+        let sources = item == Item::Input && self.shown.desktop.read(cx).sources.available();
+        let anchored = is_tray || sources || matches!(item, Item::Drives | Item::Live);
         let [a, b] = [Ink::Desktop, Ink::Overview].map(|ink| held(&self.fades, (item, ink), window));
         let held = Held { hovered: a.hovered || b.hovered, pressed: a.pressed || b.pressed };
         if item == Item::NowPlaying && drawn == Ink::Desktop {
@@ -1114,10 +1201,33 @@ impl Panel {
                     button.aria_expanded(open)
                 })
             })
-            .on_mouse_move(cx.listener(move |panel, event, _, cx| {
+            .on_mouse_move(cx.listener(move |panel, event: &MouseMoveEvent, _, cx| {
+                if item != Item::Live || event.pressed_button.is_some() {
+                    panel.hide_live_title(cx);
+                } else if panel.entered != Some(item) && panel.live.open.is_none() {
+                    panel.live_hover = Some(cx.spawn(async move |panel, cx| {
+                        cx.background_executor().timer(Duration::from_millis(650)).await;
+                        panel
+                            .update(cx, |panel, cx| {
+                                if panel.entered == Some(Item::Live)
+                                    && !panel.rests
+                                    && !panel.keyboard
+                                    && let Some(seat) = panel.seat_of(Item::Live, false)
+                                {
+                                    let under =
+                                        crate::popup::Under { bar: seat.bar, display: seat.display, rect: seat.rect };
+                                    let height = panel.style(Look::of(cx)).bar_height();
+                                    let bottom = panel.bar.edge == dwerg_settings::BarEdge::Bottom;
+                                    panel.live_title = panel.live.tooltip(under, height, bottom, cx);
+                                }
+                            })
+                            .ok();
+                    }));
+                }
                 panel.enter(item, event, cx);
             }))
             .on_click(cx.listener(move |panel, event: &ClickEvent, _, cx| {
+                panel.hide_live_title(cx);
                 panel.pending_menu = None;
                 let by_key = matches!(event, ClickEvent::Keyboard(_));
                 if panel.keyboard && !by_key {
@@ -1130,13 +1240,15 @@ impl Panel {
                     panel.set_keyboard(false, cx);
                     if event.is_right_click() {
                         panel.open_menu(item, false, cx);
-                    } else if let (true, Item::App(id)) = (event.is_middle_click(), item) {
-                        panel.shown.tray.read(cx).press_middle(id, cx);
+                    } else if let (true, Item::App(id)) = (event.is_middle_click(), item)
+                        && let Some(seat) = panel.seat_of(item, false)
+                    {
+                        panel.shown.tray.update(cx, |tray, cx| tray.press_middle(id, &seat, cx));
                     }
                 });
                 button.on_aux_click(press)
             })
-            .when((is_tray || item == Item::Drives) && drawn == Ink::Desktop, |button| {
+            .when(anchored && drawn == Ink::Desktop, |button| {
                 let places = self.places.tray.clone();
                 let tell = move |bounds, _: &mut Window, _: &mut App| {
                     places.borrow_mut().insert(item, bounds);
@@ -1263,7 +1375,7 @@ impl Panel {
     fn room(&self, width: Pixels, style: &Style) -> Option<usize> {
         let Items { start, middle, after, end } = &self.items;
         let list = [start, middle, after, end].into_iter().position(|items| items.contains(&Item::Tray))?;
-        let wide = self.places.wide.get();
+        let wide = self.without_live();
         let (whole, taken) = match self.notch.map(|notch| self.gap(notch, style)) {
             Some((from, to)) => {
                 let is_left = (list < 2) != style.is_rtl();
@@ -1279,8 +1391,73 @@ impl Panel {
         Some((free / one + 0.01).max(0.) as usize)
     }
 
+    fn without_live(&self) -> [Pixels; 4] {
+        let mut wide = self.places.wide.get();
+        let Items { start, middle, after, end } = &self.items;
+        if let Some(at) = [start, middle, after, end].iter().position(|list| list.contains(&Item::Live))
+            && let Some(rect) = self.places.tray.borrow().get(&Item::Live)
+        {
+            wide[at] -= rect.size.width;
+        }
+        wide
+    }
+
+    fn update_live_level(&mut self, style: &Style, cx: &mut Context<Self>) -> bool {
+        let level = self.live.fit(self.live_room, style);
+        let wait = self.live_growth.and_then(|at| Duration::from_secs(2).checked_sub(at.elapsed()));
+        if level > self.live_level
+            && let Some(delay) = wait
+        {
+            if self.live_retry.is_none() {
+                self.live_retry = Some(cx.spawn(async move |panel, cx| {
+                    cx.background_executor().timer(delay).await;
+                    panel
+                        .update(cx, |panel, cx| {
+                            panel.live_retry = None;
+                            if panel.update_live_level(&panel.style(Look::of(cx)), cx) {
+                                panel.keep_focus(panel.all(), cx);
+                                panel.draw(cx);
+                            }
+                        })
+                        .ok();
+                }));
+            }
+            return false;
+        }
+        self.live_retry = None;
+        if level == self.live_level {
+            return false;
+        }
+        self.live_level = level;
+        self.live_growth = (!self.live.empty()).then(Instant::now);
+        true
+    }
+
+    fn fit_live(&mut self, width: Pixels, style: &Style, cx: &mut Context<Self>) {
+        let Items { start, middle, after, end } = &self.items;
+        let Some(at) = [start, middle, after, end].iter().position(|list| list.contains(&Item::Live)) else { return };
+        let wide = self.without_live();
+        self.live_room = if let Some(notch) = self.notch {
+            let (from, to) = self.gap(notch, style);
+            let side = if (at < 2) != style.is_rtl() { from } else { width - to };
+            side - INSET - if at < 2 { wide[0] + wide[1] } else { wide[2] + wide[3] }
+        } else if at == 1 {
+            width - wide[1] - wide[0].max(wide[3]) * 2.
+        } else {
+            (width - wide[1]) / 2. - wide[at]
+        };
+        if !self.update_live_level(style, cx) {
+            return;
+        }
+        let this = cx.weak_entity();
+        cx.defer(move |cx| {
+            this.update(cx, |panel, cx| panel.draw(cx)).ok();
+        });
+    }
+
     /// Has the icons that have no room go into the menu, and come back from there.
     fn make_room(&mut self, width: Pixels, style: &Style, cx: &mut Context<Self>) {
+        self.fit_live(width, style, cx);
         let room = self.room(width, style);
         let split = |room| split(self.faces.len(), &self.bar, room);
         if split(self.room) == split(room) {
@@ -1380,7 +1557,10 @@ impl Render for Panel {
         let panel = cx.entity();
         div()
             .id("bar")
-            .on_mouse_exit(cx.listener(|panel, _, _, _| panel.entered = None))
+            .on_mouse_exit(cx.listener(|panel, _, _, cx| {
+                panel.entered = None;
+                panel.hide_live_title(cx);
+            }))
             .when(!self.rests, |bar| bar.role(Name::Toolbar).aria_label(words::TOP_BAR))
             .on_key_down(cx.listener(move |panel, event, window, cx| panel.key(event, rtl, window, cx)))
             .relative()
@@ -1392,8 +1572,13 @@ impl Render for Panel {
                     |_, _, _| {},
                     move |bounds, (), _, cx| {
                         let size = size(bounds.size.width, style.bar_height());
-                        let parts = panel.read(cx).pieces(&style, cx).parts(size);
+                        let pieces = panel.read(cx).pieces(&style, cx);
+                        let mut parts = pieces.parts(size);
                         panel.update(cx, |panel, cx| {
+                            if let Some(surface) = &panel.surface {
+                                let ink = if pieces.overview_is == Is::Open { pieces.overview } else { style.bar.ink };
+                                panel.live_motion.place(&panel.live, &panel.places.live_ring, surface, ink, &mut parts);
+                            }
                             panel.cut(parts);
                             panel.make_room(size.width, &style, cx);
                             panel.seat(cx);

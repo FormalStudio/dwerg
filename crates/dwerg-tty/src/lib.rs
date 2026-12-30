@@ -9,6 +9,7 @@
 #![warn(missing_docs)]
 
 mod clock;
+mod ctm;
 mod displays;
 mod fence;
 mod gpu;
@@ -30,18 +31,20 @@ use std::{
     collections::BTreeMap,
     os::fd::{AsFd, OwnedFd},
     path::{Path, PathBuf},
+    sync::Arc,
     time::Duration,
 };
 
 use dwerg_comp::{
     Presented, State,
     backend::{Backend, BackendError, Gpu, Offer, OutputInfo, Plane, Schedule, Submission, Submitted, Wanted, Way},
+    color::Colour,
     latch::{self, Busy},
-    output::NotTried,
+    output::{Identity, NotTried},
     process,
     surface::Buffers,
 };
-use dwerg_render::{DeviceId, Frame, Image, OutputId, Renderer, Time};
+use dwerg_render::{Counters, DeviceId, Frame, Image, OutputId, Renderer, Time};
 use dwerg_settings::Display;
 use rustix::fs::{Dev, OFlags};
 use smithay::{
@@ -183,6 +186,7 @@ pub fn open(handle: &LoopHandle<'static, State>) -> Result<Box<dyn Backend>, Bac
         lock: Lock::default(),
         report,
         lost: BTreeMap::new(),
+        colours: BTreeMap::new(),
     };
     if !is_active {
         tty.let_go();
@@ -262,6 +266,7 @@ fn with(state: &mut State, act: impl FnOnce(&mut Tty, &mut News)) {
     let mut news = News::default();
     let Some(tty) = state.backend::<Tty>() else { return };
     act(tty, &mut news);
+    tty.tint();
     tty.close_unused(&mut news);
     let has_changed = tty.displays.has_changed();
     let outputs = (has_changed || news.gpus).then(|| tty.outputs());
@@ -342,6 +347,8 @@ struct Tty {
     report: Report,
     /// Since when a display is gone.
     lost: BTreeMap<OutputId, Time>,
+    /// The colour that each display is to have.
+    colours: BTreeMap<OutputId, Arc<Colour>>,
 }
 
 fn describe(device: DeviceId, monitor: &Monitor, id: OutputId, mode: &Mode) -> OutputInfo {
@@ -729,6 +736,7 @@ impl Tty {
                         screen.picture = Some(picture);
                         // Only the worker knows whether resetting the connector worked.
                         screen.sunlight.active = None;
+                        screen.tint.lit();
                         if let Some(card) = self.cards.get_mut(&on)
                             && card.unrestored.is_some_and(|panel| panel.connector == connector)
                         {
@@ -893,6 +901,13 @@ impl Tty {
     fn flipped(&mut self, on: DeviceId, crtc: crtc::Handle, at: Time, sequence: u64, news: &mut News) {
         let stays = self.displays.screens().any(|screen| screen.info.device == on && screen.crtc == crtc);
         let Some(screen) = self.displays.at(on, crtc) else { return };
+        if screen.tint.landed() {
+            if std::mem::take(&mut screen.tint.owes) {
+                news.redraw.push(screen.info.id);
+            }
+            news.replan = true;
+            return;
+        }
         if screen.compositor.is_none() {
             screen.early = Some((at, sequence));
             return;
@@ -923,6 +938,21 @@ impl Tty {
             news.redraw.push(output);
         }
         self.begin(news);
+    }
+
+    /// Gives each display its colour, where the kernel has nothing of it on its way.
+    fn tint(&mut self) {
+        let lit: Vec<_> = self.displays.lit().map(|screen| (screen.info.id, screen.info.device)).collect();
+        for (output, device) in lit {
+            let Some(colour) = self.colours.get(&output) else { continue };
+            // The kernel would only answer after a mode is set.
+            if !self.displays.ours(device) || self.displays.sets_modes(device) {
+                continue;
+            }
+            if let (Some(screen), Some(card)) = (self.displays.lit_mut(output), self.cards.get(&device)) {
+                screen.colour(&card.fd, colour);
+            }
+        }
     }
 
     /// A card is gone from the machine, and its displays with it. Says whether it was open, or about to be.
@@ -1010,6 +1040,11 @@ impl Tty {
         if self.displays.paused() {
             return false;
         }
+        for screen in self.displays.screens_mut().filter(|screen| screen.compositor.is_some()) {
+            if let Some(card) = self.cards.get(&screen.info.device) {
+                screen.tint.clear(&card.fd, screen.crtc);
+            }
+        }
         let mut any = false;
         for place in &self.places {
             let Now::Open(device) = place.now else { continue };
@@ -1058,6 +1093,10 @@ fn unseen() -> Presented {
 }
 
 impl Backend for Tty {
+    fn recall(&mut self, known: &[(OutputId, Identity)]) -> Vec<(OutputId, OutputId)> {
+        self.displays.recall(known)
+    }
+
     fn outputs(&self) -> Vec<OutputInfo> {
         let mut lit: Vec<_> = self.displays.known().map(|screen| screen.info.clone()).collect();
         lit.sort_by_key(|info| (!info.builtin, info.id));
@@ -1078,6 +1117,11 @@ impl Backend for Tty {
     fn extra_brightness_failed(&mut self, output: OutputId) -> Option<bool> {
         let screen = self.displays.screens_mut().find(|screen| screen.info.id == output)?;
         std::mem::take(&mut screen.sunlight.failed).then_some(screen.sunlight.active.is_some())
+    }
+
+    fn set_colour(&mut self, output: OutputId, colour: &Arc<Colour>) {
+        self.colours.insert(output, colour.clone());
+        self.handle.insert_idle(|state| with(state, |_, _| ()));
     }
 
     fn devices(&self) -> Vec<DeviceId> {
@@ -1127,7 +1171,8 @@ impl Backend for Tty {
             });
         let mut job = |wanted: &Wanted| {
             let device = displays.lit_mut(wanted.output)?.info.device;
-            if displays.ours(device) { displays.lit_mut(wanted.output)?.job(now, wanted, scanout) } else { None }
+            let screen = displays.ours(device).then(|| displays.lit_mut(wanted.output)).flatten()?;
+            if screen.tint.is_on_way() { None } else { screen.job(now, wanted, scanout) }
         };
         let jobs: Vec<_> = wanted.iter().filter_map(&mut job).collect();
         let until = |(device, card): (&DeviceId, &Card)| {
@@ -1148,6 +1193,10 @@ impl Backend for Tty {
         let Card { renderer, fd, gbm, .. } = cards.get_mut(&device).ok_or_else(gone)?;
         let (away, asking, plain) = (displays.sets_modes(device), displays.at_work(device), displays.plain(device));
         let screen = displays.lit_mut(frame.output).ok_or_else(gone)?;
+        if screen.tint.is_on_way() {
+            screen.tint.owes = true;
+            return Ok(Submitted { submission: Submission::Held, counters: Counters::default(), way: Way::Busy });
+        }
         if let Some(panel) = screen.sunlight.change() {
             let Some(compositor) = screen.compositor.as_ref() else { return Err(gone()) };
             let white = screen.sunlight.wanted;
@@ -1359,6 +1408,14 @@ impl Backend for Tty {
         let mut copy = renderer.offscreen(frame.size)?;
         renderer.draw(frame, &mut copy)?;
         Ok(renderer.read(&mut copy)?)
+    }
+
+    fn game_display(&self, output: OutputId) -> (String, String, bool) {
+        let screen = self.displays.screens().find(|screen| screen.info.id == output);
+        let card = screen.and_then(|s| self.cards.get(&s.info.device));
+        let place = screen.and_then(|s| self.places.iter().find(|p| p.now == Now::Open(s.info.device)));
+        let name = place.and_then(|p| p.path.file_name()?.to_str()).unwrap_or_default();
+        (card.map(|c| c.driver.clone()).unwrap_or_default(), name.into(), screen.is_some_and(|s| s.tore))
     }
 
     fn refresh(&self, output: OutputId) -> Refresh {

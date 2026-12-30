@@ -135,8 +135,9 @@ impl State {
     }
 
     /// The pointer moved, or a finger took its place.
-    pub(super) fn wake_cursor(&mut self, awake: bool) {
+    pub(crate) fn wake_cursor(&mut self, awake: bool) {
         self.seats.cursor.awake = awake;
+        self.view_follows();
         self.place_cursor();
     }
 
@@ -275,6 +276,7 @@ impl State {
         next: &mut Option<Duration>,
     ) -> Option<Option<Look>> {
         let icon = match &self.seats.cursor.image {
+            _ if self.game_panel.active() => CursorIcon::Default,
             CursorImageStatus::Hidden => return Some(None),
             CursorImageStatus::Surface(surface) => return Some(self.surface_look(surface)),
             CursorImageStatus::Named(icon) => *icon,

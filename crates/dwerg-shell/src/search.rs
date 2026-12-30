@@ -69,6 +69,9 @@ pub fn open(
         cx.subscribe(&field, |search: &mut Search, field, Changed, cx| {
             let both = search.results.has_both_sections();
             search.results.find(field.read(cx).text(), cx);
+            let query = field.read(cx).text().to_owned();
+            search.results.find_files(&query, cx);
+            search.results.ask(cx);
             if both != search.results.has_both_sections() {
                 search.measure(cx);
             }
@@ -99,6 +102,7 @@ pub fn open(
         .detach();
         cx.observe(&field, |_, _, cx| cx.notify()).detach();
         let mut open = false;
+        let launchers = apps.clone();
         let screen = desktop.read(cx).output(display, cx).map(|(_, output)| output.size);
         cx.observe(&desktop, move |search, desktop, cx| {
             let desktop = desktop.read(cx);
@@ -110,6 +114,8 @@ pub fn open(
             }
             if !open && overview != Overview::Closed {
                 search.results.ask_capabilities(cx);
+                search.results.meet(cx);
+                launchers.update(cx, |apps, cx| apps.look_for_games(cx));
             }
             open = overview != Overview::Closed;
             if overview == Overview::Apps && search.grid.is_none() {
@@ -126,6 +132,7 @@ pub fn open(
                 });
             }
             if !visible {
+                search.results.clear_preview(cx);
                 search.field.update(cx, Field::clear);
                 search.drop_grid(cx);
             }
@@ -155,7 +162,10 @@ pub fn open(
             view
         },
     )?;
-    search.update(cx, |search, _| search.surface = Some(surface));
+    search.update(cx, |search, _| {
+        search.results.file_surface(surface.clone());
+        search.surface = Some(surface);
+    });
     Ok(search)
 }
 
@@ -163,6 +173,12 @@ impl Search {
     /// What is written in it.
     pub fn field(&self) -> &Entity<Field> {
         &self.field
+    }
+
+    /// Asks again for what is written, now that others can be asked.
+    pub(crate) fn ask(&mut self, cx: &mut Context<Self>) {
+        self.results.ask(cx);
+        cx.notify();
     }
 
     /// Has the size that the style gives it.

@@ -69,6 +69,9 @@ impl Entrance {
         let plain = |ms| Self { fade: style(ms), travel: style(ms), scale: 1., up: 0., origin: Point::new(0.5, 0.5) };
         let share = |x: f64| ((x - rect.x) / rect.width.max(1.)).clamp(0., 1.);
         match (s.role, s.spot) {
+            (Role::Popup, _) if s.name == "game" => plain(0),
+            (Role::Osd, _) if s.is_input() => plain(0),
+            (Role::Osd, _) if s.is_moment() => Self { scale: 0.96, origin: Point::new(0.5, 1.), ..plain(0) },
             (Role::Popup, _) if s.placement == Placement::Caret => plain(0),
             (Role::Popup, Some(Spot::Under(anchor))) => {
                 // Over a bar at the bottom it comes up out of that.
@@ -217,7 +220,7 @@ impl State {
         }
         // It was drawn before the shell heard of the lock.
         let s = &self.shell.surfaces[i];
-        if open && s.role == Role::Osd && s.update.is_some() && self.is_locked() {
+        if open && s.role == Role::Osd && (s.update.is_some() || s.is_moment() || s.is_input()) && self.is_locked() {
             return;
         }
         let s = &mut self.shell.surfaces[i];
@@ -232,6 +235,9 @@ impl State {
         s.over_lock |= open && is_locked && s.role == Role::Osd;
         let object = s.object.clone();
         if open {
+            if self.shell.surfaces[i].name == "game" {
+                self.game_opened(self.shell.surfaces[i].on);
+            }
             #[cfg(feature = "test-control")]
             self.note_picture(i);
             self.start_typing(i);
@@ -245,6 +251,9 @@ impl State {
             self.tell_visibility(i, true);
         } else {
             object.closed(reason);
+            if self.shell.surfaces[i].name == "game" {
+                self.game_closed();
+            }
             let s = &self.shell.surfaces[i];
             if s.role == Role::Switcher && self.held_open() == Some(&*s.name) {
                 self.end_held(reason);
@@ -278,9 +287,16 @@ impl State {
         let role = self.shell.surfaces[i].role;
         let of_point = self.shell.surfaces[i].at.and_then(|at| self.output_at(at));
         let to = match role {
+            Role::Popup if self.shell.surfaces[i].name == "game" => {
+                self.game_in_front().and_then(|id| self.window_output(id))
+            }
             Role::Switcher => self.output_of_switcher(i),
             Role::WindowDialog => self.output_of_dialog(i),
-            _ => of_point
+            _ => self.shell.surfaces[i]
+                .caller()
+                .filter(|id| self.desktop.layout().is_visible(*id))
+                .and_then(|id| self.window_output(id))
+                .or(of_point)
                 .or_else(|| self.output_of_caret(i))
                 .or_else(|| Some(self.output_with_bar(i, self.output_for(reason)?))),
         };
@@ -356,6 +372,7 @@ impl State {
         let anchored = s.role == Role::Popup && matches!(s.spot, Some(Spot::Under(_)));
         let Entrance { fade, travel, scale, up, origin } = Entrance::of(s, rect, open);
         let still = self.settings.motion.reduced;
+        let moment = s.is_moment();
         let (scale, up) = if still { (1., 0.) } else { (scale, up) };
         if let Some(timer) = before {
             self.cancel(timer);
@@ -392,7 +409,11 @@ impl State {
                 Value::Own(motion) if before.is_some() => *motion,
                 _ => Motion::at(from),
             };
-            motion.to(now, to, if k == 0 { fade } else { travel });
+            if moment && !still {
+                motion.pull(now, to, if open { dwerg_anim::Spring::OPEN } else { dwerg_anim::Spring::CLOSE });
+            } else {
+                motion.to(now, to, if k == 0 { fade } else { travel });
+            }
             *value = Value::Own(motion);
             motions[k] = motion;
         }
@@ -457,6 +478,9 @@ impl State {
 
     /// Opens or closes the surface of a name, as its key does.
     pub fn toggle_surface(&mut self, name: &str, reason: Reason) {
+        if name == "game" && !self.game_panel.active() && self.game_in_front().is_none() {
+            return;
+        }
         if [choice::NAME, displays::NAME].contains(&name) && self.held_open() != Some(name) {
             // No key is held that would close it.
             return;

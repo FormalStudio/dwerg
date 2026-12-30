@@ -1,0 +1,15 @@
+[lift]
+limit = 1
+unit = "refreshes after Space"
+
+[growth]
+limit = 0
+unit = "missed frames while growing"
+
+[return]
+limit = 0
+unit = "missed frames on return"
+
+[commits]
+limit = 1
+unit = "caller commits during the motion"

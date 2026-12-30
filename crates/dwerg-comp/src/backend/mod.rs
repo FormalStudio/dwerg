@@ -3,7 +3,7 @@
 pub mod headless;
 pub mod nested;
 
-use std::os::fd::OwnedFd;
+use std::{os::fd::OwnedFd, sync::Arc};
 
 use dwerg_anim::Time;
 use dwerg_layout::{OutputId, Rect};
@@ -19,6 +19,7 @@ use smithay::{
 
 use crate::{
     Presented,
+    color::Colour,
     latch::Kind,
     output::{Identity, NotTried},
     surface::Buffers,
@@ -300,6 +301,15 @@ pub trait Backend: std::any::Any {
         None
     }
 
+    /// Shows an output in this colour from now on, also when it goes dark and is lit again. A capture is without it.
+    fn set_colour(&mut self, _output: OutputId, _colour: &Arc<Colour>) {}
+
+    /// These monitors had these numbers in the last session. Says which ones they have in this one, also when they come
+    /// later. A backend that numbers its displays by what they are gives them the same ones by itself.
+    fn recall(&mut self, known: &[(OutputId, Identity)]) -> Vec<(OutputId, OutputId)> {
+        known.iter().map(|(id, _)| (*id, *id)).collect()
+    }
+
     /// The displays there are.
     fn outputs(&self) -> Vec<OutputInfo>;
 
@@ -455,6 +465,11 @@ pub trait Backend: std::any::Any {
 
     /// The time between two frames of an output, or the shortest one, as `wp_presentation` tells it.
     fn refresh(&self, output: OutputId) -> Refresh;
+
+    /// Display driver and the tearing state of its last flip.
+    fn game_display(&self, _output: OutputId) -> (String, String, bool) {
+        ("Software".into(), String::new(), false)
+    }
 }
 
 #[cfg(test)]
