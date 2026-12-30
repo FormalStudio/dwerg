@@ -1,9 +1,15 @@
 //! Who is logged in at the displays, by logind, and the way from one session to the next without an end of either.
 
-use std::{io, pin::pin, time::Duration};
+use std::{
+    fs::{File, TryLockError},
+    io,
+    os::unix::fs::OpenOptionsExt,
+    path::PathBuf,
+    pin::pin,
+    time::Duration,
+};
 
 use async_io::Timer;
-use async_lock::Mutex;
 use futures_lite::{StreamExt, future::or};
 use zbus::{
     Connection,
@@ -29,8 +35,6 @@ const MOST: u32 = 4;
 const LOCKS: Duration = Duration::from_secs(5);
 /// How long a login screen may take to be seen. With [`LOCKS`] it is less than a caller on the bus waits for an answer.
 const COMES: Duration = Duration::from_secs(12);
-/// Held for as long as one switch takes, since the next one has to find the login screen of the one before.
-static SWITCHES: Mutex<()> = Mutex::new(());
 
 /// A desktop that somebody has open.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -55,6 +59,12 @@ struct Found {
     has_desktop: bool,
 }
 
+impl Found {
+    fn is_desktop(&self) -> bool {
+        self.has_desktop && self.class.starts_with("user")
+    }
+}
+
 /// A login screen beside this session.
 enum LoginScreen {
     /// One that is there already.
@@ -77,10 +87,7 @@ impl Sessions {
     /// The desktops that are open, whoever has them.
     pub async fn open(&self) -> Result<Vec<Session>, Error> {
         let all = self.all().await?.into_iter();
-        Ok(all
-            .filter(|found| found.has_desktop && found.class.starts_with("user"))
-            .map(|found| found.session)
-            .collect())
+        Ok(all.filter(Found::is_desktop).map(|found| found.session).collect())
     }
 
     /// Has a session that is open be seen in place of this one. One that is locked still asks who it is.
@@ -101,9 +108,36 @@ impl Sessions {
     /// Locks this session, and then brings a login screen beside it. Everything in it goes on. Nothing changes on the
     /// displays unless the session has said that it is locked. It returns once the login screen is seen.
     pub async fn switch_user(&self, own: &str) -> Result<(), Error> {
-        let _alone = SWITCHES.lock().await;
+        // The shell and lock run in separate processes. Keep the inode in place so waiters always lock the same file.
+        let dir = match std::env::var_os("XDG_RUNTIME_DIR") {
+            Some(dir) => PathBuf::from(dir),
+            None => {
+                let cache =
+                    std::env::home_dir().ok_or_else(|| io::Error::from(io::ErrorKind::NotFound))?.join(".cache/dwerg");
+                std::fs::create_dir_all(&cache)?;
+                cache
+            }
+        };
+        let name = format!("dwerg-switch-{}-{SEAT}.lock", self.0.server_guid().as_str());
+        let guard = File::options().write(true).create(true).truncate(false).mode(0o600).open(dir.join(name))?;
+        let until = std::time::Instant::now() + LOCKS + COMES;
+        let mut waited = false;
+        loop {
+            match guard.try_lock() {
+                Ok(()) => break,
+                Err(TryLockError::Error(error)) => return Err(error.into()),
+                Err(TryLockError::WouldBlock) if std::time::Instant::now() >= until => return Err(Error::NotSeen),
+                Err(TryLockError::WouldBlock) => {
+                    waited = true;
+                    Timer::after(Duration::from_millis(25)).await;
+                }
+            }
+        }
         let own = self.path_of(own).await?;
         let screen = self.login_screen(&own).await?;
+        if waited && !matches!(screen, LoginScreen::There(_)) {
+            return Err(Error::NotSeen);
+        }
         self.lock(&own).await?;
         let seat = PropertiesProxy::new(&self.0, LOGIND, SEAT_PATH).await?;
         let mut changes = seat.receive_properties_changed().await?;
@@ -143,14 +177,30 @@ impl Sessions {
         or(pin!(comes), pin!(late)).await
     }
 
-    /// Has another login screen than this one be seen, where there is one, and says whether there is. `own` is as for
-    /// [`Self::can_switch_user`].
+    /// Has another login screen than this one be seen, where there is one, and says whether there is. It stays behind the
+    /// desktop of somebody else that is seen. `own` is as for [`Self::can_switch_user`].
     pub async fn go_to_another_login_screen(&self, own: &str) -> Result<bool, Error> {
         let own = self.path_of(own).await?;
         let all = self.all().await?;
         let other = all.iter().find(|found| found.class == "greeter" && found.session.path != own);
         let Some(other) = other else { return Ok(false) };
-        self.activate(&other.session.path).await?;
+        if !all.iter().any(|found| found.session.is_seen && found.is_desktop() && found.session.path != own) {
+            self.activate(&other.session.path).await?;
+        }
+        Ok(true)
+    }
+
+    /// Goes back to a desktop that this login screen came in front of although nobody asked for that, and says whether
+    /// there was one. Whoever asks for a login screen has locked before, so one that is open and not seen was in use. It
+    /// comes back locked, since nobody has said who sits there now, and stays where it is while it does not say that it is.
+    pub async fn give_back(&self) -> Result<bool, Error> {
+        let open = self.open().await?;
+        if open.iter().any(|session| session.is_seen) {
+            return Ok(false);
+        }
+        let Some(taken) = open.iter().find(|session| !session.is_locked) else { return Ok(false) };
+        self.lock(&taken.path).await?;
+        self.activate(&taken.path).await?;
         Ok(true)
     }
 
@@ -274,4 +324,129 @@ impl Sessions {
 fn is_gone(error: &Error) -> bool {
     let Error::Bus(zbus::Error::MethodError(name, ..)) = error else { return false };
     ["org.freedesktop.DBus.Error.UnknownObject", "org.freedesktop.login1.NoSuchSession"].contains(&name.as_str())
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, dead_code, reason = "shared bus fixture")]
+#[path = "../tests/daemon/mod.rs"]
+mod daemon;
+#[cfg(test)]
+#[allow(clippy::unwrap_used, dead_code, reason = "shared logind fixture")]
+#[path = "../tests/logind/mod.rs"]
+mod logind;
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, reason = "a test ends at the first thing that is wrong")]
+mod tests {
+    use std::{
+        process::Command,
+        sync::{Arc, Mutex},
+        time::Duration,
+    };
+
+    use super::{
+        Sessions,
+        daemon::Bus,
+        logind::{Logind, One},
+    };
+    use async_io::{Timer, block_on};
+    use futures_lite::future::{or, zip};
+    use zbus::{
+        connection::Builder,
+        interface,
+        zvariant::{ObjectPath, OwnedObjectPath},
+    };
+
+    type Unit = (String, String, String, String, String, String, OwnedObjectPath, u32, String, OwnedObjectPath);
+
+    fn root() -> OwnedObjectPath {
+        ObjectPath::from_static_str_unchecked("/").into()
+    }
+
+    /// Its units have begun, and their login screens take a while to be seen.
+    #[derive(Clone, Default)]
+    struct Systemd(Arc<Mutex<Vec<String>>>);
+
+    #[interface(name = "org.freedesktop.systemd1.Manager")]
+    impl Systemd {
+        fn list_units_by_patterns(&self, _states: Vec<String>, _patterns: Vec<String>) -> Vec<Unit> {
+            let none = String::new;
+            let of = |name: &String| {
+                (name.clone(), none(), "loaded".into(), "active".into(), none(), none(), root(), 0, none(), root())
+            };
+            self.0.lock().unwrap().iter().map(of).collect()
+        }
+
+        fn start_unit(&self, unit: String, _mode: &str) -> OwnedObjectPath {
+            self.0.lock().unwrap().push(unit);
+            root()
+        }
+    }
+
+    /// The shell, when the test below runs this file again.
+    #[test]
+    fn the_other_process() {
+        let Ok(address) = std::env::var("DWERG_SWITCH_TEST_BUS") else { return };
+        block_on(async {
+            let bus = Builder::address(&*address).unwrap().build().await.unwrap();
+            Sessions::new(&bus).switch_user("2").await.unwrap();
+        });
+    }
+
+    fn started(two_processes: bool) -> Vec<String> {
+        let bus = Bus::start();
+        block_on(async {
+            let (logind, systemd) = (Logind::default(), Systemd::default());
+            let machine = logind.on(bus.address()).await;
+            logind.opens(&machine, One::desktop("2", 1000, "own")).await;
+            let served = bus.builder().serve_at("/org/freedesktop/systemd1", systemd.clone()).unwrap();
+            let _served = served.name("org.freedesktop.systemd1").unwrap().build().await.unwrap();
+            let sessions = Sessions::new(&bus.connect().await);
+            let second = async {
+                let begun = async {
+                    while systemd.0.lock().unwrap().is_empty() {
+                        Timer::after(Duration::from_millis(20)).await;
+                    }
+                };
+                or(begun, async {
+                    Timer::after(Duration::from_secs(5)).await;
+                    panic!("no switch unit started");
+                })
+                .await;
+                let show = async {
+                    Timer::after(Duration::from_secs(1)).await;
+                    logind.opens(&machine, One::greeter("3")).await;
+                };
+                let (result, ()) = zip(sessions.switch_user("2"), show).await;
+                result.unwrap();
+                assert_eq!(logind.seen(), "3");
+            };
+            if two_processes {
+                let mut other = Command::new(std::env::current_exe().unwrap())
+                    .args(["--exact", "sessions::tests::the_other_process"])
+                    .env("DWERG_SWITCH_TEST_BUS", bus.address())
+                    .spawn()
+                    .unwrap();
+                second.await;
+                assert!(other.wait().unwrap().success());
+            } else {
+                let (result, ()) = zip(sessions.switch_user("2"), second).await;
+                result.unwrap();
+            }
+            assert_eq!(logind.take(), ["lock 2", "lock 2", "activate 3"]);
+            sessions.switch_user("2").await.unwrap();
+            assert_eq!(logind.take(), ["lock 2", "activate 3"]);
+            systemd.0.lock().unwrap().clone()
+        })
+    }
+
+    #[test]
+    fn one_process_that_is_asked_twice_starts_one_login_screen() {
+        assert_eq!(started(false), ["dwerg-switch@1.service"]);
+    }
+
+    #[test]
+    fn two_processes_that_are_asked_start_one_login_screen() {
+        assert_eq!(started(true), ["dwerg-switch@1.service"]);
+    }
 }

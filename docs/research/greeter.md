@@ -92,14 +92,19 @@ no login screen, so GDM stays installed.
 
 **What greetd needs of us.** 0.10.3 waits for a PAM module with the lock that all else needs too, so one that hangs blocked the
 next try, the end of the login screen and a new one until somebody ended the module as root, which `dev/vm/login` showed. It also panicked when a client left just
-after PAM's no, and never let anybody change a password that had expired. `packaging/greetd` has a patch for each of the first two together
-and one for the third. Neither is upstream yet, and with greetd's own package the login screen works, without these three.
+after PAM's no, and never let anybody change a password that had expired. It has its terminal be seen for each login screen, also
+after a session that ended while somebody else was at work. `packaging/greetd` has a patch for the first two together, one for the third and
+one for the fourth, under greetd's licence (`packaging/greetd/COPYING`). None is upstream yet, and with greetd's own package the login
+screen works, without these.
 
 ## A second user
 
 "Switch User" is the action `switch-user` of the shell on the user's bus (`org.freedesktop.Application.ActivateAction` at
 `org.dwerg.Shell`, no token), and `switch_user` in `dwerg-services`. It answers once the login screen is seen, or says why there is none.
-One switch runs at a time, so two that are asked for together end at one login screen.
+The lock calls the same service in its own process. The shell and lock take an exclusive file lock for the system bus
+and seat in the user's runtime directory (or private cache when there is no runtime directory). The kernel releases
+the lock when the descriptor closes, including on process exit. A caller that waited looks up the greeter again and
+activates it after locking the session. If the first request failed, the waiter reports failure without starting a second unit.
 `dwerg-setup` (`Sessions`) does it, in this order:
 
 1. It finds the login screen: one that is there already, or a new one by whatever started this session, which its PAM service
@@ -119,7 +124,10 @@ either, and greetd's exit code 1 is no failure for that unit.
 
 **A login screen takes the displays from nobody.** When a session ends while another user's is seen, `dwerg-session greet` waits
 until no desktop is seen before it starts the compositor. When the second user's session ends and the first login screen is there, that one is
-activated and the second greetd ends.
+activated, unless a desktop is seen, and the second greetd ends. greetd without our patch has taken the displays before `greet` runs. A
+desktop that is neither seen nor locked was in use then, since a switch locks first, so `greet` asks it to lock and goes back to it
+once logind says that it is locked. One that does not say so within 5 s stays where it is, and the login screen comes. Its user sees
+black for a moment and then their lock. GDM takes the displays in the same case, and nothing of ours runs there.
 
 **The picture does not stay** on the way to a second user: the curtain knows the terminals 7 to 9 only, so there is a black moment.
 

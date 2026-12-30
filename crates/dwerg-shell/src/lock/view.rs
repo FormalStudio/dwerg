@@ -14,7 +14,7 @@ use dwerg_ui::{
 use nd_adwaita::{Glyph, glyph};
 use nd_icons::Icon;
 
-use super::{Lock, Stage};
+use super::{Lock, Stage, Switch};
 use crate::a11y::{Board, Key, board_height};
 use crate::{look::Look, words};
 use dwerg_ui::gpui::{DispatchPhase, TouchDragEvent, TouchPhase, canvas};
@@ -24,13 +24,19 @@ const CLOCK: f32 = 0.14;
 const BELOW: f32 = 0.52;
 /// What the prompt takes with all of its notes. It begins higher where there is less room, so that it never moves for one.
 const PROMPT: f32 = 210.;
+const GAP: f32 = 12.;
+const BUTTON: f32 = 44.;
 /// What the time takes with its date, and what is kept free below it.
 const TIME: f32 = 192.;
 
 /// Where the time and what is under it begin. The way in goes before the time where there is no room for both. `face` is how
 /// high the picture above the name is.
 pub(crate) fn places(height: Pixels, face: f32, style: &Style) -> (Option<Pixels>, Pixels) {
-    let below = (height * BELOW).min(height - style.em(PROMPT));
+    positions(height, face, style, PROMPT)
+}
+
+fn positions(height: Pixels, face: f32, style: &Style, prompt: f32) -> (Option<Pixels>, Pixels) {
+    let below = (height * BELOW).min(height - style.em(prompt)).max(px(0.));
     let clock = (height * CLOCK).min(below - style.em(face) - style.em(TIME));
     ((clock >= px(0.)).then_some(clock), below)
 }
@@ -45,6 +51,7 @@ pub(crate) fn portrait(window: &Window) -> f32 {
 pub struct Screen {
     lock: Entity<Lock>,
     focus: FocusHandle,
+    switch: FocusHandle,
     board: Option<Entity<Board>>,
     hidden: bool,
     source: usize,
@@ -56,7 +63,8 @@ impl Screen {
             cx.observe(&lock, |_, _, cx| cx.notify()).detach();
             let focus = cx.focus_handle();
             window.focus(&focus, cx);
-            Self { lock, focus, board: None, hidden: false, source: 0 }
+            let switch = cx.focus_handle();
+            Self { lock, focus, switch, board: None, hidden: false, source: 0 }
         })
     }
 
@@ -218,7 +226,7 @@ pub(crate) fn notes<const N: usize>(notes: [Option<SharedString>; N], style: &St
     div().flex().flex_col().items_center().children(notes)
 }
 
-fn prompt(lock: &Lock, style: &Style) -> impl IntoElement + use<> {
+fn prompt(lock: &Lock, style: &Style, switch: Option<Stateful<Div>>, gap: Pixels) -> impl IntoElement + use<> {
     let written = lock.secret.text();
     // Not the letters, and how many there are only as well as anybody can see that writes them.
     let shown = match lock.stage {
@@ -239,9 +247,14 @@ fn prompt(lock: &Lock, style: &Style) -> impl IntoElement + use<> {
         .flex()
         .flex_col()
         .items_center()
-        .gap(style.em(12.))
+        .gap(gap)
         .child(style.text(div(), Type::Title).child(lock.user.clone()))
         .child(entry.show(style))
+        .children(switch)
+        .when(lock.switch == Switch::Failed, |column| {
+            let message = style.text(div().id("switch-error"), Type::Body).role(Name::Alert);
+            column.child(message.child("Couldn’t switch users. Try again."))
+        })
         .child(
             div()
                 .flex()
@@ -256,6 +269,10 @@ impl Render for Screen {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let style = Look::of(cx).overview.on(window);
         self.share_caps(window, cx);
+        let lock = self.lock.read(cx);
+        if (!lock.prompt || lock.switch == Switch::Hidden) && self.switch.is_focused(window) {
+            window.focus(&self.focus, cx);
+        }
         if !self.lock.read(cx).prompt {
             self.board = None;
             self.hidden = false;
@@ -263,11 +280,17 @@ impl Render for Screen {
             self.open_board(cx);
         }
         let screen = cx.weak_entity();
+        // Opening the keyboard on touch-down would move the button out from under the finger.
+        let button = std::rc::Rc::new(std::cell::Cell::new(None::<dwerg_ui::gpui::Bounds<Pixels>>));
+        let target = button.clone();
         let touch = canvas(
             |_, _, _| {},
             move |_, _, window, _| {
                 window.on_mouse_event(move |event: &TouchDragEvent, phase, _, cx| {
-                    if phase == DispatchPhase::Bubble && event.phase == TouchPhase::Started {
+                    if phase == DispatchPhase::Bubble
+                        && event.phase == TouchPhase::Started
+                        && !target.get().is_some_and(|bounds| bounds.contains(&event.position))
+                    {
                         screen
                             .update(cx, |screen, cx| {
                                 if screen.board.is_none() {
@@ -299,7 +322,9 @@ impl Render for Screen {
         let face = if lock.picture.is_some() || show_face { portrait(window) } else { 0. };
         let height = window.viewport_size().height;
         let room = if self.board.is_some() { height - board_height(height) } else { height };
-        let (above, below) = places(room, face, &style);
+        let show_switch = lock.prompt && lock.switch != Switch::Hidden;
+        let needed = if show_switch { PROMPT + GAP + BUTTON } else { PROMPT };
+        let (above, below) = positions(room, face, &style, needed);
         let at = |top| div().absolute().top(top).left_0().w_full().flex().justify_center();
         let now = lock.picture.unwrap_or_else(dwerg_services::clock::now);
         let clock = above.map(|above| at(above).child(clock(&lock.format, &now, &style)));
@@ -307,8 +332,38 @@ impl Render for Screen {
             return div().relative().size_full().text_color(white()).children(clock).into_any_element();
         }
         let layout = style.text(div(), Type::Title).absolute().top(style.em(7.)).right(style.em(16.));
+        let switch = show_switch.then(|| {
+            let busy = lock.switch == Switch::Busy;
+            let label = if busy { "Switching users…" } else { words::SWITCH_USER_ASKS };
+            let radius = style.em(22.);
+            let ring = self.switch.is_focused(window).then(|| style.shell.focus_ring(false, radius));
+            let ink = dwerg_ui::gpui::black();
+            style
+                .text(div().id("switch-user"), Type::Title)
+                .role(Name::Button)
+                .aria_label(label)
+                .track_focus(&self.switch)
+                .relative()
+                .flex()
+                .items_center()
+                .h(style.em(BUTTON))
+                .px(style.em(18.))
+                .rounded(radius)
+                .bg(ink.opacity(0.32))
+                .child(canvas(move |bounds, _, _| button.set(Some(bounds)), |_, _, _, _| {}).absolute().size_full())
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .when(!busy && lock.stage != Stage::Looks, |button| {
+                    button
+                        .hover(move |button| button.bg(ink.opacity(0.42)))
+                        .active(move |button| button.bg(ink.opacity(0.52)))
+                        .on_click(cx.listener(|screen, _, _, cx| screen.lock.update(cx, Lock::switch_user)))
+                })
+                .child(label)
+                .children(ring)
+        });
         let inside = if lock.prompt {
-            prompt(lock, &style).into_any_element()
+            let gap = if room < style.em(needed) { style.em(4.) } else { style.em(GAP) };
+            prompt(lock, &style, switch, gap).into_any_element()
         } else if let Some(reader) = reader(lock, &style) {
             reader.into_any_element()
         } else {
@@ -318,17 +373,43 @@ impl Render for Screen {
         let rows = (!lock.prompt)
             .then(|| crate::live::lock_rows(&lock.live, window.viewport_size().height - top, &style))
             .flatten();
-        let pressed = |screen: &mut Self, cx: &mut Context<Self>| screen.lock.update(cx, Lock::touched);
         div()
             .id("lock")
             .role(Name::Group)
             .aria_label(words::LOCK)
             .track_focus(&self.focus)
-            .on_key_down(cx.listener(|screen, event: &KeyDownEvent, _, cx| {
+            .on_key_down(cx.listener(|screen, event: &KeyDownEvent, window, cx| {
+                let lock = screen.lock.read(cx);
+                let focused = screen.switch.is_focused(window);
+                if lock.prompt && lock.switch != Switch::Hidden {
+                    match event.keystroke.key.as_str() {
+                        "tab" => {
+                            window.focus(if focused { &screen.focus } else { &screen.switch }, cx);
+                            cx.notify();
+                            return;
+                        }
+                        "enter" | "space" if focused => {
+                            if !event.is_held {
+                                screen.lock.update(cx, Lock::switch_user);
+                            }
+                            return;
+                        }
+                        _ => {}
+                    }
+                }
+                if focused {
+                    window.focus(&screen.focus, cx);
+                }
                 screen.lock.update(cx, |lock, cx| lock.key(event, cx));
             }))
             .on_modifiers_changed(cx.listener(|_, _, _, cx| cx.notify()))
-            .on_mouse_down(MouseButton::Left, cx.listener(move |screen, _, _, cx| pressed(screen, cx)))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|screen, _, window, cx| {
+                    window.focus(&screen.focus, cx);
+                    screen.lock.update(cx, Lock::touched);
+                }),
+            )
             .size_full()
             .relative()
             .text_color(white())

@@ -67,6 +67,8 @@ const NAME: Duration = Duration::from_secs(1);
 enum Stage {
     /// It has not begun, or has ended.
     Rest,
+    /// A previous try or its wait must end before Begin can be sent.
+    Pending,
     /// It has begun and asked nothing yet.
     Begins,
     /// It waits for the user.
@@ -75,8 +77,18 @@ enum Stage {
     Looks,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Switch {
+    Hidden,
+    Ready,
+    Busy,
+    Failed,
+}
+
 /// The lock, which the screens of all displays show.
 struct Lock {
+    switch: Switch,
+    users: Option<Task<()>>,
     keyboard: dwerg_settings::Keyboard,
     on_screen: bool,
     live: dwerg_services::live::Rows,
@@ -143,6 +155,8 @@ pub fn start(settings: &Settings, cx: &mut App) {
     let hours_24 = settings.clock.format.map_or(region.hours_24, |hours| hours == Hours::Day);
     let picture = std::env::var_os("DWERG_LOCK_PICTURE").is_some().then(dwerg_services::clock::now);
     let lock = cx.new(|cx| Lock {
+        switch: Switch::Hidden,
+        users: None,
         keyboard: settings.keyboard.clone(),
         on_screen: settings.accessibility.on_screen_keyboard,
         live: Default::default(),
@@ -195,20 +209,7 @@ pub fn start(settings: &Settings, cx: &mut App) {
         cover(&lock, cx);
         return;
     }
-    let profile = cx.background_spawn(async { crate::face::Profile::own(&crate::face::accounts().await) });
-    let owner = lock.downgrade();
-    cx.spawn(async move |cx| {
-        if let Some(profile) = profile.await {
-            owner
-                .update(cx, |lock, cx| {
-                    lock.user = profile.name.clone();
-                    lock.profile = Some(profile);
-                    cx.notify();
-                })
-                .ok();
-        }
-    })
-    .detach();
+    lock.update(cx, Lock::read_users);
     let on_lock = lock.downgrade();
     cx.spawn(async move |cx| {
         let _ = dwerg_services::live::follow_lock(|rows| {
@@ -341,8 +342,74 @@ impl Lock {
         .detach();
     }
 
+    fn read_users(&mut self, cx: &mut Context<Self>) {
+        let users = cx.background_spawn(async {
+            let accounts = crate::face::accounts().await;
+            let several = accounts.iter().filter(|a| !a.is_locked || a.chooses_password).nth(1).is_some();
+            let can_switch = if several && let Ok(bus) = dwerg_services::bus::system().await {
+                dwerg_services::machine::session::can_switch_user(&bus).await.unwrap_or(false)
+            } else {
+                false
+            };
+            (crate::face::Profile::own(&accounts), can_switch)
+        });
+        self.users = Some(cx.spawn(async move |owner, cx| {
+            let (profile, can_switch) = users.await;
+            owner
+                .update(cx, |lock, cx| {
+                    if let Some(profile) = profile {
+                        lock.user = profile.name.clone();
+                        lock.profile = Some(profile);
+                    }
+                    lock.switch = if can_switch { Switch::Ready } else { Switch::Hidden };
+                    cx.notify();
+                })
+                .ok();
+        }));
+    }
+
+    fn switch_user(&mut self, cx: &mut Context<Self>) {
+        if !self.prompt || !matches!(self.switch, Switch::Ready | Switch::Failed) || self.stage == Stage::Looks {
+            return;
+        }
+        self.users = None;
+        self.switch = Switch::Busy;
+        self.secret.clear();
+        self.entered = false;
+        self.alone = None;
+        self.password = None;
+        self.stage = Stage::Rest;
+        self.finger_ended(cx);
+        let request = cx.background_spawn(async {
+            let bus = dwerg_services::bus::system().await?;
+            dwerg_services::machine::session::switch_user(&bus).await
+        });
+        cx.spawn(async move |lock, cx| {
+            let result = request.await;
+            lock.update(cx, |lock, cx| {
+                lock.switch = Switch::Ready;
+                if let Err(error) = result {
+                    tracing::warn!(%error, "could not switch users");
+                    lock.note = None;
+                    lock.touched(cx);
+                    lock.switch = Switch::Failed;
+                } else {
+                    lock.leave(cx);
+                }
+                if lock.takes_fingers {
+                    lock.read_finger_anew(cx);
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
     /// A key went down in any of the screens.
     fn key(&mut self, event: &KeyDownEvent, cx: &mut Context<Self>) {
+        if self.switch == Switch::Busy {
+            return;
+        }
         let (key, modifiers) = (event.keystroke.key.as_str(), event.keystroke.modifiers);
         let woken = !self.prompt;
         if key == "space" && !event.is_held {
@@ -374,7 +441,7 @@ impl Lock {
     // The lock runs without the desktop shell. Its keys stay in this process.
     fn local_key(&mut self, key: crate::a11y::Key, cx: &mut Context<Self>) {
         use crate::a11y::Key;
-        if !self.prompt || self.stage == Stage::Looks {
+        if !self.prompt || self.switch == Switch::Busy || self.stage == Stage::Looks {
             return;
         }
         self.touched(cx);
@@ -390,6 +457,14 @@ impl Lock {
 
     /// Somebody is there, so the prompt is, and PAM is asked what it wants to know.
     fn touched(&mut self, cx: &mut Context<Self>) {
+        match self.switch {
+            Switch::Busy => return,
+            Switch::Failed => self.switch = Switch::Ready,
+            _ => {}
+        }
+        if !self.prompt {
+            self.read_users(cx);
+        }
         self.prompt = true;
         self.live_tick = None;
         self.alone = Some(cx.spawn(async move |lock, cx| {
@@ -406,7 +481,7 @@ impl Lock {
     fn leave(&mut self, cx: &mut Context<Self>) {
         self.secret.clear();
         match self.stage {
-            Stage::Begins => {
+            Stage::Pending | Stage::Begins => {
                 self.password = None;
                 self.stage = Stage::Rest;
             }
@@ -518,11 +593,11 @@ impl Lock {
 
     /// Goes on with what had to wait.
     fn go_on(&mut self, cx: &mut Context<Self>) {
-        if self.waits.is_none() && std::mem::take(&mut self.due) {
+        if self.switch != Switch::Busy && self.waits.is_none() && std::mem::take(&mut self.due) {
             self.read_finger(true, cx);
         }
         match self.stage {
-            Stage::Begins => self.begin(cx),
+            Stage::Pending => self.begin(cx),
             Stage::Asks { .. } if std::mem::take(&mut self.entered) => self.enter(cx),
             _ => {}
         }
@@ -532,7 +607,7 @@ impl Lock {
     /// Begins a try, in the process there is.
     fn begin(&mut self, cx: &mut Context<Self>) {
         if self.left.is_some() || self.waits.is_some() {
-            self.stage = Stage::Begins;
+            self.stage = Stage::Pending;
             return;
         }
         if self.password.is_none() {
@@ -628,7 +703,7 @@ impl Lock {
                 let answer = Order::Answer(self.secret.take());
                 self.send(&answer, cx);
             }
-            Stage::Rest | Stage::Begins | Stage::Asks { .. } => self.entered = true,
+            Stage::Rest | Stage::Pending | Stage::Begins | Stage::Asks { .. } => self.entered = true,
             Stage::Looks => {}
         }
     }

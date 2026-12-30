@@ -609,3 +609,206 @@ fn a_display_that_is_off_is_not_waited_for_and_shows_nothing_of_the_session_when
     assert_eq!(desk.report().locked, (true, true));
     assert!(is_black(&desk.capture(1)));
 }
+
+#[path = "../../crates/dwerg-setup/tests/logind/mod.rs"]
+#[expect(clippy::duplicate_mod, reason = "the greeter test keeps its logind fixture private")]
+#[allow(dead_code, reason = "only the sessions and the login screen are needed")]
+mod switching;
+
+#[test]
+fn switch_user_from_the_password_prompt() {
+    for (count, theme) in [(1, "light"), (2, "light"), (2, "dark")] {
+        switch_from_prompt(count, theme, false);
+    }
+}
+
+#[test]
+fn a_failed_switch_says_nothing_of_the_password_with_fingerprints_enabled() {
+    switch_from_prompt(2, "dark", true);
+}
+
+fn with_switch(
+    count: usize,
+    theme: &str,
+    fingers: bool,
+    displays: &[&str],
+    check: impl FnOnce(&Desk, &switching::Logind, &dyn Fn()),
+) {
+    use crate::{notices::Bus, settings_app::users::accounts};
+    use dwerg_test::{DeskOptions, program};
+    use switching::{Logind, One};
+
+    let bus = Bus::start();
+    let logind = Logind::default();
+    let (_accounts, calls) = async_io::block_on(accounts::start(&bus.address, count));
+    let _machine = async_io::block_on(async {
+        let machine = logind.on(&bus.address).await;
+        logind.opens(&machine, One::greeter("2")).await;
+        logind.opens(&machine, One { is_locked: true, ..One::desktop("1", 1000, "own") }).await;
+        machine
+    });
+    let config = tempfile::tempdir().unwrap();
+    let folder = config.path().join("dwerg");
+    std::fs::create_dir(&folder).unwrap();
+    let mut settings = format!("appearance.style = \"{theme}\"");
+    if !fingers {
+        settings.push_str("\nlock.fingerprint = false");
+    }
+    std::fs::write(folder.join("settings.toml"), settings).unwrap();
+    let desk = Desk::with(DeskOptions {
+        outputs: displays.iter().map(|display| (*display).into()).collect(),
+        clock: dwerg_comp::ClockKind::Real,
+        shell: Vec::new(),
+    });
+    desk.control(&Command::LockProgram(vec![
+        "env".into(),
+        format!("DBUS_SYSTEM_BUS_ADDRESS={}", bus.address),
+        format!("XDG_CONFIG_HOME={}", config.path().display()),
+        "XDG_SESSION_ID=1".into(),
+        program("dwerg-shell").display().to_string(),
+        "--lock".into(),
+    ]));
+    desk.control(&Command::AskLock);
+    desk.until("the lock reads the accounts", |_| calls.try_recv().is_ok());
+    desk.until("the lock is drawn", |r| r.surfaces.iter().any(|s| s.picture.is_some()));
+    let wake = || {
+        tap(&desk, 57);
+        desk.until("the prompt reads the accounts again", |_| calls.try_recv().is_ok());
+    };
+    check(&desk, &logind, &wake);
+}
+
+fn switch_prompt(desk: &Desk) -> Image {
+    let picture = || desk.capture(1).part((130, 280, 540, 360));
+    let mut last = picture();
+    let mut same = 0;
+    while same < 10 {
+        std::thread::sleep(ms(50));
+        let next = picture();
+        same = if next == last { same + 1 } else { 0 };
+        last = next;
+    }
+    last
+}
+
+fn switch_from_prompt(count: usize, theme: &str, fingers: bool) {
+    use dwerg_test::golden;
+    with_switch(count, theme, fingers, &["800x720"], |desk, logind, wake| {
+        wake();
+        let before = switch_prompt(desk);
+        tap(desk, 15);
+        let focused = switch_prompt(desk);
+        if count == 1 {
+            assert_eq!(before, focused);
+            assert!(focused.part((200, 174, 140, 44)).pixels.as_chunks::<4>().0.iter().all(|p| p[..3] == [0; 3]));
+            tap(desk, ENTER);
+            assert!(logind.take().is_empty());
+            return;
+        }
+        assert_ne!(before, focused);
+        if !fingers {
+            golden!("shell", &format!("lock-switch-{theme}"), focused);
+        }
+        if theme == "dark" {
+            logind.change("2", |one| one.class = "user");
+            tap(desk, 57);
+            let failed = switch_prompt(desk);
+            assert_ne!(focused, failed);
+            if fingers {
+                assert!(!is_black(&failed.part((0, 232, 540, 15))));
+                tap(desk, A);
+                let typed = switch_prompt(desk);
+                assert_ne!(typed.part((0, 125, 540, 37)), failed.part((0, 125, 540, 37)));
+                // The shared PAM fixture can add a reader. Only the alert line and its gap should disappear.
+                assert_eq!(failed.part((0, 261, 540, 99)), typed.part((0, 230, 540, 99)));
+            } else {
+                golden!("shell", "lock-switch-failed", failed);
+            }
+            assert!(desk.report().locked.0);
+            logind.change("2", |one| one.class = "greeter");
+            crate::a11y::tap(desk, 400., 476.);
+        } else {
+            tap(desk, ENTER);
+        }
+        desk.until("the login screen is active", |_| logind.seen() == "2");
+        assert_eq!(logind.take(), ["lock 1", "activate 2"]);
+        assert!(logind.is_locked("1") && desk.report().locked.0);
+    });
+}
+
+#[test]
+fn the_prompt_checks_for_a_login_screen_each_time_it_wakes() {
+    with_switch(2, "dark", false, &["800x720"], |desk, logind, wake| {
+        wake();
+        let ready = switch_prompt(desk);
+        tap(desk, ESCAPE);
+        logind.change("2", |one| one.class = "user");
+        wake();
+        let hidden = switch_prompt(desk);
+        assert_ne!(ready, hidden);
+        tap(desk, 15);
+        assert_eq!(hidden, switch_prompt(desk));
+        tap(desk, ESCAPE);
+        logind.change("2", |one| one.class = "greeter");
+        wake();
+        assert_eq!(ready, switch_prompt(desk));
+    });
+}
+
+#[test]
+fn a_short_display_has_room_for_every_note_with_switch_user() {
+    with_switch(2, "dark", false, &["800x720", "640x420"], |desk, logind, wake| {
+        wake();
+        switch_prompt(desk);
+        tap(desk, 58);
+        tap(desk, 15);
+        logind.change("2", |one| one.class = "user");
+        tap(desk, 57);
+        switch_prompt(desk);
+        let short = desk.capture(2);
+        // The button, the failure and Caps Lock fit above the space for the remaining notes.
+        let lit = |y| (0..640).any(|x| short.at(x, y) != BLACK);
+        assert!((234..278).any(lit) && (292..307).any(lit) && (320..344).any(lit));
+        assert!(!(365..420).any(lit));
+    });
+}
+
+#[test]
+fn the_entry_keeps_the_keyboard_when_the_focused_switch_disappears() {
+    with_switch(2, "dark", false, &["800x720"], |desk, logind, wake| {
+        wake();
+        let ready = switch_prompt(desk);
+        tap(desk, ESCAPE);
+        switch_prompt(desk);
+        logind.change("2", |one| one.class = "user");
+        logind.keeps_silent(1);
+        wake();
+        tap(desk, 15);
+        let button = |image: &Image| image.part((200, 174, 140, 44));
+        let focused = switch_prompt(desk);
+        assert_ne!(button(&focused), button(&ready));
+        assert!(!is_black(&button(&focused)));
+        desk.until("the button disappears", |_| is_black(&desk.capture(1).part((330, 454, 140, 44))));
+        let hidden = switch_prompt(desk);
+        tap(desk, A);
+        let typed = switch_prompt(desk);
+        assert_ne!(hidden, typed);
+        tap(desk, ESCAPE);
+        assert_ne!(typed, switch_prompt(desk));
+    });
+}
+
+#[test]
+fn the_name_and_entry_fit_above_the_keyboard_on_a_short_display() {
+    with_switch(2, "dark", false, &["640x420"], |desk, _, wake| {
+        wake();
+        desk.until("the switch is visible", |_| !is_black(&desk.capture(1).part((250, 234, 140, 44))));
+        crate::a11y::tap(desk, 320., 200.);
+        desk.until("the keyboard opens", |_| !is_black(&desk.capture(1).part((0, 350, 640, 70))));
+        desk.until("the name and entry fit", |_| {
+            let frame = desk.capture(1);
+            let visible = |y, h| !is_black(&frame.part((200, y, 240, h)));
+            visible(2, 15) && !visible(18, 4) && visible(24, 34) && visible(64, 44)
+        });
+    });
+}
