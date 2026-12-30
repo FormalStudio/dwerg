@@ -18,9 +18,7 @@ depends=(
 )
 makedepends=(clang git nasm pkgconf rustup wayland-protocols)
 optdepends=(
-    'archlinux-appstream-data: names, pictures and descriptions of the apps of the repositories in the store'
     'avahi: printers of the network'
-    'base-devel: build packages of the AUR in the store'
     'bluez-obex: files over Bluetooth'
     'cups: printers'
     'cups-pk-helper: add printers as a user who is no administrator of CUPS'
@@ -29,7 +27,7 @@ optdepends=(
     'libpulse: select system and microphone audio for recordings'
     'ddcutil: brightness keys on external monitors'
     'dwerg-clearstem: firmer small letters in GTK apps'
-    'flatpak: apps of Flathub and other remotes in the store'
+    'dwerg-store: find and install apps, and update packages from Settings'
     'fprintd: a finger that opens the lock'
     'fwupd: newer firmware for the parts of the machine'
     'geoclue: sunset for the night light, and the time zone where the machine is'
@@ -39,7 +37,7 @@ optdepends=(
     'iio-sensor-proxy: brightness that follows the light in the room'
     'gnome-keyring: a place for passwords'
     'pipewire-audio: the sounds of the volume keys and of notifications'
-    'polkit: install packages from the store'
+    'polkit: change what belongs to the whole machine from Settings'
     'sound-theme-freedesktop: these sounds'
     'trove: a file chooser, in place of the one of GTK'
     'wireplumber: sound, with pipewire'
@@ -63,7 +61,7 @@ build() {
     cd "$_root"
     DWERG_VERSION=$pkgver CARGO_PROFILE_RELEASE_STRIP=debuginfo CARGO_TARGET_DIR=$srcdir/target \
         cargo build --release --locked --package dwerg --package dwerg-plugin-api --package dwerg-plugin-host --package dwerg-curtain --package dwerg-shell --package dwerg-session --package dwerg-settings \
-        --package dwerg-settings-app --package dwerg-store --package dwerg-store-app --package dwerg-portal --package dwerg-services
+        --package dwerg-settings-app --package dwerg-portal --package dwerg-services
 }
 
 package() {

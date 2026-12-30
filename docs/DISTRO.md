@@ -26,6 +26,7 @@ the old ones is to revive them.
 | App toolkit and GNOME look | `FormalStudio/NativeDesktop` (`nd`, `nd-adwaita`) | Shared by Dwerg and the apps. May be extended for the installer |
 | Declarative system | `FormalStudio/formalspec` | Applies hosts today. `pacman(file = ...)` installs a package its project publishes. Has an `installer/iso` directory |
 | Boot splash | `FormalStudio/formalboot` | Works on KMS |
+| App store | `FormalStudio/store` | Moved out of this repository on 2026-12-30. Its package is `dwerg-store` |
 | File manager and viewer | Trove | Answers `org.freedesktop.FileManager1` and the previewer |
 | Linux on Apple Silicon | Aurora Silicon on Arch Linux ARM, on the owner's MacBook Pro 14 M4 | Its packages and kernel are pinned in the dotfiles' `fspec.lock` |
 | Current site | `FormalStudio/formalos-website` (Astro, `os.formalsnake.dev`), checked out as `~/Developer/ecosystem/formalsnake-os` | To be replaced |
@@ -49,20 +50,12 @@ distribution's updater.
 ## The app store
 
 Asked for on 2026-12-29: a store in the manner of Bazaar, written with NativeDesktop, that works with FormalSpec and
-without it. It has no repository of its own and never will: it shows what the machine's existing sources carry.
+without it. It has no catalogue of its own and never will: it shows what the machine's existing sources carry.
 
-| Question | Decision |
-| --- | --- |
-| Where it lives | `crates/dwerg-store` (catalog, sources, transactions, no UI) and `apps/dwerg-store` (the app) |
-| Sources | Every source the machine already has: the distro's repositories (pacman's sync databases on Arch, CachyOS's included), the AUR, every Flatpak remote (Flathub first). Names, icons, pictures and ratings come from AppStream, which those sources publish |
-| With FormalSpec | An install is `fspec app install <id>`: a commit to the spec, applied, pushed. Search is `fspec search`. Where the entry goes in the spec is a setting: the file, and this machine or this user |
-| Nothing behind the spec | With FormalSpec on, installs, removals and updates all go through the spec, AUR packages and Flatpak remotes other than Flathub included: fspec gets an `aur()` source and app entries that keep a remote. What the spec cannot do is refused with the reason, never done directly. Removing an app another file of the spec declares is refused and names that file |
-| Without FormalSpec | The same transactions run directly: a Flatpak app into the installation its remote belongs to (the user's, or the machine's, which asks for the password), the distro's package manager through polkit, an AUR package built as the user and installed the same way |
-| Which of the two | Decided when it starts: FormalSpec when `fspec` is installed and the machine has a spec, and a switch in the store's settings |
-| Updates | One list with the Updates page of Settings, from the same crate |
-| Bazaar, GNOME Software, Discover | GPL. Read for behaviour, never copied |
-
-Task `store`, started beside the gaps mission. Design in `docs/design/store/`, facts in `docs/research/store.md`.
+It is in [`FormalStudio/store`](https://github.com/FormalStudio/store), with its decisions, design and research, and has a
+package of its own, `dwerg-store`. Dwerg pins its backend by rev, for the Updates page of Settings and for the update check,
+so both show one list. That repository takes nothing from this one. Without the package the Updates page lists what is new and
+cannot update packages, since the helper that polkit starts is in it.
 
 ## Parts still to design
 

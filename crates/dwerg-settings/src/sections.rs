@@ -534,24 +534,6 @@ table! {
     }
 }
 
-table! {
-    /// The app store: where it writes down what it installs.
-    pub struct Store {
-        /// What installs and removes apps. FormalSpec writes them into the spec of the machine as well, where there is one.
-        pub engine: StoreEngine = StoreEngine::Automatic => Apps / File: "Install Apps With" {
-            words: "store software fspec formalspec spec declarative flatpak packages", plugin: Plugin::Never,
-        },
-        /// The file of the spec that lists the apps, from the folder of the spec on, like `hosts/laptop/apps.star`.
-        pub spec_file: Option<String> = None => Apps / File: "File for Installed Apps" {
-            words: "store fspec formalspec spec apps.star", plugin: Plugin::Never,
-        },
-        /// Whose list an app goes in.
-        pub spec_list: StoreList = StoreList::Automatic => Apps / File: "Add Installed Apps To" {
-            words: "store fspec formalspec spec host user machine", plugin: Plugin::Never,
-        },
-    }
-}
-
 choices! {
     /// What is shown of a live activity before unlocking.
     pub enum LiveLock {
@@ -561,26 +543,6 @@ choices! {
         Names = "names": "App Names Only",
         /// No activities.
         None = "none": "Hide",
-    }
-
-    /// What installs the apps of the store.
-    pub enum StoreEngine {
-        /// FormalSpec where the machine has a spec.
-        Automatic = "automatic": "Automatic",
-        /// FormalSpec.
-        FormalSpec = "formalspec": "FormalSpec",
-        /// The package managers.
-        Direct = "direct": "Package Managers",
-    }
-
-    /// The list of a spec that has the apps of the store.
-    pub enum StoreList {
-        /// The user's where the spec gives them one, else the machine's.
-        Automatic = "automatic": "Automatic",
-        /// The machine's.
-        Machine = "machine": "This Computer",
-        /// The user's.
-        User = "user": "This User",
     }
 
     /// What becomes of the notifications of an app.

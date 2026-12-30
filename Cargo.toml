@@ -27,7 +27,6 @@ dwerg-curtain = { path = "crates/dwerg-curtain" }
 dwerg-settings = { path = "crates/dwerg-settings" }
 dwerg-setup = { path = "crates/dwerg-setup" }
 dwerg-setup-ui = { path = "crates/dwerg-setup-ui" }
-dwerg-store = { path = "crates/dwerg-store" }
 dwerg-theme = { path = "crates/dwerg-theme" }
 dwerg-plugin-api = { path = "crates/dwerg-plugin-api" }
 # For the tests of other crates only.
@@ -58,6 +57,9 @@ fs-notifd = { git = "https://github.com/FormalStudio/FormalShell", rev = "7fdfc1
 fs-tray = { git = "https://github.com/FormalStudio/FormalShell", rev = "7fdfc1d4bd8b41e08c216265a27105aece065306" }
 fs-upower = { git = "https://github.com/FormalStudio/FormalShell", rev = "7fdfc1d4bd8b41e08c216265a27105aece065306" }
 
+# The backend of the app store, for the Updates page and the update check. The app and the helper are that repository's package.
+dwerg-store = { git = "https://github.com/FormalStudio/store", rev = "322ccd2a728ba355f8482bbdd1f3ce50b455d613" }
+
 anyhow = "1"
 async-channel = "2"
 async-executor = "1"
@@ -80,14 +82,12 @@ calcard = { version = "0.3.14", default-features = false }
 calloop-wayland-source = "0.4"
 chrono = { version = "0.4", default-features = false, features = ["clock", "unstable-locales"] }
 clap = { version = "4", features = ["derive"] }
-fspec-gate = { git = "https://github.com/FormalStudio/formalspec", rev = "75429a131ff8508202c7128355bb5cb2c1f85d17" }
 ttfx = { git = "https://github.com/omacom/ttfx.git", rev = "14ed2742596f0056b13e25d14a83ea851adc2294", default-features = false }
 cosmic-text = { version = "0.19", default-features = false, features = ["fontconfig", "std", "swash"] }
 drm = "0.14"
 drm-ffi = "0.9"
 # In the version that resvg has.
 fontdb = { version = "0.23", default-features = false, features = ["fontconfig", "memmap"] }
-flate2 = "1"
 futures-lite = "2"
 gbm = { version = "0.18", default-features = false, features = ["drm-support"] }
 icu_normalizer = { version = "2", default-features = false, features = ["compiled_data"] }
@@ -107,21 +107,16 @@ pipewire = "0.10.1"
 png = "0.18"
 pure-rust-locales = "0.8.2"
 qrcodegen = "1.8"
-# The version that others have.
-quick-xml = "0.41"
 re_mp4 = "0.6"
 # The version that Smithay has.
 reis = "0.7.1"
 rustix = { version = "1", features = ["event", "fs", "mm", "net", "param", "pipe", "process", "rand", "stdio", "system", "thread", "time"] }
 resvg = { version = "0.46", default-features = false }
 roxmltree = "0.21"
-# The lists of CachyOS are packed with Zstandard.
-ruzstd = { version = "0.9", default-features = false, features = ["std"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha1_smol = "1"
 shlex = "2"
-tar = { version = "0.4", default-features = false }
 tempfile = "3"
 thiserror = "2"
 toml = "0.9"
@@ -219,11 +214,6 @@ dwerg-settings-app = [
   "nd", "nd-backend-gpui", "nd-ui", "qrcodegen", "roxmltree", "rustix", "serde", "toml", "tracing", "tracing-subscriber", "wayland-client",
   "wayland-protocols-wlr", "xcursor", "xkbcommon", "zbus", "zeroize",
 ]
-dwerg-store = [
-  "dwerg-settings", "async-channel", "blocking", "flate2", "fspec-gate", "quick-xml", "rustix", "ruzstd", "serde", "serde_json", "sha2", "tar",
-  "thiserror", "tracing", "ureq", "url",
-]
-dwerg-store-app = ["async-channel", "async-io", "dwerg-store", "dwerg-theme", "image", "zbus", "nd", "nd-adwaita", "nd-backend-gpui", "nd-icons", "tracing", "tracing-subscriber"]
 dwerg-theme = ["image", "jxl-oxide", "material-colors", "serde", "serde_json", "tempfile", "thiserror", "toml"]
 dwerg-curtain = ["libc", "rustix", "serde", "serde_json", "tempfile", "tracing", "tracing-subscriber"]
 dwerg-session = ["dwerg-curtain", "dwerg-settings", "dwerg-setup", "dwerg-theme", "zbus", "async-channel", "async-io", "clap", "futures-lite", "libc", "rustix", "serde", "serde_json", "tracing", "tracing-subscriber"]

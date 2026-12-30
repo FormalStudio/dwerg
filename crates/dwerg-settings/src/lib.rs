@@ -82,7 +82,7 @@ pub use sections::{
     Accent, Antialiasing, App, AppNotices, Appearance, BACKGROUNDS, Bar, BarDisplays, BarEdge, BarHide, BarLockKeys,
     BarTray, Bluetooth, Click, Clock, Dock, Drag, FirstDay, Fit, Follow, Fonts, Headphones, Hinting, Hours,
     MatugenStyle, Motion, Never, NowPlaying, Overview, PICTURES, Picture, Privacy, QuickSettings, Scheme, ScreenEdges,
-    Store, StoreEngine, StoreList, Tiling, TilingLayout,
+    Tiling, TilingLayout,
 };
 pub use sections::{GamePower, GameRefresh, OverlayPlane, Tearing};
 pub use sections::{Live, LiveLock};
@@ -214,8 +214,6 @@ record::table! {
         pub pointing_stick: PointingStick,
         /// Single devices.
         pub input: Input,
-        /// The app store.
-        pub store: Store,
         /// What is seen to while nobody looks.
         pub housekeeping: Housekeeping,
         /// What the next login begins with.

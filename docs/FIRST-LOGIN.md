@@ -19,6 +19,9 @@ In GNOME, in the folder with the one for your machine:
 sudo pacman -U ./dwerg-*.pkg.tar.zst
 ```
 
+The app store is a package of its own, `dwerg-store`, from the [releases of the Store](https://github.com/FormalStudio/store/releases).
+Settings updates packages with it.
+
 Nothing has to be enabled or started again, and GNOME goes on. Its settings, its default apps and its login stay as they are.
 
 ## Log in
