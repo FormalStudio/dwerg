@@ -8,6 +8,7 @@ mod gestures;
 mod hold;
 pub mod hotkeys;
 pub mod inhibit;
+mod keymaps;
 pub mod keys;
 mod layouts;
 mod overlays;

@@ -31,7 +31,7 @@ use tracing_subscriber::{EnvFilter, filter::LevelFilter};
 const STALL: Duration = Duration::from_millis(200);
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
-    if dwerg_comp::idle::effect_process()? {
+    if dwerg_comp::idle::effect_process()? || dwerg_comp::seat::layout_process()? {
         return Ok(());
     }
     dwerg_tty::hold_signals()?;

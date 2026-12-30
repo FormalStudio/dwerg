@@ -155,6 +155,7 @@ fn a_layout_of_its_own_is_the_apps_until_a_real_key() {
     let (mut app, layout) = focused(&desk);
     let (ears, mut program) = (app.keyboard.clone(), shell(&desk));
     let keyboard = keyboard(&mut program, Some(FACES));
+    desk.settle();
     assert_eq!(told(&mut app, &ears), [""; 0], "nothing is typed yet");
     keyboard.key(0, A, 1);
     program.sync();
@@ -184,6 +185,7 @@ fn an_app_that_loses_the_keyboard_reads_by_the_real_one_again() {
     let (mut app, layout) = focused(&desk);
     let (ears, mut program) = (app.keyboard.clone(), shell(&desk));
     let keyboard = keyboard(&mut program, Some(FACES));
+    desk.settle();
     keyboard.key(0, A, 1);
     program.sync();
     app.sync();

@@ -10,8 +10,8 @@ use std::{
 };
 use std::{
     io::{self, Read, Write},
-    process::{Child, Command, Stdio},
-    sync::{Arc, Mutex},
+    process::{Command, Stdio},
+    sync::Arc,
 };
 use ttfx::{
     cli::Cli,
@@ -23,7 +23,11 @@ use ttfx::{
 };
 
 use super::art::GLYPHS;
-use crate::{State, desktop::Pixels};
+use crate::{
+    State,
+    desktop::Pixels,
+    process::{Process, Reap},
+};
 
 const NAMES: [&str; 37] = [
     "beams",
@@ -267,32 +271,6 @@ pub fn effect_process() -> io::Result<bool> {
     Ok(true)
 }
 
-// Close a blocked reader as soon as the cover disappears. The reader thread
-// owns the wait, so waking never waits for process exit.
-struct Process(Mutex<Option<Child>>);
-impl Process {
-    fn stop(&self) {
-        if let Ok(mut guard) = self.0.lock()
-            && let Some(child) = guard.as_mut()
-        {
-            let _ = child.kill();
-        }
-    }
-}
-// This guard lives only on the reader thread, including all error paths.
-struct Reap {
-    process: Arc<Process>,
-}
-impl Drop for Reap {
-    fn drop(&mut self) {
-        let child = self.process.0.lock().unwrap_or_else(|e| e.into_inner()).take();
-        if let Some(mut child) = child {
-            let _ = child.kill();
-            let _ = child.wait();
-        }
-    }
-}
-
 fn play(
     owner: Reap,
     banner: &Banner,
@@ -310,11 +288,7 @@ fn play(
     if banner.cells.is_empty() || asked.recv().is_err() {
         return Ok(());
     }
-    let (mut input, mut frames) = {
-        let mut guard = owner.process.0.lock().map_err(|_| io::ErrorKind::BrokenPipe)?;
-        let child = guard.as_mut().ok_or(io::ErrorKind::BrokenPipe)?;
-        (child.stdin.take().ok_or(io::ErrorKind::BrokenPipe)?, child.stdout.take().ok_or(io::ErrorKind::BrokenPipe)?)
-    };
+    let (mut input, mut frames) = { (owner.input()?, owner.output()?) };
     serde_json::to_writer(&mut input, &(name, size, banner.input()))?;
     drop(input);
     let mut glyphs = grid::Ink::new(grid);
@@ -391,7 +365,7 @@ impl Player {
             Command::new("/proc/self/exe").arg(HELPER).stdin(Stdio::piped()).stdout(Stdio::piped()),
         )
         .ok()?;
-        let owner = Reap { process: Arc::new(Process(Mutex::new(Some(child)))) };
+        let owner = Reap::new(child);
         let process = Arc::downgrade(&owner.process);
         thread::Builder::new()
             .name("ttfx".into())

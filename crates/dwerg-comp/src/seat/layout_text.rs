@@ -4,39 +4,24 @@
 //! the whole section, and Xwayland refuses the layout and goes on with the one before: it wants virtual modifiers and a
 //! compatibility map of each. It also knows no name of a key with more than four characters.
 
-use std::{
-    collections::{BTreeMap, BTreeSet},
-    fs::File,
-    io::{self, Write as _},
-    os::{fd::AsFd as _, unix::fs::FileExt as _},
-};
+use std::collections::{BTreeMap, BTreeSet};
 
-use rustix::fs::{MemfdFlags, memfd_create};
-use smithay::{
-    input::keyboard::KeymapFile,
-    reexports::wayland_server::protocol::wl_keyboard::{KeymapFormat, WlKeyboard},
-};
+use smithay::input::keyboard::xkb;
 
 /// The most characters in the name of a key in X11.
 const NAME: usize = 4;
 
-/// Gives an app the layout.
-pub(super) fn send(layout: &KeymapFile, to: &WlKeyboard) -> io::Result<()> {
-    let mut text = Ok(String::new());
-    layout.with_fd(true, |fd, size| text = fd.try_clone_to_owned().and_then(|fd| read(&File::from(fd), size)))?;
-    let Some(text) = complete(&text?) else { return layout.send(to) };
-    let mut file = File::from(memfd_create("dwerg-layout", MemfdFlags::CLOEXEC)?);
-    file.write_all(text.as_bytes())?;
-    file.write_all(&[0])?;
-    to.keymap(KeymapFormat::XkbV1, file.as_fd(), text.len() as u32 + 1);
-    Ok(())
+/// The layout as every app that is typed into is given it. This takes as long as compiling it did.
+pub(super) fn text(layout: &xkb::Keymap) -> String {
+    let text = layout.get_as_string(xkb::KEYMAP_FORMAT_TEXT_V1);
+    complete(&text).filter(|whole| is_layout(whole)).unwrap_or(text)
 }
 
-/// The text of a file that ends with a zero.
-fn read(file: &File, size: usize) -> io::Result<String> {
-    let mut text = vec![0; size.saturating_sub(1)];
-    file.read_exact_at(&mut text, 0)?;
-    String::from_utf8(text).map_err(io::Error::other)
+/// Whether xkbcommon can read it. What it wrote itself includes no file.
+fn is_layout(text: &str) -> bool {
+    let context = xkb::Context::new(xkb::CONTEXT_NO_DEFAULT_INCLUDES | xkb::CONTEXT_NO_ENVIRONMENT_NAMES);
+    let (format, flags) = (xkb::KEYMAP_FORMAT_TEXT_V1, xkb::KEYMAP_COMPILE_NO_FLAGS);
+    xkb::Keymap::new_from_string(&context, text.to_owned(), format, flags).is_some()
 }
 
 /// A layout that xkbcommon wrote, with what Xwayland needs besides, or none when it has all of that or cannot be given it.
@@ -149,8 +134,6 @@ fn short_names<'a>(parts: &[(usize, Part<'a>)]) -> Option<BTreeMap<&'a str, Stri
 #[cfg(test)]
 #[allow(clippy::unwrap_used, reason = "a test ends at the first thing that is wrong")]
 mod tests {
-    use smithay::input::keyboard::xkb;
-
     use super::*;
 
     fn written(text: &str) -> String {

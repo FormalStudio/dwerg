@@ -7,9 +7,12 @@ use std::{
         fd::{AsRawFd as _, RawFd},
         unix::{net::UnixStream, process::CommandExt as _},
     },
-    process::{Child, Command},
+    process::{Child, ChildStdin, ChildStdout, Command, ExitStatus},
     str::FromStr,
-    sync::atomic::{AtomicUsize, Ordering},
+    sync::{
+        Arc, Mutex, PoisonError,
+        atomic::{AtomicUsize, Ordering},
+    },
     time::Duration,
 };
 
@@ -59,6 +62,57 @@ pub(crate) fn descends(process: i32, from: i32) -> bool {
     let parents = std::iter::successors(stat(process, 1), |process| stat(*process, 1));
     // One that ends on the way can leave its number to another, so there is no end to be sure of.
     parents.take(100).take_while(|parent: &i32| *parent > 1).any(|parent| parent == from)
+}
+
+/// A program that one thread waits for and another one can end. That closes what the first one reads from.
+pub(crate) struct Process(Mutex<Option<Child>>);
+
+impl Process {
+    pub fn stop(&self) {
+        if let Some(child) = self.0.lock().unwrap_or_else(PoisonError::into_inner).as_mut() {
+            let _ = child.kill();
+        }
+    }
+}
+
+/// The side of the thread that waits. The program does not outlive this.
+pub(crate) struct Reap {
+    pub process: Arc<Process>,
+}
+
+impl Reap {
+    pub fn new(child: Child) -> Self {
+        Self { process: Arc::new(Process(Mutex::new(Some(child)))) }
+    }
+
+    pub fn input(&self) -> io::Result<ChildStdin> {
+        self.takes(|child| child.stdin.take())
+    }
+
+    pub fn output(&self) -> io::Result<ChildStdout> {
+        self.takes(|child| child.stdout.take())
+    }
+
+    fn takes<T>(&self, what: impl FnOnce(&mut Child) -> Option<T>) -> io::Result<T> {
+        let mut child = self.process.0.lock().unwrap_or_else(PoisonError::into_inner);
+        child.as_mut().and_then(what).ok_or(io::ErrorKind::BrokenPipe.into())
+    }
+
+    /// For one that has closed its output, since nobody can stop it any more.
+    pub fn wait(self) -> io::Result<ExitStatus> {
+        let child = self.process.0.lock().unwrap_or_else(PoisonError::into_inner).take();
+        child.ok_or(io::ErrorKind::BrokenPipe)?.wait()
+    }
+}
+
+impl Drop for Reap {
+    fn drop(&mut self) {
+        let child = self.process.0.lock().unwrap_or_else(PoisonError::into_inner).take();
+        if let Some(mut child) = child {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+    }
 }
 
 /// How much of the environment of a process is looked through. An app says itself how long it is.

@@ -52,7 +52,7 @@ enum Backend {
 }
 
 fn main() -> Result<ExitCode, Box<dyn std::error::Error>> {
-    if dwerg_comp::idle::effect_process()? {
+    if dwerg_comp::idle::effect_process()? || dwerg_comp::seat::layout_process()? {
         return Ok(ExitCode::SUCCESS);
     }
     dwerg_tty::hold_signals()?;

@@ -9,6 +9,7 @@ mod behind;
 mod cursor;
 mod fingers;
 mod holder;
+mod keymaps;
 mod layout_text;
 mod silent;
 pub(crate) mod tablet;
@@ -42,6 +43,7 @@ use crate::{
     surface::{root_of, takes_input},
     wm::shape,
 };
+pub use keymaps::layout_process;
 use typed::Hears;
 
 pub(crate) use fingers::slot;

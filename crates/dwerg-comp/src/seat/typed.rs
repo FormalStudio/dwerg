@@ -24,13 +24,13 @@ use smithay::{
         input_method::{InputMethodManagerState, InputMethodSeat},
         text_input::TextInputSeat,
         virtual_keyboard::{
-            VirtualKeyboardBackend, VirtualKeyboardDevice, VirtualKeyboardHandler, VirtualKeyboardManagerState,
-            VirtualKeyboardSpecialEvent,
+            ClientKeymap, PendingKeymap, VirtualKeyboardBackend, VirtualKeyboardDevice, VirtualKeyboardHandler,
+            VirtualKeyboardManagerState, VirtualKeyboardSpecialEvent, WaitingRequests,
         },
     },
 };
 
-use super::{XKB_KEYS, layout_text, silent::Silence};
+use super::{XKB_KEYS, keymaps::Keymaps, silent::Silence};
 use crate::{
     State,
     access::{Access, Restricted},
@@ -90,6 +90,7 @@ pub struct Typed {
     /// The focused app knows of other modifiers than those of the real keyboard.
     pub(super) holds: bool,
     symbols: Symbols,
+    pub(super) keymaps: Keymaps,
 }
 
 impl Typed {
@@ -110,6 +111,7 @@ impl Typed {
             secret: None,
             holds: false,
             symbols: Symbols::default(),
+            keymaps: Keymaps::default(),
         }
     }
 }
@@ -206,7 +208,7 @@ impl State {
         if let Some(focus) = self.keyboard_focus()
             && is_shells(&focus)
             && !self.is_locked()
-            && device.and_then(|d| d.client()).is_some_and(|client| Some(client) == focus.client())
+            && device.is_some_and(|device| Some(device.creator()) == focus.client().as_ref())
             && self.seats.seat().text_input().text_field().is_some_and(|field| field.surface == focus)
         {
             return Some(focus);
@@ -231,11 +233,7 @@ impl State {
             if told.map_or(seats.id(), |at| self.seats.typed.told[at].1) == keymap.id() {
                 continue;
             }
-            if keymap.id() == seats.id() {
-                send_keymap(&keymap, &to);
-            } else {
-                was_sent(layout_text::send(&keymap, &to));
-            }
+            send_keymap(&keymap, &to);
             if let Some(at) = told {
                 self.seats.typed.told.remove(at);
             }
@@ -247,7 +245,7 @@ impl State {
         let mut modifiers = said.map(|(_, modifiers)| *modifiers).unwrap_or_default();
         // An input method was told the layout in use and hands the keys on as it got them.
         let method = self.seats.seat().input_method().keyboard_grab_client();
-        if method.is_some() && method == device.client() {
+        if method.as_ref() == Some(device.creator()) {
             modifiers.layout_effective = keyboard.modifier_state().serialized.layout_effective;
         }
         self.seats.typed.holds = true;
@@ -268,7 +266,7 @@ impl State {
             Some(at) => self.seats.typed.down.remove(at).2,
             None if !pressed => return,
             None => {
-                if self.comes_too_late(device.client().as_ref(), Some(key)) {
+                if self.comes_too_late(Some(device.creator()), Some(key)) {
                     return;
                 }
                 let Some(to) = self.typed_into(Some(&device)) else { return };
@@ -341,6 +339,7 @@ impl State {
 
     /// The keyboard goes to another surface, and with that nothing is held any more for the one that had it.
     pub(super) fn leaves_typed(&mut self) {
+        self.seats.typed.keymaps.focus += 1;
         self.reads_by_seat();
         self.seats.typed.down.clear();
         self.seats.typed.secret = None;
@@ -357,16 +356,24 @@ fn asks_secret(surface: &WlSurface, hint: ContentHint, purpose: ContentPurpose) 
 }
 
 fn send_keymap(keymap: &KeymapFile, to: &WlKeyboard) {
-    was_sent(keymap.send(to));
-}
-
-fn was_sent(sent: std::io::Result<()>) {
-    if let Err(error) = sent {
+    if let Err(error) = keymap.send(to) {
         tracing::warn!(%error, "an app was not given the layout of what types into it");
     }
 }
 
 impl VirtualKeyboardHandler for State {
+    fn compile_keymap(&mut self, pending: PendingKeymap, keymap: ClientKeymap) {
+        self.compile_in_turn(pending, keymap);
+    }
+
+    fn replay_requests(&mut self, requests: WaitingRequests) {
+        self.replay_in_turn(requests);
+    }
+
+    fn input_target(&self, _: &VirtualKeyboardDevice) -> u64 {
+        self.seats.typed.keymaps.focus
+    }
+
     fn process_virtual_keyboard_event(&mut self, event: InputEvent<VirtualKeyboardBackend>) {
         match event {
             InputEvent::Keyboard { event } => {
@@ -384,7 +391,7 @@ impl VirtualKeyboardHandler for State {
                 all.retain(|(of, _)| *of != device);
                 all.push((device.clone(), SerializedMods { depressed, latched, locked, layout_effective }));
                 // A program can hold Ctrl for a click.
-                let late = self.comes_too_late(device.client().as_ref(), None);
+                let late = self.comes_too_late(Some(device.creator()), None);
                 if let Some(to) = self.typed_into(Some(&device)).filter(|_| !late) {
                     self.reads_by(&device, &to);
                 }
