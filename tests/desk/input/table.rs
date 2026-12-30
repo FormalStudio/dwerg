@@ -104,8 +104,7 @@ fn comes_of(action: Action) -> (String, &'static [&'static str]) {
         Action::Lock => of("Locked"),
         Action::Zoom | Action::ZoomIn => of("Zoom {"),
         Action::ZoomOut => ("Zoom {".into(), &["Super+Alt+8"]),
-        other =>
- panic!("what comes of {}?", other.name()),
+        other => panic!("what comes of {}?", other.name()),
     }
 }
 

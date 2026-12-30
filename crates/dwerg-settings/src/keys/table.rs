@@ -367,8 +367,7 @@ pub(super) static ROWS: &[Row] = &[
     row(StopInputCapture, "stop-input-capture", "Stop Input Capture", Always, &["Super+Shift+Escape"])
         .gnome(Gnome::whole(mutter!("cancel-input-capture"))),
     row(Zoom, "zoom", "Zoom", Always, &["Super+Alt+8"]).gnome(Gnome::whole(media!("magnifier"))),
-    row(ZoomIn, "zoom-in", "Zoom In", Always, &["Super+Alt+equal"])
-        .gnome(Gnome::whole(media!("magnifier-zoom-in"))),
+    row(ZoomIn, "zoom-in", "Zoom In", Always, &["Super+Alt+equal"]).gnome(Gnome::whole(media!("magnifier-zoom-in"))),
     row(ZoomOut, "zoom-out", "Zoom Out", Always, &["Super+Alt+minus"])
         .gnome(Gnome::whole(media!("magnifier-zoom-out"))),
     told("screen-reader", "Screen Reader", Always, &["Super+Alt+s"])

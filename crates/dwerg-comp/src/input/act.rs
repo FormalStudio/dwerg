@@ -105,8 +105,9 @@ impl State {
             Action::RestoreShortcuts => self.restore_shortcuts(),
             Action::StopInputCapture => self.stop_capture(),
             // The record of each says which package it waits for.
-            Action::Switch { which: Cycle::Regions | Cycle::RegionsAtOnce, .. }
-            | Action::RotationLock => tracing::info!(action = action.name(), "nothing does this yet"),
+            Action::Switch { which: Cycle::Regions | Cycle::RegionsAtOnce, .. } | Action::RotationLock => {
+                tracing::info!(action = action.name(), "nothing does this yet")
+            }
             Action::Zoom => self.toggle_zoom(),
             Action::ZoomIn => self.zoom_by(1.),
             Action::ZoomOut => self.zoom_by(-1.),
