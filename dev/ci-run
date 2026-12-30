@@ -1,0 +1,55 @@
+#!/bin/sh
+# Runs one command on GitHub's runners, on both architectures, against this tree as it is: uncommitted and untracked
+# files included, the working tree and the index untouched.
+#
+#   dev/ci-run NAME [--patch FILE]... COMMAND
+#
+# COMMAND runs at the root of the tree, as `meshtop build -- COMMAND` runs it. A patch is applied to what is sent only.
+# Each architecture's log and what the run left in artifacts and tests/golden land in artifacts/ci-runs/NAME-<run>.
+set -eu
+
+[ $# -ge 2 ] || { sed -n '2,8p' "$0"; exit 2; }
+name=$1
+shift
+cd "$(git rev-parse --show-toplevel)"
+
+scratch=$(mktemp -d)
+trap 'rm -f "$scratch/index"; rmdir "$scratch"' EXIT
+export GIT_INDEX_FILE="$scratch/index"
+git read-tree HEAD
+git add --all
+while [ "$1" = --patch ]; do
+    git apply --cached "$2"
+    shift 2
+done
+commit=$(git commit-tree "$(git write-tree)" -p HEAD -m "ci-run $name")
+unset GIT_INDEX_FILE
+
+branch=ci-run/$name
+git push --quiet --force origin "$commit:refs/heads/$branch"
+gh workflow run ci.yml --ref "$branch" --field run="$*" >/dev/null
+
+run=
+for _ in $(seq 40); do
+    run=$(gh run list --workflow ci.yml --branch "$branch" --event workflow_dispatch --json databaseId,headSha \
+        --jq "[.[] | select(.headSha == \"$commit\")][0].databaseId // empty")
+    [ -z "$run" ] || break
+    sleep 3
+done
+[ -n "$run" ] || { echo "ci-run: GitHub started no run for $branch" >&2; exit 1; }
+echo "ci-run: $(gh run view "$run" --json url --jq .url)"
+
+# A request that fails while the run goes on says nothing about the run.
+until [ "$(gh run view "$run" --json status --jq .status 2>/dev/null)" = completed ]; do
+    sleep 60
+done
+
+out=artifacts/ci-runs/$name-$run
+mkdir -p "$out"
+gh run view "$run" --json jobs --jq '.jobs[] | select(.conclusion != "skipped") | "\(.databaseId) \(.name) \(.conclusion)"' | while read -r job arch result; do
+    gh run view --job "$job" --log > "$out/$arch.log" 2>&1 || true
+    echo "ci-run: $arch $result, log $out/$arch.log"
+done
+gh run download "$run" --dir "$out" 2>/dev/null || true
+git push --quiet origin --delete "$branch"
+[ "$(gh run view "$run" --json conclusion --jq .conclusion)" = success ]
