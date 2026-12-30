@@ -116,16 +116,18 @@ fn fallback(side: Pixels, ink: Hsla) -> AnyElement {
 }
 
 impl Art {
+    pub(in crate::quick) const THUMBNAIL_WIDTH: f32 = 44.;
+
     pub(in crate::quick) fn thumbnail(art: Option<&Self>, style: &Style, ink: Hsla) -> Div {
         let image = match art.and_then(|art| art.row.as_ref()) {
             Some(image) => {
                 let (w, h) = dimensions(image);
-                let scale = (44. / w).min(38. / h);
+                let scale = (Self::THUMBNAIL_WIDTH / w).min(38. / h);
                 img(image.clone()).w(style.em(w * scale)).h(style.em(h * scale)).into_any_element()
             }
             None => fallback(style.em(28.), ink),
         };
-        centre(div()).w(style.em(44.)).flex_none().child(image)
+        centre(div()).w(style.em(Self::THUMBNAIL_WIDTH)).flex_none().child(image)
     }
 }
 

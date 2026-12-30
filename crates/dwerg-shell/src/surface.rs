@@ -178,7 +178,7 @@ impl Surface {
         self.role.ready(serial);
     }
 
-    /// Takes the keyboard while it can be seen, or lets go of it. For a panel, a dash and a banner.
+    /// Takes the keyboard while visible, or releases it. For the panel, dash, banner and headphones chip.
     pub fn set_keyboard(&self, on: bool) {
         self.role.set_keyboard(on.into());
         wayland_flush(&self.role);

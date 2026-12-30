@@ -47,12 +47,17 @@ fully round ends. It stays at the bottom centre as readings arrive and the conne
 * When a case opens nearby, show the charge or "Nearby" under the name and a "Connect" button at the end for 6 s.
   The button is 80 by 36 px with round ends and a 13 % fill. While connecting, hide the button and show
   "Connecting…". On failure, replace the reading with "Connect failed" in `caption` and show the button again.
+  Fit the status to its remaining width when the interface font is wide.
   With `headphones.auto-connect` on (the default), connect once when the case opens with both paired, trusted buds
   charging inside. Otherwise offer Connect. After a manual disconnect, wait for the next opening after a close
   or a loss of contact lasting eight seconds.
-* Show "Battery low" for 3 s with the charge of the bud that crossed 20 % or 10 %. Warn once per threshold per bud,
-  never while charging. When both cross together, show the lower charge and announce both readings.
-* The pointer holds the chip open. Leaving closes it 1 s later. It never takes the keyboard.
+* Show "Left bud low" or "Right bud low" for 3 s with the charge of the bud that crossed 20 % or 10 %. Warn once per
+  threshold per bud, never while charging. If both cross together, show "Both buds low" with the lower charge and
+  announce both readings. A headset with one battery says "Battery low".
+* The pointer holds the chip open. Leaving closes it 1 s later.
+* Opening the chip leaves the keyboard with the app. When no notification banner is open, Super+N focuses Connect
+  and holds the chip open. Show the shell focus ring. Enter or Space connects, Escape dismisses the chip.
+  Both actions return the keyboard to the app.
 * Hide the chip while the panel is open or the screen is locked. Only low battery warnings bypass Do Not Disturb.
 
 **Mode OSD.** 63 px high, fully round, 22 px, the mode's icon at 32 px, 18 px, its name in `title`, 28 px. 1.5 s after the

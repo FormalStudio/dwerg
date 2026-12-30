@@ -11,7 +11,7 @@ use dwerg_services::{
     headphones::{Battery, Event, Events, Headset},
     machine::bluetooth::{Device, DeviceState},
 };
-use dwerg_ui::gpui::{App, AppContext, Context, DisplayId, Entity, Task, WeakEntity};
+use dwerg_ui::gpui::{App, AppContext, Context, DisplayId, Entity, FocusHandle, Task, WeakEntity};
 use std::{collections::HashSet, time::Duration};
 
 #[derive(Default)]
@@ -52,6 +52,16 @@ impl Line {
             Self::Connected => "Connected",
             Self::Failed => "Connect failed",
             Self::Low(_) => "Battery low",
+        }
+    }
+
+    fn status(self) -> &'static str {
+        match self {
+            Self::Offer => "Nearby",
+            Self::Low(Battery::Left) => "Left bud low",
+            Self::Low(Battery::Right) => "Right bud low",
+            Self::Low(Battery::Both) => "Both buds low",
+            _ => self.text(),
         }
     }
 
@@ -152,6 +162,12 @@ impl Quick {
         }
     }
 
+    pub(crate) fn focus_moment(&mut self, cx: &mut Context<Self>) {
+        if let Some(view) = &self.moments.view {
+            view.update(cx, View::focus_connect);
+        }
+    }
+
     pub(super) fn hide_moment(&mut self, cx: &mut App) {
         self.moments.pending = None;
         if let Some(view) = &self.moments.view {
@@ -245,6 +261,7 @@ struct View {
     picture: Picture,
     visible: bool,
     held: bool,
+    focus: Option<FocusHandle>,
     opens: bool,
     timer: Option<Task<()>>,
 }
@@ -263,6 +280,7 @@ impl View {
             picture,
             visible: false,
             held: false,
+            focus: None,
             opens: false,
             timer: None,
         });
@@ -298,6 +316,7 @@ impl View {
     }
 
     fn show(&mut self, picture: Picture, cx: &mut Context<Self>) {
+        self.release_keyboard();
         self.opens |= !self.visible;
         self.visible = true;
         self.picture = picture;
@@ -307,7 +326,7 @@ impl View {
 
     fn expire(&mut self, seconds: u64, cx: &mut Context<Self>) {
         self.timer = None;
-        if self.held || !self.visible {
+        if self.held || self.focus.is_some() || !self.visible {
             return;
         }
         self.timer = Some(cx.spawn(async move |view, cx| {
@@ -316,7 +335,30 @@ impl View {
         }));
     }
 
+    fn focus_connect(&mut self, cx: &mut Context<Self>) {
+        let Some(surface) = self.surface.clone().filter(|_| self.visible && self.picture.line.button()) else {
+            return;
+        };
+        let focus = cx.focus_handle().tab_stop(true);
+        self.timer = None;
+        self.focus = Some(focus.clone());
+        surface.set_keyboard(true);
+        cx.defer(move |cx| {
+            surface.window().update(cx, |_, window, cx| window.focus(&focus, cx)).ok();
+        });
+        cx.notify();
+    }
+
+    fn release_keyboard(&mut self) {
+        if self.focus.take().is_some()
+            && let Some(surface) = &self.surface
+        {
+            surface.set_keyboard(false);
+        }
+    }
+
     fn hide(&mut self) {
+        self.release_keyboard();
         self.timer = None;
         self.held = false;
         self.opens = false;

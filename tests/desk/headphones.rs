@@ -1,5 +1,5 @@
 //! The shell receives real machine events on the stage, with no Bluetooth adapter.
-use crate::stage::{LEFT, Scene, Stage};
+use crate::stage::{ENTER, ESCAPE, LEFT, Scene, Stage};
 use dwerg_comp::control::Command;
 use dwerg_test::{Report, Role, golden, program};
 use std::{
@@ -13,15 +13,22 @@ fn moment(report: &Report) -> Option<[f64; 4]> {
 }
 
 fn scene(scheme: &str, state: &str, log: &std::path::Path) -> Stage {
+    with_settings(scheme, state, log, Scene { settings: "", ..Scene::default() })
+}
+
+fn with_settings(scheme: &str, state: &str, log: &std::path::Path, scene: Scene<'_>) -> Stage {
     let settings = format!(
-        "appearance.style = '{scheme}'\nmotion.reduced = {}\nheadphones.auto-connect = {}\nnotifications.do-not-disturb = {}",
+        "appearance.style = '{scheme}'\nmotion.reduced = {}\nheadphones.auto-connect = {}\nnotifications.do-not-disturb = {}\n{}",
         state != "motion",
         state != "offer",
-        state == "low" || state == "quiet"
+        state == "low" || state == "quiet",
+        scene.settings
     );
     let source = format!("STAGE_HEADPHONES={}", log.display());
     let event = format!("STAGE_MOMENT={state}");
-    let stage = Scene { settings: &settings, environment: &[&source, &event], ..Scene::default() }.open();
+    let mut environment = vec![source.as_str(), event.as_str()];
+    environment.extend_from_slice(scene.environment);
+    let stage = Scene { settings: &settings, environment: &environment, ..scene }.open();
     assert!(moment(&stage.desk.report()).is_none());
     fs::write(log.with_extension("show"), state).unwrap();
     stage
@@ -166,4 +173,109 @@ fn opening_the_panel_while_connecting_consumes_the_connected_event() {
     fs::write(log.with_extension("finish"), "").unwrap();
     stage.settle();
     assert!(moment(&stage.desk.report()).is_none());
+}
+
+const LONG: &str = "STAGE_NAME=Studio AirPods Pro (2nd generation)";
+const SHORT: &str = "STAGE_NAME=AirPods Pro";
+
+fn take(state: &str, name: &str, settings: &str, language: &str, full: bool) -> ((f64, f64), dwerg_test::Image) {
+    let folder = tempfile::tempdir().unwrap();
+    let mut environment = vec![name];
+    if full {
+        environment.push("STAGE_FULL=1");
+    }
+    let scene = Scene { settings, environment: &environment, language, ..Scene::default() };
+    let stage = with_settings("dark", state, &folder.path().join("request"), scene);
+    stage.rest(|r| moment(r).is_some());
+    let [x, y, w, h] = moment(&stage.desk.report()).unwrap();
+    ((w, h), stage.desk.capture(1).part((x as u32, y as u32, w as u32, h as u32)))
+}
+
+#[test]
+fn a_long_name_moves_neither_the_picture_nor_the_controls() {
+    for state in ["connected", "offer", "failed", "connecting"] {
+        let (size, long) = take(state, LONG, "", "en_US.UTF-8", false);
+        assert_eq!(size, (248., 63.));
+        golden!("headphones", &format!("long-{state}"), long.clone());
+        let (_, short) = take(state, SHORT, "", "en_US.UTF-8", false);
+        // The picture, the second line and the button stay where they are with a short name.
+        let button = if matches!(state, "offer" | "failed") { (157, 0, 91, 63) } else { (236, 0, 12, 63) };
+        for part in [(0, 0, 60, 63), (0, 35, 248, 28), button] {
+            assert!(long.part(part) == short.part(part), "{state} {part:?}");
+        }
+    }
+}
+
+#[test]
+fn full_charge() {
+    for state in ["connected", "offer", "connecting"] {
+        let (_, image) = take(state, LONG, "", "en_US.UTF-8", true);
+        golden!("headphones", &format!("full-{state}"), image);
+    }
+}
+
+#[test]
+fn large_text_and_rtl() {
+    for state in ["connected", "offer", "failed", "connecting"] {
+        let (_, large) = take(state, LONG, "fonts.scale = 1.5", "en_US.UTF-8", true);
+        golden!("headphones", &format!("large-{state}"), large);
+        let (_, rtl) = take(state, LONG, "", "ar_EG.UTF-8", true);
+        golden!("headphones", &format!("rtl-{state}"), rtl);
+    }
+}
+
+#[test]
+fn wide_font() {
+    for state in ["failed", "connecting", "offer"] {
+        let (_, image) = take(state, SHORT, "fonts.interface = 'Adwaita Mono 11'", "en_US.UTF-8", true);
+        golden!("headphones", &format!("mono-{state}"), image);
+    }
+}
+
+#[test]
+fn a_click_and_leaving_closes() {
+    let folder = tempfile::tempdir().unwrap();
+    let log = folder.path().join("request");
+    let stage = scene("dark", "offer", &log);
+    stage.rest(|r| moment(r).is_some());
+    let [x, y, w, h] = moment(&stage.desk.report()).unwrap();
+    stage.point(x + w - 50., y + h / 2.);
+    stage.click(LEFT);
+    stage.rest(|_| log.exists());
+    fs::write(log.with_extension("finish"), "").unwrap();
+    stage.settle();
+    stage.point(320., 300.);
+    stage.desk.until("the chip closes after the pointer leaves", |r| moment(r).is_none());
+}
+
+#[test]
+fn the_notification_shortcut_focuses_connect_and_returns_the_keyboard() {
+    for key in [ESCAPE, ENTER, 57] {
+        let folder = tempfile::tempdir().unwrap();
+        let log = folder.path().join("request");
+        let stage = scene("dark", "offer", &log);
+        stage.rest(|r| moment(r).is_some());
+        let [x, y, w, h] = moment(&stage.desk.report()).unwrap();
+        let crop = (x as u32, y as u32, w as u32, h as u32);
+        let before = stage.desk.capture(1).part(crop);
+        stage.desk.control(&Command::Key { code: 125, pressed: true });
+        stage.press(49);
+        stage.desk.control(&Command::Key { code: 125, pressed: false });
+        stage.rest(|r| moment(r).is_some());
+        let focused = stage.desk.capture(1).part(crop);
+        assert!(before != focused);
+        if key == ENTER {
+            golden!("headphones", "focus", focused);
+        }
+        stage.key(key);
+        if key == ESCAPE {
+            stage.rest(|r| moment(r).is_none());
+            assert!(!log.exists());
+        } else {
+            stage.rest(|_| log.exists());
+            assert_eq!(fs::read_to_string(&log).unwrap(), "connect");
+        }
+        stage.key(30);
+        assert!(stage.app.borrow().heard.keyboard.iter().any(|e| matches!(e, wl_keyboard::Event::Key { key: 30, .. })));
+    }
 }

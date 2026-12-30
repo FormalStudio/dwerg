@@ -1136,8 +1136,16 @@ impl State {
             return there.or_else(|| of(Role::Lock)).map(|s| s.surface.clone());
         }
         // Search always wants the keyboard, so a dash behind it would never get what it asks for.
-        let order =
-            [Role::Dialog, Role::Popup, Role::Dash, Role::Search, Role::Banner, Role::Panel, Role::WindowDialog];
+        let order = [
+            Role::Dialog,
+            Role::Popup,
+            Role::Dash,
+            Role::Search,
+            Role::Banner,
+            Role::Osd,
+            Role::Panel,
+            Role::WindowDialog,
+        ];
         let first = order.into_iter().find_map(of)?;
         if first.role == Role::Search
             && let Some(viewer) = self.preview_focus()

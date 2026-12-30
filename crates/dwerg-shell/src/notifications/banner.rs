@@ -324,8 +324,10 @@ impl Banner {
     }
 
     /// Expands it and gives it the keyboard. Escape and what is done with it let go of that.
-    pub fn take_keyboard(&mut self, cx: &mut Context<Self>) {
-        let (Some(surface), Some(kept)) = (self.surface.clone().filter(|_| self.is_open), &self.kept) else { return };
+    pub fn take_keyboard(&mut self, cx: &mut Context<Self>) -> bool {
+        let (Some(surface), Some(kept)) = (self.surface.clone().filter(|_| self.is_open), &self.kept) else {
+            return false;
+        };
         let card = self.hands.focus((kept.number, On::Card, 0), cx);
         self.has_keyboard = true;
         surface.set_keyboard(true);
@@ -336,6 +338,7 @@ impl Banner {
                 tracing::debug!("the banner went before it had the keyboard: {error}");
             }
         });
+        true
     }
 
     fn let_go(&mut self) {

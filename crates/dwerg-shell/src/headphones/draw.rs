@@ -11,8 +11,8 @@ use dwerg_services::{
 };
 use dwerg_ui::{
     gpui::{
-        Context, InteractiveElement, IntoElement, ParentElement, Render, Role, StatefulInteractiveElement, Styled,
-        Window, canvas, div, rgb,
+        Context, InteractiveElement, IntoElement, KeyDownEvent, ParentElement, Render, Role, SharedString,
+        StatefulInteractiveElement, Styled, Window, canvas, div, rgb,
     },
     style::Type,
 };
@@ -82,24 +82,39 @@ impl Render for View {
         }
         let ink = style.shell.on_osd;
         let line = picture.line;
-        let mut detail = style.row().gap(em(16.)).text_color(ink.opacity(0.72));
-        let level = picture.level();
-        if line != Line::Offer || level.is_none() {
-            let status = if line == Line::Offer { "Nearby" } else { line.text() };
+        let edge = em(10.);
+        let gap = em(8.);
+        let button_width = em(80.);
+        let detail_gap = em(16.);
+        let battery = em(16.);
+        let battery_gap = em(6.);
+        let mut detail = style.row().gap(detail_gap).text_color(ink.opacity(0.72));
+        let reading =
+            picture.level().filter(|_| line != Line::Failed).map(|level| (level, words::percent(level.percent)));
+        if line != Line::Offer || reading.is_none() {
+            let status = SharedString::from(line.status());
             let step = if line.button() { Type::Caption } else { Type::Body };
-            detail = detail.child(style.text(div().min_w_0().truncate(), step).child(status));
+            let mut width = room.width - edge * 2. - em(Art::THUMBNAIL_WIDTH) - gap;
+            if line.button() {
+                width -= gap + button_width;
+            }
+            if let Some((_, charge)) = &reading {
+                width -= detail_gap + battery + battery_gap + style.text_width(charge, Type::Title, window);
+            }
+            let label = style.clone().fitted(style.text_width(&status, step, window), width - em(1.));
+            detail = detail.child(label.text(div().whitespace_nowrap(), step).child(status));
         }
-        if let Some(level) = level.filter(|_| line != Line::Failed) {
+        if let Some((level, charge)) = reading {
             let flow = if level.charging { Flow::In(None) } else { Flow::Out(None) };
             let icon = battery_icon(Power { charge: level.percent, flow });
             let colour = if level.percent <= 20 && !level.charging { rgb(0xff938c).into() } else { ink };
             let reading = style
                 .row()
                 .flex_none()
-                .gap(em(6.))
+                .gap(battery_gap)
                 .text_color(colour)
-                .child(glyph(icon, em(16.), colour, STROKE))
-                .child(words::percent(level.percent));
+                .child(glyph(icon, battery, colour, STROKE))
+                .child(charge);
             detail = detail.child(style.text(reading, Type::Title));
         }
         let mut text = div().min_w_0().flex_1();
@@ -113,7 +128,7 @@ impl Render for View {
                 .role(Role::Button)
                 .aria_label("Connect")
                 .flex_none()
-                .w(em(80.))
+                .w(button_width)
                 .h(em(36.))
                 .rounded_full()
                 .flex()
@@ -126,7 +141,18 @@ impl Render for View {
                     cx.stop_propagation();
                     view.click(true, cx);
                 }));
-            style.text(button, Type::Title).child("Connect")
+            let mut button = style.text(button, Type::Title).child("Connect");
+            if let Some(focus) = &self.focus {
+                button = button.track_focus(focus).child(style.shell.focus_ring(false, em(18.))).on_key_down(
+                    cx.listener(|view, event: &KeyDownEvent, _, cx| {
+                        if event.keystroke.key == "escape" {
+                            cx.stop_propagation();
+                            view.hide();
+                        }
+                    }),
+                );
+            }
+            button
         });
         let view = cx.entity();
         let radius = room.height / 2.;
@@ -147,8 +173,8 @@ impl Render for View {
             .aria_label(picture.announcement())
             .bg(style.shell.osd)
             .text_color(ink)
-            .gap(em(8.))
-            .px(em(10.))
+            .gap(gap)
+            .px(edge)
             .rounded(radius)
             .on_hover(cx.listener(|view, held, _, cx| {
                 view.held = *held;
@@ -188,6 +214,9 @@ mod tests {
         assert_eq!(picture.level(), level(12));
         picture.line = Line::Low(Battery::Left);
         assert_eq!(picture.level(), level(20));
+        assert_eq!(picture.line.status(), "Left bud low");
+        assert_eq!(Line::Low(Battery::Right).status(), "Right bud low");
+        assert_eq!(Line::Low(Battery::Single).status(), "Battery low");
         picture.line = Line::Connected;
         picture.set.left = None;
         assert_eq!(picture.level(), level(12));
@@ -205,6 +234,7 @@ mod tests {
             name: "AirPods Pro".into(),
             line: Line::Low(Battery::Both),
         };
+        assert_eq!(picture.line.status(), "Both buds low");
         assert_eq!(picture.announcement(), "Left earbud 20%, right earbud 19%");
     }
 

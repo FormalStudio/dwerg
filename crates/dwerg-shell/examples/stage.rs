@@ -76,7 +76,8 @@ fn headphones(log: PathBuf, cx: &mut App) -> Entity<Machine> {
     let moment = std::env::var("STAGE_MOMENT").ok();
     let device = Device {
         path: path.clone(),
-        alias: if moment.is_some() { "AirPods Pro" } else { "AirPods Pro 3" }.into(),
+        alias: std::env::var("STAGE_NAME")
+            .unwrap_or_else(|_| if moment.is_some() { "AirPods Pro" } else { "AirPods Pro 3" }.into()),
         icon: "audio-headset".into(),
         paired: true,
         trusted: true,
@@ -148,7 +149,9 @@ fn headphones(log: PathBuf, cx: &mut App) -> Entity<Machine> {
                 machine
                     .update(cx, |machine: &mut Machine, cx| {
                         let mut radio = bluetooth;
-                        let charge = |percent| Some(Level { percent, charging: false });
+                        let full = std::env::var_os("STAGE_FULL").is_some();
+                        let charge =
+                            move |percent| Some(Level { percent: if full { 100 } else { percent }, charging: false });
                         let mut buds = Headset { left: charge(82), right: charge(79), case: charge(64), ..set };
                         match state.as_str() {
                             "connected" | "motion" => {}

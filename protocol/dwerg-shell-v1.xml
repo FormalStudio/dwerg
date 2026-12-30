@@ -341,8 +341,8 @@
 
     <request name="set_keyboard">
       <description summary="take the keyboard, or let go of it">
-        For panel, dash and banner while they can be seen; the other roles have a rule of their own. The focus goes
-        back to where it was when the surface lets go or closes.
+        For panel, dash, banner and the headphones OSD while visible. Focus goes back to where it was when
+        the surface lets go or closes.
       </description>
       <arg name="on" type="uint" summary="0 or 1"/>
     </request>

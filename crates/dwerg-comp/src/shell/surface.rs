@@ -115,7 +115,7 @@ impl Dispatch2<DwergSurfaceV1, State> for Object {
                 state.redraw_all();
             }
             Request::SetKeyboard { on } => {
-                if !matches!(s.role, Role::Panel | Role::Dash | Role::Banner) {
+                if !matches!(s.role, Role::Panel | Role::Dash | Role::Banner) && !s.is_moment() {
                     return wrong_role(object, "set_keyboard", s.role);
                 }
                 s.keyboard = on != 0;

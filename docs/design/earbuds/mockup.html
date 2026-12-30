@@ -449,7 +449,7 @@ const SHEETS = {
     return el('div', '', { style: { display: 'grid', gridTemplateColumns: '560px 560px', gap: '22px 28px', padding: '28px', width: '1204px', height: '1492px', alignContent: 'start' } },
       named('Panel, from the bar', one('both', new Panel('both').node)), named('Bluetooth in quick settings', (() => { const o = output(560, 620, place(quick('headset'), 152, 38)); const b = barItem('headset'); b.style.right = '104px'; o.querySelector('.bar').append(b); return o; })()),
       named('Connected', still('both', moment('both', 'Connected'))), named('Case opened, not connected', output(560, 220, centre(moment('elsewhere', '', 'Connect')))),
-      named('Connected, one battery', still('headset', moment('headset', 'Connected'))), named('Low battery, in the bar too', still('low', moment('low', 'Battery low'))),
+      named('Connected, one battery', still('headset', moment('headset', 'Connected'))), named('Low battery, in the bar too', still('low', moment('low', 'Both buds low'))),
       named('Noise control by key', still('both', modeOsd('nc'))), named('Connected, the case is shut', still('both', moment('both', 'Connected'))));
   },
   deeper() {

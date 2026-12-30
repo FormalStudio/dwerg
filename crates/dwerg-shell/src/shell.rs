@@ -428,8 +428,10 @@ impl Shell {
             "focus-bar" => self.focus_bar(cx),
             "focus-dash" => self.focus_dash(cx),
             "focus-notification" => {
-                if let Some(banner) = &self.banner {
-                    banner.update(cx, Banner::take_keyboard);
+                if !self.banner.as_ref().is_some_and(|banner| banner.update(cx, Banner::take_keyboard))
+                    && let Some(quick) = &self.quick
+                {
+                    quick.update(cx, Quick::focus_moment);
                 }
             }
             _ => {
