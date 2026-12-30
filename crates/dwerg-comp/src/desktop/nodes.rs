@@ -472,7 +472,11 @@ impl DesktopState {
     pub(super) fn seen(&self, id: WindowId) -> Option<Seen> {
         let picture = self.stretched.get(&id).copied();
         let own = || Some(Seen { rect: self.layout.window(id)?.rect, picture });
-        self.seen.get(&id).copied().or_else(own)
+        let mut seen = self.seen.get(&id).copied().or_else(own)?;
+        if let Some((_, lift)) = self.pan.filter(|(window, _)| *window == id) {
+            seen.rect.y -= lift;
+        }
+        Some(seen)
     }
 
     /// The windows that are minimized or not other than the last time, whether they are, and whether they were still on
@@ -621,7 +625,7 @@ impl DesktopState {
                 motion.to(now, target, SWITCH);
             }
         }
-        screen.known.clone_from(&ids);
+        let known_before = std::mem::replace(&mut screen.known, ids);
         screen.release = None;
         let slide = sample(scene, screen.slide);
         let sliding = self.slides(scene, screen, now) || slide.value != at(&order);
@@ -657,7 +661,8 @@ impl DesktopState {
                 }
                 _ => place,
             };
-            let is_new = known.is_none();
+            // An empty one that the desktop left out was there all along, and comes with the overview.
+            let is_new = known.is_none() && !known_before.contains(id);
             let Some(mut space) = known.or_else(|| Space::new(scene, screen, *id, place.clone(), self.overview)) else {
                 continue;
             };

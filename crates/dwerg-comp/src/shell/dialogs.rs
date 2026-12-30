@@ -9,6 +9,16 @@ use super::{RoleSurface, place};
 use crate::State;
 
 impl RoleSurface {
+    /// A modal dialog stays in the private dialog layer, even when its frame names a window.
+    pub(super) fn caller(&self) -> Option<WindowId> {
+        if self.role != Role::Dialog {
+            return None;
+        }
+        let frame =
+            self.parts.iter().find(|part| part.kind == dwerg_protocol::server::dwerg_surface_v1::Kind::Frame)?;
+        WindowId::new(frame.target)
+    }
+
     /// The window that a dialog is about.
     pub(super) fn window(&self) -> Option<WindowId> {
         if self.role == Role::WindowDialog { self.name.parse().ok().and_then(WindowId::new) } else { None }
@@ -31,6 +41,9 @@ impl State {
         let s = &self.shell.surfaces[i];
         match s.role {
             Role::WindowDialog => self.window_node(s.window()?),
+            Role::Osd if s.is_input() && s.name == "keyboard" => {
+                self.desktop.layer(s.on, crate::desktop::Layer::Dialog)
+            }
             role => self.desktop.layer(s.on, place::layer(role)),
         }
     }

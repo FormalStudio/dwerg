@@ -298,6 +298,20 @@ pub struct Shortcut {
 impl Shortcut {
     /// The key above Tab, whatever is on it.
     pub const ABOVE_TAB: &str = "AboveTab";
+
+    /// As somebody reads it, with what is on the key and not the name of that.
+    pub fn said(&self) -> String {
+        let mut said = self.clone();
+        said.key = match self.key.as_str() {
+            "space" => "Space".into(),
+            "Prior" => "Page Up".into(),
+            "Next" => "Page Down".into(),
+            "Return" => "Enter".into(),
+            key if key.chars().count() == 1 => key.to_uppercase(),
+            key => key.replace('_', " "),
+        };
+        said.to_string()
+    }
 }
 
 impl Setting for Shortcut {
@@ -696,6 +710,10 @@ impl Setting for KeyboardOption {
 table! {
     /// Keyboards.
     pub struct Keyboard {
+        /// The engines beside the layouts on the bar, with their framework's name first.
+        pub input_methods: Vec<String> = Vec::new() => Keyboard / File: "Input Methods" {
+            words: "ibus fcitx5 engine", plugin: Plugin::Never,
+        },
         /// The layouts, the first one in use at the start, or the system's. Four count, which is as many as XKB takes.
         pub layouts: Vec<KeyboardLayout> = Vec::new() => Keyboard / Shown: "Layouts" {
             words: "input sources language", plugin: Plugin::Read, gnome: &["org.gnome.desktop.input-sources sources"],

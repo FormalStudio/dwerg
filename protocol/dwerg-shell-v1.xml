@@ -1514,7 +1514,7 @@
     <enum name="field_state" since="11">
       <entry name="none" value="0" summary="no text field has the focus"/>
       <entry name="focused" value="1" summary="one has, by a key, a click or the app"/>
-      <entry name="touched" value="2" summary="one has, and the last press was a finger's"/>
+      <entry name="touched" value="2" summary="one has, and the last press was a finger's, on it if it is the search entry"/>
     </enum>
     <event name="zoom" since="11">
       <description summary="how much larger an output shows everything">

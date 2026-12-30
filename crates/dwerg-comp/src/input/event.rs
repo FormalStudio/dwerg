@@ -81,6 +81,30 @@ pub enum HandEvent {
 impl State {
     /// The user's hands did something.
     pub fn hands_did(&mut self, event: HandEvent) {
+        if self.is_left_of_capture(&event) || self.goes_to_capture(&event) {
+            return;
+        }
+        use HandEvent as E;
+        match &event {
+            E::Key { .. } | E::Button { .. } => self.pressed_by_touch(None),
+            E::TouchDown { at, .. } => self.pressed_by_touch(Some(*at)),
+            _ => {}
+        }
+        match event {
+            E::Key { key, pressed } => self.key_by_hand(key, pressed),
+            E::KeyLost { key } if self.assisted_key_lost(key) => {}
+            E::Button { pressed: false, .. } => {
+                self.hands_do(event);
+                self.used_stuck();
+            }
+            E::TouchDown { finger, at } => self.hands_do(E::TouchDown { finger, at: self.below_finger(at) }),
+            E::TouchMoved { finger, to } => self.hands_do(E::TouchMoved { finger, to: self.below_finger(to) }),
+            event => self.hands_do(event),
+        }
+    }
+
+    /// Hands do something in the desktop, those of an app that may control it as well.
+    pub(crate) fn hands_do(&mut self, event: HandEvent) {
         use HandEvent as E;
         if !matches!(event, E::Key { .. } | E::KeyLost { .. })
             && let Some(timer) = self.input.glide.take()
@@ -98,6 +122,14 @@ impl State {
             self.touched();
         }
         let Some(event) = self.without_wake(event, wakes) else { return };
+        let watched = match event {
+            E::Key { key, pressed } => !wakes && self.key_is_watched(key, pressed),
+            E::KeyLost { key } => self.key_is_watched(key, false),
+            _ => false,
+        };
+        if watched {
+            return;
+        }
         // These are added up for an app that is behind, and what comes after them waits for none of that.
         if !matches!(
             &event,

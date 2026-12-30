@@ -115,13 +115,14 @@ fn main() -> ExitCode {
             background: cx.new(|cx| Background::new(true, cx)),
         };
         surroundings::start(&settings, &shown, cx);
-        upkeep::start(&settings, cx);
+        upkeep::start(&settings, &shown.sound, cx);
         let machine = shown.machine.clone();
         let shell = Shell::start(settings, file, shown, cx);
         changes.reach(&shell, cx);
         shell.update(cx, |shell, cx| {
+            let apps = shell.apps();
             shell.after_panels(cx, move |cx| {
-                if let Err(error) = dialogs::ask::start(desktop.clone(), machine, cx) {
+                if let Err(error) = dialogs::ask::start(desktop.clone(), machine, apps, cx) {
                     tracing::error!("nothing but polkit can ask the user: {error:#}");
                 }
                 if let Err(error) = dialogs::auth::start(desktop, Places::default(), cx) {

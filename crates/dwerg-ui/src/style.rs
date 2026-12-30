@@ -10,7 +10,7 @@ use nd_adwaita::{Grid, shell::Shell};
 use nd_gpui::gpui::{Div, Font, FontWeight, Hsla, Pixels, SharedString, Styled, TextRun, Window, div, font, px, rgb};
 use nd_theme::{
     Metrics, OsTheme, Preset, Scheme, SystemFonts, TextStyle, TextStyles, ThemeRefinement, ThemeRegistry,
-    color::{contrast, parse_hex, with_alpha},
+    color::{contrast, legible, parse_hex, with_alpha},
     matugen::DWERG_MAP,
 };
 use unicode_bidi::{BidiClass, Direction, bidi_class, get_base_direction};
@@ -93,6 +93,8 @@ pub struct StyleOptions {
     pub dark: bool,
     /// Everything that would move is at its end at once.
     pub reduced_motion: bool,
+    /// Second lines are as strong as first ones, and every edge is drawn in the colour of the text.
+    pub high_contrast: bool,
     /// How much larger text is than GNOME's 11 pt, and with it what is as high as its text.
     pub text_scale: f32,
     /// The interface font.
@@ -110,6 +112,7 @@ impl Default for StyleOptions {
         Self {
             dark: false,
             reduced_motion: false,
+            high_contrast: false,
             text_scale: 1.,
             font: "Adwaita Sans".into(),
             rtl: false,
@@ -152,6 +155,8 @@ pub struct Style {
     pub shell: Shell,
     /// The top bar.
     pub bar: Bar,
+    /// Controls need a visible outline in addition to their fill.
+    pub high_contrast: bool,
     dark: bool,
     scale: f32,
     font: SharedString,
@@ -210,17 +215,33 @@ impl Style {
         for (slot, token) in shell.control.iter_mut().zip(["control", "control-hover", "control-press"]) {
             own(slot, token);
         }
+        if options.high_contrast {
+            let text = shell.text;
+            shell.text_second = text;
+            shell.border = with_alpha(text, 0.8);
+            shell.track = with_alpha(text, 0.5);
+            shell.focus = legible(with_alpha(shell.focus, 1.), &[shell.surface], 5.);
+            shell.look.check_stroke = shell.border;
+            shell.look.accent = legible(shell.look.accent, &[shell.surface], 5.);
+            shell.look.on_accent = legible(shell.look.on_accent, &[shell.look.accent], 5.);
+        }
         let bar = {
             let (black, white) = (nd_gpui::gpui::black(), nd_gpui::gpui::white());
             let (mut fill, mut ink) = if options.dark { (black, white) } else { (shell.surface, shell.text) };
             own(&mut fill, "bar");
             own(&mut ink, "on-bar");
-            Bar { fill, ink, line: (!options.dark).then(|| with_alpha(ink, 0.1)) }
+            let line = match (options.high_contrast, options.dark) {
+                (true, _) => Some(with_alpha(ink, 0.8)),
+                (false, true) => None,
+                (false, false) => Some(with_alpha(ink, 0.1)),
+            };
+            Bar { fill, ink, line }
         };
         Self {
             shell,
             bar,
             dark: options.dark,
+            high_contrast: options.high_contrast,
             scale,
             font: options.font.clone(),
             rtl: options.rtl,
@@ -425,6 +446,26 @@ mod tests {
         };
         assert_eq!(sizes(1.), (44., px(19.), px(32.)));
         assert_eq!(sizes(2.), (88., px(38.), px(64.)));
+    }
+
+    #[test]
+    fn high_contrast_has_one_ink_and_edges_that_are_seen() {
+        for dark in [true, false] {
+            let of = |high_contrast| {
+                let style = Style::new(&StyleOptions { dark, high_contrast, ..StyleOptions::default() });
+                (style.shell, style.bar)
+            };
+            let ((usual, _), (strong, bar)) = (of(false), of(true));
+            assert_eq!(strong.text_second, strong.text);
+            assert_ne!(usual.text_second, usual.text);
+            let edge = |shell: &Shell| contrast(shell.surface.blend(shell.border), shell.surface);
+            assert!(edge(&strong) > 4.5 && edge(&strong) > edge(&usual), "{} {}", edge(&strong), edge(&usual));
+            for colour in [strong.focus, strong.look.check_stroke, strong.look.accent] {
+                assert!(contrast(strong.surface.blend(colour), strong.surface) > 4.5);
+            }
+            assert!(contrast(strong.look.on_accent, strong.look.accent) > 4.5);
+            assert!(bar.line.is_some());
+        }
     }
 
     #[test]

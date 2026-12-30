@@ -48,10 +48,6 @@ const LONGEST: usize = 4000;
 /// How far an arrow key moves the text.
 const SCROLL: Pixels = px(60.);
 const AVATAR: Pixels = px(96.);
-/// Where the entry goes after a wrong answer, and how long it takes from one place to the next.
-const SHAKE: [f32; 6] = [0., -6., 6., -6., 6., 0.];
-const SHAKE_STEP: Duration = Duration::from_millis(65);
-
 /// How far the helper is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Stage {
@@ -681,24 +677,9 @@ impl Auth {
             .children(note.map(|note| line(note).id("note")))
     }
 
-    /// How far the entry is from its place after a wrong answer.
-    fn shake(&mut self, style: &Style, window: &Window) -> Pixels {
-        let Some(at) = self.shaken.map(|shaken| shaken.elapsed().as_secs_f32() / SHAKE_STEP.as_secs_f32()) else {
-            return px(0.);
-        };
-        let (Some([from, to]), Some(_)) =
-            (SHAKE.windows(2).nth(at as usize).and_then(|two| <[f32; 2]>::try_from(two).ok()), style.time())
-        else {
-            self.shaken = None;
-            return px(0.);
-        };
-        window.request_animation_frame();
-        px(from + (to - from) * at.fract())
-    }
-
     fn entry(&self, style: &Style, window: &Window, shake: Pixels) -> impl IntoElement {
         let ink = style.shell.text;
-        let faint = ink.opacity(0.7);
+        let faint = if style.high_contrast { style.shell.text_second } else { ink.opacity(0.7) };
         let written = self.secret.text();
         let shown = match self.stage {
             Stage::Asks { echo: true } => written.to_owned(),
@@ -714,7 +695,7 @@ impl Auth {
             line.flex_initial().justify_end().child(style.text(div(), Type::Body).flex_none().child(shown))
         };
         let caret = div().flex_none().w(px(1.)).h(style.em(19.)).bg(ink);
-        let ring = focused.then(|| style.shell.focus_ring(false, style.entry_size().height / 2.));
+        let ring = dialog::outline(style, style.entry_size().height / 2., focused);
         style
             .entry()
             .id("password")
@@ -729,6 +710,7 @@ impl Auth {
             .bg(ink.opacity(0.1))
             .when(self.stage == Stage::Looks, |entry| entry.opacity(0.5))
             .child(line)
+            .child(dwerg_ui::field::private_input(&self.focus[0]))
             .when(focused && !empty, |entry| entry.child(caret))
             .children(ring)
     }
@@ -747,7 +729,7 @@ impl Auth {
 impl Render for Auth {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let style = Look::of(cx).desktop.on(window);
-        let shake = self.shake(&style, window);
+        let shake = dialog::shake(&mut self.shaken, &style, window);
         let buttons = [false, true].map(|yes| self.button(yes, &style, window, cx));
         let name = self.who.as_ref().map_or_else(SharedString::default, |who| who.shown.clone());
         div()

@@ -3,6 +3,7 @@
 use std::{
     cmp::Reverse,
     hash::{DefaultHasher, Hash, Hasher},
+    mem::{Discriminant, discriminant},
 };
 
 use dwerg_services::{
@@ -11,7 +12,7 @@ use dwerg_services::{
     machine::{
         Known,
         bluetooth::DeviceState,
-        network::{ConnectionState, Failure, Snapshot, Tunnel, WifiNetwork},
+        network::{ConnectionState, Failure, Security, Snapshot, Tunnel, WifiNetwork},
         power::{Keys, Profile},
         session::{Able, End},
     },
@@ -51,8 +52,8 @@ pub enum Menu {
 /// What a row does.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum Does {
-    /// Joins a wireless network or leaves it, by its name.
-    Network(String),
+    /// Joins a wireless network or leaves it, by its name and the security that it had when the user saw it.
+    Network(String, Discriminant<Security>),
     /// Shows all networks.
     More,
     /// Begins to use a private network or ends that, by its path.
@@ -73,6 +74,8 @@ pub enum Does {
     Use(bool, u32),
     /// Has the machine sleep.
     Suspend,
+    /// Locks this session before bringing up the login screen.
+    SwitchUser,
     /// Asks about the end of the session.
     End(End),
     /// Opens an app, by the id of its desktop file.
@@ -186,6 +189,7 @@ impl Line {
 /// What a menu is made from.
 pub struct From<'a> {
     pub known: &'a Known,
+    pub can_switch: bool,
     /// The network that the user wants to join, whether its password is asked for, and why it was not joined before.
     pub joins: Option<(&'a str, bool, Option<Failure>)>,
     /// Whether all networks are shown.
@@ -219,7 +223,7 @@ impl Menu {
     /// All that is in it.
     pub fn lines(self, from: &From) -> Vec<Line> {
         match self {
-            Self::Power => power(&from.known.able),
+            Self::Power => power(&from.known.able, from.can_switch),
             Self::Out => {
                 let mut lines = devices(from.outputs, Way::Out);
                 if !lines.is_empty() && !from.apps.is_empty() {
@@ -258,6 +262,16 @@ pub fn reachable(network: &Snapshot) -> Vec<&WifiNetwork> {
     all
 }
 
+/// The network of a row, unless another one has its name by now: anybody can give that to one with less security.
+pub(super) fn network_of<'a>(
+    known: &'a Known,
+    name: &str,
+    security: Discriminant<Security>,
+) -> Option<&'a WifiNetwork> {
+    let one = known.network.as_ref()?.networks.iter().find(|one| one.ssid == name)?;
+    (discriminant(&one.security) == security).then_some(one)
+}
+
 fn networks(from: &From) -> Vec<Line> {
     let Some(network) = &from.known.network else { return Vec::new() };
     if !network.wifi_enabled {
@@ -271,8 +285,10 @@ fn networks(from: &From) -> Vec<Line> {
     let shown = if from.all { all.len() } else { NETWORKS };
     for one in all.iter().take(shown) {
         let icon = signal_icon(one.signal.to_percent().as_percent());
-        let row = Row::new(Does::Network(one.ssid.clone()), Some(icon), one.ssid.clone());
-        lines.push(Line::Row(Row { is_locked: one.security.is_secured(), ..row.mark(of_connection(one.state)) }));
+        let is_locked = one.security.is_secured();
+        let does = Does::Network(one.ssid.clone(), discriminant(&one.security));
+        let row = Row::new(does, Some(icon), one.ssid.clone());
+        lines.push(Line::Row(Row { is_locked, ..row.mark(of_connection(one.state)) }));
         if let Some((_, asks, refused)) = from.joins.filter(|(name, ..)| *name == one.ssid) {
             let why = match refused {
                 Some(Failure::WrongPassword) => Some(words::WRONG_PASSWORD),
@@ -335,7 +351,7 @@ fn bluetooth(known: &Known) -> Vec<Line> {
 }
 
 /// BlueZ has names of the icon theme for what it knows, which are the only ones that anything is drawn from.
-fn device_icon(name: &str) -> Glyph {
+pub(crate) fn device_icon(name: &str) -> Glyph {
     let name = match name {
         "audio-headphones" => "audio-headphones-symbolic",
         "audio-headset" => "audio-headset-symbolic",
@@ -414,7 +430,7 @@ fn away(all: &[Away]) -> Vec<Line> {
     above.into_iter().chain(all.iter().flat_map(line)).collect()
 }
 
-fn power(able: &Able) -> Vec<Line> {
+fn power(able: &Able, can_switch: bool) -> Vec<Line> {
     let row = |does, label| Line::Row(Row::new(does, None, label));
     let mut lines = Vec::new();
     if let Some(blockers) = &able.suspend {
@@ -427,6 +443,9 @@ fn power(able: &Able) -> Vec<Line> {
     if !lines.is_empty() {
         lines.push(Line::Rule);
     }
+    if can_switch {
+        lines.push(row(Does::SwitchUser, words::SWITCH_USER_ASKS));
+    }
     lines.push(row(Does::End(End::LogOut), words::LOG_OUT_ASKS));
     lines
 }
@@ -435,7 +454,7 @@ fn power(able: &Able) -> Vec<Line> {
 mod tests {
     use dwerg_services::machine::{
         Told,
-        network::{Link, Security, SignalStrength},
+        network::{Link, SignalStrength},
         power::ProfilesState,
         session::Blocker,
     };
@@ -461,13 +480,24 @@ mod tests {
     }
 
     fn from(known: &Known) -> From<'_> {
-        From { known, joins: None, all: false, is_awake: false, outputs: &[], inputs: &[], apps: &[], away: &[] }
+        From {
+            known,
+            can_switch: false,
+            joins: None,
+            all: false,
+            is_awake: false,
+            outputs: &[],
+            inputs: &[],
+            apps: &[],
+            away: &[],
+        }
     }
 
     #[test]
     fn the_power_menu_has_what_the_machine_can_do_and_always_the_way_out() {
         let of = |able| labels(&Menu::Power.lines(&from(&Known { able, ..Known::default() })));
         assert_eq!(of(Able::default()), ["Log Out\u{2026}"]);
+        assert_eq!(labels(&power(&Able::default(), true)), ["Switch User…", "Log Out…"]);
         let files = Blocker { who: "Files".into(), why: "copies a folder".into() };
         let all = Able { suspend: Some(vec![files]), restart: true, power_off: true };
         let held = "\"Files: copies a folder\"";
@@ -475,10 +505,8 @@ mod tests {
         assert_eq!(of(all), [&["Suspend", held], &ends[..]].concat());
     }
 
-    /// A scan every few seconds measures a little more or less, and nobody may join another network for that.
-    #[test]
-    fn networks_only_change_places_with_their_icon() {
-        let one = |name: &str, percent, known, state| WifiNetwork {
+    fn one(name: &str, percent: u8, known: bool, state: ConnectionState) -> WifiNetwork {
+        WifiNetwork {
             device: Default::default(),
             ssid: name.into(),
             signal: SignalStrength::from_percent(percent),
@@ -491,7 +519,37 @@ mod tests {
             frequency: None,
             max_bitrate: None,
             link: Link::default(),
+        }
+    }
+
+    #[test]
+    fn a_row_does_not_join_a_network_of_its_name_with_other_security() {
+        let with = |security| {
+            let home = WifiNetwork { security, ..one("Home", 90, false, ConnectionState::Disconnected) };
+            let network = Snapshot { wifi_enabled: true, devices: Vec::new(), networks: vec![home] };
+            Known { network: Some(network), ..Known::default() }
         };
+        let does = |known: &Known| match networks(&from(known)).remove(0) {
+            Line::Row(row) => row.does,
+            line => panic!("{line:?}"),
+        };
+        let (secured, open, wep) = (with(Security::Wpa2Psk), with(Security::Open), with(Security::Wep));
+        let joins = |does: &Does, known| {
+            let Does::Network(name, security) = does else { panic!("{does:?}") };
+            network_of(known, name, *security).map(|one| one.security)
+        };
+        assert_eq!(joins(&does(&secured), &secured), Some(Security::Wpa2Psk));
+        assert_eq!(joins(&does(&secured), &open), None);
+        assert_eq!(joins(&does(&secured), &wep), None);
+        assert_eq!(joins(&does(&open), &open), Some(Security::Open));
+        // A press finds its row by the number.
+        assert_ne!(does(&secured).number(), does(&open).number());
+        assert_ne!(does(&secured).number(), does(&wep).number());
+    }
+
+    /// A scan every few seconds measures a little more or less, and nobody may join another network for that.
+    #[test]
+    fn networks_only_change_places_with_their_icon() {
         let names = |ferry, harbour| {
             let networks = vec![
                 one("Pier", 90, false, ConnectionState::Disconnected),
@@ -533,6 +591,7 @@ mod tests {
         let numbers = [Does::More, Does::Awake(None), Does::Awake(Some(30)), Does::Use(true, 4), Does::Use(false, 4)];
         let numbers = numbers.map(|does| does.number());
         assert!(numbers.iter().enumerate().all(|(at, one)| !numbers[..at].contains(one)));
-        assert_eq!(Does::Network("Harbour".into()).number(), Does::Network("Harbour".into()).number());
+        let harbour = || Does::Network("Harbour".into(), discriminant(&Security::Sae)).number();
+        assert_eq!(harbour(), harbour());
     }
 }

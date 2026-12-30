@@ -24,6 +24,9 @@ use zbus::{
 const SETTINGS: &str = "/org/freedesktop/NetworkManager/Settings";
 const SAVED: &str = "org.freedesktop.NetworkManager.Settings";
 const PROFILE: &str = "org.freedesktop.NetworkManager.Settings.Connection";
+const PROPERTIES: &str = "org.freedesktop.DBus.Properties";
+const WIRELESS: &str = "org.freedesktop.NetworkManager.Device.Wireless";
+const POINT: &str = "org.freedesktop.NetworkManager.AccessPoint";
 const WIFI: &str = "802-11-wireless";
 const SECURITY: &str = "802-11-wireless-security";
 const EAP: &str = "802-1x";
@@ -153,15 +156,18 @@ pub fn asks(network: &WifiNetwork) -> Asks {
     }
 }
 
-/// Whether a password for it can be one: WPA takes from 8 to 63 characters, or the key itself in 64 digits.
+/// Whether a password for it can be one: WPA takes from 8 to 63 characters, or the key itself in 64 digits. WEP takes 5 or
+/// 13 characters of ASCII, or the key itself in 10 or 26 digits.
 pub fn can_be_password(security: Security, password: &str) -> bool {
+    let is_key = password.bytes().all(|it| it.is_ascii_hexdigit());
     match security {
-        Security::Wep => matches!(password.len(), 5 | 10 | 13 | 26),
+        Security::Wep => match password.len() {
+            5 | 13 => password.is_ascii(),
+            10 | 26 => is_key,
+            _ => false,
+        },
         Security::Sae => !password.is_empty(),
-        _ => {
-            (8..=63).contains(&password.len())
-                || password.len() == 64 && password.bytes().all(|it| it.is_ascii_hexdigit())
-        }
+        _ => (8..=63).contains(&password.len()) || password.len() == 64 && is_key,
     }
 }
 
@@ -248,6 +254,8 @@ impl Wifi {
     /// Joins a network, with this password or with what is known of it, and says how far it is. One that was not known and
     /// is not joined is not saved either, and what is saved of another changes only once it is joined. It ends another
     /// join that is on its way, and [`stop`](Self::stop) ends this one after it was dropped.
+    ///
+    /// Anybody can give an access point the name of this network. One with other security than `network` has is not it.
     pub async fn join(
         &self,
         network: &WifiNetwork,
@@ -260,8 +268,8 @@ impl Wifi {
             _ => {}
         }
         self.stop().await.ok();
-        let network = self.heard(&network.ssid).await?;
-        let to = To { device: network.device, name: &network.ssid, security: network.security, is_hidden: false };
+        let device = self.heard(&network.ssid, Some(network.security)).await?;
+        let to = To { device, name: &network.ssid, security: network.security, is_hidden: false };
         self.join_to(to, password, tell).await
     }
 
@@ -293,14 +301,13 @@ impl Wifi {
 
     /// The device that hears a network, or any where none does.
     async fn device(&self, name: &str) -> Result<OwnedObjectPath, JoinError> {
-        match self.heard(name).await {
-            Ok(network) => Ok(network.device),
+        match self.heard(name, None).await {
             Err(JoinError::OutOfReach) => {
                 let mut devices = self.manager.snapshot().await?.devices.into_iter();
                 let device = devices.find(|device| device.kind == DeviceKind::Wifi && device.managed());
                 Ok(device.ok_or(JoinError::NoDevice)?.path)
             }
-            Err(error) => Err(error),
+            heard => heard,
         }
     }
 
@@ -309,7 +316,7 @@ impl Wifi {
         let (number, tried) = self.begin(&network, password).await?;
         let joined = self.ends(number, &mut states, password.is_some(), tell).await;
         if let (Ok(()), Some(profile)) = (joined, tried)
-            && let Err(error) = self.keep(&profile, network.is_hidden, password).await
+            && let Err(error) = self.keep(&profile, &network, password).await
         {
             // The network is joined all the same, until it is left.
             tracing::warn!("what a network was joined with is not saved: {}", JoinError::from(error));
@@ -347,32 +354,68 @@ impl Wifi {
         })
     }
 
-    /// The network as it is now.
-    async fn heard(&self, name: &str) -> Result<WifiNetwork, JoinError> {
+    /// The device that hears a network with this security, or with any, or that has it saved and does not hear it.
+    async fn heard(&self, name: &str, security: Option<Security>) -> Result<OwnedObjectPath, JoinError> {
         let now = self.manager.snapshot().await?;
         let devices = now.devices.iter().filter(|device| device.kind == DeviceKind::Wifi && device.managed());
         let devices: Vec<_> = devices.map(|device| &device.path).collect();
-        let mut networks = now.networks.into_iter();
-        match networks.find(|network| network.ssid == name && devices.contains(&&network.device)) {
-            Some(network) => Ok(network),
-            None if devices.is_empty() => Err(JoinError::NoDevice),
-            None => Err(JoinError::OutOfReach),
+        if devices.is_empty() {
+            return Err(JoinError::NoDevice);
         }
+        for network in now.networks.iter().filter(|it| it.ssid == name && devices.contains(&&it.device)) {
+            let is_it = match security {
+                // There is one entry for each name, with the security of the strongest access point.
+                Some(security) if network.visible && network.security != security => {
+                    self.has_point(&network.device, name, security).await?
+                }
+                _ => true,
+            };
+            if is_it {
+                return Ok(network.device.clone());
+            }
+        }
+        Err(JoinError::OutOfReach)
     }
 
-    /// What is saved of a network.
-    async fn saved(&self, name: &str) -> zbus::Result<Option<(OwnedObjectPath, Settings)>> {
+    /// Whether a device hears an access point of this name with this security.
+    async fn has_point(&self, device: &OwnedObjectPath, name: &str, security: Security) -> zbus::Result<bool> {
+        for point in call::<Vec<OwnedObjectPath>>(&self.bus, device, WIRELESS, "GetAllAccessPoints", &()).await? {
+            // One can go while the others are looked at.
+            let Ok(all) = call::<Props>(&self.bus, &point, PROPERTIES, "GetAll", &POINT).await else { continue };
+            let ssid = all.get("Ssid").and_then(|ssid| Vec::<u8>::try_from(ssid.try_clone().ok()?).ok());
+            if ssid.is_some_and(|ssid| String::from_utf8_lossy(&ssid) == name) && security_of(&all) == security {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
+    /// What is saved of a network, to join it with this password or as it is.
+    ///
+    /// NetworkManager's `wpa-psk` is for WPA2 and WPA3, so it can end on WPA2. It is used for WPA3 only as it is, and only
+    /// for a network that is heard with WPA3: a router that has both, or that had WPA2 when this was saved. Who asks for
+    /// WPA3 by name, or gives a password for it, gets WPA3 or nothing.
+    async fn saved(
+        &self,
+        network: &To<'_>,
+        password: Option<&str>,
+    ) -> zbus::Result<Option<(OwnedObjectPath, Settings)>> {
+        let can_be_mixed = network.security == Security::Sae && !network.is_hidden && password.is_none();
+        let mut mixed = None;
         for path in call::<Vec<OwnedObjectPath>>(&self.bus, SETTINGS, SAVED, "ListConnections", &()).await? {
             // Another user's cannot be read.
             let Ok(all) = call::<Settings>(&self.bus, &path, PROFILE, "GetSettings", &()).await else { continue };
-            if name_of(&all).is_none_or(|ssid| ssid != name) {
+            let is_it = fits(&all, network.name, network.security);
+            let is_mixed = can_be_mixed && mixed.is_none() && fits(&all, network.name, Security::Wpa2Psk);
+            if !(is_it || is_mixed) || is_temporary(&self.bus, &path).await {
                 continue;
             }
-            if !is_temporary(&self.bus, &path).await {
+            if is_it {
                 return Ok(Some((path, all)));
             }
+            mixed = Some((path, all));
         }
-        Ok(None)
+        Ok(mixed)
     }
 
     /// Has NetworkManager begin, by what is saved or by a new profile. Gives the number of the attempt, and the profile that
@@ -382,13 +425,15 @@ impl Wifi {
         network: &To<'_>,
         password: Option<&str>,
     ) -> Result<(u64, Option<OwnedObjectPath>), JoinError> {
-        let saved = self.saved(network.name).await?;
-        // A password is of no use to a profile for a network without one, or with a name.
-        let takes_it = |all: &Settings| {
-            let management = all.get(SECURITY).and_then(|of| <&str>::try_from(of.get("key-mgmt")?).ok());
-            matches!(management, Some("wpa-psk" | "sae"))
-        };
-        let Some((path, mut all)) = saved.filter(|(_, all)| password.is_none() || takes_it(all)) else {
+        // Whoever gives a password does not expect a network that everybody can listen to.
+        if password.is_some() && !network.security.is_secured() {
+            return Err(JoinError::Other);
+        }
+        // And 802.1X has no password without a name.
+        if password.is_some() && network.security.is_enterprise() {
+            return Err(JoinError::NeedsIdentity);
+        }
+        let Some((path, mut all)) = self.saved(network, password).await? else {
             if network.security.is_enterprise() {
                 return Err(JoinError::NeedsIdentity);
             }
@@ -429,19 +474,26 @@ impl Wifi {
         }
         for of in all.values_mut() {
             let flags: Vec<_> =
-                of.keys().map(|key| format!("{key}-flags")).filter(|key| of.contains_key(key)).collect();
+                // The four keys of WEP have the same flags.
+                of.keys().map(|key| format!("{}-flags", key.trim_end_matches(|it: char| it.is_ascii_digit()))).collect();
             for key in flags {
-                of.insert(key, own(0_u32)?);
+                if let Some(flags) = of.get_mut(&key) {
+                    *flags = own(0_u32)?;
+                }
             }
         }
         Ok(())
     }
 
     /// Writes what a network was joined with into the profile that is saved for it.
-    async fn keep(&self, profile: &OwnedObjectPath, is_hidden: bool, password: Option<&str>) -> zbus::Result<()> {
-        // It can have changed since.
+    async fn keep(&self, profile: &OwnedObjectPath, network: &To<'_>, password: Option<&str>) -> zbus::Result<()> {
+        // It can have changed since, and be for another network now.
         let mut all = call::<Settings>(&self.bus, profile, PROFILE, "GetSettings", &()).await?;
-        change(&mut all, is_hidden, password)?;
+        if !fits(&all, network.name, network.security) {
+            tracing::warn!("what a network was joined with is not saved: its profile is for another one now");
+            return Ok(());
+        }
+        change(&mut all, network.is_hidden, password)?;
         call(&self.bus, profile, PROFILE, "Update", &all).await
     }
 
@@ -532,16 +584,18 @@ impl Wifi {
         if let Some(owner) = &self.owner {
             connection.insert("permissions".into(), own(vec![format!("user:{owner}:")])?);
         }
-        let mut wifi = HashMap::from([("ssid".into(), own(network.name.as_bytes())?)]);
-        if network.is_hidden {
-            wifi.insert("hidden".into(), own(true)?);
-        }
+        let wifi = HashMap::from([("ssid".into(), own(network.name.as_bytes())?)]);
         let mut all = Settings::from([("connection".into(), connection), (WIFI.into(), wifi)]);
-        if let Some(password) = password.filter(|_| network.security.is_secured()) {
-            let management = if network.security == Security::Sae { "sae" } else { "wpa-psk" };
-            let security = [("key-mgmt".into(), own(management)?), ("psk".into(), own(password)?)];
-            all.insert(SECURITY.into(), security.into());
+        let management = match network.security {
+            Security::Owe => Some("owe"),
+            Security::Sae => Some("sae"),
+            Security::Wep => Some("none"),
+            _ => password.map(|_| "wpa-psk"),
+        };
+        if let Some(management) = management {
+            all.insert(SECURITY.into(), HashMap::from([("key-mgmt".into(), own(management)?)]));
         }
+        change(&mut all, network.is_hidden, password)?;
         Ok(all)
     }
 
@@ -561,9 +615,26 @@ impl Wifi {
 /// Whether a profile goes with its connection, as the one does that a password was tried with. Once that has worked, the
 /// profile that it was tried for has all of it.
 pub async fn is_temporary(bus: &Connection, profile: &OwnedObjectPath) -> bool {
-    let about = call::<Props>(bus, profile, "org.freedesktop.DBus.Properties", "GetAll", &PROFILE).await;
+    let about = call::<Props>(bus, profile, PROPERTIES, "GetAll", &PROFILE).await;
     let flags = about.ok().and_then(|about| u32::try_from(about.get("Flags")?).ok());
     flags.unwrap_or_default() & VOLATILE != 0
+}
+
+/// The security of an access point by its `NM80211ApFlags` and `NM80211ApSecurityFlags`, in the classes of fs-network.
+fn security_of(point: &Props) -> Security {
+    let flags = |name| point.get(name).and_then(|flags| u32::try_from(flags).ok()).unwrap_or_default();
+    let (wpa, rsn) = (flags("WpaFlags"), flags("RsnFlags"));
+    match () {
+        () if rsn & 0x2000 != 0 => Security::Wpa3SuiteB192,
+        () if rsn & 0x200 != 0 => Security::Wpa2Eap,
+        () if wpa & 0x200 != 0 => Security::WpaEap,
+        () if rsn & 0x400 != 0 => Security::Sae,
+        () if rsn & 0x100 != 0 => Security::Wpa2Psk,
+        () if wpa & 0x100 != 0 => Security::WpaPsk,
+        () if rsn & 0x1800 != 0 => Security::Owe,
+        () if flags("Flags") & 1 != 0 => Security::Wep,
+        () => Security::Open,
+    }
 }
 
 fn own<'a>(value: impl Into<Value<'a>>) -> zbus::Result<OwnedValue> {
@@ -576,13 +647,38 @@ fn name_of(all: &Settings) -> Option<String> {
     Some(String::from_utf8_lossy(&ssid).into_owned())
 }
 
+/// Whether a profile is for the network of this name with this security, and for no weaker one. NetworkManager takes a
+/// profile without security for any open network of its name.
+fn fits(all: &Settings, name: &str, security: Security) -> bool {
+    let management = all.get(SECURITY).and_then(|of| <&str>::try_from(of.get("key-mgmt")?).ok());
+    let is_as_secure = match security {
+        Security::Open => management.is_none(),
+        Security::Owe => management == Some("owe"),
+        Security::Wep => management == Some("none"),
+        Security::WpaPsk | Security::Wpa2Psk => management == Some("wpa-psk"),
+        Security::Sae => management == Some("sae"),
+        Security::WpaEap | Security::Wpa2Eap => management == Some("wpa-eap"),
+        Security::Wpa3SuiteB192 => management == Some("wpa-eap-suite-b-192"),
+        Security::Unknown => false,
+    };
+    is_as_secure && name_of(all).is_some_and(|it| it == name)
+}
+
 /// Changes a profile to what a network is joined with.
 fn change(all: &mut Settings, is_hidden: bool, password: Option<&str>) -> zbus::Result<()> {
     if is_hidden {
         all.entry(WIFI.into()).or_default().insert("hidden".into(), own(true)?);
     }
     if let Some(password) = password {
-        all.entry(SECURITY.into()).or_default().insert("psk".into(), own(password)?);
+        let security = all.entry(SECURITY.into()).or_default();
+        if security.get("key-mgmt").is_some_and(|it| <&str>::try_from(it).is_ok_and(|it| it == "none")) {
+            security.insert("wep-key0".into(), own(password)?);
+            // `NM_WEP_KEY_TYPE_KEY`: characters or digits, by how many there are.
+            security.insert("wep-key-type".into(), own(1_u32)?);
+            security.insert("wep-tx-keyidx".into(), own(0_u32)?);
+        } else {
+            security.insert("psk".into(), own(password)?);
+        }
     }
     Ok(())
 }

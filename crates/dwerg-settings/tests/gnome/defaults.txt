@@ -1,8 +1,21 @@
+org.gnome.desktop.a11y.applications screen-keyboard-enabled false
+org.gnome.desktop.a11y.applications screen-magnifier-enabled false
+org.gnome.desktop.a11y.applications screen-reader-enabled false
+org.gnome.desktop.a11y.interface high-contrast false
+org.gnome.desktop.a11y.keyboard bouncekeys-delay 300
+org.gnome.desktop.a11y.keyboard bouncekeys-enable false
+org.gnome.desktop.a11y.keyboard slowkeys-delay 300
+org.gnome.desktop.a11y.keyboard slowkeys-enable false
+org.gnome.desktop.a11y.keyboard stickykeys-enable false
+org.gnome.desktop.a11y.keyboard stickykeys-two-key-off false
+org.gnome.desktop.a11y.magnifier mag-factor 2.0
+org.gnome.desktop.a11y.magnifier mouse-tracking 'proportional'
 org.gnome.desktop.background picture-options 'zoom'
 org.gnome.desktop.background picture-uri 'file:///usr/share/backgrounds/gnome/adwaita-l.jxl'
 org.gnome.desktop.background picture-uri-dark 'file:///usr/share/backgrounds/gnome/adwaita-d.jxl'
 org.gnome.desktop.background primary-color '#023c88'
 org.gnome.desktop.calendar show-weekdate false
+org.gnome.desktop.datetime automatic-timezone false
 org.gnome.desktop.input-sources per-window false
 org.gnome.desktop.input-sources sources @a(ss) []
 org.gnome.desktop.input-sources xkb-options @as []
@@ -55,6 +68,9 @@ org.gnome.desktop.peripherals.touchpad tap-to-click true
 org.gnome.desktop.peripherals.touchpad two-finger-scrolling-enabled true
 org.gnome.desktop.screensaver lock-delay uint32 0
 org.gnome.desktop.screensaver lock-enabled true
+org.gnome.desktop.search-providers disabled @as []
+org.gnome.desktop.search-providers enabled @as []
+org.gnome.desktop.search-providers sort-order ['org.gnome.Settings.desktop', 'org.gnome.Contacts.desktop', 'org.gnome.Nautilus.desktop']
 org.gnome.desktop.session idle-delay uint32 300
 org.gnome.desktop.sound allow-volume-above-100-percent false
 org.gnome.desktop.sound event-sounds true
@@ -176,6 +192,7 @@ org.gnome.settings-daemon.plugins.media-keys volume-up ['']
 org.gnome.settings-daemon.plugins.media-keys volume-up-precise ['']
 org.gnome.settings-daemon.plugins.media-keys volume-up-precise-static ['<Shift>XF86AudioRaiseVolume', '<Ctrl><Shift>XF86AudioRaiseVolume']
 org.gnome.settings-daemon.plugins.media-keys volume-up-static ['XF86AudioRaiseVolume', '<Ctrl>XF86AudioRaiseVolume']
+org.gnome.settings-daemon.plugins.power ambient-enabled true
 org.gnome.settings-daemon.plugins.power idle-dim true
 org.gnome.settings-daemon.plugins.power power-button-action 'suspend'
 org.gnome.settings-daemon.plugins.power power-saver-profile-on-low-battery true

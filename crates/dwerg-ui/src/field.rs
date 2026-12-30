@@ -18,6 +18,59 @@ use crate::{
     style::{Style, Type},
 };
 
+/// Advertise the focused entry for the on-screen keyboard without giving the platform
+/// a copy of the secret. Its owner handles keystrokes and wipes its own storage.
+pub fn private_input(focus: &FocusHandle) -> impl IntoElement + use<> {
+    let focus = focus.clone();
+    canvas(|_, _, _| {}, move |bounds, _, window, cx| window.handle_input(&focus, PrivateInput(bounds), cx))
+        .absolute()
+        .size_full()
+}
+
+struct PrivateInput(Bounds<Pixels>);
+
+impl nd_gpui::gpui::InputHandler for PrivateInput {
+    fn selected_text_range(&mut self, _: bool, _: &mut Window, _: &mut App) -> Option<UTF16Selection> {
+        Some(UTF16Selection { range: 0..0, reversed: false })
+    }
+
+    fn marked_text_range(&mut self, _: &mut Window, _: &mut App) -> Option<Range<usize>> {
+        None
+    }
+
+    fn text_for_range(
+        &mut self,
+        _: Range<usize>,
+        _: &mut Option<Range<usize>>,
+        _: &mut Window,
+        _: &mut App,
+    ) -> Option<String> {
+        None
+    }
+
+    fn replace_text_in_range(&mut self, _: Option<Range<usize>>, _: &str, _: &mut Window, _: &mut App) {}
+
+    fn replace_and_mark_text_in_range(
+        &mut self,
+        _: Option<Range<usize>>,
+        _: &str,
+        _: Option<Range<usize>>,
+        _: &mut Window,
+        _: &mut App,
+    ) {
+    }
+
+    fn unmark_text(&mut self, _: &mut Window, _: &mut App) {}
+
+    fn bounds_for_range(&mut self, _: Range<usize>, _: &mut Window, _: &mut App) -> Option<Bounds<Pixels>> {
+        Some(self.0)
+    }
+
+    fn character_index_for_point(&mut self, _: Point<Pixels>, _: &mut Window, _: &mut App) -> Option<usize> {
+        None
+    }
+}
+
 /// How wide the end of a text that goes on fades out.
 const FADE: Pixels = px(16.);
 
@@ -160,6 +213,11 @@ impl Field {
     /// What is written.
     pub fn text(&self) -> &str {
         &self.edit.text
+    }
+
+    /// Inline completion belongs only after a caret at the end of the line.
+    pub fn at_end(&self) -> bool {
+        self.edit.selected() == (self.edit.text.len()..self.edit.text.len()) && self.edit.marked.is_none()
     }
 
     /// Writes this after what there is, or in the place of what is selected.

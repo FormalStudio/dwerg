@@ -299,6 +299,8 @@ fn a_code_is_shown_until_the_device_is_paired_or_the_user_ends_it() {
         };
         assert_eq!(or(shell.withdrawn(), says).await, second.id);
 
+        // A new pairing must still be pending when the user cancels it.
+        object.get_mut().await.paired = false;
         bluez.asks("DisplayPinCode", (phone(), "4711")).await.unwrap();
         let third = shell.asked().await;
         assert_eq!(wants(&third), Wants::Type { code: "4711".into(), typed: 0 });

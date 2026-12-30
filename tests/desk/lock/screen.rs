@@ -201,6 +201,17 @@ impl Lock {
 }
 
 #[test]
+fn the_screen_keyboard_unlocks_by_touch_without_a_shell() {
+    let lock = Lock::on("1000x720", &program("dwerg-shell"), None, ClockKind::Real, "keyboard.layouts = ['us']", None);
+    crate::a11y::tap(&lock.desk, 500., 380.);
+    lock.rest();
+    for (x, y) in [(352., 485.), (746., 485.), (500., 550.), (598., 550.), (451., 485.), (845., 675.)] {
+        crate::a11y::tap(&lock.desk, x, y);
+    }
+    lock.opens();
+}
+
+#[test]
 fn space_reveals_the_prompt_and_is_typed_only_afterwards() {
     let lock = Lock::start();
     let clock = prompt(&lock.rest());

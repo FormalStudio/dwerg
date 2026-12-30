@@ -72,6 +72,8 @@ pub enum About {
         name: String,
         /// The wireless network, when this is one.
         ssid: Option<String>,
+        /// The rule for a Wi-Fi key, if that is what the field asks for.
+        security: Option<crate::machine::network::Security>,
         /// The account that the connection uses.
         identity: Option<String>,
         /// Whether these are the secrets of 802.1X.
@@ -254,6 +256,11 @@ pub struct Request {
 }
 
 impl Request {
+    /// An unlock may still be on screen while the keyring checks the answer.
+    pub fn answered(&self) -> bool {
+        self.answer.is_closed()
+    }
+
     /// Gives the answer to whoever asked.
     pub fn answer(&self, answer: Answer) {
         self.answer.try_send(answer).ok();
@@ -285,7 +292,7 @@ pub fn channel() -> (Asker, Receiver<Event>) {
     (Asker { tells, last: Arc::default() }, hears)
 }
 
-/// A question that was put. It is withdrawn when this is dropped before the answer.
+/// A question that was put. Dropping it withdraws an open question, including an unlock still being verified.
 #[derive(Debug)]
 pub struct Pending {
     /// Identifies this prompt when the caller needs to replace it.
@@ -294,6 +301,8 @@ pub struct Pending {
     answers: Receiver<Answer>,
     over: Option<Timer>,
     is_over: bool,
+    /// An unlock stays on screen until gcr ends the prompt or asks again.
+    hold: bool,
 }
 
 impl Asker {
@@ -302,9 +311,10 @@ impl Asker {
         let id = self.last.fetch_add(1, Ordering::Relaxed) + 1;
         let (answer, answers) = async_channel::bounded(1);
         let over = question.timeout.map(Timer::after);
+        let hold = question.kind == Kind::Unlock;
         // Without a shell the request is dropped here, which dismisses it.
         self.tells.try_send(Event::Asked(Box::new(Request { id, question, answer }))).ok();
-        Pending { id, tells: self.tells.clone(), answers, over, is_over: false }
+        Pending { id, tells: self.tells.clone(), answers, over, is_over: false, hold }
     }
 
     /// Tells the shell something that is no question.
@@ -314,6 +324,12 @@ impl Asker {
 }
 
 impl Pending {
+    /// A replacement takes the same place without withdrawing the old dialog first.
+    fn replaced(mut self) -> u64 {
+        self.hold = false;
+        self.id
+    }
+
     /// The answer, or nothing when it is dismissed or its time is over.
     pub async fn answer(&mut self) -> Option<Answer> {
         let answered = async { Some(self.answers.recv().await.ok()) };
@@ -326,6 +342,7 @@ impl Pending {
         };
         let answer = future::or(answered, late).await;
         self.is_over = answer.is_some();
+        self.hold &= matches!(answer, Some(Some(_)));
         answer.flatten()
     }
 }
@@ -339,7 +356,7 @@ impl Pending {
 
 impl Drop for Pending {
     fn drop(&mut self) {
-        if !self.is_over {
+        if !self.is_over || self.hold {
             self.tells.try_send(Event::Withdrawn(self.id)).ok();
         }
     }
@@ -350,7 +367,7 @@ pub async fn serve(asker: Asker) {
     let networks = async |of| secrets::serve(&bus::system().await?, &bus::session().await?, &of).await;
     let told = async |_| drives::tell(&drives::Drives::connect().await?, &bus::session().await?).await;
     let agents = future::zip(
-        keep("the keyring", &asker, async |of| keyring::serve(&bus::session().await?, &of).await),
+        keep("the keyring", &asker, async |of| keyring::serve(&bus::session().await?, &of, keyring::PATIENCE).await),
         keep("a network", &asker, networks),
     );
     // GTK's only has to be there: the bus calls it for as long as that is there.

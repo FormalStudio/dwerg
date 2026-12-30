@@ -31,6 +31,7 @@ Version 11 also tells the shell what the compositor does for other eyes and hand
 `key_feedback(kind, way)` and `text_field(state, output, purpose)`. The shell plays the sound for `key_feedback` when `way` is `sound`, since the
 compositor has none, and does nothing for `flash`. `sticky_keys` with `on` 0 while the setting is on means that two keys at once turned them off, so
 the shell writes the setting. `text_field` says `touched` when the last press was a finger's, which is when an on-screen keyboard comes.
+The search entry has the focus whenever the overview opens, so it is `touched` only when the finger was on it.
 
 ## Old tray icons
 

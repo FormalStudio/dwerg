@@ -55,6 +55,10 @@ impl RoleSurface {
         self.role == Role::Osd && matches!(self.name.as_str(), "keyboard" | "candidates")
     }
 
+    fn is_question(&self) -> bool {
+        self.role == Role::Dialog && matches!(self.name.as_str(), "ask" | "authentication")
+    }
+
     fn above_keyboard(&self) -> bool {
         self.role == Role::Dialog || self.role == Role::Popup && self.placement == Placement::Center
     }
@@ -573,7 +577,17 @@ impl State {
         let s = &self.shell.surfaces[i];
         let Some(info) = self.outputs.info(s.on) else { return };
         let Some(rect) = self.outputs.rect(s.on) else { return };
-        let bounds = self.room_for(s.role, rect.size());
+        let mut bounds = self.room_for(s.role, rect.size());
+        if s.is_input()
+            && s.name == "keyboard"
+            && let Some(dialog) = self.dialog().filter(|d| d.on == s.on)
+        {
+            // Keep at least four touch rows. A taller question can scroll its text and choices.
+            bounds.1 = bounds.1.min((rect.height as i32 - dialog.asked.1 - 16).max(196));
+        } else if s.is_question() {
+            let keys = self.outputs.reserved(s.on, Reserver::Keyboard).bottom;
+            bounds.1 = bounds.1.min((rect.height - keys - 16.).max(1.) as i32);
+        }
         let or = |asked: i32, bound: i32| if asked > 0 { asked.min(bound) } else { bound };
         let size = match marks(s, &self.outputs) {
             true => (rect.width as i32, rect.height as i32),
@@ -722,6 +736,8 @@ impl State {
         let (Some(node), Some(output)) = (s.node, window.map(|window| window.rect).or(self.outputs.rect(s.on))) else {
             return;
         };
+        // An attached question's frame identifies its parent and records its unscrolled size.
+        let frame = frame.filter(|f| s.caller().is_none() || f.first().height <= size.height);
         let size = frame.as_ref().map_or(size, |frame| frame.first().size());
         let spot = match s.role {
             Role::Osd if s.name == "candidates" => self.text_field().and_then(|field| field.caret).map(|caret| {
@@ -887,6 +903,9 @@ impl State {
             for i in 0..self.shell.surfaces.len() {
                 let s = &self.shell.surfaces[i];
                 if s.open && s.above_keyboard() {
+                    if s.is_question() {
+                        self.configure(i);
+                    }
                     self.place_again(i);
                 }
             }
@@ -1164,7 +1183,7 @@ impl State {
     }
 
     pub(crate) fn private_dialog_field(&self) -> bool {
-        self.dialog().is_some_and(|s| matches!(s.name.as_str(), "ask" | "authentication"))
+        self.dialog().is_some_and(RoleSurface::is_question)
     }
 
     /// Whether all input is for the lock, also before there is anything of it, or for a dialog.
@@ -1176,8 +1195,12 @@ impl State {
     /// user, and an input method would hear the answer. All of the shell's does, a new role as well, apart from the search
     /// entry: keys choose and press in the others. That one has a field in use says nothing, as GPUI says it of each.
     pub(crate) fn asks_for_desktop(&self, focus: Option<&WlSurface>) -> bool {
-        let is_search = |of: &WlSurface| self.shell.surfaces.iter().any(|s| s.role == Role::Search && s.surface == *of);
-        self.is_modal() || focus.is_some_and(|focus| is_shells(focus) && !is_search(focus))
+        self.is_modal() || focus.is_some_and(|focus| is_shells(focus) && !self.is_search(focus))
+    }
+
+    /// Whether a surface is the search entry of the overview.
+    pub(crate) fn is_search(&self, surface: &WlSurface) -> bool {
+        self.shell.surfaces.iter().any(|s| s.role == Role::Search && s.surface == *surface)
     }
 
     /// Whether the lock or a dialog leaves input to a surface with a role, a window or a layer surface.

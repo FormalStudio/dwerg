@@ -19,7 +19,11 @@
 //! moves in the shell goes by the seconds in the file `STAGE_TIME` as soon as that is there.
 //! `STAGE_CHIMES` is a folder with the program `player` for the desktop's own sounds, and with their themes in `sounds`.
 //! With `STAGE_COVER` the cover is that movie, and each step of the clock brings six heights of the bars to the socket
-//! beside its file, with the extension `.beat`.
+//! beside its file, with the extension `.beat`. `STAGE_ANSWERS` is after how many milliseconds the search no longer waits
+//! for an app.
+
+#[path = "stage/dialogs.rs"]
+mod questions;
 
 use std::{
     cell::RefCell,
@@ -69,11 +73,13 @@ fn headphones(log: PathBuf, cx: &mut App) -> Entity<Machine> {
 
     dwerg_shell::headphone_pictures(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../packaging/earbuds"));
     let path = "/stage/buds".to_owned();
+    let moment = std::env::var("STAGE_MOMENT").ok();
     let device = Device {
         path: path.clone(),
-        alias: "AirPods Pro 3".into(),
+        alias: if moment.is_some() { "AirPods Pro" } else { "AirPods Pro 3" }.into(),
         icon: "audio-headset".into(),
         paired: true,
+        trusted: true,
         connected: true,
         state: DeviceState::Connected,
         ..Device::default()
@@ -97,8 +103,24 @@ fn headphones(log: PathBuf, cx: &mut App) -> Entity<Machine> {
     cx.new(|cx| {
         let demo = set.clone();
         let radio = bluetooth.clone();
-        let mut machine = Machine::new(move |ask, _| {
+        let trigger = log.with_extension("show");
+        let fail = moment.as_deref() == Some("failed");
+        let mut machine = Machine::new(move |ask, cx| {
             let change = match ask {
+                Ask::Device(device, true) if device.path == demo.path => {
+                    std::fs::write(&log, "connect").expect("record the connection");
+                    if fail {
+                        return Task::ready(Err(services::network::Failure::Other));
+                    }
+                    let finish = log.with_extension("finish");
+                    let done = radio.clone();
+                    return cx.spawn(async move |_, cx| {
+                        while !finish.exists() {
+                            cx.background_executor().timer(Duration::from_millis(20)).await;
+                        }
+                        Ok(Some(Told::Bluetooth(done)))
+                    });
+                }
                 Ask::Noise(path, mode) if path == demo.path => {
                     std::fs::write(&log, format!("{mode:?}")).expect("record the mode");
                     Some(Told::Headphones(vec![Headset { mode: Some(mode), ..demo.clone() }]))
@@ -114,8 +136,85 @@ fn headphones(log: PathBuf, cx: &mut App) -> Entity<Machine> {
             };
             Task::ready(Ok(change))
         });
-        machine.hear(Told::Bluetooth(bluetooth), cx);
-        machine.hear(Told::Headphones(vec![set]), cx);
+        if let Some(state) = moment {
+            let mut off = bluetooth.clone();
+            off.devices[0].connected = false;
+            off.devices[0].state = DeviceState::Disconnected;
+            machine.hear(Told::Bluetooth(off), cx);
+            cx.spawn(async move |machine, cx| {
+                while !trigger.exists() {
+                    cx.background_executor().timer(Duration::from_millis(20)).await;
+                }
+                machine
+                    .update(cx, |machine: &mut Machine, cx| {
+                        let mut radio = bluetooth;
+                        let charge = |percent| Some(Level { percent, charging: false });
+                        let mut buds = Headset { left: charge(82), right: charge(79), case: charge(64), ..set };
+                        match state.as_str() {
+                            "connected" | "motion" => {}
+                            "late" => {
+                                buds = Headset { path: buds.path, ..Default::default() };
+                            }
+                            "closed" => buds.case = None,
+                            "single" => {
+                                radio.devices[0].alias = "CMF Headphone Pro".into();
+                                buds = Headset {
+                                    model: "b175_black".into(),
+                                    single: charge(76),
+                                    path: buds.path,
+                                    ..Default::default()
+                                };
+                            }
+                            "low" => {
+                                radio.devices[0].alias = "CMF Buds Pro 2".into();
+                                buds.model = "b172_orange".into();
+                                buds.case = charge(30);
+                            }
+                            _ => {
+                                buds.left = charge(80);
+                                buds.right = charge(80);
+                                buds.case = charge(60);
+                                let event = dwerg_services::headphones::Nearby::opened(buds, 1, Some(state == "busy"));
+                                machine.hear(Told::Nearby(vec![event]), cx);
+                                return;
+                            }
+                        }
+                        machine.hear(Told::Headphones(vec![buds.clone()]), cx);
+                        machine.hear(Told::Bluetooth(radio), cx);
+                        if state == "late" {
+                            cx.spawn(async move |machine, cx| {
+                                while !trigger.with_extension("battery").exists() {
+                                    cx.background_executor().timer(Duration::from_millis(20)).await;
+                                }
+                                machine
+                                    .update(cx, |machine, cx| {
+                                        buds.single = charge(76);
+                                        machine.hear(Told::Headphones(vec![buds]), cx);
+                                    })
+                                    .ok();
+                            })
+                            .detach();
+                        } else if state == "low" {
+                            cx.spawn(async move |machine, cx| {
+                                cx.background_executor().timer(Duration::from_millis(100)).await;
+                                machine
+                                    .update(cx, |machine, cx| {
+                                        buds.left = charge(9);
+                                        buds.right = charge(12);
+                                        machine.hear(Told::Headphones(vec![buds]), cx);
+                                    })
+                                    .ok();
+                            })
+                            .detach();
+                        }
+                    })
+                    .ok();
+            })
+            .detach();
+        } else {
+            machine.hear(Told::Bluetooth(bluetooth), cx);
+            machine.hear(Told::Headphones(vec![set]), cx);
+        }
         machine
     })
 }
@@ -230,6 +329,7 @@ fn main() {
     let (mut covers, mut has_tray, mut has_sound, mut has_location) = (None, false, false, false);
     let (mut displays, mut has_drives, mut has_background, mut switches) = (PathBuf::new(), false, false, None);
     let (mut channels, mut app) = (Channels::of_session(), None);
+    let mut follows_surroundings = false;
     for (name, value) in machine.into_iter().filter_map(|given| given.split_once('=')) {
         match name {
             "light" => folder = value.into(),
@@ -241,6 +341,7 @@ fn main() {
             "sound" => has_sound = value == "goes",
             "app" => app = Some(if value == "playing" { LinkState::Active } else { LinkState::Paused }),
             "location" => has_location = value == "goes",
+            "surroundings" => follows_surroundings = value == "goes",
             "displays" => displays = value.into(),
             "covers" => covers = Some(value.into()),
             "cider" => channels.cider = value.parse().expect("a port"),
@@ -267,6 +368,9 @@ fn main() {
         let variable = |name| std::env::var(name).ok();
         let time = |name| variable(name).map(|time| Duration::from_millis(time.parse().expect("milliseconds")));
         let times = Times { stays: time("STAGE_BANNER"), away: time("STAGE_AWAY").unwrap_or(Times::default().away) };
+        if let Some(limit) = time("STAGE_ANSWERS") {
+            dwerg_shell::wait_for_providers(limit, cx);
+        }
         let notices = cx.new(|cx| Notifications::new(desktop.clone(), times, cx));
         if let Some(bus) = variable("STAGE_SESSION_BUS") {
             Notifications::serve(&notices, Some(bus), cx);
@@ -326,6 +430,10 @@ fn main() {
             })
             .detach();
         }
+        if follows_surroundings {
+            dwerg_shell::surroundings::start(&settings, &shown, cx);
+        }
+        let machine = shown.machine.clone();
         let shell = Shell::start(settings, Some(file), shown, cx);
         changes.reach(&shell, cx);
         if let Some(original) = twice {
@@ -348,6 +456,21 @@ fn main() {
                 shell.after_panels(cx, move |cx| {
                     dialogs::auth::start(desktop, places, cx).expect("a dialog");
                 })
+            });
+        }
+        if let Some(case) = variable("STAGE_DIALOG") {
+            let desktop = desktop.clone();
+            shell.update(cx, |shell, cx| {
+                let apps = shell.apps();
+                shell.after_panels(cx, move |cx| questions::show(case, desktop, machine, apps, cx));
+            });
+        } else if std::env::var_os("STAGE_AGENTS").is_some() {
+            let desktop = desktop.clone();
+            shell.update(cx, |shell, cx| {
+                let apps = shell.apps();
+                shell.after_panels(cx, move |cx| {
+                    drop(dialogs::ask::start(desktop, machine, apps, cx).expect("a dialog"))
+                });
             });
         }
         if asks.contains(&"focus-bar") {

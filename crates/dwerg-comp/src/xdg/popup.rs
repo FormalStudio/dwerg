@@ -211,10 +211,13 @@ impl State {
         let base = self.xdg.base(root);
         let window = self.xdg.window(&base).and_then(|id| self.desktop.layout().window(id));
         let under_bar = |rect: Rect, bar: f64| Rect { y: rect.y + bar, ..rect };
-        let window = window.map(|window| under_bar(window.rect, self.bar_height(window.id)));
-        let rect = window.or_else(|| self.shell_rect(&base));
-        let rect = rect.or_else(|| self.layer_rect(&base))?;
-        let mut corner = Point::new(rect.x, rect.y);
+        let window = window.map(|window| {
+            let lift = self.desktop.pan.filter(|(id, _)| *id == window.id).map_or(0., |(_, lift)| lift);
+            under_bar(window.rect, self.bar_height(window.id) - lift)
+        });
+        let rect = window.or_else(|| self.shell_rect(&base)).or_else(|| self.layer_rect(&base));
+        let corner = rect.map(|rect| Point::new(rect.x, rect.y));
+        let mut corner = corner.or_else(|| self.method_popup_corner(&base))?;
         let mut at = self.xdg.popup(root);
         while let Some(i) = at {
             let place = self.xdg.popups[i].popup.with_pending_state(|state| state.geometry.loc);

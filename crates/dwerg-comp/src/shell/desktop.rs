@@ -2,7 +2,7 @@
 
 use std::time::Duration;
 
-use dwerg_layout::{Change, Command, Level, OutputId, View, WindowId, WorkspaceId};
+use dwerg_layout::{Change, Command, Level, OutputId, Point, Rect, View, WindowId, WorkspaceId};
 use dwerg_protocol::server::{
     dwerg_desktop_v1::{Answer, DwergDesktopV1, Error, OutputFlags, OverviewState, Request, WindowState},
     dwerg_input_method_v1::Modifiers,
@@ -52,6 +52,11 @@ impl State {
         to.lock_keys(self.shell.lock_keys);
         to.locked(self.is_locked().into());
         self.send_brightness(to);
+        self.send_night_light(to);
+        self.send_a11y(to);
+        if to.version() >= 11 {
+            to.x11(self.x11_runs());
+        }
         to.done();
         self.send_shares(to);
         self.send_question(to);
@@ -226,6 +231,12 @@ impl State {
         flags.set(OutputFlags::Primary, self.desktop.layout().primary_output() == Some(id));
         let (x, y, width, height) = (rect.x as i32, rect.y as i32, rect.width as i32, rect.height as i32);
         to.output(id.raw(), info.name.clone(), info.identity.label(), x, y, width, height, info.scale, flags);
+        if to.version() >= 11 {
+            let [maker, model, serial] =
+                [&info.identity.maker, &info.identity.model, &info.identity.serial].map(ToOwned::to_owned);
+            to.monitor(id.raw(), maker, model, serial);
+            self.send_zoom(to, id);
+        }
     }
 
     fn send_workspace(&self, to: &DwergDesktopV1, id: WorkspaceId) {
@@ -384,6 +395,21 @@ impl Dispatch2<DwergDesktopV1, State> for Object {
                 seconds => Some(Some(seconds)),
             }),
             Request::SetExtraBrightness { enabled } => state.boost_panel(enabled != 0),
+            Request::SetPlace { latitude, longitude } => state.set_place(latitude, longitude),
+            Request::SkipNightLight { skip } => state.skip_night(skip != 0),
+            Request::SetRoomLight { kelvin } => state.set_room_light((kelvin != 0).then_some(kelvin)),
+            Request::OfferColourProfile { output, path } => {
+                if let Some(output) = OutputId::new(output) {
+                    state.offer_profile(output, path.map(Into::into));
+                }
+            }
+            Request::PlaceX11 { panel, x, y } => {
+                let surface = state.shell.of(&panel).map(|panel| (panel.surface.clone(), panel.on));
+                let at = surface.and_then(|(root, on)| Some((state.shell_part(&root, Rect::new(x, y, 0., 0.))?, on)));
+                let (x, y) = at.map_or((0, 0), |(at, on)| state.hang_x11_menus(Point::new(at.x, at.y), on));
+                object.x11_place(x, y);
+            }
+            Request::VisualAlert => state.flash(),
             Request::Lock => state.lock_slowly(),
             Request::SetLayout { index } => state.set_layout(index),
             Request::SetWorkspaceLayout { workspace, layout } => {

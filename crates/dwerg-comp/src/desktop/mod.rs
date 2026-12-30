@@ -122,6 +122,8 @@ pub struct DesktopState {
     across: BTreeMap<WindowId, BTreeMap<OutputId, NodeId>>,
     /// Windows that the screen has somewhere else on the desktop than the layout.
     seen: BTreeMap<WindowId, Seen>,
+    /// A fullscreen client keeps its configured size while its caret is above the keyboard.
+    pub(crate) pan: Option<(WindowId, f64)>,
     /// The size of the picture of each window that has not answered since its border was let go. It is stretched for as
     /// long.
     stretched: BTreeMap<WindowId, Size>,
@@ -155,6 +157,7 @@ impl DesktopState {
             windows: BTreeMap::new(),
             across: BTreeMap::new(),
             seen: BTreeMap::new(),
+            pan: None,
             stretched: BTreeMap::new(),
             bare: Vec::new(),
             hovered: None,
@@ -165,6 +168,11 @@ impl DesktopState {
             worker: worker::Worker::default(),
             rests: None,
         }
+    }
+
+    /// Has the layout go on from the last session, before it knows of any output.
+    pub(crate) fn go_on(&mut self, layout: Desktop) {
+        self.layout = layout;
     }
 
     /// Outputs, workspaces and windows. Changed with [`State::apply`] only.
@@ -249,6 +257,7 @@ impl State {
         self.keep_inherited_privacy(&command);
         let changes = self.desktop.layout.apply(command);
         self.layout_may_have_changed();
+        self.session_changed();
         if changes.is_empty() {
             // A workspace without windows can have got another layout.
             self.tell_shell(&[]);
@@ -331,6 +340,17 @@ impl State {
     /// The node a window has among the others.
     pub(crate) fn window_node(&self, window: WindowId) -> Option<NodeId> {
         self.desktop.windows.get(&window).map(|shown| shown.node)
+    }
+
+    pub(crate) fn pan_for_keyboard(&mut self, pan: Option<(WindowId, f64)>) {
+        if self.desktop.pan != pan {
+            let now = self.now();
+            let before = std::mem::replace(&mut self.desktop.pan, pan);
+            let changed = before.into_iter().chain(pan).map(|(id, _)| id);
+            self.desktop.show_again(&mut self.scene, changed, now);
+            self.refresh_pointer();
+            self.redraw_all();
+        }
     }
 
     /// Shows windows somewhere else on the desktop than where the layout has them, and all others where they belong.

@@ -9,7 +9,7 @@ use std::collections::BTreeSet;
 
 use smithay::{
     backend::input::{Event, InputEvent, KeyState, KeyboardKeyEvent},
-    input::keyboard::{KeymapFile, KeymapFileId, SerializedMods},
+    input::keyboard::{KeymapFile, KeymapFileId, SerializedMods, xkb},
     reexports::{
         wayland_protocols::wp::text_input::zv3::server::zwp_text_input_v3::{ContentHint, ContentPurpose},
         wayland_server::{
@@ -18,9 +18,9 @@ use smithay::{
             protocol::{wl_keyboard, wl_keyboard::WlKeyboard, wl_surface::WlSurface},
         },
     },
-    utils::{Logical, Rectangle, SERIAL_COUNTER},
+    utils::SERIAL_COUNTER,
     wayland::{
-        input_method::{InputMethodHandler, InputMethodManagerState, InputMethodSeat, PopupSurface},
+        input_method::{InputMethodManagerState, InputMethodSeat},
         text_input::TextInputSeat,
         virtual_keyboard::{
             VirtualKeyboardBackend, VirtualKeyboardDevice, VirtualKeyboardHandler, VirtualKeyboardManagerState,
@@ -35,6 +35,47 @@ use crate::{
     access::{Access, Restricted},
     input::hotkeys::is_shells,
 };
+
+/// The number of the one key in the layout of a symbol. It is no modifier and no key of the desktop in any other.
+const SYMBOL_KEY: u32 = 30;
+
+/// The layouts of the symbols that were typed last, with the newest at the end.
+#[derive(Default)]
+struct Symbols(Vec<(u32, KeymapFile)>);
+
+impl Symbols {
+    /// More than a text has of them at a time.
+    const MOST: usize = 128;
+
+    fn layout(&mut self, symbol: u32) -> Option<KeymapFile> {
+        let layout = match self.0.iter().position(|(of, _)| *of == symbol) {
+            Some(at) => self.0.remove(at).1,
+            None => layout_of(symbol)?,
+        };
+        if self.0.len() == Self::MOST {
+            self.0.remove(0);
+        }
+        self.0.push((symbol, layout.clone()));
+        Some(layout)
+    }
+}
+
+/// A layout with one key, which has this symbol. It names all it needs itself: this is made between two inputs, where
+/// nothing may be read from the disk. Xwayland refuses a layout without virtual modifiers or a compatibility map, and xkbcommon
+/// only writes the parts of that map that a key uses.
+fn layout_of(symbol: u32) -> Option<KeymapFile> {
+    let (key, name) = (SYMBOL_KEY + XKB_KEYS, xkb::keysym_get_name(symbol.into()));
+    let text = format!(
+        "xkb_keymap {{ xkb_keycodes {{ minimum = 8; maximum = 255; <K> = {key}; }}; \
+         xkb_types {{ virtual_modifiers NumLock; \
+         type \"ONE_LEVEL\" {{ modifiers = none; level_name[Level1] = \"Any\"; }}; }}; \
+         xkb_compat {{ virtual_modifiers NumLock; interpret {name} {{ repeat = False; }}; }}; \
+         xkb_symbols {{ key <K> {{ type = \"ONE_LEVEL\", [ {name} ] }}; }}; }};"
+    );
+    let context = xkb::Context::new(xkb::CONTEXT_NO_DEFAULT_INCLUDES | xkb::CONTEXT_NO_ENVIRONMENT_NAMES);
+    let (format, flags) = (xkb::KEYMAP_FORMAT_TEXT_V1, xkb::KEYMAP_COMPILE_NO_FLAGS);
+    xkb::Keymap::new_from_string(&context, text, format, flags).map(|keymap| KeymapFile::new(&keymap))
+}
 
 pub struct Typed {
     _keyboards: VirtualKeyboardManagerState,
@@ -56,6 +97,7 @@ pub struct Typed {
     secret: Option<WlSurface>,
     /// The focused app knows of other modifiers than those of the real keyboard.
     pub(super) holds: bool,
+    symbols: Symbols,
 }
 
 impl Typed {
@@ -75,6 +117,7 @@ impl Typed {
             silence: Silence::default(),
             secret: None,
             holds: false,
+            symbols: Symbols::default(),
         }
     }
 }
@@ -149,7 +192,7 @@ impl State {
     }
 
     /// Whether an input method hears nothing of what the user types: the desktop asks, or an app does for a password.
-    fn is_private(&self) -> bool {
+    pub(crate) fn is_private(&self) -> bool {
         self.asks_for_desktop(self.keyboard_focus().as_ref()) || self.secret_field().is_some()
     }
 
@@ -166,7 +209,16 @@ impl State {
 
     /// The surface that a program types into. A password manager can do that in an app, and nothing answers for the user in
     /// what the desktop itself asks.
-    fn typed_into(&self) -> Option<WlSurface> {
+    fn typed_into(&self, device: Option<&VirtualKeyboardDevice>) -> Option<WlSurface> {
+        // Only the shell's own keyboard can answer its dialogs. The lock has a separate connection.
+        if let Some(focus) = self.keyboard_focus()
+            && is_shells(&focus)
+            && !self.is_locked()
+            && device.and_then(|d| d.client()).is_some_and(|client| Some(client) == focus.client())
+            && self.seats.seat().text_input().text_field().is_some_and(|field| field.surface == focus)
+        {
+            return Some(focus);
+        }
         let secret = self.secret_field().is_some_and(|surface| is_shells(&surface));
         self.keyboard_focus().filter(|focus| !secret && !self.asks_for_desktop(Some(focus)))
     }
@@ -223,7 +275,7 @@ impl State {
                 if self.comes_too_late(device.client().as_ref(), Some(key)) {
                     return;
                 }
-                let Some(to) = self.typed_into() else { return };
+                let Some(to) = self.typed_into(Some(&device)) else { return };
                 self.reads_by(&device, &to);
                 self.seats.typed.down.push((device, key, to.clone()));
                 to
@@ -234,6 +286,27 @@ impl State {
             self.hears_else();
         }
         self.tell_key(&to, key, pressed, serial.into());
+    }
+
+    /// Has the focused app get a symbol that no key of the user's layout has: by a layout with that symbol alone, which is
+    /// taken back before the next key.
+    pub(crate) fn type_symbol(&mut self, symbol: u32) {
+        let Some(surface) = self.typed_into(None) else { return };
+        let Some(keymap) = self.seats.typed.symbols.layout(symbol) else {
+            tracing::debug!(symbol, "a symbol is not typed");
+            return;
+        };
+        self.reads_by_seat();
+        for to in self.keyboards_of(&surface) {
+            send_keymap(&keymap, &to);
+            self.seats.typed.told.push((to, keymap.id()));
+        }
+        self.seats.typed.holds = true;
+        self.tell_held(&surface, SerializedMods::default());
+        self.hears_else();
+        for pressed in [true, false] {
+            self.tell_key(&surface, SYMBOL_KEY, pressed, SERIAL_COUNTER.next_serial().into());
+        }
     }
 
     pub(crate) fn tell_key(&self, surface: &WlSurface, key: u32, pressed: bool, serial: u32) {
@@ -312,7 +385,7 @@ impl VirtualKeyboardHandler for State {
                 all.push((device.clone(), SerializedMods { depressed, latched, locked, layout_effective }));
                 // A program can hold Ctrl for a click.
                 let late = self.comes_too_late(device.client().as_ref(), None);
-                if let Some(to) = self.typed_into().filter(|_| !late) {
+                if let Some(to) = self.typed_into(Some(&device)).filter(|_| !late) {
                     self.reads_by(&device, &to);
                 }
             }
@@ -326,19 +399,51 @@ impl VirtualKeyboardHandler for State {
     }
 }
 
-/// The windows of an input method are not shown before WP 4D.
-impl InputMethodHandler for State {
-    fn keyboard_is_private(&self) -> bool {
-        self.is_private()
+#[cfg(test)]
+mod tests {
+    use std::{fs::File, os::unix::fs::MetadataExt as _};
+
+    use super::*;
+
+    #[test]
+    fn the_layout_of_a_symbol_is_made_once() {
+        let mut symbols = Symbols::default();
+        let mut file = |symbol: u32| {
+            let mut file = None;
+            let layout = symbols.layout(symbol).unwrap();
+            layout.with_fd(true, |fd, _| file = Some(File::from(fd.try_clone_to_owned().unwrap()))).unwrap();
+            // The number of a descriptor is given out again, this one is not.
+            file.unwrap().metadata().unwrap().ino()
+        };
+        let face = 0x0101_f600;
+        let first = file(face);
+        // Another one that is as new would have a file of its own beside the first.
+        assert_ne!(file(0x0101_f680), first);
+        assert_eq!(file(face), first);
+        for symbol in 0..Symbols::MOST as u32 * 2 {
+            file(0x0100_4e00 + symbol);
+        }
+        assert_eq!(symbols.0.len(), Symbols::MOST);
     }
 
-    fn new_popup(&mut self, _: PopupSurface) {}
-
-    fn dismiss_popup(&mut self, _: PopupSurface) {}
-
-    fn popup_repositioned(&mut self, _: PopupSurface) {}
-
-    fn parent_geometry(&self, _: &WlSurface) -> Rectangle<i32, Logical> {
-        Rectangle::default()
+    #[test]
+    fn the_layout_of_a_symbol_has_that_on_its_key() {
+        for symbol in [0x0101_f600, 0x0100_4e2d, 0xff0d, 0xe9, 0x31] {
+            let mut read = None;
+            let layout = layout_of(symbol).unwrap();
+            let maps = |fd: std::os::fd::BorrowedFd<'_>, size| {
+                let context = xkb::Context::new(xkb::CONTEXT_NO_DEFAULT_INCLUDES);
+                let (format, flags) = (xkb::KEYMAP_FORMAT_TEXT_V1, xkb::KEYMAP_COMPILE_NO_FLAGS);
+                // SAFETY: the file is sealed.
+                read = unsafe {
+                    xkb::Keymap::new_from_fd(&context, fd.try_clone_to_owned().unwrap(), size, format, flags)
+                }
+                .unwrap();
+            };
+            layout.with_fd(true, maps).unwrap();
+            let syms = read.unwrap();
+            let syms = syms.key_get_syms_by_level((SYMBOL_KEY + XKB_KEYS).into(), 0, 0);
+            assert_eq!(syms.iter().map(|sym| sym.raw()).collect::<Vec<_>>(), [symbol]);
+        }
     }
 }

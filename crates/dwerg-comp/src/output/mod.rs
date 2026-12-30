@@ -40,6 +40,8 @@ use crate::{
 pub enum Reserver {
     /// The shell's top bar.
     Panel,
+    /// The on-screen keyboard, only while it is in use.
+    Keyboard,
     /// The exclusive zones of all layer-shell surfaces, which begin where the top bar ends.
     Layers,
 }
@@ -268,7 +270,9 @@ impl State {
     /// [`give_up_lost`](Self::give_up_lost) comes after this.
     pub fn set_outputs(&mut self, all: Vec<OutputInfo>) {
         self.note_lost(&all);
+        self.restore.displays_come(all.iter().map(|info| (info.id, &info.identity)));
         self.settle_outputs(all);
+        self.look_at_colours();
         self.wait_for_lost();
         if self.is_put_out() {
             self.give_up_lost();

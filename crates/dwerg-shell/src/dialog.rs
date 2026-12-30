@@ -5,13 +5,13 @@ use std::time::{Duration, Instant};
 use dwerg_services::text::one_line;
 use dwerg_ui::{
     gpui::{
-        App, ClickEvent, Div, FocusHandle, Hsla, InteractiveElement, IntoElement, ParentElement, Pixels, Role as Name,
-        ScrollEvent, ScrollHandle, SharedString, Size, Stateful, StatefulInteractiveElement, Styled, Window, div,
-        linear_color_stop, linear_gradient, px, rgb, size, white,
+        AccessibleAction, App, ClickEvent, Div, FocusHandle, Hsla, InteractiveElement, IntoElement, ParentElement,
+        Pixels, Role as Name, ScrollEvent, ScrollHandle, SharedString, Size, Stateful, StatefulInteractiveElement,
+        Styled, Window, div, linear_color_stop, linear_gradient, px, rgb, size, white,
     },
     style::{Style, Type},
 };
-use nd_adwaita::{Pointer, scroll::PAGE_FADE};
+use nd_adwaita::{Pointer, ring, scroll::PAGE_FADE};
 
 use crate::{surface::Surface, words};
 
@@ -56,6 +56,25 @@ impl Read {
     pub fn is_taken(&self) -> bool {
         self.taken
     }
+}
+
+/// Where the entry goes after a wrong answer, and how long it takes from one place to the next.
+const SHAKE: [f32; 6] = [0., -6., 6., -6., 6., 0.];
+const SHAKE_STEP: Duration = Duration::from_millis(65);
+
+/// How far the entry is from its place after a wrong answer.
+pub(crate) fn shake(shaken: &mut Option<Instant>, style: &Style, window: &Window) -> Pixels {
+    let Some(at) = shaken.map(|shaken| shaken.elapsed().as_secs_f32() / SHAKE_STEP.as_secs_f32()) else {
+        return px(0.);
+    };
+    let (Some([from, to]), Some(_)) =
+        (SHAKE.windows(2).nth(at as usize).and_then(|two| <[f32; 2]>::try_from(two).ok()), style.time())
+    else {
+        *shaken = None;
+        return px(0.);
+    };
+    window.request_animation_frame();
+    px(from + (to - from) * at.fract())
 }
 
 /// The title, the app's name and the text.
@@ -141,19 +160,19 @@ pub fn height([title, _, text]: &Texts, style: &Style, window: &Window) -> Pixel
 }
 
 pub fn button(
-    label: &'static str,
+    label: impl Into<SharedString>,
     focus: &FocusHandle,
     style: &Style,
     window: &Window,
     does: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
 ) -> Stateful<Div> {
     let fills = [0.1, 0.13, 0.16].map(|share| style.shell.text.opacity(share));
-    filled(label, focus, fills, style, window, does)
+    filled(label.into(), focus, fills, style, window, does)
 }
 
 /// One that ends something for good.
 pub fn danger(
-    label: &'static str,
+    label: impl Into<SharedString>,
     focus: &FocusHandle,
     style: &Style,
     window: &Window,
@@ -161,19 +180,40 @@ pub fn danger(
 ) -> Stateful<Div> {
     let red: Hsla = rgb(0xc0_1c_28).into();
     let fills = [0., 0.07, 0.11].map(|share| red.blend(white().opacity(share)));
-    filled(label, focus, fills, style, window, does).text_color(white())
+    filled(label.into(), focus, fills, style, window, does).text_color(white())
 }
 
-fn filled(
-    label: &'static str,
+/// In high contrast the focus ring sits outside the permanent border.
+pub(crate) fn outline(style: &Style, radius: Pixels, focused: bool) -> impl Iterator<Item = Div> {
+    let shell = &style.shell;
+    let edge = style.high_contrast.then(|| ring::outline(shell.look.grid, shell.border, radius, px(-1.), px(1.)));
+    let focus = focused.then(|| shell.focus_ring(style.high_contrast, radius));
+    edge.into_iter().chain(focus)
+}
+
+pub(crate) fn unavailable(button: Stateful<Div>) -> Stateful<Div> {
+    // AccessKit's AT-SPI bridge still sets Enabled on disabled push buttons.
+    button.opacity(0.5).aria_description("Unavailable").a11y_synthetic_children(|tree| {
+        let node = tree.parent_node();
+        node.set_disabled();
+        node.remove_action(AccessibleAction::Click);
+    })
+}
+
+pub(crate) fn filled(
+    label: SharedString,
     focus: &FocusHandle,
     [rest, hover, press]: [Hsla; 3],
     style: &Style,
     window: &Window,
     does: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
 ) -> Stateful<Div> {
-    let ring = focus.is_focused(window).then(|| style.shell.focus_ring(false, BUTTON_RADIUS));
-    let button = style.text(div().id(label), Type::Title).role(Name::Button).aria_label(label).track_focus(focus);
+    let ring = outline(style, BUTTON_RADIUS, focus.is_focused(window));
+    let button = style
+        .text(div().id(label.clone()), Type::Title)
+        .role(Name::Button)
+        .aria_label(label.clone())
+        .track_focus(focus);
     Pointer::Own
         .style(button.bg(rest), move |s| s.bg(hover), move |s| s.bg(press))
         .relative()

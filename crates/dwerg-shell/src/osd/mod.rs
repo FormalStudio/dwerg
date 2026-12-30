@@ -123,6 +123,12 @@ fn whole(style: &Style) -> Size<Pixels> {
 }
 
 impl Osd {
+    pub(crate) fn zoom(&mut self, level: f64, cx: &mut Context<Self>) {
+        let icon = Glyph::symbolic(nd_icons::Icon::Search, "zoom-in-symbolic");
+        let name = Some(format!("Zoom  {:.0}%", level * 100.).into());
+        self.show(Picture { icon, of: "Zoom", level: level.log2() / 20_f64.log2(), most: 1., name }, cx);
+    }
+
     pub(crate) fn brightness(&mut self, level: f64, cx: &mut Context<Self>) {
         self.show(Picture { icon: BRIGHTNESS, of: crate::words::BRIGHTNESS, level, most: 1., name: None }, cx);
     }
@@ -298,9 +304,13 @@ impl Render for Osd {
         });
         all.role(Name::Meter)
             .aria_label(picture.of)
-            .aria_numeric_value((picture.level * 100.).round())
-            .aria_min_numeric_value(0.)
-            .aria_max_numeric_value((picture.most * 100.).round())
+            .aria_numeric_value(if picture.of == "Zoom" {
+                (20_f64.powf(picture.level) * 100.).round()
+            } else {
+                (picture.level * 100.).round()
+            })
+            .aria_min_numeric_value(if picture.of == "Zoom" { 100. } else { 0. })
+            .aria_max_numeric_value(if picture.of == "Zoom" { 2000. } else { (picture.most * 100.).round() })
             .child(div().absolute().w(bar.whole.width).h(bar.whole.height).bg(style.shell.osd).child(edge))
             .child(at(source).child(glyph(picture.icon, side, ink, STROKE * 2.)))
             .children(name)

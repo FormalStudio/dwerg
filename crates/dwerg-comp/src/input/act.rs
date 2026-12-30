@@ -76,6 +76,12 @@ impl State {
             Action::ToWorkspacePrevious => self.take_to(self.workspace_beside(-1)),
             Action::ToWorkspaceFirst => self.take_to(self.workspaces_in_use().first().copied()),
             Action::ToWorkspaceLast => self.take_to(self.workspaces_in_use().last().copied()),
+            Action::InputNext if !self.is_locked() && !self.settings.keyboard.input_methods.is_empty() => {
+                self.tell_action("source-next");
+            }
+            Action::InputPrevious if !self.is_locked() && !self.settings.keyboard.input_methods.is_empty() => {
+                self.tell_action("source-previous");
+            }
             Action::InputNext => self.next_layout(1),
             Action::InputPrevious => self.next_layout(-1),
             Action::Float => self.toggle_floating(),
@@ -97,13 +103,13 @@ impl State {
             Action::Displays => self.choose_displays(),
             Action::Lock => self.lock_slowly(),
             Action::RestoreShortcuts => self.restore_shortcuts(),
+            Action::StopInputCapture => self.stop_capture(),
             // The record of each says which package it waits for.
             Action::Switch { which: Cycle::Regions | Cycle::RegionsAtOnce, .. }
-            | Action::RotationLock
-            | Action::StopInputCapture
-            | Action::Zoom
-            | Action::ZoomIn
-            | Action::ZoomOut => tracing::info!(action = action.name(), "nothing does this yet"),
+            | Action::RotationLock => tracing::info!(action = action.name(), "nothing does this yet"),
+            Action::Zoom => self.toggle_zoom(),
+            Action::ZoomIn => self.zoom_by(1.),
+            Action::ZoomOut => self.zoom_by(-1.),
             Action::Switch { which, back } => self.switch(which, back),
         }
     }

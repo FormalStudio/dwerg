@@ -843,6 +843,23 @@ fn a_command_without_room_for_all_of_it_can_be_read_to_its_end() {
 }
 
 #[test]
+fn the_screen_keyboard_answers_polkit() {
+    let asked = Asked::start_all(Polkit::Starts, None, "accessibility.on-screen-keyboard = true", "1000x800", &[]);
+    let answer = asked.ask("first");
+    asked.wait(true);
+    asked.stage.rest(|r| is_open(r, "keyboard"));
+    let [_, y, _, h] = asked.rect();
+    assert!(y >= 0. && y + h <= 524.);
+    for x in [106., 205., 303., 401.] {
+        crate::a11y::tap(&asked.stage.desk, x, 630.);
+    }
+    crate::a11y::tap(&asked.stage.desk, 845., 755.);
+    assert_eq!(asked.heard(), ["root", "first", "asdf"]);
+    answer.recv_timeout(LONG).unwrap().unwrap();
+    assert_eq!(asked.app_hears(), 0);
+}
+
+#[test]
 fn a_wrong_password_is_asked_for_again_and_the_right_one_is_the_end() {
     let asked = Asked::start("dark", "800x600");
     let answer = asked.ask("cookie of one");

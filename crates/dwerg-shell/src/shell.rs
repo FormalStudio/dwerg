@@ -208,6 +208,11 @@ impl Shell {
         shell
     }
 
+    /// The shell's catalogue for identifying callers of the agents.
+    pub fn apps(&self) -> Entity<Apps> {
+        self.apps.clone()
+    }
+
     /// Starts the authentication agent as soon as the panels have sent their first pictures.
     pub fn after_panels(&mut self, cx: &mut App, then: impl FnOnce(&mut App) + 'static) {
         if let Some(first) = &mut self.first {
@@ -244,6 +249,16 @@ impl Shell {
                 while let Some(request) = asks.next().await? {
                     let (picker, token) = match request {
                         Request::Open(picker, token) => (picker, token),
+                        Request::AskLogOut(answer) => {
+                            let shown = shell
+                                .update(cx, |shell, cx| {
+                                    shell.ends.as_ref().is_some_and(|ends| ends.update(cx, Ends::ask_from_app))
+                                })
+                                .unwrap_or(false);
+                            let result = shown.then_some(()).ok_or_else(|| "Log Out is unavailable".to_owned());
+                            answer.give(result).await;
+                            continue;
+                        }
                         Request::SwitchUser(answer) => {
                             let switches = async {
                                 let done = async { session::switch_user(&bus::system().await?).await }.await;
@@ -317,6 +332,7 @@ impl Shell {
             self.calendar.iter().for_each(|calendar| {
                 calendar.update(cx, |calendar, cx| calendar.configure(&settings.clock, cx));
             });
+            panel::plugins::set(&settings.clock, cx);
         }
         if let Some(quick) = &self.quick {
             quick.update(cx, |quick, cx| {
@@ -641,6 +657,7 @@ impl Shell {
         // The first window opens the connection the model comes by.
         if !self.shown.desktop.read(cx).is_followed() {
             Desktop::follow(&self.shown.desktop, cx)?;
+            panel::plugins::set(&self.settings.clock, cx);
             self.shown.status.update(cx, |status, cx| {
                 status.connect_plugins(&self.settings.tiling.plugin, &self.shown.desktop, cx);
             });

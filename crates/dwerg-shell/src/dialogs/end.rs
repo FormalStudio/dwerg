@@ -103,6 +103,7 @@ pub struct Ends {
     /// Looks for who would lose something, and whether the session ends when that is nobody.
     looks: Task<()>,
     goes: bool,
+    from_app: bool,
 }
 
 /// Makes the dialog, closed.
@@ -133,6 +134,7 @@ pub(crate) fn open(
             ticks: Task::ready(()),
             looks: Task::ready(()),
             goes: false,
+            from_app: false,
         }
     });
     let options =
@@ -182,6 +184,9 @@ impl Ends {
             }
             // Whatever closed it, that was no yes.
             SurfaceEvent::Closed(_) => {
+                if !self.is_closing && !self.is_opening {
+                    self.machine.read(cx).stays(cx);
+                }
                 self.is_open = false;
                 self.count(cx);
                 self.take_turns(cx);
@@ -216,9 +221,20 @@ impl Ends {
     /// Asks whether the session is to end like this. The same once more takes the question back.
     pub fn ask(&mut self, end: End, cx: &mut Context<Self>) {
         if self.is_open && self.shows.as_ref().is_some_and(|shows| shows.end == end) {
-            return self.close();
+            return self.close(cx);
         }
+        self.from_app = false;
         self.look(end, false, cx);
+    }
+
+    /// Anybody on the bus can ask, so only an explicit confirmation can end the session.
+    pub(crate) fn ask_from_app(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.desktop.read(cx).locked || self.is_open || self.is_opening || self.waits.is_some() {
+            return false;
+        }
+        self.from_app = true;
+        self.look(End::LogOut, false, cx);
+        true
     }
 
     /// Looks for who would lose something. When it `goes` on, that is after what the user has seen, and only somebody else
@@ -231,7 +247,8 @@ impl Ends {
             let looked = |ends: &mut Self, cx: &mut Context<Self>| {
                 let seen = ends.shows.as_ref().filter(|_| goes).map(|shows| &shows.blockers);
                 if seen.is_some_and(|seen| blockers.iter().all(|blocker| seen.contains(blocker))) {
-                    ends.close();
+                    ends.waits = None;
+                    ends.go_away();
                     ends.desktop.read(cx).end_session(end);
                 } else {
                     ends.show(end, blockers, cx);
@@ -285,9 +302,10 @@ impl Ends {
     }
 
     /// The user does not want it.
-    fn close(&mut self) {
+    fn close(&mut self, cx: &App) {
         self.waits = None;
         self.go_away();
+        self.machine.read(cx).stays(cx);
     }
 
     fn go_away(&mut self) {
@@ -303,7 +321,7 @@ impl Ends {
         if self.goes && !can_say_no {
             (self.looks, self.goes) = (Task::ready(()), false);
         }
-        let runs = can_say_no && self.shows.as_ref().is_some_and(|shows| shows.blockers.is_empty());
+        let runs = !self.from_app && can_say_no && self.shows.as_ref().is_some_and(|shows| shows.blockers.is_empty());
         let stays = KEPT.get().copied().unwrap_or(Some(STAYS));
         self.over = stays.filter(|_| runs).map(|stays| Instant::now() + stays);
         self.left = said(stays.unwrap_or(STAYS));
@@ -343,7 +361,7 @@ impl Ends {
 
     fn key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         match event.keystroke.key.as_str() {
-            "escape" => self.close(),
+            "escape" => self.close(cx),
             "up" => self.scroll_by(-SCROLL, cx),
             "down" => self.scroll_by(SCROLL, cx),
             _ if focus::step(event, Look::of(cx).desktop.is_rtl(), window, cx) => {}
@@ -362,6 +380,7 @@ impl Ends {
     /// What it says under its title: that something would be lost, or when it goes on.
     fn text(&self, left: u64) -> SharedString {
         match &self.shows {
+            Some(shows) if shows.blockers.is_empty() && self.from_app => "Save your work before logging out.".into(),
             Some(shows) if shows.blockers.is_empty() => words::ends_in(shows.end, left),
             _ => words::UNSAVED.into(),
         }
@@ -408,7 +427,7 @@ impl Ends {
 
     fn button(&self, yes: bool, style: &Style, window: &Window, cx: &Context<Self>) -> Stateful<Div> {
         let label = if yes { self.shows.as_ref().map_or("", |shows| words::end(shows.end)) } else { words::CANCEL };
-        let does = cx.listener(move |ends, _, _, cx| if yes { ends.go(cx) } else { ends.close() });
+        let does = cx.listener(move |ends, _, _, cx| if yes { ends.go(cx) } else { ends.close(cx) });
         dialog::button(label, &self.buttons[usize::from(yes)], style, window, does)
     }
 }
@@ -421,10 +440,10 @@ fn row_height(style: &Style) -> Pixels {
 impl Render for Ends {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let style = Look::of(cx).desktop.on(window);
-        let title = self.shows.as_ref().map_or("", |shows| words::end(shows.end));
+        let Some(shows) = &self.shows else { return div().id("dialog") };
+        let title = words::end(shows.end);
         let text = self.text(self.left);
-        let named = self.shows.iter().flat_map(|shows| &shows.rows);
-        let named = named.map(|busy| words::held_up(&busy.name, &busy.why));
+        let named = shows.rows.iter().map(|busy| words::held_up(&busy.name, &busy.why));
         let told: Vec<_> = std::iter::once(text.clone()).chain(named).collect();
         let buttons = [false, true].map(|yes| self.button(yes, &style, window, cx));
         div()
