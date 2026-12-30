@@ -182,7 +182,7 @@ dwerg-tty = [
 dwerg-bus = ["dwerg-comp", "async-io", "rustix", "tracing", "zbus"]
 dwerg-calls = ["futures-lite", "serde", "zbus"]
 dwerg = ["dwerg-bus", "dwerg-comp", "dwerg-curtain", "dwerg-settings", "dwerg-tty", "clap", "tracing-subscriber"]
-dwerg-ui = ["nd-gpui", "nd-theme", "nd-adwaita", "nd-gesture", "unicode-bidi", "unicode-segmentation"]
+dwerg-ui = ["dwerg-layout", "nd-gpui", "nd-theme", "nd-adwaita", "nd-gesture", "unicode-bidi", "unicode-segmentation"]
 dwerg-shell = [
   "nd-system", "async-channel",
   "dwerg-anim", "dwerg-curtain", "dwerg-ui", "dwerg-protocol", "dwerg-services", "dwerg-settings", "dwerg-setup", "dwerg-theme",

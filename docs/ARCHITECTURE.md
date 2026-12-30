@@ -299,7 +299,7 @@ crates/
   dwerg-bus        logind for the compositor, on a thread of its own      comp, async-io, rustix, zbus
   dwerg-calls      calls whose answer comes from who was asked            futures-lite, serde, zbus
   dwerg            the binary, which picks a backend and starts the bus   comp, settings, tty, bus
-  dwerg-ui         controls only a shell has: panel items, dots, tiles    nd-gpui, nd-adwaita, nd-gesture, unicode-bidi, unicode-segmentation
+  dwerg-ui         controls only a shell has: panel items, dots, tiles    layout (how high the dash is), nd-gpui, nd-adwaita, nd-gesture, unicode-bidi, unicode-segmentation
   dwerg-shell      panel, dash, popups, lock, greeter                     anim, ui, protocol, services, settings, setup, theme, nd-icons, image, resvg, serde, serde_json
   dwerg-setup-ui   region and keyboard pickers for Settings and setup     setup, nd, nd-adwaita
   dwerg-services   audio, players, network, power, tray, notifications,   calls, setup, settings (the proxy), dwerg-store (the backend of the app store, by rev from FormalStudio/store), ipp (CUPS), FormalShell's fs-* crates, zbus, aes, cbc, hkdf, num-bigint and sha2 (gcr's exchange), async-io, async-channel, base64, blocking, calcard, chrono, futures-lite, getrandom, image, openh264, pipewire, pure-rust-locales, re_mp4, roxmltree, serde_json, sha1_smol, shlex, ureq, url, zeroize
