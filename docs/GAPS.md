@@ -135,6 +135,12 @@ sections A to C say what each task builds, and the briefs are rewritten from the
   arrival (twelve waited for three slots, and whoever polled first took one). A latency budget that fails with other
   builds running is run
   again alone before anything is changed for it.
+* On 2026-12-30 the owner said so: g815 is turned off when the builds running on it have ended, and the MacBook
+  (`mbp14-linux`, aarch64, 15 GB) builds instead, two builds at once with four jobs each. The owner's session there
+  was closed for the memory, and the unit `lent-awake` keeps it from sleeping (`sudo systemctl stop lent-awake` ends
+  that). A real Dwerg session is allowed on its screen from then on. Pictures are per architecture: a task blesses
+  the ones of the builder it ran on and names the other set in its report, and the lead collects the aarch64 set in
+  one pass. The x86_64 pictures changed after g815 went off are run again when it is back.
 * NativeDesktop may change. Its pin in `Cargo.toml` moves only when the lead has published the change: workers write
   it in the worktree `nativedesktop-wt/dwerg-mission` and name it in their report.
 
