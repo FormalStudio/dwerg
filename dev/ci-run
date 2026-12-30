@@ -14,7 +14,7 @@ shift
 cd "$(git rev-parse --show-toplevel)"
 
 scratch=$(mktemp -d)
-trap 'rm -f "$scratch/index"; rmdir "$scratch"' EXIT
+trap 'rm -f "$scratch/index" "$scratch/err"; rmdir "$scratch"' EXIT
 export GIT_INDEX_FILE="$scratch/index"
 git read-tree HEAD
 git add --all
@@ -25,31 +25,45 @@ done
 commit=$(git commit-tree "$(git write-tree)" -p HEAD -m "ci-run $name")
 unset GIT_INDEX_FILE
 
+# GitHub refuses requests for a while once the account passes its rate limit, and now and then for no reason of ours.
+# Such an answer says nothing about the run, so the request is made again.
+gh_again() {
+    tries=0
+    while :; do
+        if gh "$@" 2>"$scratch/err"; then return 0; fi
+        tries=$((tries + 1))
+        if [ "$tries" -ge 20 ] || ! grep -qiE 'rate limit|HTTP (403|429|5[0-9][0-9])|timeout|timed out|connection' "$scratch/err"; then
+            cat "$scratch/err" >&2
+            return 1
+        fi
+        sleep 30
+    done
+}
+
 branch=ci-run/$name
 git push --quiet --force origin "$commit:refs/heads/$branch"
-gh workflow run ci.yml --ref "$branch" --field run="$*" >/dev/null
+gh_again workflow run ci.yml --ref "$branch" --field run="$*" >/dev/null
 
 run=
 for _ in $(seq 40); do
-    run=$(gh run list --workflow ci.yml --branch "$branch" --event workflow_dispatch --json databaseId,headSha \
+    run=$(gh_again run list --workflow ci.yml --branch "$branch" --event workflow_dispatch --json databaseId,headSha \
         --jq "[.[] | select(.headSha == \"$commit\")][0].databaseId // empty")
     [ -z "$run" ] || break
     sleep 3
 done
 [ -n "$run" ] || { echo "ci-run: GitHub started no run for $branch" >&2; exit 1; }
-echo "ci-run: $(gh run view "$run" --json url --jq .url)"
+echo "ci-run: $(gh_again run view "$run" --json url --jq .url)"
 
-# A request that fails while the run goes on says nothing about the run.
 until [ "$(gh run view "$run" --json status --jq .status 2>/dev/null)" = completed ]; do
     sleep 60
 done
 
 out=artifacts/ci-runs/$name-$run
 mkdir -p "$out"
-gh run view "$run" --json jobs --jq '.jobs[] | select(.conclusion != "skipped") | "\(.databaseId) \(.name) \(.conclusion)"' | while read -r job arch result; do
-    gh run view --job "$job" --log > "$out/$arch.log" 2>&1 || true
+gh_again run view "$run" --json jobs --jq '.jobs[] | select(.conclusion != "skipped") | "\(.databaseId) \(.name) \(.conclusion)"' | while read -r job arch result; do
+    gh_again run view --job "$job" --log > "$out/$arch.log" 2>&1 || true
     echo "ci-run: $arch $result, log $out/$arch.log"
 done
-gh run download "$run" --dir "$out" 2>/dev/null || true
+gh_again run download "$run" --dir "$out" 2>/dev/null || true
 git push --quiet origin --delete "$branch"
-[ "$(gh run view "$run" --json conclusion --jq .conclusion)" = success ]
+[ "$(gh_again run view "$run" --json conclusion --jq .conclusion)" = success ]
