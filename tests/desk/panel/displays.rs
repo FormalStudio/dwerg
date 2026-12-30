@@ -201,13 +201,14 @@ fn the_display_that_is_left_has_the_bar_in_the_frame_in_which_the_other_one_is_g
 fn nothing_leaves_a_strip_where_no_bar_is() {
     let stage = open(DARK, "1280x720", STILL);
     let windows = maximized(&stage);
-    let whole = |what: &str| {
+    let whole_at = |what: &str, columns: &[u32]| {
         let picture = stage.desk.capture(2);
         // What is blurred and dimmed takes turns between two colours of the display.
         let near = |a: [u8; 4], b: [u8; 4]| a.iter().zip(b).all(|(a, b)| a.abs_diff(b) <= 1);
-        let same = |x: u32| (1..40).all(|y| near(picture.at(x, y), picture.at(x, 0)));
-        assert!([2, 36, 640, 1240].into_iter().all(same), "{what}");
+        let same = |x: &u32| (1..40).all(|y| near(picture.at(*x, y), picture.at(*x, 0)));
+        assert!(columns.iter().all(same), "{what}");
     };
+    let whole = |what: &str| whole_at(what, &[2, 36, 640, 1240]);
     whole("a window that is maximized");
     windows[1].toplevel.set_fullscreen(None);
     windows[1].surface.commit();
@@ -217,7 +218,8 @@ fn nothing_leaves_a_strip_where_no_bar_is() {
     for (view, name) in [(1, "overview"), (2, "grid")] {
         stage.overview(view);
         stage.settle();
-        whole(name);
+        // The card of the workspace is in the middle and starts above where a bar would end.
+        whole_at(name, &[2, 36, 1240]);
         golden!("shell", &format!("no-bar-{name}"), stage.desk.capture(2));
     }
     stage.overview(0);

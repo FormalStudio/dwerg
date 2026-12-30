@@ -10,7 +10,7 @@ use common::{connect, desktop, o, output, row, rules, shape, w, window};
 use dwerg_anim::{Curve, Motion, Style, Time, Tracker, TrackerConfig};
 use dwerg_layout::{
     Change, Command, Count, Desktop, Displays, Edges, Insets, Level, NewWindow, Output, Picker, Pin, Point, Rect,
-    Rules, Size, Spot, Standing, Tile, View, WindowId, WindowState,
+    Rules, Size, Spot, Standing, Tile, Tiling, View, WindowId, WindowState,
 };
 
 fn open(desktop: &mut Desktop, raw: u32) {
@@ -1091,16 +1091,21 @@ fn the_same_parent_twice_moves_nothing_the_second_time() {
 
 #[test]
 fn every_output_has_room_for_the_dash() {
-    for (width, height) in [(1920., 1080.), (1512., 982.), (3440., 1440.), (1080., 1920.), (640., 480.)] {
+    let sizes =
+        [(1920., 1080.), (1512., 982.), (3440., 1440.), (1080., 1920.), (1600., 900.), (640., 480.), (640., 360.)];
+    for ((width, height), largest) in
+        sizes.into_iter().flat_map(|size| [None, Some(24), Some(96)].map(|icon| (size, icon)))
+    {
         for (top, bottom) in [(0., 0.), (32., 0.), (0., 32.)] {
             let bar = Insets { top, bottom, ..Insets::default() };
-            let mut desktop = desktop(1, Rules::default());
+            let mut desktop = desktop(1, Rules { dash: largest, ..Rules::default() });
             let rect = |raw: u32| Rect::new(f64::from(raw - 1) * width, 0., width, height);
             let all = [1, 2, 3].map(|raw| Output { rect: rect(raw), reserved: bar, bar, ..output(raw) });
             desktop.apply(Command::SetOutputs(all.to_vec()));
             for view in [View::Windows, View::Apps] {
                 let first = desktop.placement(o(1), view).dash;
-                assert!(first.height > 0. && first.y + first.height == height - bar.bottom - 12., "{first:?}");
+                assert_eq!(first.y + first.height, height - bar.bottom - 12.);
+                assert!(first.height + 12. >= dwerg_layout::dash::room(height, largest), "{height} high: {first:?}");
                 for on in [o(2), o(3)] {
                     let placement = desktop.placement(on, view);
                     assert_eq!(placement.dash, first);
@@ -1111,6 +1116,27 @@ fn every_output_has_room_for_the_dash() {
                 }
             }
             assert_eq!(desktop.placement(o(2), View::Desktop).dash, Rect::default());
+        }
+    }
+}
+
+#[test]
+fn the_next_workspace_of_a_column_is_never_beside_the_dash_of_another_output() {
+    let tiling = Tiling { vertical: vec!["free"], ..Tiling::default() };
+    let mut desktop = desktop(2, Rules { tiling, ..rules(Count::Fixed(3), Displays::Together) });
+    for (width, height) in [(960., 640.), (1920., 1080.), (1080., 1920.), (640., 360.)] {
+        let rect = |raw: u32| Rect::new(f64::from(raw - 1) * width, 0., width, height);
+        desktop.apply(Command::SetOutputs([1, 2].map(|raw| Output { rect: rect(raw), ..output(raw) }).to_vec()));
+        for active in row(&desktop, 2) {
+            desktop.apply(Command::ActivateWorkspace(active));
+            for view in [View::Windows, View::Apps] {
+                let placement = desktop.placement(o(2), view);
+                assert_eq!(placement.workspaces.len(), 3);
+                for (id, card) in placement.workspaces {
+                    let above = card.y + card.height < placement.dash.y;
+                    assert!(above || id != active && card.y >= height, "{width} x {height}: {card:?}");
+                }
+            }
         }
     }
 }

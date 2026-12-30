@@ -75,9 +75,8 @@ const SEARCH_TOP: f64 = 12.;
 const SEARCH: Size = Size::new(370., 37.);
 /// The entry's row without the space below it.
 const SEARCH_ROW: f64 = 47.;
-/// The dash with its distance from the edge.
+/// What GNOME keeps for the dash with its distance from the edge, however small its icons are.
 const DASH: f64 = 112.;
-const DASH_EDGE: f64 = 12.;
 /// Between a workspace's background and the room for its previews, above and below. The sides follow from the shape.
 const PADDING: f64 = 12.;
 /// Between two thumbnails, and around all of them.
@@ -124,17 +123,18 @@ impl Desktop {
         let screen = Rect { x: 0., y: 0., ..on.rect };
         let local = |r: Rect| Rect { x: r.x - on.rect.x, y: r.y - on.rect.y, ..r };
         let area = local(if view == View::Desktop { on.work_area() } else { on.beside_bar() });
+        let dash = dash(screen, self.rules().dash);
         let mut placement = match view {
             View::Desktop => Placement::default(),
-            _ if primary => controls(screen, area, view),
-            _ => Placement { dash: dash_room(screen, area), ..Placement::default() },
+            _ if primary => controls(screen, area, view, dash),
+            _ => Placement { dash: dash_room(area, dash), ..Placement::default() },
         };
         if primary && view != View::Desktop && row.len() > 2 {
             let ids: Vec<_> = row.iter().map(|w| w.id).collect();
             placement.strip = Some(strip(screen, area, view, &ids, index));
         }
         let grid = view == View::Apps && primary;
-        let room = match room(on, area, view, primary, placement.strip.is_some()) {
+        let room = match room(on, area, view, dash, primary.then_some(placement.strip.is_some())) {
             room if grid => {
                 let gaps = (row.len() - 1) as f64 * GAP;
                 let scale = ((area.width - 4. * GAP - gaps) / row.len() as f64 / room.width.max(1.)).clamp(0., 1.);
@@ -142,6 +142,10 @@ impl Desktop {
             }
             room => room,
         };
+
+        // Of a column on an output without the search entry, the next one begins below the dash and all of the output.
+        let next = room.height + GAP;
+        let down = if primary { next } else { next.max(screen.height - room.y) };
 
         for (i, workspace) in row.iter().enumerate() {
             let beside = i as f64 - index as f64;
@@ -165,7 +169,7 @@ impl Desktop {
             // Over the app grid all workspaces are in the picture, whichever is active.
             let from_middle = if grid { i as f64 - (row.len() - 1) as f64 / 2. } else { beside };
             let slot = if vertical && !grid {
-                Rect { y: room.y + beside * (room.height + GAP), ..room }
+                Rect { y: room.y + beside * down, ..room }
             } else {
                 Rect { x: room.x + from_middle * (room.width + GAP), ..room }
             };
@@ -215,14 +219,13 @@ fn spacing(screen: Rect) -> f64 {
     (screen.height * 0.02).floor()
 }
 
-fn dash(screen: Rect) -> f64 {
-    DASH.min((screen.height * 0.16).floor())
+fn dash(screen: Rect, largest: Option<u32>) -> f64 {
+    DASH.min((screen.height * 0.16).floor()).max(crate::dash::room(screen.height, largest))
 }
 
 /// The room for the dash at the lower edge, which every output has.
-fn dash_room(screen: Rect, area: Rect) -> Rect {
-    let dash = dash(screen);
-    Rect::new(area.x, area.y + area.height - dash, area.width, dash - DASH_EDGE)
+fn dash_room(area: Rect, dash: f64) -> Rect {
+    Rect::new(area.x, area.y + area.height - dash, area.width, dash - crate::dash::FREE)
 }
 
 fn small_height(area: Rect) -> f64 {
@@ -234,40 +237,40 @@ fn below_search(screen: Rect, area: Rect) -> f64 {
 }
 
 /// What the primary output has.
-fn controls(screen: Rect, area: Rect, view: View) -> Placement {
+fn controls(screen: Rect, area: Rect, view: View, dash: f64) -> Placement {
     let bottom = area.y + area.height;
-    let dash = dash(screen);
     let search = Rect::new(area.x, area.y + SEARCH_TOP, area.width, SEARCH.height);
     let top = below_search(screen, area) + STRIP_BELOW + small_height(area) + spacing(screen);
     let grid = Rect::new(area.x, top, area.width, (bottom - dash - spacing(screen) - top).max(0.));
     Placement {
-        dash: dash_room(screen, area),
+        dash: dash_room(area, dash),
         search: search.centered(Size { width: SEARCH.width.min(area.width), ..SEARCH }),
         grid: if view == View::Apps { grid } else { Rect { y: screen.height, ..grid } },
         ..Placement::default()
     }
 }
 
-/// The room of the active workspace, which has the shape of the work area.
-fn room(output: &Output, area: Rect, view: View, primary: bool, strip: bool) -> Rect {
+/// The room of the active workspace, which has the shape of the work area. The primary output says whether it has the
+/// strip.
+fn room(output: &Output, area: Rect, view: View, dash: f64, strip: Option<bool>) -> Rect {
     let screen = Rect { x: 0., y: 0., ..output.rect };
     let shape = area.width / area.height.max(1.);
     let within = |room: Rect| {
         let height = room.height.min(room.width / shape.max(f64::EPSILON));
         room.centered(Size::new(height * shape, height))
     };
-    if !primary {
-        let free = (area.height - dash(screen) - 2. * spacing(screen)).max(0.);
+    let Some(strip) = strip else {
+        let free = (area.height - dash - 2. * spacing(screen)).max(0.);
         let above = Rect::new(area.x, area.y + spacing(screen), area.width, free);
         return within(above.centered(Size::new(area.width * SECONDARY, free.min(area.height * SECONDARY))));
-    }
+    };
     let wide = |y: f64, height: f64| Rect::new(area.x + 2. * GAP, y, (area.width - 4. * GAP).max(0.), height.max(0.));
     let top = below_search(screen, area);
     if view == View::Apps {
         return within(wide(top + STRIP_BELOW, small_height(area)));
     }
     let top = if strip { top + strip_height(area) + STRIP_BELOW } else { top };
-    within(wide(top, area.y + area.height - dash(screen) - spacing(screen) - top))
+    within(wide(top, area.y + area.height - dash - spacing(screen) - top))
 }
 
 fn strip_height(area: Rect) -> f64 {

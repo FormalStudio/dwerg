@@ -13,7 +13,7 @@ use crate::{
     calendar::{self, Calendar},
     choices::{self, Choices, Row},
     clipboard::Clipboard,
-    dash::{self, Dash, Typed},
+    dash::{self, Dash, Past, Typed},
     desktop_menu::DesktopMenu,
     dialogs::{
         end::{self, Ends},
@@ -521,7 +521,29 @@ impl Shell {
     pub fn focus_dash(&self, cx: &mut App) {
         let primary = self.shown.desktop.read(cx).primary(cx).and_then(|display| self.on_display.get(&display));
         if let Some(dash) = primary.or_else(|| self.on_display.values().next()).and_then(|on| on.dash.as_ref()) {
-            dash.update(cx, Dash::take_keyboard);
+            dash.update(cx, |dash, cx| dash.take_keyboard(false, cx));
+        }
+    }
+
+    /// Tab goes from the dash of one display to that of the next, that of the primary display first and round again. Back
+    /// from the first one is the search entry.
+    fn pass_keyboard(&self, from: &Entity<Dash>, back: bool, cx: &mut App) {
+        let desktop = self.shown.desktop.read(cx);
+        let mut row: Vec<_> = (self.on_display.iter())
+            .filter_map(|(display, on)| {
+                let (output, _) = desktop.output(*display, cx)?;
+                Some(((self.primary != Some(*display), output), on.dash.clone()?))
+            })
+            .collect();
+        row.sort_by_key(|(at, _)| *at);
+        let Some(at) = row.iter().position(|(_, dash)| dash == from) else { return };
+        let to = if back { at.checked_sub(1) } else { Some((at + 1) % row.len()) };
+        // The next one asks before this one lets go, or the search entry had the keyboard in between.
+        if let Some(to) = to {
+            row[to].1.update(cx, |dash, cx| dash.take_keyboard(back, cx));
+        }
+        if to != Some(at) {
+            from.update(cx, Dash::let_go_of_keyboard);
         }
     }
 
@@ -654,6 +676,7 @@ impl Shell {
                 field.iter().for_each(|field| field.update(cx, |field, cx| field.write(text, cx)));
             };
             cx.subscribe(dash, typed).detach();
+            cx.subscribe(dash, |shell, dash, Past { back }, cx| shell.pass_keyboard(&dash, *back, cx)).detach();
         }
         OnDisplay {
             previews: made(previews, "labels for windows"),

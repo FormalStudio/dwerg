@@ -48,7 +48,7 @@ fn rules(settings: &Settings, displays: Vec<(OutputId, &'static dyn Layout)>, no
             dwerg_settings::Follow::Centre => Follow::Centre,
         },
     };
-    Rules { tiling, ..now.clone() }
+    Rules { tiling, dash: settings.dock.icon_size, ..now.clone() }
 }
 
 impl State {

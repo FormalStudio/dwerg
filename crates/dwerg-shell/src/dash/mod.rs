@@ -155,6 +155,14 @@ pub struct Typed(pub String);
 
 impl EventEmitter<Typed> for Dash {}
 
+/// Tab goes on past the last item, or back past the first one.
+pub struct Past {
+    /// Past the first item.
+    pub back: bool,
+}
+
+impl EventEmitter<Past> for Dash {}
+
 /// The dash of a display.
 pub struct Dash {
     display: DisplayId,
@@ -269,16 +277,27 @@ impl Dash {
         self.refresh(cx);
     }
 
-    /// Takes the keyboard and begins at the first item. Escape lets go of it.
-    pub fn take_keyboard(&mut self, cx: &mut Context<Self>) {
-        let first = self.items.first().and_then(|item| self.focus.get(item)).cloned();
-        let (Some(first), Some(surface)) = (first, self.surface.clone()) else { return };
+    /// Takes the keyboard and begins at the first item, or at the last one. Escape lets go of it.
+    pub fn take_keyboard(&mut self, at_last: bool, cx: &mut Context<Self>) {
+        let item = self.end(at_last).cloned();
+        let (Some(item), Some(surface)) = (item, self.surface.clone()) else { return };
         self.set_keyboard(true, cx);
         cx.defer(move |cx| {
-            if let Err(error) = surface.window().update(cx, |_, window, cx| window.focus(&first, cx)) {
+            if let Err(error) = surface.window().update(cx, |_, window, cx| window.focus(&item, cx)) {
                 tracing::debug!("the dash went before it had the keyboard: {error}");
             }
         });
+    }
+
+    /// The search entry has it then, unless another dash has asked for it.
+    pub fn let_go_of_keyboard(&mut self, cx: &mut Context<Self>) {
+        self.set_keyboard(false, cx);
+    }
+
+    /// The focus of the first item, or of the last one.
+    fn end(&self, last: bool) -> Option<&FocusHandle> {
+        let item = if last { self.items.last() } else { self.items.first() };
+        self.focus.get(item?)
     }
 
     fn set_keyboard(&mut self, on: bool, cx: &mut Context<Self>) {
@@ -390,13 +409,15 @@ impl Dash {
 
     fn key(&mut self, event: &KeyDownEvent, rtl: bool, window: &mut Window, cx: &mut Context<Self>) {
         let modifiers = event.keystroke.modifiers;
-        let first = self.items.first().and_then(|item| self.focus.get(item));
-        let back = event.keystroke.key == "tab" && modifiers.shift && first.is_some_and(|h| h.is_focused(window));
+        let back = modifiers.shift;
+        let past = event.keystroke.key == "tab" && self.end(!back).is_some_and(|end| end.is_focused(window));
         // Space presses the item.
         let commands = modifiers.control || modifiers.alt || modifiers.platform;
         let typed = event.keystroke.key_char.clone().filter(|text| !commands && !text.trim().is_empty());
-        if event.keystroke.key == "escape" || back {
+        if event.keystroke.key == "escape" {
             self.set_keyboard(false, cx);
+        } else if past {
+            cx.emit(Past { back });
         } else if let Some(onwards) = moves(event, rtl) {
             if let Some(Item::App(id)) = self.in_use(window) {
                 self.apps.update(cx, |apps, cx| apps.step(&id, onwards, cx));

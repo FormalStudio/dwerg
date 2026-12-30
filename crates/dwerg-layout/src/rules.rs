@@ -1,6 +1,7 @@
 use crate::{OutputId, Tiling};
 
-/// The settings `workspaces.*`, `tiling.*`, `windows.centre-new` and `windows.attach-dialogs`, and which output is the first one.
+/// The settings `workspaces.*`, `tiling.*`, `windows.centre-new`, `windows.attach-dialogs` and `dock.icon-size`,
+/// and which output is the first one.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Rules {
     /// `workspaces.count`.
@@ -20,6 +21,8 @@ pub struct Rules {
     pub uncentred: bool,
     /// `windows.attach-dialogs` is off: a modal dialog can be moved by itself.
     pub detached: bool,
+    /// `dock.icon-size`: the largest icon of the dash, which the overview leaves room for.
+    pub dash: Option<u32>,
 }
 
 /// How many workspaces there are.

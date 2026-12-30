@@ -2286,6 +2286,7 @@ name = "dwerg-ui"
 version = "0.1.0"
 dependencies = [
  "dwerg-anim",
+ "dwerg-layout",
  "nd-adwaita",
  "nd-gesture",
  "nd-gpui",

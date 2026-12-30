@@ -237,7 +237,7 @@ pub enum Spot {
 /// What a [`Command`] changed. The new state is read from the [`Desktop`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Change {
-    /// An output is new or different, or it became the primary one or stopped being that.
+    /// An output is new or different, or it became the primary one or stopped being that, or its dash has another size.
     Output(OutputId),
     /// An output is gone.
     OutputRemoved(OutputId),
@@ -700,6 +700,7 @@ impl Desktop {
             let is_primary = |desktop: &Self| desktop.primary() == *id;
             if before.screens.get(id).map(|s| &s.output) != Some(&screen.output)
                 || is_primary(before) != is_primary(self)
+                || before.rules.dash != self.rules.dash
             {
                 changes.push(Change::Output(*id));
             }

@@ -20,6 +20,7 @@
 #![warn(missing_docs)]
 
 mod arrangement;
+pub mod dash;
 mod desktop;
 mod drop;
 mod dwindle;

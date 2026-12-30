@@ -3,25 +3,16 @@
 //! In the reading direction: the pinned apps, a line, the other running apps, and the button of the app grid. The apps
 //! are a list of their own that scrolls when they do not fit at the smallest size. The button stays where it is.
 
+use dwerg_layout::dash::{self as sizes, FREE, INSET, PADDING};
 use nd_adwaita::{Grid, Pointer};
 use nd_gpui::gpui::{Div, Hsla, IntoElement, ParentElement, Pixels, Size, Stateful, Styled, div, px, size};
 use nd_theme::color::with_alpha;
 
 use crate::style::Style;
 
-/// The sizes of icons. GNOME goes on down to 16, where one can hardly be told from another. Ours scroll instead.
-const SIZES: [f32; 3] = [64., 48., 32.];
-/// Between the dash's edge and a tile.
-const PADDING: f32 = 12.;
-/// Between an icon and its tile's edge.
-const INSET: f32 = 6.;
 const GAP: f32 = 4.;
 /// Beside the line, to the tile on each side.
 const BESIDE: f32 = 8.;
-/// How much of the output's height the dash may take, with what is free under it.
-const SHARE: f32 = 0.16;
-/// Between the dash and the output's edges.
-const FREE: f32 = 12.;
 
 /// The dash with this many apps on this output.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -43,13 +34,12 @@ pub struct Dash {
 impl Dash {
     /// With the largest icons that fit, up to `largest`.
     pub fn new(grid: Grid, [pinned, running]: [usize; 2], output: Size<Pixels>, largest: Option<u32>) -> Self {
-        let largest = largest.map_or(SIZES[0], |largest| largest.max(16) as f32);
-        let width = output.width - px(FREE * 2.);
-        let whole = |icon: f32| Self {
-            icon: grid.snap(px(icon)),
-            tile: grid.snap(px(icon + INSET * 2.)),
+        let width = output.width - px(FREE as f32 * 2.);
+        let whole = |icon: f64| Self {
+            icon: grid.snap(px(icon as f32)),
+            tile: grid.snap(px((icon + INSET * 2.) as f32)),
             gap: grid.snap(px(GAP)),
-            padding: grid.snap(px(PADDING)),
+            padding: grid.snap(px(PADDING as f32)),
             beside: grid.snap(px(BESIDE)),
             line: grid.hair(),
             pinned,
@@ -58,11 +48,10 @@ impl Dash {
             most: width,
         };
         let fits = |dash: &Self| {
-            dash.size().height + px(FREE) <= output.height * SHARE && dash.edges() + dash.apps_width() <= width
+            sizes::fits(dash.size().height.into(), output.height.into()) && dash.edges() + dash.apps_width() <= width
         };
-        let sizes = SIZES.into_iter().filter(|size| *size < largest);
-        let dash = std::iter::once(largest).chain(sizes).map(whole).find(fits);
-        dash.unwrap_or_else(|| whole(largest.min(SIZES[2]))).with([pinned, running])
+        let dash = sizes::icons(largest).map(whole).find(fits);
+        dash.unwrap_or_else(|| whole(sizes::smallest(largest))).with([pinned, running])
     }
 
     /// The same one with this many apps. Its icons keep their size.

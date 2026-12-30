@@ -191,6 +191,11 @@ fn command(random: &mut Random, desktop: &Desktop, asked: &BTreeMap<WorkspaceId,
             tiling: random.tiling(),
             uncentred: random.one_in(2),
             detached: random.one_in(3),
+            // Drawn aside, since one draw more would change all that a seed does after it.
+            dash: {
+                let mut aside = Random(random.0);
+                aside.one_in(3).then(|| 24 + aside.below(73))
+            },
         }),
         1 | 2 => Command::SetOutputs(random.outputs(desktop)),
         3 => Command::SetOutput(random.output(on)),
@@ -846,7 +851,8 @@ fn told(before: &Desktop, after: &Desktop, changes: &[Change]) {
         let on = o(raw);
         let (was, is) = (before.output(on), after.output(on));
         let is_primary = |desktop: &Desktop| desktop.primary_output() == Some(on);
-        let other = was != is || is_primary(before) != is_primary(after);
+        let dash = before.rules().dash != after.rules().dash;
+        let other = was != is || dash || is_primary(before) != is_primary(after);
         assert_eq!(changes.contains(&Change::Output(on)), is.is_some() && other);
         assert_eq!(changes.contains(&Change::OutputRemoved(on)), was.is_some() && is.is_none());
         let old: Vec<_> = before.workspaces(on).collect();

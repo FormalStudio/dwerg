@@ -7,6 +7,7 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
+dwerg-layout.workspace = true
 nd-adwaita.workspace = true
 nd-gesture.workspace = true
 nd-gpui.workspace = true
