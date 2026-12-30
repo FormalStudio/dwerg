@@ -4,6 +4,7 @@ use std::{
     collections::HashMap,
     future::pending,
     io,
+    sync::Arc,
     time::{Duration, Instant},
 };
 
@@ -33,8 +34,18 @@ const LATE_UNLOCK: &str = "The system didn’t answer. Unlock to try again.";
 const LATE_CHANGE: &str = "The system didn’t answer, so the change may be incomplete. Check the account and try again.";
 
 /// Held by whatever can bring this process an authorization or takes one back. Polkit gives them to the process, so a visit
-/// would find what an earlier one, or another window, still gets. It says whether something can be left that was not taken back.
-static GRANT: Mutex<bool> = Mutex::new(false);
+/// would find what an earlier one, or another window, still gets.
+static GRANT: Mutex<Owed> = Mutex::new(Owed { since: None, late: Vec::new(), times: 0 });
+
+/// What was not given back yet, as far as anybody here knows.
+struct Owed {
+    /// When the last of it can have come. Nothing is owed without it.
+    since: Option<Instant>,
+    /// Connections with a question that got no answer. Polkit can still allow it for as long as the bus knows their names.
+    late: Vec<Connection>,
+    /// How often all of it was taken back.
+    times: u64,
+}
 
 /// How long a service may take. One that never answers would keep [`GRANT`], and nobody could unlock the page again.
 #[derive(Clone, Copy, Debug)]
@@ -43,7 +54,7 @@ struct Limits {
     answer: Duration,
     /// Where somebody can have to type a password first.
     password: Duration,
-    /// How long polkit keeps an authorization. There is nothing to take back after that.
+    /// How long polkit 126 keeps an authorization, from when it gave it. It has no way to ask for that.
     kept: Duration,
 }
 
@@ -61,8 +72,20 @@ async fn within<T>(limit: Duration, call: impl Future<Output = Result<T, Error>>
     or(call, late).await
 }
 
-fn is_late(error: &Error) -> bool {
-    matches!(error, Error::System(error) if error.kind() == io::ErrorKind::TimedOut)
+/// Whether what was asked can still be allowed. Any other error is an answer.
+fn is_unanswered(error: &Error) -> bool {
+    match error {
+        Error::System(error) => error.kind() == io::ErrorKind::TimedOut,
+        Error::Bus(zbus::Error::MethodError(name, ..)) => matches!(
+            name.as_str(),
+            "org.freedesktop.DBus.Error.NoReply"
+                | "org.freedesktop.DBus.Error.Timeout"
+                | "org.freedesktop.DBus.Error.TimedOut"
+                | "org.freedesktop.DBus.Error.Disconnected"
+        ),
+        Error::Bus(_) => true,
+        _ => false,
+    }
 }
 
 /// What this visit may do to users.
@@ -130,64 +153,86 @@ async fn lock(bus: &Connection) -> Result<(), Error> {
     Ok(())
 }
 
+/// Until the bus no longer knows the name of a connection.
+async fn gone(bus: &Connection, late: &Connection) -> Result<(), Error> {
+    // A bus that was started again gives the same names to others.
+    let Some(name) = late.unique_name().filter(|_| late.server_guid() == bus.server_guid()) else { return Ok(()) };
+    let names = DBusProxy::new(bus).await?;
+    let mut owners = names.receive_name_owner_changed_with_args(&[(0, name.as_str())]).await?;
+    if names.name_has_owner(name.into()).await.map_err(zbus::Error::from)? && owners.next().await.is_none() {
+        return Err(zbus::Error::InputOutput(Arc::new(io::ErrorKind::ConnectionAborted.into())).into());
+    }
+    Ok(())
+}
+
+/// Takes back all that is owed, whoever left it. Polkit looks up the process of a name as it gives an authorization, so one
+/// that it still gives to a name that is gone is of no use to this process. One from before is there once it answers `lock`.
+async fn settle(bus: &Connection, owed: &mut Owed) -> Result<(), Error> {
+    while let Some(late) = owed.late.last() {
+        let close = async {
+            let _ = late.clone().close().await;
+            pending().await
+        };
+        or(gone(bus, late), close).await?;
+        owed.late.pop();
+        owed.since = Some(Instant::now());
+    }
+    lock(bus).await?;
+    owed.since = None;
+    owed.times += 1;
+    Ok(())
+}
+
 /// What a visit leaves behind, which is taken back whether or not there is another one.
 struct Left {
     bus: Connection,
     address: Option<String>,
     limits: Limits,
-    /// A call on this connection came to no end. Polkit takes its question back once the connection is closed.
+    /// A question on this connection got no answer.
     is_late: bool,
 }
 
 impl Left {
     /// Tries until it is confirmed that nothing is left. A visit that comes meanwhile gets its turn between two tries, and one
-    /// that confirms it ends this.
-    async fn give_back(self, mut grant: MutexGuard<'static, bool>) -> Result<(), Error> {
-        *grant = true;
+    /// that confirms it ends this. What that visit leaves is for its own cleanup, with its own limits.
+    async fn give_back(mut self, mut grant: MutexGuard<'static, Owed>) -> Result<(), Error> {
+        grant.since = Some(Instant::now());
         if self.is_late {
-            let _ = within(self.limits.answer, async { Ok(self.bus.clone().close().await?) }).await;
+            grant.late.push(self.bus.clone());
         }
-        let end = Instant::now() + self.limits.kept;
-        let (mut is_first, mut wait) = (true, Duration::from_secs(1));
+        let times = grant.times;
+        let Limits { answer, kept, .. } = self.limits;
+        let mut wait = Duration::from_secs(1);
         loop {
-            let is_own = std::mem::take(&mut is_first) && !self.is_late;
-            let locked = async { if is_own { lock(&self.bus).await } else { self.lock_anew().await } };
-            let Err(error) = within(self.limits.answer, locked).await else {
-                *grant = false;
-                return Ok(());
+            let settled = async {
+                if self.is_late || self.bus.is_closed() {
+                    self.bus = match &self.address {
+                        Some(address) => Builder::address(&**address)?.build().await?,
+                        None => Connection::system().await?,
+                    };
+                    self.is_late = false;
+                }
+                settle(&self.bus, &mut grant).await
             };
+            let Err(error) = within(answer, settled).await else { return Ok(()) };
+            // The last try comes once all of it has run out.
+            let rest =
+                grant.since.map_or(Duration::ZERO, |since| (since + kept).saturating_duration_since(Instant::now()));
             drop(grant);
-            if Instant::now() + wait > end {
+            if rest.is_zero() {
                 return Err(error);
             }
             tracing::warn!("the authorization to change users is not given back yet: {error}");
-            Timer::after(wait).await;
+            Timer::after(wait.min(rest)).await;
             wait = (wait * 2).min(Duration::from_secs(30));
             grant = GRANT.lock().await;
-            if !*grant {
+            if grant.times != times {
                 return Ok(());
             }
         }
     }
 
-    /// Polkit hears that the late connection is gone before it hears this question, and has ended or allowed by then whatever
-    /// came from there.
-    async fn lock_anew(&self) -> Result<(), Error> {
-        let bus = match &self.address {
-            Some(address) => Builder::address(&**address)?.build().await?,
-            None => Connection::system().await?,
-        };
-        if let Some(late) = self.bus.unique_name().filter(|_| self.is_late) {
-            let names = DBusProxy::new(&bus).await?;
-            let mut owners = names.receive_name_owner_changed_with_args(&[(0, late.as_str())]).await?;
-            if names.name_has_owner(late.into()).await.map_err(zbus::Error::from)? {
-                owners.next().await;
-            }
-        }
-        lock(&bus).await
-    }
-
-    fn spawn(self, grant: MutexGuard<'static, bool>) {
+    fn spawn(self, grant: MutexGuard<'static, Owed>) {
         nd::system::spawn(self.give_back(grant), Self::ended);
     }
 
@@ -195,7 +240,7 @@ impl Left {
     fn spawn_later(self) {
         let given = async move {
             let grant = GRANT.lock().await;
-            if *grant { self.give_back(grant).await } else { Ok(()) }
+            if grant.since.is_some() { self.give_back(grant).await } else { Ok(()) }
         };
         nd::system::spawn(given, Self::ended);
     }
@@ -320,6 +365,8 @@ struct Snapshot {
     gdm: bool,
     round: u64,
     access: Access,
+    /// Polkit has ended since the last one, and forgot what it allowed.
+    forgot: bool,
 }
 
 async fn watch(
@@ -330,6 +377,7 @@ async fn watch(
 ) -> Result<(), Error> {
     let names = DBusProxy::new(&bus).await?;
     let mut owners = names.receive_name_owner_changed_with_args(&[(0, ACCOUNTS)]).await?;
+    let mut authorities = names.receive_name_owner_changed_with_args(&[(0, POLKIT)]).await?;
     let service = Users::new(&bus);
     let mut changes = service.changes().await?;
     // Whoever has the name next does not have to answer a call that is on its way, so this is not only heard between calls.
@@ -344,16 +392,16 @@ async fn watch(
     };
     let follow = async {
         let (mut round, mut locked) = (0, None);
+        let mut forgot = false;
         let mut wait = Duration::from_secs(1);
         loop {
             let mut access = Access::Locked;
             if locked != Some(round) {
                 access = Access::Clearing;
                 if let Some(mut grant) = GRANT.try_lock() {
-                    *grant = true;
-                    match within(limit, lock(&bus)).await {
+                    grant.since.get_or_insert_with(Instant::now);
+                    match within(limit, settle(&bus, &mut grant)).await {
                         Ok(()) => {
-                            *grant = false;
                             (access, locked, wait) = (Access::Locked, Some(round), Duration::from_secs(1));
                         }
                         Err(error) => {
@@ -364,11 +412,22 @@ async fn watch(
                 }
             }
             let users = within(limit, service.list()).await?;
-            let snapshot = Snapshot { users, gdm: gdm(&bus).await, round, access, bus: bus.clone() };
+            let gdm = gdm(&bus).await;
+            let snapshot =
+                Snapshot { users, gdm, round, access, bus: bus.clone(), forgot: std::mem::take(&mut forgot) };
             if send.send(snapshot).await.is_err() {
                 break;
             }
             let signal = async { changes.next().await.is_some_and(|event| event.is_ok()) };
+            let ended = async {
+                while let Some(change) = authorities.next().await {
+                    if change.args().is_ok_and(|args| args.old_owner().is_some()) {
+                        forgot = true;
+                        return true;
+                    }
+                }
+                false
+            };
             let asked = async {
                 let Ok(asked) = reload.recv().await else { return false };
                 round = asked;
@@ -385,7 +444,7 @@ async fn watch(
                 }
                 true
             };
-            if !or(signal, or(asked, retry)).await {
+            if !or(or(signal, ended), or(asked, retry)).await {
                 break;
             }
         }
@@ -412,6 +471,14 @@ fn receive(view: WeakEntity<View>, visit: u64, snapshots: async_channel::Receive
                     form.update(cx, |form, cx| form.accounts(&state.users, cx));
                 }
                 receive(cx.weak_entity(), visit, snapshots);
+                if snapshot.forgot && this.people.unlocked() {
+                    this.lock_users(cx);
+                    let is_own = this.people.target.as_ref().is_some_and(|user| user.id == own());
+                    if matches!(this.shown, Shown::User(_)) && !is_own {
+                        this.leave_editor();
+                        this.shown = Shown::Page(Page::Users.id());
+                    }
+                }
             } else {
                 state.missing = true;
                 state.end();
@@ -575,7 +642,7 @@ impl View {
         let (mut left, limit) = (state.left(bus.clone(), false), state.limits.password);
         let saved = async move { within(limit, change.save(&bus, target)).await };
         nd::system::spawn(saved, move |result, cx| {
-            let is_late = result.as_ref().is_err_and(is_late);
+            let is_late = result.as_ref().is_err_and(is_unanswered);
             let is_kept = weak.update(cx, |this, cx| {
                 if this.people.visit != visit {
                     return false;
@@ -620,7 +687,7 @@ impl View {
             });
             left.is_late = is_late;
             match grant {
-                // Not before the page has its next visit, which would end with the late connection. A password can also be typed
+                // Not before the page has its next visit, since the late connection ends here. A password can also be typed
                 // after its page was left.
                 Some(grant) if is_late || !is_kept.unwrap_or(false) => left.spawn(grant),
                 None if is_late => nd::system::spawn(left.bus.close(), |_, _| {}),
@@ -851,7 +918,7 @@ mod tests {
     #![allow(clippy::unwrap_used, reason = "a missing bus or control ends the test")]
 
     use super::{
-        accounts::{Call, OTHER},
+        accounts::{Call, OTHER, Relay},
         *,
     };
     use crate::cider::Kept;
@@ -1069,8 +1136,8 @@ mod tests {
         let daemon = daemon::Bus::start();
         let (service, calls) = block_on(accounts::start(daemon.address(), 3));
         let polkit = block_on(service.object_server().interface::<_, accounts::Authority>(AUTHORITY)).unwrap();
-        let keeps = |keeps: bool| block_on(async { polkit.get_mut().await.keeps = keeps });
-        let fails = |fails: bool| block_on(async { polkit.get_mut().await.fails = fails });
+        let keeps = |keeps: bool| block_on(polkit.get()).set(|polkit| polkit.keeps = keeps);
+        let fails = |fails: bool| block_on(polkit.get()).set(|polkit| polkit.fails = fails);
         let (bus, other) = (block_on(daemon.connect()), block_on(daemon.connect()));
         let (names, others) = (block_on(DBusProxy::new(&service)).unwrap(), block_on(DBusProxy::new(&other)).unwrap());
         let name = || ACCOUNTS.try_into().unwrap();
@@ -1157,7 +1224,7 @@ mod tests {
         let slow = || {
             let (typed, password) = async_channel::bounded::<()>(1);
             let password = Box::pin(async move { password.recv().await.unwrap() });
-            block_on(async { polkit.get_mut().await.password = Some(password) });
+            block_on(polkit.get()).set(|polkit| polkit.password = Some(password));
             typed
         };
         let typed = slow();
@@ -1279,7 +1346,14 @@ mod tests {
         assert!(!root.read(cx).people.unlocked());
 
         nobody_answers(cx, &model, &daemon, &service, &calls);
-        nobody_comes_back(cx, &model, &daemon, &service, &calls, &log);
+        nobody_comes_back(&mut Closed {
+            cx,
+            model: &model,
+            daemon: &daemon,
+            service: &service,
+            calls: &calls,
+            log: &log,
+        });
     }
 
     /// Each of these ends by itself, says so, and can be tried again.
@@ -1319,7 +1393,7 @@ mod tests {
         visit(cx, root, &bus);
         until(cx, root, is(Access::Locked));
         let (go, waits) = hangs();
-        block_on(async { polkit.get_mut().await.password = Some(waits) });
+        block_on(polkit.get()).set(|polkit| polkit.password = Some(waits));
         click(cx, id, "unlock-users");
         until(cx, root, |people| people.error == Some(LATE_UNLOCK));
         assert!(!root.read(cx).people.pending && !root.read(cx).people.unlocked());
@@ -1337,11 +1411,9 @@ mod tests {
         let visit = |cx: &mut TestApp| visit(cx, root, &block_on(daemon.connect()));
         limits(cx, 3_000, 20_000);
         visit(cx);
-        until(cx, root, is(Access::Stuck));
-        is_refused(cx, root, id);
+        until(cx, root, is(Access::Locked));
         go.send_blocking(()).unwrap();
-        next(cx, calls, &Call::Unlock);
-        next(cx, calls, &Call::Lock("tmpauthz13".into()));
+        next(cx, calls, &Call::Nobody);
         limits(cx, 20_000, 20_000);
         visit(cx);
         unlock(cx);
@@ -1356,7 +1428,7 @@ mod tests {
         drop(go);
         limits(cx, 20_000, 20_000);
         visit(cx);
-        next(cx, calls, &Call::Lock("tmpauthz14".into()));
+        next(cx, calls, &Call::Lock("tmpauthz13".into()));
         unlock(cx);
 
         // Polkit does not take back what a visit leaves.
@@ -1368,7 +1440,7 @@ mod tests {
         visit(cx);
         until(cx, root, is(Access::Stuck));
         drop(silent);
-        next(cx, calls, &Call::Lock("tmpauthz15".into()));
+        next(cx, calls, &Call::Lock("tmpauthz14".into()));
         root.update(cx, |this, cx| this.open("privacy", cx));
         cx.run_until_idle();
 
@@ -1389,86 +1461,205 @@ mod tests {
         visit(cx);
         unlock(cx);
         assert!(cx.request_close(id));
-        next(cx, calls, &Call::Lock("tmpauthz16".into()));
+        next(cx, calls, &Call::Lock("tmpauthz15".into()));
     }
 
-    /// The window is closed for good, and Settings goes on.
-    fn nobody_comes_back(
-        cx: &mut TestApp,
-        model: &Entity<crate::Model>,
-        daemon: &daemon::Bus,
-        service: &Connection,
-        calls: &Receiver<Call>,
-        log: &std::path::Path,
-    ) {
-        let polkit = block_on(service.object_server().interface::<_, accounts::Authority>(AUTHORITY)).unwrap();
-        let given = |number: u32| Call::Lock(format!("tmpauthz{number}"));
-        let open = |cx: &mut TestApp, limits: Limits| {
-            let window = crate::open(cx, model.clone(), Page::Users);
-            cx.run_until_idle();
-            let (id, root) = (window.id(), window.root().clone());
-            cleans_on(cx, &root, daemon);
-            root.update(cx, |this, _| this.people.limits = limits);
-            let bus = block_on(daemon.connect());
-            visit(cx, &root, &bus);
-            until(cx, &root, |people| people.access == Access::Locked);
-            click(cx, id, "unlock-users");
-            assert!(root.read(cx).people.pending);
-            (id, root, bus)
-        };
-        let (answer, soon) = (Duration::from_secs(3), Duration::from_millis(300));
+    /// Windows that are closed while Settings goes on.
+    struct Closed<'a> {
+        cx: &'a mut TestApp,
+        model: &'a Entity<crate::Model>,
+        daemon: &'a daemon::Bus,
+        service: &'a Connection,
+        calls: &'a Receiver<Call>,
+        log: &'a std::path::Path,
+    }
 
-        // Polkit allows an Unlock once the window is closed and the wait for it is over.
-        let (go, waits) = async_channel::bounded::<()>(1);
-        block_on(async { polkit.get_mut().await.password = Some(Box::pin(async move { _ = waits.recv().await })) });
-        let (id, root, bus) = open(cx, Limits { answer, password: soon, ..Limits::default() });
-        assert!(cx.request_close(id));
-        assert!(root.read(cx).people.reload.is_none());
-        let end = Instant::now() + Duration::from_secs(20);
-        while !bus.is_closed() {
-            assert!(Instant::now() < end, "the wait does not end");
-            nd::system::run_pending(cx);
-            sleep(Duration::from_millis(5));
+    impl Closed<'_> {
+        fn polkit<T>(&self, set: impl FnOnce(&mut accounts::Polkit) -> T) -> T {
+            let server = self.service.object_server();
+            let polkit = block_on(server.interface::<_, accounts::Authority>(AUTHORITY)).unwrap();
+            block_on(polkit.get()).set(set)
         }
-        assert!(calls.try_iter().all(|call| call == Call::Read), "polkit has answered already");
+
+        fn checks(&self) -> u32 {
+            self.polkit(|polkit| polkit.checks)
+        }
+
+        fn open(&mut self, bus: &Connection, limits: Limits) -> (WindowId, Entity<View>) {
+            let window = crate::open(self.cx, self.model.clone(), Page::Users);
+            self.cx.run_until_idle();
+            let (id, root) = (window.id(), window.root().clone());
+            cleans_on(self.cx, &root, self.daemon);
+            root.update(self.cx, |this, _| this.people.limits = limits);
+            visit(self.cx, &root, bus);
+            (id, root)
+        }
+
+        /// Asks for the password, with these limits from there on.
+        fn asks(&mut self, bus: &Connection, limits: Limits) -> (WindowId, Entity<View>) {
+            let (id, root) = self.open(bus, Limits::default());
+            until(self.cx, &root, |people| people.access == Access::Locked);
+            root.update(self.cx, |this, _| this.people.limits = limits);
+            click(self.cx, id, "unlock-users");
+            assert!(root.read(self.cx).people.pending);
+            (id, root)
+        }
+
+        #[track_caller]
+        fn wait(&mut self, is_so: impl Fn(&Self) -> bool) {
+            let end = Instant::now() + Duration::from_secs(20);
+            while !is_so(self) {
+                let (line, log) = (Location::caller().line(), std::fs::read_to_string(self.log).unwrap());
+                assert!(Instant::now() < end, "line {line} waits for ever: {log}");
+                nd::system::run_pending(self.cx);
+                self.cx.run_until_idle();
+                sleep(Duration::from_millis(5));
+            }
+        }
+
+        #[track_caller]
+        fn next(&mut self, call: &Call) {
+            next(self.cx, self.calls, call);
+        }
+
+        #[track_caller]
+        fn given(&mut self, number: u32) {
+            self.next(&Call::Lock(format!("tmpauthz{number}")));
+            self.wait(|_| GRANT.try_lock().is_some_and(|owed| owed.since.is_none()));
+        }
+
+        /// How often nobody could confirm it so far.
+        fn tries(&self) -> usize {
+            std::fs::read_to_string(self.log).unwrap().matches("is not given back yet").count()
+        }
+
+        fn is_over(&self) -> bool {
+            std::fs::read_to_string(self.log).unwrap().contains("nobody confirmed")
+        }
+
+        fn password(&self) -> async_channel::Sender<()> {
+            let (go, waits) = async_channel::bounded::<()>(1);
+            self.polkit(|polkit| polkit.password = Some(Box::pin(async move { _ = waits.recv().await })));
+            go
+        }
+    }
+
+    fn nobody_comes_back(at: &mut Closed) {
+        let soon = Duration::from_millis(300);
+        let short = Limits { answer: soon * 2, password: soon, ..Limits::default() };
+
+        // Polkit answers an Unlock that nobody waits for once its connection is gone.
+        let (go, bus) = (at.password(), block_on(at.daemon.connect()));
+        let (id, root) = at.asks(&bus, short);
+        assert!(at.cx.request_close(id));
+        at.wait(|_| bus.is_closed() && GRANT.try_lock().is_some_and(|owed| owed.since.is_none()));
         go.send_blocking(()).unwrap();
-        next(cx, calls, &Call::Unlock);
-        next(cx, calls, &given(17));
-        assert!(root.read(cx).people.reload.is_none(), "there is another visit");
+        at.next(&Call::Nobody);
+        assert!(root.read(at.cx).people.reload.is_none(), "there is another visit");
+
+        // It answers while the bus still has the name, and nobody takes an answer from before for the last word.
+        for (number, returns) in [(16, false), (17, true)] {
+            let (go, relay) = (at.password(), Relay::start(at.daemon.address()));
+            let bus = block_on(relay.connect());
+            let (id, _root) = at.asks(&bus, short);
+            let (checks, tries) = (at.checks(), at.tries());
+            assert!(at.cx.request_close(id));
+            at.wait(|at| at.tries() > tries);
+            assert!(bus.is_closed());
+            assert_eq!(at.checks(), checks, "polkit is asked while it can still allow the Unlock");
+            let next = returns.then(|| {
+                let bus = block_on(at.daemon.connect());
+                let (id, root) = at.open(&bus, Limits { answer: soon * 10, ..Limits::default() });
+                until(at.cx, &root, |people| people.access != Access::Clearing);
+                assert_eq!(root.read(at.cx).people.access, Access::Stuck, "a visit does not wait for the name");
+                is_refused(at.cx, &root, id);
+                (id, root)
+            });
+            go.send_blocking(()).unwrap();
+            at.next(&Call::Unlock);
+            let tries = at.tries();
+            at.wait(|at| at.tries() > tries);
+            assert_eq!(at.checks(), checks, "polkit is asked while the bus has the name");
+            relay.end();
+            at.given(number);
+            if let Some((id, root)) = next {
+                until(at.cx, &root, |people| people.access == Access::Locked);
+                assert!(at.cx.request_close(id));
+            }
+        }
+
+        // The answer is lost.
+        at.polkit(|polkit| polkit.loses = true);
+        let (id, root) = at.asks(&block_on(at.daemon.connect()), Limits::default());
+        at.next(&Call::Unlock);
+        until(at.cx, &root, |people| !people.pending);
+        assert_eq!(root.read(at.cx).people.error, Some(LATE_UNLOCK));
+        assert!(at.cx.request_close(id));
+        at.given(18);
+
+        // So is the connection, before polkit allows it.
+        let (go, relay) = (at.password(), Relay::start(at.daemon.address()));
+        let bus = block_on(relay.connect());
+        let (id, root) = at.asks(&bus, Limits { answer: soon * 2, ..Limits::default() });
+        at.wait(|at| at.polkit(|polkit| polkit.password.is_none()));
+        relay.cut();
+        at.wait(|_| bus.is_closed());
+        until(at.cx, &root, |people| !people.pending);
+        assert!(at.cx.request_close(id));
+        go.send_blocking(()).unwrap();
+        at.next(&Call::Unlock);
+        relay.end();
+        at.given(19);
+
+        // A no is an answer.
+        at.polkit(|polkit| polkit.refuses = true);
+        let bus = block_on(at.daemon.connect());
+        let (id, root) = at.asks(&bus, Limits::default());
+        let visit = root.read(at.cx).people.visit;
+        at.next(&Call::Unlock);
+        until(at.cx, &root, |people| !people.pending);
+        let people = &root.read(at.cx).people;
+        assert_eq!((people.access, people.error), (Access::Locked, Some(message(Error::Refused))));
+        assert!(people.visit == visit && !bus.is_closed(), "a no is taken for no answer");
+        assert!(at.cx.request_close(id));
+
+        // Polkit is started again, and has forgotten what it allowed.
+        let (id, root) = at.asks(&bus, Limits::default());
+        at.next(&Call::Unlock);
+        until(at.cx, &root, People::unlocked);
+        let names = block_on(DBusProxy::new(at.service)).unwrap();
+        block_on(names.release_name(POLKIT.try_into().unwrap())).unwrap();
+        until(at.cx, &root, |people| !people.unlocked());
+        block_on(names.request_name(POLKIT.try_into().unwrap(), RequestNameFlags::AllowReplacement.into())).unwrap();
+        at.given(20);
+        until(at.cx, &root, |people| people.access == Access::Locked);
+        assert!(at.cx.request_close(id));
 
         // Polkit fails as the window closes, and works again later.
-        let fails = |fails: bool| block_on(async { polkit.get_mut().await.fails = fails });
-        let (id, root, _bus) = open(cx, Limits::default());
-        next(cx, calls, &Call::Unlock);
-        until(cx, &root, People::unlocked);
-        let tries = || std::fs::read_to_string(log).unwrap().matches("is not given back yet").count();
-        let before = tries();
-        fails(true);
-        assert!(cx.request_close(id));
-        let end = Instant::now() + Duration::from_secs(20);
-        while tries() == before {
-            assert!(Instant::now() < end, "nobody tries");
-            nd::system::run_pending(cx);
-            sleep(Duration::from_millis(5));
-        }
-        fails(false);
-        next(cx, calls, &given(18));
+        let (id, root) = at.asks(&bus, Limits::default());
+        at.next(&Call::Unlock);
+        until(at.cx, &root, People::unlocked);
+        let tries = at.tries();
+        at.polkit(|polkit| polkit.fails = true);
+        assert!(at.cx.request_close(id));
+        at.wait(|at| at.tries() > tries);
+        at.polkit(|polkit| polkit.fails = false);
+        at.given(21);
 
-        // It never answers again, and that has an end too.
-        let is_over = || std::fs::read_to_string(log).unwrap().contains("nobody confirmed");
-        assert!(!is_over(), "an earlier cleanup was given up");
-        let (id, root, _bus) = open(cx, Limits { answer: soon * 10, kept: soon, ..Limits::default() });
-        next(cx, calls, &Call::Unlock);
-        until(cx, &root, People::unlocked);
+        // It never answers again. The last try comes when an authorization from just now has run out.
+        assert!(!at.is_over(), "an earlier cleanup was given up");
+        let kept = Duration::from_secs(2);
+        let (id, root) = at.asks(&bus, Limits { answer: soon, kept, ..Limits::default() });
+        at.next(&Call::Unlock);
+        until(at.cx, &root, People::unlocked);
+        let server = at.service.object_server();
+        let polkit = block_on(server.interface::<_, accounts::Authority>(AUTHORITY)).unwrap();
         let silent = block_on(polkit.get_mut());
-        assert!(cx.request_close(id));
-        let end = Instant::now() + Duration::from_secs(20);
-        while !is_over() {
-            assert!(Instant::now() < end, "it is tried for ever");
-            nd::system::run_pending(cx);
-            sleep(Duration::from_millis(5));
-        }
-        assert!(GRANT.try_lock().is_some_and(|left| *left), "the next visit cannot take it back");
+        let start = Instant::now();
+        assert!(at.cx.request_close(id));
+        at.wait(|at| at.is_over());
+        assert!(start.elapsed() >= kept, "it is given up while an authorization can be there");
+        assert!(GRANT.try_lock().is_some_and(|owed| owed.since.is_some()), "the next visit cannot take it back");
         drop(silent);
     }
 }
