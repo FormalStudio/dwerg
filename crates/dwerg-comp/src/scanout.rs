@@ -42,7 +42,7 @@ impl State {
         self.frames.scanouts.iter().map(|((output, row), frames)| (*output, *row, *frames))
     }
 
-    fn below(&self, node: NodeId) -> BTreeSet<NodeId> {
+    pub(crate) fn below(&self, node: NodeId) -> BTreeSet<NodeId> {
         let mut all = BTreeSet::from([node]);
         let mut next = vec![node];
         while let Some(node) = next.pop() {

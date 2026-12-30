@@ -26,6 +26,12 @@ name = "film"
 path = "../../tests/film/main.rs"
 test = false
 
+# Requires DWERG_REVIEW_TEST, the Store's library test binary.
+[[test]]
+name = "obstruction"
+path = "tests/obstruction.rs"
+test = false
+
 [dependencies]
 dwerg-bus.workspace = true
 dwerg-comp = { workspace = true, features = ["test-control"] }

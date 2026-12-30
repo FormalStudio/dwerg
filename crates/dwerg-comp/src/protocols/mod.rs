@@ -10,6 +10,7 @@ mod control;
 mod displays;
 mod feedback;
 mod input_method;
+mod obstruction;
 pub(crate) mod selection;
 mod share;
 mod windows;
@@ -34,6 +35,7 @@ pub struct Protocols {
     captures: capture::Captures,
     effects: blur::Effects,
     displays: displays::Displays,
+    obstruction: obstruction::Watches,
     shares: share::Shares,
     controls: control::Controls,
     barriers: barriers::Captures,
@@ -53,6 +55,7 @@ impl Protocols {
             captures: capture::Captures::new(display, access),
             effects: blur::Effects::new(display, &settings.appearance),
             displays: displays::Displays::new(display, access),
+            obstruction: obstruction::Watches::new(display),
             shares: share::Shares::new(display, access),
             controls: control::Controls::default(),
             barriers: barriers::Captures::default(),

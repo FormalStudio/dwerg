@@ -406,6 +406,9 @@ impl State {
         // The clients draw for the output, and no more often for one that mirrors it.
         let renderer = device.filter(|_| shows == output).and_then(|device| self.backend.renderer(device));
         progress.shown = renderer.map(|renderer| renderer.shown(output).clone()).unwrap_or_default();
+        if submission != Submission::Held {
+            self.check_obstruction(shown);
+        }
         let game = self.shows_game(output);
         if let Some(progress) = self.frames.outputs.get_mut(&output) {
             (progress.played, progress.game) = (game || frame.fullscreen.is_some(), game);
@@ -576,6 +579,7 @@ impl State {
     /// The last frame of an output was not drawn, or the display did not take it. For the backend, when that comes out after it
     /// has answered [`Submission::Queued`]: the next frame it is given shows the same and has to be drawn whole.
     pub fn refused(&mut self, output: OutputId, error: &dyn std::fmt::Display) {
+        self.obstruction_presented(output, false);
         if let Some(on) = self.backend.extra_brightness_failed(output) {
             self.panel_refused(output, on);
         }
@@ -632,6 +636,7 @@ impl State {
     /// An output is gone. The others may have waited for its frames, and a surface that only it showed is owed its
     /// callback, also when there is no other output.
     pub(crate) fn remove_frames(&mut self, output: OutputId) {
+        self.obstruction_presented(output, false);
         if let Some(progress) = self.frames.outputs.remove(&output) {
             progress.captures.into_iter().for_each(|timer| self.cancel(timer));
             if let Stage::Planned(_, timer) | Stage::Failed(timer) = progress.stage {
@@ -682,6 +687,7 @@ impl State {
         }
         progress.shown.clear();
         progress.feedback = None;
+        self.obstruction_presented(output, false);
         self.sight_changed();
         self.lock_dark(output);
         self.shows_nothing(output);
@@ -794,6 +800,7 @@ impl State {
     /// The last submitted frame of an output is seen now. For the backend, when it answered
     /// [`Submission::Queued`]. Clients may draw their next picture.
     pub fn presented(&mut self, output: OutputId, presented: Presented) {
+        self.obstruction_presented(output, presented.seen);
         let refresh = self.backend.refresh(output);
         let elsewhere = self.paced_elsewhere(output);
         if let Some(Stage::Failed(again) | Stage::Planned(_, again)) =
