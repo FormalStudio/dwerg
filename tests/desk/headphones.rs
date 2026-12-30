@@ -233,6 +233,34 @@ fn wide_font() {
 }
 
 #[test]
+fn touch_connects_and_the_chip_still_closes() {
+    use dwerg_comp::control::Touch;
+    let folder = tempfile::tempdir().unwrap();
+    let log = folder.path().join("request");
+    let stage = scene("dark", "offer", &log);
+    stage.rest(|r| moment(r).is_some());
+    let [x, y, w, h] = moment(&stage.desk.report()).unwrap();
+    // Near the lower edge of the button, which a finger hits as well as its middle.
+    stage.desk.touch(Touch::Down { finger: 1, x: x + w - 50., y: y + h / 2. + 15. });
+    stage.desk.touch(Touch::Up { finger: 1 });
+    stage.rest(|_| log.exists());
+    fs::write(log.with_extension("finish"), "").unwrap();
+    stage.settle();
+    stage.desk.until("the chip closes by itself after a touch", |r| moment(r).is_none());
+}
+
+#[test]
+fn an_automatic_connection_closes_without_the_pointer() {
+    let folder = tempfile::tempdir().unwrap();
+    let log = folder.path().join("request");
+    let stage = scene("dark", "connecting", &log);
+    stage.rest(|r| moment(r).is_some());
+    fs::write(log.with_extension("finish"), "").unwrap();
+    stage.settle();
+    stage.desk.until("the chip closes by itself", |r| moment(r).is_none());
+}
+
+#[test]
 fn a_click_and_leaving_closes() {
     let folder = tempfile::tempdir().unwrap();
     let log = folder.path().join("request");
@@ -246,6 +274,16 @@ fn a_click_and_leaving_closes() {
     stage.settle();
     stage.point(320., 300.);
     stage.desk.until("the chip closes after the pointer leaves", |r| moment(r).is_none());
+}
+
+#[test]
+fn a_plain_connection_closes_without_the_pointer() {
+    let folder = tempfile::tempdir().unwrap();
+    let stage = scene("dark", "connected", &folder.path().join("request"));
+    let opened = Instant::now();
+    stage.rest(|r| moment(r).is_some());
+    stage.desk.until("the chip closes by itself after a plain connection", |r| moment(r).is_none());
+    assert!(opened.elapsed() >= Duration::from_millis(2950));
 }
 
 #[test]

@@ -151,6 +151,10 @@ fn the_picture_picker_shows_the_pictures_without_their_file_names() {
     let selected = app.picture();
     assert_eq!(selected.at(642, 295), grid.at(642, 295));
     golden!(GROUP, "selected", selected);
+    app.desk.control(&control::Command::Key { code: 42, pressed: true });
+    key(&app, TAB);
+    app.desk.control(&control::Command::Key { code: 42, pressed: false });
+    golden!(GROUP, "focused", app.picture());
 }
 
 #[test]

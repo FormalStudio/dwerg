@@ -54,7 +54,7 @@ fully round ends. It stays at the bottom centre as readings arrive and the conne
 * Show "Left bud low" or "Right bud low" for 3 s with the charge of the bud that crossed 20 % or 10 %. Warn once per
   threshold per bud, never while charging. If both cross together, show "Both buds low" with the lower charge and
   announce both readings. A headset with one battery says "Battery low".
-* The pointer holds the chip open. Leaving closes it 1 s later.
+* The pointer holds the chip open. Leaving closes it 1 s later. A tap does not hold it open.
 * Opening the chip leaves the keyboard with the app. When no notification banner is open, Super+N focuses Connect
   and holds the chip open. Show the shell focus ring. Enter or Space connects, Escape dismisses the chip.
   Both actions return the keyboard to the app.
